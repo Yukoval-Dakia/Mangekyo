@@ -77,7 +77,9 @@ import { boardBasisReader, isBoardCandidate } from './board-basis.ts';
 import { intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { listMemoryHolds } from './memory-holds.ts';
-import { annotationAnchor, extractPassageBlocks, projectionFromPayload } from './bus-passage-ref.ts';
+import {
+  annotationAnchor, extractPassageBlocks, INTAKE_REF, OWN_REF, projectionFromPayload,
+} from './bus-passage-ref.ts';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -426,9 +428,20 @@ function annotationQuote(fact: FactSnapshot, seen: ReadonlyMap<string, { readonl
   if (!witness) return '';
   const original = seen.get(`${parsed.sourceId}:${witness.rev}`)?.fact;
   if (!original || original.ref.id !== parsed.sourceId) return '';
-  const adapted = original.type === intakeFactType
-    ? { ...original, value: { text: tryOr(() => intakeTextOf(original).text) ?? '' } }
-    : original;
+  const pairedMaterial = original.type === materialType &&
+    (parsed.ref.startsWith(OWN_REF) || parsed.ref.startsWith(INTAKE_REF));
+  let adapted = original;
+  if (pairedMaterial) {
+    const intakeId = relatedIntakeId(original.ref.id);
+    const intakeWitness = parsed.basis.find(item => item.id === intakeId);
+    if (intakeWitness) {
+      const intake = seen.get(`${intakeId}:${intakeWitness.rev}`)?.fact;
+      if (!intake || !isMaterialIntakePair(original.ref.id, intake)) return '';
+      adapted = { ...intake, value: { text: intakeTextOf(intake).text } };
+    }
+  } else if (original.type === intakeFactType) {
+    adapted = { ...original, value: { text: tryOr(() => intakeTextOf(original).text) ?? '' } };
+  }
   return projectionFromPayload(extractPassageBlocks(adapted), payload)?.quote.trim() ?? '';
 }
 
@@ -508,7 +521,7 @@ async function resolveSourceInner(
             anchor: { ...(parsedAnnotation.anchor as Record<string, unknown>), quote },
           } as FactSnapshot['value'],
         }
-      : fact;
+      : body;
     const asset = rootAsset ? await projectAsset(reader, fact, rootAsset, target, pinnedQuestion) : undefined;
     const projected = rootAsset ? asset?.projection : project(projectionFact, target, access.recipient);
     if (!projected) return;

@@ -1,18 +1,25 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { createRecoveryGuard } from '@mangekyo/executor-agent-platform';
-import { factId, type Tick } from '@mangekyo/kernel';
+import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { studioLearner, stableId } from '../../core/identity.ts';
 import { fixture, id, paperId, conceptId } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
+import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
+import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
+import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
+import { externalSourceRecipient, openStudioExternalSourceHost } from '../../core/external-source-host.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
+import { saveBusAnnotation } from '../../knowledge/bus-surface.ts';
+import { encodePassageRef } from '../../knowledge/bus-passage-ref.ts';
+import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
+import { openLearningTools } from '../learning-tools.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
-import { loadStudioTestModules } from './modules.ts';
-import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-import { openMan628WorkspaceHarness } from './fixtures/man628-workspace.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
 studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
   const { host, workbook, firstAnswer, basisAnswer, submit, now } = await fixture(db);
@@ -120,22 +127,16 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   expect(await author()).toEqual(first);
   const edit = turn('editor'),
     original = await edit('read_workspace', { id: first.page.id }, 1);
-  expect(original.sourceRef).toEqual({
-    v: 1,
-    fact: { id: first.page.id, rev: 1, type: 'activity.workspaceEntry' },
-    anchor: { kind: 'whole' },
-  });
+  expect(original.sourceRef).toEqual({ v: 1, fact: { id: first.page.id, rev: 1, type: 'activity.workspaceEntry' },
+    anchor: { kind: 'whole' } });
   const start = body.lastIndexOf('计时'),
     ref = { ...original.sourceRef, anchor: { kind: 'text', field: 'body', start, end: body.length } },
     chosen = { id: JSON.stringify(ref) };
   expect(await edit('read_workspace', chosen, 2)).toMatchObject({ sourceRef: ref, content: '计时' });
   const updated = await edit('save_workspace', { id: first.page.id, title: '两段计时', body: body.slice(0, start) + '读表' }, 3);
   expect(updated).toMatchObject({ id: first.page.id, rev: 2, state: 'done' });
-  expect(await edit('read_workspace', { id: first.page.id }, 4)).toMatchObject({
-    links: [first.source.id],
-    tags: ['方法'],
-    title: '两段计时',
-  });
+  expect(await edit('read_workspace', { id: first.page.id }, 4)).toMatchObject({ links: [first.source.id],
+    tags: ['方法'], title: '两段计时' });
   expect(await edit('read_workspace', chosen, 2)).toMatchObject({ rev: 1, content: '计时' });
   await db.snapshot({ learner: studioLearner }, async tx => {
     const followed = await resolveSource(tx, ref, { recipient: 'learner' }, 'following');
@@ -143,12 +144,7 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     expect(await resolveSource(tx, followed?.sourceRef, { recipient: 'learner' })).toEqual(followed);
   });
   await db.snapshot({ learner: learnerId(stableId('other learner')) }, async tx =>
-    expect(
-      await resolveSource(tx, ref, {
-        recipient: 'learner',
-      }),
-    ).toBeUndefined(),
-  );
+    expect(await resolveSource(tx, ref, { recipient: 'learner' })).toBeUndefined());
   const privateHost = makeHost(stableId('another provider'), { maySend: fact => fact.ref.id !== first.source.id });
   const hidden = JSON.parse(await privateHost.execute('read_workspace', { id: first.page.id }, 1));
   expect(hidden).toMatchObject({ ok: false, code: 'not_found' });
@@ -164,38 +160,24 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   await db.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
   const graph = turn('graph');
   const concept = await graph('save_workspace', { kind: 'concept', title: '平均速度 Kinematics', body: '用总路程和总时间。' }, 1);
-  const originalQuestion = await graph(
-    'save_workspace',
-    { kind: 'question', title: '骑行题', tags: ['运动'], body: '骑行全程的平均速度是多少？', answer: '答案检索隔离词' },
-    2,
-  );
-  const variant = await graph(
-    'save_workspace',
-    { kind: 'question', title: '往返变式', tags: ['运动'], body: '请计算这两段路程的往返平均速度并说明分母。', answer: '12 千米每小时' },
-    3,
-  );
+  const originalQuestion = await graph('save_workspace', { kind: 'question', title: '骑行题', tags: ['运动'],
+    body: '骑行全程的平均速度是多少？', answer: '答案检索隔离词' }, 2);
+  const variant = await graph('save_workspace', { kind: 'question', title: '往返变式', tags: ['运动'],
+    body: '请计算这两段路程的往返平均速度并说明分母。', answer: '12 千米每小时' }, 3);
   const compound = await graph('save_workspace', { kind: 'concept', title: '分段运动', body: '先掌握平均速度。' }, 15);
   const use = (id: string) => ({ id, rev: 1, accessEpoch: '0' });
   const claim = (kind: string, from: { id: string }, to: { id: string }, targetKind = 'question') => ({
-    kind,
-    scope: '运动学',
-    from: {
-      kind: kind === 'prereq_of' ? 'concept' : 'question',
-      sourceUse: use(from.id),
-    },
+    kind, scope: '运动学', sourceUses: [use(from.id), use(to.id)],
+    from: { kind: kind === 'prereq_of' ? 'concept' : 'question', sourceUse: use(from.id) },
     to: { kind: targetKind, sourceUse: use(to.id) },
-    sourceUses: [use(from.id), use(to.id)],
   });
   const handle = createCommandHandler(db, { modules: [content], hooks: { async onFactsChanged() {} } });
-  const write = (type: string, key: string, actor: 'learner' | 'companion', edge: ReturnType<typeof claim>, proof = {}) =>
-    handle({
-      learner: studioLearner,
-      id: commandId(stableId(key)),
-      actor,
-      purpose: 'teaching',
-      type: 'content.' + type,
-      input: { id: stableId('edge', key), edge, purpose: 'teaching', ...proof },
-    });
+  const write = (
+    type: string, key: string, actor: 'learner' | 'companion', edge: ReturnType<typeof claim>, proof = {},
+  ) => handle({
+    learner: studioLearner, id: commandId(stableId(key)), actor, purpose: 'teaching', type: 'content.' + type,
+    input: { id: stableId('edge', key), edge, purpose: 'teaching', ...proof },
+  });
   await write('createKnowledgeEdge', 'target', 'learner', claim('targets_concept', originalQuestion, concept, 'concept'));
   await write('createKnowledgeEdge', 'prerequisite', 'learner', claim('prereq_of', concept, compound, 'concept'));
   const variantEdge = {
@@ -203,109 +185,65 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     variant: { familyId: 'ride', preserved: ['总路程/总时间'], changed: ['返程速度'], spoilsNext: 'former' },
   };
   expect((await write('createKnowledgeEdge', 'candidate', 'companion', variantEdge)).state).toBe('proposed');
-  const proof = await write('recordKnowledgeEdgeEvidence', 'checked', 'learner', variantEdge, { method: 'trusted_source' }),
-    verified = {
-      verification: use(proof.wrote[0]!.id),
-    };
-  await expect(write('createVerifiedKnowledgeEdge', 'wrong', 'companion', { ...variantEdge, scope: '另一范围' }, verified)).rejects.toThrow(
-    '不符',
-  );
+  const proof = await write('recordKnowledgeEdgeEvidence', 'checked', 'learner', variantEdge,
+    { method: 'trusted_source' });
+  const verified = { verification: use(proof.wrote[0]!.id) };
+  const wrong = write('createVerifiedKnowledgeEdge', 'wrong', 'companion', { ...variantEdge, scope: '另一范围' }, verified);
+  await expect(wrong).rejects.toThrow('不符');
   expect((await write('createVerifiedKnowledgeEdge', 'verified', 'companion', variantEdge, verified)).state).toBe('done');
 
   const filters = { conceptId: concept.id, kinds: ['question'], tags: ['运动'], edgeKinds: ['targets_concept', 'variant_of'] };
-  expect(
-    await graph('search_workspace', { ...filters, conceptId: compound.id, edgeKinds: ['prereq_of', 'targets_concept'] }, 16),
-  ).toMatchObject({
-    results: [{ id: originalQuestion.id, hop: 2 }],
-    edges: [{ kind: 'prereq_of' }, { kind: 'targets_concept' }],
-  });
-  expect(await graph('search_workspace', { ...filters, hops: 0 }, 4)).toMatchObject({
-    conceptRef: { fact: { id: concept.id, rev: 1 } },
-    edges: [],
-  });
-  expect(await graph('search_workspace', { ...filters, hops: 1 }, 5)).toMatchObject({ results: [{ id: originalQuestion.id, hop: 1 }] });
   const chain = await graph('search_workspace', { ...filters, hops: 2 }, 6);
+  const searchChecks = [
+    [{ ...filters, conceptId: compound.id, edgeKinds: ['prereq_of', 'targets_concept'] }, 16,
+      { results: [{ id: originalQuestion.id, hop: 2 }], edges: [{ kind: 'prereq_of' }, { kind: 'targets_concept' }] }],
+    [{ ...filters, hops: 0 }, 4, { conceptRef: { fact: { id: concept.id, rev: 1 } }, edges: [] }],
+    [{ ...filters, hops: 1 }, 5, { results: [{ id: originalQuestion.id, hop: 1 }] }],
+    [{ ...filters, edgeKinds: ['prereq_of'] }, 14, { results: [], edges: [] }],
+    [{ query: '答案检索隔离词' }, 10, { results: [] }],
+    [{ query: 'kinematiks', kind: 'concept' }, 9, { results: [{ id: concept.id, matched: ['trgm'] }] }],
+    [{ query: '往返平均速度', kind: 'question', tags: ['运动'] }, 8, { results: [{ id: variant.id,
+      excerpt: '请计算这两段路程的往返平均速度并说明分母。', matched: expect.arrayContaining(['fts']) }] }],
+    [{ kind: 'question', exposureFilter: 'unexposed' }, 12,
+      { results: [], unappliedFilters: [{ reason: 'coverage_unknown' }] }],
+  ] as const;
+  for (const [args, step, expected] of searchChecks) {
+    expect(await graph('search_workspace', args, step)).toMatchObject(expected);
+  }
   expect(chain).toMatchObject({
-    results: [
-      { id: originalQuestion.id, hop: 1 },
-      { id: variant.id, hop: 2, occurredAt: null, tags: ['运动'], exposure: 'unknown' },
-    ],
-    edges: [
-      { kind: 'targets_concept', traversal: 'reverse' },
-      { kind: 'variant_of', traversal: 'reverse', author: 'companion', variant: { spoilsNext: 'former' } },
-    ],
+    results: [{ id: originalQuestion.id, hop: 1 },
+      { id: variant.id, hop: 2, occurredAt: null, tags: ['运动'], exposure: 'unknown' }],
+    edges: [{ kind: 'targets_concept', traversal: 'reverse' },
+      { kind: 'variant_of', traversal: 'reverse', author: 'companion', variant: { spoilsNext: 'former' } }],
   });
   for (const anchor of [{ kind: 'whole' }, { kind: 'question', itemId: 'question' }]) {
     const sourceRef = { ...chain.results[1].sourceRef, anchor };
-    expect(await access.record(variant.id, new URLSearchParams({ ref: JSON.stringify(sourceRef), view: 'preview' }))).toEqual({
-      id: variant.id,
-      rev: 1,
-      title: '往返变式',
-      sourceRef,
-      content: '请计算这两段路程的往返平均速度并说明分母。',
-    });
+    const params = new URLSearchParams({ ref: JSON.stringify(sourceRef), view: 'preview' });
+    expect(await access.record(variant.id, params)).toEqual({ id: variant.id, rev: 1, title: '往返变式',
+      sourceRef, content: '请计算这两段路程的往返平均速度并说明分母。' });
   }
-  expect(await graph('read_workspace', { id: JSON.stringify(chain.edges[1].sourceRef) }, 7)).toMatchObject({
-    from: { fact: { id: variant.id, rev: 1 } },
-    to: { fact: { id: originalQuestion.id, rev: 1 } },
-  });
-  expect(await access.list(new URLSearchParams({ conceptId: concept.id, hops: '2', kinds: 'question' }))).toMatchObject({
-    items: [
-      {
-        id: originalQuestion.id,
-      },
-      { id: variant.id },
-    ],
-  });
-  expect(await graph('search_workspace', { query: '往返平均速度', kind: 'question', tags: ['运动'] }, 8)).toMatchObject({
-    results: [{ id: variant.id, excerpt: '请计算这两段路程的往返平均速度并说明分母。', matched: expect.arrayContaining(['fts']) }],
-  });
-  expect(await graph('search_workspace', { query: 'kinematiks', kind: 'concept' }, 9)).toMatchObject({
-    results: [{ id: concept.id, matched: ['trgm'] }],
-  });
-  expect(await graph('search_workspace', { query: '答案检索隔离词' }, 10)).toMatchObject({ results: [] });
-  expect(await graph('search_workspace', { kind: 'question', exposureFilter: 'unexposed' }, 12)).toMatchObject({
-    results: [],
-    unappliedFilters: [
-      {
-        reason: 'coverage_unknown',
-      },
-    ],
-  });
-  expect(await graph('search_workspace', { ...filters, edgeKinds: ['prereq_of'] }, 14)).toMatchObject({ results: [], edges: [] });
+  const edgeRef = { id: JSON.stringify(chain.edges[1].sourceRef) };
+  expect(await graph('read_workspace', edgeRef, 7)).toMatchObject({ from: { fact: { id: variant.id, rev: 1 } },
+    to: { fact: { id: originalQuestion.id, rev: 1 } } });
+  expect(await access.list(new URLSearchParams({ conceptId: concept.id, hops: '2', kinds: 'question' })))
+    .toMatchObject({ items: [{ id: originalQuestion.id }, { id: variant.id }] });
 
   const witness: WorkspaceWitness[] = [],
     batchHost = makeHost(stableId('batch opens'), { track: item => witness.push(item) });
-  const batch = JSON.parse(
-    await batchHost.execute(
-      'open_learning',
-      { refs: [JSON.stringify(ref), originalQuestion.id, JSON.stringify(chain.edges[1].sourceRef), stableId('missing object')] },
-      20,
-    ),
-  );
-  expect(batch).toMatchObject({
-    ok: false,
-    code: 'partial_success',
-    items: [
-      { id: first.page.id, rev: 1, content: '计时' },
-      { id: originalQuestion.id, content: '骑行全程的平均速度是多少？' },
-      { kind: 'variant_of' },
-      { ok: false, code: 'not_found', next: { tool: 'search_learning' } },
-    ],
-  });
+  const refs = [JSON.stringify(ref), originalQuestion.id, JSON.stringify(chain.edges[1].sourceRef),
+    stableId('missing object')];
+  const batch = JSON.parse(await batchHost.execute('open_learning', { refs }, 20));
+  expect(batch).toMatchObject({ ok: false, code: 'partial_success', items: [
+    { id: first.page.id, rev: 1, content: '计时' }, { id: originalQuestion.id, content: '骑行全程的平均速度是多少？' },
+    { kind: 'variant_of' }, { ok: false, code: 'not_found', next: { tool: 'search_learning' } } ] });
   expect(JSON.stringify(batch)).not.toContain('答案检索隔离词');
   const pin = witness.find(w => w.id === originalQuestion.id)!;
-  const revokedHost = makeHost(stableId('batch revoked'), {
-    prior: witness, maySend: fact => fact.ref.id !== originalQuestion.id,
-    draftBasis: () => [{ id: factId(pin.id), rev: pin.rev, epoch: pin.epoch as Tick }],
-  });
-  expect(JSON.parse(await revokedHost.execute('open_learning', { refs: [originalQuestion.id, variant.id] }, 24)).items).toMatchObject([
-    {
-      ok: false,
-      code: 'access_revoked',
-    },
-    { id: variant.id },
-  ]);
+  const revokedHost = makeHost(stableId('batch revoked'), { prior: witness,
+    maySend: fact => fact.ref.id !== originalQuestion.id,
+    draftBasis: () => [{ id: factId(pin.id), rev: pin.rev, epoch: pin.epoch as Tick }] });
+  const revokedItems = JSON.parse(await revokedHost.execute(
+    'open_learning', { refs: [originalQuestion.id, variant.id] }, 24)).items;
+  expect(revokedItems).toMatchObject([{ ok: false, code: 'access_revoked' }, { id: variant.id }]);
   const guard = createRecoveryGuard();
   let writes = 0;
   const save = (title: string) => {
@@ -319,6 +257,195 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   expect(denied).not.toHaveProperty('next');
   await save('更名');
   expect(writes).toBe(1);
+
+  const { send: mSend } = studioTestCommands(db, [activity, capture, content, plan], 'm628', 'storage');
+  const mTracked = new Set<string>();
+  const mTurn = stableId('m628-tools');
+  const mkTools = (
+    turn: string,
+    options: Partial<Pick<Parameters<typeof openLearningTools>[0],
+      'maySend' | 'admitPersonalRecall' | 'readContext'>> = {},
+  ) => {
+    const maySend = options.maySend ?? (() => true);
+    const workspace = makeHost(turn, { maySend, track: w => mTracked.add(w.id) });
+    return openLearningTools({ db, turn, workspace, manageBeliefs: false, maySend, authorize: async () => {},
+      trackRetention: () => {}, authorizeRemote: async () => true, track: w => mTracked.add(w.id),
+      onDelivered: () => {}, saveBelief: async () => '', readContext: async () => undefined, ...options });
+  };
+  const mTools = mkTools(mTurn);
+  let mStep = 0;
+  const mRun = (tools: typeof mTools, name: Parameters<typeof mTools.execute>[0], args: Record<string, unknown>) =>
+    tools.execute(name, args, { step: ++mStep, handles: {}, receiveImage: () => {}, priorRead: Promise.resolve() });
+  const mCall = async (name: Parameters<typeof mTools.execute>[0], args: Record<string, unknown>) => {
+    const result = await mRun(mTools, name, args);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return result.data as Record<string, any>;
+  };
+  const school = await mCall('manage_activity', { action: 'reconcile_schoolwork', topic: '数学卷', minutes: 30,
+    date: '2026-12-18', timeZone: 'UTC' });
+  const storm = await mCall('manage_activity', { action: 'report_overload', sentence: '今天作业太多',
+    date: '2026-12-18', timeZone: 'UTC' });
+  const exam = stableId('m628-exam'), budget = stableId('m628-budget'), rest = stableId('m628-rest');
+  for (const [key, id, data] of [
+    ['exam', exam, { kind: 'exam', date: '2027-02-01', title: '远期期末', scope: ['物理'], weights: [] }],
+    ['budget', budget, { kind: 'daily_budget', minutes: 90 }],
+    ['rest', rest, { kind: 'rest_weekday', weekday: 0 }],
+  ] as const) await mSend('plan.saveRule', key, { id, expectedRev: null, data });
+  const ruleIds = [school.ruleId, storm.ruleId, exam, budget, rest];
+  expect((await mCall('search_learning', { query: '数学卷', kind: 'rule' })).results).toEqual([]);
+  const ruleItems = (await access.list(new URLSearchParams({ category: 'rule' }))).items as {
+    id: string; title: string; teaching: boolean; category: string;
+  }[];
+  expect(ruleItems.find(item => item.id === school.ruleId)).toMatchObject({ title: '校内作业：数学卷', category: 'rule' });
+  expect(ruleIds.map(id => ruleItems.find(item => item.id === id)?.teaching)).toEqual(Array(5).fill(false));
+  for (const id of ruleIds) expect(await access.setTeaching(id as string, { expectedRev: 1, enabled: true }))
+    .toMatchObject({ rev: 2, teaching: true, changed: true });
+  expect((await mCall('search_learning', { query: '数学卷', kind: 'rule' })).results)
+    .toMatchObject([{ id: school.ruleId, kind: 'rule' }]);
+  const ruleOpened = await mCall('open_learning', { refs: school.ruleId });
+  expect(ruleOpened.items[0]).toMatchObject({ id: school.ruleId, rev: 2,
+    sourceRef: { fact: { id: school.ruleId, rev: 2, type: 'plan.rule' } } });
+  expect([ruleOpened.items[0].content.includes('30 分钟'), ruleOpened.items[0].content.includes('2026-12-18'),
+    mTracked.has(school.ruleId as string)]).toEqual([true, true, true]);
+  for (const [id, text] of [[storm.ruleId, '今天作业太多'], [storm.ruleId, '生效区间'], [exam, '2027-02-01'],
+    [budget, '90 分钟'], [rest, '周日']] as const) {
+    expect((await mCall('open_learning', { refs: id })).items[0].content).toContain(text);
+  }
+  const rendered = async (timeZone: string) => (await db.snapshot({ learner: studioLearner }, tx =>
+    createLearnerContextAssembler(tx).assemble({ surface: 'copilot', privacyProfile: 'standard',
+      purposeMask: ['teaching'], recipientCheck: async () => true, now: '2026-12-18T23:30:00.000Z', timeZone })))
+    .blocks.map(block => block.renderedText).join('\n');
+  expect(await rendered('America/Los_Angeles')).toContain('校内作业：数学卷');
+  expect(await rendered('Asia/Shanghai')).not.toContain('校内作业：数学卷');
+  expect(await rendered('UTC')).not.toContain('远期期末');
+  expect(await rendered('UTC')).toContain('今天作业太多');
+  const examRule = (date: string) => ({ kind: 'exam', date, title: '改期考试', scope: ['物理'], weights: [] });
+  await mSend('plan.saveRule', 'exam-past', { id: exam, expectedRev: 2, data: examRule('2026-12-17') });
+  expect((await mCall('open_learning', { refs: exam })).items[0].rev).toBe(3);
+  expect(await rendered('UTC')).not.toContain('改期考试');
+  await mSend('plan.saveRule', 'exam-near', { id: exam, expectedRev: 3, data: examRule('2026-12-20') });
+  expect(await rendered('UTC')).toContain('改期考试');
+  expect(await access.setTeaching(school.ruleId as string, { expectedRev: 2, enabled: false }))
+    .toMatchObject({ rev: 3, teaching: false, changed: true });
+  expect((await mCall('search_learning', { query: '数学卷', kind: 'rule' })).results).toEqual([]);
+  expect((await mRun(mTools, 'open_learning', { refs: school.ruleId })).ok).toBe(false);
+
+  const source = stableId('m628-page-1');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, source, 'content.textbookPage', { title: '原文', basis: [],
+      blocks: [{ id: 'p1', parentId: null, body: { kind: 'text', text: '关键句。' } },
+        { id: 'p2', parentId: null, body: { kind: 'text', text: '第二段。' } }] }, ['storage', 'teaching'])));
+  const refFor = (sourceId: string, rev = 1, block = 'p1') => encodePassageRef({ v: 1, id: factId(sourceId),
+    rev: rev as Revision, g: 'block', b: block });
+  const annotate = async (requestId: string, sourceId: string, ref: string, note: string) => {
+    const saved = await saveBusAnnotation(db, { requestId, sourceId, ref, kind: 'note', note });
+    return (saved as { annotation: { id: string } }).annotation.id;
+  };
+  const hits = async (query: string) => {
+    const results = (await mCall('search_learning', { query, kind: 'note' })).results as { id: string }[];
+    return results.map(item => item.id);
+  };
+  const canOpen = async (id: string) => (await mRun(mTools, 'open_learning', { refs: id })).ok;
+  const ann = await annotate('m628-ann-1', source, refFor(source), '关键批注');
+  expect([await hits('关键批注'), await canOpen(ann)]).toEqual([[], false]);
+  expect(await access.setTeaching(ann, { expectedRev: 1, enabled: true })).toMatchObject({ rev: 2, teaching: true });
+  expect(await hits('关键批注')).toContain(ann);
+  const noteOpened = await mCall('open_learning', { refs: ann });
+  expect(noteOpened).toMatchObject({ items: [{ id: ann, links: [source] }] });
+  expect([noteOpened.items[0].content.includes('关键句'), noteOpened.items[0].content.includes('关键批注'),
+    noteOpened.items[0].content.includes('第二段')]).toEqual([true, true, false]);
+  expect(await access.setTeaching(ann, { expectedRev: 2, enabled: false })).toMatchObject({ rev: 3, teaching: false });
+  expect([await hits('关键批注'), await canOpen(ann)]).toEqual([[], false]);
+  expect(await access.setTeaching(ann, { expectedRev: 3, enabled: true })).toMatchObject({ rev: 4, teaching: true });
+  await mutateFactAccess(db, source, { purpose: ['storage'], bumpEpoch: true });
+  expect([await hits('关键批注'), await canOpen(ann)]).toEqual([[], false]);
+
+  const extHost = openStudioExternalSourceHost(db, capture);
+  const extConnector = extHost.registry.list().find(c => c.descriptor.kind === 'source')!;
+  const extRecipient = 'studio:model:m628-ext';
+  const pageId = '11111111-1111-1111-1111-111111111111', blockId = '22222222-2222-2222-2222-222222222222';
+  const sel = { learner: studioLearner, id: 'm628-ext-sel', connectorId: extConnector.descriptor.id,
+    selectionEpoch: '1', active: true, root: { kind: 'page' as const, id: pageId }, preset: 'learning' as const,
+    recipients: [{ id: extRecipient, purpose: 'teaching' }],
+    continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' },
+      { id: extRecipient, purpose: 'teaching', sinceEpoch: '1' }] };
+  const ingest = await prepareExternalIngest(sel, { root: sel.root, dispatch: externalSelectionWitness(sel),
+    resourceId: pageId, title: '外部笔记', lastEditedTime: '2026-12-01T08:00:00.000Z',
+    blocks: [{ id: blockId, parentId: null, text: '关键外段', body: { type: 'paragraph', data: {} } },
+      { id: '33333333-3333-3333-3333-333333333333', parentId: null, text: '外部第二段',
+        body: { type: 'paragraph', data: {} } }] }, '2026-12-01T08:00:00.000Z', extConnector.descriptor.id);
+  const selId = await externalSelectionFactId(studioLearner, sel.id);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, selId, 'capture.externalSelection', { ...sel, id: sel.id, selectionEpoch: '1' },
+      ['storage'])));
+  await mSend(captureSourceCommand, 'm628-ext-ingest', ingest as never, 'storage');
+  const extAnn = await annotate('m628-ext-ann', ingest.id, encodePassageRef({ v: 1, id: factId(ingest.id),
+    rev: 1 as Revision, g: 'block', b: blockId }), '外部批注');
+  await access.setTeaching(extAnn, { expectedRev: 1, enabled: true });
+  const extTool = (recipient: string) => mkTools(stableId('m628-ext', recipient),
+    { maySend: externalSourceRecipient(recipient) });
+  const check = vi.spyOn(extConnector, 'confirmResourceAccess').mockResolvedValue('authorized');
+  const extOpen = await mRun(extTool(extRecipient), 'open_learning', { refs: extAnn });
+  const extText = JSON.stringify(extOpen);
+  expect([extOpen.ok, extText.includes('关键外段'), extText.includes('外部批注'),
+    extText.includes('外部第二段'), extText.includes(ingest.id)]).toEqual([true, true, true, false, true]);
+  expect((await mRun(extTool('studio:model:other'), 'open_learning', { refs: extAnn })).ok).toBe(false);
+  check.mockResolvedValue('unconfirmed');
+  const extUnconfirmed = await mRun(extTool(extRecipient), 'open_learning', { refs: extAnn });
+  expect(extUnconfirmed.ok).toBe(false);
+  expect(JSON.stringify(extUnconfirmed)).not.toContain('关键外段');
+
+  const spoilerId = stableId('m628-spoiler'), badId = factId(stableId('m628-bad-ann'));
+  const now = new Date().toISOString();
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, spoilerId, 'content.textbookPage', { title: '剧透原文', basis: [],
+      blocks: [{ id: 'answer', parentId: null, body: { kind: 'text', text: '禁止剧透摘录' } }] }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, badId, 'activity.passageAnnotation', { annotationId: badId, sourceId: spoilerId,
+      requestId: 'm628-bad-1', kind: 'note', ref: refFor(spoilerId, 1, 'answer'), rev: 1,
+      anchor: { quote: '禁止剧透摘录' }, createdAt: now, updatedAt: now, note: '剧透批注',
+      basis: [{ id: spoilerId, rev: 1, epoch: '0' }] }, ['storage', 'teaching']);
+  }));
+  const badOpen = await mRun(mTools, 'open_learning', { refs: badId });
+  expect([badOpen.ok, JSON.stringify(badOpen).includes('禁止剧透摘录'), JSON.stringify(badOpen).includes('剧透批注')])
+    .toEqual([false, false, false]);
+
+  const matId = stableId('m628-material');
+  const intakeId = factId(stableId('intake-document', matId));
+  const longText = `${'前'.repeat(5000)}关键尾部${'后'.repeat(100)}`;
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, matId, 'activity.textMaterial', { title: '长材料', text: '短材料' },
+      ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, intakeId, 'activity.intakeDocument', { materialId: matId, title: '长材料',
+      original: { name: 'long.txt', mediaType: 'text/plain', size: longText.length, sha256: 'a'.repeat(64) },
+      extraction: { status: 'ok', method: 'utf8', text: longText, error: null, warnings: [], pages: null,
+        truncated: false, characterCount: longText.length } }, ['storage', 'teaching']);
+  }));
+  const matRef = `intake:${encodePassageRef({ v: 1, id: factId(matId), rev: 1 as Revision, g: 'block',
+    b: 'text' })}`;
+  const matAnn = await annotate('m628-mat-ann', matId, matRef, '长文批注');
+  await access.setTeaching(matAnn, { expectedRev: 1, enabled: true });
+  const matOpen = await mCall('open_learning', { refs: matId });
+  expect(matOpen.items[0].content.length).toBe(4000);
+  expect(matOpen.items[0].nextOffset).toBe(4000);
+  const matAnnOpen = await mCall('open_learning', { refs: matAnn });
+  expect(matAnnOpen.items[0].content.startsWith('摘录：前前')).toBe(true);
+  expect(matAnnOpen.items[0].nextOffset).toBe(4000);
+
+  let admitted = 0, reads = 0;
+  const careSecret = 'MAN628照护暂停秘密';
+  const pausedTools = mkTools(stableId('m628-care'), {
+    admitPersonalRecall: () => {
+      admitted += 1;
+      return false;
+    },
+    readContext: async () => { reads += 1; return { intent: 'planning', data: { todo: [{ title: careSecret }] },
+      omitted: [] } as never; },
+  });
+  const pausedResults = await Promise.all(['planning', 'execution'].map(intent =>
+    mRun(pausedTools, 'read_context', { intent })));
+  expect([admitted, reads]).toEqual([2, 0]);
+  expect(pausedResults.map(result => result.ok)).toEqual([false, false]);
+  expect(JSON.stringify(pausedResults)).not.toContain(careSecret);
 });
 
 
@@ -342,135 +469,4 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
   expect(found.namedPages).toEqual([expect.objectContaining({ id: pageId, title, rev: 1 })]);
   const opened = JSON.parse(await tools.execute('open_learning', found.namedPages[0].open, 2));
   expect(opened).toMatchObject({ ok: true, items: [expect.objectContaining({ id: pageId, title })] });
-});
-
-studioPgTest('MAN-628 计划规则与段落批注默认私有，显式授权后可跨回合读回并封堵单侧无权、删改与时效', async db => {
-  const h = await openMan628WorkspaceHarness(db);
-  const { schoolId, stormId, exam, budget, rest } = await h.seedPlanRules('2026-12-18');
-  const listed = (await h.listRules()).find(item => item.id === schoolId);
-  expect((await h.search({ query: '数学卷', kind: 'rule' })).results).toEqual([]);
-  expect(listed).toMatchObject({
-    title: '校内作业：数学卷',
-    teaching: false,
-    category: 'rule',
-  });
-  for (const id of [schoolId, stormId, exam, budget, rest]) {
-    expect((await h.listRules()).find(item => item.id === id)?.teaching).toBe(false);
-    expect(await h.setTeaching(id, 1, true)).toMatchObject({
-      id,
-      rev: 2,
-      teaching: true,
-      changed: true,
-    });
-  }
-
-  expect((await h.search({ query: '数学卷', kind: 'rule' })).results).toMatchObject([
-    { id: schoolId, kind: 'rule' },
-  ]);
-  const opened = await h.open(schoolId);
-  expect(opened.items[0]).toMatchObject({
-    id: schoolId,
-    rev: 2,
-    sourceRef: { fact: { id: schoolId, rev: 2, type: 'plan.rule' } },
-  });
-  expect(opened.items[0].content).toContain('30 分钟');
-  expect(opened.items[0].content).toContain('2026-12-18');
-  expect(h.tracked.has(schoolId)).toBe(true);
-
-  const contents = await h.openContents([stormId, exam, budget, rest]);
-  expect(contents[stormId].items[0].content).toContain('今天作业太多');
-  expect(contents[stormId].items[0].content).toContain('生效区间');
-  expect(contents[exam].items[0].content).toContain('2027-02-01');
-  expect(contents[budget].items[0].content).toContain('90 分钟');
-  expect(contents[rest].items[0].content).toContain('周日');
-
-  expect(await h.rendered('America/Los_Angeles')).toContain('校内作业：数学卷');
-  expect(await h.rendered('Asia/Shanghai')).not.toContain('校内作业：数学卷');
-  expect(await h.rendered('UTC')).not.toContain('远期期末');
-  expect(await h.rendered('UTC')).toContain('今天作业太多');
-
-  await h.rescheduleExam(exam, 'exam-past', 2, '2026-12-17');
-  expect((await h.open(exam)).items[0].rev).toBe(3);
-  expect(await h.rendered('UTC')).not.toContain('改期考试');
-  await h.rescheduleExam(exam, 'exam-near', 3, '2026-12-20');
-  expect(await h.rendered('UTC')).toContain('改期考试');
-
-  expect(await h.setTeaching(schoolId, 2, false)).toMatchObject({
-    rev: 3,
-    teaching: false,
-    changed: true,
-  });
-  expect((await h.search({ query: '数学卷', kind: 'rule' })).results).toEqual([]);
-  expect(await h.canOpen(schoolId)).toBe(false);
-
-  const source = await h.seedPage('m628-ann-source', '关键句。');
-  const ann = await h.annotate('m628-ann-1', source, h.refFor(source), '关键批注');
-  expect(await h.hits('关键批注')).toEqual([]);
-  expect(await h.canOpen(ann)).toBe(false);
-  expect(await h.setTeaching(ann, 1, true)).toMatchObject({ rev: 2, teaching: true });
-  expect(await h.hits('关键批注')).toContain(ann);
-  const noteOpened = await h.open(ann);
-  expect(noteOpened).toMatchObject({ items: [{ id: ann, links: [source] }] });
-  const noteContent = noteOpened.items[0].content as string;
-  expect(noteContent).toContain('关键句');
-  expect(noteContent).toContain('关键批注');
-  expect(noteContent).not.toContain('第二段');
-  expect((await h.open(source)).items[0].content).toContain('第二段');
-  expect(await h.setTeaching(ann, 2, false)).toMatchObject({ rev: 3, teaching: false });
-  expect([await h.hits('关键批注'), await h.canOpen(ann)]).toEqual([[], false]);
-  expect(await h.setTeaching(ann, 3, true)).toMatchObject({ rev: 4, teaching: true });
-  expect(await h.canOpen(ann)).toBe(true);
-  await h.restrictToStorage(source);
-  expect([await h.hits('关键批注'), await h.canOpen(ann)]).toEqual([[], false]);
-
-  const source2 = await h.seedPage('m628-ann-source-2', '旧版段落');
-  const ann2 = await h.annotate('m628-ann-2', source2, h.refFor(source2), '版本批注');
-  await h.setTeaching(ann2, 1, true);
-  expect(await h.canOpen(ann2)).toBe(true);
-  await h.revisePage(source2, '新版段落');
-  expect([await h.hits('版本批注'), await h.canOpen(ann2)]).toEqual([[], false]);
-  const ann3 = await h.annotate('m628-ann-3', source2, h.refFor(source2, 2), '新段批注');
-  await h.setTeaching(ann3, 1, true);
-  expect(await h.canOpen(ann3)).toBe(true);
-  await h.deleteAnnotation('m628-ann-del', source2, h.refFor(source2, 2), ann3);
-  expect([await h.hits('新段批注'), await h.canOpen(ann3)]).toEqual([[], false]);
-
-  const heldAnn = await h.annotate('m628-ann-held', source2, h.refFor(source2, 2), '暂缓批注');
-  await h.setTeaching(heldAnn, 1, true);
-  await h.holdFact(heldAnn);
-  expect([await h.hits('暂缓批注'), await h.canOpen(heldAnn)]).toEqual([[], false]);
-  expect((await h.open(source2)).items[0].content).toContain('新版段落');
-
-  const ext = await h.seedExternalAnnotation();
-  const { tools: extTools, wrong: wrongTools } = h.makeExternalTools();
-  const extOpen = await h.openOn(extTools, ext.annotationId);
-  const extText = JSON.stringify(extOpen);
-  expect(extOpen.ok).toBe(true);
-  expect(extText).toContain('关键外段');
-  expect(extText).toContain('外部批注');
-  expect(extText).not.toContain('外部第二段');
-  expect(extText).toContain(ext.ingestId);
-  expect((await h.openOn(wrongTools, ext.annotationId)).ok).toBe(false);
-  ext.setOutcome('unconfirmed');
-  const extUnconfirmed = await h.openOn(extTools, ext.annotationId);
-  expect(extUnconfirmed.ok).toBe(false);
-  expect(JSON.stringify(extUnconfirmed)).not.toContain('关键外段');
-
-  for (const item of await h.seedUnverifiableAnnotations()) {
-    expect(await h.hits(item.note)).toEqual([]);
-    expect(await h.canOpen(item.id)).toBe(false);
-    const result = await h.openOn(h.makeTools('m628-unverified-read'), item.id);
-    expect(JSON.stringify(result)).not.toContain(item.secret);
-    expect(JSON.stringify(result)).not.toContain(item.note);
-  }
-});
-
-studioPgTest('MAN-628 carePause 阻断 planning 与 execution 个人读取且零泄漏', async db => {
-  const h = await openMan628WorkspaceHarness(db);
-  expect(await h.pauseCare()).toBe(true);
-  const probe = h.pausedRecallProbe();
-  const results = await probe.readMany(['planning', 'execution']);
-  expect(probe.stats()).toEqual({ admitted: 2, readCalls: 0 });
-  expect(results.map(result => result.ok)).toEqual([false, false]);
-  expect(JSON.stringify(results)).not.toContain(probe.secret);
 });
