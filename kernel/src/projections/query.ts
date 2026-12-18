@@ -89,11 +89,11 @@ function scan(tx: ReadTransaction, build: string, types: readonly string[], q: C
             AND alt.event_kind=v.event_kind AND (alt.concept_id=${concept} OR alt.event_id<v.event_id))))))`);
     }
     columns = `,v.activity_id,v.item_id,${concept} AS concept_id,v.event_kind,v.occurred_at,v.help_level,v.basis_ref`;
-    order = "COALESCE(to_char(v.occurred_at AT TIME ZONE 'UTC','YYYYMMDDHH24MISSUS'),v.occurred_at::text)||v.order_ref||v.event_id";
+    order = `((CASE WHEN v.occurred_at='-infinity'::timestamptz THEN '0' ELSE '1'||to_char(v.occurred_at AT TIME ZONE 'UTC','YYYYMMDDHH24MISSUS') END)||'|'||v.order_ref||'|'||v.event_id) COLLATE "C"`;
   }
   return queryRows<Row>(tx, `SELECT h.object_id AS id,${rev} AS rev,h.access_epoch AS epoch,
     ${order} AS k${columns} FROM object_head h ${join} WHERE ${clauses.join(' AND ')}
-    AND ${order}>$4 ORDER BY k LIMIT $5`, params);
+    AND (${order})>$4 ORDER BY k LIMIT $5`, params);
 }
 
 const endpoint = (edge: Edge, side: 'from' | 'to') => ({
@@ -127,13 +127,20 @@ export function catalogReader<T>(tx: ReadTransaction, actor: FactAccessActor & {
       return finish('complete');
     }
     if (q.view === 'evidence' && !policy.qualify) return finish('unverified');
-    const state = await queryOne<{ build: string; missing: boolean }>(tx,
+    const oldPart = q.view === 'parts' && q.rev !== undefined ? { id: q.objectId, rev: q.rev } : null;
+    const state = await queryOne<{ build: string; missing: boolean; stalePart: boolean }>(tx,
       `SELECT l.shadow_build AS build,EXISTS (SELECT FROM facts f LEFT JOIN object_head h
          ON (h.learner_id,h.build_id,h.object_id,h.current_rev,h.access_epoch)=(l.id,l.shadow_build,f.id,f.current_rev,f.access_epoch)
          WHERE f.learner_id=l.id AND f.type=ANY($2) AND f.retracted_rev IS NULL AND h.lifecycle IS DISTINCT FROM 'indexed'
-           AND f.purpose && ARRAY[$3,'all']::text[]) AS missing FROM learners l WHERE l.id=$1`,
-    [tx.learner, filter.types, actor.purpose]);
-    if (!state || state.missing) return finish('pending');
+           AND f.purpose && ARRAY[$3,'all']::text[]) AS missing,
+         ($4::text IS NOT NULL AND NOT EXISTS (SELECT FROM facts f WHERE f.learner_id=l.id AND f.id=$4 AND
+           (f.current_rev=$5::int OR (EXISTS (SELECT FROM work w WHERE w.learner_id=l.id AND w.family='projection'
+               AND w.spec->'catalog'->>'build'=l.shadow_build::text AND w.spec->'catalog'->>'floor'=l.projection_floor::text)
+             AND EXISTS (SELECT FROM fact_revs r WHERE r.learner_id=l.id AND r.fact_id=f.id AND r.rev=$5::int
+               AND r.revision_epoch IS NOT NULL))))) AS "stalePart"
+       FROM learners l WHERE l.id=$1`,
+    [tx.learner, filter.types, actor.purpose, oldPart?.id ?? null, oldPart?.rev ?? null]);
+    if (!state || state.missing || state.stalePart) return finish('pending');
     const held = new Set((await queryRows<{ id: string }>(tx,
       `SELECT r.data->>'target' AS id FROM facts f JOIN fact_revs r
         ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)

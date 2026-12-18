@@ -121,7 +121,7 @@ export function extractRevision(row: RevisionRow) {
         const question = object(value);
         const item = addPart('item', question.id, ordinal, attempt ? 'paper.questions' : 'questions');
         if (!item) continue;
-        if (question.intakeBasis) link('source', question.intakeBasis, item, 'item');
+        for (const basis of array(question.intakeBasis)) link('source', basis, item, 'item');
         if (question.sourceQuestionRef) {
           const ref = object(question.sourceQuestionRef);
           link('frozen_question', { ...ref, accessEpoch: question.sourceAccessEpoch ?? ref.accessEpoch }, item, 'item');
