@@ -66,14 +66,35 @@ export async function registerWorkWait(tx: DbTransaction, ref: WorkRef, witnesse
 }
 export async function wakeWaitingWork(tx: DbTransaction, tick: Tick, target: SlotRef): Promise<readonly WaitTransition[]> {
   if (target.learner !== tx.learner) throw new Error('Wake target learner does not match transaction');
-  const transitions: WaitTransition[] = [], changedTargets = [target];
-  for (const changed of changedTargets) {
+  return wakeWaitingWorkBatch(tx, tick, [target]);
+}
+export async function wakeWaitingWorkBatch(
+  tx: DbTransaction, tick: Tick, targets: readonly SlotRef[],
+): Promise<readonly WaitTransition[]> {
+  if (targets.some(target => target.learner !== tx.learner)) {
+    throw new Error('Wake target learner does not match transaction');
+  }
+  const transitions: WaitTransition[] = [], queue: SlotRef[] = [], seen = new Set<string>();
+  for (const target of targets) queue.push(target);
+  while (queue.length) {
+    const batch: SlotRef[] = [];
+    for (const target of queue.splice(0, Math.min(queue.length + 1, 256))) {
+      const key = JSON.stringify([target.type, target.key]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      batch.push(target);
+    }
+    if (!batch.length) continue;
     const waiters = await queryRows<WorkRequest & WorkRef>(
       tx,
-      `SELECT w.learner_id AS learner, w.id AS "workId", w.generation::text, w.slot_type AS "slotType", w.slot_key AS "slotKey", w.deriver
-       FROM work_waits x JOIN work w ON w.learner_id=x.learner_id AND w.id=x.work_id
-       WHERE x.learner_id=$1 AND x.slot_type=$2 AND x.slot_key=$3 AND w.state='waiting'`,
-      [tx.learner, changed.type, changed.key],
+      `SELECT DISTINCT w.learner_id AS learner, w.id AS "workId", w.generation::text, w.slot_type AS "slotType",
+         w.slot_key AS "slotKey", w.deriver
+       FROM work_waits x
+       JOIN unnest($2::text[],$3::text[]) AS target(slot_type,slot_key)
+         ON (x.slot_type,x.slot_key)=(target.slot_type,target.slot_key)
+       JOIN work w ON w.learner_id=x.learner_id AND w.id=x.work_id
+       WHERE x.learner_id=$1 AND w.state='waiting'`,
+      [tx.learner, batch.map(t => t.type), batch.map(t => t.key)],
     );
     for (const waiter of waiters) {
       const witnesses = await queryRows<TargetWitness>(
@@ -85,7 +106,7 @@ export async function wakeWaitingWork(tx: DbTransaction, tick: Tick, target: Slo
       if (decision === 'waiting') continue;
       const waiterRef = { learner: waiter.learner, workId: waiter.workId, generation: waiter.generation };
       transitions.push(await transition(tx, tick, waiterRef, waiter, decision));
-      if (decision !== 'ready') changedTargets.push({ learner: tx.learner, type: waiter.slotType, key: waiter.slotKey });
+      if (decision !== 'ready') queue.push({ learner: tx.learner, type: waiter.slotType, key: waiter.slotKey });
     }
   }
   return transitions;

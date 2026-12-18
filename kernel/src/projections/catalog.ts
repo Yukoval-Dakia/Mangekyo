@@ -99,6 +99,27 @@ async function prepare(tx: ReadTransaction, rows: readonly RevisionRow[]) {
 
 async function persist(tx: DbTransaction, rows: readonly RevisionRow[], data: Awaited<ReturnType<typeof prepare>>) {
   const changed = rows.filter(r => r.rev > 1 && r.rev === r.current);
+  if (!data.edges.length && !data.events.length) {
+    await tx.query(
+      `WITH revisions AS (SELECT * FROM unnest($3::text[],$4::int[],$5::bigint[]) AS x(id,rev,tick)),
+        retired_edges AS (UPDATE object_edge e SET valid_to_tick=x.tick FROM revisions x
+          WHERE e.learner_id=$1 AND e.build_id=$2 AND e.basis_ref=x.id AND e.edge_rev<x.rev AND e.valid_to_tick IS NULL),
+        retired_events AS (UPDATE evidence_event v SET eligible=false FROM revisions x
+          WHERE v.learner_id=$1 AND v.build_id=$2 AND v.source_id=x.id AND v.source_rev<x.rev AND v.eligible),
+        heads AS (INSERT INTO object_head SELECT * FROM jsonb_populate_recordset(NULL::object_head,$6)
+          ON CONFLICT (learner_id,build_id,object_id) DO UPDATE SET
+            current_rev=excluded.current_rev, access_epoch=excluded.access_epoch, lifecycle=excluded.lifecycle,
+            changed_tick=excluded.changed_tick, sticky=excluded.sticky, authority_ref=excluded.authority_ref,
+            extractor_version=excluded.extractor_version, kind=excluded.kind, subkind=excluded.subkind
+          WHERE object_head.current_rev<=excluded.current_rev AND object_head IS DISTINCT FROM excluded),
+        parts AS (INSERT INTO object_part SELECT * FROM jsonb_populate_recordset(NULL::object_part,$7)
+          ON CONFLICT DO NOTHING)
+      SELECT 1`,
+      [tx.learner, changed[0]?.build ?? (rows[0]?.build ?? '1'), changed.map(r => r.id), changed.map(r => r.rev),
+        changed.map(r => r.tick), JSON.stringify(data.heads), JSON.stringify(data.parts)],
+    );
+    return;
+  }
   if (changed.length) {
     await tx.query(`WITH revisions AS (SELECT * FROM unnest($3::text[],$4::int[],$5::bigint[]) AS x(id,rev,tick)),
       retired AS (UPDATE object_edge e SET valid_to_tick=x.tick FROM revisions x

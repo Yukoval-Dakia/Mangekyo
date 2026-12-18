@@ -1,0 +1,78 @@
+import { queryOne, queryRows } from '../db/insert.ts';
+import type { ReadTransaction } from '../db/types.ts';
+import type { Tick } from '../declarations/ids.ts';
+import { LifecycleError } from '../lifecycle.ts';
+import { revalidateManifestBatch, type BatchManifestRequest } from '../derivations/batch-revalidate.ts';
+import type { ManifestVerdict } from '../derivations/manifest.ts';
+
+export type AuthBarrierVerdict = Readonly<{
+  valid: boolean; authChangedTick: Tick; verdicts: readonly ManifestVerdict[];
+}>;
+
+export const readAuthChangedTick = async (tx: ReadTransaction): Promise<Tick> => {
+  const row = await queryOne<{ tick: string }>(tx,
+    'SELECT auth_changed_tick::text AS tick FROM learners WHERE id=$1', [tx.learner]);
+  if (!row) throw new Error('Learner does not exist');
+  return row.tick as Tick;
+};
+
+/** Recheck the complete witness closure in one snapshot. Lagging results never skip their sources. */
+export async function verifyManifestAuth(
+  tx: ReadTransaction, manifests: readonly BatchManifestRequest[],
+): Promise<AuthBarrierVerdict> {
+  const authChangedTick = await readAuthChangedTick(tx);
+  const verdicts = await revalidateManifestBatch(tx, manifests);
+  return { valid: verdicts.every(verdict => verdict.kind === 'valid'), authChangedTick, verdicts };
+}
+
+export async function assertManifestAuth(
+  tx: ReadTransaction, manifests: readonly BatchManifestRequest[], purpose?: string,
+): Promise<AuthBarrierVerdict> {
+  const requests = manifests.map(request => {
+    const resolved = request.purpose ?? purpose;
+    return resolved === undefined ? { manifest: request.manifest } : { manifest: request.manifest, purpose: resolved };
+  });
+  const verdict = await verifyManifestAuth(tx, requests);
+  if (!verdict.valid) {
+    throw new LifecycleError(409, '授权状态已变化，请重新读取。', 'auth_barrier_stale');
+  }
+  return verdict;
+}
+
+/** Advance a projection watermark only when its derivation and the barrier still match. */
+export async function advanceProjectionAuth(
+  tx: ReadTransaction, slotType: string, slotKey: string, derivationId: string, barrier: Tick,
+): Promise<boolean> {
+  const result = await tx.query(
+    `UPDATE projection_head SET validated_auth_tick=GREATEST(validated_auth_tick,$5::bigint),
+       changed_tick=GREATEST(changed_tick,$5::bigint)
+     WHERE learner_id=$1 AND build_id=(SELECT shadow_build FROM learners WHERE id=$1)
+       AND slot_type=$2 AND slot_key=$3 AND derivation_id=$4
+       AND lifecycle='effective' AND freshness='current'
+       AND EXISTS (SELECT 1 FROM learners l WHERE l.id=$1 AND l.auth_changed_tick=$5::bigint)`,
+    [tx.learner, slotType, slotKey, derivationId, barrier],
+  );
+  return result.rowCount === 1;
+}
+
+/** Check whether every retained auth-affecting change since a watermark lies outside a witness set. */
+export async function proveAuthDisjoint(
+  tx: ReadTransaction, since: Tick, witnessIds: readonly string[], selectionKeys: readonly string[] = [],
+): Promise<{ disjoint: boolean; authChangedTick: Tick; facts: readonly string[]; selections: readonly string[] }> {
+  const authChangedTick = await readAuthChangedTick(tx);
+  if (BigInt(authChangedTick) <= BigInt(since)) return { disjoint: true, authChangedTick, facts: [], selections: [] };
+  const build = await queryOne<{ build: string }>(tx,
+    'SELECT shadow_build::text AS build FROM learners WHERE id=$1', [tx.learner]);
+  const hits = await queryRows<{ source_key: string; source_kind: string }>(tx,
+    `SELECT DISTINCT source_key, source_kind FROM change_set
+     WHERE learner_id=$1 AND build_id=$2 AND tick>$3::bigint AND tick<=$4::bigint
+       AND change_kind IN ('revoke','grant','correction','restore','retract','hold','release','epoch','erase','receipt')
+       AND ((source_kind='fact' AND source_key=ANY($5::text[]))
+         OR (source_kind IN ('selection','denial') AND source_key=ANY($6::text[])))`,
+    [tx.learner, build?.build ?? '0', since, authChangedTick, witnessIds, selectionKeys]);
+  return {
+    disjoint: hits.length === 0, authChangedTick,
+    facts: hits.filter(hit => hit.source_kind === 'fact').map(hit => hit.source_key),
+    selections: hits.filter(hit => hit.source_kind !== 'fact').map(hit => hit.source_key),
+  };
+}

@@ -6,9 +6,12 @@ import type { SlotDefinition, Trigger } from '../declarations/define.ts';
 import type { DerivationId, FactId, Revision, Tick } from '../declarations/ids.ts';
 import type { JsonObject, SlotRef } from '../declarations/types.ts';
 import { cancelPendingWork, requestWork, type WorkRequest } from '../work/demand.ts';
-import { wakeWaitingWork } from '../work/wait.ts';
+import { wakeWaitingWork, wakeWaitingWorkBatch } from '../work/wait.ts';
 import type { CandidateHooks, SlotChange } from './candidate.ts';
-import { findManifestDependents, type ManifestChange, type ManifestDependent } from './manifest-dependents.ts';
+import {
+  findDerivationInvalidatedBatch, findFactDependentsBatch, findManifestDependents,
+  type ManifestChange, type ManifestDependent,
+} from './manifest-dependents.ts';
 
 export type FindDirectDependents = (tx: ReadTransaction, change: ManifestChange) => Promise<readonly ManifestDependent[]>;
 type TriggerEvent =
@@ -136,6 +139,61 @@ async function writeCatalog(tx: DbTransaction, tick: Tick, entry: CatalogEntry, 
   );
   return true;
 }
+async function applyFastFacts(tx: DbTransaction, tick: Tick, facts: readonly FactChange[]) {
+  const invalidated = new Set<DerivationId>();
+  const cleared = new Map<string, SlotRef>();
+  const process = async (dependents: readonly ManifestDependent[]) => {
+    const groups = new Map<string, DerivationId[]>();
+    for (const dependent of dependents) {
+      if (dependent.effect !== 'stale' || invalidated.has(dependent.derivationId)) continue;
+      const list = groups.get(dependent.reason) ?? [];
+      list.push(dependent.derivationId);
+      groups.set(dependent.reason, list);
+    }
+    const next: DerivationId[] = [];
+    for (const [reason, ids] of groups) {
+      const error = JSON.stringify({ reason });
+      const updated = await tx.query<{ id: DerivationId; slotType: string; slotKey: string }>(
+        `UPDATE derivations d SET lifecycle='stale', invalidated_tick=$3, error=$4
+         WHERE d.learner_id=$1 AND d.id=ANY($2::text[]) AND ${liveDerivation}
+         RETURNING d.id, d.slot_type AS "slotType", d.slot_key AS "slotKey"`,
+        [tx.learner, ids, tick, error],
+      );
+      const fresh = updated.rows.filter(row => !invalidated.has(row.id));
+      for (const row of fresh) {
+        invalidated.add(row.id);
+        next.push(row.id);
+      }
+      if (!fresh.length) continue;
+      const clearedRows = await tx.query<{ slotType: string; slotKey: string }>(
+        `UPDATE slot_state SET current_id=NULL, changed_tick=$3, last_error=$4
+         WHERE learner_id=$1 AND current_id=ANY($2::text[])
+         RETURNING slot_type AS "slotType", slot_key AS "slotKey"`,
+        [tx.learner, fresh.map(row => row.id), tick, error],
+      );
+      for (const row of clearedRows.rows) {
+        cleared.set(JSON.stringify([row.slotType, row.slotKey]), {
+          learner: tx.learner, type: row.slotType, key: row.slotKey,
+        });
+      }
+    }
+    return next;
+  };
+  const frontier: DerivationId[] = [];
+  const unscoped = facts.filter(fact => fact.scopedPurpose === undefined).map(fact => fact.ref.id);
+  frontier.push(...await process(await findFactDependentsBatch(tx, unscoped)));
+  for (const fact of facts.filter(entry => entry.scopedPurpose !== undefined)) {
+    frontier.push(...await process(await findManifestDependents(tx, {
+      kind: 'fact-changed', factId: fact.ref.id, ...(fact.scopedPurpose === undefined ? {} : { scopedPurpose: fact.scopedPurpose }),
+    })));
+  }
+  while (frontier.length) {
+    const batch = frontier.splice(0, 128);
+    frontier.push(...await process(await findDerivationInvalidatedBatch(tx, batch)));
+  }
+  if (cleared.size) await wakeWaitingWorkBatch(tx, tick, [...cleared.values()]);
+}
+
 export function createPropagationHooks(
   policies: readonly SlotPropagationPolicy[],
   findDependents: FindDirectDependents = findManifestDependents,
@@ -145,6 +203,11 @@ export function createPropagationHooks(
   async function apply(tx: DbTransaction, tick: Tick, facts: readonly FactChange[], change?: SlotChange, always = false) {
     if ((change && change.slot.learner !== tx.learner) || facts.some(fact => fact.ref.learner !== tx.learner)) {
       throw new Error('Propagation input learner does not match transaction');
+    }
+    const changedFacts = facts.filter(fact => fact.kind !== 'create');
+    if (!byType.size && !change && !always && findDependents === findManifestDependents) {
+      if (changedFacts.length) await applyFastFacts(tx, tick, changedFacts);
+      return;
     }
     const frontier: ManifestChange[] = facts.filter(fact => fact.kind !== 'create').map(fact => ({
       kind: 'fact-changed', factId: fact.ref.id, ...(fact.scopedPurpose === undefined ? {} : { scopedPurpose: fact.scopedPurpose }),

@@ -12,6 +12,7 @@ import { assertDeletionWatermark, assertUnburned, deletionWatermark, LifecycleEr
 import type { WorkRef, WorkRequest } from './demand.ts';
 import { newUlid } from './identity.ts';
 import { assertPayloadWork } from './payload.ts';
+import { assertManifestAuth } from '../projections/barrier.ts';
 
 type LocalAttempt = Readonly<{ scope: string; number: number }>;
 
@@ -210,6 +211,9 @@ export async function runEffect(
   }
   const endpoint = ownerKind === 'session' && !budget && !work && !basis;
   const localAttempt = endpoint ? request.localAttempt : undefined;
+  const recheckBasis = async (tx: DbTransaction) => {
+    if (basis) await assertManifestAuth(tx, [{ manifest: basis.manifest }], basis.manifest.purpose);
+  };
   const reservation = await db.tx({ learner }, async tx => {
     await lockLearner(tx, learner);
     await assertUnburned(tx, 'fact', [ownerId]);
@@ -219,6 +223,7 @@ export async function runEffect(
     if (erased) return { kind: 'unknown', providerEffectId: erased.provider_effect_id } as const;
     if (work) await assertPayloadWork(tx, work);
     await authorize?.(tx);
+    await recheckBasis(tx);
     const prior = await queryOne<EffectRow>(tx, `SELECT input_digest, provider_effect_id, state, result, budget_route,
       input->'localAttempt' AS local_attempt,
       reserved_usd_micros::text, prepaid_generation::text, payload_work_id, input_basis IS NULL AS legacy,
@@ -284,6 +289,7 @@ export async function runEffect(
       if (tx.learner !== learner) throw new Error('Effect dispatch learner mismatch');
       await lockLearner(tx, learner);
       await checkEffectAccess(tx, request);
+      await recheckBasis(tx);
       if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
       const active = await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
         AND provider_effect_id=$7 AND ${MAY_SETTLE}`, [...identity, reservation.tick, reservation.providerEffectId]);
@@ -342,6 +348,7 @@ export async function runEffect(
   }
   if (budget && encoded !== null) {
     const saved = await db.tx({ learner }, tx => tx.withLearnerWrite(async () => {
+      if (basis) await assertManifestAuth(tx, [{ manifest: basis.manifest }], basis.manifest.purpose);
       if (actual !== null) await settleActualAmount(tx, actual);
       return (await tx.query(`UPDATE effects SET result=$6 WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$7
         AND result IS NULL AND ${MAY_SETTLE}`, [...identity, encoded, reservation.tick])).rowCount === 1;
@@ -354,6 +361,7 @@ export async function runEffect(
       await assertUnburned(tx, 'fact', [ownerId]);
       if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
       await authorize?.(tx);
+      await recheckBasis(tx);
     } else if (!(await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
       AND ${MAY_SETTLE}`, [...identity, reservation.tick]))) {
       return { kind: 'unknown', providerEffectId: reservation.providerEffectId };

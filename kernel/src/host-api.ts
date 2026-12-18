@@ -7,6 +7,9 @@ export {
 } from './spoiler-policy.ts';
 export { listSessionEffectSteps, readDurableJobRequest } from './work/work-queries.ts';
 export { type CrossModuleWrites } from './commands/contracts.ts';
+export { advanceProjectionAuth, assertManifestAuth, proveAuthDisjoint, readAuthChangedTick, verifyManifestAuth } from './projections/barrier.ts';
+export { authCleanupSlot, executeAuthCleanup, runAuthCleanupBatch, type CleanupProgress } from './projections/p3.ts';
+export { revalidateManifestBatch, type BatchManifestRequest } from './derivations/batch-revalidate.ts';
 export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
 export { countStorageOnlyFacts } from './commands/fact-queries.ts';
 export { readCommandProposals, readProposalById, readRecordedCommand, undoCommand } from './commands/handle.ts';

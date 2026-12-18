@@ -103,7 +103,7 @@ export const recovery = [
       COALESCE(x.lifecycle,'unbound'),COALESCE(x.freshness,'unknown'),'shadow',0,deletion
     FROM slot_state s LEFT JOIN work w USING(learner_id,slot_type,slot_key)
     LEFT JOIN derivations x ON x.learner_id=s.learner_id AND x.id=s.current_id AND NOT x.is_shadow
-    WHERE s.learner_id=who AND s.slot_type<>'${shadowSlot}' AND s.changed_tick>deletion
+    WHERE s.learner_id=who AND s.slot_type NOT IN ('${shadowSlot}','kernel.authCleanup') AND s.changed_tick>deletion
       AND (s.current_id IS NULL OR x.gather_tick>=deletion)
       AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=who AND kind='fact' AND id=s.slot_key);
 

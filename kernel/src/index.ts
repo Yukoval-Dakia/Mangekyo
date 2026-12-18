@@ -24,6 +24,9 @@ export { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/lea
 export { parseManifest, type Manifest, type ManifestInput } from './derivations/manifest.ts';
 export { createPropagationHooks, invalidateDerivationTree, invalidateFactViewDependents } from './derivations/propagation.ts';
 export { manifestFactInputs, revalidateManifest } from './derivations/revalidate.ts';
+export { revalidateManifestBatch, type BatchManifestRequest } from './derivations/batch-revalidate.ts';
+export { advanceProjectionAuth, assertManifestAuth, proveAuthDisjoint, readAuthChangedTick, verifyManifestAuth } from './projections/barrier.ts';
+export { authCleanupSlot, executeAuthCleanup, runAuthCleanupBatch, type CleanupProgress } from './projections/p3.ts';
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
 export {

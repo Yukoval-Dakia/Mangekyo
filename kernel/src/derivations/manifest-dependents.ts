@@ -2,6 +2,7 @@ import { followingRevisionFloor, followingWitnessMatches } from '../commands/pur
 import type { ReadTransaction } from '../db/types.ts';
 import type { DerivationId, FactId } from '../declarations/ids.ts';
 
+
 export type ManifestChange =
   | { readonly kind: 'fact-changed'; readonly factId: FactId; readonly scopedPurpose?: string }
   | { readonly kind: 'slot-replaced'; readonly previousDerivationId: DerivationId }
@@ -79,4 +80,52 @@ export async function findManifestDependents(tx: ReadTransaction, change: Manife
   }
   const id = change.kind === 'slot-replaced' ? change.previousDerivationId : change.derivationId;
   return (await tx.query<ManifestDependent>(derivationDependents, [tx.learner, id, change.kind])).rows;
+}
+
+const factDependentsBatchSql = `WITH dependents AS (${dependents}),
+  changed_facts AS (
+    SELECT learner_id, id, current_rev, access_epoch, retracted_rev, jsonb_build_object('kind','fact','id',id) AS ref
+    FROM facts WHERE learner_id=$1 AND id=ANY($2::text[])
+  )
+  SELECT DISTINCT dependent.id AS "derivationId", 'stale' AS effect,
+    CASE WHEN fact_access.changed THEN 'fact-access-changed' ELSE 'fact-revision-changed' END AS reason
+  FROM changed_facts AS fact
+  JOIN dependents AS dependent ON (dependent.manifest->'inputs') @> jsonb_build_array(fact.ref)
+  CROSS JOIN LATERAL jsonb_array_elements(dependent.manifest->'inputs') AS entry(input)
+  CROSS JOIN LATERAL (VALUES (fact.retracted_rev IS NOT NULL OR entry.input->>'accessEpoch' <> fact.access_epoch::text)) AS fact_access(changed)
+  WHERE entry.input @> fact.ref AND (fact_access.changed
+    OR (entry.input->>'mode'='following' AND entry.input->'rev' <> to_jsonb(fact.current_rev)))
+  ORDER BY dependent.id, reason`;
+
+export async function findFactDependentsBatch(
+  tx: ReadTransaction, factIds: readonly FactId[],
+): Promise<readonly ManifestDependent[]> {
+  if (!factIds.length) return [];
+  return (await tx.query<ManifestDependent>(factDependentsBatchSql, [tx.learner, factIds])).rows;
+}
+
+const invalidatedDependentsBatchSql = `WITH dependents AS (${dependents}),
+  sources AS (
+    SELECT id, slot_type, slot_key FROM derivations WHERE learner_id=$1 AND id=ANY($2::text[]) AND NOT is_shadow
+  ),
+  hits AS (
+    SELECT id AS source_id, 'stale' AS effect, 'slot-derivation-invalidated' AS reason,
+      jsonb_build_object('kind','slot','slotType',slot_type,'slotKey',slot_key,'derivationId',id) AS input
+    FROM sources
+    UNION ALL
+    SELECT id, 'stale', 'range-member-invalidated',
+      jsonb_build_object('kind','range','slotType',slot_type,
+        'members',jsonb_build_array(jsonb_build_object('slotKey',slot_key,'derivationId',id)))
+    FROM sources
+  )
+  SELECT dependent.id AS "derivationId", hit.effect, hit.reason
+  FROM hits AS hit
+  JOIN dependents AS dependent ON (dependent.manifest->'inputs') @> jsonb_build_array(hit.input)
+  ORDER BY dependent.id, hit.reason`;
+
+export async function findDerivationInvalidatedBatch(
+  tx: ReadTransaction, derivationIds: readonly string[],
+): Promise<readonly ManifestDependent[]> {
+  if (!derivationIds.length) return [];
+  return (await tx.query<ManifestDependent>(invalidatedDependentsBatchSql, [tx.learner, derivationIds])).rows;
 }
