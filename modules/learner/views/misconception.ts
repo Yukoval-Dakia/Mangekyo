@@ -3,6 +3,8 @@ import { ulidPattern } from '@mangekyo/module-content/views/parse';
 import { arr, canonicalErrorStage, ERROR_STAGE_META, rec, str, type ErrorStage } from './mastery.ts';
 import { record, witness } from './memory-evidence.ts';
 import { competitionSignature, projectModelCompetitionView } from './model-competition-engine.ts';
+import { misconceptionPatternId } from './misconception-pattern.ts';
+import type { MisconceptionStateValue } from './misconception-state.ts';
 
 export const misconceptionType = 'learner.misconception';
 export const appendMisconception = 'learner.appendMisconception';
@@ -20,7 +22,8 @@ export function contribution(input: unknown) {
   const itemId = str(row.itemId);
   const conceptId = str(row.conceptId);
   if (!conceptId || !itemId) throw new Error('错因缺少知识点或题位。');
-  return { source, origin, itemId, conceptId: factId(conceptId) };
+  const patternId = row.patternId === undefined ? undefined : factId(str(row.patternId));
+  return { source, origin, itemId, conceptId: factId(conceptId), ...(patternId ? { patternId } : {}) };
 }
 export type Contribution = ReturnType<typeof contribution>;
 export const contributionId = ({ source, origin, itemId, conceptId }: Contribution) =>
@@ -72,11 +75,11 @@ export function contributions(fact: FactSnapshot, attempt?: FactSnapshot): Contr
 export type MisconceptionStatus = 'suspected' | 'active' | 'suppressed_low_load' | 'resolved' | 'relapsed';
 export type Evidence = Contribution['source'] & {
   itemId: string; kind: 'workbook' | 'formal' | 'interactive' | 'dialogue' | 'correction' | 'rebuttal' | 'legacy' | 'competition';
-  direction: 'support' | 'contradict' | 'context'; derivationId?: string;
+  direction: 'support' | 'contradict' | 'context'; derivationId?: string; origin?: string;
 };
 export type Observation = {
   fact: FactSnapshot; sources: FactSnapshot[]; conceptId: FactId; evidence: Evidence[];
-  pattern?: string; stage?: ErrorStage; rule?: string; confirmed?: boolean;
+  pattern?: string; patternId?: FactId; stage?: ErrorStage; rule?: string; confirmed?: boolean;
 };
 export type Competition = { output: ModelCompetitionOutputV1; sources: FactSnapshot[]; id: string; gatherTick: Tick };
 
@@ -127,16 +130,30 @@ function projectGroup(conceptId: FactId, patternKey: string, rows: Observation[]
   const sourceRefs = [...new Map(supported.map(e => [JSON.stringify([e.id, e.rev, e.itemId]), e])).values()];
   const oldIntuitionModel = matching && matching.label || rule;
   const status = misconceptionStatus(rows.some(r => r.confirmed), patternKey, signal?.output);
+  const patternId = rows.find(r => r.patternId)?.patternId ?? misconceptionPatternId(conceptId, patternKey);
   const value = {
-    id: stableId('misconception', conceptId, patternKey), conceptIds: [conceptId], conceptId, patternKey,
+    id: stableId('misconception', conceptId, patternKey), patternId, conceptIds: [conceptId], conceptId, patternKey,
     rule, errorStage, oldIntuitionModel, triggerCue, status, sourceRefs, evidenceRefs,
     ...(matching && signal && { competition: signal.output, gatherTick: signal.gatherTick }),
     inhibitionAnchor: { trigger: triggerCue, trap: oldIntuitionModel, check: rule },
-  };
+  } as OpenedMisconception['value'];
   return { fact: primary.fact, value, sources: [...new Map(sources.map(s => [s.ref.id, s])).values()] };
 }
+export type OpenedMisconceptionValue = {
+  id: string; patternId: FactId; conceptIds: FactId[]; conceptId: FactId; patternKey: string;
+  rule: string; errorStage?: ErrorStage; oldIntuitionModel: string; triggerCue: string; status: MisconceptionStatus;
+  sourceRefs: readonly { id: FactId; rev: number; accessEpoch: Tick; itemId: string }[];
+  evidenceRefs: readonly Evidence[]; competition?: ModelCompetitionOutputV1; gatherTick?: Tick;
+  inhibitionAnchor: { trigger: string; trap: string; check: string };
+  patternRef?: { id: FactId; rev: number };
+  state?: MisconceptionStateValue;
+  stateRef?: { id: string; gatherTick?: Tick };
+  support?: MisconceptionStateValue['support'];
+  contradiction?: MisconceptionStateValue['contradict'];
+  evidenceWatermark?: Tick;
+}
 
-export type OpenedMisconception = ReturnType<typeof projectGroup>;
+export type OpenedMisconception = { fact: FactSnapshot; sources: FactSnapshot[]; value: OpenedMisconceptionValue };
 
 // Resolve only unambiguous links. A generic probe must never confirm every model of a concept.
 export function foldMisconceptions(rows: Observation[], signals = new Map<string, Competition>()) {

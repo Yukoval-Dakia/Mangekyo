@@ -8,6 +8,7 @@ import {
   type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel';
 import type { Db, LoadedModule, SnapshotOptions } from '@mangekyo/kernel/host-api';
+import { syncMisconceptionStates } from './misconception-state.ts';
 
 export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose' | 'deletionWatermark'> & Readonly<{
   requestId?: string; id?: CommandId; actor?: CommandRequest['actor'];
@@ -31,9 +32,9 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
         ...hooks,
         async onFactsChanged(tx, tick, changes) {
           await hooks.onFactsChanged(tx, tick, changes);
-          if (!options.learnerModule) return;
-          for (const { factType, kind, ref } of changes) {
-            if (!evidenceTypes.has(factType) || kind === 'retract' || kind === 'set_purpose') continue;
+          if (options.learnerModule) for (const { factType, kind, ref } of changes) {
+            if (!evidenceTypes.has(factType) || kind === 'retract') continue;
+            if (kind === 'set_purpose' && factType !== 'activity.workbookAttempt') continue;
             const source = await readAvailable(() => createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
             if (!source || source.ref.rev !== ref.rev) continue;
             let turnUses: string[] | undefined;
@@ -50,6 +51,7 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
               input: { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch, ...(turnUses && { turnUses }) },
             });
           }
+          await syncMisconceptionStates(tx, tick, changes);
         },
       },
     });

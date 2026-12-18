@@ -9,6 +9,7 @@ export * from './external-source-guard.ts';
 export * from './declarations/index.ts';
 export { createHmac, randomInt, stableId, timingSafeEqual } from './declarations/random.ts';
 export { FactNotFoundError } from './declarations/read-errors.ts';
+export { MissingSlotInputs } from './derivations/gather.ts';
 export type * from './pipeline-contracts.ts';
 export type * from './wire-contracts.ts';
 export type { CommandHandler, CommandHooks, CommandRequest, CommandRuntimeOptions, FactChange } from './commands/contracts.ts';

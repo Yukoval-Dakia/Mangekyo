@@ -35,6 +35,7 @@ import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arit
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { misconceptionPatternType } from '@mangekyo/module-learner/views/misconception-pattern';
 import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
 import teachingFeedbackSlot from '@mangekyo/module-activity/slots/feedback';
 import {
@@ -149,7 +150,8 @@ export type EdgeHit = Traversed<NonNullable<Awaited<ReturnType<typeof openKnowle
 
 const whole: SourceAnchorV1 = { kind: 'whole' };
 const widenedBasis = new AsyncLocalStorage<ReadonlyMap<string, string>>();
-const isEndpointType = (type: string) => type === workspaceEntryType || type === assetType;
+const isEndpointType = (type: string) =>
+  type === workspaceEntryType || type === assetType || type === textbookPageType || type === misconceptionPatternType;
 const graphReadUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError;
 
 export const sourcePurpose = (access: SourceAccess) =>
@@ -170,8 +172,8 @@ const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
 const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
 const acceptsRoot = ({ type, value }: FactSnapshot, access: SourceAccess, ref?: SourceRefV1) =>
   (!access.rootType || type === access.rootType) && (!ref || type === ref.fact.type) &&
-  (type === assetType || type === intakeFactType || type === textbookPageType || workspaceShareableTypes.includes(type) ||
-    (type === claimType && isOwnWordsClaim(value)));
+  (type === assetType || type === intakeFactType || type === textbookPageType || type === misconceptionPatternType ||
+    workspaceShareableTypes.includes(type) || (type === claimType && isOwnWordsClaim(value)));
 
 async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: SourceAccess): Promise<boolean> {
   const original = await readPinned(reader, ref.fact);
@@ -581,7 +583,8 @@ export async function readKnowledgeSources(
     const type = source?.sourceRef.fact.type;
     const board = boardLink &&
       ((type === intakeFactType && kind === 'source') || (type === textbookPageType && kind === 'chapter'));
-    if (!source || (!board && (!isEndpointType(source.sourceRef.fact.type) || source.kind !== kind)))
+    const chapter = type === textbookPageType && kind === 'chapter';
+    if (!source || (!board && !chapter && (!isEndpointType(type ?? '') || source.kind !== kind)))
       throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
     return source;
   };

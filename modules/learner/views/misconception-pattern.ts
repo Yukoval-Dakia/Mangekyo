@@ -1,0 +1,165 @@
+import {
+  canonicalJsonString, factId, stableId, type FactId, type FactSnapshot, type ReadContext, type Revision,
+} from '@mangekyo/kernel';
+import { ulidPattern } from '@mangekyo/module-content/views/parse';
+import { arr, canonicalErrorStage, ERROR_STAGE_META, rec, str, type ErrorStage } from './mastery.ts';
+import { witness, type Witness } from './memory-evidence.ts';
+import { competitionSignature } from './model-competition-engine.ts';
+
+export const misconceptionPatternType = 'learner.misconceptionPattern';
+export const misconceptionEvidenceTypes = new Set([
+  'activity.workbookAttempt', 'activity.interactiveCheck', 'activity.workbookCorrection',
+  'learner.cognitiveRebuttal', 'companion.memoryAssertion', 'activity.studyTurn',
+]);
+
+export type MisconceptionPatternSource = Witness & { origin: string; itemId: string };
+export type MisconceptionPattern = {
+  conceptId: FactId;
+  patternKey: string;
+  errorStage?: ErrorStage;
+  sourceRefs: readonly MisconceptionPatternSource[];
+  mergedIntoId: FactId | null;
+  withdrawn: boolean;
+};
+
+const normalizeKey = (value: string) => competitionSignature(value) ?? 'unclassified';
+const patternId = (conceptId: FactId, key: string) => factId(stableId('misconception', conceptId, key));
+
+export const misconceptionPatternKey = (stage?: ErrorStage | null, tag?: string) =>
+  normalizeKey(tag ? `tag:${tag}` : stage ? `stage:${stage}` : 'unclassified');
+export const misconceptionPatternId = (conceptId: FactId, patternKey: string) =>
+  patternId(conceptId, normalizeKey(patternKey));
+
+function patternSource(input: unknown): MisconceptionPatternSource {
+  const row = rec(input);
+  const base = witness(row);
+  const origin = str(row.origin);
+  if (!misconceptionEvidenceTypes.has(origin)) throw new Error('错因模式来源类型无效。');
+  const itemId = str(row.itemId);
+  if (!itemId || itemId.length > 256) throw new Error('错因模式缺少题位来源。');
+  return { ...base, origin, itemId };
+}
+
+export function parseMisconceptionPattern(input: unknown): MisconceptionPattern {
+  const row = rec(input);
+  if (Object.keys(row).some(key => !['conceptId', 'patternKey', 'errorStage', 'sourceRefs', 'mergedIntoId', 'withdrawn'].includes(key))) {
+    throw new Error('错因模式字段无效。');
+  }
+  const conceptId = factId(str(row.conceptId));
+  if (!ulidPattern.test(conceptId)) throw new Error('错因模式概念无效。');
+  const rawKey = str(row.patternKey);
+  if (!rawKey || rawKey.length > 120) throw new Error('错因模式标识无效。');
+  const patternKey = normalizeKey(rawKey);
+  const errorStage = row.errorStage === undefined ? undefined : canonicalErrorStage(row.errorStage);
+  if (row.errorStage !== undefined && errorStage === null) throw new Error('错因阶段无效。');
+  const refs = arr(row.sourceRefs).map(patternSource);
+  if (!refs.length || refs.length > 128 || new Set(refs.map(ref => canonicalJsonString(ref))).size !== refs.length) {
+    throw new Error('错因模式需要去重的来源见证。');
+  }
+  const mergedIntoId = row.mergedIntoId === null || row.mergedIntoId === undefined ? null : factId(str(row.mergedIntoId));
+  if (mergedIntoId !== null && (!ulidPattern.test(mergedIntoId) || mergedIntoId === patternId(conceptId, patternKey))) {
+    throw new Error('错因合并目标无效。');
+  }
+  if (typeof row.withdrawn !== 'boolean') throw new Error('错因模式需要明确撤回状态。');
+  return {
+    conceptId, patternKey, ...(errorStage ? { errorStage } : {}), sourceRefs: refs,
+    mergedIntoId, withdrawn: row.withdrawn,
+  };
+}
+
+const sameJson = (left: unknown, right: unknown) => canonicalJsonString(left) === canonicalJsonString(right);
+const samePurposes = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && left.every(value => right.includes(value));
+
+function feedbackStage(attempt: Record<string, unknown>, conceptId: string, itemId?: string) {
+  const questions = arr(rec(attempt.paper).questions).map(rec);
+  const feedback = arr(attempt.feedback).map(rec);
+  const candidate = feedback.find(row => {
+    if (typeof row.questionId !== 'string') return false;
+    if (itemId !== undefined && row.questionId !== itemId) return false;
+    const question = questions.find(q => q.id === row.questionId);
+    return !question || arr(question.conceptIds).includes(conceptId);
+  });
+  return canonicalErrorStage(candidate?.errorStage) ?? null;
+}
+
+/** Derive a stable structured pattern key from the contribution's own evidence fields. */
+export function contributionPattern(
+  source: FactSnapshot, parent: FactSnapshot | undefined, contribution: { conceptId: FactId; itemId: string; origin: string },
+): { patternKey: string; errorStage?: ErrorStage } {
+  const d = rec(source.value);
+  let stage: ErrorStage | null = null;
+  if (source.type === 'activity.interactiveCheck') stage = canonicalErrorStage(d.errorStage);
+  else if (source.type === 'activity.workbookAttempt') stage = feedbackStage(d, contribution.conceptId, contribution.itemId);
+  else if (source.type === 'activity.workbookCorrection' || source.type === 'activity.studyTurn') {
+    stage = parent ? feedbackStage(rec(parent.value), contribution.conceptId, contribution.itemId) : null;
+  } else if (source.type === 'learner.cognitiveRebuttal') {
+    stage = parent ? feedbackStage(rec(parent.value), contribution.conceptId) : null;
+  }
+  const key = misconceptionPatternKey(stage);
+  return { patternKey: key, ...(stage ? { errorStage: stage } : {}) };
+}
+
+export function patternLabel(stage?: ErrorStage) {
+  return stage ? ERROR_STAGE_META[stage].shortLabel : undefined;
+}
+
+export async function resolveMisconceptionPattern(
+  read: Pick<ReadContext, 'fact'>, id: FactId,
+): Promise<{ id: FactId; snapshot: FactSnapshot; pattern: MisconceptionPattern; chain: readonly FactSnapshot[] } | undefined> {
+  const chain: FactSnapshot[] = [];
+  const seen = new Set<string>();
+  let current = factId(id);
+  for (let depth = 0; depth < 16; depth += 1) {
+    if (seen.has(current)) return;
+    seen.add(current);
+    let snapshot: FactSnapshot;
+    try { snapshot = await read.fact(current, { mode: 'following' }); } catch { return; }
+    if (snapshot.type !== misconceptionPatternType) return;
+    let pattern: MisconceptionPattern;
+    try { pattern = parseMisconceptionPattern(snapshot.value); } catch { return; }
+    chain.push(snapshot);
+    if (pattern.withdrawn) return;
+    if (pattern.mergedIntoId === null) return { id: current, snapshot, pattern, chain };
+    current = pattern.mergedIntoId;
+  }
+  return;
+}
+
+/** Validate a following witness against a pattern source; workbook attempts admit pure grant continuations. */
+export async function openPatternSource(
+  read: Pick<ReadContext, 'fact'>, entry: MisconceptionPatternSource,
+): Promise<FactSnapshot | undefined> {
+  let current: FactSnapshot;
+  try { current = await read.fact(factId(entry.id), { mode: 'following' }); } catch { return undefined; }
+  if (current.type !== entry.origin) return undefined;
+  if (current.ref.rev === entry.rev && current.accessEpoch === entry.accessEpoch) return current;
+  if (entry.origin !== 'activity.workbookAttempt' || current.ref.rev < entry.rev ||
+      BigInt(current.accessEpoch) - BigInt(entry.accessEpoch) !== BigInt(current.ref.rev - entry.rev)) return undefined;
+  let prior: FactSnapshot;
+  try { prior = await read.fact(factId(entry.id), { mode: 'pinned', rev: entry.rev as Revision }); } catch { return undefined; }
+  if (prior.type !== entry.origin) return undefined;
+  for (let rev: number = entry.rev; rev < current.ref.rev; rev += 1) {
+    const next = rev + 1 === current.ref.rev ? current : await read.fact(factId(entry.id), { mode: 'pinned', rev: (rev + 1) as Revision });
+    if (next.type !== current.type || !sameJson(prior.value, next.value) || samePurposes(prior.purpose, next.purpose)) return undefined;
+    prior = next;
+  }
+  return current;
+}
+
+/** Add pattern witnesses while keeping the first identity revision stable and deduplicated. */
+export function mergePatternSources(
+  pattern: MisconceptionPattern, additions: readonly MisconceptionPatternSource[],
+): { changed: boolean; pattern: MisconceptionPattern } {
+  const seen = new Set(pattern.sourceRefs.map(entry => canonicalJsonString(entry)));
+  const sources = [...pattern.sourceRefs];
+  let changed = false;
+  for (const entry of additions) {
+    const key = canonicalJsonString(entry);
+    if (seen.has(key) || sources.length >= 128) continue;
+    seen.add(key);
+    sources.push(entry);
+    changed = true;
+  }
+  return { changed, pattern: { ...pattern, sourceRefs: sources } };
+}

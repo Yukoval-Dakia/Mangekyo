@@ -52,6 +52,7 @@ import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/mo
 import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competition';
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import { syncMisconceptionStates } from '../core/misconception-state.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import {
   competitionPassReader, competitionQuestionKey, expandChallengeTimes, unspoiledVariantNeighbors, workbookCompetitionLoad,
@@ -903,11 +904,14 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
           if (!force && prev && await isHealthyCurrentSlot(tx, prev, conceptId) &&
               sameCompetitionBasis(prev, manifest, conceptId) &&
               sameCompetitionValue(prev.value, outcome.value) && await previousManifestValid(tx, prev)) return 'unchanged' as const;
-          await tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
-            kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: conceptId,
-            id: derivationId(stableId('model-competition', conceptId, tick)), deriver: modelCompetitionDeriver,
-            scope: { conceptId }, value: outcome.value, manifest,
-          }, propagation));
+          await tx.withLearnerWrite(async tick => {
+            await storeSettledValue(tx, tick, {
+              kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: conceptId,
+              id: derivationId(stableId('model-competition', conceptId, tick)), deriver: modelCompetitionDeriver,
+              scope: { conceptId }, value: outcome.value, manifest,
+            }, propagation);
+            await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [conceptId] });
+          });
           return 'published' as const;
         });
         if (result !== 'unchanged') derivedConcepts.push(conceptId);

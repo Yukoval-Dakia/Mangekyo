@@ -306,6 +306,13 @@ export const projectSource = (
       const content = source.text.slice(clampPair(source.text, anchor.start), end);
       return content.isWellFormed() ? { title: source.title, content } : undefined;
     }
+    if (fact.type === 'learner.misconceptionPattern') {
+      const data = optionalRecord(fact.value);
+      return {
+        kind: 'misconception', title: '错因模式',
+        content: typeof data?.patternKey === 'string' && data.patternKey ? data.patternKey : 'unclassified',
+      };
+    }
     if (fact.type === intakeFactType || (recipient === 'workspace' && fact.type === organizerNoteType)) {
       const s = sourceText(fact)!;
       return { title: s.title, content: s.text };
