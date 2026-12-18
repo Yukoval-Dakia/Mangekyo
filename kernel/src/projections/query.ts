@@ -9,6 +9,7 @@ import type { FactSnapshot } from '../declarations/types.ts';
 import type {
   BusQuery, BusReadResult, BusWitness, CatalogEntry, CatalogObservation, CatalogPart, CatalogRequest,
 } from '../pipeline-contracts.ts';
+import { loadRevisionEpochs } from './revision-epoch.ts';
 
 const identifier = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 const key = z.string().min(1).max(256);
@@ -128,7 +129,7 @@ export function catalogReader<T>(tx: ReadTransaction, actor: FactAccessActor & {
     }
     if (q.view === 'evidence' && !policy.qualify) return finish('unverified');
     const oldPart = q.view === 'parts' && q.rev !== undefined ? { id: q.objectId, rev: q.rev } : null;
-    const state = await queryOne<{ build: string; missing: boolean; stalePart: boolean }>(tx,
+    const state = await queryOne<{ build: string; missing: boolean; stalePart: boolean; missingEpoch: boolean }>(tx,
       `SELECT l.shadow_build AS build,EXISTS (SELECT FROM facts f LEFT JOIN object_head h
          ON (h.learner_id,h.build_id,h.object_id,h.current_rev,h.access_epoch)=(l.id,l.shadow_build,f.id,f.current_rev,f.access_epoch)
          WHERE f.learner_id=l.id AND f.type=ANY($2) AND f.retracted_rev IS NULL AND h.lifecycle IS DISTINCT FROM 'indexed'
@@ -139,13 +140,21 @@ export function catalogReader<T>(tx: ReadTransaction, actor: FactAccessActor & {
              AND f.purpose && ARRAY[$3,'all']::text[]
              AND r.kind='value' AND r.purpose && ARRAY[$3,'all']::text[]
              AND f.current_rev>$5::int
-             AND (r.revision_epoch IS NULL OR NOT EXISTS (SELECT FROM work w
+             AND NOT EXISTS (SELECT FROM work w
                WHERE w.learner_id=l.id AND w.family='projection'
                  AND w.spec->'catalog'->>'build'=l.shadow_build::text
-                 AND w.spec->'catalog'->>'floor'=l.projection_floor::text)))) AS "stalePart"
+                 AND w.spec->'catalog'->>'floor'=l.projection_floor::text))) AS "stalePart",
+         ($4::text IS NOT NULL AND EXISTS (SELECT FROM facts f JOIN fact_revs r
+             ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,$5::int)
+           WHERE f.learner_id=l.id AND f.id=$4 AND f.type=ANY($2) AND f.retracted_rev IS NULL
+             AND f.purpose && ARRAY[$3,'all']::text[]
+             AND r.kind='value' AND r.purpose && ARRAY[$3,'all']::text[]
+             AND f.current_rev>$5::int AND r.revision_epoch IS NULL)) AS "missingEpoch"
        FROM learners l WHERE l.id=$1`,
     [tx.learner, filter.types, actor.purpose, oldPart?.id ?? null, oldPart?.rev ?? null]);
     if (!state || state.missing) return finish('pending');
+    if (!state.stalePart && state.missingEpoch && oldPart &&
+        (await loadRevisionEpochs(tx, [oldPart.id])).get(oldPart.id)?.get(oldPart.rev) == null) state.stalePart = true;
     const held = new Set((await queryRows<{ id: string }>(tx,
       `SELECT r.data->>'target' AS id FROM facts f JOIN fact_revs r
         ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)

@@ -8,6 +8,7 @@ import { testDatabaseUrl } from '../test/learner-database.ts';
 import { createPgDb } from './db/pg.ts';
 import type { Db } from './db/types.ts';
 import { applyKernelSchema, kernelSchemaStatements } from './schema.ts';
+import { catalogEdges, catalogEvidence, catalogObjects, catalogParts, seedAndBackfillLegacyCatalog } from '../test/legacy-catalog-fixture.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
 const schemaSource = readFileSync(fileURLToPath(new URL('./schema.ts', import.meta.url)), 'utf8');
@@ -162,6 +163,23 @@ suite('kernel schema migrations', () => {
       WHERE learner_id='legacy' AND (input_key IN ('gone','retired') OR output_key IN ('gone','retired'))`)).rows)
       .toEqual([{ n: 0 }]);
     expect((await db.query(`SELECT count(*)::int AS n FROM kernel_schema_migrations`)).rows).toEqual([{ n: 26 }]);
+  });
+
+  it('reconstructs legacy catalog epochs and skips erased edges without hiding live hosts', async () => {
+    const { db, schema } = await scratchSchema(pool, 'schema_v24_catalog');
+    schemas.push(schema);
+    const { ids, coverage } = await seedAndBackfillLegacyCatalog(db);
+    expect(coverage?.filter(row => ['activity.workbookAttempt', 'activity.workbookPaper'].includes(row.type))).toEqual([{ type: 'activity.workbookAttempt', total: 2, gaps: 0 }, { type: 'activity.workbookPaper', total: 2, gaps: 0 }]);
+    expect(await catalogObjects(db, ids.legacy, 'content.textbookPage')).toMatchObject({ items: [], catalog: { coverage: 'pending' } });
+    expect(await catalogObjects(db, ids.legacy, 'activity.workbookAttempt')).toMatchObject({ items: [{}, {}], catalog: { coverage: 'complete' } });
+    expect((await catalogEvidence(db, ids.legacy, 'activity.workbookAttempt', ids.live)).catalog).toMatchObject({ coverage: 'complete', entries: expect.arrayContaining([expect.objectContaining({ event: expect.objectContaining({ itemId: 'q2', conceptId: ids.live }) })]) });
+    expect((await catalogEdges(db, ids.legacy, 'activity.workbookPaper', ids.paperErased)).catalog?.entries.map(entry => entry.edge?.to.id)).toEqual([ids.live]);
+    expect((await catalogParts(db, ids.legacy, 'content.asset', ids.edited, 1)).catalog?.entries.map(entry => entry.part?.id)).toEqual(['old']);
+    expect((await catalogParts(db, ids.legacy, 'content.asset', ids.restricted, 1)).catalog).toMatchObject({ coverage: 'complete', entries: [] });
+    expect((await catalogParts(db, ids.legacy, 'content.asset', ids.ambiguous, 1)).catalog?.coverage).toBe('pending');
+    expect(await catalogObjects(db, ids.legacy, 'content.knowledgeEdge')).toMatchObject({ items: [], catalog: { coverage: 'pending' } });
+    expect((await db.query(`SELECT object_rev,access_epoch::text FROM object_part WHERE learner_id=$1 AND object_id=$2 ORDER BY object_rev`, [ids.legacy, ids.restricted])).rows).toEqual([{ object_rev: 1, access_epoch: '0' }, { object_rev: 2, access_epoch: '1' }, { object_rev: 3, access_epoch: '2' }]);
+    for (const table of ['object_edge', 'evidence_event']) expect(JSON.stringify((await db.query(`SELECT * FROM ${table} WHERE learner_id=$1`, [ids.legacy])).rows)).not.toContain(ids.erased);
   });
 
   it('upgrades a pre-migration v1 database to the exact schema of a fresh database', async () => {
