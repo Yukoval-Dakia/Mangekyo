@@ -231,8 +231,11 @@ export async function collectMisconceptionState(
   for (const sourcePattern of patterns) {
     for (const entry of sourcePattern.pattern.sourceRefs) await addEvidence(sourcePattern.pattern, entry);
   }
+  const patternIds = patterns.map(entry => entry.id);
   const pointerRefs = await listReadableFactRefs(read, ['learner.misconception'], 512, {
-    conceptId: target.conceptId, patternIds: patterns.map(entry => entry.id),
+    conceptId: target.conceptId,
+    patternIds,
+    includeMissingPatternId: patternIds.includes(misconceptionPatternId(target.conceptId, 'unclassified')),
   });
   for (const ref of pointerRefs) {
     let fact: FactSnapshot;

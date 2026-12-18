@@ -93,6 +93,7 @@ export type ReadableFactRef = {
 export type ReadableFactFilter = {
   readonly conceptId?: FactId;
   readonly patternIds?: readonly FactId[];
+  readonly includeMissingPatternId?: boolean;
 };
 const MAX_FACT_INDEX_LIMIT = 1024;
 function requireFactIndexLimit(limit: number): number {
@@ -125,7 +126,11 @@ export function bindFactIndex<T extends object>(
         clauses.push({ field: 'conceptId', op: 'eq', value: filter.conceptId });
       }
       if (filter?.patternIds !== undefined) {
-        clauses.push({ field: 'patternId', op: 'inOrMissing', values: filter.patternIds });
+        clauses.push({
+          field: 'patternId',
+          op: filter.includeMissingPatternId ? 'inOrMissing' : 'in',
+          values: filter.patternIds,
+        });
       }
       const rows = await listLiveFactRows(tx, {
         types, purpose, order: 'changed_desc', limit: checkedLimit,

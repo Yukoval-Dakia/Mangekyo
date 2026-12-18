@@ -985,6 +985,13 @@ studioPgTest('MAN-644 R4 指针检索按概念与模式族隔离', async db => {
     conceptId: c2,
     patternId: misconceptionPatternId(c2, 'unclassified'),
   }, ['storage']);
+  const legacy = id('r4-legacy-pointer');
+  await f.seed(legacy, misconceptionType, {
+    source: { id: checkId, rev: 1, accessEpoch: '0' },
+    origin: 'activity.interactiveCheck',
+    itemId: checkId,
+    conceptId: f.concept,
+  }, ['storage']);
   await f.host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [f.concept] });
   }));
@@ -992,6 +999,7 @@ studioPgTest('MAN-644 R4 指针检索按概念与模式族隔离', async db => {
   expect(state).toBeDefined();
   const manifest = state?.manifest as { inputs?: { kind: string; id?: string }[] };
   expect(manifest.inputs?.some(input => input.id === m2)).toBe(false);
+  expect(manifest.inputs?.some(input => input.id === legacy)).toBe(false);
   const slotRef = {
     learner: studioLearner, type: misconceptionStateType, key: patternId,
   };

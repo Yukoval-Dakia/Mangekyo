@@ -29,6 +29,7 @@ export type LiveFactRow = Readonly<{
 }>;
 export type JsonFilterClause =
   | { readonly field: string; readonly op: 'eq'; readonly value: string }
+  | { readonly field: string; readonly op: 'in'; readonly values: readonly string[] }
   | { readonly field: string; readonly op: 'inOrMissing'; readonly values: readonly string[] };
 export type LiveFactRowsQuery = Pick<FactIdsQuery, 'purpose' | 'jsonField' | 'order' | 'limit'> & Readonly<{
   types?: readonly string[]; ids?: readonly string[]; purposes?: readonly string[];
@@ -120,6 +121,9 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
     const field = `r.data->>$${b.params.push(clause.field)}`;
     if (clause.op === 'eq') {
       b.where.push(`${field}=$${b.params.push(clause.value)}`);
+    } else if (clause.op === 'in') {
+      b.where.push(clause.values.length
+        ? `${field}=ANY($${b.params.push([...clause.values])}::text[])` : 'FALSE');
     } else if (!clause.values.length) {
       b.where.push(`${field} IS NULL`);
     } else {
