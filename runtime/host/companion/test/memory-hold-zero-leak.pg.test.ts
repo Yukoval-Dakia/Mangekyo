@@ -7,132 +7,41 @@ import { workspaceInput } from '../workspace-agent.ts';
 import { openTurnMemory } from '../memory-management.ts';
 import { adaptWorkspaceResult } from '@mangekyo/teaching/learning-tools';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
-import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { createLearnerContextAssembler, previewLearnerContext } from '../../knowledge/learner-context.ts';
-import { recallLearnerMemory, type MemoryIntent, type RegionPage } from '../../knowledge/learner-context.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { recallLearnerMemory, type RegionPage } from '../../knowledge/learner-context.ts';
+import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import {
+  createMemoryHoldScenario,
+  seedMan628ChannelFixtures,
+} from './fixtures/memory-hold-scenario.ts';
 
 type Bundle = {
   data: Record<string, unknown[]>;
   omitted: { region: string; reason: string; cause?: string; count?: number; expand?: RegionPage }[];
 };
 
-type GatewayExtra = { expand?: RegionPage; beliefTools?: boolean };
-
 studioPgTest('memory gateway memoryHold zero-leak covers management, history, planning, and tutoring expand on PG18', async db => {
-  const modules = await loadStudioTestModules('activity', 'companion', 'content', 'learner', 'plan');
-  const { send } = studioTestCommands(db, modules, 'mh', 'teaching');
-  const id = (key: string) => factId(stableId('memory-hold-zero-leak', key));
-
-  const paperId = id('paper'), attemptId = id('attempt');
-  await send('activity.saveWorkbookPaper', 'paper', {
-    id: paperId,
-    data: {
-      title: '零泄漏小测', materialId: null, savedAt: '2026-12-11T00:00:00.000Z',
-      questions: [{ id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: null }],
-    },
-  }, 'storage');
-  await send('activity.setWorkspaceTeaching', 'paper-use', { id: paperId, expectedRev: 1, enabled: true }, 'storage');
-  await send('activity.submitWorkbookAttempt', 'attempt', {
-    id: attemptId,
-    data: { paperId, requestId: 'mh-attempt-1', submittedAt: '2026-12-11T00:01:00.000Z', answers: { q1: '2' } },
-  }, 'storage');
-  await send('activity.setWorkspaceTeaching', 'attempt-use', { id: attemptId, expectedRev: 1, enabled: true }, 'storage');
-
-  const turnId = id('turn');
-  const expires = new Date(Date.now() + 86_400_000).toISOString();
-  const heldHypothesis = '被冻结的假设文本不应泄漏';
-  const openHypothesis = '可回忆的假设文本可以出现';
-  const heldMemory = '被冻结的旧记忆断言不应泄漏';
-  const openMemory = '可回忆的旧记忆断言可以出现';
-  const heldLearnerPref = '被冻结的偏好声明不应泄漏';
-  const openLearnerPref = '可回忆的偏好声明可以出现';
-  const heldPrefClaim = '被冻结的偏好规则不应泄漏';
-  const openPrefClaim = '可回忆的偏好规则可以出现';
-  const heldClaim = '被冻结的主权断言不应泄漏';
-  const openClaim = '可回忆的主权断言可以出现';
-  const turnAnswer = [heldPrefClaim, openPrefClaim, heldClaim, openClaim].join('；');
-  const heldIds = {
-    hypothesis: id('hypothesis-held'), memory: id('memory-held'), learnerPref: id('learner-pref-held'),
-    prefClaim: id('pref-claim-held'), claim: id('claim-held'),
-  };
-
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    const seed = seedStudioFact.bind(null, tx, tick);
-    await seed(turnId, 'activity.studyTurn', {
-      sessionId: turnId, caseId: 'companion', parentId: null, answer: turnAnswer, memoryVersion: 1,
-      workspaceRevision: 'w1', allowBackgroundUnderstanding: true, model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
-    }, ['storage', 'teaching', 'background-research']);
-    const turnEvidence = (text: string) => ({
-      id: turnId, rev: 1, accessEpoch: '0', start: turnAnswer.indexOf(text), excerpt: text,
-    });
-    const directive = (held: boolean, key: string, category: 'preference' | 'claim', text: string) =>
-      seed(id(key), 'companion.claim', structuredClaim({
-        action: 'remember', category, origin: 'turn', authority: 'directive', text, sticky: text === openClaim,
-        scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnEvidence(text)],
-      }), ['storage', 'teaching']);
-    await directive(false, 'pref-claim-open', 'preference', openPrefClaim);
-    await directive(true, 'pref-claim-held', 'preference', heldPrefClaim);
-    await directive(false, 'claim-open', 'claim', openClaim);
-    await directive(true, 'claim-held', 'claim', heldClaim);
-    await seed(id('learner-pref-open'), 'learner.preference',
-      { text: openLearnerPref, tags: [], scope: {} }, ['storage', 'teaching']);
-    await seed(heldIds.learnerPref, 'learner.preference',
-      { text: heldLearnerPref, tags: [], scope: {} }, ['storage', 'teaching']);
-
-    const attemptEvidence = { id: attemptId, rev: 2, accessEpoch: '1', itemId: 'q1', direction: 'support' as const };
-    const assertion = (key: string, text: string) => seed(id(key), 'companion.memoryAssertion', {
-      text, scope: { subject: '物理', validUntil: expires }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
-    }, ['storage', 'teaching']);
-    await assertion('memory-open', openMemory);
-    await seed(id('malformed'), 'companion.memoryAssertion', {
-      text: '缺少范围的旧断言', links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
-    }, ['storage', 'teaching']);
-    await seed(heldIds.memory, 'companion.memoryAssertion', {
-      text: heldMemory, scope: { subject: '物理' }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
-    }, ['storage', 'teaching']);
-
-    const hypothesis = (key: string, text: string) => seed(id(key), 'companion.memoryAssertion', {
-      version: 2, kind: 'observation', text, scope: { kind: 'general' }, ttl: null, sticky: false,
-      undo_token: id(`${key}-undo`),
-      evidence_refs: [{ id: attemptId, rev: 2, accessEpoch: '1', anchor: 'q1', excerpt: '2', direction: 'support' }],
-      belief: { turn: turnId, supersedes: null, forgotten: false },
-    }, ['storage', 'teaching']);
-    await hypothesis('hypothesis-open', openHypothesis);
-    await seed(id('state-open'), 'companion.memoryAssertion', {
-      version: 2, kind: 'state', text: '只在今天生效的临时状态', scope: { kind: 'general' }, ttl: expires, sticky: false,
-      undo_token: id('state-undo'),
-      evidence_refs: [{ id: turnId, rev: 1, accessEpoch: '0', anchor: 'message', excerpt: openClaim, direction: 'support' }],
-    }, ['storage', 'teaching']);
-    await seed(id('string-version'), 'companion.memoryAssertion', {
-      version: '2', kind: 'state', text: '字符串版本', scope: { kind: 'general' }, ttl: expires,
-    }, ['storage', 'teaching']);
-    await hypothesis('hypothesis-held', heldHypothesis);
-
-    for (const [key, target] of Object.entries(heldIds))
-      await seed(id(`hold-${key}`), memoryHoldType, { target, held: true }, ['storage']);
-  }));
+  const {
+    id, send, attemptId, turnId, expires, gateway,
+    heldHypothesis, openHypothesis, heldMemory, openMemory,
+    heldLearnerPref, openLearnerPref, heldPrefClaim, openPrefClaim, heldClaim, openClaim,
+  } = await createMemoryHoldScenario(db);
 
   await db.snapshot({ learner: studioLearner }, async tx => {
     const result = await listScopedUnderstandingIds(tx, 'companion.memoryAssertion', null);
     expect(result.rows).toEqual([{ id: id('state-open') }]);
   });
 
-  let sequence = 0;
-  const gateway = (intent: MemoryIntent, extra: GatewayExtra = {}) => recallLearnerMemory({
-    db, owner: { kind: 'session', id: stableId('mh-session', `${intent}:${sequence++}`), step: 'memory' },
-    scope: { preference: { subject: '物理' }, links: [], attempt: { id: attemptId, itemId: 'q1' } },
-    intent, maxBytes: 8192, maySend: () => true, authorize: async () => {}, ...extra,
-  });
   const bundleOf = (packet: Awaited<ReturnType<typeof recallLearnerMemory>>) => {
     expect(packet).toBeDefined();
     return packet!.bundle as Bundle;
   };
-  const heldOmission = (bundle: Bundle) => expect(bundle.omitted).toContainEqual(expect.objectContaining({ cause: 'held' }));
-  const regionText = (bundle: Bundle, region: string) => JSON.stringify(bundle.data[region] ?? []);
+  const heldOmission = (bundle: Bundle) =>
+    expect(bundle.omitted).toContainEqual(expect.objectContaining({ cause: 'held' }));
+  const regionText = (bundle: Bundle, region: string) =>
+    JSON.stringify(bundle.data[region] ?? []);
   const noHeldText = (bundle: Bundle, ...texts: string[]) => {
     const all = JSON.stringify(bundle.data);
     for (const text of texts) expect(all).not.toContain(text);
@@ -238,6 +147,77 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   expect(remaining).not.toContain(openMemory);
   expect(remaining).toContain(openClaim);
   expect(before.witnesses).toContainEqual(expect.objectContaining({ id: attemptId, rev: 2, epoch: '1' }));
+  const { ids, text } = await seedMan628ChannelFixtures(db);
+  const planCh = bundleOf(await gateway('planning', { toolRead: true, maxBytes: 16384 }));
+  const execCh = bundleOf(await gateway('execution', { toolRead: true, maxBytes: 16384 }));
+  const histCh = bundleOf(await gateway('history', { toolRead: true, maxBytes: 16384 }));
+  expect([
+    regionText(planCh, 'todo').includes(text.activeTask),
+    regionText(planCh, 'inventory').includes(text.note),
+    regionText(execCh, 'todo').includes(text.activeTask),
+    regionText(execCh, 'chronicle').includes(text.note),
+    regionText(execCh, 'verified_playbooks').includes(text.validPlay),
+    regionText(histCh, 'chronicle').includes(text.note),
+  ]).toEqual(Array(6).fill(true));
+  const all = JSON.stringify([
+    planCh.data.todo,
+    planCh.data.inventory,
+    planCh.data.verified_playbooks,
+    execCh.data.todo,
+    execCh.data.chronicle,
+    execCh.data.verified_playbooks,
+    execCh.data.inventory,
+  ]);
+  for (const banned of [
+    text.privateTask,
+    text.privateNote,
+    text.pastTask,
+    text.heldTask,
+    text.expiredPlay,
+    text.legacyPlay,
+    text.candidatePlay,
+    text.restrictedPlay,
+  ]) expect(all).not.toContain(banned);
+  const planningPacket = await gateway('planning', { toolRead: true, maxBytes: 16384 });
+  const executionPacket = await gateway('execution', { toolRead: true, maxBytes: 16384 });
+  expect([
+    Object.hasOwn(planCh.data, 'verified_playbooks'),
+    Object.hasOwn(execCh.data, 'inventory'),
+    planningPacket!.receipt.sent.map(witness => witness.id).includes(ids.task),
+    planningPacket!.receipt.sent.map(witness => witness.id).includes(ids.note),
+    executionPacket!.receipt.sent.map(witness => witness.id).includes(ids.play),
+  ]).toEqual([false, false, true, true, true]);
+  const reflectionCh = bundleOf(await gateway('reflection', { toolRead: true, maxBytes: 16384 }));
+  expect([
+    regionText(reflectionCh, 'verified_playbooks').includes(text.validPlay),
+    regionText(reflectionCh, 'verified_playbooks').includes(text.restrictedPlay),
+    regionText(execCh, 'verified_playbooks').includes(text.restrictedPlay),
+  ]).toEqual([true, false, false]);
+  const tight = bundleOf(await gateway('planning', { maxBytes: 1024, toolRead: true }));
+  const page = tight.omitted.find(item => item.region === 'todo' && item.reason === 'budget')?.expand;
+  expect(page).toBeDefined();
+  const expanded = bundleOf(
+    await gateway('planning', { maxBytes: 1024, expand: page!, toolRead: true }),
+  );
+  expect(regionText(expanded, 'todo')).toContain(text.bulkPrefix);
+  await mutateFactAccess(
+    db,
+    [ids.task, ids.note, ids.play, ...ids.bulk],
+    { purpose: ['storage'], bumpEpoch: true },
+  );
+  const revokedCh = [
+    await gateway('planning', { toolRead: true }),
+    await gateway('execution', { toolRead: true }),
+  ];
+  const revokedText = JSON.stringify(revokedCh);
+  expect(revokedText).not.toMatch(/MAN628活待办|MAN628获准笔记|MAN628有效教法/);
+  expect(revokedText).not.toContain(ids.task);
+  for (const packet of revokedCh) {
+    const bundle = packet!.bundle as Bundle;
+    expect(Object.hasOwn(bundle.data, 'todo')).toBe(false);
+    expect(Object.hasOwn(bundle.data, 'inventory')).toBe(false);
+    expect(Object.hasOwn(bundle.data, 'verified_playbooks')).toBe(false);
+  }
 });
 
 

@@ -12,6 +12,7 @@ import {
 } from '@mangekyo/module-activity/views/validation';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
+import { planRuleActiveOn, planRuleRecallText } from '@mangekyo/module-plan/views/rules';
 import {
   selectSurfaceContext, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
@@ -90,20 +91,19 @@ function isExpired(data: Record<string, unknown>, nowMs: number): boolean {
   return typeof until === 'string' && Date.parse(until) <= nowMs;
 }
 
-function activeBlock(type: string, data: Record<string, unknown>, nowMs: number, checkPlanDates: boolean): ContextBlockId | null {
+const localDayAt = (nowMs: number, timeZone: string) =>
+  new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(nowMs);
+
+function activeBlock(
+  type: string, data: Record<string, unknown>, nowMs: number, checkPlanDates: boolean, timeZone = 'UTC',
+): ContextBlockId | null {
   if (isExpired(data, nowMs)) return null;
   if (type === 'companion.carePause') return data.active === false || data.resumedAt ? null : 'B0';
   if (type === 'companion.claim') return claimBlock(data);
   if (type === 'companion.memoryAssertion' && data.kind === 'misconception') return null;
   if (type === 'companion.memoryAssertion')
     return asRec(data.belief).forgotten === true || data.cognitive_state === 'resolved' ? null : 'B7';
-  if (checkPlanDates && type === 'plan.rule') {
-    if (data.kind === 'exam' && typeof data.date === 'string') {
-      const ms = Date.parse(`${data.date}T23:59:59.999Z`);
-      if (ms < nowMs || ms - nowMs > 14 * DAY_MS) return null;
-    }
-    if (data.kind === 'session' && typeof data.expiresAt === 'string' && Date.parse(data.expiresAt) <= nowMs) return null;
-  }
+  if (checkPlanDates && type === 'plan.rule' && !planRuleActiveOn(data, localDayAt(nowMs, timeZone), nowMs)) return null;
   return STATIC_BLOCKS[type] ?? null;
 }
 
@@ -165,7 +165,7 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
       return mk('learner_declared', title && deadline ? `${title}（截止 ${deadline}）` : title, '学习目标', 20);
     }
     case 'plan.rule':
-      return mk('learner_declared', firstText(d.text, d.rule, d.title, d.summary), '计划规则', 22);
+      return mk('learner_declared', firstText(planRuleRecallText(d), d.text, d.rule, d.title, d.summary), '计划规则', 22);
     case 'content.disciplineContext':
       const rubric = [firstText(d.title, d.subject, d.name), firstText(d.examSpec, d.rubric, d.summary, d.body)];
       return mk('learner_declared', rubric.filter(Boolean).join('：'), '考纲与评分规则', 19, { isLocalRubricOverlay: true });
@@ -477,7 +477,7 @@ export function createLearnerContextAssembler(
           return !heldFactIds.has(row.id) && purposeAllows(row.purpose, 'teaching') && (
             (row.type === 'plan.rule' && d.kind === 'exam') ||
             (['plan.goal', 'activity.studyGoal'].includes(row.type) && (!d.status || d.status === 'active'))
-          ) && activeBlock(row.type, d, nowMs, true) && permitsCompanionRecall(row.type, d, row.purpose);
+          ) && activeBlock(row.type, d, nowMs, true, input.timeZone) && permitsCompanionRecall(row.type, d, row.purpose);
         });
         const allowed = await Promise.all(plans.map(async row => {
           const fact = toSnapshot(tx, row);
@@ -571,7 +571,7 @@ export function createLearnerContextAssembler(
       const guards = rankedRows.filter(r => ['companion.carePause', 'companion.persona'].includes(r.type) ||
         (r.type === 'companion.claim' && claimBlock(asRec(r.data)) === 'B0'));
       for (const row of new Set([...guards, ...rankedRows.slice(0, 160)])) {
-        const blockId = activeBlock(row.type, asRec(row.data), nowMs, true);
+        const blockId = activeBlock(row.type, asRec(row.data), nowMs, true, input.timeZone);
         if (blockId) await includeFact(row, blockId);
       }
       const selected = pickPlaybookRecall(playbooks);

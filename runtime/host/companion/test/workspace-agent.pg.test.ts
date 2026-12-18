@@ -12,6 +12,7 @@ import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { openMan628WorkspaceHarness } from './fixtures/man628-workspace.ts';
 
 studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
   const { host, workbook, firstAnswer, basisAnswer, submit, now } = await fixture(db);
@@ -341,4 +342,135 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
   expect(found.namedPages).toEqual([expect.objectContaining({ id: pageId, title, rev: 1 })]);
   const opened = JSON.parse(await tools.execute('open_learning', found.namedPages[0].open, 2));
   expect(opened).toMatchObject({ ok: true, items: [expect.objectContaining({ id: pageId, title })] });
+});
+
+studioPgTest('MAN-628 计划规则与段落批注默认私有，显式授权后可跨回合读回并封堵单侧无权、删改与时效', async db => {
+  const h = await openMan628WorkspaceHarness(db);
+  const { schoolId, stormId, exam, budget, rest } = await h.seedPlanRules('2026-12-18');
+  const listed = (await h.listRules()).find(item => item.id === schoolId);
+  expect((await h.search({ query: '数学卷', kind: 'rule' })).results).toEqual([]);
+  expect(listed).toMatchObject({
+    title: '校内作业：数学卷',
+    teaching: false,
+    category: 'rule',
+  });
+  for (const id of [schoolId, stormId, exam, budget, rest]) {
+    expect((await h.listRules()).find(item => item.id === id)?.teaching).toBe(false);
+    expect(await h.setTeaching(id, 1, true)).toMatchObject({
+      id,
+      rev: 2,
+      teaching: true,
+      changed: true,
+    });
+  }
+
+  expect((await h.search({ query: '数学卷', kind: 'rule' })).results).toMatchObject([
+    { id: schoolId, kind: 'rule' },
+  ]);
+  const opened = await h.open(schoolId);
+  expect(opened.items[0]).toMatchObject({
+    id: schoolId,
+    rev: 2,
+    sourceRef: { fact: { id: schoolId, rev: 2, type: 'plan.rule' } },
+  });
+  expect(opened.items[0].content).toContain('30 分钟');
+  expect(opened.items[0].content).toContain('2026-12-18');
+  expect(h.tracked.has(schoolId)).toBe(true);
+
+  const contents = await h.openContents([stormId, exam, budget, rest]);
+  expect(contents[stormId].items[0].content).toContain('今天作业太多');
+  expect(contents[stormId].items[0].content).toContain('生效区间');
+  expect(contents[exam].items[0].content).toContain('2027-02-01');
+  expect(contents[budget].items[0].content).toContain('90 分钟');
+  expect(contents[rest].items[0].content).toContain('周日');
+
+  expect(await h.rendered('America/Los_Angeles')).toContain('校内作业：数学卷');
+  expect(await h.rendered('Asia/Shanghai')).not.toContain('校内作业：数学卷');
+  expect(await h.rendered('UTC')).not.toContain('远期期末');
+  expect(await h.rendered('UTC')).toContain('今天作业太多');
+
+  await h.rescheduleExam(exam, 'exam-past', 2, '2026-12-17');
+  expect((await h.open(exam)).items[0].rev).toBe(3);
+  expect(await h.rendered('UTC')).not.toContain('改期考试');
+  await h.rescheduleExam(exam, 'exam-near', 3, '2026-12-20');
+  expect(await h.rendered('UTC')).toContain('改期考试');
+
+  expect(await h.setTeaching(schoolId, 2, false)).toMatchObject({
+    rev: 3,
+    teaching: false,
+    changed: true,
+  });
+  expect((await h.search({ query: '数学卷', kind: 'rule' })).results).toEqual([]);
+  expect(await h.canOpen(schoolId)).toBe(false);
+
+  const source = await h.seedPage('m628-ann-source', '关键句。');
+  const ann = await h.annotate('m628-ann-1', source, h.refFor(source), '关键批注');
+  expect(await h.hits('关键批注')).toEqual([]);
+  expect(await h.canOpen(ann)).toBe(false);
+  expect(await h.setTeaching(ann, 1, true)).toMatchObject({ rev: 2, teaching: true });
+  expect(await h.hits('关键批注')).toContain(ann);
+  const noteOpened = await h.open(ann);
+  expect(noteOpened).toMatchObject({ items: [{ id: ann, links: [source] }] });
+  const noteContent = noteOpened.items[0].content as string;
+  expect(noteContent).toContain('关键句');
+  expect(noteContent).toContain('关键批注');
+  expect(noteContent).not.toContain('第二段');
+  expect((await h.open(source)).items[0].content).toContain('第二段');
+  expect(await h.setTeaching(ann, 2, false)).toMatchObject({ rev: 3, teaching: false });
+  expect([await h.hits('关键批注'), await h.canOpen(ann)]).toEqual([[], false]);
+  expect(await h.setTeaching(ann, 3, true)).toMatchObject({ rev: 4, teaching: true });
+  expect(await h.canOpen(ann)).toBe(true);
+  await h.restrictToStorage(source);
+  expect([await h.hits('关键批注'), await h.canOpen(ann)]).toEqual([[], false]);
+
+  const source2 = await h.seedPage('m628-ann-source-2', '旧版段落');
+  const ann2 = await h.annotate('m628-ann-2', source2, h.refFor(source2), '版本批注');
+  await h.setTeaching(ann2, 1, true);
+  expect(await h.canOpen(ann2)).toBe(true);
+  await h.revisePage(source2, '新版段落');
+  expect([await h.hits('版本批注'), await h.canOpen(ann2)]).toEqual([[], false]);
+  const ann3 = await h.annotate('m628-ann-3', source2, h.refFor(source2, 2), '新段批注');
+  await h.setTeaching(ann3, 1, true);
+  expect(await h.canOpen(ann3)).toBe(true);
+  await h.deleteAnnotation('m628-ann-del', source2, h.refFor(source2, 2), ann3);
+  expect([await h.hits('新段批注'), await h.canOpen(ann3)]).toEqual([[], false]);
+
+  const heldAnn = await h.annotate('m628-ann-held', source2, h.refFor(source2, 2), '暂缓批注');
+  await h.setTeaching(heldAnn, 1, true);
+  await h.holdFact(heldAnn);
+  expect([await h.hits('暂缓批注'), await h.canOpen(heldAnn)]).toEqual([[], false]);
+  expect((await h.open(source2)).items[0].content).toContain('新版段落');
+
+  const ext = await h.seedExternalAnnotation();
+  const { tools: extTools, wrong: wrongTools } = h.makeExternalTools();
+  const extOpen = await h.openOn(extTools, ext.annotationId);
+  const extText = JSON.stringify(extOpen);
+  expect(extOpen.ok).toBe(true);
+  expect(extText).toContain('关键外段');
+  expect(extText).toContain('外部批注');
+  expect(extText).not.toContain('外部第二段');
+  expect(extText).toContain(ext.ingestId);
+  expect((await h.openOn(wrongTools, ext.annotationId)).ok).toBe(false);
+  ext.setOutcome('unconfirmed');
+  const extUnconfirmed = await h.openOn(extTools, ext.annotationId);
+  expect(extUnconfirmed.ok).toBe(false);
+  expect(JSON.stringify(extUnconfirmed)).not.toContain('关键外段');
+
+  for (const item of await h.seedUnverifiableAnnotations()) {
+    expect(await h.hits(item.note)).toEqual([]);
+    expect(await h.canOpen(item.id)).toBe(false);
+    const result = await h.openOn(h.makeTools('m628-unverified-read'), item.id);
+    expect(JSON.stringify(result)).not.toContain(item.secret);
+    expect(JSON.stringify(result)).not.toContain(item.note);
+  }
+});
+
+studioPgTest('MAN-628 carePause 阻断 planning 与 execution 个人读取且零泄漏', async db => {
+  const h = await openMan628WorkspaceHarness(db);
+  expect(await h.pauseCare()).toBe(true);
+  const probe = h.pausedRecallProbe();
+  const results = await probe.readMany(['planning', 'execution']);
+  expect(probe.stats()).toEqual({ admitted: 2, readCalls: 0 });
+  expect(results.map(result => result.ok)).toEqual([false, false]);
+  expect(JSON.stringify(results)).not.toContain(probe.secret);
 });
