@@ -1,6 +1,7 @@
 import { expect, vi } from 'vitest';
 import { commandId, eraseOriginal, factId, readSlotDerivations, type Revision } from '@mangekyo/kernel/host-api';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
+import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { workbookAttemptType, workbookGradingVersion, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -87,6 +88,31 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   expect(await slotEvents()).toBe(320);
   expect(await clock()).toBe(noChangeClock);
 
+  const questionAsset = factId(stableId('man659-question-asset', '0'));
+  const conceptEdge = factId(stableId('man659-concept-edge', '0'));
+  const questionHold = factId(stableId('man659-question-hold', '0'));
+  const holdPaper = factId(stableId('man659-hold-paper', '0'));
+  const questionTarget = concepts[250]!;
+  const paperConcept = concepts[251]!;
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, questionAsset, assetType, {
+      kind: 'question', title: '模型竞争题', promptBlockId: 'p',
+      blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '题面' } }],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, conceptEdge, knowledgeEdgeType, {
+      kind: 'targets_concept', scope: 'man659',
+      sourceUses: [{ id: questionAsset, rev: 1, accessEpoch: '0' }, { id: questionTarget, rev: 1, accessEpoch: '0' }],
+      from: { kind: 'question', sourceUse: { id: questionAsset, rev: 1, accessEpoch: '0' } },
+      to: { kind: 'concept', sourceUse: { id: questionTarget, rev: 1, accessEpoch: '0' } },
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, holdPaper, workbookPaperType, attemptData(84, [paperConcept]).paper, ['storage']);
+    await seedStudioFact(tx, tick, questionHold, memoryHoldType, { target: questionAsset, held: true }, ['storage']);
+  }));
+  scheduler.notifyFactsChanged([change(memoryHoldType, 'create', questionHold)]);
+  const holdDerived = await scheduler.runNow();
+  expect(new Set(holdDerived)).toEqual(new Set(concepts));
+  expect(holdDerived).toEqual(expect.arrayContaining([questionTarget, paperConcept, concepts[10]!]));
+
   const submit = async (index: number, changedConcepts: readonly string[]) => {
     const id = factId(stableId('man659-new-attempt', String(index)));
     const before = { derived: await derivedCount(), superseded: await supersededCount(), events: await slotEvents() };
@@ -166,6 +192,32 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
     scheduler.notifyFactsChanged([change(helpExposureType, 'create', helpId)]);
   });
 
+  const presentationId = factId(stableId('man659-presentation', '0'));
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, presentationId, workbookPresentationType, {
+      paper: { id: helpPaper, rev: 1 }, items: ['q1'], kind: 'question', phase: 'permit',
+    }, ['storage'])));
+  await mutateFactAccess(db, presentationId, { retract: true });
+  const presentationSnapshots = vi.spyOn(db, 'snapshot');
+  expect(scheduler.notifyFactsChanged([change(workbookPresentationType, 'retract', presentationId)])).toBe(true);
+  expect(await scheduler.runNow()).toEqual([]);
+  expect(presentationSnapshots.mock.calls.length).toBeLessThan(50);
+  presentationSnapshots.mockRestore();
+
+  const helpShiftId = factId(stableId('man659-help-shift', '0'));
+  const shiftConcepts = [concepts[316]!, concepts[308]!];
+  await assertRecomputed(shiftConcepts, async () => {
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      for (const [position, concept] of shiftConcepts.entries())
+        await seedStudioFact(tx, tick, paperId(84 + position), workbookPaperType, attemptData(84 + position, [concept]).paper, ['storage']);
+      await seedStudioRevisions(tx, tick, helpShiftId, helpExposureType, [
+        { mount: { activityId: paperId(84), item: { itemId: 'q1' } } },
+        { mount: { activityId: paperId(85), item: { itemId: 'q1' } } },
+      ], ['storage']);
+    }));
+    scheduler.notifyFactsChanged([{ ...change(helpExposureType, 'correct', helpShiftId), force: true }]);
+  });
+
   const paperFactId = factId(stableId('man659-new-paper', '0'));
   const paperTargets = [concepts[264]!, concepts[265]!];
   await assertRecomputed(paperTargets, async () => {
@@ -196,27 +248,6 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
     scheduler.notifyFactsChanged([{ ...change(misconceptionType, 'correct', misId), force: true }]);
   });
 
-  const questionAsset = factId(stableId('man659-question-asset', '0'));
-  const conceptEdge = factId(stableId('man659-concept-edge', '0'));
-  const questionHold = factId(stableId('man659-question-hold', '0'));
-  const questionTarget = concepts[250]!;
-  await assertRecomputed([questionTarget], async () => {
-    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, questionAsset, assetType, {
-        kind: 'question', title: '模型竞争题', promptBlockId: 'p',
-        blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '题面' } }],
-      }, ['storage', 'teaching']);
-      await seedStudioFact(tx, tick, conceptEdge, knowledgeEdgeType, {
-        kind: 'targets_concept', scope: 'man659',
-        sourceUses: [{ id: questionAsset, rev: 1, accessEpoch: '0' }, { id: questionTarget, rev: 1, accessEpoch: '0' }],
-        from: { kind: 'question', sourceUse: { id: questionAsset, rev: 1, accessEpoch: '0' } },
-        to: { kind: 'concept', sourceUse: { id: questionTarget, rev: 1, accessEpoch: '0' } },
-      }, ['storage', 'teaching']);
-      await seedStudioFact(tx, tick, questionHold, memoryHoldType, { target: questionAsset, held: true }, ['storage']);
-    }));
-    scheduler.notifyFactsChanged([change(memoryHoldType, 'create', questionHold)]);
-  });
-
   await assertRecomputed(group(72), async () => {
     await db.query(
       `UPDATE derivations SET freshness='behind' WHERE learner_id=$1 AND slot_type=$2
@@ -239,7 +270,9 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   const failOnce = vi.spyOn(db, 'snapshot').mockRejectedValueOnce(new Error('model-competition-failure'));
   await expect(scheduler.runNow()).rejects.toThrow('model-competition-failure');
   failOnce.mockRestore();
-  expect(new Set(await scheduler.runNow())).toEqual(new Set(failTargets));
+  for (let attempt = 0; attempt < 100 && await derivedCount() < failBefore.derived + failTargets.length; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   expect(await derivedCount()).toBe(failBefore.derived + failTargets.length);
   expect(await supersededCount()).toBe(failBefore.superseded + failTargets.length);
   expect(await slotEvents()).toBe(failBefore.events + failTargets.length * 2);
@@ -300,6 +333,29 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   expect(await derivedCount()).toBe(beforeConcurrent + 2);
   expect(await current(concurrentConcepts[0]!)).toBeDefined();
   expect(await current(concurrentConcepts[1]!)).toBeDefined();
+  vi.restoreAllMocks();
+  const forceBefore = await derivedCount();
+  const forced = await scheduler.runNow({ force: true });
+  expect(forced.length).toBeGreaterThan(100);
+  expect(await derivedCount()).toBeGreaterThan(forceBefore + 100);
+  let snapshotCalls = 0;
+  const countedSnapshot = db.snapshot.bind(db);
+  vi.spyOn(db, 'snapshot').mockImplementation(async (...args) => {
+    snapshotCalls += 1;
+    if (snapshotCalls === 1) await new Promise(resolve => setTimeout(resolve, 60));
+    return countedSnapshot(...args);
+  });
+  const noArgRun = scheduler.runNow({ conceptIds: [concepts[316]!] });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(await scheduler.runNow()).toEqual([]);
+  await noArgRun;
+  let lastCalls = -1, stable = 0;
+  for (let attempt = 0; attempt < 300 && (snapshotCalls < 20 || stable < 5); attempt += 1) {
+    if (snapshotCalls === lastCalls) stable += 1;
+    else { lastCalls = snapshotCalls; stable = 0; }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  expect(snapshotCalls).toBeGreaterThanOrEqual(20);
   vi.restoreAllMocks();
   scheduler.stop();
 }, { timeout: 60_000 });

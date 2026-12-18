@@ -8,21 +8,27 @@ import {
   readSlotStatus, revalidateManifest, snapshotFactReaders, storeSettledValue,
   type Db, type DbTransaction, type DurableJobManager, type LiveFactRow, type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { isAssessmentErrorStage, type AssessmentErrorStage } from '@mangekyo/module-activity/views/assessment-values';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
-import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
+import {
+  posttestIssuanceType, posttestSubmissionType, retentionPaperType,
+} from '@mangekyo/module-activity/views/retention-posttest';
 import { studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { asRecords, isNonEmptyString, optionalRecord, pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import {
   workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaper, workbookPaperType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
-import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
@@ -482,15 +488,18 @@ type PendingCompetitionBatch = {
   readonly forceAll: boolean;
   readonly conceptIds: string[];
   readonly forcedConceptIds: string[];
+  readonly scheduled: boolean;
 };
 
 const modelCompetitionScopedTypes = new Set<string>([
-  workbookAttemptType, workbookCorrectionType, workbookPaperType, misconceptionType, mistakeCrystalType,
-  memoryHoldType, memoryAssertionType, helpExposureType, workbookAppealGradeType,
+  workbookAttemptType, workbookCorrectionType, workbookPaperType, workbookPresentationType, misconceptionType,
+  mistakeCrystalType, memoryHoldType, memoryAssertionType, helpExposureType, workbookAppealGradeType,
   interactiveCheckType, studyTurnType, cognitiveRebuttalType,
 ]);
 const modelCompetitionFullTypes = new Set<string>([
-  knowledgeEdgeType, assetType, workspaceEntryType, 'content.knowledgeEntity', workbookFormalAssessmentType, 'learner.evaluation',
+  knowledgeEdgeType, knowledgeEdgeEvidenceType, assetType, workspaceEntryType, 'content.knowledgeEntity',
+  textbookPageType, captureSourceType, intakeFactType, materialType, workbookFormalAssessmentType, 'learner.evaluation',
+  posttestIssuanceType, posttestSubmissionType, retentionPaperType,
 ]);
 const isModelCompetitionChange = (change: ModelCompetitionChange) =>
   change.full === true || change.force === true || Boolean(change.conceptIds?.length) ||
@@ -554,92 +563,105 @@ async function resolveModelCompetitionScope(
     const row = rows[0];
     if (!row) return false;
     if (row.factType === workbookAttemptType) {
-      const attempt = trySync(() => workbookAttempt(row.data));
-      return attempt ? resolveQuestions(attempt.paper.questions, force) : false;
+      for (const entry of rows) {
+        const attempt = trySync(() => workbookAttempt(entry.data));
+        if (!attempt || !resolveQuestions(attempt.paper.questions, force)) return false;
+      }
+      return true;
     }
     if (row.factType === workbookPaperType) {
-      const paper = trySync(() => workbookPaper(row.data));
-      return paper ? resolveQuestions(paper.questions, force) : false;
+      for (const entry of rows) {
+        const paper = trySync(() => workbookPaper(entry.data));
+        if (!paper || !resolveQuestions(paper.questions, force)) return false;
+      }
+      return true;
+    }
+    if (row.factType === workbookPresentationType) {
+      for (const entry of rows) {
+        const paperId = recordAt(entry.data, 'paper')?.id;
+        if (typeof paperId !== 'string' || !await resolveFact(paperId, force, depth + 1)) return false;
+      }
+      return true;
     }
     if (row.factType === misconceptionType) {
-      let found = false;
       for (const entry of rows) {
         const parsed = trySync(() => contribution(entry.data));
-        if (parsed) found = add(String(parsed.conceptId), force) || found;
+        if (!parsed) return false;
+        add(String(parsed.conceptId), force);
       }
-      return found;
+      return true;
     }
     if (row.factType === mistakeCrystalType) {
-      let found = false;
       for (const entry of rows) {
         const parsed = trySync(() => mistakeCrystal(entry.data));
-        if (parsed) found = add(String(parsed.conceptId), force) || found;
+        if (!parsed) return false;
+        add(String(parsed.conceptId), force);
       }
-      return found;
+      return true;
     }
     if (row.factType === workbookCorrectionType) {
-      const attemptId = recordAt(row.data, 'attempt')?.id;
-      return typeof attemptId === 'string' ? resolveFact(attemptId, force, depth + 1) : false;
+      for (const entry of rows) {
+        const attemptId = recordAt(entry.data, 'attempt')?.id;
+        if (typeof attemptId !== 'string' || !await resolveFact(attemptId, force, depth + 1)) return false;
+      }
+      return true;
     }
     if (row.factType === memoryAssertionType || row.factType === interactiveCheckType) {
-      let found = false;
       for (const entry of rows) {
-        for (const conceptId of collectRuleConcepts(optionalRecord(entry.data) ?? {})) found = add(conceptId, force) || found;
+        const concepts = collectRuleConcepts(optionalRecord(entry.data) ?? {});
+        if (!concepts.length) return false;
+        for (const conceptId of concepts) add(conceptId, force);
       }
-      return found;
+      return true;
     }
     if (row.factType === cognitiveRebuttalType) {
-      let found = false;
       for (const entry of rows) {
         const conceptId = optionalRecord(entry.data)?.conceptId;
-        if (typeof conceptId === 'string') found = add(conceptId, force) || found;
+        if (typeof conceptId !== 'string' || !add(conceptId, force)) return false;
       }
-      return found;
+      return true;
     }
     if (row.factType === studyTurnType) {
-      let found = false;
       for (const entry of rows) {
         const selection = optionalRecord(optionalRecord(entry.data)?.currentObject);
-        if (selection?.kind === 'attempt' && typeof selection.id === 'string' &&
-            await resolveFact(selection.id, force, depth + 1)) found = true;
+        if (selection?.kind !== 'attempt' || typeof selection.id !== 'string' ||
+            !await resolveFact(selection.id, force, depth + 1)) return false;
       }
-      return found;
+      return true;
     }
     if (row.factType === helpExposureType) {
       for (const entry of rows) {
         const target = [recordAt(entry.data, 'mount')?.activityId, recordAt(entry.data, 'target')?.activityId,
           recordAt(entry.data, 'answer', 'target')?.activityId].find(value => typeof value === 'string');
-        if (typeof target === 'string' && await resolveFact(target, force, depth + 1)) return true;
+        if (typeof target !== 'string' || !await resolveFact(target, force, depth + 1)) return false;
       }
-      return false;
+      return true;
     }
     if (row.factType === workbookAppealGradeType) {
-      const attemptId = optionalRecord(row.data)?.attemptId;
-      return typeof attemptId === 'string' ? resolveFact(attemptId, force, depth + 1) : false;
+      for (const entry of rows) {
+        const attemptId = optionalRecord(entry.data)?.attemptId;
+        if (typeof attemptId !== 'string' || !await resolveFact(attemptId, force, depth + 1)) return false;
+      }
+      return true;
     }
     if (row.factType === memoryHoldType) {
-      const target = optionalRecord(row.data)?.target;
-      if (typeof target !== 'string') return false;
-      const targetFact = await readLatest(target);
-      if (!targetFact) return false;
-      if ([workbookAttemptType, workbookCorrectionType, workbookPaperType, misconceptionType, mistakeCrystalType,
-        memoryHoldType, memoryAssertionType, interactiveCheckType, studyTurnType, cognitiveRebuttalType,
-        workbookAppealGradeType, helpExposureType].includes(targetFact.factType)) return resolveFact(target, true, depth + 1);
-      const targetData = optionalRecord(targetFact.data);
-      if (['content.knowledgeEntity', assetType, workspaceEntryType].includes(targetFact.factType) &&
-          targetData?.kind === 'concept' && targetData.merged_into == null && targetData.mergedInto == null)
-        return add(target, true);
-      if (targetFact.factType === assetType) {
-        let found = false;
-        for (const conceptId of edgesByQuestion.get(target) ?? []) found = add(conceptId, true) || found;
-        return found;
+      for (const entry of rows) {
+        const target = optionalRecord(entry.data)?.target;
+        if (typeof target !== 'string') return false;
+        const targetFact = await readLatest(target);
+        if (!targetFact) return false;
+        if ([workbookAttemptType, workbookCorrectionType, workbookPaperType, misconceptionType, mistakeCrystalType,
+          memoryHoldType, memoryAssertionType, interactiveCheckType, studyTurnType, cognitiveRebuttalType,
+          workbookAppealGradeType, helpExposureType].includes(targetFact.factType)) {
+          if (!await resolveFact(target, true, depth + 1)) return false;
+          continue;
+        }
+        const targetData = optionalRecord(targetFact.data);
+        if (!['content.knowledgeEntity', assetType, workspaceEntryType].includes(targetFact.factType) ||
+            targetData?.kind !== 'concept' || targetData.merged_into != null || targetData.mergedInto != null ||
+            !add(target, true)) return false;
       }
-      if (targetFact.factType === claimType || targetFact.factType === memoryAssertionType) {
-        let found = false;
-        for (const conceptId of collectRuleConcepts(optionalRecord(targetFact.data) ?? {})) found = add(conceptId, true) || found;
-        return found;
-      }
-      return false;
+      return true;
     }
     return false;
   };
@@ -731,10 +753,13 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
   let pendingForceAll = false;
   let pendingConceptIds: string[] = [];
   let pendingForcedConceptIds: string[] = [];
+  let pendingDefaultFull = false;
+  let pendingScheduled = false;
   let retryAttempt = 0;
 
   const schedulePending = (delay: number) => {
     if (stopped) return;
+    pendingScheduled = true;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
@@ -757,6 +782,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
     pendingChanges.push(...batch.changes);
     pendingFull ||= batch.full;
     pendingForceAll ||= batch.forceAll;
+    pendingScheduled ||= batch.scheduled;
     mergeConceptIds(batch.conceptIds, pendingConceptIds);
     mergeConceptIds(batch.forcedConceptIds, pendingForcedConceptIds);
   };
@@ -769,12 +795,15 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       forceAll: pendingForceAll,
       conceptIds: pendingConceptIds,
       forcedConceptIds: pendingForcedConceptIds,
+      scheduled: pendingScheduled,
     };
     pendingChanges = [];
     pendingFull = false;
     pendingForceAll = false;
     pendingConceptIds = [];
     pendingForcedConceptIds = [];
+    pendingDefaultFull = false;
+    pendingScheduled = false;
     return batch;
   };
   const hasPending = (batch: PendingCompetitionBatch) =>
@@ -799,11 +828,13 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       const planned = await host.snapshot(async tx => {
         const edgesByQuestion = await readCompetitionConceptEdges(tx);
         const resolved = await resolveModelCompetitionScope(tx, batch.changes, edgesByQuestion);
+        const conceptIds = new Set([...resolved.conceptIds, ...batch.conceptIds]);
+        const forceAll = resolved.forceAll || batch.forceAll;
         const scope: ModelCompetitionScope = {
-          full: resolved.full || batch.full,
-          conceptIds: new Set([...resolved.conceptIds, ...batch.conceptIds]),
+          full: resolved.full || batch.full || (forceAll && batch.changes.length === 0 && conceptIds.size === 0),
+          conceptIds,
           forcedConceptIds: new Set([...resolved.forcedConceptIds, ...batch.forcedConceptIds]),
-          forceAll: resolved.forceAll || batch.forceAll,
+          forceAll,
         };
         if (scope.full) {
           const plan = await gatherCompetitionPlan(tx, edgesByQuestion);
@@ -893,7 +924,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       } else if (failed) {
         const hadRerun = rerun;
         rerun = false;
-        if (background) schedulePending(nextRetryDelay());
+        if (background || batch.scheduled) schedulePending(nextRetryDelay());
         else if (hadRerun) schedulePending(debounceMs);
       } else {
         retryAttempt = 0;
@@ -911,8 +942,12 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       rerun = true;
       return [];
     }
+    const defaultFull = pendingDefaultFull;
     const batch = takePending();
-    if (!hasPending(batch)) return [];
+    if (!hasPending(batch)) {
+      if (!defaultFull) return [];
+      return execute({ changes: [], full: true, forceAll: false, conceptIds: [], forcedConceptIds: [], scheduled: false }, true);
+    }
     return execute(batch, true);
   }
 
@@ -921,12 +956,13 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
     queueRunOptions(runOptions);
     if (inFlight) {
       rerun = true;
+      if (runOptions === undefined) pendingDefaultFull = true;
       return [];
     }
     let batch = takePending();
     if (!hasPending(batch)) {
       if (runOptions !== undefined) return [];
-      batch = { changes: [], full: true, forceAll: false, conceptIds: [], forcedConceptIds: [] };
+      batch = { changes: [], full: true, forceAll: false, conceptIds: [], forcedConceptIds: [], scheduled: false };
     }
     return execute(batch, false);
   }
@@ -955,6 +991,8 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       pendingForceAll = false;
       pendingConceptIds = [];
       pendingForcedConceptIds = [];
+      pendingDefaultFull = false;
+      pendingScheduled = false;
       retryAttempt = 0;
     },
   };
