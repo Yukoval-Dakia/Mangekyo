@@ -17,7 +17,7 @@ import * as photo from './pocket-photo';
 import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { legacyPaperOriginal } from './today-plan';
 import { TodaySurface } from './TodaySurface.tsx';
-import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
+import type { TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
 const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 

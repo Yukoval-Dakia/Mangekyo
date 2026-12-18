@@ -36,7 +36,6 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     const rooms = openClassrooms(db, activity, hooks);
     const textbook = openTextbook(db, content, hooks);
 
-    // 1. Seed a historical handout with a V2 artifact alongside the lesson and question.
     const prepped = await rooms.prepInBackground({
       requestId: 'prep-cls-e2e-001',
       topic: '光的全反射与临界角',
@@ -54,12 +53,10 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     expect(prepped.handout?.blocks).toHaveLength(3);
     expect((await rooms.listActive()).items.some(i => i.id === prepped.id && i.handoutReady === true)).toBe(true);
 
-    // MAN-72: Prepared classroom session starts immediately ready (never hangs on pending/queued)
     const session = await getSession(db, prepped.sessionId);
     expect(session.status).toBe('ready');
     expect(session.turns).toEqual([]);
 
-    // 2. Right-pane AI tool edit_handout_blocks mutates unpresented blocks and refuses frozen presented block
     const aiOk = JSON.parse(await executeEditHandoutBlocksTool(db, prepped.sessionId, {
       summary: '补充常见反例',
       operations: [{ op: 'insert', afterBlockId: 'b3', block: { id: 'b4', kind: 'explanation', title: '常见反例', markdown: '光疏到光密不会发生全反射。' },
@@ -76,12 +73,10 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     expect(aiBlocked.ok).toBe(false);
     expect(aiBlocked.error).toContain('冻结');
 
-    // Malformed patch op returns HTTP 400 (never HTTP 500 TypeError)
     await expect(rooms.patchHandout(factId(prepped.id), { requestId: 'bad-patch-0001', operations: [{ op: 'insert' }] }),
     )
       .rejects.toMatchObject({ status: 400 });
 
-    // 3. In-place question submit writes an assisted check & freezes block
     const submitted = await rooms.submitBlock(factId(prepped.id), 'b2', { requestId: 'sub-b2-0001', answer: '0.5' });
     const qBlock = submitted.classroom.handout?.blocks.find(b => b.id === 'b2');
     expect(qBlock?.status).toBe('answered');
@@ -92,12 +87,10 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     expect(storedAttempt.rows[0]?.type).toBe(interactiveCheckType);
     expect((await db.query("SELECT 1 FROM facts WHERE type IN ('activity.workbookAttempt','activity.workbookPaper')")).rows).toEqual([]);
 
-    // 4. A replayed V2 block cannot receive new state.
     await expect(rooms.updateBlockState(factId(prepped.id), 'b3', {
       requestId: 'state-b3-0001', patch: { theta: 30, revealed: true },
     })).rejects.toMatchObject({ status: 409 });
 
-    // 5. 1-click distill GenUI 2.0 artifact block into Personal Textbook (kind: 'interaction')
     const distilled = await rooms.distillBlock(factId(prepped.id), 'b3', { requestId: 'distill-b3-0001' }, textbook);
     expect(distilled.href).toContain('/textbooks/page#textbook=');
     const tbPage = await textbook.get({ learner: studioLearner, id: distilled.pageId, purpose: 'storage' });
@@ -106,7 +99,6 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     expect(tbBody).toMatchObject({ kind: 'interaction', view: sampleArtifactView });
     expect(tbBody).not.toHaveProperty('bridgeState');
 
-    // 6. Archive directly from active (no forced extra probes) -> strictly freezes replay
     const latest = await rooms.get(factId(prepped.id));
     const archived = await rooms.mutate(factId(prepped.id), 'archive', { requestId: 'arch-0001', expectedRev: latest.rev });
     expect(archived.status).toBe('archived');
@@ -143,12 +135,10 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
       ],
     });
 
-    // 1. Resolve classroom by sessionId (fixes /classroom?session=<sessionId> deep link)
     const bySession = await rooms.get(factId(prepped.sessionId));
     expect(bySession.id).toBe(prepped.id);
     expect(bySession.sessionId).toBe(prepped.sessionId);
 
-    // 2. Second explanation block starts unpresented, then transitions via handout-patch present & freezes
     expect(prepped.handout?.blocks.find(b => b.id === 'e2')?.status).toBe('unpresented');
     const presentExplanation = (requestId: string, expectedRev: number) => rooms.patchHandout(factId(prepped.id), {
       requestId,
@@ -162,13 +152,11 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     expect(e2?.frozenAtRev).toBeGreaterThan(1);
     expect(presented.steps.find(s => s.id === 'e2')?.status).toBe('presented');
 
-    // Idempotent repeat present does not error or bump handout rev
     const revBeforeIdem = presented.handout!.rev;
     const idem = await presentExplanation('present-e2-idem', presented.rev);
     expect(idem.changedBlockIds).toEqual([]);
     expect(idem.handout?.rev).toBe(revBeforeIdem);
 
-    // Presented explanation block is now strictly frozen against AI edits
     const blockedAi = JSON.parse(
       await executeEditHandoutBlocksTool(db, prepped.sessionId, {
         operations: [{ op: 'replace', targetBlockId: 'e2', block: { kind: 'explanation', title: '篡改', markdown: 'x' } }],
@@ -177,14 +165,12 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     expect(blockedAi.ok).toBe(false);
     expect(blockedAi.error).toContain('冻结');
 
-    // Also verify direct presentBlock helper on third explanation block
     const presentedE3 = await rooms.presentBlock(factId(prepped.id), 'e3', { requestId: 'present-e3-001' });
     expect(presentedE3.handout?.blocks.find(b => b.id === 'e3')?.status).toBe('presented');
     const activeList = await rooms.listActive();
     const activeItem = activeList.items.find(item => item.id === prepped.id);
     expect(activeItem).toMatchObject({ handoutReady: true, blockCount: 4, completedBlocks: 3, minutes: 15 });
 
-    // 3. sealedAssessment & hasUnansweredClassroomQuestion cover unanswered classroom question blocks
     const paperId = classroomPaperId(factId(prepped.id), 'q1');
     const sealedBefore = await studioHost(db).snapshot(async tx => ({
       byRoom: await sealedAssessment(tx, [prepped.id]),
@@ -195,7 +181,6 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     }));
     expect(sealedBefore).toEqual({ byRoom: true, bySession: true, byQuestion: true, byPaper: true, byBlock: true });
 
-    // 4. Asking copilot about unanswered question injects spoiler guard & records helpExposed on block
     const { day, timeZone } = tomorrowWarmupDay(new Date().toISOString(), 'Asia/Shanghai');
     const lock = stableId('man-480', 'morning');
     const { id: activityId, open } = packCandidates()[0]!;
@@ -223,7 +208,6 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     );
     expect(chatTurnRow.rows[0]?.data?.answer).toContain('防剧透护栏');
 
-    // 5. Submitting helped question never counts as independent correct & writes prior activity.helpExposure fact
     const sub = await rooms.submitBlock(factId(prepped.id), 'q1', { requestId: 'sub-q1-helped', answer: '0.5' });
     expect((await getSession(db, prepped.sessionId)).interactionReceipts).toBeUndefined();
     const checkId = stableId('man-366', 'classroom');
@@ -256,7 +240,6 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     expect(matchedExposure).toBeDefined();
     expect(BigInt(matchedExposure!.tick)).toBeLessThan(BigInt(attemptRow.rows[0]!.tick));
 
-    // 6. Once answered, classroom question is no longer sealed
     const sealedAfter = await studioHost(db).snapshot(async tx => ({
       byRoom: await sealedAssessment(tx, [prepped.id]),
       byQuestion: await sealedAssessment(tx, [bankQuestionId]),
@@ -296,10 +279,8 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
     const rooms = openClassrooms(db, activity, createStudioCommandHooks());
     const conceptId = factId(stableId('man140-concept', 'inertia'));
 
-    // MAN-252: the first lesson also works before the learner sets a goal or shares materials.
     expect(await isLearnerDay1FirstLesson(db)).toBe(true);
 
-    // 2. Learner enters 1-sentence study goal -> automatically eligible for Day-1 3-min micro-lesson
     await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{
       kind: 'create',
       id: factId(stableId('man140-goal', 'day1')),
@@ -309,7 +290,6 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
     }], 1);
     expect(await isLearnerDay1FirstLesson(db)).toBe(true);
 
-    // 3. Auto-prepare via db without manual length-selector flags -> clamps to <=3 blocks & 3 minutes
     const prepared = await prepareClassroomHandout(
       { topic: '牛顿第二定律受力分析', minutes: 25, conceptId },
       { db, loadProvider: async () => null },
@@ -329,7 +309,6 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
     expect(prepped.minutes).toBe(3);
     expect(prepped.handout?.blocks).toHaveLength(2);
 
-    // 4. Submit the single Day-1 micro-lesson question -> preserves the concept without fabricating an independent result
     const submitted = await rooms.submitBlock(factId(prepped.id), 'blk-2', {
       requestId: 'man140-day1-submit-001',
       answer: '先画受力图，再沿加速度方向分解合外力。',
@@ -346,7 +325,6 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
       checkId: submitted.checkId, conceptIds: [conceptId], evidenceTier: 'assisted', outcome: 'unknown',
     });
 
-    // 5. After completing/archiving first classroom, Day-1 mode exits automatically -> normal 2-6 block prep resumes
     const latest = await rooms.get(factId(prepped.id));
     await rooms.mutate(factId(prepped.id), 'archive', { requestId: 'man140-day1-arch-001', expectedRev: latest.rev });
     expect(await isLearnerDay1FirstLesson(db)).toBe(false);

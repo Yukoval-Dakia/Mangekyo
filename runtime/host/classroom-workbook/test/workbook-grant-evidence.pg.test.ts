@@ -228,6 +228,48 @@ studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、�
   }
 });
 
+studioPgTest('MAN-364 无关概念自检题只记遗漏，保留正式判分证据并传递意外错误', async db => {
+  const base = await fixture(db);
+  const { send, content, question, savePaper, submit, workbook } = base;
+  const page = await createPage(send);
+  const formal = await linkedQuestion(base);
+  const items = {
+    self: { ...question, prompt: '无关题', selfCheck: true, conceptIds: [id('other')] },
+    formal,
+  };
+  for (const [key, item] of Object.entries(items)) {
+    const target = id(key + '-paper');
+    await savePaper(key + '-paper', target, [item]);
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    await submit(key, target, '2');
+    await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  await using python = scopedPython();
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
+  using projection = vi.spyOn(mastery, 'projectTextbookMastery');
+  using open = vi.spyOn(reader, 'openRetentionTarget');
+  using evidence = vi.spyOn(reader, 'readWorkbookEvidence');
+  await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+  await textbook.get(page);
+  const batch = projection.mock.lastCall?.[1];
+  expect(batch?.slice.omissions).toContainEqual(expect.objectContaining({
+    ref: expect.objectContaining({ id: id('self') }), reason: 'ineligible',
+  }));
+  expect(batch?.slice.events.some(event => event.ref === id('self'))).toBe(false);
+  expect(batch?.completeConceptIds).toBeUndefined();
+  expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: formal.sourceQuestionRef.id } }]);
+  await expect(evidence.mock.results.at(-1)?.value).resolves.toMatchObject({
+    observation: { submission: { id: id('formal') }, result: 'correct' },
+  });
+  for (const error of [Object.assign(new Error(), { reason: 'ineligible' }), new WorkbookEvidenceError('missing', '')]) {
+    open.mockRejectedValueOnce(error);
+    await expect(textbook.get(page)).rejects.toBe(error);
+  }
+  const mismatch = new WorkbookEvidenceError('ineligible', '');
+  evidence.mockRejectedValueOnce(mismatch);
+  await expect(textbook.get(page)).rejects.toBe(mismatch);
+});
+
 studioPgTest('MAN-350 / MAN-360 练习册无概念参数时新旧口诀只回流至本人，暂缓或撤回后三处同步消失', async db => {
   const { activity, content, plan, send, submit, host } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
@@ -971,6 +1013,31 @@ studioPgTest('MAN-337 展示后改题再交卷，不能用旧版见证证明新�
   });
   expect((await evidence()).attempts).toEqual([]);
 });
+
+studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱和我的干扰解释', async db => {
+  const { send, workbook, createConcept, savePaper, question, submit } = await fixture(db);
+  const peerId = id('peer-concept'), peerPaperId = id('peer-paper');
+  await createConcept('peer-concept', peerId, '方程合并同类项');
+  await linkConfusable(send, 'confusable', id('confusable-edge'), peerId);
+  await savePaper('peer-paper', peerPaperId, [{ ...question, prompt: '解 2x+x=6', conceptIds: [peerId] }]);
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first', paperId, '2');
+  await displayPaperItems(workbook, peerPaperId, 1, ['q1']);
+  await submit('peer', peerPaperId, '2');
+  await using python = scopedPython();
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const before = await transparency.knowledgeGraph();
+  expect(before.calmShieldActive).toBe(false);
+  expect(before.nodes.find(n => n.id === conceptId)?.mastery.interferenceKind).toBe('retrieval');
+  await openStrategicAlignment(db).saveCampaign({ phase: 'shield' });
+  const shieldedGraph = await transparency.knowledgeGraph();
+  expect(shieldedGraph.calmShieldActive).toBe(true);
+  expect(shieldedGraph.examDecay.calmShieldActive).toBe(true);
+  expect(shieldedGraph.nodes.find(n => n.id === conceptId)?.mastery).not.toHaveProperty('interferenceKind');
+  const shieldedOverview = await transparency.memoryOverview();
+  expect(shieldedOverview.calmShieldActive).toBe(true);
+  expect(shieldedOverview.conceptProfiles.find(c => c.conceptId === conceptId)).not.toHaveProperty('interferenceKind');
+}, { timeout: 30_000 });
 
 for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '单科'}作答按会话关联，切换用途保留原答，暂缓和撤权过滤样本`, async db => {
   const { send, workbook, createConcept, savePaper, submit } = await fixture(db);

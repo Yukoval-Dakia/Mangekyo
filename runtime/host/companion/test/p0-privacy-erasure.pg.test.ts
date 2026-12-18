@@ -38,14 +38,12 @@ studioPgTest(
     const vecSaveOnly32 = unitVector(32, 0);
     const vecTeaching32 = unitVector(32, 1);
 
-    // 1. Seed 5 authorized teaching facts BEFORE 200 newer save_only facts + tombstoned fact
     const allowedPrefIds = [id('allow-pref-1'), id('allow-pref-2'), id('allow-pref-3')];
     const allowedGoalId = id('allow-goal-1');
     const allowedDirectiveId = id('allow-dir-1');
     const tombstonedPrefId = id('tombstoned-pref');
     const saveOnlyTurnId = id('save-only-turn');
 
-    // IQDB test IDs
     const qAllowedPaper = id('q-allowed-paper');
     const qSavePaper = id('q-save-paper');
     const qSaveAttempt = id('q-save-attempt');
@@ -55,7 +53,6 @@ studioPgTest(
     const qSavePresFact = id('q-save-pres-fact');
     const qTombstonedPaper = id('q-tombstoned-paper');
 
-    // Link-before-create & Dialectic test IDs
     const saveOnlyPlaybookId = id('pb-save-only');
     const teachingPlaybookId = id('pb-teaching');
     const allowedNoteId = id('dialectic-allowed-note');
@@ -83,7 +80,6 @@ studioPgTest(
         await tombstone(tombstonedPrefId, tick);
       });
 
-      // Seed 200 newer save_only preferences so their ticks are strictly newer than the 5 teaching facts
       await tx.withLearnerWrite(async tick => {
         const seed = seedStudioFact.bind(null, tx, tick);
         for (let i = 0; i < 200; i += 1) {
@@ -93,7 +89,6 @@ studioPgTest(
         await seed(saveOnlyTurnId, 'activity.studyTurn', turn, ['storage']);
       });
 
-      // Seed IQDB papers, attempts, and presentations (both authorized and save_only/tombstoned/wrong-rev)
       await tx.withLearnerWrite(async tick => {
         const seed = seedStudioFact.bind(null, tx, tick);
         const paperDoc = (qId: FactId, itemId = 'item-1') => ({
@@ -111,9 +106,6 @@ studioPgTest(
           ['storage'],
         );
 
-        // Multi-rev teaching paper (`activity.retentionPaper` so only `presentationQuestions` reads it):
-        // rev 1 has qAllowedPresV1, rev 2 has qWrongRevV2.
-        // Presentation pins rev 1 -> must NOT expose rev 2's question (guards against pr.rev = pr.rev tautology).
         const retPaperId = id('retention-paper-multi');
         await seedStudioRevisions(tx, tick, retPaperId, 'activity.retentionPaper', [
           paperDoc(qAllowedPresV1, 'item-pres'),
@@ -133,7 +125,6 @@ studioPgTest(
           );
         await displayed('pres-allowed', retPaperId, 'item-pres', teaching);
 
-        // Exposure needs teaching permission on both the paper and its presentation.
         const saveRetPaperId = id('retention-paper-save');
         await seed(saveRetPaperId, 'activity.retentionPaper', paperDoc(qSavePresPaper, 'item-s'), ['storage']);
         await displayed('pres-to-save-paper', saveRetPaperId, 'item-s', teaching);
@@ -142,13 +133,11 @@ studioPgTest(
         await seed(teachRetPaper2Id, 'activity.retentionPaper', paperDoc(qSavePresFact, 'item-t2'), teaching);
         await displayed('pres-save-only', teachRetPaper2Id, 'item-t2', ['storage']);
 
-        // Tombstoned teaching paper -> must NOT leak
         const tombPaperId = id('paper-tombstoned');
         await seed(tombPaperId, 'activity.workbookPaper', paperDoc(qTombstonedPaper), teaching);
         await tombstone(tombPaperId, tick);
       });
 
-      // Seed link-before-create + dialectic facts
       await tx.withLearnerWrite(async tick => {
         const seed = seedStudioFact.bind(null, tx, tick);
         await seed(allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, teaching);
@@ -182,8 +171,6 @@ studioPgTest(
           },
           ['storage'],
         );
-        // Explicitly simulate stale/residual retrieval_index + retrieval_embeddings rows for save_only fact
-        // to prove link-before-create SQL guards reject save_only on BOTH HNSW (512d) and fallback (32d) paths.
         await tx.query(
           `INSERT INTO retrieval_index (
              learner_id, fact_id, rev, fact_type, tier, alias_text, embed_text, search_tsv, tag_terms, concept_ids, basis_ids,
@@ -229,7 +216,6 @@ studioPgTest(
       });
     });
 
-    // Verify 1: learner-context assembler
     await db.snapshot({ learner: studioLearner }, async tx => {
       const assembled = await createLearnerContextAssembler(tx).assemble({
         surface: 'copilot',
@@ -250,7 +236,6 @@ studioPgTest(
       expect(rendered).not.toContain('SECRET_SAVE_ONLY_');
       expect(rendered).not.toContain('SECRET_TOMBSTONED_');
       expect(assembled.omissions).toContainEqual(expect.objectContaining({ cause: 'save_only', blockId: 'B2', count: 200 }));
-      // Staleness watermark must NOT advance to the newer save_only studyTurn
       const saveOnlyTickRow = await tx.query<{ created_tick: string }>(
         'SELECT created_tick::text FROM facts WHERE learner_id=$1 AND id=$2',
         [studioLearner, saveOnlyTurnId],
@@ -259,7 +244,6 @@ studioPgTest(
       expect(BigInt(assembled.watermark[0]!.latestRawTick)).toBeLessThan(saveOnlyTick);
       expect(BigInt(assembled.watermark[0]!.latestRawTick)).toBeGreaterThanOrEqual(BigInt(allowedRawTick));
 
-      // Verify 2: loadExposedQuestionIds
       const exposed = await loadExposedQuestionIds(tx);
       expect(exposed.has(qAllowedPaper)).toBe(true);
       expect(exposed.has(qAllowedPresV1)).toBe(true);
@@ -270,7 +254,6 @@ studioPgTest(
       expect(exposed.has(qWrongRevV2)).toBe(false);
       expect(exposed.has(qTombstonedPaper)).toBe(false);
 
-      // Verify 3: link-before-create (HNSW 512d + fallback 32d)
       for (const [model, privateVector, teachingVector] of [
         ['stem-512', vecSaveOnly512, vecTeaching512],
         ['fallback-32', vecSaveOnly32, vecTeaching32],
@@ -287,7 +270,6 @@ studioPgTest(
         expect(teaching).toMatchObject({ decision: 'merge', targetId: teachingPlaybookId });
       }
 
-      // Verify 4: dialectic(depth='deep') + getReasoningChain with authorization guard
       const maySend = externalSourceRecipient('recipient-p0-test', fact => fact.ref.id !== restrictedExternalId);
       let deepRes: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
       await retrieveStudioContext(
@@ -335,7 +317,6 @@ studioPgTest(
       expect(chainText).not.toContain('SECRET_SAVE_ONLY_UPSTREAM_NOTE');
       expect(chainText).not.toContain('SECRET_EXTERNAL_SOURCE_');
 
-      // Direct getReasoningChain without checkAuthorized must STILL block save_only and external sources
       const directChain = await getReasoningChain(tx, [assertionId], { held: new Set(), maxDepth: 3 });
       expect(directChain.nodes.map(n => n.id)).toContain(allowedNoteId);
       expect(directChain.nodes.map(n => n.id)).not.toContain(saveOnlyNoteId);
@@ -357,7 +338,6 @@ studioPgTest(
     const controlMaterialId = id('control-material');
     const controlTurnId = id('control-turn');
 
-    // Prepare temp TTS cache dir and register it via createTtsRoutePack
     const ttsCacheDir = mkdtempSync(join(tmpdir(), 'mangekyo-p0-tts-'));
     mkdirSync(ttsCacheDir, { recursive: true });
     const ttsCacheFile = join(ttsCacheDir, 'cached-audio-entry');
@@ -387,7 +367,6 @@ studioPgTest(
     });
 
     try {
-      // 1. Seed material, intake document, turn referencing material, legacy content.calcArtifact, and control facts
       await db.tx({ learner: studioLearner }, async tx => {
         await lockLearner(tx, studioLearner);
         await tx.withLearnerWrite(async tick => {
@@ -422,7 +401,6 @@ studioPgTest(
           });
           await seedTeaching(controlMaterialId, 'activity.textMaterial', { title: '保留对照原件', text: 'CONTROL_KEEP_TEXT' });
           await seedTeaching(controlTurnId, 'activity.studyTurn', turn(controlTurnId, '对照回合'));
-          // Legacy bus-passage-annotation effect under shared owner
           await recordCompletedEffect(tx, tick, {
             ownerKind: 'session',
             ownerId: stableId('bus-passage-annotations-v1', studioLearner),
@@ -431,7 +409,6 @@ studioPgTest(
             input: { sourceId: materialId, note: 'SECRET_ANN_INPUT' },
             result: { sourceId: materialId, note: 'SECRET_ANN_RESULT' },
           });
-          // Faculty cruise effect under shared studio-endpoint-effects owner
           await recordCompletedEffect(tx, tick, {
             ownerKind: 'session',
             ownerId: stableId('studio-endpoint-effects'),
@@ -448,7 +425,6 @@ studioPgTest(
         });
       });
 
-      // 2. Persist real activity.calcArtifact on target turn and control turn
       const [targetCalc] = await persistTurnCalcArtifacts(db, turnId, 1, [
         { name: 'secret-calc.json', value: JSON.stringify({ secret: 'SECRET_ACTIVITY_CALC_PAYLOAD' }) },
       ]);
@@ -458,7 +434,6 @@ studioPgTest(
       expect((await readCalcArtifactById(db, targetCalc!.artifactId)).json?.content).toContain('SECRET_ACTIVITY_CALC_PAYLOAD');
       expect((await readCalcArtifactById(db, controlCalc!.artifactId)).json?.content).toContain('CONTROL_CALC_PAYLOAD');
 
-      // 3. Run durable jobs (done target, running target, done control)
       const doneJob = await jobs.start('erasure_done', { requestId: 'p0-job-done', materialId });
       await jobs.executeJob(doneJob.id);
       const runningJob = await jobs.start('erasure_running', { requestId: 'p0-job-running', turnId });
@@ -467,7 +442,6 @@ studioPgTest(
       const controlJob = await jobs.start('erasure_control', { requestId: 'p0-job-control', controlMaterialId });
       await jobs.executeJob(controlJob.id);
 
-      // 4. Run confirmed endpoint effects under shared studio-endpoint-effects owner + verify idempotent replay
       const snapFor = (fid: FactId): FactSnapshot => ({
         ref: { learner: studioLearner, id: fid, rev: 1 as Revision },
         type: 'activity.textMaterial',
@@ -503,7 +477,6 @@ studioPgTest(
       }));
       expect(controlEndpoint).toEqual({ generated: 'CONTROL_ENDPOINT_PAYLOAD' });
 
-      // 5. Permanently erase the target material via openIntakeLifecycle (real eraseOriginal + teachingErasure + purgeTtsCache)
       const removedObjects: FactId[] = [];
       const lifecycle = openIntakeLifecycle(db, async removedId => {
         removedObjects.push(removedId);
@@ -516,20 +489,17 @@ studioPgTest(
       expect(erased).toMatchObject({ id: materialId, blocked: true, original: 'removed' });
       expect(removedObjects).toEqual([materialId]);
 
-      // 6. Assert zero residue in durable_jobs & durable_job_events + zero resurrection
       expect(await jobs.get(doneJob.id)).toBeNull();
       expect(await jobs.get(runningJob.id)).toBeNull();
       expect(await jobs.readEvents(doneJob.id)).toEqual([]);
       expect(await jobs.readEvents(runningJob.id)).toEqual([]);
       expect(await jobs.get(controlJob.id)).toMatchObject({ id: controlJob.id, status: 'done' });
-      // Late worker writes against the erased running job must be no-ops (cannot resurrect)
       await jobs.saveCheckpoint(runningJob.id, { resurrected: true });
       await jobs.appendEvent(runningJob.id, 'stage', { resurrected: true }, { requireRunning: true });
       expect(await jobs.complete(runningJob.id, { resurrected: true })).toBeNull();
       expect(await jobs.get(runningJob.id)).toBeNull();
       expect(await jobs.readEvents(runningJob.id)).toEqual([]);
 
-      // 7. Assert zero residue in studio-endpoint-effects + erased_effect_receipts recorded + replay blocked
       const sharedOwner = stableId('studio-endpoint-effects');
       const remainingEffects = await db.query<{ step_key: string; label: string; result: unknown }>(
         'SELECT step_key, label, result FROM effects WHERE learner_id=$1 AND owner_id=$2',
@@ -548,16 +518,13 @@ studioPgTest(
           expect.objectContaining({ owner_id: sharedOwner, step_key: `cruise:p0:${materialId}`, label: FACULTY_CRUISE_EFFECT_LABEL }),
         ]),
       );
-      // Replaying erased endpoint effect must fail without re-invoking provider or resurrecting payload
       await expect(runTargetEndpoint()).rejects.toMatchObject({ status: 409, responseCode: 'effect_outcome_unknown' });
       expect(targetEndpointCalls).toBe(1);
 
-      // Legacy bus-passage-annotation effect must also be gone
       expect(
         (await db.query("SELECT 1 FROM effects WHERE learner_id=$1 AND label='bus-passage-annotation'", [studioLearner])).rowCount,
       ).toBe(0);
 
-      // 8. Assert zero residue in activity.calcArtifact & content.calcArtifact + tombstone prevents resurrection
       const calcRows = await db.query<{ id: string; type: string }>(
         `SELECT id, type FROM facts WHERE learner_id=$1 AND type IN ($2, 'content.calcArtifact')`,
         [studioLearner, calcArtifactFactType],
@@ -572,7 +539,6 @@ studioPgTest(
       ]);
       expect(calcRevs.rowCount).toBe(0);
 
-      // Tombstone blocks resurrecting either erased calcArtifact
       await expect(
         db.query(
           `INSERT INTO facts(learner_id, id, type, current_rev, created_tick, changed_tick)
@@ -588,7 +554,6 @@ studioPgTest(
         ),
       ).rejects.toThrow('Erased identity');
 
-      // 9. Assert TTS disk cache was purged on successful erasure
       expect(existsSync(ttsCacheFile)).toBe(false);
     } finally {
       jobs.stop();

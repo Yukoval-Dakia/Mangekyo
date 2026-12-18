@@ -347,6 +347,15 @@ it('MAN-355 includes decimal endpoints, drops unsafe ranges and bounds dense sca
   expect(mounted.container.querySelectorAll('.mkx-Metric')).toHaveLength(2);
   expect([...mounted.container.querySelectorAll('[data-sym="x"]')].map(el => el.textContent)).toEqual(['1', '2']);
   expect(store.getSnapshot('lesson').values.x).toBe(10);
+  await diagram('<Grid><Repeat var="i" count={64}><Repeat var="j" count={64}><Metric value={i+j}/></Repeat></Repeat></Grid>');
+  const nested = mounted.container.querySelectorAll('.mkx-Metric').length;
+  expect(nested).toBeGreaterThan(200);
+  expect(nested).toBeLessThanOrEqual(256);
+  await diagram(stage('<Curve parametric xExpr={t} yExpr={t} samples={9999}/>'));
+  const points = find('svg > g > path:last-child').getAttribute('d')?.match(/[ML]/g)?.length ?? 0;
+  expect(points).toBeLessThanOrEqual(512);
+  await diagram(stage('<Arrow id="loop" from="loop" to="end"/><Arrow x1={10} y1={80} x2={90} y2={80}/><Point id="end" x={80} y={50} r={5}/>'));
+  expect(mounted.container.querySelectorAll('line')).toHaveLength(1);
 });
 
 function frames() {

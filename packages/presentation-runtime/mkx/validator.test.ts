@@ -155,3 +155,21 @@ it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree bef
   expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Metric value={i}/></Repeat>').children[0]!)).toBe(true);
   expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Point x={i} y={0}/></Repeat>').children[0]!)).toBe(false);
 });
+
+it('rejects assessment clocks, nested controls, reserved names and injected anchor expressions', () => {
+  const clock = '<Clock name="t" min={0} max={10} speed={1} loop controls/>';
+  expect(validateMkxSource(clock, { mode: 'assessment' }).ok).toBe(false);
+  for (const name of ['__proto__', 'prototype', 'constructor', 'pi', 'E']) {
+    expect(valid(`<Clock name="${name}"/>`)).toBe(false);
+  }
+  for (const source of [
+    `<Repeat var="i" count={1}>${clock}</Repeat>`, '<Metric muted={fetch()}/>',
+    '<Arrow bend={bad()}/>', '<Label t={bad()}/>', '<Label offset={bad()}/>',
+  ]) expect(valid(source)).toBe(false);
+  for (const key of ['at', 'on', 'from', 'to']) {
+    const tag = ['at', 'on'].includes(key) ? 'Label' : 'Arrow';
+    for (const value of ['"https://bad"', '"#__proto__"', '"__proto__"', '"#javascript:bad"', '{id}']) {
+      expect(valid(`<${tag} ${key}=${value}/>`)).toBe(false);
+    }
+  }
+});

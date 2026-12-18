@@ -3,11 +3,9 @@ import { test } from 'node:test';
 import { loadedDeriver, studioLearner, studioModule } from '../../../runtime/host/core/identity.ts';
 import todaySlot from '../../../modules/plan/slots/today.ts';
 import {
-  planTodayDeriver, projectFreshMaterialCandidates, projectPendingCorrectionCandidates, projectTodayCandidates,
+  planTodayDeriver, projectFreshMaterialCandidates, projectPendingCorrectionCandidates,
 } from '../../../modules/plan/views/today.ts';
-import { resolveTodayHostView } from '../../../modules/plan/views/today-extras.ts';
-import { extractTodaySignalsFromC5 } from '../../../modules/plan/views/today-c5-signals.ts';
-import { checkPack, packCandidates } from '../../../modules/plan/views/offline-pack.ts';
+import { checkPack } from '../../../modules/plan/views/offline-pack.ts';
 
 const planModule = await studioModule('plan');
 const deriver = loadedDeriver(planModule, `${planTodayDeriver}@1`, todaySlot.type);
@@ -27,7 +25,6 @@ const make = (id, minutes, information, props = {}) => ({
   input: 'write', open: { kind: 'activity', id, rev: 1 }, reason: '读图独立检验',
   evidence: ['fixture/' + id], delayImpact: '推迟独立检验', ...props,
 });
-const candidates = [make('fixed', 4, 0), make('convert', 8, 1), make('graph', 8, 0.9), make('units', 8, 0.4)];
 const ids = plan => plan.items.map(item => item.candidate.id);
 const pendingSource = (paperId, overrides = {}) => ({
   paperId, paperRev: 1, attemptId: paperId + '-attempt', attemptRev: 1, title: '函数小测',
@@ -247,6 +244,12 @@ test('Organizer 实库验收：时区、考后切换、单手持握、目标状�
     for (const status of ['active', 'paused', 'completed']) {
       await assert.rejects(() => handle(req('plan.setGoalStatus', { id: goalId, expectedRev: 5, status })), /状态不支持/);
     }
+    const goalId2 = '00000000000000000000000003';
+    await assert.rejects(() => handle(req('activity.setStudyGoal', { id: goalId2, data: { text: '绕过', status: 'paused' } })), /进行中/);
+    await handle(req('activity.setStudyGoal', { id: goalId2, data: { text: '读写' } }));
+    await handle(req('plan.setGoalStatus', { id: goalId2, expectedRev: 1, status: 'paused' }));
+    await handle(req('plan.setGoalStatus', { id: goalId2, expectedRev: 2, status: 'completed' }));
+    await assert.rejects(() => handle(req('plan.setGoalStatus', { id: goalId2, expectedRev: 3, status: 'active' })), /状态不支持/);
     await assert.rejects(() => handle(req('plan.saveRule', { id: exam.id, expectedRev: exam.rev, data: null })), /revision conflict/);
     await save('clear-exam', null, correctedExam);
     await assert.rejects(() => read(exam.id));
