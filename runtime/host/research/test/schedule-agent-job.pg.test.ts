@@ -310,8 +310,7 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
   const host = studioHost(db), q1 = factId(stableId('man660-q1')), q2 = factId(stableId('man660-q2')), c = factId(stableId('man660-c'));
   const badId = factId(stableId('man660-bad'));
-  const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' },
-    anchor: { kind: 'block', blockId: 'prompt' } });
+  const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } });
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, c, 'content.asset', { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, q1, 'content.asset', simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
@@ -329,18 +328,19 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
     agent: async () => ({ proposal: { shouldAct: true, rationale: '整理', suggestedEdges: [], suggestedPrepNote: {
       title: '课前笔记', focusConceptIds: [c], summary: '回顾', actionSteps: ['先读题'] } }, usage }) as never,
     gardenMeta: async input => ({ draft: { questionId: input.questionId, rationale: '园艺', solutions: [],
-      tags: [{ kind: 'target_skill', term: input.questionId === q1 ? '幻觉' : '保留', scope: '题',
-        source_ref: input.questionId === q1 ? ref(badId) : ref(q2) }] }, usage }) as never,
+      tags: input.questionId === q2 ? [{ kind: 'target_skill', term: '保留', scope: '题', source_ref: ref(q2) }]
+        : [{ kind: 'target_skill', term: '幻觉', scope: '题', source_ref: ref(badId) },
+          { kind: 'bad', term: '坏', scope: '题', source_ref: ref(q1) }] }, usage }) as never,
   });
   const result = await run({ force: true });
   expect(result).toMatchObject({ ran: true, zeroOutputStreak: 0, failureCodes: [], gardenedQuestionMeta: 1,
-    nonFatalFailures: { count: 1, reasons: ['question_meta_tags_source_ref'] } });
+    nonFatalFailures: { count: 2, reasons: ['question_meta_tags_source_ref', 'question_meta_proposal_invalid'] } });
   const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
   expect(pending.rows).toMatchObject([{ input: { id: q2, append_metadata: { tags: [{ term: '保留', source_ref: ref(q2) }] } } }]);
   expect((await openTransparency(db).overnightDigest()).outcomes).toMatchObject([{ kind: 'prep_note', title: '课前笔记' }]);
   const effects = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
   expect(effects).toMatchObject([{ result: { inputTokens: 30, outputTokens: 15, zeroOutputStreak: 0 } }]);
   expect(JSON.stringify([pending.rows, effects])).not.toContain(badId);
-  expect(await host.snapshot(async tx => (await tx.query('SELECT count(*)::int AS n FROM fact_revs WHERE fact_id=$1', [q1])).rows[0]))
-    .toEqual({ n: 1 });
+  const metaRows = await host.snapshot(tx => tx.query("SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
+  expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([2, false]);
 });
