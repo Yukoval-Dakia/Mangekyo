@@ -91,17 +91,17 @@ type Send = Awaited<ReturnType<typeof fixture>>['send'];
 
 const sourceUse = (id: string) => ({ id, rev: 1, accessEpoch: '0' });
 
-async function saveSource(send: Send, prompt: string) {
-  const source = sourceUse(id('source'));
-  await send('content.saveQuestion', 'source', {
+async function saveSource(send: Send, prompt: string, key = 'source') {
+  const source = sourceUse(id(key));
+  await send('content.saveQuestion', key, {
     id: source.id, purpose: 'teaching', asset: simpleQuestionAsset(topic, prompt),
   }, 'teaching');
   return source;
 }
 
-async function linkSource(send: Send, source: Awaited<ReturnType<typeof saveSource>>) {
+async function linkSource(send: Send, source: Awaited<ReturnType<typeof saveSource>>, key = 'target') {
   const concept = sourceUse(conceptId);
-  await send('content.createKnowledgeEdge', 'target', { id: id('target'), purpose: 'teaching', edge: {
+  await send('content.createKnowledgeEdge', key, { id: id(key), purpose: 'teaching', edge: {
     kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
     from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
   } }, 'teaching');

@@ -45,7 +45,11 @@ export function contributions(fact: FactSnapshot, attempt?: FactSnapshot): Contr
     const object = rec(d.currentObject);
     if (object.kind !== 'attempt' || !str(d.answer) || attempt?.type !== 'activity.workbookAttempt' ||
         attempt.ref.id !== object.id || attempt.ref.rev !== object.rev) return [];
-    return arr(rec(rec(attempt.value).paper).questions).map(rec).flatMap(q => entries(arr(q.conceptIds), str(q.id)));
+    // A turn is context for one explicitly selected item. A whole-paper selection has no item witness.
+    const item = str(object.itemId);
+    if (!item || !str(object.basisDigest)) return [];
+    const question = arr(rec(rec(attempt.value).paper).questions).map(rec).find(q => q.id === item);
+    return question ? entries(arr(question.conceptIds), item) : [];
   }
   if (fact.type === 'companion.memoryAssertion') {
     const scope = rec(d.scope);

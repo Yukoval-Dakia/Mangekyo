@@ -53,7 +53,7 @@ import {
   directiveDraftLifetimeMs, readInterruptedReply, readSessionHistory,
   type DisplayTurn, type SessionTurnView, type WitnessMetadata,
 } from '../knowledge/session-history.ts';
-import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
+import { currentObjectAlias, readCurrentLearningObject, verifyTurnUses } from '../knowledge/current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from '../knowledge/learner-context.ts';
 import { recoverTurnMemoryReceipts } from '../research/memory-overview.ts';
 import { questionWriteStatus } from './workspace-access.ts';
@@ -581,6 +581,7 @@ export async function openStudio(
     const focus = [currentObject?.id ?? session, scratch?.paperId, scratch?.questionId, scratch?.blockId];
     const turnHooks = selected === 'companion' ? withTurnHints(hooks, id, rest[5], focus, scratch) : hooks;
     const handleSubmit = host.boundHandler([activity, ...sources], turnHooks, undefined, {
+      verifyTurnUses,
       crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } },
     });
     await handleSubmit({

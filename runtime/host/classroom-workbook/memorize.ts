@@ -291,8 +291,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
           revokedIds, conceptTitles,
           confusableMap,
           ...context,
-          crystals: crystals.map(({ fact, value }) => ({
-            id: fact.ref.id,
+          crystals: crystals.map(({ value }) => ({
+            id: value.id,
             conceptId: value.conceptId,
             patternKey: value.patternKey,
             rule: value.rule,

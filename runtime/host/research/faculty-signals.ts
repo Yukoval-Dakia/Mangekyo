@@ -19,8 +19,7 @@ import { claimType } from '@mangekyo/module-companion/views/claim';
 import { triggersModelCompetition, type ResearchChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import type { OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
-import { readMisconceptions } from '../knowledge/misconceptions.ts';
-import { grantsPurpose } from '../core/read-support.ts';
+import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import {
@@ -110,7 +109,7 @@ export async function dispatchFacultySignals(input: {
 
   const scan = await host.snapshot(async tx => {
     const [crystals, classrooms, blackboardRows, stickyIds, flow] = await Promise.all([
-      readMisconceptions(tx, fact => grantsPurpose(fact.purpose, researchPurpose)),
+      readMisconceptions(tx, () => true, undefined, { purpose: researchPurpose }),
       listLiveFacts(tx, { types: ['activity.classroom'], jsonField: ['status', 'active'], limit: 24 }),
       listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'finding'], limit: 60 }),
       scanStickyFactIds(tx),
@@ -136,7 +135,8 @@ export async function dispatchFacultySignals(input: {
     const topics: WeakTopic[] = [];
     const seenConcepts = new Set<string>();
 
-    for (const { fact: { ref: { id, rev } }, value: parsed, sources } of crystals.items.slice(0, 24)) {
+    for (const item of crystals.items.slice(0, 24)) {
+      const parsed = item.value;
       if (seenConcepts.has(parsed.conceptId)) continue;
       seenConcepts.add(parsed.conceptId);
       const title = await titleOf(parsed.conceptId);
@@ -147,7 +147,7 @@ export async function dispatchFacultySignals(input: {
       if (!active) continue;
       const plan = surgeryPlan(parsed, title, competition);
       if (plan && !dismissed.has(plan.key) && !existingSummaries.has(plan.summary)) {
-        surgeries.push({ ...plan, refs: [{ id, rev }, ...sources.map(s => ({ id: s.ref.id, rev: s.ref.rev }))] });
+        surgeries.push({ ...plan, refs: misconceptionWitnesses(item, researchPurpose).map(s => ({ id: s.ref.id, rev: s.ref.rev })) });
       }
     }
 
@@ -261,12 +261,16 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
         types: [type], purposes: [scope.purpose], order: 'changed_desc', limit: 40,
       });
       const [claims, assertions] = await Promise.all([recent(claimType), recent(memoryAssertionType)]);
-      const { items } = await readMisconceptions(tx, maySend);
+      const use = scope.purpose;
       const rules = [...claims, ...assertions].flatMap(pitfallRules);
-      for (const { fact, value, sources } of items) {
+      if (use !== 'teaching' && use !== researchPurpose) return rules;
+      const { items } = await readMisconceptions(tx, maySend, undefined, { purpose: use });
+      for (const item of items) {
+        const { value } = item;
         if (!isAssessmentErrorStage(value.errorStage) || !value.sourceRefs.length) continue;
+        const sources = misconceptionWitnesses(item, use);
         rules.push({
-          id: fact.ref.id, kind: 'misconception', stage: value.status === 'relapsed' ? 'relapsed' : 'supported',
+          id: factId(value.id), kind: 'misconception', stage: value.status === 'relapsed' ? 'relapsed' : 'supported',
           errorStage: value.errorStage, conceptIds: value.conceptIds, extraBasis: sources.map(s => busWitnessOf(s)),
         });
       }
@@ -317,11 +321,11 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
           read.fact(factId(question.sourceQuestionRef!.id), { mode: 'pinned', rev: question.sourceQuestionRef!.rev }),
         );
         const birth = qSnap ? await readActivitySubmissionBirth(tx, subSnap.ref, workbookAttemptType) : undefined;
-        if (!qSnap || !birth) return undefined;
+        if (!qSnap || !birth?.unchanged || BigInt(birth.tick) > BigInt(cutoff.observedThrough)) return undefined;
         const evidence = studioWorkbookEvidence(scope.purpose, maySend);
         const ind = await evidence.readPreSubmitIndependence(
           tx, { id: factId(attempt.paperId), rev: attempt.paperRev ?? paperSnap.ref.rev }, item.itemId,
-          { learner: scope.learner, id: subSnap.ref.id, rev: subSnap.ref.rev }, cutoff.observedThrough,
+          { learner: scope.learner, id: subSnap.ref.id, rev: subSnap.ref.rev }, birth.tick,
         );
         if (!ind.independent) return undefined;
         const links = await evidence.readItemConceptLinks(tx, question.sourceQuestionRef, cutoff.observedThrough, edgeId =>

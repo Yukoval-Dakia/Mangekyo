@@ -111,11 +111,13 @@ async function loadRecordFlow(
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
   const { excludedIds } = options;
-  const factTypes = excludedIds?.size ? [...FLOW_FACT_TYPES, misconceptionType] : [...FLOW_FACT_TYPES];
   const [liveFacts, rawDerivs] = await Promise.all([
-    listLiveFactRows(tx, { types: factTypes, purpose: use }),
+    listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
+  // A held index may predate the current grant. Use it only to suppress, never as flow evidence.
+  const heldIndexes = excludedIds?.size
+    ? await listLiveFactRows(tx, { types: [misconceptionType], ids: [...excludedIds] }) : [];
   const heldAttempts: (typeof liveFacts)[number][] = [];
   const heldAttemptIds = new Set<string>();
   const heldAppealRows: (typeof liveFacts)[number][] = [];
@@ -131,7 +133,7 @@ async function loadRecordFlow(
     tx, liveFacts.filter(row => fragmentTypes.includes(row.type) && (options.maySend?.(snapshotOf(row)) ?? true)),
     options.learningAsOfMs, excludedIds,
   );
-  for (const row of liveFacts) {
+  for (const row of [...liveFacts, ...heldIndexes]) {
     if (materials && fragmentTypes.includes(row.type) && !materials.has(row.id)) continue;
     if (row.type === misconceptionType) {
       if (!excludedIds?.has(row.id)) continue;

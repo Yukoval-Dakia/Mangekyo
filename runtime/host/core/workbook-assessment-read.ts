@@ -1,17 +1,19 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as k from '@mangekyo/kernel';
-import { querySlotDerivations, unchangedAssessmentBasis } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { gradeManifestValid, querySlotDerivations, unchangedAssessmentBasis } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isLocalQuestionCriterion } from '@mangekyo/module-activity/views/question-assessment';
 import { settledAssessmentState, type AssessmentRelease, type AssessmentRevisionRef, type FormalAssessmentValue } from '@mangekyo/module-activity/views/assessment-values';
-import { verifyWorkbookAttachmentManifestInputs } from '@mangekyo/module-activity/views/workbook-attachments';
+import { readWorkbookQuestionAttachments, verifyWorkbookAttachmentManifestInputs } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
-  workbookAttemptType, workbookFormalAssessmentType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
+  workbookAssessmentPurpose, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType,
+  workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   workbookRubricAssessmentType, workbookRubricAssessmentVersion,
 } from '@mangekyo/module-activity/views/workbook-values';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { manifestEpochsMatch, projectFormalAssessmentFallback } from '@mangekyo/module-learner/views/diagnosis-slice';
+import { listMemoryHolds } from './memory-holds.ts';
 import { stableId } from './identity.ts';
 import { factReader, grantsPurpose, manifestValidFor } from './read-support.ts';
 
@@ -31,6 +33,40 @@ const workbookAssessmentSlot = workbookFormalAssessmentType;
 export const isAssessmentReadFailure = (error: unknown) =>
   k.isFactUnavailable(error) || error instanceof WorkbookSourceMismatch || error instanceof wb.AssessmentInputUnavailable;
 
+const learningUse = (use: string) => use === 'teaching' || use === 'background-research';
+
+export async function gradeAttachmentIds(
+  tx: k.ReadTransaction, attemptId: string, paperId: string, questionId?: string,
+) {
+  const read = factReader(tx, storagePurpose);
+  const submission = await k.readAvailable(() => read.fact(k.factId(attemptId), { mode: 'following' }));
+  if (submission?.type !== workbookAttemptType) return;
+  const attempt = workbookAttempt(submission.value);
+  if (attempt.paperId !== paperId) return;
+  if (!attempt.questionAttachments) return new Set<string>();
+  const items = questionId === undefined ? attempt.paper.assessmentRelease?.items.map(item => item.itemId) : [questionId];
+  if (!items) return;
+  return boundAssessmentPhotos(tx, attempt, items, await listMemoryHolds(tx));
+}
+
+export async function boundAssessmentPhotos(
+  tx: k.ReadTransaction, attempt: ReturnType<typeof workbookAttempt>, items: readonly string[], held: ReadonlySet<string>,
+) {
+  const ids = new Set<string>();
+  const read = factReader(tx, storagePurpose);
+  for (const item of items) {
+    const expected = attempt.questionAttachments?.[item];
+    if (!expected?.length) continue;
+    const photos = await readWorkbookQuestionAttachments(async id => {
+      if (held.has(id)) return null;
+      return await k.readAvailable(() => read.fact(id, { mode: 'following', requirePurpose: workbookAssessmentPurpose })) ?? null;
+    }, attempt, item);
+    if (photos.length !== expected.length) return;
+    for (const photo of photos) ids.add(photo.originalId);
+  }
+  return ids;
+}
+
 export async function readFormalAssessment(
   tx: k.ReadTransaction,
   type: string,
@@ -48,8 +84,13 @@ export async function readFormalAssessment(
   const envelope = current?.value as { kind?: string; value?: FormalAssessmentValue } | null | undefined;
   if (current && envelope?.kind === 'value' && envelope.value) {
     const manifest = k.parseManifest(current.manifest);
+    const local = type === workbookAssessmentSlot && learningUse(purpose)
+      ? await gradeAttachmentIds(tx, submissionRef.id, releaseRef.id) : new Set<string>();
+    const valid = local && (local.size
+      ? await manifestValidFor(tx, manifest, manifest.purpose) && await gradeManifestValid(tx, manifest, purpose, local)
+      : await manifestValidFor(tx, manifest, purpose));
     if (
-      !(await manifestValidFor(tx, manifest, purpose)) ||
+      !valid ||
       !manifestEpochsMatch(manifest, releaseRef.id, submissionRef.id, expectedEpochs)
     ) {
       return { ...refs, state: 'blocked' as const, reason: assessmentInputsBlocked, score: null };
@@ -162,6 +203,10 @@ export async function readSavedWorkbookAssessment(
         ((input.id === releaseRef.id && input.mode === 'pinned') || (input.id === submissionRef.id && input.mode === 'following'))
       ),
   );
+  if (learningUse(requiredPurpose)) {
+    const local = await gradeAttachmentIds(tx, submission.ref.id, releaseRef.id);
+    if (!local || extra.length !== local.size || extra.some(input => input.kind !== 'fact' || !local.delete(input.id))) return;
+  }
   if (
     extra.length !== manifest.inputs.length - 2 ||
     (extra.length &&
@@ -257,9 +302,10 @@ export async function carryRubricAssessments(tx: k.DbTransaction, tick: k.Tick, 
   if (!ids.length) return;
   for (const row of await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids })) {
     const basis = await unchangedAssessmentBasis(tx, row);
-    if (!basis?.teaching || !k.isJson(row.value)) continue;
+    if (!basis || (!basis.teaching && !basis.research) || !k.isJson(row.value)) continue;
     const manifest = k.parseManifest({ version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: tick, inputs: basis.inputs });
-    if ((await k.revalidateManifest(tx, manifest, 'teaching')).kind !== 'valid') continue;
+    const use = basis.teaching ? 'teaching' : 'background-research';
+    if (!await gradeManifestValid(tx, manifest, use, basis.attachmentIds)) continue;
     await k.storeSettledValue(tx, tick, {
       kind: 'carry', id: k.derivationId(k.stableId('rubric-purpose-carry', row.id, tick)),
       slotType: workbookRubricAssessmentType, key: row.slot_key, deriver: workbookRubricAssessmentVersion,

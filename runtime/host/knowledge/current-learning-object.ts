@@ -1,9 +1,10 @@
 import { createAuthorizedFactReader, factId, readable, type ExternalSourceCheck, type FactSnapshot, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { studyTurn, type StudyCurrentObjectSelection } from '@mangekyo/module-activity/views/turn-values';
+import { allowsPurpose } from '@mangekyo/module-activity/views/validation';
 import { studyObjectBasisDigest, type StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
-import type { StudyCurrentObjectSelection } from '@mangekyo/module-activity/views/turn-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAnswerText } from '@mangekyo/module-activity/views/workspace';
 import { textSlice } from '@mangekyo/module-activity/views/workspace';
@@ -45,12 +46,30 @@ export function currentObjectAlias(kind: StudyCurrentObjectSelection['kind']) {
   return kind === 'attempt' ? 'current_attempt' : 'current_page';
 }
 
+// Reopen in the submission transaction. The client cannot supply the accepted purposes.
+export async function verifyTurnUses(tx: ReadTransaction, source: FactSnapshot) {
+  const turn = studyTurn(source.value);
+  const selection = turn.currentObject;
+  if (selection?.kind !== 'attempt' || !selection.itemId || turn.turnOnly || !turn.answer) return [];
+  const held = await listMemoryHolds(tx);
+  if (held.has(turn.sessionId)) return [];
+  const uses: string[] = [];
+  for (const use of ['teaching', 'background-research'] as const) {
+    if (!allowsPurpose(source.purpose, use)) continue;
+    const current = await readCurrentLearningObject(tx, selection, f => !held.has(f.ref.id), undefined, use);
+    if (current?.basisDigest === selection.basisDigest) uses.push(use);
+  }
+  return uses;
+}
+
 export function readCurrentLearningObject(
   tx: ReadTransaction, selection: StudyCurrentObjectSelection, maySend: StudioDiagnosisAccess['maySend'], ownerExternalRead?: true,
+  use: 'teaching' | 'background-research' = purpose,
 ) {
   return readable(async () => {
     const { kind, id, rev } = selection;
-    const reader = createAuthorizedFactReader(tx, purpose, maySend);
+    if (use !== purpose && selection.kind !== 'attempt') return;
+    const reader = createAuthorizedFactReader(tx, use, maySend);
     const fact = await reader.fact(factId(id), { mode: 'pinned', rev: rev as Revision });
     const sourceRef = sourceReference(fact, { kind: 'whole' }), witnesses = new Map<string, StudyObjectWitness>();
     const track = (source: FactSnapshot, mode: 'following' | 'pinned' = 'following') => {
@@ -59,13 +78,14 @@ export function readCurrentLearningObject(
         witnesses.set(key, { id: source.ref.id, rev: source.ref.rev, type: source.type, epoch: source.accessEpoch, mode });
       }
     };
-    const access = { maySend, track, ...(ownerExternalRead && { ownerExternalRead }) };
+    const access = { purpose: use, maySend, track, ...(ownerExternalRead && { ownerExternalRead }) };
     let title: string, original: string, hasAnswer = false, answerSlot: string | undefined;
     if (kind === 'attempt') {
       if (fact.type !== workbookAttemptType) return;
       const opened = await openWorkbookDiagnosisSource(tx, sourceRef, access);
       if (!opened?.basis) return;
       const { attempt } = opened.basis;
+      if (selection.itemId && !attempt.paper.questions.some(q => q.id === selection.itemId)) return;
       title = opened.source.title;
       original = workbookAnswerText(attempt, true);
       if (attempt.paper.questions.length === 1) answerSlot = attempt.paper.questions[0]?.id;

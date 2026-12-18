@@ -22,6 +22,7 @@ export type RecurringErrorEvidence = RecurringErrorItemRef & {
   readonly basis: readonly BusWitness[];
   readonly evaluation?: { readonly ref: BusWitness; readonly concept: BusWitness; readonly basis: readonly BusWitness[] };
   readonly misconceptions?: readonly {
+    readonly groupId?: string;
     readonly ref: BusWitness; readonly stage: HypothesisStage; readonly basis: readonly BusWitness[];
   }[];
   readonly divergence?: { readonly text: string; readonly basis: readonly BusWitness[] };
@@ -148,15 +149,16 @@ Promise<RecurringErrorCluster | null> {
   }
 
   async function misconceptionKeys(row: RecurringErrorEvidence) {
-    return (await Promise.all((row.misconceptions ?? []).map(async ({ ref, stage, basis }) => {
-      if (!['companion.memoryAssertion', 'learner.misconception', 'companion.mistakeCrystal'].includes(ref.type) ||
+    return (await Promise.all((row.misconceptions ?? []).map(async ({ ref, stage, basis, groupId }) => {
+      const projectedAttempt = ref.type === 'activity.workbookAttempt' && groupId && basis.some(b => witnessKey(b) === witnessKey(ref));
+      if ((!projectedAttempt && !['companion.memoryAssertion', 'learner.misconception', 'companion.mistakeCrystal'].includes(ref.type)) ||
           ref.mode !== 'following' ||
           (stage !== 'supported' && stage !== 'relapsed') || !basis.length) return;
       const [hypothesis, current] = await Promise.all([reopen(ref), canOpen(basis)]);
       if (!current || !hypothesis) return;
       if (ref.type === 'companion.memoryAssertion') return hypothesisMatches(hypothesis, row, basis) ? witnessKey(ref) : undefined;
       if (row.event.claim_ids.includes(ref.id) && basis.some(b => b.id === row.submission.id && b.rev === row.submission.rev))
-        return witnessKey(ref);
+        return projectedAttempt ? JSON.stringify([witnessKey(ref), groupId]) : witnessKey(ref);
       return undefined;
     }))).filter(key => key !== undefined);
   }

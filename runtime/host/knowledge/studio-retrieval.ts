@@ -1,4 +1,4 @@
-import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
@@ -28,7 +28,7 @@ type RetrievalAccessOverride = {
   readonly openSource: (id: string, track: (fact: FactSnapshot) => void) => Promise<unknown>;
 };
 
-type IndexCandidate = { id: string; rev: number; epoch: string; type: string;
+type IndexCandidate = { causeId?: string; id: string; rev: number; epoch: string; type: string;
   concepts: readonly string[]; basis: readonly string[]; examId: string | null };
 type SoftPoint = KeypointCandidate & { lane: 'soft'; topic: 'misconception' | 'mastery' | 'confusion' | 'attempt' | 'context' };
 type SoftSignal = Pick<SoftPoint, 'topic' | 'text' | 'state' | 'why'> & { pedagogy: number; cluster?: string | undefined };
@@ -175,11 +175,14 @@ export async function openStudioRetrieval(
         const ts = typeof raw === 'string' ? Date.parse(raw) : NaN;
         if (Number.isFinite(ts) && ts > latestMs) latestMs = ts;
       }
+      const witnesses = misconceptionWitnesses(item);
+      const root = witnesses[0];
+      if (!root) continue;
       out.push({
-        id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type, tier: 'warm' as const,
+        causeId: value.id, id: root.ref.id, rev: root.ref.rev, epoch: root.accessEpoch, type: root.type, tier: 'warm' as const,
         concepts: [value.conceptId], terms: value.rule, tags: value.errorStage ? [value.errorStage] : [],
         occurredAt: latestMs > 0 ? new Date(latestMs) : now, validUntil: null, floor: 0.45,
-        hits: 0, misses: 0, streak: 0, basis: sources.map(s => s.ref.id), lexical: 0,
+        hits: 0, misses: 0, streak: 0, basis: witnesses.map(s => s.ref.id), lexical: 0,
         recentRank: null, examId: null, conclusionTier: 'deductive' as const,
       });
     }
@@ -191,7 +194,7 @@ export async function openStudioRetrieval(
     if (held.has(concept)) return;
     const item = (await allCauses()).find(m => m.fact.ref.id === fact.ref.id);
     if (!item || held.has(item.value.id) || (ownTurn && item.sources.some(s => s.ref.id === ownTurn))) return;
-    for (const s of item.sources) {
+    for (const s of misconceptionWitnesses(item)) {
       if (!await openMatching(witness(s))) return;
       basis.push(witness(s));
     }
@@ -246,6 +249,12 @@ export async function openStudioRetrieval(
     };
   }
   async function openCandidate(row: IndexCandidate) {
+    const cause = row.causeId
+      ? (await allCauses()).find(m => m.value.id === row.causeId && m.value.conceptId === row.concepts[0])
+      : undefined;
+    const root = cause && misconceptionWitnesses(cause)[0];
+    if (row.causeId && (!root || root.ref.id !== row.id || root.type !== row.type ||
+        root.ref.rev !== row.rev || root.accessEpoch !== row.epoch)) return;
     const fact = await openMatching(row);
     if (!fact) return;
     const basis = [witness(fact)];
@@ -260,7 +269,7 @@ export async function openStudioRetrieval(
       if (!source) return;
       basis.push(witness(source));
     }
-    const signal = await openSignal(fact, basis, row.concepts[0]);
+    const signal = await openSignal(cause?.fact ?? fact, basis, row.concepts[0]);
     return softPoint(fact, basis, held, signal);
   }
 

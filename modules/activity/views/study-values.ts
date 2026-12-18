@@ -13,7 +13,10 @@ export const requestedStudyBackgroundUnderstanding = (input: unknown) => input =
 export const studyCurrentObjectRequest = (input: unknown) =>
   input === undefined
     ? undefined
-    : (tryOr(() => { const selection = studyCurrentObjectSelection(input); return Object.keys(input as object).length === 3 ? selection : null; }) ?? null);
+    : (tryOr(() => {
+      const selection = studyCurrentObjectSelection(input);
+      return Object.keys(input as object).length === Object.keys(selection).length ? selection : null;
+    }) ?? null);
 
 export function studyTurnForRouting(turn: ReturnType<typeof studyTurn>) {
   if (!turn.turnOnly) return turn;
@@ -33,7 +36,7 @@ export const matchesStudyTurnReplay = (existing: ReturnType<typeof studyTurn>, r
   existing.sessionId === r.session && existing.parentId === r.parent && existing.answer === r.answer &&
   (!r.selected || existing.caseId === r.selected) && JSON.stringify(existing.mcpGrants ?? []) === JSON.stringify(r.grants) &&
   existing.currentObject?.kind === r.currentObject?.kind && existing.currentObject?.id === r.currentObject?.id &&
-  existing.currentObject?.rev === r.currentObject?.rev &&
+  existing.currentObject?.rev === r.currentObject?.rev && existing.currentObject?.itemId === r.currentObject?.itemId &&
   (existing.turnOnly && r.attachment && !('text' in r.attachment)
     ? existing.attachment?.id === r.attachment.id && existing.attachment.mode === r.attachment.mode
     : JSON.stringify(existing.attachment) === JSON.stringify(r.attachment)) &&

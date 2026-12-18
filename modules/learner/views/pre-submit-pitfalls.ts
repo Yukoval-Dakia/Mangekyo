@@ -149,7 +149,9 @@ Promise<PreSubmitPitfall[]> {
     const value = fields(fact?.value);
     if (!fact || !value) return;
     const projected = rule.kind === 'misconception' && rule.supportingItems &&
-      ['learner.misconception', 'companion.mistakeCrystal', 'companion.memoryAssertion'].includes(fact.type);
+      (['learner.misconception', 'companion.mistakeCrystal', 'companion.memoryAssertion'].includes(fact.type) ||
+        (fact.type === 'activity.workbookAttempt' && rule.supportingItems.some(r =>
+          r.id === fact.ref.id && r.rev === fact.ref.rev && r.accessEpoch === fact.accessEpoch)));
     const refs = projected ? rule.supportingItems?.map(r => ({ ...r, anchor: r.itemId, direction: 'support' })) : value.evidence_refs;
     const cited = sticky ? null : supportRows(refs, rule.basis);
     if (sticky && !await isCurrentSticky(fact, value, rule.basis, scope.purpose, open)) return;

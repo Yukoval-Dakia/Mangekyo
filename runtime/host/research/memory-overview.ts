@@ -44,6 +44,7 @@ import { learnerPreferenceType, preferenceUnderstanding, textbookDogEarActivity 
 import {
   classifyMasteryState, DAY_MS, masteryCrossing, num, projectInterference, toConceptMasteryStatus,
 } from '@mangekyo/module-learner/views/mastery';
+import { attemptGrantReader } from '../knowledge/misconceptions.ts';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import {
@@ -619,7 +620,7 @@ async function readPlaybooks(tx: ReadTransaction) {
 
 // 新暂缓始终针对概念。恢复旧暂缓时，按当前作答版本与授权版本核对 error:<作答>:<题位> 对应的事实。
 export async function resolveThreadHoldTarget(
-  read: OverviewReader, snap: FlowGraphSnapshot, held: ReadonlySet<string>, conceptId: string, primary?: string,
+  tx: ReadTransaction, read: OverviewReader, snap: FlowGraphSnapshot, held: ReadonlySet<string>, conceptId: string, primary?: string,
 ) {
   if (!primary || !held.size || held.has(conceptId)) return conceptId;
   if (ulidExact.test(primary)) {
@@ -634,11 +635,15 @@ export async function resolveThreadHoldTarget(
   const attempt = await openFactWith(read, factId(attemptId));
   if (attempt?.type !== workbookAttemptType) return conceptId;
   if (held.has(attemptId)) return attemptId;
-  const id = contributionId({ source: claimWitness(attempt), origin: attempt.type, itemId, conceptId: factId(conceptId) });
-  if (!held.has(id)) return conceptId;
-  const fact = await openFactWith(read, id);
-  const row = fact?.type === misconceptionType && trySync(() => contribution(fact.value));
-  return row && contributionId(row) === id ? id : conceptId;
+  const grants = attemptGrantReader(tx);
+  for (const id of held) {
+    if (!ulidExact.test(id)) continue;
+    const fact = await openFactWith(read, factId(id));
+    const row = fact?.type === misconceptionType && trySync(() => contribution(fact.value));
+    if (row && row.origin === attempt.type && row.itemId === itemId && row.conceptId === conceptId &&
+        contributionId(row) === id && await grants(attempt, row.source)) return id;
+  }
+  return conceptId;
 }
 
 export async function readMemoryOverview(tx: ReadTransaction, asOf: string, options: OverviewOptions) {

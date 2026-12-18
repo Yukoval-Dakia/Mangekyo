@@ -17,7 +17,7 @@ import {
   applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
-import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { resolveTurnPacing } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
@@ -576,16 +576,20 @@ export function createLearnerContextAssembler(
             break;
           }
         }
-        if (effectivePurposeMask.includes('teaching') && authorized.some(r => r.type === 'learner.misconception' ||
+        if (effectivePurposeMask.includes('teaching') && allLive.some(r => r.type === 'learner.misconception' ||
             (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
           const { items } = await readMisconceptions(tx,
             companion ? f => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f)) : options.causes ?? (() => true),
             undefined, { check: async f => input.recipientCheck(f) });
-          for (const { fact, value, sources } of items) if (!heldFactIds.has(value.conceptId)) candidates.push({
-            blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 32,
-            factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
-            text: value.rule, sourceLabel: '错因结晶', basis: sources.map(s => toWitness(s, 'pinned')),
-          });
+          for (const item of items) {
+            const [fact, ...sources] = misconceptionWitnesses(item);
+            if (!fact || heldFactIds.has(item.value.conceptId)) continue;
+            candidates.push({
+              blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 32,
+              factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
+              text: item.value.rule, sourceLabel: '错因结晶', basis: sources.map(s => toWitness(s, 'pinned')),
+            });
+          }
         }
         const cog = await collectCognitionB6Signals(tx, {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
@@ -685,8 +689,12 @@ export async function loadAuthoringBasis(
   ]);
   const recent = input.mode === 'full' && anchorIds.length ? recentFlowFragments(snap, learningAsOfMs, heldFactIds) : undefined;
   const prioritySourceIds = anchorIds.flatMap(id => recent?.get(id)?.map(item => item.id) ?? []);
+  const misconceptions = crystals.flatMap(item => {
+    const [fact, ...sources] = misconceptionWitnesses(item);
+    return fact ? [{ fact, sources, value: item.value }] : [];
+  });
   const context = buildAuthoringBasis({
-    ...input, snap, heldFactIds, misconceptions: crystals, prioritySourceIds,
+    ...input, snap, heldFactIds, misconceptions, prioritySourceIds,
     assembledContext,
   });
   const witnessIds = new Set(context.witnessFactIds);
@@ -721,7 +729,7 @@ export async function loadAuthoringBasis(
     }
   }
   const basis = new Map(snapshots);
-  for (const { fact, sources } of crystals) {
+  for (const { fact, sources } of misconceptions) {
     if (!witnessIds.has(fact.ref.id)) continue;
     for (const source of [fact, ...sources]) basis.set(source.ref.id, source);
   }
@@ -1148,10 +1156,11 @@ async function firstTurnSlots(
   if (turnTick !== undefined) {
     const { items } = await readMisconceptions(tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick });
     const hit = items.find(m => concepts.has(m.value.conceptId)) ?? items[0];
-    if (hit) {
-      extraBasis.push(...hit.sources.map(s => toWitness(s, 'pinned')), toWitness(hit.fact, 'following'));
+    const [root, ...sources] = hit ? misconceptionWitnesses(hit) : [];
+    if (hit && root) {
+      extraBasis.push(...sources.map(s => toWitness(s, 'pinned')), toWitness(root, 'following'));
       const text = textSlice(cleanRecallExcerpt(hit.value.rule), 0, textLimits.misconception).content;
-      captured.misconception = { ref: hit.fact.ref.id, rev: hit.fact.ref.rev, text };
+      captured.misconception = { ref: root.ref.id, rev: root.ref.rev, text };
     }
   }
   const { misconception, refusal, prefRule, claimRule } = captured;

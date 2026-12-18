@@ -30,7 +30,7 @@ import { purpose, slotType, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
-import { readMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
 import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
@@ -407,9 +407,12 @@ export async function collectRecallRegions(
   if (wantsMemory && !management) {
     const anchors = [...scope.links.map(link => String(link.id)), ...(options.retrievalAnchors ?? [])];
     const { items } = await readMisconceptions(tx, canRecall);
-    for (const { fact, value, sources } of items) {
-      if (anchors.length && !anchors.includes(value.conceptId) && !sources.some(s => anchors.includes(s.ref.id))) continue;
-      if (ownTurn && sources.some(s => s.ref.id === ownTurn)) continue;
+    for (const item of items) {
+      const { value } = item;
+      const [fact, ...sources] = misconceptionWitnesses(item);
+      if (!fact) continue;
+      if (anchors.length && !anchors.includes(value.conceptId) && !item.sources.some(s => anchors.includes(s.ref.id))) continue;
+      if (ownTurn && item.sources.some(s => s.ref.id === ownTurn)) continue;
       add('memory', {
         value: { kind: 'misconception', id: value.id, text: value.rule, status: value.status, conceptId: value.conceptId },
         sent: [witness(fact)], basis: sources.map(witness),

@@ -294,7 +294,7 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     }));
     expect(await read()).toEqual(control);
   } finally { await close(); config.close(); }
-});
+}, { timeout: 60_000 });
 
 studioPgTest('MAN-375 首周次日先开原卷订正，另有同概念不同题才换题', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');

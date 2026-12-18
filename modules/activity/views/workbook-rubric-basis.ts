@@ -42,5 +42,6 @@ export async function workbookRubricBasis(
   const inputs = Array.from(facts.values(), ({ ref, accessEpoch }) => ({
     kind: 'fact' as const, id: ref.id, rev: ref.rev, accessEpoch, mode: 'following' as const,
   }));
-  return { attempt, question, inputs, facts };
+  const attachmentIds = new Set(attached.map(photo => photo.originalId));
+  return { attempt, question, inputs, facts, attachmentIds };
 }

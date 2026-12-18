@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { listMemoryHolds } from './memory-holds.ts';
+import { gradeAttachmentIds } from '../core/workbook-assessment-read.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
@@ -18,7 +21,9 @@ import { workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-re
 import { readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
 import { isSourceFactId, parseLearningReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
+import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
 import {
+  workbookAssessmentPurpose,
   workbookAttempt,
   workbookAttemptType,
   workbookFormalAssessmentType,
@@ -45,7 +50,7 @@ import {
 } from '@mangekyo/module-content/views/workspace-slice';
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose, syntheticStudyRecords } from '../core/identity.ts';
+import { purpose, storageRead, syntheticStudyRecords } from '../core/identity.ts';
 import {
   openKnowledgeEdge,
   openKnowledgeEdgeEvidence,
@@ -113,10 +118,73 @@ const workspaceSourceUnavailable = workspaceToolError('not_found', 'id', '未找
   why: '查询当前已授权的学习记录。',
 });
 
+type AssessmentDerivation = Awaited<ReturnType<typeof readSlotDerivations>>[number];
+
+async function authorizedAssessmentFacts(
+  tx: ReadTransaction,
+  slot: AssessmentSlot,
+  current: AssessmentDerivation,
+  stale: boolean,
+  attemptId: string,
+  paperId: string,
+  manifest: ReturnType<typeof parseManifest>,
+  maySend: WorkspaceSourceRecipient,
+  use: string,
+): Promise<WorkspaceAssessmentBasis['facts'] | undefined> {
+  if (stale && manifest.purpose !== workbookAssessmentPurpose) return;
+  const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
+  if (!facts || !facts.some(f => f.id === attemptId) || !facts.some(f => f.id === paperId)) return;
+  return readAvailable(async () => {
+    const question = optionalRecord(current.value)?.questionId;
+    if (slot.slotType === workbookRubricAssessmentType && typeof question !== 'string') return;
+    const local = await gradeAttachmentIds(tx, attemptId, paperId, typeof question === 'string' ? question : undefined);
+    if (!local) return;
+    const storage = storageRead(tx);
+    const authorized: WorkspaceAssessmentBasis['facts'] = [];
+    for (const ref of facts) {
+      if (local.delete(ref.id)) {
+        if (ref.mode !== 'following') return;
+        if (stale) {
+          const photo = await guardAccess(tx, { id: ref.id, mode: 'following' }, {
+            purpose: workbookAssessmentPurpose, maySend: () => true,
+          });
+          if (!await workbookGrantHistory(tx, storage, photo, 1, '0')) return;
+        } else {
+          await guardAccess(tx, ref, { purpose: workbookAssessmentPurpose, maySend: () => true });
+        }
+        continue;
+      }
+      if (stale) {
+        if (ref.id !== attemptId && ref.id !== paperId) return;
+        const fact = await guardAccess(tx, { id: ref.id, mode: 'following' }, { purpose: use, maySend });
+        if (!fact.purpose.includes(workbookAssessmentPurpose)) return;
+        if (!await workbookGrantHistory(tx, storage, fact, 1, '0')) return;
+        if (!await revisionsOnlyChangeGrants(tx, ref.id, revision(ref.rev), fact.ref.rev)) return;
+        if (BigInt(ref.accessEpoch) > BigInt(fact.accessEpoch)) return;
+        if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
+        if (ref.id === paperId && fact.type !== workbookPaperType) return;
+        authorized.push({ ...ref, mode: 'following', rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
+        continue;
+      }
+      // A frozen release can predate its teaching grant. Keep the manifest epoch and verify the entire revision interval.
+      const release = slot.slotType === workbookFormalAssessmentType && ref.id === paperId && ref.mode === 'pinned';
+      const fact = await guardAccess(tx, release
+        ? { id: ref.id, mode: 'following', accessEpoch: ref.accessEpoch } : ref, { purpose: use, maySend });
+      if (release && !await revisionsOnlyChangeGrants(tx, ref.id, revision(ref.rev), fact.ref.rev)) return;
+      authorized.push(release ? { ...ref, mode: 'following', rev: fact.ref.rev } : ref);
+      if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
+      if (ref.id === paperId && fact.type !== workbookPaperType) return;
+    }
+    if (local.size) return;
+    return authorized;
+  });
+}
+
 export async function workspaceAssessmentBasis(
   tx: ReadTransaction,
   slot: AssessmentSlot,
   maySend: WorkspaceSourceRecipient,
+  use: string = purpose,
 ): Promise<WorkspaceAssessmentBasis | undefined> {
   if (!isWorkspaceAssessmentSlot(slot.slotType) || slot.mode !== 'following') return;
   const [current] = await readSlotDerivations(tx, {
@@ -132,23 +200,47 @@ export async function workspaceAssessmentBasis(
   const attemptId = String(attempt);
   const paperId = String(paper);
   const manifest = trySync(() => parseManifest(current.manifest));
-  if (manifest?.learner !== tx.learner) return;
-  const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
-  if (!facts || !facts.some(f => f.id === attemptId) || !facts.some(f => f.id === paperId)) return;
-  return readAvailable(async () => {
-    const authorized: WorkspaceAssessmentBasis['facts'] = [];
-    for (const ref of facts) {
-      // A frozen release can predate its teaching grant. Keep the manifest epoch and verify the entire revision interval.
-      const release = slot.slotType === workbookFormalAssessmentType && ref.id === paperId && ref.mode === 'pinned';
-      const fact = await guardAccess(tx, release
-        ? { id: ref.id, mode: 'following', accessEpoch: ref.accessEpoch } : ref, { purpose, maySend });
-      if (release && !await revisionsOnlyChangeGrants(tx, ref.id, revision(ref.rev), fact.ref.rev)) return;
-      authorized.push(release ? { ...ref, mode: 'following', rev: fact.ref.rev } : ref);
-      if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
-      if (ref.id === paperId && fact.type !== workbookPaperType) return;
-    }
-    return { slot, facts: authorized };
+  if (!manifest || manifest.learner !== tx.learner) return;
+  const facts = await authorizedAssessmentFacts(tx, slot, current, false, attemptId, paperId, manifest, maySend, use);
+  return facts ? { slot, facts } : undefined;
+}
+
+/** Read-only review of a stale formal assessment after pure grant changes; never returns a slot manifest input. */
+export async function staleFormalAssessmentFacts(
+  tx: ReadTransaction,
+  slot: AssessmentSlot,
+  maySend: WorkspaceSourceRecipient,
+  use: string = purpose,
+): Promise<WorkspaceAssessmentBasis['facts'] | undefined> {
+  if (slot.slotType !== workbookFormalAssessmentType || slot.mode !== 'following') return;
+  const [archived] = await readSlotDerivations(tx, {
+    slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
+    lifecycles: ['stale'], isShadow: false, limit: 1,
   });
+  if (!archived || archived.slotCurrentId !== null || archived.slotLastId !== archived.id ||
+      archived.invalidatedTick === null || archived.selectionEndedTick !== null || archived.effectiveTick === null ||
+      BigInt(archived.effectiveTick) < BigInt(archived.gatherTick) ||
+      (archived.error as { reason?: unknown } | null)?.reason !== 'fact-access-changed' ||
+      !isDeepStrictEqual(archived.scopeKeys, archived.slotScopeKeys)) return undefined;
+  const paperId = recordAt(archived.slotScopeKeys, 'releaseRef')?.id;
+  const attemptId = recordAt(archived.slotScopeKeys, 'submissionRef')?.id;
+  if (paperId == null || attemptId == null) return;
+  const scope = optionalRecord(archived.scopeKeys);
+  const releaseRef = recordAt(archived.slotScopeKeys, 'releaseRef');
+  const submissionRef = recordAt(archived.slotScopeKeys, 'submissionRef');
+  const releaseEpoch = scope?.releaseEpoch, submissionEpoch = scope?.submissionEpoch;
+  const manifest = trySync(() => parseManifest(archived.manifest));
+  if (!manifest || manifest.learner !== tx.learner || manifest.purpose !== workbookAssessmentPurpose ||
+      releaseRef?.id !== paperId || submissionRef?.id !== attemptId ||
+      typeof releaseRef.rev !== 'number' || typeof submissionRef.rev !== 'number' ||
+      typeof releaseEpoch !== 'string' || typeof submissionEpoch !== 'string' ||
+      !manifest.inputs.some(input => input.kind === 'fact' && input.id === paperId && input.mode === 'pinned' &&
+        input.rev === releaseRef.rev && input.accessEpoch === releaseEpoch) ||
+      !manifest.inputs.some(input => input.kind === 'fact' && input.id === attemptId && input.mode === 'following' &&
+        input.rev === submissionRef.rev && input.accessEpoch === submissionEpoch)) return undefined;
+  return authorizedAssessmentFacts(
+    tx, slot, archived, true, String(attemptId), String(paperId), manifest, maySend, use,
+  );
 }
 
 export function readWorkspaceAppealGrades(
@@ -157,10 +249,11 @@ export function readWorkspaceAppealGrades(
   maySend: WorkspaceSourceRecipient,
   track: SourceTrack,
   cutoff?: Tick,
+  use: string = purpose,
 ) {
   const { paperId, paper } = workbookAttempt(attempt.value);
   const reader = createExternalSourceReader(tx, {
-    purpose, recipient: maySend, base: snapshotFactReaders(tx)(purpose, maySend), track: (fact, mode) => track(fact, mode!),
+    purpose: use, recipient: maySend, base: snapshotFactReaders(tx)(use, maySend), track: (fact, mode) => track(fact, mode!),
   });
   return readWorkbookAppealGrades(
     reader,
@@ -177,8 +270,9 @@ export async function readWorkspaceAttemptAssessments(
   maySend: WorkspaceSourceRecipient,
   track: (basis: WorkspaceAssessmentBasis) => void,
   trackFact: SourceTrack,
+  use: 'teaching' | 'background-research' = purpose,
 ) {
-  const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact);
+  const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact, undefined, use);
   const gradeIds = new Map<string, string>();
   const assessments = [...appeals.values()].map(grade => ({
     questionId: grade.itemId,
@@ -188,11 +282,12 @@ export async function readWorkspaceAttemptAssessments(
     ...(grade.score ? { score: grade.score } : {}),
   }));
   for (const { ref, attempt: _attempt, ...assessment } of await readTeachingAttemptAssessments(tx, attempt, {
-    purpose,
+    purpose: use,
     recipientEligible: maySend(attempt),
+    held: await listMemoryHolds(tx),
   })) {
     if (appeals.has(assessment.questionId)) continue;
-    const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend);
+    const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend, use);
     if (basis) {
       track(basis);
       gradeIds.set(assessment.questionId, ref.derivationId);

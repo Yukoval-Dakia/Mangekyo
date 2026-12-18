@@ -5,7 +5,7 @@ import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-act
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { readExampleContrasts } from './example-contrast.ts';
 import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
-import { readMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { personalTakeaways } from './personal-takeaways.ts';
 import {
@@ -85,14 +85,17 @@ export async function readElasticSediments(
   const attemptConcepts = new Map<string, Set<string>>();
   const sourceKey = (paper: string, id: string, rev: number, epoch: string, item: string) =>
     JSON.stringify([paper, id, rev, epoch, item]);
-  for (const { fact, value, sources } of crystals) {
+  for (const item of crystals) {
+    const { value } = item;
+    const sources = misconceptionWitnesses(item);
     const { conceptId, rule, sourceRefs } = value;
     for (const block of byConcept.get(conceptId) ?? []) {
       if (!anchors.has(block)) anchors.set(block, value.inhibitionAnchor);
     }
     for (const ref of sourceRefs) {
       const attempt = sources.find(s => s.ref.id === ref.id && s.type === workbookAttemptType);
-      const data = optionalRecord(attempt?.value);
+      if (!attempt) continue;
+      const data = optionalRecord(attempt.value);
       if (!data) continue;
       if (typeof data.paperId === 'string') {
         const key = sourceKey(data.paperId, ref.id, ref.rev, ref.accessEpoch, ref.itemId);
@@ -102,7 +105,7 @@ export async function readElasticSediments(
       }
       if (typeof data.submittedAt !== 'string') continue;
       for (const blockId of byConcept.get(conceptId) ?? []) add(blockId, {
-        kind: 'mistake', conceptId, text: rule, occurredAt: data.submittedAt, purposes: fact.purpose,
+        kind: 'mistake', conceptId, text: rule, occurredAt: data.submittedAt, purposes: attempt.purpose,
         anchor: { id: ref.id, rev: ref.rev },
       });
     }
