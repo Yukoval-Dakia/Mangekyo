@@ -204,9 +204,16 @@ export function mergeCognitionOverviewForecast(
 ): OverviewForecast {
   const fallbackStatus = node.status === 'solid' ? 'steady' as const
     : node.status === 'fading' ? 'fading' as const : 'fragile' as const;
-  if (derivationUnavailable && existing?.beliefState === 'observed') {
+  if (derivationUnavailable && node.retrievability !== null && existing?.beliefState === 'observed' &&
+      existing.retrievability === node.retrievability) {
     return {
       ...existing,
+      retrievability: node.retrievability,
+      stabilityDays: node.stabilityDays ?? existing.stabilityDays ?? null,
+      crossingAt: node.masteryCrossingAt ?? existing.crossingAt ?? null,
+      ...(node.masteryInterval ? { masteryInterval: node.masteryInterval }
+        : existing.masteryInterval ? { masteryInterval: existing.masteryInterval } : {}),
+      ...(node.fitStatus ? { fitStatus: node.fitStatus } : existing.fitStatus ? { fitStatus: existing.fitStatus } : {}),
       fallbackStatus,
       ...(existing.crammingRisk === undefined && node.crammingRisk === true ? { crammingRisk: true } : {}),
       ...(existing.interferenceKind === undefined && node.beliefState === 'observed' && node.interferenceKind
@@ -225,20 +232,28 @@ export function mergeCognitionOverviewForecast(
 }
 
 async function readOverviewForecasts(
-  tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readTeaching, cognition }: OverviewOptions,
+  tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs,
+  { readTeaching, cognition, excluded }: OverviewOptions,
 ) {
   const forecasts = new Map<FactId, OverviewForecast>();
+  const derivationUnavailable = cognition?.derivationUnavailable === true;
+  const cognitionByConcept = cognition ? new Map(cognition.concepts.map(node => [node.conceptId, node])) : undefined;
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
     if (!m || (await revalidateManifest(tx, m, teachingPurpose)).kind !== 'valid') continue;
+    if (m.inputs.some(input => input.kind === 'fact' && excluded.has(input.id))) continue;
     const factsOk = await Promise.all(m.inputs.filter(i => i.kind === 'fact').map(i => openFactWith(readTeaching, i.id)));
     if (!factsOk.every(Boolean)) continue;
     const est = row.value.value.estimate;
     const rawKc = (est.kind === 'probabilistic' ? est.bucket?.kcId : undefined) ?? row.value.value.input.target.dimensions?.kcId;
     if (!rawKc) continue;
     const kcId = factId(rawKc);
-    if (forecasts.has(kcId) || !concepts.has(kcId)) continue;
+    if (forecasts.has(kcId) || !concepts.has(kcId) || excluded.has(kcId)) continue;
+    if (derivationUnavailable) {
+      const node = cognitionByConcept?.get(kcId);
+      if (!node || node.retrievability === null) continue;
+    }
     if (est.kind === 'probabilistic') {
       const fitStatus = readParameterFitStatus(est.fitStatus);
       forecasts.set(kcId, {
@@ -257,7 +272,6 @@ async function readOverviewForecasts(
     }
   }
 
-  const derivationUnavailable = cognition?.derivationUnavailable === true;
   for (const node of cognition?.concepts ?? []) {
     if (node.status === 'unknown') continue;
     const id = factId(node.conceptId);

@@ -519,7 +519,8 @@ export async function readConceptMastery(
   const derivationUnavailable = evaluation?.kind === 'failed';
   const beliefsByKc = indexBeliefsByKc(result);
   const forecastWitnesses = derivationUnavailable
-    ? (fallback?.forecasts ?? []).flatMap(signal => signal.basisWitnesses ?? [])
+    ? (fallback?.forecasts ?? []).flatMap(signal =>
+      (signal.basisWitnesses ?? []).filter(witness => isLocalMasteryWitness(witness, scope)))
     : [];
   const witnesses = uniqueWitnesses([
     ...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses, ...forecastWitnesses,
@@ -576,7 +577,8 @@ export async function readConceptMastery(
     }
     const allowedForecasts = (fallback?.forecasts ?? []).filter(signal => {
       if (!DECIMAL_TICK_RE.test(signal.observedThrough)) return false;
-      if (!(signal.basisWitnesses ?? []).every(allowed)) return false;
+      if (!(signal.basisWitnesses ?? []).every(witness =>
+        isLocalMasteryWitness(witness, scope) && allowed(witness))) return false;
       const attempts = attemptsByConcept.get(signal.conceptId);
       if (!attempts?.length) return false;
       const coverage = attempts.reduce((max, attempt) => {
@@ -611,6 +613,7 @@ export async function readConceptMastery(
         ...(view.masteryCrossingAt ? { crossingAt: view.masteryCrossingAt, masteryCrossingAt: view.masteryCrossingAt } : {}),
         ...(view.masteryInterval ? { masteryInterval: view.masteryInterval } : {}),
         ...(view.fitStatus ? { fitStatus: view.fitStatus } : {}),
+        ...(view.stabilityDays !== undefined ? { stabilityDays: view.stabilityDays } : {}),
         ...(view.interferenceKind ? { interferenceKind: view.interferenceKind } : {}),
         ...(view.crammingRisk === true ? { crammingRisk: true } : {}),
       };

@@ -533,6 +533,7 @@ export function conceptForecastSignals(
       ...projectInterference(estimate.controlState),
       ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
       ...(fitStatus ? { fitStatus } : {}),
+      ...(typeof estimate.stabilityDays === 'number' ? { stabilityDays: estimate.stabilityDays } : {}),
       paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],
       basisRefs: facts.map(({ fact }) => factRefMeta(fact)),
       basisWitnesses: facts.map(({ fact, input }) => ({

@@ -1178,7 +1178,7 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
     [studioLearner, paperIds],
   )).rows.map(row => [row.id, row.epoch]));
   const seedForecast = async (key: string, paper: FactId, kc: string, observedThrough: string,
-    probability: number, stabilityDays: number) => {
+    probability: number, stabilityDays: number, extraInput?: { readonly id: FactId; readonly accessEpoch: Tick }) => {
     const now = new Date().toISOString();
     const forecast = {
       method: { id: 'cognition', version: '6.1' },
@@ -1200,14 +1200,26 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
       id: derivationId(stableId('man666-forecast', key)), deriver: 'learner/retention-forecast@1', scope: {},
       manifest: {
         version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-        inputs: [{ kind: 'fact', id: paper, rev: 1, accessEpoch: paperEpochs.get(paper)! as Tick, mode: 'following' }],
+        inputs: [
+          { kind: 'fact', id: paper, rev: 1, accessEpoch: paperEpochs.get(paper)! as Tick, mode: 'following' },
+          ...(extraInput ? [{
+            kind: 'fact' as const, id: extraInput.id, rev: 1, accessEpoch: extraInput.accessEpoch,
+            mode: 'following' as const,
+          }] : []),
+        ],
       },
       value: { kind: 'value', value: forecast },
     }, createPropagationHooks([]))));
   };
   const firstPaper = paperIds[0]!, firstTick = ticks.get(attemptIds[0]!)!;
+  const heldInput = learned[5]!;
+  const heldInputEpoch = (await db.query<{ epoch: string }>(
+    'SELECT access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, heldInput],
+  )).rows[0]!.epoch as Tick;
   await seedForecast('man666-steady', firstPaper, learned[2]!, firstTick, 0.81, 12.5);
   await seedForecast('man666-stale', firstPaper, learned[3]!, (BigInt(firstTick) + 100n).toString(), 0.97, 99);
+  await seedForecast('man666-held-input', firstPaper, learned[4]!, firstTick, 0.88, 21,
+    { id: heldInput, accessEpoch: heldInputEpoch });
   await using python = scopedPython();
   const healthy = openTransparency(db, { python, backtrace: () => async () => null });
   const healthyGraph = await healthy.knowledgeGraph();
@@ -1229,6 +1241,8 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
     expect(graph.nodes.find(node => node.id === learned[3]!)?.mastery.retrievability).toBeNull();
     expect(overview.conceptProfiles.find(p => p.conceptId === learned[2]!))
       .toMatchObject({ retrievability: 0.81, stabilityDays: 12.5 });
+    expect(overview.conceptProfiles.find(p => p.conceptId === learned[3]!))
+      .toMatchObject({ retrievability: null, stabilityDays: null });
     expect(overview.conceptProfiles.filter(p => learned.includes(p.conceptId) && p.independentCount > 0))
       .toHaveLength(learned.length);
     expect(overview.memoryNetwork).toMatchObject({ threads: expect.any(Array) });
@@ -1253,6 +1267,10 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
     const heldProfile = heldOverview.conceptProfiles.find(profile => profile.conceptId === learned[0]!);
     expect(heldProfile === undefined || heldProfile.independentCount === 0).toBe(true);
     expect(heldGraph.nodes.find(node => node.id === learned[1]!)?.mastery.status).not.toBe('unknown');
+    await claims.send('companion.setMemoryHold', 'man666-hold-input', { target: heldInput, held: true });
+    const heldInputOverview = await degraded.memoryOverview();
+    expect(heldInputOverview.conceptProfiles.find(profile => profile.conceptId === learned[4]!))
+      .toMatchObject({ retrievability: null, stabilityDays: null });
   } finally {
     await failing.close();
     warn.mockRestore();
