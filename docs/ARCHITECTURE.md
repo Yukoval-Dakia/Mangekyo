@@ -407,9 +407,11 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 代码判分 | `modules/activity/views/{code-sandbox-assessment,workbook-assessment-values}.ts` | `code-test-suite` 与 `traceFrames[]` | |
 | 断句 | `modules/content/views/sentence-break-assessment.ts`、`modules/activity/views/sentence-break-publication.ts` | 断句判定与发布核验 | |
 | 考前减负 | `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 考前 72h 与 D06 瞬时杂念卸载笺 | 禁止倒计时、排名或分数焦虑 |
-| 效果超时回收 | `kernel/src/work/effects.ts` | 同一学习者锁内核验超时、作业与发布屏障 | 未决费用和重放身份必须保留 |
-| 自研题去重 | `modules/content/views/question-authoring.ts` | 按概念、题型和公式骨架去重 | 不跨概念合并 |
-| 今天排程 | `modules/plan/derivers/today/schedule.ts`、`modules/plan/views/practice-value.ts` | 今天排程及明早预演共用独立作答信息增益、遗忘风险与练习间隔 | 禁止在 ExamTaperCard 重造独立口袋卡或私有播放器 |
+| 效果超时回收 | `kernel/src/work/effects.ts` | 按巡检时刻在学习者锁内核验超时、活跃作业、槽位和发布屏障 | 保留未决费用和重放身份 |
+| 自研题去重 | `modules/content/views/question-authoring.ts` | 历史题在请求概念范围内比较公式骨架，草稿间还核对题型与作答结构 | 不跨概念合并 |
+| 排程证据 | `runtime/host/core/record-flow.ts`、`modules/plan/views/metacognitive-patterns.ts` | 独立作答计数排除暂缓概念与题位 | |
+| 练习收益 | `modules/plan/views/practice-value.ts` | 今天排程及明早预演共用独立作答信息增益、遗忘风险与练习间隔 | |
+| 今天排程 | `modules/plan/derivers/today/schedule.ts` | 今天排程及明早预演 | 禁止在 ExamTaperCard 重造独立口袋卡或私有播放器 |
 | 待订正推荐 | `runtime/host/knowledge/organizer-planning.ts`、`modules/plan/views/pending-corrections.ts`、`surfaces/web/src/today-v2/today-types.ts` | 逐题取最新作答，按本人可读的概念及学科来源排除拒绝项，再汇总计数、耗时与证据。今天和考前入口按同一作答与题号定位 | 拒绝仅约束推荐，不改订正状态、原卷权限或掌握证据 |
 | 评估回执 | `runtime/host/core/{command-hooks,workbook-assessment-read}.ts` | 卷面、作答或共享来源变更用途时，按原评定输入定位候选。共用命令钩子在失效传播后、同一事务内复核完整依据，只有全部满足教学用途才续用原判 | |
 | 代码评估 | `runtime/host/classroom-workbook/workbook-code-sandbox.ts` | 调用沙箱并交回评估投影 | |

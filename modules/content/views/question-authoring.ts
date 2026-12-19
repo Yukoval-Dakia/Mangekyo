@@ -394,10 +394,18 @@ function formulaShape(prompt: string) {
     .replace(/\s+/gu, ' ').trim().replace(/\s*([+−*/=<>^_(){}-])\s*/gu, '$1');
   const pieces: string[] = [];
   let start = 0;
-  for (const match of text.matchAll(/\d+(?:\.\d+)?/gu)) {
-    if (/(?:[\p{Script=Latin}^_]|\^\{|_\{)$/u.test(text.slice(Math.max(0, match.index - 2), match.index))) continue;
-    pieces.push(text.slice(start, match.index));
-    start = match.index + match[0].length;
+  let scriptDepth = 0;
+  for (const { 0: token, index } of text.matchAll(/[(){}]|\d+(?:\.\d+)?/gu)) {
+    const before = text.slice(Math.max(0, index - 2), index);
+    const script = /[_^][+−-]?$/u.test(before);
+    if (token === '(' || token === '{') {
+      if (script || scriptDepth) scriptDepth++;
+    } else if (token === ')' || token === '}') {
+      if (scriptDepth) scriptDepth--;
+    } else if (!scriptDepth && !script && !/\p{L}$/u.test(before)) {
+      pieces.push(text.slice(start, index));
+      start = index + token.length;
+    }
   }
   return [...pieces, text.slice(start)];
 }
@@ -411,19 +419,24 @@ export function questionSkeleton(draft: Omit<AuthoredQuestionDraftInput, 'answer
     response: draft.response_schema ?? null, sources: scope(draft.sourceIds ?? []),
     parts: draft.parts?.map(part => [scope(part.conceptIds ?? concepts), formulaShape(part.prompt)]) ?? null,
   });
-  return { key, concepts, numeric: shape.length > 1 };
+  return { key, concepts, shape, numeric: shape.length > 1 };
 }
 
 function uniqueDrafts(
   drafts: readonly AuthoredQuestionDraftInput[], existing: readonly string[] | undefined, fallback: readonly string[],
 ) {
-  const seen = new Set(array(existing ?? [], 'existingQuestionPrompts', 128).map(item =>
-    questionSkeleton({ prompt: authoredText(item, 'existingQuestionPrompts', 8000) }, fallback).key,
+  // Historical prompts have only the request's concept scope. Compare their shared fields
+  // symmetrically, keeping the full structure for pairs of drafts and concurrent claims.
+  const requested = new Set(fallback);
+  const history = new Set(array(existing ?? [], 'existingQuestionPrompts', 128).map(item =>
+    canonicalJsonString(formulaShape(authoredText(item, 'existingQuestionPrompts', 8000))),
   ));
+  const seen = new Set<string>();
   const accepted = [];
   for (const [draftIndex, draft] of drafts.entries()) {
     const prompt = authoredText(draft.prompt, 'prompt', 8000);
     const skeleton = questionSkeleton(draft, fallback);
+    if (skeleton.concepts.every(id => requested.has(id)) && history.has(canonicalJsonString(skeleton.shape))) continue;
     if (seen.has(skeleton.key)) continue;
     seen.add(skeleton.key);
     accepted.push({ draft, prompt, skeleton, draftIndex });

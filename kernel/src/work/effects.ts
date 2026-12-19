@@ -146,19 +146,19 @@ export async function effectBudgetUsage(tx: ReadTransaction) {
 }
 // started_tick is a logical clock. runEffect issues a timestamped provider ULID at reservation.
 // Age alone cannot prove that a provider has stopped. Require a closed publication fence too.
-export async function retireExpiredEffects(tx: DbTransaction) {
+export async function retireExpiredEffects(tx: DbTransaction, nowMs = Date.now()) {
   await lockLearner(tx, tx.learner);
-  const now = Date.now();
-  const cutoff = ulidTimePrefix(now - 86_400_000);
+  const cutoff = ulidTimePrefix(Math.max(0, nowMs - 86_400_000));
   const eligible = `e.learner_id=$1 AND e.state='started' AND e.ended_tick IS NULL AND e.result IS NULL
     AND e.prepaid_generation IS NULL AND e.provider_effect_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'
     AND e.provider_effect_id COLLATE "C" < $2
     AND (e.input->'status' IS NULL OR (e.input#>>'{status,expiresAtMs}')::bigint <= $3)
     AND NOT EXISTS (SELECT FROM work w WHERE w.learner_id=e.learner_id
-      AND (w.id=e.payload_work_id OR w.id=e.input_basis#>>'{work,workId}' OR w.gather->>'id'=e.owner_id)
+      AND (w.id=e.payload_work_id OR w.id=e.input_basis#>>'{work,workId}'
+        OR w.id=e.owner_id OR w.slot_key=e.owner_id OR w.gather->>'id'=e.owner_id)
       AND w.state IN ('ready','waiting','pending','blocked'))
     AND NOT ${MAY_SETTLE}`;
-  const args = [tx.learner, cutoff, now];
+  const args = [tx.learner, cutoff, nowMs];
   if (!await queryOne(tx, `SELECT 1 FROM effects e WHERE ${eligible} LIMIT 1`, args)) return 0;
   // The erasure fence forbids updating a revoked reservation. Preserve the same unknown
   // identity and all charges, including the ability to reconcile a late provider bill.
@@ -176,7 +176,7 @@ export async function retireExpiredEffects(tx: DbTransaction) {
 
 export async function expireResearchAnalysis(tx: DbTransaction, nowMs: number, retentionDays: number) {
   await lockLearner(tx, tx.learner);
-  await retireExpiredEffects(tx);
+  await retireExpiredEffects(tx, nowMs);
   await tx.query(`UPDATE effects SET result=CASE WHEN label='knowledge-maintenance-v1' THEN result - 'rationale' ELSE NULL END
     WHERE learner_id=$1 AND state='done' AND result IS NOT NULL AND ((label='knowledge-maintenance-v1' AND result ? 'rationale') OR
       (label='knowledge-maintenance-call-v1' AND (result ? 'value' OR result ? 'failure' OR result ? 'refund' OR $2=0::bigint

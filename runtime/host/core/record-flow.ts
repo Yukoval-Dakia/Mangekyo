@@ -36,6 +36,7 @@ import { rec, str } from '@mangekyo/module-learner/views/mastery';
 import { contribution, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { suppressedAttemptItems } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from './context.ts';
 import { checkStudioExternalFact } from './external-source-host.ts';
 import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
@@ -149,6 +150,7 @@ export function snapshotItemReader(snapshots: ReadonlyMap<string, FactSnapshot>,
 
 async function practiceCounts(
   rows: readonly ConceptEvidenceRow[], snapshots: ReadonlyMap<string, FactSnapshot>, excluded: ReadonlySet<string>,
+  suppressedItems: ReadonlySet<string>,
 ) {
   const counts = new Map<string, { correct: number; total: number; lastAtMs: number }>();
   const readable = snapshotItemReader(snapshots, excluded);
@@ -159,6 +161,7 @@ async function practiceCounts(
     const seen = new Set<string>();
     for (const row of group) {
       if (excluded.has(row.conceptId) || !row.itemId || !independentObservation(row)) continue;
+      if (suppressedItems.has(`${id}:${row.itemId}`)) continue;
       const question = questions.get(row.itemId);
       if (!question || row.outcome === 'partial' || question.conceptIds?.some(cid => excluded.has(cid))) continue;
       const key = `${row.conceptId}:${row.itemId}`;
@@ -366,15 +369,19 @@ async function loadRecordFlow(
       if (title) suppressedConceptTitles.add(title);
     }
   }
-  const suppressed = new Set([...(excludedIds ?? []), ...suppressedConceptIds]);
-  const snap = {
+  const flow = {
     ...index,
     workbookEvidence,
-    ...(planning && { practice: await practiceCounts(reopened, snapshots, suppressed) }),
     ...(suppressedErrorKeys.size ? { suppressedErrorKeys } : {}),
     ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
     ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
+  const snap = planning ? {
+    ...flow,
+    practice: await practiceCounts(
+      reopened, snapshots, new Set([...(excludedIds ?? []), ...suppressedConceptIds]), suppressedAttemptItems(flow),
+    ),
+  } : flow;
   if (!evidence || !options.workbookEvidence) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries, windowTruncated } = evidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
