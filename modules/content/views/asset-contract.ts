@@ -251,7 +251,7 @@ export const mergeTextbookBasis = (previous: readonly TextbookBasis[] | undefine
 export function requireTextbookBodyBasis(body: BlockBody, basis: readonly AssetBasis[]) {
   const source = assetBodyReference(body);
   if (source && !basis.some(w => w.id === source.fact.id && w.rev === source.fact.rev && w.type === source.type))
-    throw new Error('请先打开教材块引用的来源版本。');
+    throw new AssetBasisError('请先打开教材块引用的来源版本。');
 }
 
 function withFields<T>(value: Record<string, unknown>, keys: readonly string[], build: () => T): T {

@@ -1,9 +1,14 @@
 import { expect, it } from 'vitest';
-import { factId, listLiveFactRows, stableId, type Revision } from '@mangekyo/kernel/host-api';
+import {
+  derivationId, factId, listLiveFactRows, stableId, storeSettledValue, type Revision, type Tick,
+} from '@mangekyo/kernel/host-api';
+import { seedClassroom } from '@mangekyo/module-activity/views/classroom';
+import { textbookPageFrom } from '@mangekyo/module-content/views/textbook-page';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { slotType, studioHost, studioLearner, studioModule, teachingRead } from '../../core/identity.ts';
+import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openClassrooms } from '../classroom.ts';
 
@@ -48,6 +53,7 @@ it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后�
     const save = () => rooms.distillBlock(id, 'q', { requestId: 'answered-question' }, textbook);
     const [result, replay] = await Promise.all([save(), save()]);
     expect([result.pageId, result.rev]).toEqual([replay.pageId, 1]);
+    expect((await rooms.get(id)).handout?.blocks[0]).toMatchObject({ distilledToPageId: result.pageId });
     const other = await rooms.prepInBackground({
       topic: '二分之一', minutes: 15, requestId: 'another-fraction',
       blocks: [{ ...explain('half', '把圆分为相等两份。'), conceptId }],
@@ -83,8 +89,15 @@ it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版�
     })).id);
     const a = await prepare('first');
     const b = await prepare('second');
-    await rooms.presentBlock(a, ids[1]!, { requestId: 'present-first' });
+    const presented = await rooms.presentBlock(a, ids[1]!, { requestId: 'present-first' });
     const first = await rooms.distillBlock(a, 'blk-1', { requestId: 'create-first' }, textbook);
+    expect(first.classroom.handout!.rev).toBe(presented.handout!.rev + 1);
+    for (const id of ids.slice(0, 2)) {
+      const again = await rooms.distillBlock(a, id, { requestId: 'again-' + id }, textbook);
+      expect(again).toMatchObject({ pageId: first.pageId, rev: 1, classroom: { rev: first.classroom.rev } });
+    }
+    const linked = { distilledToPageId: first.pageId };
+    expect((await rooms.get(a)).handout?.blocks.slice(0, 2)).toMatchObject([linked, linked]);
     const append = (id: string, requestId: string, targetPageId?: string) =>
       rooms.distillBlock(b, id, { requestId, targetPageId }, textbook);
     for (const id of ids) {
@@ -92,7 +105,7 @@ it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版�
       expect((await append(id, 'append-' + id)).pageId).toBe(first.pageId);
     }
     await expect(append('blk-1', 'append-blk-1')).resolves.toMatchObject({ pageId: first.pageId, rev: 2 });
-    await expect(append('blk-1', 'other-request')).rejects.toMatchObject({ status: 409 });
+    await expect(append('blk-1', 'other-request')).resolves.toMatchObject({ pageId: first.pageId, rev: 4 });
     const page = await textbook.get({ learner, id: first.pageId });
     expect(page.rev).toBe(4);
     if (page.kind !== 'textbook') throw new Error();
@@ -121,4 +134,49 @@ it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版�
       kind: 'retract', id: a, expectedRev: (await rooms.get(a)).rev,
     }], 2);
     await expect(textbook.get({ learner, id: first.pageId })).rejects.toMatchObject({ status: 403 });
+  }));
+
+it('MAN-672 开课待生成状态就绪后直接收录首块，依据固定到包含原讲义的课堂修订', () =>
+  withLearnerDatabase(studioLearner, async db => {
+    const hooks = createStudioCommandHooks();
+    const rooms = openClassrooms(db, await studioModule('activity'), hooks);
+    const textbook = openTextbook(db, await studioModule('content'), hooks);
+    const sessionId = factId(stableId('pending-start'));
+    const id = factId(stableId('classroom', sessionId));
+    const topic = '斜率', block = explain('slope', '纵向变化量除以横向变化量。');
+    const plan = derivationId(stableId('start-plan'));
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id, 'activity.classroom', seedClassroom({ topic, minutes: 15 }, sessionId));
+      await seedStudioFact(tx, tick, sessionId, 'activity.studyTurn', {
+        sessionId, parentId: null, caseId: 'companion', answer: topic, classroom: { mode: 'start', evidence: [] },
+        model: 'm', baseUrl: 'http://127.0.0.1:9/v1',
+      });
+      await storeSettledValue(tx, tick, {
+        kind: 'publish', previous: null, id: plan, slotType, key: sessionId, deriver: 'activity/evidence-tutor',
+        scope: { turn: sessionId }, value: { classroomPlan: [topic], classroomHandout: { blocks: [block] } },
+        manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [
+          { kind: 'fact', id: sessionId, rev: 1, accessEpoch: '0' as Tick, mode: 'following' },
+        ] },
+      }, { async onSlotChanged() {} });
+    }));
+    const page = await textbook.create({
+      learner: studioLearner, clientEditSeq: 1, requestId: 'slope-chapter', purpose: ['storage', 'teaching'],
+      page: { title: topic, blocks: [{ id: 'intro', parentId: null, body: { kind: 'text', text: '直线' } }] },
+    });
+    const ready = await rooms.get(id);
+    expect(ready).toMatchObject({ rev: 1, generation: 'ready' });
+    const saved = await rooms.distillBlock(id, block.id, { requestId: 'collect-slope' }, textbook);
+    expect(saved.pageId).toBe(page.id);
+    await studioHost(db).snapshot(async tx => {
+      const read = teachingRead(tx);
+      const head = await read.fact(saved.pageId, { mode: 'following' });
+      const witness = textbookPageFrom(head).basis!.find(b => b.id === id)!;
+      const room = await read.fact(id, { mode: 'pinned', rev: witness.rev });
+      expect(room.value).toMatchObject({
+        plans: [{ turnId: sessionId, derivationId: plan }],
+        handout: { rev: ready.handout!.rev, blocks: [{ ...block, status: 'presented', frozenAtRev: 1 }] },
+      });
+      expect(room.value).not.toHaveProperty('pending');
+      expect(witness.rev).toBeLessThan(saved.classroom.rev);
+    });
   }));

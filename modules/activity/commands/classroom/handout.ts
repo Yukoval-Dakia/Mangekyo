@@ -222,10 +222,14 @@ export function updateHandoutArtifactState(doc: HandoutDocument, blockId: string
   });
 }
 
-export function markHandoutBlockDistilled(doc: HandoutDocument, blockId: string, pageId: string): HandoutDocument {
-  const idx = doc.archivedSnapshot ? -1 : doc.blocks.findIndex(b => b.id === blockId);
-  const current = idx >= 0 ? doc.blocks[idx] : undefined;
-  return !current || current.kind === 'question' ? doc : replaceBlock(doc, idx, { ...current, distilledToPageId: pageId });
+export function markHandoutBlocksDistilled(
+  doc: HandoutDocument, blockIds: readonly string[], pageId: string,
+): HandoutDocument {
+  if (doc.archivedSnapshot) return doc;
+  const blocks = doc.blocks.map(block =>
+    block.kind === 'question' || !blockIds.includes(block.id) || block.distilledToPageId === pageId
+      ? block : { ...block, distilledToPageId: pageId });
+  return blocks.some((block, i) => block !== doc.blocks[i]) ? { ...doc, blocks, rev: doc.rev + 1 } : doc;
 }
 
 export const freezeHandoutArchive = (doc: HandoutDocument, frozenAt: string): HandoutDocument =>

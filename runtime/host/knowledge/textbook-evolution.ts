@@ -1,14 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  commandId, factId, listLiveFactRows, readRecordedCommand, stableId,
+  commandId, factId, FactReadDeniedError, listLiveFactRows, readRecordedCommand, stableId,
   type CommandReceipt, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { handoutBlockToTextbookBlock, type HandoutBlock } from '@mangekyo/module-activity/views/classroom-handout';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { dedupeBy, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { textbookGrowthLimit, textbookSupplement } from '@mangekyo/module-content/views/textbook-authoring';
+import type { TextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
 import {
-  parseTextbookPage, textbookPageType, type TextbookBlock, type TextbookPage,
+  parseTextbookPage, textbookBodyReference, textbookPageType, type TextbookBlock, type TextbookPage,
 } from '@mangekyo/module-content/views/textbook-page';
 import { RequestError, toWitness, ulidExact } from '../core/identity.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -18,6 +19,25 @@ const unavailable = () => new RequestError(404, '课堂或教材来源不可用�
 const duplicate = () => new RequestError(409, '这段内容已收进教材，请刷新查看。', 'already_distilled');
 const conceptOf = (b: HandoutBlock) => b.kind === 'question' ? b.snapshot.conceptId
   : b.kind === 'explanation' ? b.conceptId : undefined;
+
+export function assertTextbookUnheld(
+  held: ReadonlySet<string>, id: string, page: TextbookPage, revision?: TextbookRevision,
+) {
+  const check = (source?: string) => {
+    if (source && held.has(source)) throw new FactReadDeniedError('recipient', '教材或其来源已暂缓使用。');
+  };
+  check(id);
+  check(page.parentPageId);
+  for (const source of [...(page.basis ?? []), ...(revision?.basis ?? [])]) check(source.id);
+  for (const { body } of page.blocks) check(textbookBodyReference(body)?.fact.id);
+  for (const edit of revision?.edits ?? []) {
+    if ('body' in edit) check(textbookBodyReference(edit.body)?.fact.id);
+    if (edit.kind === 'learner_reflection_pin') {
+      check(edit.sourceId);
+      check(edit.conceptId);
+    }
+  }
+}
 
 export async function planLessonPage(tx: ReadTransaction, input: {
   room: FactSnapshot; topic: string; block: HandoutBlock; blocks: readonly HandoutBlock[];
@@ -61,7 +81,8 @@ export async function planLessonPage(tx: ReadTransaction, input: {
       : title === name || (page.tags?.includes('课堂沉淀') && title.startsWith(name + ' · ')) ? 2 : 3;
     return specified || rank < 3 ? [{ row, page, rank }] : [];
   }).sort((a, b) => a.rank - b.rank);
-  const basis = dedupeBy([room, ...sources, ...(concept ? [concept] : [])].map(f => toWitness(f)), b => `${b.id}:${b.rev}`);
+  const witnesses = [room, ...sources, ...(concept ? [concept] : [])].map(f => toWitness(f));
+  const basis = dedupeBy(witnesses, b => `${b.id}:${b.rev}`);
   const write = (type: string, payload: Json) => ({
     blockId, command: { type, input: payload, actor: 'learner' as const, purpose: 'teaching', id: key },
   });
@@ -75,7 +96,11 @@ export async function planLessonPage(tx: ReadTransaction, input: {
       if (!ref || !isDeepStrictEqual(existing.body, body)) throw duplicate();
       return { blockId, replay: ref };
     }
-    if (existing || page.blocks.some(b => isDeepStrictEqual(b.body, body))) throw duplicate();
+    if (existing) {
+      if (!isDeepStrictEqual(existing.body, body)) throw duplicate();
+      return { blockId, replay: { learner: tx.learner, id, rev: currentRev } };
+    }
+    if (page.blocks.some(b => isDeepStrictEqual(b.body, body))) throw duplicate();
     const limit = textbookGrowthLimit(currentRev, page.blocks, [body]);
     if (limit) throw new RequestError(409, '请先精简或拆分此章节，再收进教材。', limit);
     return write('content.reviseTextbookPage', {
@@ -104,8 +129,11 @@ export async function planLessonPage(tx: ReadTransaction, input: {
       to: { kind: 'concept', sourceUse: sourceUseOf(concept) }, sourceUses: [pageUse, sourceUseOf(concept)],
     },
   }] : [];
-  return write('content.createTextbookPage', {
-    id, clientEditSeq: 1, purpose: ['storage', 'teaching'], authoredEdges,
-    page: { title: topic, blocks, tags: ['课堂沉淀'], basis, updateSource: 'material' },
-  });
+  return {
+    companionId: companion.id,
+    ...write('content.createTextbookPage', {
+      id, clientEditSeq: 1, purpose: ['storage', 'teaching'], authoredEdges,
+      page: { title: topic, blocks, tags: ['课堂沉淀'], basis, updateSource: 'material' },
+    }),
+  };
 }

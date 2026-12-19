@@ -1,14 +1,15 @@
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import type { FactId, JsonObject, LearnerId, Revision, Tick } from '@mangekyo/kernel';
 import { applyTextbookEdit } from '../facts/textbook/revision.ts';
-import { parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
+import { parseTextbookRevision, type previewTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {
   endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { contentStableId } from './knowledge-entity.ts';
 import { compact, dedupeBy, safeSlice, storable, ulidPattern } from './parse.ts';
 import {
-  parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage, type TextbookBasis, type TextbookBlock, type TextbookBlockBody,
+  parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage,
+  type TextbookBasis, type TextbookBlock, type TextbookBlockBody, type TextbookPage,
 } from './textbook-page.ts';
 
 export const textbookConceptLimit = 12;
@@ -41,6 +42,28 @@ export function textbookGrowthLimit(
 function checkGrowth(rev: number, blocks: readonly TextbookBlock[], additions: readonly TextbookBlockBody[]) {
   const limit = textbookGrowthLimit(rev, blocks, additions);
   if (limit) throw new TextbookAuthoringValidationError('请先精简或拆分教材章节。', undefined, limit);
+}
+
+export function checkTextbookCreation(page: TextbookPage, mode: 'manual' | 'automatic') {
+  const count = page.blocks.filter(b => b.body.kind !== 'list').length;
+  if (!count) invalid('教材需要有效内容。');
+  if (mode === 'manual') return;
+  if (count < 2) invalid('教材需要至少两个有效内容块。');
+  if (!page.basis?.length) throw new TextbookAuthoringNotFoundError('没有足够的已授权依据。');
+  checkGrowth(0, [], page.blocks.map(b => b.body));
+}
+
+export function checkTextbookPatchGrowth(
+  rev: number, blocks: readonly TextbookBlock[], items: Awaited<ReturnType<typeof previewTextbookRevision>>['items'],
+) {
+  const replaced = new Set<string>();
+  const additions: TextbookBlockBody[] = [];
+  for (const item of items) {
+    if (item.state !== 'ready') continue;
+    if (item.before) replaced.add(item.edit.blockId);
+    if (item.after) additions.push(item.after.block.body);
+  }
+  checkGrowth(rev, blocks.filter(b => !replaced.has(b.id)), additions);
 }
 
 export function textbookSupplement(blocks: readonly TextbookBlock[], blockId: string, body: TextbookBlockBody) {
@@ -357,8 +380,7 @@ export async function buildAuthoredTextbookDraft(input: {
   const title = clean(draft.title, '标题', 240);
   try {
     const page = parseTextbookPage({ title, blocks: boundedBlocks(rawBlocks), tags, basis });
-    if (page.blocks.filter(b => b.body.kind !== 'list').length < 2) invalid('教材需要至少两个有效内容块。');
-    checkGrowth(0, [], page.blocks.map(b => b.body));
+    checkTextbookCreation(page, 'automatic');
     const edges: { key: string; value: JsonObject }[] = [];
     const pageUse = { id: pageId, rev: 1 as Revision, accessEpoch: '0' as Tick };
     const addEdge = async (key: string, kind: 'explains' | 'derived_from', witness: NormalizedWitness, toKind: KnowledgeEndpointKind) => {
