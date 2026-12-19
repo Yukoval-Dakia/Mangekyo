@@ -5,6 +5,8 @@ import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-ha
 import * as transport from '../api.ts';
 import * as deletion from '../deletion-watermark.ts';
 import * as frozen from '../workbook-submission.ts';
+import * as queue from '../offline-queue.ts';
+import { notifyQueueChanged } from '../offline/client-store.ts';
 import { WorkbookSurface } from './WorkbookSurface.tsx';
 import * as api from './api.ts';
 import { buildAttemptTiming, draftStorageKey, readDraft, type SittingDraft } from './sitting-draft.ts';
@@ -60,6 +62,71 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
   setVisibility('visible');
+});
+
+it('MAN-475 保留重做题号和范围，离线交卷刷新后回到同一次练习', async ({ onTestFinished }) => {
+  const url = location.href;
+  onTestFinished(() => window.history.replaceState(null, '', url));
+  mockBase();
+  vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([
+    { text: 'a', anchors: [{ itemId: 'q1', number: 1 }] },
+    { text: 'b', anchors: [{ itemId: 'q2', number: 2 }, { itemId: 'q3', number: 3 }] },
+  ]);
+  const questions = [...QUESTIONS, { ...QUESTIONS[0]!, id: 'q3', prompt: 'Q3' }];
+  const original = {
+    id: 'original', requestId: 'original-1', rev: 1, paperRev: 1, questions,
+    submittedAt: new Date().toISOString(), correctCount: 2, total: 3,
+    feedback: questions.map(q => ({ questionId: q.id, result: q.id === 'q2' ? 'incorrect' : 'correct' })),
+  };
+  const paper = { ...PAPER, questions, attempts: [original] };
+  const render = (initialPaper: WorkbookV2Detail) =>
+    mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={initialPaper} />);
+  const submit = vi.spyOn(api, 'submitAttempt').mockRejectedValue(new TypeError('offline'));
+  const enqueue = vi.spyOn(queue, 'enqueue').mockResolvedValue(undefined);
+  const session = await render(paper);
+  await clickElement(findButton(session.container, '重做错题（1）')!);
+  await setInputValue(answerInput(session.container), 'answer');
+  await advance(6000);
+  await clickElement(findButton(session.container, '交卷')!);
+  expect(session.container.querySelectorAll('.wbv2-pitfalls button')).toHaveLength(1);
+  await clickElement(findButton(session.container, '确认交卷')!);
+  const sent = enqueue.mock.calls[0]?.[0];
+  if (sent?.kind !== 'paper' || !('submission' in sent)) throw new Error('Missing frozen submission');
+  const body = sent.submission;
+  expect(body).toEqual(submit.mock.calls[0]![1]);
+  expect(body.answers).toEqual({ q2: 'answer' });
+  expect(body.focusIds).toEqual(['q2']);
+  expect(body.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs])).toEqual([['q2', 6000]]);
+  await session.unmount();
+  vi.spyOn(frozen, 'readFrozenSubmission').mockResolvedValue(body);
+  const restored = await render(paper);
+  const redo = {
+    ...original, ...body, id: 'second', correctCount: 1, total: 1,
+    feedback: [{ questionId: 'q2', result: 'correct', answer: 'answer' }],
+  };
+  expect(frozen.confirmsPaperSubmission({ ...redo, focusIds: ['q1'] }, body)).toBe(false);
+  expect(frozen.confirmsPaperSubmission(redo, body)).toBe(true);
+  const receipt = { ...paper, attempts: [redo, original] };
+  const replay = (receipt: WorkbookV2Detail) => act(async () => notifyQueueChanged({
+    kind: 'replayed', commandKind: 'paper', paperId: PAPER_ID, requestId: body.requestId, receipt,
+  }));
+  await replay({ ...paper, attempts: [{ ...redo, focusIds: ['q3'] }] });
+  expect(localStorage.getItem(draftStorageKey(PAPER_ID))).not.toBeNull();
+  await replay(receipt);
+  expect(localStorage.getItem(draftStorageKey(PAPER_ID))).toBeNull();
+  const history = () => restored.container.querySelectorAll<HTMLButtonElement>('.wbv2-history button');
+  expect(history()[0]?.textContent).toContain('1 / 1');
+  await clickElement(history()[1]!);
+  expect(restored.container.querySelector('.wbv2-digest-title')?.textContent).toContain('2 / 3');
+  await clickElement(history()[0]!);
+  await restored.unmount();
+  const review = await render(receipt);
+  expect(review.container.querySelector('.wbv2-digest-title')?.textContent).toContain('1 / 1');
+  const card = review.container.querySelector('[data-wbv2-question-id="q2"]');
+  expect(card?.getAttribute('aria-label')?.match(/\d+/g)).toEqual(['2', '3']);
+  expect(review.container.querySelector('.wbv2-nav')).toBeNull();
+  expect(submit).toHaveBeenCalledOnce();
+  await review.unmount();
 });
 
 it('persists active duration across refresh, pauses during pre-submit, and resumes on return', async () => {

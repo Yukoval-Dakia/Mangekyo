@@ -88,6 +88,8 @@ type WorkbookPacingV1 = {
     ({ skipped: false; returned: false } | { skipped: true; returned: boolean }))[];
 };
 type WorkbookAttemptMeta = {
+  /** Explicit practice selection on paperRev. Absence means the entire paper, even for sparse answers. */
+  focusIds?: string[];
   paperRev?: Revision; pacing?: WorkbookPacingV1; requestId: string; submittedAt: string; effectiveDurationMs?: number
 };
 export type WorkbookAssessmentDestination = {
@@ -200,12 +202,21 @@ export function workbookAttemptRequest(input: unknown, mounted?: { paperId: Fact
     given[key] = value;
   }
   const questionAttachments = parseWorkbookQuestionAttachments(row.questionAttachments);
+  const timing = workbookPacingFields(row);
+  const revisions = workbookPreSubmitRevisions(row.preSubmitRevisions);
+  if (timing.focusIds) {
+    const selected = new Set(timing.focusIds);
+    checkWorkbookQuestionAttachments(selected, questionAttachments);
+    if (Object.keys(answers).some(id => !selected.has(id)) ||
+        revisions.preSubmitRevisions?.some(r => !selected.has(r.itemId)))
+      throw new Error('交卷内容超出了本次重做范围。');
+  }
   return {
     paperId: mounted?.paperId ?? factId(String(row.paperId)), requestId: workbookRequestId(row.requestId),
     submittedAt: timestamp(mounted?.submittedAt ?? row.submittedAt, '提交时间'), answers: given,
     ...(questionAttachments ? { questionAttachments } : {}),
-    ...workbookPacingFields(row), ...assessmentConsent(row.assessmentConsent), ...assessmentDestination(row.assessmentDestination),
-    ...workbookPreSubmitRevisions(row.preSubmitRevisions),
+    ...timing, ...assessmentConsent(row.assessmentConsent, timing.focusIds),
+    ...assessmentDestination(row.assessmentDestination), ...revisions,
   };
 }
 

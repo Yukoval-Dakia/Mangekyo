@@ -156,7 +156,8 @@ export function workbookAttemptView(
 ): WorkbookAttemptView {
   const bank = new Set(attempt.paper.questions.filter(q => q.kind === 'bank').map(q => q.id));
   const byItem = Map.groupBy(formal?.outcomes ?? [], o => o.itemId);
-  const feedback = attempt.feedback.map(item => {
+  const selected = (id: string) => !attempt.focusIds || attempt.focusIds.includes(id);
+  const feedback = attempt.feedback.filter(item => selected(item.questionId)).map(item => {
     const appeal = appeals?.get(item.questionId);
     if (appeal) {
       const { errorStage: _stage, ...previous } = item;
@@ -178,19 +179,23 @@ export function workbookAttemptView(
     if (!result) return sandboxResult === undefined ? item : { ...item, ...sandbox };
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });
-  const scored = new Set(feedback.filter(f => ['correct', 'partial', 'incorrect'].includes(f.result)).map(f => f.questionId));
+  const counted = new Set(feedback.filter(f =>
+    ['correct', 'partial', 'incorrect'].includes(f.result) || (attempt.focusIds && f.result === 'unanswered')
+  ).map(f => f.questionId));
   return {
     id, requestId: attempt.requestId, submittedAt: attempt.submittedAt, gradingVersion: attempt.gradingVersion,
     ...(attempt.effectiveDurationMs === undefined ? {} : { effectiveDurationMs: attempt.effectiveDurationMs }),
     ...(attempt.paperRev === undefined ? {} : { paperRev: attempt.paperRev }),
+    ...(attempt.focusIds && { focusIds: attempt.focusIds }),
     ...(attempt.pacing === undefined ? {} : { pacing: attempt.pacing }),
     ...(attempt.process ? { process: attempt.process } : {}),
     answers: attempt.answers, feedback,
-    assessments: assessments.filter(grade => !appeals?.has(grade.questionId)),
+    assessments: assessments.filter(grade => selected(grade.questionId) && !appeals?.has(grade.questionId)),
     correctCount: workbookCorrectCount(feedback),
-    total: attempt.paper.questions.filter(q =>
-      appeals?.has(q.id) || (q.kind === 'bank' ? scored.has(q.id) : q.kind !== 'rubric' && (q.kind !== 'exact' || !q.selfCheck)),
-    ).length,
+    total: attempt.paper.questions.filter(q => selected(q.id) && (
+      appeals?.has(q.id) || (q.kind === 'bank' ? counted.has(q.id)
+        : q.kind !== 'rubric' && (q.kind !== 'exact' || !q.selfCheck))
+    )).length,
   };
 }
 
@@ -222,6 +227,7 @@ export function workbookMistakes(
   const byItem = Map.groupBy(formal?.outcomes ?? [], o => o.itemId);
   const grades = Map.groupBy(assessments, grade => grade.questionId);
   for (const f of attempt.feedback) {
+    if (attempt.focusIds && !attempt.focusIds.includes(f.questionId)) continue;
     const outcomes = byItem.get(f.questionId) ?? [];
     const key = `${attempt.paperId}/${f.questionId}`;
     const grade = grades.get(f.questionId)?.[0];
@@ -276,7 +282,7 @@ export function workbookDiagnosisView<Formal>(
   { ref, cutoff, targets, events }: { ref: FactRef; cutoff: Tick; targets: readonly HelpTarget[]; events: readonly AdmittedHelpEvent[] },
   assessments: readonly Pick<WorkbookRubricAssessmentView, 'questionId' | 'verdict' | 'score' | 'errorStage'>[],
   formalAssessment: Formal | undefined,
-  feedback: readonly { result: string }[] = attempt.feedback,
+  feedback: readonly { questionId: string; result: string }[] = attempt.feedback,
   diagnosisContext: WorkbookDiagnosisContext = noDiagnosisContext,
 ) {
   const byQuestion = new Map(
@@ -289,12 +295,15 @@ export function workbookDiagnosisView<Formal>(
     formalAssessment && typeof formalAssessment === 'object'
       ? (formalAssessment as { errorStages?: readonly { itemId: string; errorStage: AssessmentErrorStage }[] }).errorStages
       : undefined;
-  const questions = attempt.paper.questions.map((question, index) => {
+  const verdicts = new Map(feedback.map(item => [item.questionId, item.result]));
+  const questions = attempt.paper.questions.flatMap((question, index) => {
     const { id, prompt, kind } = question;
+    if (attempt.focusIds && !attempt.focusIds.includes(id)) return [];
     const observed = projectHelpExposure({ submission: { ref, target: targets[index]!, cutoff }, events, coverage: null });
     const independent = observed.kind !== 'exposed' && diagnosisContext.independentItems?.has(id);
-    const assessment = byQuestion.get(id) ?? { verdict: feedback[index]!.result };
-    const reviewed = byQuestion.has(id) || feedback[index]!.result !== attempt.feedback[index]!.result;
+    const original = attempt.feedback[index]!.result;
+    const assessment = byQuestion.get(id) ?? { verdict: verdicts.get(id) ?? original };
+    const reviewed = byQuestion.has(id) || assessment.verdict !== original;
     const stage =
       'errorStage' in assessment
         ? assessment.errorStage

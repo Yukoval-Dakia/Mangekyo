@@ -87,7 +87,10 @@ async function readAttemptRefs(
 ) {
   const { paperIds, wholePaper, since, asOf } = selection;
   const types = wholePaper ? [workbookAttemptType] : [workbookAttemptType, posttestSubmissionType];
-  const attempts = await listLiveFactRows(tx, { types, purpose, order: 'created_desc' });
+  const attempts = await listLiveFactRows(tx, {
+    types, purpose, order: 'created_desc',
+    ...(wholePaper && { jsonClauses: [{ field: 'focusIds', op: 'inOrMissing', values: [] }] }),
+  });
   if (!attempts.length) return [];
   const revisions = attempts.map(s => ({ id: s.id, rev: s.currentRev as Revision }));
   const tickById = new Map((await listRevisionProvenance(tx, revisions)).map(p => [p.id, BigInt(p.tick)]));
@@ -337,9 +340,13 @@ export async function readPythonAttempts(
       if (attempt.paper.assessmentRelease)
         formal = (await readReleasedAssessment(tx, attempt, opened.fact, sources, access.cutoff)) as ReleasedAssessmentOutcome;
       appeals = await readWorkspaceAppealGrades(tx, opened.fact, sources.maySend, sources.track, access.cutoff);
-      access.recordExam?.(workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal, appeals));
-      if (access.includeExamItems && access.recordExam) {
-        for (const item of workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal, appeals)) access.recordExam(item);
+      if (access.recordExam && !attempt.focusIds) {
+        const event = workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal, appeals);
+        if (event) access.recordExam(event);
+        if (access.includeExamItems) {
+          const items = workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal, appeals);
+          items.forEach(access.recordExam);
+        }
       }
     }
     for (const fact of collected) access.track(...fact);

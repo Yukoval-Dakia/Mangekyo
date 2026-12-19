@@ -5,7 +5,7 @@ import { normalizeCodeSandboxResult } from './CodeSandboxCard.tsx';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { PdfExportButton } from './PdfExportReturnControls.tsx';
 import type { PaperUploadLock, UploadSummary } from './QuestionAttachmentUploader.tsx';
-import type { SittingDraft } from './sitting-draft.ts';
+import { filterFocused, type SittingDraft } from './sitting-draft.ts';
 import type { FocusedQuestion, PreSubmitPitfall, ScorePair, WorkbookV2Attempt, WorkbookV2Detail } from './types.ts';
 
 const NAV_VERDICT_LABELS: Readonly<Record<string, string>> = {
@@ -17,16 +17,17 @@ function attemptSummary(attempt: WorkbookV2Attempt, questions: readonly FocusedQ
   const sandboxList = [...(attempt.assessments ?? []), ...(attempt.feedback ?? [])]
     .map(item => normalizeCodeSandboxResult(item.sandboxResult ?? item.codeSandboxResult)).filter(Boolean);
   const hasUnknownSandbox = sandboxList.some(item => item!.verdict === 'unknown');
-  const qs = questions.length > 0 ? questions : (attempt.questions ?? []);
+  const qs = filterFocused(attempt.questions ?? questions, attempt.focusIds);
   const allCodeSandbox = sandboxList.length > 0 && (qs.length === 0 || qs.every(q => q.kind === 'bank' && Boolean(q.codeSandbox)));
-  const score = hasUnknownSandbox || allCodeSandbox ? undefined : attempt.formalAssessment?.score;
+  const score = hasUnknownSandbox || allCodeSandbox || attempt.focusIds ? undefined : attempt.formalAssessment?.score;
   const auditScore = score && formalCriteria?.some(c => c.grader_audit)
     ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0) : undefined;
-  const scoreLabel = hasUnknownSandbox ? '暂时无法评分'
+  const summary = hasUnknownSandbox ? '暂时无法评分'
     : allCodeSandbox ? '测试已完成（不折算总分）'
     : score ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
     : attempt.total && typeof attempt.correctCount === 'number'
       ? `答对 ${attempt.correctCount} / ${attempt.total}` : '已交卷';
+  const scoreLabel = attempt.focusIds ? `错题重做 · ${summary}` : summary;
   return { scoreLabel, hasUnknownSandbox, auditScore, score };
 }
 
@@ -173,9 +174,11 @@ export function WorkbookHeader({
 }
 
 export function WorkbookQuestionNav({
+  paperIndex,
   questions, index, submitted, answered, flaggedItems, correctedItemIds, summariesByQuestion, scoreOf, verdictOf, onGo,
 }: {
   questions: readonly FocusedQuestion[]; index: number; submitted: boolean;
+  paperIndex: (position: number) => number;
   answered: ReadonlySet<string>; flaggedItems: ReadonlySet<string>; correctedItemIds: ReadonlySet<string>;
   summariesByQuestion: Readonly<Record<string, UploadSummary>>; verdictOf: (itemId: string) => string | undefined;
   scoreOf?: (id: string) => ScorePair | undefined;
@@ -191,6 +194,7 @@ export function WorkbookQuestionNav({
       <button type="button" className="wbv2-arrow" aria-label="上一题" disabled={index === 0} onClick={() => onGo(index - 1)}>‹</button>
       <div className="wbv2-nav" role="group" aria-label="题目切换" ref={navRef}>
         {questions.map((question, order) => {
+          const number = paperIndex(order) + 1;
           const summary = summariesByQuestion[question.id];
           const navVerdict = submitted ? verdictOf(question.id) : undefined;
           const isCorrected = submitted && correctedItemIds.has(question.id);
@@ -203,7 +207,7 @@ export function WorkbookQuestionNav({
           ].filter(Boolean).join(' ');
           const score = submitted && scoreOf?.(question.id);
           const label = [
-            `第 ${order + 1} 题`, flagged && '存疑',
+            `第 ${number} 题`, flagged && '存疑',
             (navVerdict && NAV_VERDICT_LABELS[navVerdict]) || (isAnswered && '已作答'),
             isCorrected && '已订正',
             score && `得分 ${score.earned} / ${score.maximum}`,
@@ -211,7 +215,7 @@ export function WorkbookQuestionNav({
           return (
             <button key={question.id} type="button" aria-current={order === index ? 'step' : undefined} className={classes}
               onClick={() => onGo(order)} aria-label={label}>
-              {order + 1}{score && <small> · {score.earned}/{score.maximum}</small>}
+              {number}{score && <small> · {score.earned}/{score.maximum}</small>}
             </button>
           );
         })}
