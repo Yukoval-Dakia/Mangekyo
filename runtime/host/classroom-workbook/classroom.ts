@@ -11,6 +11,7 @@ import * as ho from '@mangekyo/module-activity/views/classroom-handout';
 import * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as clsView from '@mangekyo/module-activity/views/classroom';
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
+import { recordWorkbookPresentationCommand } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
@@ -472,6 +473,21 @@ export function openClassrooms(
   };
   return {
     get: (id: k.FactId) => readView(id, true),
+    recordQuestionDisplay: (id: k.FactId, itemId: string, raw: Record<string, unknown>) =>
+      handleErrors(() => host.lockedTx(async tx => {
+        const { fact, state, carePause } = await readClassroom(tx, id, checkForTx(tx));
+        const block = state.handout?.blocks.find(b => b.id === itemId);
+        if (carePause || state.status !== 'active' || raw.rev !== fact.ref.rev ||
+            block?.kind !== 'question' || block.questionRef.source !== 'iqdb' || block.status === 'skipped') {
+          throw unavailable();
+        }
+        const data = { kind: 'classroom', owner: { id, rev: fact.ref.rev }, itemId };
+        const key = k.commandId(hc.stableId(recordWorkbookPresentationCommand, JSON.stringify(data)));
+        await host.boundHandler([activity], hooks, tx)({
+          purpose: hc.purpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data },
+        });
+        return { ok: true };
+      })),
     listActive: () => scanClassrooms({ jsonField: ['status', 'active'] }, (id, { fact, state, generation, carePause }) => {
       const step = clsView.activeClassroomStep(state);
       if (state.status !== 'active' || generation !== 'ready' || (!step && !state.handout) || carePause) return undefined;

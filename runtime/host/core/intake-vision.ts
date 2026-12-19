@@ -42,7 +42,7 @@ import {
   intakeTextLimit, interruptedVisionExtraction, isSealedIntake, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
 } from '@mangekyo/module-capture/views/intake-document';
 import {
-  buildVisionPaperOcrPrompt, inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, parseStructuredPaperOcr,
+  buildVisionPaperOcrPrompt, inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta,
   validateStructuredPaperDrafts, visionIntakeDeriver, visionIntakeRoute, visionIntakeSlot, visionPaperDraftsVersion,
   type StructuredPaperOcr,
 } from '@mangekyo/module-capture/views/vision-paper-ocr';
@@ -317,7 +317,7 @@ export function openVisionIntakeWork(
               textLimit: intakeTextLimit, visionConfig, signal, fetch: fetchPage, checkPaperBlur: true,
               parseStructuredOutput: raw => {
                 const value: unknown = JSON.parse(raw);
-                const parsed = frozen.value.blindDrop ? parseBlindDropOcr(value) : { ocr: parseStructuredPaperOcr(value), regions: [] };
+                const parsed = parseBlindDropOcr(value, frozen.value.blindDrop === true);
                 return { ...parsed, process: value };
               },
               ...(deps.fallbackExtractLocal && { fallbackExtractLocal: deps.fallbackExtractLocal }),
