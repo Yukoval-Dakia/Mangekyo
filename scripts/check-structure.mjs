@@ -1942,6 +1942,11 @@ function literalPropertyName(name) {
 
 function literalMember(base, key) {
   if (!base || key === null) return;
+  if (Array.isArray(base)) {
+    // An unknown spread leaves earlier indices intact.
+    if (/^\d+$/.test(key) && !base.slice(0, Number(key)).some(ts.isSpreadElement)) return base[Number(key)];
+    return;
+  }
   if (ts.isArrayLiteralExpression(base) && /^\d+$/.test(key)) return base.elements[Number(key)];
   if (!ts.isObjectLiteralExpression(base)) return;
   const prop = base.properties.findLast(p => p.name && literalPropertyName(p.name) === String(key));
@@ -1950,32 +1955,65 @@ function literalMember(base, key) {
   }
 }
 
+function bindingKey(decl) {
+  return ts.isArrayBindingPattern(decl.parent)
+    ? decl.parent.elements.indexOf(decl) : literalPropertyName(decl.propertyName ?? decl.name);
+}
+
 function constantStrings(declaration) {
   const strings = new Map();
   const folding = new Set();
   function fold(node) {
-    if (folding.has(node)) return null;
+    if (!node || Array.isArray(node) || folding.has(node)) return null;
     folding.add(node);
     const value = foldString(node, resolve);
     folding.delete(node);
     return value;
   }
+  function binding(decl, seen) {
+    if (!decl) return;
+    if (ts.isVariableDeclaration(decl) && decl.initializer && (decl.parent.flags & ts.NodeFlags.Const)) {
+      return literal(decl.initializer, seen);
+    }
+    if (ts.isBindingElement(decl) && !decl.dotDotDotToken) {
+      const member = literalMember(binding(decl.parent.parent, seen), bindingKey(decl));
+      if (member) return literal(member, seen);
+    }
+  }
+  // Keep the element expressions until join or a member read needs their values.
+  function elements(items, seen) {
+    return items.flatMap(item => {
+      if (!ts.isSpreadElement(item)) return item;
+      const spread = literal(item.expression, new Set(seen));
+      return Array.isArray(spread) ? spread : item;
+    });
+  }
   function literal(raw, seen = new Set()) {
     const node = unwrapRuntimeExpression(raw);
     if (seen.has(node)) return;
     seen.add(node);
-    if (ts.isIdentifier(node)) {
-      const decl = declaration(node);
-      if (decl && ts.isVariableDeclaration(decl) && decl.initializer && (decl.parent.flags & ts.NodeFlags.Const)) {
-        return literal(decl.initializer, seen);
-      }
-      return;
-    }
+    if (ts.isIdentifier(node)) return binding(declaration(node), seen);
+    if (ts.isArrayLiteralExpression(node)) return elements(node.elements, seen);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = ts.isPropertyAccessExpression(node) ? node.name.text : fold(node.argumentExpression);
       const member = literalMember(literal(node.expression, seen), key);
       if (member) return literal(member, seen);
       return;
+    }
+    if (ts.isCallExpression(node)) {
+      const method = runtimeMemberName(node.expression);
+      if (method === 'of') {
+        const ctor = unwrapRuntimeExpression(node.expression.expression);
+        if (ts.isIdentifier(ctor) && ctor.text === 'Array' && !declaration(ctor)) return elements(node.arguments, seen);
+      }
+      if (method === 'concat') {
+        const base = literal(node.expression.expression, new Set(seen));
+        if (!Array.isArray(base)) return node;
+        return base.concat(elements(node.arguments, seen).flatMap(arg => {
+          const value = literal(arg, new Set(seen));
+          return Array.isArray(value) ? value : arg;
+        }));
+      }
     }
     return node;
   }
@@ -1983,6 +2021,7 @@ function constantStrings(declaration) {
     if (ts.isNumericLiteral(node)) return node.text;
     if (ts.isIdentifier(node)) {
       const decl = declaration(node);
+      if (decl && ts.isBindingElement(decl)) return fold(literal(node));
       if (!decl || !ts.isVariableDeclaration(decl)) return null;
       if (!strings.has(decl) && decl.initializer) {
         strings.set(decl, null); // Break cycles.
@@ -1991,8 +2030,7 @@ function constantStrings(declaration) {
       return strings.get(decl);
     }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const member = literal(node);
-      return member && fold(member);
+      return fold(literal(node));
     }
     if (!ts.isCallExpression(node)) return null;
     const method = runtimeMemberName(node.expression);
@@ -2002,9 +2040,9 @@ function constantStrings(declaration) {
     }
     if (method === 'join') {
       const array = literal(node.expression.expression);
-      if (!array || !ts.isArrayLiteralExpression(array)) return null;
+      if (!Array.isArray(array)) return null;
       const separator = node.arguments.length ? fold(node.arguments[0]) : ',';
-      const parts = array.elements.map(fold);
+      const parts = array.map(fold);
       return separator === null || parts.includes(null) ? null : parts.join(separator);
     }
     return null;
@@ -2117,9 +2155,7 @@ function kagamiTargets(source, declaration, constant) {
       if (ts.isVariableDeclaration(decl) && decl.initializer) return target(decl.initializer, seen);
       if (ts.isBindingElement(decl) && decl.parent.parent.initializer) {
         const base = target(decl.parent.parent.initializer, seen);
-        const key = ts.isArrayBindingPattern(decl.parent)
-          ? decl.parent.elements.indexOf(decl) : literalPropertyName(decl.propertyName ?? decl.name);
-        return member(base, key, seen);
+        return member(base, bindingKey(decl), seen);
       }
       return node.text;
     }
@@ -2152,7 +2188,34 @@ const collections = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
 const mutators = new Set([
   'set', 'add', 'delete', 'clear', 'push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'sort', 'reverse', 'copyWithin',
 ]);
-const objectWrites = new Set(['assign', 'defineProperty', 'defineProperties']);
+const objectWrites = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf']);
+const reflectWrites = new Set(['set', 'defineProperty', 'deleteProperty', 'setPrototypeOf']);
+const containerAssignments = new Set([
+  ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken,
+]);
+const logicalOperators = new Set([
+  ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken,
+]);
+
+function writesFirstArgument(callee, method, target) {
+  if (objectWrites.has(method) && target(callee.expression) === 'Object') return true;
+  if (reflectWrites.has(method) && target(callee.expression) === 'Reflect') return true;
+  if (method !== 'call' && method !== 'apply') return false;
+  const fn = unwrapRuntimeExpression(callee.expression);
+  if (!mutators.has(runtimeMemberName(fn))) return false;
+  const owner = unwrapRuntimeExpression(fn.expression);
+  return runtimeMemberName(owner) === 'prototype' && target(owner.expression) === 'Array';
+}
+
+function moduleVariable(decl) {
+  return decl && ts.isVariableDeclaration(decl) && ts.isVariableStatement(decl.parent.parent)
+    && ts.isSourceFile(decl.parent.parent.parent);
+}
+
+function literalContainer(node, target) {
+  return ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node)
+    || (ts.isNewExpression(node) && ['Array', 'Object'].includes(target(node.expression)));
+}
 
 function writableEmptyLiteral(raw) {
   const literal = unwrapRuntimeExpression(raw);
@@ -2170,18 +2233,33 @@ function valueExport(node) {
   return ts.isExportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly;
 }
 
+function localAllocation(node) {
+  return ts.findAncestor(node, n => {
+    if (ts.isFunctionLike(n)) {
+      let fn = n;
+      while (ts.isParenthesizedExpression(fn.parent)) fn = fn.parent;
+      return !(ts.isCallExpression(fn.parent) && fn.parent.expression === fn);
+    }
+    return ts.isPropertyDeclaration(n) && !n.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
+  });
+}
+
 function returnsContainer(call, target) {
   const callee = unwrapRuntimeExpression(call.expression);
   const fn = target(callee);
   if (fn === 'Array' || fn === 'Object') return true;
-  if (fn === 'create' && callee.expression && target(callee.expression) === 'Object') return true;
+  if (callee.expression && (fn === 'create' || fn === 'fromEntries') && target(callee.expression) === 'Object') {
+    return true;
+  }
+  if (callee.expression && (fn === 'of' || fn === 'from') && target(callee.expression) === 'Array') return true;
   if (!fn || !ts.isFunctionLike(fn) || !fn.body) return false;
   function container(expr) {
     const result = target(expr);
     if (!result) return false;
-    if (ts.isObjectLiteralExpression(result) || ts.isArrayLiteralExpression(result)) return true;
-    // A new collection inside an IIFE is checked directly as a module allocation.
-    return fn !== callee && ts.isNewExpression(result) && collections.has(target(result.expression));
+    if (literalContainer(result, target)) return true;
+    // Only top-level IIFEs already have their collection checked as a module allocation.
+    return ts.isNewExpression(result) && collections.has(target(result.expression))
+      && (fn !== callee || localAllocation(result));
   }
   function returned(node) {
     if (ts.isFunctionLike(node)) return false;
@@ -2258,6 +2336,8 @@ function checkKagami(file, source, hits) {
   const { target, assign } = kagamiTargets(source, declaration, constant);
   let streamTransport = file === 'kernel/src/work/work-queries.ts';
   const mutated = new Set();
+  const reassigned = new Set();
+  const assignedCollections = new Set();
   const exposed = new Set();
   const pending = [];
   const references = new Map();
@@ -2269,17 +2349,49 @@ function checkKagami(file, source, hits) {
     mutated.add(target(raw, path));
     for (const part of path) mutated.add(part);
   }
-  function write(raw) {
+  function recordAssignment(decl, raw) {
+    const value = unwrapRuntimeExpression(raw);
+    if (ts.isConditionalExpression(value)) {
+      recordAssignment(decl, value.whenTrue);
+      recordAssignment(decl, value.whenFalse);
+    } else if (ts.isBinaryExpression(value) && logicalOperators.has(value.operatorToken.kind)) {
+      recordAssignment(decl, value.left);
+      recordAssignment(decl, value.right);
+    } else if (ts.isNewExpression(value) && collections.has(target(value.expression))) {
+      // Let the allocation check count this node once, even inside a function.
+      assignedCollections.add(value);
+    } else if (literalContainer(value, target) || (ts.isCallExpression(value) && returnsContainer(value, target))) {
+      reassigned.add(decl);
+    }
+  }
+  function signerCall(node) {
+    return node && ts.isCallExpression(node) && node.expression.getText(source) === 'createCitationSigner';
+  }
+  function write(raw, value) {
     const left = unwrapRuntimeExpression(raw);
-    if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) mutate(left.expression);
-    if (ts.isIdentifier(left)) {
-      const decl = declaration(left);
-      if (!decl?.initializer) return;
-      const init = unwrapRuntimeExpression(decl.initializer);
+    if (ts.isArrayLiteralExpression(left)) {
+      for (const item of left.elements) write(item);
+    } else if (ts.isObjectLiteralExpression(left)) {
+      for (const prop of left.properties) {
+        if (ts.isPropertyAssignment(prop)) write(prop.initializer);
+        else if (ts.isShorthandPropertyAssignment(prop)) write(prop.name);
+        else if (ts.isSpreadAssignment(prop)) write(prop.expression);
+      }
+    } else if (ts.isSpreadElement(left)) {
+      write(left.expression);
+    } else if (ts.isBinaryExpression(left) && left.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      write(left.left);
+    } else if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
+      mutate(left.expression);
+    } else if (ts.isIdentifier(left)) {
+      let decl = declaration(left);
+      const init = decl?.initializer && unwrapRuntimeExpression(decl.initializer);
       // Startup can replace the citation signing service. Writes to its fields still count.
-      if (file === 'runtime/host/core/settings.ts' && left.text === 'activeSigner'
-        && ts.isCallExpression(init) && init.expression.getText(source) === 'createCitationSigner') return;
-      mutated.add(init);
+      const signer = file === 'runtime/host/core/settings.ts' && left.text === 'activeSigner' && signerCall(init);
+      if (signer && signerCall(value)) return;
+      if (init && !signer) mutated.add(init);
+      while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
+      if (value && moduleVariable(decl)) recordAssignment(decl, value);
     }
   }
   function visit(node) {
@@ -2296,32 +2408,27 @@ function checkKagami(file, source, hits) {
     if (checkCache && ts.isNewExpression(node) && collections.has(target(node.expression))) {
       const arg = node.arguments?.[0] && unwrapRuntimeExpression(node.arguments[0]);
       const name = ts.isVariableDeclaration(node.parent) ? node.parent.name.getText(source) : '';
-      const local = ts.findAncestor(node, n => {
-        if (ts.isFunctionLike(n)) {
-          let fn = n;
-          while (ts.isParenthesizedExpression(fn.parent)) fn = fn.parent;
-          return !(ts.isCallExpression(fn.parent) && fn.parent.expression === fn);
-        }
-        return ts.isPropertyDeclaration(n) && !n.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
-      });
-      if (!local && !caches.delete(name)) {
+      const assigned = assignedCollections.has(node);
+      if (assigned || (!localAllocation(node) && !caches.delete(name))) {
         const flag = () => report('noAdHocDataCaches', 'module collection ' + node.expression.getText(source));
-        if (arg && ts.isArrayLiteralExpression(arg) && arg.elements.length) {
+        if (!assigned && arg && ts.isArrayLiteralExpression(arg) && arg.elements.length) {
           pending.push(() => { if (mutated.has(node)) flag(); });
         } else flag();
       }
     }
-    if (checkCache && ts.isVariableDeclaration(node) && node.initializer
-      && ts.isSourceFile(node.parent.parent.parent)) {
-      const init = unwrapRuntimeExpression(node.initializer);
-      if (node.parent.parent.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) exposed.add(target(init));
-      if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || ts.isCallExpression(init)
-        || (ts.isNewExpression(init) && ['Array', 'Object'].includes(target(init.expression)))) {
+    if (checkCache && moduleVariable(node)) {
+      const init = node.initializer && unwrapRuntimeExpression(node.initializer);
+      if (init && node.parent.parent.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        exposed.add(target(init));
+      }
+      const candidate = init && (literalContainer(init, target) || ts.isCallExpression(init));
+      if (candidate || !(node.parent.flags & ts.NodeFlags.Const)) {
         pending.push(() => {
           // Nonempty tables of metadata are legal until written. An exported empty
           // container can be populated by consumers without any local write.
-          if (!mutated.has(init) && !(exposed.has(init) && writableEmptyLiteral(node.initializer))) return;
-          if (!ts.isCallExpression(init) || returnsContainer(init, target)) {
+          const writable = candidate && (mutated.has(init)
+            || (exposed.has(init) && writableEmptyLiteral(node.initializer)));
+          if (reassigned.has(node) || (writable && (!ts.isCallExpression(init) || returnsContainer(init, target)))) {
             report('noAdHocDataCaches', 'mutable module container ' + node.name.getText(source));
           }
         });
@@ -2337,9 +2444,12 @@ function checkKagami(file, source, hits) {
     if (checkCache && ts.isBinaryExpression(node)) {
       const { kind } = node.operatorToken;
       const left = unwrapRuntimeExpression(node.left);
-      if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) write(left);
+      if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) {
+        write(left, containerAssignments.has(kind) ? node.right : undefined);
+      }
       if (kind === ts.SyntaxKind.EqualsToken) assign(left, target(node.right));
     }
+    if (checkCache && (ts.isForInStatement(node) || ts.isForOfStatement(node))) write(node.initializer);
     if (checkCache && ts.isDeleteExpression(node)) write(node.expression);
     if (checkCache && (ts.isPostfixUnaryExpression(node) || ts.isPrefixUnaryExpression(node))
       && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
@@ -2349,7 +2459,7 @@ function checkKagami(file, source, hits) {
       const callee = unwrapRuntimeExpression(node.expression);
       const method = runtimeMemberName(callee);
       if (mutators.has(method)) mutate(callee.expression);
-      if (objectWrites.has(method) && node.arguments.length && target(callee.expression) === 'Object') {
+      if (node.arguments.length && writesFirstArgument(callee, method, target)) {
         mutate(node.arguments[0]);
       }
     }
