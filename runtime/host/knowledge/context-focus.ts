@@ -64,10 +64,12 @@ export function recallCandidates(focus: TeachingFocus, existing: readonly Contex
     const root = point.witnesses.find(w => w.id === point.factRef?.id && w.rev === point.factRef.rev);
     if (!root || covered.has(root.id) || focus.direct.has(root.id)) continue;
     if (!['content.asset', 'activity.workspaceEntry', 'content.knowledgeName', 'learner.studyMark',
-      'activity.interactiveCheck', 'activity.workbookAttempt'].includes(root.type)) continue;
+      'activity.interactiveCheck', 'activity.workbookAttempt', 'companion.claim'].includes(root.type)) continue;
+    if (root.type === 'companion.claim' && (point.topic !== 'context' || point.state !== 'explicit')) continue;
     covered.add(root.id);
     result.push({
-      blockId: 'B7', provenance: 'learner_declared', sourceLabel: point.topic === 'context' ? '关联材料' : '作答记录',
+      blockId: 'B7', provenance: 'learner_declared',
+      sourceLabel: root.type === 'companion.claim' ? '自留口诀' : point.topic === 'context' ? '关联材料' : '作答记录',
       factId: root.id, rev: root.rev, epoch: root.epoch, factType: root.type, mode: root.mode ?? 'following',
       text: point.text, priority: 33 + (focus.rank.get(root.id) ?? 0) / 10, basis: point.witnesses,
       ...(point.conclusionTier && { conclusionTier: point.conclusionTier }),
