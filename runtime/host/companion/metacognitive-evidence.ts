@@ -115,7 +115,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       for (const [fact, mode = 'following'] of opened) recordWitness(fact, mode);
     };
     const candidates = (end: string, ids: string[]) => listLiveFactRows(tx, {
-      types: [knowledgeEdgeType], purpose, order: 'id', jsonClauses: [
+      types: [knowledgeEdgeType], purpose, order: 'id', limit: 1024, jsonClauses: [
         { field: 'kind', op: 'eq', value: 'targets_concept' },
         { field: [end, 'sourceUse', 'id'], op: 'in', values: ids },
       ],
