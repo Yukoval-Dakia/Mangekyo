@@ -14,6 +14,7 @@ export interface QuestionVersionRef { readonly id: string; readonly rev: number 
 export interface PracticeHandle { readonly kind: 'activity'; readonly id: string; readonly rev: number; readonly [key: string]: unknown }
 
 export interface RawBankQuestion {
+  readonly exposureCount?: number;
   readonly conceptIds?: readonly string[];
   readonly id: string;
   readonly rev: number;
@@ -62,6 +63,7 @@ export interface NormalizedMasteryCounts {
 }
 
 export interface NormalizedBankQuestion {
+  readonly exposureCount?: number;
   readonly key: string;
   readonly sourceRef: QuestionVersionRef;
   readonly title: string;

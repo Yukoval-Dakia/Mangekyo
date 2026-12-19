@@ -1,7 +1,7 @@
 import { defineCommand, factId, type FactId, type FactWrite, type JsonObject, type Revision } from '@mangekyo/kernel';
 import {
   applyHandoutPatch,
-  markHandoutBlockDistilled,
+  markHandoutBlocksDistilled,
   markHandoutQuestionHelpExposed,
   presentHandoutBlock,
   recordHandoutQuestionAnswer,
@@ -58,7 +58,11 @@ type ParsedClassroomCommand =
       readonly helpExposed: boolean;
     }
   | { readonly id: FactId; readonly op: 'block_state'; readonly blockId: string; readonly patch: JsonObject }
-  | { readonly id: FactId; readonly op: 'distill_mark'; readonly blockId: string; readonly pageId: string }
+  | { readonly id: FactId; readonly op: 'resolve_plan' }
+  | {
+      readonly id: FactId; readonly op: 'distill_mark'; readonly blockId: string;
+      readonly pageId: string; readonly companionId?: string;
+    }
   | { readonly id: FactId; readonly op: 'chat'; readonly message: string; readonly blockId?: string; readonly turnId: FactId };
 
 const ensureHandout = (state: Classroom) =>
@@ -131,11 +135,14 @@ function parseClassroomCommand(input: unknown): ParsedClassroomCommand {
     if (!patch || Array.isArray(rec.patch)) throw new ClassroomValidationError('交互状态补丁必须是对象。');
     return { id, op, blockId: rec.blockId, patch: patch as JsonObject };
   }
+  if (op === 'resolve_plan') return { id, op };
   if (op === 'distill_mark') {
-    if (!isNonEmptyString(rec.blockId) || !isNonEmptyString(rec.pageId)) {
+    const { blockId, pageId, companionId } = rec;
+    if (!isNonEmptyString(blockId) || !isNonEmptyString(pageId) ||
+        (companionId !== undefined && !isNonEmptyString(companionId))) {
       throw new ClassroomValidationError('沉淀参数无效。');
     }
-    return { id, op, blockId: rec.blockId, pageId: rec.pageId };
+    return { id, op, blockId, pageId, ...(companionId && { companionId }) };
   }
   if (op === 'chat') {
     const message = typeof rec.message === 'string' ? rec.message.trim() : '';
@@ -253,13 +260,19 @@ export default defineCommand({
         const handout = updateHandoutArtifactState(ensureHandout(state), parsed.blockId, parsed.patch);
         return [{ kind: 'correct', id: parsed.id, expectedRev: rev, data: withHandout(state, handout) }];
       }
+      case 'resolve_plan': {
+        if (snapshot.kind !== 'existing' || snapshot.generation !== 'ready' || snapshot.state.pending)
+          throw new ClassroomConflict('课堂编排尚未完成。');
+        return [{ kind: 'correct', id: parsed.id, expectedRev: snapshot.rev, data: snapshot.state }];
+      }
       case 'distill_mark': {
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');
         const { rev, state } = snapshot;
-        const nextState = !state.handout || state.status === 'archived'
-          ? state
-          : { ...state, handout: markHandoutBlockDistilled(state.handout, parsed.blockId, parsed.pageId) };
-        return [{ kind: 'correct', id: parsed.id, expectedRev: rev, data: nextState }];
+        if (!state.handout || state.status === 'archived') return [];
+        const ids = parsed.companionId ? [parsed.blockId, parsed.companionId] : [parsed.blockId];
+        const handout = markHandoutBlocksDistilled(state.handout, ids, parsed.pageId);
+        if (handout === state.handout) return [];
+        return [{ kind: 'correct', id: parsed.id, expectedRev: rev, data: { ...state, handout } }];
       }
       case 'chat': {
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');

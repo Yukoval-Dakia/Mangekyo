@@ -422,6 +422,7 @@ async function inlineHistory(tx: ActivityEvidenceReadScope, paperId: FactId) {
 
 export function openMountedWorkbookItems(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean = isFactUnavailable,
+  fullHistoryOnOverflow = false,
 ) {
   const readTx = asReadTx(tx);
   const presentation = memoAsync((id: FactId) => birthOf(readTx, id, workbookPresentationType, [recordWorkbookPresentationCommand]));
@@ -439,7 +440,8 @@ export function openMountedWorkbookItems(
   ) => {
     const localOnly = inlineQuestion?.id === itemId && !inlineQuestion.sourceQuestionRef;
     const cutoffTick = BigInt(cutoff);
-    const observed = localOnly ? await inline(paper.id) : await snapshot();
+    let observed = localOnly ? await inline(paper.id) : await snapshot();
+    if (!observed && fullHistoryOnOverflow) observed = await snapshot();
     if (!observed) {
       const process = activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []);
       return { process, relevant: [], unassistedRetry: false };

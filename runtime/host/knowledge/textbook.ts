@@ -11,19 +11,17 @@ import { researchRepresentationWithModel } from '@mangekyo/teaching/skills/facul
 import {
   assistTextbookBlockWithModel, authorTextbookWithModel, textbookFailureMessage,
 } from '@mangekyo/teaching/skills/textbook-author-skill';
-import { learningToolError, type ToolErrorCode, type ToolNext } from '@mangekyo/teaching/tool-error';
-import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString, matchKernelError } from '@mangekyo/kernel';
 import {
   classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
-  isKernelErrorKind, learnerId, listFactIds, listLiveFactRows, mapKernelError, readAvailable, readFactRevHistory,
-  isUneditedCompanionDraft, readCommandProposals, readRecordedCommand, snapshotFactReaders, stableId, workerStorage,
+  learnerId, listFactIds, listLiveFactRows, mapKernelError, readAvailable, readFactRevHistory,
+  readCommandProposals, readRecordedCommand, snapshotFactReaders, stableId, workerStorage,
   type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type Json, type LearnerId, type LoadedModule, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyView } from '@mangekyo/module-activity/views/organizer-note';
-import { parseLearningReference, sourceReference } from '@mangekyo/module-activity/views/source-values';
+import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
@@ -36,14 +34,17 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { compact, editSequence, hasPurpose, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
-import { textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
+import { checkTextbookCreation, textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
+import { listMemoryHolds } from './memory-holds.ts';
+import { createTextbookCommand, reviseTextbookCommand } from './workspace-textbook.ts';
+import { assertTextbookUnheld, planLessonPage } from './textbook-evolution.ts';
 import { authorBook, prepareBook, publishBook } from './textbook-publishing.ts';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '@mangekyo/module-content/views/textbook-classroom-patch';
 import {
   defaultTextbookBlockIds, filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal, stickyEditCheck,
-  parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
+  parseTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
 } from '@mangekyo/module-content/views/textbook-edits';
 import {
   extractBlockSummaryText, projectElasticTextbook,
@@ -53,7 +54,7 @@ import {
   chapterConceptPair, isTextbookLinkKind, readTextbookBlockConcepts,
 } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import {
-  checkTextbookBasis, openTextbookBlock, parseTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType,
+  checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType,
 } from '@mangekyo/module-content/views/textbook-page';
 import {
   accessPurpose, checkBodyReference, creationPurposes, pageView, parseProposalBlockSelection,
@@ -61,9 +62,6 @@ import {
   textbookWriteReceipt as writeReceipt, type TextbookPageView, type TextbookSummary, type TextbookWriteReceipt,
 } from '@mangekyo/module-content/views/textbook-view';
 import { readThoughtPinsByConcept, thoughtPinPurpose, type ThoughtPinNoteSnapshot } from '@mangekyo/module-content/views/thought-pin';
-import {
-  findTextbookPreviewFailure, findUnopenedTextbookLink, violatesTextbookBlockAnchor,
-} from '@mangekyo/module-content/views/workspace-slice';
 import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { projectTextbookShelf, recordFlowAttempts } from '@mangekyo/module-learner/views/record-flow';
 import { clip, str, type CanonicalMasteryState } from '@mangekyo/module-learner/views/mastery';
@@ -74,15 +72,13 @@ import {
 import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '@mangekyo/module-plan/views/transfer-bridge';
 import { interrogateSource } from './source-interrogation.ts';
 import { openReceiptSource } from '../core/capture-receipt.ts';
-import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import type { WorkspaceWitness } from '../core/context.ts';
 import {
   authoringTransport, clientRequest, isRequestError, RequestError, requestError, rethrowEndpointError, runAuthorizedModelRoute,
   runConfirmedEndpointEffect, type ProviderResolution,
 } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
 import {
-  fieldError, parseField, parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule,
+  fieldError, parseField, parseRequest, purpose as teaching, studioHost, studioLearner,
 } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '@mangekyo/module-content/views/textbook-receipt';
@@ -91,7 +87,7 @@ import { studioWorkbookSourceResolver } from './posttest-reads.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
-import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { resolveSource } from './source-read.ts';
 import { readDogEars } from './textbook-dog-ears.ts';
 import { readReflectionPins } from './textbook-reflections.ts';
 import { readElasticSediments } from './textbook-sediments.ts';
@@ -538,17 +534,25 @@ export function openTextbook(
     const masteryPulse = pulseExtra?.masteryPulse as MasteryPulseView | undefined;
     return { view, pulseExtra, masteryPulse };
   }
-  const previewProposal = (tx: ReadTransaction, check: ExternalSourceCheck, edit: TextbookRevision) =>
-    previewTextbookProposal({ learner: tx.learner, read: checkedFactReader(tx, check, teaching) }, edit);
+  const previewProposal = async (tx: ReadTransaction, check: ExternalSourceCheck, edit: TextbookRevision) => {
+    const held = await listMemoryHolds(tx);
+    const current = await readFact(tx, check, STORAGE, edit.id);
+    const currentPage = textbookPageFrom(current);
+    assertTextbookUnheld(held, edit.id, currentPage, edit);
+    const result = await previewTextbookProposal({
+      learner: tx.learner, read: checkedFactReader(tx, check, teaching),
+    }, edit);
+    if (current.ref.rev !== edit.expectedRev) assertTextbookUnheld(held, edit.id, result.basePage);
+    return { ...result, current, currentPage };
+  };
   async function proposalView(
     tx: ReadTransaction, check: ExternalSourceCheck,
     proposal: { id: CommandId; input: unknown; state: 'pending' | 'confirmed' | 'rejected' | 'conflict' },
   ) {
     const edit = parseTextbookRevision(proposal.input);
-    const { basePage, preview: { base, items: rawItems } } = await previewProposal(tx, check, edit);
-    const current = await readFact(tx, check, STORAGE, base.id);
+    const { basePage, preview, current, currentPage } = await previewProposal(tx, check, edit);
+    const { base, items: rawItems } = preview;
     const changed = proposal.state === 'pending' && current.ref.rev !== edit.expectedRev;
-    const currentPage = changed ? textbookPageFrom(current) : basePage;
     const { items, rebaseable } = changed
       ? filterRebasedPreviewItems(basePage, currentPage, rawItems)
       : { items: rawItems, rebaseable: false };
@@ -697,17 +701,13 @@ export function openTextbook(
   }
   return {
     get,
-    insertBase: async (input: { learner: LearnerId; id: string; requestId: string; blockId: string; purpose: string }) => {
-      const page = await get(input);
-      if (page.kind !== 'textbook' || !page.blocks.some(block => block.id === input.blockId)) return page.rev;
-      // Recover only the base. revise still checks the full command identity, including the page and body.
-      const key = revisionCommandId(input.learner, input.requestId);
-      const prior = await hostFor(input.learner).snapshot(tx => readRecordedCommand(tx, key));
-      if (prior?.state !== 'done' || prior.type !== reviseTextbookCommand)
-        throw requestError(409, '这一块已在目标教材页中，请刷新查看。');
-      const edit = (prior.input as { input: TextbookRevision }).input;
-      if (edit.id !== page.id) throw requestError(409, '这次请求已用于其他教材页，请刷新后重试。');
-      return edit.expectedRev;
+    collectLesson: async (tx: DbTransaction, input: Parameters<typeof planLessonPage>[1]) => {
+      const plan = await planLessonPage(tx, input);
+      const ref = 'replay' in plan ? plan.replay : (await sendContent(tx.learner, tx, plan.command)).wrote[0]!;
+      return {
+        pageId: ref.id, rev: ref.rev, blockId: plan.blockId, href: `/textbooks/page#textbook=${ref.id}`,
+        companionId: 'companionId' in plan ? plan.companionId : undefined,
+      };
     },
     minefield: async (input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }) => {
       const { learner, purpose } = scopedRead(input);
@@ -767,11 +767,9 @@ export function openTextbook(
         await decide(tx, selected, async (inner, proposedInput) => {
           const edit = parseTextbookRevision(proposedInput);
           if (edit.id !== id) throw requestError(404, '找不到教材提议。');
-          const { preview, basePage } = await previewProposal(inner, check, edit);
-          const current = await readFact(inner, check, STORAGE, id);
+          const { preview, basePage, current, currentPage } = await previewProposal(inner, check, edit);
           const chosen = parseInput(() => selectTextbookEdits(preview, selected));
           if (current.ref.rev === edit.expectedRev) return chosen as Json;
-          const currentPage = textbookPageFrom(current);
           await checkTextbookBasis(checkedFactReader(inner, check, STORAGE), [...(currentPage.basis ?? []), ...(edit.basis ?? [])]);
           return rebaseTextbookProposal(basePage, currentPage, current.ref.rev, chosen) as unknown as Json;
         });
@@ -957,11 +955,15 @@ export function openTextbook(
       const id = input.id === undefined
         ? factId(stableId('textbook-page', learner, requestId, canonicalJsonString(page))) : pageId(input.id);
       const clientEditSeq = parseInput(() => editSequence(input.clientEditSeq));
-      const { receipt } = await propose_revision(hostFor(learner).boundHandler([contentModule], hooks), {
-        actor: 'learner', purpose: purposes.access, type: createTextbookCommand,
-        id: commandId(stableId('textbook-command', learner, createTextbookCommand, requestId)),
-        input: { id, clientEditSeq, purpose: purposes.fact, page } as unknown as Json,
-      }).catch(translateWrite);
+      parseInput(() => checkTextbookCreation(page, 'manual'));
+      const receipt = await writeTx(learner, async tx => {
+        assertTextbookUnheld(await listMemoryHolds(tx), id, page);
+        return sendContent(learner, tx, {
+          actor: 'learner', purpose: purposes.access, type: createTextbookCommand,
+          id: commandId(stableId('textbook-command', learner, createTextbookCommand, requestId)),
+          input: { id, clientEditSeq, purpose: purposes.fact, page },
+        });
+      });
       return writeReceipt(receipt, requestId, { id, clientEditSeq, expectedRev: null });
     },
     revise: async (input: {
@@ -975,6 +977,9 @@ export function openTextbook(
       const cmdKey = revisionCommandId(learner, requestId);
       try {
         const outcome = await hostFor(learner).lockedTx(async tx => {
+          const held = await listMemoryHolds(tx);
+          const fact = await createCommandReadContext(tx, purpose).fact(originalEdit.id, { mode: 'following' });
+          assertTextbookUnheld(held, originalEdit.id, textbookPageFrom(fact), originalEdit);
           const { rows: [prior] } = await findTextbookEditReceipt(
             tx, reviseTextbookCommand, purpose, originalEdit.id, String(originalEdit.clientEditSeq),
           );
@@ -985,7 +990,6 @@ export function openTextbook(
           }
           const edit = originalEdit.edits[0];
           if (!prior && edit?.kind === 'learner_reflection_pin') {
-            const { fact } = await readTextbookHead(tx, originalEdit.id);
             const { pending } = await readReflectionPins(tx, fact);
             if (purpose !== STORAGE || !pending.some(item => item.sourceId === edit.sourceId && item.sourceRev === edit.sourceRev &&
                 item.accessEpoch === edit.accessEpoch && item.conceptId === edit.conceptId && item.blockId === edit.blockId &&
@@ -1247,134 +1251,6 @@ export function openTextbook(
     },
   };
 }
-
-export const createTextbookCommand = 'content.createTextbookPage';
-export const reviseTextbookDraftCommand = 'content.reviseTextbookDraft';
-export const reviseTextbookCommand = 'content.reviseTextbookPage';
-const followingRead = { mode: 'following' } as const;
-const savePageRetry = { tool: 'save_page' as const, args: {}, why: '按工具声明提供新建字段或局部修改。' };
-const reopenTextbookAction = (refs: string | string[]) => ({ tool: 'open_learning' as const, args: { refs }, why: '重新打开当前获准的依据及页版本。' });
-function classifyWorkspaceTextbookWriteError(cause: unknown) {
-  if (!(cause instanceof Error)) return null;
-  const { message } = cause;
-  if (isKernelErrorKind(cause, 'revision_conflict') || message === 'Only an unedited companion draft can be revised') {
-    return { code: 'version_conflict', field: 'expected_rev', message: '教材版本已变更，请重新打开。', reopen: true } as const;
-  }
-  if (message === '教材依据已变更。') return { code: 'basis_stale', field: 'links', message: '教材来源已变更。', reopen: true } as const;
-  return /^(教材|请先打开教材块|引用|插入位置|来源)/.test(message)
-    ? { code: 'invalid_args', field: 'patch', message, reopen: false } as const
-    : null;
-}
-
-export function openWorkspaceTextbook(options: {
-  db: Db; turn: string; authorize(tx: ReadTransaction): Promise<void>; maySend: WorkspaceSourceRecipient;
-  opened: ReadonlyMap<string, WorkspaceWitness>; basis(): readonly WorkspaceWitness[];
-  currentPage?: { id: string; rev: number } | undefined; saved(receipt: WorkspaceWriteReceipt, witness?: WorkspaceWitness): void;
-}) {
-  const { db, turn, opened } = options;
-  const host = studioHost(db, { actor: 'companion' });
-  const reader = (tx: ReadTransaction) => purposeReader(tx, options.maySend);
-  const err = (code: ToolErrorCode, field: string, message: string, next: ToolNext = savePageRetry) =>
-    learningToolError(code, field, message, next);
-  function parsePageRequest(args: Record<string, unknown>, step: number) {
-    let parsed: ReturnType<typeof parseSavePage>;
-    try { parsed = parseSavePage(args); } catch (cause) {
-      return err('invalid_args', 'args', cause instanceof Error ? cause.message : '教材保存参数无效。');
-    }
-    const links = args.links ?? [];
-    if (!Array.isArray(links) || links.length > openLearningLimit || !links.every(l => typeof l === 'string'))
-      return err('invalid_args', 'links', '请提供至多 8 个本轮已打开的来源引用。');
-    const references = links.map(parseLearningReference);
-    if (references.some(r => !r)) return err('invalid_args', 'links', '请使用记录 id 或 sourceRef。');
-    const missingLink = findUnopenedTextbookLink(references.filter(r => r !== undefined), opened);
-    if (missingLink) return err('evidence_not_opened', 'links', '请先打开要使用的来源。', reopenTextbookAction(missingLink));
-    const cmdKey = commandId(stableId('save-page-command', turn, String(step)));
-    const base = parsed.kind === 'patch'
-      ? (parsed.ref === 'current_page' ? options.currentPage : parseLearningReference(parsed.ref)) : undefined;
-    const target = typeof base === 'string' ? { id: base, rev: undefined } : base && ('fact' in base ? base.fact : base);
-    const id = factId(target?.id ?? stableId('save-page', turn, String(step)));
-    if (parsed.kind === 'patch' && !base) return err('invalid_args', 'ref', '请使用已打开的个人教材引用。', reopenTextbookAction(parsed.ref));
-    if (violatesTextbookBlockAnchor(base, parsed)) return err('invalid_args', 'patch', '块引用只可修改该块或在其后插入。', reopenTextbookAction(id));
-    return { parsed, cmdKey, id, pinned: target?.rev, reopen: target?.id ?? links };
-  }
-  return async (args: Record<string, unknown>, step: number) => {
-    const request = parsePageRequest(args, step);
-    if ('ok' in request) return request;
-    const { parsed, cmdKey, id, pinned, reopen } = request;
-    const finishSaved = (rev: number, title: string, epoch: string) => {
-      options.saved(
-        { id, rev, title, page: { status: 'saved', undo_token: cmdKey } },
-        { id, rev, type: textbookPageType, epoch, mode: 'pinned' },
-      );
-      return { ok: true, status: 'saved', ref: id, rev, undo_token: cmdKey };
-    };
-    try {
-      const basis = parseTextbookBasis(
-        options.basis().filter(w => w.id !== id).map(({ id: wId, rev, epoch, type }) => ({ id: wId, rev, epoch, type })),
-      );
-      const handle = host.boundHandler([await studioModule('content')], {
-        ...createStudioCommandHooks({ afterFactsChanged: options.authorize }),
-        async beforeProposal(tx, request) {
-          await options.authorize(tx);
-          const input = parseTextbookRevision(request.input);
-          const read = reader(tx);
-          if ((await read.fact(input.id, followingRead)).ref.rev !== input.expectedRev)
-            throw new Error(`Fact revision conflict: ${input.id}`);
-          await checkTextbookBasis(read, input.basis ?? []);
-        },
-      });
-      if (parsed.kind === 'create') {
-        const { receipt } = await propose_revision(handle, {
-          actor: 'companion', purpose: teaching, id: cmdKey, type: createTextbookCommand,
-          input: { id, clientEditSeq: step, purpose: [STORAGE, teaching], page: { ...parsed.page, basis } },
-        });
-        return finishSaved(receipt.wrote[0]!.rev, parsed.page.title, '0');
-      }
-      const versions = [...opened.values()].filter(w =>
-        w.id === id && w.type === textbookPageType && (pinned === undefined || w.rev === pinned));
-      const openedHead = versions.findLast(w => w.rev === parsed.expectedRev) ?? versions.at(-1);
-      if (!openedHead) return err('evidence_not_opened', 'ref', '本轮尚未打开这份教材版本。', reopenTextbookAction(id));
-      if (parsed.expectedRev !== undefined && parsed.expectedRev !== openedHead.rev)
-        return err('version_conflict', 'expected_rev', '预期版本和已打开版本不一致。', reopenTextbookAction(id));
-      const input = parseTextbookRevision({ id, expectedRev: openedHead.rev, clientEditSeq: step, edits: parsed.edits, basis });
-      const plan = await host.snapshot(async tx => {
-        const read = reader(tx);
-        const [current, existing] = await Promise.all([read.fact(id, followingRead), readRecordedCommand(tx, cmdKey)]);
-        if (!existing && current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${id}`);
-        await checkTextbookBasis(read, input.basis ?? []);
-        const [draft, preview, baseFact] = await Promise.all([
-          existing ? existing.type === reviseTextbookDraftCommand : isUneditedCompanionDraft(tx, id),
-          previewTextbookRevision({ learner: tx.learner, read }, input, parsed.positioned),
-          read.fact(id, { mode: 'pinned', rev: input.expectedRev }),
-        ]);
-        const page = textbookPageFrom(baseFact);
-        await checkTextbookBasis(read, page.basis ?? []);
-        const protectedBlock = input.edits.some(stickyEditCheck(page));
-        return { title: page.title, epoch: current.accessEpoch, draft: draft && !protectedBlock, preview };
-      });
-      const previewFailure = findTextbookPreviewFailure(plan.draft || parsed.positioned, plan.preview.items);
-      if (previewFailure) return err('invalid_args', 'patch', previewFailure, reopenTextbookAction(id));
-      const result = await propose_revision(handle, {
-        actor: 'companion', purpose: teaching, id: cmdKey,
-        type: plan.draft ? reviseTextbookDraftCommand : reviseTextbookCommand, input,
-      }, { sticky: !plan.draft });
-      if (result.autonomy !== 'green') {
-        options.saved({ id, rev: input.expectedRev, title: plan.title, page: { status: 'proposed', proposalId: cmdKey } });
-        const { base, items } = plan.preview;
-        return {
-          ok: true, status: 'proposed', ref: id, rev: input.expectedRev, proposalId: result.proposal_id, base, items,
-          ...(result.confirmationRequired && { confirmationRequired: true }),
-        };
-      }
-      return finishSaved(result.receipt.wrote[0]!.rev, plan.title, plan.epoch);
-    } catch (cause) {
-      if (isFactUnavailable(cause))
-        return err('access_revoked', 'ref', '本轮打开的教材或来源已不可用。', reopenTextbookAction(reopen));
-      const classified = classifyWorkspaceTextbookWriteError(cause);
-      if (!classified) throw cause;
-      const { code, field, message } = classified;
-      const next = classified.reopen ? reopenTextbookAction(code === 'basis_stale' ? reopen : id) : savePageRetry;
-      return err(code, field, message, next);
-    }
-  };
-}
+export {
+  createTextbookCommand, openWorkspaceTextbook, reviseTextbookCommand, reviseTextbookDraftCommand,
+} from './workspace-textbook.ts';

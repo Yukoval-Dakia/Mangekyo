@@ -50,6 +50,7 @@ export function normalizeBankQuestions(rawQuestions: readonly RawBankQuestion[] 
     const status: BankQuestionStatus = q.status in BANK_STATUS_LABELS ? (q.status as BankQuestionStatus) : 'needs_verification';
     const dateLabel = formatIsoDate(q.date);
     const verificationSummary = humanText(q.verificationSummary);
+    const exposureCount = q.teachingAuthorized ? readSafeInt(q.exposureCount, 1) : undefined;
     const sourceLabel = humanText(q.sourceLabel);
     const refs = readArray(q.compound?.practiceRefs, ref =>
       isRecord(ref) && typeof ref.id === 'string' && readSafeInt(ref.rev, 1) !== undefined
@@ -66,6 +67,7 @@ export function normalizeBankQuestions(rawQuestions: readonly RawBankQuestion[] 
       ...(verificationSummary ? { verificationSummary } : {}),
       canPractice: status === 'release_ready',
       teachingAuthorized: q.teachingAuthorized !== false,
+      ...(exposureCount && { exposureCount }),
       ...(typeof q.mastery === 'string' ? { mastery: toMastery(q.mastery) } : {}),
       ...(sourceLabel ? { sourceLabel } : {}),
       ...(dateLabel ? { dateLabel } : {}),

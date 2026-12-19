@@ -14,7 +14,9 @@ export function blindDropOcrPrompt(options: Parameters<typeof buildVisionPaperOc
   };
 }
 
-export function parseBlindDropOcr(raw: unknown): { readonly ocr: StructuredPaperOcr; readonly regions: readonly (PaperBox | undefined)[] } {
+export function parseBlindDropOcr(raw: unknown, allowScratch = true): {
+  readonly ocr: StructuredPaperOcr; readonly regions: readonly (PaperBox | undefined)[];
+} {
   const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
   const ocr = parseStructuredPaperOcr(value);
   const root = isRecord(value) ? value : undefined;
@@ -23,7 +25,9 @@ export function parseBlindDropOcr(raw: unknown): { readonly ocr: StructuredPaper
     ocr,
     regions: questions.map(question => {
       const row = isRecord(question) ? question : undefined;
-      return alignBlindDropRegion(root?.alignmentCorners, row?.scratchBox) ?? paperBox(row?.diagramBox);
+      const bbox = row?.diagramBox ?? (isRecord(row?.diagram) ? row.diagram.bbox : undefined);
+      const scratch = allowScratch ? alignBlindDropRegion(root?.alignmentCorners, row?.scratchBox) : undefined;
+      return scratch ?? paperBox(bbox);
     }),
   };
 }

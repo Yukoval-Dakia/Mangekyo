@@ -271,6 +271,8 @@ export type StepVerdictWire = {
 };
 
 export type WorkbookV2Attempt = {
+  focusIds?: readonly string[];
+  redoUnavailable?: boolean;
   teaching?: boolean;
   id: string;
   rev?: number;

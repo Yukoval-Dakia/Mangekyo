@@ -55,6 +55,6 @@ export function patchAsset(
     if (edits.some(block => block.body.kind !== kind || block.parentId !== null)) throw new Error('替换块类型不匹配。');
     blocks = [...blocks.filter(block => block.body.kind !== kind), ...edits];
   }
-  const { intakeConfirmed, manualClarificationVerified, ...unreviewed } = asset;
+  const { intakeConfirmed, manualClarificationVerified, intakeStructure, ...unreviewed } = asset;
   return questionAsset({ ...unreviewed, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
 }

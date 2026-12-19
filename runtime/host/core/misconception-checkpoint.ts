@@ -1,7 +1,11 @@
 import {
-  canonicalJsonString, conceptIdentities, derivationId, listLiveFactRows, parseManifest, readConceptCheckpoints,
+  canonicalJsonString, conceptIdentities, derivationId, listLiveFactRows, listSlotStates, parseManifest,
+  readConceptCheckpoints,
   stableId, verifyManifestAuth, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import {
+  workbookFormalAssessmentType, workbookRubricAssessmentType,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { rec, str } from '@mangekyo/module-learner/views/mastery';
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
@@ -18,9 +22,21 @@ const assessments = [
 const compatibility = [mistakeCrystalType, 'companion.memoryAssertion'];
 export const misconceptionRoots = [...roots, ...compatibility];
 
+export async function readGradeSlots(tx: ReadTransaction) {
+  const slots = await listSlotStates(tx, {
+    slotTypes: [workbookRubricAssessmentType, workbookFormalAssessmentType],
+  });
+  return slots.filter(slot => slot.currentId || slot.lastId);
+}
+
 // Bind the complete ledger identity set to the selected derivation. A missing member, a
 // truncated pointer list or a same-size substitution cannot certify a partial concept.
-function conceptCoverage(rows: Awaited<ReturnType<typeof conceptIdentities>>) {
+function conceptCoverage(
+  rows: Awaited<ReturnType<typeof conceptIdentities>>, slots: Awaited<ReturnType<typeof readGradeSlots>>,
+) {
+  // Final grades may have no pointer. Bind the same selections used to discover those attempts on read.
+  const grades = stableId(canonicalJsonString(slots.map(s =>
+    [s.slotType, s.slotKey, s.currentId, s.lastId, s.changedTick, s.scopeKeys])));
   const groups = new Map<string, string[]>();
   for (const row of rows) {
     if (!roots.includes(row.type)) continue;
@@ -29,11 +45,11 @@ function conceptCoverage(rows: Awaited<ReturnType<typeof conceptIdentities>>) {
     group.push(JSON.stringify([row.type, row.id, row.currentRev, row.accessEpoch]));
     groups.set(key, group);
   }
-  return new Map([...groups].map(([key, members]) => [key, stableId(key, JSON.stringify(members.sort()))]));
+  return new Map([...groups].map(([key, members]) => [key, stableId(key, JSON.stringify(members.sort()), grades)]));
 }
 
 export const readConceptCoverage = async (tx: ReadTransaction, concepts: readonly string[]) =>
-  conceptCoverage(await conceptIdentities(tx, roots, concepts));
+  conceptCoverage(await conceptIdentities(tx, roots, concepts), await readGradeSlots(tx));
 
 export const checkpointId = (key: string, manifest: unknown, value: unknown, coverage: string) =>
   derivationId(stableId(
@@ -52,7 +68,9 @@ export async function readMisconceptionCheckpoint(tx: ReadTransaction, requested
   const ids = new Set(states.flatMap(s => s.roots));
   for (const row of await conceptIdentities(tx, compatibility, concepts, true)) ids.add(row.id);
   const live = await listLiveFactRows(tx, { ids: [...ids], types: misconceptionRoots, order: 'changed_desc' });
-  const coverage = conceptCoverage(live.map(row => ({ ...row, concept: str(rec(row.data).conceptId) })));
+  const slotsForGrades = await readGradeSlots(tx);
+  const identities = live.map(row => ({ ...row, concept: str(rec(row.data).conceptId) }));
+  const coverage = conceptCoverage(identities, slotsForGrades);
   const requests = [];
   for (const state of states) {
     const proof = coverage.get(state.concept);
@@ -66,5 +84,5 @@ export async function readMisconceptionCheckpoint(tx: ReadTransaction, requested
   }
   const barrier = await verifyManifestAuth(tx, requests);
   if (barrier.verdicts.some(v => v.kind !== 'valid' || v.freshness !== 'current')) return;
-  return { live, states };
+  return { live, states, slotsForGrades };
 }

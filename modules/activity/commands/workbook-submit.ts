@@ -31,7 +31,7 @@ export default defineCommand({
     if (data.paperRev !== undefined) {
       if (sealed) throw new Error('只有普通试卷接受逐题过程。');
       if (data.paperRev !== fact.ref.rev || !sameWorkbookJson(current, paper)) throw new WorkbookRevisionMismatch('卷版已变化，请刷新后交卷。');
-      checkWorkbookPacingItems(paper, data.pacing);
+      checkWorkbookPacingItems(paper, data.pacing, data.focusIds);
     }
     if (Array.isArray(data.assessmentConsent) && data.assessmentConsent.some(qid => !paper.questions.some(q => q.id === qid))) {
       throw new WorkbookRevisionMismatch('评阅授权包含当前卷版没有的题位。');
@@ -56,6 +56,7 @@ export default defineCommand({
         ...(basis === undefined ? {} : { basis }),
         ...(data.effectiveDurationMs === undefined ? {} : { effectiveDurationMs: data.effectiveDurationMs }),
         ...(data.paperRev === undefined ? {} : { paperRev: data.paperRev }),
+        ...(data.focusIds && { focusIds: data.focusIds }),
         ...(data.pacing === undefined ? {} : { pacing: data.pacing }),
         ...(data.assessmentDestination && { assessmentDestination: data.assessmentDestination }),
         ...(data.assessmentConsent === undefined ? {} : { assessmentConsent: data.assessmentConsent }),

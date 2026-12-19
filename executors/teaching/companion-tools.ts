@@ -27,6 +27,7 @@ import {
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveProactivityMode, stopCompanionQuestions,
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionMarker, type TeachingCraftSignals,
 } from './teaching-skills.ts';
+import { teachingSkillSections } from './skill-content.ts';
 import { pinPublicSearchArgs } from './tool-input.ts';
 import { learningToolError } from './tool-error.ts';
 import { methodLocator, type PreparedRecall, type TurnWorkspaceWitness } from './turn-witness.ts';
@@ -34,6 +35,8 @@ import {
   editHandoutBlocksTool, modelWriteOutput, retrieveMemoryDefinition, legacyWorkspaceDefinitions, workspaceToolResult,
   type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
+
+const discoveryText = teachingSkillSections('companion', 'discovery');
 
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
 export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
@@ -399,7 +402,9 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   });
   const handoutSpec: ToolSpec[] = cfg.editHandoutBlocks
     ? [
-        specFromDef(editHandoutBlocksTool, { discoverable: true, label: '调整后续活讲义' }, async (args, ctx) =>
+        specFromDef(editHandoutBlocksTool, {
+          discoverable: true, guidedErrors: true, label: '调整后续活讲义',
+        }, async (args, ctx) =>
           publishTool(ctx, 'edit_handout_blocks', await cfg.editHandoutBlocks!(args), '调整未呈现活讲义块'),
         ),
       ]
@@ -634,9 +639,7 @@ export function planCompanionTurn(
       'propose_standing_directive 是本轮常驻工具。仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，直接调用一次。' +
       '按原话选择事件和关键词，考前需明确日期，不能猜测。不要用 save_belief 代存，不承诺已经生效，不追问旧草案。',
     )] : []),
-    ...(deps.learningTools?.definitions.save_method_template ? [sys(
-      '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
-    )] : []),
+    ...(deps.learningTools?.definitions.save_method_template ? [sys(discoveryText('method-discovery'))] : []),
     ...(unified ? [sys(
       '查指定卷的原答用 open_learning，照抄该作答的 submission 参数就够。要核对判定才用 withFeedback。撤回部分不能换入口追查。' +
       '比较知识点表现用 open_learning 的 trajectory。refs 选 current_attempt 或 search_learning 找到的概念。' +
@@ -648,15 +651,12 @@ export function planCompanionTurn(
       '学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context' +
       (deps.offerDirective ? '、propose_standing_directive' : '') +
       '、find_tools 是常驻工具。先看 remainingToolCalls。按 find_tools 的目录选一个主题，可同时取回关联步骤。' +
-      'discovered 中已有的工具直接用 call_discovered_tool，别重复搜索。需要登记时留出最后一次调用，核对成功回执再告知学习者。',
+      discoveryText('native-discovery'),
     )] : []),
     sys(toolsOpen
       ? companionToolDiscipline
       : '本轮没有长期记忆或教材写入工具。仅在请求保存时说明这次约定只在当前对话有效，不能声称已保存。可照常使用这次给你的资料和对话。'),
-    ...(deps.editHandoutBlocks ? [sys(
-      '随堂讲义可以用 find_tools 查找 edit_handout_blocks，再经 call_discovered_tool 调整尚未呈现的后续讲义块。严禁改写已呈现或已作答的冻结块、强塞变式题或多余微探针。',
-      'dynamic',
-    )] : []),
+    ...(deps.editHandoutBlocks ? [sys(discoveryText('handout-discovery'), 'dynamic')] : []),
     ...(!unified && deps.memoryTools
       ? [sys('明确的记住、更正、遗忘或拒绝用 save_belief(category=directive)，逐字引用本轮原话；实证假设用 category=hypothesis。')]
       : []),

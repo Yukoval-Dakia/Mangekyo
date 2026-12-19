@@ -207,7 +207,8 @@ function savePageTool(bodySchema: object, legacy = false) {
   const placement = { parent_id: position, before_id: position };
   const content = { anyOf: [text, bodySchema] };
   return toolDef('save_page',
-    '新建教材传 title 与 content 或 blocks。' +
+    '新建教材须有本轮已打开的依据，传 title 与 blocks，至少两个非列表内容块。' +
+    '每页至多 32 块、12000 码点，满 20 版后请拆分。' +
     '修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。' +
     'target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。' +
     (legacy ? '' : 'move_block 的 target 为原块，insert_block 为新块并传 content。两者都传 parent_id（根级为 null）与 before_id（同级块前，末尾为 null）。') +

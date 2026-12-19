@@ -30,6 +30,21 @@ function commitAll(root, message) {
 
 describe('check-baseline-direction', () => {
   it.each([
+    [undefined, 87, true], [undefined, 88, false], [87, 88, false], [70, 71, false],
+    [70, 70, true], [70, 69, true], [70, undefined, false], [70, '69', false],
+  ])('keeps the Kagami full-scan ceiling shrink-only even with ADR coverage (%s -> %s)', (from, to, ok) => {
+    const baseline = n => n === undefined ? {} : { semanticRatchets: { noBypassKagamiFullScan: n } };
+    const change = {
+      base: baseline(from),
+      head: baseline(to),
+      adrDocuments: [{ path: 'docs/adr/0051.md', text: 'noBypassKagamiFullScan' }],
+    };
+    expect(evaluateBaselineDirection(change).ok).toBe(ok);
+    expect(evaluateBaselineDirection({ ...change, release: true }).ok).toBe(ok);
+    expect(evaluateBaselineDirection({ ...change, postMerge: true }).ok).toBe(ok);
+  });
+
+  it.each([
     ['lower', { kernel: 90, runtimeTotal: 100 }, true],
     ['raise', { kernel: 120, runtimeTotal: 100 }, false],
     ['addition', { kernel: 90, runtimeTotal: 100, surfacesWeb: 200 }, false],

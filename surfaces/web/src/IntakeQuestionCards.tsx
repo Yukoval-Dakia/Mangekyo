@@ -385,6 +385,12 @@ export function IntakeQuestionCards({
                         {card.diagramDescription && <figcaption>{card.diagramDescription}</figcaption>}
                       </figure>
                     )}
+                    {card.corrections?.map(({ before, after, partId, learnerCorrected }, index) => (
+                      <p key={index}>
+                        {partId && `小题 ${partId} · `}{learnerCorrected ? '本人更正' : '纸面手改'}
+                        {' '}{before ?? '—'} → {after ?? '—'}
+                      </p>
+                    ))}
                     {card.parts?.map(part => (
                       <div key={part.partId} className="intake-card-part">
                         <MathText text={`${part.label} ${part.prompt}`} />
