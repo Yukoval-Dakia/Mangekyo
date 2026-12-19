@@ -1,0 +1,7 @@
+{"id":"sched-fair-01","kind":"plan","budget":45,"cands":[["p1","数学",6,"review",0.9],["p2","物理",10,"probe",0.8],["p3","英语",8,"lesson",0.7]]}
+{"id":"sched-fair-02","kind":"plan","budget":45,"cands":[["p4","化学",6,"review",0.8],["p5","生物",10,"probe",0.7],["p6","历史",8,"lesson",0.6],["p7","地理",12,"review",0.9]]}
+{"id":"sched-fair-03","kind":"plan","budget":45,"cands":[["p8","语文",10,"probe",0.7],["p9","政治",8,"review",0.9],["p10","物理",12,"review",0.8],["p11","数学",8,"lesson",0.6]]}
+{"id":"sched-dedup-01","kind":"plan","budget":45,"cands":[["d1","二次函数",6,"review",0.7],["d2","二次函数",6,"review",0.95],["d3","几何证明",10,"probe",0.8],["d4","英语阅读",8,"lesson",0.7]]}
+{"id":"sched-dedup-02","kind":"plan","budget":45,"cands":[["e1","函数换数一",6,"review",0.6],["e2","函数换数二",6,"review",0.92],["e3","电路换数一",10,"probe",0.65],["e4","电路换数二",10,"probe",0.9],["e5","古诗词默写",8,"lesson",0.75]]}
+{"id":"sched-vocab-01","kind":"vocab","day":"2026-11-18","size":4,"rows":[["v1","apple","en","水果词书"],["v2","heat","en","物理词书"],["v3","banana","en","水果词书"],["v4","force","en","物理词书"]],"due":[["v1",0.5,"2026-11-17"],["v2",0.55,"2026-11-17"]]}
+{"id":"sched-vocab-02","kind":"vocab","day":"2026-11-18","size":3,"rows":[["v5","orbit","en","天文词书"],["v6","爱","zh","语文词书"],["v7","光合","zh","生物词书"]],"due":[]}

@@ -1,0 +1,9 @@
+{"id":"mem-rank-01","kind":"rank","lanes":{"R1":["m1","m2","m3"],"R2":["m2","m4"],"R3":["m1","m5"]},"cands":[["m1","早上背单词更牢固","morning,vocab","hot"],["m2","早起复盘例句","morning,review","warm"],["m3","夜间抄写单词","night,vocab","cold"],["m4","整理错题本","mistake","warm"],["m5","晨间朗读课文","morning,reading","warm"]],"rel":["m1","m2"]}
+{"id":"mem-rank-02","kind":"rank","lanes":{"R1":["m6","m7"],"R2":["m7","m8","m9"],"R3":["m6","m10"]},"cands":[["m6","三角函数和差公式","trigonometry,formula","hot"],["m7","二倍角公式变形","trigonometry,formula","warm"],["m8","牛顿第二定律","mechanics","warm"],["m9","化学平衡移动","chemistry","cold"],["m10","单位圆记忆图像","trigonometry,graph","warm"]],"rel":["m6","m7","m10"]}
+{"id":"mem-rank-03","kind":"rank","lanes":{"R1":["m11","m12"],"R2":["m12","m13"],"R3":["m11"]},"cands":[["m11","误把速度当加速度","mechanics,mistake","hot"],["m12","受力分析先画对象","mechanics,strategy","warm"],["m13","动量守恒条件","mechanics,concept","warm"]],"rel":["m11","m12"]}
+{"id":"mem-link-01","kind":"link","tag":"synonym","tier":"deductive","text":"我偏好早晨背单词","cand":["l1","我喜欢早上背单词",0.91],"expect":"merge"}
+{"id":"mem-link-02","kind":"link","tag":"overwrite","tier":"explicit","text":"我改为每天晚上背单词","cand":["l2","我每天早上背单词",0.89],"opposite":true,"expect":"supersede_win"}
+{"id":"mem-link-03","kind":"link","tag":"negation","tier":"deductive","text":"我每天不背单词","cand":["l3","我每天背单词",0.9],"expect":"dispute"}
+{"id":"mem-link-04","kind":"link","tag":"condition","tier":"deductive","text":"如果不下雨就在室内跑步","cand":["l4","如果下雨就在室外跑步",0.89],"expect":"dispute"}
+{"id":"mem-link-05","kind":"link","tag":"negation","tier":"deductive","text":"我从不熬夜复习","cand":["l5","我经常熬夜复习",0.92],"expect":"dispute"}
+{"id":"mem-link-06","kind":"link","tag":"negation","tier":"deductive","text":"我不喜欢数学题","cand":["l6","我喜欢数学题",0.9],"expect":"dispute"}

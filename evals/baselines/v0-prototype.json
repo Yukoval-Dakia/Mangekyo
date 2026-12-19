@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "suite": "53-S0-offline",
+  "sourceCommit": "b669ba52fe1f89ee8d3dc7362b456bbd02fe8e84",
+  "metrics": {
+    "cognition.brier": 0.0782,
+    "cognition.ece": 0.2617,
+    "cognition.steady": 4,
+    "memory.ndcgAt5": 0.8637,
+    "memory.zhNegationFalseMergeRate": 0.6,
+    "scheduling.fairness": 1,
+    "scheduling.dedupRate": 1,
+    "paperVision.f1": 0.7273
+  }
+}
