@@ -195,6 +195,7 @@ export function recordHandoutQuestionAnswer(
   },
 ): { readonly handout: HandoutDocument; readonly block: HandoutQuestionBlock } {
   const { idx, current } = editableBlock(doc, blockId, 'question', ['已归档课堂不可提交作答。', '找不到对应讲义题目块。', '目标讲义块不是题目块。']);
+  if (current.status === 'skipped') throw new ClassroomConflict('该题已经跳过。');
   if (current.status === 'answered') throw new ClassroomConflict('该题已作答并冻结。');
   const cleanAnswer = bounded(payload.answer, 4000, true);
   const expected = current.gradingKey?.expected;
@@ -234,10 +235,3 @@ export const freezeHandoutArchive = (doc: HandoutDocument, frozenAt: string): Ha
     blocks: doc.blocks.map(b => (wasPresented(b) ? { ...b, frozenAtRev: b.frozenAtRev ?? doc.rev } : b)),
     archivedSnapshot: { frozenAt, rev: doc.rev },
   };
-
-export const syncHandoutSteps = (doc: HandoutDocument, lastTurnId: FactId) =>
-  doc.blocks.map(b => ({
-    id: b.id, title: b.title,
-    status: b.status === 'unpresented' ? ('pending' as const) : b.status === 'skipped' ? ('skipped' as const) : ('presented' as const),
-    ...(wasPresented(b) ? { turnId: lastTurnId } : {}),
-  }));

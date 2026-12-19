@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel/host-api';
+import { createPythonDeriverHost } from '@mangekyo/python-deriver';
+import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { classroomPaperId } from '@mangekyo/module-activity/views/classroom-handout';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
@@ -29,6 +31,72 @@ const sampleArtifactView = {
 function withClassroomDatabase(run: Parameters<typeof withLearnerDatabase>[1]) {
   return withLearnerDatabase(studioLearner, run, { postgres: Boolean(testDatabaseUrl) });
 }
+
+it('MAN-672 · 课堂按真实概念取证，撤回或暂缓后不可再用', async () => {
+  await withClassroomDatabase(async db => {
+    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks());
+    const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+    const [a, b, saved] = [factId(stableId('s3-a')), factId(stableId('s3-b')), factId(stableId('s3-saved'))];
+    await write([a, b, saved].map(id => ({
+      kind: 'create', id, factType: 'content.asset', purpose: id === saved ? ['storage'] : ['teaching'],
+      data: { kind: 'concept', title: id, aliases: [], merged_into: null, blocks: [] },
+    })), 1);
+    const question = {
+      kind: 'question', title: 'q', snapshot: { prompt: '1+1', kind: 'short-answer' }, gradingKey: { expected: '2' },
+    };
+    const room = await rooms.prepInBackground({
+      requestId: 'classroom-s3', topic: 't', conceptIds: [a, b, saved],
+      blocks: [{ id: 'a', title: 'a', kind: 'explanation', markdown: 'a' }, { ...question, id: 'q' }],
+    });
+    expect((await rooms.listActive()).items[0]?.completedBlocks).toBe(0);
+    expect(room.handout?.blocks[1]).toMatchObject({ snapshot: { conceptIds: [a, b] } });
+    const next = await rooms.mutate(room.id, 'advance', { expectedRev: room.rev, requestId: 'next-s3-001' });
+    expect(next.activeStepId).toBe('q');
+    expect((await rooms.listActive()).items[0]?.completedBlocks).toBe(1);
+    expect(next.handout?.blocks[1]?.status).toBe('presented');
+    const more = await rooms.patchHandout(room.id, {
+      requestId: 'append-s3', operations: [{ op: 'insert', afterBlockId: 'q', block: { ...question, id: 'r' } }],
+    });
+    expect(more.activeStepId).toBe('q');
+    expect(more.handout?.blocks[2]).toMatchObject({ snapshot: { conceptIds: [a, b] } });
+    const result = await rooms.submitBlock(room.id, 'q', { requestId: 'submit-s3', answer: '2' });
+    const advanced = await rooms.mutate(room.id, 'advance', {
+      expectedRev: result.classroom.rev, requestId: 'advance-after-answer',
+    });
+    expect(advanced.activeStepId).toBe('r');
+    expect(advanced.handout?.blocks[1]?.status).toBe('answered');
+    const python = createPythonDeriverHost();
+    const events = async () => {
+      const observed: unknown[] = [];
+      const outcomes: string[] = [];
+      await studioHost(db).snapshot(tx => readMasterySnapshot(tx, 'teaching', async () => {},
+        new Date().toISOString(), 'teaching', {
+          async derive(method, input) {
+            observed.push(...(input as { events: unknown[] }).events);
+            const output = await python.derive(method, input);
+            outcomes.push(output.kind === 'ok' ? output.outcome.kind : output.kind);
+            return output;
+          },
+        }));
+      expect(outcomes).toEqual(observed.length ? ['value'] : []);
+      return observed;
+    };
+    try {
+      expect(await events()).toEqual([a, b].map(id => expect.objectContaining({
+        ref: result.checkId, method: 'interactive_check', concept_ids: [id], outcome: 'correct', help_level: 'hinted',
+      })));
+      await write([{
+        kind: 'create', id: factId(stableId('s3-hold')), factType: 'companion.memoryHold',
+        purpose: ['storage'], data: { target: a, held: true },
+      }, { kind: 'retract', id: b, expectedRev: 1 as Revision }], 2);
+      const unlinked = await rooms.submitBlock(room.id, 'r', { requestId: 'unlinked-s3', answer: '1' });
+      expect(unlinked.classroom.handout?.blocks[2]).toMatchObject({ snapshot: { conceptIds: [] } });
+      expect(await events()).toEqual([]);
+    } finally {
+      await python.close();
+    }
+  });
+}, 30_000);
 
 it('preserves a read-only V2 block through classroom edits, question submission, textbook distillation and archive', async () => {
   await withClassroomDatabase(async db => {
@@ -344,6 +412,9 @@ it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-les
       factType: 'activity.studyGoal',
       purpose: ['storage'],
       data: { text: '搞懂牛顿第二定律受力分析', status: 'active' },
+    }, {
+      kind: 'create', id: conceptId, factType: 'content.asset', purpose: ['teaching'],
+      data: { kind: 'concept', title: '惯性', aliases: [], merged_into: null, blocks: [] },
     }], 1);
     expect(await isLearnerDay1FirstLesson(db)).toBe(true);
 

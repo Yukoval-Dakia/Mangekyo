@@ -737,6 +737,9 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
     ] });
   }, true);
   const { send } = studioTestCommands(db, [interaction.activity], 'man424', 'teaching');
+  await send('activity.saveWorkspaceEntry', 'concept', {
+    id: stableId('man424-concept'), entry: { kind: 'concept', title: '加速度', body, tags: [], links: [] }, basis: [],
+  });
   const id = stableId('man424-page');
   await send('activity.saveWorkspaceEntry', 'page', {
     id, entry: { kind: 'page', title: '记录', body, tags: [], links: [] }, basis: [],
@@ -759,6 +762,16 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   const room = await rooms.prepInBackground(next.job.input);
   expect(room.material).toMatchObject({ rev: 1, content: expect.stringContaining(body) });
   expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content, teachBack: '请口述速度变化量如何计算。', conceptId: prep.conceptId });
+  for (const lesson of [direct, room])
+    expect(lesson.handout?.blocks[1]).toMatchObject({ snapshot: { conceptIds: [prep.conceptId] } });
+  const chat = await rooms.chat(room.id, {
+    requestId: 'man672-question', message: '再试一次', blockId: room.handout!.blocks[1]!.id,
+  });
+  const { tool } = learnerInteraction(db, room.sessionId, chat.turnId, false, false, true);
+  const suspension = await tool.execute(prompt, {
+    round: 0, step: 1, callId: 'in-lesson', priorRead: Promise.resolve(), archive: createToolResultArchive(),
+  });
+  expect(suspension).toMatchObject({ kind: 'suspended', checkpoint: { conceptIds: [prep.conceptId] } });
   expect(room.studyMethodPlan?.steps).toEqual(direct.studyMethodPlan!.steps);
   expect(seen.map(request => request.conceptId)).toEqual([undefined, prep.conceptId]);
   for (const request of seen) expect(request).toMatchObject({

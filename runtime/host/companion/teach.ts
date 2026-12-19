@@ -533,7 +533,9 @@ export async function teach(
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
           ...(!submission.turnOnly && submission.caseId === 'companion' &&
             (!submission.classroom || submission.classroom.mode === 'chat') && {
-              interaction: learnerInteraction(db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered),
+              interaction: learnerInteraction(
+                db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered, Boolean(submission.classroom),
+              ),
             }),
           allowDirectiveDraft: !origin.turnOnly && origin.attachment?.mode !== 'prepare',
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),
