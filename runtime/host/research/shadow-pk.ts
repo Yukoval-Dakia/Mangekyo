@@ -54,6 +54,7 @@ export async function readShadowCalibrationPkFromKeys(
   let targetShadowMethod: string | null = null;
   let anchorRawMethod: unknown;
   const rows: (ReplayCaseRow & { reportIndex: number })[] = [];
+  const reportsWithInvalidIds = new Map<string | null, unknown[]>();
   const audits: (ShadowHardGates | undefined)[] = [];
 
   for (const key of keys) {
@@ -75,12 +76,16 @@ export async function readShadowCalibrationPkFromKeys(
       return { ...report, shadowMethod, recordedMethod: null, hardGatesAudited: explicitGates !== undefined && report.shadow.eligible > 0 };
     }
 
-    const validCases = value.cases.filter(isReplayCaseRow);
-    if (!validCases.length || !trySync(() => summarizeRetentionReplay(validCases))) continue;
-
     const shadowMethod =
       formatMethodRef(value.method) ??
       (typeof value.shadowMethod === 'string' && value.shadowMethod.trim() ? value.shadowMethod.trim() : null);
+    // 评分只用有效行，但同一候选的任一原始报告缺少后测标识时，仍交由单报告规则拒绝晋级。
+    if (value.cases.some(row => !isReplayObservationId(row?.observationId))) {
+      reportsWithInvalidIds.set(shadowMethod, value.cases);
+    }
+    const validCases = value.cases.filter(isReplayCaseRow);
+    if (!validCases.length || !trySync(() => summarizeRetentionReplay(validCases))) continue;
+
     if (!rows.length) {
       targetShadowMethod = shadowMethod;
       anchorRawMethod = value.method;
@@ -112,6 +117,7 @@ export async function readShadowCalibrationPkFromKeys(
   const recordedMethod = selected.map(row => formatMethodRef(row.recorded.method)).find(ref => ref !== null) ?? null;
   const summary = {
     ...summarizeRetentionReplay(selected),
+    cases: reportsWithInvalidIds.get(targetShadowMethod),
     ...(anchorRawMethod !== undefined ? { method: anchorRawMethod } : {}),
     ...(targetShadowMethod !== null ? { shadowMethod: targetShadowMethod } : {}),
   } as RetentionReplaySummary;
