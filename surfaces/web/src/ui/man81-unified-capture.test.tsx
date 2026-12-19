@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness';
+import { IntakeQuestionCards } from '../IntakeQuestionCards';
 import { UnifiedCaptureSheet } from './UnifiedCaptureSheet';
 import { SavedMaterial } from '../workspace';
 
@@ -102,6 +103,43 @@ it('明确切换学习用途，显示题卡与原件的独立入口', async () =
   expect([...view.container.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([
     ['开始作答', href + '#intake-question-cards'], ['查看材料', href],
   ]);
+});
+
+it('入库复核只适用于勾选的题位和当前原件版本', async () => {
+  const card = {
+    draftId: 'q1', number: '1', kind: 'calculation', stem: '1+1', options: [],
+    studentAnswer: { status: 'absent' }, redPenMark: { verdict: 'wrong', marks: [], correction: null },
+    unclearNotice: 'x', isRedPenError: true,
+  };
+  const questionCards = [card, { ...card, draftId: 'q2', number: '2', unclearNotice: null }];
+  const sent: unknown[] = [];
+  let rev = 1;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '/api/lifecycle') return json({ watermark: '0', tombstones: [] });
+    if (url === '/api/materials/' + id + '/question-cards') {
+      return json({ materialId: id, materialRev: rev, intakeRev: rev, questionCards });
+    }
+    expect(url).toBe('/api/materials/' + id + '/confirm-drafts');
+    sent.push(JSON.parse(String(init?.body)));
+    return json({ kind: 'bank', savedCount: 2 });
+  });
+  const render = async () => {
+    await view.rerender(<IntakeQuestionCards materialId={id} materialRev={rev} materialTitle="Q" initialCards={[]} />);
+    await flushMicrotasks();
+  };
+  await render();
+  expect(button('收进题库').disabled).toBe(true);
+  await clickElement(view.container.querySelector('input[name="clarificationConfirmed"]')!);
+  await clickElement(button('收进题库'));
+  await flushMicrotasks();
+  expect(sent).toMatchObject([{
+    expectedIntakeRev: 1,
+    items: [{ draftId: 'q1', clarificationConfirmed: true }, { draftId: 'q2' }],
+  }]);
+  expect(sent[0]).not.toHaveProperty('items.1.clarificationConfirmed');
+  rev++;
+  await render();
+  expect(button('收进题库').disabled).toBe(true);
 });
 
 it('全局交入使用响应式弹层，拖入讲义直接预览文件信息', async () => {

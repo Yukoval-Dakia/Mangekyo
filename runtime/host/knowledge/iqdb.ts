@@ -52,7 +52,8 @@ import {
 } from '@mangekyo/module-content/views/intake-question-bank';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId, questionStateId, readQuestionState,
+  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId,
+  questionMaturity, type QuestionMaturity, questionStateId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { compact, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
@@ -939,6 +940,7 @@ export async function executeQuestionVerification(
 type BankListEntry = {
   readonly id: string; readonly rev: Revision; readonly title: string;
   readonly prompt: string; readonly status: string; readonly teachingAuthorized: boolean;
+  readonly maturity: QuestionMaturity;
   readonly practiceReady?: boolean; readonly verificationStatus?: string;
 };
 type BankStructureWire = Pick<QuestionStructure, 'prompt' | 'blocks' | 'parts'> & {
@@ -999,6 +1001,7 @@ export async function projectQuestionBankStructure(
     tryParseQuestion(await sources.fact(factId(id), { mode: 'pinned', rev })));
   const allowed = new Map<string, {
     rev: Revision; structure: QuestionStructure; parent: StructureBankRow['sharedMaterialParent'];
+    storedMaturity: QuestionMaturity;
   }>();
   const authorized = entries.filter(e => e.teachingAuthorized);
   if (!options.readAsset) {
@@ -1017,7 +1020,7 @@ export async function projectQuestionBankStructure(
       if (projected.kind === 'blocked') continue;
       allowed.set(entry.id, {
         rev: entry.rev, structure: buildQuestionStructure({ asset, blocks: projected.blocks }),
-        parent: sharedMaterialParent(asset, tx.learner),
+        parent: sharedMaterialParent(asset, tx.learner), storedMaturity: questionMaturity(asset),
       });
     } catch {
       continue;
@@ -1056,7 +1059,7 @@ export async function projectQuestionBankStructure(
   const compoundByParent = new Map(
     grouped.groups.map(group => {
       const practiceRefs = group.parts
-        .filter(p => p.status === 'release_ready' || originals.get(p.id)?.practiceReady === true)
+        .filter(p => p.status !== 'restricted' && originals.get(p.id)?.maturity === 'practice_ready')
         .map(p => ({ id: p.id, rev: p.rev }));
       return [
         group.parent.id,
@@ -1068,7 +1071,9 @@ export async function projectQuestionBankStructure(
     rows: grouped.rows.map(
       (row): ProjectedBankEntry => ({
         ...originals.get(row.id)!,
-        ...(restricted.has(row.id) ? { status: 'restricted' } : {}),
+        ...(restricted.has(row.id) ? {
+          status: 'restricted', practiceReady: false, maturity: allowed.get(row.id)!.storedMaturity,
+        } : {}),
         title: row.title, prompt: row.prompt, partOf: row.partOf,
         compound: compoundByParent.get(row.id) ?? null,
         structure: row.structure ? toStructureWire(row.structure) : null,

@@ -480,6 +480,10 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **盲选起手式**　`modules/plan/views/interleaved-discrimination.ts` 只读筛选跨周易混对。
   `runtime/host/knowledge/graph-mastery-read.ts` 复核教学授权和图谱依据，`organizer.ts` 只排入三分钟邀请。同伴按需读取 discrimination，
   通过 ask_learner 隐去章节并逐题提问。activity.interactiveCheck 的 discriminate 记录与历史首答共用七天冷却。
+- **拍卷题目成熟度（MAN-672）**　`modules/content/views/intake-question-bank.ts` 逐题比对原件题面和作答结构。
+  图注不能入库。模糊题须按原件版本逐题人工复核，更正学生作答不替代题面复核。
+  `modules/content/views/question-state.ts` 区分原始记录 `raw_intake`、已核对资产 `verified_asset` 和可练习题 `practice_ready`。
+  只有通过题库既有用途、核验和判分依据检查的题目才可练习，拍卷复核不赋予教学用途，也不证明答案正确。
 - **题库练习判分**　`numeric-tolerance@1` 复用 `numeric-equivalence@1` 的数值算法。无本机核验器时，
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
 - **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。

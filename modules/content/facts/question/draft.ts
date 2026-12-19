@@ -12,7 +12,9 @@ export function parseQuestionDraft(value: Record<string, unknown>) {
   const purpose = questionPurpose(value.purpose);
   if (value.expectedRev === undefined) {
     fields(value, 'id', 'asset', 'purpose');
-    return { id, asset: questionAsset(value.asset), ...compact({ purpose }) };
+    const asset = questionAsset(value.asset);
+    if (asset.intakeConfirmed) throw new Error('题卡核对记录只能由拍卷确认生成。');
+    return { id, asset, ...compact({ purpose }) };
   }
   fields(value, 'id', 'expectedRev', 'patch', 'basis');
   const patch = record(value.patch);

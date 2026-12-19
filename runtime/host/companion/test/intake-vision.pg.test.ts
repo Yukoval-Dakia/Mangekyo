@@ -19,7 +19,7 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
-import { simpleQuestionAsset } from './fixtures/studio-pg.ts';
+import { questionAssessmentContract, simpleQuestionAsset } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
@@ -504,6 +504,72 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await state()).toEqual({ ...before, revisions: before.revisions + 2 });
   });
 
+  it('MAN-672 · 入库按源草稿逐题核对，复核不代替判分依据', async () => {
+    const [content] = await loadStudioTestModules('content');
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
+    const base = { ...ocr.questions[0], studentAnswer: { status: 'absent', text: null } };
+    const sheet = await scanFixture('maturity', {
+      ...ocr,
+      questions: [
+        { ...base, needsClarification: true },
+        { ...base, unclearSegments: ['x'] },
+        { ...base, kind: 'diagram' },
+        { ...base, questionType: 'other', stem: 'ABCD', diagramDescription: 'ABCD' },
+        { ...base, questionType: 'caption', task: base.stem },
+        { ...base, kind: 'question' },
+        { ...base, questionType: 'single_choice' },
+        { ...base, kind: 'question', questionType: 'other', task: 'AB = ?', stem: 'ABCD, AB = ?' },
+      ],
+    });
+    const items = sheet.drafts!.questions.map(({ draftId, stem }) => ({ draftId, title: draftId, stem }));
+    const confirm = (requestId: string, selected: object[], expectedIntakeRev = sheet.revision) =>
+      intake.confirmDrafts(sheet.id, {
+        requestId: 'maturity-' + requestId, mode: 'bank', confirmedByLearner: true,
+        expectedMaterialRev: sheet.materialRev,
+        expectedIntakeRev, items: selected,
+      });
+    const checked = items.map(item => ({ ...item, clarificationConfirmed: true }));
+    const complete = items.at(-1)!;
+    for (const item of items.slice(0, 2)) {
+      await expect(confirm(item.draftId, [complete, item])).rejects.toMatchObject({ status: 409 });
+    }
+    const incomplete = checked.slice(2, -1);
+    for (const item of incomplete) {
+      await expect(confirm(item.draftId, [item])).rejects.toMatchObject({ status: 409 });
+    }
+    await expect(confirm('forged', [{ ...items[0], draftId: 'missing' }])).rejects.toMatchObject({ status: 409 });
+    await expect(confirm('rewritten', [{ ...checked[0], stem: 'other' }])).rejects.toMatchObject({ status: 409 });
+    const cards = (await intake.questionCards(sheet.id)).questionCards!;
+    expect(cards.filter(c => c.bankIneligible).map(c => c.draftId)).toEqual(incomplete.map(i => i.draftId));
+    await expect(confirm('stale', [checked[0]!], sheet.revision - 1)).rejects.toMatchObject({ status: 409 });
+    const result = await confirm('checked', [checked[0]!, checked[1]!, complete]);
+    if (result.kind !== 'bank') throw Error();
+    expect(result.savedCount).toBe(3);
+    const { rows } = await db.query<{ data: { manualClarificationVerified?: true } }>(
+      `SELECT r.data FROM fact_revs r WHERE r.learner_id=$1 AND r.fact_id=ANY($2) AND r.rev=1`,
+      [studioLearner, result.questionIds.slice(0, 2)],
+    );
+    expect(rows.map(row => row.data.manualClarificationVerified)).toEqual([true, true]);
+    const id = stableId('gradable');
+    const { send } = studioTestCommands(db, [content], 'maturity', 'storage');
+    const asset = { ...simpleQuestionAsset('Q'), ...questionAssessmentContract('A') };
+    await expect(send('content.saveQuestion', stableId('forged'), {
+      id, purpose: 'teaching', asset: { ...asset, intakeConfirmed: true, manualClarificationVerified: true },
+    })).rejects.toThrow();
+    await send('content.saveQuestion', id, { id, purpose: 'teaching', asset });
+    const bank = (await iqdb.questions()).questions;
+    for (const saved of result.questionIds) {
+      expect(bank.find(q => q.id === saved)).toMatchObject({ maturity: 'verified_asset', status: 'draft' });
+    }
+    expect(bank.find(q => q.id === id)).toMatchObject({ maturity: 'practice_ready', practiceReady: true });
+    const corrected = await intake.correct({
+      materialId: sheet.id, requestId: 'maturity-answer', expectedRev: sheet.revision,
+      draftId: items[1]!.draftId, text: '3',
+    });
+    expect(corrected.drafts!.questions[1]).toMatchObject({ needsClarification: true, unclearSegments: ['x'] });
+    await expect(confirm('corrected', [items[1]!], corrected.revision)).rejects.toMatchObject({ status: 409 });
+  });
+
   it('拍卷选择与判分分离，只有同源且仍可核验的题卡携带概念', async () => {
     const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
     const workbook = openWorkbook(db, activity);
@@ -554,7 +620,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     for (const [index, teachingAuthorized] of [false, true, false, true].entries()) {
       if (index) await iqdb.setTeaching(id, { requestId: 'toggle-' + index, expectedRev: index, allowed: teachingAuthorized });
       const current = await row();
-      expect(current).toMatchObject({ rev: index + 1, teachingAuthorized, status: 'draft' });
+      expect(current).toMatchObject({ rev: index + 1, teachingAuthorized, status: 'draft', maturity: 'raw_intake' });
       expect(current).toHaveProperty('conceptIds', expect.arrayContaining([...saved.conceptIds]));
       expect(current).toHaveProperty('conceptIds.length', 3);
     }

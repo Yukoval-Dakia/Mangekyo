@@ -5,7 +5,7 @@ import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceTy
 import {
   assetType, confirmIntakeQuestionsCommand, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions,
-  intakePartEdgeId, intakeSharedId, resolveIntakeConceptEntity,
+  intakeDraftReviews, intakePartEdgeId, intakeSharedId, resolveIntakeConceptEntity,
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import { knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
@@ -31,6 +31,7 @@ export default defineCommand({
     const find = (id: FactId) => findFact(ctx.read, id);
     const intake = await find(factId(stableId('intake-document', input.materialId)));
     if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev) throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
+    const reviews = intakeDraftReviews(intake, input);
     const diagramPaths = new Map(intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
       intake.value.materialId === input.materialId ? intakeDiagramAnchors(intake.value).map(({ draftId, path }) => [draftId, path]) : []);
     const withDiagram = (asset: QuestionAsset, draftId: string): QuestionAsset => {
@@ -67,6 +68,9 @@ export default defineCommand({
       if (existing) {
         if (existing.type !== assetType) throw new IntakeQuestionConfirmConflict('题目标识已被其他记录占用。');
         const saved = questionAsset(existing.value);
+        if (asset.manualClarificationVerified && !saved.manualClarificationVerified) {
+          throw new IntakeQuestionConfirmConflict('已有题目缺少本次题面复核记录，请在题库中核对。');
+        }
         if (stagedParent && !saved.blocks.some(b => b.body.kind === 'sharedMaterial' && b.body.source.fact.id === stagedParent)) {
           throw new IntakeQuestionConfirmConflict('已保存小题的共用题干与本次确认内容不一致。');
         }
@@ -138,8 +142,10 @@ export default defineCommand({
       const tags = input.linkConcepts === true ? item.conceptTags ?? [] : [];
       const link = async (use: KnowledgeSourceUse) => { for (const tag of tags) await edge('targets_concept', use, await conceptUse(tag)); };
       const fullPrompt = intakeQuestionFullPrompt(item);
+      const review = reviews.get(item.draftId);
       if (!item.parts?.length && !item.sharedMaterial) {
-        const use = await save(id, withDiagram(stemAsset(item.title, fullPrompt), item.draftId), tags.length > 0);
+        const asset = { ...stemAsset(item.title, fullPrompt), ...review };
+        const use = await save(id, withDiagram(asset, item.draftId), tags.length > 0);
         if (item.confirmedAnswer !== undefined) await saveAnswer(id, use.rev, item.confirmedAnswer, item.expectedReferenceRev);
         await link(use);
         continue;
@@ -147,11 +153,12 @@ export default defineCommand({
       const shared = item.sharedMaterial;
       const parentId = item.parts?.length ? id : await intakeSharedId(input.materialId, material.ref.rev, shared!.text);
       const stem = stemAsset(shared?.title ?? item.title, item.parts?.length ? [shared?.text, fullPrompt].filter(Boolean).join('\n\n') : shared!.text);
-      const parent = await save(parentId, item.parts?.length ? withDiagram(stem, item.draftId) : stem, false, undefined, true);
+      const parentAsset = item.parts?.length ? withDiagram({ ...stem, ...review }, item.draftId) : stem;
+      const parent = await save(parentId, parentAsset, false, undefined, true);
       for (const [index, part] of (item.parts ?? [undefined]).entries()) {
         const partId = part ? await intakeQuestionId(input.materialId, item.draftId, part.partId) : id;
         const asset = buildSubQuestionAsset({ learner: ctx.learner, parent, title: part ? `${item.title} ${part.label}` : item.title, prompt: part ? `${part.label} ${part.prompt}` : fullPrompt });
-        const tied = { ...asset, basis: [...(asset.basis ?? []), ...basis] };
+        const tied = { ...asset, ...review, basis: [...(asset.basis ?? []), ...basis] };
         const use = await save(partId, part ? tied : withDiagram(tied, item.draftId), true, parentId);
         await edge('part_of', use, parent, part ? index + 1 : undefined);
         await link(use);

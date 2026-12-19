@@ -1,4 +1,5 @@
 import { isRecord, parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
+import { answerableDraft } from '@mangekyo/module-content/views/intake-question-bank';
 import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
 import { intakeDocument, intakeFactType, materialType, type IntakeDocument } from './intake-document.ts';
 import { assertUnique, captureRecord, compact, onlyKeys, opt } from './parse.ts';
@@ -8,6 +9,7 @@ import type {
 } from './vision-paper-ocr.ts';
 
 export type IntakeQuestionCard = StructuredPaperComplexity & {
+  readonly bankIneligible?: true;
   readonly draftId: string; readonly index: number; readonly number: string;
   readonly kind: StructuredPaperQuestionType; readonly stem: string;
   readonly options: readonly StructuredPaperOption[]; readonly studentAnswer: StructuredPaperStudentAnswer;
@@ -73,7 +75,9 @@ export function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuesti
       stem: question.stem, options: question.options, studentAnswer: question.studentAnswer, redPenMark: question.redInk,
       sharedMaterial: question.sharedMaterial, parts: question.parts,
       diagramCropRef: question.diagramCropRef, diagramDescription: question.diagramDescription,
-      isRedPenError: error, unclearNotice: notices.join('；') || null, defaultSelected: error,
+      isRedPenError: error, defaultSelected: error,
+      bankIneligible: answerableDraft(question) ? undefined : true as const,
+      unclearNotice: notices.join('；') || (question.needsClarification ? '请核对原卷题面。' : null),
       conceptTags: question.conceptTags ? [...question.conceptTags] : [], pageNumber: question.pageNumber,
     });
   }) ?? [];

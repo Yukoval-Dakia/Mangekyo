@@ -104,6 +104,8 @@ export type ContentUnit = { readonly title: string; readonly basis?: readonly As
   | {
       readonly kind: 'question';
       readonly promptBlockId: string;
+      readonly intakeConfirmed?: true;
+      readonly manualClarificationVerified?: true;
       readonly response_schema?: readonly JsonObject[];
       readonly assessment_contract?: readonly JsonObject[];
     }
@@ -436,7 +438,13 @@ export function parseAsset(input: unknown): Asset {
   const kind = choice(value.kind, assetKinds, '内容资产类别');
   const common = ['kind', 'title', 'blocks', 'basis'];
   if (kind === 'question') {
-    fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract');
+    fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract',
+      'intakeConfirmed', 'manualClarificationVerified');
+    if ((value.intakeConfirmed !== undefined && value.intakeConfirmed !== true) ||
+        (value.manualClarificationVerified !== undefined &&
+          (value.intakeConfirmed !== true || value.manualClarificationVerified !== true))) {
+      throw new Error('题卡核对记录无效。');
+    }
     const blocks = parseAssetBlocks(value.blocks, parseQuestionBlockBody);
     const promptBlockId = key(value.promptBlockId);
     if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text'))
@@ -451,6 +459,8 @@ export function parseAsset(input: unknown): Asset {
       ...parseUnit(value),
       blocks,
       promptBlockId,
+      ...(value.intakeConfirmed ? { intakeConfirmed: true } : {}),
+      ...(value.manualClarificationVerified ? { manualClarificationVerified: true } : {}),
       ...compact({ response_schema: opt(value.response_schema, contract), assessment_contract: opt(value.assessment_contract, contract) }),
     };
     if (blocks.some(block => block.body.kind === 'mkx')) publicQuestionBlocks(asset);

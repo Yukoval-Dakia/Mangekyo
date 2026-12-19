@@ -39,7 +39,9 @@ function patchAsset(asset: QuestionAsset, { patch, basis }: Extract<ReturnType<t
     if (edits.some(block => block.body.kind !== kind || block.parentId !== null)) throw new Error('替换块类型不匹配。');
     blocks = [...blocks.filter(block => block.body.kind !== kind), ...edits];
   }
-  return questionAsset({ ...asset, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
+  const { intakeConfirmed, manualClarificationVerified, ...unreviewed } = asset;
+  const source = prompt !== undefined || replacements.some(([input]) => input !== undefined) ? unreviewed : asset;
+  return questionAsset({ ...source, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
 }
 
 async function verifyQuestion(ctx: CommandContext, id: FactId, rev: Revision, asset: QuestionAsset) {

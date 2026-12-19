@@ -7,7 +7,10 @@ import { changedSource, checkIntakeAssetContinuation, openIntakeMaterial, rebind
 import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import { contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName } from './knowledge-entity.ts';
-import { choice, compact, dedupeBy, fields, findFact, opt, record as object, revision, storable } from './parse.ts';
+import {
+  choice, compact, dedupeBy, fields, findFact, isPlainObject, opt, record as object, revision, storable,
+} from './parse.ts';
+import { intakeDiagramSourceType } from './question-public-capture.ts';
 import { materialType } from './text-material.ts';
 
 export const confirmIntakeQuestionsCommand = 'content.confirmIntakeQuestions';
@@ -76,6 +79,7 @@ export async function intakeSharedParentSources(read: IntakeRead, question: Fact
 }
 
 export type ConfirmIntakeQuestionsItem = {
+  readonly clarificationConfirmed?: boolean;
   readonly draftId: string; readonly title: string; readonly stem: string;
   readonly options?: readonly { readonly label: string; readonly text: string }[];
   readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
@@ -167,7 +171,11 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
   if (!Array.isArray(row.items) || !row.items.length || row.items.length > 60) throw new Error('需要确认 1 到 60 道拍卷题目。');
   const parsed = row.items.map(value => {
     const item = object(value);
-    fields(item, 'draftId', 'title', 'stem', 'options', 'questionId', 'conceptTags', 'sharedMaterial', 'parts', 'confirmedAnswer', 'expectedReferenceRev');
+    fields(item, 'draftId', 'title', 'stem', 'options', 'questionId', 'conceptTags', 'sharedMaterial',
+      'parts', 'confirmedAnswer', 'expectedReferenceRev', 'clarificationConfirmed');
+    if (item.clarificationConfirmed !== undefined && typeof item.clarificationConfirmed !== 'boolean') {
+      throw new Error('题面复核标记无效。');
+    }
     const options = item.options === undefined ? undefined : Array.isArray(item.options) && item.options.length <= 60 ? item.options.map(option) : null;
     if (options === null) throw new Error('题目选项数量无效。');
     const conceptTags = parseConceptTags(item.conceptTags);
@@ -179,6 +187,7 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
     return {
       draftId: text(item.draftId, '草案标识', 80), title: text(item.title, '题目标题', 240), stem: text(item.stem, '题干', 20_000),
       ...complexFields(item),
+      ...compact({ clarificationConfirmed: item.clarificationConfirmed }),
       ...compact({ options, conceptTags, confirmedAnswer, expectedReferenceRev, questionId: opt(item.questionId, v => factId(text(v, '题目标识', 26))) }),
     };
   });
@@ -187,6 +196,71 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
     confirmedByLearner: true as const, materialId: factId(text(row.materialId, '材料标识', 26)), expectedMaterialRev, items: parsed,
     ...compact({ expectedIntakeRev: opt(row.expectedIntakeRev, revision), purpose, linkConcepts: row.linkConcepts }),
   };
+}
+
+// 只认原件中的题型和作答结构。不能用请求里的答案、选项或复核勾选把图注升级成题。
+export function answerableDraft(draft: Record<string, unknown>) {
+  const { stem, options, parts } = draft;
+  if (typeof stem !== 'string' || !stem.trim() || !Array.isArray(options)) return false;
+  if (draft.kind !== undefined && draft.kind !== 'question') return false;
+  const type = draft.questionType;
+  if (typeof type !== 'string') return false;
+  const choice = type === 'single_choice' || type === 'multiple_choice';
+  const typed = ['fill_blank', 'short_answer', 'calculation', 'proof', 'code'].includes(type);
+  if (!typed && !choice && type !== 'other') return false;
+  const texts = options.map(option => isPlainObject(option) && typeof option.text === 'string'
+    ? option.text.normalize('NFKC').trim() : '');
+  const hasChoices = texts.length >= 2 && !texts.includes('') && new Set(texts).size === texts.length;
+  if (choice) return hasChoices;
+  if ((Array.isArray(parts) && parts.length) || hasChoices) return true;
+  if (draft.diagramDescription === stem) return false;
+  if (typeof draft.task === 'string' && draft.task.trim() && stem.includes(draft.task)) return true;
+  // 旧版无 task 的明确作答题型仍可核对。含图或「其他」不能只凭非空文字判断。
+  return typed && !draft.diagramCropRef && !draft.diagramDescription && draft.kind === undefined;
+}
+
+function partIdentity(value: unknown) {
+  const { partId, label, prompt } = object(value);
+  return { partId, label, prompt };
+}
+
+export function intakeDraftReviews(intake: FactSnapshot | undefined, input: ConfirmIntakeQuestionsInput) {
+  const document = intake?.value;
+  if (intake?.type !== intakeDiagramSourceType || !isPlainObject(document) ||
+      document.materialId !== input.materialId || !isPlainObject(document.extraction)) {
+    throw new IntakeQuestionConfirmConflict('请重新打开拍卷原件。');
+  }
+  const { drafts } = document.extraction;
+  const reviews = new Map<string, { intakeConfirmed: true; manualClarificationVerified?: true }>();
+  // 普通文本材料可手工划题，没有视觉草稿的核对凭证。
+  if (!drafts && document.requestedExtraction !== 'vision_llm' &&
+      !input.items.some(item => item.clarificationConfirmed)) return reviews;
+  if (!isPlainObject(drafts) || !Array.isArray(drafts.questions)) {
+    throw new IntakeQuestionConfirmConflict('原件没有可核对的题卡。');
+  }
+  const byId = new Map(drafts.questions.filter(isPlainObject).map(draft => [draft.draftId, draft]));
+  if (byId.size !== drafts.questions.length) throw new IntakeQuestionConfirmConflict('原件题卡标识冲突。');
+  for (const item of input.items) {
+    const draft = byId.get(item.draftId);
+    if (!draft || !Array.isArray(draft.unclearSegments) ||
+        (draft.parts !== undefined && !Array.isArray(draft.parts)) ||
+        draft.stem !== item.stem || !sameJsonValue(draft.options, item.options ?? []) ||
+        !sameJsonValue(draft.sharedMaterial, item.sharedMaterial) ||
+        !sameJsonValue(draft.parts?.map(partIdentity) ?? [], item.parts?.map(partIdentity) ?? [])) {
+      throw new IntakeQuestionConfirmConflict('题面与原件不符，请重新核对。');
+    }
+    if (!answerableDraft(draft)) {
+      throw new IntakeQuestionConfirmConflict('缺少可作答的设问，请核对题面和选项。');
+    }
+    const unclear = draft.needsClarification === true || draft.unclearSegments.length > 0;
+    if (unclear && (!item.clarificationConfirmed || input.expectedIntakeRev !== intake.ref.rev)) {
+      throw new IntakeQuestionConfirmConflict('请逐题核对原卷中的模糊位置并确认。');
+    }
+    reviews.set(item.draftId, unclear
+      ? { intakeConfirmed: true, manualClarificationVerified: true }
+      : { intakeConfirmed: true });
+  }
+  return reviews;
 }
 
 export function intakeQuestionFullPrompt(item: ConfirmIntakeQuestionsItem): string {
