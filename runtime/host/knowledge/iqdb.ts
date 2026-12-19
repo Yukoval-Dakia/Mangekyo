@@ -52,7 +52,8 @@ import {
 } from '@mangekyo/module-content/views/intake-question-bank';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId, questionStateId, readQuestionState,
+  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId,
+  type QuestionMaturity, questionStateId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { compact, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
@@ -939,6 +940,7 @@ export async function executeQuestionVerification(
 type BankListEntry = {
   readonly id: string; readonly rev: Revision; readonly title: string;
   readonly prompt: string; readonly status: string; readonly teachingAuthorized: boolean;
+  readonly maturity: QuestionMaturity;
   readonly practiceReady?: boolean; readonly verificationStatus?: string;
 };
 type BankStructureWire = Pick<QuestionStructure, 'prompt' | 'blocks' | 'parts'> & {
@@ -1052,11 +1054,15 @@ export async function projectQuestionBankStructure(
       };
     }),
   );
-  const originals = new Map(entries.map(e => [e.id, e]));
+  const originals = new Map(entries.map(entry => {
+    const status = restricted.has(entry.id) ? 'restricted' : entry.status;
+    const blocked = status === 'restricted' || entry.verificationStatus === 'rejected';
+    return [entry.id, blocked ? { ...entry, status, practiceReady: false, maturity: 'raw_intake' as const } : entry];
+  }));
   const compoundByParent = new Map(
     grouped.groups.map(group => {
       const practiceRefs = group.parts
-        .filter(p => p.status === 'release_ready' || originals.get(p.id)?.practiceReady === true)
+        .filter(p => p.status !== 'restricted' && originals.get(p.id)?.maturity === 'practice_ready')
         .map(p => ({ id: p.id, rev: p.rev }));
       return [
         group.parent.id,
@@ -1068,7 +1074,6 @@ export async function projectQuestionBankStructure(
     rows: grouped.rows.map(
       (row): ProjectedBankEntry => ({
         ...originals.get(row.id)!,
-        ...(restricted.has(row.id) ? { status: 'restricted' } : {}),
         title: row.title, prompt: row.prompt, partOf: row.partOf,
         compound: compoundByParent.get(row.id) ?? null,
         structure: row.structure ? toStructureWire(row.structure) : null,
