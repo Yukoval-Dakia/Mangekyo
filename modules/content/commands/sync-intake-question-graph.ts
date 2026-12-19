@@ -88,16 +88,14 @@ async function writeIntakeQuestionGraph(
     if (step === 'teach_concepts' && bound && !teaching(current)) writes.push(allowTeaching(current));
   }
   if (step === 'rebind_concepts' || step === 'teach_concepts') return writes;
-  const teachingCtx: AssetReadContext = {
-    ...ctx,
-    read: {
-      async fact(id, options) {
-        const fact = await read.fact(id, options.mode === 'pinned' ? { ...options, requirePurpose: 'teaching' } : options);
-        if (!teaching(fact)) throw new KnowledgeEdgeBasisError('知识边的来源未授权教学用途。');
-        return fact;
-      },
+  const teachingRead = Object.assign({}, read, {
+    async fact(id: Parameters<typeof read.fact>[0], options: Parameters<typeof read.fact>[1]) {
+      const fact = await read.fact(id, options.mode === 'pinned' ? { ...options, requirePurpose: 'teaching' } : options);
+      if (!teaching(fact)) throw new KnowledgeEdgeBasisError('知识边的来源未授权教学用途。');
+      return fact;
     },
-  };
+  });
+  const teachingCtx: AssetReadContext = { ...ctx, read: teachingRead };
   for (const { fact, edge } of edges) {
     const touchesQuestion = edge.sourceUses.some(use => questionIds.has(use.id));
     const eligible = step === 'teach_edges'

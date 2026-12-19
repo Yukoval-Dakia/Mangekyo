@@ -35,6 +35,11 @@ import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arit
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { parseMisconceptionPattern, misconceptionPatternType, type MisconceptionPattern } from '@mangekyo/module-learner/views/misconception-pattern';
+import {
+  resolveMisconceptionParent, type MisconceptionParentReader,
+} from '@mangekyo/module-content/views/misconception-source';
+import { classifyPatternSource } from '@mangekyo/module-learner/views/misconception-state';
 import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
 import teachingFeedbackSlot from '@mangekyo/module-activity/slots/feedback';
 import {
@@ -86,7 +91,7 @@ import {
   knowledgeUseKey,
   matchingKnowledgeEdgeEvidence, motifCheckText,
   parseEdgeEvidence,
-  parseKnowledgeEdge,
+  parseKnowledgeEdge, verifyKnowledgeEdge,
   type KnowledgeEdge,
   type KnowledgeEdgeKind,
 } from '@mangekyo/module-content/views/knowledge-edge';
@@ -149,7 +154,8 @@ export type EdgeHit = Traversed<NonNullable<Awaited<ReturnType<typeof openKnowle
 
 const whole: SourceAnchorV1 = { kind: 'whole' };
 const widenedBasis = new AsyncLocalStorage<ReadonlyMap<string, string>>();
-const isEndpointType = (type: string) => type === workspaceEntryType || type === assetType;
+const isEndpointType = (type: string) =>
+  type === workspaceEntryType || type === assetType || type === textbookPageType || type === misconceptionPatternType;
 const graphReadUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError;
 
 export const sourcePurpose = (access: SourceAccess) =>
@@ -170,8 +176,8 @@ const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
 const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
 const acceptsRoot = ({ type, value }: FactSnapshot, access: SourceAccess, ref?: SourceRefV1) =>
   (!access.rootType || type === access.rootType) && (!ref || type === ref.fact.type) &&
-  (type === assetType || type === intakeFactType || type === textbookPageType || workspaceShareableTypes.includes(type) ||
-    (type === claimType && isOwnWordsClaim(value)));
+  (type === assetType || type === intakeFactType || type === textbookPageType || type === misconceptionPatternType ||
+    workspaceShareableTypes.includes(type) || (type === claimType && isOwnWordsClaim(value)));
 
 async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: SourceAccess): Promise<boolean> {
   const original = await readPinned(reader, ref.fact);
@@ -220,6 +226,7 @@ function sourceTraversal(
   const linked = new Set<FactId>();
   const [path, checkedAttempts] = [new Set<string>(), new Set<string>()];
   const questionSources: Parameters<SourceTrack>[] = [];
+  const heldFacts = memoAsync(() => listMemoryHolds(tx));
   let rootAsset: Asset | undefined;
 
   // 选词重读获准的原文。只有每一版都只改用途，才能沿用旧材料依据。
@@ -297,8 +304,62 @@ function sourceTraversal(
     return true;
   }
 
+  async function visitConcept(conceptId: string): Promise<boolean> {
+    if ((await heldFacts()).has(conceptId)) return false;
+    const fact = await visit(conceptId);
+    if (!fact || fact.type !== assetType) return false;
+    const asset = withWidened(parseAssetFact(fact));
+    return asset.kind === 'concept' && (asset.merged_into === null || asset.merged_into === undefined);
+  }
+
+  async function visitPattern(pinned: FactSnapshot): Promise<boolean> {
+    const held = await heldFacts();
+    if (held.has(pinned.ref.id)) return false;
+    let initial: MisconceptionPattern;
+    try { initial = parseMisconceptionPattern(pinned.value); } catch { return false; }
+    if (initial.withdrawn) return false;
+    let current: FactSnapshot;
+    try { current = await reader.fact(pinned.ref.id, { mode: 'following' }); } catch { return false; }
+    const seen = new Set<string>();
+    let conceptId: FactId | undefined;
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (seen.has(current.ref.id) || held.has(current.ref.id)) return false;
+      seen.add(current.ref.id);
+      let pattern: MisconceptionPattern;
+      try { pattern = parseMisconceptionPattern(current.value); } catch { return false; }
+      if (pattern.withdrawn) return false;
+      if (conceptId === undefined) {
+        conceptId = pattern.conceptId;
+        if (!await visitConcept(conceptId)) return false;
+      } else if (pattern.conceptId !== conceptId) return false;
+      for (const entry of pattern.sourceRefs) {
+        if (held.has(entry.id)) return false;
+        const source = await visit(entry.id);
+        if (!source || source.type !== entry.origin || objRec(source.value).turnOnly === true ||
+            source.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:'))) return false;
+        if (source.ref.rev === entry.rev) {
+          if (source.accessEpoch !== entry.accessEpoch) return false;
+        } else {
+          if (entry.origin !== 'activity.workbookAttempt' || source.ref.rev < entry.rev) return false;
+          if (BigInt(source.accessEpoch) - BigInt(entry.accessEpoch) !== BigInt(source.ref.rev - entry.rev)) return false;
+          if (!await revisionsOnlyChangeGrants(tx, factId(entry.id), entry.rev as Revision, source.ref.rev)) return false;
+        }
+        if (entry.origin === 'activity.studyTurn' && !entry.turnUses?.length) return false;
+        if (!await classifyPatternSource(reader as Pick<ReadContext, 'fact'>, pattern, entry, source)) return false;
+      }
+      if (pattern.mergedIntoId === null) return true;
+      if (seen.has(pattern.mergedIntoId) || held.has(pattern.mergedIntoId)) return false;
+      let next: FactSnapshot;
+      try { next = await reader.fact(pattern.mergedIntoId, { mode: 'following' }); } catch { return false; }
+      if (next.type !== misconceptionPatternType) return false;
+      current = next;
+    }
+    return false;
+  }
+
   async function visitBasis(fact: FactSnapshot, root: boolean) {
     if (fact.type === workspaceEntryType) return visitEntry(fact);
+    if (fact.type === misconceptionPatternType) return visitPattern(fact);
     if (fact.type === textbookPageType || fact.type === assetType) return visitPage(fact, root);
     if (fact.type === workbookPaperType) return visitPaper(workbookPaper(fact.value));
     // Root workspace submissions verify every paper source together before projection.
@@ -531,6 +592,43 @@ async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, 
   return fact.type === expectedType ? fact : undefined;
 }
 
+async function checkMisconceptionEdgeHolds(
+  tx: ReadTransaction, edge: KnowledgeEdge, held: ReadonlySet<string>, reader: MisconceptionParentReader,
+) {
+  if (hasHeldKnowledgeSource(edge, held)) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
+  const read = storageRead(tx);
+  for (const endpoint of [edge.from, edge.to]) {
+    if (endpoint.kind !== 'misconception') continue;
+    const seen = new Set<string>();
+    let currentId: string = endpoint.sourceUse.id;
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (seen.has(currentId) || held.has(currentId)) throw new KnowledgeEdgeBasisError('错因模式端点已暂缓或形成环路。');
+      seen.add(currentId);
+      let fact: FactSnapshot;
+      try { fact = await read.fact(factId(currentId), { mode: 'following' }); }
+      catch { throw new KnowledgeEdgeBasisError('错因模式端点已失效或未授权。'); }
+      if (fact.type !== misconceptionPatternType) throw new KnowledgeEdgeBasisError('错因模式端点类型不符。');
+      let pattern: MisconceptionPattern;
+      try { pattern = parseMisconceptionPattern(fact.value); } catch { throw new KnowledgeEdgeBasisError('错因模式端点无效。'); }
+      if (pattern.withdrawn) throw new KnowledgeEdgeBasisError('错因模式已撤回。');
+      if (held.has(pattern.conceptId) || held.has(fact.ref.id)) {
+        throw new KnowledgeEdgeBasisError('错因模式端点或概念已暂缓。');
+      }
+      for (const entry of pattern.sourceRefs) {
+        if (held.has(entry.id)) throw new KnowledgeEdgeBasisError('错因模式来源已暂缓。');
+        let source: FactSnapshot;
+        try { source = await read.fact(factId(entry.id), { mode: 'following' }); }
+        catch { continue; }
+        const parent = await resolveMisconceptionParent(reader, entry.origin, source);
+        if (!parent.ok) throw new KnowledgeEdgeBasisError('错因模式父作答或父回合已失效或已暂缓。');
+      }
+      if (pattern.mergedIntoId === null) break;
+      currentId = pattern.mergedIntoId;
+      if (depth === 15) throw new KnowledgeEdgeBasisError('错因模式合并链过长。');
+    }
+  }
+}
+
 export async function readPendingKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge) {
   const owner = { recipient: 'learner' } as const;
   const reads = graphReads(tx, owner);
@@ -544,6 +642,21 @@ export async function readPendingKnowledgeSources(tx: ReadTransaction, edge: Kno
 export async function readKnowledgeSources(
   tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access), pending = false,
 ) {
+  if (edge.from.kind === 'misconception' || edge.to.kind === 'misconception') {
+    if ((edge.from.kind === 'misconception' && edge.from.blockId !== undefined) ||
+        (edge.to.kind === 'misconception' && edge.to.blockId !== undefined)) {
+      throw new KnowledgeEdgeBasisError('错因模式端点不能带教材块锚点。');
+    }
+    const held = await reads.teachingBasis();
+    await checkMisconceptionEdgeHolds(
+      tx, edge, access.recipient === 'learner' ? held.held : await listMemoryHolds(tx), reads.reader,
+    );
+    try { await verifyKnowledgeEdge({ learner: tx.learner, read: reads.reader }, edge); }
+    catch (error) {
+      if (error instanceof KnowledgeEdgeBasisError) throw error;
+      throw new KnowledgeEdgeBasisError(error instanceof Error ? error.message : '错因模式端点依据当前不可用。');
+    }
+  }
   let boardLink: IntakeDocument | undefined;
   if (isBoardCandidate(edge)) {
     if (hasHeldKnowledgeSource(edge, (await reads.teachingBasis()).held)) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
@@ -581,7 +694,8 @@ export async function readKnowledgeSources(
     const type = source?.sourceRef.fact.type;
     const board = boardLink &&
       ((type === intakeFactType && kind === 'source') || (type === textbookPageType && kind === 'chapter'));
-    if (!source || (!board && (!isEndpointType(source.sourceRef.fact.type) || source.kind !== kind)))
+    const chapter = type === textbookPageType && kind === 'chapter';
+    if (!source || (!board && !chapter && (!isEndpointType(type ?? '') || source.kind !== kind)))
       throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
     return source;
   };
