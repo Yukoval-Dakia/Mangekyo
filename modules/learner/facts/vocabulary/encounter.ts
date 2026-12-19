@@ -29,12 +29,19 @@ export function vocabEncounter(input: unknown): VocabEncounter {
   if (deckId !== undefined && (typeof deckId !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(deckId))) bad('词书标识');
   const cleanConcept = conceptId === undefined ? undefined : text(conceptId, '概念标识', 120);
   if (dripId !== undefined && (typeof dripId !== 'string' || !DRIP_ID_RE.test(dripId))) bad('错因微卡标识');
+  const { opportunity, requestId } = value;
+  if (opportunity !== undefined && (typeof opportunity !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(opportunity)))
+    bad('复习机会标识');
+  const cleanRequest = typeof requestId === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(requestId)
+    ? requestId : undefined;
   return {
     key: vocabStudyKey(lang, text(value.key, '记忆词头', 400)),
     lang,
     ...(typeof deckId === 'string' ? { deckId } : {}),
     ...(cleanConcept ? { conceptId: cleanConcept } : {}),
     ...(typeof dripId === 'string' ? { dripId } : {}),
+    ...(typeof opportunity === 'string' ? { opportunity } : {}),
+    ...(cleanRequest ? { requestId: cleanRequest } : {}),
     signal: objectiveMemorizeSignal(value.signal), day: dayOf(value.day), createdAt: stamped(value.createdAt, '记录时间'),
   };
 }

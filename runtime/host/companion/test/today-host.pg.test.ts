@@ -15,6 +15,7 @@ import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { openMemorize } from '../../classroom-workbook/memorize.ts';
+import { memorizeOpportunity } from '@mangekyo/module-learner/views/vocab-encounter';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi, uploadForm } from './fixtures/studio-http.ts';
@@ -537,3 +538,53 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect(await facts()).toHaveLength(4);
   } finally { await close(); }
 });
+
+studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立计入', async db => {
+  const deckId = stableId('man485-deck');
+  const entries = [{ head: 'alpha', lang: 'en', gloss: '甲', mediaKeys: [], tags: [] }];
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, deckId, vocabDeckType, { title: 'MAN-485', lang: 'en', enabled: true,
+      entryCount: 1, mediaCount: 0, mediaManifest: [], importedAt: yesterday() }, ['storage']);
+    await seedStudioFact(tx, tick, vocabDeckChunkId(deckId, 0), vocabDeckChunkType,
+      { deckId, entries, index: 0 }, ['storage']);
+  }));
+  const { origin, close } = await startStudioHttp(db, { routePacks: [openMemorize(db, hooks).routes] });
+  try {
+    const api = studioJsonApi<Record<string, unknown>>(origin);
+    const res = await api('GET', `/api/memorize/session?deck=${deckId}&timeZone=UTC`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const first = res.body as { day: string; cards: { key: string; opportunity: string }[] };
+    const day = first.day, alpha = first.cards[0]!;
+    const facts = async () => (await db.query<{ data: { createdAt: string; signal: Record<string, unknown> } }>(
+      "SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=" +
+      "(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.type='learner.vocabEncounter' ORDER BY f.id",
+      [studioLearner])).rows.map(row => row.data);
+    const post = (opportunity: string, requestId: string, outcome: string, hintUsed = false, latencyMs = 120) =>
+      api('POST', '/api/memorize/encounter', {
+        key: 'alpha', lang: 'en', deckId, day, opportunity, requestId, deletionWatermark: '0',
+        signal: { outcome, hintUsed, latencyMs, taskMode: 'recognize', sourceOrigin: 'imported' },
+      });
+    const locked = await post(alpha.opportunity, 'man485-first-request', 'incorrect');
+    expect(locked).toMatchObject({ status: 200, body: { requestId: 'man485-first-request' } });
+    const stale = await post(alpha.opportunity, 'man485-other-page-request', 'correct');
+    expect(stale).toMatchObject({ status: 200, body: { converged: true, requestId: 'man485-first-request' } });
+    expect((await post(alpha.opportunity, 'man485-first-request', 'incorrect')).status).toBe(200);
+    const recorded = await facts();
+    expect(recorded).toHaveLength(1);
+    const nextOpportunity = memorizeOpportunity('alpha', { updatedAt: recorded[0]!.createdAt, encounters: 1 });
+    const revealed = await post(nextOpportunity, 'man485-revealed-request', 'revealed', true, 300);
+    expect(revealed).toMatchObject({ status: 200, body: { requestId: 'man485-revealed-request' } });
+    const upgrade = await post(nextOpportunity, 'man485-upgrade-request', 'correct');
+    expect(upgrade).toMatchObject({ status: 200, body: { converged: true, requestId: 'man485-revealed-request' } });
+    const updated = await facts();
+    expect(updated).toMatchObject([
+      { opportunity: alpha.opportunity, signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 120 } },
+      { opportunity: nextOpportunity, signal: { outcome: 'revealed', hintUsed: true, latencyMs: 300 } },
+    ]);
+    const freshOpportunity = memorizeOpportunity('alpha', { updatedAt: updated[1]!.createdAt, encounters: 2 });
+    const independent = await post(freshOpportunity, 'man485-new-opportunity', 'correct');
+    expect(independent).toMatchObject({ status: 200, body: { requestId: 'man485-new-opportunity' } });
+    expect(independent.body).not.toHaveProperty('converged');
+    expect(await facts()).toHaveLength(3);
+  } finally { await close(); }
+}, { timeout: 60_000 });
