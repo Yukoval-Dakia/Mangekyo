@@ -32,6 +32,33 @@ Kagami（镜心）采用单一事实账本、八张可重建物理投影和统�
 
 例如撤回一张试卷后，立即屏蔽依赖它的错因提示及教材摘录，保留独立存在的概念、其他试卷和由其他来源独立支持的结论。混合摘要须以剩余合格证据重算后重新发布。
 
+### 1.3 Kagami（镜心）唯一存储/计算/管理平台铁律
+
+[MAN-677](https://linear.app/yukoval-studios/issue/MAN-677) 将以下约束纳入 CI。
+存量数据与今后六大支柱、Wave C、Wave D 的所有存储、计算和管理能力都必须通过 Kagami 接入。
+禁止各域另建账本、缓存学习者档案、自管持久化或独立维护派生状态。执行器只消费授权切片，结果经内核既有生效协议提交。
+
+`@mangekyo/kernel` 在 Kagami 内统一管理两个层次。
+
+- **不可变权威主账本层**包含 `learners`、`facts`、`fact_revs`、`commands`、`proposals`、
+  `derivations`、`slot_state`、`work*`、`effects`、`durable_jobs*`、`agent_checkpoints`、
+  `tombstones`、`erasure*`。追加历史、可变工作状态和永久擦除遵守 §1.1 的各自协议。
+- **可丢弃投影层**包含 `object_head`、`object_part`、`object_edge`、`evidence_event`、`dependency`、
+  `scope_member`、`projection_head`、`change_set`。丢弃后只能按当前权限和有效见证从主账本重建。
+
+P4 将 `record-flow.ts` 的热路径逐项切到有界投影读。P5 拆除 `adjacencyCache` 并将 `working_todo_events`
+的独立管理路径迁回内核统一协议。P6 按 §8 清零旧调用、影子双读和过渡例外，保留必要历史与撤权屏障。
+
+`pnpm check:structure` 执行三条语义棘轮。新增能力必须复用平台，既有例外不授予同文件新增旁路的权限。
+
+- `kagamiSingleSchemaOwnership` 硬上限为 0。新建表、临时表和物化视图的语句只准放在内核指定的权威文件中。
+  现有 `studio_turn_stream` 仅保留原有 UNLOGGED 传输表，禁止新增同类存储。
+- `noAdHocDataCaches` 硬上限为 0。宿主与执行器不得新增模块级可变集合缓存，宿主不得私写本地文件。
+  只读字面量、请求内临时集合可用。存量运行态按文件和绑定名登记，音频与清理写入逐调用登记。
+- `noBypassKagamiFullScan` 初始上限为 87。宿主有 19 处 `load*RecordFlowSnapshot` 调用和 68 处
+  未显式指定 `ids` 或 `limit` 的 `listLiveFactRows` 调用。仅按类型、用途过滤或可选展开仍计为无界。
+  每次拆除旧路径须同步下调基线，禁止新增或用别名、二次封装规避。
+
 ## 2. Kagami（镜心）八张内核物理投影的最小契约
 
 以下给出关系模式和必要的访问方向。每一项均为 PG18 物理表。复用已有事实头、槽位头、检索与 outbox 的原始值，只在投影保留有查询价值的列和定位键。不得另建同名业务写入口。

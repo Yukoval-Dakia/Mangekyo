@@ -50,6 +50,9 @@ const PRESENTATION_RUNTIME_PACKAGE = '@mangekyo/presentation-runtime';
 const RATCHET_REL_PATH = path.join('scripts', 'ratchet-baselines.json');
 const WORKSPACE_CATEGORIES = ['modules', 'executors', 'runtime', 'surfaces', 'packages'];
 const SEMANTIC_RATCHET_KEYS = [
+  'kagamiSingleSchemaOwnership',
+  'noAdHocDataCaches',
+  'noBypassKagamiFullScan',
   'fakeModuleExports',
   'nonKernelRawSqlCalls',
   'nonKernelCoreDmlWrites',
@@ -1851,6 +1854,177 @@ function findRawSqlCalls(relToRoot, sourceFile) {
   return hits;
 }
 
+// ADR-0051. These are schema owners, not a blanket exception for kernel code.
+const schemaOwners = new Set([
+  'schema', 'lifecycle', 'durable-jobs', 'agent-checkpoints', 'retrieval-index', 'retrieval-utilization',
+  'projections/schema', 'projections/p3', 'work/todos',
+].map(name => `kernel/src/${name}.ts`));
+
+// Pin each exception to one declaration. A second cache in the same file is still a violation.
+const existingCollections = new Map([
+  // Cancellation, in-flight operations, process-local registries and transient audio.
+  ['runtime/host/core/session-effects.ts', ['activeTurnControllers', 'cancelledTurnIds']],
+  ['runtime/host/core/identity.ts', ['loadedModules']],
+  ['runtime/host/classroom-workbook/rubric-recovery.ts', ['rejectedDigests']],
+  ['runtime/host/core/tts-cache.ts', ['memory', 'knownCacheDirs']],
+  ['runtime/host/companion/sessions.ts', ['titleInFlight', 'titleFailedAt']],
+  ['runtime/host/knowledge/bus-assets.ts', ['byType']],
+  ['runtime/host/research/playbook-lift-runner.ts', ['inFlight']],
+  // Connector lifetimes, temporary file cleanup and executable metadata.
+  ['executors/connectors/mcp-transport.ts', ['mcpCircuits']],
+  ['executors/connectors/notion/oauth.ts', ['pendingMcp', 'pendingRest']],
+  ['executors/document-extraction/anki.ts', ['stagingSweeps']],
+  ['executors/document-extraction/original.ts', ['ephemeralSweeps']],
+  ['executors/python-deriver/schema.ts', ['regexCache']],
+  ['executors/agent-platform/tool-registry.ts', ['vectorCache']],
+  ['executors/teaching/companion-receipts.ts', ['labels', 'prefixes']],
+  ['executors/teaching/learning-tools.ts', ['workspaceDefinitionByName', 'PASSTHROUGH_CODES']],
+  ['executors/teaching/teaching-skills.ts', ['skillById']],
+  ['executors/teaching/skills/living-mine-skill.ts', ['allowedSlots']],
+  ['executors/memory-engine/retrieval-graph.ts', ['kindSet', 'adjacencyCache']], // P5 retires adjacencyCache.
+]);
+
+const fsWrites = new Set([
+  'writeFile', 'appendFile', 'open', 'createWriteStream', 'write', 'writev', 'rename', 'copyFile', 'cp',
+  'truncate', 'ftruncate', 'mkdir', 'mkdtemp', 'unlink', 'rm', 'rmdir', 'link', 'symlink',
+]);
+
+// Only the existing audio path and cleanup operations, once each.
+const existingWrites = new Map([
+  ['runtime/host/knowledge/tts-route.ts', [
+    'mkdir(cacheDir, { recursive: true, mode: 0o700 })',
+    'writeFile(join(cacheDir, key), audio.bytes, { mode: 0o600 })',
+  ]],
+  ['runtime/host/core/tts-cache.ts', ['rm(dir, { recursive: true, force: true })']],
+  ['runtime/host/core/settings.ts', ['rm(legacyFile, { force: true })']],
+]);
+
+function boundedFactRead(query) {
+  const options = query && unwrapRuntimeExpression(query);
+  return options && ts.isObjectLiteralExpression(options) && options.properties.some(p => {
+    if (!p.name || !['ids', 'limit'].includes(staticKey(p.name))) return false;
+    if (ts.isComputedPropertyName(p.name) && ts.isIdentifier(p.name.expression)) return false;
+    if (ts.isShorthandPropertyAssignment(p)) return true;
+    if (!ts.isPropertyAssignment(p)) return false;
+    const value = unwrapRuntimeExpression(p.initializer);
+    return value.kind !== ts.SyntaxKind.NullKeyword && !ts.isVoidExpression(value)
+      && !(ts.isIdentifier(value) && value.text === 'undefined');
+  });
+}
+
+function checkKagami(file, source, hits) {
+  const host = file.startsWith('runtime/host/');
+  const checkCache = host || file.startsWith('executors/');
+  const checkSchema = !schemaOwners.has(file) && /create/i.test(source.text);
+  if (!checkSchema && !checkCache) return;
+  const caches = new Set(existingCollections.get(file));
+  const writes = new Set(existingWrites.get(file));
+  let names = Object.create(null);
+  let streamTransport = file === 'kernel/src/work/work-queries.ts';
+  const mutated = new Set();
+  const literals = [];
+  const fileApi = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises']);
+  const imported = (fs, name) => fs ? (name === 'promises' || name === 'default' ? 'node:fs' : 'fs.' + name) : name;
+  function target(raw) {
+    const node = unwrapRuntimeExpression(raw);
+    if (ts.isIdentifier(node)) return names[node.text] ?? node.text;
+    if (ts.isAwaitExpression(node)) return target(node.expression);
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      return fileApi.has(node.arguments[0]?.text) ? 'node:fs' : null;
+    }
+    const key = runtimeMemberName(node);
+    if (key) return imported(target(node.expression) === 'node:fs', key);
+    return null;
+  }
+  function bind(node) {
+    if (ts.isImportDeclaration(node) && node.importClause) {
+      const fs = fileApi.has(node.moduleSpecifier.text);
+      const { name, namedBindings } = node.importClause;
+      if (fs && name) names[name.text] = 'node:fs';
+      if (!namedBindings) return;
+      if (ts.isNamespaceImport(namedBindings)) {
+        if (fs) names[namedBindings.name.text] = 'node:fs';
+      } else for (const el of namedBindings.elements) {
+        names[el.name.text] = imported(fs, (el.propertyName ?? el.name).text);
+      }
+    }
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const value = target(node.initializer);
+      if (ts.isIdentifier(node.name) && value) names[node.name.text] = value;
+      if (ts.isObjectBindingPattern(node.name)) for (const el of node.name.elements) {
+        names[el.name.text] = imported(value === 'node:fs', staticKey(el.propertyName ?? el.name));
+      }
+    }
+  }
+  function visit(node) {
+    const report = (key, reason) => hits[key].push(`${file}:${lineOf(source, node)}: ${reason}`);
+    if (checkSchema) {
+      let text = ts.isTemplateExpression(node)
+        ? [node.head.text, ...node.templateSpans.map(s => s.literal.text)].join(' ')
+        : ts.isBinaryExpression(node) ? staticKey(node) : literalText(node);
+      // Only the existing volatile stream table, once. New UNLOGGED tables must also use a schema owner.
+      if (streamTransport && text && /^CREATE UNLOGGED TABLE IF NOT EXISTS studio_turn_stream \(/.test(text)) {
+        streamTransport = false;
+        text = text.slice('CREATE'.length);
+      }
+      if (text) checkDdl(text, reason => report('kagamiSingleSchemaOwnership', reason));
+      if (ts.isBinaryExpression(node) && text !== null) return;
+    }
+    if (checkCache && ts.isNewExpression(node) && ['Map', 'Set'].includes(target(node.expression))) {
+      const arg = node.arguments?.[0] && unwrapRuntimeExpression(node.arguments[0]);
+      const name = ts.isVariableDeclaration(node.parent) ? node.parent.name.getText(source) : '';
+      const local = ts.findAncestor(node, n => {
+        if (ts.isFunctionLike(n)) {
+          let fn = n;
+          while (ts.isParenthesizedExpression(fn.parent)) fn = fn.parent;
+          return !(ts.isCallExpression(fn.parent) && fn.parent.expression === fn);
+        }
+        return ts.isPropertyDeclaration(n) && !n.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
+      });
+      if (!local && !caches.delete(name)) {
+        const flag = () => report('noAdHocDataCaches', 'module collection ' + node.expression.getText(source));
+        if (arg && ts.isArrayLiteralExpression(arg) && arg.elements.length) literals.push({ name, flag });
+        else flag();
+      }
+    }
+    if (checkCache && ts.isCallExpression(node) && ['set', 'add', 'delete', 'clear'].includes(
+      runtimeMemberName(node.expression),
+    )) mutated.add(target(node.expression.expression));
+    const outer = names;
+    if (checkCache && (ts.isFunctionLike(node) || ts.isBlock(node))) {
+      names = Object.create(outer);
+      if (ts.isFunctionLike(node)) for (const param of node.parameters) {
+        if (ts.isIdentifier(param.name)) names[param.name.text] = param.name.text;
+      }
+    }
+    if (checkCache && ts.isVariableDeclaration(node)) bind(node);
+    if (host && ts.isCallExpression(node)) {
+      const name = target(node.expression);
+      if (/^load\w*RecordFlowSnapshot$/.test(name) ||
+          (name === 'listLiveFactRows' && !boundedFactRead(node.arguments[1]))) {
+        report('noBypassKagamiFullScan', name);
+      }
+      if (name?.startsWith('fs.') && fsWrites.has(name.slice(3).replace(/Sync$/, ''))) {
+        const call = node.getText(source);
+        if (!writes.delete(call)) report('noAdHocDataCaches', name);
+      }
+    }
+    ts.forEachChild(node, visit);
+    names = outer;
+  }
+  if (checkCache) for (const statement of source.statements) if (ts.isImportDeclaration(statement)) bind(statement);
+  visit(source);
+  for (const { name, flag } of literals) if (mutated.has(name)) flag();
+}
+
+const createObject = /\bcreate\s+(?:(?:(?:temp(?:orary)?|unlogged)\s+)?table|materialized\s+view)\b/gi;
+
+function checkDdl(text, report) {
+  const sql = text.replace(/\/\*[^]*?\*\/|--[^\n]*/g, ' ');
+  for (const match of sql.matchAll(createObject)) report(match[0]);
+}
+
 function findCoreDmlWrites(relToRoot, sourceFile) {
   const hits = [];
   const visit = node => {
@@ -2224,6 +2398,9 @@ export async function checkStructure(root, { baseRef } = {}) {
     executorLines: {},
     existingPackages: {},
     semanticRatchets: {
+      kagamiSingleSchemaOwnership: 0,
+      noAdHocDataCaches: 0,
+      noBypassKagamiFullScan: 0,
       fakeModuleExports: 0,
       nonKernelRawSqlCalls: 0,
       nonKernelCoreDmlWrites: 0,
@@ -2344,7 +2521,11 @@ export async function checkStructure(root, { baseRef } = {}) {
   }
   groups.push({ dir: sharedDir, kind: 'shared', name: 'shared', label: 'surfaces/shared/' });
 
+  const audited = new Set();
   const semanticHits = {
+    kagamiSingleSchemaOwnership: [],
+    noAdHocDataCaches: [],
+    noBypassKagamiFullScan: [],
     fakeModuleExports: await scanFakeModuleExports(moduleDirs, violations),
     nonKernelRawSqlCalls: [],
     nonKernelCoreDmlWrites: [],
@@ -2436,6 +2617,8 @@ export async function checkStructure(root, { baseRef } = {}) {
       }
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      audited.add(file);
+      checkKagami(relToRoot, sourceFile, semanticHits);
       if (budgeted && group.kind === 'module' && relToRoot.startsWith(`modules/${group.name}/views/`)) {
         checkViewBoundaries(sourceFile, relToRoot, violations);
       }
@@ -2607,6 +2790,8 @@ export async function checkStructure(root, { baseRef } = {}) {
     }
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      audited.add(file);
+      checkKagami(relToRoot, sourceFile, semanticHits);
       if (isBudgetWebSourceFile(relToRoot)) checkConstructImports(relToRoot, scanSpecifiers(sourceFile).locations);
       const testSupportHits = checkTestSupportImport({
         relToRoot,
@@ -2642,9 +2827,35 @@ export async function checkStructure(root, { baseRef } = {}) {
     );
   }
 
+  // Cover scripts, ops, root files, Python and SQL outside the package passes above.
+  const remaining = await listSourceFiles(rootDir, rootDir, rel => {
+    const file = normalizeRel(rel);
+    return !audited.has(path.join(rootDir, rel)) && !GENERATED_DIR_PATTERN.test(file)
+      && !TEST_SUPPORT_FILE_PATTERN.test(file) && !isTestSource(file)
+      && (isSourceFile(file) || /\.(?:py|sql|sh)$/i.test(file));
+  });
+  for (const file of remaining) {
+    const rel = normalizeRel(path.relative(rootDir, file));
+    const text = await fs.readFile(file, 'utf8');
+    if (isSourceFile(rel)) {
+      if (/create/i.test(text) || /^(?:executors|runtime\/host)\//.test(rel)) {
+        const parsed = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+        checkKagami(rel, parsed, semanticHits);
+      }
+    } else {
+      checkDdl(text.replace(/^\s*#.*$/gm, ''), reason => {
+        semanticHits.kagamiSingleSchemaOwnership.push(rel + ': ' + reason);
+      });
+    }
+  }
+
   // Enforce all semantic Anti-Goodhart ratchets (default ceiling 0 for scalars and for
   // every hostDeepInternalImports sub-tree when no ratchet file exists).
-  const ratchetCeilings = baselines?.semanticRatchets ?? {};
+  const ratchetCeilings = {
+    ...baselines?.semanticRatchets,
+    kagamiSingleSchemaOwnership: 0,
+    noAdHocDataCaches: 0,
+  };
   for (const key of SEMANTIC_RATCHET_KEYS) {
     const subKeys = SEMANTIC_RATCHET_SUBKEYS.get(key);
     if (subKeys) {
@@ -3135,6 +3346,8 @@ async function main() {
       `${result.stats.runtimeFiles} runtime / ${result.stats.runtimeLines}L merged, ` +
       `${result.stats.sharedFiles} shared / ${result.stats.sharedLines}L, ` +
       `${result.stats.webFiles} web / ${result.stats.webLines}L [${result.stats.webCodeLines} code + ${result.stats.webCssLines} css]; ` +
+      `kagamiSingleSchemaOwnership=${r.kagamiSingleSchemaOwnership}, noAdHocDataCaches=${r.noAdHocDataCaches}, ` +
+      `noBypassKagamiFullScan=${r.noBypassKagamiFullScan}, ` +
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +

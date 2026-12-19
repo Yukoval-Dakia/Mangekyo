@@ -13,6 +13,67 @@ const web = 'surfaces/web/src/widget.tsx';
 const host = 'runtime/host/core/adapter.ts';
 const view = 'modules/demo/views/read.ts';
 
+describe('Kagami platform ownership', () => {
+  it.each([
+    ['kagamiSingleSchemaOwnership', view, "db.exec('CREATE TABLE side_data(id text)');"],
+    ['kagamiSingleSchemaOwnership', 'kernel/src/another.ts', 'sql`create temporary table tmp(i int)`;'],
+    ['kagamiSingleSchemaOwnership', 'kernel/src/work/work-queries.ts', "tx.query('CREATE UNLOGGED TABLE x(i int)');"],
+    ['kagamiSingleSchemaOwnership', 'ops/new.sql', 'CREATE MATERIALIZED\nVIEW copy AS SELECT 1;'],
+    ['kagamiSingleSchemaOwnership', 'scripts/other.mjs', "db.exec('CREATE ' + 'TEMP TABLE x(i int)');"],
+    ['noAdHocDataCaches', 'executors/demo/index.ts', 'const cache = new Map<string, number>();'],
+    ['noAdHocDataCaches', host, 'const state = (() => new Set())();'],
+    ['noAdHocDataCaches', host, 'class Store { static index = new Map(); }'],
+    ['noAdHocDataCaches', host, 'const index = new Set([1]);\nconst alias = index;\nalias.clear();'],
+    ['noAdHocDataCaches', host, 'const index = new Set([1]);\nindex.add(2);'],
+    ['noAdHocDataCaches', host, "import { writeFileSync as save } from 'node:fs';\nsave('a', s);"],
+    ['noAdHocDataCaches', host, "import * as io from 'node:fs';\nio.promises.open(p, 'w');"],
+    ['noAdHocDataCaches', host, "const { appendFile } = require('fs/promises');\nappendFile(p, s);"],
+    ['noAdHocDataCaches', 'runtime/host/core/tts-cache.ts', 'const another = new Set();'],
+    ['noAdHocDataCaches', host, "const io = await import('node:fs/promises');\nio.writeFile('f', data);"],
+    ['noBypassKagamiFullScan', host, 'loadRecordFlowSnapshot(tx);'],
+    ['noBypassKagamiFullScan', host, 'listLiveFactRows(tx, { [limit]: n });'],
+    ['noBypassKagamiFullScan', host, 'hc.loadAuthorizedRecordFlowSnapshot(tx, opts);'],
+    ['noBypassKagamiFullScan', host, 'k.listLiveFactRows(tx, { types, ...(maybe && { ids }) });'],
+    ['noBypassKagamiFullScan', host, "import { listLiveFactRows as scan } from 'k';\nscan(tx, { limit: undefined });"],
+  ])('blocks %s at %s for %s', async (key, file, source) => {
+    const report = await check({ [file]: source });
+    expect(report.stats.semanticRatchets[key]).toBe(1);
+    expect(report.violations.some(v => v.includes('[' + key + ']') && v.includes(file))).toBe(true);
+    expect(report.ok).toBe(false);
+  });
+
+  it('distinguishes schema owners, metadata, per-instance state and bounded reads from bypasses', async () => {
+    const report = await check({
+      'kernel/src/projections/schema.ts': "const ddl = 'CREATE TABLE object_head(id text)';",
+      'runtime/host/core/test/setup.ts': "writeFileSync(x, 'CREATE TABLE test(i int)');",
+      'runtime/host/core/session-effects.ts': 'const activeTurnControllers = new Map();',
+      [host]: [
+        "import { readFile } from 'node:fs/promises';",
+        'const kinds = new Set(["ok"]);',
+        'const codes = new Map([["ok", 1]] as const);',
+        'class Session { data = new Map(); }',
+        'const local = () => new Set();',
+        'function loadRecordFlowSnapshot() {}',
+        '// CREATE TABLE t(i int)',
+        'readFile(p);',
+        'function localOnly(fs) { fs.open(); }',
+        'listLiveFactRows(tx, { ids });',
+        'k.listLiveFactRows(tx, { limit: 1 });',
+      ].join('\n'),
+    });
+    expect(report.violations).toEqual([]);
+  });
+
+  it('enforces the full-scan ceiling at exactly one call above the baseline', async () => {
+    const config = { [baseline]: JSON.stringify({ semanticRatchets: { noBypassKagamiFullScan: 1 } }) };
+    const source = 'listLiveFactRows(tx, { types });';
+    expect((await check({ ...config, [host]: source })).ok).toBe(true);
+    const report = await check({ ...config, [host]: source + '\nloadWorkspaceRecordFlowSnapshot(tx);' });
+    expect(report.stats.semanticRatchets.noBypassKagamiFullScan).toBe(2);
+    expect(report.ok).toBe(false);
+  });
+});
+
 describe('production boundaries and semantic ratchets', () => {
   it.each([
     ['kernel/a.ts', 'a(), b(), c();'],
