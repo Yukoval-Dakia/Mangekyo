@@ -7,6 +7,7 @@ import { isRecord } from '@mangekyo/kernel';
 import type { ProviderProtocol } from './provider-settings.ts';
 
 export type CapabilitySource = 'endpoint' | 'catalog' | 'manual';
+export type CapabilitiesSource = 'catalog' | 'configured' | 'inferred';
 
 export type ModelCapabilities = {
   readonly contextWindow: number;
@@ -19,6 +20,7 @@ export type ModelCapabilities = {
   readonly supportsPromptCaching?: boolean;
   readonly inputModalities?: readonly string[];
   readonly source?: CapabilitySource;
+  readonly capabilitiesSource?: CapabilitiesSource;
 };
 
 export type DiscoveredModel = {
@@ -112,21 +114,34 @@ export function hasCatalogModel(modelId: string): boolean {
 }
 
 export function inferModelCapabilities(modelId: string, protocol: ProviderProtocol = 'openai'): ModelCapabilities {
-  const bare = stripRoutingPrefix(modelId);
   const matched = catalogRule(modelId);
-  const base: Omit<ModelCapabilities, 'source'> = matched
-    ? { ...matched.caps }
-    : {
-      contextWindow: protocol === 'anthropic' ? 200_000 : 128_000,
-      maxOutputTokens: 8_192,
-      supportsVision: protocol === 'anthropic' || /(?:vision|vl|omni|4o|gemini|claude)/i.test(bare),
-      supportsReasoning: /(?:reason|think|r1|qwq|o[134](?:-|$))/i.test(bare),
-      supportsTools: true,
-      supportsPromptCaching: protocol === 'anthropic',
-    };
-  const supportsVision = base.supportsVision || /(?:^|[-_])(?:vl|vision|omni)(?:$|[-_])/i.test(bare);
-  const contextWindow = /(?:^|[-_])1m(?:$|[-_])/i.test(bare) ? Math.max(base.contextWindow, 1_000_000) : base.contextWindow;
-  return { ...base, contextWindow, supportsVision, source: 'catalog' };
+  if (matched) return { ...matched.caps, source: 'catalog', capabilitiesSource: 'catalog' };
+  return {
+    contextWindow: protocol === 'anthropic' ? 200_000 : 128_000,
+    maxOutputTokens: 8_192,
+    supportsVision: false,
+    supportsReasoning: false,
+    supportsTools: true,
+    supportsPromptCaching: protocol === 'anthropic',
+    source: 'catalog',
+    capabilitiesSource: 'inferred',
+  };
+}
+
+/** Configured settings/endpoint capabilities win over catalog metadata and unknown-model defaults. */
+export function resolveModelCapabilities(
+  modelId: string,
+  protocol: ProviderProtocol = 'openai',
+  configured?: ModelCapabilities | undefined,
+): ModelCapabilities {
+  if (!configured) return inferModelCapabilities(modelId, protocol);
+  const inferred = inferModelCapabilities(modelId, protocol);
+  const explicit = configured.source === 'manual' || configured.source === 'endpoint';
+  const origin = configured.capabilitiesSource;
+  const capabilitiesSource: CapabilitiesSource = explicit
+    ? 'configured'
+    : origin === 'catalog' || origin === 'inferred' ? origin : 'configured';
+  return { ...inferred, ...configured, source: configured.source ?? 'manual', capabilitiesSource };
 }
 
 function parseReasoningLevels(raw: Record<string, unknown>): string[] | undefined {
@@ -201,6 +216,7 @@ export function parseDiscoveredModel(raw: unknown, protocol: ProviderProtocol = 
       ...(finalCaching !== undefined ? { supportsPromptCaching: finalCaching } : {}),
       ...(inputModalities.length ? { inputModalities: [...new Set(inputModalities)] } : {}),
       source: hasEndpointMeta ? 'endpoint' : 'catalog',
+      capabilitiesSource: hasEndpointMeta ? 'configured' : (fallback.capabilitiesSource ?? 'inferred'),
     },
   };
 }
@@ -266,6 +282,7 @@ async function enrichOllamaContext(
               ...(caps.has('thinking') || caps.has('reasoning') ? { supportsReasoning: true } : {}),
               ...(caps.has('tools') ? { supportsTools: true } : {}),
               source: 'endpoint',
+              capabilitiesSource: 'configured',
             },
           };
         }

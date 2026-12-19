@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { estimateTokenCount } from '@mangekyo/contracts';
 import {
   factId, isFactUnavailable, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead,
   listLiveFactRows, readAvailable, snapshotFactReaders,
@@ -874,10 +875,9 @@ type FirstTurnRequest = {
   assembled?: boolean; carePaused?: boolean;
 };
 
-const boundTokens = (t: string) => Math.max(1, Math.ceil([...t].reduce((n, c) => n + (c.charCodeAt(0) > 0x7f ? 1.5 : 0.35), 0)));
 const defaultTokenizer: FirstTurnJitTokenizer = {
-  countTextTokens: t => boundTokens(t) + 4,
-  countInputTokens: f => f.reduce((s, m) => s + boundTokens(m.content) + 12, 8),
+  countTextTokens: t => estimateTokenCount(t) + 4,
+  countInputTokens: f => f.reduce((s, m) => s + estimateTokenCount(m.content) + 12, 8),
 };
 const jitCandidateTypes = ['learner.playbook', 'companion.claim', 'learner.preference'] as const;
 export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {
