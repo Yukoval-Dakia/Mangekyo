@@ -1,5 +1,6 @@
 import {
-  FactNotFoundError, factId, isFactMemoryHeld, isFactUnavailable, type FactId, type ReadContext,
+  FactNotFoundError, factId, isFactMemoryHeld, isFactUnavailable, verifyGrantOnlyRevisions,
+  type FactId, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import {
   AssetBasisError, assetType, checkQuestionTeachingSources, frozenBankQuestionBasis, questionAsset, questionPrompt,
@@ -73,6 +74,10 @@ export async function authorizeWorkbookPresentation(read: Pick<ReadContext, 'fac
 
 type DisplayRead = Pick<ReadContext, 'fact'>;
 type DisplayOwner = ReturnType<typeof helpRef>;
+export type ResolvedBankDisplay = {
+  readonly id: FactId; readonly rev: Revision; readonly itemId: string; readonly epoch: Tick;
+  readonly owner: { readonly id: FactId; readonly rev: Revision };
+};
 
 async function ifAvailable<T>(load: () => Promise<T>) {
   try { return await load(); }
@@ -100,27 +105,35 @@ export function displayQuestion(read: DisplayRead, id: FactId, frozen?: ReturnTy
   });
 }
 
+async function currentQuestionPaper(read: DisplayRead, owner: DisplayOwner) {
+  const current = await ifAvailable(() => read.fact(owner.id, { mode: 'following', requirePurpose: 'teaching' }));
+  if (!current || current.type !== workbookPaperType) return undefined;
+  if (current.ref.rev !== owner.rev &&
+      (current.ref.rev < owner.rev || !await verifyGrantOnlyRevisions(read, owner.id, owner.rev, current.ref.rev))) return undefined;
+  return current;
+}
+
 // 只持久化容器、版本、用途水位和题位。统计时从同版容器重开题目，不留另一份题目索引。
 export async function resolveBankDisplays(
   read: DisplayRead, owner: DisplayOwner, items: readonly string[],
   source: 'classroom' | 'question' | { epoch: string },
 ) {
   if (await isFactMemoryHeld(read, owner.id)) return [];
-  const fact = await ifAvailable(() => read.fact(owner.id, {
-    mode: 'pinned', rev: owner.rev, requirePurpose: 'teaching',
-  }));
+  const fact = source === 'question'
+    ? await currentQuestionPaper(read, owner)
+    : await ifAvailable(() => read.fact(owner.id, { mode: 'pinned', rev: owner.rev, requirePurpose: 'teaching' }));
   if (!fact) return [];
   if (typeof source === 'object') {
     if (fact.accessEpoch !== source.epoch) return [];
-  } else {
-    if (fact.type !== (source === 'classroom' ? classroomType : workbookPaperType)) return [];
+  } else if (source === 'classroom') {
+    if (fact.type !== classroomType) return [];
     const current = await ifAvailable(() => read.fact(owner.id, { mode: 'following', requirePurpose: 'teaching' }));
     if (current?.ref.rev !== owner.rev) return [];
   }
   const paper = fact.type === workbookPaperType ? workbookPaper(fact.value) : undefined;
   const room = fact.type === classroomType ? classroomFact(fact.value) : undefined;
   if (room && room.status !== 'active') return [];
-  const result = [];
+  const result: ResolvedBankDisplay[] = [];
   for (const itemId of items) {
     const item = paper?.questions.find(q => q.id === itemId);
     const block = room?.handout?.blocks.find(b => b.id === itemId);
@@ -132,7 +145,10 @@ export async function resolveBankDisplays(
     const question = await displayQuestion(read, factId(ref.id), frozen);
     if (!question || question.rev !== ref.rev) continue;
     if (!frozen && question.prompt !== (quiz?.snapshot.prompt ?? item?.prompt)) continue;
-    result.push({ id: question.id, rev: question.rev, itemId, epoch: fact.accessEpoch });
+    result.push({
+      id: question.id, rev: question.rev, itemId, epoch: fact.accessEpoch,
+      owner: { id: fact.ref.id, rev: fact.ref.rev },
+    });
   }
   return result;
 }

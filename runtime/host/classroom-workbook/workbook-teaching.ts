@@ -1,8 +1,11 @@
-import { commandId, listFactIds, type DbTransaction, type FactSnapshot } from '@mangekyo/kernel/host-api';
+import { commandId, listFactIds, listLiveFactRows, type DbTransaction, type FactId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
 import { sameWorkbookJson, workbookAttemptType, workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
+import {
+  recordWorkbookExposureCommand, workbookPresentation, workbookPresentationType,
+} from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { isInt32Revision } from '@mangekyo/module-activity/views/validation';
 import { RequestError, stableId, storageRead, type studioHost } from '../core/index.ts';
 import { asRecord, assertDone, loadWorkbookAttempt, parseUlid } from './shared.ts';
@@ -48,6 +51,26 @@ export function openWorkbookTeaching<T>(
       })).some(otherId => otherId !== attemptId);
       if (enabled || !otherTeaching) await change(paper);
       await change(submitted);
+      if (enabled) {
+        const groups = new Map<string, { owner: { readonly id: FactId; readonly rev: Revision }; items: Set<string> }>();
+        for (const row of await listLiveFactRows(tx, { types: [workbookPresentationType], purpose: storagePurpose })) {
+          let data: ReturnType<typeof workbookPresentation>;
+          try { data = workbookPresentation(row.data); } catch { continue; }
+          if (data.kind !== 'question' || data.phase !== 'displayed' || data.paper.id !== paperId) continue;
+          const key = `${data.paper.id}:${data.paper.rev}`;
+          const group = groups.get(key) ?? { owner: data.paper, items: new Set<string>() };
+          for (const itemId of data.items) group.items.add(itemId);
+          groups.set(key, group);
+        }
+        for (const { owner, items } of groups.values()) {
+          const sorted = [...items].sort();
+          const id = commandId(stableId(recordWorkbookExposureCommand, owner.id, String(owner.rev), ...sorted));
+          assertDone(await run({
+            actor: 'learner', purpose: storagePurpose, type: recordWorkbookExposureCommand,
+            id, input: { owner, items: sorted },
+          }), '读取权限未更新，请刷新后重试。');
+        }
+      }
     });
     return get(paperId);
   };

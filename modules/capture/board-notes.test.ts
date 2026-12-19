@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { completeMultiPageVisionExtraction, completeVisionExtraction, intakeDocument } from './views/intake-document.ts';
 import { projectIntakeMetadata } from './views/intake-view.ts';
-import { boardText, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './views/vision-paper-ocr.ts';
+import {
+  boardText, parseStructuredPaperOcr, renderStructuredPaperMarkdown,
+  structuredPaperToDrafts, validateStructuredPaperDrafts,
+} from './views/vision-paper-ocr.ts';
 
 const original = { name: '课堂.jpg', mediaType: 'image/jpeg', sha256: 'b'.repeat(64), size: 1024 };
 const doc = (extraction: unknown) => intakeDocument({
@@ -77,5 +80,51 @@ describe('MAN-346 · 板书不展示模型的字段解释', () => {
     expect(boardText('当数组为空时，循环不会执行')).toBe('当数组为空时，循环不会执行');
     expect(boardText('字典 items() 返回所有键值对')).toBe('字典 items() 返回所有键值对');
     expect(boardText('for item in items: 输出列表长度')).toBe('for item in items: 输出列表长度');
+  });
+
+  it('模型输出的手改空值、空串与噪点在首次解析时归一或过滤，不拖垮整页', () => {
+    const question = {
+      number: '1', questionType: 'short_answer', stem: '求 x',
+      options: [], parts: [{ partId: 'p1', label: '(1)', prompt: '求 x' }],
+      studentAnswer: { status: 'absent', text: null },
+      redInk: { verdict: 'none', marks: [], correction: null, score: null },
+      unclearSegments: [],
+    };
+    const parse = (corrections: unknown) => parseStructuredPaperOcr({
+      version: 'vision-paper-ocr-v1', questions: [{ ...question, corrections }],
+    }).questions[0]?.corrections;
+    expect(parse(null)).toBeUndefined();
+    expect(parse([])).toEqual([]);
+    expect(parse([
+      { before: 'x=1', after: 'x=2', partId: null },
+      { before: '', after: 'x=3', partId: '' },
+      { before: '', after: null },
+      { before: 'a', after: 'b', partId: 'missing' },
+      { before: 'y=1', after: 'y=2', partId: 'p1' },
+    ])).toEqual([
+      { before: 'x=1', after: 'x=2' },
+      { before: null, after: 'x=3' },
+      { before: 'y=1', after: 'y=2', partId: 'p1' },
+    ]);
+  });
+
+  it('已存切题草案继续严格拒绝无效手改记录', () => {
+    const base = parseStructuredPaperOcr({
+      version: 'vision-paper-ocr-v1', questions: [{
+        number: '1', questionType: 'short_answer', stem: '求 x', options: [],
+        parts: [{ partId: 'p1', label: '(1)', prompt: '求 x' }],
+        studentAnswer: { status: 'absent', text: null },
+        redInk: { verdict: 'none', marks: [], correction: null, score: null },
+        unclearSegments: [],
+      }],
+    });
+    const valid = structuredPaperToDrafts(base);
+    for (const corrections of [
+      null, [{ before: 'a', after: 'b', partId: null }], [{ before: '', after: 'b' }], [{ before: null, after: null }],
+    ]) {
+      expect(() => validateStructuredPaperDrafts({
+        ...valid, questions: [{ ...valid.questions[0], corrections }],
+      })).toThrow();
+    }
   });
 });

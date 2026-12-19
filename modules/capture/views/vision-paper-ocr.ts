@@ -243,20 +243,26 @@ function complexFields(row: Record<string, unknown>, stored = false): Structured
     });
   }) : undefined;
   if (parts) assertUnique(parts, part => part.partId, '小题标识不能重复。');
-  const corrections = opt(row.corrections, values => {
+  const rawCorrections = !stored && row.corrections === null ? undefined : row.corrections;
+  const corrections = opt(rawCorrections, values => {
     if (!Array.isArray(values) || values.length > 120) throw new Error('手改记录数量无效。');
-    const change = (v: unknown) => v === null ? null : text(v, '手改内容', answerLimit).trim();
-    return values.map(value => {
+    const change = stored
+      ? (v: unknown) => v === null ? null : text(v, '手改内容', answerLimit).trim()
+      : (v: unknown) => clean(v, answerLimit);
+    return values.flatMap(value => {
       const item = object(value);
       const before = change(item.before);
       const after = change(item.after);
-      const partId = opt(item.partId, id => text(id, '小题标识', 80));
+      const partId = stored
+        ? opt(item.partId, id => text(id, '小题标识', 80))
+        : clean(item.partId, 80) ?? undefined;
       if ((!before && !after) || (partId && !parts?.some(part => part.partId === partId))) {
-        fail('手改记录缺少内容或题位无效。');
+        if (stored) fail('手改记录缺少内容或题位无效。');
+        return [];
       }
-      return compact({
+      return [compact({
         before, after, partId, learnerCorrected: stored && item.learnerCorrected === true ? true as const : undefined,
-      });
+      })];
     });
   });
   return compact({ sharedMaterial, parts, corrections });
