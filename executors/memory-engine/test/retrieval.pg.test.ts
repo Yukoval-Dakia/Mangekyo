@@ -1,10 +1,76 @@
+import { queryLinkEmbeddingCandidates } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { learnerId } from '../../../kernel/src/declarations/ids.ts';
+import { factId, learnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { evaluateLinkBeforeCreate, readLinkCandidates } from '../link-before-create.ts';
 import { utilizationPrior } from '../ranking.ts';
 import { recallStudyCandidates } from '../retrieve.ts';
 
 const learner = learnerId('00000000000000000000000021');
+
+it.skipIf(!testDatabaseUrl)('MAN-674 filters link inputs before invoking the judge', () =>
+  withLearnerDatabase(learner, async db => {
+    const other = learnerId('00000000000000000000000022');
+    await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
+    const write = factWriter(db, { learner, purpose: 'storage' });
+    const id = factId('00000000000000000000000023');
+    const control = factId('00000000000000000000000024');
+    const embedding = { model: 'fixture', vector: [1, 1, 1] };
+    const text = '我偏好晨间背单词';
+    const data = { category: 'preference', scope: { kind: 'general' }, authority: 'directive', text, embedding };
+    const factType = 'companion.claim';
+    await write([{ kind: 'create', id, factType, data, purpose: ['teaching', 'storage'] }], 1);
+    const check = (who = learner, blocked = true) => db.snapshot({ learner: who }, tx =>
+      evaluateLinkBeforeCreate(tx, {
+        text, embedding, incomingTier: 'explicit', factTypes: [factType], generalPreference: true,
+        ...(blocked ? { judge: () => { throw Error('Unauthorized link candidate'); } } : {}),
+      }));
+    const candidates = () => db.snapshot({ learner }, tx => readLinkCandidates(tx, [factType], embedding));
+    await expect(candidates()).resolves.toMatchObject([{ id, similarity: 1 }]);
+    await expect(check(learner, false)).resolves.toMatchObject({ decision: 'merge', targetId: id });
+    await expect(check(other)).resolves.toMatchObject({ decision: 'create' });
+    await write([{
+      kind: 'create', id: control, factType: 'companion.memoryHold', data: { target: id, held: true },
+    }], 2);
+    await expect(candidates()).resolves.toEqual([]);
+    await expect(check()).resolves.toMatchObject({ decision: 'create', similarity: 0 });
+    await write([{ kind: 'retract', id: control, expectedRev: 1 as Revision }], 3);
+    await expect(check(learner, false)).resolves.toMatchObject({ decision: 'merge' });
+    await write([{ kind: 'retract', id, expectedRev: 1 as Revision }], 4);
+    await expect(check()).resolves.toMatchObject({ decision: 'create' });
+  }));
+
+it.skipIf(!testDatabaseUrl).each([512, 2])('MAN-674 skips held neighbors before limiting (%i dimensions)', dim =>
+  withLearnerDatabase(learner, async db => {
+    const write = factWriter(db, { learner, purpose: 'storage' });
+    const offsets = [0, 0, 0, 0, 0, 0.1, 0.2];
+    const ids = offsets.map((_, i) => factId(String(30 + i).padStart(26, '0')));
+    const factType = 'learner.playbook', text = '先画图';
+    const embed = (offset: number) => ({ model: 'fixture', vector: [1, offset, ...Array(dim - 2).fill(0)] });
+    const embedding = embed(0), factTypes = [factType];
+    await write(ids.map((id, i) => ({
+      kind: 'create', id, factType, purpose: ['teaching', 'storage'],
+      data: {
+        strategy_steps: [text], embedding: embed(offsets[i]!),
+        basis: i === 6 ? [{ id: ids[0]! }] : [],
+      },
+    })), 1);
+    await write(ids.slice(0, 5).map((target, i) => ({
+      kind: 'create', id: factId(String(40 + i).padStart(26, '0')), factType: 'companion.memoryHold',
+      data: { target, held: true },
+    })), 2);
+    await db.snapshot({ learner }, async tx => {
+      const check = (incomingSourceIds: string[]) => evaluateLinkBeforeCreate(tx, {
+        text, embedding, factTypes, incomingTier: 'explicit', incomingSourceIds,
+      });
+      await expect(check([])).resolves.toMatchObject({ decision: 'merge', targetId: ids[5] });
+      await expect(check([ids[0]!])).resolves.toMatchObject({ decision: 'create', similarity: 0 });
+      const result = await queryLinkEmbeddingCandidates(tx, { ...embedding, factTypes });
+      expect(result.hnswUsed).toBe(dim === 512);
+      expect(result.rows.map(row => row.id)).toEqual([ids[5]]);
+    });
+  }));
 
 it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the source transaction', () =>
   withLearnerDatabase(learner, async db => {

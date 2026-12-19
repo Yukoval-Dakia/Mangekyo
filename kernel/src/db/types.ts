@@ -18,6 +18,8 @@ export type ReadTransaction = DbQuery & LearnerScope & {
 };
 export type DbTransaction = ReadTransaction & {
   insert<Row>(table: string, values: InsertRow | readonly InsertRow[], options?: InsertOptions): Promise<QueryResult<Row>>;
+  /** Bind this adapter's db.query calls to the transaction for the duration of run. */
+  withBoundQueries<Result>(run: () => Promise<Result>): Promise<Result>;
   withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>): Promise<Result>;
 };
 export type SnapshotOptions = Readonly<{ lockLearner?: boolean }>;

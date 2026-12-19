@@ -63,7 +63,9 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
       <div className="classroom-question-stem">
         <MathText text={stripMkxToFallback(block.snapshot.prompt, { preserveSymbols: true })} />
       </div>
-      {block.status !== 'answered' && !archived ? (
+      {block.status === 'skipped' ? (
+        <p className="classroom-inline-hint" role="status">本题已跳过，无需作答。</p>
+      ) : block.status !== 'answered' && !archived ? (
         <div className="classroom-question-input">
           {block.snapshot.choices?.length ? (
             <div className="classroom-choice-group" role="radiogroup" aria-label="题目选项">
@@ -147,7 +149,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       const previous = [...prev.previous];
       for (const [key, draft] of Object.entries(active)) {
         const question = questions.get(key);
-        if (question && !question.answerState) continue;
+        if (question && question.status !== 'skipped' && !question.answerState) continue;
         // 只留本人写的演算，不复制旧选项或已提交的答案。
         if (draft.typed && draft.value.trim() && draft.value.trim() !== question?.answerState?.answer) {
           previous.push(draft.value);
@@ -322,7 +324,10 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
           const isFrozen = archived || block.status === 'presented' || block.status === 'answered';
           const isAiUpdated = !archived && block.updatedByAiRev === handout.rev && block.status === 'unpresented';
           const draftKey = handoutDraftKey(block, handout);
-          const distillHref = distilledLinks[draftKey] ?? (block.kind !== 'question' && block.distilledToPageId
+          const canDistill = !room.carePause && handoutReady(room) && block.frozenAtRev &&
+            (block.kind === 'question' ? block.status === 'answered' : block.status === 'presented');
+          const distillHref = (archived || block.kind === 'question' ? distilledLinks[draftKey] : undefined)
+            ?? (block.kind !== 'question' && block.distilledToPageId
             ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
           const showPivotBar = !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
           const reviewMistake = !archived && block.kind === 'question' && Boolean(
@@ -414,8 +419,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                   )}
                   {distillHref ? (
                     <Button variant="tonal" size="sm" href={distillHref} icon={<Icon name="document" />}>已收进 · 查看教材</Button>
-                  ) : (
-                    <Button variant="text" size="sm" loading={busyBlockId === block.id} disabled={busyBlockId !== null} onClick={() => void handleDistill(block)}>收进教材</Button>
+                  ) : canDistill && (
+                    <Button variant="text" size="sm" loading={busyBlockId === block.id} disabled={busyBlockId !== null}
+                      onClick={() => void handleDistill(block)}>收进教材</Button>
                   )}
                   {!archived && block.status === 'unpresented' && (
                     <Button variant="text" size="sm" disabled={busyBlockId !== null} onClick={() => void handleSkipUnpresented(block)}>跳过此块</Button>

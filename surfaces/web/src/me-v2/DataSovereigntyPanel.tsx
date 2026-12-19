@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import Markdown from 'react-markdown';
 import { ApiError, downloadLearnerArchive, exportStudyFolio } from '../api';
+import MathText from '../math-text';
 import { readDismissedAnthologyIds } from '../memory-overview/memory-overview-data';
 import { openHelpSheet } from '../shell/AppShell';
 import { useCareAction } from '../shell/care-pause';
@@ -144,7 +144,7 @@ function DataExportCard() {
       </Banner>}
       {printText && createPortal(
         <article className="study-folio-print">
-          <Markdown skipHtml allowedElements={['h1', 'h2', 'h3', 'p', 'blockquote', 'ol', 'ul', 'li']}>{printText}</Markdown>
+          <MathText text={printText} />
         </article>,
         document.body,
       )}

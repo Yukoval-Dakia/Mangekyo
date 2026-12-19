@@ -1,6 +1,6 @@
 import { listFactIds, type DerivationId, type FactId, type ReadTransaction } from '@mangekyo/kernel';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
-import { classroomType, type Classroom, type classroomStart, type Step } from './classroom-values.ts';
+import { classroomType, withHandout, type Classroom, type classroomStart, type Step } from './classroom-values.ts';
 import {
   buildFallbackHandout, buildHandoutFromDrafts, ClassroomConflict, ClassroomValidationError, type HandoutDocument,
 } from './classroom-handout.ts';
@@ -28,21 +28,17 @@ export const isIntroLesson = (state: Classroom) =>
 
 export const seedClassroom = (
   start: ReturnType<typeof classroomStart>, sessionId: FactId, plan?: StudyMethodPlanInstance, handout?: HandoutDocument,
-): Classroom => ({
-  version: 2, topic: start.topic, minutes: start.minutes, sessionId, status: 'active', plans: [], lastTurnId: sessionId,
-  ...(plan === undefined ? {} : { studyMethodPlan: plan }),
-  ...(handout
-    ? {
-        handout,
-        steps: handout.blocks.map((block, index): Step => ({
-          id: block.id, title: block.title, status: index === 0 ? 'active' : 'pending', ...(index === 0 ? { turnId: sessionId } : {}),
-        })),
-      }
-    : { steps: [], pending: { turnId: sessionId, kind: 'start' } }),
-});
+): Classroom => {
+  const state: Classroom = {
+    ...(start.conceptIds && { conceptIds: start.conceptIds }),
+    version: 2, topic: start.topic, minutes: start.minutes, sessionId, status: 'active', plans: [], lastTurnId: sessionId,
+    steps: [], ...(plan && { studyMethodPlan: plan }),
+  };
+  return handout ? withHandout(state, handout) : { ...state, pending: { turnId: sessionId, kind: 'start' } };
+};
 
 export function seedFirstLesson(
-  state: Pick<Classroom, 'topic' | 'sessionId' | 'studyMethodPlan'>, blocks: readonly unknown[] = [],
+  state: Pick<Classroom, 'topic' | 'sessionId' | 'studyMethodPlan' | 'conceptIds'>, blocks: readonly unknown[] = [],
   preparedByJobId?: string, source: HandoutDocument['source'] = 'model',
 ): Classroom {
   const options = { presentFirst: true, ...(preparedByJobId ? { preparedByJobId } : {}) };
@@ -54,7 +50,8 @@ export function seedFirstLesson(
     handout = buildHandoutFromDrafts(buildDegradedHandoutBlocks(state.topic, undefined, undefined, true),
       { ...options, source: 'fallback' });
   }
-  return seedClassroom({ topic: state.topic, ...firstLessonSettings }, state.sessionId, state.studyMethodPlan, handout);
+  return seedClassroom({ topic: state.topic, ...(state.conceptIds && { conceptIds: [...state.conceptIds] }),
+    ...firstLessonSettings }, state.sessionId, state.studyMethodPlan, handout);
 }
 
 export function classroomPlan(state: Classroom, titles: readonly string[], derivationId: DerivationId, handout?: HandoutDocument): Classroom {
@@ -67,11 +64,15 @@ export function classroomPlan(state: Classroom, titles: readonly string[], deriv
   const nextHandout = pending.kind === 'start'
     ? (handout ?? state.handout ?? (state.version === 2 ? buildFallbackHandout(state.topic, titles, state.studyMethodPlan) : undefined))
     : state.handout;
-  return {
-    ...base, steps: [...state.steps.filter(s => s.status !== 'pending'), ...steps],
-    plans: [...base.plans, { turnId: pending.turnId, derivationId }],
-    ...(nextHandout ? { version: 2 as const, handout: nextHandout } : {}),
-  };
+  const plans = [...base.plans, { turnId: pending.turnId, derivationId }];
+  if (nextHandout) {
+    if (pending.kind === 'start') return withHandout({ ...base, plans }, nextHandout);
+    let i = 0;
+    const blocks = nextHandout.blocks.map(b =>
+      b.status === 'unpresented' ? { ...b, title: titles[i++] ?? b.title } : b);
+    return withHandout({ ...base, plans }, { ...nextHandout, rev: nextHandout.rev + 1, blocks });
+  }
+  return { ...base, plans, steps: [...state.steps.filter(s => s.status !== 'pending'), ...steps] };
 }
 
 export function recoverClassroomAdjustment(state: Classroom, previous: FactId): Classroom {

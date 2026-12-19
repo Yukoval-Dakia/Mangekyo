@@ -32,7 +32,7 @@ export type ClosureContext = {
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void;
 };
 
-const evidenceWindow = { purpose, limit: 32 };
+const evidenceLimit = 32;
 const privatePresets = new Set(['save_only', 'turn_only', 'ephemeral_24h']);
 
 function readClaim(fact: FactSnapshot) {
@@ -85,7 +85,9 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   const observations: MetacognitiveObservation[] = [];
   const asOfAt = new Date(input.submittedAtMs ?? Date.now()).toISOString();
   if (topics.size) {
-    const evidence = await readConceptAttemptEvidence(tx, read, [], isFactUnavailable, { ...evidenceWindow, concepts: topics, held });
+    const evidence = await readConceptAttemptEvidence(tx, read, [], isFactUnavailable, {
+      purpose, limit: evidenceLimit, concepts: topics, held,
+    });
     const { incompleteConceptIds, windowTruncated } = evidence;
     if (windowTruncated) return;
     const attempts = [];
@@ -168,7 +170,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       if (state.reason === 'no-independent-evidence') targetConceptState = 'untested';
     }
     const ratings = await listLiveFactRows(tx, {
-      types: [evaluation.type], order: 'changed_desc', ...evidenceWindow,
+      types: [evaluation.type], order: 'changed_desc', purpose, limit: evidenceLimit,
     });
     const used = new Set<string>();
     for (const { id } of ratings) {
