@@ -1,4 +1,4 @@
-import type { EvidenceEventV1, FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
+import { stableId, type EvidenceEventV1, type FactSnapshot, type Outcome, type Tick } from '@mangekyo/kernel';
 import {
   readParameterFitStatus, reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation,
   type RetentionTarget,
@@ -136,6 +136,7 @@ export function retentionComparisonCase<Pair extends { forecastId: string }>(
   const { observation } = outcome;
   return {
     ...pair, forecastWatermark: recorded.input.observedThrough, observationWatermark: outcome.observedThrough,
+    observationId: stableId('retention-outcome', observation.submission.id, recorded.input.target.itemId),
     observation: { admittedAt: observation.admittedAt, submittedAt: observation.submittedAt, submission: { id: observation.submission.id } },
     exposure: observation.exposure.kind, observed: observation.result,
     recorded: { method: recorded.method, estimate: recorded.estimate, status: outcome.status },

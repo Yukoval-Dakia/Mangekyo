@@ -7,6 +7,7 @@ import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
   commandId,
   factId,
+  isFactMemoryHeld,
   isFactUnavailable,
   isKernelErrorKind,
   listFactIds,
@@ -38,7 +39,6 @@ import {
   turnClaimData,
   turnHypothesisData,
   turnMemoryAction,
-  type TurnLinkGuardOutcome,
   undoHypothesisCommand,
   validateDirectiveScope,
 } from '@mangekyo/module-companion/views/belief';
@@ -68,7 +68,9 @@ import { extractedUnderstanding, type ActivityCitation } from '@mangekyo/module-
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, endpointCommand, openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
-import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import {
+  purpose, stableId, studioHost, studioLearner, studioModule, teachingRead, ulidExact,
+} from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { completeTurnStreamState as completeTurnStream } from '../core/stream-kit.ts';
 import { hypothesisIsHead, checkMemoryClaimsCurrent, checkMemoryClaimsCurrentBatch } from '@mangekyo/module-companion/views/memory-claims';
@@ -389,11 +391,14 @@ export function openTurnMemory(options: {
     factTypes: readonly string[],
     incomingTier: 'explicit' | 'deductive',
     sourceIds: readonly string[],
+    generalPreference = false,
   ) => {
     const emb = await embedTextLocal(text, { inputType: 'query', task: 'dedup' }).catch(() => undefined);
     return emb
       ? host
-          .snapshot(tx => evaluateLinkBeforeCreate(tx, { text, factTypes, incomingTier, incomingSourceIds: sourceIds, embedding: emb }))
+          .snapshot(tx => evaluateLinkBeforeCreate(tx, {
+            text, factTypes, incomingTier, incomingSourceIds: sourceIds, embedding: emb, generalPreference,
+          }))
           .catch(() => null)
       : null;
   };
@@ -445,7 +450,9 @@ export function openTurnMemory(options: {
     });
     if (target) hypothesisTargets.add(target.id);
   }
-  function previousDirective(args: Record<string, unknown>, target: Candidate | undefined, guard: TurnLinkGuardOutcome | null) {
+  function previousDirective(
+    args: Record<string, unknown>, target: Candidate | undefined, guard: Awaited<ReturnType<typeof runLinkGuard>>,
+  ) {
     const linkable = guard?.decision === 'supersede_win' || guard?.decision === 'merge';
     const id = target?.id ?? (linkable && guard.targetId);
     if (!id) return;
@@ -457,7 +464,9 @@ export function openTurnMemory(options: {
           throw new ClaimInputError('目标记忆已变化。');
         return { previous: editableTurnDirective(fact.value, args.kind), supersedes: targetRef(target) };
       }
-      if (!fact || fact.type !== claimType || targets.has(fact.ref.id)) return;
+      if (!fact || fact.type !== claimType || targets.has(fact.ref.id) || !linkable ||
+          fact.ref.rev !== guard.targetRev || await isFactMemoryHeld(teachingRead(tx), fact.ref.id)) return;
+      if (await managedClaimEvidence(tx, parseStoredClaim(fact.value)) !== 'current') return;
       return tryOr(() => {
         const previous = editableTurnDirective(fact.value, args.kind);
         const { scope } = previous;
@@ -487,8 +496,9 @@ export function openTurnMemory(options: {
       const { excerpt, start } = quoteFromTurn(answer, args.quote_excerpt);
       const target = directiveTarget(args, candidates, targets);
       validateDirectiveScope(args.scope, !!object);
-      const linkGuard =
-        !target && excerpt ? await runLinkGuard(excerpt, [claimType, learnerPreferenceType], 'explicit', [turn]) : null;
+      const general = args.kind === 'preference' && args.scope === 'general' && args.valid_until == null;
+      const linkGuard = !target && excerpt
+        ? await runLinkGuard(excerpt, [claimType, learnerPreferenceType], 'explicit', [turn], general) : null;
       const linked = await previousDirective(args, target, linkGuard);
       if (!target && linked) targets.add(linked.supersedes.id);
       const data = turnClaimData(args, {
@@ -498,7 +508,7 @@ export function openTurnMemory(options: {
         ...(linked && { previous: linked.previous }),
         quote: { id: turn, ...source, excerpt, start },
         supersedes: linked?.supersedes ?? null,
-        ...(linkGuard ? { linkGuard } : {}),
+        ...(linked && linkGuard ? { linkGuard } : {}),
       });
       pending.push({ id: factId(stableId('turn-memory-entry', turn, String(step))), data });
       if (target) targets.add(target.id);

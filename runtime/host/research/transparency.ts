@@ -188,7 +188,7 @@ export async function gatherWeaknessOverview(
 }
 
 const examForecastSlot = 'predict.forecast';
-const examForecastMethod = 'plan/weighted-exam-score@1';
+const examForecastMethod = 'plan/weighted-exam-score@2';
 const examHooks = createPropagationHooks([]);
 
 type ExamEvidence = {
