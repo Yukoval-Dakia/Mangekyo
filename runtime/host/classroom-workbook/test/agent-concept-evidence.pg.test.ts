@@ -302,3 +302,18 @@ studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，
   await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
   expect(await tools.preparePython([query(conceptId)], 9)).toMatchObject({ ok: false });
 });
+
+studioPgTest('MAN-631 暂缓整卷错题时保留同卷独立答对项', async db => {
+  const { host, workbook, createConcept, savePaper, submit, question, now } = await fixture(db);
+  const peer = id('peer'), paper = id('mixed'), attempt = id('mixed-answer');
+  await createConcept('peer', peer, '合并同类项');
+  await savePaper('mixed', paper, [
+    question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] },
+  ]);
+  await displayPaperItems(workbook, paper, 1, ['q1', 'q2']);
+  await submit('mixed-answer', paper, { q1: '1', q2: '2' });
+  const snapshot = await host.snapshot(tx => readMasterySnapshot(tx, 'storage', async () => {}, now, purpose, undefined, {
+    held: new Set([attempt, conceptId]), suppressedConcepts: new Set([conceptId]),
+  }));
+  expect(snapshot.attempts.map(row => [row.conceptId, row.outcome])).toEqual([[peer, 'correct']]);
+});

@@ -128,8 +128,10 @@ export async function readMasterySnapshot(
   const local = python && use === 'storage' && !permits && !held.size && !suppressedConcepts?.size;
   const checkpoint = local ? await readCognitionCheckpoint(tx, defaultRetentionMethod) : undefined;
   const prefix = checkpoint?.prefix;
+  const evidenceConcepts = new Set(conceptIds);
+  for (const id of suppressedConcepts ?? []) evidenceConcepts.add(factId(id));
   const evidence = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
-    purpose: use, held, concepts: new Set(conceptIds),
+    purpose: use, held, concepts: evidenceConcepts,
     ...(prepareCheckpoint && { checkStandalone: true }),
     ...(prefix && { appendedSubmissionIds: prefix.appended }),
   });
