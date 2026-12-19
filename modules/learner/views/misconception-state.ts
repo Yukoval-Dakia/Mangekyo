@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { resolveMisconceptionParent } from '@mangekyo/module-content/views/misconception-source';
 import { arr, canonicalErrorStage, rec, str, type ErrorStage } from './mastery.ts';
-import { contribution, type MisconceptionStatus } from './misconception.ts';
+import { contribution, misconceptionStatus, releasedItemIds, type MisconceptionStatus } from './misconception.ts';
 import {
   isMisconceptionFactHeld, misconceptionPatternId, misconceptionPatternType, openPatternSource,
   parseMisconceptionPattern, resolveMisconceptionPattern, type MisconceptionPattern,
@@ -34,8 +34,10 @@ export type MisconceptionStateValue = {
   competition: MisconceptionCompetition | null; evidenceWatermark: Tick;
 };
 
-function evidenceKind(origin: string, snapshot: FactSnapshot): StateEvidence['kind'] {
-  if (origin === 'activity.workbookAttempt') return rec(rec(snapshot.value).paper).assessmentRelease ? 'formal' : 'workbook';
+function evidenceKind(origin: string, snapshot: FactSnapshot, itemId: string): StateEvidence['kind'] {
+  if (origin === 'activity.workbookAttempt') {
+    return releasedItemIds(rec(snapshot.value).paper).has(itemId) ? 'formal' : 'workbook';
+  }
   if (origin === 'activity.interactiveCheck') return 'interactive';
   if (origin === 'activity.workbookCorrection') return 'correction';
   if (origin === 'learner.cognitiveRebuttal') return 'rebuttal';
@@ -130,23 +132,14 @@ export async function classifyPatternSource(
   if (!direction) return;
   return {
     id: snapshot.ref.id, rev: snapshot.ref.rev, accessEpoch: snapshot.accessEpoch, itemId: entry.itemId,
-    origin: entry.origin, kind: evidenceKind(entry.origin, snapshot), direction,
+    origin: entry.origin, kind: evidenceKind(entry.origin, snapshot, entry.itemId), direction,
   };
 }
 
 export function stateStatus(
   pattern: Pick<MisconceptionPattern, 'patternKey'>, confirmed: boolean, competition: MisconceptionCompetition | null,
 ): MisconceptionStatus {
-  const initial: MisconceptionStatus = confirmed ? 'active' : 'suspected';
-  if (!competition || competition.output.state !== 'observed') return initial;
-  const matching = competition.output.competing_models.filter(m => m.model_id === competitionSignature(pattern.patternKey));
-  if (matching.length !== 1) return initial;
-  const model = matching[0]!;
-  if (competition.output.reason === 'relapsed_under_load') return 'relapsed';
-  if (model.sprt_state === 'unsupported' &&
-      competition.output.low_load_passes + competition.output.high_load_passes > 0) return 'resolved';
-  if (competition.output.relapse_state === 'suppressed_low_load') return 'suppressed_low_load';
-  return model.sprt_state === 'dominant' ? 'active' : initial;
+  return misconceptionStatus(confirmed, pattern.patternKey, competition?.output);
 }
 
 export function buildMisconceptionStateValue(input: {

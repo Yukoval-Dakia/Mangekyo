@@ -25,7 +25,11 @@ it('MAN-673 D338 independent recovery, repeated items, assistance and relapse', 
   const low = [...errors, ...passes];
   expect(llr(low)).toBeCloseTo(2 * Math.log(10) - 6 * Math.log(2.8), 5);
   expect(misconceptionStatus(true, signature, score(low))).toBe('suppressed_low_load');
-  expect(misconceptionStatus(true, signature, score([...low, sample('d', 'correct')]))).toBe('resolved');
+  const extra = sample('d', 'correct');
+  const lowOnly = score([...low, extra]);
+  expect(lowOnly.competing_models[0]?.sprt_state).toBe('unsupported');
+  expect(misconceptionStatus(true, signature, lowOnly)).toBe('suppressed_low_load');
+  expect(misconceptionStatus(true, signature, score([...low, { ...extra, timed: true }]))).toBe('resolved');
   expect(score([...errors, ...high])).toMatchObject({ relapse_state: 'inhibited_under_load', camouflage_zone: false });
   const relapse = { ...sample('z', 'incorrect'), timed: true };
   expect(misconceptionStatus(true, signature, score([...errors, ...high, relapse]))).toBe('relapsed');

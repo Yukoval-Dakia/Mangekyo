@@ -289,13 +289,15 @@ studioPgTest('MAN-673 两次终评部分得分形成竞争，独立新题消解�
   await host.lockedTx(tx => tx.withLearnerWrite(tick =>
     seedStudioFact(tx, tick, material, 'capture.source', { kind: 'text' }, ['storage', 'teaching'])));
   const submit = async (
-    prompt: string, partial: boolean, { photo, shared }: { photo?: typeof lossPhoto; shared?: boolean } = {},
+    prompt: string, partial: boolean,
+    { photo, shared, mixed }: { photo?: typeof lossPhoto; shared?: boolean; mixed?: boolean } = {},
   ) => {
     const rubric = '列出推导过程';
     const question = partial ? { kind: 'rubric', rubric } : { kind: 'exact', answers: ['x=1'], selfCheck: false };
     const paper = await workbook.save({
       requestId: 'paper-' + prompt, title: prompt, questions: [{
-        ...question, prompt, conceptIds, ...(shared && { sharedMaterials: [{
+        ...question, prompt, conceptIds: mixed ? [...conceptIds, concepts[2]!] : conceptIds,
+        ...(shared && { sharedMaterials: [{
           source: { id: material, type: 'capture.source', rev: 1, epoch: '0' }, pieces: [{ text: '材料' }],
         }] }),
       }],
@@ -340,7 +342,10 @@ studioPgTest('MAN-673 两次终评部分得分形成竞争，独立新题消解�
   await write([{
     kind: 'correct', id: material, expectedRev: 1 as Revision, data: { kind: 'text', version: 2 },
   }], 30);
-  const { paperId, attemptId } = await submit('pass-3', false);
+  await submit('pass-3', false);
+  await scheduler.runNow({ conceptIds });
+  expect((await current())?.status).toBe('suppressed_low_load');
+  const { paperId, attemptId } = await submit('pass-4', false, { mixed: true });
   await scheduler.runNow({ conceptIds });
   expect((await current())?.status).toBe('resolved');
   await host.snapshot(async tx => {
