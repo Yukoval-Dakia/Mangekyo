@@ -36,6 +36,7 @@ function cognitionMetrics() {
     interval: [Math.max(0, probability - 0.1), Math.min(1, probability + 0.1)],
   });
   const cases = rows.map(row => ({
+    observationId: row.observationId ?? row.id,
     forecastId: row.id, exposure: row.exposure, observed: row.observed,
     recorded: { method: { id: 'cognition', version: '6.1' }, estimate: estimated(row.p), status: row.status },
     shadow: { method: { id: 'shadow', version: '1' }, estimate: estimated(row.shadowP), status: row.status },
@@ -176,7 +177,11 @@ function paperMetrics() {
   };
 }
 
-const metrics = { ...cognitionMetrics(), ...memoryMetrics(), ...schedulingMetrics(), ...paperMetrics() };
+const { paperPixelMetrics } = await import('./paper-pixels.mjs');
+const metrics = {
+  ...cognitionMetrics(), ...memoryMetrics(), ...schedulingMetrics(), ...paperMetrics(),
+  ...await paperPixelMetrics(readJsonl('paper-vision-pixels-v1.jsonl')),
+};
 const gates = [
   { metric: 'cognition.brier', label: '认知校准 Brier', op: '<=', threshold: 0.18 },
   { metric: 'cognition.ece', label: '认知校准 ECE', op: '<=', threshold: 0.10 },
@@ -186,6 +191,9 @@ const gates = [
   { metric: 'scheduling.fairness', label: '排程覆盖公平性', op: '>=', threshold: 0.85 },
   { metric: 'scheduling.dedupRate', label: '同概念换数去重', op: '>=', threshold: 0.95 },
   { metric: 'paperVision.f1', label: '纸面视觉损失 F1', op: '>=', threshold: 0.90 },
+  { metric: 'paperPixels.f1', label: '红笔像素确认 F1', op: '>=', threshold: 0.90 },
+  { metric: 'paperPixels.falsePositiveRate', label: '红笔误报率', op: '<=', threshold: 0.05 },
+  { metric: 'paperPixels.focusAccuracy', label: '清晰度门控准确率', op: '>=', threshold: 0.90 },
 ].map(gate => {
   const value = metrics[gate.metric];
   const pass = gate.op === '<' ? value < gate.threshold
@@ -196,11 +204,15 @@ const gates = [
 
 const baselinePath = new URL('./baselines/v0-prototype.json', import.meta.url);
 const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
-const lowerIsBetter = new Set(['cognition.brier', 'cognition.ece', 'memory.zhNegationFalseMergeRate']);
+const pixelBaselinePath = new URL('./baselines/paper-pixels-v1.json', import.meta.url);
+const pixelBaseline = JSON.parse(readFileSync(pixelBaselinePath, 'utf8'));
+const lowerIsBetter = new Set([
+  'cognition.brier', 'cognition.ece', 'memory.zhNegationFalseMergeRate', 'paperPixels.falsePositiveRate',
+]);
 const regressions = [];
-for (const [key, baseValue] of Object.entries(baseline.metrics ?? {})) {
+for (const [key, baseValue] of Object.entries({ ...baseline.metrics, ...pixelBaseline.metrics })) {
   const value = metrics[key];
-  if (typeof value !== 'number') {
+  if (!Number.isFinite(value)) {
     regressions.push(`${key} 缺失`);
   } else if (lowerIsBetter.has(key) ? value > baseValue + 1e-9 : value < baseValue - 1e-9) {
     regressions.push(`${key}: ${baseValue} -> ${value}`);
@@ -212,7 +224,10 @@ const result = {
   offline: true,
   metrics,
   gates,
-  baseline: { path: 'evals/baselines/v0-prototype.json', regressions, ok: regressions.length === 0 },
+  baseline: {
+    path: 'evals/baselines/v0-prototype.json', pixelPath: 'evals/baselines/paper-pixels-v1.json',
+    regressions, ok: regressions.length === 0,
+  },
   ok: regressions.length === 0,
 };
 console.log(JSON.stringify(result, null, 2));

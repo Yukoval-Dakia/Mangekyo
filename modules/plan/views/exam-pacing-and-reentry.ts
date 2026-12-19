@@ -1,4 +1,5 @@
 import type { ExamPacingReviewWire, LongBreakReentryPlanWire as BaseReentryWire } from '@mangekyo/kernel';
+import { binaryEntropy } from './practice-value.ts';
 
 type ExamPacingScoreLike = { readonly earned: number; readonly maximum: number };
 type ExamPacingRefLike = { readonly id: string; readonly rev: number };
@@ -298,7 +299,7 @@ function bucketFor(probability: number | null): ReentryBucket {
 }
 function informationGain(probability: number | null): number {
   const p = validProbability(probability);
-  return p === null ? 1 : Math.max(0, 1 - Math.abs(p - 0.5) * 2);
+  return p === null ? 1 : binaryEntropy(p);
 }
 
 export function buildLongBreakReentryPlan(input: LongBreakReentryInput): LongBreakReentryPlan {

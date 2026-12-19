@@ -1,8 +1,12 @@
 import {
-  listSlotStates, snapshotFactReaders, FactNotFoundError, readAvailable, readCurrentSlotOutcome,
+  listLiveFactRows, listSlotStates, snapshotFactReaders, FactNotFoundError, readAvailable, readCurrentSlotOutcome,
   type FactId, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { inspectTeachingBankQuestion, type QuestionRef } from '@mangekyo/module-activity/views/iqdb-selection';
+import { resolveBankDisplays } from '@mangekyo/module-activity/views/workbook-presentation';
+import {
+  presentationFact, workbookPresentationType,
+} from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { addSetValue } from '@mangekyo/module-content/views/content-guard';
@@ -11,6 +15,25 @@ import { questionVerificationDeriver, questionVerificationType } from '@mangekyo
 import { purpose, storageRead, teachingRead } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot, type RecordFlowOptions } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+
+export async function bankExposureCounts(tx: ReadTransaction, held: ReadonlySet<string>) {
+  const rows = await listLiveFactRows(tx, {
+    types: [workbookPresentationType], purpose: 'teaching', jsonField: ['kind', 'bank_display'],
+  });
+  const displays = rows.flatMap(row => {
+    if (held.has(row.id)) return [];
+    const event = presentationFact(row.data);
+    return event.kind === 'bank_display' ? [event] : [];
+  });
+  const counts = new Map<string, number>();
+  const read = teachingRead(tx);
+  for (const group of Map.groupBy(displays, d => JSON.stringify([d.owner, d.epoch])).values()) {
+    const first = group[0]!;
+    const shown = await resolveBankDisplays(read, first.owner, group.map(d => d.itemId), first);
+    for (const { id } of shown) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
 
 export function readCurrentQuestionVerification(tx: ReadTransaction): ReadContext['slot'] {
   return async <Value>(slot: Parameters<ReadContext['slot']>[0], { mode }: Parameters<ReadContext['slot']>[1]) => {

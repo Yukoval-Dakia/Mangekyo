@@ -1,10 +1,13 @@
 import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
+import { claimType } from '@mangekyo/module-companion/views/claim';
+import { openClaimScope, parseStoredClaim } from './claim-evidence.ts';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { trySync } from '../core/read-support.ts';
 import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
-import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
+import { MAX_POINT_REFS, type KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
 import { matchesMemoryAssertionScope } from '@mangekyo/module-companion/views/memory-slice';
 import { CRYSTAL_RULE_CHARS, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
@@ -102,7 +105,8 @@ function softPoint(fact: FactSnapshot, basis: GatewayWitness[], held: ReadonlySe
   const factRef = { id: fact.ref.id, rev: fact.ref.rev };
   const point: SoftPoint = {
     lane: 'soft', topic, text, state, why, priority: 0, truncated: false,
-    sourceRefs: [factRef, ...unique.slice(1, 3).map(({ id, rev }) => ({ id, rev }))], factRef,
+    sourceRefs: [factRef, ...unique.slice(1, MAX_POINT_REFS).map(({ id, rev }) => ({ id, rev }))],
+    factRef,
   };
   return { point, witnesses: unique, pedagogy, ...(cluster ? { cluster } : {}) };
 }
@@ -206,6 +210,18 @@ export async function openStudioRetrieval(
     };
   }
   async function openSignal(fact: FactSnapshot, basis: GatewayWitness[], concept?: string): Promise<SoftSignal | undefined> {
+    if (fact.type === claimType && isOwnWordsClaim(fact.value)) {
+      const claim = parseStoredClaim(fact.value);
+      if (claim?.version !== 1 || claim.scope.kind !== 'object' || !claim.text) return;
+      if (!claim.scope.basis.some(ref => anchors.includes(ref.id))) return;
+      const scope = await openClaimScope(claim, open);
+      if (!scope?.length || !await access.openSource(fact.ref.id, source => basis.push(witness(source)))) return;
+      basis.push(...scope.map(witness));
+      return {
+        topic: 'context', state: 'explicit', text: claim.text, cluster: claim.scope.object,
+        why: '学习者在这道题留下的口诀。', pedagogy: 0.9,
+      };
+    }
     if (fact.type === 'activity.interactiveCheck') {
       const data = record(fact);
       if (typeof data.turnId !== 'string' || data.outcome === 'skipped' || (ownTurn && data.turnId === ownTurn)) return;

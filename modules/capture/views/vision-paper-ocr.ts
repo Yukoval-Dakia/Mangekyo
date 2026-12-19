@@ -34,6 +34,13 @@ export type StructuredPaperRedInk = {
   readonly correction: string | null; readonly score: string | null;
 };
 export type StructuredPaperComplexity = {
+  readonly corrections?: readonly {
+    readonly before: string | null;
+    readonly after: string | null;
+    readonly partId?: string;
+    readonly learnerCorrected?: true;
+  }[];
+  readonly diagramRequired?: true;
   readonly diagramCropRef?: DiagramCropRef; readonly diagramDescription?: string;
   readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
   readonly parts?: readonly {
@@ -42,6 +49,9 @@ export type StructuredPaperComplexity = {
   }[];
 };
 type StructuredPaperQuestionCore = StructuredPaperComplexity & {
+  readonly kind?: 'question' | 'non_question';
+  readonly task?: string;
+  readonly needsClarification?: boolean;
   readonly index: number; readonly questionType: StructuredPaperQuestionType; readonly stem: string;
   readonly options: readonly StructuredPaperOption[]; readonly studentAnswer: StructuredPaperStudentAnswer;
   readonly redInk: StructuredPaperRedInk; readonly unclearSegments: readonly string[];
@@ -207,6 +217,8 @@ function normalizeRedInk(value: unknown): StructuredPaperRedInk {
 }
 function normalizeOption(value: unknown): StructuredPaperOption {
   const row = object(value);
+  if ((typeof row.label === 'string' && row.label.trim().length > labelLimit) ||
+      (typeof row.text === 'string' && row.text.trim().length > 4_000)) fail('选项过长，请重新核对。');
   const [label, optionText] = [clean(row.label, labelLimit), clean(row.text, 4_000)];
   if (label === null && optionText === null) fail('选项缺少文本。');
   return { label: label ?? '', text: optionText ?? '' };
@@ -231,7 +243,23 @@ function complexFields(row: Record<string, unknown>, stored = false): Structured
     });
   }) : undefined;
   if (parts) assertUnique(parts, part => part.partId, '小题标识不能重复。');
-  return compact({ sharedMaterial, parts });
+  const corrections = opt(row.corrections, values => {
+    if (!Array.isArray(values) || values.length > 120) throw new Error('手改记录数量无效。');
+    const change = (v: unknown) => v === null ? null : text(v, '手改内容', answerLimit).trim();
+    return values.map(value => {
+      const item = object(value);
+      const before = change(item.before);
+      const after = change(item.after);
+      const partId = opt(item.partId, id => text(id, '小题标识', 80));
+      if ((!before && !after) || (partId && !parts?.some(part => part.partId === partId))) {
+        fail('手改记录缺少内容或题位无效。');
+      }
+      return compact({
+        before, after, partId, learnerCorrected: stored && item.learnerCorrected === true ? true as const : undefined,
+      });
+    });
+  });
+  return compact({ sharedMaterial, parts, corrections });
 }
 const needsQuestionClarification = (
   q: Pick<StructuredPaperQuestionCore, 'studentAnswer' | 'redInk' | 'unclearSegments' | 'parts'>,
@@ -241,14 +269,28 @@ function parseQuestionCore(row: Record<string, unknown>, stored: boolean, index:
   const p = stored ? '切题草案' : `第 ${index} 题`;
   const rawType = !stored && typeof row.questionType === 'string' ? row.questionType.trim() : row.questionType;
   const mappedType = !stored && typeof rawType === 'string' && rawType in questionTypeAliases ? questionTypeAliases[rawType] : rawType;
-  const questionType = captureChoice(mappedType, questionTypes, `${p}题型无效。`);
+  const nonQuestion = (row.kind !== undefined && row.kind !== 'question') ||
+    mappedType === 'diagram' || mappedType === 'caption' || mappedType === 'non_question';
+  const questionType = nonQuestion ? 'other' : captureChoice(mappedType, questionTypes, `${p}题型无效。`);
   const stem = clean(row.stem, stemLimit) ?? fail(`${p}缺少${stored ? '' : '印刷'}题干。`);
-  if (row.options != null && !Array.isArray(row.options)) fail(`${p}选项格式无效。`);
+  const options = row.options ?? [];
+  const choices = row.choices ?? [];
+  if (!Array.isArray(options) || !Array.isArray(choices) || (options.length && choices.length) ||
+      options.length + choices.length > 60) throw new Error(`${p}选项格式无效。`);
+  const caption = row.diagramDescription ?? rec(row.diagram)?.caption;
+  const diagramRequired = stored ? row.diagramRequired === true
+    : row.diagram != null || row.diagramBox != null || row.diagramDescription != null;
   const tags = normalizeConceptTags(row.conceptTags, stored, stored ? 6 : 3);
+  const task = clean(row.task, stemLimit);
   return compact({
+    kind: nonQuestion ? 'non_question' as const : row.kind === 'question' ? 'question' as const : undefined,
+    task: task && stem.includes(task) ? task : undefined,
+    needsClarification: row.needsClarification === true ? true : undefined,
     ...complexFields(row, stored), diagramCropRef: stored ? opt(row.diagramCropRef, parseDiagramCropRef) : undefined,
-    diagramDescription: clean(row.diagramDescription, noteLimit) ?? undefined, index, questionType, stem,
-    options: ((row.options as readonly unknown[] | null | undefined) ?? []).map(normalizeOption),
+    diagramRequired: diagramRequired ? true as const : undefined,
+    diagramDescription: typeof caption === 'string' && caption.trim().length <= noteLimit
+      ? clean(caption, noteLimit) ?? undefined : undefined,
+    index, questionType, stem, options: (options.length ? options : choices).map(normalizeOption),
     studentAnswer: normalizeStudentAnswer(row.studentAnswer, stored), redInk: normalizeRedInk(row.redInk),
     unclearSegments: cleanList(row.unclearSegments, '模糊提示', noteLimit, 12), conceptTags: tags.length ? tags : undefined,
   });
@@ -419,7 +461,8 @@ export function structuredPaperToDrafts(ocr: StructuredPaperOcr, options?: { rea
     return compact({
       ...rest, draftId: resolvedPage !== undefined ? `draft-p${resolvedPage}-q-${question.index}` : `draft-q-${question.index}`,
       questionNumber, conceptTags: conceptTags.length > 0 ? conceptTags : undefined, pageNumber: resolvedPage,
-      confirmationStatus: 'pending_confirmation' as const, needsClarification: needsQuestionClarification(question),
+      confirmationStatus: 'pending_confirmation' as const,
+      needsClarification: question.needsClarification === true || needsQuestionClarification(question),
     });
   });
   return draftEnvelope(ocr.paperTitle, ocr.subject, questions, Math.max(1, questions.length), normalizeSchoolPulseMeta(ocr));
@@ -459,8 +502,11 @@ export function buildVisionPaperOcrPrompt(options?: {
     '每个锚点含 bbox（左上右下，0–1000 整数）、summary（一句要点）、可选 emphasis（红笔、星号、公式或图示），最多 12 处。',
     '你是校内纸质材料与试卷结构化OCR引擎。只做忠实文字、公式与手写转写，严禁解题、推导计算或判断学生选项对错；只输出严格JSON，禁Markdown围栏。',
     '仅 exam_sheet 按以下结构转写，同时返回顶层 artifactKind。',
+    '每题另填 kind="question" 和 task（题干中逐字摘录的设问或作答要求）。无设问的独立图注放入 freeformText，不列为题目。',
     '规则：1.双栏从左到右逐题完整转写，公式用LaTeX($...$/$$...$$)，代码用三重反引号；严分黑笔作答(studentAnswer)与红笔批改(redInk)；保留题干开头的真题来源标注，简述几何/物理图意，忽略OMR答题卡填涂泡与条码噪点。2.看不清禁猜(作答标unclear写unclearSegments，批改verdict="unclear")；非题正文放freeformText且questions为空；每题提炼1-3个中文知识点入conceptTags；共用材料入sharedMaterial，大题小题入parts(含唯一partId)。',
     '3.分类schoolScene("blackboard"|"homework_sheet"|"syllabus_toc"|"exam_paper")与chapterId/chapterTitle；目录/进度填chapterSequence([{"id","title"}])；作业单/黑板布题填paperPageRoute([{"pageNumber":32,"items":["2","4","7"],"note"?:string}])。',
+    '每题有图时给出 diagramBox（左、上、右、下，页内千分坐标）和 diagramDescription 原图注及可辨关系，不含作答。',
+    '手写勘误按可见顺序记录在题目 corrections 数组，每项含 before 和 after（不可辨的一侧为 null），小题另附 partId。',
     'JSON:{"version":"vision-paper-ocr-v1","paperTitle":string|null,"subject":string|null,"pageNote":string|null,"schoolScene"?:"blackboard"|"homework_sheet"|"syllabus_toc"|"exam_paper","chapterId"?:string,"chapterTitle"?:string,"chapterSequence"?:[{"id":string,"title":string}],"paperPageRoute"?:[{"pageNumber":number,"items":string[],"note"?:string}],"questions":[{"number":string,"questionType":"single_choice"|"multiple_choice"|"fill_blank"|"short_answer"|"calculation"|"proof"|"code"|"other","stem":string,"options":[{"label":string,"text":string}],"studentAnswer":{"status":"present"|"unclear"|"absent","text":string|null,"note"?:string},"redInk":{"verdict":"correct"|"wrong"|"partial"|"none"|"unclear","marks":string[],"correction":string|null,"score":string|null},"sharedMaterial"?:{"id"?:string,"title"?:string,"text":string},"parts"?:[{"partId":string,"label":string,"prompt":string,"studentAnswer"?:同上,"redInk"?:同上}],"unclearSegments":string[],"conceptTags":string[]}],"freeformText":string|null,"warnings":string[]}',
   ].join('\n');
   const [fn, th, rm] = [clean(options?.filename, 180), clean(options?.titleHint, titleLimit), clean(options?.redInkMeaning, 400)];

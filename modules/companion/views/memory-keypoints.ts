@@ -10,6 +10,7 @@ export const HARD_CHARS = 80;
 export const SOFT_LIMIT = 6;
 export const SOFT_CHARS = 60;
 export const MAX_NODES = 8;
+export const MAX_POINT_REFS = 3;
 export const MAX_EDGES = 12;
 
 export type KeypointKind = 'hard' | 'soft';
@@ -89,7 +90,11 @@ export function assembleKeypointBrief(input: {
     if (hard.bytes + soft.bytes + itemBytes > budget || lane.bytes + itemBytes > lane.share) return count('budget');
     lane.bytes += itemBytes;
     const { priority: _priority, ...point } = candidate;
-    lane.points.push({ ...point, text: compressed.text, truncated: candidate.truncated || compressed.truncated });
+    const sourceRefs = point.sourceRefs.slice(0, MAX_POINT_REFS);
+    if (sourceRefs.length < point.sourceRefs.length) count('budget');
+    lane.points.push({
+      ...point, sourceRefs, text: compressed.text, truncated: point.truncated || compressed.truncated,
+    });
   };
   [...input.candidates].sort((a, b) => a.priority - b.priority).forEach(admit);
   return {

@@ -2,6 +2,9 @@ import { queryRows } from '../db/insert.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import type { Tick } from '../declarations/ids.ts';
 
+// Internal sufficient statistics are never a consumable slot outcome.
+export const cognitionCheckpointSlot = 'kernel.cognitionCheckpoint';
+
 // Publication needs a complete, uncapped set of identities, without the evidence payloads.
 // A correction may supersede an assertion outside its own concept, even when storage-only.
 export function conceptIdentities(
@@ -22,6 +25,7 @@ export function conceptIdentities(
 // head and both dependency roles. Enrol only the exact selections made by this publication.
 export async function publishConceptCheckpoints(
   tx: DbTransaction, slotType: string, tick: Tick, ids: readonly string[],
+  field: 'conceptId' | 'partition' = 'conceptId',
 ) {
   if (!ids.length) return;
   const scopes = await queryRows<{ concept: string }>(tx,
@@ -32,7 +36,7 @@ export async function publishConceptCheckpoints(
        AND h.scope_key=kernel_projection_scope('storage',d.scope_keys)
      WHERE l.id=$1 AND d.slot_type=$2 AND d.id=ANY($4::text[]) AND d.effective_tick=$3
        AND d.lifecycle='effective' AND NOT d.is_shadow AND d.invalidated_tick IS NULL
-       AND d.scope_keys ? 'conceptId' AND d.freshness='current' AND d.selection_ended_tick IS NULL
+       AND d.scope_keys ? $5::text AND d.freshness='current' AND d.selection_ended_tick IS NULL
        AND h.input_tick=d.gather_tick AND h.effective_tick=d.effective_tick AND h.input_tick=h.effective_tick
        AND h.lifecycle='effective' AND h.freshness='current' AND h.deletion_generation=l.projection_floor
        AND h.algorithm_version=d.deriver AND h.schema_version=1 AND h.extractor_version=2
@@ -42,12 +46,12 @@ export async function publishConceptCheckpoints(
        AND s.scope_keys=d.scope_keys AND (NOT s.evidence_eligible OR NOT EXISTS (
          SELECT FROM scope_member m WHERE m.learner_id=l.id AND m.build_id=h.build_id
            AND m.slot_type=d.slot_type AND m.slot_key=d.slot_key AND m.valid_to_tick IS NULL
-           AND m.scope_id=kernel_scope_id($2,'storage',jsonb_build_object('conceptId',d.scope_keys->>'conceptId'))
+           AND m.scope_id=kernel_scope_id($2,'storage',jsonb_build_object($5::text,d.scope_keys->>($5::text)))
            AND m.eligible AND m.current_id=d.id))
-     RETURNING s.scope_keys->>'conceptId' AS concept`, [tx.learner, slotType, tick, ids]);
+     RETURNING s.scope_keys->>($5::text) AS concept`, [tx.learner, slotType, tick, ids, field]);
   if (scopes.length) await tx.query(
-    `SELECT sync_range_scope_members($1,$2,'storage',jsonb_build_object('conceptId',concept),$3)
-     FROM unnest($4::text[]) concept`, [tx.learner, slotType, tick, [...new Set(scopes.map(s => s.concept))]]);
+    `SELECT sync_range_scope_members($1,$2,'storage',jsonb_build_object($5::text,concept),$3)
+     FROM unnest($4::text[]) concept`, [tx.learner, slotType, tick, [...new Set(scopes.map(s => s.concept))], field]);
 }
 
 type Checkpoint = {
@@ -59,7 +63,7 @@ type Checkpoint = {
 // the ledger. Lookup starts at the indexed scope, not at the learner's derivation history.
 export function readConceptCheckpoints(
   tx: ReadTransaction, slotType: string, deriver: string, concepts: readonly string[], roots: readonly string[],
-  assessments: readonly string[],
+  assessments: readonly string[], field: 'conceptId' | 'partition' = 'conceptId',
 ) {
   return queryRows<Checkpoint>(tx,
     `SELECT d.id,d.slot_key AS "slotKey",c.concept,d.gather_tick::text AS "gatherTick",d.value,d.manifest,
@@ -81,7 +85,7 @@ export function readConceptCheckpoints(
                AND e.event_kind='attempt' AND e.item_id=r.data->>'itemId' AND e.concept_id=c.concept
                AND e.extractor_version=2))) AS roots
      FROM learners l CROSS JOIN unnest($4::text[]) c(concept)
-     JOIN scope_member m ON m.scope_id=kernel_scope_id($2,'storage',jsonb_build_object('conceptId',c.concept))
+     JOIN scope_member m ON m.scope_id=kernel_scope_id($2,'storage',jsonb_build_object($7::text,c.concept))
      JOIN slot_state s USING (learner_id,slot_type,slot_key)
      JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
      JOIN projection_head h ON (h.learner_id,h.build_id,h.slot_type,h.slot_key,h.derivation_id)=
@@ -92,7 +96,7 @@ export function readConceptCheckpoints(
        AND m.valid_to_tick IS NULL AND m.valid_from_tick<=l.clock AND m.eligible AND m.current_id=d.id
        AND m.eligibility_tick<=l.clock AND m.member_changed_tick<=l.clock
        AND m.extractor_version=2 AND s.evidence_eligible AND s.last_error IS NULL AND s.pending='none'
-       AND s.scope_keys=d.scope_keys AND d.scope_keys->>'conceptId'=c.concept
+       AND s.scope_keys=d.scope_keys AND d.scope_keys->>($7::text)=c.concept
        AND d.deriver=$3 AND d.lifecycle='effective' AND d.freshness='current' AND NOT d.is_shadow
        AND d.invalidated_tick IS NULL AND d.selection_ended_tick IS NULL AND d.manifest->>'purpose'='storage'
        AND h.scope_key=kernel_projection_scope('storage',d.scope_keys)
@@ -134,5 +138,5 @@ export function readConceptCheckpoints(
                AND p.output_key=d.id AND p.input_kind='fact' AND p.role='evidence'
                AND p.input_key=coalesce(r.data->>'attemptId',r.data#>>'{attempt,id}')))
        AND NOT EXISTS (SELECT FROM tombstones t WHERE t.learner_id=l.id AND t.kind='fact' AND t.id=d.slot_key)`,
-    [tx.learner, slotType, deriver, concepts, roots, assessments]);
+    [tx.learner, slotType, deriver, concepts, roots, assessments, field]);
 }

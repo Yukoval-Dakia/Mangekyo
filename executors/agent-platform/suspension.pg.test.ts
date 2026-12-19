@@ -3,7 +3,9 @@ import { createAgentCheckpointStore, ensureAgentCheckpoints, learnerId } from '@
 import { independentPgConnection, testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { parseSkillMarkdown } from '@mangekyo/contracts/skill-spec';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
-import { abandonAgent, resumeAgent, runAgent, SkillRegistry, ToolRegistry, type AgentSpec } from './index.ts';
+import {
+  abandonAgent, resumeAgent, runAgent, SkillRegistry, ToolRegistry, type AgentSpec, type ToolSpec,
+} from './index.ts';
 
 const learner = learnerId('01M7WXCJFCDRQA3J4WW4HKBB2W');
 const provider = { baseUrl: 'https://example.test/v1', model: 'gpt-4o' };
@@ -19,6 +21,68 @@ const spec: AgentSpec<null, string> = {
   id: 'test', buildInitialMessages: () => [{ role: 'user', content: 'first' }],
   tools: () => new ToolRegistry({ specs: [ask] }), finalize: state => state.lastText,
 };
+
+it.skipIf(!testDatabaseUrl)('bounds independent reads before ask and commits them once in order', async () => {
+  await withLearnerDatabase(learner, async db => {
+    await ensureAgentCheckpoints(db);
+    const store = () => createAgentCheckpointStore(db, learner, 'bounded');
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const fourth = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const read: ToolSpec = {
+      ...ask, name: 'lookup', access: 'read', independentRead: true,
+      async execute(_, ctx) {
+        started.push(ctx.callId);
+        if (started.length === 4) ready.resolve();
+        await release.promise;
+        if (ctx.callId === '1') await fourth.promise;
+        if (ctx.callId === '4') fourth.resolve();
+        return ctx.callId;
+      },
+    };
+    const write = vi.fn(async () => 'saved');
+    const agent = {
+      ...spec, doomLoop: false as const,
+      tools: () => new ToolRegistry({ specs: [read, ask, { ...ask, name: 'write', execute: write }] }),
+    };
+    const ids = ['1', '2', '3', '4', '5'];
+    const batch = [...ids.map(id => call(id, 'lookup')), call('a', 'ask'), call('w', 'write')];
+    let round = 0;
+    const transport = vi.fn(async () => round++ === 0
+      ? { model: provider.model, toolCalls: batch } : { model: provider.model, content: 'done' });
+    const options = { provider, transport, turnId: 'ordered', checkpointStore: store() };
+    const pending = runAgent(agent, null, options);
+    await ready.promise;
+    expect(started).toEqual(ids.slice(0, 4));
+    release.resolve();
+    const paused = await pending;
+    if (paused.kind !== 'suspended') throw new Error('Expected ask');
+    expect(write).not.toHaveBeenCalled();
+    const done = await resumeAgent(paused.checkpoint, answer, agent, null, { ...options, checkpointStore: store() });
+    if (done.kind !== 'done') throw new Error('Expected completion');
+    const tools = done.result.state.messages.filter(m => m.role === 'tool');
+    expect(tools.map(m => m.content)).toEqual([...ids, answer.content, 'saved']);
+    const telemetry = done.result.state.roundTelemetry?.[0]?.toolCalls;
+    expect(telemetry?.map(t => t.id)).toEqual(batch.map(c => '0:' + c.id));
+    await runAgent(agent, null, options);
+    expect(started).toEqual(ids);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledOnce();
+    const controller = new AbortController();
+    const cancel = { ...read, execute: async () => {
+      controller.abort();
+      return 'stop';
+    } };
+    const toolsForAbort = () => agent.tools().register(cancel);
+    await expect(runAgent({ ...agent, tools: toolsForAbort }, null, {
+      ...options, signal: controller.signal, turnId: 'cancel',
+      transport: async () => ({ model: provider.model, toolCalls: [batch[0]!, batch.at(-1)!] }),
+    })).rejects.toMatchObject({ code: 'aborted' });
+    expect(controller.signal.aborted).toBe(true);
+    expect(write).toHaveBeenCalledOnce();
+  });
+});
 
 it.skipIf(!testDatabaseUrl)('resumes across PG pools once, in order, preserving skills, usage and the suspension cap', async () => {
   await withLearnerDatabase(learner, async db => {

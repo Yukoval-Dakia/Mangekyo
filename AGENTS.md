@@ -15,6 +15,8 @@
 4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
 
 ## 硬约束
+- **Kagami（镜心）唯一数据存储计算管理平台**（ADR-0051）承接全部存量与新增能力。主账本和可重建投影均由内核统一管理。
+  禁止另建表、私写文件、私设业务缓存或新增全档案扫描。存量旁路按 P4–P6 清零。
 - **模块五构件与零泄漏**：`modules/*` 仅写事实类型（`facts/`）、命令（`commands/`）、推导器与槽位（`derivers/` + `slots/`）、只读视图（`views/`）、块（`blocks/`）；严禁建表、直连 DB/SQL、网络、模型 SDK、`process.env` 或新增 `*-host*`/`studio-*`；跨模块仅经 `@mangekyo/kernel`、`@mangekyo/contracts` 与真实 `./facts/*`、`./slots/*`、`./views/*` 导出。五构件无法表达时停下按 `docs/PRD.md §11` 报告。
 - **私有实现（ADR-0039）**：事实、命令、推导器与槽位保持一级装载声明。按主题拆出的私有实现只供同域实际生产消费，不跨包导出。视图不接收写入回调、写入或推导上下文，不处理 HTTP 请求。公开子路径逐项列出。
 - **单一写入、耐久执行与三色自治**：命令是事实唯一写入口；Temporal 是唯一耐久恢复权威；默认用途 `{storage}`；统一三色自治——绿灯（0 级静默 / 1 级授权内直落带 `undo_token`）、黄灯（2 级 `sticky`/园艺非打扰待审提议）、红灯（3 级目标/锁定/覆写原创/外发授权/超预算/永久删除须显式确认）。
@@ -29,7 +31,15 @@
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
-- `pnpm check:structure`：运行时全局禁令、全层反压行（含 `surfaces/web`）、15 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输、`hostDeepInternalImports` 宿主深引边界与 `dangerousHtml` 原始 HTML 注入归零）、视图只读边界、单文件行数上限、独立零容忍 `testLayerInversions`（测试禁止 `kernel -> modules/runtime`、`modules -> runtime`、`shared -> modules`，fixture 辅助文件白名单，见 ADR-0029）与 AST `no-orphan-wiring` 可达性审计均保持硬阻断；包级 `lineBudgets`（唯一基线在 `scripts/ratchet-baselines.json`）按 ADR-0040 处于 `advisory` 软观测模式（仅输出提醒、`--release` 不再收紧）
+- `pnpm check:structure` 对运行时全局禁令、全层反压行（含 `surfaces/web`）、18 项语义棘轮、
+  视图只读边界、单文件行数上限与 AST `no-orphan-wiring` 可达性审计保持硬阻断。
+  棘轮包括 Kagami 三项守卫、`overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、
+  `moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输、
+  `hostDeepInternalImports` 宿主深引边界与 `dangerousHtml` 原始 HTML 注入归零。
+  独立零容忍 `testLayerInversions` 禁止测试 `kernel -> modules/runtime`、`modules -> runtime`、
+  `shared -> modules`，fixture 辅助文件白名单见 ADR-0029。
+  包级 `lineBudgets` 的唯一基线在 `scripts/ratchet-baselines.json`，按 ADR-0040 处于 `advisory` 软观测模式，
+  仅输出提醒，`--release` 不再收紧。
 - `pnpm check:architecture-map`：机检 `docs/ARCHITECTURE.md §5` 九原语地图「唯一权威入口」列的全部仓库路径（展开 `{a,b}` 与通配符后逐个断言存在），缺失即非零退出；紧随 `check:structure` 之后运行。
 - `pnpm check:baseline-direction`：基线变更须由本次新增或修改的 `docs/adr/*.md` 正文覆盖对应桶或子键。发版流程可为该检查设置 `MANGEKYO_RATCHET_RELEASE=1`，仅豁免全部变更叶子均为数值下调的 diff；release 合并后的 main push 以 `MANGEKYO_RATCHET_POST_MERGE=1` 复核，同样只豁免纯数值下调。只收紧语义项可显式运行 `node scripts/check-structure.mjs --update-ratchet --semantic-only`。本地无 base 时跳过方向检查并提示。
 - `pnpm check:test-budget` 按 ADR-0045 执行双水位。13 轮精简后贴近 10% 硬线，Goodhart 反噬导致 12/12 CI 阻塞。

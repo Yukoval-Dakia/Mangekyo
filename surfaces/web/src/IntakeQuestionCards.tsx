@@ -139,6 +139,7 @@ export function IntakeQuestionCards({
   });
   const [bundle, setBundle] = useState<Bundle>(() => makeFallback(initialCards));
   const [selMap, setSelMap] = useState<Record<string, boolean>>({});
+  const [reviewed, setReviewed] = useState<ReadonlySet<string>>(() => new Set());
   const [expMap, setExpMap] = useState<Record<string, boolean>>({});
   const [tagMap, setTagMap] = useState<Record<string, readonly string[]>>({});
   const [tagEditor, setTagEditor] = useState<{ id: string; text: string } | null>(null);
@@ -164,6 +165,16 @@ export function IntakeQuestionCards({
   const redPenErrors = cards.filter(needsReview);
   const uncertainCards = cards.filter(isUncertain);
   const chosen = cards.filter(isSelected);
+  const reviewKey = (card: IntakeQuestionCard) =>
+    JSON.stringify([bundle.materialId, bundle.materialRev ?? materialRev, bundle.intakeRev, card.draftId]);
+  const missingReview = (card: IntakeQuestionCard) => isUncertain(card) && !reviewed.has(reviewKey(card));
+  const reviewFields = (card: IntakeQuestionCard) =>
+    isUncertain(card) && reviewed.has(reviewKey(card)) ? { clarificationConfirmed: true } : {};
+  const pendingReviews = chosen.filter(c => !c.bankIneligible && missingReview(c)).length;
+  const ineligible = chosen.filter(c => c.bankIneligible).length;
+  const blockSelection = Boolean(ineligible || pendingReviews || pending || loading || bundle.materialId !== materialId);
+  const actionDisabled = (kind: 'workbook' | 'bank' | 'classroom') =>
+    action !== null || !chosen.length || (kind !== 'classroom' && blockSelection);
   const cardPages = [...new Set(
     cards.map(c => c.pageNumber).filter((p): p is number => typeof p === 'number' && Number.isSafeInteger(p) && p > 0),
   )].sort((a, b) => a - b);
@@ -222,7 +233,7 @@ export function IntakeQuestionCards({
     });
 
   async function runAction(kind: 'workbook' | 'bank' | 'classroom') {
-    if (action || !chosen.length) return;
+    if (actionDisabled(kind)) return;
     setAction(kind);
     setActionError('');
     try {
@@ -233,7 +244,7 @@ export function IntakeQuestionCards({
             requestId: requestId(), mode: 'workbook', expectedIntakeRev: bundle.intakeRev,
             expectedMaterialRev: bundle.materialRev ?? materialRev,
             title: `${title} · ${chosen.every(needsReview) ? '错题微卷' : '拍卷回练'}`,
-            items: chosen.map(c => c.draftId),
+            items: chosen.map(c => ({ draftId: c.draftId, ...reviewFields(c) })),
           },
         });
         onNavigate?.(r.href || `/papers/${encodeURIComponent(r.paperId)}`);
@@ -242,6 +253,7 @@ export function IntakeQuestionCards({
           const tags = tagsOf(c);
           return {
             draftId: c.draftId, title: cardTitle(c), stem: c.stem, sharedMaterial: c.sharedMaterial, parts: c.parts,
+            ...reviewFields(c),
             ...(c.options.length ? { options: c.options.map(o => ({ label: o.label, text: o.text })) } : {}),
             ...(linkConcepts && tags.length ? { conceptTags: tags } : {}),
           };
@@ -328,7 +340,8 @@ export function IntakeQuestionCards({
                 ? (card.studentAnswer.learnerCorrected || card.historicalGrade ? '历史红笔' : VERDICT_LABELS[card.redPenMark.verdict])
                 : KIND_LABELS[card.kind];
             const canConfirmRef = Boolean(
-              onCorrectAnswer && !pending && card.historicalGrade?.basis !== 'verified-question' &&
+              onCorrectAnswer && !pending && !loading && bundle.materialId === materialId &&
+              card.historicalGrade?.basis !== 'verified-question' &&
               !card.sharedMaterial && !card.parts?.length && CONFIRMABLE_KINDS.has(card.kind),
             );
             return (
@@ -372,6 +385,12 @@ export function IntakeQuestionCards({
                         {card.diagramDescription && <figcaption>{card.diagramDescription}</figcaption>}
                       </figure>
                     )}
+                    {card.corrections?.map(({ before, after, partId, learnerCorrected }, index) => (
+                      <p key={index}>
+                        {partId && `小题 ${partId} · `}{learnerCorrected ? '本人更正' : '纸面手改'}
+                        {' '}{before ?? '—'} → {after ?? '—'}
+                      </p>
+                    ))}
                     {card.parts?.map(part => (
                       <div key={part.partId} className="intake-card-part">
                         <MathText text={`${part.label} ${part.prompt}`} />
@@ -407,12 +426,29 @@ export function IntakeQuestionCards({
                       </div>
                     )}
                     {card.unclearNotice && <Banner tone="amber"><MathText text={card.unclearNotice} /></Banner>}
+                    {card.bankIneligible && <Banner tone="amber">缺少完整设问或选项，暂不能组卷或收进题库。</Banner>}
+                    {uncertain && !card.bankIneligible && (
+                      <label className="intake-card-check">
+                        <input
+                          type="checkbox" name="clarificationConfirmed" checked={!missingReview(card)}
+                          disabled={loading || pending || action !== null}
+                          onChange={event => {
+                            const next = new Set(reviewed);
+                            if (event.currentTarget.checked) next.add(reviewKey(card));
+                            else next.delete(reviewKey(card));
+                            setReviewed(next);
+                            setBankReceipt(null);
+                          }}
+                        />
+                        我已对照原卷核对第 {card.number} 题的题面和模糊位置
+                      </label>
+                    )}
                     {card.historicalGrade?.verdict === 'correct' && card.redPenMark.verdict === 'wrong' && (
                       <p className="intake-hint">
                         原卷批注与核验结果不一致，已按{card.studentAnswer.learnerCorrected ? '更正后答案' : '当前原答'}核对为正确。
                       </p>
                     )}
-                    {canConfirmRef && (
+                    {canConfirmRef && !card.bankIneligible && !missingReview(card) && (
                       <InlineEditForm
                         trigger={card.referenceRev === undefined ? '登记参考答案' : '更正参考答案'}
                         label="已核准的参考答案" submitLabel="核准并重判" initial="" required maxLength={500}
@@ -421,7 +457,7 @@ export function IntakeQuestionCards({
                         onSubmit={async (confirmedAnswer, req) => {
                           await confirmBank([{
                             draftId: card.draftId, title: cardTitle(card), stem: card.stem,
-                            options: card.options, conceptTags: tags, confirmedAnswer,
+                            options: card.options, conceptTags: tags, confirmedAnswer, ...reviewFields(card),
                             ...(card.referenceRev === undefined ? {} : { expectedReferenceRev: card.referenceRev }),
                           }], 'teaching', tags.length > 0, req);
                           setBundle(await api<Bundle>(`${basePath}/question-cards`, { cache: 'no-store' }));
@@ -482,10 +518,13 @@ export function IntakeQuestionCards({
         <FloatingToolbar ariaLabel="逐题核对操作栏" className="intake-floating-actions">
           <span className="intake-selection-count tnum" aria-live="polite">
             已选 {chosen.length}/{cards.length} 题{chosenErrors > 0 && `（${chosenErrors} 错题）`}
+            {ineligible > 0 && ` · 请取消勾选 ${ineligible} 道题面不完整的题`}
+            {pendingReviews > 0 && ` · 组卷或入库前还需核对 ${pendingReviews} 题`}
           </span>
           {toolbarButtons.map(([kind, variant, label]) => (
             <Button key={kind} variant={variant} size="sm" loading={action === kind}
-              disabled={action !== null || !chosen.length} onClick={() => void runAction(kind)}>{label}</Button>
+              disabled={actionDisabled(kind)}
+              onClick={() => void runAction(kind)}>{label}</Button>
           ))}
         </FloatingToolbar>
       </footer>

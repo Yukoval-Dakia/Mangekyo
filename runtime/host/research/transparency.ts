@@ -188,7 +188,7 @@ export async function gatherWeaknessOverview(
 }
 
 const examForecastSlot = 'predict.forecast';
-const examForecastMethod = 'plan/weighted-exam-score@1';
+const examForecastMethod = 'plan/weighted-exam-score@2';
 const examHooks = createPropagationHooks([]);
 
 type ExamEvidence = {
@@ -379,9 +379,6 @@ export function openTransparency(
     readMasterySnapshot(tx, use, check, asOf, retentionUse, pulseHost?.python);
 
   return {
-    masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) =>
-      readMastery(tx, 'storage', check, asOf, 'storage'),
-
     examForecast() {
       const asOf = new Date().toISOString();
       const gather = async (tx: ReadTransaction, check: ExternalSourceCheck) =>

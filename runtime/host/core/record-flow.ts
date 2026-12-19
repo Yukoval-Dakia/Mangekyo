@@ -4,9 +4,15 @@ import {
   readFlowDirectory, type FlowDirectory, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
-import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
+import { independentObservation } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
-import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { materialType } from '@mangekyo/module-capture/views/intake-document';
+import { readWorkbookQuestionAttachments } from '@mangekyo/module-activity/views/workbook-attachments';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import {
+  workbookAttempt, workbookAttemptType, WorkbookSourceMismatch, type WorkbookAttempt, type WorkbookQuestion,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { conceptLinksFromSnap, unavailableQuestionConceptEdges } from '@mangekyo/module-content/views/knowledge-edge';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import {
@@ -30,11 +36,12 @@ import { rec, str } from '@mangekyo/module-learner/views/mastery';
 import { contribution, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { suppressedAttemptItems } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from './context.ts';
 import { checkStudioExternalFact } from './external-source-host.ts';
 import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
 import { permittedMaterialIds } from './learning-materials.ts';
-import { trySync } from './read-support.ts';
+import { purposeAllows, trySync } from './read-support.ts';
 
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>
   [...new Set(ids)].flatMap(id => {
@@ -65,7 +72,7 @@ export type RecordFlowOptions = {
   directory?: FlowDirectory;
   learningAsOfMs?: number;
   includePosttestEvidence?: boolean;
-  workbookEvidence?: boolean | 'mastery' | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
+  workbookEvidence?: boolean | 'mastery' | 'practice' | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
   excludedIds?: ReadonlySet<string>;
@@ -104,11 +111,81 @@ async function authorizedDerivations(
   return derivations;
 }
 
+// 只用本次已授权的快照，缺少固定版本时不以新版代读，也不逐题补查。
+export function snapshotItemReader(snapshots: ReadonlyMap<string, FactSnapshot>, excluded: ReadonlySet<string>) {
+  const open = (id: string) => excluded.has(id) ? undefined : snapshots.get(id);
+  const read: Parameters<typeof readFrozenWorkbookBank>[0] = {
+    async fact(id, options) {
+      const fact = open(id);
+      if (!fact || (options.mode === 'pinned' && fact.ref.rev !== options.rev) ||
+          (options.requirePurpose && !purposeAllows(fact.purpose, options.requirePurpose))) {
+        throw new WorkbookSourceMismatch('当前快照无法核验题源。');
+      }
+      return fact;
+    },
+  };
+  return async (attempt: WorkbookAttempt, question: WorkbookQuestion, questionRev: number) => {
+    const { materialId } = attempt.paper;
+    if (materialId && open(materialId)?.type !== materialType) return false;
+    if (question.sourceQuestionRef) {
+      const source = open(question.sourceQuestionRef.id);
+      if (!source || source.ref.rev < questionRev ||
+          (question.kind === 'bank' && source.accessEpoch !== question.sourceAccessEpoch)) return false;
+    }
+    const attachments = attempt.questionAttachments?.[question.id];
+    if (attachments?.length) {
+      const photos = await readWorkbookQuestionAttachments(async id => open(id) ?? null, attempt, question.id);
+      if (photos.length !== attachments.length) return false;
+    }
+    if (question.kind === 'bank' || question.sharedMaterials?.length) {
+      try {
+        await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
+      } catch (error) {
+        if (error instanceof WorkbookSourceMismatch) return false;
+        throw error;
+      }
+    }
+    return true;
+  };
+}
+
+async function practiceCounts(
+  rows: readonly ConceptEvidenceRow[], snapshots: ReadonlyMap<string, FactSnapshot>, excluded: ReadonlySet<string>,
+  suppressedItems: ReadonlySet<string>,
+) {
+  const counts = new Map<string, { correct: number; total: number; lastAtMs: number }>();
+  const readable = snapshotItemReader(snapshots, excluded);
+  for (const [id, group] of Map.groupBy(rows, row => row.submission.id)) {
+    const attempt = trySync(() => workbookAttempt(snapshots.get(id)?.value));
+    if (!attempt || excluded.has(attempt.paperId)) continue;
+    const questions = new Map(attempt.paper.questions.map(q => [q.id, q]));
+    const seen = new Set<string>();
+    for (const row of group) {
+      if (excluded.has(row.conceptId) || !row.itemId || !independentObservation(row)) continue;
+      if (suppressedItems.has(`${id}:${row.itemId}`)) continue;
+      const question = questions.get(row.itemId);
+      if (!question || row.outcome === 'partial' || question.conceptIds?.some(cid => excluded.has(cid))) continue;
+      const key = `${row.conceptId}:${row.itemId}`;
+      if (seen.has(key) || !await readable(attempt, question, row.questionRev)) continue;
+      seen.add(key);
+      const entry = counts.get(row.conceptId) ?? { correct: 0, total: 0, lastAtMs: -Infinity };
+      entry.total++;
+      if (row.outcome === 'correct') entry.correct++;
+      entry.lastAtMs = Math.max(entry.lastAtMs, Date.parse(row.occurredAt));
+      counts.set(row.conceptId, entry);
+    }
+  }
+  return counts;
+}
+
 async function loadRecordFlow(
   tx: ReadTransaction,
   options: RecordFlowOptions,
   revalidate: typeof revalidateManifest,
-): Promise<{ snap: FlowGraphSnapshot; snapshots: ReadonlyMap<string, FactSnapshot> }> {
+): Promise<{
+  snap: FlowGraphSnapshot & { practice?: Awaited<ReturnType<typeof practiceCounts>> };
+  snapshots: ReadonlyMap<string, FactSnapshot>;
+}> {
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
   const { excludedIds } = options;
@@ -230,13 +307,14 @@ async function loadRecordFlow(
           isFactUnavailable, { purpose: use, ...(excludedIds && { held: excludedIds }) })
     : undefined;
   const cutoff = options.learningAsOfMs ?? Date.now();
-  const reopened = legacy && evidence && !evidence.windowTruncated ? evidence.attempts.filter(row =>
+  const planning = options.workbookEvidence === 'practice';
+  const reopened = (legacy || planning) && evidence && !evidence.windowTruncated ? evidence.attempts.filter(row =>
     eligible(row.submission.type) && !evidence.incompleteConceptIds.has(row.conceptId) && Date.parse(row.occurredAt) <= cutoff &&
     [row.submission, ...row.basisRefs].every(ref => {
       const source = snapshots.get(ref.id);
       return source?.type === ref.type && source.ref.rev === ref.rev;
     })) : [];
-  const index = indexRecordFlowSnapshot(allowed, derivations, reopened);
+  const index = indexRecordFlowSnapshot(allowed, derivations, legacy ? reopened : []);
   if (heldAttempts.length) {
     const withHeld = new Map(snapshots);
     const heldFacts: RawFlowFact[] = [];
@@ -294,13 +372,19 @@ async function loadRecordFlow(
       if (title) suppressedConceptTitles.add(title);
     }
   }
-  const snap = {
+  const flow = {
     ...index,
     workbookEvidence,
     ...(suppressedErrorKeys.size ? { suppressedErrorKeys } : {}),
     ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
     ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
+  const snap = planning ? {
+    ...flow,
+    practice: await practiceCounts(
+      reopened, snapshots, new Set([...(excludedIds ?? []), ...suppressedConceptIds]), suppressedAttemptItems(flow),
+    ),
+  } : flow;
   if (!evidence || !options.workbookEvidence) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries, windowTruncated } = evidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
@@ -320,7 +404,7 @@ export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: R
   loadRecordFlow(tx, options, revalidateManifest);
 
 export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
-  (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds, workbookEvidence: true })).snap;
+  (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds, workbookEvidence: 'practice' })).snap;
 
 export const loadWorkspaceRecordFlowSnapshot = async (
   tx: ReadTransaction, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,

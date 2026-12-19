@@ -7,7 +7,8 @@ import {
   buildReadingPreflight, type LearnerPrereqMastery, type ReadingPreflightSheet, type ReadingSectionInput,
 } from './reading-preflight.ts';
 import { reconcileChapterSources, type ChapterSourceMaterial, type SourceReconciliationResult } from './source-reconciler.ts';
-import { compact } from './parse.ts';
+import { cosineSimilarity } from '@mangekyo/kernel';
+import { charBigramJaccard, compact } from './parse.ts';
 
 export const PACKET_TRIAGE_VERSION = 'packet_triage@1' as const;
 export const SOURCE_ERRATA_AUDIT_VERSION = 'source_errata_audit@1' as const;
@@ -188,11 +189,65 @@ function buildTriageResult(
   };
 }
 
+// Keep quantities, signs, powers and word boundaries. NFKC on the whole stem would fold x² into x2.
+function packetStem(item: PacketQuestionItem) {
+  const text = item.stem.normalize('NFC').trim().replace(/[！-～]/gu, c => c.normalize('NFKC'));
+  const label = item.numberLabel?.trim();
+  const labelled = label && text.startsWith(label) && /\d/u.test(label) && !/[\d.+-]$/u.test(label);
+  // A leading quantity followed by 、 and another number belongs to the problem.
+  const body = labelled ? text.slice(label.length)
+    : text.replace(/^\d{1,4}(?:、(?=\s*\p{L})|\.(?=\p{L}|\s)|\)\s+)/u, '');
+  return body.trim().replace(/[\u00ad\u200b]/gu, '').replace(/\s+/gu, ' ')
+    .replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu, '')
+    .replace(/ *([=+*/<>−-]) */gu, '$1').replace(/[。?]$/u, '');
+}
+
+function packetClusters(input: PacketTriageInput, audit: SourceErrataAuditResult) {
+  type Group = { first: PacketQuestionItem; stem: string; size: number };
+  const groups = new Map<string, Group[]>();
+  const matches = new Map<PacketQuestionItem, { group: Group; score: number }>();
+  for (const item of input.items) {
+    if (own(audit.byItemId, item.id)?.length) continue;
+    const stem = packetStem(item);
+    if (!stem) continue;
+    // Block by content before comparing shingles. Only allow a repeated glyph inside running text.
+    const signature = stem.replace(/(?<=\p{L})(\p{L})\1(?=\p{L})/gu, '$1');
+    const key = JSON.stringify([signature, item.referenceAnswer?.trim() || null]);
+    let best: { group: Group; score: number } | undefined;
+    for (const group of groups.get(key) ?? []) {
+      if (group.stem === stem) {
+        best = { group, score: 1 };
+        break;
+      }
+      const [short, long] = stem.length < group.stem.length ? [stem, group.stem] : [group.stem, stem];
+      if (long.length !== short.length + 1) continue;
+      let gap = 0;
+      while (short[gap] === long[gap]) gap++;
+      if (short.slice(gap) !== long.slice(gap + 1)) continue;
+      const score = charBigramJaccard(stem, group.stem, s => s);
+      if (!(score >= (input.shingleThreshold ?? 0.85)) || score <= (best?.score ?? 0)) continue;
+      const other = group.first.embedding;
+      if (item.embedding && other && !(cosineSimilarity(item.embedding, other) >= (input.embeddingThreshold ?? 0.95))) {
+        continue;
+      }
+      best = { group, score };
+    }
+    if (!best) {
+      const group = { first: item, stem, size: 0 };
+      pushMapValue(groups, key, group);
+      best = { group, score: 1 };
+    }
+    best.group.size++;
+    matches.set(item, best);
+  }
+  return matches;
+}
+
 export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
   const examSpec = resolvePacketExamSpec(input);
   const errataAudit = auditSourceErrata(input.items, { examSpec, verifierResults: input.verifierResults });
   const [mustDo, selective, errataMines]: [TriagedPacketItem[], TriagedPacketItem[], TriagedPacketItem[]] = [[], [], []];
-  const firstByStem = new Map<string, PacketQuestionItem>();
+  const clusters = packetClusters(input, errataAudit);
   for (const item of input.items) {
     const flags = own(errataAudit.byItemId, item.id) ?? [];
     const cleanStem = item.stem.replace(/\s+/gu, ' ').trim();
@@ -206,9 +261,8 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
       errataMines.push({ ...base, bucket: 'out_of_spec_mine', strikeReason: flags.map(f => `${f.label}：${f.message}`).join('；') });
       continue;
     }
-    const stem = item.stem.trim();
-    const prior = stem ? firstByStem.get(stem) : undefined;
-    if (stem && !prior) firstByStem.set(stem, item);
+    const match = clusters.get(item);
+    const prior = match?.group.first === item ? undefined : match?.group.first;
     const retention = minObservedRetention(item.kcIds ?? [], input.kcMastery ?? {});
     const uncertain = item.kcIds?.some(id => {
       const row = input.kcMastery?.[id];
@@ -218,9 +272,12 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
       item.faultPatternMatched ? '已关联个人错因' : null,
       uncertain ? '考点掌握区间较宽，需复测' :
         retention === null ? '考点保持率未知' : `关联考点最低保持率 ${Math.round(retention * 100)}%`,
-      prior ? `题干文字与 ${prior.numberLabel ?? prior.id} 相同，请核对原件` : null,
+      prior ? `题干文字与 ${prior.numberLabel ?? prior.id} 高度相似，请核对原件` : null,
     ].filter(Boolean).join(' · ');
-    const entry = { ...base, keepReason, duplicateOfId: prior?.id ?? null, similarity: prior ? 1 : null };
+    const entry = {
+      ...base, keepReason, duplicateOfId: prior?.id ?? null,
+      clusterSize: match?.group.size ?? 1, similarity: prior ? match!.score : null,
+    };
     if (!prior && (item.faultPatternMatched || (retention !== null && retention < 0.75))) mustDo.push({ ...entry, bucket: 'must_do' });
     else selective.push({ ...entry, bucket: 'selective' });
   }

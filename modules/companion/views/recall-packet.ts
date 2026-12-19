@@ -1,4 +1,5 @@
 import type { Json } from '@mangekyo/kernel';
+import { MAX_POINT_REFS } from './memory-keypoints.ts';
 import { dedupeWitnesses } from './recall-budget.ts';
 
 export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management' | 'conversation' | 'reflection';
@@ -53,6 +54,22 @@ export function recallPacket<W extends RecallWitness>(
   page?: RegionPage, extraOmissions?: readonly { cause: string; count: number }[], automatic = false,
   inventoryNotice?: InventoryNotice, toolRead = false,
 ) {
+  // The receipt retains all opened witnesses. Send only the semantic group and bounded references.
+  const visible = new Map(results);
+  visible.set('keypoints', (results.get('keypoints') ?? []).flatMap(item => {
+    const group = item.value as Record<string, Json> | null;
+    if (!Array.isArray(group?.keypoints) || !group.keypoints.length) return [];
+    const keypoints = group.keypoints.map(point => {
+      if (point && typeof point === 'object' && 'sourceRefs' in point && Array.isArray(point.sourceRefs)) {
+        return { ...point, sourceRefs: point.sourceRefs.slice(0, MAX_POINT_REFS) };
+      }
+      return point;
+    });
+    const value: Record<string, Json> = { keypoints };
+    if (group.graph) value.graph = group.graph;
+    if (group.stats) value.stats = group.stats;
+    return [{ ...item, value }];
+  }));
   const metadata = (extraOmissions ?? []).map(({ cause, count }): Omission => ({ region: 'keypoints', reason: 'unknown', cause, count }));
   const packMax = maxBytes - (automatic && metadata.length ? Buffer.byteLength(JSON.stringify(metadata)) : 0);
   const bundle: ContextBundle = { intent, ...inventoryNotice, data: {}, omitted: [] };
@@ -61,7 +78,7 @@ export function recallPacket<W extends RecallWitness>(
   const digests = new Map<MemoryRegion, string>();
   const regionPage = (region: MemoryRegion, start: number): RegionPage => {
     if (!digests.has(region)) {
-      const witnesses = (results.get(region) ?? []).map(item =>
+      const witnesses = (visible.get(region) ?? []).map(item =>
         toolRead ? [item.sent, item.basis ?? [], item.value] : [item.sent, item.basis ?? []]);
       digests.set(region, digest(JSON.stringify(witnesses)));
     }
@@ -71,15 +88,15 @@ export function recallPacket<W extends RecallWitness>(
     bundle.omitted.push({ region: page.region, reason: 'basis_stale' });
   } else {
     for (const region of regions) {
-      const candidates = results.get(region) ?? [];
+      const candidates = visible.get(region) ?? [];
       const start = page?.start ?? 0;
       bundle.omitted.push(start >= candidates.length
-        ? { region, reason: 'unknown' }
+        ? { region, reason: 'unknown', ...(region === 'keypoints' && { cause: 'no_eligible_keypoints' }) }
         : { region, reason: 'budget', expand: regionPage(region, start) });
     }
     for (const region of regions) {
       if (automatic && region !== 'keypoints') continue;
-      const candidates = results.get(region) ?? [];
+      const candidates = visible.get(region) ?? [];
       const items: Json[] = [];
       for (let i = page?.start ?? 0; i < candidates.length; i += 1) {
         const entry = candidates[i]!;

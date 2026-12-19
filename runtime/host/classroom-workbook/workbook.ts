@@ -388,6 +388,7 @@ const sameSavedWorkbookAttempt = (
   saved: wb.WorkbookAttempt, answers: Record<string, wb.WorkbookAnswer>, data: wb.WorkbookAttemptRequest,
   sameRecordedSubmit: (saved: wb.WorkbookAttempt) => boolean,
 ) => wb.sameWorkbookJson(saved.answers, answers) &&
+  wb.sameWorkbookJson(saved.focusIds ?? null, data.focusIds ?? null) &&
   wb.sameWorkbookJson(saved.assessmentDestination ?? null, data.assessmentDestination ?? null) &&
   wb.sameWorkbookJson(saved.assessmentConsent ?? null, data.assessmentConsent ?? null) &&
   wb.sameWorkbookJson(saved.questionAttachments ?? null, data.questionAttachments ?? null) &&
@@ -441,7 +442,8 @@ const formalAssessment = async (tx: k.ReadTransaction, paper: wb.WorkbookPaper, 
 
 async function visiblePaperHints(tx: k.ReadTransaction, paperId: k.FactId, base: WorkbookDetailWithAssessment) {
   const submitted = new Set(base.attempts.flatMap(attempt =>
-    attempt.paperRev === base.revision && attempt.submittedAt ? attempt.questions.map(q => q.id) : [],
+    attempt.paperRev === base.revision && attempt.submittedAt
+      ? attempt.questions.filter(q => !attempt.focusIds || attempt.focusIds.includes(q.id)).map(q => q.id) : [],
   ));
   const { l0Sources, hintLadders, masterFirst30s } = await loadPaperHintsAndTakeaways(tx, paperId, base.questions, submitted);
   return {
@@ -464,6 +466,7 @@ function reviewHistory(attempts: readonly ReviewAttempt[]) {
     paperTitles.set(paperId, paper.title);
     const submission = busWitnessOf(row.fact, 'pinned');
     for (const { questionId: itemId } of feedback) {
+      if (row.attempt.focusIds && !row.attempt.focusIds.includes(itemId)) continue;
       const key = `${paperId}/${itemId}`;
       if (!latestByKey.has(key)) latestByKey.set(key, row);
       defaultHistory.push({ submission, itemId });
@@ -587,11 +590,13 @@ let sharedPacingHost: PythonDeriverHost | undefined;
 
 export function openWorkbook(
   db: k.Db, activity: LoadedModule,
-  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, context = {}, preSubmit, pythonHost,
+  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, onRubricGraded,
+    context = {}, preSubmit, pythonHost,
     verificationConfigured = false }: {
     capture?: LoadedModule; context?: WorkbookContextAuthority; preSubmit?: WorkbookPreSubmitAuthority;
     pythonHost?: PythonDeriverHost; assessment?: ReturnType<typeof openWorkbookAssessment>; verificationConfigured?: boolean;
     onResearchFactsChanged?: k.CommandHooks['onFactsChanged'];
+    onRubricGraded?: (attemptId: string) => void;
   } = {},
 ) {
   const host = hc.studioHost(db);
@@ -764,7 +769,7 @@ export function openWorkbook(
       const bundles = new Map<string, AuthorizedExamTimeValueBundle>();
       const readAssess = readAssessmentFor(tx);
       for (const attempt of detail.attempts) {
-        if (attempt.paperRev === undefined) continue;
+        if (attempt.paperRev === undefined || attempt.focusIds) continue;
         const bundle = await openWorkbookExamTimeValueBundle(tx, paperId, k.factId(attempt.id), readAssess);
         if (bundle) bundles.set(attempt.id, bundle);
       }
@@ -775,7 +780,7 @@ export function openWorkbook(
     for (const [attemptId, bundle] of gathered.bundles) resolved.set(attemptId, await deriveExamTimeValue(bundle));
     return {
       ...gathered.detail,
-      attempts: gathered.detail.attempts.map(attempt => attempt.paperRev === undefined ? attempt : {
+      attempts: gathered.detail.attempts.map(attempt => attempt.paperRev === undefined || attempt.focusIds ? attempt : {
         ...attempt,
         examTimeValue: resolved.get(attempt.id) ?? unknownExamTimeValue(
           { id: paperId, rev: attempt.paperRev as k.Revision }, { id: k.factId(attempt.id), rev: attempt.rev as k.Revision },
@@ -926,6 +931,7 @@ export function openWorkbook(
         }, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
       }, hooks));
     });
+    onRubricGraded?.(attemptId);
   }
 
   async function executeLegacyRubricWork(ref: k.WorkRef, terminal = false) {
@@ -1232,7 +1238,7 @@ export function openWorkbook(
           assertWorkbookSubmitRevision(data, snapshot.revision);
           const paper = existing?.paper ?? snapshot.paper;
           const answers = hc.parseRequest(() => {
-            wb.checkWorkbookPacingItems(paper, data.pacing);
+            wb.checkWorkbookPacingItems(paper, data.pacing, data.focusIds);
             const { answers } = wb.gradeWorkbook(paper, data.answers, data.questionAttachments);
             const release = paper.assessmentRelease;
             if (release) frozenSubmission(release, { id: attemptId, rev: 1 as k.Revision }, answers, data.questionAttachments);

@@ -4,10 +4,10 @@ import {
 } from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, questionPrompt,
-  questionSolutionFields, refreshPurposeOnlyTeachingSources, type QuestionAsset,
+  refreshPurposeOnlyTeachingSources, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification } from '@mangekyo/module-content/views/question-release';
-import { parseQuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
+import { parseQuestionMetaDraft, questionMaturity } from '@mangekyo/module-content/views/question-state';
 import { isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, catchUnavailable, isFactUnavailableOrDenied, openFactOrNull, parseUniqueList, textValue, tryOr, unknownFieldsParser } from './validation.ts';
 import { object } from './study-values.ts';
@@ -96,7 +96,14 @@ export async function inspectStoredBankQuestion(read: Pick<ReadContext, 'fact'>,
   const status: 'restricted' | 'draft' | 'needs_verification' = state.restrictions.some(e => e.scope === 'all' || e.scope === use) ? 'restricted'
     : asset.response_schema && asset.assessment_contract ? 'needs_verification' : 'draft';
   return {
-    public: { id: fact.ref.id, rev: fact.ref.rev, title: asset.title, prompt: questionPrompt(asset), status, verificationStatus: 'pending' as const },
+    public: {
+      id: fact.ref.id, rev: fact.ref.rev, title: asset.title, prompt: questionPrompt(asset),
+      ...(asset.intakeStructure?.choices && {
+        choices: asset.intakeStructure.choices, multiple: asset.intakeStructure.multiple,
+      }),
+      status, verificationStatus: 'pending' as const,
+      maturity: questionMaturity(asset, status === 'restricted' ? status : undefined),
+    },
     version,
   };
 }
@@ -125,39 +132,33 @@ export async function inspectBankQuestion(
       if (!(error instanceof FactNotFoundError) && !(error instanceof Error && error.message === '这版题目需要当前有效的独立验收。')) throw error;
     }
   }
-  let practiceReady = status === 'release_ready';
+  let decision: Parameters<typeof questionMaturity>[1] = status === 'release_ready' ? 'validated_contract'
+    : status === 'restricted' ? 'restricted' : reviewed ? 'rejected' : undefined;
   let unverifiedBankContract: ReturnType<typeof freezeQuestionAssessment> | undefined;
-  if (!practiceReady && options?.allowUnverifiedPractice && !reviewed && status !== 'restricted' && stored.public.prompt.trim()) {
+  if (options?.allowUnverifiedPractice && !reviewed && status !== 'restricted' && stored.public.prompt.trim()) {
     const { state } = await readQuestionState(read, fact.ref.id);
     if (!state.arithmeticPractice) {
-      if (requiresBankPractice(asset)) {
+      const contractRequired = requiresBankPractice(asset);
+      if (asset.response_schema && asset.assessment_contract) {
         unverifiedBankContract = tryOr(() => {
           const contract = freezeQuestionAssessment(asset, fact.ref);
           validateBankItem(contract.items[0]!, contract.releaseRef);
           return contract;
         });
-        practiceReady = unverifiedBankContract !== undefined;
-      } else if (asset.response_schema && asset.assessment_contract) {
-        const ref = { id: fact.ref.id, rev: fact.ref.rev };
-        unverifiedBankContract = tryOr(() => {
-          const contract = freezeQuestionAssessment(asset, ref);
-          validateBankItem(contract.items[0]!, contract.releaseRef);
-          return contract;
-        });
-        const sol = questionSolutionFields(asset);
-        practiceReady = unverifiedBankContract !== undefined || Boolean(
-          sol.answer || sol.rubric || asset.assessment_contract.some(c => c.parameters && typeof c.parameters === 'object'),
-        );
-      } else {
-        const sol = questionSolutionFields(asset);
-        practiceReady = Boolean(sol.answer || sol.rubric);
       }
+      if (unverifiedBankContract) decision = 'validated_contract';
+      else if (!contractRequired) decision = 'check_reference';
     }
   }
+  const maturity = questionMaturity(asset, decision);
+  const practiceReady = maturity === 'practice_ready';
   const verificationStatus: 'verified' | 'unverified_ai' | 'pending' | 'rejected' =
     status === 'release_ready' ? 'verified' : reviewed ? 'rejected' : practiceReady ? 'unverified_ai' : 'pending';
   return {
-    public: { ...stored.public, status, ...(practiceReady ? { practiceReady: true } : {}), verificationStatus },
+    public: {
+      ...stored.public, status, maturity,
+      ...(practiceReady ? { practiceReady: true } : {}), verificationStatus,
+    },
     version: stored.version,
     reviewed,
     unverifiedBankContract,

@@ -34,6 +34,7 @@ type SilentEffect = Readonly<{
   state: string; endedTick: Tick | null; input: unknown; result: unknown;
 }>;
 type SilentCandidate = Readonly<{
+  kind: string;
   id: string; dedupKey: string; at: number; tick: Tick; purpose: string;
   basis: readonly SilentBasisRef[]; copy: readonly [string, string];
 }>;
@@ -66,7 +67,7 @@ export function silentActionCandidates(effect: SilentEffect): readonly SilentCan
   const candidate = (kind: string, key: unknown, basis: unknown, purpose: string, copy: SilentCandidate['copy']) => {
     if (typeof key !== 'string' || !key || !Array.isArray(basis) || !basis.length || !basis.every(isBasisRef)) return [];
     return [{
-      id: JSON.stringify([label, ownerId, stepKey, kind, key]), dedupKey: JSON.stringify([kind, key]),
+      kind, id: JSON.stringify([label, ownerId, stepKey, kind, key]), dedupKey: JSON.stringify([kind, key]),
       at, tick: endedTick, purpose, basis, copy,
     }];
   };

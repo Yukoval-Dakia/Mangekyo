@@ -12,7 +12,9 @@ Irreducible 4-scalar per-KC state (mu, var, s_long, s_short) + global learner in
     env_policy, 9-pt Gauss-Hermite exact MI / est_min ranked_probes, zero-magic-number stopping_signal,
     and restored high-confidence-error / concept-graph-cycle anomalies.
 """
+import json
 from collections import defaultdict
+from hashlib import sha256
 from math import exp, fsum, isfinite, log, sqrt
 
 from cognition_primitives import (
@@ -528,7 +530,57 @@ def _compute_ranked_probes(slice_data, state, observed_summary, kli_by_kc, kli_p
     return ranked_probes, ranked_candidates
 
 
-def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None, method_version="cognition@6.1"):
+# Only causal sufficient statistics cross the replay boundary. Rebuild the graph,
+# current-time predictions, evidence ordering and assisted track from the authorized slice.
+_REPLAY_FIELDS = (
+    "mu", "var", "s_long", "s_short", "prev_mu", "t_eff", "last_indep_days", "kc_ewma_fast",
+    "s_long_day_start", "interval_days", "max_interval_days", "kc_n", "same_day_passes",
+    "lapse_streak", "hc_clear_streak", "direct_observed", "active_hc_error_kcs",
+    "slip_rebutted_kcs", "unrebutted_miss_kcs", "verify_intent_kcs", "fire_prior_credit", "fire_basis_refs",
+)
+
+
+def _digest(value):
+    wire = json.dumps(value, sort_keys=True, default=sorted, allow_nan=False, separators=(",", ":"))
+    return sha256(wire.encode()).hexdigest()
+
+
+def _resume(base, context, timeline, fresh):
+    # Compare actual causal order (including ties, criterion weights and rebuttals),
+    # not just the newest timestamp. Any changed prefix forces a clean replay.
+    if base:
+        try:
+            data = json.loads(base)
+            n = data["length"]
+            if (type(n) is int and 0 < n <= len(timeline) and data["context"] == context
+                    and data["prefix"] == _digest(timeline[:n]) and data["seal"] == _digest(data["stats"])):
+                state = fresh()
+                stats = data["stats"]
+                state.stu_mu, state.stu_var = stats["student"]
+                for key in _REPLAY_FIELDS:
+                    getattr(state, key).update(stats[key])
+                for kc, counts in stats["errors"].items():
+                    state.error_stage_counts[kc].update(counts)
+                for kc, refs in state.fire_basis_refs.items():
+                    state.fire_basis_seen[kc].update((ref["id"], ref["rev"]) for ref in refs)
+                return state, n
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            pass
+    return fresh(), 0
+
+
+def _snapshot(state, context, timeline):
+    stats = {key: getattr(state, key) for key in _REPLAY_FIELDS}
+    stats["student"] = [state.stu_mu, state.stu_var]
+    stats["errors"] = state.error_stage_counts
+    return json.dumps({
+        "context": context, "length": len(timeline), "prefix": _digest(timeline),
+        "stats": stats, "seal": _digest(stats),
+    }, default=sorted, allow_nan=False, separators=(",", ":"))
+
+
+def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None,
+           method_version="cognition@6.1", *, replay=None):
     """Derive learner/cognition@6.1 (and @6) tristate beliefs_v2 and V1-compatible state_vector."""
     ts_cache = {}
     now_days = _ts_to_days(slice_data["as_of_at"], ts_cache)
@@ -592,7 +644,8 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     }
     encompassing = _build_encompassing_closure(slice_data, cyclic_nodes)
     reverse_encompassing = _build_reverse_encompassing_closure(encompassing)
-    state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing, r_mrr_by_kli)
+    def fresh():
+        return CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing, r_mrr_by_kli)
 
     obs_by_kc = defaultdict(list)
     timeline = [
@@ -603,15 +656,30 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         for at_days, ev_ref, kind, concepts in extracted.get("rebuttal_events", ())
     ]
     timeline.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
-    for _, _, _, entry_kind, payload in timeline:
+    if replay is None:
+        state, start = fresh(), 0
+    else:
+        context = _digest([
+            "causal-state-v1", method_version, loaded_prior, kli_profiles, r_mrr_by_kli,
+            slice_data.get("schema_version"), slice_data.get("authorization"), slice_data.get("concept_graph"),
+        ])
+        state, start = _resume(replay["base"], context, timeline, fresh)
+    for index, (_, _, _, entry_kind, payload) in enumerate(timeline):
         if entry_kind == "obs":
-            state.update_independent(payload, spaced_recall=method_version == "cognition@6.1")
             for kc, _ in payload["kc_links"]:
                 obs_by_kc[kc].append(payload)
-        else:
+            if index >= start:
+                state.update_independent(payload, spaced_recall=method_version == "cognition@6.1")
+        elif index >= start:
             reb_kind, reb_kcs = payload
             if reb_kcs:
                 state.apply_rebuttal_signal(reb_kind, reb_kcs)
+
+    if replay is not None:
+        replay["reused"] = start
+        replay["replayed"] = len(timeline) - start
+        if replay["publish"] and timeline:
+            replay["state"] = _snapshot(state, context, timeline)
 
     observed_kcs = set(state.direct_observed)
     observed_summary = {}

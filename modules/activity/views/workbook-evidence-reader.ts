@@ -150,6 +150,9 @@ export async function readWorkbookEvidence<Tx extends ActivityEvidenceReadScope>
   const controlled = submission.type === posttestSubmissionType;
   if (!controlled && submission.type !== workbookAttemptType) throw new WorkbookEvidenceError('ineligible', '需要正式交卷记录。');
   const attempt = workbookAttempt(submission.value);
+  if (!controlled && attempt.focusIds && !attempt.focusIds.includes(target.itemId)) {
+    throw new WorkbookEvidenceError('ineligible', '这次局部练习未包含该题位。');
+  }
   const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
   if (!birth || controlled !== opened.sealed) {
     throw new WorkbookEvidenceError('ineligible', '交卷和冻结卷面的题项或判分条件不一致。');

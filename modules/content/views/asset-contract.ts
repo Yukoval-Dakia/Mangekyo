@@ -11,6 +11,7 @@ import {
   opt, optionalKey, pageId, record, revision, text, tick,
 } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
+import { intakeDiagramSourceType, intakeStructure } from './question-public-capture.ts';
 
 export { jsonDeepEqual as sameJsonValue } from './parse.ts';
 export * from './asset-display.ts';
@@ -104,6 +105,9 @@ export type ContentUnit = { readonly title: string; readonly basis?: readonly As
   | {
       readonly kind: 'question';
       readonly promptBlockId: string;
+      readonly intakeConfirmed?: true;
+      readonly intakeStructure?: ReturnType<typeof intakeStructure>;
+      readonly manualClarificationVerified?: true;
       readonly response_schema?: readonly JsonObject[];
       readonly assessment_contract?: readonly JsonObject[];
     }
@@ -251,7 +255,7 @@ export const mergeTextbookBasis = (previous: readonly TextbookBasis[] | undefine
 export function requireTextbookBodyBasis(body: BlockBody, basis: readonly AssetBasis[]) {
   const source = assetBodyReference(body);
   if (source && !basis.some(w => w.id === source.fact.id && w.rev === source.fact.rev && w.type === source.type))
-    throw new Error('请先打开教材块引用的来源版本。');
+    throw new AssetBasisError('请先打开教材块引用的来源版本。');
 }
 
 function withFields<T>(value: Record<string, unknown>, keys: readonly string[], build: () => T): T {
@@ -436,7 +440,14 @@ export function parseAsset(input: unknown): Asset {
   const kind = choice(value.kind, assetKinds, '内容资产类别');
   const common = ['kind', 'title', 'blocks', 'basis'];
   if (kind === 'question') {
-    fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract');
+    fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract',
+      'intakeConfirmed', 'manualClarificationVerified', 'intakeStructure');
+    if (value.intakeStructure !== undefined && !value.intakeConfirmed) throw new Error('题卡未经确认。');
+    if ((value.intakeConfirmed !== undefined && value.intakeConfirmed !== true) ||
+        (value.manualClarificationVerified !== undefined &&
+          (value.intakeConfirmed !== true || value.manualClarificationVerified !== true))) {
+      throw new Error('题卡核对记录无效。');
+    }
     const blocks = parseAssetBlocks(value.blocks, parseQuestionBlockBody);
     const promptBlockId = key(value.promptBlockId);
     if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text'))
@@ -451,6 +462,9 @@ export function parseAsset(input: unknown): Asset {
       ...parseUnit(value),
       blocks,
       promptBlockId,
+      ...(value.intakeConfirmed ? { intakeConfirmed: true } : {}),
+      ...compact({ intakeStructure: opt(value.intakeStructure, intakeStructure) }),
+      ...(value.manualClarificationVerified ? { manualClarificationVerified: true } : {}),
       ...compact({ response_schema: opt(value.response_schema, contract), assessment_contract: opt(value.assessment_contract, contract) }),
     };
     if (blocks.some(block => block.body.kind === 'mkx')) publicQuestionBlocks(asset);
@@ -690,6 +704,11 @@ export async function checkQuestionTeachingSources(
     )
       throw unavailable();
     if (previous) continue;
+    // 原件内容更正只推进修订号，固定旧版的权限仍有效，须另核对当前题卡版本。
+    if (fact.type === intakeDiagramSourceType && source.mode === 'pinned') {
+      const current = await read.fact(source.id, { mode: 'following', requirePurpose: 'teaching' });
+      if (current.ref.rev !== source.rev) throw unavailable();
+    }
     checked.set(k, fact);
     pending.push(...questionSources(fact, unavailable));
   }
@@ -706,6 +725,7 @@ export const refreshPurposeOnlyTeachingSources = (
       const prior = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
       if (
         current.type !== source.type ||
+        (source.type === intakeDiagramSourceType && !await verifyPurposeWidening(read, prior, source.epoch, current)) ||
         current.ref.rev <= source.rev ||
         BigInt(current.accessEpoch) <= BigInt(source.epoch) ||
         !jsonDeepEqual(current.value, prior.value) ||

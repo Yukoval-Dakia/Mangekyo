@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
@@ -39,7 +39,7 @@ studioPgTest(
     const vecTeaching32 = unitVector(32, 1);
 
     // 1. Seed 5 authorized teaching facts BEFORE 200 newer save_only facts + tombstoned fact
-    const allowedPrefIds = [id('allow-pref-1'), id('allow-pref-2'), id('allow-pref-3')];
+    const allowedPrefIds = [1, 2, 3].map(n => id('allow-pref-' + n));
     const allowedGoalId = id('allow-goal-1');
     const allowedDirectiveId = id('allow-dir-1');
     const tombstonedPrefId = id('tombstoned-pref');
@@ -120,27 +120,19 @@ studioPgTest(
           paperDoc(qWrongRevV2, 'item-pres'),
         ], teaching);
         const displayed = (key: string, paperId: FactId, item: string, purpose: string[]) =>
-          seed(
-            id(key),
-            'activity.workbookPresentation',
-            {
-              kind: 'question',
-              phase: 'displayed',
-              paper: { id: paperId, rev: 1 },
-              items: [item],
-            },
-            purpose,
-          );
+          seed(id(key), 'activity.workbookPresentation', {
+            kind: 'question', phase: 'displayed', paper: { id: paperId, rev: 1 }, items: [item],
+          }, purpose);
         await displayed('pres-allowed', retPaperId, 'item-pres', teaching);
 
         // Exposure needs teaching permission on both the paper and its presentation.
-        const saveRetPaperId = id('retention-paper-save');
-        await seed(saveRetPaperId, 'activity.retentionPaper', paperDoc(qSavePresPaper, 'item-s'), ['storage']);
-        await displayed('pres-to-save-paper', saveRetPaperId, 'item-s', teaching);
-
-        const teachRetPaper2Id = id('retention-paper-teach2');
-        await seed(teachRetPaper2Id, 'activity.retentionPaper', paperDoc(qSavePresFact, 'item-t2'), teaching);
-        await displayed('pres-save-only', teachRetPaper2Id, 'item-t2', ['storage']);
+        for (const [paper, presentation, question, item, paperUse, displayUse] of [
+          ['retention-paper-save', 'pres-to-save-paper', qSavePresPaper, 'item-s', ['storage'], teaching],
+          ['retention-paper-teach2', 'pres-save-only', qSavePresFact, 'item-t2', teaching, ['storage']],
+        ] as const) {
+          await seed(id(paper), 'activity.retentionPaper', paperDoc(question, item), [...paperUse]);
+          await displayed(presentation, id(paper), item, [...displayUse]);
+        }
 
         // Tombstoned teaching paper -> must NOT leak
         const tombPaperId = id('paper-tombstoned');
@@ -151,37 +143,21 @@ studioPgTest(
       // Seed link-before-create + dialectic facts
       await tx.withLearnerWrite(async tick => {
         const seed = seedStudioFact.bind(null, tx, tick);
+        const privateOnly = ['storage'];
+        const strategy = (strategyId: string, step: string, vector: number[]) => ({
+          strategyId, status: 'verified', strategy_steps: [step], embedding: { model: 'stem-512', vector },
+        });
         await seed(allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, teaching);
-        await seed(saveOnlyNoteId, 'activity.organizerNote', { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' }, ['storage']);
-        await seed(
-          restrictedExternalId,
-          'capture.source',
-          { kind: 'external', title: 'SECRET_EXTERNAL_SOURCE_TITLE', text: 'SECRET_EXTERNAL_SOURCE_BODY' },
-          teaching,
-        );
-        await seed(
-          teachingPlaybookId,
-          'learner.playbook',
-          {
-            strategyId: 'chain-rule-authorized',
-            status: 'verified',
-            strategy_steps: ['逐层标出外层与内层函数求导'],
-            reflection: { rationale: '防止漏乘内层导数', evidence_refs: [{ id: allowedNoteId, rev: 1 }] },
-            embedding: { model: 'stem-512', vector: vecTeaching512 },
-          },
-          teaching,
-        );
-        await seed(
-          saveOnlyPlaybookId,
-          'learner.playbook',
-          {
-            strategyId: 'secret-save-only-pb',
-            status: 'verified',
-            strategy_steps: ['SECRET_SAVE_ONLY_PLAYBOOK_STEP'],
-            embedding: { model: 'stem-512', vector: vecSaveOnly512 },
-          },
-          ['storage'],
-        );
+        await seed(saveOnlyNoteId, 'activity.organizerNote', { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' }, privateOnly);
+        await seed(restrictedExternalId, 'capture.source', {
+          kind: 'external', title: 'SECRET_EXTERNAL_SOURCE_TITLE', text: 'SECRET_EXTERNAL_SOURCE_BODY',
+        }, teaching);
+        await seed(teachingPlaybookId, 'learner.playbook', {
+          ...strategy('chain-rule-authorized', '逐层标出外层与内层函数求导', vecTeaching512),
+          reflection: { rationale: '防止漏乘内层导数', evidence_refs: [{ id: allowedNoteId, rev: 1 }] },
+        }, teaching);
+        await seed(saveOnlyPlaybookId, 'learner.playbook',
+          strategy('secret-save-only-pb', 'SECRET_SAVE_ONLY_PLAYBOOK_STEP', vecSaveOnly512), privateOnly);
         // Explicitly simulate stale/residual retrieval_index + retrieval_embeddings rows for save_only fact
         // to prove link-before-create SQL guards reject save_only on BOTH HNSW (512d) and fallback (32d) paths.
         await tx.query(
@@ -214,18 +190,13 @@ studioPgTest(
           [studioLearner, saveOnlyPlaybookId, vecSaveOnly32, teachingPlaybookId, vecTeaching32],
         );
 
-        await seed(
-          assertionId,
-          'companion.memoryAssertion',
-          {
-            kind: 'misconception',
-            text: '复合函数求导容易漏掉内层链式因子',
-            source_ids: [allowedNoteId, saveOnlyNoteId, restrictedExternalId],
-            evidence_refs: [{ id: allowedNoteId, rev: 1, accessEpoch: '0', type: 'activity.organizerNote' }],
-            embedding: { model: 'stem-512', vector: vecTeaching512 },
-          },
-          teaching,
-        );
+        await seed(assertionId, 'companion.memoryAssertion', {
+          kind: 'misconception',
+          text: '复合函数求导容易漏掉内层链式因子',
+          source_ids: [allowedNoteId, saveOnlyNoteId, restrictedExternalId],
+          evidence_refs: [{ id: allowedNoteId, rev: 1, accessEpoch: '0', type: 'activity.organizerNote' }],
+          embedding: { model: 'stem-512', vector: vecTeaching512 },
+        }, teaching);
       });
     });
 
@@ -240,9 +211,7 @@ studioPgTest(
         timeZone: 'Asia/Shanghai',
       });
       const rendered = assembled.blocks.map(b => b.renderedText).join('\n');
-      expect(rendered).toContain('合法教学偏好_1');
-      expect(rendered).toContain('合法教学偏好_2');
-      expect(rendered).toContain('合法教学偏好_3');
+      for (const n of [1, 2, 3]) expect(rendered).toContain('合法教学偏好_' + n);
       expect(rendered).toContain('合法教学目标_高数期末');
       expect(rendered).toContain('合法教学指令_先给几何直觉');
       expect(assembled.witnesses).toContainEqual(expect.objectContaining({ id: origin, rev: 1 }));
@@ -261,14 +230,10 @@ studioPgTest(
 
       // Verify 2: loadExposedQuestionIds
       const exposed = await loadExposedQuestionIds(tx);
-      expect(exposed.has(qAllowedPaper)).toBe(true);
-      expect(exposed.has(qAllowedPresV1)).toBe(true);
-      expect(exposed.has(qSavePaper)).toBe(false);
-      expect(exposed.has(qSaveAttempt)).toBe(false);
-      expect(exposed.has(qSavePresPaper)).toBe(false);
-      expect(exposed.has(qSavePresFact)).toBe(false);
-      expect(exposed.has(qWrongRevV2)).toBe(false);
-      expect(exposed.has(qTombstonedPaper)).toBe(false);
+      for (const question of [qAllowedPaper, qAllowedPresV1]) expect(exposed.has(question)).toBe(true);
+      for (const question of [
+        qSavePaper, qSaveAttempt, qSavePresPaper, qSavePresFact, qWrongRevV2, qTombstonedPaper,
+      ]) expect(exposed.has(question), question).toBe(false);
 
       // Verify 3: link-before-create (HNSW 512d + fallback 32d)
       for (const [model, privateVector, teachingVector] of [
@@ -359,7 +324,6 @@ studioPgTest(
 
     // Prepare temp TTS cache dir and register it via createTtsRoutePack
     const ttsCacheDir = mkdtempSync(join(tmpdir(), 'mangekyo-p0-tts-'));
-    mkdirSync(ttsCacheDir, { recursive: true });
     const ttsCacheFile = join(ttsCacheDir, 'cached-audio-entry');
     writeFileSync(ttsCacheFile, Buffer.from('SECRET_TTS_AUDIO_BYTES'));
     createTtsRoutePack({ cacheDir: ttsCacheDir });
@@ -395,27 +359,18 @@ studioPgTest(
             seedStudioFact(tx, tick, id, type, data, teaching);
           const turn = (sessionId: FactId, answer: string) =>
             studyTurn(sessionId, answer, 'test-model', 'http://127.0.0.1:1/v1');
-          await seedTeaching(materialId, 'activity.textMaterial', {
-            title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', source: 'intake',
-          });
+          const original = { title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT' };
+          await seedTeaching(materialId, 'activity.textMaterial', { ...original, source: 'intake' });
           await seedTeaching(intakeDocId, 'activity.intakeDocument', {
-            materialId,
-            title: '待擦除原件',
+            materialId, title: original.title,
             original: { name: 'secret.txt', mediaType: 'text/plain', size: 20, sha256: 'b'.repeat(64) },
             extraction: {
-              status: 'ok',
-              method: 'utf8',
-              text: 'SECRET_ORIGINAL_TEXT',
-              error: null,
-              warnings: [],
-              pages: null,
-              truncated: false,
-              characterCount: 20,
+              status: 'ok', method: 'utf8', text: original.text, error: null, warnings: [],
+              pages: null, truncated: false, characterCount: 20,
             },
           });
           await seedTeaching(turnId, 'activity.studyTurn', {
-            ...turn(turnId, '请分析这份待擦除原件'),
-            attachment: { id: materialId, title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', mode: 'ask' },
+            ...turn(turnId, '请分析这份待擦除原件'), attachment: { id: materialId, ...original, mode: 'ask' },
           });
           await seedTeaching(contentCalcId, 'content.calcArtifact', {
             kind: 'calc_artifact', turnId, handle: '@calc_legacy', name: 'legacy.json', content: 'SECRET_CONTENT_CALC_PAYLOAD',
@@ -517,17 +472,18 @@ studioPgTest(
       expect(removedObjects).toEqual([materialId]);
 
       // 6. Assert zero residue in durable_jobs & durable_job_events + zero resurrection
-      expect(await jobs.get(doneJob.id)).toBeNull();
-      expect(await jobs.get(runningJob.id)).toBeNull();
-      expect(await jobs.readEvents(doneJob.id)).toEqual([]);
-      expect(await jobs.readEvents(runningJob.id)).toEqual([]);
+      const expectPurged = async (id: typeof doneJob.id) => {
+        expect(await jobs.get(id)).toBeNull();
+        expect(await jobs.readEvents(id)).toEqual([]);
+      };
+      await expectPurged(doneJob.id);
+      await expectPurged(runningJob.id);
       expect(await jobs.get(controlJob.id)).toMatchObject({ id: controlJob.id, status: 'done' });
       // Late worker writes against the erased running job must be no-ops (cannot resurrect)
       await jobs.saveCheckpoint(runningJob.id, { resurrected: true });
       await jobs.appendEvent(runningJob.id, 'stage', { resurrected: true }, { requireRunning: true });
       expect(await jobs.complete(runningJob.id, { resurrected: true })).toBeNull();
-      expect(await jobs.get(runningJob.id)).toBeNull();
-      expect(await jobs.readEvents(runningJob.id)).toEqual([]);
+      await expectPurged(runningJob.id);
 
       // 7. Assert zero residue in studio-endpoint-effects + erased_effect_receipts recorded + replay blocked
       const sharedOwner = stableId('studio-endpoint-effects');
@@ -573,20 +529,16 @@ studioPgTest(
       expect(calcRevs.rowCount).toBe(0);
 
       // Tombstone blocks resurrecting either erased calcArtifact
-      await expect(
-        db.query(
+      for (const [id, type] of [
+        [targetCalc!.artifactId, calcArtifactFactType],
+        [contentCalcId, 'content.calcArtifact'],
+      ] as const) {
+        await expect(db.query(
           `INSERT INTO facts(learner_id, id, type, current_rev, created_tick, changed_tick)
            VALUES ($1, $2, $3, 1, 999, 999)`,
-          [studioLearner, targetCalc!.artifactId, calcArtifactFactType],
-        ),
-      ).rejects.toThrow('Erased identity');
-      await expect(
-        db.query(
-          `INSERT INTO facts(learner_id, id, type, current_rev, created_tick, changed_tick)
-           VALUES ($1, $2, 'content.calcArtifact', 1, 999, 999)`,
-          [studioLearner, contentCalcId],
-        ),
-      ).rejects.toThrow('Erased identity');
+          [studioLearner, id, type],
+        )).rejects.toThrow('Erased identity');
+      }
 
       // 9. Assert TTS disk cache was purged on successful erasure
       expect(existsSync(ttsCacheFile)).toBe(false);

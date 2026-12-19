@@ -39,10 +39,11 @@ function patchAsset(asset: QuestionAsset, { patch, basis }: Extract<ReturnType<t
     if (edits.some(block => block.body.kind !== kind || block.parentId !== null)) throw new Error('替换块类型不匹配。');
     blocks = [...blocks.filter(block => block.body.kind !== kind), ...edits];
   }
-  return questionAsset({ ...asset, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
+  const { intakeConfirmed, manualClarificationVerified, intakeStructure, ...unreviewed } = asset;
+  return questionAsset({ ...unreviewed, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
 }
 
-async function verifyQuestion(ctx: CommandContext, id: FactId, rev: Revision, asset: QuestionAsset) {
+async function verifyQuestion(ctx: AssetReadContext, id: FactId, rev: Revision, asset: QuestionAsset) {
   if (asset.response_schema !== undefined && asset.assessment_contract !== undefined) freezeQuestionAssessment(asset, { id, rev });
   const basis = asset.basis ?? [];
   if (basis.some(use => use.id === id) || asset.blocks.some(block => assetBodyReference(block.body)?.fact.id === id)) {
@@ -55,7 +56,9 @@ async function verifyQuestion(ctx: CommandContext, id: FactId, rev: Revision, as
   }
 }
 
-async function newQuestionMeta(ctx: CommandContext, id: FactId, rev: Revision, purpose: readonly string[]): Promise<FactWrite> {
+async function newQuestionMeta(
+  ctx: AssetReadContext, id: FactId, rev: Revision, purpose: readonly string[],
+): Promise<FactWrite> {
   return {
     kind: 'create', id: await questionMetaDraftId({ learner: ctx.learner, id, rev }),
     factType: questionMetaDraftType, purpose, data: { id, expectedRev: rev, append_metadata: null, basis: [], sticky: false },
@@ -63,7 +66,7 @@ async function newQuestionMeta(ctx: CommandContext, id: FactId, rev: Revision, p
 }
 
 export async function writeQuestionRevision(
-  ctx: CommandContext,
+  ctx: AssetReadContext,
   write: { kind: 'correct' | 'revise'; id: FactId; expectedRev: Revision; data: QuestionAsset },
   purpose: readonly string[],
 ): Promise<readonly FactWrite[]> {
