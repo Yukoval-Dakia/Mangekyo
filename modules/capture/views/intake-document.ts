@@ -162,6 +162,9 @@ export const intakeDocumentPages = (document: IntakeDocument): readonly IntakePa
 
 export const isSealedIntake = (title: string) => title.startsWith('【考后封存】');
 
+export const isPendingLearningIntake = (document: Pick<IntakeDocument, 'purposePreset' | 'extraction'>) =>
+  document.purposePreset === 'learning' && document.extraction.status === 'pending';
+
 export function needsIntakeVision({ extraction, original }: IntakeDocument) {
   return !extraction.text.trim() && !extraction.drafts && !extraction.paperProcess?.length &&
     (original.mediaType === 'application/pdf' || visionOcrSupports(original.mediaType));

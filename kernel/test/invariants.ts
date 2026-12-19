@@ -5,7 +5,9 @@ import { commandId, factId, learnerId } from '../src/declarations/ids.ts';
 import { createCommandHandler } from '../src/commands/handle.ts';
 import {createBusScope} from '../src/bus.ts';
 import type {FactSnapshot} from '../src/declarations/types.ts';
-import { createCommandReadContext } from '../src/commands/reads.ts';
+import {
+  createAuthorizedFactReader, createCommandReadContext, isFactUneditedCompanionDraft, listReadableFactRefs,
+} from '../src/commands/reads.ts';
 import { canonicalJsonString } from '../src/commands/canonical.ts';
 import { noteModule } from './commands/fixture.ts';
 
@@ -99,6 +101,40 @@ export function invariants(postgres = false) {
       const own = factId('01KFS4AAA00000000000000006');
       await handle()({ ...request, id: commandId('01KFS4AAA00000000000000007'), input: { id: own, text: 'learner' } });
       await expect(handle()({ ...revise, id: commandId('01KFS4AAA00000000000000008'), input: { ...revise.input, id: own } })).rejects.toThrow('unedited companion');
+    });
+    it('isolates companion draft state and fact index by purpose and recipient', async () => {
+      const draft = factId('01KFS4AAA00000000000000010');
+      const other = factId('01KFS4AAA00000000000000011');
+      const agent = { ...request, actor: 'companion' as const };
+      await handle()({ ...agent, id: commandId('01KFS4AAA00000000000000012'), input: { id: draft, text: 'draft' } });
+      await handle()({ ...agent, id: commandId('01KFS4AAA00000000000000013'), input: { id: other, text: 'other' } });
+      await db.snapshot({ learner }, async tx => {
+        const storage = createCommandReadContext(tx, 'storage');
+        const teaching = createCommandReadContext(tx, 'teaching');
+        expect(await isFactUneditedCompanionDraft(storage, draft)).toBe(true);
+        expect(await isFactUneditedCompanionDraft(teaching, draft)).toBe(false);
+        const denied = createAuthorizedFactReader(tx, 'storage', fact => fact.ref.id !== draft);
+        expect(await isFactUneditedCompanionDraft(denied, draft)).toBe(false);
+        const allowed = createAuthorizedFactReader(tx, 'storage', fact => fact.ref.id === draft);
+        expect(await isFactUneditedCompanionDraft(allowed, draft)).toBe(true);
+        expect((await listReadableFactRefs(denied, ['note.entry'])).map(ref => ref.id)).toEqual([other]);
+        expect(await listReadableFactRefs(teaching, ['note.entry'])).toEqual([]);
+        expect(await listReadableFactRefs(storage, ['note.entry'], 512, { patternIds: [] })).toEqual([]);
+        await expect(listReadableFactRefs(storage, ['note.entry'], 0)).rejects.toThrow();
+        await expect(listReadableFactRefs(storage, ['note.entry'], 1025)).rejects.toThrow();
+      });
+      await db.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [learner, draft]);
+      await db.snapshot({ learner }, async tx => {
+        const storage = createCommandReadContext(tx, 'storage');
+        expect(await isFactUneditedCompanionDraft(storage, draft)).toBe(false);
+      });
+      await db.query(
+        'INSERT INTO tombstones(learner_id,kind,id,generation) VALUES($1,\'fact\',$2,1)',
+        [learner, other],
+      );
+      await db.snapshot({ learner }, async tx => {
+        expect(await listReadableFactRefs(createCommandReadContext(tx, 'storage'), ['note.entry'])).toEqual([]);
+      });
     });
     it('rolls back the fact, registration, receipt and tick together', async () => {
       await db.query('CREATE TABLE handoff(tick bigint)');

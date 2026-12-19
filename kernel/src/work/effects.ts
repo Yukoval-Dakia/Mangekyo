@@ -9,6 +9,7 @@ import { learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json, JsonObject } from '../declarations/types.ts';
 import type { Manifest } from '../derivations/manifest.ts';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark, LifecycleError } from '../lifecycle.ts';
+import { isFactUnavailable } from '../commands/errors.ts';
 import type { WorkRef, WorkRequest } from './demand.ts';
 import { newUlid } from './identity.ts';
 import { assertPayloadWork } from './payload.ts';
@@ -36,7 +37,10 @@ export type CompletedEffectSpec = Omit<CompletedEffectRecord, 'input'> & Readonl
 export type SessionEffectFilter = Readonly<{
   learner?: string; ownerId?: string; stepKey?: string; label?: string; sourceIds?: readonly string[];
 }>;
-export type EffectResultFilter = Readonly<{ ownerKind?: 'derivation' | 'session'; ownerId: string; stepKey: string; label?: string }>;
+export type EffectResultFilter = Readonly<{
+  ownerKind?: 'derivation' | 'session'; ownerId: string; stepKey: string; label?: string;
+  state?: EffectRow['state']; startedTick?: Tick | string; providerEffectId?: string;
+}>;
 export type EffectBudget = Readonly<{
   route: string; limitUsdMicros: number; reserveUsdMicros: number;
   actualUsdMicros: (result: Json) => number | null; workStages?: Readonly<{ followups: readonly string[] }> | 'claim';
@@ -56,6 +60,21 @@ const BY_OWNER_LABEL = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND labe
 const BY_IDENTITY = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5';
 const MAY_SETTLE = 'effect_may_settle(learner_id, owner_id, started_tick, input_basis)';
 const IDENTITY_COLS = ['learner_id', 'owner_kind', 'owner_id', 'step_key', 'label'] as const;
+const rejectionAudit = (error: unknown) => {
+  const value = error as { status?: unknown; responseCode?: unknown; code?: unknown; name?: unknown } | null;
+  const raw = typeof value?.responseCode === 'string' ? value.responseCode
+    : typeof value?.code === 'string' ? value.code
+      : typeof value?.name === 'string' ? value.name : 'rejected';
+  const code = raw.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64) || 'rejected';
+  return JSON.stringify({ rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code });
+};
+const isSettlementRejection = (error: unknown) => {
+  if (error instanceof LifecycleError || isFactUnavailable(error)) return true;
+  if (!error || typeof error !== 'object') return false;
+  const status = (error as { status?: unknown }).status;
+  return (typeof status === 'number' && status >= 400 && status < 500)
+    || (error as { code?: unknown }).code === '55000';
+};
 const hashJson = (value: unknown) => createHash('sha256').update(canonicalJsonString(value)).digest('hex');
 const samePrice = (row: Pick<EffectRow, 'budget_route' | 'reserved_usd_micros'>, budget?: EffectBudget) =>
   row.budget_route === (budget?.route ?? null) && row.reserved_usd_micros === (budget ? String(budget.reserveUsdMicros) : null);
@@ -96,8 +115,11 @@ export async function deleteSessionEffects(tx: DbQuery & Readonly<{ learner?: st
 }
 export const patchEffectResult = async (tx: DbTransaction, filter: EffectResultFilter, patch: JsonObject): Promise<number> =>
   (await tx.query(`UPDATE effects SET result=COALESCE(result,'{}'::jsonb) || $5::jsonb
-    WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND ($6::text IS NULL OR label=$6)`,
-  [tx.learner, filter.ownerKind ?? 'session', filter.ownerId, filter.stepKey, canonicalJsonString(patch), filter.label ?? null])).rowCount;
+    WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4
+      AND ($6::text IS NULL OR label=$6) AND ($7::text IS NULL OR state=$7)
+      AND ($8::bigint IS NULL OR started_tick=$8) AND ($9::text IS NULL OR provider_effect_id=$9)`,
+  [tx.learner, filter.ownerKind ?? 'session', filter.ownerId, filter.stepKey, canonicalJsonString(patch),
+    filter.label ?? null, filter.state ?? null, filter.startedTick ?? null, filter.providerEffectId ?? null])).rowCount;
 function effectInputMetadata(input: Json): JsonObject | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const source = input as Record<string, Json>, metadata: Record<string, string> = {};
@@ -358,13 +380,61 @@ export async function runEffect(
     if (!saved) return { kind: 'unknown', providerEffectId: reservation.providerEffectId };
     return db.tx({ learner }, tx => publishPricedReceipt(tx, identity, reservation.providerEffectId));
   }
+  if (!budget) {
+    let rejection: { error: unknown } | undefined;
+    try {
+      return await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+        try {
+          await assertUnburned(tx, 'fact', [ownerId]);
+          if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
+          await authorize?.(tx);
+          await recheckBasis(tx);
+        } catch (error) {
+          rejection = { error };
+          throw error;
+        }
+        const updated = await tx.query(`UPDATE effects SET state=$6, result=$7, ended_tick=$8, input=input-'status'
+          WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$9 AND provider_effect_id=$10`,
+        [...identity, outcome.kind, encoded, tick, reservation.tick, reservation.providerEffectId])
+          .catch(error => { rejection = { error }; throw error; });
+        if (updated.rowCount !== 1) {
+          if (localAttempt) return { kind: 'unknown', providerEffectId: reservation.providerEffectId, superseded: true } as const;
+          throw new Error('Effect reservation no longer active');
+        }
+        return outcome;
+      }));
+    } catch (error) {
+      // Close the abandoned reservation as an auditable rejection without publishing any result body.
+      if (rejection?.error === error && isSettlementRejection(error)) {
+        const audit = rejectionAudit(error);
+        await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+          const updated = await tx.query(
+            `UPDATE effects SET state='unknown', result=$6, ended_tick=$7, input=input-'status'
+              WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$8 AND provider_effect_id=$9
+                AND result IS NULL AND ${MAY_SETTLE}`,
+            [...identity, audit, tick, reservation.tick, reservation.providerEffectId],
+          );
+          if (updated.rowCount === 1) return 1;
+          // A frozen/erased reservation cannot be updated; move it to the unknown receipt ledger instead of resurrecting it.
+          const deleted = await tx.query(
+            `DELETE FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
+              AND provider_effect_id=$7 AND result IS NULL AND NOT ${MAY_SETTLE}`,
+            [...identity, reservation.tick, reservation.providerEffectId],
+          );
+          if (deleted.rowCount !== 1) return 0;
+          await tx.insert('erased_effect_receipts', {
+            learner_id: learner, provider_effect_id: reservation.providerEffectId, owner_id: ownerId,
+            started_tick: reservation.tick, erased_tick: tick, settlement: 'unknown',
+            owner_kind: ownerKind, step_key: stepKey, label,
+          });
+          return 1;
+        })).catch(() => {});
+      }
+      throw error;
+    }
+  }
   return db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-    if (!budget) {
-      await assertUnburned(tx, 'fact', [ownerId]);
-      if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
-      await authorize?.(tx);
-      await recheckBasis(tx);
-    } else if (!(await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
+    if (!(await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
       AND ${MAY_SETTLE}`, [...identity, reservation.tick]))) {
       return { kind: 'unknown', providerEffectId: reservation.providerEffectId };
     }

@@ -5,7 +5,8 @@ import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receip
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   commandId, createCommandReadContext, deleteSessionEffects, factId, hasTurnStreamTable, isFactUnavailable, learnerId,
-  LifecycleError, listErasureRequestsRows, listFactsStatus, readFactRevHistory, readFactsWithRevs, readTurnStreamEvents,
+  LifecycleError, listErasureRequestsRows, listFactsStatus, listLiveFactRows, readFactRevHistory, readFactsWithRevs,
+  readTurnStreamEvents,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LearnerHost } from './learner-host.ts';
@@ -25,6 +26,7 @@ import {
   intakeFileLimit,
   intakeOriginal,
   intakePurpose,
+  isPendingLearningIntake,
   materialType,
   type IntakeExtraction,
   type IntakeRequestedExtraction,
@@ -202,6 +204,20 @@ async function readingPositionErasureIds(tx: ReadTransaction, sourceId: FactId) 
 
 export const enqueueIntakeWork = (tx: DbTransaction, tick: Tick, slotType: string, deriver: string, intakeId: string) =>
   requestCatalogedWork(tx, tick, { slotType, slotKey: intakeId, deriver }, '{}', { reuseSlot: true, pendingState: 'routed_pending' });
+
+/** Pending OCR/extraction documents are not stable reading basis until their completed revision lands. */
+export async function pendingIntakeOcrIds(tx: ReadTransaction) {
+  const ids = new Set<string>();
+  for (const row of await listLiveFactRows(tx, { types: [intakeFactType], purpose: 'teaching' })) {
+    try {
+      const document = intakeDocument(row.data);
+      if (!isPendingLearningIntake(document)) continue;
+      ids.add(row.id);
+      ids.add(document.materialId);
+    } catch { /* legacy or malformed document */ }
+  }
+  return ids;
+}
 
 export async function readPendingIntakeWork(
   tx: ReadTransaction,

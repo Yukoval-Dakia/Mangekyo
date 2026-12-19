@@ -1,7 +1,7 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, deletionWatermark, eraseOriginal, factId, learnerId, revisionsOnlyChangeGrants,
-  type Db, type JsonObject, type Revision,
+  commandId, createPropagationHooks, deletionWatermark, derivationId, eraseOriginal, factId, learnerId,
+  revisionsOnlyChangeGrants, storeSettledValue, type Db, type FactId, type JsonObject, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
 import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
@@ -9,11 +9,12 @@ import { WorkbookEvidenceError } from '@mangekyo/module-activity/views/workbook-
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import type { CrystalSourceRef } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
+import { forecastType } from '@mangekyo/module-learner/views/retention';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
-import { intakeIdFor, studioLearner } from '../../core/identity.ts';
+import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
@@ -23,6 +24,7 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
 import { openTransparency } from '../../research/transparency.ts';
+import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
@@ -1135,3 +1137,142 @@ studioPgTest('MAN-607 题库撤权再授权后，存储诊断和今天按冻结�
     expect(rhythm?.review).toBeTruthy();
   });
 });
+
+studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底且不复活受限内容', async db => {
+  const { workbook, savePaper, submit } = await fixture(db);
+  const total = 3000;
+  const conceptIds = Array.from({ length: total }, (_, i) => factId(stableId('man666-concept', String(i))));
+  const learned = conceptIds.slice(0, 269);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const [i, cid] of conceptIds.entries()) {
+      const title = i === 0 ? '机密概念标题' : `概念 ${i}`;
+      await seedStudioFact(tx, tick, cid, 'content.asset', {
+        kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }],
+      }, ['storage', 'teaching']);
+    }
+  }));
+  const groups = [learned.slice(0, 90), learned.slice(90, 180), learned.slice(180)];
+  for (const [index, group] of groups.entries()) {
+    const paper = factId(stableId('man666-paper', String(index)));
+    const questions = group.map((cid, i) => ({
+      id: `q${i}`, kind: 'exact', prompt: `解方程 ${i}+1=2`, answers: ['1'], selfCheck: false, conceptIds: [cid],
+    }));
+    await savePaper(`man666-${index}`, paper, questions);
+    const items = questions.map(question => question.id);
+    await displayPaperItems(workbook, paper, 1, items);
+    await submit(`man666-attempt-${index}`, paper, Object.fromEntries(items.map(item => [item, '1'])));
+  }
+  const paperIds = groups.map((_, index) => factId(stableId('man666-paper', String(index))));
+  await mutateFactAccess(db, paperIds, { purpose: ['storage', 'teaching'] });
+  await db.tx({ learner: studioLearner }, tx => tx.query(
+    'UPDATE fact_revs SET purpose=$3 WHERE learner_id=$1 AND fact_id=ANY($2::text[]) AND rev=1',
+    [studioLearner, paperIds, ['storage', 'teaching']],
+  ));
+  const attemptIds = groups.map((_, index) => id(`man666-attempt-${index}`));
+  const ticks = new Map((await db.query<{ id: string; tick: string }>(
+    'SELECT id, changed_tick::text AS tick FROM facts WHERE learner_id=$1 AND id=ANY($2::text[])',
+    [studioLearner, attemptIds],
+  )).rows.map(row => [row.id, row.tick]));
+  const paperEpochs = new Map((await db.query<{ id: string; epoch: string }>(
+    'SELECT id, access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=ANY($2::text[])',
+    [studioLearner, paperIds],
+  )).rows.map(row => [row.id, row.epoch]));
+  const seedForecast = async (key: string, paper: FactId, kc: string, observedThrough: string,
+    probability: number, stabilityDays: number, extraInput?: { readonly id: FactId; readonly accessEpoch: Tick }) => {
+    const now = new Date().toISOString();
+    const forecast = {
+      method: { id: 'cognition', version: '6.1' },
+      input: {
+        target: { activity: 'frozen-workbook-item', paper: { id: paper, rev: 1 as Revision }, itemId: 'q0',
+          condition: 'same-item', gradingVersion: '1' },
+        window: { requestedAt: now, through: new Date(Date.now() + 86_400_000).toISOString() },
+        observedThrough, observations: [],
+      },
+      estimate: {
+        kind: 'probabilistic', probability, interval: [0.6, 0.95], uncertainty: 0.1,
+        effectiveEvidence: 2, stabilityDays,
+        bucket: { kcId: kc, representation: 'unscoped', context: 'unscoped', method: 'unscoped' },
+        basis: null, asOfAt: now,
+      },
+    };
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
+      kind: 'publish', previous: null, slotType: forecastType, key,
+      id: derivationId(stableId('man666-forecast', key)), deriver: 'learner/retention-forecast@1', scope: {},
+      manifest: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [
+          { kind: 'fact', id: paper, rev: 1, accessEpoch: paperEpochs.get(paper)! as Tick, mode: 'following' },
+          ...(extraInput ? [{
+            kind: 'fact' as const, id: extraInput.id, rev: 1, accessEpoch: extraInput.accessEpoch,
+            mode: 'following' as const,
+          }] : []),
+        ],
+      },
+      value: { kind: 'value', value: forecast },
+    }, createPropagationHooks([]))));
+  };
+  const firstPaper = paperIds[0]!, firstTick = ticks.get(attemptIds[0]!)!;
+  const heldInput = learned[5]!;
+  const heldInputEpoch = (await db.query<{ epoch: string }>(
+    'SELECT access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, heldInput],
+  )).rows[0]!.epoch as Tick;
+  await seedForecast('man666-steady', firstPaper, learned[2]!, firstTick, 0.81, 12.5);
+  await seedForecast('man666-stale', firstPaper, learned[3]!, (BigInt(firstTick) + 100n).toString(), 0.97, 99);
+  await seedForecast('man666-held-input', firstPaper, learned[4]!, firstTick, 0.88, 21,
+    { id: heldInput, accessEpoch: heldInputEpoch });
+  await using python = scopedPython();
+  const healthy = openTransparency(db, { python, backtrace: () => async () => null });
+  const healthyGraph = await healthy.knowledgeGraph();
+  expect(healthyGraph.nodes.filter(node => learned.includes(node.id) && node.mastery.status !== 'unknown'))
+    .toHaveLength(learned.length);
+
+  const warnings: string[] = [];
+  const warn = vi.spyOn(console, 'warn').mockImplementation(line => { warnings.push(String(line)); });
+  const failing = createPythonDeriverHost({ maxInputBytes: 1024 });
+  try {
+    const degraded = openTransparency(db, { python: failing, backtrace: () => async () => null });
+    const graph = await degraded.knowledgeGraph();
+    const overview = await degraded.memoryOverview();
+    const mastered = graph.nodes.filter(node => learned.includes(node.id) && node.mastery.status !== 'unknown');
+    expect(mastered).toHaveLength(learned.length);
+    expect(mastered.every(node => node.mastery.independentCount > 0)).toBe(true);
+    expect(graph.nodes.find(node => node.id === learned[0]!)?.mastery.status).not.toBe('unknown');
+    expect(graph.nodes.find(node => node.id === learned[2]!)?.mastery.retrievability).toBe(0.81);
+    expect(graph.nodes.find(node => node.id === learned[3]!)?.mastery.retrievability).toBeNull();
+    expect(overview.conceptProfiles.find(p => p.conceptId === learned[2]!))
+      .toMatchObject({ retrievability: 0.81, stabilityDays: 12.5 });
+    expect(overview.conceptProfiles.find(p => p.conceptId === learned[3]!))
+      .toMatchObject({ retrievability: null, stabilityDays: null });
+    expect(overview.conceptProfiles.filter(p => learned.includes(p.conceptId) && p.independentCount > 0))
+      .toHaveLength(learned.length);
+    expect(overview.memoryNetwork).toMatchObject({ threads: expect.any(Array) });
+    expect(warnings.length).toBeGreaterThan(0);
+    const records = warnings.map(line => JSON.parse(line) as Record<string, unknown>);
+    for (const record of records) {
+      expect(Object.keys(record).sort()).toEqual(['deriver', 'elapsedMs', 'maxInputBytes', 'payloadBytes', 'reason']);
+    }
+    expect(records.every(record => record.maxInputBytes === 1024 &&
+      record.reason === 'deriver input exceeds the protocol limit' && Number(record.payloadBytes) > 1024)).toBe(true);
+    expect(warnings.join('\n')).not.toContain('机密概念标题');
+    expect(warnings.join('\n')).not.toContain(learned[0]!);
+
+    const [companion] = await loadStudioTestModules('companion');
+    const claims = studioTestCommands(db, [companion], id, 'storage');
+    await claims.send('companion.setMemoryHold', 'man666-hold', { target: learned[0]!, held: true });
+    const heldGraph = await degraded.knowledgeGraph();
+    const heldNode = heldGraph.nodes.find(node => node.id === learned[0]!);
+    expect(heldNode === undefined || (heldNode.mastery.status === 'unknown' && heldNode.mastery.independentCount === 0))
+      .toBe(true);
+    const heldOverview = await degraded.memoryOverview();
+    const heldProfile = heldOverview.conceptProfiles.find(profile => profile.conceptId === learned[0]!);
+    expect(heldProfile === undefined || heldProfile.independentCount === 0).toBe(true);
+    expect(heldGraph.nodes.find(node => node.id === learned[1]!)?.mastery.status).not.toBe('unknown');
+    await claims.send('companion.setMemoryHold', 'man666-hold-input', { target: heldInput, held: true });
+    const heldInputOverview = await degraded.memoryOverview();
+    expect(heldInputOverview.conceptProfiles.find(profile => profile.conceptId === learned[4]!))
+      .toMatchObject({ retrievability: null, stabilityDays: null });
+  } finally {
+    await failing.close();
+    warn.mockRestore();
+  }
+}, { timeout: 120_000 });

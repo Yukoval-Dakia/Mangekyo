@@ -508,7 +508,10 @@ export function conceptForecastSignals(
   entries: readonly {
     readonly view: { readonly kind: string; readonly effectiveTick: Tick };
     readonly forecast: RetentionForecast;
-    readonly facts: readonly { readonly fact: FactSnapshot }[];
+    readonly facts: readonly {
+      readonly fact: FactSnapshot;
+      readonly input?: { readonly mode: 'pinned' | 'following' };
+    }[];
   }[],
   links: readonly QuestionConceptLink[],
   conceptIds: readonly FactId[],
@@ -530,8 +533,12 @@ export function conceptForecastSignals(
       ...projectInterference(estimate.controlState),
       ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
       ...(fitStatus ? { fitStatus } : {}),
+      ...(typeof estimate.stabilityDays === 'number' ? { stabilityDays: estimate.stabilityDays } : {}),
       paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],
       basisRefs: facts.map(({ fact }) => factRefMeta(fact)),
+      basisWitnesses: facts.map(({ fact, input }) => ({
+        ...fact.ref, type: fact.type, accessEpoch: fact.accessEpoch, mode: input?.mode ?? 'following',
+      })),
     }];
   });
   return extractConceptForecastSignals(rows, new Set(conceptIds), conceptsByQuestion);

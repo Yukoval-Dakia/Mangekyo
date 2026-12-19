@@ -3,7 +3,7 @@ import {
   type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type EventHook, type LearningEvent, type Tick, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
-import { intakeDocument, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeDocument, isPendingLearningIntake, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { classifyMaintenanceEventFromChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import type { MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
 import { readCarePauseStatus } from '../core/care-pause.ts';
@@ -90,7 +90,10 @@ export const onLearningChanges: CommandHooks['onFactsChanged'] = async (tx, tick
       if (!link.matches) return;
       const document = await readAvailable(() => researchReader(tx).fact(link.id, { mode: 'following' }));
       // 两阶段切换中间版尚未激活。教研团另按文档授权唤醒，通用维护不抢占冷却窗口。
-      if (!document || intakeDocument(document.value).purposePreset !== 'learning') return;
+      if (!document) return;
+      const archived = intakeDocument(document.value);
+      // In-flight OCR/extraction still has a partial preview at rev 1; wait for the completed revision.
+      if (isPendingLearningIntake(archived) || archived.purposePreset !== 'learning') return;
       sources.push(document);
     }
   }
