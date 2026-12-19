@@ -263,8 +263,7 @@ async function existingUnderstandings(
     if (data.ttl && data.ttl <= new Date().toISOString()) continue;
     if (data.belief?.forgotten || !governance.allows(data.text, data.kind === 'preference')) continue;
     const sources = await openUnderstandingCitations(tx, data.evidence_refs, researchPurpose, recipient);
-    if (sources.length !== data.evidence_refs.length ||
-        sources.some((item, i) => !governance.allowsCitation(item, data.evidence_refs[i]!.anchor))) continue;
+    if (!(await governance.allowsCitations(sources, data.evidence_refs))) continue;
     const review = reviewUnderstanding(fact.ref.id, data, sources);
     entries.push({ ref: claimWitness(fact), data, directions: review.kind === 'value' ? review.value.findings : null });
   }
@@ -429,8 +428,7 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
               !(await readReadyWork(tx, ref)) ||
               !(await settingsCurrent(tx, todo.spec.settingsRevision)) ||
               !(await eligibleExtraction(tx, todo.spec, maySend, 0, researchPurpose)) ||
-              reopened.length !== citations.length || !allowed.every(permitted(rules)) ||
-              reopened.some((item, i) => !rules.allowsCitation(item, citations[i]!.anchor)) ||
+              !allowed.every(permitted(rules)) || !(await rules.allowsCitations(reopened, citations)) ||
               !(await completeTodo(tx, tick, ref, current, entries[0]!.id))
             ) {
               throw new ClaimInputError('抽取工作已失效。');

@@ -1,15 +1,16 @@
-import { readFactRevHistory, readFactsWithRevs, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { deletionState, readFactRevHistory, readFactsWithRevs, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import type { eligibleExtraction } from '../knowledge/understanding-read.ts';
+import { claimAnchorOf } from '../knowledge/personal-takeaways.ts';
+import { activityTargets, type eligibleExtraction } from '../knowledge/understanding-read.ts';
 
 type Activity = NonNullable<Awaited<ReturnType<typeof eligibleExtraction>>>;
 type Ref = { id: string };
 type Boundary = {
   scope?: {
-    object?: string; basis?: Ref[]; anchor?: { itemId: string };
+    object?: string; anchor?: { paperId: string; itemId: string };
     context?: string; subject?: string; activity?: string;
   };
   evidence_refs?: (Ref & { anchor?: string })[];
@@ -23,30 +24,18 @@ type Boundary = {
   text?: string;
 };
 
-function activityTargets(source: Activity, anchor?: string) {
-  const item = source.fact.value as {
-    sessionId?: string; currentObject?: Ref; paperId?: string; subject?: string;
-    paper?: { materialId?: string; questions: { id: string; conceptIds?: string[]; sourceQuestionRef?: Ref }[] };
-  };
-  const question = item.paper?.questions.find(q => q.id === anchor);
-  const ids = new Set(source.basis.map(ref => ref.id));
-  for (const id of [
-    item.sessionId, item.currentObject?.id, item.paperId, item.paper?.materialId,
-    question?.sourceQuestionRef?.id, ...question?.conceptIds ?? [],
-  ]) {
-    if (id) ids.add(id);
-  }
-  return { ids, subject: item.subject };
-}
+const knownActivities = new Set(['page', 'notes', 'attempt', 'posttest', 'conversation', 'intake', 'artifact', 'feedback']);
 
 // Keep governance data local. Only admitted activity fragments can enter the model request.
 export async function extractionGovernance(tx: ReadTransaction, source: Activity) {
-  const [held, rows] = await Promise.all([
+  const [held, rows, erased, targets] = await Promise.all([
     listMemoryHolds(tx),
     readFactsWithRevs(tx, {
       types: [claimType, memoryAssertionType, learnerPreferenceType],
       includeRetracted: true, includeTombstoned: true,
     }),
+    deletionState(tx),
+    activityTargets(tx, source),
   ]);
   const blocked = new Set(held);
   const excluded = new Set<string>();
@@ -57,6 +46,10 @@ export async function extractionGovernance(tx: ReadTransaction, source: Activity
   const preferences: NonNullable<Boundary['scope']>[] = [];
   const texts = new Set<string>();
   const since = BigInt(source.born);
+  // Physically erased facts retain neither type nor scope. Only newer sources can rule out overlap.
+  const retained = new Set<string>(rows.filter(row => row.tombstoned).map(row => row.id));
+  const watermark = BigInt(erased.tombstones.find(row => !retained.has(row.id))?.generation ?? 0);
+  let unresolved = false;
   // A retraction has no payload. Resolve its former scope without reopening it for model use.
   const retracted = rows.filter(row => row.retractedRev !== null).map(row => row.id);
   const history = retracted.length ? await readFactRevHistory(tx, { factIds: retracted, kind: 'value' }) : [];
@@ -68,9 +61,13 @@ export async function extractionGovernance(tx: ReadTransaction, source: Activity
       for (const ref of data?.evidence_refs ?? []) exclude(ref.id, ref.anchor);
     }
     const managed = row.author === 'learner' && BigInt(row.changedTick) > since;
-    if (!managed && !held.has(row.id) && !row.tombstoned && row.retractedRev === null) continue;
+    const inactive = held.has(row.id) || row.tombstoned || row.retractedRev !== null;
+    if (row.type !== learnerPreferenceType && !managed && !inactive) continue;
     blocked.add(row.id);
-    if (!data) continue;
+    if (!data) {
+      unresolved = true;
+      continue;
+    }
     for (const target of [data.supersedes?.id, data.belief?.supersedes?.id, data.belief?.turn]) {
       if (target) blocked.add(target);
     }
@@ -78,33 +75,48 @@ export async function extractionGovernance(tx: ReadTransaction, source: Activity
     if (row.type === learnerPreferenceType || data.category === 'preference' || data.kind === 'preference') {
       preferences.push(scope ?? {});
     } else if (data.text && !scope?.object) texts.add(data.text);
-    if (scope?.object) {
-      if (scope.anchor) {
-        const attempt = scope.basis?.at(-1);
-        if (attempt) exclude(attempt.id, scope.anchor.itemId);
-        if (scope.object !== attempt?.id) blocked.add(scope.object);
-      } else blocked.add(scope.object);
-    }
+    if (scope?.anchor) {
+      const anchor = claimAnchorOf(data);
+      if (!anchor) unresolved = true;
+      else {
+        exclude(anchor.attemptId, anchor.itemId);
+        exclude(anchor.paperId, anchor.itemId);
+        if (anchor.conceptId) blocked.add(anchor.conceptId);
+      }
+    } else if (scope?.object) blocked.add(scope.object);
     for (const ref of data.links ?? []) blocked.add(ref.id);
     if (row.type !== claimType) for (const ref of data.evidence_refs ?? []) exclude(ref.id, ref.anchor);
     for (const ref of data.evidence ?? []) exclude(ref.id, ref.itemId);
   }
-  const allowsCitation = (activity: Activity, anchor: string) => {
-    if (excluded.has(activity.ref.id + ':' + anchor)) return false;
-    for (const id of activityTargets(activity, anchor).ids) if (blocked.has(id)) return false;
+  const allowsCitation = (activity: Activity, resolved: typeof targets, anchor: string) => {
+    const target = resolved.get(anchor);
+    if (!target || unresolved || watermark > BigInt(activity.born)) return false;
+    for (const key of target.slots) if (excluded.has(key)) return false;
+    for (const id of target.ids) if (blocked.has(id)) return false;
     return true;
   };
+  const fragments = source.fragments.filter(f => allowsCitation(source, targets, f.anchor));
   return {
-    fragments: source.fragments.filter(f => allowsCitation(source, f.anchor)),
+    fragments,
     blocked,
-    allowsCitation,
+    async allowsCitations(activities: Activity[], refs: readonly { anchor: string }[]) {
+      if (activities.length !== refs.length) return false;
+      for (const [i, activity] of activities.entries()) {
+        if (!allowsCitation(activity, await activityTargets(tx, activity), refs[i]!.anchor)) return false;
+      }
+      return true;
+    },
     allows(text: string, preference: boolean, anchor?: string) {
-      if (texts.has(text)) return false;
+      const candidates = fragments.filter(f => anchor === undefined || anchor === f.anchor);
+      if (!candidates.length || texts.has(text)) return false;
       if (!preference) return true;
-      const { ids, subject } = activityTargets(source, anchor);
-      return !preferences.some(scope =>
-        (!scope.object || ids.has(scope.object)) && (!scope.context || ids.has(scope.context)) &&
-        (!scope.subject || scope.subject === subject) && (!scope.activity || scope.activity === source.kind));
+      return candidates.every(fragment => {
+        const target = targets.get(fragment.anchor)!;
+        return !preferences.some(scope =>
+          (!scope.object || target.ids.has(scope.object)) && (!scope.context || target.ids.has(scope.context)) &&
+          (!scope.subject || !target.subjects.size || target.subjects.has(scope.subject)) &&
+          (!scope.activity || !knownActivities.has(scope.activity) || target.activities.has(scope.activity)));
+      });
     },
   };
 }
