@@ -1,10 +1,41 @@
 import { expect, it } from 'vitest';
-import { learnerId } from '../../../kernel/src/declarations/ids.ts';
+import { factId, learnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { evaluateLinkBeforeCreate } from '../link-before-create.ts';
 import { utilizationPrior } from '../ranking.ts';
 import { recallStudyCandidates } from '../retrieve.ts';
 
 const learner = learnerId('00000000000000000000000021');
+
+it.skipIf(!testDatabaseUrl)('MAN-674 filters link inputs before invoking the judge', () =>
+  withLearnerDatabase(learner, async db => {
+    const other = learnerId('00000000000000000000000022');
+    await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
+    const write = factWriter(db, { learner, purpose: 'storage' });
+    const id = factId('00000000000000000000000023');
+    const control = factId('00000000000000000000000024');
+    const embedding = { model: 'fixture', vector: [1, 0] };
+    const text = '我偏好晨间背单词';
+    const data = { category: 'preference', scope: { kind: 'general' }, authority: 'directive', text, embedding };
+    const factType = 'companion.claim';
+    await write([{ kind: 'create', id, factType, data, purpose: ['teaching', 'storage'] }], 1);
+    const check = (who = learner, blocked = true) => db.snapshot({ learner: who }, tx =>
+      evaluateLinkBeforeCreate(tx, {
+        text, embedding, incomingTier: 'explicit', factTypes: [factType], generalPreference: true,
+        ...(blocked ? { judge: () => { throw Error('Unauthorized link candidate'); } } : {}),
+      }));
+    await expect(check(learner, false)).resolves.toMatchObject({ decision: 'merge', targetId: id });
+    await expect(check(other)).resolves.toMatchObject({ decision: 'create' });
+    await write([{
+      kind: 'create', id: control, factType: 'companion.memoryHold', data: { target: id, held: true },
+    }], 2);
+    await expect(check()).resolves.toMatchObject({ decision: 'create' });
+    await write([{ kind: 'retract', id: control, expectedRev: 1 as Revision }], 3);
+    await expect(check(learner, false)).resolves.toMatchObject({ decision: 'merge' });
+    await write([{ kind: 'retract', id, expectedRev: 1 as Revision }], 4);
+    await expect(check()).resolves.toMatchObject({ decision: 'create' });
+  }));
 
 it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the source transaction', () =>
   withLearnerDatabase(learner, async db => {
