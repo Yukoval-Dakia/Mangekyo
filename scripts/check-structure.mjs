@@ -1099,6 +1099,115 @@ function resolvedExpression(expression, checker) {
   return node;
 }
 
+// MAN-679. Mixed files retain their bulk candidate selectors. The model-facing functions
+// and nested callbacks below may only consume fact/slot/range bodies through the kernel brand.
+const authorizedBoundaries = new Map([
+  ['core/outbound-read', true],
+  ['knowledge/authoring', true],
+  ['knowledge/discussion-history', true],
+  ['companion/original-answer', true],
+  ['companion/learning-sdk', ['practiceExposure', 'confirmedAnswerDisplay', 'readPythonQuestions', 'matchesIssuance']],
+  ['research/research-shared', ['recheckFactBasis', 'runBudgetedFacultyEffect']],
+  ['research/playbook-lift-runner', ['collectDistillSources']],
+]);
+const rawBodyReaders = new Set([
+  'createCommandReadContext', 'createAuthorizedFactReader', 'snapshotFactReaders', 'guardAccess',
+  'purposeReader', 'factReader', 'teachingRead', 'storageRead', 'busFactReader', 'readLiveFact', 'listLiveFacts',
+  'readCommandsLog', 'readCurrentFactValues', 'readFactCollection', 'readFactCommandBirth',
+  'readFactRevHistory', 'readValueRevisions', 'openFactWith', 'readFact', 'readSlot', 'readRange',
+  'readTurnStreamEvents', 'searchFactsLexical', 'readEffectiveSlotVersion',
+  'listLiveFactRows', 'readFactsWithRevs', 'listActiveFactsByTypes', 'listCurrentSlotFacts', 'readSlotDerivations',
+  'readCurrentSlotOutcome', 'readCurrentValueDerivations', 'readEffectiveDerivation', 'parseLiveFacts',
+]);
+const directWriters = new Set(['applyFactWrites', 'applyFactWritesNextTick', 'queryOne', 'queryRows']);
+const authMethods = new Set(['fact', 'slot', 'range']);
+const revisionKinds = new Set(['set_purpose', 'correct', 'restore', 'revise', 'retract']);
+
+function unsafeAuthReadAndGrantWrites(root, runtimeSources) {
+  const sources = [...runtimeSources].filter(([file]) => file.startsWith('runtime/host/'));
+  if (!sources.length) return [];
+  const hits = [];
+  const unitName = file => file.slice('runtime/host/'.length, file.lastIndexOf('.'));
+  const paths = {
+    '@mangekyo/kernel': ['kernel/src/index.ts'],
+    '@mangekyo/kernel/host-api': ['kernel/src/host-api.ts'],
+  };
+  const program = ts.createProgram(sources.map(([, s]) => s.fileName), {
+    noEmit: true, types: [], allowJs: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext,
+    baseUrl: root, paths, allowImportingTsExtensions: true,
+    noLib: !sources.some(([file]) => authorizedBoundaries.has(unitName(file))),
+  });
+  const checker = program.getTypeChecker();
+  const brandFile = path.join(root, 'kernel/src/declarations/types.ts');
+  const branded = node => checker.getTypeAtLocation(node).getProperties().some(property =>
+    property.declarations?.some(d => d.getSourceFile().fileName === brandFile &&
+      ts.isPropertySignature(d) && ts.isComputedPropertyName(d.name) && staticKey(d.name) === 'authorizedReadBrand'));
+  const nameOf = node => {
+    const target = resolvedExpression(node, checker);
+    if (ts.isElementAccessExpression(target)) return staticKey(resolvedExpression(target.argumentExpression, checker));
+    if (ts.isPropertyAccessExpression(target)) return target.name.text;
+    if (!ts.isIdentifier(target)) return;
+    const symbol = checker.getSymbolAtLocation(target);
+    const decl = symbol?.declarations?.[0];
+    if (decl && (ts.isImportSpecifier(decl) || ts.isBindingElement(decl))) {
+      const actual = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol).name : undefined;
+      return actual && actual !== 'unknown' ? actual : staticKey(decl.propertyName ?? decl.name);
+    }
+    return target.text;
+  };
+  for (const [file, original] of sources) {
+    const source = program.getSourceFile(original.fileName);
+    const unit = unitName(file);
+    const boundary = authorizedBoundaries.get(unit);
+    const fail = (node, why) => hits.push(`${file}:${lineOf(source, node)}: unsafeAuthReadAndGrantWrites: ${why}`);
+    const visit = (node, guarded) => {
+      if (!guarded && boundary && (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node))) {
+        guarded = node.name && boundary.includes(staticKey(node.name));
+      }
+      if (ts.isObjectLiteralExpression(node)) {
+        const kind = node.properties.find(p => ts.isPropertyAssignment(p) && staticKey(p.name) === 'kind');
+        if (kind && revisionKinds.has(literalText(resolvedExpression(kind.initializer, checker)))) {
+          fail(kind, 'fact revisions and grants must be emitted by a module command');
+        }
+      }
+      if (ts.isCallExpression(node)) {
+        let callee = resolvedExpression(node.expression, checker);
+        if (['bind', 'call', 'apply'].includes(nameOf(callee)) && callee.expression) {
+          callee = resolvedExpression(callee.expression, checker);
+        }
+        const name = nameOf(callee);
+        const first = node.arguments[0];
+        const target = first && literalText(resolvedExpression(first, checker));
+        const legacySlot = (unit === 'companion/sessions' && target === 'slot_state') ||
+          (unit === 'research/retention' && ['slot_state', 'derivations'].includes(target));
+        const receiver = name === 'query' && callee.expression && resolvedExpression(callee.expression, checker);
+        const busQuery = receiver && ts.isCallExpression(receiver) &&
+          nameOf(receiver.expression) === 'createBusScope' && isBusQueryCall(node);
+        if (directWriters.has(name) || (name === 'insert' && !legacySlot) || (name === 'query' && !busQuery)) {
+          fail(node, 'direct storage write or SQL outside the command boundary');
+        }
+        const modelFactory = name === 'openAuthorizedRead' &&
+          !['core/outbound-read', 'companion/original-answer'].includes(unit);
+        if (guarded && (rawBodyReaders.has(name) || name === 'read' || modelFactory)) {
+          fail(node, `${name} bypasses AuthorizedReadContext`);
+        }
+        if (guarded && authMethods.has(name) && (!callee.expression || !branded(callee.expression))) {
+          fail(node, `${name} requires an AuthorizedReadContext receiver`);
+        }
+      }
+      if (guarded && ts.isTypeReferenceNode(node) && ['ReadContext', 'FactReader'].includes(staticKey(node.typeName))) {
+        fail(node, 'unbranded input reader');
+      }
+      if (guarded && (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) && branded(node)) {
+        fail(node, 'open a context instead of asserting an authorization brand');
+      }
+      ts.forEachChild(node, child => visit(child, guarded));
+    };
+    visit(source, boundary === true);
+  }
+  return hits;
+}
+
 function kernelNamespace(expression, checker) {
   if (!expression) return false;
   const base = resolvedExpression(expression, checker);
@@ -2577,6 +2686,9 @@ export async function checkStructure(root, { baseRef } = {}) {
   }
 
   checkPrivateImplementations(constructCandidates, violations);
+  const authHits = unsafeAuthReadAndGrantWrites(rootDir, runtimeSources);
+  stats.unsafeAuthReadAndGrantWrites = authHits.length;
+  violations.push(...authHits);
   for (const [file, source] of runtimeSources)
     semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(file, source, providers));
 
@@ -3145,6 +3257,7 @@ async function main() {
       `hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
+      `unsafeAuthReadAndGrantWrites=${result.stats.unsafeAuthReadAndGrantWrites}; ` +
       `overlongTestLines=${result.stats.overlongTestLines}; underusedFixtures=${result.stats.underusedFixtures}; ` +
       `testSupportImports=${result.stats.testSupportImports}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ${result.stats.auditedBlocks} blocks, ` +

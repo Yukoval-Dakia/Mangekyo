@@ -19,7 +19,9 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
-import { simpleQuestionAsset } from './fixtures/studio-pg.ts';
+import { previewOriginalAnswer } from '../original-answer.ts';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { seedStudioFact, simpleQuestionAsset } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
@@ -677,5 +679,14 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       (await hooks()).slice(beforeHooks)
         .map(row => JSON.parse(row.slot_key).sources.map((source: { rev: number }) => source.rev))
     ).toEqual([[2, 2]]);
+  });
+
+  it('MAN-679 keeps held material out of an explicit original-answer preview', async () => {
+    const { id } = await scanFixture('original-hold', ocr);
+    const preview = () => previewOriginalAnswer(db, 'preview', { number: '1', text: '3', previous: undefined }, { id });
+    expect(await preview()).toMatchObject({ proposal: { materialId: id } });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, stableId('hold', id), memoryHoldType, { target: id, held: true }, ['storage'])));
+    expect(await preview()).not.toHaveProperty('proposal');
   });
 });

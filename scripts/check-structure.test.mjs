@@ -305,3 +305,49 @@ describe('ratchet updates', () => {
     });
   });
 });
+
+it('rejects raw model reads and direct grants through aliases, accepts branded reads and commands', async () => {
+  const report = await check({
+    'kernel/src/declarations/types.ts': `
+      export declare const authorizedReadBrand: unique symbol;
+      export interface AuthorizedReadContext {
+        readonly [authorizedReadBrand]: true;
+        fact(id: string): unknown;
+      }`,
+    'runtime/host/knowledge/authoring.ts': `
+      import type { AuthorizedReadContext } from '../../../kernel/src/declarations/types.ts';
+      import { listLiveFactRows as rows } from '@mangekyo/kernel/host-api';
+      export function assemble(read: AuthorizedReadContext, raw: any, tx: any, kernel: any) {
+        const scan = rows;
+        scan(tx);
+        kernel['read' + 'SlotDerivations'](tx);
+        raw.fact('id');
+        (raw as AuthorizedReadContext).fact('id');
+        const loose: ReadContext = raw;
+        return read.fact('id');
+      }`,
+    'runtime/host/research/research-shared.ts': `
+      const candidateIds = tx => listFactIds(tx);
+      export function recheckFactBasis(tx) {
+        return candidateIds(tx).map(id => teachingRead(tx).slot(id));
+      }`,
+    [host]: `
+      import { applyFactWrites as save } from '@mangekyo/kernel';
+      const { insert: put } = tx;
+      put('fact_revs', {});
+      tx['query'](statement);
+      save(tx, [{ kind: 'set_purpose', expectedRev: 3 }]);
+      send('activity.setWorkspaceTeaching', { enabled: false });
+      const bus = tx;
+      bus.query({ types: ['note'] });
+      const busScope = createBusScope(tx, actor);
+      busScope.query({ types: ['note'] });
+    `,
+  });
+  const blocked = report.violations.filter(line => line.includes('unsafeAuthReadAndGrantWrites'));
+  expect(blocked.map(line => line.split(':').slice(0, 2).join(':')).sort()).toEqual([
+    ...[6, 7, 8, 9, 10].map(n => 'runtime/host/knowledge/authoring.ts:' + n),
+    ...[4, 4].map(n => 'runtime/host/research/research-shared.ts:' + n),
+    ...[4, 5, 6, 6, 9].map(n => host + ':' + n),
+  ].sort());
+});

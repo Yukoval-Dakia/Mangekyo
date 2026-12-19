@@ -10,7 +10,7 @@ import {
 import { questionScope } from '@mangekyo/teaching/question-read-receipts';
 import {
   snapshotFactReaders,
-  createCommandReadContext,
+  type AuthorizedReadContext,
   factId,
   isFactUnavailable,
   listFactIds,
@@ -55,7 +55,8 @@ import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttempt
 import { readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose, purposeReader } from '../core/identity.ts';
+import { openModelRead } from '../core/outbound-read.ts';
+import { purpose } from '../core/identity.ts';
 import {
   openKnowledgeEdge,
   openWorkbookQuestionSources,
@@ -76,7 +77,7 @@ const badPaperMsg = '请提供当前获准的试卷引用。';
 const badKcMsg = '请提供可读取的知识点 ID。';
 
 async function readAttemptRefs(
-  tx: ReadTransaction,
+  tx: ReadTransaction, reader: AuthorizedReadContext<'teaching'>,
   selection: {
     paperIds: readonly string[] | null;
     wholePaper: boolean;
@@ -94,7 +95,6 @@ async function readAttemptRefs(
   const watermark = BigInt(selection.watermark);
   const paperSet = paperIds ? new Set(paperIds) : null;
   const issuanceIds = paperSet && !wholePaper && new Set(await listFactIds(tx, { types: [posttestIssuanceType], purpose }));
-  const reader = createCommandReadContext(tx, purpose);
   const matchesIssuance = memoAsync(async (pid: string) => {
     if (!paperSet || !issuanceIds || !issuanceIds.has(factId(pid))) return false;
     const issuance = await readAvailable(() => reader.fact(factId(pid), { mode: 'pinned', rev: firstRev }));
@@ -175,7 +175,8 @@ export async function readLearningSdk(
       if (paper?.type !== workbookPaperType && paper?.type !== retentionPaperType) return absent('paper_ids', badPaperMsg);
     }
     const since = typeof args.since === 'string' ? new Date(args.since).toISOString() : null;
-    const refs = await readAttemptRefs(tx, { paperIds, wholePaper, since, asOf, watermark });
+    const { read } = await openModelRead(tx, purpose, access.maySend);
+    const refs = await readAttemptRefs(tx, read, { paperIds, wholePaper, since, asOf, watermark });
     if (!refs.length) return [];
     if (refs.length > pythonAttemptsLimit)
       return toolFailure('limit_exceeded', `本次选择超过 ${pythonAttemptsLimit} 份作答，请缩小时间范围。`, tutoringFallback);
@@ -383,11 +384,10 @@ async function practiceExposure(
   tx: ReadTransaction,
   ref: Parameters<typeof arithmeticPracticePaperId>[0],
   version: number,
-  maySend: WorkspaceSourceRecipient,
+  read: AuthorizedReadContext<'teaching'>,
   track: SourceTrack,
 ) {
   const id = await arithmeticPracticePaperId(ref);
-  const read = purposeReader(tx, maySend);
   const record = await readPracticeCustody(read, await practiceCustodyId(id));
   if (!record || record.value.question.id !== ref || record.value.paper.id !== id) return;
   if (record.value.kind === 'sealed' && record.value.question.rev !== version) {
@@ -404,10 +404,10 @@ async function confirmedAnswerDisplay(
   tx: ReadTransaction,
   source: WorkbookSourceQuestionRef,
   through: Tick,
+  read: AuthorizedReadContext<'teaching'>,
   maySend: WorkspaceSourceRecipient,
   track: SourceTrack,
 ): Promise<true | null> {
-  const read = purposeReader(tx, maySend);
   for (const row of await workbookAnswerDisplayCandidates(tx, source, through, purpose, 8)) {
     try {
       const evidence = await Promise.all([row.display_id, row.paper_id, row.attempt_id].map(id => read.fact(id, { mode: 'following' })));
@@ -480,7 +480,8 @@ async function readPythonQuestions(
   through: Tick,
   access: Parameters<typeof readLearningSdk>[2],
 ): Promise<{ value: PythonReadValue } | LearningError> {
-  const sourceAccess = { recipient: 'workspace', maySend: access.maySend, exactReadModes: true } as const;
+  const { read, maySend } = await openModelRead(tx, purpose, access.maySend);
+  const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true } as const;
   const conceptKeys = new Set<string>();
   const conceptWitnesses: QuestionWitness[] = [];
   for (const id of Array.isArray(args.kc_ids) ? args.kc_ids : []) {
@@ -528,10 +529,10 @@ async function readPythonQuestions(
     if (!kcIds) return;
     const custody =
       root.type === assetType
-        ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, access.maySend, track))
+        ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, read, track))
         : undefined;
     if (root.type !== workspaceEntryType && !custody) return;
-    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, access.maySend, track);
+    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, read, maySend, track);
     const answerExposed =
       confirmed ?? (custody?.kind === 'sealed' && (await questionNegativeCurrent(tx, root.ref.id, access.turn, true)) ? false : null);
     if (answerExposed === null) unknown = true;

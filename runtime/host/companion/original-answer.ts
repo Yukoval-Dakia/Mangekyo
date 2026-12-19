@@ -1,6 +1,9 @@
-import { factId, readFactsWithRevs, readable, type Db } from '@mangekyo/kernel/host-api';
+import {
+  factId, FactReadDeniedError, isFactUnavailable, listFactIds, openAuthorizedRead, type Db, type FactId,
+} from '@mangekyo/kernel/host-api';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
+import { listMemoryHolds } from '../core/memory-holds.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
 
 // Explicit UI command. Ordinary messages, including numbered questions, always go to chat.
@@ -21,18 +24,30 @@ export function previewOriginalAnswer(
   if (attachment !== undefined && (typeof selected !== 'string' || !ulidExact.test(selected))) return correctionUnavailable();
   const host = studioHost(db);
   return host.snapshot(async tx => {
-    const read = host.read(tx, 'teaching');
-    const documents = await readFactsWithRevs(tx, {
-      types: [intakeFactType], purpose: 'teaching',
-      ...(typeof selected === 'string' ? { ids: [intakeIdFor(factId(selected))] } : {}),
+    const held = await listMemoryHolds(tx);
+    const read = await openAuthorizedRead(tx, {
+      purpose: 'teaching', recipient: 'learner', maySend: fact => !held.has(fact.ref.id),
     });
+    const documents = typeof selected === 'string' ? [intakeIdFor(factId(selected))]
+      : await listFactIds(tx, { types: [intakeFactType], purpose: read.purpose });
+    async function following(id: FactId, storage = false) {
+      try {
+        return await read.fact(id, { mode: 'following', ...(storage && { requirePurpose: 'storage' }) });
+      } catch (error) {
+        if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
+        if (!isFactUnavailable(error)) throw error;
+        return undefined;
+      }
+    }
     let target;
-    for (const row of documents) {
-      const doc = intakeDocument(row.data);
-      if (doc.blindDrop || doc.purposePreset === 'turn_only' || intakeIdFor(doc.materialId) !== row.id) continue;
+    for (const id of documents) {
+      const row = await following(id);
+      if (row?.type !== intakeFactType) continue;
+      const doc = intakeDocument(row.value);
+      if (doc.blindDrop || doc.purposePreset === 'turn_only' || intakeIdFor(doc.materialId) !== id) continue;
       const matches = doc.extraction.drafts?.questions.filter(q => q.questionNumber.normalize('NFKC').trim() === intent.number);
       if (!matches?.length) continue;
-      const material = await readable(() => read.fact(doc.materialId, { mode: 'following', requirePurpose: 'storage' }));
+      const material = await following(doc.materialId, true);
       if (material?.type !== materialType) continue;
       if (target || matches.length > 1) return correctionUnavailable('找到了多道同号题。请打开那份原卷，再核对原答。');
       target = { doc, row, question: matches[0]!, material };
@@ -52,11 +67,16 @@ export function previewOriginalAnswer(
       proposal: {
         materialId: doc.materialId, title: doc.title, number: question.questionNumber, original,
         edit: {
-          draftId: question.draftId, text: intent.text, expectedRev: row.currentRev,
-          requestId: stableId('confirmed-original-answer', requestId, row.id, String(row.currentRev), question.draftId, intent.text),
+          draftId: question.draftId, text: intent.text, expectedRev: row.ref.rev,
+          requestId: stableId(
+            'confirmed-original-answer', requestId, row.ref.id, String(row.ref.rev), question.draftId, intent.text,
+          ),
           companionBasis: { materialEpoch: material.accessEpoch, intakeEpoch: row.accessEpoch },
         },
       },
     };
+  }).catch(error => {
+    if (error instanceof FactReadDeniedError && error.reason === 'changed') return correctionUnavailable();
+    throw error;
   });
 }

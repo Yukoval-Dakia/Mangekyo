@@ -1,4 +1,5 @@
 import { playbookDistillerPrompt } from '@mangekyo/teaching/teaching-skills';
+import { openModelRead } from '../core/outbound-read.ts';
 import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { cleanText, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
@@ -6,7 +7,7 @@ import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
-  cancelWork, commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
+  cancelWork, commandId, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
   gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
   readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, readSlotDerivations, requestCatalogedWork, requestWork,
   sealCandidate,
@@ -909,15 +910,15 @@ async function collectDistillSources(
     ? subjectIds.slice(0, 8)
     : await listFactIds(tx, { types: distillRawTypes, purpose: distillPurpose, order: 'created_desc', limit: 8 });
   const facts = new Map<FactId, FactSnapshot>();
-  const workbook = studioWorkbookEvidence(distillPurpose, maySend);
-  const read = createAuthorizedFactReader(tx, distillPurpose, maySend);
+  const { read, maySend: permitted } = await openModelRead(tx, distillPurpose, maySend);
+  const workbook = studioWorkbookEvidence(distillPurpose, permitted);
   const sources: DistillSource[] = [];
   for (const id of ids) {
     const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
     if (!fact || !distillRawTypes.includes(fact.type)) continue;
     const basis = new Map<FactId, FactSnapshot>();
     const sample = await readDistillSample(fact, () =>
-      openTrackedSource(tx, id, distillPurpose, maySend, f => basis.set(f.ref.id, f)));
+      openTrackedSource(tx, id, distillPurpose, permitted, f => basis.set(f.ref.id, f)));
     if (!sample) continue;
     const { text, conceptIds } = sample;
     if (fact.type === 'activity.workbookAttempt') {

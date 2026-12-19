@@ -319,7 +319,9 @@ type MaintenanceDeps = {
   runLift?: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 };
 
-async function verifyTeachingFact(read: ReturnType<typeof createAuthorizedFactReader>, learner: LearnerId, fact: FactSnapshot) {
+async function verifyTeachingFact(
+  read: Pick<ReturnType<typeof createAuthorizedFactReader>, 'fact'>, learner: LearnerId, fact: FactSnapshot,
+) {
   try {
     // A submission-only read never authorizes a maintenance signal. Reopen the
     // parent even when the frozen questions have no separate material witnesses.
