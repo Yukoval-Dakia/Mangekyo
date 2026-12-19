@@ -13,10 +13,12 @@ const unavailableConcept = `NOT EXISTS (
     AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.id=f.id AND t.kind='fact')
 )`;
 
-// An attempt can acquire research permission after a result is credited. Its teaching
-// dependency survives a grant change, unlike the version-bound sources in the same row.
+// Practice credit depends on teaching sources that may only widen their grants later. Their
+// namespaced keys survive a pure purpose change, unlike bare fact ids or fixed-epoch witnesses.
 const attemptPrefix = 'practice:attempt:';
+const sourcePrefix = 'practice:source:';
 const attemptKey = (id: string) => attemptPrefix + id;
+export const practiceSourceKey = (id: string) => sourcePrefix + id;
 
 export async function ensureRetrievalFeedback(tx: DbQuery) {
   // Only repair incomplete bindings. An existing hold or access loss must not
@@ -54,23 +56,27 @@ export async function ensureRetrievalFeedback(tx: DbQuery) {
     BEGIN
       IF TG_TABLE_NAME='tombstones' THEN
         PERFORM clear_retrieval_use(NEW.learner_id,'${attemptPrefix}' || NEW.id);
+        PERFORM clear_retrieval_use(NEW.learner_id,'${sourcePrefix}' || NEW.id);
       ELSIF TG_OP='UPDATE' AND NEW.retracted_rev IS NULL AND OLD.retracted_rev IS NULL
         AND NEW.purpose && ARRAY['teaching','all'] AND OLD.purpose && ARRAY['teaching','all']
         AND NEW.purpose IS DISTINCT FROM OLD.purpose AND NEW.sticky=OLD.sticky THEN
         RETURN NULL;
       ELSE
         PERFORM clear_retrieval_use(OLD.learner_id,'${attemptPrefix}' || OLD.id);
+        PERFORM clear_retrieval_use(OLD.learner_id,'${sourcePrefix}' || OLD.id);
       END IF;
       RETURN NULL;
     END $clear$`);
   await tx.query(`CREATE OR REPLACE TRIGGER clear_practice_attempt
     AFTER UPDATE OF current_rev,access_epoch,purpose,retracted_rev OR DELETE ON facts
-    FOR EACH ROW WHEN (OLD.type='activity.workbookAttempt') EXECUTE FUNCTION clear_practice_feedback()`);
+    FOR EACH ROW EXECUTE FUNCTION clear_practice_feedback()`);
   await tx.query(`CREATE OR REPLACE TRIGGER clear_practice_tombstone AFTER INSERT ON tombstones
     FOR EACH ROW WHEN (NEW.kind='fact') EXECUTE FUNCTION clear_practice_feedback()`);
 }
 
-const heldSources = (held: readonly string[]) => [...held, ...held.map(attemptKey)];
+const heldSources = (held: readonly string[]) => [
+  ...held, ...held.map(attemptKey), ...held.map(practiceSourceKey),
+];
 
 // Only primary indexed items can earn credit. Include trigger concepts even for playbooks
 // whose searchable concept_ids are empty. They also participate in revocation and erasure.
