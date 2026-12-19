@@ -1,28 +1,57 @@
-import { listLiveFactRows, type FactId } from '@mangekyo/kernel';
-import { intakeConceptScope } from './intake-question-bank.ts';
+import { isFactMemoryHeld, listLiveFactRows, type FactId, type FactSnapshot } from '@mangekyo/kernel';
+import { checkIntakeAssetContinuation, openWidenedSource } from '../facts/question/intake-sources.ts';
+import {
+  AssetBasisError, checkQuestionTeachingSources, parseAsset, sameJsonValue, type Asset, type AssetReadContext,
+} from './asset-contract.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import type { ContentReadScope } from './knowledge-graph-overview.ts';
-import { isPlainObject } from './parse.ts';
+import { hasPurpose } from './parse.ts';
 
 export const syncIntakeQuestionGraphCommand = 'content.syncIntakeQuestionGraph';
 export const intakeGraphSteps = ['rebind_concepts', 'teach_concepts', 'rebind_edges', 'teach_edges'] as const;
 export type IntakeGraphStep = (typeof intakeGraphSteps)[number];
 
-const endpointSourceId = (e: unknown) =>
-  isPlainObject(e) && isPlainObject(e.sourceUse) && typeof e.sourceUse.id === 'string' ? e.sourceUse.id : undefined;
+type SourceRead = AssetReadContext['read'];
+
+// The hold applies to every hop, including pinned revisions and nested question sources.
+export function unheldSourceRead(read: SourceRead): SourceRead {
+  const held = new Map<FactId, Promise<boolean>>();
+  return Object.assign({}, read, {
+    async fact(id: FactId, options: Parameters<SourceRead['fact']>[1]) {
+      if (!held.has(id)) held.set(id, isFactMemoryHeld(read, id));
+      if (await held.get(id)) throw new AssetBasisError('来源已暂缓。', 'basis_stale');
+      return read.fact(id, options);
+    },
+  });
+}
+
+export async function resolveTeachingConcept(
+  read: SourceRead, epoch: string, pinned: FactSnapshot, current: FactSnapshot, concept: Asset,
+) {
+  if (concept.kind !== 'concept' || concept.merged_into) return;
+  const basis = [];
+  for (const source of concept.basis ?? []) {
+    const origin = await openWidenedSource(read, source, source.type);
+    if (!hasPurpose(origin.purpose, 'teaching')) return;
+    basis.push({ ...source, rev: origin.ref.rev, epoch: origin.accessEpoch });
+  }
+  const rebound = { ...concept, basis };
+  await checkQuestionTeachingSources(read, rebound);
+  await checkIntakeAssetContinuation(read, epoch, pinned, current, rebound);
+  const bound = sameJsonValue(parseAsset(current.value).basis ?? [], basis);
+  if (!bound && (hasPurpose(current.purpose, 'teaching') || concept.blocks.some(b => b.body.kind !== 'text'))) {
+    return;
+  }
+  return { current, rebound, bound };
+}
 
 export async function listIntakeQuestionEdgeIds(tx: ContentReadScope, questionIds: readonly FactId[]) {
-  const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'storage', order: 'id' });
-  const questionSet = new Set<string>(questionIds);
-  const matchIds = new Set<string>(questionIds);
-  for (const { data } of rows) {
-    if (!isPlainObject(data) || data.kind !== 'targets_concept' || data.scope !== intakeConceptScope) continue;
-    const fromId = endpointSourceId(data.from);
-    const toId = endpointSourceId(data.to);
-    if (fromId && questionSet.has(fromId) && toId) matchIds.add(toId);
+  const ids: FactId[] = [];
+  for (const id of new Set(questionIds)) {
+    const rows = await listLiveFactRows(tx, {
+      types: [knowledgeEdgeType], purpose: 'storage', order: 'id', jsonField: [['from', 'sourceUse', 'id'], id],
+    }, true);
+    ids.push(...rows.map(row => row.id));
   }
-  return rows
-    .filter(({ data }) => isPlainObject(data) && Array.isArray(data.sourceUses) &&
-      data.sourceUses.some(w => isPlainObject(w) && typeof w.id === 'string' && matchIds.has(w.id)))
-    .map(row => row.id);
+  return ids;
 }

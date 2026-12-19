@@ -1,8 +1,7 @@
 import type { FactId, FactSnapshot } from '@mangekyo/kernel';
 import { openIntakeMaterial, openWidenedSource, rebindIntakeSources } from '../../facts/question/intake-sources.ts';
-import { questionAsset, sameJsonValue, type AssetReadContext } from '../../views/asset-contract.ts';
+import { mergeTextbookBasis, questionAsset, sameJsonValue, type AssetReadContext } from '../../views/asset-contract.ts';
 import { intakeSharedParentSources, materialType } from '../../views/intake-question-bank.ts';
-import { intakeDiagramSourceType } from '../../views/question-public-capture.ts';
 
 export async function refreshIntakeQuestionSources(read: AssetReadContext['read'], question: FactSnapshot) {
   const asset = questionAsset(question.value);
@@ -11,16 +10,19 @@ export async function refreshIntakeQuestionSources(read: AssetReadContext['read'
   if (shared) {
     sources.set(shared.parent.ref.id, shared.parent);
     sources.set(shared.material.ref.id, shared.material);
-  } else {
-    for (const witness of asset.basis ?? []) {
-      if (witness.type === materialType) sources.set(witness.id, await openIntakeMaterial(read, witness));
-    }
   }
   for (const witness of asset.basis ?? []) {
-    if (witness.type !== intakeDiagramSourceType) continue;
-    const current = await openWidenedSource(read, witness, witness.type, false);
+    if (shared && (sameJsonValue(witness, shared.parentWitness) || sameJsonValue(witness, shared.materialWitness))) {
+      continue;
+    }
+    // Ordinary pinned revisions stay fixed unless their access epoch changed.
+    const current = witness.type === materialType
+      ? await openIntakeMaterial(read, witness)
+      : await openWidenedSource(read, witness, witness.type, false);
     if (current.accessEpoch !== witness.epoch) sources.set(witness.id, current);
   }
+  if (!sources.size) return undefined;
   const next = rebindIntakeSources(asset, sources);
-  return sources.size && !sameJsonValue(asset, next) ? next : undefined;
+  // Different verified revisions of one source can converge on the same grant.
+  return sameJsonValue(asset, next) ? undefined : { ...next, basis: mergeTextbookBasis(next.basis, []) };
 }
