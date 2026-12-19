@@ -1,5 +1,5 @@
 import type { ContextWitness, ReadTransaction } from '@mangekyo/kernel';
-import { HARD_CHARS, SOFT_CHARS, type KeypointCandidate } from './memory-keypoints.ts';
+import { HARD_CHARS, MAX_POINT_REFS, SOFT_CHARS, type KeypointCandidate } from './memory-keypoints.ts';
 import { compressKeypointText, dedupeWitnesses } from './recall-budget.ts';
 
 export type GatewayWitness = ContextWitness;
@@ -31,7 +31,8 @@ export async function retrieveStudyContext(
     format: formatPoint,
   });
   const keypoints = result.map(({ point: { priority: _priority, ...point }, channels }) => ({
-    ...point, channelBadge: channels[0] === 'hard' ? 'directive' as const : channels[0] ?? 'R4',
+    ...point, sourceRefs: point.sourceRefs.slice(0, MAX_POINT_REFS),
+    channelBadge: channels[0] === 'hard' ? 'directive' as const : channels[0] ?? 'R4',
   }));
   return {
     keypoints,
