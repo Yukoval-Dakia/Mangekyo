@@ -48,3 +48,15 @@ export function examScopeLabel(scope: { scopeId: string; label?: string }, entry
   const id = scope.scopeId.trim();
   return examScopeTitle(label && label !== id ? label : entryLabel?.trim() || id);
 }
+
+// 全仓唯一字符比例 token 估算口径：非 ASCII 码点 1.5 token、ASCII 0.4 token（整数十分位）。
+
+export function estimateTokenTenths(text: string): number {
+  let tenths = 0;
+  for (const char of text) tenths += (char.codePointAt(0) ?? 0) > 0x7f ? 15 : 4;
+  return tenths;
+}
+
+export function estimateTokenCount(text: string): number {
+  return Math.ceil(estimateTokenTenths(text) / 10);
+}

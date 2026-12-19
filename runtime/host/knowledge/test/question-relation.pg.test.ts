@@ -1,11 +1,18 @@
 import { expect } from 'vitest';
 import { commandId, eraseOriginal, factId, isKernelErrorKind } from '@mangekyo/kernel/host-api';
+import { inspectStoredBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, questionAssessmentContract, seedStudioBatch, seedStudioFact, simpleQuestionAsset, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
+import { readVerificationContext, seedVerification } from '../../companion/test/fixtures/question-verification.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { openIqdb } from '../iqdb.ts';
+import { inspectQuestion } from '../iqdb-read.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
 import { loadStudioTestModule, loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openRelationReview } from '../organizer-relations.ts';
@@ -37,6 +44,37 @@ studioPgTest('MAN-675 concurrent numeric variants claim one question per concept
   expect(isKernelErrorKind(failure?.reason, 'already_exists')).toBe(true);
   expect((await save('2x - 3 = 1')).state).toBe('done');
   expect((await save('2x + 3 = 7', second)).state).toBe('done');
+});
+
+studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习资格', async db => {
+  const content = await loadStudioTestModule('content');
+  const { send } = studioTestCommands(db, [content], 'maturity', 'storage');
+  const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
+  const id = factId(stableId('maturity'));
+  const asset = { ...simpleQuestionAsset('Q'), ...questionAssessmentContract('A') };
+  await send('content.saveQuestion', 'create', { id, purpose: 'teaching', asset });
+  const inspect = () => studioHost(db).snapshot(tx => inspectQuestion(tx, id, undefined, true));
+  const row = async () => (await iqdb.questions()).questions.find(q => q.id === id);
+  const initial = await inspect();
+  expect(initial?.public.maturity).toBe('practice_ready');
+  const { tick } = await readVerificationContext(db, studioLearner, id);
+  const version = { ...initial!.version, accessEpoch: '0' };
+  await seedVerification(db, studioLearner, version, tick, 'content/question-verification',
+    { status: 'needs-review', basis: version }, true);
+  const rejected = { verificationStatus: 'rejected', maturity: 'raw_intake' };
+  expect((await inspect())?.public).toMatchObject(rejected);
+  expect(await row()).toMatchObject({ ...rejected, practiceReady: false });
+  await send('content.disposeQuestion', 'stop', {
+    id, expectedRev: 1, stateRev: 1, disposition: { action: 'stop', scope: 'practice', reason: '校对' },
+  });
+  const restricted = { status: 'restricted', maturity: 'raw_intake' };
+  const stored = await studioHost(db).snapshot(async tx => {
+    const read = storageRead(tx);
+    return inspectStoredBankQuestion(read, await read.fact(id, { mode: 'following' }));
+  });
+  expect(stored?.public).toMatchObject(restricted);
+  expect((await inspect())?.public).toMatchObject(restricted);
+  expect(await row()).toMatchObject({ ...restricted, practiceReady: false });
 });
 
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
@@ -147,20 +185,25 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   const { send } = studioTestCommands(db, [content], 'tail-grants', 'storage');
   await send('content.saveQuestion', 'question', { id: id(600), purpose: 'storage', asset: simpleQuestionAsset(id(600)) });
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    const seed = (n: number, type: string, value: unknown) =>
-      seedStudioFact(tx, tick, id(n), type, value, ['storage', 'teaching']);
-    for (let i = 1; i <= 513; i++) await seed(i, 'content.asset', {
-      kind: 'concept', title: id(i), blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: id(i) } }],
+    const purpose = ['storage', 'teaching'];
+    const concepts = Array.from({ length: 513 }, (_, i) => {
+      const title = id(i + 1);
+      const blocks = [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }];
+      return { id: title, data: { kind: 'concept', title, blocks } };
     });
-    await seed(601, 'content.asset', simpleQuestionAsset(id(601)));
-    for (let i = 0; i <= 1024; i++) {
+    await seedStudioBatch(tx, tick, 'content.asset', [
+      ...concepts, { id: id(601), data: simpleQuestionAsset(id(601)) },
+    ], purpose);
+    const edges = Array.from({ length: 1025 }, (_, i) => {
       const refs = i === 0 ? [600, 513, 2] : [601, 1 + (i % 512)];
       const sourceUses = refs.map(n => ({ id: id(n), rev: 1, accessEpoch: '0' }));
-      await seed(1000 + i, 'content.knowledgeEdge', {
+      const data = {
         scope: String(i), kind: 'targets_concept', sourceUses,
         from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
-      });
-    }
+      };
+      return { id: id(1000 + i), data };
+    });
+    await seedStudioBatch(tx, tick, 'content.knowledgeEdge', edges, purpose);
   }));
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.nodes;
   const nodes = await graph();

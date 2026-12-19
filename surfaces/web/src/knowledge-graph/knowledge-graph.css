@@ -33,7 +33,7 @@
     .kg-layout { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); align-items: start; }
     .kg-list-pane {
       position: sticky; top: calc(var(--top-bar-height) + 12px); max-height: calc(100dvh - var(--top-bar-height) - 32px);
-      overflow-y: auto; padding-inline-end: 2px;
+      overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px; padding-inline-end: 2px;
     }
   }
   .kg-tree { display: grid; gap: 6px; }
@@ -54,6 +54,7 @@
   .kg-row-meta { flex: none; }
   .kg-ellipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .kg-detail-pane, .kg-detail-body { display: grid; gap: 14px; min-width: 0; }
+  .kg-detail-pane, .kg-detail-title { scroll-margin-top: calc(var(--top-bar-height) + 12px); }
   .kg-evolution { overflow-wrap: anywhere; }
   .kg-evolution .kg-idea { margin: 0 0 6px; font-size: var(--type-body); line-height: 1.65; }
   .kg-evolution input { width: 100%; min-width: 0; padding: 10px; font: inherit; }

@@ -1,6 +1,7 @@
 import {
   derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readSlotDerivations, snapshotFactReaders,
-  revalidateManifest, type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
+  revalidateManifest, type FactId, type FactSnapshot, type LiveFactRow, type ModelCompetitionOutputV1,
+  type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
@@ -40,6 +41,7 @@ import { boundAssessmentPhotos, formalAssessmentSlotKey, readWorkbookAssessment 
 import { assertionSupport } from './assertion-evidence.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { misconceptionRoots, readMisconceptionCheckpoint } from '../core/misconception-checkpoint.ts';
 
 type SourceRef = ReturnType<typeof witness>;
 type Open = (id: string, pinned?: SourceRef) => Promise<FactSnapshot | undefined>;
@@ -345,7 +347,7 @@ async function competition(
   return { output, id: slot.id, gatherTick: slot.gatherTick, sources };
 }
 
-async function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, use: Use = purpose) {
+async function misconceptionReaders(tx: ReadTransaction, recipient: Recipient, use: Use) {
   const held = await listMemoryHolds(tx);
   const persistent = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
     !rec(fact.value).turnOnly && !fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
@@ -357,16 +359,30 @@ async function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, 
   const reader = readers(use, maySend);
   const readMistakes = gradedMistakeReader(tx, maySend, true, use, true);
   const grants = attemptGrantReader(tx);
-  const live = await listLiveFactRows(tx, {
-    types: [misconceptionPatternType, misconceptionType, mistakeCrystalType, 'companion.memoryAssertion'], order: 'changed_desc',
-  });
+  return { held, maySend, reader, rootReader, indexReader, readMistakes, grants };
+}
+
+function misconceptionRows(live: readonly LiveFactRow[]) {
   const replaced = collectSupersededClaimIds(live).get('companion.memoryAssertion') ?? new Set<string>();
-  return { held, maySend, reader, rootReader, indexReader, readMistakes, live, replaced, grants };
+  return { live, replaced };
+}
+
+function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, use: Use) {
+  const shared = memoAsync(() => misconceptionReaders(tx, recipient, use));
+  const ledger = memoAsync(async () => {
+    const live = await listLiveFactRows(tx, { types: misconceptionRoots, order: 'changed_desc' });
+    return misconceptionRows(live);
+  });
+  return async (checkpoint?: Awaited<ReturnType<typeof readMisconceptionCheckpoint>>) => {
+    const readers = await shared();
+    const rows = checkpoint ? misconceptionRows(checkpoint.live) : await ledger();
+    return { ...readers, ...rows };
+  };
 }
 
 // 本人教学视角只共享基础证据。存储复核、外部来源检查和概念筛选都留在每次读取内。
 export function learnerMisconceptions(tx: ReadTransaction) {
-  return { tx, evidence: memoAsync(() => misconceptionEvidence(tx, () => true)) };
+  return { tx, evidence: misconceptionEvidence(tx, () => true, purpose) };
 }
 export type LearnerMisconceptions = ReturnType<typeof learnerMisconceptions>;
 
@@ -379,8 +395,11 @@ export async function readMisconceptions(
 ) {
   const use = options.purpose ?? purpose;
   if (typeof recipient !== 'function' && (recipient.tx !== tx || use !== purpose)) throw new Error('错因依据不属于本次读取。');
-  const { held, maySend, reader, rootReader, indexReader, readMistakes, live, replaced, grants } = typeof recipient === 'function'
-    ? await misconceptionEvidence(tx, recipient, use) : await recipient.evidence();
+  const checkpoint = concepts?.length && options.before === undefined
+    ? await readMisconceptionCheckpoint(tx, concepts) : undefined;
+  const evidence = typeof recipient === 'function' ? misconceptionEvidence(tx, recipient, use) : recipient.evidence;
+  const { held, maySend, reader, rootReader, indexReader, readMistakes, live, replaced, grants } =
+    await evidence(checkpoint);
   const openWith = (r: typeof reader): Open => async (id, ref) => {
     const fact = await readAvailable(() => ref ? r.reopen({ ...ref, mode: 'pinned' })
       : r.fact(factId(id), { mode: 'following' }));
@@ -498,7 +517,8 @@ export async function readMisconceptions(
   const folded = foldMisconceptions(observations, signals)
     .filter(m => !isHeldGroup(m) && (options.includeResolved || m.value.status !== 'resolved'));
   const patternIds = [...new Set(folded.map(m => m.value.patternId))];
-  const stateSlots = patternIds.length ? await readSlotDerivations(tx, {
+  const stateSlots = checkpoint && patternIds.every(key => checkpoint.states.some(s => s.slotKey === key))
+    ? checkpoint.states : patternIds.length ? await readSlotDerivations(tx, {
     slotTypes: [misconceptionStateType], slotKeys: patternIds, derivers: [misconceptionStateDeriver],
     lifecycles: ['effective'], currentOnly: true, onlyLive: true,
   }) : [];
@@ -512,8 +532,10 @@ export async function readMisconceptions(
     const value = unwrapState(slot.value);
     if (!value) continue;
     try {
-      const verdict = await revalidateManifest(tx, parseManifest(slot.manifest));
-      if (verdict.kind === 'valid') stateByPattern.set(slot.slotKey, { ...slot, value });
+      if (stateSlots === checkpoint?.states ||
+          (await revalidateManifest(tx, parseManifest(slot.manifest))).kind === 'valid') {
+        stateByPattern.set(slot.slotKey, { ...slot, value });
+      }
     } catch { /* untrusted slot is ignored */ }
   }
   const watermark = ((await readLearnerClock(tx).catch(() => undefined)) ?? '0') as Tick;
@@ -597,8 +619,8 @@ export async function readMisconceptionPitfallContext(
 ) {
   const use = options.purpose ?? purpose;
   const { items: opened } = await readMisconceptions(tx, recipient, undefined, { purpose: use });
-  const policy = typeof recipient === 'function' ? await misconceptionEvidence(tx, recipient, use) : await recipient.evidence();
-  const { held, maySend } = policy;
+  const { held, maySend } = typeof recipient === 'function'
+    ? await misconceptionReaders(tx, recipient, use) : await recipient.evidence();
   const reader = snapshotFactReaders(tx)(use, maySend);
   const openedPatternIds = new Set(opened.map(item => item.value.patternId));
   const links: MisconceptionPitfallLink[] = [];

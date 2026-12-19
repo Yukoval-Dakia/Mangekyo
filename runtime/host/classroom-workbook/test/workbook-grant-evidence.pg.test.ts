@@ -12,7 +12,9 @@ import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
 import { forecastType } from '@mangekyo/module-learner/views/retention';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioBatch, seedStudioFact, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
 import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../../core/record-flow.ts';
@@ -1153,18 +1155,11 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     const concepts = conceptIds.map((cid, i) => {
       const title = i === 0 ? '机密概念标题' : `概念 ${i}`;
-      return { cid, data: {
+      return { id: cid, data: {
         kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }],
       } };
     });
-    const scope = { learner_id: tx.learner, purpose: ['storage', 'teaching'], sticky: false };
-    await tx.insert('facts', concepts.map(({ cid }) => ({
-      ...scope, id: cid, type: 'content.asset', current_rev: 1, created_tick: tick, changed_tick: tick,
-    })));
-    await tx.insert('fact_revs', concepts.map(({ cid, data }) => ({
-      ...scope, fact_id: cid, rev: 1, kind: 'value', author: 'learner', command_id: cid, tick,
-      data: JSON.stringify(data),
-    })));
+    await seedStudioBatch(tx, tick, 'content.asset', concepts, ['storage', 'teaching']);
   }));
   const groups = [learned.slice(0, 90), learned.slice(90, 180), learned.slice(180)];
   for (const [index, group] of groups.entries()) {

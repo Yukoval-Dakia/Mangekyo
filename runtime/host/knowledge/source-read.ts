@@ -280,8 +280,12 @@ function sourceTraversal(
     if (root) rootAsset = asset;
     const page = asset ?? withWidened(textbookPageFrom(fact));
     const ownerPage = access.recipient === 'learner' && fact.type === textbookPageType;
+    const classroom = fact.type === textbookPageType && page.basis?.some(b => b.type === 'activity.classroom');
+    if (classroom && (await heldFacts()).has(fact.ref.id)) return false;
     for (const src of page.basis ?? []) {
-      const opened = await visit(src.id, src.rev, ownerPage && src.type === 'activity.studyTurn');
+      if (classroom && (await heldFacts()).has(src.id)) return false;
+      const opened = await visit(src.id, src.rev, ownerPage ? src.type : undefined);
+      if (classroom && !opened?.purpose.some(p => p === teachingPurpose || p === 'all')) return false;
       if (!opened || opened.type !== src.type || !await matchesBasis(opened, src)) return false;
     }
     for (const block of page.blocks) {
@@ -384,10 +388,11 @@ function sourceTraversal(
     return true;
   }
 
-  async function visit(sourceId: string, revision?: Revision, ownerTurnWitness = false): Promise<FactSnapshot | undefined> {
+  async function visit(sourceId: string, revision?: Revision, ownerBasis?: string): Promise<FactSnapshot | undefined> {
     if ((await isHeld(sourceId)) || path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
     const options = revision === undefined ? ({ mode: 'following' } as const) : ({ mode: 'pinned', rev: revision } as const);
-    const fact = ownerTurnWitness ? await readOwnStudyTurn(tx, sourceId, options) : await reader.fact(factId(sourceId), options);
+    const fact = ownerBasis === 'activity.studyTurn' ? await readOwnStudyTurn(tx, sourceId, options)
+      : await (ownerBasis === 'activity.classroom' ? teachingRead(tx) : reader).fact(factId(sourceId), options);
     const ownerRead = access.recipient === 'learner' || access.ownerExternalRead;
     try {
       await checkStudioExternalFact(

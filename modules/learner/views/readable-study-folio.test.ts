@@ -58,4 +58,44 @@ describe('MAN-138 可读学习手账', () => {
       expect(renderReadableStudyFolio({ ...empty, anthology: hidden })).toEqual(renderReadableStudyFolio(empty));
     }
   });
+
+  it('MAN-582 行内与独立公式保留有效 LaTeX，正文继续安全转义', () => {
+    const text = [
+      '速度 $v = \\frac{s}{t}$，化学式 $\\mathrm{H_2O}$ 与 $\\mathrm{CO_2}$。',
+      '$$\n\\frac{a}{b} \\le \\sqrt{c^2 + d^2}\n$$',
+      '方向 $\\vec{F} \\to \\Rightarrow$，单位 $1\\,\\text{m/s}$ 且 *强调*。',
+      '比例 $50\\%$ 与集合 $\\{x \\mid x > 0\\}$。',
+    ].join('\n');
+    const result = renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] });
+    expect(result.markdown).toContain('$v = \\frac{s}{t}$');
+    expect(result.markdown).toContain('$\\mathrm{H_2O}$');
+    expect(result.markdown).toContain('$\\mathrm{CO_2}$');
+    expect(result.markdown).toContain('$$ \\frac{a}{b} \\le \\sqrt{c^2 + d^2} $$');
+    expect(result.markdown).toContain('$\\vec{F} \\to \\Rightarrow$');
+    expect(result.markdown).toContain('$1\\,\\text{m/s}$');
+    expect(result.markdown).toContain('$50\\%$');
+    expect(result.markdown).toContain('$\\{x \\mid x > 0\\}$');
+    expect(result.markdown).toContain('\\*强调\\*');
+  });
+
+  it('MAN-582 金额不误判为公式，残缺定界符局部安全退回纯文本', () => {
+    const folio = (text: string) => renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] }).markdown;
+    const price = folio('预算 $100 与 $200 之间，公式 $x$ 仍保留。');
+    expect(price).toContain('\\$100 与 \\$200');
+    expect(price).toContain('$x$');
+    expect(folio('残缺 $y + 1 不猜补。')).toContain('残缺 \\$y + 1 不猜补。');
+    expect(folio(String.raw`残缺 $\frac{1}{2$ 不猜补。`)).toContain('\\$\\\\frac{1}{2\\$');
+  });
+
+  it.each([
+    String.raw`$\href{https://evil.example/x}{点我}$`,
+    String.raw`$\htmlData{sym=x}{y}$`,
+    String.raw`$\includegraphics{file:///etc/passwd}$`,
+    String.raw`$\def\x{\href{javascript:alert(1)}}$`,
+    '公式 $<img src=x onerror=alert(1)>$ 与 $\\frac{1}{2}$',
+    '标识 $01HZX1234567890123456789AB$ 与 $fact-123$',
+  ])('MAN-582 危险公式与内部标识整体拦截：%s', text => {
+    const result = renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] });
+    expect(result).toEqual(renderReadableStudyFolio(empty));
+  });
 });

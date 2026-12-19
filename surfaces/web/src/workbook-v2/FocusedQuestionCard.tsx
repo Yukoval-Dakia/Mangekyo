@@ -5,6 +5,7 @@ import {
   artifactNodes, compileArtifact, type Answer, type ArtifactIntentV1, type InteractiveArtifact, type InteractiveNodeV2, type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
+import { ObjectiveChoiceList, stripChoiceOptionsSuffix, type ObjectiveChoice } from '../workbook-choices.tsx';
 import { QuietFeynmanInvite } from '../feynman-ui';
 import { assessmentNote } from '../learning-labels.ts';
 import { normalizeMathDelimiters } from '../math-blocks.ts';
@@ -54,7 +55,7 @@ const HINT_RUNGS = [
   { key: 'solution', level: 'solution', button: '查看 L3 完整解答', heading: 'L3 完整解答' },
 ] as const;
 
-export type ObjectiveChoice = { readonly label: string; readonly text: string };
+export type { ObjectiveChoice };
 const CHOICE_LINE_RE = /^\s*(?:[（(]([A-H])[)）]|([A-H])\s*[.、．)）:：])\s*(.+)$/;
 const INLINE_CHOICE_RE = /(?:^|[^A-Za-z0-9_$])([A-F])[.、．)）]\s*/g;
 const isSeqChoices = (items: readonly ObjectiveChoice[]) =>
@@ -616,8 +617,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     </aside>
   ) : null;
 
-  const optionLines = question.choice?.options.map(o => `\n${o.label}. ${o.text}`).join('');
-  const stemText = optionLines && question.prompt.endsWith(optionLines) ? question.prompt.slice(0, -optionLines.length) : question.prompt;
+  const stemText = stripChoiceOptionsSuffix(question.prompt, question.choice);
   const scratchLen = scratch.trim().length;
   const { hintLadder, masterFirst30s } = props;
   const questionWorkNode = (
@@ -671,19 +671,14 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
         </div>
       )}
       {objectiveChoices.length >= 2 && (!submitted || question.choice) && (
-        <div className="wbv2-choices" role={multiple ? 'group' : 'radiogroup'} aria-label={multiple ? '多选题选项' : '单选题选项'}>
-          {objectiveChoices.map(choice => {
-            const selected = selectedLabels.includes(choice.label);
-            return (
-              <label key={choice.label} className="wbv2-choice" data-selected={selected || undefined}>
-                <input type={multiple ? 'checkbox' : 'radio'} name={`answer-${paperId}-${question.id}`}
-                  checked={selected} disabled={submitted || disabled} onChange={() => selectOption(choice.label)} />
-                <span className="wbv2-choice-key">{choice.label}</span>
-                <span className="wbv2-choice-text"><MathText text={foldTexEscapes(choice.text)} /></span>
-              </label>
-            );
-          })}
-        </div>
+        <ObjectiveChoiceList
+          options={objectiveChoices}
+          multiple={multiple}
+          name={`answer-${paperId}-${question.id}`}
+          selectedLabels={selectedLabels}
+          disabled={submitted || disabled}
+          onSelect={selectOption}
+        />
       )}
       {!submitted ? (
         <>

@@ -1,7 +1,8 @@
 import type { FactId, FactSnapshot, Json, ReadContext, Revision } from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment,
-  mergeTextbookBasis, parseTextbookBasis, questionAsset, type AssetBasis, type AssetReadContext,
+  mergeTextbookBasis, parseTextbookBasis, questionAsset, questionContractHints, questionPrompt,
+  type AssetBasis, type AssetReadContext, type QuestionAsset,
 } from './asset-contract.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
 import { compact, jsonDeepEqual, fields, hasPurpose, isPlainObject, pageId, parseWireRef, record, revision } from './parse.ts';
@@ -15,6 +16,24 @@ export const questionMetaType = 'overlay.question_meta';
 export const questionVerificationType = 'content.questionVerification';
 export const questionVerificationMethodVersion = '4';
 export const questionMetaDraftType = 'content.questionMetaDraft';
+
+export type QuestionMaturity = 'raw_intake' | 'verified_asset' | 'practice_ready';
+
+/** 复核只确认题面。可练习性由题库按当前用途、限制和判分依据核验，不持久化。 */
+export function questionMaturity(
+  asset: QuestionAsset,
+  decision?: 'restricted' | 'rejected' | 'validated_contract' | 'check_reference',
+): QuestionMaturity {
+  if (decision === 'restricted' || decision === 'rejected' || !questionPrompt(asset).trim()) return 'raw_intake';
+  const hasContract = asset.response_schema?.length && asset.assessment_contract?.length;
+  if (decision === 'validated_contract' && hasContract) return 'practice_ready';
+  // 拍卷独立答案只在原件核验路径读取，不把原答、批注或题干当成题库参考解。
+  if (decision === 'check_reference' && (!asset.intakeConfirmed || hasContract)) {
+    const { answer, rubric } = questionContractHints(asset);
+    if (answer?.trim() || rubric?.trim()) return 'practice_ready';
+  }
+  return asset.intakeConfirmed || hasContract ? 'verified_asset' : 'raw_intake';
+}
 
 export const questionKey = ({ id, rev }: { id: string; rev: number }) => `${id}:${rev}`;
 export const questionVerificationKey = (input: { id: string; rev: number; recheck?: number }) =>

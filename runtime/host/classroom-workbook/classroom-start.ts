@@ -2,6 +2,7 @@ import * as k from '@mangekyo/kernel/host-api';
 import { isFirstClassroom } from '@mangekyo/module-activity/views/classroom';
 import type * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as hc from '../core/index.ts';
+import { allowedConcepts } from '../knowledge/classroom-concepts.ts';
 import { unavailable } from '../knowledge/classroom-authority.ts';
 import { prepareClassroomHandout } from '../knowledge/classroom-prep.ts';
 import { readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
@@ -106,7 +107,11 @@ export async function prepareLesson(
   });
   if (!snapshot) return;
   const { settings, source, facts, revision, binding, sessionId } = snapshot;
+  const requested = start.conceptId ?? retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
+  const conceptId = requested && await hc.studioHost(db).snapshot(async tx =>
+    (await allowedConcepts(tx, [requested], sessionId))[0]);
   const check = async (tx: k.ReadTransaction) => {
+    if (conceptId && !(await allowedConcepts(tx, [conceptId], sessionId)).length) throw unavailable();
     await checkRevision(tx);
     const current = await hc.loadSettings('companion');
     const resolved = await readLesson(tx, sessionId, start, route, current, retry?.state.studyMethodPlan);
@@ -114,7 +119,6 @@ export async function prepareLesson(
     return resolved;
   };
   const currentLearningObject = source ? { title: source.view.title, content: source.view.content } : undefined;
-  const conceptId = start.conceptId ?? retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
   const input = {
     topic: start.topic, minutes: start.minutes, isDay1FirstLesson: snapshot.intro,
     ...(conceptId ? { conceptId } : {}),
