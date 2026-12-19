@@ -1144,12 +1144,20 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
   const conceptIds = Array.from({ length: total }, (_, i) => factId(stableId('man666-concept', String(i))));
   const learned = conceptIds.slice(0, 269);
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    for (const [i, cid] of conceptIds.entries()) {
+    const concepts = conceptIds.map((cid, i) => {
       const title = i === 0 ? '机密概念标题' : `概念 ${i}`;
-      await seedStudioFact(tx, tick, cid, 'content.asset', {
+      return { cid, data: {
         kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }],
-      }, ['storage', 'teaching']);
-    }
+      } };
+    });
+    const scope = { learner_id: tx.learner, purpose: ['storage', 'teaching'], sticky: false };
+    await tx.insert('facts', concepts.map(({ cid }) => ({
+      ...scope, id: cid, type: 'content.asset', current_rev: 1, created_tick: tick, changed_tick: tick,
+    })));
+    await tx.insert('fact_revs', concepts.map(({ cid, data }) => ({
+      ...scope, fact_id: cid, rev: 1, kind: 'value', author: 'learner', command_id: cid, tick,
+      data: JSON.stringify(data),
+    })));
   }));
   const groups = [learned.slice(0, 90), learned.slice(90, 180), learned.slice(180)];
   for (const [index, group] of groups.entries()) {
