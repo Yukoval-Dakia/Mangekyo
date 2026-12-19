@@ -421,6 +421,26 @@ function available(spec: ToolSpec<any>, calls?: ToolCounts) {
   return used < spec.maxCallsPerTurn;
 }
 
+function discoveryExample(spec: ToolSpec<any>, example: unknown) {
+  const catalog = spec.examplesForDiscovery;
+  if (!catalog || typeof example !== 'string' || example.length > 48 || !Object.hasOwn(catalog, example)) return;
+  const args = catalog[example];
+  return args && validateJsonSchemaArgs(spec.parameters, args).ok ? args : undefined;
+}
+
+function matchesResidentReceipt(spec: ToolSpec<any>, data: Record<string, unknown>) {
+  if (data.invoke !== 'direct') return false;
+  const fields = Object.keys(data).length;
+  if (data.available === true) {
+    // A loose hint grants only the name, availability and invocation mode.
+    if (fields === 3) return true;
+    return fields === 5 && spec.description === data.description &&
+      JSON.stringify(spec.parameters) === JSON.stringify(data.parameters);
+  }
+  const args = discoveryExample(spec, data.example);
+  return fields === 4 && !!args && JSON.stringify(args) === JSON.stringify(data.args);
+}
+
 export class ToolRegistry {
   private readonly specs = new Map<string, ToolSpec<any>>();
   private readonly options;
@@ -459,7 +479,7 @@ export class ToolRegistry {
   revalidateDiscovery(content: string, active: ReadonlySet<string>, calls?: ToolCounts): string {
     try {
       const saved: unknown = JSON.parse(content);
-      if (isRecord(saved) && Array.isArray(saved.items)) {
+      if (isRecord(saved) && Array.isArray(saved.items) && !('data' in saved)) {
         const items = saved.items.filter(item => {
           if (!isRecord(item) || typeof item.name !== 'string' || !active.has(item.name)) return false;
           const current = this.get(item.name);
@@ -467,10 +487,11 @@ export class ToolRegistry {
         });
         return JSON.stringify({ ...saved, items });
       }
-      if (isRecord(saved) && isRecord(saved.data) && typeof saved.data.tool === 'string') {
-        const spec = this.get(saved.data.tool);
-        if (spec && !spec.discoverable && available(spec, calls) && spec.description === saved.data.description &&
-            JSON.stringify(spec.parameters) === JSON.stringify(saved.data.parameters)) return content;
+      if (isRecord(saved) && saved.ok === true && Object.keys(saved).length === 2 && isRecord(saved.data)) {
+        const { tool } = saved.data;
+        const spec = typeof tool === 'string' ? this.get(tool) : undefined;
+        if (spec && !spec.discoverable && available(spec, calls) && matchesResidentReceipt(spec, saved.data))
+          return content;
       }
     } catch { /* An unreadable prior declaration is not authoritative. */ }
     return JSON.stringify({ items: [] });
@@ -543,13 +564,10 @@ export class ToolRegistry {
     const resident = [...this.specs.values()].filter(s => !s.discoverable && available(s, calls));
     const exactResident = resident.find(s => s.name === trimmed);
     if (example !== undefined) {
-      const catalog = exactResident?.examplesForDiscovery;
-      if (exactResident && catalog && typeof example === 'string' && example.length <= 48 && Object.hasOwn(catalog, example)) {
-        const args = catalog[example];
-        if (args && validateJsonSchemaArgs(exactResident.parameters, args).ok) {
-          this.emptyFindToolsCount = 0;
-          return reply({ ok: true, data: { invoke: 'direct', tool: trimmed, example, args } }, 'Find example');
-        }
+      const args = exactResident && discoveryExample(exactResident, example);
+      if (args) {
+        this.emptyFindToolsCount = 0;
+        return reply({ ok: true, data: { invoke: 'direct', tool: trimmed, example, args } }, 'Find example');
       }
       // Unknown and unavailable names have the same response. No fuzzy search,
       // embedding call or accidental activation of a similarly named tool.

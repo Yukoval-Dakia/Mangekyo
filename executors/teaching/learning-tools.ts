@@ -801,20 +801,21 @@ export function publishLearningWithArchive(
 ): ToolExecutionOutput & { preview?: string; delivery?: DeliveredToolRange } {
   const artifacts = files.map(({ name, mediaType, value }) => ({
     name,
-    handle: archive.store('calc', step, value, mediaType),
+    handle: archive.store('calc', step, value, mediaType, sourceIds),
     ...(mediaType && { mediaType }),
   }));
   const meta = artifacts.length ? { artifacts } : {};
   const bytes = Buffer.byteLength(output);
+  const kind = tool === 'run_sandbox' ? 'calc' : 'res';
   if (bytes <= 8192) {
     const refs = retainHandle || sourceIds?.length
-      ? { ...meta, handle: archive.store('res', step, output, undefined, sourceIds) } : meta;
+      ? { ...meta, handle: archive.store(kind, step, output, undefined, sourceIds) } : meta;
     return {
       content: Object.keys(refs).length ? withRefs(output, refs) : output,
       ...(tool === 'read_context' && { delivery: { step, output, start: 0, end: output.length } }),
     };
   }
-  const handle = archive.store(tool === 'run_sandbox' ? 'calc' : 'res', step, output, undefined, sourceIds);
+  const handle = archive.store(kind, step, output, undefined, sourceIds);
   let parsed: { data?: Record<string, unknown>; warnings?: unknown[] } | undefined;
   try {
     parsed = JSON.parse(output) as typeof parsed;
@@ -866,6 +867,12 @@ const handlesFor = async (
   return { ok: true, handles };
 };
 
+// Reopening, combining or deriving handles cannot refresh an input fact's allowance.
+function sandboxSourceIds({ inputs }: ToolArgs, archive?: ToolResultArchive) {
+  if (!Array.isArray(inputs) || inputs.length > 8) return [];
+  return [...new Set(inputs.flatMap(ref => archive?.handle(ref)?.sourceIds ?? []))];
+}
+
 export function sandboxSpec(
   model?: string, host?: LearningTools, files?: StudyTools, selectAttempts?: StudyWorkspaceTools['preparePythonAttempts'],
   report?: (callId: string, output: ReturnType<typeof publishLearningWithArchive>) => void,
@@ -883,11 +890,7 @@ export function sandboxSpec(
     outlineVariants: true,
     access: 'serial', journaled: !model,
     label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', allowProxy: true,
-    repairTargets(args, archive) {
-      // Reopening a fact or combining it with another input cannot refresh its allowance.
-      if (!Array.isArray(args.inputs) || args.inputs.length > 8) return [];
-      return [...new Set(args.inputs.flatMap(ref => archive?.handle(ref)?.sourceIds ?? []))];
-    },
+    repairTargets: sandboxSourceIds,
     async execute(args, ctx) {
       if (unexpectedToolField(args, properties))
         return badArgs('run_sandbox', '请按本轮沙箱参数声明输入。');
@@ -900,6 +903,7 @@ export function sandboxSpec(
       if (!reads) return badArgs('run_sandbox', '请按工具参数定义声明最多 8 个只读查询。');
       const inp = await handlesFor(host, ctx.archive, args.inputs ?? [], 'run_sandbox', ctx.step);
       if (!inp.ok) return failOut(inp);
+      const sourceIds = sandboxSourceIds(args, ctx.archive);
       const selected = args.attempts !== undefined && selectAttempts && isRecord(args.attempts)
         ? await selectAttempts(args.attempts, ctx.step) : undefined;
       if (args.attempts !== undefined && !selected) return badArgs('run_sandbox', '请指定有效作答引用。', 'attempts');
@@ -939,7 +943,9 @@ export function sandboxSpec(
         },
         ...(sel.warnings && { warnings: sel.warnings }),
       });
-      const pub = publishLearningWithArchive(ctx.archive, 'run_sandbox', ctx.step, payload, res.artifacts);
+      const pub = publishLearningWithArchive(
+        ctx.archive, 'run_sandbox', ctx.step, payload, res.artifacts, false, sourceIds,
+      );
       report?.(ctx.callId, pub);
       return teachingToolResult(pub.content, { ...pub, summary: '完成 Python 计算' });
     },
@@ -1017,8 +1023,10 @@ export function buildLearningToolSpecs(
         const radar = name === 'read_context' && args.intent === 'radar' && isRecord(val.data) && 'in_flight_todos' in val.data;
         const items = name === 'open_learning' && isRecord(val.data) ? val.data.items : undefined;
         const sources = Array.isArray(items) ? items.flatMap(item => {
-          const ref = isRecord(item) && isRecord(item.sourceRef) ? item.sourceRef.fact : undefined;
-          return isRecord(ref) && typeof ref.id === 'string' ? [ref.id] : [];
+          if (!isRecord(item) || item.ok === false) return [];
+          const fact = isRecord(item.sourceRef) ? item.sourceRef.fact : undefined;
+          if (isRecord(fact) && typeof fact.id === 'string') return [fact.id];
+          return typeof item.id === 'string' ? [item.id] : [];
         }) : [];
         const pub = publishLearningWithArchive(ctx.archive, name, ctx.step, output, [], radar, sources);
         emitMeta(ctx.callId, pub);

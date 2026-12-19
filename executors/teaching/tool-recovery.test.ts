@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import {
   createRecoveryGuard, createToolResultArchive, resumeAgent, runAgent, ToolRegistry,
-  type AgentSpec, type SuspendableOptions, type ToolSpec,
+  type AgentSpec, type SuspendableOptions, type ToolResultArchive, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import { buildLearningToolSpecs, learningHostDefinitions, sandboxSpec } from './learning-tools.ts';
 
@@ -22,17 +22,67 @@ it.each(['limit_exceeded', 'access_revoked', 'unconfirmed'])('keeps %s terminal 
   expect(execute).toHaveBeenCalledOnce();
 });
 
+const model = 'gpt-4o';
+const learningSpecs = (open: (args: Record<string, unknown>) => unknown) => buildLearningToolSpecs({
+  definitions: learningHostDefinitions(false, []), writes: () => [], writeKeys: () => [],
+  preparePython: async () => ({ ok: true, values: [] }), authorizeHandles: async () => ({ ok: true }),
+  execute: async (_, args) => ({ ok: true, data: { items: [open(args)] } }),
+}, model);
+
+async function exhaustSandbox(archive: ToolResultArchive, source: string) {
+  const registry = new ToolRegistry({ specs: [sandboxSpec()] });
+  const guard = createRecoveryGuard(registry, undefined, undefined, archive);
+  const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code: 'invalid_args' }) }));
+  const run = (input: string) => guard.run('run_sandbox', { inputs: [input] }, execute);
+  await run(source);
+  await run(source);
+  expect(execute).toHaveBeenCalledTimes(2);
+  return { run, execute };
+}
+
+it.each([1, 8200])('charges sandbox results (%i chars) and artifacts to every input fact', async length => {
+  const archive = createToolResultArchive();
+  const source = archive.store('res', 1, 'raw', undefined, ['factA']);
+  const other = archive.store('res', 1, 'other', undefined, ['factB']);
+  const sandbox = sandboxSpec(model);
+  const result = await sandbox.execute({ inputs: [other, source], code: 'print(1)' }, {
+    step: 2, round: 0, callId: 'derive', archive, priorRead: Promise.resolve(),
+    effectLedger: { runEffect: async () => JSON.stringify({
+      ok: true, text: '1'.repeat(length), artifacts: [{ name: 'plot.png', value: 'image', mediaType: 'image/png' }],
+    }) },
+  });
+  if (typeof result === 'string' || 'kind' in result) throw new Error('Expected sandbox result');
+  const { handle, artifacts } = JSON.parse(result.content);
+  const { run, execute } = await exhaustSandbox(archive, source);
+  for (const ref of [handle, artifacts[0].handle]) {
+    expect(new Set(archive.handle(ref)?.sourceIds)).toEqual(new Set(['factA', 'factB']));
+    expect(JSON.parse((await run(ref)).content)).toMatchObject({ recovery_exhausted: true });
+  }
+  await run(other);
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
+it.each([{ lens: 'trajectory' }, { scope: 'submission_only' }, { scope: 'directory' }])(
+  'reopening attemptA as %j cannot renew its sandbox repair', async projection => {
+    const archive = createToolResultArchive();
+    const raw = archive.store('res', 1, 'raw', undefined, ['attemptA']);
+    const { run, execute } = await exhaustSandbox(archive, raw);
+    const specs = learningSpecs(() => ({ ok: true, id: 'attemptA', rev: 1, ...projection }));
+    const open = specs.find(tool => tool.name === 'open_learning')!;
+    const opened = await open.execute({ refs: 'alias' }, {
+      step: 2, round: 0, callId: 'reopen', archive, priorRead: Promise.resolve(),
+    });
+    if (typeof opened === 'string' || 'kind' in opened) throw new Error('Expected learning result');
+    const { handle } = JSON.parse(opened.content);
+    expect(archive.handle(handle)?.sourceIds).toEqual(['attemptA']);
+    expect(JSON.parse((await run(handle)).content)).toMatchObject({ recovery_exhausted: true });
+    expect(execute).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('MAN-632 checks native and proxy calls against the same grant and restored repair budget', async () => {
-  const model = 'gpt-4o';
   const refs: string[] = [];
-  const learning = buildLearningToolSpecs({
-    definitions: learningHostDefinitions(false, []), writes: () => [], writeKeys: () => [],
-    preparePython: async () => ({ ok: true, values: [] }), authorizeHandles: async () => ({ ok: true }),
-    async execute(_, args) {
-      const id = args.refs === 'b' ? 'second' : 'first';
-      return { ok: true, data: { items: [{ sourceRef: { fact: { id } } }] } };
-    },
-  }, model);
+  const learning = learningSpecs(args => ({ sourceRef: { fact: { id: args.refs === 'b' ? 'second' : 'first' } } }));
   const sandbox = learning.find(t => t.name === 'run_sandbox')!;
   const authorized = learning.find(t => t.name === 'open_learning')!;
   const marker = 'private-schema-marker';
