@@ -2,6 +2,7 @@ import {
   commandId, factId, listFactIds, mapKernelError, readAvailable,
   type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
 import { assertUnburned } from '@mangekyo/kernel/host-api';
 import { asRecords, optionalRecord, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
 import { readActivityFactHeads } from '@mangekyo/module-activity/views/evidence-read';
@@ -218,6 +219,7 @@ export function openPracticeAdmission(db: Db, content: LoadedModule, activity: L
           id: commandId(stableId(sealedPracticePurpose, 'teaching', current.id, String(expectedRev), String(allowed))),
           input: { id: current.id, expectedRev, allowed },
         });
+        if (allowed) await syncTeachingGraph(db, tx, hooks, factId(current.id), result.commandId);
         return { id: current.id, rev: result.wrote[0]?.rev ?? expectedRev, teaching: allowed };
       });
     },

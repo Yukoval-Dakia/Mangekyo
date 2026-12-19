@@ -12,14 +12,21 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
 import { onLearningChanges } from '../../research/event-hooks.ts';
 import { openResearch } from '../../research/research.ts';
-import { stableId, storageRead, studioHost, studioLearner, toWitness } from '../../core/identity.ts';
+import { stableId, storageRead, studioHost, studioLearner, teachingRead, toWitness } from '../../core/identity.ts';
 import { openRelationReview } from '../../knowledge/organizer-relations.ts';
 import { boardNotes, readBoardLinks } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
+import { intakeQuestionConceptEdgeId } from '@mangekyo/module-content/views/intake-question-bank';
+import { openOverviewEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { backfillTeachingGraph } from '../../knowledge/teaching-cascade.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
-import { mutateFactAccess, questionAssessmentContract, simpleQuestionAsset } from './fixtures/studio-pg.ts';
+import { previewOriginalAnswer } from '../original-answer.ts';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import {
+  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset,
+} from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
@@ -802,6 +809,43 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     }
   });
 
+  it.each(['live', 'legacy'])('MAN-672 独立题同源考查边授权及撤回 · %s', async mode => {
+    const [capture, content, activity, plan] = await loadStudioTestModules('capture', 'content', 'activity', 'plan');
+    const hooks = createStudioCommandHooks();
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, hooks, activity, capture);
+    const sheet = await intake.capture({
+      requestId: 'single-paper-' + mode, deletionWatermark: await watermark(), filename: 'paper.txt',
+      bytes: Buffer.from('单题' + mode), purposePreset: 'save_only',
+    });
+    if (!('id' in sheet)) throw Error();
+    const saved = await intake.confirmDrafts(sheet.id, {
+      mode: 'bank', requestId: 'single-bank-' + mode, confirmedByLearner: true,
+      expectedMaterialRev: 1, linkConcepts: true,
+      items: [{ draftId: 'q', title: '题', stem: '单题', conceptTags: ['概念-' + mode] }],
+    });
+    if (saved.kind !== 'bank') throw Error();
+    const id = factId(saved.questionIds[0]!);
+    const edge = await intakeQuestionConceptEdgeId(id, factId(saved.conceptIds[0]!));
+    const read = () => studioHost(db).snapshot(tx => openOverviewEdge(tx, {
+      learner: tx.learner, read: teachingRead(tx), purpose: 'teaching',
+    }, edge));
+    if (mode === 'legacy') {
+      const workspace = openWorkspaceAccess(db, activity, content, capture, plan);
+      await workspace.setTeaching(sheet.id, { expectedRev: 1, enabled: true });
+      const { send } = studioTestCommands(db, [content], 'old-writer', 'storage');
+      await send('content.setQuestionTeaching', mode, { id, expectedRev: 1, allowed: true });
+      await backfillTeachingGraph(db, hooks);
+    } else {
+      await iqdb.setTeaching(id, {
+        requestId: 'single-teach', expectedRev: 1, allowed: true, includeSourceMaterial: true,
+      });
+    }
+    const basis = (await read())!.basis;
+    expect(basis.map(f => f.ref.id)).toEqual([id, saved.conceptIds[0]]);
+    await iqdb.setTeaching(id, { requestId: 'single-stop-' + mode, expectedRev: basis[0]!.ref.rev, allowed: false });
+    await expect(read()).rejects.toThrow();
+  });
+
   it('题库连带授权不能解封来源，冲突不改原件或文档', async () => {
     const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
     const saved = await intake.capture({ requestId: 'sealed-source', deletionWatermark: await watermark(),
@@ -908,5 +952,14 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       (await hooks()).slice(beforeHooks)
         .map(row => JSON.parse(row.slot_key).sources.map((source: { rev: number }) => source.rev))
     ).toEqual([[2, 2]]);
+  });
+
+  it('MAN-679 keeps held material out of an explicit original-answer preview', async () => {
+    const { id } = await scanFixture('original-hold', ocr);
+    const preview = () => previewOriginalAnswer(db, 'preview', { number: '1', text: '3', previous: undefined }, { id });
+    expect(await preview()).toMatchObject({ proposal: { materialId: id } });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, stableId('hold', id), memoryHoldType, { target: id, held: true }, ['storage'])));
+    expect(await preview()).not.toHaveProperty('proposal');
   });
 });

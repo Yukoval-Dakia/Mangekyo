@@ -1,3 +1,5 @@
+export { admitBackgroundTask } from './projections/admission.ts';
+export { readFlowDirectory, type FlowDirectory } from './projections/frontier.ts';
 export { readCognitionCheckpoint, publishCognitionCheckpoint } from './projections/cognition.ts';
 export { conceptIdentities, publishConceptCheckpoints, readConceptCheckpoints } from './projections/checkpoint.ts';
 export { backfillCatalog } from './projections/catalog.ts';
@@ -49,7 +51,8 @@ export {
   ExternalSourceUncheckedError, ExternalSourceUnconfirmedError, type ExternalSourceVerifyOptions, type FactChange, factId, type FactId,
   type FactIdsQuery, FactNotFoundError, FactReadDeniedError, type FactReadOptions, type FactRef, type FactSnapshot,
   formatSseFrame, type GatherContext, guardAccess, hasTurnStreamTable, invalidateDerivationTree, invalidateFactViewDependents,
-  isExternalSourceTransientError, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson,
+  isExternalSourceTransientError, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied,
+  isFactUnavailable, isFactWitnessMismatch, isJson,
   isKernelErrorKind, isRecord, type Json, type JsonObject, type LearnerContextAssemblerPort, learnerId, type LearnerId, LifecycleError,
   listActiveFactsByTypes, listCompletedEffects, listCurrentSlotFacts, listEffectLabels, listEffectReceipts, listEffectRows,
   listErasureRequestsRows, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listPendingProposals,
@@ -90,3 +93,7 @@ export {
 } from './work/todos.ts';
 export { indexLearningCheck } from './retrieval-store.ts';
 export { evaluateEventHook, type EventHook, type LearningEvent } from './event-hooks.ts';
+export {
+  attachPracticeOutcome, bindExposureSources, clearHeldUtilization, pendingPracticeCitations,
+  readExposureBindings, readUtilizationSummary,
+} from './retrieval-feedback.ts';

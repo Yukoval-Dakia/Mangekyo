@@ -18,7 +18,7 @@ import { listMemoryHolds } from './memory-holds.ts';
 
 export async function bankExposureCounts(tx: ReadTransaction, held: ReadonlySet<string>) {
   const rows = await listLiveFactRows(tx, {
-    types: [workbookPresentationType], purpose: 'teaching', jsonField: ['kind', 'bank_display'],
+    types: [workbookPresentationType], purpose: 'teaching', jsonField: ['kind', 'bank_display'], limit: 4096,
   });
   const displays = rows.flatMap(row => {
     if (held.has(row.id)) return [];
@@ -58,7 +58,8 @@ export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: Questi
 
 export async function questionBankSnapshot(
   tx: ReadTransaction,
-  options: Pick<RecordFlowOptions, 'workbookEvidence' | 'maySend' | 'learningAsOfMs'> & { purpose: 'storage' | 'teaching' },
+  options: Pick<RecordFlowOptions, 'directory' | 'workbookEvidence' | 'maySend' | 'learningAsOfMs'>
+    & { purpose: 'storage' | 'teaching' },
   holds?: ReadonlySet<string>,
 ) {
   const held = holds ?? await listMemoryHolds(tx);

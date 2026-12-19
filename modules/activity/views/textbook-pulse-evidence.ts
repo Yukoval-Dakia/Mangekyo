@@ -18,7 +18,7 @@ import { posttestIssuanceType, posttestSubmissionType } from './retention-postte
 import { sourceReference } from './source-values.ts';
 import {
   allowsPurpose, asReadTx, busWitnessOf, catchUnavailable, compareCreatedId, isDurationMs, isInt32Revision, isTick,
-  isUlid, optionalRecord, pushToMap, readClockOrZero, recordAt, sameRevisionRef, tryOr,
+  denialReasonOf, isUlid, optionalRecord, pushToMap, readClockOrZero, recordAt, sameRevisionRef, tryOr,
 } from './validation.ts';
 import { activityEvidenceSlice, type ActivityEvidenceObservation } from './evidence.ts';
 import { readMasteryRebuttals } from './mastery-rebuttals.ts';
@@ -44,8 +44,8 @@ type PulseMasteryView = Omit<TextbookMasteryView, 'blocks'> & {
 };
 
 export const isTextbookPulseUnavailable = (error: unknown) =>
-  isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError ||
-  (error instanceof Error && error.name === 'FactReadDeniedError');
+  denialReasonOf(error) !== 'changed' && (isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError ||
+    (error instanceof Error && error.name === 'FactReadDeniedError'));
 
 async function pulseSourcePaper(tx: ActivityEvidenceReadScope, attempt: ReturnType<typeof workbookAttempt>, controlled: boolean) {
   const readTx = asReadTx(tx);

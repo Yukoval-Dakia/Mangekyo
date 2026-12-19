@@ -129,7 +129,7 @@ export type CompanionMemoryPacket<
 > = {
   bundle: { data: Record<string, unknown>; omitted: readonly ({ reason: 'budget'; expand: TExpand } | { reason: string })[] };
   context: string;
-  receipt: { digest: string; basis: readonly TWitness[] };
+  receipt: { digest: string; basis: readonly TWitness[]; sent: readonly TWitness[] };
 };
 
 export type StudyWorkspaceTools = WorkspaceTools & {
@@ -547,12 +547,15 @@ const RECALL_CITATION_TYPES = new Set([
 
 export function companionRecallCitations(
   context: AssembledLearnerContext & { readonly methodRefs?: readonly string[] } | undefined, turnId?: string,
+  includeDirectives = false,
 ) {
   const refs = new Map(context?.witnesses.map(witness => [`${witness.id}:${witness.rev}`, witness]));
   return (context?.blocks ?? []).flatMap(block => {
-    if (!['B5', 'B6', 'B7'].includes(block.id) || !block.renderedText) return [];
+    const directive = includeDirectives && block.id === 'B2';
+    if ((!directive && !['B5', 'B6', 'B7'].includes(block.id)) || !block.renderedText) return [];
     return block.items.flatMap((item, index) => {
       const witness = refs.get(`${item.factId}:${item.rev}`);
+      if (directive && witness?.type !== 'companion.claim') return [];
       if (!witness || witness.id === turnId || !RECALL_CITATION_TYPES.has(witness.type)) return [];
       if (!EXACT_ULID_PATTERN.test(witness.id)) return [];
       const catalog = block.id === 'B5' && witness.type === 'learner.playbook' && methodLocator(context?.methodRefs, witness.id);

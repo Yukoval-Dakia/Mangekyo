@@ -228,7 +228,12 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   const recentCal = asArray<CalibrationSummary['recent'][number]>(cal.recent);
   const counts = reconciliationCounts(cal);
   const rawG = isRecord(value.gardening) ? value.gardening : null;
+  const usage = rawG && isRecord(rawG.utilization) ? rawG.utilization : null;
   const gardening: GardeningHealth | undefined = rawG ? {
+    ...(usage && { utilization: {
+      exposed: num(usage.exposed), cited: num(usage.cited),
+      correct: num(usage.correct), incorrect: num(usage.incorrect),
+    } }),
     hotCount: num(rawG.hotCount), weeklyCount: num(rawG.weeklyCount), pendingConflicts: num(rawG.pendingConflicts),
     recent: asArray<GardeningHealth['recent'][number]>(rawG.recent)
       .filter(r => r?.actionId && r?.undoToken)

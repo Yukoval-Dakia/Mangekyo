@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
 import { guidedFailure } from '@mangekyo/executor-agent-platform';
 import { bindLessonConcepts, pageConcepts } from '../knowledge/classroom-concepts.ts';
 import { readExampleContrasts } from '../knowledge/example-contrast.ts';
@@ -230,15 +231,29 @@ export function openClassrooms(
     throw k.mapKernelError(error, { duplicate_command: () => conflict('这次课堂操作和上次不同，请刷新后重试。') });
   });
 
+  const classroomWriter = (
+    tx: k.DbTransaction,
+    readAuthorized: (tx: k.DbTransaction) => Promise<AuthorizedClassroomSnapshot>,
+    commandHooks = hooks,
+  ) => async (requestId: string, body: k.Json) => {
+    let written: k.FactId | undefined;
+    const dispatch = host.boundHandler([activity], commandHooks, tx, {
+      bindCommandRead: (locked, _req, base) => bindClassroomRead(base, id => {
+        written = id;
+        return readAuthorized(locked);
+      }, state => bindLessonConcepts(locked, state)),
+    });
+    const id = classroomCommandId(requestId);
+    await dispatch({ purpose: hc.purpose, id, type: cls.classroomCommand, input: body });
+    if (written) await syncTeachingGraph(db, tx, hooks, written, id);
+  };
+
   const runClassroomCommand = (
     requestId: string,
     body: k.Json,
     readAuthorized: (tx: k.DbTransaction) => Promise<AuthorizedClassroomSnapshot>,
     commandHooks = hooks,
-  ) =>
-    handleErrors(() => host.boundHandler([activity], commandHooks, undefined, {
-      bindCommandRead: (tx, _req, base) => bindClassroomRead(base, () => readAuthorized(tx), state => bindLessonConcepts(tx, state)),
-    })({ purpose: hc.purpose, id: classroomCommandId(requestId), type: cls.classroomCommand, input: body }));
+  ) => handleErrors(() => host.lockedTx(tx => classroomWriter(tx, readAuthorized, commandHooks)(requestId, body)));
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
     const { fact, state, origin, material, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
@@ -694,16 +709,11 @@ export function openClassrooms(
         if (!block.frozenAtRev || (block.status !== 'presented' && block.status !== 'answered'))
           throw new hc.RequestError(409, '请先学习这个讲义块。', 'block_not_presented');
         let room = fact;
-        const writeRoom = host.boundHandler([activity], hooks, tx, {
-          bindCommandRead: (_tx, _req, base) => bindClassroomRead(base, async () => ({
-            kind: 'existing', rev: room.ref.rev, state, origin, generation,
-          }), s => bindLessonConcepts(tx, s)),
-        });
+        const writeRoom = classroomWriter(tx, async () => ({
+          kind: 'existing', rev: room.ref.rev, state, origin, generation,
+        }));
         if (fact.value.pending) {
-          await writeRoom({
-            purpose: hc.purpose, id: classroomCommandId(`${requestId}-plan`), type: cls.classroomCommand,
-            input: { id: fact.ref.id, op: 'resolve_plan' },
-          });
+          await writeRoom(`${requestId}-plan`, { id: fact.ref.id, op: 'resolve_plan' });
           room = await rawClassroom(tx, fact.ref.id);
         }
         const sources: k.FactSnapshot[] = [];
@@ -724,12 +734,9 @@ export function openClassrooms(
         });
         const markSelected = block.kind !== 'question' && block.distilledToPageId !== result.pageId;
         if (state.status !== 'archived' && (markSelected || companionId)) {
-          await writeRoom({
-            purpose: hc.purpose, id: classroomCommandId(`${requestId}-mark`), type: cls.classroomCommand,
-            input: {
-              id: fact.ref.id, op: 'distill_mark', blockId, pageId: result.pageId,
-              ...(companionId && { companionId }),
-            },
+          await writeRoom(`${requestId}-mark`, {
+            id: fact.ref.id, op: 'distill_mark', blockId, pageId: result.pageId,
+            ...(companionId && { companionId }),
           });
         }
         return result;

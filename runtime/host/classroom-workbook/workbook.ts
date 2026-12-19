@@ -2,6 +2,7 @@ import {
   authorizeRubricDispatch, checkRubricReceipt, rubricDispatchBasis, rubricFailure, rubricGeneration, rubricRecipientKey, uncertainGrade,
 } from './rubric-recovery.ts';
 import { saveIntakePaper } from './intake-questions.ts';
+import { recordPracticeFeedback } from './practice-feedback.ts';
 import { readMisconceptions, reviewMisconceptions } from '../knowledge/misconceptions.ts';
 import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
 import { randomBytes } from 'node:crypto';
@@ -607,6 +608,7 @@ export function openWorkbook(
       await assessment.afterFactsChanged(tx, tick, changes);
       const read = hc.storageRead(tx);
       for (const { ref, kind, factType: changedType } of changes) {
+        if (changedType === wb.workbookAttemptType && kind === 'set_purpose') await recordPracticeFeedback(tx, ref.id);
         if (changedType !== wb.workbookAttemptType || (kind !== 'create' && kind !== 'correct')) continue;
         const fact = await read.fact(ref.id, { mode: 'following' });
         const attempt = wb.workbookAttempt(fact.value);

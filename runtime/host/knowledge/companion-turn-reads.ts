@@ -16,6 +16,6 @@ export async function listCompletedCompanionTurns(
     const val = d.value && typeof d.value === 'object' && !Array.isArray(d.value) ? (d.value as Record<string, unknown>) : undefined;
     return d.effectiveTick !== null && BigInt(d.effectiveTick) >= BigInt(d.gatherTick)
       && val?.action === 'companion_reply' && !Object.hasOwn(val, 'carePause')
-      ? [{ id: d.slotKey, effectiveTick: d.effectiveTick }] : [];
+      ? [{ id: d.slotKey, derivationId: d.id, effectiveTick: d.effectiveTick }] : [];
   });
 }

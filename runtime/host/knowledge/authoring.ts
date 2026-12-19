@@ -1,12 +1,12 @@
 import { validateBankItem } from '@mangekyo/module-activity/views/question-assessment';
-import type { FactSnapshot, JsonObject, ReadTransaction } from '@mangekyo/kernel/host-api';
+import { isFactUnavailable, type FactSnapshot, type JsonObject, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
 import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { buildAuthoredQuestionDrafts } from '@mangekyo/module-content/views/question-authoring';
 import { buildAuthoredTextbookDraft, buildCompanionTextbookRevisionDraft } from '@mangekyo/module-content/views/textbook-authoring';
 import { buildWorkspaceQuestionDraft } from '@mangekyo/module-content/views/workspace-slice';
-import { purpose, purposeReader, RequestError } from '../core/identity.ts';
-import { listMemoryHolds } from './memory-holds.ts';
+import { purpose, RequestError } from '../core/identity.ts';
+import { openModelRead, reopenModelFact } from '../core/outbound-read.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export const saveQuestionCommand = 'content.saveQuestion';
@@ -36,16 +36,9 @@ export async function checkIqdbAuthoringTarget(
   const submission = attemptId ? snapshots.get(attemptId) : undefined;
 
   const authorize = async (inner: ReadTransaction) => {
-    const held = await listMemoryHolds(inner);
-    const permitted = Object.assign(
-      (fact: FactSnapshot) => !held.has(fact.ref.id) && maySend(fact),
-      { recipientId: maySend.recipientId },
-    );
     try {
-      const read = purposeReader(inner, permitted);
-      for (const fact of selected) {
-        await read.reopen({ id: fact.ref.id, mode: 'following', rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
-      }
+      const { read, maySend: permitted } = await openModelRead(inner, purpose, maySend);
+      for (const fact of selected) await reopenModelFact(read, fact);
       if (mistakeItemId) {
         const opened = submission && await openWorkbookQuestionSources(
           inner, submission, { purpose, maySend: permitted, track: () => {} }, mistakeItemId,
@@ -53,7 +46,7 @@ export async function checkIqdbAuthoringTarget(
         if (!opened?.attempt.paper.questions.some(question => question.id === mistakeItemId)) throw unavailable();
       }
     } catch (error) {
-      if (error instanceof RequestError) throw error;
+      if (!isFactUnavailable(error)) throw error;
       throw unavailable();
     }
   };

@@ -35,6 +35,7 @@ export type KnowledgeGraphMastery = {
   readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly masteryCrossingAt?: string;
   readonly masteryInterval?: readonly [number, number];
+  readonly masteryProbability?: number;
   readonly fitStatus?: NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];
   readonly status: 'steady' | 'fading' | 'fragile' | 'unknown'; readonly retrievability: number | null;
   readonly independentCount: number; readonly correctionCount?: number; readonly lastCorrectionAt?: string; readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];

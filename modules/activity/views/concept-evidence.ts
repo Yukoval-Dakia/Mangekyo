@@ -2,7 +2,7 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, derivationId, factId, listFactIds, listRevisionProvenance, parseManifest,
+  activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listRevisionProvenance, parseManifest,
   readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
@@ -44,12 +44,14 @@ export type ConceptEvidenceRow = {
   readonly conceptId: FactId;
   readonly submission: { readonly id: FactId; readonly rev: Revision; readonly type: string };
   readonly questionId: FactId; readonly questionRev: Revision; readonly itemId?: string;
+  readonly promptKey?: string;
+  readonly uncertainNovelty?: boolean;
   readonly occurredAt: string; readonly recordedTick: Tick;
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
   readonly exposure: 'independent' | 'exposed' | 'unknown';
   readonly helpLevel: ActivityEvidenceObservation['helpLevel'];
   readonly evidenceKind?: 'attempt' | 'correction';
-  readonly scoreNorm?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
+  readonly scoreNorm?: number; readonly confidence?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
   readonly criteria?: readonly CriterionObservationV2[];
   readonly assessment?: { slotType: string; slotKey: string; derivationId: ReturnType<typeof derivationId> };
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
@@ -57,17 +59,35 @@ export type ConceptEvidenceRow = {
 
 export function visibleConceptEvidence(
   rows: readonly ConceptEvidenceRow[], held: ReadonlySet<string>, suppressedConcepts?: ReadonlySet<string>,
+  selected: readonly ConceptEvidenceRow[] = rows,
 ) {
   // 旧错题暂缓按整份作答存储。仅在已按生效判分核对过错题范围的复习视图保留同卷独立答对的其他题位。
   const mixed = new Set<FactId>();
-  if (suppressedConcepts?.size) for (const row of rows) {
+  if (suppressedConcepts?.size) for (const row of selected) {
     if (held.has(row.submission.id) && suppressedConcepts.has(row.conceptId) &&
         (row.outcome === 'incorrect' || row.outcome === 'partial')) mixed.add(row.submission.id);
   }
-  return rows.filter(row => {
+  const visible = selected.filter(row => {
     if (held.has(row.conceptId) || held.has(row.questionId) || row.basisRefs.some(ref => held.has(ref.id))) return false;
     return !held.has(row.submission.id) || (mixed.has(row.submission.id) && !suppressedConcepts?.has(row.conceptId) &&
       row.exposure === 'independent' && row.outcome === 'correct');
+  });
+  if (visible.length === rows.length) return visible;
+  const kept = new Set(visible);
+  const gaps = new Map<string, { ms: number; tick: bigint }>();
+  for (const row of rows) {
+    if (kept.has(row) || row.evidenceKind === 'correction') continue;
+    const gap = gaps.get(row.conceptId);
+    const tick = BigInt(row.recordedTick);
+    gaps.set(row.conceptId, {
+      ms: Math.min(gap?.ms ?? Infinity, Date.parse(row.occurredAt)),
+      tick: gap && gap.tick < tick ? gap.tick : tick,
+    });
+  }
+  return visible.map(row => {
+    const gap = gaps.get(row.conceptId);
+    return gap && (Date.parse(row.occurredAt) >= gap.ms || BigInt(row.recordedTick) > gap.tick)
+      ? { ...row, uncertainNovelty: true } : row;
   });
 }
 
@@ -196,7 +216,8 @@ async function authorizeConceptTargets(
     return kept.length ? [{ ...c, kc_links: kept }] : [];
   });
   if (attributed && !eventAttributedKcIds({ criteria: authorizedCriteria })) return;
-  return { targets, authorizedCriteria };
+  const complete = [attributed, question.conceptIds].every(ids => !ids || ids.every(id => authorizedKcIds.has(id)));
+  return { targets, authorizedCriteria, complete };
 }
 
 async function gradedCorrections(ids: readonly FactId[], following: (id: string) => Promise<FactSnapshot | undefined>) {
@@ -240,6 +261,58 @@ function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<st
   };
 }
 
+// A denied submission has no authorized concept list. Use only its birth tick, never its body.
+// A question may have been answered before it acquired a concept link. Erasure removes even the answer's tick.
+async function guardNovelty(
+  tx: ActivityEvidenceReadScope, links: readonly QuestionConceptLink[], readable: ReadonlySet<FactId>,
+  attempts: ConceptEvidenceRow[], missing: ReadonlySet<string>, unresolved: ReadonlySet<FactId>,
+) {
+  if (!attempts.length) return attempts;
+  const scope = asReadTx(tx);
+  const [inventory, [erasure]] = await Promise.all([
+    listFactIds(scope, { types: [posttestSubmissionType, workbookAttemptType], includeRetracted: true }),
+    listErasureRequestsRows(scope, { limit: 1 }),
+  ]);
+  const hidden = inventory.filter(id => !readable.has(id));
+  if (!hidden.length && !erasure) {
+    if (!missing.size) return attempts;
+    return attempts.map(row => missing.has(row.conceptId) ? { ...row, uncertainNovelty: true } : row);
+  }
+  const concepts = new Set(attempts.map(row => row.conceptId));
+  const related = links.filter(link => concepts.has(link.conceptId));
+  const ids = new Set([...concepts, ...hidden, ...related.map(link => link.questionId)]);
+  const origins = await listRevisionProvenance(tx, [...ids].map(id => ({ id, rev: 1 as Revision })));
+  if (origins.length !== ids.size) return attempts.map(row => ({ ...row, uncertainNovelty: true }));
+  const birth = new Map(origins.map(row => [row.id, BigInt(row.tick)]));
+  const starts = new Map([...concepts].map(id => [id, birth.get(id)!]));
+  for (const { questionId, conceptId } of related) {
+    const tick = birth.get(questionId)!;
+    if (tick < starts.get(conceptId)!) starts.set(conceptId, tick);
+  }
+  // When the source or its edge is hidden, the current graph cannot bound how early it was answered.
+  let unresolvedFrom: bigint | undefined;
+  const gaps = hidden.map(id => {
+    const tick = birth.get(id)!;
+    if (unresolved.has(id) && (unresolvedFrom === undefined || tick < unresolvedFrom)) unresolvedFrom = tick;
+    return tick;
+  }).sort(compareTicks);
+  const erasedThrough = BigInt(erasure?.generation ?? 0);
+  const firstGap = new Map<FactId, bigint>();
+  let index = 0;
+  for (const [id, start] of [...starts].sort((a, b) => compareTicks(a[1], b[1]))) {
+    while (index < gaps.length && gaps[index]! < start) index++;
+    if (start <= erasedThrough) firstGap.set(id, 0n);
+    else if (index < gaps.length) firstGap.set(id, gaps[index]!);
+  }
+  return attempts.map(row => {
+    const gap = firstGap.get(row.conceptId);
+    const tick = BigInt(row.recordedTick);
+    return missing.has(row.conceptId) || (gap !== undefined && gap < tick) ||
+      (unresolvedFrom !== undefined && unresolvedFrom < tick)
+      ? { ...row, uncertainNovelty: true } : row;
+  });
+}
+
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
@@ -247,6 +320,7 @@ export async function readConceptAttemptEvidence(
     readonly purpose: string; readonly limit?: number;
     readonly checkStandalone?: boolean;
     readonly appendedSubmissionIds?: readonly FactId[];
+    readonly prefixSubmissionIds?: readonly FactId[];
     readonly concepts?: ReadonlySet<FactId>; readonly held?: ReadonlySet<string>;
   },
 ): Promise<{
@@ -265,10 +339,9 @@ export async function readConceptAttemptEvidence(
   const recent = (types: string[], max = limit) => listFactIds(asReadTx(tx), {
     types, order: 'created_desc', ...(max !== undefined && { limit: max }), ...(window && { purpose: window.purpose }),
   });
+  const types = links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType];
   const [rawSubmissionIds, correctionIds] = await Promise.all([
-    window?.appendedSubmissionIds ?? recent(
-      links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType],
-      limit === undefined ? undefined : limit + 1),
+    window?.appendedSubmissionIds ?? recent(types, limit === undefined ? undefined : limit + 1),
     listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', ...(window && { purpose: window.purpose }) }),
   ]);
   const windowTruncated = limit !== undefined && rawSubmissionIds.length > limit;
@@ -277,6 +350,10 @@ export async function readConceptAttemptEvidence(
   const correctionsByItem = await gradedCorrections(correctionIds, following);
   const readItem = openMountedWorkbookItems(tx, read, unavailable, !!window?.appendedSubmissionIds);
   const attempts: ConceptEvidenceRow[] = [];
+  // Prefix attempts were already accounted for when the standalone checkpoint was published.
+  const readable = new Set<FactId>(window?.prefixSubmissionIds ?? []);
+  const unresolved = new Set<FactId>();
+  const missing = new Set<string>();
   const unassistedRetries = new Set<string>();
   const intakeHolds = attemptIntakeHolds(tx, window?.held);
   const openAttempt = async (id: FactId) => {
@@ -290,8 +367,12 @@ export async function readConceptAttemptEvidence(
     const questions = [];
     for (const question of paper.questions) {
       const basis = intakeBasisOf(question);
-      if (basis && (!question.conceptIds?.length || !await intakeAttribution(read, basis, held))) continue;
+      if (basis && (!question.conceptIds?.length || !await intakeAttribution(read, basis, held))) {
+        question.conceptIds?.forEach(id => missing.add(id));
+        continue;
+      }
       const matched = basis ? [] : await match(question.sourceQuestionRef);
+      if (question.sourceQuestionRef && !matched.length && !question.conceptIds?.length) unresolved.add(id);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
@@ -305,10 +386,11 @@ export async function readConceptAttemptEvidence(
     }
     if (!questions.length) return;
     const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
-    return { submission, attempt, questions, birth };
+    const resolved = !unresolved.has(id) && questions.length === paper.questions.length;
+    return { submission, attempt, questions, birth, resolved };
   };
   type ConceptAttempt = NonNullable<Awaited<ReturnType<typeof openAttempt>>>;
-  const appendPosttest = async ({ submission, attempt, questions, birth }: ConceptAttempt) => {
+  const appendPosttest = async ({ submission, attempt, questions, birth, resolved }: ConceptAttempt) => {
     const markIncomplete = (items: typeof questions) => {
       for (const { matched } of items) for (const link of matched) incompleteConceptIds.add(link.conceptId);
     };
@@ -342,19 +424,34 @@ export async function readConceptAttemptEvidence(
       },
       unavailable,
     );
+    const outcome = feedbackOutcome(attempt, issuance.itemId);
+    if (resolved && questions.length === 1 && item.matched.length && outcome !== 'unknown' &&
+        process.exposure.kind !== 'unknown') readable.add(submission.ref.id);
     appendEvidence(attempts, item.matched, {
+      ...(item.question.prompt.trim() && { promptKey: stableId(item.question.prompt.normalize('NFC').trim()) }),
       submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: cutoff,
-      itemId: issuance.itemId, outcome: feedbackOutcome(attempt, issuance.itemId),
+      itemId: issuance.itemId, outcome,
       exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
     });
   };
-  const appendWorkbook = async ({ submission, attempt, questions, birth }: ConceptAttempt) => {
-    if (!birth) return;
+  const appendWorkbook = async ({ submission, attempt, questions, birth, resolved }: ConceptAttempt) => {
+    let complete = resolved;
+    const markMissing = (items: typeof questions) => {
+      complete = false;
+      for (const { question, matched, releaseCriteria } of items) {
+        question.conceptIds?.forEach(id => missing.add(id));
+        matched.forEach(link => missing.add(link.conceptId));
+        releaseCriteria?.forEach(c => c.kcLinks?.forEach(link => missing.add(link.kcId)));
+      }
+    };
+    if (!birth) return markMissing(questions);
     const original = { submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: birth.tick };
     const paperFact = await following(attempt.paperId);
-    if (paperFact?.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) return;
+    if (paperFact?.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) {
+      return markMissing(questions);
+    }
     const paperBirth = await paperTick(paperFact.ref.id);
-    if (!paperBirth) return;
+    if (!paperBirth) return markMissing(questions);
     const assessments = new Map<string, NonNullable<ConceptEvidenceRow['assessment']>>();
     const formal = window?.concepts && !attempt.paper.assessmentRelease ? undefined :
       await verifiedFormalItems(tx, read, submission, attempt.paper.assessmentRelease?.releaseRef, unavailable);
@@ -398,11 +495,18 @@ export async function readConceptAttemptEvidence(
         window?.concepts || window?.appendedSubmissionIds ? question : undefined,
       );
       if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
-      if (process.exposure.kind === 'unknown') continue;
+      if (process.exposure.kind === 'unknown') {
+        markMissing([item]);
+        continue;
+      }
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
       const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
-      if (!authorized) continue;
+      if (!authorized?.targets.length) {
+        markMissing([item]);
+        continue;
+      }
       const { targets, authorizedCriteria } = authorized;
+      if (!authorized.complete) complete = false;
       const sources = [factRefMeta(paperFact)];
       if (question.kind !== 'bank' && question.intakeBasis) {
         for (const { id, rev, type } of question.intakeBasis) {
@@ -412,6 +516,7 @@ export async function readConceptAttemptEvidence(
       const basisRefs = [...sources];
       if (appeal) basisRefs.push({ ...appeal.ref, type: workbookAppealGradeType }, ...appeal.basisRefs);
       appendEvidence(attempts, targets, {
+        ...(question.prompt.trim() && { promptKey: stableId(question.prompt.normalize('NFC').trim()) }),
         ...original, itemId: question.id, outcome, exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs,
         ...(assessments.has(question.id) && { assessment: assessments.get(question.id)! }),
         ...(scoreNorm != null && { scoreNorm }),
@@ -429,6 +534,7 @@ export async function readConceptAttemptEvidence(
         });
       }
     }
+    if (complete) readable.add(submission.ref.id);
   };
   // A complete prefix of local, automatically scored items has no external or later grading dependencies.
   let standalone = !!window?.checkStandalone && !correctionIds.length && !windowTruncated;
@@ -452,7 +558,12 @@ export async function readConceptAttemptEvidence(
         !q.intakeBasis && !q.sharedMaterials?.length && !!q.conceptIds?.length &&
         q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
   }
-  return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries, ...(standalone && { standalone }) };
+  const guarded = limit === undefined
+    ? await guardNovelty(tx, links, readable, attempts, missing, unresolved) : attempts;
+  return {
+    attempts: guarded, incompleteConceptIds, windowTruncated, unassistedRetries,
+    ...(standalone && { standalone }),
+  };
 }
 
 type PaperSlot = {
