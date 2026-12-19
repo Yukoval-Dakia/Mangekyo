@@ -42,7 +42,7 @@ export {
   deriveDeclarationSurface, type DeclarationSurface, type DeclarationSurfaceCatalog, type DeclarationToolEntry,
 } from './declarations/surface.ts';
 export {
-  classifyKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable, isKernelErrorKind,
+  classifyKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable, isFactWitnessMismatch, isKernelErrorKind,
   mapKernelError, matchKernelError, readAvailable,
   type KernelError, type KernelErrorHandlers, type KernelErrorKind, type OptionalKernelErrorHandlers,
 } from './commands/errors.ts';

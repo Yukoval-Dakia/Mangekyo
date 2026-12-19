@@ -258,7 +258,8 @@ export async function checkStudioExternalFact(
     return await readStudioExternalSource(
       tx, fact.ref.id, { mode: 'pinned', rev: fact.ref.rev }, accessFor(tx, purpose, recipient), registry,
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
     throw new FactReadDeniedError('recipient', '外部来源或选源对当前接收人已不可用。');
   }
 }

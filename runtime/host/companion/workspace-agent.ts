@@ -14,7 +14,8 @@ import { canonicalJsonString } from '@mangekyo/kernel';
 import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied,
-  isFactUnavailable, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable, recordLocalRead, stableId, type Db,
+  isFactUnavailable, isFactWitnessMismatch, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable,
+  recordLocalRead, stableId, type Db,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -832,7 +833,8 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       const held = await listMemoryHolds(tx);
       if (witnesses.some(witness => held.has(witness.id))) return false;
       const reopened = await catchUnavailable(
-        () => reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis, check), isWorkbookUnavailable);
+        () => reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis, check),
+        error => isWorkbookUnavailable(error) || isFactWitnessMismatch(error));
       if (!reopened) return false;
       if (reopened.derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
       if ((assessmentBasis.length && !options.trackAssessment) || (retentionBasis.length && !options.trackRetention)) return false;

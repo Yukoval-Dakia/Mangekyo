@@ -87,7 +87,7 @@ async function trackSource(
 ) {
   const opened: Parameters<SourceTrack>[] = [];
   const source = await resolveSource(tx, reference, { recipient: 'workspace', purpose: as, maySend, track: (...w) => opened.push(w) });
-  if (!source) throw new FactReadDeniedError('changed', '冻结题项的来源当前不可用。');
+  if (!source) throw new FactReadDeniedError('recipient', '冻结题项的来源当前不可用。');
   for (const [fact, mode] of opened) await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
   return source;
 }
@@ -97,7 +97,7 @@ export function studioWorkbookSourceResolver(as: string, maySend: WorkspaceSourc
     if (target.kind === 'capsule') {
       const teaching = selectedWorkbookRead(tx, retentionPurpose, createCommandReadContext(tx, retentionPurpose));
       if (!(await reopenControlledHelpBasis(teaching, tx.learner, target.basis)) || !(await reopenControlledHelpBasis(read, tx.learner, target.basis))) {
-        throw new FactReadDeniedError('changed', '受控帮助见证已变化。');
+        throw new FactReadDeniedError('recipient', '受控帮助见证当前不可用。');
       }
       return {};
     }

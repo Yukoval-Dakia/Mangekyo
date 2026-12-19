@@ -44,7 +44,7 @@ export async function readWorkbookAppealGrade(read: FactRead, paperId: string, a
     return { ...grade, ref: fact.ref, basisRefs };
   } catch (error) {
     if (isFactUnavailable(error) || (error instanceof Error &&
-        ['purpose', 'recipient', 'retracted', 'changed'].includes(String(Reflect.get(error, 'reason'))))) return;
+        ['purpose', 'recipient', 'retracted'].includes(String(Reflect.get(error, 'reason'))))) return;
     throw error;
   }
 }
