@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { api, formatLearnerError, requestId, type StudyAttachment } from '../api';
 import { Button } from '../ui';
 import type { SourceAsk } from './desk-lens-events';
@@ -16,21 +16,24 @@ type Result =
   | { kind: 'proposed'; title: string; pageId: string; proposalId: string }
   | { kind: 'premise'; attachment: StudyAttachment };
 
-export function SourceInquiry({ source, busy, recipient, onAsk }: {
+export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
   source: SourceAsk; busy: boolean; recipient: string | null;
+  ask: Ref<(question: string) => Promise<void>>;
   onAsk: (prompt: string, attachment: StudyAttachment) => Promise<boolean>;
 }) {
   const [action, setAction] = useState<Action>();
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [scope, setScope] = useState<'selection-only' | 'authorized'>('selection-only');
   const [proposal, setProposal] = useState<Extract<Result, { kind: 'proposed' }>>();
   const controller = useRef<AbortController | null>(null);
   const [intent] = useState(requestId);
-  useEffect(() => () => controller.current?.abort(), []);
+  useLayoutEffect(() => () => controller.current?.abort(), []);
+  useImperativeHandle(ask, () => question => run('premise', undefined, question));
   const sentence = source.quote.split(/(?<=[。！？!?])|(?<=\.)\s+|\r?\n/u)[0]!;
-  async function run(next: Action, page?: Page) {
-    if (busy || controller.current) return;
+  async function run(next: Action, page?: Page, question = prompts.premise) {
+    if (busy || controller.current || (next === 'premise' && !recipient)) return;
     const abort = new AbortController();
     controller.current = abort;
     setAction(next);
@@ -41,13 +44,25 @@ export function SourceInquiry({ source, busy, recipient, onAsk }: {
       const response = await api<Result>(`/materials/${encodeURIComponent(source.id)}/interrogate`, {
         method: 'POST', signal: abort.signal, body: {
           ...source, action: next, requestId: intent, quote: next === 'quote' ? sentence : source.quote,
+          ...(next === 'premise' && { scope }),
           ...(page && { pageId: page.id, pageRev: page.rev }),
         },
       });
       if (abort.signal.aborted) return;
       if (response.kind === 'proposed') setProposal(response);
       else if (response.kind === 'premise') {
-        if (!await onAsk(prompts.premise, response.attachment)) setError('问题未能送达，请核对同伴设置后重试。');
+        const { id, text, title, mode, inquiry } = response.attachment;
+        if (next !== 'premise' || id !== source.id || text !== source.quote || mode !== 'ask' ||
+            inquiry?.scope !== scope || inquiry.start !== source.start ||
+            inquiry.materialRev !== source.materialRev || inquiry.intakeRev !== source.intakeRev) {
+          throw new Error('追问范围已变化，请重新选择原话。');
+        }
+        const { start, materialRev, intakeRev } = inquiry;
+        const selected = {
+          id, text, mode, title: scope === 'selection-only' ? '原文选段' : title,
+          inquiry: { scope, start, materialRev, ...(intakeRev !== undefined && { intakeRev }) },
+        };
+        if (!await onAsk(question, selected)) setError('问题未能送达，请核对同伴设置后重试。');
       } else setResult(response);
     } catch (reason) {
       if (!abort.signal.aborted) setError(formatLearnerError(reason, '请重新打开原件并选取原话。'));
@@ -59,13 +74,24 @@ export function SourceInquiry({ source, busy, recipient, onAsk }: {
 
   return <section className="source-inquiry" aria-label="追问原文">
     <blockquote>{source.quote}</blockquote>
+    <small>{recipient ? `提问时将问题和以上选段发送给${recipient}。` : '请先在设置中确认同伴模型。'}</small>
+    <label>提问范围
+      <select value={scope} disabled={busy || pending}
+        onChange={e => setScope(e.target.value === 'authorized' ? 'authorized' : 'selection-only')}>
+        <option value="selection-only">仅发选句</option>
+        <option value="authorized">结合已授权背景</option>
+      </select>
+    </label>
+    <small>{scope === 'selection-only'
+      ? '不含原件题名，不读取个人背景或历史对话。'
+      : '包含原件题名，允许同伴参考已授权的学习资料和过往记录。'}</small>
     {(['compare', 'premise', 'quote'] as const).map(key =>
       <Button key={key} variant="tonal" size="sm" onClick={() => void run(key)}
         disabled={busy || pending || (key === 'quote' && Boolean(proposal)) || (key === 'premise' && !recipient)}>
         {prompts[key]}
       </Button>)}
     {sentence !== source.quote && <small>摘入首句「{sentence}」。想换一句，可以在原文中选取。</small>}
-    <small>{recipient ? `追问前提时，仅将这段原话随问题发送给${recipient}。` : '请先在设置中确认同伴模型，再追问隐含前提。'}</small>
+    <small>对照教材和摘入原话均不发送给模型。</small>
     <div role="status">
       {pending && '正在核对选段…'}
       {error}

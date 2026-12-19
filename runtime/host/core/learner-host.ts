@@ -1,7 +1,7 @@
 import { appendMisconception, contributions, evidenceTypes } from '@mangekyo/module-learner/views/misconception';
 import { misconceptionPatternType, parseMisconceptionPattern } from '@mangekyo/module-learner/views/misconception-pattern';
 import { misconceptionParentRef } from '@mangekyo/module-content/views/misconception-source';
-import { createPropagationHooks } from '@mangekyo/kernel/host-api';
+import { compactSupersededDerivations, createPropagationHooks } from '@mangekyo/kernel/host-api';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, factId,
   listLiveFactRows, lockLearner, readAvailable, readFactOrigin, readLearnerClock,
@@ -220,6 +220,8 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
   };
   return {
     learner, scope, snapshot, tx, lockedTx, boundDb, commandHandler, boundHandler, lockedCommand,
+    compactSupersededDerivations: (policy?: Omit<Parameters<typeof compactSupersededDerivations>[1], 'learnerId'>) =>
+      compactSupersededDerivations(db, { ...policy, learnerId: learner }),
     startLockedEffect, runCommand, read, readOrNull, trackingReader, lockLearner, clock: readLearnerClock,
   };
 }

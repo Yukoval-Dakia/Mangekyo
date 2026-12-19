@@ -95,6 +95,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   };
 };
 export type CompanionTurnOptions = StudyAgentOptions & {
+  readonly inquiryScope?: 'selection-only' | 'authorized';
   readonly teachingCraft?: TeachingCraftSignals;
   readonly teachCompanion?: true;
   readonly structuredLesson?: boolean;

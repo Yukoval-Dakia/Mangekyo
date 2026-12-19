@@ -17,7 +17,7 @@ export type SessionCard = {
   readonly cloze?: { readonly target: string; readonly hint?: string };
   readonly audioKey?: string; readonly deckId?: string; readonly origin: MemorizeOrigin;
   readonly mode: MemorizeTaskMode; readonly distractors?: readonly string[]; readonly backtrace?: readonly string[];
-  readonly lapseStreak?: number; readonly implicitFireCount?: number;
+  readonly lapseStreak?: number; readonly implicitFireCount?: number; readonly opportunity?: string;
 };
 export type SessionRow = Omit<SessionCard, 'mode' | 'distractors'>;
 export type VocabEncounterSchedule = {
@@ -78,8 +78,10 @@ export const vocabEncounterType = 'learner.vocabEncounter';
 export const recordVocabEncounterCommand = 'learner.recordVocabEncounter';
 export type VocabEncounter = {
   readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string;
-  readonly conceptId?: string; readonly dripId?: string;
+  readonly conceptId?: string; readonly dripId?: string; readonly opportunity?: string; readonly requestId?: string;
   readonly signal: ObjectiveMemorizeSignal; readonly day: string; readonly createdAt: string;
 };
 
 export const vocabEncounterId = (requestKey: string): FactId => factId(stableId('vocab-encounter', requestKey));
+export const memorizeOpportunity = (key: string, state?: { updatedAt?: string; encounters?: number }): string =>
+  stableId('vocab-opportunity', key, String(state?.encounters ?? 0), state?.updatedAt ?? 'initial');

@@ -107,10 +107,13 @@ const MathBlock = memo(function MathBlock({ block, components }: { readonly bloc
   }
   // remark-math needs separate delimiter lines for display mode.
   const display = /^\$\$((?:\\.|[^\\$\n])+)\$\$$/.exec(block);
+  const quoted = /^> \$\$((?:\\.|[^\\$\n])+)\$\$$/.exec(block);
+  const tex = display?.[1] ?? quoted?.[1];
+  const source = !tex ? block : quoted ? `> $$\n> ${tex}\n> $$` : `$$\n${tex}\n$$`;
   return (
     <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}
       urlTransform={urlTransform} {...(components ? { components } : {})}>
-      {display ? `$$\n${display[1]}\n$$` : block}
+      {source}
     </Markdown>
   );
 });

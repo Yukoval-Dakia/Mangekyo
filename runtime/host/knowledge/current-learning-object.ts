@@ -82,6 +82,7 @@ export function readCurrentLearningObject(
       }
     };
     const access = { purpose: use, maySend, track, ...(ownerExternalRead && { ownerExternalRead }) };
+    let conceptIds: readonly string[] = [];
     let title: string, original: string, hasAnswer = false, answerSlot: string | undefined;
     if (kind === 'attempt') {
       if (fact.type !== workbookAttemptType) return;
@@ -89,6 +90,9 @@ export function readCurrentLearningObject(
       if (!opened?.basis) return;
       const { attempt } = opened.basis;
       if (selection.itemId && !attempt.paper.questions.some(q => q.id === selection.itemId)) return;
+      const questions = attempt.paper.questions;
+      const target = selection.itemId ? questions.find(q => q.id === selection.itemId) : questions[0];
+      if (selection.itemId || questions.length === 1) conceptIds = target?.conceptIds ?? [];
       title = opened.source.title;
       original = workbookAnswerText(attempt, true);
       if (attempt.paper.questions.length === 1) answerSlot = attempt.paper.questions[0]?.id;
@@ -139,7 +143,7 @@ export function readCurrentLearningObject(
       }
     }
     return {
-      root, basis, basisDigest, answerSlot, openedAnswer: hasAnswer && nextOffset === null,
+      root, basis, basisDigest, conceptIds, answerSlot, openedAnswer: hasAnswer && nextOffset === null,
       ...(reading && { reading }),
       view: { alias: currentObjectAlias(kind), sourceRef, title, content, truncated: nextOffset !== null },
     };
