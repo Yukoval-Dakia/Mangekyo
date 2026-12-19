@@ -133,6 +133,7 @@ export type SourceAccess = {
   track?: SourceTrack;
   trackWorkbookBasis?: (basis: NonNullable<Awaited<ReturnType<typeof openWorkbookQuestionSources>>>) => void;
   exactReadModes?: true;
+  trackAssetBasis?: true;
   rootType?: string;
   readExternalWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
 } & ({ recipient: 'learner' } | {
@@ -532,6 +533,11 @@ async function resolveSourceInner(
       : projected;
     // 普通资产只回报根和练习状态，固定题面需回报完整依据。
     if (asset && !pinnedQuestion) {
+      if (access.trackAssetBasis) {
+        for (const { fact: basis, pinned } of seen.values()) {
+          if (basis !== fact) access.track?.(basis, pinned ? 'pinned' : 'following');
+        }
+      }
       access.track?.(fact, reference ? mode : 'following');
       if (asset.state) access.track?.(asset.state, 'following');
     } else {

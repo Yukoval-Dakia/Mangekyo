@@ -14,6 +14,8 @@ import {
   factId,
   isFactUnavailable,
   listFactIds,
+  listFactsStatus,
+  readFactCommandBirth,
   stableId,
   listLiveFactRows,
   listRevisionProvenance,
@@ -21,6 +23,7 @@ import {
   type CanonicalEvidenceSliceV1,
   type EvidenceEventV1,
   type FactId,
+  type FactSnapshot,
   type LiveFactRow,
   type ReadTransaction,
   type Revision,
@@ -48,7 +51,10 @@ import {
 import { currentWorkbookScore, workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { recordAt } from '@mangekyo/module-activity/views/validation';
+import { readQuestionState } from '@mangekyo/module-content/views/question-release';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { eventAttributionStatus } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '@mangekyo/module-learner/views/retention-slice';
@@ -388,8 +394,24 @@ async function practiceExposure(
 ) {
   const id = await arithmeticPracticePaperId(ref);
   const read = purposeReader(tx, maySend);
-  const record = await readPracticeCustody(read, await practiceCustodyId(id));
-  if (!record || record.value.question.id !== ref || record.value.paper.id !== id) return;
+  const custodyId = await practiceCustodyId(id);
+  const record = await readPracticeCustody(read, custodyId);
+  if (!record) {
+    // A hidden or withdrawn custody record must never downgrade a sealed exercise to a bank prompt.
+    if ((await listFactsStatus(tx, [custodyId])).length) return;
+    const { state, snapshot } = await readQuestionState(read, ref);
+    if (state.arithmeticPractice || state.restrictions.some(
+      r => ['all', 'practice', purpose].includes(r.scope),
+    )) return;
+    const birth = await readFactCommandBirth(tx, ref, {
+      rev: 1, factType: assetType, commandTypes: ['content.saveQuestion'],
+    });
+    const input = recordAt(birth?.commandInput, 'input');
+    if (!input || input.id !== ref || input.arithmeticPractice !== undefined) return;
+    track(snapshot, 'following');
+    return { kind: 'bank' as const };
+  }
+  if (record.value.question.id !== ref || record.value.paper.id !== id) return;
   if (record.value.kind === 'sealed' && record.value.question.rev !== version) {
     const licensed = await licensedQuestionCopy(tx, record.value.question, purpose);
     const fact = await read.fact(ref, { mode: 'pinned', rev: licensed.rev });
@@ -436,6 +458,7 @@ const revisionKey = (ref?: EdgeEndpoint) => `${ref?.id}:${ref?.rev}`;
 
 function indexConceptEdges(edgePool: readonly LiveFactRow[], conceptKeys: ReadonlySet<string>, throughTick: bigint) {
   const edgesByQuestionRev = new Map<string, FactId[]>();
+  const ids = new Set<string>();
   for (const { id, data, changedTick } of edgePool) {
     if (BigInt(changedTick) > throughTick) continue;
     const edge = data as {
@@ -445,28 +468,32 @@ function indexConceptEdges(edgePool: readonly LiveFactRow[], conceptKeys: Readon
     } | null;
     if (edge?.kind !== 'targets_concept' || edge.to?.kind !== 'concept' || !conceptKeys.has(revisionKey(edge.to.sourceUse)))
       continue;
-    pushToMap(edgesByQuestionRev, revisionKey(edge.from?.sourceUse), id);
+    if (typeof edge.from?.sourceUse?.id !== 'string') continue;
+    ids.add(edge.from.sourceUse.id);
+    pushToMap(edgesByQuestionRev, revisionKey(edge.from.sourceUse), id);
   }
-  return edgesByQuestionRev;
+  return { edgesByQuestionRev, ids: [...ids] };
 }
 
-async function questionCandidates(tx: ReadTransaction, conceptKeys: ReadonlySet<string>, throughTick: bigint) {
-  const [candidatePool, custodyRows, edgePool] = await Promise.all([
-    listLiveFactRows(tx, { types: [workspaceEntryType, assetType], purpose, order: 'created_desc' }),
-    listLiveFactRows(tx, { types: [practiceCustodyType], purpose }),
-    conceptKeys.size ? listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order: 'id' }) : Promise.resolve([]),
-  ]);
-  const custodiedQuestions = new Set(
-    custodyRows.flatMap(r => {
-      const qid = (r.data as { question?: { id?: unknown } } | null)?.question?.id;
-      return typeof qid === 'string' ? [qid] : [];
-    }),
-  );
-  const edgesByQuestionRev = indexConceptEdges(edgePool, conceptKeys, throughTick);
+async function questionCandidates(
+  tx: ReadTransaction, conceptKeys: ReadonlySet<string>, conceptIds: readonly string[], throughTick: bigint,
+  held: ReadonlySet<string>,
+) {
+  const edges = conceptIds.length ? await listLiveFactRows(tx, {
+    types: [knowledgeEdgeType], purpose, order: 'id',
+    jsonClauses: [{ field: ['to', 'sourceUse', 'id'], op: 'in', values: conceptIds }],
+  }) : [];
+  const { edgesByQuestionRev, ids } = indexConceptEdges(edges.filter(e => !held.has(e.id)), conceptKeys, throughTick);
+  const candidatePool = await listLiveFactRows(tx, {
+    types: [workspaceEntryType, assetType], purpose, order: 'created_desc',
+    jsonField: ['kind', 'question'], ...(conceptIds.length && { ids }),
+  });
+  const custodyRows = conceptIds.length ? [] : await listLiveFactRows(tx, { types: [practiceCustodyType], purpose });
+  const custodiedQuestions = new Set(custodyRows.map(row => recordAt(row.data, 'question')?.id));
   const questions: FactId[] = [];
-  for (const { id, currentRev, changedTick, data, type } of candidatePool) {
-    if (BigInt(changedTick) > throughTick || (data as { kind?: unknown } | null)?.kind !== 'question') continue;
-    if (type === assetType && !custodiedQuestions.has(id)) continue;
+  for (const { id, currentRev, changedTick, type } of candidatePool) {
+    if (held.has(id) || BigInt(changedTick) > throughTick) continue;
+    if (type === assetType && !conceptKeys.size && !custodiedQuestions.has(id)) continue;
     if (conceptKeys.size && !edgesByQuestionRev.has(`${id}:${currentRev}`)) continue;
     if (questions.length === pythonQuestionsScanLimit) return { questions, edgesByQuestionRev, truncated: true };
     questions.push(id);
@@ -480,21 +507,31 @@ async function readPythonQuestions(
   through: Tick,
   access: Parameters<typeof readLearningSdk>[2],
 ): Promise<{ value: PythonReadValue } | LearningError> {
-  const sourceAccess = { recipient: 'workspace', maySend: access.maySend, exactReadModes: true } as const;
+  const held = await listMemoryHolds(tx);
+  const maySend: WorkspaceSourceRecipient = Object.assign(
+    (fact: FactSnapshot) => !held.has(fact.ref.id) && access.maySend(fact),
+    access.maySend.recipientId ? { recipientId: access.maySend.recipientId } : {},
+  );
+  const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true } as const;
   const conceptKeys = new Set<string>();
   const conceptWitnesses: QuestionWitness[] = [];
+  const conceptIds: string[] = [];
   for (const id of Array.isArray(args.kc_ids) ? args.kc_ids : []) {
     const source = isSourceFactId(id)
       ? await resolveSource(tx, id, { ...sourceAccess, track: (...w) => conceptWitnesses.push(w) })
       : undefined;
-    if (source?.kind !== 'concept' || source.sourceRef.fact.type !== workspaceEntryType) {
+    const root = conceptWitnesses.find(([fact]) => fact.ref.id === id && fact.ref.rev === source?.rev)?.[0];
+    const asset = root?.type === assetType ? parseAsset(root.value) : undefined;
+    if (source?.kind !== 'concept' ||
+        (root?.type !== workspaceEntryType && !(asset?.kind === 'concept' && !asset.merged_into))) {
       return typeof id === 'string' && access.known(id)
         ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
         : absent('kc_ids', '请提供当前可读取的知识点 ID。');
     }
+    conceptIds.push(source.id);
     conceptKeys.add(revisionKey(source.sourceRef.fact));
   }
-  const pool = await questionCandidates(tx, conceptKeys, BigInt(through));
+  const pool = await questionCandidates(tx, conceptKeys, conceptIds, BigInt(through), held);
   let truncated = pool.truncated;
   let known = false;
   let unknown = false;
@@ -528,10 +565,10 @@ async function readPythonQuestions(
     if (!kcIds) return;
     const custody =
       root.type === assetType
-        ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, access.maySend, track))
+        ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, maySend, track))
         : undefined;
     if (root.type !== workspaceEntryType && !custody) return;
-    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, access.maySend, track);
+    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, maySend, track);
     const answerExposed =
       confirmed ?? (custody?.kind === 'sealed' && (await questionNegativeCurrent(tx, root.ref.id, access.turn, true)) ? false : null);
     if (answerExposed === null) unknown = true;
@@ -540,10 +577,10 @@ async function readPythonQuestions(
     for (const witness of witnesses) access.track(...witness);
     if (args.answer_exposed !== undefined && args.answer_exposed !== answerExposed) return;
     const prompt = root.type === workspaceEntryType ? workspaceEntry(root.value).body : source.content;
-    if (typeof prompt !== 'string') return;
+    if (typeof prompt !== 'string' || !prompt.trim()) return;
     return {
       id, rev: source.rev, title: source.title, prompt, kc_ids: kcIds, answer_exposed: answerExposed,
-      ...(custody && { practice_id: custody.paperId }),
+      ...(custody && custody.kind !== 'bank' && { practice_id: custody.paperId }),
     };
   }
 

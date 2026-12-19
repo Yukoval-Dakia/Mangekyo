@@ -1,8 +1,11 @@
 import type { FactSnapshot } from '@mangekyo/kernel';
 import {
-  factId, isFactUnavailable, listLiveFactRows, snapshotFactReaders, type ExternalSourceRecipient, type ReadTransaction,
+  factId, isFactUnavailable, listLiveFactRows, snapshotFactReaders,
+  type ExternalSourceRecipient, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { latestReadingEvidence, readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { catchUnavailable, optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import {
   workbookAttempt, workbookAttemptType,
@@ -15,7 +18,11 @@ import { epistemicCheckNeeded } from '@mangekyo/module-learner/views/metacogniti
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { projectMetacognitivePatterns, type MetacognitiveObservation } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import { purpose } from '../core/identity.ts';
-import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { openKnowledgeEdge, openWorkbookQuestionSources } from '../knowledge/source-read.ts';
+import { openControlledSubmission } from '../knowledge/posttest-reads.ts';
+import { isResearchUnavailable } from '../research/research-shared.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { workspaceAssessmentBasis, type WorkspaceAssessmentBasis } from '../knowledge/workspace-read.ts';
 
@@ -32,7 +39,7 @@ export type ClosureContext = {
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void;
 };
 
-const evidenceWindow = { purpose, limit: 32 };
+const claimWindow = { purpose, limit: 32 };
 const privatePresets = new Set(['save_only', 'turn_only', 'ephemeral_24h']);
 
 function readClaim(fact: FactSnapshot) {
@@ -48,7 +55,8 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     return !held.has(fact.ref.id) && !data?.turnOnly && !privatePresets.has(String(data?.purposePreset)) &&
       (input.maySend?.(fact) ?? true);
   }, input.maySend?.recipientId ? { recipientId: input.maySend.recipientId } : {});
-  const read = snapshotFactReaders(tx)(purpose, maySend);
+  const readers = snapshotFactReaders(tx);
+  const read = readers(purpose, maySend);
   const open = (id: string) => catchUnavailable(() => read.fact(factId(id), { mode: 'following' }), isFactUnavailable);
   const focus = await open(input.focusId);
   if (!focus) return;
@@ -59,6 +67,17 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   const verified = new Set<string>();
   const verifyAttempt = async (fact: FactSnapshot) => {
     if (verified.has(fact.ref.id)) return true;
+    if (fact.type === posttestSubmissionType) {
+      const birth = await readActivitySubmissionBirth(tx, fact.ref, posttestSubmissionType);
+      const attempt = workbookAttempt(fact.value);
+      if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return false;
+      const tracked = readers(purpose, maySend, { onRead: (f, mode = 'following') => recordWitness(f, mode) });
+      if (!await catchUnavailable(
+        () => openControlledSubmission(tx, tracked, attempt, birth.tick), isResearchUnavailable,
+      )) return false;
+      verified.add(fact.ref.id);
+      return true;
+    }
     const opened = await openWorkbookQuestionSources(tx, fact, {
       purpose, maySend, track: (basis, mode = 'following') => recordWitness(basis, mode),
     });
@@ -67,12 +86,14 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     return true;
   };
   const topics = new Set<FactSnapshot['ref']['id']>();
+  let question: string | undefined;
   recordWitness(focus, 'following');
   if (focus.type === 'content.asset' && optionalRecord(focus.value)?.kind === 'concept') topics.add(focus.ref.id);
   if (focus.type === workbookAttemptType) {
     const attempt = workbookAttempt(focus.value);
     const item = attempt.paper.questions.length === 1 && attempt.paper.questions[0];
     if (item && await verifyAttempt(focus)) {
+      question = item.sourceQuestionRef?.id;
       for (const id of item.conceptIds ?? []) topics.add(factId(id));
     }
   }
@@ -84,10 +105,43 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   }) | undefined;
   const observations: MetacognitiveObservation[] = [];
   const asOfAt = new Date(input.submittedAtMs ?? Date.now()).toISOString();
-  if (topics.size) {
-    const evidence = await readConceptAttemptEvidence(tx, read, [], isFactUnavailable, { ...evidenceWindow, concepts: topics, held });
-    const { incompleteConceptIds, windowTruncated } = evidence;
-    if (windowTruncated) return;
+  if (topics.size || question) {
+    const links: QuestionConceptLink[] = [];
+    const proofs = new Map<string, CalibrationBasis[]>();
+    const candidates = (end: string, ids: string[]) => listLiveFactRows(tx, {
+      types: [knowledgeEdgeType], purpose, order: 'id', jsonClauses: [
+        { field: 'kind', op: 'eq', value: 'targets_concept' },
+        { field: [end, 'sourceUse', 'id'], op: 'in', values: ids },
+      ],
+    }, true);
+    const addLink = async (id: FactSnapshot['ref']['id']) => {
+      if (proofs.has(id)) return;
+      const edge = await openKnowledgeEdge(tx, id, {
+        recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true,
+      });
+      if (edge?.value.kind !== 'targets_concept' || edge.from.kind !== 'question' || edge.to.kind !== 'concept') return;
+      const [source, current] = await Promise.all([open(edge.from.id), open(edge.to.id)]);
+      const value = optionalRecord(current?.value);
+      if (source?.ref.rev !== edge.from.rev || current?.ref.rev !== edge.to.rev ||
+          value?.merged_into || value?.mergedInto) return;
+      topics.add(edge.to.id);
+      links.push({ conceptId: edge.to.id, questionId: edge.from.id, questionRev: edge.from.rev,
+        edgeRef: { id, rev: edge.value.rev, type: knowledgeEdgeType } });
+      proofs.set(id, edge.opened.map(([fact, mode = 'following']) => ({ fact, mode })));
+    };
+    if (question) for (const { id } of await candidates('from', [question])) await addLink(id);
+    for (const topic of topics) {
+      const fact = await open(topic);
+      const value = optionalRecord(fact?.value);
+      if (!fact || value?.kind !== 'concept' || value.merged_into || value.mergedInto) return;
+    }
+    if (!topics.size) return;
+    for (const { id } of await candidates('to', [...topics])) await addLink(id);
+    const evidence = await readConceptAttemptEvidence(tx, read, links, isFactUnavailable, {
+      purpose, concepts: topics, held,
+    });
+    if (evidence.windowTruncated) return;
+    const incompleteConceptIds = new Set(evidence.incompleteConceptIds);
     const attempts = [];
     for (const row of evidence.attempts) {
       if (!topics.has(row.conceptId) || !(Date.parse(row.occurredAt) <= Date.parse(asOfAt))) continue;
@@ -95,7 +149,10 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
         const grade = input.trackAssessment && await workspaceAssessmentBasis(
           tx, { kind: 'slot', mode: 'following', ...row.assessment }, maySend,
         );
-        if (!grade) return;
+        if (!grade) {
+          incompleteConceptIds.add(row.conceptId);
+          continue;
+        }
         input.trackAssessment?.(grade);
       }
       attempts.push(row);
@@ -106,7 +163,10 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     const verifyRefs = async (refs: (typeof rows)[number]['basisRefs']) => {
       for (const ref of refs) {
         const fact = await catchUnavailable(() => read.fact(ref.id, { mode: 'pinned', rev: ref.rev }), isFactUnavailable);
-        if (!fact || fact.type !== ref.type || (fact.type === workbookAttemptType && !await verifyAttempt(fact))) return false;
+        if (!fact || fact.type !== ref.type) return false;
+        const isAttempt = fact.type === workbookAttemptType || fact.type === posttestSubmissionType;
+        if (isAttempt && !await verifyAttempt(fact)) return false;
+        for (const proof of proofs.get(ref.id) ?? []) recordWitness(proof.fact, proof.mode);
         recordWitness(fact, 'pinned');
       }
       return true;
@@ -122,6 +182,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
           const item = workbookAttempt(source.value).paper.questions.find(q => q.id === row.itemId);
           if (!item || (item.kind === 'exact' && item.selfCheck) || !await verifyAttempt(source)) continue;
         }
+        if (source.type === posttestSubmissionType && !await verifyAttempt(source)) continue;
         if (!await verifyRefs(row.basisRefs)) continue;
         recordWitness(source, 'following');
         confirmed.push(row);
@@ -168,7 +229,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       if (state.reason === 'no-independent-evidence') targetConceptState = 'untested';
     }
     const ratings = await listLiveFactRows(tx, {
-      types: [evaluation.type], order: 'changed_desc', ...evidenceWindow,
+      types: [evaluation.type], order: 'changed_desc', ...claimWindow,
     });
     const used = new Set<string>();
     for (const { id } of ratings) {
@@ -191,14 +252,10 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       for (const ref of [source.submission, next.submission]) {
         const basis = await open(ref.id);
         if (!basis || basis.ref.rev !== ref.rev) return;
-        if (basis.type === workbookAttemptType && !await verifyAttempt(basis)) return;
+        if (!await verifyAttempt(basis)) return;
         recordWitness(basis, 'following');
       }
-      for (const ref of [...source.basisRefs, ...next.basisRefs]) {
-        const basis = await catchUnavailable(() => read.fact(ref.id, { mode: 'pinned', rev: ref.rev }), isFactUnavailable);
-        if (!basis || basis.ref.rev !== ref.rev) return;
-        recordWitness(basis, 'pinned');
-      }
+      if (!await verifyRefs([...source.basisRefs, ...next.basisRefs])) return;
       observations.push({
         id, itemId: next.itemId, attemptId: next.submission.id, conceptId: next.conceptId,
         occurredAt: next.occurredAt, verdict: next.outcome, confidence: 'high', helpLevel: 'independent',

@@ -113,7 +113,7 @@ async function readFolio(tx: ReadTransaction, check: ExternalSourceCheck, dismis
   const read = graphEvidenceReader(tx, readers, 'teaching', check);
   const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, 'teaching', check, read.preloadFollowing));
   const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
-    purpose: 'teaching', limit: 256,
+    purpose: 'teaching', concepts: new Set(graph.nodes.map(node => node.id)),
   });
   const { held, excluded, selectAttempts } = await readGrowthHolds(tx, check);
   const anthology = await readThresholdAnthology(tx, read, new Date().toISOString(), selectAttempts(attempts), dismissed, excluded);
