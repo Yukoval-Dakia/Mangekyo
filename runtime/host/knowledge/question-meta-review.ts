@@ -1,37 +1,84 @@
-import { isFactUnavailable, type ReadContext, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import {
+  isFactUnavailable, type FactSnapshot, type ReadContext, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
-  AssetBasisError, checkQuestionTeachingSources, questionAsset, questionPrompt, type AssetReadContext,
+  AssetBasisError, assetBodyReference, checkQuestionTeachingSources, parseTextbookBasis, questionAsset,
+  questionPrompt, type AssetBasis, type AssetReadContext,
 } from '@mangekyo/module-content/views/asset-contract';
 import { parseQuestionMetaProposal } from '@mangekyo/module-content/views/question-authoring';
-import { previewQuestionMeta, QuestionMetaConflict } from '@mangekyo/module-content/views/question-state';
+import {
+  parseQuestionMetaDraft, previewQuestionMeta, QuestionMetaConflict, questionMetaDraftId,
+  validateQuestionMetaReferences, type QuestionMetaDraft,
+} from '@mangekyo/module-content/views/question-state';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
-import { jsonDeepEqual, safeSlice } from '@mangekyo/module-content/views/parse';
+import { findFact, jsonDeepEqual, pageId, record, revision, safeSlice } from '@mangekyo/module-content/views/parse';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose } from '../core/identity.ts';
+import { purpose as teachingPurpose } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
+type Reader = AssetReadContext['read'];
+
+function assertActive(held: ReadonlySet<string>, id: string) {
+  if (held.has(id)) throw new AssetBasisError('题目或来源已暂缓。', 'basis_stale');
+}
+
+async function checkSources(
+  read: Reader, held: ReadonlySet<string>, target: FactSnapshot, draft?: QuestionMetaDraft,
+  added: readonly AssetBasis[] = [],
+) {
+  assertActive(held, target.ref.id);
+  const question = questionAsset(target.value);
+  for (const { body } of question.blocks) {
+    const ref = assetBodyReference(body);
+    if (ref) assertActive(held, ref.fact.id);
+  }
+  if (draft) validateQuestionMetaReferences(draft);
+  // Only the exact self-witness belongs to the draft. Every external dependency still requires teaching.
+  const sources = draft?.basis.filter(w => w.id !== target.ref.id || w.rev !== target.ref.rev
+    || w.type !== target.type || w.epoch !== target.accessEpoch) ?? [];
+  await checkQuestionTeachingSources({
+    fact(id, options) {
+      assertActive(held, id);
+      return read.fact(id, options);
+    },
+  }, { basis: [...question.basis ?? [], ...sources, ...added] });
+  return question;
+}
+
+export async function checkQuestionRevisionSources(
+  target: FactSnapshot, held: ReadonlySet<string>, own: Reader, teaching: Reader, added?: readonly AssetBasis[],
+) {
+  const metaId = await questionMetaDraftId(target.ref);
+  assertActive(held, metaId);
+  const meta = await findFact(own, metaId);
+  await checkSources(teaching, held, target, meta && parseQuestionMetaDraft(meta.value), added);
+  return meta;
+}
+
 export async function reviewQuestionMeta(
   tx: ReadTransaction, input: unknown, held: ReadonlySet<string>, teaching: Pick<ReadContext, 'fact'>,
+  purpose: string,
 ) {
-  const read: AssetReadContext['read'] = {
-    async fact(id, options) {
-      if (held.has(id)) throw new AssetBasisError('来源已暂缓。');
-      if (options.mode === 'pinned') {
-        const current = await teaching.fact(id, { mode: 'following' });
-        if (current.ref.rev !== options.rev) throw new AssetBasisError('来源版本已变化。');
-      }
-      return teaching.fact(id, options);
-    },
-  };
   const proposal = trySync(() => parseQuestionMetaProposal(input));
   if (!proposal) return;
+  const metaId = await questionMetaDraftId({ learner: tx.learner, id: proposal.id, rev: proposal.expectedRev });
+  const own = purpose === teachingPurpose ? teaching : createExternalSourceReader(tx, { purpose });
+  const read: Reader = {
+    async fact(id, options) {
+      assertActive(held, id);
+      const reader = id === proposal.id || id === metaId ? own : teaching;
+      if (options.mode === 'pinned') {
+        const current = await reader.fact(id, { mode: 'following' });
+        if (current.ref.rev !== options.rev) throw new AssetBasisError('来源版本已变化。');
+      }
+      return reader.fact(id, options);
+    },
+  };
   try {
     const { target, data, previous } = await previewQuestionMeta({ learner: tx.learner, read }, proposal);
-    const question = questionAsset(target.value);
-    await checkQuestionTeachingSources(read, question);
-    await checkQuestionTeachingSources(read, data);
+    const question = await checkSources(read, held, target, data);
     const before = previous.append_metadata;
     const after = data.append_metadata;
     const changes: string[] = [];
@@ -60,7 +107,26 @@ export async function reviewQuestionMeta(
   }
 }
 
-export async function canAcceptQuestionMeta(tx: ReadTransaction, input: unknown) {
-  const read = createExternalSourceReader(tx, { purpose });
-  return Boolean(await reviewQuestionMeta(tx, input, await listMemoryHolds(tx), read));
+export async function canAcceptQuestionChange(tx: ReadTransaction, type: string, input: unknown, purpose: string) {
+  const held = await listMemoryHolds(tx);
+  const teaching = createExternalSourceReader(tx, { purpose: teachingPurpose });
+  if (type === 'content.proposeQuestionMeta') {
+    return Boolean(await reviewQuestionMeta(tx, input, held, teaching, purpose));
+  }
+  const change = trySync(() => {
+    const { id, expectedRev, basis } = record(input);
+    return { id: pageId(id), rev: revision(expectedRev), basis: parseTextbookBasis(basis ?? []) };
+  });
+  if (!change) return false;
+  try {
+    const read = createExternalSourceReader(tx, { purpose });
+    const target = await read.fact(change.id, { mode: 'following' });
+    if (target.ref.rev !== change.rev) return false;
+    await checkQuestionRevisionSources(target, held, read, teaching, change.basis);
+    return true;
+  } catch (error) {
+    if (error instanceof AssetBasisError || error instanceof QuestionMetaConflict || isFactUnavailable(error))
+      return false;
+    throw error;
+  }
 }

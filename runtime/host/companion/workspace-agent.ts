@@ -10,22 +10,21 @@ import {
   workspaceStoredReceipt, workspaceWriteResult, type ImageCrop, type OpenLearningArgs, type ReceiveStudyImage,
   type StudyImage, type WorkspaceWriteReceipt,
 } from '@mangekyo/teaching/workspace-tools';
-import { canonicalJsonString } from '@mangekyo/kernel';
+import { canonicalJsonString, FactReadDeniedError } from '@mangekyo/kernel';
 import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
-  commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied,
+  commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactReadDenied,
   isFactUnavailable, isFactWitnessMismatch, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable,
   recordLocalRead, stableId, type Db,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest,
-  type ReadTransaction, type Revision, type Tick,
+  type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LearnerHost } from '../core/learner-host.ts';
-import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
-import { catchUnavailable, isUlid, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
+import { catchUnavailable, isUlid, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { workbookAttemptType, workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
@@ -39,10 +38,11 @@ import { intakeFactType, type IntakeOriginal } from '@mangekyo/module-capture/vi
 import { openedAnswerCitations } from '@mangekyo/module-companion/views/belief';
 import { dedupeWitnesses } from '@mangekyo/module-companion/views/recall-budget';
 import type { ActivityCitation } from '@mangekyo/module-companion/views/understanding';
-import { parseSaveQuestion, QuestionAuthoringError } from '@mangekyo/module-content/views/question-authoring';
+import { parseQuestionMetaProposal, parseSaveQuestion, QuestionAuthoringError } from '@mangekyo/module-content/views/question-authoring';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
-import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
+import { previewQuestionMeta, QuestionMetaConflict, questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
+import { checkQuestionRevisionSources } from '../knowledge/question-meta-review.ts';
 import { buildWorkspaceQuestionCommands } from '../knowledge/authoring.ts';
 import { pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
 import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
@@ -262,9 +262,10 @@ async function openLearningBatch(
   };
 }
 
-function parseQuestionRefId(ref: string): FactId {
-  const id = tryFactId(ref) ?? trySync(() => tryFactId(recordAt(JSON.parse(ref), 'fact')?.id));
-  if (id) return id;
+function parseQuestionRefId(ref: string, rev: number): FactId {
+  const target = parseLearningReference(ref);
+  if (typeof target === 'string') return factId(target);
+  if (target?.fact.type === assetType && target.fact.rev === rev) return factId(target.fact.id);
   throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识无效。');
 }
 
@@ -272,7 +273,8 @@ const questionConflict = (schema: Parameters<typeof toolFailure>[2]) =>
   toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
 
 function questionFailure(error: unknown, schema: Parameters<typeof toolFailure>[2]) {
-  if (isFactUnavailable(error)) return terminalToolFailure('access_revoked', '题目草稿的依据已不可用。', 'shared_materials');
+  if (isFactUnavailable(error) || isExternalSourceUnconfirmed(error))
+    return terminalToolFailure('access_revoked', '题目草稿的依据已不可用。', 'shared_materials');
   if (error instanceof QuestionAuthoringError) return toolFailure(error.code, error.message, schema, error.field);
   if (error instanceof AssetBasisError) {
     if (error.toolCode === 'basis_stale') return terminalToolFailure(error.toolCode, error.message, 'shared_materials');
@@ -280,6 +282,7 @@ function questionFailure(error: unknown, schema: Parameters<typeof toolFailure>[
   }
   if (isKernelErrorKind(error, 'revision_conflict') || isKernelErrorKind(error, 'protected_draft'))
     return questionConflict(schema);
+  if (error instanceof QuestionMetaConflict) return toolFailure('invalid_args', '题解与当前题版或依据不符。', schema, 'append_metadata');
   throw error;
 }
 
@@ -289,6 +292,7 @@ function openWorkspaceQuestion(
   maySend: WorkspaceSourceRecipient,
   authorize: (tx: ReadTransaction) => Promise<void>,
   witnesses: () => DraftWitness[],
+  references: ReadonlyMap<string, WorkspaceWitness>,
   receipts: Map<string, WorkspaceWriteReceipt>,
 ) {
   const host = studioHost(db, { actor: 'companion' });
@@ -296,14 +300,33 @@ function openWorkspaceQuestion(
   return async (args: Record<string, unknown>, step: number) => {
     try {
       const parsed = parseSaveQuestion(args);
-      const id = parsed.kind === 'create' ? factId(stableId('learning-question', turn, String(step))) : parseQuestionRefId(parsed.ref);
-      const interaction = parsed.kind === 'create' ? parsed.question.interaction : parsed.patch.interaction;
-      if (interaction !== undefined && !validateInteractiveArtifactV1(interaction).ok)
-        throw new QuestionAuthoringError('invalid_args', 'interaction', '交互题面无效。');
+      const id = parsed.kind === 'create'
+        ? factId(stableId('learning-question', turn, String(step))) : parseQuestionRefId(parsed.ref, parsed.expected_rev);
+      const fields = parsed.kind === 'create' ? parsed.question : parsed.patch;
+      const meta = parsed.append_metadata;
       const pins = dedupeWitnesses(witnesses());
+      const cited = [...(fields.sources ?? []), ...(fields.shared_materials ?? []),
+        ...[...meta?.tags ?? [], ...meta?.solutions ?? [], meta?.hint_ladder].flatMap(item =>
+          item?.source_ref && item.source_ref !== id ? [item.source_ref] : [])];
+      for (const raw of cited) {
+        const ref = parseLearningReference(raw);
+        if (!ref) return toolFailure('invalid_args', '请使用记录 id 或 sourceRef。', schema, 'sources');
+        if (typeof ref !== 'string' && ref.fact.id === id) continue;
+        const pin = pins.filter(w => w.id === refId(ref) && (typeof ref === 'string' || w.rev === ref.fact.rev))
+          .sort((a, b) => b.rev - a.rev)[0];
+        const source = pin && references.get(revKey(pin));
+        if (!source || source.epoch !== pin?.epoch || (typeof ref !== 'string' && source.type !== ref.fact.type))
+          return toolFailure('evidence_not_opened', '请先打开本轮要引用的来源。', schema, 'sources');
+      }
+      const recheck = async (tx: ReadTransaction) => {
+        await authorize(tx);
+        const held = await listMemoryHolds(tx);
+        if (held.has(id) || pins.some(w => held.has(w.id))) throw new AssetBasisError('题目或来源已暂缓。', 'basis_stale');
+        return held;
+      };
       const opened = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
         const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
-        await authorize(tx);
+        const held = await recheck(tx);
         const reopenPin = ({ id, rev, epoch }: DraftWitness) => read.reopen({ id, rev, accessEpoch: epoch, mode: 'pinned' });
         const reopened = await Promise.all(
           pins
@@ -311,8 +334,12 @@ function openWorkspaceQuestion(
             .map(async w => ({ ...w, type: (await reopenPin(w)).type })),
         );
         if (parsed.kind === 'create') return { pins: reopened, commandPurpose: purpose };
-        const targetPin = pins.find(w => w.id === id && w.rev === parsed.expected_rev) ?? pins.findLast(w => w.id === id);
-        if (!targetPin) return { failure: toolFailure('evidence_not_opened', '请先打开本轮要修订的题目。', schema) };
+        const previous = [...receipts.values()].find(w =>
+          w.id === id && w.rev === parsed.expected_rev && w.question?.status === 'saved');
+        const targetPin = pins.find(w => w.id === id && w.rev === parsed.expected_rev && references.has(revKey(w))) ??
+          (previous && { id, rev: previous.rev, epoch: '0' as Tick });
+        if (!targetPin) return { failure: [...references.values()].some(w => w.id === id)
+          ? questionConflict(schema) : toolFailure('evidence_not_opened', '请先打开本轮要修订的题目。', schema) };
         let commandPurpose = purpose;
         const targetFact = await reopenPin(targetPin).catch(async error => {
           if (!isFactReadDenied(error) || error.reason !== 'purpose') throw error;
@@ -328,45 +355,30 @@ function openWorkspaceQuestion(
           return stored;
         });
         if (targetFact.type !== assetType || targetFact.ref.rev !== parsed.expected_rev) return { failure: questionConflict(schema) };
-        const metaSnap = !Object.keys(parsed.patch).length
-          ? await createAuthorizedFactReader(tx, commandPurpose, maySend)
-              .fact(await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }), { mode: 'following' })
-              .catch(e => (isFactNotFound(e) ? undefined : Promise.reject(e)))
-          : undefined;
+        if (optionalRecord(targetFact.value)?.kind !== 'question')
+          return { failure: toolFailure('invalid_args', '请选择题目资产。', schema, 'ref') };
+        const own = createAuthorizedFactReader(tx, commandPurpose, maySend);
+        const metaSnap = await checkQuestionRevisionSources(targetFact, held, own, read);
         const targetTitle = String(optionalRecord(targetFact.value)?.title ?? '题目草稿');
         return {
           pins: reopened, commandPurpose, targetTitle,
           protectedQuestion: Object.keys(parsed.patch).length > 0 && !(await isUneditedCompanionDraft(tx, id)),
-          target: { questionEpoch: targetFact.accessEpoch, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}) },
+          target: {
+            current: targetFact.value, questionEpoch: targetFact.accessEpoch,
+            ...(!Object.keys(parsed.patch).length && metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}),
+          },
         };
       });
       if (opened.failure) return opened.failure;
       const { commandPurpose } = opened;
-      const draftIds =
-        commandPurpose === 'storage' && parsed.kind === 'revise'
-          ? new Set<FactId>([
-              id, await questionStateId(id),
-              await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }),
-              await questionMetaDraftId({ learner: studioLearner, id, rev: (parsed.expected_rev + 1) as Revision }),
-            ])
-          : null;
-      const handle = host.boundHandler(
-        [await studioModule('content')],
-        createStudioCommandHooks({ afterFactsChanged: authorize }),
-        undefined,
-        {
-          bindCommandRead: (tx, _req, base) => {
-            const teachingReader = createExternalSourceReader(tx, { purpose, recipient: maySend });
-            const draftReader = draftIds ? createAuthorizedFactReader(tx, 'storage', maySend) : teachingReader;
-            const fact = ((fid, opts) => (draftIds?.has(fid) ? draftReader : teachingReader).fact(fid, opts)) as typeof base.fact;
-            return { ...base, fact };
-          },
-        },
-      );
-      await host.snapshot(authorize);
-      const { commands } = buildWorkspaceQuestionCommands(parsed, {
-        id, learner: studioLearner, basis: opened.pins.filter(w => w.id !== id), ...opened.target,
-      });
+      let commands;
+      try {
+        const basis = opened.pins.filter(w => w.id !== id);
+        ({ commands } = buildWorkspaceQuestionCommands(parsed, { id, learner: studioLearner, basis, ...opened.target }));
+      } catch (error) {
+        if (error instanceof QuestionAuthoringError || error instanceof QuestionMetaConflict) throw error;
+        return toolFailure('invalid_args', '请核对题面、锚点和评分契约。', schema);
+      }
       const cmdKey = (k: string) => commandId(stableId('learning-question-command', turn, String(step), k));
       let rev = parsed.kind === 'revise' ? parsed.expected_rev : 1;
       let metaProposalId: string | undefined;
@@ -374,29 +386,58 @@ function openWorkspaceQuestion(
       const primaryId = cmdKey(primary?.key ?? 'question');
       if (opened.protectedQuestion && commands.length > 1)
         return toolFailure('invalid_args', '请先确认题面修改，再为新版本补充题解。', schema);
-      for (const command of commands) {
-        const result = await propose_revision(handle, {
-          actor: 'companion', purpose: commandPurpose, id: cmdKey(command.key), type: command.type, input: command.input,
-        }, opened.protectedQuestion ? { impact: 'original' } : { review: command.type === 'content.proposeQuestionMeta' });
-        const { receipt } = result;
-        if (command.type === 'content.saveQuestion' && result.autonomy !== 'green') {
-          const proposalId = result.proposal_id;
-          receipts.set(proposalId, { id, rev, title: opened.targetTitle ?? '题目', question: { status: 'proposed', proposalId } });
-          return { ok: true as const, data: { status: 'proposed', ref: id, rev, proposalId, confirmationRequired: true } };
+      const content = await studioModule('content');
+      const proposal = await host.lockedTx(async tx => {
+        const held = await recheck(tx);
+        const reader = createExternalSourceReader(tx, { purpose, recipient: maySend });
+        const draftIds = new Set([id, await questionStateId(id),
+          await questionMetaDraftId({ learner: studioLearner, id, rev: rev as Revision }),
+          await questionMetaDraftId({ learner: studioLearner, id, rev: (rev + 1) as Revision })]);
+        const stored = createAuthorizedFactReader(tx, 'storage', maySend);
+        const useStorage = commandPurpose === 'storage' || parsed.kind === 'create';
+        const fact = ((fid, opts) =>
+          (useStorage && draftIds.has(fid) ? stored : reader).fact(fid, opts)) as ReadContext['fact'];
+        if (parsed.kind === 'revise') {
+          const target = await fact(id, { mode: 'pinned', rev: parsed.expected_rev });
+          await checkQuestionRevisionSources(target, held, { fact }, reader);
         }
-        rev = receipt.wrote.find(w => w.id === id)?.rev ?? rev;
-        if (command.type === 'content.proposeQuestionMeta' && receipt.state === 'proposed') metaProposalId = receipt.commandId;
+        const handle = host.boundHandler([content], {
+          ...createStudioCommandHooks({ afterFactsChanged: authorize }),
+          async beforeProposal(_, request) {
+            if ((await fact(id, { mode: 'following' })).ref.rev !== rev) throw new Error(`Fact revision conflict: ${id}`);
+            if (request.type === 'content.proposeQuestionMeta')
+              await previewQuestionMeta({ learner: studioLearner, read: { fact } }, parseQuestionMetaProposal(request.input));
+          },
+        }, tx, { bindCommandRead: (_tx, _req, base) => ({ ...base, fact }) });
+        for (const command of commands) {
+          const review = command.type === 'content.proposeQuestionMeta';
+          const result = await propose_revision(handle, {
+            actor: 'companion', purpose: review && useStorage ? 'storage' : commandPurpose,
+            id: cmdKey(command.key), type: command.type, input: command.input,
+          }, opened.protectedQuestion ? { impact: 'original' } : { review });
+          if (result.autonomy !== 'green') {
+            if (!review) return result.proposal_id;
+            metaProposalId = result.proposal_id;
+          }
+          rev = result.receipt.wrote.find(w => w.id === id)?.rev ?? rev;
+        }
+        return undefined;
+      });
+      if (proposal) {
+        receipts.set(proposal, { id, rev, title: opened.targetTitle ?? '题目', question: { status: 'proposed', proposalId: proposal } });
+        return { ok: true as const, data: { status: 'proposed', ref: id, rev, proposalId: proposal, confirmationRequired: true } };
       }
       const title = parsed.kind === 'create' ? parsed.question.title : (parsed.patch.title ?? opened.targetTitle);
       const item = { id, rev, title: title || '题目草稿' };
       if (primary?.type === 'content.saveQuestion')
         receipts.set(primaryId, { ...item, question: { status: 'saved', undo_token: primaryId } });
-      else if (metaProposalId)
+      if (metaProposalId)
         receipts.set(metaProposalId, { ...item, question: { status: 'proposed', proposalId: metaProposalId } });
       return {
         ok: true as const,
         data: {
-          status: 'draft', ref: id, rev, commandId: primaryId,
+          status: primary?.type === 'content.saveQuestion' ? 'draft' : 'proposed', ref: id, rev, commandId: primaryId,
+          ...(primary?.type === 'content.proposeQuestionMeta' && { proposalId: metaProposalId }),
           ...(primary?.type === 'content.saveQuestion' ? { undo_token: primaryId } : {}),
           ...(metaProposalId ? { metaProposalId } : {}),
         },
@@ -571,7 +612,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
   };
   [...(options.pageBasis ?? []), ...options.prior].forEach(rememberPageSource);
   const saveQuestion = options.draftBasis
-    ? openWorkspaceQuestion(db, turn, maySend, authorize, options.draftBasis, receipts)
+    ? openWorkspaceQuestion(db, turn, maySend, authorize, options.draftBasis, pageOpened, receipts)
     : undefined;
   const saveRelation = openWorkspaceRelation({
     db, turn, opened: relationOpened, authorize, maySend,
@@ -579,7 +620,13 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     saved: (key, receipt) => { receipts.set(key, receipt); },
   });
   const savePage = openWorkspaceTextbook({
-    db, turn, authorize, maySend, opened: pageOpened,
+    db, turn, maySend, opened: pageOpened,
+    async authorize(tx) {
+      await authorize(tx);
+      const held = await listMemoryHolds(tx);
+      if ([...pageSources.values(), ...pageOpened.values()].some(w => held.has(w.id)))
+        throw new FactReadDeniedError('changed', '教材或来源已暂缓。');
+    },
     basis: () => {
       (options.learningBasis?.() ?? []).forEach(rememberPageSource);
       pageSources.forEach(w => options.track(w, true));
