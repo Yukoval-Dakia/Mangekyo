@@ -58,6 +58,20 @@ export function seedStudioFact(
   return seedStudioRevisions(tx, tick, id, type, [data], purpose, options);
 }
 
+// For independent first revisions at one tick. Seed referenced facts before dependent batches.
+export async function seedStudioBatch(
+  tx: DbTransaction, tick: Tick, type: string, records: readonly { id: string; data: unknown }[], purpose: string[],
+) {
+  const scope = { learner_id: tx.learner, purpose, sticky: false };
+  await tx.insert('facts', records.map(({ id }) => ({
+    ...scope, id, type, current_rev: 1, created_tick: tick, changed_tick: tick,
+  })));
+  await tx.insert('fact_revs', records.map(({ id, data }) => ({
+    ...scope, fact_id: id, rev: 1, kind: 'value', author: 'learner', command_id: id, tick,
+    data: JSON.stringify(data),
+  })));
+}
+
 export async function seedStudioRevisions(
   tx: DbTransaction, tick: Tick, id: string, type: string, versions: readonly [unknown, ...unknown[]], purpose: string[],
   { sticky = false, author = 'learner', commandId = id }: SeedOptions = {},

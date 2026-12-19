@@ -57,7 +57,7 @@ async function setup(db: Db, maximum = 50_000) {
     (await listEffectRows(tx, { label: 'faculty-daily-budget-v1' })).map(row => row.result));
   const dispatch = (budgetUsd: number, zeroCostOnly = false) => dispatchFacultySignals({
     db, jobs, budgetUsd, zeroCostOnly, cruiseKey: 'faculty-472', allowLlmDispatch: true,
-    basis: [], dismissedKeys: [], signal: new AbortController().signal, emit: async () => {},
+    dismissedKeys: [], basis: [], signal: new AbortController().signal, emit: async () => {},
     inquiryBacklog: [{ kind: 'investigate_repeatedly_failing_concept', dedupKey: 'math', rationale: '加法' }],
   });
   return { jobs, openJobs, rooms, route, model, ledger, budget, reserve, lanes, dispatch, [Symbol.dispose]() {
