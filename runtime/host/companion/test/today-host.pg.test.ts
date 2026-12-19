@@ -8,97 +8,31 @@ import { materialType } from '@mangekyo/module-content/views/text-material';
 import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import { openIntake } from '../../core/intake.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import * as identity from '../../core/identity.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { openMemorize } from '../../classroom-workbook/memorize.ts';
 import { memorizeOpportunity } from '@mangekyo/module-learner/views/vocab-encounter';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
-import { startStudioHttp, studioJsonApi, uploadForm } from './fixtures/studio-http.ts';
-import { openStudioTestConfig } from './fixtures/studio-config.ts';
-
-const hooks = { onFactsChanged: async () => {} };
-const numericQ = { id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: null };
-const localTzParams = () => new URLSearchParams({ timeZone: new Date().getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo' });
-const yesterday = () => new Date(Date.now() - 86_400_000).toISOString();
-
-type Send = ReturnType<typeof studioTestCommands>['send'];
-
-function savePaper(send: Send, id: string, title: string, questions: object[], savedAt = new Date().toISOString(), key = 'paper') {
-  return send('activity.saveWorkbookPaper', key, { id, data: { title, materialId: null, savedAt, questions } });
-}
-
-function submitAttempt(send: Send, paperId: string, id: string, requestId: string,
-  answers: Record<string, string>, submittedAt = new Date().toISOString()) {
-  return send('activity.submitWorkbookAttempt', 'attempt', { id, data: { paperId, requestId, submittedAt, answers } });
-}
+import {
+  displayPaperItems, mutateFactAccess, seedRubricAssessment, simpleQuestionAsset, studioPgTest,
+} from './fixtures/studio-pg.ts';
+import { man407Harness, man485Setup, man446Setup } from './today-fixtures.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import {
+  hooks, localTzParams, numericQ, savePaper, seedStudio, submitAttempt, yesterday,
+} from './companion-test-helpers.ts';
 
 studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定且能定位科目的失分', async db => {
-  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
-  let date = '2027-01-05';
-  const now = () => date + 'T12:00:00.000Z';
-  const organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, now);
-  const { send } = studioTestCommands(db, [activity], 'man379', 'storage');
-  const config = openStudioTestConfig('man407-', {}, { intake: true });
-  const intake = openIntake(db, ...await loadStudioTestModules('capture', 'content'));
-  const { origin, close } = await startStudioHttp(db, { organizer, intake, workbook: openWorkbook(db, activity) });
-  const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(origin);
-  const today = async () => {
-    const res = await api('GET', '/api/today?timeZone=UTC');
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    return res.body;
-  };
-  const scope = ['物理', '化学', '生物'], materialId = stableId('intake-material', 'man407-first');
-  const seal = async (requestId: string, hour: string, paper = false) => {
-    vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime('2027-01-05T' + hour + ':00:00.000Z');
-    try {
-      const body = uploadForm({
-        requestId: 'man407-' + requestId, title: '【考后封存】期末卷', purposePreset: 'save_only',
-        deletionWatermark: (await intake.lifecycle.state()).watermark,
-        intent: paper ? 'exam-return' : undefined,
-      }, [{ filename: 'exam.txt', mediaType: 'text/plain', content: requestId }]);
-      const res = await fetch(origin + '/api/intake', { method: 'POST', body });
-      expect(res.status).toBe(201);
-      const receipt = await res.json() as { id: string; teaching: boolean; examReturn?: true };
-      expect(receipt.teaching).toBe(false);
-      expect(receipt.examReturn).toBe(paper || undefined);
-      return receipt.id;
-    } finally { vi.useRealTimers(); }
-  };
-  const share = (id: string, enabled = true) => send('activity.setWorkspaceTeaching', id + enabled, { id, expectedRev: enabled ? 1 : 2, enabled });
-  const submit = async (name: string, answers: Record<string, string>, sourceId: string | null = materialId) => {
-    const paperId = stableId('paper', name), id = stableId('attempt', name);
-    const at = sourceId ? '2027-01-05T12:00:00.000Z' : '2027-01-02T09:00:00.000Z';
-    const questions = Object.keys(answers).map(key => ({
-      ...(key === 'pending' ? { kind: 'rubric', prompt: '说明理由', rubric: '解释', rubricVersion: workbookRubricVersion, explanation: null } : numericQ),
-      id: key, conceptIds: (key === 'mixed' ? ['a', 'b'] : [key === 'b' ? 'b' : 'a']).map(k => stableId('concept', k)),
-    }));
-    await send('activity.saveWorkbookPaper', name, { id: paperId, data: { title: name, materialId: sourceId, savedAt: at, questions } });
-    await share(paperId);
-    await send('activity.submitWorkbookAttempt', name + '-attempt', { id, data: { paperId, requestId: name, submittedAt: at, answers } });
-    await share(id);
-    return id;
-  };
+  const h = await man407Harness(db);
+  const { api, today, organizer, send, seal, share, submit, enable, materialId, now, scope, setDate, close } = h;
+  const origin = h.origin;
   try {
-    await organizer.rule({ requestId: 'exam-379', expectedRev: null, data: { kind: 'exam', date: '2027-01-04', title: '期末', scope, weights: [] } });
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      for (const [key, subject] of [['a', 'physics'], ['b', '化学']] as const)
-        await seedStudioFact(tx, tick, stableId('concept', key), 'activity.workspaceEntry',
-          { kind: 'concept', title: key, body: key, basis: [], tags: ['学科：' + subject], links: [] }, ['storage', 'teaching']);
-      await seedStudioFact(tx, tick, stableId('policy'), 'plan.triagePolicy', { entries: [{ scopeId: '化学', tier: 'parked' }] }, ['storage']);
-    }));
-    await submit('before-exam', { a: '3' }, null);
-    expect((await today()).examLossAttribution).toBeUndefined();
+    await submit('before-exam', { a: '3' }, null);     expect((await today()).examLossAttribution).toBeUndefined();
     await seal('journal', '09');
     expect((await today()).postExamAutopsy).toMatchObject({ state: 'none', returnedCount: 0, originalHref: null, windowEndsAt: null });
     expect(await seal('first', '10', true)).toBe(materialId);
-    const enable = (id: string) => api('POST', '/api/materials/' + id + '/enable-learning', {
-      expectedRev: 1, expectedMaterialRev: 1, teachingConfirmed: true, unsealConfirmed: true, backgroundResearch: false,
-    });
     expect((await enable(materialId)).status).toBe(200);
     const originalHref = '/materials/saved/' + materialId;
     await submit('unconfirmed', { pending: '解答', mixed: '3' });
@@ -109,21 +43,16 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     const first = await submit('one-loss', { q1: '3', a2: '4', b: '2' });
     const one = await today();
     expect(one.examLossAttribution).toMatchObject({ plannedConcessions: [], unexpectedGaps: [{ scopeLabel: '物理' }] });
-    expect(one.postExamAutopsy?.correction?.href).toBe(
-      '/papers/' + stableId('paper', 'one-loss') + '?from=%2Ftoday&attempt=' + first + '&item=q1',
-    );
+    expect(one.postExamAutopsy?.correction?.href).toBe('/papers/' + stableId('paper', 'one-loss') + '?from=%2Ftoday&attempt=' + first + '&item=q1');
     const target = await api('GET', '/api/papers/' + stableId('paper', 'one-loss'));
     expect(target.body).toMatchObject({ attempts: [expect.objectContaining({ id: first, correctionItemIds: expect.arrayContaining(['q1']) })] });
-    await seal('after', '11');
-    const after = await today();
+    await seal('after', '11');     const after = await today();
     expect(after.postExamAutopsy).toEqual(one.postExamAutopsy);
     expect(after.examLossAttribution).toEqual(one.examLossAttribution);
-    const other = await seal('second', '12', true);
-    const split = await today();
+    const other = await seal('second', '12', true);     const split = await today();
     expect(split.postExamAutopsy).toMatchObject({
       returnedCount: 2, windowEndsAt: '2027-01-07T12:00:00.000Z', originalHref, correction: one.postExamAutopsy?.correction,
-      originals: [{ originalHref, exposure: 'consented' }, { originalHref: '/materials/saved/' + other, exposure: 'none' }],
-    });
+      originals: [{ originalHref, exposure: 'consented' }, { originalHref: '/materials/saved/' + other, exposure: 'none' }] });
     expect(split.examLossAttribution).toEqual(one.examLossAttribution);
     for (const [id, content] of [[materialId, 'first'], [other, 'second']]) {
       expect(await (await fetch(origin + '/api/materials/' + id + '/original')).text()).toBe(content);
@@ -136,8 +65,8 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     expect(hidden.postExamAutopsy).toMatchObject({ exposure: 'none', correction: null });
     await mutateFactAccess(db, doc, { purpose: ['storage', 'teaching'], bumpEpoch: true });
     expect((await today()).postExamAutopsy).toEqual(split.postExamAutopsy);
-    date = '2027-01-06';
-    await organizer.rule({ requestId: 'exam-379-next', expectedRev: null, data: { kind: 'exam', date, title: '下场', scope, weights: [] } });
+    setDate('2027-01-06');
+    await organizer.rule({ requestId: 'exam-379-next', expectedRev: null, data: { kind: 'exam', date: '2027-01-06', title: '下场', scope, weights: [] } });
     const next = await today();
     expect(next.postExamAutopsy).toMatchObject({ examDate: '2027-01-04', originalHref, correction: one.postExamAutopsy?.correction });
     expect(next.examLossAttribution).toEqual(one.examLossAttribution);
@@ -159,27 +88,25 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     expect(revoked.examLossAttribution).toBeUndefined();
     expect(revoked.postExamAutopsy).toMatchObject({ originalHref: '/materials/saved/' + other, correction: null });
     const paperId = stableId('paper', 'full-score'), attemptId = stableId('photo-attempt'), originalId = stableId('photo');
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, originalId, captureSourceType, {
+    await seedStudio(db, seed => seed(originalId, captureSourceType, {
       kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: now(), unit: { kind: 'capture', title: '答题照片', blocks: [] },
       originals: [{ blobRef: originalId, name: 'a.png', mediaType: 'image/png', size: 12, sha256: 'c'.repeat(64) }],
       workbookAttachment: { paperId, itemId: 'a', scope: 'inherit' },
-    }, ['storage', 'teaching'])));
+    }, ['storage', 'teaching']));
     await send('activity.submitWorkbookAttempt', 'photo-only', { id: attemptId, data: {
-      paperId, requestId: 'photo-only', submittedAt: now(), answers: {}, questionAttachments: { a: [{ originalId, rev: 1 }] },
-    } });
+      paperId, requestId: 'photo-only', submittedAt: now(), answers: {}, questionAttachments: { a: [{ originalId, rev: 1 }] } } });
     await share(attemptId);
     expect((await today()).examLossAttribution).toBeUndefined();
     const paperPath = '/api/papers/' + paperId;
     const correct = (itemId = 'a', attemptRev = 2) => api('POST', paperPath + '/attempts/' + attemptId + '/corrections', {
-      itemId, attemptRev, requestId: 'photo-correction', note: '漏写单位',
-    });
+      itemId, attemptRev, requestId: 'photo-correction', note: '漏写单位' });
     expect((await correct()).status).toBe(403);
     const gradeId = stableId(workbookAppealGradeType, paperId, attemptId, 'a', '2');
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, gradeId, workbookAppealGradeType, {
+    await seedStudio(db, (seed, _tx, tick) => seed(gradeId, workbookAppealGradeType, {
       paperId, attemptId, itemId: 'a', attemptRev: 2, verdict: 'partial', resolvedAt: now(),
       basis: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
         inputs: [{ kind: 'fact', mode: 'following', id: originalId, rev: 1, accessEpoch: '0' }] },
-    }, ['storage', 'teaching'])));
+    }, ['storage', 'teaching']));
     expect((await today()).postExamAutopsy?.correction?.href).toContain(attemptId);
     expect((await correct('b')).status).toBe(403);
     expect((await correct('a', 1)).status).toBe(403);
@@ -202,18 +129,12 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     await submit('ambiguous', { a: '3' });
     await organizer.rule({ requestId: 'exam-379-2', expectedRev: null, data: { kind: 'exam', date: '2027-01-03', title: '加试', scope, weights: [] } });
     expect((await today()).examLossAttribution).toBeUndefined();
-  } finally { await close(); config.close(); }
+  } finally { await close(); }
 }, { timeout: 60_000 });
 
 studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背诵与首切', async db => {
-  const [activity, plan, capture, content] = await loadStudioTestModules('activity', 'plan', 'capture', 'content');
-  const organizer = openOrganizer(db, activity, plan, hooks);
-  const config = openStudioTestConfig('man446-', {}, { intake: true });
-  const intake = openIntake(db, capture, content);
-  const { origin, close } = await startStudioHttp(db, { organizer, intake, routePacks: [openMemorize(db, hooks).routes] });
-  const deckId = stableId('deck'), hold = stableId('hold'), grant = ['storage', 'teaching'];
-  const words = ['red', 'blue', 'green', 'black', 'white', 'pink', 'yellow', 'purple', 'silver', 'bronze'];
-  const mark = stableId('mark'), cue = stableId('cue'), questionMark = stableId('question-mark');
+  const h = await man446Setup(db);
+  const { organizer, origin, intake, content, deckId, hold, grant, words, mark, cue, questionMark, close } = h;
   const read = async (status = 404) => {
     const { items } = await organizer.today(localTzParams());
     const vocab = items.find(i => i.candidate.id.startsWith('vocab-deck:'))!.candidate;
@@ -225,13 +146,13 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     return { keys: vocab.evidence, hits: parseInt(vocab.reason, 10), cut: items.some(i => i.candidate.firstCut) };
   };
   try {
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudio(db, async seed => {
       const entries = words.map(head => ({ head, lang: 'en', gloss: head, mediaKeys: [], tags: [] }));
-      await seedStudioFact(tx, tick, deckId, vocabDeckType, { title: '词书', lang: 'en', enabled: true,
+      await seed(deckId, vocabDeckType, { title: '词书', lang: 'en', enabled: true,
         entryCount: entries.length, mediaCount: 0, mediaManifest: [], importedAt: yesterday() }, ['storage']);
-      await seedStudioFact(tx, tick, vocabDeckChunkId(deckId, 0), vocabDeckChunkType, { deckId, entries, index: 0 }, ['storage']);
-      await seedStudioFact(tx, tick, stableId('independent'), materialType, { title: '笔记', text: 'silver' }, grant);
-    }));
+      await seed(vocabDeckChunkId(deckId, 0), vocabDeckChunkType, { deckId, entries, index: 0 }, ['storage']);
+      await seed(stableId('independent'), materialType, { title: '笔记', text: 'silver' }, grant);
+    });
     const control = await read();
     expect(control).toEqual({ keys: ['silver', ...words.slice(0, 7)], hits: 1, cut: false });
     const text = 'bronze ' + '一段独立阅读材料。'.repeat(180);
@@ -241,12 +162,11 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     const doc = identity.intakeIdFor(factId(saved.id));
     expect(await read()).toEqual({ keys: ['silver', 'bronze', ...words.slice(0, 6)], hits: 2, cut: true });
     const source = { materialId: saved.id, materialRev: 1 };
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, cue, 'learner.vocabCue', { ...source, state: 'stuck', word: 'bronze', offset: 0 }, ['teaching']);
-      await seedStudioFact(tx, tick, mark, 'learner.studyMark', {
-        ...source, kind: 'material', head: 'bronze', language: 'en', region: 'passage', start: 0, end: 6,
-      }, grant);
-    }));
+    await seedStudio(db, async seed => {
+      await seed(cue, 'learner.vocabCue', { ...source, state: 'stuck', word: 'bronze', offset: 0 }, ['teaching']);
+      await seed(mark, 'learner.studyMark', {
+        ...source, kind: 'material', head: 'bronze', language: 'en', region: 'passage', start: 0, end: 6 }, grant);
+    });
     const both = await read(200);
     expect(both).toEqual({ keys: ['bronze', 'silver', ...words.slice(0, 6)], hits: 2, cut: true });
     await mutateFactAccess(db, [doc, saved.id], { purpose: ['teaching'], bumpEpoch: true });
@@ -265,36 +185,34 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     await send('content.saveQuestion', 'source', { id, purpose: 'teaching', asset: {
       ...simpleQuestionAsset('purple', 'bronze'), basis: [{ id: saved.id, rev: 1, type: materialType, epoch: original!.accessEpoch }],
     } });
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudio(db, async seed => {
       const paper = { title: '练习', savedAt: yesterday() }, item = { ...numericQ, prompt: 'bronze' };
-      await seedStudioFact(tx, tick, stableId('linked'), workbookPaperType, { ...paper, materialId: saved.id, questions: [item] }, grant);
-      await seedStudioFact(tx, tick, paperId, workbookPaperType, {
-        ...paper, materialId: null, questions: [{ ...item, sourceQuestionRef: { id, rev: 1 } }],
-      }, grant);
-      await seedStudioFact(tx, tick, questionMark, 'learner.studyMark', { kind: 'question', paperId, paperRev: 1,
+      await seed(stableId('linked'), workbookPaperType, { ...paper, materialId: saved.id, questions: [item] }, grant);
+      await seed(paperId, workbookPaperType,
+        { ...paper, materialId: null, questions: [{ ...item, sourceQuestionRef: { id, rev: 1 } }] }, grant);
+      await seed(questionMark, 'learner.studyMark', { kind: 'question', paperId, paperRev: 1,
         questionId: item.id, head: item.prompt, language: 'en', region: 'stem', start: 0, end: 6 }, grant);
-    }));
+    });
     const questionStatus = async () => (await fetch(origin + '/api/memorize/card?id=' + questionMark)).status;
     expect(await questionStatus()).toBe(200);
     expect(await read(200)).toMatchObject({ keys: both.keys, hits: both.hits });
     const [question] = await db.tx({ learner: studioLearner }, tx => listFactsStatus(tx, [id]));
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-      seedStudioFact(tx, tick, stableId('concept'), 'activity.workspaceEntry', { kind: 'concept', title: 'yellow', body: '词义',
-        tags: [], links: [], basis: [{ id, rev: 1, epoch: question!.accessEpoch }] }, grant)));
+    await seedStudio(db, seed =>
+      seed(stableId('concept'), 'activity.workspaceEntry', { kind: 'concept', title: 'yellow', body: '词义',
+        tags: [], links: [], basis: [{ id, rev: 1, epoch: question!.accessEpoch }] }, grant));
     expect((await read(200)).hits).toBe(3);
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-      seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
+    await seedStudio(db, seed => seed(hold, 'companion.memoryHold', { target: doc, held: true }, ['storage']));
     expect(await questionStatus()).toBe(404);
     expect(await read()).toEqual(control);
     await mutateFactAccess(db, [hold, doc], { retract: true });
     expect(await read()).toEqual(control);
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudio(db, async (_, tx, tick) => {
       await tx.insert('tombstones', { learner_id: studioLearner, id: doc, kind: 'fact', generation: tick });
       await tx.query('DELETE FROM fact_revs WHERE learner_id=$1 AND fact_id=$2', [studioLearner, doc]);
       await tx.query('DELETE FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, doc]);
-    }));
+    });
     expect(await read()).toEqual(control);
-  } finally { await close(); config.close(); }
+  } finally { await close(); }
 }, { timeout: 60_000 });
 
 studioPgTest('MAN-375 首周次日先开原卷订正，另有同概念不同题才换题', async db => {
@@ -304,8 +222,7 @@ studioPgTest('MAN-375 首周次日先开原卷订正，另有同概念不同题�
   const concept = stableId('man375-concept'), original = stableId('man375-paper'), next = stableId('man375-next');
   const share = (id: string) => send('activity.setWorkspaceTeaching', id, { id, expectedRev: 1, enabled: true });
   await send('activity.saveWorkspaceEntry', 'concept', {
-    id: concept, entry: { kind: 'concept', title: '加法', body: '合并数量', tags: [], links: [] }, basis: [],
-  });
+    id: concept, entry: { kind: 'concept', title: '加法', body: '合并数量', tags: [], links: [] }, basis: [] });
   await share(concept);
   const save = async (id: string, prompt: string, savedAt: string) => {
     await savePaper(send, id, prompt, [{ ...numericQ, prompt, conceptIds: [concept] }], savedAt, 'paper-' + id);
@@ -342,14 +259,12 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
 
   const paperId = factId(stableId('wb-paper', 'pending-corrections'));
   await savePaper(send, paperId, '订正卷', [
-    numericQ, { id: 'q2', kind: 'rubric', prompt: '解释等式', rubric: '说明算理', rubricVersion: workbookRubricVersion, explanation: null },
-  ]);
+    numericQ, { id: 'q2', kind: 'rubric', prompt: '解释等式', rubric: '说明算理', rubricVersion: workbookRubricVersion, explanation: null }]);
   const attemptId = stableId('wb-attempt', 'pending-corrections');
   const attempt = (await submitAttempt(send, paperId, attemptId, 'pc-attempt-1', { q1: '9', q2: '接近' })).wrote[0]!;
   await seedRubricAssessment(db, {
     id: stableId('wb-rubric', 'pending-corrections'), paperId, attemptId: attempt.id, questionId: 'q2',
-    requestId: 'pc-rubric', rubric: '说明算理', verdict: 'partial', feedback: '不完整', evidence: ['接近'],
-  });
+    requestId: 'pc-rubric', rubric: '说明算理', verdict: 'partial', feedback: '不完整', evidence: ['接近'] });
 
   const first = await today();
   expect(first.anxious).toBe(false);
@@ -370,13 +285,11 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   const examDate = new Date(Date.parse(first.day) + 2 * 86_400_000).toISOString().slice(0, 10);
   await organizer.rule({
     requestId: 'pc-exam-rule', expectedRev: null,
-    data: { kind: 'exam', date: examDate, title: '订正卷考试', scope: [], weights: [] },
-  });
+    data: { kind: 'exam', date: examDate, title: '订正卷考试', scope: [], weights: [] } });
   await organizer.rule({
     requestId: 'pc-anxious', expectedRev: null,
     data: { kind: 'session', date: first.day, condition: 'anxious', minutes: 15,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
-  });
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString() } });
   const examToday = await today();
   expect(examToday.anxious).toBe(true);
   expect(examToday.examTaper).toMatchObject({
@@ -403,8 +316,7 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
 
   for (const [key, itemId] of [['correction', 'q1'], ['correction-rubric', 'q2']] as const) {
     await send('activity.recordWorkbookCorrection', key, {
-      id: stableId('wb-correction', key), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId },
-    });
+      id: stableId('wb-correction', key), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId } });
   }
   const corrected = await today();
   expect(corrected.items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
@@ -470,13 +382,11 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     const { send } = studioTestCommands(db, [activity, content], 'man390', 'storage');
     const concept = stableId('concept-390'), paperId = factId(stableId('paper-390')), note = stableId('note-390');
     await send('activity.saveWorkspaceEntry', 'note', {
-      id: note, entry: { kind: 'page', title: '课堂笔记', body: '主题与另一主题', tags: [], links: [] }, basis: [],
-    }, 'teaching');
+      id: note, entry: { kind: 'page', title: '课堂笔记', body: '主题与另一主题', tags: [], links: [] }, basis: [] }, 'teaching');
     const topics = [[concept, '主题'], [stableId('other-390'), '另一主题']] as const;
     for (const [id, canonicalName] of topics) await send('content.createKnowledgeEntity', id, {
       id, purpose: 'teaching', entity: { kind: 'concept', canonicalName, aliases: [], merged_into: null },
-      resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: note, rev: 1, accessEpoch: '0' }] },
-    }, 'teaching');
+      resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: note, rev: 1, accessEpoch: '0' }] } }, 'teaching');
     expect((await audio()).segments.some(s => s.conceptId)).toBe(false);
     const questions = topics.map(([id], i) => ({ ...numericQ, id: 'q' + i, conceptIds: [id] }));
     await savePaper(send, paperId, '课堂练习', questions, at);
@@ -502,15 +412,14 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect(await save(renewed)).toEqual(savedTopic);
     expect(await facts()).toHaveLength(4);
     const claim = stableId('refusal-390'), turn = stableId('turn-390'), text = '不要推另一主题';
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, turn, 'activity.studyTurn', { sessionId: turn, caseId: 'companion', memoryVersion: 1, workspaceRevision: 'w1', answer: text });
-      await seedStudioFact(tx, tick, claim, 'companion.claim', structuredClaim({
+    await seedStudio(db, async seed => {
+      await seed(turn, 'activity.studyTurn', { sessionId: turn, caseId: 'companion', memoryVersion: 1, workspaceRevision: 'w1', answer: text });
+      await seed(claim, 'companion.claim', structuredClaim({
         action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text,
         scope: { kind: 'general' }, valid_until: null, supersedes: null,
         refusal: { goal: text, intent_key: 'skip-topic', reopen_condition: { kind: 'learner_request' } },
-        evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }],
-      }));
-    }));
+        evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }] }));
+    });
     const refused = await audio();
     expect(refused.segments.map(s => s.conceptId)).not.toContain(stableId('other-390'));
     const cycleAccess = async (id: string) => {
@@ -523,13 +432,11 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     const crystal = stableId('crystal-390');
     await organizer.rule({ requestId: 'exam-390', expectedRev: null,
       data: { kind: 'exam', date: '2027-01-06', title: '期末', scope: [], weights: [] } });
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudio(db, async seed => {
       const sourceRefs = ['a', 'b', 'c'].map(key => ({ id: stableId('attempt-390', key), rev: 1, accessEpoch: '0', itemId: 'q' }));
-      for (const { id } of sourceRefs) await seedStudioFact(tx, tick, id, 'activity.workbookAttempt',
-        { feedback: [{ questionId: 'q', result: 'incorrect' }] });
-      await seedStudioFact(tx, tick, crystal, 'companion.mistakeCrystal',
-        { conceptId: concept, patternKey: 'unit', rule: '先检查单位', sourceRefs });
-    }));
+      for (const { id } of sourceRefs) await seed(id, 'activity.workbookAttempt', { feedback: [{ questionId: 'q', result: 'incorrect' }] });
+      await seed(crystal, 'companion.mistakeCrystal', { conceptId: concept, patternKey: 'unit', rule: '先检查单位', sourceRefs });
+    });
     const exam = await audio(), mistake = exam.segments.find(s => s.sourceFactId)!;
     expect(mistake.sourceFactId).toBe(stableId('misconception', concept, 'unit'));
     await cycleAccess(crystal);
@@ -540,15 +447,7 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
 });
 
 studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立计入', async db => {
-  const deckId = stableId('man485-deck');
-  const entries = [{ head: 'alpha', lang: 'en', gloss: '甲', mediaKeys: [], tags: [] }];
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, deckId, vocabDeckType, { title: 'MAN-485', lang: 'en', enabled: true,
-      entryCount: 1, mediaCount: 0, mediaManifest: [], importedAt: yesterday() }, ['storage']);
-    await seedStudioFact(tx, tick, vocabDeckChunkId(deckId, 0), vocabDeckChunkType,
-      { deckId, entries, index: 0 }, ['storage']);
-  }));
-  const { origin, close } = await startStudioHttp(db, { routePacks: [openMemorize(db, hooks).routes] });
+  const { deckId, origin, close } = await man485Setup(db);
   try {
     const api = studioJsonApi<Record<string, unknown>>(origin);
     const res = await api('GET', `/api/memorize/session?deck=${deckId}&timeZone=UTC`);
@@ -562,8 +461,7 @@ studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立�
     const post = (opportunity: string, requestId: string, outcome: string, hintUsed = false, latencyMs = 120) =>
       api('POST', '/api/memorize/encounter', {
         key: 'alpha', lang: 'en', deckId, day, opportunity, requestId, deletionWatermark: '0',
-        signal: { outcome, hintUsed, latencyMs, taskMode: 'recognize', sourceOrigin: 'imported' },
-      });
+        signal: { outcome, hintUsed, latencyMs, taskMode: 'recognize', sourceOrigin: 'imported' } });
     const locked = await post(alpha.opportunity, 'man485-first-request', 'incorrect');
     expect(locked).toMatchObject({ status: 200, body: { requestId: 'man485-first-request' } });
     const stale = await post(alpha.opportunity, 'man485-other-page-request', 'correct');

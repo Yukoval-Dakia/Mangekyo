@@ -1,3 +1,4 @@
+export { projectedNeighbors } from './projections/frontier.ts';
 export { revisionsOnlyChangeGrants, readable } from './commands/fact-collection.ts';
 export { canonicalizeJson, canonicalJsonString, type CanonicalJsonOptions } from './commands/canonical.ts';
 export * from './presentation-contract.ts';
@@ -42,7 +43,7 @@ export {
   deriveDeclarationSurface, type DeclarationSurface, type DeclarationSurfaceCatalog, type DeclarationToolEntry,
 } from './declarations/surface.ts';
 export {
-  classifyKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable, isKernelErrorKind,
+  classifyKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable, isFactWitnessMismatch, isKernelErrorKind,
   mapKernelError, matchKernelError, readAvailable,
   type KernelError, type KernelErrorHandlers, type KernelErrorKind, type OptionalKernelErrorHandlers,
 } from './commands/errors.ts';

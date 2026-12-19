@@ -27,6 +27,7 @@ const scenarios = [
   'JIT expired refusal', 'JIT revoked source', 'JIT forgotten', 'JIT corrected', 'JIT late revoke', 'JIT late expiry refusal',
   'JIT cited', 'JIT incidental', 'JIT unrelated link', 'JIT index', 'JIT expired method', 'JIT deep read',
   'JIT title', 'JIT unknown method',
+  'JIT claim',
 ] as const;
 for (const scenario of scenarios) {
   studioPgTest(`MAN-203 companion request tracks rendered evidence once — ${scenario}`, async db => {
@@ -144,8 +145,13 @@ for (const scenario of scenarios) {
         expect(payloads[0]).toContain(text);
         const { messages } = JSON.parse(payloads[0]!) as { messages: { role: string; content: string }[] };
         const content = messages.map(m => m.content).join('\n');
-        if (scenario === 'refusal' || scenario === 'claim') expect(content).toContain(claimText);
+        if (scenario === 'refusal' || example === 'claim') expect(content).toContain(claimText);
         else expect(content).not.toContain(claimText);
+        if (example === 'claim' || scenario === 'refusal') {
+          const uses = await db.query('SELECT feedback FROM memory_utilization WHERE event_source=$1 AND fact_id=$2',
+            [first.currentTurnId, target]);
+          expect(uses.rows).toEqual(example === 'claim' ? [{ feedback: 'unused' }] : []);
+        }
         if (example === 'corrected') expect(content.split(correction).length - 1).toBe(1);
         if (workspace) {
           const { rows } = await db.query<{ label: string; result: string }>(

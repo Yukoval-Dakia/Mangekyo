@@ -115,11 +115,15 @@ const host = (events: readonly EvidenceEventV1[], omissions: CanonicalEvidenceSl
 };
 
 it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', async () => {
+  const prior = event('solid', 4, 'correct', 'independent', '2026-01-01T00:00:00.000Z', 'isomorphic');
   const { counts, evidenceFor, evaluator } = host([
+    prior,
     event('solid', 1, 'correct'),
     event('fading', 2, 'correct'),
     event('weak', 3, 'incorrect'),
   ]);
+  const batch = evidenceFor(['solid', 'fading', 'weak', 'unknown']);
+  batch.anchors[0] = { ...anchor(prior), question: use(91, 'content.asset') };
   const view = await projectGraphConceptMastery(
     {
       ...scope,
@@ -131,7 +135,7 @@ it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', asy
         { conceptId: 'unknown' },
       ],
     },
-    evidenceFor(['solid', 'fading', 'weak', 'unknown']),
+    batch,
     evaluator,
   );
   expect(counts).toEqual({ derive: 1, reopen: 1 });
@@ -145,7 +149,7 @@ it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', asy
       c.recentEvidenceRefs.length,
     ]),
   ).toEqual([
-    ['solid', 'solid', 0.8, 1, asOf, 1],
+    ['solid', 'solid', 0.8, 2, asOf, 2],
     ['fading', 'fading', 0.5, 1, asOf, 1],
     ['weak', 'weak', 0.45, 1, asOf, 1],
     ['unknown', 'unknown', null, 0, null, 0],
@@ -345,12 +349,13 @@ it('derives full non-unknown mastery beyond 256KB with the default host', { time
 
 it('falls back safely when the deriver fails and never resurrects revoked evidence', async () => {
   const [allowedId, revokedId] = ['c-allowed', 'c-revoked'];
+  const prior = event(allowedId, 20, 'correct', 'independent', '2026-01-01T00:00:00.000Z');
   const allowedEvent = event(allowedId, 21, 'correct');
   const revokedEvent = event(revokedId, 22, 'correct');
   const batch = {
     completeConceptIds: [allowedId, revokedId],
-    anchors: [anchor(allowedEvent), anchor(revokedEvent)],
-    slice: sliceOf(scope, [allowedEvent, revokedEvent]),
+    anchors: [{ ...anchor(prior), question: use(91, 'content.asset') }, anchor(allowedEvent), anchor(revokedEvent)],
+    slice: sliceOf(scope, [prior, allowedEvent, revokedEvent]),
   };
   const view = await projectGraphConceptMastery(
     {
@@ -372,7 +377,7 @@ it('falls back safely when the deriver fails and never resurrects revoked eviden
   );
   expect(view.derivationUnavailable).toBe(true);
   expect(view.concepts.find(c => c.conceptId === allowedId)).toMatchObject({
-    status: 'solid', retrievability: 0.77, independentAttempts: 1,
+    status: 'solid', retrievability: 0.77, independentAttempts: 2,
   });
   expect(view.concepts.find(c => c.conceptId === revokedId)).toMatchObject({
     status: 'unknown', retrievability: null, independentAttempts: 0, recentEvidenceRefs: [],

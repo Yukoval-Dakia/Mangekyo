@@ -33,7 +33,7 @@ import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/kno
 import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
 import {
-  id, paperId, conceptId, topic, fixture, weaknessFixture, scopedPython,
+  id, paperId, conceptId, topic, fixture, weaknessFixture, scopedPython, readCognitionEvents,
   createPage, saveSource, linkSource, linkedQuestion, linkConfusable, linkSubject, checkPending, checkBookmarkEpochs,
 } from './workbook-evidence.ts';
 import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
@@ -995,6 +995,126 @@ studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立�
   expect(afterRetry.attempts).toMatchObject([{ submission: { id: attemptId }, exposure: 'independent' }]);
   expect(afterRetry.unassistedRetries?.has(`${id('retry')}:1:q1`)).toBe(true);
 }, { timeout: 30_000 });
+
+studioPgTest('MAN-673 暂缓、撤权或擦除前次作答后，同题重试不升格为新题', async db => {
+  const { host, workbook, question, savePaper, firstAnswer, submit, now } = await fixture(db);
+  const prior = await firstAnswer('2', new Date(Date.parse(now) - 60_000).toISOString());
+  const next = id('next-paper');
+  await savePaper('next-paper', next, [question]);
+  await displayPaperItems(workbook, next, 1, ['q1']);
+  await submit('next', next, '2');
+  for (const [paper, attempt] of [[paperId, prior], [next, id('next')]] as const) {
+    await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  await using python = scopedPython();
+  using derive = vi.spyOn(python, 'derive');
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const inspect = async (hidden: boolean) => {
+    derive.mockClear();
+    await transparency.knowledgeGraph(new URLSearchParams({ purpose: 'teaching' }));
+    const slice = derive.mock.calls.find(([key]) => key === 'learner/cognition@6.1')?.[1];
+    const events = (slice as { events: { item_novelty: string }[] }).events;
+    expect(events.map(e => e.item_novelty)).toEqual(hidden ? ['same'] : ['isomorphic', 'same']);
+    if (hidden) {
+      for (const secret of [prior, paperId, question.prompt]) expect(JSON.stringify(slice)).not.toContain(secret);
+    }
+  };
+  await inspect(false);
+  const commands = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
+  for (const held of [true, false]) {
+    await commands.send('companion.setMemoryHold', 'hold-' + held, { target: prior, held });
+    await inspect(held);
+  }
+  await workbook.setTeaching(paperId, prior, { paperRev: 2, attemptRev: 2, enabled: false });
+  await inspect(true);
+  await eraseOriginal(db, host.scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase-prior')), root: prior, expectedRev: 3,
+  }, async () => ({
+    ids: [prior], commandTypes: ['activity.submitWorkbookAttempt'], hasObject: false,
+  }), async () => {});
+  await inspect(true);
+});
+
+for (const hidden of ['source', 'edge', 'submission']) {
+  studioPgTest(`MAN-673 先答题再建概念，隐藏 ${hidden} 不得使重试获得新颖性`, async db => {
+    const { host, send, createConcept, workbook, question, savePaper, submit, now } = await fixture(db);
+    const source = await saveSource(send, question.prompt);
+    const old = id('old'), prior = id('prior'), late = id('late-concept');
+    const { conceptIds, ...item } = question;
+    await savePaper('old', old, [{ ...item, sourceQuestionRef: { id: source.id, rev: 1 } }]);
+    await displayPaperItems(workbook, old, 1, ['q1']);
+    await submit('prior', old, '2', new Date(Date.parse(now) - 60_000).toISOString());
+    await workbook.setTeaching(old, prior, { paperRev: 1, attemptRev: 1, enabled: true });
+    await createConcept('late', late, '移项变号');
+    await linkSource(send, source, 'edge', late);
+    const next = id('next-paper');
+    await savePaper('next-paper', next, [{ ...question, conceptIds: [late] }]);
+    await displayPaperItems(workbook, next, 1, ['q1']);
+    await submit('next', next, '2');
+    await workbook.setTeaching(next, id('next'), { paperRev: 1, attemptRev: 1, enabled: true });
+    const check = async (blocked: boolean) => {
+      const events = await readCognitionEvents(db);
+      const novelty = events.map(e => (e as { item_novelty: string }).item_novelty);
+      expect.soft(novelty).toEqual(blocked ? ['same'] : ['isomorphic', 'same']);
+      if (blocked) for (const key of [prior, old, source.id]) expect(JSON.stringify(events)).not.toContain(key);
+    };
+    await check(false);
+    if (hidden !== 'submission') {
+      const target = id(hidden);
+      // The command no longer creates these holds, but legacy source and edge holds still apply.
+      const marker = stableId('memory-hold', target);
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, marker, 'companion.memoryHold', { target, held: true }, ['storage'])));
+      await check(true);
+      await mutateFactAccess(db, marker, { retract: true });
+      await check(false);
+      await mutateFactAccess(db, target, { purpose: ['storage'], bumpEpoch: true });
+    } else {
+      await workbook.setTeaching(old, prior, { paperRev: 2, attemptRev: 2, enabled: false });
+      await check(true);
+      await eraseOriginal(db, host.scope, {
+        actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root: prior, expectedRev: 3,
+      }, async () => ({ ids: [prior], commandTypes: ['activity.submitWorkbookAttempt'], hasObject: false }),
+      async () => {});
+    }
+    await check(true);
+  });
+}
+
+studioPgTest('MAN-673 判分依据失效不能为重试提供新颖性', async db => {
+  const { host, workbook, question, savePaper, submit, firstAnswer, now } = await fixture(db);
+  const paper = id('rubric-paper'), prior = id('rubric-answer');
+  const essay = {
+    id: 'q1', kind: 'rubric', prompt: question.prompt, conceptIds: [conceptId],
+    rubric: '说明移项步骤', rubricVersion: workbookRubricVersion,
+  };
+  await savePaper('rubric-paper', paper, [essay]);
+  await displayPaperItems(workbook, paper, 1, ['q1']);
+  await submit('rubric-answer', paper, '2', new Date(Date.parse(now) - 60_000).toISOString());
+  await workbook.setTeaching(paper, prior, { paperRev: 1, attemptRev: 1, enabled: true });
+  const witness = await host.snapshot(tx => host.read(tx, 'teaching').fact(prior, { mode: 'following' }));
+  await seedRubricAssessment(db, {
+    paperId: paper, attemptId: prior, questionId: 'q1', rubric: essay.rubric, purpose: 'teaching',
+    paperRev: 2, attemptRev: witness.ref.rev, accessEpoch: witness.accessEpoch, evidence: ['2'],
+  });
+  const retry = await firstAnswer('2');
+  await workbook.setTeaching(paperId, retry, { paperRev: 1, attemptRev: 1, enabled: true });
+  expect(await readCognitionEvents(db)).toMatchObject([{ item_novelty: 'isomorphic' }, { item_novelty: 'same' }]);
+  await mutateFactAccess(db, prior, { bumpEpoch: true });
+  expect(await readCognitionEvents(db)).toMatchObject([{ item_novelty: 'same' }]);
+});
+
+studioPgTest('MAN-673 没有可见连边时仍盘点不可读的受控后测', async db => {
+  const { workbook, firstAnswer } = await fixture(db);
+  const prior = id('hidden-posttest');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, prior, 'activity.retentionPosttestSubmission', {}, ['storage'])));
+  const retry = await firstAnswer('2');
+  await workbook.setTeaching(paperId, retry, { paperRev: 1, attemptRev: 1, enabled: true });
+  const events = await readCognitionEvents(db);
+  expect(events).toMatchObject([{ item_novelty: 'same' }]);
+  expect(JSON.stringify(events)).not.toContain(prior);
+});
 
 studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集中突击风险', async db => {
   const { workbook, question, savePaper, firstAnswer, submit, now } = await fixture(db);

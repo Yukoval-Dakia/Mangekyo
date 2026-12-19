@@ -2,7 +2,11 @@ import type { AgentTurnMessage, AgentTurnState } from '@mangekyo/executor-agent-
 import { extractCitedIds, stripCitationsText } from '@mangekyo/presentation-runtime/inline-citations';
 import { profileFor, providerEndpoint, providerProtocol, TeachingError, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 
-export type JitEvidence = { readonly ref: string; readonly rev: number; readonly text: string };
+export type JitEvidence = {
+  readonly ref: string; readonly rev: number; readonly text: string;
+  /** Local delivery metadata. The wire projection below includes only ref, rev and text. */
+  readonly truncated?: boolean;
+};
 export type FirstTurnJitSlots = {
   readonly anchor?: {
     version?: JitEvidence; draftDiff?: JitEvidence; uiState?: JitEvidence; shownHints?: JitEvidence;

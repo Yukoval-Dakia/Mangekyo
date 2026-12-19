@@ -22,9 +22,7 @@ import { isPositiveRevision } from '@mangekyo/module-activity/views/validation';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType, IntakeLearningConflict } from '@mangekyo/module-capture/views/intake-document';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
-import {
-  intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
-} from '@mangekyo/module-content/views/intake-question-graph';
+import { syncTeachingGraph } from './teaching-cascade.ts';
 import { withSilentCompletion } from '../core/silent-action-effects.ts';
 import { buildAuthoredQuestionCommands, checkIqdbAuthoringTarget } from './authoring.ts';
 import {
@@ -433,7 +431,7 @@ export function openIqdb(
     questions: () =>
       host.snapshot(async tx => {
         const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
-        const { snapshots, conceptsFor, held } = await questionBankSnapshot(tx, { purpose: 'storage' });
+        const { snapshots, conceptsFor, held } = await questionBankSnapshot(tx, { purpose: 'storage', directory: 'bank' });
         const counts = await bankExposureCounts(tx, held);
         const questions = rows.map(row => {
           const fact = snapshots.get(row.id);
@@ -587,7 +585,9 @@ export function openIqdb(
           throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
         }
         const read = teachingRead(tx);
-        const { conceptsFor } = await questionBankSnapshot(tx, { purpose });
+        const { conceptsFor } = await questionBankSnapshot(tx, {
+          purpose, directory: { questions: refs.map(ref => ref.id) },
+        });
         const questions = await Promise.all(refs.map(async (ref, index) => {
           const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
           if (!asset) throw requestError(409, '题目当前不可读取。');
@@ -698,21 +698,16 @@ export function openIqdb(
                 await refresh(shared.parent.ref.id, shared.parent.ref.rev),
                 true,
               );
-              questionRev = await refresh(questionId, questionRev);
             }
+            if (allowed && materialIds.size) questionRev = await refresh(questionId, questionRev);
             const receipt = await execute('content.setQuestionTeaching', questionId, questionRev, allowed);
             const rev = receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev;
-            if (shared) {
-              const edgeIds = await listIntakeQuestionEdgeIds(tx, [questionId, shared.parent.ref.id]);
-              for (const step of edgeIds.length ? intakeGraphSteps : []) {
-                await run(syncIntakeQuestionGraphCommand, stableId('iqdb-intake-graph', questionId, requestId, step), {
-                  id: questionId, expectedRev: rev, edgeIds, step,
-                });
-              }
-            }
+            const refreshed = allowed
+              ? await syncTeachingGraph(db, tx, hooks!, questionId, requestId, shared?.parent.ref.id)
+              : undefined;
             return {
-              id: questionId, rev, teachingAuthorized: allowed,
-              changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
+              id: questionId, rev: refreshed ?? rev, teachingAuthorized: allowed,
+              changed: refreshed !== undefined || receipt.wrote.length > 0 || questionRev !== expectedRev,
               sourceMaterialAuthorized: authorizeSources || sources.every(source => source.teaching),
             };
         });

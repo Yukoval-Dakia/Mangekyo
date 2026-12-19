@@ -154,7 +154,7 @@ export async function intakeSharedParentSources(read: IntakeRead, question: Fact
   }
   const current = await read.fact(parentId, { mode: 'following' });
   await checkIntakeAssetContinuation(read, witness.epoch, pinned, current, rebindIntakeSources(parent, sources));
-  return { parent: current, material };
+  return { parent: current, material, parentWitness: witness, materialWitness: source };
 }
 
 export type ConfirmIntakeQuestionsItem = {

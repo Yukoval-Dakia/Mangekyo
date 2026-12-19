@@ -1,7 +1,8 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, eraseOriginal, factId, listEffectRows, listPendingProposals, listWorkRows, openDurableJobs, readWork, relayPending,
-  type Db, type DbTransaction, type Tick, type FactChange, type FactId, type Json, type Revision,
+  commandId, eraseOriginal, factId, listEffectRows, listPendingProposals, listWorkRows, openDurableJobs, readWork,
+  relayPending, type Db, type DbTransaction, type DurableJobHandler, type Tick, type FactChange, type FactId, type Json,
+  type Revision,
 } from '@mangekyo/kernel/host-api';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
@@ -18,8 +19,7 @@ import { FACULTY_CRUISE_EFFECT_LABEL, openFacultyOrchestrator } from '../faculty
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL, openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
 import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
-import { openResearch } from '../research.ts';
-import { openTransparency } from '../transparency.ts';
+import { openResearch } from '../research.ts'; import { openTransparency } from '../transparency.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
 
 const step = { skillId: 'maintenance', basisDigest: 'a', signal: new AbortController().signal };
@@ -27,42 +27,53 @@ const sourceId = factId(stableId('man300-source'));
 const create: FactChange = {
   kind: 'create', ref: { learner: studioLearner, id: sourceId, rev: 1 as Revision }, factType: 'activity.textMaterial',
 };
+const workRows = (db: Db) => studioHost(db).snapshot(tx => listWorkRows(tx, { slotTypes: [hookSlot] }));
+const write = (db: Db, run: (tx: DbTransaction, tick: Tick) => unknown) =>
+  studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => { await run(tx, tick); }));
+const conceptData = (title: string) => ({ kind: 'concept', title, blocks: [] });
+const seedConcept = (tx: DbTransaction, tick: Tick, id: FactId, title: string) =>
+  seedStudioFact(tx, tick, id, 'content.asset', conceptData(title), ['storage', 'teaching']);
+const seedHold = (tx: DbTransaction, tick: Tick, id: string, target: string) =>
+  seedStudioFact(tx, tick, id, 'companion.memoryHold', { target, held: true }, ['storage']);
+async function maintenance(db: Db, extra: Partial<Parameters<typeof openKnowledgeMaintenance>[1]> = {}) {
+  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+  return openKnowledgeMaintenance(db, { activity, content, carePause: openCarePause(db, companion),
+    loadProvider: async () => mockProviderSettings(), ...extra });
+}
+const erase = (db: Db, root: FactId, key: string, ids: FactId[], hasObject?: boolean) =>
+  eraseOriginal(db, { learner: studioLearner }, {
+    actor: 'learner', confirmed: true, requestId: commandId(stableId(key)), root, expectedRev: 1,
+  }, async () => ({ ids, commandTypes: [], ...(hasObject === undefined ? {} : { hasObject }) }), async () => {});
+const maintenanceJobs = (db: Db, run: DurableJobHandler['run']) =>
+  openDurableJobs(db, { learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run } } });
+
 async function seed(db: Db) {
   const host = studioHost(db);
-  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, sourceId, create.factType, { text: '仅教学的原件' })));
+  await write(db, (tx, tick) => seedStudioFact(tx, tick, sourceId, create.factType, { text: '仅教学的原件' }));
   return host.snapshot(async tx => agentSources([await teachingRead(tx).fact(sourceId, { mode: 'following' })]));
 }
 
 studioPgTest('MAN-300 Temporal 前台占用同步中断运行中的技能，取消不计入三击', async db => {
-  const lanes = createLanePreemptionController();
-  const task = lanes.registerPreemptible();
+  const lanes = createLanePreemptionController(); const task = lanes.registerPreemptible();
   const started = Promise.withResolvers<void>();
   const running = schedule_agent_job.execute(db, { ...step, signal: task.signal }, async signal => {
-    started.resolve();
-    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    started.resolve(); await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
     return performance.now();
   });
-  await started.promise;
-  const at = performance.now();
-  const release = lanes.beginInteractive();
+  await started.promise; const at = performance.now(); const release = lanes.beginInteractive();
   try {
-    expect(task.signal.aborted).toBe(true);
-    await expect(running).rejects.toThrow();
+    expect(task.signal.aborted).toBe(true); await expect(running).rejects.toThrow();
     expect(performance.now() - at).toBeLessThan(200);
   } finally {
-    task.dispose();
-    release();
+    task.dispose(); release();
   }
 });
 
 studioPgTest('MAN-300 同依据连续失败与无效合计三次熔断，有效结果清零，新依据可执行', async db => {
   const run = (value: boolean) => schedule_agent_job.execute(db, step, async () => ({ proposals: value ? ['ok'] : [] }));
-  await run(false);
-  await run(true);
-  await run(false);
+  await run(false); await run(true); await run(false);
   await expect(schedule_agent_job.execute(db, step, async () => { throw Error('failed'); })).rejects.toThrow('failed');
-  await run(false);
-  const invoke = vi.fn(async () => true);
+  await run(false); const invoke = vi.fn(async () => true);
   await expect(schedule_agent_job.execute(db, step, invoke)).rejects.toMatchObject({ responseCode: 'circuit_breaker_open' });
   expect(invoke).not.toHaveBeenCalled();
   expect(await schedule_agent_job.execute(db, { ...step, basisDigest: 'b' }, invoke)).toBe(true);
@@ -90,37 +101,27 @@ studioPgTest('MAN-300 同一天共享支出上限，关怀和考前禁止调用'
     return paid();
   });
   await run();
-  for (let i = 0; i < 4; i++)
-    await expect(run()).rejects.toMatchObject({ responseCode: 'faculty_budget_exhausted' });
-  await care.pause('man300-pause');
-  await expect(run()).rejects.toMatchObject({ responseCode: 'care_paused' });
-  await care.resume();
-  const date = new Intl.DateTimeFormat('en-CA').format(Date.now());
-  await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, stableId('man300-exam'), 'plan.rule', { kind: 'exam', date, scope: [], weights: [] }, ['storage'])));
-  await expect(run()).rejects.toMatchObject({ responseCode: 'exam_taper' });
-  expect(paid).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 4; i++) await expect(run()).rejects.toMatchObject({ responseCode: 'faculty_budget_exhausted' });
+  await care.pause('man300-pause'); await expect(run()).rejects.toMatchObject({ responseCode: 'care_paused' });
+  await care.resume(); const date = new Intl.DateTimeFormat('en-CA').format(Date.now());
+  await write(db, (tx, tick) => seedStudioFact(tx, tick, stableId('man300-exam'), 'plan.rule',
+    { kind: 'exam', date, scope: [], weights: [] }, ['storage']));
+  await expect(run()).rejects.toMatchObject({ responseCode: 'exam_taper' }); expect(paid).toHaveBeenCalledTimes(1);
   expect(await observeExamTaper(db, Date.now())).toMatchObject({ stage: 'exam_day' });
   expect(await observeExamTaper(db, Date.now())).toBeUndefined();
 });
 
 for (const change of [{ retract: true }, { purpose: ['storage'], bumpEpoch: true }, 'erase'] as const) {
   studioPgTest('MAN-300 在途与排队作业取消，迟到结果不得生效 ' + JSON.stringify(change), async db => {
-    const sources = await seed(db);
-    const started = Promise.withResolvers<void>();
-    const publish = vi.fn();
+    const sources = await seed(db); const started = Promise.withResolvers<void>(); const publish = vi.fn();
     const run = () => schedule_agent_job.execute(db, { ...step, sources }, async signal => {
       started.resolve();
       await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       return 'late';
     }).then(publish);
-    const running = run();
-    await started.promise;
-    if (change === 'erase') {
-      await eraseOriginal(db, { learner: studioLearner }, {
-        actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-source')), root: sourceId, expectedRev: 1,
-      }, async () => ({ ids: [sourceId], commandTypes: [] }), async () => {});
-    } else await mutateFactAccess(db, sourceId, change);
+    const running = run(); await started.promise;
+    if (change === 'erase') await erase(db, sourceId, 'erase-source', [sourceId]);
+    else await mutateFactAccess(db, sourceId, change);
     await expect(running).rejects.toMatchObject({ responseCode: 'basis_stale' });
     await expect(run()).rejects.toMatchObject({ responseCode: 'basis_stale' });
     expect(publish).not.toHaveBeenCalled();
@@ -130,33 +131,22 @@ for (const change of [{ retract: true }, { purpose: ['storage'], bumpEpoch: true
 studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后仍去重，回滚不占冷却', async db => {
   await seed(db);
   const emit = (rollback = false) => studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => {
-    await onLearningChanges(tx, tick, [create]);
-    if (rollback) throw Error('rollback');
+    await onLearningChanges(tx, tick, [create]); if (rollback) throw Error('rollback');
   }));
-  const work = () => studioHost(db).snapshot(tx => listWorkRows(tx, { slotTypes: [hookSlot] }));
-  await expect(emit(true)).rejects.toThrow('rollback');
-  expect(await work()).toHaveLength(0);
-  await emit();
-  await emit();
-  const rows = await work();
-  expect(rows).toHaveLength(1);
+  await expect(emit(true)).rejects.toThrow('rollback'); expect(await workRows(db)).toHaveLength(0);
+  await emit(); await emit(); const rows = await workRows(db); expect(rows).toHaveLength(1);
   expect(JSON.parse(rows[0]!.slotKey)).toEqual({
     event: 'source.ingested', eventTrigger: 'material_ingested', sources: [{ id: sourceId, rev: 1, epoch: expect.any(String) }],
   });
   expect(JSON.stringify(rows)).not.toContain('仅教学的原件');
   // An unsupported work item gets a receipt without forwarding its payload.
-  await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick => schedule_agent_job.wake(tx, tick, {
+  await write(db, (tx, tick) => schedule_agent_job.wake(tx, tick, {
     slotType: hookSlot, deriver: 'studio/agent-hook-v1',
     slotKey: JSON.stringify({ eventTrigger: 'material_ingested', sources: [], obsoleteInstruction: 'review' }),
-  })));
-  expect(await work()).toHaveLength(2);
-  const [content, activity] = await loadStudioTestModules('content', 'activity');
-  const paused = vi.fn(async () => true);
-  const agent = vi.fn();
-  const { runJob } = openKnowledgeMaintenance(db, { content, activity, carePause: { paused }, agent });
-  const jobs = openDurableJobs(db, {
-    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: runJob } },
-  });
+  }));
+  expect(await workRows(db)).toHaveLength(2); const paused = vi.fn(async () => true);
+  const agent = vi.fn(); const { runJob } = await maintenance(db, { carePause: { paused }, agent });
+  const jobs = maintenanceJobs(db, runJob);
   try {
     await relayPending(db, async (ref, id) => {
       const row = await readWork(db, ref);
@@ -168,16 +158,14 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
     const skipped = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: 'event-hook-skip-v1', state: 'done' }));
     expect(skipped.map(({ input, result }) => ({ input, result }))).toEqual([
       { input: {}, result: { ran: false, reason: 'unsupported_instruction' } },
-    ]);
-    const old = await jobs.start('research_maintenance', { force: false, obsoleteInstruction: 'review' });
-    expect(await jobs.executeJob(old.id)).toMatchObject({ status: 'done', result: { ran: false, reason: 'unsupported_instruction' } });
+    ]); const old = await jobs.start('research_maintenance', { force: false, obsoleteInstruction: 'review' });
+    const doneOld = await jobs.executeJob(old.id);
+    expect(doneOld).toMatchObject({ status: 'done', result: { ran: false, reason: 'unsupported_instruction' } });
     expect(paused).not.toHaveBeenCalled();
     expect(await jobs.executeJob(queued[0]!.id)).toMatchObject({ result: { ran: false, reason: 'care_paused' } });
-    expect(paused).toHaveBeenCalledOnce();
-    expect(agent).not.toHaveBeenCalled();
-    const later = Date.now() + 3_600_001;
+    expect([paused, agent].map(mock => mock.mock.calls.length)).toEqual([1, 0]);
     const next = await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
-      acceptHook(tx, tick, hooks.source, 'source.ingested', 1, later)));
+      acceptHook(tx, tick, hooks.source, 'source.ingested', 1, Date.now() + 3_600_001)));
     expect(next).toEqual(hooks.source.action);
   } finally {
     jobs.stop();
@@ -201,52 +189,38 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
   const { runJob } = openKnowledgeMaintenance(db, {
     activity, content, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
   });
-  const proposal = {
-    shouldAct: true, rationale: '量纲关联',
-    suggestedEdges: [{ fromId: ids[0], toId: ids[1], kind: 'related_to', rationale: '量纲关联' }],
-  };
+  const proposal = { shouldAct: true, rationale: '量纲关联',
+    suggestedEdges: [{ fromId: ids[0], toId: ids[1], kind: 'related_to', rationale: '量纲关联' }] };
   const rates = { default: { model: 'fixture-model', inputPerMillion: 1, outputPerMillion: 2 } };
-  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify(rates));
-  const requests: string[] = [];
+  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify(rates)); const requests: string[] = [];
   const replies = [
-    { finish_reason: 'stop', content: '{}' },
-    { finish_reason: 'stop', content: '{"nested":{"shouldAct":false}' },
+    { finish_reason: 'stop', content: '{}' }, { finish_reason: 'stop', content: '{"nested":{"shouldAct":false}' },
     { finish_reason: 'length', content: '{"shouldAct":false}' },
     { finish_reason: 'stop', content: JSON.stringify(proposal) },
   ];
   const sendModel = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
-    requests.push(String(init?.body));
-    const { finish_reason, content } = replies.shift()!;
+    requests.push(String(init?.body)); const { finish_reason, content } = replies.shift()!;
     return Response.json({
       choices: [{ finish_reason, message: { role: 'assistant', content } }],
       usage: { prompt_tokens: 40, completion_tokens: 12 },
     });
   });
   const read = (label: string) => studioHost(db).snapshot(tx => listEffectRows(tx, { label, state: 'done' }));
-  const jobs = openDurableJobs(db, {
-    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: runJob } },
-  });
+  const jobs = maintenanceJobs(db, runJob);
   try {
     const failed = await jobs.start('research_maintenance', { force: true, requestId: 'invalid-maintenance' });
     expect(await jobs.executeJob(failed.id)).toMatchObject({ status: 'failed', error: { code: 'provider_response' } });
     expect(requests).toHaveLength(2);
     expect(await read(MAINTENANCE_CALL_LABEL)).toMatchObject([
       { result: { completed: false, outputs: ['invalid', 'invalid'] } },
-    ]);
-    expect(await read(MAINTENANCE_LABEL)).toMatchObject([
-      { result: { failureCodes: ['provider_response'] } },
-    ]);
-    await studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick =>
-      seedStudioFact(tx, tick, factId(stableId('maintenance-signal')), 'activity.textMaterial',
-        { title: '新信号', text: '新增学习材料' }, ['storage', 'teaching', 'background-research'])));
+    ]); expect(await read(MAINTENANCE_LABEL)).toMatchObject([{ result: { failureCodes: ['provider_response'] } }]);
+    await write(db, (tx, tick) => seedStudioFact(tx, tick, factId(stableId('maintenance-signal')), 'activity.textMaterial',
+      { title: '新信号', text: '新增学习材料' }, ['storage', 'teaching', 'background-research']));
     const job = await jobs.start('research_maintenance', { force: false, eventTrigger: 'material_ingested' });
     const done = { status: 'done', result: { ran: true, proposedEdges: 1 } };
-    expect(await jobs.executeJob(job.id)).toMatchObject(done);
-    const reserved = await read('faculty-daily-budget-v1');
-    expect(reserved).toHaveLength(1);
-    expect(await jobs.executeJob(job.id)).toMatchObject(done);
-    expect(await read('faculty-daily-budget-v1')).toEqual(reserved);
-    expect(requests).toHaveLength(4);
+    expect(await jobs.executeJob(job.id)).toMatchObject(done); const reserved = await read('faculty-daily-budget-v1');
+    expect(reserved).toHaveLength(1); expect(await jobs.executeJob(job.id)).toMatchObject(done);
+    expect(await read('faculty-daily-budget-v1')).toEqual(reserved); expect(requests).toHaveLength(4);
     for (const body of requests) expect(ids.filter(id => body.includes(id))).toEqual(ids.slice(0, 2));
     expect(JSON.parse(requests[1]!).max_tokens).toBeLessThan(JSON.parse(requests[0]!).max_tokens);
     expect(await read(MAINTENANCE_CALL_LABEL)).toContainEqual(expect.objectContaining({
@@ -255,20 +229,14 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     expect(await read(MAINTENANCE_LABEL)).toMatchObject([
       { result: { proposedEdges: 1, inputTokens: 80, outputTokens: 24 } },
       { result: { failureCodes: ['provider_response'] } },
-    ]);
-    expect(await studioHost(db).snapshot(async tx => (await listPendingProposals(tx)).rows)).toHaveLength(1);
+    ]); expect(await studioHost(db).snapshot(async tx => (await listPendingProposals(tx)).rows)).toHaveLength(1);
   } finally {
-    sendModel.mockRestore();
-    vi.unstubAllEnvs();
-    jobs.stop();
+    sendModel.mockRestore(); vi.unstubAllEnvs(); jobs.stop();
   }
 });
 
 studioPgTest('MAN-300 源撤回时取消待投递的耐久任务', async db => {
-  const sources = await seed(db);
-  const jobs = openDurableJobs(db, {
-    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: async () => ({}) } },
-  });
+  const sources = await seed(db); const jobs = maintenanceJobs(db, async () => ({}));
   try {
     const input = { requestId: 'man300-queued', sources };
     const job = await schedule_agent_job.enqueue(jobs, 'research_maintenance', input);
@@ -281,34 +249,28 @@ studioPgTest('MAN-300 源撤回时取消待投递的耐久任务', async db => {
 });
 
 studioPgTest('MAN-300 遗忘阈值和间隔后复学使用独立冷却，重复投影不追加工作', async db => {
-  const now = Date.now();
-  const occurredAt = new Date(now).toISOString();
+  const now = Date.now(), occurredAt = new Date(now).toISOString();
   const snapshot = {
     mastery: new Map<string, { masteryCrossingAt?: string }>([['concept', {}]]),
     forecasts: [{ crossingAt: new Date(now - 2 * 3_600_000).toISOString() }],
     attempts: [{ occurredAt }, { occurredAt: new Date(now - 8 * 86_400_000).toISOString() }],
   };
-  const host = studioHost(db);
-  const evaluate = () => host.lockedTx(tx => onMasterySignals(tx, snapshot, now));
-  await evaluate();
-  const work = () => host.snapshot(tx => listWorkRows(tx, { slotTypes: [hookSlot] }));
-  const pending = await work();
+  const evaluate = () => write(db, (tx) => onMasterySignals(tx, snapshot, now)); await evaluate();
+  const pending = await workRows(db);
   expect(pending.map(row => JSON.parse(row.slotKey).event).sort())
     .toEqual(['cognition.forgetting_threshold', 'learner.reentry_after_gap']);
-  await evaluate();
-  expect(await work()).toEqual(pending);
+  await evaluate(); expect(await workRows(db)).toEqual(pending);
 });
 
 studioPgTest('MAN-300 再解读共用提议命令，重放保留原提议且不改写历史作答', async db => {
   const [companion] = await loadStudioTestModules('companion');
-  const host = studioHost(db);
-  const attemptId = factId(stableId('man300-overlay'));
-  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', { answers: { q: '3' } })));
-  const save = (at: number) => host.lockedTx(tx => saveLiveOverlays(tx, host.boundHandler([companion], createStudioCommandHooks(), tx), [{
-    attemptId, targetSlot: 'derived_error_analysis', targetLayer: 'live_overlay', provenance: 'system_inference',
-    content: '核对题目条件', rationale: '可能漏读', mutatesFrozenAttempt: false, preservesSticky: true, undo_token: 'undo',
-  }], 'man300-overlay', at));
+  const host = studioHost(db), attemptId = factId(stableId('man300-overlay'));
+  await write(db, (tx, tick) => seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', { answers: { q: '3' } }));
+  const save = (at: number) => host.lockedTx(tx =>
+    saveLiveOverlays(tx, host.boundHandler([companion], createStudioCommandHooks(), tx), [{
+      attemptId, targetSlot: 'derived_error_analysis', targetLayer: 'live_overlay', provenance: 'system_inference',
+      content: '核对题目条件', rationale: '可能漏读', mutatesFrozenAttempt: false, preservesSticky: true, undo_token: 'undo',
+    }], 'man300-overlay', at));
   const saved = await save(1_000);
   expect(saved).toMatchObject([{ attemptId, ref: { rev: 1, type: 'companion.liveOverlayProposal' } }]);
   expect(await save(2_000)).toEqual(saved);
@@ -321,42 +283,33 @@ function gardenQuestion(title: string) {
   asset.blocks.push({ id: 'answer', parentId: null, body: { kind: 'text', text: '2' } });
   return asset;
 }
-
 const ref = (id: string) => JSON.stringify({
   v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' },
 });
 const gardenUsage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
 const metaDraftId = (id: FactId) => questionMetaDraftId({ learner: studioLearner, id, rev: 1 as Revision });
-
 async function seedGardenQuestion(tx: DbTransaction, tick: Tick, id: FactId, asset: object) {
-  const purpose = ['storage', 'teaching'];
-  await seedStudioFact(tx, tick, id, 'content.asset', asset, purpose);
-  await seedStudioFact(tx, tick, await questionStateId(id), 'content.questionState', {
-    questionId: id, restrictions: [], last: null, recheck: 0,
-  }, purpose);
-  await seedStudioFact(tx, tick, await metaDraftId(id), 'content.questionMetaDraft', {
-    id, expectedRev: 1, append_metadata: null, basis: [], sticky: false,
-  }, purpose);
+  const purpose = ['storage', 'teaching']; await seedStudioFact(tx, tick, id, 'content.asset', asset, purpose);
+  await seedStudioFact(tx, tick, await questionStateId(id), 'content.questionState',
+    { questionId: id, restrictions: [], last: null, recheck: 0 }, purpose);
+  await seedStudioFact(tx, tick, await metaDraftId(id), 'content.questionMetaDraft',
+    { id, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, purpose);
 }
 
 studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨报', async db => {
-  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
   const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort();
-  const host = studioHost(db), c = factId(stableId('man660-c'));
-  const badId = factId(stableId('man660-bad'));
-  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, c, 'content.asset',
-      { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
-    const draft = factId(stableId('man675-draft'));
+  const host = studioHost(db), c = factId(stableId('man660-c')), badId = factId(stableId('man660-bad'));
+  await write(db, async (tx, tick) => {
+    await seedConcept(tx, tick, c, '概念'); const draft = factId(stableId('man675-draft'));
     for (const q of [q1, q2, draft]) {
       const asset = q === draft ? simpleQuestionAsset('待完善') : gardenQuestion(q === q1 ? '题一' : '题二');
       await seedGardenQuestion(tx, tick, q, asset);
     }
-  }));
-  const { run } = openKnowledgeMaintenance(db, {
-    activity, content, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
-    agent: async () => ({ proposal: { shouldAct: true, rationale: '整理', suggestedEdges: [], suggestedPrepNote: {
-      title: '课前笔记', focusConceptIds: [c], summary: '回顾', actionSteps: ['先读题'] } }, usage: gardenUsage }) as never,
+  });
+  const prepNote = { title: '课前笔记', focusConceptIds: [c], summary: '回顾', actionSteps: ['先读题'] };
+  const { run } = await maintenance(db, {
+    agent: async () => ({ proposal: { shouldAct: true, rationale: '整理', suggestedEdges: [], suggestedPrepNote: prepNote },
+      usage: gardenUsage }) as never,
     gardenMeta: async input => ({ draft: { questionId: input.questionId, rationale: '园艺', solutions: [],
       tags: input.questionId === q2 ? [{ kind: 'target_skill', term: '保留', scope: '题', source_ref: ref(q2) }]
         : [{ kind: 'target_skill', term: '幻觉', scope: '题', source_ref: ref(badId) },
@@ -371,7 +324,8 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   const effects = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
   expect(effects).toMatchObject([{ result: { inputTokens: 30, outputTokens: 15, zeroOutputStreak: 0 } }]);
   expect(JSON.stringify([pending.rows, effects])).not.toContain(badId);
-  const metaRows = await host.snapshot(tx => tx.query("SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
+  const metaRows = await host.snapshot(tx => tx.query(
+    "SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
   expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([3, false]);
 });
 
@@ -388,22 +342,14 @@ studioPgTest('MAN-675 无待办跳过巡航，不发请求也不创建模型效�
 });
 
 studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调用前熔断', async db => {
-  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
   const host = studioHost(db);
-  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    for (const title of ['单位', '量纲']) {
-      const id = factId(stableId('man675', title));
-      await seedStudioFact(tx, tick, id, 'content.asset', { kind: 'concept', title, blocks: [] });
-    }
-  }));
+  await write(db, async (tx, tick) => {
+    for (const title of ['单位', '量纲']) await seedConcept(tx, tick, factId(stableId('man675', title)), title);
+  });
   const empty = { shouldAct: false, rationale: '', suggestedEdges: [], suggestedSummaryUpdates: [] };
   const usage = { model: 'fixture-model', durationMs: 1 };
-  const agent = vi.fn(async () => ({ proposal: empty, usage }));
-  const { run } = openKnowledgeMaintenance(db, {
-    activity, content, agent, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
-  });
-  const start = Date.now();
-  const cruise = (i: number) => run({ now: () => new Date(start + i * 7_200_000) });
+  const agent = vi.fn(async () => ({ proposal: empty, usage })); const { run } = await maintenance(db, { agent });
+  const start = Date.now(), cruise = (i: number) => run({ now: () => new Date(start + i * 7_200_000) });
   for (const i of [1, 2, 3]) {
     expect(await cruise(i)).toMatchObject({ ran: true, zeroOutputStreak: i, failureCodes: [] });
   }
@@ -411,16 +357,14 @@ studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调�
   expect(agent).toHaveBeenCalledTimes(3);
 
   const conceptId = factId(stableId('man675-new'));
-  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, conceptId,
-    'content.asset', { kind: 'concept', title: '速度', blocks: [] }, ['storage', 'teaching'])));
+  await write(db, (tx, tick) => seedConcept(tx, tick, conceptId, '速度'));
   const question = { conceptId, prompt: '2+2 等于多少？', answer: '4', explanation: '相加', rationale: '检查' };
   const verifyQuestion = vi.fn(async () => ({
     status: 'verified' as const, method: 'dual_solve' as const, solverAnswers: ['4', '4'], pythonChecked: false,
   }));
-  const next = openKnowledgeMaintenance(db, {
-    activity, content, verifyQuestion, carePause: openCarePause(db, companion),
-    loadProvider: async () => mockProviderSettings(),
-    agent: async () => ({ proposal: { ...empty, shouldAct: true, suggestedQuestions: [question] }, usage }),
+  const next = await maintenance(db, {
+    verifyQuestion, agent: async () =>
+      ({ proposal: { ...empty, shouldAct: true, suggestedQuestions: [question] }, usage }),
   });
   const retry = (days: number) => next.run({ now: () => new Date(start + days * 86_400_000) });
   expect(await retry(1)).toMatchObject({ authoredQuestions: 1, zeroOutputStreak: 0 });
@@ -436,40 +380,34 @@ const pendingOcr = {
 };
 
 async function runGarden(db: Db, duringDraft: (id: string) => Promise<void>, term = '受限') {
-  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
   const host = studioHost(db);
   const agent = vi.fn(async (context: unknown) => {
     expect(JSON.stringify(context)).not.toContain('在途拍卷');
     return { proposal: { shouldAct: false, rationale: '巡查' }, usage: gardenUsage } as never;
   });
   const gardenCalls: string[] = [];
-  const { run } = openKnowledgeMaintenance(db, {
-    activity, content, agent, carePause: openCarePause(db, companion),
-    loadProvider: async () => mockProviderSettings(),
+  const { run } = await maintenance(db, {
+    agent,
     gardenMeta: async ({ questionId }) => {
-      gardenCalls.push(questionId);
-      await duringDraft(questionId);
+      gardenCalls.push(questionId); await duringDraft(questionId);
       const tags = [{ kind: 'target_skill', term, scope: '题', source_ref: ref(questionId) }];
       return { draft: { questionId, rationale: '园艺', solutions: [], tags }, usage: gardenUsage } as never;
     },
   });
   const result = await run({ force: true });
-  const callRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_CALL_LABEL }));
-  const runRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
+  const effectRows = (label: string) => host.snapshot(tx => listEffectRows(tx, { label }));
+  const callRows = await effectRows(MAINTENANCE_CALL_LABEL), runRows = await effectRows(MAINTENANCE_LABEL);
   const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
-  expect(agent).toHaveBeenCalledTimes(1);
-  expect(gardenCalls).toHaveLength(1);
+  expect([agent.mock.calls.length, gardenCalls.length]).toEqual([1, 1]);
   expect(callRows.some(row => row.state === 'started')).toBe(false);
   return { result, callRows, runRows, pending, gardenCalls };
 }
 
 function expectSettlement(run: Awaited<ReturnType<typeof runGarden>>, outcome: 'accepted' | 'stale' | 'erased') {
-  const count = outcome === 'accepted' ? 1 : 0;
-  const failureCodes = count ? [] : ['basis_stale'];
+  const count = outcome === 'accepted' ? 1 : 0, failureCodes = count ? [] : ['basis_stale'];
   expect(run.result).toMatchObject({ ran: true, failureCodes, gardenedQuestionMeta: count });
   expect(run.runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes } }]);
-  expect(run.pending.rows).toHaveLength(count);
-  const rejected = run.callRows.filter(row => row.state === 'unknown');
+  expect(run.pending.rows).toHaveLength(count); const rejected = run.callRows.filter(row => row.state === 'unknown');
   if (outcome === 'erased') expect(rejected).toHaveLength(0);
   if (outcome === 'stale') {
     expect(rejected).toMatchObject([{ result: { rejected: true, status: 409, code: 'basis_stale' } }]);
@@ -479,67 +417,40 @@ function expectSettlement(run: Awaited<ReturnType<typeof runGarden>>, outcome: '
 
 for (const mode of ['ocr', 'retract', 'hold', 'erase'] as const) {
   studioPgTest(`MAN-662 维护并发 ${mode}：步骤依据收窄、结算拒绝可审计、用量诚实`, async db => {
-    const host = studioHost(db);
-    const q = factId(stableId('man662-q'));
-    const c = factId(stableId('man662-c'));
-    const ocrMat = factId(stableId('man662-ocr-material'));
-    const ocrDoc = factId(stableId('intake-document', ocrMat));
+    const host = studioHost(db); const q = factId(stableId('man662-q')), c = factId(stableId('man662-c'));
+    const ocrMat = factId(stableId('man662-ocr-material')), ocrDoc = factId(stableId('intake-document', ocrMat));
     const metaId = await metaDraftId(q);
     const writer = factWriter(db, { learner: studioLearner, purpose: 'teaching' });
     const pendingDoc = {
-      materialId: ocrMat,
-      title: '在途拍卷',
-      purposePreset: 'learning',
-      requestedExtraction: 'vision_llm',
+      materialId: ocrMat, title: '在途拍卷', purposePreset: 'learning', requestedExtraction: 'vision_llm',
       original, extraction: pendingOcr,
     };
-    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, c, 'content.asset',
-        { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
-      await seedGardenQuestion(tx, tick, q, gardenQuestion('题一'));
+    await write(db, async (tx, tick) => {
+      await seedConcept(tx, tick, c, '概念'); await seedGardenQuestion(tx, tick, q, gardenQuestion('题一'));
       await seedStudioFact(tx, tick, ocrMat, 'activity.textMaterial',
         { title: '在途拍卷', text: '正在识别' }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, ocrDoc, 'activity.intakeDocument', pendingDoc, ['storage', 'teaching']);
-    }));
+    });
     const garden = await runGarden(db, async () => {
       if (mode === 'ocr') {
         await writer([
-          {
-            kind: 'correct', id: ocrMat, expectedRev: 1 as Revision,
-            data: { title: '在途拍卷', text: 'OCR 完成', savedAt: new Date().toISOString() },
-          },
-          {
-            kind: 'correct', id: ocrDoc, expectedRev: 1 as Revision,
-            data: {
-              ...pendingDoc,
-              extraction: {
-                status: 'ok', method: 'vision_llm', text: 'OCR 完成', error: null, warnings: [],
-                pages: 1, truncated: false, characterCount: 6, stage: 'ready',
-              },
-            },
-          },
+          { kind: 'correct', id: ocrMat, expectedRev: 1 as Revision,
+            data: { title: '在途拍卷', text: 'OCR 完成', savedAt: new Date().toISOString() } },
+          { kind: 'correct', id: ocrDoc, expectedRev: 1 as Revision, data: { ...pendingDoc, extraction: {
+            status: 'ok', method: 'vision_llm', text: 'OCR 完成', error: null, warnings: [],
+            pages: 1, truncated: false, characterCount: 6, stage: 'ready' } } },
         ], 1);
-      } else if (mode === 'retract') {
-        await mutateFactAccess(db, q, { retract: true });
-      } else if (mode === 'hold') {
-        await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-          seedStudioFact(tx, tick, stableId('man662-hold'), 'companion.memoryHold',
-            { target: q, held: true }, ['storage'])));
-      } else if (mode === 'erase') {
-        await eraseOriginal(db, { learner: studioLearner }, {
-          actor: 'learner', confirmed: true, requestId: commandId(stableId('man662-erase')),
-          root: metaId, expectedRev: 1,
-        }, async () => ({ ids: [metaId], commandTypes: [], hasObject: false }), async () => {});
-      }
+      } else if (mode === 'retract') await mutateFactAccess(db, q, { retract: true });
+      else if (mode === 'hold') await write(db, (tx, tick) => seedHold(tx, tick, stableId('man662-hold'), q));
+      else await erase(db, metaId, 'man662-erase', [metaId], false);
     }, mode === 'ocr' ? '保留' : '受限');
     expectSettlement(garden, mode === 'ocr' ? 'accepted' : mode === 'erase' ? 'erased' : 'stale');
     if (mode === 'ocr') {
       expect((await db.query('SELECT current_rev FROM facts WHERE id=ANY($1)', [[ocrMat, ocrDoc]])).rows)
         .toEqual([{ current_rev: 2 }, { current_rev: 2 }]);
     } else if (mode === 'erase') {
-      const receipts = await host.snapshot(tx => tx.query<{
-        settlement: string; owner_kind: string; step_key: string;
-      }>('SELECT settlement, owner_kind, step_key FROM erased_effect_receipts WHERE learner_id=$1', [studioLearner]));
+      const receipts = await host.snapshot(tx => tx.query<{ settlement: string; owner_kind: string; step_key: string }>(
+        'SELECT settlement, owner_kind, step_key FROM erased_effect_receipts WHERE learner_id=$1', [studioLearner]));
       expect(receipts.rows).toMatchObject([{
         settlement: 'unknown', owner_kind: 'session', step_key: expect.stringContaining('garden:'),
       }]);
@@ -548,111 +459,77 @@ for (const mode of ['ocr', 'retract', 'hold', 'erase'] as const) {
 }
 
 for (const mode of ['hold', 'epoch'] as const) {
-  const name = `MAN-662 传递上游依赖在途 ${mode === 'hold' ? '暂缓' : '访问代次变更'} 时拦截发布`;
-  studioPgTest(name, async db => {
+  studioPgTest(`MAN-662 传递上游依赖在途 ${mode === 'hold' ? '暂缓' : '访问代次变更'} 时拦截发布`, async db => {
     const [companion] = await loadStudioTestModules('companion');
-    const host = studioHost(db);
-    const q = factId(stableId('man662-transitive-q'));
-    const m = factId(stableId('man662-transitive-m'));
-    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, m, 'content.asset',
-        { kind: 'concept', title: '上游材料', blocks: [] }, ['storage', 'teaching']);
+    const q = factId(stableId('man662-transitive-q')), m = factId(stableId('man662-transitive-m'));
+    await write(db, async (tx, tick) => {
+      await seedConcept(tx, tick, m, '上游材料');
       await seedGardenQuestion(tx, tick, q, {
-        ...gardenQuestion('依赖上游的题目'),
-        basis: [{ id: m, rev: 1, epoch: '0', type: 'content.asset' }],
+        ...gardenQuestion('依赖上游的题目'), basis: [{ id: m, rev: 1, epoch: '0', type: 'content.asset' }],
       });
-    }));
+    });
     const garden = await runGarden(db, async () => {
       if (mode === 'hold') {
         const { send } = studioTestCommands(db, [companion], 'man662-transitive-hold', 'storage');
         await send('companion.setMemoryHold', 'hold-upstream', { target: m, held: true });
-      } else {
-        await mutateFactAccess(db, m, { bumpEpoch: true });
-      }
+      } else await mutateFactAccess(db, m, { bumpEpoch: true });
     });
     expectSettlement(garden, 'stale');
   });
 }
 
-
 studioPgTest('MAN-662 多题园艺撞 basis_stale 后立即早退，不再调用第二题', async db => {
-  const host = studioHost(db);
-  const [first, second] = ([
-    factId(stableId('man662-garden-a')),
-    factId(stableId('man662-garden-b')),
-  ] as [FactId, FactId]).sort();
-  const c = factId(stableId('man662-garden-c'));
-  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, c, 'content.asset',
-      { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
-    for (const q of [first, second]) {
-      await seedGardenQuestion(tx, tick, q, gardenQuestion('题-' + q.slice(-4)));
-    }
-  }));
+  const [first, second] = ([factId(stableId('man662-garden-a')), factId(stableId('man662-garden-b'))] as [
+    FactId, FactId,
+  ]).sort();
+  await write(db, async (tx, tick) => {
+    await seedConcept(tx, tick, factId(stableId('man662-garden-c')), '概念');
+    for (const q of [first, second]) await seedGardenQuestion(tx, tick, q, gardenQuestion('题-' + q.slice(-4)));
+  });
   const garden = await runGarden(db, async id => {
     if (id === first) await mutateFactAccess(db, first, { retract: true });
   });
-  expect(garden.gardenCalls).toEqual([first]);
-  expectSettlement(garden, 'stale');
+  expect(garden.gardenCalls).toEqual([first]); expectSettlement(garden, 'stale');
   expect(garden.callRows.some(row => row.stepKey.includes(second))).toBe(false);
 });
 
 for (const mode of ['text', 'failed'] as const) {
-  studioPgTest(`MAN-662 交入边界：${mode === 'text' ? '纯文本立即唤醒' : 'OCR 失败终态后唤醒'}`,
-    async db => {
-    const host = studioHost(db);
-    const materialId = factId(stableId('man662-boundary-material-' + mode));
+  studioPgTest(`MAN-662 交入边界：${mode === 'text' ? '纯文本立即唤醒' : 'OCR 失败终态后唤醒'}`, async db => {
+    const host = studioHost(db); const materialId = factId(stableId('man662-boundary-material-' + mode));
     const docId = factId(stableId('intake-document', materialId));
     const failed = { ...pendingOcr, status: 'failed', error: '视觉识别失败。', stage: 'failed' };
-    const text = {
-      status: 'ok', method: 'utf8', text: '纯文本内容', error: null, warnings: [],
-      pages: null, truncated: false, characterCount: 5,
-    };
-    const doc = (extraction: object, requested: boolean) => ({
-      materialId,
-      title: '边界原件',
-      purposePreset: 'learning',
-      ...(requested ? { requestedExtraction: 'vision_llm' } : {}),
-      original,
-      extraction,
-    });
-    const hooks = () => host.snapshot(tx => listWorkRows(tx, { slotTypes: [hookSlot] }));
+    const text = { status: 'ok', method: 'utf8', text: '纯文本内容', error: null, warnings: [],
+      pages: null, truncated: false, characterCount: 5 };
+    const doc = (extraction: object, requested: boolean) => ({ materialId, title: '边界原件', purposePreset: 'learning',
+      ...(requested ? { requestedExtraction: 'vision_llm' } : {}), original, extraction });
+    const hookRows = () => host.snapshot(tx => listWorkRows(tx, { slotTypes: [hookSlot] }));
     const emit = (kind: 'create' | 'correct', rev: Revision) => {
       const change = (id: FactId, factType: string): FactChange =>
         ({ kind, ref: { learner: studioLearner, id, rev }, factType });
-      return host.lockedTx(tx => tx.withLearnerWrite(tick => onLearningChanges(tx, tick, [
-        change(materialId, 'activity.textMaterial'), change(docId, 'activity.intakeDocument'),
-      ])));
+      return write(db, (tx, tick) => onLearningChanges(tx, tick, [
+        change(materialId, 'activity.textMaterial'), change(docId, 'activity.intakeDocument')]));
     };
-    const vision = mode === 'failed';
-    const grants = ['storage', 'teaching', 'background-research'];
-    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const vision = mode === 'failed', grants = ['storage', 'teaching', 'background-research'];
+    await write(db, async (tx, tick) => {
       await seedStudioFact(tx, tick, materialId, 'activity.textMaterial', {
         title: '边界原件', text: vision ? '正在识别' : text.text, savedAt: new Date().toISOString(),
       }, grants);
       await seedStudioFact(tx, tick, docId, 'activity.intakeDocument', doc(vision ? pendingOcr : text, vision), grants);
-    }));
+    });
     await emit('create', 1 as Revision);
     if (vision) {
-      expect(await hooks()).toHaveLength(0);
+      expect(await hookRows()).toHaveLength(0);
       const writer = factWriter(db, { learner: studioLearner, purpose: 'teaching' });
       await writer([
-        {
-          kind: 'correct', id: materialId, expectedRev: 1 as Revision,
-          data: { title: '边界原件', text: '识别失败', savedAt: new Date().toISOString() },
-        },
+        { kind: 'correct', id: materialId, expectedRev: 1 as Revision,
+          data: { title: '边界原件', text: '识别失败', savedAt: new Date().toISOString() } },
         { kind: 'correct', id: docId, expectedRev: 1 as Revision, data: doc(failed, true) as unknown as Json },
-      ], 1);
-      await emit('correct', 2 as Revision);
+      ], 1); await emit('correct', 2 as Revision);
     }
-    const rows = await hooks();
-    expect(rows).toHaveLength(1);
+    const rows = await hookRows(); expect(rows).toHaveLength(1);
     expect(JSON.parse(rows[0]!.slotKey)).toMatchObject({
       eventTrigger: 'material_ingested',
-      sources: [
-        { id: materialId, rev: mode === 'text' ? 1 : 2 },
-        { id: docId, rev: mode === 'text' ? 1 : 2 },
-      ],
+      sources: [{ id: materialId, rev: mode === 'text' ? 1 : 2 }, { id: docId, rev: mode === 'text' ? 1 : 2 }],
     });
   });
 }

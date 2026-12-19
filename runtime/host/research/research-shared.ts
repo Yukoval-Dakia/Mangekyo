@@ -1,5 +1,5 @@
 import {
-  createAuthorizedFactReader,
+  type AuthorizedReadContext,
   isFactUnavailable,
   listLiveFactRows,
   readAvailable,
@@ -14,7 +14,7 @@ import { agentSources, schedule_agent_job } from './schedule-agent-job.ts';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from '../core/context.ts';
 import { RequestError, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { openModelRead, reopenModelFact, type ModelPurpose } from '../core/outbound-read.ts';
 import { trySync } from '../core/read-support.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { facultyModelBudget } from '../core/faculty-model-budget.ts';
@@ -70,31 +70,20 @@ export async function readLiveFact(tx: ReadTransaction, id: FactId, type?: strin
   return row ? liveRow(row) : null;
 }
 
-export async function recheckFactBasis(
+export async function recheckFactBasis<P extends ModelPurpose>(
   tx: ReadTransaction,
-  purpose: string,
+  purpose: P,
   facts: Iterable<FactSnapshot>,
   maySend: (fact: FactSnapshot) => boolean,
   options?: {
     readonly message?: string;
-    readonly check?: (read: ReturnType<typeof createAuthorizedFactReader>, current: FactSnapshot) => Promise<void>;
+    readonly check?: (read: AuthorizedReadContext<P>, current: FactSnapshot) => Promise<void>;
   },
 ) {
-  const held = await listMemoryHolds(tx);
-  const read = createAuthorizedFactReader(tx, purpose, fact => !held.has(fact.ref.id) && maySend(fact));
+  const { read } = await openModelRead(tx, purpose, maySend);
   for (const original of facts) {
-    let current: FactSnapshot;
-    try {
-      current = await read.fact(original.ref.id, { mode: 'following' });
-    } catch (error) {
-      if (held.has(original.ref.id) || isFactUnavailable(error)) {
-        throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
-      }
-      throw error;
-    }
-    if (held.has(current.ref.id) || current.ref.rev !== original.ref.rev || current.accessEpoch !== original.accessEpoch) {
-      throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
-    }
+    const current = await readAvailable(() => reopenModelFact(read, original));
+    if (!current) throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
     if (options?.check) await options.check(read, current);
   }
   return read;
@@ -115,7 +104,7 @@ export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly 
     readonly key: string;
     readonly input: Json;
     readonly facts: ReadonlyMap<string, FactSnapshot>;
-    readonly purpose: string;
+    readonly purpose: ModelPurpose;
     readonly signal: AbortSignal;
     readonly budget: ReturnType<typeof facultyModelBudget>;
     readonly route: {

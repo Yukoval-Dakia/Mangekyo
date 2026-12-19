@@ -1,6 +1,6 @@
 import { createGuidedToolError } from '../../packages/contracts/tool-error.ts';
 import type { Actor, CommandHandler } from './commands/contracts.ts';
-import { classifyKernelError, readAvailable } from './commands/errors.ts';
+import { classifyKernelError, isFactUnavailable, isFactWitnessMismatch, readAvailable } from './commands/errors.ts';
 import { listActiveFactsByTypes } from './commands/fact-queries.ts';
 import {
   FactReadDeniedError, guardAccess, InvalidReadRequestError, snapshotFactReaders,
@@ -480,9 +480,14 @@ export function createBusScope<T, Preset extends string>(
   async function openHandle(tx: ReadTransaction, handleId: BusHandleId) {
     const stored = handleStore.get(handleId);
     if (!stored) return undefined;
-    if (await readAvailable(() => guardAccess(tx, stored.witness, actor))) return stored.entry;
-    handleStore.delete(handleId);
-    return undefined;
+    try {
+      await guardAccess(tx, stored.witness, actor);
+      return stored.entry;
+    } catch (error) {
+      if (!isFactUnavailable(error) && !isFactWitnessMismatch(error)) throw error;
+      handleStore.delete(handleId);
+      return undefined;
+    }
   }
   if (!('db' in host)) return { ...readScope(host, actor, handleStore), openHandle: (id: BusHandleId) => openHandle(host, id) };
   if (actor.catalog) throw new InvalidReadRequestError('Catalog cursors require a read snapshot');

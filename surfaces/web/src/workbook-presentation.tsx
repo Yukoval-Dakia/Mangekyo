@@ -1,4 +1,4 @@
-import {createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import type { StuckReorientation } from './workbook-v2/types.ts';
 import {api, ApiError} from './api';
 import {capsuleLabel, type ReadingContextEntry} from './paper-reading-capsule';
@@ -184,32 +184,51 @@ export function useWorkbookPresentation(
     return () => controller.abort();
   }, [request, path, key, payload, current]);
   const recheck = binding?.recheckKey ?? '';
+  const answering = !binding;
+  const pending = useRef(new Set<Promise<void>>());
+  const confirmInput = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     if (!permit) return;
     const controller = new AbortController();
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        if (document.visibilityState !== 'visible') return;
-        api<Confirmation>(path, {method: 'POST', body: {...JSON.parse(payload), phase: 'displayed', permit},
-          signal: controller.signal}).then(result => {
-          if (result?.recorded !== true) throw new Error();
-          if (!controller.signal.aborted) {
-            setConfirmationError(undefined);
-            setConfirmed({...result, key});
-          }
-        }).catch(error => {
-          if (controller.signal.aborted) return;
-          if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-            setReceipts(new Map([[key, {key, error: error.message, denied: true}]]));
-          } else setConfirmationError({key, error: '未收到展示回执。'});
-        });
+    const scheduled = Promise.withResolvers<void>();
+    pending.current.add(scheduled.promise);
+    void scheduled.promise.then(() => pending.current.delete(scheduled.promise));
+    let sent = false;
+    const confirm = () => {
+      if (sent || controller.signal.aborted || document.visibilityState !== 'visible') return;
+      sent = true;
+      // Once painted, changing questions retires the UI callback only. Never invent a receipt at submit.
+      const signal = answering ? AbortSignal.timeout(10_000) : controller.signal;
+      const receipt = api<Confirmation>(path, {
+        method: 'POST', body: {...JSON.parse(payload), phase: 'displayed', permit}, signal,
+      }).then(result => {
+        if (result?.recorded !== true) throw new Error();
+        if (!controller.signal.aborted) {
+          setConfirmationError(undefined);
+          setConfirmed({...result, key});
+        }
+      }).catch(error => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+          setReceipts(new Map([[key, {key, error: error.message, denied: true}]]));
+        } else setConfirmationError({key, error: '未收到展示回执。'});
       });
-    });
-    return () => { cancelAnimationFrame(frame); controller.abort(); };
-  }, [path, payload, key, permit, confirmRetry, recheck]);
+      scheduled.resolve(receipt);
+    };
+    if (answering) confirmInput.current = confirm;
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(confirm); });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (!sent) scheduled.resolve();
+      controller.abort();
+      confirmInput.current = undefined;
+    };
+  }, [path, payload, key, permit, confirmRetry, recheck, answering]);
 
   const unconfirmed = confirmationError?.key === key ? confirmationError.error : undefined;
   return {
+    witnessInput: (itemId: string) => { if (items.includes(itemId)) confirmInput.current?.(); },
+    settleDisplays: () => Promise.all(pending.current),
     questionPermit: permit && binding?.kind !== 'solution' && revision
       ? {paper: {id: paperId, rev: revision}, permit, items, ...(ref && {attempt: ref})} : null,
     allowed: !needed || Boolean(permit),

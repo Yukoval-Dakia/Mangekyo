@@ -1,12 +1,14 @@
 import { isRevisionCommand, propose_revision } from '../core/propose-revision.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import {
   decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS,
   pendingGardeningProposal, requireMergeConfirmation,
 } from '../core/decisions.ts';
 import {
-  derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed, isFactUnavailable,
+  derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed,
+  isFactUnavailable, isFactWitnessMismatch,
   listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
-  publishCognitionCheckpoint, reclassifyRetrievalTiers, stableId,
+  publishCognitionCheckpoint, readUtilizationSummary, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -33,7 +35,6 @@ import { openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
 import { compact } from '@mangekyo/module-content/views/parse';
 import { conceptScopes } from '../core/intake-concepts.ts';
-import { listMemoryHolds } from '../core/memory-holds.ts';
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 import { listGardeningContent, listGardeningDependencies } from '@mangekyo/module-companion/views/gardening-inputs';
@@ -778,6 +779,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
           await reader.reopen({ ...ref, mode: 'pinned', type: captureSourceType });
           return true;
         } catch (error) {
+          if (isFactWitnessMismatch(error)) throw new ExternalSourceUncheckedError();
           if (isExternalSourceUnconfirmed(error) || !isFactUnavailable(error)) throw error;
           return false;
         }
@@ -950,7 +952,8 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
         recordedAt: r.recordedAt!, undone: r.undone, canUndo: !r.undone && rec(r.result.undo).kind !== 'retired_crystal',
       }));
       const weeklyCount = recent.filter(i => !i.undone).length;
-      return { hotCount, warmCount, coldCount, weeklyCount, pendingConflicts: plan.yellow.length, recent };
+      const utilization = await readUtilizationSummary(tx, [...await listMemoryHolds(tx)]);
+      return { hotCount, warmCount, coldCount, weeklyCount, pendingConflicts: plan.yellow.length, recent, utilization };
     },
   });
 }

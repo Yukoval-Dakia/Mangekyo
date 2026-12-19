@@ -12,7 +12,8 @@ import {
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  commandId, isFactUnavailable, isJson, isRecord, mapKernelError, patchEffectResult, readEffectReceipt, readFactsWithRevs,
+  commandId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, mapKernelError, patchEffectResult,
+  readEffectReceipt, readFactsWithRevs,
   readProposalById, readRecordedCommand, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
@@ -221,7 +222,7 @@ const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
 function translateProposalError(error: unknown): never {
   if (error instanceof RequestError) throw error;
   if (error instanceof KnowledgeMergeConflict) throw requestError(409, error.message, 'proposal_conflict');
-  if (isFactUnavailable(error) || error instanceof AssetBasisError)
+  if (isFactUnavailable(error) || isFactWitnessMismatch(error) || error instanceof AssetBasisError)
     throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
   throw mapKernelError(error, {
     proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
