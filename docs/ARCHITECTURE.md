@@ -611,11 +611,19 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（15 项语义棘轮与单文件上限保持 Shrink-Only 单调只降不升、严格硬阻断；按 [ADR-0040](adr/0040-advisory-package-line-budgets.md)，包级总行数 `lineBudgets` 在 `lineBudgetsMode: "advisory"` 下处于软观测模式，仅输出提醒、`--release` 不再自动收紧）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调、新增或删除数值叶必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）：
+所有目录的行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**。
+18 项语义棘轮与单文件上限保持 Shrink-Only 单调只降不升，严格硬阻断。
+按 [ADR-0040](adr/0040-advisory-package-line-budgets.md)，包级总行数 `lineBudgets`
+在 `lineBudgetsMode: "advisory"` 下仅作提醒，`--release` 不再自动收紧。
+文档只规定架构硬顶与收口目标，§6.1.1 债务账本另记快照日期、目标与期限。
+任何 PR 不得夹带 `recalibrate baselines` 手改基线。上调、新增或删除数值叶时，
+本次新增或修改的 `docs/adr/*.md` 正文须显式提及相应桶或子键，由 `pnpm check:baseline-direction`
+校验，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)。
 
 - **单文件硬顶（硬阻断）与包级软观测（`advisory`）**：
   - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 1,380 行（`lineBudgets.singleFileMax`，硬阻断，见 [ADR-0043](adr/0043-tighten-single-file-caps.md)，由 `scripts/check-structure.mjs` 的 `checkStructure` 在收集行数后逐文件判定）；包级总行数 `lineBudgets.{kernel,modules,executors}` 在 `lineBudgetsMode: "advisory"` 下仅作软观测。行号易漂移，以符号为准。
-  - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 软观测参考（消除拆子包绕过漏洞；硬阻断以单文件上限 `singleFileMax`、宿主内部分层与 15 项语义棘轮为准）。
+  - `runtime/*` 全部子包合并总计受 `lineBudgets.runtimeTotal` 软观测，防止通过拆包绕过。
+    单文件上限 `singleFileMax`、宿主内部分层与 18 项语义棘轮保持硬阻断。
   - `packages/contracts/`（零外部依赖）与 `packages/presentation-runtime/`（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）：包级基线 `lineBudgets.{packagesContracts,packagesPresentationRuntime}` 处于软观测模式，单文件受 `singleFileMax` 硬阻断约束。
   - `surfaces/shared/` 与 `surfaces/web/`（含 TS/JS 与 CSS）：`surfaces/web/` **单文件**硬顶 ≤ 1,100 行（`lineBudgets.surfacesWebFileMax`，硬阻断，见 [ADR-0043](adr/0043-tighten-single-file-caps.md)）；包级基线 `lineBudgets.{surfacesShared,surfacesWeb}` 处于软观测模式。
   - `pnpm check:test-budget` 按 [ADR-0045](adr/0045-lean-high-signal-test-ceiling.md) 统计 TS/JS 与 Python 非空测试占比。
@@ -624,7 +632,8 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
     `check:structure` 独立阻断新增或修改的测试代码行超过 120 字符，以及 `test/fixtures/` 下 H 类文件缺少两个静态测试调用方。存量例外见 ADR-0045。
 - **`lineTargets` 已删键**：`scripts/ratchet-baselines.json` 不包含无依据的绝对规模「长期目标」键，不参与 `check:structure`、`ratchet:down` 或 CI；文档、PR 说明与验收**不得**再把旧目标数字当成承诺或门禁。当前唯一硬阻断行数门禁是单文件上限（`singleFileMax` / `surfacesWebFileMax`），包级 `lineBudgets` 按 [ADR-0040](adr/0040-advisory-package-line-budgets.md) 处于 `advisory` 软观测。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序参考。
-- **15 项语义防作弊棘轮（`scripts/ratchet-baselines.json` 的 `semanticRatchets` 共 15 个子键，当前基线全为 `0`；数值以基线文件为唯一权威；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 与 `htmlSinkWrites` 已清零（第 14、15 项））**：
+- **18 项语义防作弊棘轮**对应 `scripts/ratchet-baselines.json` 的 `semanticRatchets` 下 18 个子键。
+  第 16–18 项是 [ADR-0051 §1.3](adr/0051-unified-compute-storage-platform.md) 的 Kagami（镜心）门禁。
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -640,15 +649,29 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
   13. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物。聚合目标：**v0.18.0 前 ≤100**（`check:structure` 输出的 `rootFiles=` 之和，`MAN-174` P4，已提前达成 0），**发布后愿景 0**（`MAN-176`）；即时强制仍是逐模块 Shrink-Only，**禁止**写成「目标 6」，也不得把发布后愿景 `0` 当成 v0.18.0 门禁。
   14. `dangerousHtml`：全层生产 TS/TSX 中的 `dangerouslySetInnerHTML` JSX 属性、对象属性与属性读取；原始 HTML 注入必须改走 `MathText`（KaTeX）或 `ArtifactView` 单一真相路径，公式与教材块不得自行拼接 KaTeX HTML（`MAN-174` P3）。
   15. `htmlSinkWrites`：全层生产源码文本级的原始 HTML sink 写入，匹配 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write`、`createContextualFragment`，用于兜住 AST 看不到的字符串脚本；v0.19.0 前已清空至**零白名单**（全仓生产源码零豁免，含原 `micro-canvas-kit.ts` 与 `runtime/host/core/http-kit.ts`，`MAN-237` / `MAN-260`，见 [ADR-0037](adr/0037-dangerous-html-ratchet.md)）。
+  16. `kagamiSingleSchemaOwnership` 禁止在内核指定的权威入口外建表、临时表或物化视图，覆盖 `SELECT INTO`。
+  17. `noAdHocDataCaches` 禁止宿主与执行器私建模块级可变缓存，禁止宿主绕过平台写本地文件。
+  18. `noBypassKagamiFullScan` 统计宿主读取整份学习流快照、无界读取活事实及透传这些入口的行为，只准递减。
 
-**独立零容忍测试层门禁（不属于上述 15 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
+**独立零容忍测试层门禁**不计入上述 18 项 Shrink-Only 棘轮，也没有基线。
+`testLayerInversions` 审计测试和 fixture 的静态与字面量动态导入。
+允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），
+禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`。
+目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件属于测试脚手架白名单。
+违规直接失败，须通过测试归位或拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。
+`scripts/acceptance/**` 的 v0.15 journey/red-team 套件属于可选 nightly 车道，不进入普通 PR 门禁。
+`schema-migrations.pg.test.ts` 守卫内核迁移 v1→latest schema 等价与版本连续。
 
-#### 6.1.1 债务账本（当前无未清零项）
+#### 6.1.1 债务账本
 
-以下账本当前无未清零项：`hostDeepInternalImports` 基线已由 `094d3ec3`（PR #577）随实测收紧为 `modules` 0 / `executors` 0 / `kernel` 0（`614f93e5` 已把 `kernel` 4 条收口至 `@mangekyo/kernel/host-api`）；`runtimeHostLayerViolations` 已由 #523/#527 清零（见 6.1 第 8 项），`moduleRootFiles` 已零债务（六模块基线/实测均 `0`，见 6.1 第 13 项）。基线数值以 `scripts/ratchet-baselines.json` 为唯一权威；目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
+目前仅第 18 项 `noBypassKagamiFullScan` 尚未清零。
+`runtimeHostLayerViolations` 已由 #523/#527 清零，`moduleRootFiles` 六模块基线与实测均为零。
+基线数值以 `scripts/ratchet-baselines.json` 为唯一权威，目标与期限以实测值和 `MAN-*` 工单为准。
+任何缩减都必须附 `pnpm check:structure` 前后子计数。
 
-| 棘轮 | 棘轮基线 / 实测（2026-12-11） | 目标 | 期限 / 票 |
+| 棘轮 | 棘轮基线 / 实测（2026-12-19） | 目标 | 期限 / 票 |
 | :--- | :--- | :--- | :--- |
+| `noBypassKagamiFullScan` | 基线 87，实测 87 | 每次拆除旧路径同步下调，最终清零 | ADR-0051 P6，MAN-677 |
 | `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 0；实测 `0/0/0` | 维持 `0/0/0`（Shrink-Only，新增即失败） | 基线已由 `094d3ec3`（PR #577）收紧；`kernel` 4 条由 `614f93e5` 收口至 `@mangekyo/kernel/host-api`（原 `runtime/host/core/context.ts:20,21`、`runtime/host/core/routes.ts:6,7`）；`MAN-175`、`MAN-210`、`MAN-192` |
 
 **`moduleRootFiles` 愿景跟踪（不在本账本）**：六模块基线与实测均为 `0`（`pnpm check:structure` 输出 `rootFiles=0`），债务账已清，不再列为「未清零」；仅保留发布后愿景 `0` 的长期口径（`MAN-174`、`MAN-176`），任何新增根级生产文件都按第 13 项的 Shrink-Only 断言直接失败。

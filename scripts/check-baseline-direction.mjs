@@ -106,6 +106,16 @@ function evaluateEntries(entries, adrDocuments) {
   return { covered, uncovered };
 }
 
+// ADR-0051 fixes the initial ceiling. Once present it cannot be removed and reintroduced at 87.
+export function kagamiCeilingViolations(head, base) {
+  const previous = base?.semanticRatchets?.noBypassKagamiFullScan;
+  const next = head?.semanticRatchets?.noBypassKagamiFullScan;
+  if (previous === undefined && next === undefined) return [];
+  const limit = Math.min(87, previous ?? 87);
+  if (Number.isSafeInteger(next) && next >= 0 && next <= limit) return [];
+  return [`semanticRatchets.noBypassKagamiFullScan must be an integer in [0, ${limit}] (ADR-0051), got ${next}`];
+}
+
 export function evaluateBaselineDirection({ base, head, adrDocuments = [], release = false, postMerge = false }) {
   const baseLeaves = flattenLeaves(base ?? {});
   const headLeaves = flattenLeaves(head ?? {});
@@ -133,8 +143,10 @@ export function evaluateBaselineDirection({ base, head, adrDocuments = [], relea
   const releaseOnlyLowered = exemptPureLowering && [diff.raised, diff.added, diff.removed, otherChanges]
     .every(entries => entries.length === 0);
   const exemptLowered = releaseOnlyLowered ? lowered.uncovered.length : 0;
+  const violations = kagamiCeilingViolations(head, base);
   return {
-    ok: uncoveredCount === exemptLowered,
+    ok: !violations.length && uncoveredCount === exemptLowered,
+    violations,
     ...diff,
     covered: raised.covered,
     uncovered: raised.uncovered,
