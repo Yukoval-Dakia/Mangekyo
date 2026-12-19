@@ -1,5 +1,6 @@
 import {
-  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readSlotDerivations, snapshotFactReaders,
+  derivationId, factId, listLiveFactRows, listSlotStates, parseManifest, readAvailable, readLearnerClock,
+  readSlotDerivations, snapshotFactReaders,
   revalidateManifest, type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
@@ -8,6 +9,7 @@ import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
 import {
   workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType,
+  workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
@@ -143,11 +145,13 @@ async function attemptGrades(
   // Archived attempts can carry the original stage and help level that pre-submit history reads from stored feedback.
   const rawFeedback = new Map(arr(rec(fact.value).feedback).map(rec).map(row => [String(row.questionId), row]));
   const stages = new Map([...rawFeedback].map(([questionId, row]) => [questionId, canonicalErrorStage(row.errorStage)]));
+  const judgments = new Map<string, 'correct' | 'partial' | 'incorrect'>();
   const wrong = feedback.flatMap(f => {
     const grade = assessed?.assessments.find(a => a.questionId === f.questionId);
     const appeal = appeals?.get(f.questionId);
     const projected = formalItemOutcome(paper, f.questionId, formal);
-    const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ?? f.result;
+    const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ?? (paper.assessmentRelease ? undefined : f.result);
+    if (result === 'correct' || result === 'incorrect' || result === 'partial') judgments.set(f.questionId, result);
     if (result !== 'incorrect' && result !== 'partial') return [];
     const errorStage = grade ? canonicalErrorStage('errorStage' in grade && grade.errorStage)
       : projected ? projected.errorStage : f.errorStage ?? stages.get(f.questionId);
@@ -161,10 +165,10 @@ async function attemptGrades(
       cause: assessmentCause({ stage: errorStage, tag, reason: rawFeedback.get(f.questionId)?.mistakeReason }),
     }];
   });
-  return { wrong, sources, grades, ...(staleFormal ? { staleFormal } : {}), paper };
+  return { wrong, judgments, sources, grades, ...(staleFormal ? { staleFormal } : {}), paper };
 }
 
-function gradedMistakeReader(
+export function gradedMistakeReader(
   tx: ReadTransaction, maySend: Recipient, trackGrade: boolean, use: Use = purpose, allowStaleFormalFacts = false,
 ) {
   async function prepare(fact: FactSnapshot) {
@@ -212,9 +216,11 @@ export function attemptGrantReader(tx: ReadTransaction) {
 async function observe(
   tx: ReadTransaction, fact: FactSnapshot, open: Open, maySend: Recipient, replaced: ReadonlySet<string>,
   readMistakes: ReturnType<typeof gradedMistakeReader>, grants: ReturnType<typeof attemptGrantReader>, use: Use, held: ReadonlySet<string>,
+  graded?: { itemId: string; conceptId: FactId },
 ): Promise<Observation | undefined> {
-  const row = trySync(() => contribution(fact.value));
-  if (!row || contributionId(row) !== fact.ref.id) return;
+  const row = graded ? { ...graded, source: { ...fact.ref, accessEpoch: fact.accessEpoch }, origin: workbookAttemptType }
+    : trySync(() => contribution(fact.value));
+  if (!row || (!graded && contributionId(row) !== fact.ref.id)) return;
   const { source: ref, itemId, conceptId, origin } = row;
   if (replaced.has(ref.id)) return;
   const source = await open(ref.id);
@@ -328,6 +334,7 @@ function storedCompetitionOutput(value: unknown): ModelCompetitionOutputV1 | und
 
 async function competition(
   tx: ReadTransaction, slot: Awaited<ReturnType<typeof readSlotDerivations>>[number], open: Open, use: Use,
+  maySend: Recipient,
 ): Promise<Competition | undefined> {
   const output = storedCompetitionOutput(slot.value);
   if (!output || output.state !== 'observed') return;
@@ -335,6 +342,7 @@ async function competition(
   if (!await manifestValidFor(tx, manifest, use, true)) return;
   const sources: FactSnapshot[] = [];
   for (const input of manifest.inputs) {
+    if (input.kind === 'slot' && await workspaceAssessmentBasis(tx, input, maySend, use)) continue;
     if (input.kind !== 'fact') return;
     const source = await open(input.id);
     if (!source || source.ref.rev !== input.rev || source.accessEpoch !== input.accessEpoch) return;
@@ -478,6 +486,39 @@ export async function readMisconceptions(
       observations.push(item);
     } else if (!key && !held.has(row.id) && grantsPurpose(row.purpose, use)) unsupported.push({ id: row.id, rev: row.currentRev });
   }
+  // Pending items never create pointers. A later grade locates the submission, never authorizes it.
+  const slotsForGrades = await listSlotStates(tx, { slotTypes: [workbookRubricAssessmentType, workbookFormalAssessmentType] });
+  const indexed = new Set(aliases.values());
+  const attempts = new Set(slotsForGrades.flatMap(slot => {
+    if (options.before !== undefined && BigInt(slot.changedTick) >= options.before) return [];
+    const scope = rec(slot.scopeKeys);
+    const id = str(scope.attemptId ?? rec(scope.submissionRef).id);
+    return id && (slot.currentId || slot.lastId) ? [id] : [];
+  }));
+  for (const id of attempts) {
+    const fact = await open(id);
+    if (fact?.type !== workbookAttemptType) continue;
+    const attempt = trySync(() => workbookAttempt(fact.value));
+    if (!attempt) continue;
+    for (const q of attempt.paper.questions) {
+      if (!attempt.paper.assessmentRelease &&
+          !attempt.feedback.some(f => f.questionId === q.id && f.result === 'pending')) continue;
+      for (const conceptId of q.conceptIds ?? []) {
+        if (concepts?.length && !concepts.includes(conceptId)) continue;
+        if (indexed.has(JSON.stringify([id, q.id, conceptId]))) continue;
+        const item = await observe(tx, fact, open, maySend, replaced, readMistakes, grants, use, held,
+          { itemId: q.id, conceptId });
+        if (!item || (options.check && !(await Promise.all(item.sources.map(options.check))).every(Boolean))) continue;
+        const key = misconceptionPatternId(conceptId, item.pattern ?? 'unclassified');
+        const target = resolvePattern(key);
+        if (held.has(key) || (rawPatterns.has(key) && !target)) continue;
+        if (target && target.pattern.conceptId !== conceptId) continue;
+        item.patternId = target?.row.id ?? key;
+        if (target) item.pattern = target.pattern.patternKey;
+        observations.push(item);
+      }
+    }
+  }
   observations.reverse();
   const signals = new Map<string, Competition>();
   const slotKeys = [...new Set(observations.map(o => o.conceptId))];
@@ -489,7 +530,7 @@ export async function readMisconceptions(
   for (const key of slotKeys) {
     const slot = byConcept.get(key);
     if (!slot) continue;
-    const signal = await competition(tx, slot, open, use);
+    const signal = await competition(tx, slot, open, use, maySend);
     if (signal) signals.set(slot.slotKey, signal);
   }
   const isHeldGroup = (m: OpenedMisconception) =>

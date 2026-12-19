@@ -143,7 +143,8 @@ export function stateStatus(
   if (matching.length !== 1) return initial;
   const model = matching[0]!;
   if (competition.output.reason === 'relapsed_under_load') return 'relapsed';
-  if (competition.output.relapse_state === 'inhibited_under_load') return 'resolved';
+  if (model.sprt_state === 'unsupported' &&
+      competition.output.low_load_passes + competition.output.high_load_passes > 0) return 'resolved';
   if (competition.output.relapse_state === 'suppressed_low_load') return 'suppressed_low_load';
   return model.sprt_state === 'dominant' ? 'active' : initial;
 }

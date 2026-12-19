@@ -72,7 +72,8 @@ export function contributions(fact: FactSnapshot, attempt?: FactSnapshot): Contr
     const item = str(q.id);
     if (correction && item !== d.itemId) return [];
     const result = arr(raw.feedback).map(rec).find(f => f.questionId === item)?.result;
-    if (!correction && !['incorrect', 'partial', 'pending'].includes(str(result)) && !rec(raw.paper).assessmentRelease) return [];
+    if (result === 'pending' || (!correction &&
+        (rec(raw.paper).assessmentRelease || result !== 'incorrect' && result !== 'partial'))) return [];
     return entries(arr(q.conceptIds), item);
   });
 }
@@ -98,7 +99,7 @@ export function misconceptionStatus(
   const model = view.competingModels.find(m => m.model_id === competitionSignature(key));
   if (!model) return initial;
   if (view.loadStatus === 'relapsed_under_load') return 'relapsed';
-  if (view.loadStatus === 'inhibited_under_load') return 'resolved';
+  if (model.sprt_state === 'unsupported' && view.lowLoadPasses + view.highLoadPasses > 0) return 'resolved';
   if (view.loadStatus === 'suppressed_low_load') return 'suppressed_low_load';
   return model.sprt_state === 'dominant' ? 'active' : initial;
 }

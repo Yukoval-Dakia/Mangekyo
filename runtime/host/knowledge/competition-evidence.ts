@@ -32,7 +32,7 @@ export async function unspoiledVariantNeighbors(
   access: { readonly purpose: string; readonly maySend?: (fact: FactSnapshot) => boolean },
 ): Promise<ReadonlyMap<string, readonly string[]>> {
   const rows = await listLiveFactRows(tx, {
-    types: [knowledgeEdgeType], purpose: 'storage', jsonField: ['kind', 'variant_of'], limit: 200,
+    types: [knowledgeEdgeType], purpose: 'storage', jsonField: ['kind', 'variant_of'],
   });
   const unspoiled = new Map<string, Set<string>>();
   const spoiled = new Set<string>();
@@ -102,8 +102,9 @@ export function expandChallengeTimes(
 
 export function competitionPassReader(tx: ReadTransaction) {
   const mounted = openMountedWorkbookItems(tx, storageRead(tx));
-  return async (ref: FactRef, attempt: WorkbookAttempt, itemId: string) => {
-    if (!attempt.paperRev || !attempt.feedback.some(f => f.questionId === itemId && f.result === 'correct')) return false;
+  return async (ref: FactRef, attempt: WorkbookAttempt, itemId: string, assessed = false) => {
+    if (!attempt.paperRev ||
+        (!assessed && !attempt.feedback.some(f => f.questionId === itemId && f.result === 'correct'))) return false;
     const birth = await readActivitySubmissionBirth(tx, ref, workbookAttemptType);
     if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return false;
     const paper = { id: factId(attempt.paperId), rev: attempt.paperRev };

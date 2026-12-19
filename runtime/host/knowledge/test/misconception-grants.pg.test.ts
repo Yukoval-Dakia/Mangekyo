@@ -6,7 +6,9 @@ import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revisio
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
-import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
@@ -15,7 +17,7 @@ import { openStudioRetrieval } from '../studio-retrieval.ts';
 import { diagnosisCrystals, readMisconceptions, reviewMisconceptions } from '../misconceptions.ts';
 import { readElasticSediments } from '../textbook-sediments.ts';
 import { buildPreSubmitPitfallRule } from '../workbook-pre-submit.ts';
-import { createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
+import { createModelCompetitionScheduler, createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
 
 const id = (key: string) => factId(stableId('MAN-627', key));
 const research = 'background-research';
@@ -166,7 +168,7 @@ studioPgTest('MAN-627 整卷追问不写指针，明确题位只补对话上下�
   expect(refs.filter(e => e.kind === 'rebuttal')).toHaveLength(1);
 });
 
-studioPgTest('MAN-627 待批题收到新判分后沿用原题位指针', async db => {
+studioPgTest('MAN-627 MAN-673 待批题不写错因，终评后凭原题位和评分依据读取', async db => {
   const { host, run, workbook, pointers, read, concepts } = await fixture(db);
   const rubric = '列出推导过程';
   const paper = await workbook.save({
@@ -185,7 +187,8 @@ studioPgTest('MAN-627 待批题收到新判分后沿用原题位指针', async d
   });
   const attemptId = factId(result.attempts[0]!.id);
   const original = await pointers();
-  expect(original).toHaveLength(17);
+  expect(original).toHaveLength(16);
+  expect(original.some(row => contribution(row.data).source.id === attemptId)).toBe(false);
   await workbook.setTeaching(paper.id, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
   expect(await read()).toEqual([]);
   const derivationId = await seedRubricAssessment(db, {
@@ -213,6 +216,52 @@ studioPgTest('MAN-627 待批题收到新判分后沿用原题位指针', async d
   expect(await read()).toEqual([]);
   expect((await read(research)).flatMap(m => m.value.sourceRefs)).toMatchObject([{ id: attemptId, itemId: 'q1', rev: 4 }]);
   expect(await pointers()).toEqual(original);
+});
+
+studioPgTest('MAN-673 两次终评部分得分形成竞争，独立新题消解，暂缓或撤权即时失效', async db => {
+  const { host, run, workbook, concepts } = await fixture(db);
+  const conceptIds = [concepts[1]!];
+  const scheduler = createModelCompetitionScheduler(db);
+  const current = () => host.snapshot(async tx => {
+    const result = await readMisconceptions(tx, () => true, conceptIds, { includeResolved: true });
+    return result.items[0]?.value;
+  });
+  const submit = async (prompt: string, partial: boolean) => {
+    const rubric = '列出推导过程';
+    const question = partial ? { kind: 'rubric', rubric } : { kind: 'exact', answers: ['x=1'], selfCheck: false };
+    const paper = await workbook.save({
+      requestId: 'paper-' + prompt, title: prompt, questions: [{ ...question, prompt, conceptIds }],
+    });
+    const paperId = factId(paper.id);
+    await displayPaperItems(workbook, paperId, 1, ['q1']);
+    const submission = await workbook.submit(paperId, {
+      requestId: 'submit-' + prompt, paperRev: 1, answers: { q1: 'x=1' }, assessmentConsent: [],
+    });
+    const attemptId = factId(submission.attempts[0]!.id);
+    await workbook.setTeaching(paperId, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
+    if (partial) await seedRubricAssessment(db, {
+      paperId, attemptId, questionId: 'q1', verdict: 'partial', rubric, evidence: ['x=1'], errorStage: 'execution',
+      paperRev: 2, attemptRev: 2, accessEpoch: '1', mode: 'following',
+    });
+    return { paperId, attemptId };
+  };
+  await submit('loss-1', true);
+  await submit('loss-2', true);
+  await scheduler.runNow({ conceptIds });
+  expect((await current())?.competition?.competing_models).toMatchObject([{ evidence_count: 2 }]);
+  await submit('pass-1', false);
+  await submit('pass-2', false);
+  const { paperId, attemptId } = await submit('pass-3', false);
+  await scheduler.runNow({ conceptIds });
+  expect((await current())?.status).toBe('resolved');
+  for (const held of [true, false]) {
+    await run({ type: 'companion.setMemoryHold', requestId: attemptId + held,
+      purpose: 'storage', input: { target: attemptId, held } });
+    expect((await current())?.status).toBe(held ? 'active' : 'resolved');
+  }
+  await workbook.setTeaching(paperId, attemptId, { paperRev: 2, attemptRev: 2, enabled: false });
+  expect((await current())?.status).toBe('active');
+  scheduler.stop();
 });
 
 studioPgTest('MAN-627 教材沉淀和诊断只引用获准的作答', async db => {

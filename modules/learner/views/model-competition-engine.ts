@@ -11,6 +11,7 @@ export type ModelCompetitionAttemptSample = {
   readonly timed?: boolean; readonly isExam?: boolean; readonly mixedConcepts?: boolean;
   readonly questionCount?: number; readonly durationMs?: number; readonly errorStage?: string;
   readonly distractorMatchesModel?: boolean;
+  readonly questionKey?: string;
 };
 
 export type ModelCompetitionView = {
@@ -53,6 +54,8 @@ export function projectModelCompetitionView(output: ModelCompetitionOutputV1): M
 export type ModelCompetitionAttemptRef = {
   readonly id: FactId; readonly rev?: Revision; readonly itemIds?: readonly string[];
   readonly independentByItem?: Readonly<Record<string, boolean>>;
+  readonly questionKeys?: Readonly<Record<string, string>>;
+  readonly judgments?: Readonly<Record<string, ModelCompetitionAttemptSample['verdict']>>;
   readonly signatureByItem?: Readonly<Record<string, { readonly signature: string; readonly label?: string }>>;
   readonly loadTierByItem?: Readonly<Record<string, LoadTier>>;
   readonly zoneByItem?: Readonly<Record<string, EvidenceZone>>;
