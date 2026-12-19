@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from cognition_primitives import (
     EKF_DEFAULTS, EKF_PATH, _canonical_prior_hash, load_ekf_parameters, load_shipped_prior_bundle,
 )
-from cognition_v6 import derive
+from cognition_v6 import EKF_LEARN_FAIL, derive
 
 
 def trajectory(k, n, **extra):
@@ -28,6 +28,17 @@ def trajectory(k, n, **extra):
 
 
 class SteadyReplay(unittest.TestCase):
+    def test_shadow_replay_miss_has_no_learning_drift(self):
+        self.assertEqual(EKF_LEARN_FAIL, 0.0)
+        belief = next(trajectory(1, 1, outcome="incorrect", criteria=[]))[0]
+        self.assertLess(belief["control_state"]["mu_dot"], 0)
+
+    def test_guessed_pass_cannot_raise_mean(self):
+        for extra in ({"confidence": 0}, {"confidence": 0.35}, {"claim_ids": ["rebuttal:lucky_guess:r"]}):
+            for beliefs in trajectory(1, 12, **extra):
+                self.assertEqual(beliefs[0]["control_state"]["mu_dot"], 0)
+        self.assertGreater(next(trajectory(1, 1, confidence=0.36))[0]["control_state"]["mu_dot"], 0)
+
     def test_equal_responsibilities_conserve_first_item_precision(self):
         tau = load_shipped_prior_bundle()["kli_profiles"]["procedural_fluency"]["tau"]
 

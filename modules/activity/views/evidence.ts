@@ -23,7 +23,7 @@ export type ActivityEvidenceObservation = {
   submission: { id: FactId; rev: Revision }; itemId?: string; occurredAt: string;
   concepts: readonly string[]; novelty: EvidenceEventV1['item_novelty'];
   helpLevel: EvidenceEventV1['help_level'] | 'unknown'; result: EvidenceEventV1['outcome'] | 'partial';
-  errorStage?: EvidenceEventV1['error_stage']; score?: number; duration?: number;
+  errorStage?: EvidenceEventV1['error_stage']; score?: number; duration?: number; confidence?: number;
   criteria?: readonly CriterionObservationV2[]; itemModel?: EvidenceEventV2['item_model'];
   kliProfile?: ConceptGraphNodeV2['kli_profile'];
 };
@@ -31,6 +31,7 @@ export type ActivityEvidenceNoveltyInput = Omit<ActivityEvidenceObservation, 'no
   readonly itemId: string;
   readonly paperId: string;
   readonly sourceQuestionId?: string;
+  readonly uncertainNovelty?: boolean;
   /** Local identity of the already authorized frozen prompt. Never projected. */
   readonly promptKey?: string;
 };
@@ -166,6 +167,7 @@ export function activityEvidenceSlice(
       attribution_status: criteria?.length ? 'criterion' : eventAttributionStatus({ concept_ids: row.concepts }),
       ...((row.result === 'incorrect' || row.result === 'partial') && row.errorStage !== undefined && { error_stage: row.errorStage }),
       ...(row.score !== undefined && { score_norm: row.score }),
+      ...(row.confidence !== undefined && { confidence: row.confidence }),
       ...(row.duration !== undefined && { effective_duration_ms: row.duration }),
       ...(criteria?.length && { criteria }),
       ...(itemModel && { item_model: itemModel }),
@@ -202,12 +204,12 @@ export function classifyEvidenceNovelty(rawItems: readonly ActivityEvidenceNovel
     // output for display, never the learner's history.
     const updates = [];
     for (const item of batch) {
-      const { sourceQuestionId, paperId, promptKey, ...row } = item;
+      const { sourceQuestionId, paperId, promptKey, uncertainNovelty, ...row } = item;
       const key = sourceQuestionId ? 'src:' + sourceQuestionId : 'paper:' + paperId + '#' + row.itemId;
       const concepts = [...new Set(row.concepts)].sort();
       const combination = JSON.stringify(concepts);
       const witnessed = Number.isFinite(time) && datedSubmission.get(row.submission.id) === time;
-      const repeat = seenQuestions.has(key) || (promptKey && seenStems.has(promptKey));
+      const repeat = uncertainNovelty || seenQuestions.has(key) || (promptKey && seenStems.has(promptKey));
       const familiar = concepts.some(c => seenConcepts.has(c));
       // A new paper or question id alone does not establish transfer. A new
       // combination must be anchored by the authorized target graph and a

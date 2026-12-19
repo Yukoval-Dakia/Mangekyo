@@ -3,7 +3,7 @@ import {
   learnerId, type BusWitness, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { projectGraphConceptMastery } from '@mangekyo/module-learner/views/graph-mastery';
-import { conceptForecastSignals, type ConceptEvidenceRow } from './views/concept-evidence.ts';
+import { conceptForecastSignals, visibleConceptEvidence, type ConceptEvidenceRow } from './views/concept-evidence.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { defaultRetentionMethod, type CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import { buildGraphMasteryBatch, projectGraphMastery } from './views/graph-mastery-evidence.ts';
@@ -12,21 +12,26 @@ const id = (text: string) => text as FactId;
 const rev = 1 as BusWitness['rev'];
 const learner = learnerId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
 
-function batchInput(rows: readonly ConceptEvidenceRow[], missing?: string) {
+function batchInput(rows: readonly ConceptEvidenceRow[], missing?: string, guess?: string) {
   const isUnavailable = (error: unknown) => error instanceof Error && error.name === 'FactReadDeniedError';
   const counts = { fact: 0 };
   const read = {
     async fact(value: FactId, _options: unknown) {
       counts.fact++;
       if (value === missing) throw Object.assign(new Error('denied'), { name: 'FactReadDeniedError' });
+      const base = { ref: { learner, id: value, rev }, accessEpoch: '1' as Tick, purpose: [] };
+      if (guess && value === 'guess') return {
+        ...base, type: 'learner.cognitiveRebuttal',
+        value: { kind: 'lucky_guess', conceptId: guess, declaredAt: rows.at(-1)!.occurredAt },
+      };
       const type = rows.find(r => r.submission.id === value)?.submission.type ?? 'content.asset';
-      return { ref: { learner, id: value, rev }, type, accessEpoch: '1' as Tick, value: {}, purpose: [] };
+      return { ...base, type, value: {} };
     },
   };
   return {
     counts,
     input: {
-      tx: { learner, query: async () => ({ rows: [] }) },
+      tx: { learner, query: async <Row>() => ({ rows: (guess ? [{ id: id('guess') }] : []) as Row[] }) },
       links: [], read, isUnavailable,
       evidence: { attempts: rows, incompleteConceptIds: new Set<FactId>() },
     },
@@ -58,11 +63,26 @@ describe('buildGraphMasteryBatch', () => {
     expect(JSON.stringify(slice)).not.toContain('stem-0');
   });
 
+  it('limits a hidden predecessor to its own concept and never sends its identity', async () => {
+    const [prior, retry, other] = series([id('a')], 3);
+    const rows = [prior!, { ...retry!, promptKey: prior!.promptKey! }, { ...other!, conceptId: id('b') }];
+    const held = new Set([prior!.submission.id]);
+    for (const selected of [undefined, rows.slice(1)]) {
+      const visible = visibleConceptEvidence(rows, held, undefined, selected);
+      const batch = await buildGraphMasteryBatch(batchInput(visible).input, scope(at(2)), ['a', 'b']);
+      expect(batch.slice.events.map(e => e.item_novelty)).toEqual(['same', 'isomorphic']);
+      for (const key of [prior!.submission.id, prior!.questionId, prior!.promptKey!]) {
+        expect(JSON.stringify(batch)).not.toContain(key);
+      }
+    }
+  });
+
   it('passes spaced recall through the Python worker and the real graph classifier', async () => {
     const python = createPythonDeriverHost();
-    const project = async (attempts: ConceptEvidenceRow[]) => {
+    const project = async (attempts: ConceptEvidenceRow[], guess?: string) => {
       const concepts = [...new Set(attempts.map(a => a.conceptId))];
-      const request = { ...batchInput(attempts).input, scope: scope(attempts.at(-1)!.occurredAt), concepts };
+      const { input } = batchInput(attempts, undefined, guess);
+      const request = { ...input, scope: scope(attempts.at(-1)!.occurredAt), concepts };
       const { mastery } = await projectGraphMastery(request, {
         methodVersion: defaultRetentionMethod, reopen: async refs => refs,
         evaluate: async slice => {
@@ -89,10 +109,28 @@ describe('buildGraphMasteryBatch', () => {
       const rows = series(single, 12);
       expect((await project(rows.slice(0, 1)))[0]?.status).toBe('fragile');
       expect((await project(rows.map(r => ({ ...r, occurredAt: at(0) }))))[0]?.status).toBe('fragile');
+      const burst = rows.slice(0, 5).map((row, i) => i === 0 ? row : {
+        ...row, occurredAt: new Date(Date.parse(at(1)) + i * 600_000).toISOString(),
+      });
+      expect((await project(burst))[0]?.status).toBe('fragile');
+      for (const repeat of [{ questionId: id('q0') }, { promptKey: 'stem-0' }]) {
+        expect((await project(rows.map(r => ({ ...r, ...repeat }))))[0]?.status).toBe('fragile');
+      }
+      for (const confidence of [0, 0.35]) {
+        const guessed = [...rows.slice(0, -1), { ...rows.at(-1)!, confidence }];
+        const batch = await buildGraphMasteryBatch(batchInput(guessed).input, scope(at(11)), single);
+        expect(batch.slice.events.at(-1)?.confidence).toBe(confidence);
+        expect((await project(guessed))[0]?.status).toBe('fragile');
+      }
+      const rebutted = await project(series([id('a'), id('b')], 20), 'a');
+      expect(rebutted.map(node => node.status)).toEqual(['fragile', 'steady']);
       const mistakes = rows.map((r, i) => i % 2 ? r : { ...r, outcome: 'incorrect' as const });
       expect((await project(mistakes))[0]?.status).toBe('fragile');
-      const pairs = series(single, 60).map((r, i) => i % 4 >= 2 ? r : { ...r, outcome: 'incorrect' as const });
-      expect((await project(pairs))[0]?.status).toBe('fragile');
+      const pairs = series(single, 68).map((r, i) => i >= 60 || i % 4 >= 2 ? r : {
+        ...r, outcome: 'incorrect' as const,
+      });
+      for (const n of [60, 62]) expect((await project(pairs.slice(0, n)))[0]?.status).toBe('fragile');
+      expect((await project(pairs))[0]?.status).toBe('steady');
       const helped = rows.map(r => ({ ...r, exposure: 'exposed' as const, helpLevel: 'solution_seen' as const }));
       expect((await project(helped))[0]?.status).toBe('unknown');
     } finally { await python.close(); }
@@ -139,7 +177,7 @@ it('conceptForecastSignals passes basisWitnesses through reopen authorization', 
   const forecast = {
     method: { id: 'cognition', version: '6.1' },
     estimate: {
-      kind: 'probabilistic', probability: 0.66, interval: [0.5, 0.8], uncertainty: 0.1,
+      kind: 'probabilistic', probability: 0.77, interval: [0.5, 0.8], uncertainty: 0.1,
       effectiveEvidence: 1, stabilityDays: 7.5,
       bucket: { kcId: conceptId, representation: 'unscoped', context: 'unscoped', method: 'unscoped' },
       basis: null,
@@ -208,5 +246,5 @@ it('conceptForecastSignals passes basisWitnesses through reopen authorization', 
       reopen: async refs => refs,
     },
   );
-  expect(allowed.concepts[0]).toMatchObject({ retrievability: 0.66, stabilityDays: 7.5 });
+  expect(allowed.concepts[0]).toMatchObject({ status: 'weak', retrievability: 0.77, stabilityDays: 7.5 });
 });

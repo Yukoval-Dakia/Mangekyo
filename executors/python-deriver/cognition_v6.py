@@ -29,6 +29,17 @@ from cognition_primitives import (
 
 _USE_SHIPPED_DEFAULT = object()
 
+# Historical public names used by the shadow replay and offline callers.
+EKF_Q_STEP = EKF_DEFAULTS["q_step"]
+EKF_Q_TIME = EKF_DEFAULTS["q_time"]
+EKF_VAR_MIN = EKF_DEFAULTS["var_min"]
+EKF_VAR_MAX = EKF_DEFAULTS["var_max"]
+EKF_LEARN_PASS = EKF_DEFAULTS["learn_pass"]
+EKF_LEARN_FAIL = 0.0
+STU_PRIOR_VAR = EKF_DEFAULTS["stu_prior_var"]
+STU_Q_STEP = EKF_DEFAULTS["stu_q_step"]
+
+
 def _eff_theta(mu, psi, r_c):
     return mu + psi * log(r_c if r_c > EPS else EPS)
 
@@ -240,6 +251,11 @@ class CausalCognitiveState:
             kc: w_nov * (min(err_loss_base, 0.25) if kc_slip else err_loss_base) * (min(w_conf_base, 0.25) if kc_guess else w_conf_base)
             for kc, (kc_guess, kc_slip) in kc_reb.items()
         }
+        # A guessed pass cannot train either mean, including the shared intercept and axis residuals.
+        if self.v7:
+            obs["guessed_kcs"] = {kc for kc, (guess, _) in kc_reb.items() if guess}
+            for kc in obs["guessed_kcs"]:
+                phi_by_kc[kc] = 0.0
         phi_eff = (
             fsum(phi_by_kc[kc] * w for kc, w in kc_links) / max(EPS, fsum(w for _, w in kc_links))
             if kc_links else w_nov * err_loss_base * w_conf_base
@@ -249,7 +265,7 @@ class CausalCognitiveState:
         err_sig = y - p_phys
         if not self.v7:
             denom_ekf = 1.0 + fsum(pred_var[kc] * j * j * fisher * phi_by_kc[kc] for kc, j in jacs)
-        base_learn_delta = self.ekf["learn_pass"] * w_nov if y >= 0.5 else 0.0
+        base_learn_delta = self.ekf["learn_pass"] * w_nov if y >= 0.5 else EKF_LEARN_FAIL
         if is_ref_peek and y >= 0.5:
             base_learn_delta *= REFERENCE_PEEK_SLONG_MULT
 
@@ -822,6 +838,8 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 prof = kli_profiles[kli_by_kc[kc]]
                 grad, hess = 0.0, 1.0 / (0.45 * 0.45)
                 for o in axis_obs:
+                    if state.v7 and kc in o["guessed_kcs"]:
+                        continue
                     a_o, b_o, g_o, s_o = o["item_model"]
                     sp_o = max(EPS, 1.0 - g_o - s_o)
                     p_raw = _sigmoid(a_o * (info["theta"] - b_o))

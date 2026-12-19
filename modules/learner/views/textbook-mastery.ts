@@ -36,6 +36,7 @@ export type TextbookMasteryBlock = {
 export type TextbookMasteryRequest = TextbookMasteryScope & { readonly blocks: readonly TextbookMasteryBlock[] };
 export type TextbookMasteryEvidenceAnchor = {
   readonly submission: BusWitness; readonly question: BusWitness; readonly itemId: string;
+  readonly promptGroup?: number;
   readonly href: string; readonly recordedAt: Tick; readonly expiresAt?: string;
   readonly basis: readonly BusWitness[];
   readonly priorStable?: { readonly conceptIds: readonly string[]; readonly basis: readonly [BusWitness, ...BusWitness[]] };
@@ -287,15 +288,46 @@ function verifiedRows(
   return verified;
 }
 
-function newer(attempt: Attempt, latest: Attempt | undefined, conceptId: string) {
-  if (!latest) return true;
+function compareAttempts(attempt: Attempt, latest: Attempt, conceptId: string) {
   const elapsed = Date.parse(attempt.event.occurred_at) - Date.parse(latest.event.occurred_at);
-  if (elapsed !== 0) return elapsed > 0;
+  if (elapsed !== 0) return elapsed;
   const tickDiff = BigInt(attempt.anchor.recordedAt) - BigInt(latest.anchor.recordedAt);
-  if (tickDiff !== 0n) return tickDiff > 0n;
+  if (tickDiff !== 0n) return tickDiff > 0n ? 1 : -1;
   const aWeak = eventKcIsWeak(attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY);
   const lWeak = eventKcIsWeak(latest.event, conceptId, MASTERY_CROSSING_PROBABILITY);
-  return aWeak !== lWeak ? aWeak : attempt.anchor.itemId.localeCompare(latest.anchor.itemId) > 0;
+  return Number(aWeak) - Number(lWeak) || attempt.anchor.itemId.localeCompare(latest.anchor.itemId) ||
+    compareId(attempt.event.ref, latest.event.ref);
+}
+
+function questionKey({ anchor: { question, itemId } }: Attempt) {
+  return question.type === 'activity.workbookPaper' || question.type === 'activity.retentionPaper'
+    ? JSON.stringify([question.id, itemId]) : question.id;
+}
+
+function reviewEvidence(
+  conceptId: string, attempts: readonly Attempt[], claims: ReadonlyMap<string, readonly string[]>,
+) {
+  const recent = attempts.toSorted((a, b) => compareAttempts(b, a, conceptId)).slice(0, 8);
+  const weak = ({ event }: Attempt) => {
+    const signals = claims.get(eventKey(event.ref, event.rev)) ?? event.claim_ids;
+    return eventKcIsWeak(event, conceptId, MASTERY_CROSSING_PROBABILITY) ||
+      event.method === 'reference_peek' || signals.includes('signal:reference_peek') ||
+      (event.confidence !== undefined && event.confidence <= 0.35) ||
+      signals.some(signal => {
+        if (!signal.startsWith('rebuttal:lucky_guess:')) return false;
+        const target = signal.split(':').slice(3).join(':');
+        return !target || target === conceptId;
+      });
+  };
+  const [last, previous] = recent;
+  if (!last || weak(last)) return { weak: true, confirmed: false };
+  // Only consecutive attempts can witness delayed recall. Two weak results in eight still indicate instability.
+  const confirmed = !!previous && !weak(previous) &&
+    Date.parse(last.event.occurred_at) - Date.parse(previous.event.occurred_at) >= DAY_MS &&
+    questionKey(last) !== questionKey(previous) &&
+    (last.anchor.promptGroup === undefined || last.anchor.promptGroup !== previous.anchor.promptGroup) &&
+    recent.filter(weak).length < 2;
+  return { weak: false, confirmed };
 }
 
 function selectEffectiveBucket(entries: readonly VerifiedBucketRow[], latest: VerifiedBucketRow, weak: boolean) {
@@ -308,36 +340,30 @@ function selectEffectiveBucket(entries: readonly VerifiedBucketRow[], latest: Ve
   return [...byContext.values()].reduce((weakest, entry) => ((entry.row.r_now ?? 1) < (weakest.row.r_now ?? 1) ? entry : weakest));
 }
 
-function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[], scope: TextbookMasteryScope,
-  allowed: (ref: BusWitness) => boolean, belief?: CognitionBeliefSummary) {
+function conceptHistory(
+  conceptId: string, entries: readonly VerifiedBucketRow[], scope: TextbookMasteryScope,
+  allowed: (ref: BusWitness) => boolean, claims: ReadonlyMap<string, readonly string[]>, belief?: CognitionBeliefSummary,
+) {
   const now = Date.parse(scope.asOf);
   if (entries.some(({ row }) => row.r_now === undefined || !(row.r_now >= 0 && row.r_now <= 1) ||
       (row.crossing_at !== undefined && !(Date.parse(row.crossing_at) >= now)))) return null;
   let latest: { attempt: Attempt; entry: VerifiedBucketRow } | undefined;
   const allAttempts: Attempt[] = [];
   const latestByQuestion = new Map<string, Attempt>();
+  const newer = (a: Attempt, b?: Attempt) => !b || compareAttempts(a, b, conceptId) > 0;
   for (const entry of entries) {
     for (const attempt of entry.bucket.attempts.values()) {
       if (!attemptWitnesses(attempt).every(allowed)) return null;
       allAttempts.push(attempt);
-      if (newer(attempt, latest?.attempt, conceptId)) latest = { attempt, entry };
-      const q = attempt.anchor.question;
-      const qKey = q.type === 'activity.workbookPaper' || q.type === 'activity.retentionPaper' ? `${q.id}#${attempt.anchor.itemId}` : q.id;
-      if (newer(attempt, latestByQuestion.get(qKey), conceptId)) latestByQuestion.set(qKey, attempt);
+      if (newer(attempt, latest?.attempt)) latest = { attempt, entry };
+      const qKey = questionKey(attempt);
+      if (newer(attempt, latestByQuestion.get(qKey))) latestByQuestion.set(qKey, attempt);
     }
   }
   if (!latest) return null;
-  const last = latest.attempt.event;
-  const weak = (event: EvidenceEventV1) => eventKcIsWeak(event, conceptId, MASTERY_CROSSING_PROBABILITY) ||
-    event.method === 'reference_peek' || event.claim_ids.includes('signal:reference_peek');
-  // A fresh FSRS reset alone cannot establish mastery. Require a successful delayed check.
-  const cutoff = Date.parse(last.occurred_at) - DAY_MS;
-  let previous: Attempt | undefined;
-  for (const a of allAttempts) {
-    if (Date.parse(a.event.occurred_at) <= cutoff && newer(a, previous, conceptId)) previous = a;
-  }
-  const isWeak = weak(last) || Boolean(belief?.control_state && (
-    belief.control_state.cramming_risk || !previous || weak(previous.event) ||
+  const review = reviewEvidence(conceptId, allAttempts, claims);
+  const isWeak = review.weak || Boolean(belief?.control_state && (
+    belief.control_state.cramming_risk || !review.confirmed ||
     (belief.probability ?? 0) < MASTERY_CROSSING_PROBABILITY
   ));
   const { row } = selectEffectiveBucket(entries, latest.entry, isWeak);
@@ -346,20 +372,21 @@ function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[]
   const useAxis = wideMasteryInterval(axisInterval) || !belief?.interval;
   const interval = useAxis ? axisInterval : belief.interval;
   const probability = useAxis ? row.mastery_prob : belief.probability;
-  const state = classifyMasteryState({
+  const classified = classifyMasteryState({
     isWeak, retrievability: Math.min(row.r_now!, belief?.r_now ?? 1), interval, crossingAt: row.crossing_at, nowMs: now,
   });
+  const state = classified === 'steady' && !review.confirmed ? 'fragile' : classified;
 
   function selectAnchor(): TextbookMasteryAnchor | undefined {
     let error: Attempt | undefined;
     let stable: Attempt | undefined;
     for (const attempt of latestByQuestion.values()) {
       if (eventKcIsWeak(attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY)) {
-        if (newer(attempt, error, conceptId)) error = attempt;
+        if (newer(attempt, error)) error = attempt;
         continue;
       }
       const { priorStable, question, submission } = attempt.anchor;
-      if (!priorStable?.conceptIds.includes(conceptId) || !newer(attempt, stable, conceptId)) continue;
+      if (!priorStable?.conceptIds.includes(conceptId) || !newer(attempt, stable)) continue;
       const { basis } = priorStable;
       if (basis.some(r => witnessKey(r) === witnessKey(question)) && basis.some(r => witnessKey(r) === witnessKey(submission)) &&
           basis.some(r => r.id === conceptId) && basis.some(r => r.type === 'activity.retentionPosttest') &&
@@ -527,6 +554,7 @@ export async function readConceptMastery(
     constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
+  const claims = new Map(wireSlice.events.map(event => [eventKey(event.ref, event.rev), event.claim_ids]));
   const evaluation = events.length ? normalizeEvaluation(await evaluator.evaluate(wireSlice, calculationWitnesses)) : null;
   const result = evaluation?.kind === 'value' ? evaluation.output : null;
   const derivationUnavailable = evaluation?.kind === 'failed';
@@ -611,11 +639,12 @@ export async function readConceptMastery(
       if (!conceptIds.has(concept)) continue;
       const attempts = attemptsByConcept.get(concept) ?? [];
       if (view.status === 'unknown' && !attempts.length) continue;
+      const unconfirmed = view.status === 'steady' && !reviewEvidence(concept, attempts, claims).confirmed;
       const conceptProjection: TextbookMasteryConcept = view.status === 'unknown'
         ? { conceptId: concept, state: 'unknown',
             reason: view.reason === 'incomplete-coverage' ? 'unavailable' : 'no-independent-evidence' }
         : {
-            conceptId: concept, state: view.status === 'fading' ? 'decaying' : view.status,
+            conceptId: concept, state: unconfirmed ? 'fragile' : view.status === 'fading' ? 'decaying' : view.status,
             ...(view.retrievability !== null ? { retrievability: view.retrievability } : {}),
             ...(view.masteryCrossingAt ? { crossingAt: view.masteryCrossingAt } : {}),
             ...(view.masteryInterval ? { masteryInterval: view.masteryInterval } : {}),
@@ -637,7 +666,7 @@ export async function readConceptMastery(
       auxiliaryWitnesses.every(allowed) ? result : null;
     for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets, assistedDimensions)) {
       const belief = beliefsByKc.get(concept);
-      const history = conceptHistory(concept, entries, scope, allowed, belief);
+      const history = conceptHistory(concept, entries, scope, allowed, claims, belief);
       if (history) projections.set(concept, projectConcept(history, belief));
     }
   }

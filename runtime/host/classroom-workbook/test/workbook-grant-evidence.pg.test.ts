@@ -925,6 +925,45 @@ studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立�
   expect(afterRetry.unassistedRetries?.has(`${id('retry')}:1:q1`)).toBe(true);
 }, { timeout: 30_000 });
 
+studioPgTest('MAN-673 暂缓、撤权或擦除前次作答后，同题重试不升格为新题', async db => {
+  const { host, workbook, question, savePaper, firstAnswer, submit, now } = await fixture(db);
+  const prior = await firstAnswer('2', new Date(Date.parse(now) - 60_000).toISOString());
+  const next = id('next-paper');
+  await savePaper('next-paper', next, [question]);
+  await displayPaperItems(workbook, next, 1, ['q1']);
+  await submit('next', next, '2');
+  for (const [paper, attempt] of [[paperId, prior], [next, id('next')]] as const) {
+    await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  await using python = scopedPython();
+  using derive = vi.spyOn(python, 'derive');
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const inspect = async (hidden: boolean) => {
+    derive.mockClear();
+    await transparency.knowledgeGraph(new URLSearchParams({ purpose: 'teaching' }));
+    const slice = derive.mock.calls.find(([key]) => key === 'learner/cognition@6.1')?.[1];
+    const events = (slice as { events: { item_novelty: string }[] }).events;
+    expect(events.map(e => e.item_novelty)).toEqual(hidden ? ['same'] : ['isomorphic', 'same']);
+    if (hidden) {
+      for (const secret of [prior, paperId, question.prompt]) expect(JSON.stringify(slice)).not.toContain(secret);
+    }
+  };
+  await inspect(false);
+  const commands = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
+  for (const held of [true, false]) {
+    await commands.send('companion.setMemoryHold', 'hold-' + held, { target: prior, held });
+    await inspect(held);
+  }
+  await workbook.setTeaching(paperId, prior, { paperRev: 2, attemptRev: 2, enabled: false });
+  await inspect(true);
+  await eraseOriginal(db, host.scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase-prior')), root: prior, expectedRev: 3,
+  }, async () => ({
+    ids: [prior], commandTypes: ['activity.submitWorkbookAttempt'], hasObject: false,
+  }), async () => {});
+  await inspect(true);
+});
+
 studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集中突击风险', async db => {
   const { workbook, question, savePaper, firstAnswer, submit, now } = await fixture(db);
   const at = (index: number) => new Date(Date.parse(now) - (3 - index) * 60_000).toISOString();

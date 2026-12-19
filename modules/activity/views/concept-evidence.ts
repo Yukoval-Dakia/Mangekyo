@@ -2,7 +2,7 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, derivationId, factId, listFactIds, listRevisionProvenance, parseManifest,
+  activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listRevisionProvenance, parseManifest,
   readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
@@ -45,12 +45,13 @@ export type ConceptEvidenceRow = {
   readonly submission: { readonly id: FactId; readonly rev: Revision; readonly type: string };
   readonly questionId: FactId; readonly questionRev: Revision; readonly itemId?: string;
   readonly promptKey?: string;
+  readonly uncertainNovelty?: boolean;
   readonly occurredAt: string; readonly recordedTick: Tick;
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
   readonly exposure: 'independent' | 'exposed' | 'unknown';
   readonly helpLevel: ActivityEvidenceObservation['helpLevel'];
   readonly evidenceKind?: 'attempt' | 'correction';
-  readonly scoreNorm?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
+  readonly scoreNorm?: number; readonly confidence?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
   readonly criteria?: readonly CriterionObservationV2[];
   readonly assessment?: { slotType: string; slotKey: string; derivationId: ReturnType<typeof derivationId> };
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
@@ -58,18 +59,28 @@ export type ConceptEvidenceRow = {
 
 export function visibleConceptEvidence(
   rows: readonly ConceptEvidenceRow[], held: ReadonlySet<string>, suppressedConcepts?: ReadonlySet<string>,
+  selected: readonly ConceptEvidenceRow[] = rows,
 ) {
   // 旧错题暂缓按整份作答存储。仅在已按生效判分核对过错题范围的复习视图保留同卷独立答对的其他题位。
   const mixed = new Set<FactId>();
-  if (suppressedConcepts?.size) for (const row of rows) {
+  if (suppressedConcepts?.size) for (const row of selected) {
     if (held.has(row.submission.id) && suppressedConcepts.has(row.conceptId) &&
         (row.outcome === 'incorrect' || row.outcome === 'partial')) mixed.add(row.submission.id);
   }
-  return rows.filter(row => {
+  const visible = selected.filter(row => {
     if (held.has(row.conceptId) || held.has(row.questionId) || row.basisRefs.some(ref => held.has(ref.id))) return false;
     return !held.has(row.submission.id) || (mixed.has(row.submission.id) && !suppressedConcepts?.has(row.conceptId) &&
       row.exposure === 'independent' && row.outcome === 'correct');
   });
+  if (visible.length === rows.length) return visible;
+  const kept = new Set(visible);
+  const gaps = new Map<string, number>();
+  for (const row of rows) {
+    if (kept.has(row) || row.evidenceKind === 'correction') continue;
+    gaps.set(row.conceptId, Math.min(gaps.get(row.conceptId) ?? Infinity, Date.parse(row.occurredAt)));
+  }
+  return visible.map(row => Date.parse(row.occurredAt) > (gaps.get(row.conceptId) ?? Infinity)
+    ? { ...row, uncertainNovelty: true } : row);
 }
 
 export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], eligible: ReadonlySet<FactId>, asOf: string) {
@@ -241,6 +252,38 @@ function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<st
   };
 }
 
+// A denied submission has no authorized concept list. Use only its birth tick, never its body.
+// Erasure also removes the birth record, so only concepts created after the deletion are provably unaffected.
+async function guardNovelty(
+  tx: ActivityEvidenceReadScope, types: string[], readable: ReadonlySet<FactId>, attempts: ConceptEvidenceRow[],
+  missing: ReadonlySet<string>,
+) {
+  if (!attempts.length) return attempts;
+  const scope = asReadTx(tx);
+  const [inventory, [erasure]] = await Promise.all([
+    listFactIds(scope, { types, includeRetracted: true }), listErasureRequestsRows(scope, { limit: 1 }),
+  ]);
+  const hidden = inventory.filter(id => !readable.has(id));
+  if (!hidden.length && !erasure) {
+    return missing.size ? attempts.map(row => missing.has(row.conceptId) ? { ...row, uncertainNovelty: true } : row) : attempts;
+  }
+  const concepts = new Set(attempts.map(row => row.conceptId));
+  const origins = await listRevisionProvenance(tx, [...concepts, ...hidden].map(id => ({ id, rev: 1 as Revision })));
+  const erasedThrough = BigInt(erasure?.generation ?? 0);
+  const firstGap = new Map<FactId, bigint | undefined>();
+  let nextGap: bigint | undefined;
+  for (const { id, tick } of origins.toSorted((a, b) => compareTicks(b.tick, a.tick))) {
+    if (!concepts.has(id)) nextGap = BigInt(tick);
+    else firstGap.set(id, BigInt(tick) <= erasedThrough ? 0n : nextGap);
+  }
+  return attempts.map(row => {
+    const gap = firstGap.get(row.conceptId);
+    return missing.has(row.conceptId) || origins.length !== concepts.size + hidden.length ||
+      (gap !== undefined && gap < BigInt(row.recordedTick))
+      ? { ...row, uncertainNovelty: true } : row;
+  });
+}
+
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
@@ -263,9 +306,9 @@ export async function readConceptAttemptEvidence(
   const recent = (types: string[], max = limit) => listFactIds(asReadTx(tx), {
     types, order: 'created_desc', ...(max !== undefined && { limit: max }), ...(window && { purpose: window.purpose }),
   });
+  const types = links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType];
   const [rawSubmissionIds, correctionIds] = await Promise.all([
-    recent(links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType],
-      limit === undefined ? undefined : limit + 1),
+    recent(types, limit === undefined ? undefined : limit + 1),
     listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', ...(window && { purpose: window.purpose }) }),
   ]);
   const windowTruncated = limit !== undefined && rawSubmissionIds.length > limit;
@@ -274,6 +317,8 @@ export async function readConceptAttemptEvidence(
   const correctionsByItem = await gradedCorrections(correctionIds, following);
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
+  const readable = new Set<FactId>();
+  const missing = new Set<string>();
   const unassistedRetries = new Set<string>();
   const intakeHolds = attemptIntakeHolds(tx, window?.held);
   const openAttempt = async (id: FactId) => {
@@ -281,13 +326,17 @@ export async function readConceptAttemptEvidence(
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) return;
     const attempt = tryOr(() => workbookAttempt(submission.value));
     if (!attempt) return;
+    readable.add(id);
     const { paper } = attempt;
     const held = await intakeHolds(paper.questions);
     const releases = Map.groupBy(paper.assessmentRelease?.items ?? [], item => item.itemId);
     const questions = [];
     for (const question of paper.questions) {
       const basis = intakeBasisOf(question);
-      if (basis && (!question.conceptIds?.length || !await intakeAttribution(read, basis, held))) continue;
+      if (basis && (!question.conceptIds?.length || !await intakeAttribution(read, basis, held))) {
+        question.conceptIds?.forEach(id => missing.add(id));
+        continue;
+      }
       const matched = basis ? [] : await match(question.sourceQuestionRef);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
@@ -347,12 +396,21 @@ export async function readConceptAttemptEvidence(
     });
   };
   const appendWorkbook = async ({ submission, attempt, questions, birth }: ConceptAttempt) => {
-    if (!birth) return;
+    const markMissing = (items: typeof questions) => {
+      for (const { question, matched, releaseCriteria } of items) {
+        question.conceptIds?.forEach(id => missing.add(id));
+        matched.forEach(link => missing.add(link.conceptId));
+        releaseCriteria?.forEach(c => c.kcLinks?.forEach(link => missing.add(link.kcId)));
+      }
+    };
+    if (!birth) return markMissing(questions);
     const original = { submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: birth.tick };
     const paperFact = await following(attempt.paperId);
-    if (paperFact?.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) return;
+    if (paperFact?.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) {
+      return markMissing(questions);
+    }
     const paperBirth = await paperTick(paperFact.ref.id);
-    if (!paperBirth) return;
+    if (!paperBirth) return markMissing(questions);
     const assessments = new Map<string, NonNullable<ConceptEvidenceRow['assessment']>>();
     const formal = window?.concepts && !attempt.paper.assessmentRelease ? undefined :
       await verifiedFormalItems(tx, read, submission, attempt.paper.assessmentRelease?.releaseRef, unavailable);
@@ -395,7 +453,10 @@ export async function readConceptAttemptEvidence(
         submission.ref, paperFact.ref, question.id, birth.tick, paperBirth, window?.concepts ? question : undefined,
       );
       if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
-      if (process.exposure.kind === 'unknown') continue;
+      if (process.exposure.kind === 'unknown') {
+        markMissing([item]);
+        continue;
+      }
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
       const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
       if (!authorized) continue;
@@ -434,7 +495,8 @@ export async function readConceptAttemptEvidence(
     if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
     else await appendWorkbook(opened);
   }
-  return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries };
+  const guarded = limit === undefined ? await guardNovelty(tx, types, readable, attempts, missing) : attempts;
+  return { attempts: guarded, incompleteConceptIds, windowTruncated, unassistedRetries };
 }
 
 type PaperSlot = {
