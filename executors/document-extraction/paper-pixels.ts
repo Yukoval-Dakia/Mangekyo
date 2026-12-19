@@ -14,7 +14,8 @@ type White = readonly [number, number, number];
 function paperWhite({ data, width, height }: Raster, stride: number, tile?: PixelBox): White | undefined {
   const [left, top, right, bottom] = tile ?? [0, 0, width, height];
   const histogram = new Uint32Array(3 * 256);
-  let count = 0, clipped = 0;
+  const side = Math.floor(width / 4), end = Math.floor(height / 4);
+  let count = 0, clipped = 0, redCastCount = 0, whiteSides = 0, whiteEnds = 0;
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
       const i = (y * width + x) * stride;
@@ -23,18 +24,32 @@ function paperWhite({ data, width, height }: Raster, stride: number, tile?: Pixe
       const high = Math.max(r, g, b);
       if (high >= 252 && low >= 248) {
         clipped++;
+        if (!tile) {
+          if (x < side || x >= width - side) whiteSides++;
+          if (y < end || y >= height - end) whiteEnds++;
+        }
         continue;
       }
-      // Exclude the sensor floor and saturated inks, even if they fill the tile.
+      // A mild red cast may be warm paper. Measure it directly, but exclude
+      // the sensor floor and saturated inks even if they fill the tile.
       const redCast = r - Math.max(g, b) > 0.1 * r && g - b < 0.5 * (r - g);
-      if (low < 40 || low < 0.45 * high || redCast) continue;
+      if (redCast) redCastCount++;
+      if (low < 40 || low < 0.45 * high || (redCast && low < 0.75 * high)) continue;
       for (let c = 0; c < 3; c++) histogram[c * 256 + data[i + c]!]!++;
       count++;
     }
   }
   const area = (right - left) * (bottom - top);
-  if (count < area / 16) {
-    if (clipped === area || (!tile && clipped >= area / 16)) return neutral;
+  // A red field can leave usable JPEG fringes around a white label. Defer
+  // red-dominated tiles to the page unless they supply their own paper majority.
+  const minSamples = redCastCount > area / 2 ? area / (tile ? 2 : 3) : area / 16;
+  if (count < minSamples) {
+    if (clipped === area) return neutral;
+    if (tile) return;
+    if (clipped >= area / 2 && clipped > redCastCount) return neutral;
+    // A broad stroke can cover the center. Require >75% white across
+    // opposing outer quarters, so neither a single strip nor a thin frame suffices.
+    if (whiteSides > 0.75 * 2 * side * height || whiteEnds > 0.75 * 2 * end * width) return neutral;
     return;
   }
   function median(start: number) {
@@ -97,7 +112,8 @@ export function classifyPaperInk(page: Raster, stride: 3 | 4, includeDark = true
 // Confirmation needs a connected stroke inside the evidence box. Stop the
 // flood as soon as its span is sufficient, bounding work even on a solid fill.
 export function hasRedStroke(page: Raster, box: PixelBox, redAt: (position: number) => boolean) {
-  const { width, height } = page;
+  const { width, height, data } = page;
+  const stride = data.length / (width * height);
   const [left, top, right, bottom] = box;
   if (box.length !== 4 || !box.every(Number.isSafeInteger) || left < 0 || top < 0 ||
       right > width || bottom > height || right <= left || bottom <= top) return false;
@@ -106,11 +122,23 @@ export function hasRedStroke(page: Raster, box: PixelBox, redAt: (position: numb
   // One bit per box pixel bounds memory on pages covered in disconnected speckles.
   const seen = new Uint8Array(Math.ceil((right - left) * (bottom - top) / 8));
   function visit(x: number, y: number) {
-    if (!redAt(y * width + x)) return false;
+    const p = y * width + x;
+    if (!redAt(p)) return false;
     const index = (y - top) * (right - left) + x - left;
     const bit = 1 << (index & 7);
     if (seen[index >> 3]! & bit) return false;
     seen[index >> 3]! |= bit;
+    // JPEG subsampling spreads chroma farther than the dark stroke core.
+    // A faint pen is valid on its own. Nearby darker red may veto a halo,
+    // even across the box boundary, but can never contribute to the span.
+    const i = p * stride, r = data[i]!, g = data[i + 1]!, b = data[i + 2]!;
+    if (Math.max(g, b) < 0.75 * r) return true;
+    for (let v = Math.max(0, y - 4); v <= Math.min(height - 1, y + 4); v++) {
+      for (let u = Math.max(0, x - 4); u <= Math.min(width - 1, x + 4); u++) {
+        const q = v * width + u;
+        if (data[q * stride + 1]! < 0.75 * g && redAt(q)) return false;
+      }
+    }
     return true;
   }
   for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
@@ -130,10 +158,18 @@ export function hasRedStroke(page: Raster, box: PixelBox, redAt: (position: numb
         }
       }
     }
-    // Chroma subsampling can spread a dot across several rows and columns.
-    // For shorter marks require a thin trace, one pixel per step along the long axis.
+    // A short trace must be one pixel wide even where the box clips the
+    // component. A slice along a dot's edge is not an independent stroke.
     const length = Math.max(maxX - minX, maxY - minY) + 1;
-    if (length >= span && queue.length === length) return true;
+    if (length < span || queue.length !== length) continue;
+    const horizontal = maxX - minX >= maxY - minY;
+    const across = horizontal ? width : 1;
+    const thin = queue.every(p => {
+      const pos = horizontal ? Math.floor(p / width) : p % width;
+      const size = horizontal ? height : width;
+      return !(pos > 0 && redAt(p - across)) && !(pos + 1 < size && redAt(p + across));
+    });
+    if (thin) return true;
   }
   return false;
 }

@@ -65,8 +65,10 @@ async function blurryPaperPreview(preview: ReturnType<typeof sharp>, original: P
     // Both axes must resolve edges. Motion can preserve the perpendicular edges alone.
     const horizontal = gradientScore(data, width, height, left, top, 1, width);
     const vertical = gradientScore(data, width, height, left, top, width, 1);
-    // A few low-amplitude gradients in a blank tile must not vote against sparse text.
-    if (horizontal.strong + vertical.strong < 8) continue;
+    // Long straight edges have no focus information along their length. Only
+    // two-axis patches (e.g. the ends of a bar) may vote. No votes fails closed.
+    if (horizontal.strong + vertical.strong < 8 ||
+        horizontal.score === undefined || vertical.score === undefined) continue;
     scores.push(Math.min(horizontal.score, vertical.score));
   }
   scores.sort((a, b) => a - b);
@@ -96,7 +98,7 @@ function gradientScore(data: Buffer, width: number, height: number, left: number
   }
   // A sharp step has 1/3 of its three-pixel energy at one pixel, a ramp only 1/9.
   // Require both relative sharpness and enough absolute contrast to resolve the stroke.
-  return { strong, score: count < 16 ? 0 : fine / Math.max(0.17 * coarse, 28 ** 2 * count) };
+  return { strong, score: count < 16 ? undefined : fine / Math.max(0.17 * coarse, 28 ** 2 * count) };
 }
 
 export async function extractPaperPage<TargetItem extends Target, Question>(original: PaperOriginal, stages: {

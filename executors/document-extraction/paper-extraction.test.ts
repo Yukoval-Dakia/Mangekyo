@@ -167,6 +167,21 @@ it.each(['horizontal', 'vertical'])('rejects a page of %s rules with or without 
   }
 });
 
+it('uses the ends of long finite bars to distinguish sharp writing from directional blur', async () => {
+  const size = { width: 300, height: 200 };
+  const data = Buffer.alloc(size.width * size.height, 255);
+  for (const y of [30, 70]) for (let row = y; row < y + 20; row++) {
+    data.fill(0, row * size.width + 20, row * size.width + 240);
+  }
+  const page = sharp(data, { raw: { ...size, channels: 1 } });
+  expect(await paperImageIsBlurry(await page.png().toBuffer(), size)).toBe(false);
+  for (const width of [3, 21]) {
+    const kernel = Array.from({ length: 63 }, (_, i) => Number(width === 3 ? i % 3 === 1 : i >= 21 && i < 42));
+    const moving = page.clone().convolve({ width, height: 63 / width, kernel });
+    expect(await paperImageIsBlurry(await moving.png().toBuffer(), size)).toBe(true);
+  }
+});
+
 it('admits sparse sharp writing and rejects defocus and horizontal camera motion', async () => {
   const size = { width: 900, height: 700 };
   const data = Buffer.alloc(size.width * size.height * 3, 255);
