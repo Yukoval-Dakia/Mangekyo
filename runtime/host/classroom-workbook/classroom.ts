@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { guidedFailure } from '@mangekyo/executor-agent-platform';
 import { bindLessonConcepts, pageConcepts } from '../knowledge/classroom-concepts.ts';
 import { readExampleContrasts } from '../knowledge/example-contrast.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
@@ -224,7 +225,8 @@ export function openClassrooms(
   const handleErrors = <T>(run: () => Promise<T>) => run().catch(error => {
     if (k.isFactUnavailable(error)) throw unavailable();
     if (error instanceof ho.ClassroomValidationError) throw new hc.RequestError(400, error.message);
-    if (error instanceof clsView.ClassroomConflict) throw conflict(error.message);
+    if (error instanceof clsView.ClassroomConflict)
+      throw Object.defineProperty(conflict(error.message), 'cause', { value: error });
     throw k.mapKernelError(error, { duplicate_command: () => conflict('这次课堂操作和上次不同，请刷新后重试。') });
   });
 
@@ -793,6 +795,9 @@ export function openClassrooms(
 }
 
 export async function executeEditHandoutBlocksTool(db: k.Db, sessionId: string, args: Record<string, unknown>): Promise<string> {
+  const fail = (code: Parameters<typeof guidedFailure>[1]) =>
+    guidedFailure('edit_handout_blocks', code, 'operations').content;
+  if (Array.isArray(args.operations) && args.operations.length > 8) return fail('limit_exceeded');
   try {
     const classrooms = openClassrooms(db, await hc.studioModule('activity'), hc.createStudioCommandHooks());
     const updated = await classrooms.patchHandout(classroomId(sessionId), {
@@ -804,6 +809,14 @@ export async function executeEditHandoutBlocksTool(db: k.Db, sessionId: string, 
       changedBlockIds: updated.changedBlockIds, summary: typeof args.summary === 'string' ? args.summary : '已原地更新未呈现讲义块。',
     });
   } catch (error) {
-    return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : '讲义修订失败。' });
+    if (error instanceof hc.RequestError) {
+      if (error.cause instanceof clsView.ClassroomConflict) return fail(error.cause.reason);
+      const code = error.responseCode;
+      if (code === 'access_revoked' || code === 'not_found' || code === 'basis_stale' ||
+          code === 'limit_exceeded' || code === 'evidence_not_opened') return fail(code);
+      if (error.status === 400) return fail('invalid_args');
+      if (error.status === 409) return fail('version_conflict');
+    }
+    return fail('access_revoked');
   }
 }

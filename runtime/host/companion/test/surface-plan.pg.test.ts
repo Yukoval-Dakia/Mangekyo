@@ -1,12 +1,55 @@
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { expect } from 'vitest';
+import { createToolResultArchive, validateToolSpecArgs } from '@mangekyo/executor-agent-platform';
+import { offeringTools } from '../../research/offering-tools.ts';
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { manageOffering, prepareOffering, readOffering } from '@mangekyo/module-companion/views/offering';
 import { surfacePlan, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
 import { studioHost, teachingRead, toWitness } from '../../core/identity.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+
+studioPgTest('MAN-632 offering errors disclose no targets and guide only a read', async db => {
+  const target = stableId('guide-page');
+  await studioHost(db).tx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, stableId('guide-goal'), 'activity.studyGoal', { text: 'goal' }, ['storage']);
+    await seedStudioFact(tx, tick, target, 'content.textbookPage', {
+      title: 'private-title', basis: [],
+      blocks: [{ id: 'one', parentId: null, body: { kind: 'text', text: 'private' } }],
+    });
+  }));
+  let granted = true;
+  const specs = offeringTools(db, {
+    run: 'guide', background: false, known: id => id === target, maySend: () => granted,
+    authorize: async () => {}, track: () => {},
+  });
+  const invoke = async (index: number, args: Record<string, unknown>) => {
+    const spec = specs[index]!;
+    const out = validateToolSpecArgs(spec, args) ?? await spec.execute(args, {
+      step: 1, round: 0, callId: 'one', archive: createToolResultArchive(), priorRead: Promise.resolve(),
+    });
+    if (typeof out === 'string' || !('content' in out)) throw new Error('Missing receipt');
+    const result = JSON.parse(out.content);
+    if (!result.ok) {
+      expect(result).toMatchObject({ field: expect.any(String), next: { tool: 'find_tools' } });
+      expect(out.content).not.toContain(target);
+      expect(out.content).not.toContain('private-title');
+    }
+    return result;
+  };
+  expect((await invoke(0, { target: '?' })).code).toBe('invalid_args');
+  expect((await invoke(0, { target: stableId('unknown') })).code).toBe('evidence_not_opened');
+  const result = await invoke(0, { target });
+  expect(result.ok).toBe(true);
+  const { basis, intent, expectedRev } = result.data;
+  const args = { target, intent, expectedRev, basis, op: 'withdraw' };
+  expect((await invoke(1, { ...args, expectedRev: 10 })).code).toBe('version_conflict');
+  expect((await invoke(1, { ...args, basis: 'expired' })).code).toBe('basis_stale');
+  expect(await invoke(1, args)).toMatchObject({ code: 'not_found', candidates: [] });
+  granted = false;
+  expect((await invoke(1, args)).code).toBe('access_revoked');
+});
 
 studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可见与并发撤销', async db => {
   const host = studioHost(db);
