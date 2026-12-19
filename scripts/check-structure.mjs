@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { createWidthCheck, TEST_CODE_LINE_LENGTH } from './changed-line-width.mjs';
+import { kagamiCeilingViolations } from './check-baseline-direction.mjs';
 import { isTestSource, registersTests } from './check-test-budget.mjs';
 import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
@@ -940,14 +941,31 @@ function checkConstructExports(name, field, violations) {
   }
 }
 
+const isPlus = node => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+
+function foldString(raw, resolve, unknown = null) {
+  const node = unwrapRuntimeExpression(raw);
+  if (resolve && ts.isIdentifier(node)) return resolve(node) ?? unknown;
+  if (isPlus(node)) {
+    const left = foldString(node.left, resolve, unknown);
+    const right = foldString(node.right, resolve, unknown);
+    return left === null || right === null ? null : left + right;
+  }
+  if (ts.isTemplateExpression(node)) {
+    let text = node.head.text;
+    for (const span of node.templateSpans) {
+      const value = foldString(span.expression, resolve, unknown);
+      if (value === null) return null;
+      text += value + span.literal.text;
+    }
+    return text;
+  }
+  return literalText(node) ?? unknown;
+}
+
 function staticKey(node) {
   if (ts.isComputedPropertyName(node)) return staticKey(node.expression);
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = literalText(node.left);
-    const right = literalText(node.right);
-    if (left !== null && right !== null) return left + right;
-  }
-  return ts.isIdentifier(node) ? node.text : literalText(node);
+  return ts.isIdentifier(node) ? node.text : foldString(node);
 }
 
 // Inspect the constructed value, never the spelling of the variable holding it.
@@ -1857,13 +1875,14 @@ function findRawSqlCalls(relToRoot, sourceFile) {
 // ADR-0051. These are schema owners, not a blanket exception for kernel code.
 const schemaOwners = new Set([
   'schema', 'lifecycle', 'durable-jobs', 'agent-checkpoints', 'retrieval-index', 'retrieval-utilization',
-  'projections/schema', 'projections/p3', 'work/todos',
+  'projections/schema', 'work/todos',
 ].map(name => `kernel/src/${name}.ts`));
 
 // Pin each exception to one declaration. A second cache in the same file is still a violation.
 const existingCollections = new Map([
   // Cancellation, in-flight operations, process-local registries and transient audio.
   ['runtime/host/core/session-effects.ts', ['activeTurnControllers', 'cancelledTurnIds']],
+  ['runtime/host/core/stream-kit.ts', ['subscriptions']], // Active SSE subscribers per notification bus.
   ['runtime/host/core/identity.ts', ['loadedModules']],
   ['runtime/host/classroom-workbook/rubric-recovery.ts', ['rejectedDigests']],
   ['runtime/host/core/tts-cache.ts', ['memory', 'knownCacheDirs']],
@@ -1899,79 +1918,226 @@ const existingWrites = new Map([
   ['runtime/host/core/settings.ts', ['rm(legacyFile, { force: true })']],
 ]);
 
-function boundedFactRead(query) {
-  const options = query && unwrapRuntimeExpression(query);
-  return options && ts.isObjectLiteralExpression(options) && options.properties.some(p => {
-    if (!p.name || !['ids', 'limit'].includes(staticKey(p.name))) return false;
-    if (ts.isComputedPropertyName(p.name) && ts.isIdentifier(p.name.expression)) return false;
-    if (ts.isShorthandPropertyAssignment(p)) return true;
-    if (!ts.isPropertyAssignment(p)) return false;
-    const value = unwrapRuntimeExpression(p.initializer);
-    return value.kind !== ts.SyntaxKind.NullKeyword && !ts.isVoidExpression(value)
-      && !(ts.isIdentifier(value) && value.text === 'undefined');
+// Bind the already parsed file on demand. Local declarations (including later function
+// declarations) and shorthand values must respect shadowing without resolving dependencies.
+function localDeclarations(source) {
+  let checker;
+  return node => {
+    if (!checker) {
+      const options = { noLib: true, noResolve: true, types: [], allowJs: true, noEmit: true };
+      const host = ts.createCompilerHost(options);
+      host.getSourceFile = name => name === source.fileName ? source : undefined;
+      checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
+    }
+    const symbol = ts.isShorthandPropertyAssignment(node.parent)
+      ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  };
+}
+
+function constantStrings(declaration) {
+  const strings = new Map();
+  function resolve(node) {
+    const decl = declaration(node);
+    if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer || !(decl.parent.flags & ts.NodeFlags.Const)) {
+      return null;
+    }
+    if (!strings.has(decl)) {
+      strings.set(decl, null); // Break cycles.
+      strings.set(decl, foldString(decl.initializer, resolve));
+    }
+    return strings.get(decl);
+  }
+  return resolve;
+}
+
+function literalPropertyName(name) {
+  return ts.isComputedPropertyName(name) ? foldString(name.expression) : staticKey(name);
+}
+
+function mayOverwrite(raw, key) {
+  const node = unwrapRuntimeExpression(raw);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    return mayOverwrite(node.right, key);
+  }
+  if (ts.isConditionalExpression(node)) return mayOverwrite(node.whenTrue, key) || mayOverwrite(node.whenFalse, key);
+  if (!ts.isObjectLiteralExpression(node)) return true;
+  return node.properties.some(p => {
+    if (ts.isSpreadAssignment(p)) return mayOverwrite(p.expression, key);
+    const name = literalPropertyName(p.name);
+    return name === null || name === key;
   });
+}
+
+function boundedFactRead(query, target) {
+  const options = query && unwrapRuntimeExpression(query);
+  if (!options || !ts.isObjectLiteralExpression(options)) return false;
+  // The last possible writer wins, independently for each bound.
+  return ['ids', 'limit'].some(key => {
+    for (let i = options.properties.length - 1; i >= 0; i--) {
+      const p = options.properties[i];
+      if (ts.isSpreadAssignment(p)) {
+        if (mayOverwrite(p.expression, key)) return false;
+        continue;
+      }
+      const name = literalPropertyName(p.name);
+      if (name === null) return false;
+      if (name !== key) continue;
+      if (!ts.isShorthandPropertyAssignment(p) && !ts.isPropertyAssignment(p)) return false;
+      return target(p.initializer ?? p.name) !== 'undefined';
+    }
+    return false;
+  });
+}
+
+// Keep allocation nodes as identities for mutation checks. Only API names cross
+// import boundaries. An unknown fs property may be a writer.
+function kagamiTargets(source, declaration, constant) {
+  const fileApi = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises']);
+  const aliases = new Map();
+  const fsMember = name => name === 'promises' || name === 'default' ? 'node:fs' : 'fs.' + (name ?? '*');
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+    const fs = fileApi.has(statement.moduleSpecifier.text);
+    const { name, namedBindings } = statement.importClause;
+    if (fs && name) aliases.set(statement.importClause, 'node:fs');
+    if (!namedBindings) continue;
+    if (ts.isNamespaceImport(namedBindings)) {
+      if (fs) aliases.set(namedBindings, 'node:fs');
+    } else for (const el of namedBindings.elements) {
+      const key = (el.propertyName ?? el.name).text;
+      aliases.set(el, fs ? fsMember(key) : key);
+    }
+  }
+  function member(base, key, seen) {
+    if (base === 'node:fs') return fsMember(key);
+    if (base && ts.isArrayLiteralExpression(base) && Number.isInteger(key) && base.elements[key]) {
+      return target(base.elements[key], seen);
+    }
+    if (base && ts.isObjectLiteralExpression(base) && key !== null) {
+      const prop = base.properties.findLast(p => p.name && literalPropertyName(p.name) === key);
+      if (prop && (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop))) {
+        return target(prop.initializer ?? prop.name, seen);
+      }
+    }
+    return key;
+  }
+  function target(raw, seen = new Set()) {
+    const node = unwrapRuntimeExpression(raw);
+    if (node.kind === ts.SyntaxKind.NullKeyword || ts.isVoidExpression(node)) return 'undefined';
+    if (ts.isIdentifier(node)) {
+      const decl = declaration(node);
+      if (!decl || seen.has(decl)) return node.text;
+      if (aliases.has(decl)) return aliases.get(decl);
+      seen.add(decl);
+      if (ts.isFunctionDeclaration(decl)) return decl;
+      if (ts.isVariableDeclaration(decl) && decl.initializer) return target(decl.initializer, seen);
+      if (ts.isBindingElement(decl) && decl.parent.parent.initializer) {
+        const base = target(decl.parent.parent.initializer, seen);
+        const key = ts.isArrayBindingPattern(decl.parent)
+          ? decl.parent.elements.indexOf(decl) : literalPropertyName(decl.propertyName ?? decl.name);
+        return member(base, key, seen);
+      }
+      return node.text;
+    }
+    if (ts.isAwaitExpression(node)) return target(node.expression, seen);
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      return fileApi.has(node.arguments[0]?.text) ? 'node:fs' : null;
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const key = ts.isPropertyAccessExpression(node) ? node.name.text
+        : ts.isNumericLiteral(node.argumentExpression) ? Number(node.argumentExpression.text)
+        : foldString(node.argumentExpression, constant);
+      return member(target(node.expression, seen), key, seen);
+    }
+    return node;
+  }
+  function assign(left, value) {
+    if (ts.isArrayLiteralExpression(left)) {
+      left.elements.forEach((item, i) => assign(item, member(value, i, new Set())));
+      return;
+    }
+    if (!ts.isIdentifier(left)) return;
+    const decl = declaration(left);
+    if (decl) aliases.set(decl, value);
+  }
+  return { target, assign };
+}
+
+const collections = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
+const mutators = new Set(['set', 'add', 'delete', 'clear', 'push', 'pop', 'shift', 'unshift', 'splice', 'fill']);
+
+function returnsContainer(call, target) {
+  const callee = unwrapRuntimeExpression(call.expression);
+  const fn = target(callee);
+  if (fn === 'Array' || fn === 'Object') return true;
+  if (fn === 'create' && callee.expression && target(callee.expression) === 'Object') return true;
+  if (!fn || !ts.isFunctionLike(fn) || !fn.body) return false;
+  function container(expr) {
+    const result = target(expr);
+    if (!result) return false;
+    if (ts.isObjectLiteralExpression(result) || ts.isArrayLiteralExpression(result)) return true;
+    // A new collection inside an IIFE is checked directly as a module allocation.
+    return fn !== callee && ts.isNewExpression(result) && collections.has(target(result.expression));
+  }
+  function returned(node) {
+    if (ts.isFunctionLike(node)) return false;
+    if (ts.isReturnStatement(node)) return node.expression && container(node.expression);
+    return ts.forEachChild(node, returned);
+  }
+  return ts.isBlock(fn.body) ? returned(fn.body) : container(fn.body);
+}
+
+function forwardedCall(node, target) {
+  const callee = unwrapRuntimeExpression(node.expression);
+  const method = runtimeMemberName(callee);
+  const forwarded = method === 'call' || method === 'apply' || method === 'bind';
+  let name = target(forwarded ? callee.expression : callee);
+  if (name && ts.isFunctionLike(name)) {
+    name = ts.isVariableDeclaration(name.parent) ? name.parent.name.text : name.name?.text;
+  }
+  let query = node.arguments[forwarded ? 2 : 1];
+  if (method === 'apply') {
+    const args = node.arguments[1] && unwrapRuntimeExpression(node.arguments[1]);
+    query = args && ts.isArrayLiteralExpression(args) ? args.elements[1] : undefined;
+  }
+  return { name, query };
+}
+
+function sqlFragment(node, constant) {
+  if (!ts.isStringLiteralLike(node) && !isPlus(node) && !ts.isTemplateExpression(node)) return null;
+  let outer = node;
+  while (unwrapRuntimeExpression(outer.parent) === node) outer = outer.parent;
+  if (isPlus(outer.parent) || ts.isTemplateSpan(outer.parent)) return null;
+  return foldString(node, constant, ' ');
 }
 
 function checkKagami(file, source, hits) {
   const host = file.startsWith('runtime/host/');
   const checkCache = host || file.startsWith('executors/');
-  const checkSchema = !schemaOwners.has(file) && /create/i.test(source.text);
+  const checkSchema = !schemaOwners.has(file);
   if (!checkSchema && !checkCache) return;
   const caches = new Set(existingCollections.get(file));
   const writes = new Set(existingWrites.get(file));
-  let names = Object.create(null);
+  const declaration = localDeclarations(source);
+  const constant = constantStrings(declaration);
+  const { target, assign } = kagamiTargets(source, declaration, constant);
   let streamTransport = file === 'kernel/src/work/work-queries.ts';
   const mutated = new Set();
-  const literals = [];
-  const fileApi = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises']);
-  const imported = (fs, name) => fs ? (name === 'promises' || name === 'default' ? 'node:fs' : 'fs.' + name) : name;
-  function target(raw) {
-    const node = unwrapRuntimeExpression(raw);
-    if (ts.isIdentifier(node)) return names[node.text] ?? node.text;
-    if (ts.isAwaitExpression(node)) return target(node.expression);
-    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-      (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
-      return fileApi.has(node.arguments[0]?.text) ? 'node:fs' : null;
-    }
-    const key = runtimeMemberName(node);
-    if (key) return imported(target(node.expression) === 'node:fs', key);
-    return null;
-  }
-  function bind(node) {
-    if (ts.isImportDeclaration(node) && node.importClause) {
-      const fs = fileApi.has(node.moduleSpecifier.text);
-      const { name, namedBindings } = node.importClause;
-      if (fs && name) names[name.text] = 'node:fs';
-      if (!namedBindings) return;
-      if (ts.isNamespaceImport(namedBindings)) {
-        if (fs) names[namedBindings.name.text] = 'node:fs';
-      } else for (const el of namedBindings.elements) {
-        names[el.name.text] = imported(fs, (el.propertyName ?? el.name).text);
-      }
-    }
-    if (ts.isVariableDeclaration(node) && node.initializer) {
-      const value = target(node.initializer);
-      if (ts.isIdentifier(node.name) && value) names[node.name.text] = value;
-      if (ts.isObjectBindingPattern(node.name)) for (const el of node.name.elements) {
-        names[el.name.text] = imported(value === 'node:fs', staticKey(el.propertyName ?? el.name));
-      }
-    }
-  }
+  const pending = new Map();
   function visit(node) {
     const report = (key, reason) => hits[key].push(`${file}:${lineOf(source, node)}: ${reason}`);
-    if (checkSchema) {
-      let text = ts.isTemplateExpression(node)
-        ? [node.head.text, ...node.templateSpans.map(s => s.literal.text)].join(' ')
-        : ts.isBinaryExpression(node) ? staticKey(node) : literalText(node);
+    let text = checkSchema && sqlFragment(node, constant);
+    if (text) {
       // Only the existing volatile stream table, once. New UNLOGGED tables must also use a schema owner.
-      if (streamTransport && text && /^CREATE UNLOGGED TABLE IF NOT EXISTS studio_turn_stream \(/.test(text)) {
+      if (streamTransport && /^CREATE UNLOGGED TABLE IF NOT EXISTS studio_turn_stream \(/.test(text)) {
         streamTransport = false;
         text = text.slice('CREATE'.length);
       }
-      if (text) checkDdl(text, reason => report('kagamiSingleSchemaOwnership', reason));
-      if (ts.isBinaryExpression(node) && text !== null) return;
+      checkDdl(text, reason => report('kagamiSingleSchemaOwnership', reason));
     }
-    if (checkCache && ts.isNewExpression(node) && ['Map', 'Set'].includes(target(node.expression))) {
+    if (checkCache && ts.isNewExpression(node) && collections.has(target(node.expression))) {
       const arg = node.arguments?.[0] && unwrapRuntimeExpression(node.arguments[0]);
       const name = ts.isVariableDeclaration(node.parent) ? node.parent.name.getText(source) : '';
       const local = ts.findAncestor(node, n => {
@@ -1984,45 +2150,84 @@ function checkKagami(file, source, hits) {
       });
       if (!local && !caches.delete(name)) {
         const flag = () => report('noAdHocDataCaches', 'module collection ' + node.expression.getText(source));
-        if (arg && ts.isArrayLiteralExpression(arg) && arg.elements.length) literals.push({ name, flag });
+        if (arg && ts.isArrayLiteralExpression(arg) && arg.elements.length) pending.set(node, flag);
         else flag();
       }
     }
-    if (checkCache && ts.isCallExpression(node) && ['set', 'add', 'delete', 'clear'].includes(
-      runtimeMemberName(node.expression),
-    )) mutated.add(target(node.expression.expression));
-    const outer = names;
-    if (checkCache && (ts.isFunctionLike(node) || ts.isBlock(node))) {
-      names = Object.create(outer);
-      if (ts.isFunctionLike(node)) for (const param of node.parameters) {
-        if (ts.isIdentifier(param.name)) names[param.name.text] = param.name.text;
+    if (checkCache && ts.isVariableDeclaration(node) && node.initializer
+      && ts.isSourceFile(node.parent.parent.parent)) {
+      const init = unwrapRuntimeExpression(node.initializer);
+      if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || ts.isCallExpression(init)
+        || (ts.isNewExpression(init) && ['Array', 'Object'].includes(target(init.expression)))) {
+        pending.set(init, () => {
+          if (!ts.isCallExpression(init) || returnsContainer(init, target)) {
+            report('noAdHocDataCaches', 'mutable module container ' + node.name.getText(source));
+          }
+        });
       }
     }
-    if (checkCache && ts.isVariableDeclaration(node)) bind(node);
+    if (checkCache && ts.isBinaryExpression(node)) {
+      const { kind } = node.operatorToken;
+      const left = unwrapRuntimeExpression(node.left);
+      if (kind === ts.SyntaxKind.EqualsToken) assign(left, target(node.right));
+      if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment
+        && ts.isElementAccessExpression(left)) mutated.add(target(left.expression));
+    }
+    if (checkCache && ts.isCallExpression(node) && mutators.has(runtimeMemberName(node.expression))) {
+      mutated.add(target(node.expression.expression));
+    }
     if (host && ts.isCallExpression(node)) {
-      const name = target(node.expression);
+      const { name, query } = forwardedCall(node, target);
       if (/^load\w*RecordFlowSnapshot$/.test(name) ||
-          (name === 'listLiveFactRows' && !boundedFactRead(node.arguments[1]))) {
+          (name === 'listLiveFactRows' && !boundedFactRead(query, target))) {
         report('noBypassKagamiFullScan', name);
       }
-      if (name?.startsWith('fs.') && fsWrites.has(name.slice(3).replace(/Sync$/, ''))) {
+      if (name === 'fs.*' || (typeof name === 'string' && name.startsWith('fs.')
+        && fsWrites.has(name.slice(3).replace(/Sync$/, '')))) {
         const call = node.getText(source);
         if (!writes.delete(call)) report('noAdHocDataCaches', name);
       }
     }
     ts.forEachChild(node, visit);
-    names = outer;
   }
-  if (checkCache) for (const statement of source.statements) if (ts.isImportDeclaration(statement)) bind(statement);
   visit(source);
-  for (const { name, flag } of literals) if (mutated.has(name)) flag();
+  for (const [allocation, flag] of pending) if (mutated.has(allocation)) flag();
 }
 
-const createObject = /\bcreate\s+(?:(?:(?:temp(?:orary)?|unlogged)\s+)?table|materialized\s+view)\b/gi;
+const tableKind = /(?:(?:global|local)\s+)?temp(?:orary)?|unlogged|foreign/;
+const createObject = new RegExp(
+  String.raw`\bcreate\s+(?:(?:(?:${tableKind.source})\s+)?table|materialized\s+view)\b`, 'gi',
+);
+const quotedSql = /\b[Ee]'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(\$(?:[A-Za-z_]\w*)?\$)[^]*?\1/;
+
+function stripSqlComments(text) {
+  if (!text.includes('--') && !text.includes('/*')) return text;
+  // Quoted SQL (including procedural bodies) stays intact. Only nested comment
+  // delimiters have meaning inside PostgreSQL block comments.
+  const tokens = new RegExp(String.raw`${quotedSql.source}|--[^\r\n]*|/\*`, 'g');
+  const delimiters = /\/\*|\*\//g;
+  let start = 0;
+  let sql = '';
+  for (let token; (token = tokens.exec(text));) {
+    if (!token[0].startsWith('--') && token[0] !== '/*') continue;
+    sql += text.slice(start, token.index) + ' ';
+    if (token[0] === '/*') {
+      delimiters.lastIndex = tokens.lastIndex;
+      let depth = 1;
+      while (depth) {
+        const part = delimiters.exec(text);
+        if (!part) return sql;
+        depth += part[0] === '/*' ? 1 : -1;
+      }
+      tokens.lastIndex = delimiters.lastIndex;
+    }
+    start = tokens.lastIndex;
+  }
+  return sql + text.slice(start);
+}
 
 function checkDdl(text, report) {
-  const sql = text.replace(/\/\*[^]*?\*\/|--[^\n]*/g, ' ');
-  for (const match of sql.matchAll(createObject)) report(match[0]);
+  for (const match of stripSqlComments(text).matchAll(createObject)) report(match[0]);
 }
 
 function findCoreDmlWrites(relToRoot, sourceFile) {
@@ -2838,10 +3043,8 @@ export async function checkStructure(root, { baseRef } = {}) {
     const rel = normalizeRel(path.relative(rootDir, file));
     const text = await fs.readFile(file, 'utf8');
     if (isSourceFile(rel)) {
-      if (/create/i.test(text) || /^(?:executors|runtime\/host)\//.test(rel)) {
-        const parsed = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-        checkKagami(rel, parsed, semanticHits);
-      }
+      const parsed = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      checkKagami(rel, parsed, semanticHits);
     } else {
       checkDdl(text.replace(/^\s*#.*$/gm, ''), reason => {
         semanticHits.kagamiSingleSchemaOwnership.push(rel + ': ' + reason);
@@ -2851,6 +3054,7 @@ export async function checkStructure(root, { baseRef } = {}) {
 
   // Enforce all semantic Anti-Goodhart ratchets (default ceiling 0 for scalars and for
   // every hostDeepInternalImports sub-tree when no ratchet file exists).
+  violations.push(...kagamiCeilingViolations(baselines));
   const ratchetCeilings = {
     ...baselines?.semanticRatchets,
     kagamiSingleSchemaOwnership: 0,

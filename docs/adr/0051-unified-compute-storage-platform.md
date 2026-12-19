@@ -57,7 +57,9 @@ P4 将 `record-flow.ts` 的热路径逐项切到有界投影读。P5 拆除 `adj
   只读字面量、请求内临时集合可用。存量运行态按文件和绑定名登记，音频与清理写入逐调用登记。
 - `noBypassKagamiFullScan` 初始上限为 87。宿主有 19 处 `load*RecordFlowSnapshot` 调用和 68 处
   未显式指定 `ids` 或 `limit` 的 `listLiveFactRows` 调用。仅按类型、用途过滤或可选展开仍计为无界。
-  每次拆除旧路径须同步下调基线，禁止新增或用别名、二次封装规避。
+  显式为 `undefined` 或可能被后续展开覆盖的字段不能作为上界。
+  每次拆除旧路径须同步下调基线。基线不得高于 87 或基准提交的值，即使 ADR 提及该键也不得上调。
+  禁止新增或用别名、二次封装规避。
 
 ## 2. Kagami（镜心）八张内核物理投影的最小契约
 
@@ -276,7 +278,7 @@ P1（MAN-638）在内核一次追加八表、构建代和变化捕获。下表�
 | P5 跨域消费 | a 编辑器、课堂与教材稳定块引用。b 外源能力和双水位。c 研究问题及 WAIT，随后接入 Offering 与五地 | 同权 UI、工具、后台证据身份差异为零。获准变化最终均有处理结果，节流与重启不丢项。无锚点的教材有明确待核状态。独立授权、预算、静默、撤回、拒绝及旧观察器恢复通过。P3 未过不得启用真实自主研究 | 关闭新增研究和主动交付，保留同步封锁、原始作品、问题、处理进度和待审回执 |
 | P6 删除旧路 | a 对每处替代入口撤去影子双读。b 删除旧实现及临时开关。c 固化结构与性能回归 | §8 清单清零，三档全部达到 §6.2，D219 对照完成。正常后台下核心读 P95 较空闲恶化 ≤30%，持续负载队列可追平，停止输入后无永久积压。全仓门禁通过 | 使用兼容当前 schema 的已验证版本与安全构建代，必要时隔离重建，不恢复第二套生产权威 |
 
-**每片共同门禁。** 关联对应工单，按 [AGENTS.md](../../AGENTS.md) 执行 `pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:architecture-map`、`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`。保持 15 项语义棘轮、测试层倒置与 HTML 汇点零违例，测试占比达到 10% 预警、达到 12% 硬阻断，Web 交互防盲，禁止 Prompt 措辞断言。
+**每片共同门禁。** 关联对应工单，按 [AGENTS.md](../../AGENTS.md) 执行 `pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:architecture-map`、`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`。保持 18 项语义棘轮、测试层倒置与 HTML 汇点零违例，测试占比达到 10% 预警、达到 12% 硬阻断，Web 交互防盲，禁止 Prompt 措辞断言。
 
 涉及锁、并发、失效、恢复和迁移必须执行真实 PG18 `pnpm test:pg`，不得用跳过或内存数据库代替。保持架构 §2.6 十五条内核不变量。按 ADR-0029 §4 更新迁移计数测试及发布元数据，验证 v1 升级与新建等价、版本连续、重复初始化幂等，另验证本轮前一生产版带数据升级、旧 worker 拒绝和中断续建。性能门禁使用固定机器与可复现负载，单测只验证确定性行为和访问上界。
 

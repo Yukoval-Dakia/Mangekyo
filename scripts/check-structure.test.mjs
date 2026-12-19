@@ -12,6 +12,9 @@ const baseline = 'scripts/ratchet-baselines.json';
 const web = 'surfaces/web/src/widget.tsx';
 const host = 'runtime/host/core/adapter.ts';
 const view = 'modules/demo/views/read.ts';
+const ddl = 'kagamiSingleSchemaOwnership';
+const cache = 'noAdHocDataCaches';
+const scan = 'noBypassKagamiFullScan';
 
 describe('Kagami platform ownership', () => {
   it.each([
@@ -20,6 +23,15 @@ describe('Kagami platform ownership', () => {
     ['kagamiSingleSchemaOwnership', 'kernel/src/work/work-queries.ts', "tx.query('CREATE UNLOGGED TABLE x(i int)');"],
     ['kagamiSingleSchemaOwnership', 'ops/new.sql', 'CREATE MATERIALIZED\nVIEW copy AS SELECT 1;'],
     ['kagamiSingleSchemaOwnership', 'scripts/other.mjs', "db.exec('CREATE ' + 'TEMP TABLE x(i int)');"],
+    [ddl, 'kernel/src/projections/p3.ts', "tx.query('CREATE TABLE x(i int)');"],
+    [ddl, view, "db.exec('CREATE ' + 'TEMP ' + 'TABLE x(i int)');"],
+    [ddl, 'scripts/other.mjs', "const p = 'ATE TABLE x(i int)';\ndb.exec(`CRE${p}`);"],
+    [ddl, host, "const p = 'CR' + ('E' + 'ATE');\nconst q = `${p} GLOBAL TEMP`;\ndb.exec(q + ' TABLE t(i int)');"],
+    [ddl, 'ops/new.sql', "SELECT '--'; CREATE LOCAL TEMPORARY TABLE t(i int);"],
+    [ddl, 'ops/new.sql', 'SELECT "/*"; CREATE /* a */ FOREIGN TABLE t(i int) SERVER s; /* b */'],
+    [ddl, 'ops/new.sql', 'SELECT $q$--$q$; CREATE UNLOGGED TABLE t(i int);'],
+    [ddl, 'ops/new.sql', 'SELECT $$--$$; CREATE MATERIALIZED VIEW v AS SELECT 1;'],
+    [ddl, 'ops/new.sql', String.raw`SELECT E'\'--'; CREATE /* a /* b */ c */ TABLE t(i int);`],
     ['noAdHocDataCaches', 'executors/demo/index.ts', 'const cache = new Map<string, number>();'],
     ['noAdHocDataCaches', host, 'const state = (() => new Set())();'],
     ['noAdHocDataCaches', host, 'class Store { static index = new Map(); }'],
@@ -30,11 +42,36 @@ describe('Kagami platform ownership', () => {
     ['noAdHocDataCaches', host, "const { appendFile } = require('fs/promises');\nappendFile(p, s);"],
     ['noAdHocDataCaches', 'runtime/host/core/tts-cache.ts', 'const another = new Set();'],
     ['noAdHocDataCaches', host, "const io = await import('node:fs/promises');\nio.writeFile('f', data);"],
+    [cache, host, 'function create() { return new Map(); }\nconst data = create();\ndata.set(k, v);'],
+    [cache, host, 'const create = () => new Set();\nconst data = create();\ndata.add(k);'],
+    [cache, host, 'const data = create();\nfunction create() { return new WeakSet(); }\ndata.add(k);'],
+    [cache, host, 'const create = () => new WeakMap();\nconst data = create();\ndata.set(k, v);'],
+    [cache, 'runtime/host/core/stream-kit.ts', 'const another = new WeakMap();\nanother.set(k, v);'],
+    [cache, 'executors/demo/index.ts', 'const data = new WeakSet();\ndata.add(k);'],
+    [cache, host, 'const data = {};\nfunction put(k, v) { data[k] = v; }'],
+    [cache, host, 'const data = Object.create(null);\ndata[k] ??= value;'],
+    [cache, host, 'const data = [];\nconst alias = data;\nalias.push(value);'],
+    [cache, host, 'const data = (() => [])();\ndata.push(value);'],
+    [cache, host, "import fs from 'node:fs';\nfs[key](p, s);"],
+    [cache, host, "import * as io from 'node:fs/promises';\nio[key](p, s);"],
+    [cache, host, "import { writeFileSync } from 'fs';\nconst [save] = [writeFileSync];\nsave(p, s);"],
+    [cache, host, "import fs from 'fs';\nlet save;\nsave = fs.writeFileSync;\nsave(p, s);"],
+    [cache, host, "import fs from 'fs';\nlet save;\n[save] = [fs.writeFileSync];\nsave(p, s);"],
     ['noBypassKagamiFullScan', host, 'loadRecordFlowSnapshot(tx);'],
     ['noBypassKagamiFullScan', host, 'listLiveFactRows(tx, { [limit]: n });'],
     ['noBypassKagamiFullScan', host, 'hc.loadAuthorizedRecordFlowSnapshot(tx, opts);'],
     ['noBypassKagamiFullScan', host, 'k.listLiveFactRows(tx, { types, ...(maybe && { ids }) });'],
     ['noBypassKagamiFullScan', host, "import { listLiveFactRows as scan } from 'k';\nscan(tx, { limit: undefined });"],
+    [scan, host, 'listLiveFactRows.call(null, tx, {});'],
+    [scan, host, 'k.listLiveFactRows.apply(null, [tx, {}]);'],
+    [scan, host, 'const read = listLiveFactRows.bind(k);\nread(tx, {});'],
+    [scan, host, 'const obj = { scan: listLiveFactRows };\nobj.scan(tx, {});'],
+    [scan, host, 'const loadAuthorizedRecordFlowSnapshot = tx => read(tx);\nloadAuthorizedRecordFlowSnapshot(tx);'],
+    [scan, host, 'listLiveFactRows(tx, { ids, ...opts });'],
+    [scan, host, 'listLiveFactRows(tx, { limit: 1, ...opts });'],
+    [scan, host, 'listLiveFactRows(tx, { ids, ids: undefined });'],
+    [scan, host, 'const ids = undefined;\nlistLiveFactRows(tx, { ids });'],
+    [scan, host, 'const none = void 0;\nconst limit = none;\nlistLiveFactRows(tx, { limit });'],
   ])('blocks %s at %s for %s', async (key, file, source) => {
     const report = await check({ [file]: source });
     expect(report.stats.semanticRatchets[key]).toBe(1);
@@ -45,10 +82,16 @@ describe('Kagami platform ownership', () => {
   it('distinguishes schema owners, metadata, per-instance state and bounded reads from bypasses', async () => {
     const report = await check({
       'kernel/src/projections/schema.ts': "const ddl = 'CREATE TABLE object_head(id text)';",
+      'kernel/src/db/notifications.ts': 'const buses = new WeakMap();\nbuses.set(db, bus);',
+      'ops/comments.sql': '-- CREATE FOREIGN TABLE x\nSELECT 1 /* CREATE TABLE t */;',
+      'runtime/host/core/stream-kit.ts': 'const subscriptions = new WeakMap();\nsubscriptions.set(db, s);',
       'runtime/host/core/test/setup.ts': "writeFileSync(x, 'CREATE TABLE test(i int)');",
       'runtime/host/core/session-effects.ts': 'const activeTurnControllers = new Map();',
       [host]: [
         "import { readFile } from 'node:fs/promises';",
+        "import * as io from 'node:fs';",
+        "const reader = 'read' + 'FileSync';",
+        'io[reader](path);',
         'const kinds = new Set(["ok"]);',
         'const codes = new Map([["ok", 1]] as const);',
         'class Session { data = new Map(); }',
@@ -57,8 +100,15 @@ describe('Kagami platform ownership', () => {
         '// CREATE TABLE t(i int)',
         'readFile(p);',
         'function localOnly(fs) { fs.open(); }',
+        'const data = [];',
+        'function record(data) { data.push(1); }',
+        'function run() { const data = local(); data.add(1); }',
+        'const suffix = "ATE TABLE t(i int)";',
+        'function quoted() { const suffix = "DIT"; return `CRE${suffix}`; }',
         'listLiveFactRows(tx, { ids });',
         'k.listLiveFactRows(tx, { limit: 1 });',
+        'listLiveFactRows.call(null, tx, { ...opts, limit: 2 });',
+        'listLiveFactRows.apply(null, [tx, { ids, ...(type && { types: [type] }) }]);',
       ].join('\n'),
     });
     expect(report.violations).toEqual([]);
@@ -71,6 +121,12 @@ describe('Kagami platform ownership', () => {
     const report = await check({ ...config, [host]: source + '\nloadWorkspaceRecordFlowSnapshot(tx);' });
     expect(report.stats.semanticRatchets.noBypassKagamiFullScan).toBe(2);
     expect(report.ok).toBe(false);
+  });
+
+  it('rejects a local baseline above the initial full-scan ceiling even without a git base', async () => {
+    const report = await check({ [baseline]: JSON.stringify({ semanticRatchets: { [scan]: 88 } }) });
+    expect(report.ok).toBe(false);
+    expect(report.violations.some(v => v.includes(scan))).toBe(true);
   });
 });
 
