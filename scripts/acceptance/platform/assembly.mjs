@@ -27,9 +27,8 @@ export async function noModel() {
 
 export function assemble(db, [activity, content, , capture, companion, learner], python) {
   const carePause = openCarePause(db, companion);
-  const { masterySnapshot } = openTransparency(db);
   const silentGardening = openSilentGardening(db, {
-    carePause, content, learner, companion, masterySnapshot, onMasterySignals,
+    carePause, content, learner, companion, python, onMasterySignals,
   });
   const fallbackBudgetUsd = resolveCruiseBudgetUsd(undefined);
   const budget = openFacultyBudget(db, fallbackBudgetUsd);
