@@ -232,6 +232,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 错因检查点（P4-a） | `kernel/src/projections/checkpoint.ts` | 原槽位发布后按概念登记范围与生效水位 | 禁止影子或落后水位放行 |
 | ↳ 范围核验 | `runtime/host/core/{misconception-state,misconception-checkpoint}.ts` | 绑定完整模式与指针身份 | 缺失回到账本 |
 | ↳ 交互读取 | `runtime/host/knowledge/misconceptions.ts` | 按用途和接收方重开来源并折叠旧证据 | 禁止以存储水位代替授权 |
+| 认知检查点（P4-b） | `kernel/src/projections/cognition.ts` | 后台园艺按学习者全图发布 | 授权、擦除或版本变化即失效 |
+| ↳ 后缀重放 | `executors/python-deriver/cognition_v6.py` | 校验图谱、先验与有序因果前缀 | 重建当前时刻输出 |
 | ↳ 同用途授权读 | `kernel/src/declarations/types.ts`、`kernel/src/commands/{reads,purpose-witness}.ts`、`kernel/src/derivations/revalidate.ts`、`kernel/src/db/{learner,pg}.ts` | `openAuthorizedRead` 绑定用途、接收方策略和授权水位。槽位与范围成员的每条推导链都须追溯到事实并逐项通过接收方策略。钉住读取默认取指定版，显式延续时逐跳证明内容未变且权限只增，交付前复核水位与当前版。事务外发布须重新打开上下文 | 禁止只比较首尾用途或内容来推断授权连续 |
 | ↳ 推导清理 | `kernel/src/derivations/compact.ts`、`runtime/host/core/learner-host.ts` | MAN-677 显式分批回收 | 不删除被引用的推导 |
 | ↳ 分段读证 | `executors/agent-platform/evidence-window.ts`、`packages/contracts/agent-harness.ts` | 复用归档文本读取的 UTF-16 半开区间。显式提供版本、已读片段和未读区间，支持按位置或原文定位。题目分栏可另查同一行短区间内的全部检索词，标明非连续命中。宿主复核用途、接收方、版本和原文后才可在总额内展开 | 不把检索词、目录、命中条数或区间外的文字算作已核引文 |

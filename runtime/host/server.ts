@@ -150,9 +150,9 @@ const understandingTransport =
 
 const carePause = openCarePause(db, companion);
 bindTtsCarePause(async () => (await carePause.read()).active);
-const { masterySnapshot } = openTransparency(db);
+const pythonHost = createPythonDeriverHost();
 const silentGardening = openSilentGardening(db, {
-  carePause, content, learner, companion, masterySnapshot, onMasterySignals,
+  carePause, content, learner, companion, python: pythonHost, onMasterySignals,
 });
 const fallbackBudgetUsd = resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD);
 const facultyBudget = openFacultyBudget(db, fallbackBudgetUsd);
@@ -164,7 +164,6 @@ const research = openResearch(
 const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: r => console.log(`[embeddings] synced ${r.indexed} facts for ${r.model} (${r.dim}d, remaining=${r.remaining})`),
 });
-const pythonHost = createPythonDeriverHost();
 const facultyEnabled = async (tx: Parameters<typeof currentResearchSettings>[0]) =>
   (await currentResearchSettings(tx))?.enabled === true && !(await carePause.paused(tx));
 

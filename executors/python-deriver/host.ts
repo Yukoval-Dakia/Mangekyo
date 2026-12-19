@@ -9,7 +9,7 @@ export type DeriveOutcome =
   | { readonly kind: 'unknown'; readonly reason: string };
 
 export type DeriveResult =
-  | { readonly kind: 'ok'; readonly outcome: DeriveOutcome }
+  | { readonly kind: 'ok'; readonly outcome: DeriveOutcome; readonly replay?: ReplayReport }
   | { readonly kind: 'failed'; readonly reason: string };
 
 type Pending = {
@@ -63,7 +63,11 @@ function validateInput(methodVersion: string, input: unknown): string | undefine
   return isCanonicalEvidenceSlice(input) ? undefined : 'invalid CanonicalEvidenceSlice@v1';
 }
 
-export type PythonDeriveOptions = { readonly priorBundle?: 'shipped' | 'builtin' };
+type ReplayReport = { readonly state?: string; readonly reused: number; readonly replayed: number };
+export type PythonDeriveOptions = {
+  readonly priorBundle?: 'shipped' | 'builtin';
+  readonly replay?: { readonly base: string; readonly publish: boolean };
+};
 export type PythonDeriverHost = {
   readonly derive: (deriver: string, input: unknown, options?: PythonDeriveOptions) => Promise<DeriveResult>;
   readonly warmup: () => void;
@@ -168,7 +172,10 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     if ('error' in response && typeof response.error === 'string' && !('value' in response)) {
       settle(request, { kind: 'failed', reason: 'python deriver error: ' + sanitizeWorkerError(response.error) });
     } else if ('value' in response && !('error' in response) && acceptsOutcome(request, response.value)) {
-      settle(request, { kind: 'ok', outcome: response.value });
+      const report = 'replay' in response ? response.replay as Partial<ReplayReport> | null : null;
+      const replay = report && Number.isSafeInteger(report.reused) && Number.isSafeInteger(report.replayed)
+        && (report.state === undefined || typeof report.state === 'string') ? report as ReplayReport : undefined;
+      settle(request, { kind: 'ok', outcome: response.value, ...(replay && { replay }) });
     } else {
       settle(request, { kind: 'failed', reason: 'python deriver returned a malformed outcome' });
     }
@@ -278,10 +285,14 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     try {
       const invalid = validateInput(methodVersion, input);
       if (invalid) return fail(invalid);
-      payload = JSON.stringify(
-        deriveOptions?.priorBundle !== undefined ? { id, deriver, input, priorBundle: deriveOptions.priorBundle } : { id, deriver, input },
-      );
+      const { priorBundle, replay } = deriveOptions ?? {};
+      payload = JSON.stringify({ id, deriver, input, priorBundle, replay });
       payloadBytes = Buffer.byteLength(payload);
+      if (replay && payloadBytes > maxInputBytes) {
+        // A checkpoint is optional. Never displace a valid full input.
+        payload = JSON.stringify({ id, deriver, input, priorBundle });
+        payloadBytes = Buffer.byteLength(payload);
+      }
       if (payloadBytes > maxInputBytes) return fail('deriver input exceeds the protocol limit');
       if (methodVersion !== 'cognition@6' && methodVersion !== 'cognition@6.1') frozenInput = JSON.parse(payload).input;
     } catch {
