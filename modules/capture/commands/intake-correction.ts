@@ -32,9 +32,14 @@ function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntak
     ? question.parts
     : question.parts!.map(part => (part.partId === input.partId ? { ...part, studentAnswer: answer } : part));
   // 更正本人作答不能确认题干、图示或截断片段。
-  const corrected = input.partId === undefined
-    ? { ...question, studentAnswer: answer }
-    : { ...question, parts: parts! };
+  const before = input.partId === undefined ? question.studentAnswer.text
+    : question.parts!.find(part => part.partId === input.partId)?.studentAnswer?.text ?? null;
+  const edit = { before, after: input.text, partId: input.partId, learnerCorrected: true };
+  const corrected = {
+    ...question,
+    ...(input.partId === undefined ? { studentAnswer: answer } : { parts }),
+    ...(before !== input.text && { corrections: [...(question.corrections ?? []), edit] }),
+  };
   return {
     ...extraction,
     drafts: validateStructuredPaperDrafts({ ...drafts, questions: drafts.questions.map(item => (item === question ? corrected : item)) }),
