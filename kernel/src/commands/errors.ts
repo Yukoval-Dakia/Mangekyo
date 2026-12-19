@@ -32,7 +32,9 @@ export function classifyKernelError(cause: unknown): KernelError {
 export const isKernelErrorKind = (cause: unknown, kind: KernelErrorKind) => classifyKernelError(cause).kind === kind;
 export const isFactNotFound = (cause: unknown): cause is FactNotFoundError => cause instanceof FactNotFoundError;
 export const isFactReadDenied = (cause: unknown): cause is FactReadDeniedError => cause instanceof FactReadDeniedError;
-export const isFactUnavailable = (cause: unknown): boolean => isFactNotFound(cause) || isFactReadDenied(cause);
+// A changed witness invalidates the entire read, even if previous items were accessible.
+export const isFactUnavailable = (cause: unknown): boolean =>
+  isFactNotFound(cause) || (isFactReadDenied(cause) && cause.reason !== 'changed');
 export const matchKernelError = <T>(cause: unknown, handlers: KernelErrorHandlers<T>): T => {
   const classified = classifyKernelError(cause);
   return (handlers[classified.kind] ?? handlers.otherwise)(classified);

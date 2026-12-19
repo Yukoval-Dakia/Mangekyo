@@ -7,7 +7,7 @@ import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
-  cancelWork, commandId, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
+  cancelWork, commandId, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId, FactReadDeniedError,
   gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
   readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, readSlotDerivations, requestCatalogedWork, requestWork,
   sealCandidate,
@@ -632,7 +632,8 @@ async function runLane<T>(
   try {
     const items = await load();
     return items === null ? { items: [], state: 'unknown' } : { items, state: items.length ? 'computed' : 'empty' };
-  } catch {
+  } catch (error) {
+    if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
     return { items: [], state: 'unavailable' };
   }
 }
@@ -787,6 +788,10 @@ export async function runLiftRecompute(
     });
     return { status: 'applied', playbookId: playbook.id, verdict: summary.verdict, derivationId: sealed.id, lanes };
   } catch (error) {
+    if (error instanceof FactReadDeniedError && error.reason === 'changed') {
+      if (owned) await cancelOwnedWork(deps, owned);
+      throw error;
+    }
     return skip(signal?.aborted ? 'aborted' : failureReason, errorMessage(error));
   }
 }
@@ -815,6 +820,7 @@ export async function runWeeklyLiftV2(
       try {
         results.push(await runLiftRecompute(deps, playbook, { asOf, ...(signal ? { signal } : {}) }));
       } catch (error) {
+        if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
         results.push(skippedResult(playbook.id, signal?.aborted ? 'aborted' : 'pipeline_incomplete', { detail: errorMessage(error) }));
       } finally {
         inFlight.delete(key);

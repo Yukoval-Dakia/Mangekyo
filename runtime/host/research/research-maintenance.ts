@@ -20,7 +20,7 @@ import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-auth
 import { PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId,
-  isFactNotFound, isFactUnavailable,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, readAvailable,
   isUneditedCompanionDraft, LifecycleError, listEffectRows, listFactIds, listLiveFactRows, patchEffectResult, readActiveEffectStatus,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
   type DurableJobHandler, type ExternalSourceRecipient, type FactSnapshot, type Json, type JsonObject, type LearnerId,
@@ -279,7 +279,11 @@ async function collectGardenCandidates(
       const { snapshot: stateSnapshot, state } = await readQuestionState(teachingRead, ref.id);
       if (state.restrictions.length > 0 || state.arithmeticPractice) continue;
       const key = questionVerificationKey({ ...ref, recheck: state.recheck });
-      const ver = await readVer({ learner: tx.learner, type: questionVerificationType, key }, { mode: 'following' }).catch(() => undefined);
+      const slot = { learner: tx.learner, type: questionVerificationType, key };
+      const ver = await readVer(slot, { mode: 'following' }).catch(error => {
+        if (isFactReadDenied(error) && error.reason === 'changed') throw error;
+        return undefined;
+      });
       if ((ver?.outcome as { value?: { status?: string } } | undefined)?.value?.status === 'needs-review') continue;
       const metadata = await teachingRead
         .fact(await questionMetaDraftId(ref), { mode: 'following' })
@@ -296,7 +300,8 @@ async function collectGardenCandidates(
         ...(metadata ? { metaDraft: parseQuestionMetaDraft(metadata.value), metaRev: metadata.ref.rev } : {}),
         ...(samples ? { attemptDurationsMs: samples } : {}),
       });
-    } catch {
+    } catch (error) {
+      if (isFactReadDenied(error) && error.reason === 'changed') throw error;
       /* skip unreadable question */
     }
   }
@@ -406,7 +411,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   const currentGoal = async (tx: ReadTransaction) => {
     const [id] = await listFactIds(tx, { types: [goal.type], order: 'created_desc', limit: 1, includeRetracted: true });
-    const fact = id && (await storageRead(tx).fact(id, { mode: 'following' }).catch(() => undefined));
+    const fact = id && await readAvailable(() => storageRead(tx).fact(id, { mode: 'following' }));
     const parsed = fact && goal.schema.parse(fact.value);
     if (!fact || parsed?.status !== 'active' || !parsed.text) return;
     return { id: fact.ref.id, rev: fact.ref.rev, text: parsed.text, epoch: fact.accessEpoch };

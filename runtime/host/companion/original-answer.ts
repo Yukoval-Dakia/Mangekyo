@@ -1,5 +1,5 @@
 import {
-  factId, FactReadDeniedError, isFactUnavailable, listFactIds, openAuthorizedRead, type Db, type FactId,
+  factId, listFactIds, openAuthorizedRead, readAvailable, type Db, type FactId,
 } from '@mangekyo/kernel/host-api';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
@@ -30,15 +30,8 @@ export function previewOriginalAnswer(
     });
     const documents = typeof selected === 'string' ? [intakeIdFor(factId(selected))]
       : await listFactIds(tx, { types: [intakeFactType], purpose: read.purpose });
-    async function following(id: FactId, storage = false) {
-      try {
-        return await read.fact(id, { mode: 'following', ...(storage && { requirePurpose: 'storage' }) });
-      } catch (error) {
-        if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
-        if (!isFactUnavailable(error)) throw error;
-        return undefined;
-      }
-    }
+    const following = (id: FactId, storage = false) => readAvailable(() =>
+      read.fact(id, { mode: 'following', ...(storage && { requirePurpose: 'storage' }) }));
     let target;
     for (const id of documents) {
       const row = await following(id);
@@ -75,8 +68,5 @@ export function previewOriginalAnswer(
         },
       },
     };
-  }).catch(error => {
-    if (error instanceof FactReadDeniedError && error.reason === 'changed') return correctionUnavailable();
-    throw error;
   });
 }

@@ -1,5 +1,5 @@
 import { validateBankItem } from '@mangekyo/module-activity/views/question-assessment';
-import type { FactSnapshot, JsonObject, ReadTransaction } from '@mangekyo/kernel/host-api';
+import { isFactUnavailable, type FactSnapshot, type JsonObject, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
 import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { buildAuthoredQuestionDrafts } from '@mangekyo/module-content/views/question-authoring';
@@ -46,7 +46,7 @@ export async function checkIqdbAuthoringTarget(
         if (!opened?.attempt.paper.questions.some(question => question.id === mistakeItemId)) throw unavailable();
       }
     } catch (error) {
-      if (error instanceof RequestError) throw error;
+      if (!isFactUnavailable(error)) throw error;
       throw unavailable();
     }
   };
