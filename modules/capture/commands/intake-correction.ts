@@ -31,10 +31,10 @@ function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntak
   const parts = input.partId === undefined
     ? question.parts
     : question.parts!.map(part => (part.partId === input.partId ? { ...part, studentAnswer: answer } : part));
-  const remainingUnclearPart = parts?.some(part => part.studentAnswer?.status === 'unclear') ?? false;
+  // 更正本人作答不能确认题干、图示或截断片段。
   const corrected = input.partId === undefined
-    ? { ...question, studentAnswer: answer, unclearSegments: [], needsClarification: false }
-    : { ...question, parts: parts!, ...(remainingUnclearPart ? {} : { unclearSegments: [] }), needsClarification: false };
+    ? { ...question, studentAnswer: answer }
+    : { ...question, parts: parts! };
   return {
     ...extraction,
     drafts: validateStructuredPaperDrafts({ ...drafts, questions: drafts.questions.map(item => (item === question ? corrected : item)) }),

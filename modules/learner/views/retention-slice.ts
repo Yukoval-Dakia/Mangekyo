@@ -1,7 +1,9 @@
 import type { CanonicalEvidenceSliceV2, ConceptGraphNodeV2, EvidenceEventV1, EvidenceEventV2, Tick } from '@mangekyo/kernel';
 import { buildCanonicalEvidenceSliceV2, eventAttributionStatus, type EvidenceSliceAuthorizationV2 } from './evidence-slice-v2.ts';
 import type { RetentionForecast, RetentionObservation, RetentionTarget } from './retention.ts';
-import { evaluateShadowCalibrationPk, type RetentionReplaySummary } from './shadow-calibration-pk.ts';
+import {
+  evaluateShadowCalibrationPk, type RetentionReplaySummary, type ShadowHardGatesInput,
+} from './shadow-calibration-pk.ts';
 import { ULID_RE } from './mastery.ts';
 
 export type ComparableRetentionRow = {
@@ -114,7 +116,10 @@ export function projectRetentionComparisonState(key: string, jobState: string, v
   if (jobState !== 'satisfied') return { key, state: 'pending' as const };
   if (!shadowRow) return { key, state: 'stale' as const };
   let shadowCalibrationPk;
-  try { shadowCalibrationPk = evaluateShadowCalibrationPk(shadowRow.value as RetentionReplaySummary); }
+  try {
+    const summary = shadowRow.value as RetentionReplaySummary & { hardGates?: ShadowHardGatesInput };
+    shadowCalibrationPk = evaluateShadowCalibrationPk(summary, undefined, summary.hardGates);
+  }
   catch { shadowCalibrationPk = undefined; }
   return { key, state: 'complete' as const, ...shadowRow, ...(shadowCalibrationPk === undefined ? {} : { shadowCalibrationPk }) };
 }
