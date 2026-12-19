@@ -17,6 +17,7 @@
     "eval:agent:studio": "tsx scripts/eval/flash-studio.mjs",
     "eval:agent:audit": "tsx scripts/eval/flash-audit.mjs",
     "eval:agent:report": "node scripts/eval/agent-report.mjs",
+    "eval:offline": "node evals/run-offline.mjs",
     "eval:teaching:replay": "node scripts/eval/run.mjs --mode=replay",
     "bench:platform": "pnpm --filter @mangekyo/runtime-host exec tsx ../../scripts/acceptance/platform/run.mjs",
     "verify:teaching": "node scripts/acceptance/studio/teaching-acceptance.mjs",
