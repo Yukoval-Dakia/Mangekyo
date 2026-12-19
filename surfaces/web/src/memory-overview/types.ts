@@ -64,6 +64,7 @@ export type GardeningRecentItem = {
 };
 export type GardeningHealth = {
   hotCount: number; weeklyCount: number; pendingConflicts: number; recent: readonly GardeningRecentItem[];
+  utilization?: { exposed: number; cited: number; correct: number; incorrect: number };
 };
 
 export type ConceptBeliefState = 'observed' | 'prior_belief' | 'unknown';

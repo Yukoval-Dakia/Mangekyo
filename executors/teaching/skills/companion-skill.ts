@@ -527,7 +527,10 @@ export async function executeCompanionTurn<
     loadClassroomAdjust: () => Promise<readonly ObservedClassroomItem<TWitness>[]>;
     loadClassroomFocus?: (trial?: MkxTrial) => Promise<unknown>;
     getJitCounter: () => TCounter | undefined;
-    prepareJit: (c: TCounter) => Promise<{ basis: readonly TWitness[]; context: FirstTurnJitContext } | undefined>;
+    prepareJit: (c: TCounter) => Promise<{
+      basis: readonly TWitness[]; context: FirstTurnJitContext;
+      sentPreferences?: readonly (TWitness & { text: string })[];
+    } | undefined>;
     loadCurrentObject: () => Promise<{ view: unknown; basis: readonly TWitness[]; basisDigest: string } | undefined>;
     loadPreference: () => Promise<{ text: string; witness?: TWitness } | undefined>;
     loadLearningMemory: () => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
@@ -735,17 +738,26 @@ export async function executeCompanionTurn<
   let restoredCitations: string[] | undefined;
   const evidence = recalledEvidence(slotKey);
   const recall = evidence.sent;
-  for (const { witness, excerpt, envelope, catalog } of companionRecallCitations(assembledContext, slotKey)) {
+  // Count delivered directives without advertising their ids in the citation menu.
+  for (const { witness, excerpt, envelope, catalog } of companionRecallCitations(assembledContext, slotKey, true)) {
     if (catalog) continue;
     if (envelope.includes(excerpt)) evidence.stage(witness, [excerpt], envelope);
   }
   if (learningMemory?.context && !jit) {
     const body = learningMemory.context;
-    exposeRecalledItems(learningMemory.bundle.data, learningMemory.receipt.basis, (w, texts, title) => {
+    exposeRecalledItems(learningMemory.bundle.data, learningMemory.receipt.sent, (w, texts, title) => {
       evidence.stage(w, texts ?? [], body, title);
     });
   }
   if (jit) {
+    // The JIT rule can combine two sources under one locator. Only the assembler
+    // knows which whole preferences survived its truncation.
+    const rule = jit.context.slots.rules?.rule;
+    if (rule) for (const { id, rev, epoch, type, text } of jit.sentPreferences ?? []) {
+      if (type === 'companion.claim' && rule.text.includes(text)) {
+        evidence.stage({ id, rev, epoch, type }, [text], JSON.stringify({ rules: { rule } }));
+      }
+    }
     const roots = [jit.context.slots.misconception, ...jit.context.slots.pedagogy?.playbooks ?? []];
     for (const w of jit.basis) for (const item of roots) {
       if (!item || item.ref !== w.id || item.rev !== w.rev) continue;

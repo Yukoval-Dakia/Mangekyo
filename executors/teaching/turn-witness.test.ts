@@ -1,7 +1,23 @@
 import { expect, it, vi } from 'vitest';
-import { createTurnWitnessLedger } from './turn-witness.ts';
+import { createTurnWitnessLedger, exposeRecalledItems } from './turn-witness.ts';
 import { checkQuotations, recalledEvidence } from './recall-evidence.ts';
 import { lessonFocus, lessonQuotations, quoteLessonReply } from './skills/lesson-reading.ts';
+
+it('MAN-674 only sent primary memory text is eligible for citation', () => {
+  const item = { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 1, epoch: '0', type: 'companion.memoryAssertion' };
+  const other = { ...item, id: '01ARZ3NDEKTSV4RRFFQ69G5FAW' };
+  const evidence = recalledEvidence('turn');
+  exposeRecalledItems({
+    memory: [
+      { ...item, assertion: { text: 'primary' }, sources: [other] },
+      { ...other, rev: 2, text: 'other' },
+    ],
+  }, [item, other], evidence.deliver);
+  expect(evidence.settle(`“primary”[[cite:${item.id}]]`, [])).toEqual([
+    { ...item, quotation: { text: 'primary', start: 1, end: 8 } },
+  ]);
+  expect(evidence.settle(`“other”[[cite:${item.id}]]`, [])).toEqual([item]);
+});
 
 it('MAN-569 lesson copy tokens stay field/turn bound and experiments reopen same view', async () => {
   const source = { teachBack: '1.2e-6 米。', diagram: 'initial_definition', excerpt: 'script' }, result = lessonQuotations(source, 'first'), quotes = result.quotes, token = [...quotes.keys()][0]!;
