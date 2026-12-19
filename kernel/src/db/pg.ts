@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { createLearnerTx, createSnapshotTx, lockLearner } from './learner.ts';
+import { createLearnerQueries, createSnapshotTx, lockLearner } from './learner.ts';
 import type { Db, DbQuery, LearnerScope, ReadTransaction, SnapshotOptions, SqlValue } from './types.ts';
 
 function createClientRunner(client: pg.PoolClient) {
@@ -43,18 +43,19 @@ export function createPgDb(pool: pg.Pool, options: Readonly<{ schema?: string }>
       throw error;
     } finally { client.release(broken); }
   }
+  async function query<Row>(sql: string, params: readonly SqlValue[] = []) {
+    const client = await connect();
+    let broken = false;
+    try {
+      const result = await client.query(sql, [...params]);
+      return { rows: result.rows as Row[], rowCount: result.rowCount ?? result.rows.length };
+    } catch (error) {
+      if (!(error instanceof pg.DatabaseError)) broken = true;
+      throw error;
+    } finally { client.release(broken); }
+  }
   return {
-    async query<Row>(sql: string, params: readonly SqlValue[] = []) {
-      const client = await connect();
-      let broken = false;
-      try {
-        const result = await client.query(sql, [...params]);
-        return { rows: result.rows as Row[], rowCount: result.rowCount ?? result.rows.length };
-      } catch (error) {
-        if (!(error instanceof pg.DatabaseError)) broken = true;
-        throw error;
-      } finally { client.release(broken); }
-    },
+    ...createLearnerQueries(query, run => runInTransaction('BEGIN', run)),
     schemaTransaction: run => runInTransaction('BEGIN ISOLATION LEVEL READ COMMITTED', query => run({ query })),
     async snapshot<Result>(
       scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>, { lockLearner: locked = false }: SnapshotOptions = {},
@@ -72,7 +73,6 @@ export function createPgDb(pool: pg.Pool, options: Readonly<{ schema?: string }>
         }
       }
     },
-    tx: (scope, run) => runInTransaction('BEGIN', query => run(createLearnerTx(scope, query))),
     close: () => pool.end(),
   };
 }

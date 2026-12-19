@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { queryOne, scopedInsert } from './insert.ts';
 import { snapshotClock, type Db, type DbQuery, type DbTransaction, type LearnerId, type LearnerScope, type ReadTransaction, type Tick } from './types.ts';
 
@@ -33,10 +34,35 @@ export function createSnapshotTx(scope: LearnerScope, query: DbQuery['query'], l
   let clock: ReturnType<typeof readManifestClock> | undefined;
   return { ...tx, [snapshotClock]: () => (clock ??= readManifestClock(tx)) };
 }
-export function createLearnerTx(scope: LearnerScope, query: DbQuery['query']): DbTransaction {
+type QueryBinding = { query?: DbQuery['query'] };
+
+// A manager may retain the original Db for notifications. Only explicitly bound calls share the locked connection.
+export function createLearnerQueries(
+  query: DbQuery['query'],
+  transact: <T>(run: (query: DbQuery['query']) => Promise<T>) => Promise<T>,
+): Pick<Db, 'query' | 'tx'> {
+  const binding = new AsyncLocalStorage<QueryBinding>();
+  return {
+    query: (sql, params) => (binding.getStore()?.query ?? query)(sql, params),
+    tx: (scope, run) => transact(q => run(createLearnerTx(scope, q, binding))),
+  };
+}
+
+function createLearnerTx(
+  scope: LearnerScope, query: DbQuery['query'], binding: AsyncLocalStorage<QueryBinding>,
+): DbTransaction {
   const tx: DbTransaction = {
     learner: scope.learner, query,
     insert: (table, values, options) => scopedInsert(tx, table, values, options),
+    async withBoundQueries(run) {
+      const current: QueryBinding = { query };
+      try {
+        return await binding.run(current, run);
+      } finally {
+        // Descendant tasks must never retain a connection after its owner releases it.
+        delete current.query;
+      }
+    },
     async withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>) {
       await lockLearner(tx, scope.learner);
       return write(await nextTick(tx, scope.learner));

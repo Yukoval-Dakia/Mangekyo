@@ -1,6 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-  openDurableJobs, readDurableJobRequest, type Db, type DbTransaction, type DurableJobHandler,
+  openDurableJobs, readDurableJobRequest, type Db, type DurableJobHandler,
   type DurableJobManager, type LearnerId,
 } from '@mangekyo/kernel/host-api';
 import { type createLanePreemptionController, withActivityProgressPulse } from '@mangekyo/temporal';
@@ -20,33 +19,35 @@ export function openStudioJobs(
   },
 ): DurableJobManager {
   const host = studioHost(db, { learner });
-  const jobs = openDurableJobs(db, { learner, handlers });
   const { prepare: prepareUser, ...user } = handlers.classroom_prep;
   const { prepare: prepareFaculty, ...faculty } = handlers[FACULTY_PREP_JOB_KIND];
-  // Reuse the kernel's schema cache. Only this private start runs on the claiming transaction.
-  const claim = new AsyncLocalStorage<DbTransaction>();
-  const { start: startPrepared } = openDurableJobs({
-    ...db,
-    get query() {
-      const tx = claim.getStore();
-      if (!tx) throw new Error('Missing classroom job transaction');
-      return tx.query;
-    },
-  }, { learner, handlers: { classroom_prep: user, [FACULTY_PREP_JOB_KIND]: faculty } });
+  const jobs = openDurableJobs(db, {
+    learner, handlers: { ...handlers, classroom_prep: user, [FACULTY_PREP_JOB_KIND]: faculty },
+  });
+  let warmed = false;
+  const start: DurableJobManager['start'] = async (kind, raw) => {
+    if (kind !== 'classroom_prep' && kind !== FACULTY_PREP_JOB_KIND) return jobs.start(kind, raw);
+    // Binding a route can take the learner lock itself. Prepare exactly once, before claiming.
+    const prepare = kind === 'classroom_prep' ? prepareUser : prepareFaculty;
+    const { input } = await prepare(raw);
+    if (!warmed) {
+      // The manager initializes its schema lazily. Finish that DDL outside the learner transaction.
+      await jobs.list({ kind, limit: 1 });
+      warmed = true;
+    }
+    const other = kind === 'classroom_prep' ? FACULTY_PREP_JOB_KIND : 'classroom_prep';
+    return host.lockedTx(async tx => {
+      if (await readDurableJobRequest(tx, other, input.prepRequestId)) {
+        throw new RequestError(409, '备课请求不一致。');
+      }
+      return tx.withBoundQueries(() => jobs.start(kind, input));
+    });
+  };
   return {
-    ...jobs,
-    async start(kind, raw) {
-      if (kind !== 'classroom_prep' && kind !== FACULTY_PREP_JOB_KIND) return jobs.start(kind, raw);
-      // Binding a route can take the learner lock itself. Validate before entering the claim transaction.
-      const prepare = kind === 'classroom_prep' ? prepareUser : prepareFaculty;
-      const { input } = await prepare(raw);
-      const other = kind === 'classroom_prep' ? FACULTY_PREP_JOB_KIND : 'classroom_prep';
-      return host.lockedTx(async tx => {
-        if (await readDurableJobRequest(tx, other, input.prepRequestId)) {
-          throw new RequestError(409, '备课请求不一致。');
-        }
-        return claim.run(tx, () => startPrepared(kind, input));
-      });
+    ...jobs, start,
+    async runAndWait<T>(kind: string, raw: Record<string, unknown>) {
+      const job = await start(kind, raw);
+      return (job.status === 'done' ? job : await jobs.waitForCompletion(job.id)).result as T;
     },
   };
 }

@@ -1,9 +1,12 @@
+import pg from 'pg';
 import { expect, vi } from 'vitest';
 import {
-  listEffectRows, openDurableJobs, type Db, type DurableJobManager,
+  getDbNotificationBus, listEffectRows, openDurableJobs, workerStorage, WORK_OUTBOX_CHANNEL,
+  type Db, type DurableJobManager,
 } from '@mangekyo/kernel/host-api';
 import { createLanePreemptionController } from '@mangekyo/temporal';
 import { responseFrame, sseResponse } from '../../../../executors/teaching/test/chat.ts';
+import { independentPgConnection } from '../../../../kernel/test/learner-database.ts';
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
@@ -106,6 +109,35 @@ studioPgTest('MAN-472 通用创建、专用备课、重试和旧任务恢复均�
   }
   expect(f.model).toHaveBeenCalledTimes(2);
   expect(f.reserve).not.toHaveBeenCalled();
+});
+
+studioPgTest('MAN-472 单连接建单在锁外初始化，两类备课均唤醒原库订阅者', async parent => {
+  const db = await independentPgConnection(parent);
+  try {
+    using f = await setup(db);
+    const channel = WORK_OUTBOX_CHANNEL + '_' + (await workerStorage(db)).toLowerCase();
+    const wakes: string[] = [];
+    const stop = getDbNotificationBus(db).subscribe(channel, raw => wakes.push(JSON.parse(raw!).jobId));
+    try {
+      using queries = vi.spyOn(pg.Client.prototype, 'query');
+      const request = { requestId: 'wake-472', topic: '加法' };
+      const first = await f.jobs.start('classroom_prep', request);
+      const scheduled = { ...request, requestId: 'faculty-472', sources: [], budgetUsd: 0.1 };
+      const second = await schedule_agent_job.enqueue(f.jobs, FACULTY_PREP_JOB_KIND, scheduled);
+      expect(wakes).toEqual([first.id, second.id]);
+      const sql = queries.mock.calls.map(([query]) => String(query));
+      const lock = sql.findIndex(query => /FROM learners .*FOR UPDATE/i.test(query));
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(sql.slice(lock).filter(query => /^\s*(CREATE|ALTER|DROP)\b/i.test(query))).toEqual([]);
+      const replay = { ...request, requestId: scheduled.requestId };
+      await expect(f.jobs.runAndWait('classroom_prep', replay)).rejects.toMatchObject({ status: 409 });
+      await expect(f.jobs.runAndWait(FACULTY_PREP_JOB_KIND, request)).rejects.toMatchObject({ status: 403 });
+    } finally {
+      stop();
+    }
+  } finally {
+    await db.close();
+  }
 });
 
 studioPgTest('MAN-472 用户与巡航并发争用同一备课请求，只建单、调用和计费一次', async db => {
