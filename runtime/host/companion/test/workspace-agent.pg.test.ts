@@ -479,9 +479,15 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
 
 studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修订并保留本人原稿', async db => {
   const turn = stableId('man629'), maySend = () => true, authorize = async () => {};
+  const source = stableId('man629-source');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, source, 'content.asset', { kind: 'concept', title: '测量', blocks: [
+      { id: 'measure', parentId: null, body: { kind: 'text', text: '长度与宽度' } },
+    ] }, ['storage', 'teaching'])));
   const pins: WorkspaceWitness[] = [];
   const workspace = openWorkspaceTools({
     db, turn, prior: [], maySend, authorize, narrowSaves: true, track: w => pins.push(w),
+    pageBasis: [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }],
     draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
   });
   const tools = openLearningTools({ db, turn, workspace, maySend, authorize, manageBeliefs: false,
@@ -706,8 +712,14 @@ studioPgTest('MAN-629 定位编辑保护锚点和整棵子树，按提议顺序�
   const textbook = openTextbook(db, content, { async onFactsChanged() {} });
   await using http = await startStudioHttp(db, { textbook });
   const api = studioJsonApi(http.origin);
+  const source = stableId('sticky-source');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, source, 'content.asset', { kind: 'concept', title: '定位', blocks: [
+      { id: 'sticky-basis', parentId: null, body: { kind: 'text', text: '定位编辑' } },
+    ] }, ['storage', 'teaching'])));
   const tools = openWorkspaceTools({
     db, turn: stableId('sticky'), prior: [], authorize: async () => {}, track() {}, maySend: () => true,
+    pageBasis: [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }],
   });
   let step = 0;
   const save = async (args: Record<string, unknown>) => JSON.parse(await tools.execute('save_page', args, ++step));
