@@ -1,65 +1,18 @@
 import { expect, it } from 'vitest';
-import { factId, readLearnerClock, type Db, type Revision } from '@mangekyo/kernel/host-api';
+import { readLearnerClock, type Db, type Revision } from '@mangekyo/kernel/host-api';
 import { locateQuoteInBlocks } from '@mangekyo/module-capture/views/passage-location';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
-import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
-import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
-import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
-import { createBusSurfaceRoutePack, encodePassageRef, passagePayloadFromProjection } from '../bus-surface.ts';
+import { displayPaperItems, mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
+import { intakeIdFor, studioLearner } from '../../core/identity.ts';
+import { encodePassageRef, passagePayloadFromProjection } from '../bus-surface.ts';
+import {
+  concept, daysAgo, edge, id, note, openActivityCommands, openAmbientBacklinks, openNoteAccess, scope,
+  seedPrerequisiteGraph, teaching, text, tiers,
+} from './man119-ambient-backlinks-fixture.ts';
 
-const id = (key: string) => factId(stableId('man119', key));
-const scope = { learner: studioLearner };
-const endpoint = (kind: string, key: string, blockId?: string) => ({
-  kind, sourceUse: { id: id(key), rev: 1, accessEpoch: '0' }, ...(blockId ? { blockId } : {}),
-});
-const edge = (kind: string, from: ReturnType<typeof endpoint>, to: ReturnType<typeof endpoint>) =>
-  ({ kind, from, to, scope: '运动', sourceUses: [from.sourceUse, to.sourceUse] });
-const concept = endpoint('concept', 'speed');
-const text = '速度是位移对时间的变化率。';
-const block = (id: string, text: string) => ({ id, parentId: null, body: { kind: 'text', text } });
-const teaching = ['storage', 'teaching'];
-const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
-const tiers = ['save_only', 'turn_only', 'ephemeral_24h'];
-
-async function seed(db: Db) {
-  await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
-    const put = (key: string, type: string, data: object) => seedStudioFact(tx, tick, id(key), type, data, teaching);
-    await put('speed', 'content.asset', { kind: 'concept', title: '速度', blocks: [] });
-    await put('external', 'capture.source', { kind: 'external', connectorId: 'missing', sourceSelectionId: id('missing') });
-    for (const key of ['book', 'old', 'weak', ...tiers]) {
-      await put(key, 'content.textbookPage', {
-        title: key === 'book' ? '运动' : '速度笔记',
-        blocks: [block('b', key === 'book' ? '匀速运动' : text), block('other', text)],
-        ...(tiers.includes(key) ? { purposePreset: key } : {}),
-      });
-      await put('edge-' + key, 'content.knowledgeEdge', {
-        ...edge('explains', endpoint('chapter', key, 'b'), concept), ...(key === 'weak' ? { confidence: 0.1 } : {}),
-      });
-    }
-  }));
-}
-
-async function note(db: Db, key: string, note: string, days = 40, source = 'old', blockId = 'b', extra = {}, author = 'learner') {
-  const createdAt = daysAgo(days);
-  const projection = locateQuoteInBlocks([{ id: blockId, text }], { blockId, quote: text })!;
-  const ref = encodePassageRef(passagePayloadFromProjection(id(source), 1 as Revision, projection));
-  await db.tx(scope, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id(key), 'activity.passageAnnotation', {
-    annotationId: id(key), sourceId: id(source), kind: 'note', requestId: key, createdAt, updatedAt: createdAt, note,
-    ref, rev: 1, anchor: { blockId }, basis: [{ id: id(source), rev: 1, epoch: '0' }], ...extra,
-  }, teaching, { author })));
-}
-
-type ResponseBody = {
-  ambientBacklinks: { ref: string; ageDays: number; relationLabel: string; excerpt: string }[];
-  ambientPassage?: { quote: string; href: string };
-};
 async function setup(db: Db) {
-  await seed(db);
-  const http = await startStudioHttp(db, { routePacks: [createBusSurfaceRoutePack(db)] });
-  const api = studioJsonApi<ResponseBody>(http.origin, { strict: true });
+  const { api, close } = await openAmbientBacklinks(db);
   const read = async (ref?: string, blockId = 'b') => {
     const params = new URLSearchParams({ sourceId: id('book'), rev: '1', blockId });
     if (ref !== undefined) {
@@ -77,7 +30,7 @@ async function setup(db: Db) {
       expect(JSON.stringify(result)).not.toContain('水流');
     }
   };
-  return { read, hidden, api, close: http.close };
+  return { read, hidden, api, close };
 }
 
 function backlinkTest(name: string, run: (db: Db, context: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
@@ -160,18 +113,8 @@ backlinkTest('列表与固定预览同时隔离受限用途、撤权、代次变
 });
 
 backlinkTest('获准的独立作答经核验的先修边浮现，撤销原卷教学用途即消失', async (db, { read, hidden, api }) => {
-  const [activity] = await loadStudioTestModules('activity');
-  const { send } = studioTestCommands(db, [activity], 'man119-commands', 'storage');
-  const prior = endpoint('concept', 'prior');
-  const dependency = edge('prereq_of', prior, concept);
-  await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
-    const put = (key: string, type: string, data: object) => seedStudioFact(tx, tick, id(key), type, data, teaching);
-    await put('prior', 'content.asset', { kind: 'concept', title: '位移', blocks: [] });
-    await put('question', 'content.asset', simpleQuestionAsset('计算位移'));
-    await put('proof', 'content.knowledgeEdgeEvidence', { method: 'independent_check', edge: dependency });
-    await put('dependency', 'content.knowledgeEdge', { ...dependency, verification: endpoint('concept', 'proof').sourceUse });
-    await put('targets', 'content.knowledgeEdge', edge('targets_concept', endpoint('question', 'question'), prior));
-  }));
+  const { send, activity } = await openActivityCommands(db, 'man119-commands');
+  await seedPrerequisiteGraph(db);
   const answer = '先选定正方向，再用末位置减去初位置。';
   await send('activity.saveWorkbookPaper', 'paper', {
     id: id('paper'), data: { title: '位移', savedAt: daysAgo(50), questions: [{
@@ -205,9 +148,7 @@ backlinkTest('获准的独立作答经核验的先修边浮现，撤销原卷教
 });
 
 backlinkTest('经真实批注命令创建后默认私密，显式授予教学用途后浮现历史回响，撤权即隐藏', async (db, { read, hidden, api }) => {
-  const [activity, content, capture, plan] = await loadStudioTestModules('activity', 'content', 'capture', 'plan');
-  const { send } = studioTestCommands(db, [activity], 'man119-note-auth', 'storage');
-  const access = openWorkspaceAccess(db, activity, content, capture, plan);
+  const { send, access } = await openNoteAccess(db, 'man119-note-auth');
   const createdAt = daysAgo(30);
   const projection = locateQuoteInBlocks([{ id: 'b', text }], { blockId: 'b', quote: text })!;
   const passageRef = encodePassageRef(passagePayloadFromProjection(id('old'), 1 as Revision, projection));
@@ -245,9 +186,7 @@ backlinkTest('经真实批注命令创建后默认私密，显式授予教学用
 });
 
 backlinkTest('材料阅读页 own: 前缀批注经显式授教学权后浮现历史回响，撤掉交入原件授权即隐藏', async (db, { read, hidden, api }) => {
-  const [activity, content, capture, plan] = await loadStudioTestModules('activity', 'content', 'capture', 'plan');
-  const { send } = studioTestCommands(db, [activity], 'man119-own-anchor', 'storage');
-  const access = openWorkspaceAccess(db, activity, content, capture, plan);
+  const { send, access } = await openNoteAccess(db, 'man119-own-anchor');
   const matId = id('mat-own');
   const intakeId = intakeIdFor(matId);
   await db.tx(scope, tx => tx.withLearnerWrite(async tick => {

@@ -8,10 +8,15 @@ import { buildLearningToolSpecs, learningHostDefinitions, sandboxSpec } from './
 const call = (id: string, name: string, args = {}) => ({
   id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) },
 });
+const ctx = (archive: ToolResultArchive, step: number) =>
+  ({ step, round: 0, callId: String(step), archive, priorRead: Promise.resolve() });
+const resultOf = (output: unknown): { content: string } => {
+  if (typeof output !== 'object' || output === null || 'kind' in output) throw new Error('Expected tool result');
+  return output as { content: string };
+};
 
 it.each(['limit_exceeded', 'access_revoked', 'unconfirmed'])('keeps %s terminal across a target change', async code => {
-  const registry = new ToolRegistry({ specs: [sandboxSpec()] });
-  const archive = createToolResultArchive();
+  const registry = new ToolRegistry({ specs: [sandboxSpec()] }); const archive = createToolResultArchive();
   const task = (id: string) => ({ inputs: [archive.store('res', 1, id, undefined, [id])] });
   const guard = createRecoveryGuard(registry, undefined, undefined, archive);
   const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code }) }));
@@ -30,26 +35,21 @@ const learningSpecs = (open: (args: Record<string, unknown>) => unknown) => buil
 }, model);
 
 function failingSandbox(archive: ToolResultArchive) {
-  const registry = new ToolRegistry({ specs: [sandboxSpec()] });
-  const guard = createRecoveryGuard(registry, undefined, undefined, archive);
+  const guard = createRecoveryGuard(new ToolRegistry({ specs: [sandboxSpec()] }), undefined, undefined, archive);
   const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code: 'invalid_args' }) }));
   const run = (...inputs: string[]) => guard.run('run_sandbox', { inputs }, execute);
   return { run, execute };
 }
 
 async function exhaustSandbox(archive: ToolResultArchive, source: string) {
-  const { run, execute } = failingSandbox(archive);
-  await run(source);
-  await run(source);
-  expect(execute).toHaveBeenCalledTimes(2);
+  const { run, execute } = failingSandbox(archive); await run(source);
+  await run(source); expect(execute).toHaveBeenCalledTimes(2);
   return { run, execute };
 }
 
 it('charges a fresh input even when another input uses up its retry in the same failure', async () => {
-  const archive = createToolResultArchive();
-  const a = archive.store('res', 1, 'a', undefined, ['factA']);
-  const b = archive.store('res', 2, 'b', undefined, ['factB']);
-  const { run, execute } = failingSandbox(archive);
+  const archive = createToolResultArchive(); const a = archive.store('res', 1, 'a', undefined, ['factA']);
+  const b = archive.store('res', 2, 'b', undefined, ['factB']); const { run, execute } = failingSandbox(archive);
   await run(a);
   expect(JSON.parse((await run(a, b)).content)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
   expect(JSON.parse((await run(b)).content)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
@@ -58,31 +58,22 @@ it('charges a fresh input even when another input uses up its retry in the same 
 });
 
 it('allows calculation chains after repair but never grants a second repair, even after restore', async () => {
-  const archive = createToolResultArchive();
-  const source = archive.store('res', 0, 'raw', undefined, ['factA']);
-  const sandbox = sandboxSpec(model);
-  const registry = new ToolRegistry({ specs: [sandbox] });
+  const archive = createToolResultArchive(); const source = archive.store('res', 0, 'raw', undefined, ['factA']);
+  const sandbox = sandboxSpec(model); const registry = new ToolRegistry({ specs: [sandbox] });
   let guard = createRecoveryGuard(registry, undefined, undefined, archive);
   const runEffect = vi.fn(async ({ index }: { index: number }) => JSON.stringify(index === 2 || index === 3
     ? { ok: true, text: String(index), artifacts: [] }
     : { ok: false, code: 'execution_failed', field: 'code', message: 'invalid expression' }));
   async function calculate(step: number, input: string) {
     const args = { inputs: [input], code: 'print(1)' };
-    const result = await guard.run(sandbox.name, args, async () => {
-      const output = await sandbox.execute(args, {
-        step, round: 0, callId: String(step), archive, priorRead: Promise.resolve(), effectLedger: { runEffect },
-      });
-      if (typeof output === 'string' || 'kind' in output) throw new Error('Expected sandbox result');
-      return output;
-    });
+    const result = await guard.run(sandbox.name, args, async () =>
+      resultOf(await sandbox.execute(args, { ...ctx(archive, step), effectLedger: { runEffect } })));
     return JSON.parse(result.content);
   }
   expect(await calculate(1, source)).toMatchObject({ code: 'invalid_args', next: expect.anything() });
-  const repaired = await calculate(2, source);
-  expect(repaired.ok).toBe(true);
+  const repaired = await calculate(2, source); expect(repaired.ok).toBe(true);
   expect(archive.handle(repaired.handle)?.sourceIds).toEqual(['factA']);
-  const chained = await calculate(3, repaired.handle);
-  expect(chained.ok).toBe(true);
+  const chained = await calculate(3, repaired.handle); expect(chained.ok).toBe(true);
   guard = createRecoveryGuard(registry, guard.snapshot(), undefined, archive);
   const failed = await calculate(4, chained.handle);
   expect(failed).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
@@ -92,40 +83,30 @@ it('allows calculation chains after repair but never grants a second repair, eve
 });
 
 it.each([1, 8200])('charges sandbox results (%i chars) and artifacts to every input fact', async length => {
-  const archive = createToolResultArchive();
-  const source = archive.store('res', 1, 'raw', undefined, ['factA']);
-  const other = archive.store('res', 1, 'other', undefined, ['factB']);
-  const sandbox = sandboxSpec(model);
-  const result = await sandbox.execute({ inputs: [other, source], code: 'print(1)' }, {
-    step: 2, round: 0, callId: 'derive', archive, priorRead: Promise.resolve(),
-    effectLedger: { runEffect: async () => JSON.stringify({
+  const archive = createToolResultArchive(); const source = archive.store('res', 1, 'raw', undefined, ['factA']);
+  const other = archive.store('res', 1, 'other', undefined, ['factB']); const sandbox = sandboxSpec(model);
+  const result = resultOf(await sandbox.execute({ inputs: [other, source], code: 'print(1)' }, {
+    ...ctx(archive, 2), effectLedger: { runEffect: async () => JSON.stringify({
       ok: true, text: '1'.repeat(length), artifacts: [{ name: 'plot.png', value: 'image', mediaType: 'image/png' }],
     }) },
-  });
-  if (typeof result === 'string' || 'kind' in result) throw new Error('Expected sandbox result');
+  }));
   const { handle, artifacts } = JSON.parse(result.content);
   const { run, execute } = await exhaustSandbox(archive, source);
   for (const ref of [handle, artifacts[0].handle]) {
     expect(new Set(archive.handle(ref)?.sourceIds)).toEqual(new Set(['factA', 'factB']));
     expect(JSON.parse((await run(ref)).content)).toMatchObject({ recovery_exhausted: true });
   }
-  await run(other);
-  expect(execute).toHaveBeenCalledTimes(3);
+  await run(other); expect(execute).toHaveBeenCalledTimes(3);
 });
 
 it('shares raw repair limits with attempts and corrections opened through other trajectory roots', async () => {
-  const archive = createToolResultArchive();
-  const conceptId = 'addition';
-  const attempt = {
-    id: 'attemptA', rev: 1, conceptId, at: '2026-01-01T00:00:00Z', paper: 'Arithmetic', ordinal: 1,
+  const archive = createToolResultArchive(); const conceptId = 'addition';
+  const attempt = { id: 'attemptA', rev: 1, conceptId, at: '2026-01-01T00:00:00Z', paper: 'Arithmetic', ordinal: 1,
     itemId: 'q1', question: '2 + 3', answer: '4', sourceLabel: '交卷时的反馈', citation: '[[cite:attemptA]]',
-    outcome: 'incorrect', verdictLabel: '判错', independent: true, help: 'independent',
-  };
-  const correction = {
-    ...attempt, id: 'correctionA', correctionOf: attempt.id, at: '2026-01-02T00:00:00Z', answer: '5',
+    outcome: 'incorrect', verdictLabel: '判错', independent: true, help: 'independent' };
+  const correction = { ...attempt, id: 'correctionA', correctionOf: attempt.id, at: '2026-01-02T00:00:00Z', answer: '5',
     sourceLabel: '本人订正记录', citation: '[[cite:correctionA]]', outcome: 'correct', verdictLabel: '判对',
-    independent: false, help: 'solution_seen',
-  };
+    independent: false, help: 'solution_seen' };
   const specs = learningSpecs(({ refs, lens }) => {
     const root = { ok: true, id: refs, rev: 1, lens };
     if (lens === 'raw') return { ...root, kind: 'attempt', scope: 'submission_only', answer: attempt.answer };
@@ -136,18 +117,14 @@ it('shares raw repair limits with attempts and corrections opened through other 
   });
   const open = specs.find(tool => tool.name === 'open_learning')!;
   async function read(step: number, args: Record<string, unknown>) {
-    const output = await open.execute(args, {
-      step, round: 0, callId: String(step), archive, priorRead: Promise.resolve(),
-    });
-    if (typeof output === 'string' || 'kind' in output) throw new Error('Expected learning result');
+    const output = resultOf(await open.execute(args, ctx(archive, step)));
     return JSON.parse(output.content).handle;
   }
   const raw = await read(1, { refs: attempt.id, lens: 'raw', part: { number: 1, field: 'answer' } });
   const { run, execute } = await exhaustSandbox(archive, raw);
   for (const refs of [conceptId, 'attemptB', attempt.id]) {
     const handle = await read(2, { refs, lens: 'trajectory', part: 'mixed' });
-    const ids = new Set([refs, attempt.id]);
-    if (refs !== conceptId) ids.add(correction.id);
+    const ids = new Set([refs, attempt.id]); if (refs !== conceptId) ids.add(correction.id);
     expect(archive.handle(handle)?.sourceIds?.toSorted()).toEqual([...ids].sort());
     expect(JSON.parse((await run(handle)).content)).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
   }
@@ -156,17 +133,12 @@ it('shares raw repair limits with attempts and corrections opened through other 
 
 it.each([{ lens: 'trajectory' }, { scope: 'submission_only' }, { scope: 'directory' }])(
   'reopening attemptA as %j cannot renew its sandbox repair', async projection => {
-    const archive = createToolResultArchive();
-    const raw = archive.store('res', 1, 'raw', undefined, ['attemptA']);
+    const archive = createToolResultArchive(); const raw = archive.store('res', 1, 'raw', undefined, ['attemptA']);
     const { run, execute } = await exhaustSandbox(archive, raw);
     const specs = learningSpecs(() => ({ ok: true, id: 'attemptA', rev: 1, ...projection }));
     const open = specs.find(tool => tool.name === 'open_learning')!;
-    const opened = await open.execute({ refs: 'alias' }, {
-      step: 2, round: 0, callId: 'reopen', archive, priorRead: Promise.resolve(),
-    });
-    if (typeof opened === 'string' || 'kind' in opened) throw new Error('Expected learning result');
-    const { handle } = JSON.parse(opened.content);
-    expect(archive.handle(handle)?.sourceIds).toEqual(['attemptA']);
+    const opened = resultOf(await open.execute({ refs: 'alias' }, ctx(archive, 2)));
+    const { handle } = JSON.parse(opened.content); expect(archive.handle(handle)?.sourceIds).toEqual(['attemptA']);
     expect(JSON.parse((await run(handle)).content)).toMatchObject({ recovery_exhausted: true });
     expect(execute).toHaveBeenCalledTimes(2);
   },
@@ -176,8 +148,7 @@ it('MAN-632 checks native and proxy calls against the same grant and restored re
   const refs: string[] = [];
   const learning = learningSpecs(args => ({ sourceRef: { fact: { id: args.refs === 'b' ? 'second' : 'first' } } }));
   const sandbox = learning.find(t => t.name === 'run_sandbox')!;
-  const authorized = learning.find(t => t.name === 'open_learning')!;
-  const marker = 'private-schema-marker';
+  const authorized = learning.find(t => t.name === 'open_learning')!; const marker = 'private-schema-marker';
   const open: ToolSpec = {
     ...authorized, name: 'lookup', discoverable: true, parameters: { ...authorized.parameters, title: marker },
   };
@@ -189,35 +160,24 @@ it('MAN-632 checks native and proxy calls against the same grant and restored re
   const spec: AgentSpec<null, string> = {
     id: 'repairs', toolCallBudget: 20, doomLoop: false, finalize: state => state.lastText,
     buildInitialMessages: () => [{ role: 'user', content: 'test' }],
-    tools: () => new ToolRegistry({
-      toolSurface: { kind: 'progressive', archive: true },
-      specs: [ask, sandbox, { ...authorized, name: 'other', discoverable: true }, ...(revoked ? [] : [open])],
-    }),
+    tools: () => new ToolRegistry({ toolSurface: { kind: 'progressive', archive: true },
+      specs: [ask, sandbox, { ...authorized, name: 'other', discoverable: true }, ...(revoked ? [] : [open])] }),
   };
-  let snapshot: unknown;
-  let round = 0;
-  const charged: number[] = [];
-  const before = vi.fn();
+  let snapshot: unknown; let round = 0; const charged: number[] = []; const before = vi.fn();
   const outcomes: string[] = [];
   const calc = (id: string, index: number, proxy = false) => {
     const args = { inputs: [refs[index]], code: 'print(' + id + ')' };
-    return proxy ? call(id, 'call_discovered_tool', { tool: 'run_sandbox', arguments: args })
-      : call(id, 'run_sandbox', args);
+    return proxy ? call(id, 'call_discovered_tool', { tool: 'run_sandbox', arguments: args }) : call(id, 'run_sandbox', args);
   };
   const options: SuspendableOptions = {
     provider: { model, baseUrl: 'https://example.test/v1' }, turnId: 'targets',
-    checkpointStore: {
-      sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
+    checkpointStore: { sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
       async save(_, data) { snapshot = JSON.parse(JSON.stringify(data)); },
-      take: async () => ({ kind: 'resumed', pending: snapshot }),
-    },
-    hooks: {
-      beforeToolCall: before,
-      afterToolCall({ name, result }) {
-        if (name === 'lookup' && !result.isError) refs.push(JSON.parse(result.content).handle);
-        if (name === 'run_sandbox') outcomes.push(JSON.parse(result.content).code ?? 'ok');
-      },
-    },
+      take: async () => ({ kind: 'resumed', pending: snapshot }) },
+    hooks: { beforeToolCall: before, afterToolCall({ name, result }) {
+      if (name === 'lookup' && !result.isError) refs.push(JSON.parse(result.content).handle);
+      if (name === 'run_sandbox') outcomes.push(JSON.parse(result.content).code ?? 'ok');
+    } },
     effectLedger: { async runEffect(req, invoke) {
       if (req.provider !== 'tool:run_sandbox') return invoke('request');
       charged.push(req.index);
@@ -245,19 +205,14 @@ it('MAN-632 checks native and proxy calls against the same grant and restored re
     },
   };
   const first = await runAgent(spec, null, options);
-  if (first.kind !== 'suspended') throw new Error('Expected pause');
-  expect(charged).toHaveLength(1);
-  revoked = true;
-  const resumed = await resumeAgent(first.checkpoint, { ok: true }, spec, null, options);
-  if (resumed.kind !== 'done') throw new Error('Expected completion');
-  expect(refs).toHaveLength(3);
+  if (first.kind !== 'suspended') throw new Error('Expected pause'); expect(charged).toHaveLength(1);
+  revoked = true; const resumed = await resumeAgent(first.checkpoint, { ok: true }, spec, null, options);
+  if (resumed.kind !== 'done') throw new Error('Expected completion'); expect(refs).toHaveLength(3);
   expect(charged).toHaveLength(4);
   expect(before.mock.calls.filter(([c]) => c.name === 'run_sandbox')).toHaveLength(4);
   expect(outcomes).toEqual([
     'invalid_args', 'invalid_args', 'limit_exceeded', 'limit_exceeded', 'invalid_args', 'ok',
-  ]);
-  expect(resumed.result.state.activeDiscoveredTools).toEqual([]);
+  ]); expect(resumed.result.state.activeDiscoveredTools).toEqual([]);
   const trace = resumed.result.state.roundTelemetry!.flatMap(r => r.toolCalls);
-  expect(trace.at(-2)?.errorCode).toBe('tool_unavailable');
-  expect(trace.at(-1)?.status).toBe('done');
+  expect(trace.at(-2)?.errorCode).toBe('tool_unavailable'); expect(trace.at(-1)?.status).toBe('done');
 });

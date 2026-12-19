@@ -1,67 +1,17 @@
 import { stripSpoilerFields } from '@mangekyo/kernel/host-api';
-import { describe, expect, it, vi } from 'vitest';
-import type { Db } from '@mangekyo/kernel/host-api';
 import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { parseAsset, parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
 import { textMaterial } from '@mangekyo/module-content/views/text-material';
+import { describe, expect, it, vi } from 'vitest';
 import { createStudioRouteKit } from '../../core/endpoint-kit.ts';
 import {
   createBusSurfaceRoutePack, issueBusCitation, queryBusSurface, rankBusItems, resolveBusPassage, resolveBusPreview,
 } from '../bus-surface.ts';
+import {
+  ARCH_TB_ID, CAPTURE_ID, ENTRY_ID, FORBIDDEN, LIVE_BASIS_ID, MERGED_CONCEPT_ID, NOTE_ID, PHANTOM_TB_ID, Q_ID, REV_ID,
+  TB_ID, VALID_TB_ID, fakeDb, privateBlocks, question, stem, stored, type StoredFact,
+} from './bus-surface-fixture.ts';
 
-type StoredFact = {
-  id: string; type: string; rev: number; retracted?: boolean; purpose?: string[]; data: Record<string, unknown>;
-};
-const FORBIDDEN = ['expected', 'gradingKey', 'rubric', 'solution', 'assessment_contract', 'masterFirst30s'] as const;
-const Q_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
-const TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
-const REV_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAX';
-const ARCH_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAY';
-const PHANTOM_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAZ';
-const LIVE_BASIS_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB0';
-const VALID_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
-const MERGED_CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
-const CAPTURE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
-const ENTRY_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB4';
-const NOTE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB5';
-
-const stored = (id: string, type: string, data: StoredFact['data'], rev = 1): StoredFact => ({ id, type, rev, data });
-const textBlock = (id: string, parentId: string | null, text: string) => ({ id, parentId, body: { kind: 'text', text } });
-const stem = (text: string) => textBlock('stem', null, text);
-const privateBlocks = (parentId: string | null, childId: string) => [
-  textBlock('solution', parentId, '秘密答案'),
-  textBlock(childId, 'solution', '秘密详解'),
-];
-const question = (
-  title: string, promptBlockId: string, blocks: ReturnType<typeof textBlock>[], extra: Record<string, unknown> = {},
-) => stored(Q_ID, 'content.asset', parseAsset({ kind: 'question', title, promptBlockId, blocks, ...extra }));
-
-function fakeDb(facts: readonly StoredFact[], observe?: (params: readonly unknown[]) => void): Db {
-  const byId = new Map(facts.map(f => [f.id, f]));
-  const row = (f: StoredFact) => ({
-    id: f.id, type: f.type, current_rev: f.rev, access_epoch: '1', purpose: f.purpose ?? ['all'],
-    retracted_rev: f.retracted ? f.rev : null, rev: f.rev, kind: 'value',
-    revision_purpose: f.purpose ?? ['all'], data: f.data, equivalent_rev: f.rev,
-  });
-  const snapshot: Db['snapshot'] = async ({ learner }, run) => run({
-    learner,
-    query: async (sql: string, params: readonly unknown[] = []) => {
-      observe?.(params);
-      if (sql.includes('SELECT f.id FROM facts')) {
-        const types = new Set(params[1] as string[]);
-        const needle = sql.includes('jsonb_path_query') ? String(params[3]) : '';
-        return { rows: facts.filter(f => !f.retracted && types.has(f.type) &&
-          (!needle || JSON.stringify(f.data).toLowerCase().includes(needle))).map(f => ({ id: f.id })) };
-      }
-      if (sql.includes('f.id=ANY($2')) {
-        return { rows: (params[1] as string[]).map(id => byId.get(id)).filter((f): f is StoredFact => Boolean(f)).map(row) };
-      }
-      const hit = byId.get(String(params[1] ?? ''));
-      return { rows: hit ? [row(hit)] : [] };
-    },
-  } as unknown as Parameters<typeof run>[0]);
-  return { snapshot } as unknown as Db;
-}
 
 describe('bus-surface spoiler stripping & query ranking', () => {
   it('MAN-91 同一快照内只打开一次固定引文，当前材料仍须通过教学授权', async () => {
