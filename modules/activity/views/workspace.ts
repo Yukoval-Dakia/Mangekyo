@@ -103,19 +103,26 @@ function questionSet(fact: FactSnapshot) {
 export const activityQuestions = (fact: FactSnapshot): readonly { id: string; prompt: string }[] | undefined =>
   questionSet(fact)?.questions.map(({ id, prompt }) => ({ id, prompt }));
 
+type QuestionText = { readonly id: string; readonly prompt: string };
+const selectedByFocus = (focusIds: readonly string[] | undefined, id: string) =>
+  !focusIds || focusIds.includes(id);
 const formatQuestions = (
-  questions: readonly { readonly id: string; readonly prompt: string }[],
+  questions: readonly QuestionText[],
   numberSingle: boolean,
-  answer?: (question: { readonly id: string; readonly prompt: string }, index: number) => string | number | null | undefined,
+  answer?: (question: QuestionText, index: number) => string | number | null | undefined,
+  include?: (question: QuestionText) => boolean,
 ) =>
   questions
-    .map((q, i) => {
+    .map((q, i) => ({ q, i }))
+    .filter(({ q }) => !include || include(q))
+    .map(({ q, i }) => {
       const prompt = numberSingle || questions.length > 1 ? `${i + 1}. ${q.prompt}` : q.prompt;
       return answer ? `${prompt}\n我的作答：${String(answer(q, i) ?? '未作答')}` : prompt;
     })
     .join('\n\n');
 export const workbookAnswerText = (attempt: WorkbookAttempt, numberSingle = false) =>
-  formatQuestions(attempt.paper.questions, numberSingle, ({ id }) => attempt.answers[id]);
+  formatQuestions(attempt.paper.questions, numberSingle, ({ id }) => attempt.answers[id],
+    ({ id }) => selectedByFocus(attempt.focusIds, id));
 export function openedQuestionText(fact: FactSnapshot) {
   if (fact.type === workbookAttemptType) return workbookAnswerText(workbookAttempt(fact.value));
   return formatQuestions(questionSet(fact)?.questions ?? [], false);
@@ -123,9 +130,12 @@ export function openedQuestionText(fact: FactSnapshot) {
 
 export function openedSubmission(fact: FactSnapshot, includePrompt = true) {
   const attempt = workbookAttempt(fact.value);
+  const answers = attempt.focusIds
+    ? Object.fromEntries(Object.entries(attempt.answers).filter(([id]) => selectedByFocus(attempt.focusIds, id)))
+    : attempt.answers;
   return {
     kind: 'attempt', lens: 'raw', scope: 'submission_only', submittedAt: attempt.submittedAt,
-    content: includePrompt ? workbookAnswerText(attempt) : JSON.stringify(attempt.answers),
+    content: includePrompt ? workbookAnswerText(attempt) : JSON.stringify(answers),
     answerRole: 'learner_submission',
     assessment: 'unavailable', referenceAnswer: 'unavailable', independence: 'unknown',
   } as const;
@@ -134,7 +144,9 @@ export function openedSubmission(fact: FactSnapshot, includePrompt = true) {
 function formatAttemptQuestions(attempt: WorkbookAttempt, detailed: boolean): string {
   const indent = detailed ? '   ' : '';
   return attempt.paper.questions
-    .map((q, i) => {
+    .map((q, i) => ({ q, i }))
+    .filter(({ q }) => selectedByFocus(attempt.focusIds, q.id))
+    .map(({ q, i }) => {
       const fb = feedbackOf(attempt, q.id);
       const ans = attempt.answers[q.id] == null ? '未作答' : String(attempt.answers[q.id]);
       const head = `${i + 1}. ${q.prompt}\n${indent}我的作答：${ans}`;
@@ -187,9 +199,10 @@ export function activityWorkspaceDisplay(type: string, value: unknown): Workspac
   }
   if (type === workbookAttemptType) {
     const attempt = workbookAttempt(value);
+    const count = attempt.paper.questions.filter(q => selectedByFocus(attempt.focusIds, q.id)).length;
     return {
       title: attempt.paper.title,
-      excerpt: summary(`提交于 ${attempt.submittedAt} · ${attempt.feedback.length} 题`),
+      excerpt: summary(`提交于 ${attempt.submittedAt} · ${count} 题`),
       text: cleanText(`${attempt.paper.title}\n提交于：${attempt.submittedAt}\n\n${formatAttemptQuestions(attempt, true)}`),
     };
   }
@@ -328,6 +341,7 @@ export const projectSource = (
     if (anchor.kind === 'answer-slot') {
       if (fact.type !== workbookAttemptType || anchor.slotId !== 'answer' || anchor.path?.length) return;
       const attempt = workbookAttempt(fact.value);
+      if (!selectedByFocus(attempt.focusIds, anchor.itemId)) return;
       const answer = attempt.answers[anchor.itemId];
       return answer !== undefined && Object.hasOwn(attempt.answers, anchor.itemId)
         ? { title: attempt.paper.title, content: answer }

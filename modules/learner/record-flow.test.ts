@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
 import {
-  collectSingleConceptFaultWitnesses, indexRecordFlowSnapshot, projectAgentRecordFlow, projectRecordFlow, type RawFlowDerivation,
+  collectSingleConceptFaultWitnesses, conceptQuestionInventory, heldAttemptConceptIds, indexRecordFlowSnapshot,
+  projectAgentRecordFlow, projectRecordFlow, type RawFlowDerivation,
 } from './views/record-flow.ts';
+import { attemptItems, recordFlowAttemptQuestions } from './views/record-flow-mistakes.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 
 const slot = (id: string, slotType: string, slotKey: string, value: unknown) => ({ id, slotType, slotKey, value });
@@ -148,6 +150,45 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
     ...attempt, questionId: 'q2', conceptId: 'c2', conceptTitle: '单调性',
     errorStage: 'execution', witnessKind: 'direct_criterion',
   }]);
+});
+
+it('MAN-475 局部重做未选题位不产生幽灵作答、不误抑制概念、不污染题量', () => {
+  const c1 = '01ARZ3NDEKTSV4RRFFQ69G5FA1', c2 = '01ARZ3NDEKTSV4RRFFQ69G5FA2';
+  const q1 = { id: 'q1', prompt: '一', sourceQuestionRef: { id: 's1', rev: 1 } };
+  const q2 = { id: 'q2', prompt: '二', sourceQuestionRef: { id: 's2', rev: 1 } };
+  const paper = flowFact('paper', 'activity.workbookPaper', '2', { title: '卷', questions: [q1, q2] });
+  const data = {
+    paperId: 'paper', focusIds: ['q2'], submittedAt: '2026-11-20T10:00:00Z',
+    paper: { title: '卷', questions: [q1, q2] },
+    feedback: [{ questionId: 'q1', result: 'unanswered' }, { questionId: 'q2', result: 'correct' }],
+    answers: { q1: null, q2: '1' },
+  };
+  const attempt = flowFact('attempt', 'activity.workbookAttempt', '3', data);
+  const facts = [
+    flowFact(c1, 'content.asset', '1', { kind: 'concept', title: '概念一' }),
+    flowFact(c2, 'content.asset', '1', { kind: 'concept', title: '概念二' }),
+    flowFact('s1', 'content.asset', '1', { kind: 'question', title: '源题一', prompt: '一' }),
+    flowFact('s2', 'content.asset', '1', { kind: 'question', title: '源题二', prompt: '二' }),
+    flowEdge('e1', '1', 'targets_concept', 'question', 's1', 'concept', c1),
+    flowEdge('e2', '1', 'targets_concept', 'question', 's2', 'concept', c2),
+    paper, attempt,
+  ];
+  const snap = indexRecordFlowSnapshot(facts, []);
+  expect([...recordFlowAttemptQuestions(data, paper.data).keys()]).toEqual(['q2']);
+  expect([...attemptItems(data, paper.data)].map(item => item.itemId)).toEqual(['q2']);
+  expect(projectRecordFlow(c1, snap)?.attempts).toEqual([]);
+  expect(projectRecordFlow(c2, snap)?.attempts).toMatchObject([{ itemId: 'q2', verdict: 'correct' }]);
+  expect(conceptQuestionInventory(snap, new Set(['s1', 's2'])).get(c1))
+    .toEqual({ linkedQuestionCount: 1, consumedQuestionCount: 0 });
+  const formal = {
+    id: 'formal', slotType: 'activity.workbookFormalAssessment', slotKey: 'attempt',
+    value: {
+      result: { submissionRef: { id: 'attempt' }, outcomes: [{ itemId: 'q1', criterionId: 'c1', state: 'unsubmitted' }] },
+      criteria: [{ itemId: 'q1', criterionId: 'c1', outcome: 'unsubmitted' }],
+    },
+  };
+  const heldSnap = indexRecordFlowSnapshot(facts, [formal]);
+  expect([...heldAttemptConceptIds(attempt, heldSnap)]).toEqual([]);
 });
 
 it('照护暂停不进入讨论、直接记录或同伴见证，同概念的普通对话仍可见', () => {

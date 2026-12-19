@@ -619,11 +619,13 @@ function groupFormalOutcomes(val: Record<string, unknown>, rawOutcomes: readonly
 
 function settleFormalGroups(state: FlowIndexState, attemptId: string, grouped: Map<string, FormalOutcomeBucket>): void {
   const attemptData = rec(state.factsById.get(attemptId)?.data);
+  const focusIds = attemptData.focusIds;
   const attemptPaperId = str(attemptData.paperId);
   const releaseCriteriaByItem = extractReleaseCriteriaByItem(
     rec((attemptPaperId ? state.factsById.get(attemptPaperId)?.data : undefined) ?? attemptData.paper)
   );
   for (const [itemId, bucket] of grouped) {
+    if (Array.isArray(focusIds) && !focusIds.includes(itemId)) continue;
     const key = `${attemptId}:${itemId}`;
     const prior = state.assessmentsByKey.get(key);
     const singleStage = bucket.errorStages.size === 1 ? [...bucket.errorStages][0] : undefined;
@@ -641,12 +643,14 @@ function settleFormalGroups(state: FlowIndexState, attemptId: string, grouped: M
 }
 
 function indexFormalLegacyItems(state: FlowIndexState, attemptId: string, rawItems: readonly unknown[]): void {
+  const focusIds = rec(state.factsById.get(attemptId)?.data).focusIds;
   for (const rawItem of rawItems) {
     const item = rec(rawItem);
     const { itemId, verdict, errorStage, scoreText } = formalOutcomeRow(item);
     const questionId = str(item.questionId) || itemId;
     const key = `${attemptId}:${questionId}`;
-    if (!attemptId || !questionId || state.assessmentsByKey.has(key)) continue;
+    if (!attemptId || !questionId || (Array.isArray(focusIds) && !focusIds.includes(questionId))
+      || state.assessmentsByKey.has(key)) continue;
     state.assessmentsByKey.set(key, mkAssessment(verdict, errorStage, scoreText));
   }
 }
@@ -758,9 +762,10 @@ function indexWorkbookAttemptFact(state: FlowIndexState, fact: RawFlowFact, data
       if (cid) addToMap(state.attemptsByFact, cid, fact);
     }
   }
+  const focusIds = data.focusIds;
   const itemIds = new Set<string>([
     ...arr(data.feedback).map(r => str(rec(r).questionId)), ...arr(rec(data.paper).questions).map(r => str(rec(r).id)),
-  ].filter(Boolean));
+  ].filter(id => id && (!Array.isArray(focusIds) || focusIds.includes(id))));
   for (const itemId of itemIds) {
     const criteria = state.assessmentsByKey.get(`${fact.id}:${itemId}`)?.projectedCriteria;
     for (const kcId of eventAttributedKcIds({ criteria }) ?? []) {

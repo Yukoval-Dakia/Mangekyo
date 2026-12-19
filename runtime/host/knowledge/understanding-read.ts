@@ -271,7 +271,8 @@ export async function activityTargets(tx: ReadTransaction, source: Activity) {
     const slots = new Set([source.ref.id + ':' + anchor]);
     if (attempt) {
       const itemId = selection ? selection.itemId : anchor;
-      const questions = attempt.paper.questions.filter(q => !itemId || q.id === itemId);
+      const questions = attempt.paper.questions.filter(q =>
+        (!itemId || q.id === itemId) && (!attempt.focusIds || attempt.focusIds.includes(q.id)));
       if (!questions.length) continue;
       let resolved = true;
       for (const q of questions) {
