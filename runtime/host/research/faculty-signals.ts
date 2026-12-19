@@ -1,4 +1,4 @@
-import { agentSources, schedule_agent_job } from './schedule-agent-job.ts';
+import { agentSources, FACULTY_PREP_JOB_KIND, schedule_agent_job } from './schedule-agent-job.ts';
 import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
@@ -211,9 +211,10 @@ export async function dispatchFacultySignals(input: {
   if (!jobs || !input.allowLlmDispatch || input.signal.aborted) return out;
   const childBudget = input.zeroCostOnly ? 0 : Math.min(0.25, input.budgetUsd / 2);
   if (scan.preppedActiveCount < 3) {
-    const existingPreps = await jobs.list({ kind: 'classroom_prep' }).catch(() => []);
+    const existingPreps = await Promise.all(['classroom_prep', FACULTY_PREP_JOB_KIND].map(kind =>
+      jobs.list({ kind }).catch(() => [])));
     const requestIds = new Set<string>();
-    for (const job of existingPreps) {
+    for (const job of existingPreps.flat()) {
       requestIds.add(job.requestId);
       if (job.status === 'running') scan.activeTopics.add(typeof job.input?.topic === 'string' ? normTopic(job.input.topic) : '');
     }
@@ -222,10 +223,10 @@ export async function dispatchFacultySignals(input: {
     const action = chosen?.wrongCount === undefined ? undefined : await host.lockedTx(tx =>
       tx.withLearnerWrite(tick => acceptHook(tx, tick, hooks.prep, 'attempt.submitted', chosen.wrongCount!, Date.now())));
     if (chosen && (chosen.wrongCount === undefined || (action?.kind === 'schedule_agent_job' && action.skillId === 'classroom-prep'))) {
-      out.classroomPrepDispatched = await schedule_agent_job.enqueue(jobs, 'classroom_prep', {
+      out.classroomPrepDispatched = await schedule_agent_job.enqueue(jobs, FACULTY_PREP_JOB_KIND, {
         requestId: stableId('faculty-cls-prep', chosen.key), topic: chosen.topic, minutes: 20,
         ...(chosen.conceptId ? { conceptId: chosen.conceptId } : {}),
-        sources: scan.sources, rationale: chosen.rationale, backgroundCruise: true, budgetUsd: childBudget,
+        sources: scan.sources, rationale: chosen.rationale, budgetUsd: childBudget,
       }).then(() => 1, () => 0);
     }
   }
