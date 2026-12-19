@@ -7,18 +7,21 @@ import {
 } from './faculty-orchestrator.ts';
 import { DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS } from './lanes.ts';
 
-export type AdvanceFaculty = (request: FacultyOrchestratorRequest, signal: AbortSignal) => Promise<FacultyCruiseDecision>;
+type FacultyResult = FacultyCruiseDecision | { status: 'skipped'; recheckAtMs: number };
+export type AdvanceFaculty = (request: FacultyOrchestratorRequest, signal: AbortSignal) => Promise<FacultyResult>;
 export type RunFacultyChild = (executionRef: string, signal: AbortSignal) => Promise<void>;
 
-function projectDecision(decision: FacultyCruiseDecision): FacultyCruiseDecision | undefined {
+function projectDecision(decision: FacultyResult): FacultyCruiseDecision | undefined {
   if (decision?.status === 'disabled') return { status: 'disabled' };
   if (decision?.status === 'advanced') {
     return typeof decision.spawnedChildren === 'number' && Number.isSafeInteger(decision.spawnedChildren)
       ? { status: 'advanced', spawnedChildren: decision.spawnedChildren }
       : { status: 'advanced' };
   }
-  if (decision?.status !== 'waiting') return undefined;
-  const deferred = decision.weeklyAuditDeferred ? { weeklyAuditDeferred: true as const } : {};
+  // A skipped model pass still sleeps until the next beat or a wake signal.
+  if (decision?.status !== 'waiting' && decision?.status !== 'skipped') return undefined;
+  const deferred = decision.status === 'waiting' && decision.weeklyAuditDeferred
+    ? { weeklyAuditDeferred: true as const } : {};
   const { recheckAtMs } = decision;
   if (recheckAtMs === undefined) return { status: 'waiting', ...deferred };
   if (!Number.isSafeInteger(recheckAtMs) || recheckAtMs <= 0) return undefined;

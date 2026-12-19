@@ -5,6 +5,7 @@ import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openWorkbook } from '../workbook.ts';
@@ -17,6 +18,23 @@ const topic = '方程移项';
 function scopedPython() {
   const python = createPythonDeriverHost();
   return Object.assign(python, { [Symbol.asyncDispose]: python.close });
+}
+
+export async function readCognitionEvents(db: Db) {
+  await using python = scopedPython();
+  const observed: unknown[] = [];
+  const outcomes: string[] = [];
+  await studioHost(db).snapshot(tx => readMasterySnapshot(tx, 'teaching', async () => {},
+    new Date().toISOString(), 'teaching', {
+      async derive(method, input) {
+        observed.push(...(input as { events: unknown[] }).events);
+        const output = await python.derive(method, input);
+        outcomes.push(output.kind === 'ok' ? output.outcome.kind : output.kind);
+        return output;
+      },
+    }));
+  expect(outcomes).toEqual(observed.length ? ['value'] : []);
+  return observed;
 }
 
 async function fixture(db: Db) {

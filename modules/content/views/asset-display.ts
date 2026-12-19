@@ -77,7 +77,9 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
   const rubricParts: string[] = [];
   const publicIds = new Set(publicQuestionBlocks(asset).map(block => block.id));
   for (const block of asset.blocks) {
-    if (publicIds.has(block.id) || block.id === questionVerificationSummaryBlock) continue;
+    if (block.id === asset.promptBlockId || publicIds.has(block.id) || block.id === questionVerificationSummaryBlock) {
+      continue;
+    }
     const trimmed = blockPlainText(block).trim();
     if (!trimmed) continue;
     let section: 'answer' | 'rubric' | null = null;

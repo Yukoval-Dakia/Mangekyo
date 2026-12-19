@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { createLearnerTx, createSnapshotTx, lockLearner } from './learner.ts';
+import { createLearnerQueries, createSnapshotTx, lockLearner } from './learner.ts';
 import type { Db, DbQuery, LearnerScope, ReadTransaction, SnapshotOptions, SqlValue } from './types.ts';
 
 type PgliteRunner = { query<Row>(sql: string, params?: unknown[]): Promise<{ rows: Row[]; affectedRows?: number }> };
@@ -11,7 +11,7 @@ const wrapQuery = (target: PgliteRunner): DbQuery['query'] =>
 
 export function createPgliteDb(database: PGlite): Db {
   return {
-    query: wrapQuery(database),
+    ...createLearnerQueries(wrapQuery(database), run => database.transaction(tx => run(wrapQuery(tx)))),
     schemaTransaction: run => database.transaction(tx => run({ query: wrapQuery(tx) })),
     snapshot<Result>(scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>, { lockLearner: locked = false }: SnapshotOptions = {}) {
       return database.transaction(async transaction => {
@@ -21,7 +21,6 @@ export function createPgliteDb(database: PGlite): Db {
         return read(tx);
       });
     },
-    tx: (scope, run) => database.transaction(transaction => run(createLearnerTx(scope, wrapQuery(transaction)))),
     close: () => database.close(),
   };
 }

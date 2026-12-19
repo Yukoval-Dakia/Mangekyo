@@ -28,6 +28,7 @@ export type SessionCard = {
   readonly sourceContext?: MemorizeSourceContext;
   readonly lapseStreak?: number;
   readonly implicitFireCount?: number;
+  readonly opportunity?: string;
 };
 
 export type CompressionReceiptView = {
@@ -175,6 +176,7 @@ export const postVocabEncounter = (
     readonly deckId?: string;
     readonly conceptId?: string;
     readonly dripId?: string;
+    readonly opportunity?: string;
     readonly day: string;
     readonly signal: {
       readonly outcome: MemorizeOutcome;
@@ -188,6 +190,8 @@ export const postVocabEncounter = (
 ) =>
   submitMemorize<{
     readonly key: string;
+    readonly converged?: boolean;
+    readonly requestId?: string;
     readonly level: number;
     readonly dueDay: string;
     readonly conceptId?: string;

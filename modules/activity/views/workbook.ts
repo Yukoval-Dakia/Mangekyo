@@ -25,7 +25,8 @@ export type ReviewEntry = {
   sourceRef?: { id: string; rev: number };
   conceptIds?: readonly string[];
   paperId: string; title: string; questionId: string; prompt: string;
-  answer: string; expected: string; explanation: string | null; errorStage?: AssessmentErrorStage;
+  answer: string; answerKind?: 'photo'; expected: string; explanation: string | null;
+  errorStage?: AssessmentErrorStage;
 };
 export type DiagnosisValue = { readonly state: 'available' | 'unavailable' | 'observed' | 'unknown' } & Record<string, unknown>;
 export type WorkbookDiagnosisContext = {
@@ -234,8 +235,12 @@ export function workbookMistakes(
     if (!q || (!f.expected && !appeal)) continue;
     const errorStage = appeal ? undefined : (grade?.errorStage ?? formalItemErrorStage(outcomes, f.questionId));
     const formalFeedback = outcomes.flatMap(o => 'feedback' in o && o.feedback ? [o.feedback] : []).join('\n') || null;
+    const hasPhoto = (attempt.questionAttachments?.[f.questionId]?.length ?? 0) > 0;
+    const photoOnly = f.answer === null && hasPhoto;
     result.push({
-      paperId: attempt.paperId, title: attempt.paper.title, questionId: q.id, prompt: q.prompt, answer: String(f.answer),
+      paperId: attempt.paperId, title: attempt.paper.title, questionId: q.id, prompt: q.prompt,
+      answer: photoOnly ? '照片作答' : String(f.answer),
+      ...(photoOnly ? { answerKind: 'photo' as const } : {}),
       ...(q.sourceQuestionRef ? { sourceRef: { id: q.sourceQuestionRef.id, rev: q.sourceQuestionRef.rev } } : {}),
       ...(q.conceptIds?.length ? { conceptIds: q.conceptIds } : {}),
       expected: f.expected ? formatWorkbookExpected(f.expected) : '',

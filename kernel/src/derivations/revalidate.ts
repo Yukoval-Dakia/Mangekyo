@@ -73,8 +73,15 @@ async function checkManifest(
 export async function manifestFactInputs(
   tx: ReadTransaction, inputs: Manifest['inputs'], visitSlot?: (slotType: string, slotKey: string) => void,
 ) {
+  return (await collectManifestWitnesses(tx, inputs, visitSlot)).facts;
+}
+
+export async function collectManifestWitnesses(
+  tx: ReadTransaction, inputs: Manifest['inputs'], visitSlot?: (slotType: string, slotKey: string) => void,
+) {
   const facts: FactInput[] = [];
   const seen = new Set<string>();
+  let hasUnwitnessedLeaf = false;
   let pending = inputs;
   while (pending.length) {
     const slots = new Set<string>();
@@ -89,9 +96,14 @@ export async function manifestFactInputs(
     if (!ids.length) break;
     ids.forEach(id => seen.add(id));
     const { rows } = await tx.query<{ manifest: unknown }>('SELECT manifest FROM derivations WHERE learner_id=$1 AND id=ANY($2::text[])', [tx.learner, ids]);
-    pending = rows.flatMap(row => parseManifest(row.manifest).inputs);
+    pending = rows.flatMap(row => {
+      const nested = parseManifest(row.manifest).inputs;
+      // Flattening must not let a sibling fact authorize a derivation with no source.
+      if (nested.every(input => input.kind === 'range' && !input.members.length)) hasUnwitnessedLeaf = true;
+      return nested;
+    });
   }
-  return facts;
+  return { facts, hasUnwitnessedLeaf };
 }
 
 async function checkDerivation(

@@ -1,14 +1,52 @@
 import { expect } from 'vitest';
 import { commandId, eraseOriginal, factId } from '@mangekyo/kernel/host-api';
+import { inspectStoredBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
+import { readVerificationContext, seedVerification } from '../../companion/test/fixtures/question-verification.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { openIqdb } from '../iqdb.ts';
+import { inspectQuestion } from '../iqdb-read.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
 import { loadStudioTestModule, loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openRelationReview } from '../organizer-relations.ts';
+
+studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习资格', async db => {
+  const content = await loadStudioTestModule('content');
+  const { send } = studioTestCommands(db, [content], 'maturity', 'storage');
+  const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
+  const id = factId(stableId('maturity'));
+  const asset = { ...simpleQuestionAsset('Q'), ...questionAssessmentContract('A') };
+  await send('content.saveQuestion', 'create', { id, purpose: 'teaching', asset });
+  const inspect = () => studioHost(db).snapshot(tx => inspectQuestion(tx, id, undefined, true));
+  const row = async () => (await iqdb.questions()).questions.find(q => q.id === id);
+  const initial = await inspect();
+  expect(initial?.public.maturity).toBe('practice_ready');
+  const { tick } = await readVerificationContext(db, studioLearner, id);
+  const version = { ...initial!.version, accessEpoch: '0' };
+  await seedVerification(db, studioLearner, version, tick, 'content/question-verification',
+    { status: 'needs-review', basis: version }, true);
+  const rejected = { verificationStatus: 'rejected', maturity: 'raw_intake' };
+  expect((await inspect())?.public).toMatchObject(rejected);
+  expect(await row()).toMatchObject({ ...rejected, practiceReady: false });
+  await send('content.disposeQuestion', 'stop', {
+    id, expectedRev: 1, stateRev: 1, disposition: { action: 'stop', scope: 'practice', reason: '校对' },
+  });
+  const restricted = { status: 'restricted', maturity: 'raw_intake' };
+  const stored = await studioHost(db).snapshot(async tx => {
+    const read = storageRead(tx);
+    return inspectStoredBankQuestion(read, await read.fact(id, { mode: 'following' }));
+  });
+  expect(stored?.public).toMatchObject(restricted);
+  expect((await inspect())?.public).toMatchObject(restricted);
+  expect(await row()).toMatchObject({ ...restricted, practiceReady: false });
+});
 
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
   const content = await loadStudioTestModule('content');

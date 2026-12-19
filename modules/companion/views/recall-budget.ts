@@ -1,3 +1,5 @@
+import { estimateTokenCount } from '@mangekyo/contracts';
+
 const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export function isUlidToken(value: unknown): value is string {
@@ -6,16 +8,11 @@ export function isUlidToken(value: unknown): value is string {
 
 export function estimateBlockTokens(text: string): number {
   const trimmed = text.trim();
-  if (!trimmed) return 0;
-  let score = 0;
-  for (const ch of trimmed) score += ch.charCodeAt(0) > 0x7f ? 1.5 : 0.35;
-  return Math.max(1, Math.ceil(score));
+  return trimmed ? estimateTokenCount(trimmed) : 0;
 }
 
 export function estimateScoutTokens(text: string): number {
-  let tenths = 0;
-  for (const char of text) tenths += char.codePointAt(0)! > 127 ? 15 : 4;
-  return Math.ceil(tenths / 10);
+  return estimateTokenCount(text);
 }
 
 function fnv1a64(input: string, seedHi: number, seedLo: number): string {

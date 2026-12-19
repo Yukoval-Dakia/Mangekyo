@@ -14,6 +14,7 @@ export interface ModelCapabilities {
   supportsVision: boolean; supportsReasoning: boolean; reasoningLevels?: string[];
   supportsTools: boolean; supportsPromptCaching?: boolean; inputModalities?: string[];
   source?: 'endpoint' | 'catalog' | 'manual';
+  capabilitiesSource?: 'catalog' | 'configured' | 'inferred';
 }
 export interface DiscoveredModel { id: string; displayName: string; ownedBy?: string; capabilities: ModelCapabilities }
 export interface DiscoverModelsResponse { models: DiscoveredModel[]; sourceUrl: string; protocol: ProviderProtocol }
@@ -42,6 +43,9 @@ export type SettingsUpdate = Partial<
 > & { providers?: ProviderProfileInput[]; mcpServers?: McpServerInput[]; exaApiKey?: string };
 export type StudyAttachment = {
   id: string; title: string; text: string; mode: 'ask' | 'prepare';
+  inquiry?: {
+    scope: 'selection-only' | 'authorized'; start: number; materialRev: number; intakeRev?: number;
+  };
   exploration?: true;
   selection?: { materialRev: number; intakeRev: number; once?: true };
 };

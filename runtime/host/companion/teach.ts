@@ -233,7 +233,7 @@ function teachingSurface(classroom: Submission['classroom']) {
 
 function scheduleFirstReplyTitle(db: Db, submission: Submission, feedback: TeachFeedback) {
   const { parentId, classroom, turnOnly, sessionId, answer } = submission;
-  if (parentId || classroom || turnOnly || !answer) return;
+  if (parentId || classroom || turnOnly || submission.attachment?.inquiry || !answer) return;
   const reply = asStr(feedback.reply) ?? asStr(feedback.guidance);
   scheduleSessionTitle(db, { sessionId, question: answer, ...(reply && { reply }) });
 }
@@ -429,6 +429,7 @@ export async function teach(
     );
     const { original, origin, learningV1, task, settings, checkWorkspaceRoute, authorizeWorkspace, grants, mcpServers } = prepared;
     attachmentOrigin = prepared.attachmentOrigin;
+    if (origin.attachment?.inquiry && !original.teaching) stale();
     checkTurnAccount = prepared.checkTurnAccount;
     if (submission.workspaceRevision) authorizeWorkspaceRecipient = authorizeWorkspace;
     if (submission.workspaceRevision) maySend.recipientId = makeRecipientId(modelRecipientId(settings, submission.workspaceRevision));
@@ -533,7 +534,9 @@ export async function teach(
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
           ...(!submission.turnOnly && submission.caseId === 'companion' &&
             (!submission.classroom || submission.classroom.mode === 'chat') && {
-              interaction: learnerInteraction(db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered),
+              interaction: learnerInteraction(
+                db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered, Boolean(submission.classroom),
+              ),
             }),
           allowDirectiveDraft: !origin.turnOnly && origin.attachment?.mode !== 'prepare',
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),

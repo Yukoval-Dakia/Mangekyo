@@ -1,4 +1,5 @@
 import { isRecord } from '@mangekyo/kernel';
+import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import type { ThresholdAnthology } from './mastery-mirror.ts';
 import { allows } from './memory-evidence.ts';
 import { playbookValidUntil, type Playbook } from './playbook-values.ts';
@@ -26,20 +27,121 @@ export function allowsFolioSource({ purpose, value }: Source, use: 'teaching' | 
   );
 }
 
-// 只排印纯文本。遇到无法可靠拆分的链接、标识或标记，整条略去，以免改写原意或截断后留下指纹。
+// 只排印纯文本与可验证的数学公式。无法可靠拆分的链接、标识或标记整条略去，
+// 以免改写原意或截断后留下指纹。
 const technical = /蜕皮|胶囊|水位|sha[- ]?256|[a-z0-9]{26}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/iu;
-const fields = /[a-zA-Z]{2,}_[a-zA-Z\d_]+|[a-z]+(?:Id|Ref|Epoch|Tick|Hash|Rev)s?\b|\b(?:ULID|UUID|purposePreset|muHat|probPositive)\b/u;
+const fields = /[a-z]+(?:Id|Ref|Epoch|Tick|Hash|Rev)s?\b|\b(?:ULID|UUID|purposePreset|muHat|probPositive)\b/u;
+const snakeFields = /[a-zA-Z]{2,}_[a-zA-Z\d_]+/;
 const links = /(?:[a-z][a-z\d+.-]{0,30}:\/|\/\/|(?:javascript|vbscript|data|mailto):|[\p{L}\d-]\.[a-z]{2,}\b|\]\s*\()/iu;
 const identifiers =
   /\b(?:[a-z]{2,}-\d+|(?:fact|ref|strategy|playbook|item|block|paper|concept|attempt|anthology|cmd|entry|note)[-:#][\w-]+)/iu;
+const htmlOrScript = /<(?:\/?[a-z][a-z\d:-]*(?:\s[^<>]*)?\/?|![^<>]*)>|&#|\bscript\s*:/iu;
+const entity = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]+);/iu;
+const mathCommands = new Set(`
+  frac dfrac tfrac sqrt binom overline underline vec overrightarrow hat widehat bar dot ddot tilde widetilde
+  overbrace underbrace boxed overset underset stackrel phantom vphantom hphantom
+  times div cdot ast star circ bullet pm mp oplus otimes le leq ge geq ne neq lt gt approx equiv sim simeq
+  cong propto parallel perp in notin ni subset subseteq supset supseteq cup cap setminus emptyset varnothing
+  forall exists nexists neg not land lor wedge vee Rightarrow Leftarrow Leftrightarrow implies impliedby iff
+  to gets rightarrow leftarrow leftrightarrow longrightarrow longleftarrow longleftrightarrow
+  Longrightarrow Longleftarrow Longleftrightarrow mapsto uparrow downarrow xrightarrow xleftarrow
+  updownarrow nearrow searrow lim sum prod int iint iiint oint partial nabla infty sin cos tan cot sec csc
+  arcsin arccos arctan sinh cosh tanh log ln lg exp max min sup inf det gcd lcm mod bmod pmod operatorname
+  mathop mathrel mathbin mathord
+  alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi
+  chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega varphi varepsilon vartheta varrho
+  varsigma varpi varkappa
+  left right middle big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr langle rangle lvert rvert
+  lVert rVert lfloor rfloor lceil rceil vert Vert mid lbrace rbrace lbrack rbrack llbracket rrbracket
+  text textrm textbf textit textsf texttt textnormal mathrm mathbf mathit mathsf mathtt mathbb mathcal
+  mathfrak mathscr boldsymbol bm rm bf it displaystyle textstyle scriptstyle scriptscriptstyle limits nolimits
+  quad qquad enspace thinspace medspace thickspace negthinspace hspace vspace cr newline begin end
+  ldots cdots vdots ddots dots prime hbar ell Re Im aleph imath jmath angle triangle square diamond bot top
+  vdash models because therefore leqslant geqslant lesssim gtrsim ll gg doteq
+`.trim().split(/\s+/u));
+const mathEscapes = new Set([
+  '\\', ',', ';', ':', '!', ' ', '{', '}', '%', '_', '&', '|', '~', '^', "'", '"', '=', '.', '`',
+]);
+const mathEnvironments = new Set([
+  'aligned', 'align', 'align*', 'alignedat', 'gathered', 'gather', 'gather*', 'cases', 'rcases', 'matrix',
+  'pmatrix', 'bmatrix', 'Bmatrix', 'vmatrix', 'Vmatrix', 'smallmatrix', 'array', 'split', 'subarray',
+]);
+
+function checkMath(span: string): 'ok' | 'unsafe' | 'malformed' {
+  const width = span.startsWith('$$') ? 2 : 1;
+  const close = '$'.repeat(width);
+  if (!span.endsWith(close)) return 'malformed';
+  const tex = span.slice(width, -width);
+  if (!tex.trim()) return 'malformed';
+  const check = span.normalize('NFKC');
+  if (/[$#]/.test(tex) || technical.test(check) || links.test(check) || identifiers.test(check) ||
+      fields.test(check) || htmlOrScript.test(check) || entity.test(check)) return 'unsafe';
+  let depth = 0;
+  let env: string[] = [];
+  for (let i = 0; i < tex.length; i++) {
+    const ch = tex[i]!;
+    if (ch === '\\') {
+      const next = tex[i + 1];
+      if (next === undefined) return 'malformed';
+      if (/[a-zA-Z]/.test(next)) {
+        const name = /^[a-zA-Z]+/.exec(tex.slice(i + 1))![0];
+        i += name.length;
+        if (name === 'begin' || name === 'end') {
+          const group = /^\{([a-zA-Z*]+)\}/.exec(tex.slice(i + 1));
+          if (!group || !mathEnvironments.has(group[1]!)) return 'unsafe';
+          if (name === 'begin') env.push(group[1]!);
+          else if (env.pop() !== group[1]) return 'malformed';
+          i += group[0].length;
+        } else if (!mathCommands.has(name)) return 'unsafe';
+      } else {
+        if (!mathEscapes.has(next)) return 'unsafe';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      if (++depth > 32) return 'malformed';
+    } else if (ch === '}') {
+      if (--depth < 0) return 'malformed';
+    } else if (ch === '%' || ch === '#' || ch === '$') {
+      return 'unsafe';
+    } else if (ch === '&' && !env.length) {
+      return 'malformed';
+    }
+  }
+  return depth === 0 && env.length === 0 ? 'ok' : 'malformed';
+}
+
+function escapeProse(part: string): string | null {
+  if (!part) return '';
+  if (snakeFields.test(part.normalize('NFKC'))) return null;
+  return part.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replace(/([\\`*_\[\]~|$])/gu, '\\$1');
+}
+
 function prose(text: string) {
   const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
   const check = line.normalize('NFKC');
-  if (technical.test(check) || fields.test(check) || links.test(check) || identifiers.test(check)) return '';
-  if (/<(?:\/?[a-z][a-z\d:-]*(?:\s[^<>]*)?\/?|![^<>]*)>|&#|\bscript\s*:/iu.test(check)) return '';
-  return line.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replace(/([\\`*_\[\]~|$])/gu, '\\$1')
-    .replace(/^(#{1,6}|[-+])(?=\s|$)/u, '\\$1');
+  if (technical.test(check) || fields.test(check) || links.test(check) || identifiers.test(check) ||
+      htmlOrScript.test(check)) return '';
+  let rejected = false;
+  const rendered = mapDollarMath(line, plain => {
+    const escaped = escapeProse(plain);
+    if (escaped === null) rejected = true;
+    return escaped ?? '';
+  }, span => {
+    const verdict = checkMath(span);
+    if (verdict === 'ok') return span;
+    if (verdict === 'malformed') {
+      const escaped = escapeProse(span);
+      if (escaped === null) rejected = true;
+      return escaped ?? '';
+    }
+    rejected = true;
+    return '';
+  }).join('');
+  if (rejected) return '';
+  return rendered.replace(/^(#{1,6}|[-+])(?=\s|$)/u, '\\$1');
 }
 
 function dateOf(iso?: string) {
