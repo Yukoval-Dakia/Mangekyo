@@ -1,3 +1,4 @@
+export { conceptIdentities, publishConceptCheckpoints, readConceptCheckpoints } from './projections/checkpoint.ts';
 export { backfillCatalog } from './projections/catalog.ts';
 export { compactSupersededDerivations } from './derivations/compact.ts';
 export { createAgentCheckpointStore, ensureAgentCheckpoints, readAgentSuspension, queueAgentResponse } from './agent-checkpoints.ts';

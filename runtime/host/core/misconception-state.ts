@@ -3,7 +3,8 @@ import {
   derivationId, factId,
   invalidateDerivationTree, listLiveFactRows,
   manifestFactInputs, MissingSlotInputs, parseManifest, readLearnerClock, readSlotDerivations, revalidateManifest,
-  stableId, storeSettledValue, type CommandHooks, type DbTransaction, type DerivationSnapshot, type FactReadOptions,
+  publishConceptCheckpoints, storeSettledValue, type CommandHooks, type DbTransaction,
+  type DerivationSnapshot, type FactReadOptions,
   type ManifestInput, type ReadContext, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -15,6 +16,7 @@ import {
 import { isModelCompetitionOutput } from '@mangekyo/module-learner/views/model-competition';
 import { rec } from '@mangekyo/module-learner/views/mastery';
 import { listMemoryHolds } from './memory-holds.ts';
+import { checkpointId, readConceptCoverage } from './misconception-checkpoint.ts';
 
 const relevantTypes = new Set<string>([
   misconceptionPatternType, 'learner.misconception', 'companion.memoryHold', 'content.asset',
@@ -80,6 +82,11 @@ export async function syncMisconceptionStates(
     invalidKeys.push(row.id);
   }
   if (invalidKeys.length) await invalidate([...new Set(invalidKeys)], 'misconception-pattern-unavailable');
+  const published: string[] = [];
+  const concepts = [...new Set([...groups.keys()].map(id => parsed.get(id)!.pattern.conceptId))]
+    .filter(id => !options.conceptIds?.length || options.conceptIds.includes(id));
+  if (!concepts.length) return;
+  const coverage = await readConceptCoverage(tx, concepts);
   for (const [targetId, group] of groups) {
     const targetPattern = parsed.get(targetId)?.pattern;
     if (!targetPattern) continue;
@@ -148,13 +155,15 @@ export async function syncMisconceptionStates(
     if (prev && prev.manifest && prev.value &&
         canonicalJsonString(prev.value) === canonicalJsonString(storedValue) &&
         canonicalJsonString(prev.manifest) === canonicalJsonString(manifest)) continue;
+    const id = checkpointId(targetId, manifest, storedValue, coverage.get(targetPattern.conceptId) ?? '');
     await storeSettledValue(tx, writeTick, {
       kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: misconceptionStateType,
-      key: targetId,
-      id: derivationId(stableId('misconception-state', targetId, writeTick, canonicalJsonString(manifest))),
+      key: targetId, id,
       deriver: misconceptionStateDeriver,
       scope: { patternId: collected.patternId, conceptId: collected.value.conceptId, patternKey: collected.value.patternKey },
       value: storedValue, manifest,
     }, { onSlotChanged: async () => {} });
+    published.push(id);
   }
+  await publishConceptCheckpoints(tx, misconceptionStateType, writeTick, published);
 }
