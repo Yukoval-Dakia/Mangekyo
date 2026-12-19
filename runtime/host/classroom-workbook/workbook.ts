@@ -590,11 +590,13 @@ let sharedPacingHost: PythonDeriverHost | undefined;
 
 export function openWorkbook(
   db: k.Db, activity: LoadedModule,
-  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, context = {}, preSubmit, pythonHost,
+  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, onRubricGraded,
+    context = {}, preSubmit, pythonHost,
     verificationConfigured = false }: {
     capture?: LoadedModule; context?: WorkbookContextAuthority; preSubmit?: WorkbookPreSubmitAuthority;
     pythonHost?: PythonDeriverHost; assessment?: ReturnType<typeof openWorkbookAssessment>; verificationConfigured?: boolean;
     onResearchFactsChanged?: k.CommandHooks['onFactsChanged'];
+    onRubricGraded?: (attemptId: string) => void;
   } = {},
 ) {
   const host = hc.studioHost(db);
@@ -929,6 +931,7 @@ export function openWorkbook(
         }, previous: prior?.id ? k.derivationId(prior.id) : null, manifest: selected.manifest,
       }, hooks));
     });
+    onRubricGraded?.(attemptId);
   }
 
   async function executeLegacyRubricWork(ref: k.WorkRef, terminal = false) {
