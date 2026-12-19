@@ -3,7 +3,9 @@ import { createCommandReadContext, factId, type Db } from '@mangekyo/kernel/host
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { recordCompletedEffect } from '../../../../kernel/src/work/effects.ts';
 import { responseFrame } from '../../../../executors/teaching/test/chat.ts';
-import { confirmedTeachingMethod, learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
+import {
+  confirmedTeachingMethod, learningToolsMethod, nextTurn, stableId, studioLearner,
+} from '../../core/identity.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { localTeachingModel, seedStudioFact } from './fixtures/studio-pg.ts';
 import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
@@ -173,6 +175,14 @@ async function checkExcerpts(db: Db) {
         for (const marker of ['Outside527', note.note]) expect(payload).not.toContain(marker);
         if (only) for (const marker of ['Title728', background]) expect(payload).not.toContain(marker);
       }
+      const parentId = queued.body.id;
+      const denied = await api('POST', `/api/sessions/${parentId}/answers`, {
+        parentId, requestId: 'research-' + scope, answer: '再解释一下', route, allowBackgroundUnderstanding: true,
+      });
+      expect(denied.status).toBe(400);
+      const turns = await db.query('SELECT id, purpose FROM facts WHERE id IN ($1, $2)',
+        [parentId, nextTurn(parentId, parentId)]);
+      expect(turns.rows).toEqual([{ id: parentId, purpose: ['teaching'] }]);
       if (only) {
         expect(JSON.parse(sent.at(-1)!).tools).toBeUndefined();
         await studio.answer(queued.body.id, queued.body.id, 'Followup503', 'follow-up-467', [], route);

@@ -544,8 +544,8 @@ export async function openStudio(
     const attachment = origin?.attachment ?? material?.attachment;
     const inquiry = attachment?.inquiry;
     const isolated = inquiry?.scope === 'selection-only';
-    if (inquiry && ((!parent && request.allowBackgroundUnderstanding) ||
-        (isolated && (request.grants.length || request.allowBackgroundUnderstanding || request.currentObject)))) {
+    if (inquiry && (request.allowBackgroundUnderstanding ||
+        (isolated && (request.grants.length || request.currentObject)))) {
       throw new RequestError(400, '请重新确认追问范围。');
     }
     const { grants, currentObject, allowBackgroundUnderstanding } = effectiveRequest(request, turnOnly);
