@@ -6,7 +6,9 @@ import {
 } from '@mangekyo/kernel';
 import type { AssessmentRelease, AssessmentRevisionRef, FormalAssessmentValue } from './assessment-values.ts';
 import { practiceCustodyId, readPracticeCustody } from './sealed-practice.ts';
-import { catchUnavailable, isInt32Revision, isUlid, openFactOrNull, readClockOrZero, sameJsonValue, tryOr } from './validation.ts';
+import {
+  catchUnavailable, denialReasonOf, isInt32Revision, isUlid, openFactOrNull, readClockOrZero, sameJsonValue, tryOr,
+} from './validation.ts';
 import { workbookExamPacingEvent, workbookExamPacingItems } from './evidence.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { gradeRefsOf } from './workbook-read-helpers.ts';
@@ -31,10 +33,11 @@ export type GatheredExamPacingSlice = {
 
 const unavailableErrorNames = new Set(['FactNotFoundError', 'FactReadDeniedError', 'FactRevisionNotFoundError', 'WorkbookSourceMismatch']);
 const isUnavailableError = (error: unknown): boolean =>
-  !isExternalSourceTransientError(error) &&
+  denialReasonOf(error) !== 'changed' && !isExternalSourceTransientError(error) &&
   (error instanceof WorkbookSourceMismatch || isFactUnavailable(error) ||
     (error instanceof Error && (unavailableErrorNames.has(error.name) || unavailableErrorNames.has(error.constructor?.name ?? ''))));
-const isSkipError = (error: unknown) => isUnavailableError(error) || (error instanceof Error && error.message === 'epoch_changed');
+const isSkipError = (error: unknown) => isUnavailableError(error) ||
+  (denialReasonOf(error) !== 'changed' && error instanceof Error && error.message === 'epoch_changed');
 type SourceWitness = { readonly id: string; readonly rev: number; readonly accessEpoch: string | number };
 
 function collectWitnesses(data: unknown, out: SourceWitness[] = []): SourceWitness[] {

@@ -3,7 +3,8 @@ import {
   decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
 } from '../core/decisions.ts';
 import {
-  derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed, isFactUnavailable,
+  derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed,
+  isFactUnavailable, isFactWitnessMismatch,
   listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
   reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
@@ -762,6 +763,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
           await reader.reopen({ ...ref, mode: 'pinned', type: captureSourceType });
           return true;
         } catch (error) {
+          if (isFactWitnessMismatch(error)) throw new ExternalSourceUncheckedError();
           if (isExternalSourceUnconfirmed(error) || !isFactUnavailable(error)) throw error;
           return false;
         }

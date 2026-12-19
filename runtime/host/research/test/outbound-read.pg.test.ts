@@ -5,6 +5,7 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { readLearningSdk, readPythonAttempts } from '../../companion/learning-sdk.ts';
+import { studioWorkbookSourceResolver } from '../../knowledge/posttest-reads.ts';
 import { recheckFactBasis } from '../research-shared.ts';
 
 studioPgTest('MAN-679 rejects foreign or denied model witnesses and a grant lost between reads', async db => {
@@ -46,6 +47,15 @@ studioPgTest('MAN-679 rejects foreign or denied model witnesses and a grant lost
     tx, tick, stableId('hold', first!.ref.id), memoryHoldType, { held: true, target: first!.ref.id }, ['storage'],
   )));
   await expect(verify(first!, true)).rejects.toMatchObject(stale);
+  await db.snapshot(scope, async tx => {
+    const resolve = studioWorkbookSourceResolver('teaching', () => true);
+    const unavailable = { reason: 'recipient' };
+    const { ref, type, accessEpoch } = first!;
+    await expect(resolve(tx, teachingRead(tx), { kind: 'source', ref: ref.id })).rejects.toMatchObject(unavailable);
+    await expect(resolve(tx, teachingRead(tx), {
+      kind: 'capsule', basis: [{ ...ref, learner, type, accessEpoch, mode: 'pinned' }],
+    })).rejects.toMatchObject(unavailable);
+  });
 });
 
 studioPgTest('MAN-679 excludes held attempts and papers from SDK rows, evidence and witnesses', async db => {

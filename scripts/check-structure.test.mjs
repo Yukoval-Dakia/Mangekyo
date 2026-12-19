@@ -413,6 +413,9 @@ it('accepts methods destructured from a branded reader and bus queries under arb
       export async function assemble(read: AuthorizedReadContext, tx: any, actor: any, typed: PipelineBus) {
         const { fact } = read;
         const { fact: lookup } = read;
+        const bundle = { read } as const;
+        const { read: { fact: nested } } = bundle;
+        nested('c');
         const scope = createBusScope(tx, actor);
         const arbitrary = scope;
         await scope.query({ types: ['note'] });
@@ -425,4 +428,54 @@ it('accepts methods destructured from a branded reader and bus queries under arb
       "\nexport type { PipelineBus } from '../../packages/contracts/pipeline.ts';",
   });
   expect(report.violations).toEqual([]);
+});
+
+it('blocks nested reader forgeries and indirect storage access at each extraction site', async () => {
+  const cases = [
+    'async function forge(): Promise<AuthorizedReadContext> { return raw; }',
+    'const union: AuthorizedReadContext | false = raw;',
+    'const wrapped = raw as { read: AuthorizedReadContext };',
+    'const tuple = <[AuthorizedReadContext]>raw;',
+    'const indexed = raw as { [k: string]: AuthorizedReadContext };',
+    'const cast = raw as Promise<AuthorizedReadContext>;',
+    'const both = raw as AuthorizedReadContext & { other: string };',
+    'const anyBox: { read: AuthorizedReadContext } = raw;',
+    'const chain = raw as Recursive;',
+    'const generic = factory<AuthorizedReadContext>(raw);',
+    'const instance = new Box<{ read: AuthorizedReadContext }>(raw);',
+    'const [{ fact } = legit] = [raw];',
+    '({ fact: f } = raw);',
+    '({ insert: put } = tx);',
+    '({ query: sql } = tx);',
+    'const bound = scope.query.bind(tx);',
+    'mutable.query({ types: [] });',
+  ];
+  const report = await check({
+    ...brandDeclaration,
+    'packages/contracts/pipeline.ts': 'export type PipelineBus = { query(filter: unknown): unknown };',
+    'runtime/host/knowledge/authoring.ts': `${brandImport}
+      declare function createBusScope(tx: any): import('../../../packages/contracts/pipeline.ts').PipelineBus;
+      type Recursive = { next: Recursive, reader: AuthorizedReadContext };
+      function assemble(tx: any, raw: any, legit: AuthorizedReadContext) {
+        const scope = createBusScope(tx);
+        let mutable = scope;
+        mutable = tx;
+        ${cases.join('\n')}
+      }`,
+  });
+  const lines = report.violations.filter(s => s.includes('unsafeAuthReadAndGrantWrites')).map(s => +s.split(':')[1]);
+  expect([...new Set(lines)]).toEqual(cases.map((_, i) => i + 8));
+});
+
+it('follows renamed exports through static fields and destructuring assignments', async () => {
+  const report = await check({
+    'runtime/host/research/research-shared.ts': `
+      class Helper { static run = createCommandReadContext; }
+      let outside;
+      [outside] = [createCommandReadContext];
+      function impl(tx) { return [Helper.run(tx), outside(tx)]; }
+      export { impl as recheckFactBasis };`,
+  });
+  const hits = report.violations.filter(s => s.includes('unsafeAuthReadAndGrantWrites'));
+  expect(hits.map(s => +s.split(':')[1])).toEqual([2, 4]);
 });

@@ -167,7 +167,10 @@ export class FactReadDeniedError extends Error {
   static override [Symbol.hasInstance](value: unknown): boolean {
     return super[Symbol.hasInstance](value) || matchesMarkedError(this, FactReadDeniedError, deniedFact, value);
   }
-  constructor(readonly reason: FactReadDenial, message: string) { super(message); }
+  // Only a caller-supplied witness can be stale independently of the live read authority.
+  constructor(readonly reason: FactReadDenial, message: string, readonly detail?: 'witness_mismatch') {
+    super(message);
+  }
 }
 export class SlotReadError extends Error {
   readonly [slotReadErrorMarker] = true;
@@ -518,7 +521,7 @@ async function guardFactAccess(
   if ((ref.accessEpoch !== undefined && snapshot.accessEpoch !== ref.accessEpoch) ||
       (!continuePin && ref.rev !== undefined && snapshot.ref.rev !== ref.rev) ||
       (ref.type !== undefined && snapshot.type !== ref.type)) {
-    failRead('changed', 'Fact witness no longer matches');
+    throw new FactReadDeniedError('changed', 'Fact witness no longer matches', 'witness_mismatch');
   }
   const verified = readerOptions?.guard?.isExternalSource(snapshot)
     ? await readerOptions.guard.verifyFact(tx, snapshot, {

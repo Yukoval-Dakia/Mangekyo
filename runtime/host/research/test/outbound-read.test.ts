@@ -1,11 +1,26 @@
 import { expect, it } from 'vitest';
 import { factId, FactReadDeniedError, type Revision, type Tick } from '@mangekyo/kernel/host-api';
+import { isDenialReason, isFactUnavailableOrDenied } from '@mangekyo/module-activity/views/validation';
+import { isTextbookPulseUnavailable } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { readLearningSdk } from '../../companion/learning-sdk.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { priorDiscussion } from '../../knowledge/discussion-history.ts';
 import { reopenLiftPairs } from '../playbook-lift-runner.ts';
+
+it.each(['recipient', 'changed'] as const)('MAN-679 handles %s on optional workbook evidence', async reason => {
+  const error = new FactReadDeniedError(reason, 'denied');
+  error.name = 'FactReadDeniedError';
+  const id = factId(stableId('appeal'));
+  const read = { fact: async (): Promise<never> => { throw error; } };
+  const grade = readWorkbookAppealGrade(read, id, { id, rev: 1 as Revision }, 'q');
+  if (reason === 'changed') await expect(grade).rejects.toBe(error);
+  else await expect(grade).resolves.toBeUndefined();
+  for (const skip of [isDenialReason, isFactUnavailableOrDenied, isTextbookPulseUnavailable])
+    expect(skip(error)).toBe(reason === 'recipient');
+});
 
 it('MAN-679 propagates a changed witness through SDK, discussion and lift optional reads', async () => {
   const id = factId(stableId('read-changed'));
