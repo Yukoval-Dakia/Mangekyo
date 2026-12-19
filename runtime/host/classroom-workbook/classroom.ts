@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
 import { readExampleContrasts } from '../knowledge/example-contrast.ts';
 import { readCuriosity } from '../knowledge/curiosity.ts';
 import { withTurnHints } from '../core/dialogue-pacing.ts';
@@ -217,9 +218,18 @@ export function openClassrooms(
     readAuthorized: (tx: k.DbTransaction) => Promise<AuthorizedClassroomSnapshot>,
     commandHooks = hooks,
   ) =>
-    handleErrors(() => host.boundHandler([activity], commandHooks, undefined, {
-      bindCommandRead: (tx, _req, base) => bindClassroomRead(base, () => readAuthorized(tx)),
-    })({ purpose: hc.purpose, id: classroomCommandId(requestId), type: cls.classroomCommand, input: body }));
+    handleErrors(() => host.lockedTx(async tx => {
+      let written: k.FactId | undefined;
+      const dispatch = host.boundHandler([activity], commandHooks, tx, {
+        bindCommandRead: (locked, _req, base) => bindClassroomRead(base, id => {
+          written = id;
+          return readAuthorized(locked);
+        }),
+      });
+      const id = classroomCommandId(requestId);
+      await dispatch({ purpose: hc.purpose, id, type: cls.classroomCommand, input: body });
+      if (written) await syncTeachingGraph(db, tx, hooks, written, id);
+    }));
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
     const { fact, state, origin, material, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);

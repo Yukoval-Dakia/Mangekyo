@@ -4,15 +4,19 @@ import {
   mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { stableId, studioHost } from '../../core/identity.ts';
-import { backfillTeachingGraph } from '../teaching-cascade.ts';
+import { stableId, storageRead, studioHost } from '../../core/identity.ts';
+import { backfillTeachingGraph, startTeachingBackfill } from '../teaching-cascade.ts';
 import { openIqdb } from '../iqdb.ts';
 
 const id = (key: string) => factId(stableId('cascade', key));
 
-async function setup(db: Db) {
+const source = (key: string, type = 'activity.textMaterial') => ({ id: id(key), type, rev: 1, epoch: '0' });
+const share = { expectedRev: 1, enabled: true };
+
+async function setup(db: Db, basis?: ReturnType<typeof source>[]) {
   const [content, activity, companion, capture, plan] = await loadStudioTestModules(
     'content', 'activity', 'companion', 'capture', 'plan',
   );
@@ -23,7 +27,9 @@ async function setup(db: Db) {
   }
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     for (const key of ['concept', 'held', 'hidden', 'gone']) {
-      const concept = { kind: 'concept', title: key, blocks: [] };
+      const concept = {
+        kind: 'concept', title: key, blocks: [], ...(key === 'concept' && basis && { basis }),
+      };
       await seedStudioFact(tx, tick, id(key), 'content.asset', concept, ['storage']);
       for (const q of key === 'concept' ? ['a', 'b'] : ['a']) {
         const from = { id: id(q), rev: 1, accessEpoch: '0' };
@@ -49,7 +55,9 @@ async function setup(db: Db) {
     },
   }));
   const grant = { requestId: 'grant', expectedRev: 1, allowed: true };
-  return { host, visible, iqdb, grant, send, workspace: openWorkspaceAccess(db, activity, content, capture, plan) };
+  const read = (key: string) => host.snapshot(tx => storageRead(tx).fact(id(key), { mode: 'following' }));
+  const workspace = openWorkspaceAccess(db, activity, content, capture, plan);
+  return { host, visible, iqdb, grant, send, workspace, activity, read };
 }
 
 studioPgTest('MAN-679 · 单题原子授权与撤权隔离', async db => {
@@ -77,26 +85,78 @@ studioPgTest('MAN-672 · 存量教学题补齐授权，重放不改修订或权�
   const first = await state();
   await run();
   expect(await state()).toEqual(first);
+  await send('companion.setMemoryHold', 'resume', { target: id('held'), held: false });
+  await run();
+  expect(await visible()).toEqual(['a', 'aconcept', 'concept', 'aheld', 'held'].map(id).sort());
 });
 
-studioPgTest('MAN-679 · 课堂只沿已获准的题版展开', async db => {
-  const { host, send, visible, workspace } = await setup(db);
-  await send('content.setQuestionTeaching', 'legacy', { id: id('a'), expectedRev: 1, allowed: true });
-  const blocks = ['a', 'b'].map(key => ({
+function lessonBlocks() {
+  return ['a', 'b'].map(key => ({
     id: key, kind: 'question', title: key, status: 'unpresented',
     questionRef: { source: 'iqdb', id: id(key), rev: key === 'a' ? 2 : 1 },
     snapshot: { kind: 'short-answer', prompt: key, conceptId: id('hidden') },
   }));
+}
+
+studioPgTest('MAN-672 · 备课与讲义题授权同事务回滚，重试只展开已授权题版', async db => {
+  const { activity, send, visible } = await setup(db);
+  await send('content.setQuestionTeaching', 'legacy', { id: id('a'), expectedRev: 1, allowed: true });
+  let fail = true;
+  const rooms = openClassrooms(db, activity, createStudioCommandHooks({
+    async afterFactsChanged(_tx, _tick, changes) {
+      if (fail && changes.some(c => c.ref.id === id('aconcept'))) throw Error('rollback');
+    },
+  }));
+  const prep = () => rooms.prepInBackground({
+    requestId: 'cascade-prep', topic: 'lesson', minutes: 5, blocks: lessonBlocks(),
+  });
+  await expect(prep()).rejects.toThrow('rollback');
+  expect((await rooms.list()).items).toHaveLength(0);
+  fail = false;
+  const room = await prep();
+  expect(await visible()).toEqual(['a', 'aconcept', 'concept'].map(id).sort());
+  await send('content.setQuestionTeaching', 'grant-b', { id: id('b'), expectedRev: 1, allowed: true });
+  const block = { ...lessonBlocks()[1], id: 'next', questionRef: { source: 'iqdb', id: id('b'), rev: 2 } };
+  await rooms.patchHandout(room.id, {
+    requestId: 'cascade-update', operations: [{ op: 'insert', afterBlockId: 'b', block }],
+  });
+  expect(await visible()).toEqual(['a', 'b', 'aconcept', 'bconcept', 'concept'].map(id).sort());
+});
+
+async function seedLesson({ host }: Awaited<ReturnType<typeof setup>>, purpose: string) {
+  const blocks = lessonBlocks();
   await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id('lesson'), 'activity.classroom', {
     topic: 'lesson', minutes: 5, sessionId: id('session'), lastTurnId: id('turn'), status: 'active',
     steps: [], plans: [], handout: { version: 2, rev: 1, blocks },
-  }, ['storage'])));
+  }, [purpose])));
+}
+
+studioPgTest('MAN-672 · 启动扫描存量课堂，单项失败回滚后仍可由独立题补齐', async db => {
+  const context = await setup(db);
+  const { send, visible } = context;
+  await send('content.setQuestionTeaching', 'legacy', { id: id('a'), expectedRev: 1, allowed: true });
+  await seedLesson(context, 'teaching');
+  let attempts = 0;
+  await startTeachingBackfill(db, createStudioCommandHooks({
+    async afterFactsChanged(_tx, _tick, changes) {
+      if (!changes.some(c => c.kind === 'set_purpose' && c.ref.id === id('aconcept'))) return;
+      if (++attempts === 1) throw Error('rollback');
+    },
+  }));
+  expect(attempts).toBe(2);
+  expect(await visible()).toEqual(['a', 'aconcept', 'concept'].map(id).sort());
+});
+
+studioPgTest('MAN-679 · 课堂只沿已获准的题版展开', async db => {
+  const context = await setup(db);
+  const { send, visible, workspace } = context;
+  await send('content.setQuestionTeaching', 'legacy', { id: id('a'), expectedRev: 1, allowed: true });
+  await seedLesson(context, 'storage');
   await workspace.setTeaching(id('lesson'), { expectedRev: 1, enabled: true });
   expect(await visible()).toEqual(['a', 'aconcept', 'concept'].map(id).sort());
 });
 
-studioPgTest('MAN-679 · 口诀只补授权所钉概念，作答和整卷仍私有', async db => {
-  const { send, visible, workspace, host } = await setup(db);
+async function saveTakeaway({ send }: Awaited<ReturnType<typeof setup>>) {
   const paperId = id('paper');
   const question = {
     id: 'q1', kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [id('concept')],
@@ -112,7 +172,14 @@ studioPgTest('MAN-679 · 口诀只补授权所钉概念，作答和整卷仍私�
     id: id('claim'), concept: { id: id('concept'), rev: 1, accessEpoch: '0' },
     binding: { paperId, itemId: 'q1', requestId: id('save'), attempt: { id: id('attempt'), rev: 1 }, text: '验算' },
   });
-  await workspace.setTeaching(id('claim'), { expectedRev: 1, enabled: true });
+  return paperId;
+}
+
+studioPgTest('MAN-679 · 口诀只补授权所钉概念，作答和整卷仍私有', async db => {
+  const context = await setup(db);
+  const { workspace, visible, host } = context;
+  const paperId = await saveTakeaway(context);
+  await workspace.setTeaching(id('claim'), share);
   expect(await visible()).toEqual([id('concept')]);
   expect(await host.snapshot(tx => listLiveFactRows(tx, {
     ids: [paperId, id('attempt')], purpose: 'teaching',
@@ -137,4 +204,65 @@ studioPgTest('MAN-672 · 普通概念只重绑本题纯授权见证，其他私�
   }
   await iqdb().setTeaching(id('a'), grant);
   expect(await visible()).toEqual(['a', 'aconcept', 'concept', 'based-a', 'edge-a'].map(id).sort());
+});
+
+studioPgTest('MAN-672 · 无边题及多依据题回填刷新旧材料见证，再跑不增版', async db => {
+  const { host, send, workspace, read } = await setup(db);
+  const material = source('m');
+  const diagram = source('d', 'activity.intakeDocument');
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, material.id, material.type, { title: 'M', text: 'M' }, ['storage']);
+    await seedStudioFact(tx, tick, diagram.id, diagram.type, {}, ['storage', 'teaching']);
+  }));
+  const cases = [['single', [material]], ['multi', [diagram, material]]] as const;
+  for (const [key, basis] of cases) {
+    const asset = { ...simpleQuestionAsset(key), basis };
+    await send('content.saveQuestion', key, { id: id(key), asset, purpose: 'storage' });
+  }
+  await workspace.setTeaching(material.id, share);
+  for (const [key] of cases) {
+    await send('content.setQuestionTeaching', 'legacy-' + key, { id: id(key), expectedRev: 1, allowed: true });
+  }
+  for (let i = 0; i < 2; i++) await backfillTeachingGraph(db, createStudioCommandHooks());
+  for (const [key, basis] of cases) {
+    expect(await read(key)).toMatchObject({
+      ref: { rev: 3 }, value: { basis: [...basis.slice(0, -1), { ...material, rev: 2, epoch: '1' }] },
+    });
+  }
+});
+
+studioPgTest('MAN-672 · 口诀补授之前重绑拍卷概念的纯扩权材料', async db => {
+  const material = source('m');
+  const context = await setup(db, [material]);
+  const { host, workspace, read } = context;
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, material.id, material.type, { title: 'M', text: 'M' }, ['storage'])));
+  await saveTakeaway(context);
+  await workspace.setTeaching(material.id, share);
+  await workspace.setTeaching(id('claim'), share);
+  expect(await read('concept')).toMatchObject({
+    purpose: ['storage', 'teaching'], value: { basis: [{ ...material, rev: 2, epoch: '1' }] },
+  });
+});
+
+studioPgTest('MAN-672 · 口诀不得穿透题目依据的嵌套暂缓标记', async db => {
+  const material = source('m');
+  const question = source('q', 'content.asset');
+  const context = await setup(db, [question]);
+  const { host, workspace, read } = context;
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const purpose = ['storage', 'teaching'];
+    await seedStudioFact(tx, tick, material.id, material.type, { title: 'M', text: 'M' }, purpose);
+    await seedStudioFact(tx, tick, question.id, question.type, {
+      ...simpleQuestionAsset('Q'), basis: [material],
+    }, purpose);
+    await seedStudioFact(tx, tick, id('hold-m'), 'companion.memoryHold', {
+      target: material.id, held: true,
+    }, ['storage']);
+  }));
+  await saveTakeaway(context);
+  await workspace.setTeaching(id('claim'), share);
+  expect((await read('claim')).purpose).toContain('teaching');
+  await backfillTeachingGraph(db, createStudioCommandHooks());
+  expect((await read('concept')).purpose).toEqual(['storage']);
 });

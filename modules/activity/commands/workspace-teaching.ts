@@ -11,8 +11,9 @@ import passageAnnotation from '../facts/passage-annotation.ts';
 import { setWorkspaceTeachingCommand, workspaceShareableTypes } from '../views/workspace-entry-values.ts';
 import { isOwnWordsClaim } from '../views/takeaway-values.ts';
 import {
-  AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset,
+  AssetBasisError, assetType, parseAsset,
 } from '@mangekyo/module-content/views/asset-contract';
+import { resolveTeachingConcept, unheldSourceRead } from '@mangekyo/module-content/views/intake-question-graph';
 import { sourceUse } from '@mangekyo/module-content/views/knowledge-edge';
 import { classroomType } from '../views/classroom-values.ts';
 import { optionalRecord, tryFactId } from '../views/validation.ts';
@@ -24,22 +25,19 @@ async function pinnedConcept(read: ReadContext, value: unknown) {
   if (!paper || !Array.isArray(scope?.basis) || scope.basis.length !== 2) return;
   const [concept, attempt] = scope.basis.map(sourceUse);
   if (!concept || !attempt || concept.id !== scope.object) return;
-  for (const id of [concept.id, attempt.id, paper]) if (await isFactMemoryHeld(read, id)) return;
-  const current = (id: typeof paper) => readAvailable(() => read.fact(id, { mode: 'following' }));
-  const source = await current(attempt.id);
-  if (source?.type !== 'activity.workbookAttempt' || source.ref.rev !== attempt.rev ||
-      source.accessEpoch !== attempt.accessEpoch || optionalRecord(source.value)?.paperId !== paper ||
-      (await current(paper))?.type !== workbookPaperType) return;
-  const fact = await current(concept.id);
-  if (fact?.type !== assetType || fact.ref.rev !== concept.rev || fact.accessEpoch !== concept.accessEpoch ||
-      fact.accessEpoch !== '0' || fact.purpose.length !== 1 || fact.purpose[0] !== 'storage') return;
-  const asset = parseAsset(fact.value);
-  if (asset.kind !== 'concept' || asset.merged_into) return;
-  for (const entry of asset.basis ?? []) if (await isFactMemoryHeld(read, entry.id)) return;
+  const guarded = unheldSourceRead(read);
+  const current = (id: typeof paper) => guarded.fact(id, { mode: 'following' });
   try {
     return await readAvailable(async () => {
-      await checkQuestionTeachingSources(read, asset);
-      return fact;
+      const source = await current(attempt.id);
+      if (source.type !== 'activity.workbookAttempt' || source.ref.rev !== attempt.rev ||
+          source.accessEpoch !== attempt.accessEpoch || optionalRecord(source.value)?.paperId !== paper ||
+          (await current(paper)).type !== workbookPaperType) return;
+      const fact = await current(concept.id);
+      if (fact.type !== assetType || fact.ref.rev < concept.rev || fact.accessEpoch !== concept.accessEpoch ||
+          fact.accessEpoch !== '0' || fact.purpose.length !== 1 || fact.purpose[0] !== 'storage') return;
+      const pinned = await guarded.fact(concept.id, { mode: 'pinned', rev: concept.rev });
+      return resolveTeachingConcept(guarded, concept.accessEpoch, pinned, fact, parseAsset(pinned.value));
     });
   } catch (error) {
     if (error instanceof AssetBasisError) return;
@@ -68,10 +66,14 @@ export default defineCommand({
       throw new Error('只能选择试卷或来源题的后台用途。');
     }
     const targets = [current];
-    if (sharingPin && input.enabled && !await isFactMemoryHeld(ctx.read, current.ref.id)) {
-      const concept = await pinnedConcept(ctx.read, current.value);
-      if (concept) targets.push(concept);
+    const concept = sharingPin && input.enabled && !await isFactMemoryHeld(ctx.read, current.ref.id)
+      ? await pinnedConcept(ctx.read, current.value) : undefined;
+    if (input.rebindConcept) {
+      if (!concept || concept.bound) return [];
+      const { id, rev } = concept.current.ref;
+      return [{ kind: 'correct', id, expectedRev: rev, data: concept.rebound }];
     }
+    if (concept?.bound) targets.push(concept.current);
     if ('intakeId' in input && input.intakeId !== undefined) {
       if (current.type !== materialType) throw new Error('只有材料可以关联交入记录。');
       const intakeFact = await ctx.read.fact(input.intakeId, { mode: 'following' });

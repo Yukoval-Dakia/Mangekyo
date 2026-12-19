@@ -2,10 +2,10 @@ import {
   defineCommand, isFactMemoryHeld, isFactUnavailable, type FactId, type FactSnapshot, type FactWrite,
 } from '@mangekyo/kernel';
 import {
-  AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, sameJsonValue, type AssetReadContext,
+  AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, type AssetReadContext,
 } from '../views/asset-contract.ts';
 import {
-  checkIntakeAssetContinuation, openIntakeMaterial, openWidenedSource,
+  checkIntakeAssetContinuation, openIntakeMaterial,
 } from '../facts/question/intake-sources.ts';
 import {
   intakeConceptId, intakeConceptScope, intakeQuestionConceptEdgeId, intakeSharedParentSources, materialType,
@@ -16,7 +16,9 @@ import {
   knowledgeEndpointKind, matchingKnowledgeEdgeEvidence, workspaceEntryType, type KnowledgeSourceUse,
 } from '../views/knowledge-edge.ts';
 import { choice, dedupeBy, fields, hasPurpose, list, pageId, record, revision, sourceUseOf } from '../views/parse.ts';
-import { intakeGraphSteps, syncIntakeQuestionGraphCommand, type IntakeGraphStep } from '../views/intake-question-graph.ts';
+import {
+  intakeGraphSteps, resolveTeachingConcept, syncIntakeQuestionGraphCommand, unheldSourceRead, type IntakeGraphStep,
+} from '../views/intake-question-graph.ts';
 
 const teaching = (fact: FactSnapshot) => hasPurpose(fact.purpose, 'teaching');
 const allowTeaching = (fact: FactSnapshot): FactWrite =>
@@ -54,19 +56,8 @@ async function openConcept(ctx: AssetReadContext, use: KnowledgeSourceUse, mater
       return;
     }
   }
-  const basis = [];
-  for (const source of sources) {
-    if (!teaching(pinned) && source.type === materialType && !material) return;
-    const origin = await openWidenedSource(ctx.read, source, source.type);
-    if (!teaching(origin)) return;
-    basis.push({ ...source, rev: origin.ref.rev, epoch: origin.accessEpoch });
-  }
-  const rebound = { ...concept, basis };
-  await checkQuestionTeachingSources(ctx.read, rebound);
-  await checkIntakeAssetContinuation(ctx.read, use.accessEpoch, pinned, current, rebound);
-  const bound = sameJsonValue(parseAsset(current.value).basis ?? [], basis);
-  if (!bound && (teaching(current) || concept.blocks.some(block => block.body.kind !== 'text'))) return;
-  return { current, rebound, bound };
+  if (!material && !teaching(pinned) && sources.some(source => source.type === materialType)) return;
+  return resolveTeachingConcept(ctx.read, use.accessEpoch, pinned, current, concept);
 }
 
 async function rebindQuestionUse(ctx: AssetReadContext, use: KnowledgeSourceUse) {
@@ -210,14 +201,7 @@ export default defineCommand({
   async write(ctx, { id, expectedRev, edgeIds, step }) {
     const question = await ctx.read.fact(id, { mode: 'following' });
     if (question.ref.rev !== expectedRev) throw new Error('题目基版已变化。');
-    const held = new Map<FactId, Promise<boolean>>();
-    const read: AssetReadContext['read'] = Object.assign({}, ctx.read, {
-      async fact(target: FactId, options: Parameters<typeof ctx.read.fact>[1]) {
-        if (!held.has(target)) held.set(target, isFactMemoryHeld(ctx.read, target));
-        if (await held.get(target)) throw new KnowledgeEdgeBasisError();
-        return ctx.read.fact(target, options);
-      },
-    });
+    const read = unheldSourceRead(ctx.read);
     if (await isFactMemoryHeld(ctx.read, id)) return [];
     return await available(() => writeIntakeQuestionGraph({ ...ctx, read }, question, edgeIds, step)) ?? [];
   },

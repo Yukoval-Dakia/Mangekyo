@@ -37,7 +37,9 @@ import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
-import { storageRead, studioHost, studioLearner, studioModule, syntheticStudyRecords, teachingRead, ulidExact } from '../core/identity.ts';
+import {
+  storageRead, studioHost, studioLearner, syntheticStudyRecords, teachingRead, ulidExact,
+} from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
 import { loadWorkspaceRecordFlowSnapshot } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
@@ -45,7 +47,7 @@ import {
   readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
 } from '@mangekyo/module-activity/views/workspace-catalog';
 import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
-import { syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
+import { setTakeawayTeaching, syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
 import { saveQuestionCommand } from '../knowledge/authoring.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
@@ -394,12 +396,9 @@ export function openWorkspaceAccess(
       const data = question ? { id: itemId, expectedRev, allowed: enabled } : { id: itemId, expectedRev, enabled,
         ...(!textbook && use === 'background-research' ? { use } : {}), ...(link?.id ? { intakeId: link.id } : {}) };
       try {
-        const changePurpose = pin
-          ? host.boundHandler([activity, content, await studioModule('companion')], hooks, tx, {
-              crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [claimType, assetType] } },
-            })
-          : bind(tx);
-        const receipt = await changePurpose({ purpose, type, id: key, input: data });
+        const receipt = pin
+          ? await setTakeawayTeaching(db, tx, hooks, key, { id: itemId, expectedRev, enabled })
+          : await bind(tx)({ purpose, type, id: key, input: data });
         const refreshed = cascade ? await syncTeachingGraph(db, tx, hooks, itemId, key) : undefined;
         const ref = receipt.wrote.find(w => w.id === current.id);
         if (!ref && !(link && receipt.wrote.some(w => w.id === link.id))) throw requestError(500, '这次设置没有返回记录。');
