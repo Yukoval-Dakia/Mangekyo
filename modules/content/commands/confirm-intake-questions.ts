@@ -34,12 +34,16 @@ export default defineCommand({
     const reviews = intakeDraftReviews(intake, input);
     const diagramPaths = new Map(intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
       intake.value.materialId === input.materialId ? intakeDiagramAnchors(intake.value).map(({ draftId, path }) => [draftId, path]) : []);
-    const withDiagram = (asset: QuestionAsset, draftId: string): QuestionAsset => {
-      const path = diagramPaths.get(draftId);
-      if (!intake || !path) return asset;
+    const withIntake = (asset: QuestionAsset, draftId: string, includeDiagram = true): QuestionAsset => {
+      const path = includeDiagram && diagramPaths.get(draftId);
+      const review = reviews.get(draftId);
+      if (!intake || (!review && !path)) return asset;
       requirePurpose(intake.purpose, '原件');
+      const witness = { id: intake.ref.id, rev: intake.ref.rev, epoch: intake.accessEpoch, type: intake.type };
+      const reviewed = { ...asset, ...review, basis: [...(asset.basis ?? []), witness] };
+      if (!path) return reviewed;
       const image: Block = { id: 'diagram', parentId: asset.promptBlockId, body: { kind: 'image', alt: '原卷图式', source: { fact: intake.ref, type: intakeDiagramSourceType, anchor: { kind: 'path', path } } } };
-      return { ...asset, blocks: [...asset.blocks, image], basis: [...(asset.basis ?? []), { id: intake.ref.id, rev: intake.ref.rev, epoch: intake.accessEpoch, type: intakeDiagramSourceType }] };
+      return { ...reviewed, blocks: [...asset.blocks, image] };
     };
     const [writes, knownConcepts, seenEdges, newQuestions] = [[] as FactWrite[], new Map<string, KnowledgeSourceUse>(), new Set<FactId>(), new Map<FactId, QuestionAsset>()];
     const freshUse = (id: FactId) => sourceUse({ id, rev: 1, accessEpoch: '0' });
@@ -142,10 +146,9 @@ export default defineCommand({
       const tags = input.linkConcepts === true ? item.conceptTags ?? [] : [];
       const link = async (use: KnowledgeSourceUse) => { for (const tag of tags) await edge('targets_concept', use, await conceptUse(tag)); };
       const fullPrompt = intakeQuestionFullPrompt(item);
-      const review = reviews.get(item.draftId);
       if (!item.parts?.length && !item.sharedMaterial) {
-        const asset = { ...stemAsset(item.title, fullPrompt), ...review };
-        const use = await save(id, withDiagram(asset, item.draftId), tags.length > 0);
+        const asset = withIntake(stemAsset(item.title, fullPrompt), item.draftId);
+        const use = await save(id, asset, tags.length > 0);
         if (item.confirmedAnswer !== undefined) await saveAnswer(id, use.rev, item.confirmedAnswer, item.expectedReferenceRev);
         await link(use);
         continue;
@@ -153,13 +156,13 @@ export default defineCommand({
       const shared = item.sharedMaterial;
       const parentId = item.parts?.length ? id : await intakeSharedId(input.materialId, material.ref.rev, shared!.text);
       const stem = stemAsset(shared?.title ?? item.title, item.parts?.length ? [shared?.text, fullPrompt].filter(Boolean).join('\n\n') : shared!.text);
-      const parentAsset = item.parts?.length ? withDiagram({ ...stem, ...review }, item.draftId) : stem;
+      const parentAsset = item.parts?.length ? withIntake(stem, item.draftId) : stem;
       const parent = await save(parentId, parentAsset, false, undefined, true);
       for (const [index, part] of (item.parts ?? [undefined]).entries()) {
         const partId = part ? await intakeQuestionId(input.materialId, item.draftId, part.partId) : id;
         const asset = buildSubQuestionAsset({ learner: ctx.learner, parent, title: part ? `${item.title} ${part.label}` : item.title, prompt: part ? `${part.label} ${part.prompt}` : fullPrompt });
-        const tied = { ...asset, ...review, basis: [...(asset.basis ?? []), ...basis] };
-        const use = await save(partId, part ? tied : withDiagram(tied, item.draftId), true, parentId);
+        const tied = { ...asset, basis: [...(asset.basis ?? []), ...basis] };
+        const use = await save(partId, withIntake(tied, item.draftId, !part), true, parentId);
         await edge('part_of', use, parent, part ? index + 1 : undefined);
         await link(use);
       }

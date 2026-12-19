@@ -172,7 +172,9 @@ export function IntakeQuestionCards({
     isUncertain(card) && reviewed.has(reviewKey(card)) ? { clarificationConfirmed: true } : {};
   const pendingReviews = chosen.filter(c => !c.bankIneligible && missingReview(c)).length;
   const ineligible = chosen.filter(c => c.bankIneligible).length;
-  const blockBank = Boolean(ineligible || pendingReviews || pending || loading || bundle.materialId !== materialId);
+  const blockSelection = Boolean(ineligible || pendingReviews || pending || loading || bundle.materialId !== materialId);
+  const actionDisabled = (kind: 'workbook' | 'bank' | 'classroom') =>
+    action !== null || !chosen.length || (kind !== 'classroom' && blockSelection);
   const cardPages = [...new Set(
     cards.map(c => c.pageNumber).filter((p): p is number => typeof p === 'number' && Number.isSafeInteger(p) && p > 0),
   )].sort((a, b) => a - b);
@@ -231,7 +233,7 @@ export function IntakeQuestionCards({
     });
 
   async function runAction(kind: 'workbook' | 'bank' | 'classroom') {
-    if (action || !chosen.length || (kind === 'bank' && blockBank)) return;
+    if (actionDisabled(kind)) return;
     setAction(kind);
     setActionError('');
     try {
@@ -242,7 +244,7 @@ export function IntakeQuestionCards({
             requestId: requestId(), mode: 'workbook', expectedIntakeRev: bundle.intakeRev,
             expectedMaterialRev: bundle.materialRev ?? materialRev,
             title: `${title} · ${chosen.every(needsReview) ? '错题微卷' : '拍卷回练'}`,
-            items: chosen.map(c => c.draftId),
+            items: chosen.map(c => ({ draftId: c.draftId, ...reviewFields(c) })),
           },
         });
         onNavigate?.(r.href || `/papers/${encodeURIComponent(r.paperId)}`);
@@ -418,7 +420,7 @@ export function IntakeQuestionCards({
                       </div>
                     )}
                     {card.unclearNotice && <Banner tone="amber"><MathText text={card.unclearNotice} /></Banner>}
-                    {card.bankIneligible && <Banner tone="amber">缺少完整设问或选项，暂不能收进题库。</Banner>}
+                    {card.bankIneligible && <Banner tone="amber">缺少完整设问或选项，暂不能组卷或收进题库。</Banner>}
                     {uncertain && !card.bankIneligible && (
                       <label className="intake-card-check">
                         <input
@@ -511,11 +513,11 @@ export function IntakeQuestionCards({
           <span className="intake-selection-count tnum" aria-live="polite">
             已选 {chosen.length}/{cards.length} 题{chosenErrors > 0 && `（${chosenErrors} 错题）`}
             {ineligible > 0 && ` · 请取消勾选 ${ineligible} 道题面不完整的题`}
-            {pendingReviews > 0 && ` · 入库前还需核对 ${pendingReviews} 题`}
+            {pendingReviews > 0 && ` · 组卷或入库前还需核对 ${pendingReviews} 题`}
           </span>
           {toolbarButtons.map(([kind, variant, label]) => (
             <Button key={kind} variant={variant} size="sm" loading={action === kind}
-              disabled={action !== null || !chosen.length || (kind === 'bank' && blockBank)}
+              disabled={actionDisabled(kind)}
               onClick={() => void runAction(kind)}>{label}</Button>
           ))}
         </FloatingToolbar>

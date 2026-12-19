@@ -12,14 +12,14 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
 import { onLearningChanges } from '../../research/event-hooks.ts';
 import { openResearch } from '../../research/research.ts';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { stableId, storageRead, studioHost, studioLearner, toWitness } from '../../core/identity.ts';
 import { openRelationReview } from '../../knowledge/organizer-relations.ts';
 import { boardNotes, readBoardLinks } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
-import { questionAssessmentContract, simpleQuestionAsset } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, questionAssessmentContract, simpleQuestionAsset } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
@@ -504,8 +504,9 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await state()).toEqual({ ...before, revisions: before.revisions + 2 });
   });
 
-  it('MAN-672 · 入库按源草稿逐题核对，复核不代替判分依据', async () => {
-    const [content] = await loadStudioTestModules('content');
+  it('MAN-672 · 组卷与入库按源草稿逐题核对，复核不代替判分依据', async () => {
+    const [content, activity] = await loadStudioTestModules('content', 'activity');
+    const workbook = openWorkbook(db, activity);
     const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
     const base = { ...ocr.questions[0], studentAnswer: { status: 'absent', text: null } };
     const sheet = await scanFixture('maturity', {
@@ -529,14 +530,26 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
         expectedIntakeRev, items: selected,
       });
     const checked = items.map(item => ({ ...item, clarificationConfirmed: true }));
+    const issue = (requestId: string, items: unknown[], expectedIntakeRev?: number) =>
+      intake.confirmDrafts(sheet.id, { mode: 'workbook', requestId, items, expectedIntakeRev }, workbook);
     const complete = items.at(-1)!;
     for (const item of items.slice(0, 2)) {
       await expect(confirm(item.draftId, [complete, item])).rejects.toMatchObject({ status: 409 });
+      await expect(issue(item.draftId, [complete.draftId, item.draftId], sheet.revision))
+        .rejects.toMatchObject({ status: 409 });
     }
     const incomplete = checked.slice(2, -1);
     for (const item of incomplete) {
       await expect(confirm(item.draftId, [item])).rejects.toMatchObject({ status: 409 });
+      const selected = { draftId: item.draftId, clarificationConfirmed: true };
+      await expect(issue(item.draftId, [selected], sheet.revision)).rejects.toMatchObject({ status: 409 });
     }
+    const verified = items.slice(0, 2).map(({ draftId }) => ({ draftId, clarificationConfirmed: true }));
+    await expect(issue('missing-rev', verified)).rejects.toMatchObject({ status: 409 });
+    await expect(issue('old-rev', verified, sheet.revision - 1)).rejects.toMatchObject({ status: 409 });
+    await expect(issue('partial', [verified[0], items[1]!.draftId], sheet.revision))
+      .rejects.toMatchObject({ status: 409 });
+    await expect(issue('reviewed', verified, sheet.revision)).resolves.toMatchObject({ questionCount: 2 });
     await expect(confirm('forged', [{ ...items[0], draftId: 'missing' }])).rejects.toMatchObject({ status: 409 });
     await expect(confirm('rewritten', [{ ...checked[0], stem: 'other' }])).rejects.toMatchObject({ status: 409 });
     const cards = (await intake.questionCards(sheet.id)).questionCards!;
@@ -570,6 +583,75 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     await expect(confirm('corrected', [items[1]!], corrected.revision)).rejects.toMatchObject({ status: 409 });
   });
 
+  it('无图题须有原件教学授权，题库按原件版本和授权见证复查', async () => {
+    const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
+    const type = 'activity.setWorkspaceTeaching';
+    const { send } = studioTestCommands(db, [activity, capture, content], 'review-source', 'storage', {
+      crossModuleWrites: { [type]: { set_purpose: ['activity.textMaterial', 'activity.intakeDocument'] } },
+    });
+    const sheet = await scanFixture('review-source', ocr);
+    const id = sheet.id, intakeId = intakeIdFor(factId(id));
+    const { draftId, stem } = sheet.drafts!.questions[0]!;
+    const confirm = async (requestId: string) => {
+      const current = await intake.metadata(id);
+      return intake.confirmDrafts(id, {
+        requestId, mode: 'bank', confirmedByLearner: true, purpose: 'teaching',
+        expectedMaterialRev: current.materialRev, expectedIntakeRev: current.revision,
+        items: [{ draftId, title: '无图题', stem }],
+      });
+    };
+    await intake.setResearch(id, { enabled: false, expectedRev: sheet.revision });
+    await send(type, 'off', { id, intakeId, expectedRev: sheet.materialRev, enabled: false });
+    await send(type, 'material', { id, expectedRev: sheet.materialRev + 1, enabled: true });
+    await expect(confirm('no-source')).rejects.toMatchObject({ status: 409 });
+    await send(type, 'both', { id, intakeId, expectedRev: sheet.materialRev + 2, enabled: true });
+    const saved = await confirm('with-source');
+    if (saved.kind !== 'bank') throw Error();
+    const question = saved.questionIds[0]!;
+    const read = (key: string) => studioHost(db).snapshot(tx =>
+      storageRead(tx).fact(factId(key), { mode: 'following' }));
+    const source = await read(intakeId);
+    expect((await read(question)).value).toMatchObject({
+      intakeConfirmed: true, basis: [toWitness(await read(id)), toWitness(source)],
+    });
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
+    const row = async () => (await iqdb.questions()).questions.find(q => q.id === question);
+    expect(await row()).toMatchObject({ teachingAuthorized: true });
+    await intake.correct({ materialId: id, expectedRev: source.ref.rev, text: '新版', requestId: 'source-edit' });
+    expect(await row()).toMatchObject({ teachingAuthorized: false });
+  });
+
+  it('仅修改题名、依据或单侧判分合同也要清除两项原件复核凭证', async () => {
+    const [content] = await loadStudioTestModules('content');
+    const { send } = studioTestCommands(db, [content], 'patch-review', 'storage');
+    const questions = Array.from({ length: 4 }, () => ({ ...ocr.questions[0], needsClarification: true }));
+    const sheet = await scanFixture('patch-review', { ...ocr, questions });
+    const saved = await intake.confirmDrafts(sheet.id, {
+      requestId: 'patch-confirm', mode: 'bank', confirmedByLearner: true,
+      expectedMaterialRev: sheet.materialRev, expectedIntakeRev: sheet.revision,
+      items: sheet.drafts!.questions.map(({ draftId, stem }) => ({
+        title: draftId, draftId, stem, clarificationConfirmed: true,
+      })),
+    });
+    if (saved.kind !== 'bank') throw Error();
+    const { response_schema, assessment_contract } = questionAssessmentContract('A');
+    const basis = [{ id: saved.questionIds[0], type: 'content.asset', rev: 1, epoch: '0' }];
+    const edits = [
+      { patch: { title: '改题' } }, { patch: {}, basis }, { patch: { response_schema } },
+      { patch: { assessment_contract } },
+    ];
+    for (const [i, edit] of edits.entries()) {
+      const id = saved.questionIds[i]!;
+      const read = () => studioHost(db).snapshot(async tx =>
+        (await storageRead(tx).fact(id, { mode: 'following' })).value);
+      expect(await read()).toMatchObject({ intakeConfirmed: true, manualClarificationVerified: true });
+      await send('content.correctQuestion', id, { id, expectedRev: 1, ...edit });
+      const revised = await read();
+      expect(revised).not.toHaveProperty('intakeConfirmed');
+      expect(revised).not.toHaveProperty('manualClarificationVerified');
+    }
+  });
+
   it('拍卷选择与判分分离，只有同源且仍可核验的题卡携带概念', async () => {
     const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
     const workbook = openWorkbook(db, activity);
@@ -600,6 +682,10 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     await studioTestCommands(db, [content, companion], 'choice', 'storage').send('companion.setMemoryHold', 'hold',
       { target: saved.conceptIds[0], held: true });
     expect((await issue('held-choice')).conceptIds).toBeUndefined();
+    await mutateFactAccess(db, intakeIdFor(factId(sheet.id)), { purpose: ['storage'], bumpEpoch: true });
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
+    const bank = (await iqdb.questions()).questions;
+    expect(bank.find(q => q.id === saved.questionIds[0])).toMatchObject({ teachingAuthorized: false });
   });
 
   it('确认入库的考查边只跨纯授权修订，暂缓或改题后不复用', async () => {

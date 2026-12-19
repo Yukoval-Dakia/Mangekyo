@@ -11,6 +11,7 @@ import {
   opt, optionalKey, pageId, record, revision, text, tick,
 } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
+import { intakeDiagramSourceType } from './question-public-capture.ts';
 
 export { jsonDeepEqual as sameJsonValue } from './parse.ts';
 export * from './asset-display.ts';
@@ -700,6 +701,11 @@ export async function checkQuestionTeachingSources(
     )
       throw unavailable();
     if (previous) continue;
+    // 原件内容更正只推进修订号，固定旧版的权限仍有效，须另核对当前题卡版本。
+    if (fact.type === intakeDiagramSourceType && source.mode === 'pinned') {
+      const current = await read.fact(source.id, { mode: 'following', requirePurpose: 'teaching' });
+      if (current.ref.rev !== source.rev) throw unavailable();
+    }
     checked.set(k, fact);
     pending.push(...questionSources(fact, unavailable));
   }
@@ -716,6 +722,7 @@ export const refreshPurposeOnlyTeachingSources = (
       const prior = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
       if (
         current.type !== source.type ||
+        (source.type === intakeDiagramSourceType && !await verifyPurposeWidening(read, prior, source.epoch, current)) ||
         current.ref.rev <= source.rev ||
         BigInt(current.accessEpoch) <= BigInt(source.epoch) ||
         !jsonDeepEqual(current.value, prior.value) ||

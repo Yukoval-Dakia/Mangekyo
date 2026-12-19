@@ -3,7 +3,9 @@ import {
   AssetBasisError, assetType, checkSharedMaterialProvenance, isPurposeWidenedContinuation,
   parseAsset, questionAsset, sameJsonValue, type AssetBasis, type AssetReadContext,
 } from './asset-contract.ts';
-import { changedSource, checkIntakeAssetContinuation, openIntakeMaterial, rebindIntakeSources } from '../facts/question/intake-sources.ts';
+import {
+  changedSource, checkIntakeAssetContinuation, openIntakeMaterial, openWidenedSource, rebindIntakeSources,
+} from '../facts/question/intake-sources.ts';
 import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import { contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName } from './knowledge-entity.ts';
@@ -65,16 +67,21 @@ export async function intakeSharedParentSources(read: IntakeRead, question: Fact
   const pinned = await read.fact(parentId, { mode: 'pinned', rev: witness.rev });
   if (pinned.type !== assetType) throw changedSource();
   const parent = questionAsset(pinned.value);
-  const [source] = parent.basis ?? [];
+  const [source, document, ...extra] = parent.basis ?? [];
   if (source?.type !== materialType || !parent.blocks.some(({ body }) =>
     body.kind === 'reference' && body.role === 'citation' && body.target.anchor.kind === 'whole' &&
     body.target.type === source.type && body.target.fact.learner === question.ref.learner &&
     body.target.fact.id === source.id && body.target.fact.rev === source.rev)) return;
-  if (parent.promptBlockId !== reference.anchor.blockId || parent.basis?.some(entry => entry.id !== source.id) ||
+  if (parent.promptBlockId !== reference.anchor.blockId || extra.length ||
       !materialSources.some(material => sameJsonValue(material, source))) throw changedSource();
   const material = await openIntakeMaterial(read, source);
+  const sources = new Map([[source.id, material]]);
+  if (document) {
+    if (document.type !== intakeDiagramSourceType || !asset.basis?.some(w => sameJsonValue(w, document))) throw changedSource();
+    sources.set(document.id, await openWidenedSource(read, document, intakeDiagramSourceType));
+  }
   const current = await read.fact(parentId, { mode: 'following' });
-  await checkIntakeAssetContinuation(read, witness.epoch, pinned, current, rebindIntakeSources(parent, new Map([[source.id, material]])));
+  await checkIntakeAssetContinuation(read, witness.epoch, pinned, current, rebindIntakeSources(parent, sources));
   return { parent: current, material };
 }
 
@@ -198,6 +205,18 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
   };
 }
 
+export function distinctChoices(multiple: boolean, options: readonly unknown[]) {
+  if (options.length < 2 || options.length > 60) return null;
+  if (!options.every((o): o is { label: string; text: string } =>
+    isPlainObject(o) && storable(o.label) && storable(o.text))) return null;
+  const labels = options.map(o => o.label.normalize('NFKC').trim().toUpperCase());
+  const texts = options.map(o => o.text.normalize('NFKC').trim());
+  if (labels.some(l => !l || l.length > 40 || /[,，、\s]/u.test(l)) || texts.some(t => !t) ||
+      texts.some((text, index) => labels.some((label, i) => i !== index && label === text.toUpperCase())) ||
+      new Set(labels).size !== options.length || new Set(texts).size !== options.length) return null;
+  return { multiple, options: options.map((option, index) => ({ label: labels[index]!, text: option.text })) };
+}
+
 // 只认原件中的题型和作答结构。不能用请求里的答案、选项或复核勾选把图注升级成题。
 export function answerableDraft(draft: Record<string, unknown>) {
   const { stem, options, parts } = draft;
@@ -208,15 +227,28 @@ export function answerableDraft(draft: Record<string, unknown>) {
   const choice = type === 'single_choice' || type === 'multiple_choice';
   const typed = ['fill_blank', 'short_answer', 'calculation', 'proof', 'code'].includes(type);
   if (!typed && !choice && type !== 'other') return false;
-  const texts = options.map(option => isPlainObject(option) && typeof option.text === 'string'
-    ? option.text.normalize('NFKC').trim() : '');
-  const hasChoices = texts.length >= 2 && !texts.includes('') && new Set(texts).size === texts.length;
+  const hasChoices = distinctChoices(type === 'multiple_choice', options) !== null;
   if (choice) return hasChoices;
   if ((Array.isArray(parts) && parts.length) || hasChoices) return true;
   if (draft.diagramDescription === stem) return false;
   if (typeof draft.task === 'string' && draft.task.trim() && stem.includes(draft.task)) return true;
   // 旧版无 task 的明确作答题型仍可核对。含图或「其他」不能只凭非空文字判断。
   return typed && !draft.diagramCropRef && !draft.diagramDescription && draft.kind === undefined;
+}
+
+export function reviewIntakeDraft(
+  draft: Record<string, unknown>, confirmed: boolean | undefined, expectedRev: number | undefined, intakeRev: number | undefined,
+) {
+  if (!answerableDraft(draft) || !Array.isArray(draft.unclearSegments)) {
+    throw new IntakeQuestionConfirmConflict('缺少可作答的设问，请核对题面和选项。');
+  }
+  const unclear = draft.needsClarification === true || draft.unclearSegments.length > 0;
+  if (unclear && (confirmed !== true || intakeRev === undefined || expectedRev !== intakeRev)) {
+    throw new IntakeQuestionConfirmConflict('请逐题核对原卷中的模糊位置并确认。');
+  }
+  return unclear
+    ? { intakeConfirmed: true, manualClarificationVerified: true } as const
+    : { intakeConfirmed: true } as const;
 }
 
 function partIdentity(value: unknown) {
@@ -242,23 +274,14 @@ export function intakeDraftReviews(intake: FactSnapshot | undefined, input: Conf
   if (byId.size !== drafts.questions.length) throw new IntakeQuestionConfirmConflict('原件题卡标识冲突。');
   for (const item of input.items) {
     const draft = byId.get(item.draftId);
-    if (!draft || !Array.isArray(draft.unclearSegments) ||
+    if (!draft ||
         (draft.parts !== undefined && !Array.isArray(draft.parts)) ||
         draft.stem !== item.stem || !sameJsonValue(draft.options, item.options ?? []) ||
         !sameJsonValue(draft.sharedMaterial, item.sharedMaterial) ||
         !sameJsonValue(draft.parts?.map(partIdentity) ?? [], item.parts?.map(partIdentity) ?? [])) {
       throw new IntakeQuestionConfirmConflict('题面与原件不符，请重新核对。');
     }
-    if (!answerableDraft(draft)) {
-      throw new IntakeQuestionConfirmConflict('缺少可作答的设问，请核对题面和选项。');
-    }
-    const unclear = draft.needsClarification === true || draft.unclearSegments.length > 0;
-    if (unclear && (!item.clarificationConfirmed || input.expectedIntakeRev !== intake.ref.rev)) {
-      throw new IntakeQuestionConfirmConflict('请逐题核对原卷中的模糊位置并确认。');
-    }
-    reviews.set(item.draftId, unclear
-      ? { intakeConfirmed: true, manualClarificationVerified: true }
-      : { intakeConfirmed: true });
+    reviews.set(item.draftId, reviewIntakeDraft(draft, item.clarificationConfirmed, input.expectedIntakeRev, intake.ref.rev));
   }
   return reviews;
 }

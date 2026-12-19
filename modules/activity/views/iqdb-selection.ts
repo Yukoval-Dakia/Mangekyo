@@ -98,7 +98,8 @@ export async function inspectStoredBankQuestion(read: Pick<ReadContext, 'fact'>,
   return {
     public: {
       id: fact.ref.id, rev: fact.ref.rev, title: asset.title, prompt: questionPrompt(asset),
-      status, verificationStatus: 'pending' as const, maturity: questionMaturity(asset),
+      status, verificationStatus: 'pending' as const,
+      maturity: questionMaturity(asset, status === 'restricted' ? status : undefined),
     },
     version,
   };
@@ -128,7 +129,8 @@ export async function inspectBankQuestion(
       if (!(error instanceof FactNotFoundError) && !(error instanceof Error && error.message === '这版题目需要当前有效的独立验收。')) throw error;
     }
   }
-  let maturity = status === 'release_ready' ? questionMaturity(asset, 'validated_contract') : stored.public.maturity;
+  let decision: Parameters<typeof questionMaturity>[1] = status === 'release_ready' ? 'validated_contract'
+    : status === 'restricted' ? 'restricted' : reviewed ? 'rejected' : undefined;
   let unverifiedBankContract: ReturnType<typeof freezeQuestionAssessment> | undefined;
   if (options?.allowUnverifiedPractice && !reviewed && status !== 'restricted' && stored.public.prompt.trim()) {
     const { state } = await readQuestionState(read, fact.ref.id);
@@ -141,10 +143,11 @@ export async function inspectBankQuestion(
           return contract;
         });
       }
-      if (unverifiedBankContract) maturity = questionMaturity(asset, 'validated_contract');
-      else if (!contractRequired) maturity = questionMaturity(asset, 'check_reference');
+      if (unverifiedBankContract) decision = 'validated_contract';
+      else if (!contractRequired) decision = 'check_reference';
     }
   }
+  const maturity = questionMaturity(asset, decision);
   const practiceReady = maturity === 'practice_ready';
   const verificationStatus: 'verified' | 'unverified_ai' | 'pending' | 'rejected' =
     status === 'release_ready' ? 'verified' : reviewed ? 'rejected' : practiceReady ? 'unverified_ai' : 'pending';

@@ -40,8 +40,7 @@ function patchAsset(asset: QuestionAsset, { patch, basis }: Extract<ReturnType<t
     blocks = [...blocks.filter(block => block.body.kind !== kind), ...edits];
   }
   const { intakeConfirmed, manualClarificationVerified, ...unreviewed } = asset;
-  const source = prompt !== undefined || replacements.some(([input]) => input !== undefined) ? unreviewed : asset;
-  return questionAsset({ ...source, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
+  return questionAsset({ ...unreviewed, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
 }
 
 async function verifyQuestion(ctx: CommandContext, id: FactId, rev: Revision, asset: QuestionAsset) {

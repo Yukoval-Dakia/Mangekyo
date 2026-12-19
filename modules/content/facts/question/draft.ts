@@ -19,6 +19,7 @@ export function parseQuestionDraft(value: Record<string, unknown>) {
   fields(value, 'id', 'expectedRev', 'patch', 'basis');
   const patch = record(value.patch);
   fields(patch, ...questionFields);
-  if (!Object.keys(patch).length) throw new Error('题目修改需要局部差异。');
-  return { id, expectedRev: revision(value.expectedRev), patch, basis: parseTextbookBasis(value.basis ?? []) };
+  const basis = parseTextbookBasis(value.basis ?? []);
+  if (!Object.keys(patch).length && !basis.length) throw new Error('题目修改需要局部差异。');
+  return { id, expectedRev: revision(value.expectedRev), patch, basis };
 }

@@ -22,13 +22,13 @@ export type QuestionMaturity = 'raw_intake' | 'verified_asset' | 'practice_ready
 /** 复核只确认题面。可练习性由题库按当前用途、限制和判分依据核验，不持久化。 */
 export function questionMaturity(
   asset: QuestionAsset,
-  practice?: 'validated_contract' | 'check_reference',
+  decision?: 'restricted' | 'rejected' | 'validated_contract' | 'check_reference',
 ): QuestionMaturity {
-  if (!questionPrompt(asset).trim()) return 'raw_intake';
+  if (decision === 'restricted' || decision === 'rejected' || !questionPrompt(asset).trim()) return 'raw_intake';
   const hasContract = asset.response_schema?.length && asset.assessment_contract?.length;
-  if (practice === 'validated_contract' && hasContract) return 'practice_ready';
+  if (decision === 'validated_contract' && hasContract) return 'practice_ready';
   // 拍卷独立答案只在原件核验路径读取，不把原答、批注或题干当成题库参考解。
-  if (practice === 'check_reference' && (!asset.intakeConfirmed || hasContract)) {
+  if (decision === 'check_reference' && (!asset.intakeConfirmed || hasContract)) {
     const { answer, rubric } = questionContractHints(asset);
     if (answer?.trim() || rubric?.trim()) return 'practice_ready';
   }
