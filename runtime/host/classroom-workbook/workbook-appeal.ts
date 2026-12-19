@@ -33,10 +33,11 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import * as hc from '../core/index.ts';
 import {
-  createWitnessTracker, loadWorkbookAttempt, manifestValid, matchesFactVersion, openUnconfirmedHost, optionalFact,
-  verdictFromScore, type FactReader,
+  createWitnessTracker, equivalentGrantRevision, loadWorkbookAttempt, manifestValid, matchesFactVersion,
+  openUnconfirmedHost, optionalFact, readPinnedWithGrants, verdictFromScore, type FactReader,
 } from './shared.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 
 export const resolveAppealEvaluation = revEval.resolveAppealEvaluation;
 const teachingPending = '试卷、作答或复核依据的教学用途授权未能核实，申诉待复核。';
@@ -111,24 +112,36 @@ export function openWorkbookAppealHost(
     maySend: (fact: k.FactSnapshot) => boolean,
     target: rev.WorkbookReviewTarget,
     prior: revEval.PriorWorkbookAssessment,
-    renewed: boolean,
     consentedBankReview: boolean,
   ): Promise<TeachingBasis> {
     const paperPurpose = consentedBankReview ? workbookAssessmentPurpose : 'teaching';
-    const tracker = createWitnessTracker(tx, host, consentedBankReview ? 'storage' : 'teaching', maySend);
-    const { read, facts, inputs } = tracker;
+    const held = await listMemoryHolds(tx);
+    const allowed = (fact: k.FactSnapshot) => !held.has(fact.ref.id) && maySend(fact);
+    const tracker = createWitnessTracker(tx, host, consentedBankReview ? 'storage' : 'teaching', allowed);
+    const { facts, inputs } = tracker;
+    const tracked = tracker.read;
+    const read: FactReader = {
+      fact: (id, options) => options.mode === 'pinned'
+        ? readPinnedWithGrants(tx, tracked, id, options)
+        : tracked.fact(id, options),
+    };
     const { attempt, question, rule } = await loadItem(read, target);
-    const grantOnly = renewed
-      ? (id: k.FactId, before: k.Revision, after: k.Revision) => k.revisionsOnlyChangeGrants(tx, id, before, after)
-      : undefined;
+    const grantOnly = async (id: k.FactId, before: k.Revision, after: k.Revision) => {
+      const current = await read.fact(id, { mode: 'following', requirePurpose: 'teaching' });
+      return current.ref.rev === after && equivalentGrantRevision(tx, id, before, current);
+    };
 
     const isSubmissionOrPaper = (id: k.FactId) => id === target.paperId || id === target.attemptId;
     const checkUpstream = async (source: k.FactSnapshot) => {
-      if (!isSubmissionOrPaper(source.ref.id)) await checkQuestionTeachingSources(read, { basis: [hc.toWitness(source)] }, grantOnly);
+      if (!isSubmissionOrPaper(source.ref.id))
+        await checkQuestionTeachingSources(read, { basis: [hc.toWitness(source)] }, grantOnly);
     };
     if (question.kind === 'bank') await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
-    else await checkQuestionTeachingSources(read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
-    if (attempt.paper.materialId !== null) await checkUpstream(await read.fact(k.factId(attempt.paper.materialId), { mode: 'following' }));
+    else await checkQuestionTeachingSources(
+      read, { basis: sharedMaterialWitnesses(question.sharedMaterials) }, grantOnly);
+    if (attempt.paper.materialId !== null) {
+      await checkUpstream(await read.fact(k.factId(attempt.paper.materialId), { mode: 'following' }));
+    }
     for (const ref of [
       question.sourceQuestionRef,
       rule?.promptRef,
@@ -141,16 +154,19 @@ export function openWorkbookAppealHost(
       const source = await read.fact(basis.id, { mode: 'following' });
       if (source.ref.rev !== basis.rev || source.accessEpoch !== basis.epoch) {
         if (
-          !grantOnly ||
           source.ref.rev <= basis.rev ||
           BigInt(source.accessEpoch) <= BigInt(basis.epoch) ||
-          !(await grantOnly(basis.id, basis.rev, source.ref.rev))
+          BigInt(source.accessEpoch) - BigInt(basis.epoch) !== BigInt(source.ref.rev - basis.rev) ||
+          !await equivalentGrantRevision(tx, basis.id, basis.rev, source)
         )
           throw new Error(teachingPending);
         await read.fact(basis.id, { mode: 'pinned', rev: basis.rev });
       }
       await checkUpstream(source);
     }
+    let priorCheck: {
+      original: k.Manifest; resolved: k.Manifest; slotKey: string; derivationId: string; slotType: string;
+    } | undefined;
     async function verifyPriorAssessment(): Promise<Extract<k.ManifestInput, { kind: 'slot' }> | undefined> {
       if (prior.source === 'feedback') return;
       const id = prior.assessmentId;
@@ -161,9 +177,43 @@ export function openWorkbookAppealHost(
       const row = await k.readEffectiveDerivation(tx, { ...slot, id });
       if (!row) throw new Error(teachingPending);
       const original = k.parseManifest(row.manifest);
-      if (!(await manifestValid(tx, original, paperPurpose))) throw new Error(teachingPending);
-      const witnesses = await k.manifestFactInputs(tx, original.inputs);
-      if (![target.paperId, target.attemptId].every(wid => witnesses.some(w => w.id === wid))) throw new Error(teachingPending);
+      let resolved = original;
+      if (!(await manifestValid(tx, original, paperPurpose))) {
+        if (original.inputs.some(input => input.kind !== 'fact')) throw new Error(teachingPending);
+        const inputs: Extract<k.ManifestInput, { kind: 'fact' }>[] = [];
+        let advanced = false;
+        for (const input of original.inputs) {
+          if (input.kind !== 'fact') throw new Error(teachingPending);
+          const snapshot = await read.fact(input.id, input.mode === 'following'
+            ? { mode: 'following' } : { mode: 'pinned', rev: input.rev as k.Revision });
+          if (snapshot.ref.rev === input.rev && snapshot.accessEpoch === input.accessEpoch) {
+            inputs.push(input);
+            continue;
+          }
+          // 钉住读返回旧修订和当前授权代次，须另取当前修订核对扩权历史。
+          const fact = input.mode === 'pinned' && snapshot.ref.rev === input.rev
+            ? await read.fact(input.id, { mode: 'following' }) : snapshot;
+          const epochDelta = BigInt(fact.accessEpoch) - BigInt(input.accessEpoch);
+          if (
+            epochDelta < 0n ||
+            (input.mode === 'following' && epochDelta !== BigInt(fact.ref.rev - input.rev)) ||
+            !await equivalentGrantRevision(tx, input.id, input.rev as k.Revision, fact)
+          ) throw new Error(teachingPending);
+          advanced = true;
+          inputs.push({
+            ...input, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode: 'following',
+          });
+        }
+        if (!advanced) throw new Error(teachingPending);
+        const gatherTick = await host.clock(tx);
+        if (BigInt(original.gatherTick) > BigInt(gatherTick)) throw new Error(teachingPending);
+        resolved = k.parseManifest({ ...original, gatherTick, inputs });
+        if (!(await manifestValid(tx, resolved, paperPurpose))) throw new Error(teachingPending);
+        priorCheck = { original, resolved, slotKey: slot.slotKey, derivationId: id, slotType: expectedType };
+      }
+      const witnesses = await k.manifestFactInputs(tx, resolved.inputs);
+      if (![target.paperId, target.attemptId].every(wid => witnesses.some(w => w.id === wid)))
+        throw new Error(teachingPending);
       for (const w of witnesses) {
         const source = await matchesFactVersion(
           read,
@@ -181,13 +231,26 @@ export function openWorkbookAppealHost(
     const manifest = await tracker.buildManifest();
 
     const verify = async (inner: k.ReadTransaction) => {
+      const innerHeld = await listMemoryHolds(inner);
+      const innerAllowed = (fact: k.FactSnapshot) => !innerHeld.has(fact.ref.id) && maySend(fact);
       const readers = k.snapshotFactReaders(inner);
-      const reader = readers('teaching', maySend);
-      const paperReader = consentedBankReview ? readers(paperPurpose, maySend) : reader;
+      const reader = readers('teaching', innerAllowed);
+      const paperReader = consentedBankReview ? readers(paperPurpose, innerAllowed) : reader;
       for (const witness of inputs.values())
         await (isSubmissionOrPaper(witness.id) ? paperReader : reader).reopen(witness);
-      if (priorWitness && !(await manifestValid(inner, { ...manifest, purpose: paperPurpose, inputs: [priorWitness] })))
-        throw new Error(teachingPending);
+      if (priorCheck) {
+        const currentSlot = await k.readDerivationSlot(inner, priorCheck.derivationId);
+        const currentRow = currentSlot?.slotType === priorCheck.slotType && currentSlot.slotKey === priorCheck.slotKey
+          ? await k.readEffectiveDerivation(inner, { ...currentSlot, id: priorCheck.derivationId }) : undefined;
+        if (
+          !currentRow ||
+          k.canonicalJsonString(k.parseManifest(currentRow.manifest)) !== k.canonicalJsonString(priorCheck.original) ||
+          !(await manifestValid(inner, priorCheck.resolved, paperPurpose))
+        )
+          throw new Error(teachingPending);
+      } else if (
+        priorWitness && !(await manifestValid(inner, { ...manifest, purpose: paperPurpose, inputs: [priorWitness] }))
+      ) throw new Error(teachingPending);
     };
     await verify(tx);
     return { facts: [...facts.values()], manifest, verify };
@@ -488,12 +551,11 @@ export function openWorkbookAppealHost(
       maySend: (f: k.FactSnapshot) => boolean,
     ): Promise<TeachingBasis | { pending: string }> => {
       try {
-        const renewed = appeal.history.some(entry => entry.status === 'resolved' && entry.attemptRef.rev === appeal.attemptRef.rev);
         const consentedBank =
           item.question.kind === 'bank' &&
           (item.attempt.assessmentConsent === undefined || mayAssessItem(item.attempt.assessmentConsent, item.question.id)) &&
           appeal.priorAssessmentSnapshot.source === 'formal';
-        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot, renewed, consentedBank);
+        const basis = await readTeachingBasis(tx, maySend, target, appeal.priorAssessmentSnapshot, consentedBank);
         if (appeal.attemptRef.rev !== item.attemptRef.rev) return { pending: revisionPending };
         return {
           ...basis,
