@@ -1,7 +1,9 @@
 import {
   openArchivedTextRange, splitsUtf16Surrogate, validateJsonSchemaArgs, type ArchivedHandleSnapshot,
 } from '@mangekyo/contracts/agent-harness';
-import { createToolError, type ToolErrorCode, type ToolNext } from '@mangekyo/contracts/tool-error';
+import {
+  createGuidedToolError, createToolError, type ToolErrorCode, type ToolNext,
+} from '@mangekyo/contracts/tool-error';
 import { isRecord, rrfFuse } from '@mangekyo/kernel';
 import { cosineSimilarity, safeSlice, sha256Hex } from './sanitize-kit.ts';
 
@@ -34,6 +36,12 @@ export type ToolSpec<TArgs = Record<string, unknown>> = {
   readonly name: string; readonly description: string; readonly parameters: Record<string, unknown>;
   readonly access: 'read' | 'serial' | ((args: TArgs) => ToolAccess); readonly label: string;
   readonly maxCallsPerTurn?: number;
+  /** Opt in only for reads independent of earlier results that can never suspend. */
+  readonly independentRead?: true;
+  readonly allowProxy?: true;
+  /** Bind one repair to each trusted input. Missing witnesses share one turn-local allowance. */
+  readonly repairTargets?: (args: TArgs, archive?: ToolResultArchive) => readonly string[];
+  readonly guidedErrors?: true;
   /** Show a derived outline of large tagged unions when the full spec can be read via find_tools. */
   readonly outlineVariants?: boolean | {
     /** Common top-level fields alongside each branch's required ones. The complete
@@ -142,11 +150,32 @@ function toolErrorOut(
   return { content: JSON.stringify(createToolError(code, message, options)), isError: true };
 }
 
+const guidance = {
+  invalid_args: '请核对工具声明和参数。',
+  not_found: '没有可用的匹配项。',
+  access_revoked: '当前操作未获准，请停止该操作。',
+  basis_stale: '依据已失效，请重新核对。',
+  version_conflict: '当前版本有变，请先刷新。',
+  evidence_not_opened: '请先打开本轮获准的依据。',
+  limit_exceeded: '已达操作上限，请使用已有结果。',
+};
+export function guidedFailure(tool: string, code: keyof typeof guidance, field: string) {
+  const next = { tool: 'find_tools', args: { query: tool } };
+  const error = createGuidedToolError(code, guidance[code], next, [], { field });
+  return { content: JSON.stringify(error), isError: true as const };
+}
+
 /** Validate parsed tool arguments against a ToolSpec's JSON Schema declaration. */
 export function validateToolSpecArgs(spec: ToolSpec<any>, args: Record<string, unknown>): ToolExecutionOutput | null {
   if (spec.validateArgs === false) return null;
   const check = validateJsonSchemaArgs(spec.parameters, args);
   if (check.ok) return null;
+  if (spec.guidedErrors) {
+    const field = check.field?.split(/[.\[]/, 1)[0];
+    const properties = spec.parameters.properties;
+    const known = field && isRecord(properties) && Object.hasOwn(properties, field);
+    return guidedFailure(spec.name, 'invalid_args', known ? field : 'arguments');
+  }
   return toolErrorOut('invalid_args', check.message, check.field ? { field: check.field } : undefined);
 }
 
@@ -205,16 +234,19 @@ export async function executeToolBatch<Call, Result>(
   }
 }
 
-export type ArchivedHandleEntry = ArchivedHandleSnapshot;
+export type ArchivedHandleEntry = ArchivedHandleSnapshot & { readonly sourceIds?: readonly string[] };
 
 export type ToolResultArchive = ReturnType<typeof createToolResultArchive>;
 
 export function createToolResultArchive(initial?: Readonly<Record<string, ArchivedHandleEntry>>) {
   const values = new Map<string, ArchivedHandleEntry>(initial ? Object.entries(initial) : undefined);
 
-  function store(kind: 'res' | 'calc', step: number, value: string, mediaType?: ToolImage['mediaType']): string {
+  function store(
+    kind: 'res' | 'calc', step: number, value: string, mediaType?: ToolImage['mediaType'],
+    sourceIds?: readonly string[],
+  ): string {
     const handle = `@${kind}_${step.toString(36)}_${sha256Hex(value).slice(0, 16)}`;
-    values.set(handle, { step, value, ...(mediaType ? { mediaType } : {}) });
+    values.set(handle, { step, value, ...(mediaType && { mediaType }), ...(sourceIds?.length && { sourceIds }) });
     return handle;
   }
   const handle = (ref: string): ArchivedHandleEntry | undefined => values.get(ref);
@@ -279,7 +311,7 @@ const maximumQuery = 500, maximumMatches = 3, minSemanticScore = 0.28, rrfK = 60
 
 export const findToolsSpec: ToolSpec = {
   name: 'find_tools',
-  description: 'Look up tools by name or topic. Invoke a resident tool directly by its own name. Only newly discovered tools use call_discovered_tool.',
+  description: 'Look up tools by name or topic. Use declared names directly or call_discovered_tool after discovery.',
   parameters: {
     type: 'object', required: ['query'], additionalProperties: false,
     properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
@@ -367,7 +399,7 @@ export const callDiscoveredToolName = 'call_discovered_tool';
 
 const callDiscoveredToolSpec: ToolSpec = {
   name: callDiscoveredToolName,
-  description: 'Invoke a newly discovered tool from the returned items. Never wrap tools already present in the tool list.',
+  description: 'Invoke an activated tool using its returned name and arguments. Prefer declared functions directly.',
   parameters: {
     type: 'object', required: ['tool'], additionalProperties: false,
     properties: {
@@ -416,6 +448,33 @@ export class ToolRegistry {
   get(name: string): ToolSpec<any> | undefined { return this.specs.get(name); }
   has(name: string): boolean { return this.specs.has(name); }
   discoverableSpecs(): ToolSpec<any>[] { return [...this.specs.values()].filter(s => s.discoverable === true); }
+  active(names: readonly string[], calls?: ToolCounts): string[] {
+    if (!this.has(findToolsSpec.name) || !this.has(callDiscoveredToolName)) return [];
+    return names.filter(name => {
+      const spec = this.get(name);
+      return spec?.discoverable && available(spec, calls);
+    });
+  }
+  /** Discovery receipts also carry full schemas. Recheck them before reusing a checkpoint. */
+  revalidateDiscovery(content: string, active: ReadonlySet<string>, calls?: ToolCounts): string {
+    try {
+      const saved: unknown = JSON.parse(content);
+      if (isRecord(saved) && Array.isArray(saved.items)) {
+        const items = saved.items.filter(item => {
+          if (!isRecord(item) || typeof item.name !== 'string' || !active.has(item.name)) return false;
+          const current = this.get(item.name);
+          return current && item.declarationVersion === sha256Hex(JSON.stringify(toolDefinition(current).function));
+        });
+        return JSON.stringify({ ...saved, items });
+      }
+      if (isRecord(saved) && isRecord(saved.data) && typeof saved.data.tool === 'string') {
+        const spec = this.get(saved.data.tool);
+        if (spec && !spec.discoverable && available(spec, calls) && spec.description === saved.data.description &&
+            JSON.stringify(spec.parameters) === JSON.stringify(saved.data.parameters)) return content;
+      }
+    } catch { /* An unreadable prior declaration is not authoritative. */ }
+    return JSON.stringify({ items: [] });
+  }
   accessFor(name: string, rawArgs: Record<string, unknown>): ToolAccess {
     const spec = this.specs.get(name);
     return !spec ? 'serial' : typeof spec.access === 'function' ? spec.access(rawArgs) : spec.access;
@@ -438,7 +497,7 @@ export class ToolRegistry {
     const canDiscover = discoverable.length > 0;
     return [...this.specs.values()].filter(spec => {
       if (!available(spec, calls)) return false;
-      if (spec.discoverable) return !progressive && activatedNames.has(spec.name);
+      if (spec.discoverable) return activatedNames.has(spec.name);
       if (spec.name === callDiscoveredToolName || (progressive && spec.name === findToolsSpec.name)) return canDiscover;
       return true;
     }).map(spec => {
@@ -509,7 +568,7 @@ export class ToolRegistry {
     const looseResident = resident.find(s => residentHints?.[s.name]?.some(h => lowerQuery.includes(h.toLowerCase())));
 
     const catalog = this.discoverableSpecs().filter(spec => available(spec, calls)).map(spec => {
-      const declarationVersion = sha256Hex(JSON.stringify({ name: spec.name, description: spec.description, parameters: spec.parameters }));
+      const declarationVersion = sha256Hex(JSON.stringify(toolDefinition(spec).function));
       const pKeys = paramKeys(spec.parameters);
       const description = spec.discoveryTopic ? spec.discoveryTopic + ' ' + spec.description : spec.description;
       const nameWords = words(spec.name), paramWords = words(pKeys), descriptionWords = words(description);
@@ -615,7 +674,7 @@ export class ToolRegistry {
         : topic && topic === entry.spec.discoveryTopic ? { by: 'topic' as const } : { by: 'semantic' as const },
     }));
     const message = items.length
-      ? 'Use call_discovered_tool with tool set to the returned name and arguments matching parameters.'
+      ? 'Use the declared function directly next round or call_discovered_tool with its name and arguments.'
       : 'No matches. Try an exact name or use available tools.';
     return reply({ items, message }, `Found ${items.length} tools`, picked.map(p => p.entry.spec.name));
   }
@@ -634,7 +693,9 @@ type RecoverySnapshot = {
   policy?: ToolPolicyState;
 };
 
-export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoverySnapshot, policy?: ToolRecoveryPolicy) {
+export function createRecoveryGuard(
+  registry?: ToolRegistry, initial?: RecoverySnapshot, policy?: ToolRecoveryPolicy, archive?: ToolResultArchive,
+) {
   if (initial?.policy) policy?.restore(initial.policy);
   const offered = new Map(initial?.offered);
   const state = new Map(initial?.state);
@@ -654,29 +715,40 @@ export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoveryS
       ...(policy && { policy: policy.snapshot() }),
     }),
     close(name: string, args: Record<string, unknown>) {
-      state.set(name + ':' + targetFor(name, args), 'finished');
+      const target = registry?.get(name)?.repairTargets ? '*' : targetFor(name, args);
+      state.set(name + ':' + target, 'finished');
     },
     async run<T extends { content: string; summary?: string }>(
       name: string, parsedArgs: Record<string, unknown>, invoke: () => Promise<T>,
     ): Promise<T | { content: string; summary: string; isError: true }> {
-      const id = `${name}:${targetFor(name, parsedArgs)}`, anyTarget = `${name}:`;
-      const offeredKey = offered.has(id) ? id : id !== anyTarget && offered.has(anyTarget) ? anyTarget : id;
-      const chain = offered.get(offeredKey), current = state.get(id);
+      const anyTarget = `${name}:`;
+      const spec = registry?.get(name);
+      const targets = spec?.repairTargets?.(parsedArgs, archive);
+      const keys = targets && (targets.length ? targets : ['']).map(target => anyTarget + target);
+      const id = keys?.[0] ?? anyTarget + targetFor(name, parsedArgs);
+      const offeredKey = !offered.has(id) && offered.has(anyTarget) ? anyTarget : id;
+      const chain = keys ? undefined : offered.get(offeredKey), current = state.get(id);
       const recovery = Boolean(chain && state.get(chain) === 'offered');
-      const retry = !recovery && current === 'retry';
-      if (inFlight.has(id) || current === 'finished' || (!recovery && chain && state.has(chain)) || (!recovery && !retry && current)) {
+      const retry = keys ? keys.some(k => state.get(k) === 'retry') : !recovery && current === 'retry';
+      const exhausted = keys && (state.has(anyTarget + '*') ||
+        keys.some(k => state.get(k) === 'finished' || inFlight.has(k)));
+      if (inFlight.has(id) || current === 'finished' || exhausted ||
+          (!recovery && chain && state.has(chain)) || (!recovery && !retry && current)) {
+        if (spec?.guidedErrors) return {
+          ...guidedFailure(name, 'limit_exceeded', 'arguments'), summary: 'Recovery exhausted',
+        };
         return {
           content: JSON.stringify({ ...createToolError('limit_exceeded', 'No more recovery attempts.'), recovery_exhausted: true }),
           summary: 'Recovery exhausted', isError: true,
         };
       }
       if (recovery && chain) state.set(chain, 'recovering');
-      if (retry) state.set(id, 'finished');
-      const repairing = recovery || retry || fields.has(id);
-      if (repairing) inFlight.add(id);
+      if (retry && !keys) state.set(id, 'finished');
+      const locked = keys ?? (recovery || retry || fields.has(id) ? [id] : []);
+      for (const key of locked) inFlight.add(key);
       let result: T;
       try { result = await invoke(); }
-      finally { if (repairing) inFlight.delete(id); }
+      finally { for (const key of locked) inFlight.delete(key); }
       let payload: Record<string, unknown> | null = null;
       if (result.content.trim().startsWith('{')) {
         try { const parsed: unknown = JSON.parse(result.content); if (isRecord(parsed)) payload = parsed; } catch { /* non-JSON */ }
@@ -687,6 +759,18 @@ export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoveryS
       const noRetry = payload?.retryable === false || (payload?.code === 'basis_stale' && !reopen) ||
         ['access_revoked', 'unavailable', 'unconfirmed', 'external_source_unconfirmed',
           'execution_failed', 'partial_success', 'tool_error'].includes(String(payload?.code));
+      if (keys) {
+        for (const key of keys) if (state.get(key) === 'retry') state.set(key, 'finished');
+        if (payload?.ok !== false) return result;
+        if (noRetry || payload.code === 'limit_exceeded' || payload.code === 'budget_or_limit')
+          state.set(anyTarget + '*', 'finished');
+        else if (!retry) {
+          for (const key of keys) state.set(key, 'retry');
+          return result;
+        }
+        const { next: _next, ...error } = payload;
+        return { ...result, isError: true, content: JSON.stringify({ ...error, recovery_exhausted: true }) };
+      }
       if ((failed && noRetry) || (!failed && 'isError' in result && result.isError)) {
         if (recovery && chain) {
           offered.delete(offeredKey);
@@ -708,6 +792,7 @@ export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoveryS
         if (recovery) offered.delete(offeredKey);
         if (previous.includes(field)) {
           state.set(id, 'finished');
+          if (spec?.guidedErrors) return result;
           const { next: _next, ...error } = payload;
           return { ...result, isError: true, content: JSON.stringify({ ...error, recovery_exhausted: true }) };
         }

@@ -73,9 +73,21 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     const aiBlocked = JSON.parse(await executeEditHandoutBlocksTool(db, prepped.sessionId, {
       operations: [{ op: 'delete', targetBlockId: 'b1' }],
     }),
-    ) as { ok: boolean; error?: string };
-    expect(aiBlocked.ok).toBe(false);
-    expect(aiBlocked.error).toContain('冻结');
+    );
+    const next = { tool: 'find_tools', args: { query: 'edit_handout_blocks' } };
+    expect(aiBlocked).toMatchObject({ ok: false, code: 'access_revoked', field: 'operations', next });
+    expect(JSON.stringify(aiBlocked)).not.toContain(prepped.handout!.blocks[0]!.title);
+    const missing = { op: 'delete', targetBlockId: 'private-probe' };
+    for (const [operations, code] of [
+      [[missing], 'not_found'], [[{ op: 'insert' }], 'invalid_args'], [Array(9).fill(missing), 'limit_exceeded'],
+    ] as const) {
+      const result = await executeEditHandoutBlocksTool(db, prepped.sessionId, { operations });
+      expect(result).not.toContain(missing.targetBlockId);
+      const error = JSON.parse(result);
+      expect(error).toMatchObject({ ok: false, code, next, field: 'operations' });
+      expect([...error.message].length).toBeLessThanOrEqual(60);
+      if (code === 'not_found') expect(error.candidates).toEqual([]);
+    }
 
     // Malformed patch op returns HTTP 400 (never HTTP 500 TypeError)
     await expect(rooms.patchHandout(factId(prepped.id), { requestId: 'bad-patch-0001', operations: [{ op: 'insert' }] }),
@@ -174,9 +186,8 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
       await executeEditHandoutBlocksTool(db, prepped.sessionId, {
         operations: [{ op: 'replace', targetBlockId: 'e2', block: { kind: 'explanation', title: '篡改', markdown: 'x' } }],
       }),
-    ) as { ok: boolean; error?: string };
-    expect(blockedAi.ok).toBe(false);
-    expect(blockedAi.error).toContain('冻结');
+    );
+    expect(blockedAi).toMatchObject({ ok: false, code: 'access_revoked', next: { tool: 'find_tools' } });
 
     // Also verify direct presentBlock helper on third explanation block
     const presentedE3 = await rooms.presentBlock(factId(prepped.id), 'e3', { requestId: 'present-e3-001' });

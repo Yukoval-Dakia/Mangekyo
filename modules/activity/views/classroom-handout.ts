@@ -7,7 +7,13 @@ import type { HelpExposureEvent } from './help-exposure-values.ts';
 import { factIdParser, int32Revision, isNonEmptyString, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
 import { object } from './study-values.ts';
 
-export class ClassroomConflict extends Error {}
+export class ClassroomConflict extends Error {
+  readonly reason: 'not_found' | 'access_revoked' | 'limit_exceeded' | 'version_conflict';
+  constructor(message: string, reason: ClassroomConflict['reason'] = 'version_conflict') {
+    super(message);
+    this.reason = reason;
+  }
+}
 export class ClassroomValidationError extends Error {}
 
 export type HandoutBlockStatus = 'unpresented' | 'presented' | 'answered' | 'skipped';

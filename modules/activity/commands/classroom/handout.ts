@@ -27,7 +27,7 @@ function normalizeDraftStrict(raw: unknown, fallbackId: string, op: 'insert' | '
 
 function findBlockIndex(blocks: readonly HandoutBlock[], blockId: string, missingMessage: string): number {
   const idx = blocks.findIndex(b => b.id === blockId);
-  if (idx < 0) throw new ClassroomConflict(missingMessage);
+  if (idx < 0) throw new ClassroomConflict(missingMessage, 'not_found');
   return idx;
 }
 
@@ -57,7 +57,8 @@ function insertionIndex(blocks: readonly HandoutBlock[], anchor: unknown): numbe
   if (anchor === undefined) return blocks.length;
   if (!isNonEmptyString(anchor)) throw new ClassroomValidationError('insert 操作的 afterBlockId 必须是非空字符串。');
   const index = findBlockIndex(blocks, anchor, `找不到插入锚点块：${anchor}`) + 1;
-  if (blocks.findLastIndex(wasPresented) >= index) throw new ClassroomConflict('不能在已呈现或已作答的冻结块之前插入新块。');
+  if (blocks.findLastIndex(wasPresented) >= index)
+    throw new ClassroomConflict('不能在已呈现或已作答的冻结块之前插入新块。', 'access_revoked');
   return index;
 }
 
@@ -74,7 +75,8 @@ function editableBlock<K extends HandoutBlock['kind']>(
 export function applyHandoutPatch(
   doc: HandoutDocument, ops: readonly HandoutPatchOp[], classroomStatus: 'active' | 'finished' | 'archived',
 ): { readonly handout: HandoutDocument; readonly changedBlockIds: readonly string[] } {
-  if (classroomStatus !== 'active' || doc.archivedSnapshot) throw new ClassroomConflict('已结课或已归档的课堂讲义已冻结，不可再修改。');
+  if (classroomStatus !== 'active' || doc.archivedSnapshot)
+    throw new ClassroomConflict('已结课或已归档的课堂讲义已冻结，不可再修改。', 'access_revoked');
   if (!Array.isArray(ops) || !ops.length || ops.length > 8) throw new ClassroomValidationError('讲义修订操作须为 1 到 8 项。');
   const nextRev = doc.rev + 1;
   const blocks: HandoutBlock[] = [...doc.blocks];
@@ -84,7 +86,7 @@ export function applyHandoutPatch(
     if (!op || typeof op.op !== 'string' || !validPatchOps.has(op.op)) throw new ClassroomValidationError(`第 ${i + 1} 项讲义修订操作无效。`);
     if (op.op === 'insert') {
       const insertAt = insertionIndex(blocks, op.afterBlockId);
-      if (blocks.length >= 32) throw new ClassroomConflict('讲义块数量已达上限。');
+      if (blocks.length >= 32) throw new ClassroomConflict('讲义块数量已达上限。', 'limit_exceeded');
       const rawDraftId = optionalRecord(op.block)?.id;
       const draftId = isNonEmptyString(rawDraftId) ? rawDraftId.trim() : undefined;
       const fallbackId = draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`;
@@ -101,7 +103,7 @@ export function applyHandoutPatch(
       if (target.status === 'skipped') throw new ClassroomConflict(`讲义块「${target.title}」已跳过，不可再标记呈现。`);
       blocks[idx] = { ...target, status: 'presented', frozenAtRev: nextRev };
     } else if (target.status !== 'unpresented') {
-      throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`);
+      throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`, 'access_revoked');
     } else if (op.op === 'delete') {
       if (blocks.length <= 1) throw new ClassroomConflict('讲义至少保留一个块。');
       blocks.splice(idx, 1);

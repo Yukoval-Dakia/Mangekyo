@@ -772,7 +772,7 @@ const learningTarget = (tool: string, args: Record<string, unknown>): string => 
     return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
   }
   if (tool === 'save_edge' || tool === 'save_relation') return [args.from, args.to].map(canonicalRef).filter(Boolean).join('->');
-  if (tool === 'run_sandbox' || tool === 'mount_artifact') return '';
+  if (tool === 'mount_artifact') return '';
   for (const key of TARGET_FIELDS[tool] ?? ['query', 'conceptId', 'kind', 'ref', 'id']) {
     if (args[key] !== undefined && args[key] !== null) return canonicalRef(args[key]);
   }
@@ -797,6 +797,7 @@ export function publishLearningWithArchive(
   output: string,
   files: readonly CalculationArtifact[] = [],
   retainHandle = false,
+  sourceIds?: readonly string[],
 ): ToolExecutionOutput & { preview?: string; delivery?: DeliveredToolRange } {
   const artifacts = files.map(({ name, mediaType, value }) => ({
     name,
@@ -806,13 +807,14 @@ export function publishLearningWithArchive(
   const meta = artifacts.length ? { artifacts } : {};
   const bytes = Buffer.byteLength(output);
   if (bytes <= 8192) {
-    const refs = retainHandle ? { ...meta, handle: archive.store('res', step, output) } : meta;
+    const refs = retainHandle || sourceIds?.length
+      ? { ...meta, handle: archive.store('res', step, output, undefined, sourceIds) } : meta;
     return {
       content: Object.keys(refs).length ? withRefs(output, refs) : output,
       ...(tool === 'read_context' && { delivery: { step, output, start: 0, end: output.length } }),
     };
   }
-  const handle = archive.store(tool === 'run_sandbox' ? 'calc' : 'res', step, output);
+  const handle = archive.store(tool === 'run_sandbox' ? 'calc' : 'res', step, output, undefined, sourceIds);
   let parsed: { data?: Record<string, unknown>; warnings?: unknown[] } | undefined;
   try {
     parsed = JSON.parse(output) as typeof parsed;
@@ -880,7 +882,12 @@ export function sandboxSpec(
   return defineToolSpec(definition, {
     outlineVariants: true,
     access: 'serial', journaled: !model,
-    label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
+    label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', allowProxy: true,
+    repairTargets(args, archive) {
+      // Reopening a fact or combining it with another input cannot refresh its allowance.
+      if (!Array.isArray(args.inputs) || args.inputs.length > 8) return [];
+      return [...new Set(args.inputs.flatMap(ref => archive?.handle(ref)?.sourceIds ?? []))];
+    },
     async execute(args, ctx) {
       if (unexpectedToolField(args, properties))
         return badArgs('run_sandbox', '请按本轮沙箱参数声明输入。');
@@ -914,8 +921,11 @@ export function sandboxSpec(
         : await run();
       const res: Awaited<ReturnType<typeof runSandbox>> = JSON.parse(raw);
       if (!res.ok) {
-        const errCode = res.code === 'budget_or_limit' ? 'limit_exceeded' : res.code === 'tool_unavailable' ? 'not_found' : 'invalid_args';
-        return failOut(toolFailure(errCode, res.message, { tool: 'run_sandbox', args: {} }, res.field), '完成 Python 计算');
+        if (res.code === 'execution_failed' && res.field === 'code')
+          return badArgs('run_sandbox', res.message, res.field);
+        const code = res.code === 'budget_or_limit' ? 'limit_exceeded'
+          : res.code === 'tool_unavailable' ? 'not_found' : res.code;
+        return failOut(terminalToolFailure(code, res.message, res.field));
       }
       files?.restoreFiles(Object.fromEntries(res.artifacts.filter(a => !a.mediaType).map(a => [a.name, a.value])));
       const persisted = res.artifacts.length && host?.persistCalcArtifacts
@@ -973,6 +983,7 @@ export function buildLearningToolSpecs(
           ? 'serial' : host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return defineToolSpec(def, {
       access, discoverable, journaled: false, label: toolDisplayLabel(name),
+      ...(name === 'search_learning' && { independentRead: true }),
       ...(name === 'save_page' && { outlineVariants: true }),
       ...(name === 'mount_artifact' && canDraw && {
         outlineVariants: { fields: ['predictionPrompt'] },
@@ -1004,7 +1015,12 @@ export function buildLearningToolSpecs(
           return failOut(val, `学习工具 · ${name}`);
         }
         const radar = name === 'read_context' && args.intent === 'radar' && isRecord(val.data) && 'in_flight_todos' in val.data;
-        const pub = publishLearningWithArchive(ctx.archive, name, ctx.step, output, [], radar);
+        const items = name === 'open_learning' && isRecord(val.data) ? val.data.items : undefined;
+        const sources = Array.isArray(items) ? items.flatMap(item => {
+          const ref = isRecord(item) && isRecord(item.sourceRef) ? item.sourceRef.fact : undefined;
+          return isRecord(ref) && typeof ref.id === 'string' ? [ref.id] : [];
+        }) : [];
+        const pub = publishLearningWithArchive(ctx.archive, name, ctx.step, output, [], radar, sources);
         emitMeta(ctx.callId, pub);
         return teachingToolResult(pub.content, { ...pub, summary: `学习工具 · ${name}`, ...(image ? { image: image as ToolImage } : {}) });
       },

@@ -22,7 +22,7 @@ import {
 import type { SkillRegistry } from './skill-registry.ts';
 import {
   callDiscoveredToolName, createRecoveryGuard, createToolResultArchive, executeToolBatch,
-  ToolRegistry, validateToolSpecArgs, type ToolRecoveryPolicy,
+  guidedFailure, ToolRegistry, validateToolSpecArgs, type ToolRecoveryPolicy,
   type EffectLedgerPort, type ToolContext, type ToolExecutionOutput, type ToolImage, type ToolSuspension,
 } from './tool-registry.ts';
 
@@ -354,7 +354,13 @@ async function runLoop<TInput, TOutput>(
   state.continuations ??= 0;
 
   const archive = createToolResultArchive(state.archivedResults);
-  const recovery = options.useRecoveryGuard === false ? null : createRecoveryGuard(toolRegistry, pending?.recovery, spec.toolRecovery);
+  const checkActive = () => {
+    if (options.signal?.aborted) throw new AgentError('aborted', 'Agent run cancelled.');
+    if (options.turnTimeoutMs !== undefined && now() >= state.startedAtMs + options.turnTimeoutMs)
+      throw new AgentError('timeout', 'Agent turn timed out.');
+  };
+  const recovery = options.useRecoveryGuard === false ? null
+    : createRecoveryGuard(toolRegistry, pending?.recovery, spec.toolRecovery, archive);
   const usage = new UsageAggregator(profile.model, state.startedAtMs);
   if (stateInput) usage.addRaw(state);
   const syncUsageToState = () => {
@@ -487,8 +493,10 @@ async function runLoop<TInput, TOutput>(
             await options.sink?.onProgress?.({ phase: 'reading' });
           }
           if (info?.id && info?.name) {
+            const visible = definitions.some(d => d.function.name === info.name);
             await options.sink?.onToolStart?.({
-              id: `${state.round}:${info.id}`, name: info.name, label: toolRegistry?.get(info.name)?.label ?? `Tool · ${info.name}`,
+              id: `${state.round}:${info.id}`, name: info.name,
+              label: (visible && toolRegistry?.get(info.name)?.label) || `Tool · ${info.name}`,
             });
           }
         },
@@ -633,7 +641,7 @@ async function runLoop<TInput, TOutput>(
 
   try {
     while (state.round < maxRounds + Math.min(1, state.protocolLeakRetries ?? 0)) {
-      if (options.signal?.aborted) throw new AgentError('aborted', 'Agent run cancelled.');
+      checkActive();
       const round = state.round;
       const replay = pending?.state.round === round ? resume : undefined;
       roundActivatedSkills.length = 0;
@@ -643,7 +651,16 @@ async function runLoop<TInput, TOutput>(
         state.round += 1;
         state.effectBase = roundBase + Math.max(stride, toolCount + 2);
       };
-      const activeSet = new Set(state.activeDiscoveredTools);
+      const active = toolRegistry?.active(state.activeDiscoveredTools, state.limitedToolCalls) ?? [];
+      const activeSet = new Set(active);
+      if ((replay || active.length !== state.activeDiscoveredTools.length) &&
+          state.messages.some(m => m.role === 'tool' && m.name === 'find_tools')) {
+        delete state.compaction;
+        state.messages = state.messages.map(m => m.role !== 'tool' || m.name !== 'find_tools' ? m : {
+          ...m, content: toolRegistry?.revalidateDiscovery(m.content, activeSet, state.limitedToolCalls) ?? '{}',
+        });
+      }
+      state.activeDiscoveredTools = active;
       const definitions = state.toolsEnabled && toolRegistry ? toolRegistry.definitions(activeSet, state.limitedToolCalls) : [];
       const finalWrapUp = (maxRounds >= 2 && round >= maxRounds - 1 && state.usedTools) || round >= maxRounds;
       if (finalWrapUp && state.usedTools) state.wrapUpReason ??= 'final_round';
@@ -703,12 +720,15 @@ async function runLoop<TInput, TOutput>(
           await options.sink?.onProgress?.({ phase: 'checking' });
         }
 
+        // Freeze authorization at the original round boundary, including across a mid-batch pause.
+        const declared = replay?.pending.activated ?? [...activeSet];
         const calls = turn.toolCalls.map((call, idx) => {
           let args: unknown;
           try { args = JSON.parse(call.function.arguments); } catch { /* reported as invalid_args */ }
           const proxy = call.function.name === callDiscoveredToolName;
           const target = proxy && isRecord(args) && typeof args.tool === 'string' ? args.tool : '';
-          const resolved = proxy && toolRegistry.has(callDiscoveredToolName) && toolRegistry.get(target)?.discoverable;
+          const candidate = proxy && toolRegistry.has(callDiscoveredToolName) && toolRegistry.get(target);
+          const resolved = candidate && (candidate.allowProxy || (candidate.discoverable && activeSet.has(target)));
           const raw = resolved && isRecord(args) ? (args.arguments === undefined ? {} : args.arguments) : args;
           return {
             call, name: resolved ? target : call.function.name, parsedArgs: isRecord(raw) ? raw : null,
@@ -721,7 +741,9 @@ async function runLoop<TInput, TOutput>(
         const runOneCall = async (
           { call, name, parsedArgs, overBudget, position }: (typeof calls)[number], _index: number, priorRead?: Promise<unknown>,
         ): Promise<ToolExecutionOutput & { summary: string }> => {
-          const toolSpec = toolRegistry.get(name);
+          checkActive();
+          const entry = toolRegistry.get(name);
+          const toolSpec = entry?.discoverable && !(declared.includes(name) && activeSet.has(name)) ? undefined : entry;
           const resumed = replay && replay.pending.position === position;
           if (store) priorRecovery = recovery?.snapshot();
           const label = toolSpec?.label ?? `Tool · ${name}`, argSummary = parsedArgs && toolSpec?.summarizeArgs?.(parsedArgs);
@@ -733,18 +755,27 @@ async function runLoop<TInput, TOutput>(
             ...definedProps({ signal: options.signal, effectLedger: options.effectLedger }),
           });
           const toolFail = (code: Parameters<typeof createToolError>[0], msg: string, summary: string, extra?: Parameters<typeof createToolError>[2]) =>
-            ({ content: JSON.stringify(createToolError(code, msg, extra)), summary, isError: true as const });
+            toolSpec?.guidedErrors && (code === 'limit_exceeded' || code === 'access_revoked')
+              ? { ...guidedFailure(name, code, 'arguments'), summary }
+              : { content: JSON.stringify(createToolError(code, msg, extra)), summary, isError: true as const };
 
           let preTripped = false;
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
             if (overBudget) return toolFail('limit_exceeded', 'Use existing results.', 'Tool budget exhausted');
+            if (!toolSpec) {
+              return toolFail('tool_unavailable', 'Tool unavailable.', 'Unavailable', {
+                next: { tool: 'find_tools', args: { query: name } },
+              });
+            }
             if (!resumed && toolSpec?.maxCallsPerTurn !== undefined) {
               const counts = state.limitedToolCalls ??= {};
               const count = (Object.hasOwn(counts, name) ? counts[name]! : 0) + 1;
               if (count > toolSpec.maxCallsPerTurn) return toolFail('limit_exceeded', 'Use existing results.', 'Tool limit');
               counts[name] = count;
             }
-            if (!parsedArgs) return toolFail('invalid_args', 'Expected JSON object.', 'Invalid args', { field: 'arguments' });
+            if (!parsedArgs) return toolSpec.guidedErrors
+              ? { ...guidedFailure(name, 'invalid_args', 'arguments'), summary: label }
+              : toolFail('invalid_args', 'Expected JSON object.', 'Invalid args', { field: 'arguments' });
             if (resumed) return { ...replay.result, summary: replay.result.summary ?? label };
             for (const h of hookList) {
               const decision = await h.beforeToolCall?.({ round, name, args: parsedArgs, state });
@@ -755,10 +786,8 @@ async function runLoop<TInput, TOutput>(
               preTripped = preLoop.tripped;
               if (preTripped) return toolFail('limit_exceeded', preLoop.reason ?? 'Loop detected.', `Loop · ${name}`);
             }
-            if (!toolSpec || (toolSpec.discoverable && !state.activeDiscoveredTools.includes(name))) {
-              const msg = toolSpec?.discoverable ? `Authorize ${name} with find_tools.` : `Unknown tool ${name}.`;
-              return toolFail('tool_unavailable', msg, `Unavailable · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
-            }
+            checkActive();
+            if (toolRegistry.get(name) !== toolSpec) return toolFail('access_revoked', 'Tool unavailable.', label);
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query, state.limitedToolCalls, parsedArgs.example);
               for (const matched of found.matchedNames) {
@@ -770,7 +799,7 @@ async function runLoop<TInput, TOutput>(
             if (name === callDiscoveredToolName) {
               return toolFail('invalid_args', 'Expected a discoverable tool name', 'Invalid tool', { field: 'tool' });
             }
-            if (call.function.name === callDiscoveredToolName || options.validateToolArgs !== false) {
+            if (toolSpec.discoverable || toolSpec.allowProxy || options.validateToolArgs !== false) {
               const schemaErr = validateToolSpecArgs(toolSpec, parsedArgs);
               if (schemaErr) return { ...schemaErr, summary: `Invalid arguments · ${name}` };
             }
@@ -807,7 +836,9 @@ async function runLoop<TInput, TOutput>(
             if (!preTripped && loopRelevant && doomLoopCfg !== false && state.doomLoop && parsedArgs) {
               handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, meta.status === 'error' ? 'error' : 'ok', doomLoopCfg));
             }
-            roundToolTelemetry.push({ id: stepId, name, durationMs, status: meta.status, ...(meta.errorCode ? { errorCode: meta.errorCode } : {}) });
+            roundToolTelemetry[position] = {
+              id: stepId, name, durationMs, status: meta.status, ...(meta.errorCode && { errorCode: meta.errorCode }),
+            };
             for (const h of hookList) await h.afterToolCall?.({ round, name, args: parsedArgs ?? {}, result, durationMs, state });
             const endSummary = argSummary ?? result.summary.split('\n')[0]?.trim().slice(0, 80);
             await options.sink?.onToolEnd?.({ id: stepId, name, label, status: meta.status, durationMs, ...(endSummary ? { summary: endSummary } : {}) });
@@ -815,10 +846,9 @@ async function runLoop<TInput, TOutput>(
           };
 
           try {
-            const authorized = toolSpec && (!toolSpec.discoverable || state.activeDiscoveredTools.includes(name));
             // An exact schema lookup can be the recovery step offered by a
             // failed call. It must also consume that offer before a retry.
-            const result = overBudget || !authorized || !recovery
+            const result = overBudget || !toolSpec || !recovery
               ? await execInner() : await recovery.run(name, parsedArgs ?? {}, execInner);
             return await emitEnd(result);
           } catch (error) {
@@ -829,6 +859,9 @@ async function runLoop<TInput, TOutput>(
             }
             const errMsg = error instanceof Error ? safeSlice(error.message, 300) : 'Tool failed.';
             if (parsedArgs) recovery?.close(name, parsedArgs);
+            if (toolSpec?.guidedErrors) return await emitEnd({
+              ...guidedFailure(name, 'access_revoked', 'arguments'), summary: label,
+            });
             return await emitEnd({
               content: JSON.stringify({ ok: false, code: 'tool_error', message: `${name} failed: ${errMsg}` }),
               summary: `Error · ${name}`, isError: true,
@@ -842,9 +875,15 @@ async function runLoop<TInput, TOutput>(
           await executeToolBatch(calls.slice(offset), {
             readLimit: 4,
             ...(options.legacyReadOrder ? { legacyReadOrder: true } : {}),
-            access: ({ name, parsedArgs, overBudget }) => {
+            access: ({ name, parsedArgs, overBudget, position }) => {
               // No later write may pass an interaction, including within a parallel provider batch.
-              if (store) return 'serial';
+              const spec = toolRegistry.get(name);
+              if (!spec || (spec.discoverable && !activeSet.has(name))) return 'serial';
+              if (store) {
+                if (options.legacyReadOrder || replay?.pending.position === position || !spec.independentRead ||
+                    overBudget || !parsedArgs) return 'serial';
+                return toolRegistry.accessFor(name, parsedArgs) === 'read' ? 'read' : 'serial';
+              }
               if (overBudget || !parsedArgs || name === 'find_tools' || name === 'open_tool_result') return 'read';
               return toolRegistry.accessFor(name, parsedArgs);
             },
@@ -860,13 +899,15 @@ async function runLoop<TInput, TOutput>(
           });
         } catch (error) {
           if (!(error instanceof SuspendCall) || !store) throw error;
+          checkActive();
           const checkpoint = { ...identity, sessionId: store.sessionId, id: randomUUID() };
           const { request, position } = error;
           state.archivedResults = archive.snapshot();
           state.activatedSkills = [...new Set([...state.activatedSkills!, ...roundActivatedSkills])];
           await store.save(checkpoint, {
             state, position, turn, remainingBudget, remaining: remaining - 1, suspendedAt: now(),
-            tool_call_id: calls[position]!.call.id, roundSkills: roundActivatedSkills, telemetry: roundToolTelemetry,
+            tool_call_id: calls[position]!.call.id, activated: declared,
+            roundSkills: roundActivatedSkills, telemetry: roundToolTelemetry,
             ...(priorRecovery ? { recovery: priorRecovery } : {}), request,
           } satisfies PendingTurn);
           return { kind: 'suspended', checkpoint, interaction: request.interaction };
