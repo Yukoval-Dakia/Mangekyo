@@ -95,6 +95,7 @@ export type LearnerModelFlowSignal = AgentRecordFlow & Pick<RecordFlowIdentity, 
   readonly remediated?: boolean;
 };
 export type GraphConceptFlowSource = {
+  readonly lastAttemptAt?: string;
   readonly remediated?: boolean;
   readonly id: string; readonly rev: number; readonly title: string; readonly subject?: string; readonly semesterTag?: string;
   readonly masteryLevel: RecordFlowMasteryLevel; readonly retrievability: number | null; readonly errorStageCount: number;
@@ -1248,6 +1249,7 @@ export function collectGraphConceptSources(snap: FlowGraphSnapshot, goalId?: str
       errorStageCount: activeErrorCount(flow.misconceptions),
       ...(flow.remediated && { remediated: true }),
       linkedQuestionCount: flow.graphNeighbors.filter(n => n.kind === 'question').length,
+      ...(flow.attempts[0]?.occurredAt && { lastAttemptAt: flow.attempts[0].occurredAt }),
       linkedAttemptCount: flow.attempts.length, ...(goalId ? { goalId } : {}),
     });
   }

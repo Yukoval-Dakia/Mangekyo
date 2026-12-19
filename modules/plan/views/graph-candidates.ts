@@ -1,6 +1,7 @@
 import type { CompressionMotifSelection } from './fire-compression.ts';
 import type { PlanRule } from './rules.ts';
 import type { PlanCandidate } from './today.ts';
+import { DAY_MS } from './validation.ts';
 
 export type GraphConceptCandidateSource = {
   readonly id: string;
@@ -14,6 +15,7 @@ export type GraphConceptCandidateSource = {
   readonly remediated?: boolean;
   readonly linkedQuestionCount: number;
   readonly linkedAttemptCount: number;
+  readonly lastAttemptAt?: string;
   readonly goalId?: string;
 };
 
@@ -44,7 +46,7 @@ function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionC
 export function projectGraphAndBankCandidates(
   sources: readonly GraphConceptCandidateSource[],
   rules: readonly PlanRule[],
-  options?: { readonly limit?: number; readonly motifConceptId?: string },
+  options?: { readonly limit?: number; readonly motifConceptId?: string; readonly day?: string },
 ): PlanCandidate[] {
   const scopeSet = new Set<string>();
   const weightByTerm = new Map<string, number>();
@@ -63,6 +65,7 @@ export function projectGraphAndBankCandidates(
   const scopeTerms = [...scopeSet].filter(Boolean).map(term => ({ term, weight: weightByTerm.get(term) ?? 10 }));
   const currentList = [...currentTopics].filter(Boolean);
 
+  const day = Math.floor((Date.parse(options?.day ?? '') || 0) / DAY_MS);
   const ranked = sources
     .filter(s => s.title.trim().length > 0)
     .map(source => {
@@ -80,14 +83,43 @@ export function projectGraphAndBankCandidates(
         + (source.linkedQuestionCount > 0 ? 15 : 0)
         + (retention < 0.65 ? Math.round((0.65 - retention) * 40) : 0);
       const motif = source.id === options?.motifConceptId;
-      return { source, inExam: examWeight !== null, inProgress, priority, motif };
+      const last = Date.parse(source.lastAttemptAt ?? '');
+      const age = Number.isFinite(last) ? Math.max(0, day - Math.floor(last / DAY_MS)) : 0;
+      const urgency = Math.min(age, 180) / 90 + (1 - retention);
+      const due = age >= 90 || retention < 0.65;
+      return { source, inExam: examWeight !== null, inProgress, priority, motif, urgency, due };
     })
-    .filter(({ source, inExam, inProgress, motif }) =>
-      motif || source.masteryLevel !== 'solid' || source.errorStageCount > 0 || inExam || inProgress)
-    .sort((a, b) => Number(b.motif) - Number(a.motif) || b.priority - a.priority || a.source.id.localeCompare(b.source.id))
-    .slice(0, options?.limit ?? 6);
+    .filter(({ source, inExam, inProgress, motif, due }) =>
+      motif || due || source.masteryLevel !== 'solid' || source.errorStageCount > 0 || inExam || inProgress)
+    .sort((a, b) => Number(b.motif) - Number(a.motif) || b.priority - a.priority ||
+      a.source.id.localeCompare(b.source.id));
 
-  return ranked.map(({ source, inExam, inProgress }) => {
+  const limit = Math.max(0, Math.floor(options?.limit ?? 6));
+  const selected = ranked.slice(0, limit);
+  if (ranked.length > limit && limit > 1) {
+    // 保留复学主题与高优先项，余下两席分别照顾遗忘风险和跨科覆盖。
+    selected.length = Math.max(1, limit - 2);
+    const rest = ranked.slice(selected.length).sort((a, b) => b.urgency - a.urgency);
+    const turn = Math.abs(day);
+    if (selected.length + 1 < limit) {
+      const tied = rest.filter(row => row.urgency === rest[0]!.urgency).length;
+      selected.push(rest.splice(turn % tied, 1)[0]!);
+    }
+    const subject = (row: typeof ranked[number]) => norm(row.source.subject ?? '');
+    const represented = new Set(selected.map(subject));
+    const groups = Map.groupBy(rest, subject);
+    const unseen = [...groups.keys()].filter(key => key && !represented.has(key));
+    // 未覆盖学科多轮一次，已覆盖学科的长尾也保留轮次。
+    const subjects = [...groups.keys(), ...unseen];
+    const slot = turn % subjects.length;
+    const key = subjects[slot]!;
+    const group = groups.get(key)!;
+    const round = Math.floor(turn / subjects.length);
+    const index = unseen.includes(key) ? round * 2 + Number(slot >= groups.size) : round;
+    selected.push(group[index % group.length]!);
+  }
+
+  return selected.map(({ source, inExam, inProgress }) => {
     const practice = conceptPractice(source);
     const count = source.linkedQuestionCount;
     const hasQuestions = count > 0;

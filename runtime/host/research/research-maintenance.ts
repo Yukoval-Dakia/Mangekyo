@@ -13,7 +13,6 @@ import {
   type RetroactiveReinterpretationInput, type LivingMineLlmOptions,
 } from '@mangekyo/teaching/skills/living-mine-skill';
 import { proposeKnowledgeMaintenanceWithAgent } from '@mangekyo/teaching/skills/maintenance-skill';
-import { authorQuestionsWithModel } from '@mangekyo/teaching/skills/question-author-skill';
 import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/question-meta-garden-skill';
 import { canSaveAuthoredQuestion, verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
@@ -48,7 +47,7 @@ import {
   KnowledgeEdgeBasisError, parseKnowledgeEdge, verifyKnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  parseQuestionMetaDraft, QuestionMetaConflict, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
+  parseQuestionMetaDraft, QuestionMetaConflict, questionMetaDraftId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
@@ -65,7 +64,8 @@ import {
   buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
 } from '@mangekyo/module-plan/views/question-meta-gardening';
 import {
-  silentMaintenanceLabel, type SilentBasisRef, type SilentMaintenanceAction, type SilentMaintenanceKind,
+  silentActionCandidates, silentMaintenanceLabel, type SilentBasisRef,
+  type SilentMaintenanceAction, type SilentMaintenanceKind,
 } from '@mangekyo/module-plan/views/silent-action-receipts';
 import { silentFactRef } from '../core/silent-action-effects.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -74,7 +74,7 @@ import { createStudioExternalSourceGuard, externalSourceRecipient } from '../cor
 import { dispatchLockedEffect } from '../core/http-kit.ts';
 import { storageRead, studioHost, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
+import { inspectQuestion } from '../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
@@ -270,17 +270,16 @@ async function collectGardenCandidates(
   tx: ReadTransaction,
   snapshots: ReadonlyMap<string, FactSnapshot>,
   teachingRead: ReturnType<typeof createAuthorizedFactReader>,
+  allowUnverified: boolean,
   forcedTeachingIds?: ReadonlySet<string>,
 ): Promise<GardenCandidateWithSol[]> {
-  const readVer = readCurrentQuestionVerification(tx);
   const candidates: GardenCandidateWithSol[] = [];
   for (const { ref, accessEpoch, asset, samples, sampleAttempts, ...candidate } of gardenQuestionCandidates(snapshots, forcedTeachingIds)) {
     try {
       const { snapshot: stateSnapshot, state } = await readQuestionState(teachingRead, ref.id);
       if (state.restrictions.length > 0 || state.arithmeticPractice) continue;
-      const key = questionVerificationKey({ ...ref, recheck: state.recheck });
-      const ver = await readVer({ learner: tx.learner, type: questionVerificationType, key }, { mode: 'following' }).catch(() => undefined);
-      if ((ver?.outcome as { value?: { status?: string } } | undefined)?.value?.status === 'needs-review') continue;
+      const bank = await inspectQuestion(tx, ref.id, ref.rev, allowUnverified);
+      if (!bank?.public.practiceReady) continue;
       const metadata = await teachingRead
         .fact(await questionMetaDraftId(ref), { mode: 'following' })
         .catch(err => (isFactNotFound(err) ? undefined : Promise.reject(err)));
@@ -309,7 +308,7 @@ type MaintenanceDeps = {
   loadProvider?: () => Promise<ProviderSettings>;
   agent?: typeof proposeKnowledgeMaintenanceWithAgent;
   verifyQuestion?: typeof verifyAuthoredQuestionDraft;
-  authorQuestions?: typeof authorQuestionsWithModel;
+  verificationConfigured?: boolean;
   gardenMeta?: typeof gardenQuestionMetadataWithModel;
   authorTextbook?: typeof authorTextbookWithModel;
   silentGardening?: (at: Date) => Promise<unknown>;
@@ -437,15 +436,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     plan: MaintenancePlan, snapshots: ReadonlyMap<string, FactSnapshot>,
     purpose: 'teaching' | 'storage', provider: ProviderSettings, modelCall: ModelCallFn,
     recordAction: RecordMaintenanceAction, commit: MaintenanceCommit,
-    snap: Parameters<typeof buildAuthoringBasis>[0]['snap'], date: string,
     failStep: StepFailure, stopped: () => boolean, runBasis: MaintenanceBasis,
   ) {
     let authored = 0;
     const verifyQuestion = deps.verifyQuestion ?? verifyAuthoredQuestionDraft;
     type Draft = Parameters<typeof buildAuthoredQuestionCommands>[0]['drafts'][number];
-    async function publish(
-      conceptId: string, key: string, draft: Draft, existingQuestionPrompts: readonly string[] = [],
-    ) {
+    async function publish(conceptId: string, key: string, draft: Draft) {
       const concept = snapshots.get(conceptId);
       if (!concept) return;
       const conceptIds = [conceptId];
@@ -454,44 +450,31 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       try {
         const { commands } = await buildAuthoredQuestionCommands({
           requestId: key, mode: 'concept_gap', purpose, learner: host.learner,
-          drafts: [{ ...draft, conceptIds }], witnesses, conceptIds, existingQuestionPrompts,
+          drafts: [{ ...draft, conceptIds }], witnesses, conceptIds,
         });
         for (const cmd of commands) {
           if (stopped()) return;
-          const res = await commit(cmd.type, commandId(stableId('knowledge-maintenance-q', key, cmd.key)), cmd.input, runBasis);
-          if (cmd.type === 'content.saveQuestion' && res.state === 'done') {
-            authored += 1;
-            recordAction('authoredQuestions', key, [silentFactRef(concept)]);
-          }
+          const id = commandId(stableId('knowledge-maintenance-q', key, cmd.key));
+          const res = await commit(cmd.type, id, cmd.input, runBasis);
+          if (cmd.type !== 'content.saveQuestion') continue;
+          if (res.state !== 'done') break;
+          authored += 1;
+          recordAction('authoredQuestions', key, [silentFactRef(concept)]);
+          if (purpose === 'storage') break;
+          const q = factId(String(cmd.input.id));
+          const bank = await host.snapshot(tx => inspectQuestion(tx, q, undefined, !deps.verificationConfigured));
+          if (!bank?.public.practiceReady) break;
         }
       } catch (error) {
         // A rejected draft must not prevent publication of another independent question.
         failStep(error, 'question_publish_failed');
       }
     }
-    const gap = plan.questionGap;
-    if (gap && snapshots.has(gap.id)) {
-      const key = stableId('maintenance-question-gap', date, gap.id);
-      const first = commandId(stableId('knowledge-maintenance-q', key, 'question-1'));
-      if (await host.snapshot(tx => readRecordedCommand(tx, first))) return 0;
-      const { existingQuestionPrompts } = buildAuthoringBasis({
-        snap, conceptId: gap.id, mode: 'concept_gap', heldFactIds: await host.snapshot(listMemoryHolds),
-      });
-      const author = deps.authorQuestions ?? authorQuestionsWithModel;
-      const effect = await modelCall(`question-gap:${key}`, { conceptId: gap.id }, (requestId, options) => author({
-        topic: gap.title, concept: gap, existingQuestionPrompts, mastery: { level: gap.masteryLevel },
-        mistakes: gap.errorStages.map(errorStage => ({ errorStage, summary: formatErrorStageLabel(errorStage) ?? errorStage })),
-      }, { provider, requestId, ...options, mode: 'concept_gap', count: 1, format: 'text', verify: true }) as unknown as Promise<Json>,
-      runBasis);
-      if (effect?.outcome !== 'ok') return authored;
-      const [draft] = (effect.value as unknown as Awaited<ReturnType<typeof author>>).questions;
-      if (draft && canSaveAuthoredQuestion(draft.verification)) await publish(gap.id, key, draft, existingQuestionPrompts);
-      return authored;
-    }
     for (const draft of plan.questionDrafts) {
       if (stopped()) break;
-      const concept = snapshots.get(draft.conceptId);
-      if (!concept) continue;
+      if (!snapshots.has(draft.conceptId)) continue;
+      const save = commandId(stableId('knowledge-maintenance-q', draft.dedupKey, 'question-1'));
+      if (await host.snapshot(tx => readRecordedCommand(tx, save))) continue;
       const verEff = await modelCall(`verify:${draft.dedupKey}`, { draft: draft.dedupKey }, (id, options) => {
         const q = {
           title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer, explanation: draft.explanation,
@@ -619,7 +602,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       }
       const [latestCause] = causeIds.length
         ? await listLiveFactRows(tx, { ids: causeIds, purpose: readPurpose, order: 'changed_desc', limit: 1 }) : [];
-      const { failureCodes, ...history } = summarizeMaintenanceHistory(await maintenanceHistory(tx), nowMs, timeZone);
+      const runs = await maintenanceHistory(tx);
+      const { failureCodes, ...history } = summarizeMaintenanceHistory(runs, nowMs, timeZone);
       const teachingIds = new Set<string>();
       const conceptUses = new Map<string, MaintenanceConceptUse>();
       const accessEpochs = new Map<string, FactSnapshot['accessEpoch']>();
@@ -648,7 +632,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap, maySend,
         generation: await deletionWatermark(tx),
         stickyIds,
-        gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
+        recentQuestionConcepts: new Set(runs.flatMap(silentActionCandidates)
+          .filter(a => a.kind === 'authoredQuestions' && nowMs - a.at < 72 * 3_600_000)
+          .flatMap(a => a.basis.map(ref => ref.id))),
+        gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(
+          tx, snapshots, reader, !deps.verificationConfigured, force ? teachingIds : undefined,
+        ),
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
         settingsRevision: settings?.revision ?? 0,
       };
@@ -881,7 +870,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const result = agentEffect.value as Awaited<ReturnType<typeof runAgent>>;
     const purpose = force ? 'teaching' : 'storage';
     const plan = planMaintenanceActions(result.proposal, context, {
-      conceptUses, pageUses: conceptUses, purpose,
+      conceptUses, pageUses: conceptUses, purpose, recentQuestionConcepts: prepared.recentQuestionConcepts,
       ...(retryBootstrap && { maxEdges: 0, maxQuestionDrafts: 0, maxTextbookUpdates: 0 }),
     });
     const purposeFor = (ids: readonly string[], requireNonEmpty = false): 'teaching' | 'storage' =>
@@ -1098,10 +1087,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       publishWithSources(tx => runCmd(type, id, input, tx), basis);
     const counts = await publishKnowledgePlan();
     counts.authoredQuestions = state.stopped ? 0 : await saveMaintenanceQuestions(
-      plan, snapshots, purpose, provider, modelCall, recordAction, commit, snap, currentDate,
+      plan, snapshots, purpose, provider, modelCall, recordAction, commit,
       failStep, () => state.stopped, fullFacts,
     );
-    const mine = counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
+    const mine = counts.authoredTextbookPages || counts.proposedTextbookUpdates || retryBootstrap
       ? undefined : livingMineTasks(snapshots, readPurpose, stickyIds);
     const card = mine?.card;
     let compressedEmergencyCards = 0;

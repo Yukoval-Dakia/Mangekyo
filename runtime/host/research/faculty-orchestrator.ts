@@ -292,6 +292,16 @@ async function listRevisitCandidates(tx: ReadTransaction) {
   }));
 }
 
+function lintKey(debt: EntropyDebtItem) {
+  const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
+  return `dream-lint-${kind}-${debt.subjectId}`.slice(0, 160);
+}
+
+function hasCruiseWork({ pendingTodos, firedWatches, revisitCandidates }: FacultyCruiseInput['overview']) {
+  return pendingTodos.length > 0 || firedWatches.length > 0 ||
+    revisitCandidates.some(c => c.openContradictionCount > 0);
+}
+
 async function gatherCruiseEvidence(
   tx: ReadTransaction, input: FacultyCruiseInput, directives: readonly StandingDirectiveRow[], maySend: ExternalSourceRecipient,
 ) {
@@ -422,7 +432,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       const proposals = entropy.slice(0, 8).map(debt => {
         const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
         return {
-          dedupKey: `dream-lint-${kind}-${debt.subjectId}`.slice(0, 160),
+          dedupKey: lintKey(debt),
           kind: wikiLintFindingToInquiryKind(kind), subjectIds: [debt.subjectId],
           rationale: debt.detail.slice(0, 600), suggestedSmallBudget: 0.2,
         };
@@ -517,18 +527,28 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           (eventKind !== undefined && watchMatchesEvent(watch, { kind: eventKind }, wallNow));
       });
       const dueIds = new Set(dueWatches.map(r => r.id));
-      const openBacklog = backlog.filter(r => r.status !== 'verified' && r.status !== 'dismissed');
+      const activeWatches = watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs > wallNow)
+        .map(r => ({ dedupKey: r.watch.dedupKey, expiresAtMs: r.watch.expiresAtMs }));
+      const blocked = new Set([...dismissedKeys, ...activeWatches.map(w => w.dedupKey)]);
+      const openBacklog = backlog.filter(r => r.status === 'queued' && !blocked.has(r.dedupKey));
+      // 常驻的孤点和缺少归簇状态只供巡检，不能每次唤醒付费决策。
+      const urgent = entropy.filter(d => d.weight >= 4 && !blocked.has(lintKey(d)));
+      const pendingTodos = openBacklog
+        .filter(r => !r.dedupKey.startsWith('dream-lint-') || urgent.some(d => lintKey(d) === r.dedupKey))
+        .map(r => ({ id: r.dedupKey, title: String(r.kind) }));
+      for (const debt of urgent) {
+        const id = lintKey(debt);
+        if (!backlog.some(r => r.dedupKey === id)) pendingTodos.push({ id, title: debt.dimension });
+      }
       const input: FacultyCruiseInput = {
         beat, currentDate: new Date(nowMs).toISOString().slice(0, 10), nowMs,
         maintenanceUsd: split.maintenanceUsd / (2 * batchCount),
         explorationUsd: split.explorationUsd / (2 * batchCount), mandateTexts: [],
         overview: {
-          pendingTodos: [], dismissedKeys, revisitCandidates,
+          pendingTodos, dismissedKeys, revisitCandidates, activeWatches,
           recentSignals: eventKind ? [{ kind: eventKind, summary: eventKind }] : [],
           inquiryBacklog: openBacklog.map(({ dedupKey, kind }) => ({ dedupKey, kind, rationale: kind })),
           entropyTop: entropy.map(({ dimension, subjectId, weight }) => ({ dimension, subjectId, detail: dimension, weight })),
-          activeWatches: watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs > wallNow)
-            .map(r => ({ dedupKey: r.watch.dedupKey, expiresAtMs: r.watch.expiresAtMs })),
           firedWatches: dueWatches.map(({ watch }) => ({ dedupKey: watch.dedupKey, rationale: watch.trigger.kind })),
         },
       };
@@ -543,6 +563,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     });
     if (signal.aborted) return wait();
 
+    let attemptedCruise = false;
     function resolveBatch(batchIndex: number) {
       const batch = directiveIds.slice(batchIndex * MAX_NOW, (batchIndex + 1) * MAX_NOW);
       reportActivityProgress();
@@ -565,6 +586,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           await live(tx);
           return gatherCruiseEvidence(tx, phase1.input, phase1.directives.filter(r => batch.includes(r.id)), route.maySend);
         });
+        if (!input.mandates.length && !hasCruiseWork(input.overview)) return { result: null };
+        attemptedCruise = true;
         const authorize = async (tx: ReadTransaction) => {
           await route.authorize?.();
           await live(tx);
@@ -585,7 +608,9 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
               async () => {
                 const sources = agentSources(facts.values());
                 const completed = await schedule_agent_job.execute(db, {
-                  skillId: facultyCruiseSkill.id, basisDigest: stableId(beat, JSON.stringify(sources), ...batch), sources, signal,
+                  skillId: facultyCruiseSkill.id, sources, signal,
+                  basisDigest: stableId(beat, JSON.stringify(sources), ...batch,
+                    ...input.overview.pendingTodos.map(t => t.id), ...phase1.dueWatches.map(w => w.id)),
                 }, signal => runBackgroundSkill(facultyCruiseSkill, input, {
                   provider: route.provider, requestId, signal,
                   ...(input.overview.revisitCandidates.length && { discoverable: offeringTools(db, {
@@ -687,9 +712,10 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     }
 
     return withActivityProgressPulse(async () => {
-      if (beat !== 'fast') await runDreamingCycle(nowMs, phase1.entropy, signal);
-
-      const localZeroCost = configuredBudgetUsd <= 0 && await localRouteAvailable('background');
+      if (beat !== 'fast' && phase1.entropy.length) await runDreamingCycle(nowMs, phase1.entropy, signal);
+      const hasWork = phase1.directives.length > 0 || hasCruiseWork(phase1.input.overview);
+      const localZeroCost = configuredBudgetUsd <= 0 && (hasWork || !!deps.jobs) &&
+        await localRouteAvailable('background');
       const allowLlmCruise = configuredBudgetUsd > 0 || localZeroCost;
 
       const signalResult = await dispatchFacultySignals({
@@ -703,6 +729,15 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       let spawnedChildren = signalResult.classroomPrepDispatched + signalResult.livingMineDispatched;
       let advanced = signalResult.conceptualSurgeryRecorded > 0;
 
+      const recheckAtMs = Math.min(nowMs + BEAT_RECHECK_MS[beat], phase1.nextWatchAtMs ?? Infinity);
+      const outcome = () => spawnedChildren > 0 || advanced
+        ? { status: 'advanced' as const, spawnedChildren }
+        : { status: attemptedCruise ? 'waiting' as const : 'skipped' as const, recheckAtMs };
+      if (phase1.expiredWatches.length) await host.lockedTx(async tx => {
+        if (signal.aborted || !(await isEnabled(tx))) return;
+        for (const row of phase1.expiredWatches) await consumeWatch(tx, row, 'cancelled');
+      });
+      if (!hasWork) return outcome();
       for (let batchIndex = 0; batchIndex < batchCount && !signal.aborted && allowLlmCruise; batchIndex++) {
         const resolved = await resolveBatch(batchIndex);
         if (!resolved || signal.aborted) continue;
@@ -730,7 +765,6 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             }
           }
           const app = await applyCruiseOutput(tx, resolved.output, cruiseKey, nowMs, dueWatches, signal);
-          for (const row of phase1.expiredWatches) await consumeWatch(tx, row, 'cancelled');
           return { ...app, firedInCruise };
         });
         if (!application) continue;
@@ -742,8 +776,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         }
       }
       if (signal.aborted) return wait();
-      const recheckAtMs = Math.min(nowMs + BEAT_RECHECK_MS[beat], phase1.nextWatchAtMs ?? Infinity);
-      return spawnedChildren > 0 || advanced ? { status: 'advanced' as const, spawnedChildren } : wait(recheckAtMs);
+      return outcome();
     }, { signal });
   }
 
