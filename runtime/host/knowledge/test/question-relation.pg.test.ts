@@ -3,7 +3,7 @@ import { commandId, eraseOriginal, factId } from '@mangekyo/kernel/host-api';
 import { inspectStoredBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  mutateFactAccess, questionAssessmentContract, seedStudioBatch, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readVerificationContext, seedVerification } from '../../companion/test/fixtures/question-verification.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -156,20 +156,25 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   const { send } = studioTestCommands(db, [content], 'tail-grants', 'storage');
   await send('content.saveQuestion', 'question', { id: id(600), purpose: 'storage', asset: simpleQuestionAsset(id(600)) });
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    const seed = (n: number, type: string, value: unknown) =>
-      seedStudioFact(tx, tick, id(n), type, value, ['storage', 'teaching']);
-    for (let i = 1; i <= 513; i++) await seed(i, 'content.asset', {
-      kind: 'concept', title: id(i), blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: id(i) } }],
+    const purpose = ['storage', 'teaching'];
+    const concepts = Array.from({ length: 513 }, (_, i) => {
+      const title = id(i + 1);
+      const blocks = [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }];
+      return { id: title, data: { kind: 'concept', title, blocks } };
     });
-    await seed(601, 'content.asset', simpleQuestionAsset(id(601)));
-    for (let i = 0; i <= 1024; i++) {
+    await seedStudioBatch(tx, tick, 'content.asset', [
+      ...concepts, { id: id(601), data: simpleQuestionAsset(id(601)) },
+    ], purpose);
+    const edges = Array.from({ length: 1025 }, (_, i) => {
       const refs = i === 0 ? [600, 513, 2] : [601, 1 + (i % 512)];
       const sourceUses = refs.map(n => ({ id: id(n), rev: 1, accessEpoch: '0' }));
-      await seed(1000 + i, 'content.knowledgeEdge', {
+      const data = {
         scope: String(i), kind: 'targets_concept', sourceUses,
         from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
-      });
-    }
+      };
+      return { id: id(1000 + i), data };
+    });
+    await seedStudioBatch(tx, tick, 'content.knowledgeEdge', edges, purpose);
   }));
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.nodes;
   const nodes = await graph();
