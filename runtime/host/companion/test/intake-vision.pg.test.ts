@@ -677,6 +677,60 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     }
   });
 
+  it('MAN-672 S2 普通拍卷保留选项、题图原件锚点和本人手改，入库不公开作答', async () => {
+    const choices = [{ label: 'A', text: '左' }, { label: 'B', text: '右' }];
+    const corrections = [{ before: 'A', after: 'B' }];
+    const row = {
+      ...ocr.questions[0], kind: 'question', questionType: 'single_choice', choices,
+      stem: '选哪边', task: '选哪边', diagram: { caption: '旋转示意', bbox: [50, 20, 850, 600] },
+      studentAnswer: { status: 'present', text: 'private-original' },
+      corrections: [{ ...corrections[0], learnerCorrected: true }],
+    };
+    const sheet = await scanFixture('structured-photo', {
+      ...ocr, questions: [row, { ...row, diagram: { caption: '残缺' } }],
+    });
+    const [card, broken] = (await intake.questionCards(sheet.id)).questionCards!;
+    expect(card).toMatchObject({
+      options: choices, corrections, diagramDescription: row.diagram.caption,
+      diagramCropRef: { page: 1, bbox: row.diagram.bbox },
+    });
+    expect(broken?.bankIneligible).toBe(true);
+    const { draftId, stem } = card!;
+    const confirm = async (requestId: string, revision: number, draft = draftId) => intake.confirmDrafts(sheet.id, {
+      mode: 'bank', requestId, confirmedByLearner: true,
+      expectedMaterialRev: (await intake.metadata(sheet.id)).materialRev,
+      expectedIntakeRev: revision, items: [{ draftId: draft, stem, title: 'q', options: choices }],
+    });
+    await expect(confirm('bad-figure', sheet.revision, broken!.draftId)).rejects.toMatchObject({ status: 409 });
+    const saved = await confirm('first-figure', sheet.revision);
+    if (saved.kind !== 'bank') throw Error();
+    const read = () => studioHost(db).snapshot(tx =>
+      storageRead(tx).fact(saved.questionIds[0]!, { mode: 'following' }));
+    const first = await read();
+    expect(first.value).toMatchObject({
+      intakeStructure: { draftId, choices, corrections: ['extraction', 'drafts', 'questions', '0', 'corrections'] },
+      blocks: expect.arrayContaining([expect.objectContaining({ body: expect.objectContaining({
+        kind: 'image', alt: row.diagram.caption, source: expect.objectContaining({
+          anchor: { kind: 'path', path: ['extraction', 'drafts', 'questions', '0', 'diagramCropRef'] },
+        }),
+      }) })]),
+    });
+    const corrected = await intake.correct({
+      materialId: sheet.id, requestId: 'edit-figure', expectedRev: sheet.revision, draftId, text: 'private-edit',
+    });
+    expect(corrected.drafts!.questions[0]?.corrections).toEqual([
+      ...corrections, { before: 'private-original', after: 'private-edit', learnerCorrected: true },
+    ]);
+    await expect(confirm('old-figure', sheet.revision)).rejects.toMatchObject({ status: 409 });
+    await confirm('fresh-figure', corrected.revision);
+    const latest = await read();
+    expect(latest.ref.rev).toBeGreaterThan(first.ref.rev);
+    expect(JSON.stringify(latest.value)).not.toContain('private-');
+    expect(latest.value).toMatchObject({ basis: expect.arrayContaining([
+      expect.objectContaining({ id: intakeIdFor(factId(sheet.id)), rev: corrected.revision }),
+    ]) });
+  });
+
   it('拍卷选择与判分分离，只有同源且仍可核验的题卡携带概念', async () => {
     const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
     const workbook = openWorkbook(db, activity);

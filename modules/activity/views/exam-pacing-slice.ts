@@ -1,6 +1,6 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  factId, isExternalSourceTransientError, isFactUnavailable, listFactIds,
+  factId, isExternalSourceTransientError, isFactUnavailable, listLiveFactRows,
   type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId, type FactSnapshot,
   type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
@@ -77,21 +77,23 @@ export async function gatherExamPacingSlice(
   tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, readFormal: ExamPacingFormalReader, paperIdFilter?: string, limit = 16,
 ): Promise<GatheredExamPacingSlice> {
   const [candidates, clock] = await Promise.all([
-    listFactIds(tx, {
+    listLiveFactRows(tx, {
       types: [workbookAttemptType], purpose: 'storage',
+      // Exclude focused practice before LIMIT so it cannot displace a comparable full sitting.
+      jsonClauses: [{ field: 'focusIds', op: 'inOrMissing', values: [] }],
       ...(paperIdFilter !== undefined ? { jsonField: ['paperId', paperIdFilter] as const } : {}),
       order: 'created_desc', limit,
-    }),
+    }, true),
     readClockOrZero(tx),
   ]);
   const events: EvidenceEventV1[] = [];
   const checked: GatheredExamPacingSlice['checked'][number][] = [];
   let maxOccurredAt = new Date().toISOString();
-  for (const id of candidates) {
+  for (const { id } of candidates) {
     const attemptFact = await openFactOrNull(read, id, { mode: 'following' }, isUnavailableError);
     if (!attemptFact || attemptFact.type !== workbookAttemptType) continue;
     const attempt = tryOr(() => workbookAttempt(attemptFact.value));
-    if (!attempt || (paperIdFilter !== undefined && attempt.paperId !== paperIdFilter)) continue;
+    if (!attempt || attempt.focusIds || (paperIdFilter !== undefined && attempt.paperId !== paperIdFilter)) continue;
     const [paperId, paperRev] = [factId(attempt.paperId), (attempt.paperRev ?? 1) as Revision];
     const verified = await catchUnavailable(() => verifyAttemptPaper(read, attemptFact, paperId, paperRev), isSkipError);
     if (!verified) continue;
@@ -105,10 +107,10 @@ export async function gatherExamPacingSlice(
     const completeFormal = formal?.state === 'complete' && formal.releaseRef
       ? { state: formal.state, releaseRef: formal.releaseRef, score: formal.score ?? null, ...(formal.result ? { result: formal.result } : {}) }
       : undefined;
-    events.push(
-      workbookExamPacingEvent(attemptFact.ref, effectiveDurationMs === 0 ? attemptWithoutDuration : attempt, paperRef, completeFormal, appeals) as EvidenceEventV1,
-      ...workbookExamPacingItems(attemptFact.ref, attempt, paperRef, completeFormal, appeals),
-    );
+    const timed = effectiveDurationMs === 0 ? attemptWithoutDuration : attempt;
+    const event = workbookExamPacingEvent(attemptFact.ref, timed, paperRef, completeFormal, appeals);
+    if (!event) continue;
+    events.push(event, ...workbookExamPacingItems(attemptFact.ref, attempt, paperRef, completeFormal, appeals));
     if (attempt.submittedAt > maxOccurredAt) maxOccurredAt = attempt.submittedAt;
     checked.push({
       attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev, attemptEpoch: attemptFact.accessEpoch,

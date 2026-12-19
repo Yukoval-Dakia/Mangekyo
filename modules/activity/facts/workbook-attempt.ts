@@ -54,7 +54,12 @@ function workbookAttempt(input: unknown): WorkbookAttempt {
   );
   const questionAttachments = parseWorkbookQuestionAttachments(row.questionAttachments);
   const basis = parseWorkbookAttemptBasis(row.basis);
-  checkWorkbookQuestionAttachments(storedKeys, questionAttachments);
+  const pacing = workbookPacingFields(row);
+  checkWorkbookPacingItems(pap, pacing.pacing, pacing.focusIds);
+  const selected = pacing.focusIds ? new Set(pacing.focusIds) : storedKeys;
+  if (pacing.focusIds && pap.questions.some(q => !selected.has(q.id) && answers[q.id] !== null))
+    throw new Error('归档作答超出了重做范围。');
+  checkWorkbookQuestionAttachments(selected, questionAttachments);
   checkWorkbookAttachmentsBasis(questionAttachments, basis);
   if (!Array.isArray(row.feedback) || row.feedback.length !== pap.questions.length) throw new Error('归档反馈与题目不匹配。');
   const questionsById = new Map(pap.questions.map(q => [q.id, q]));
@@ -81,19 +86,18 @@ function workbookAttempt(input: unknown): WorkbookAttempt {
       explanation: optionalText(item.explanation, `第 ${index + 1} 题归档解析`, 4000),
     });
   });
-  const pacing = workbookPacingFields(row);
-  checkWorkbookPacingItems(pap, pacing.pacing);
   const process = row.process;
   const seen = new Set<string>();
   if (process !== undefined && (!Array.isArray(process) || !process.length || !process.every(event => {
-    if (event?.kind !== 'revision' || !questionsById.has(event.itemId) || seen.has(event.itemId)) return false;
+    if (event?.kind !== 'revision' || !selected.has(event.itemId) || seen.has(event.itemId)) return false;
     seen.add(event.itemId);
     return true;
   }))) throw new Error('作答过程与题位不匹配。');
   return {
     paperId, requestId, submittedAt, gradingVersion: row.gradingVersion, paper: pap, answers,
     ...(questionAttachments ? { questionAttachments } : {}), ...(basis ? { basis } : {}),
-    feedback: pap.questions.map(q => feedbackById.get(q.id)!), ...pacing, ...assessmentConsent(row.assessmentConsent),
+    feedback: pap.questions.map(q => feedbackById.get(q.id)!), ...pacing,
+    ...assessmentConsent(row.assessmentConsent, pacing.focusIds),
     ...assessmentDestination(row.assessmentDestination),
     ...(process ? { process: Array.from(seen, itemId => ({ kind: 'revision' as const, itemId })) } : {}),
   };

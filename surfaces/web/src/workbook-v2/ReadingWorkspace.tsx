@@ -79,6 +79,7 @@ export function readingGroupOf(
   questions: readonly FocusedQuestion[],
   currentId: string | undefined,
   criteria?: readonly WorkbookFormalCriterion[] | undefined,
+  paper = questions,
 ): ReadingGroup | null {
   if (!currentId) return null;
   const current = questions.find(q => q.id === currentId);
@@ -90,10 +91,10 @@ export function readingGroupOf(
   const seenPieces = new Set<string>();
   const seenBlocks = new Set<string>();
   let title: string | null = null;
-  for (const [order, question] of questions.entries()) {
+  for (const question of questions) {
     const qSource = materialSource(question);
     if (!qSource || qSource.id !== source.id || qSource.rev !== source.rev) continue;
-    members.push({ question, order });
+    members.push({ question, order: paper.indexOf(question) });
     for (const entry of question.sharedMaterials ?? []) {
       if (!entry || typeof entry !== 'object') continue;
       const record = entry as { blockId?: unknown; title?: unknown; pieces?: unknown; blocks?: unknown };

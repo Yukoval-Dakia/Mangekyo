@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { guidedFailure } from '@mangekyo/executor-agent-platform';
 import { bindLessonConcepts, pageConcepts } from '../knowledge/classroom-concepts.ts';
 import { readExampleContrasts } from '../knowledge/example-contrast.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
@@ -11,6 +12,7 @@ import * as ho from '@mangekyo/module-activity/views/classroom-handout';
 import * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as clsView from '@mangekyo/module-activity/views/classroom';
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
+import { recordWorkbookPresentationCommand } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
@@ -223,7 +225,8 @@ export function openClassrooms(
   const handleErrors = <T>(run: () => Promise<T>) => run().catch(error => {
     if (k.isFactUnavailable(error)) throw unavailable();
     if (error instanceof ho.ClassroomValidationError) throw new hc.RequestError(400, error.message);
-    if (error instanceof clsView.ClassroomConflict) throw conflict(error.message);
+    if (error instanceof clsView.ClassroomConflict)
+      throw Object.defineProperty(conflict(error.message), 'cause', { value: error });
     throw k.mapKernelError(error, { duplicate_command: () => conflict('这次课堂操作和上次不同，请刷新后重试。') });
   });
 
@@ -472,6 +475,21 @@ export function openClassrooms(
   };
   return {
     get: (id: k.FactId) => readView(id, true),
+    recordQuestionDisplay: (id: k.FactId, itemId: string, raw: Record<string, unknown>) =>
+      handleErrors(() => host.lockedTx(async tx => {
+        const { fact, state, carePause } = await readClassroom(tx, id, checkForTx(tx));
+        const block = state.handout?.blocks.find(b => b.id === itemId);
+        if (carePause || state.status !== 'active' || raw.rev !== fact.ref.rev ||
+            block?.kind !== 'question' || block.questionRef.source !== 'iqdb' || block.status === 'skipped') {
+          throw unavailable();
+        }
+        const data = { kind: 'classroom', owner: { id, rev: fact.ref.rev }, itemId };
+        const key = k.commandId(hc.stableId(recordWorkbookPresentationCommand, JSON.stringify(data)));
+        await host.boundHandler([activity], hooks, tx)({
+          purpose: hc.purpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data },
+        });
+        return { ok: true };
+      })),
     listActive: () => scanClassrooms({ jsonField: ['status', 'active'] }, (id, { fact, state, generation, carePause }) => {
       const step = clsView.activeClassroomStep(state);
       if (state.status !== 'active' || generation !== 'ready' || (!step && !state.handout) || carePause) return undefined;
@@ -777,6 +795,9 @@ export function openClassrooms(
 }
 
 export async function executeEditHandoutBlocksTool(db: k.Db, sessionId: string, args: Record<string, unknown>): Promise<string> {
+  const fail = (code: Parameters<typeof guidedFailure>[1]) =>
+    guidedFailure('edit_handout_blocks', code, 'operations').content;
+  if (Array.isArray(args.operations) && args.operations.length > 8) return fail('limit_exceeded');
   try {
     const classrooms = openClassrooms(db, await hc.studioModule('activity'), hc.createStudioCommandHooks());
     const updated = await classrooms.patchHandout(classroomId(sessionId), {
@@ -788,6 +809,14 @@ export async function executeEditHandoutBlocksTool(db: k.Db, sessionId: string, 
       changedBlockIds: updated.changedBlockIds, summary: typeof args.summary === 'string' ? args.summary : '已原地更新未呈现讲义块。',
     });
   } catch (error) {
-    return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : '讲义修订失败。' });
+    if (error instanceof hc.RequestError) {
+      if (error.cause instanceof clsView.ClassroomConflict) return fail(error.cause.reason);
+      const code = error.responseCode;
+      if (code === 'access_revoked' || code === 'not_found' || code === 'basis_stale' ||
+          code === 'limit_exceeded' || code === 'evidence_not_opened') return fail(code);
+      if (error.status === 400) return fail('invalid_args');
+      if (error.status === 409) return fail('version_conflict');
+    }
+    return fail('access_revoked');
   }
 }

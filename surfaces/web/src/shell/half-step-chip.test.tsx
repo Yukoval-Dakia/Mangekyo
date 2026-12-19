@@ -422,6 +422,7 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
 });
 
 function classroomFixture() {
+  mockSessionStream();
   const block: HandoutBlock = {
     id: 'b1', kind: 'question', title: '斜面受力', status: 'unpresented',
     questionRef: { id: 'q1', rev: 1, source: 'inline' },
@@ -434,27 +435,27 @@ function classroomFixture() {
     id: 'CLASSROOM', sessionId: 'session', topic: '力学', status: 'active', rev: 1, minutes: 10, activeStepId: null,
     steps: [], handout: { version: 2, rev: 1, blocks: [block, other] },
   };
-  return { block, other, room };
+  const chat = vi.fn().mockResolvedValue({ classroom: room, turnId: 't1' });
+  const api = vi.spyOn(transport, 'api').mockImplementation(async url => (
+    String(url).endsWith('/chat') ? chat() : { id: room.sessionId, status: 'ready', turns: [] }
+  ));
+  const pane = (focused: HandoutBlock = block, prefillPrompt?: string) =>
+    <ClassroomCopilotPane room={room}
+      focusedBlock={focused} prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()}
+      onHandoutUpdated={vi.fn()} />;
+  return { block, other, api, chat, pane };
 }
 
 it.each(['one_step_scaffold', 'lateral_angle'] as const)(
   'MAN-534 %s 引用预览显示目的与题目演算并渲染数学，发送仍用原始提示', async action => {
-    mockSessionStream();
-    const { room, block } = classroomFixture();
+    const { block, api, pane } = classroomFixture();
     const title = '斜面受力';
     const stem =
       '质量 $m_1=2\\,\\text{kg}$ 的木块沿倾角 $\\theta$ 的斜面下滑，求 $a=\\frac{F_1-F_2}{m_1+m_2}$。';
     const draft = '我先写 $F_1=m_1 g\\sin\\theta$，速度 $v_0=3\\,\\text{m/s}$。';
     const raw = buildDignityPivotPrompt(action, { title, prompt: stem, draft });
-    const api = vi.spyOn(transport, 'api').mockImplementation(async url => (
-      String(url).endsWith('/chat')
-        ? { classroom: room, turnId: 't1' }
-        : { id: room.sessionId, status: 'ready', turns: [] }
-    ));
-    const pane = (prefillPrompt?: string) => <ClassroomCopilotPane room={room} focusedBlock={block}
-      prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()} />;
     await using view = scoped(await mountComponent(pane()));
-    await view.rerender(pane(raw));
+    await view.rerender(pane(block, raw));
     const quote = view.container.querySelector('.classroom-copilot-quote blockquote')!;
     const internalHead = raw.split('\n')[0]!;
     expect(quote.textContent).not.toContain(internalHead);
@@ -484,20 +485,12 @@ it.each(['one_step_scaffold', 'lateral_angle'] as const)(
 );
 
 it('MAN-534 移除引用、换段与失败恢复保留原始载荷和草稿隔离', async () => {
-  mockSessionStream();
-  const { room, block, other } = classroomFixture();
+  const { block, other, api, chat, pane } = classroomFixture();
   const rawA = buildDignityPivotPrompt('one_step_scaffold', {
     title: block.title, prompt: '$a=\\frac{1}{2}$', draft: '我的草稿',
   });
   const rawB = buildDignityPivotPrompt('lateral_angle', { title: other.title, prompt: '受力 $F=ma$' });
-  const chat = vi.fn().mockRejectedValueOnce(new transport.ApiError(503))
-    .mockResolvedValue({ classroom: room, turnId: 't1' });
-  const api = vi.spyOn(transport, 'api').mockImplementation(async url => (
-    String(url).endsWith('/chat') ? chat() : { id: room.sessionId, status: 'ready', turns: [] }
-  ));
-  const pane = (focused: HandoutBlock | null, prefillPrompt?: string) => <ClassroomCopilotPane room={room}
-    focusedBlock={focused} prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()}
-    onHandoutUpdated={vi.fn()} />;
+  chat.mockRejectedValueOnce(new transport.ApiError(503));
   await using view = scoped(await mountComponent(pane(block)));
   await view.rerender(pane(block, rawA));
   const input = () => view.container.querySelector('textarea')!;
@@ -528,16 +521,12 @@ it('MAN-534 移除引用、换段与失败恢复保留原始载荷和草稿隔�
 });
 
 it('MAN-534 异常公式安全回退，依据失效清空引用但保留本人文字', async () => {
-  mockSessionStream();
-  const { room, block } = classroomFixture();
+  const { block, pane } = classroomFixture();
   const raw = buildDignityPivotPrompt('one_step_scaffold', {
     title: block.title, prompt: '坏公式 $\\frac{1}{$ 与 <img src="x" onerror="alert(1)">', draft: '先代 $x_1=2$',
   });
-  vi.spyOn(transport, 'api').mockResolvedValue({ id: room.sessionId, status: 'ready', turns: [] });
-  const pane = (prefillPrompt?: string) => <ClassroomCopilotPane room={room} focusedBlock={block}
-    prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()} />;
   await using view = scoped(await mountComponent(pane()));
-  await view.rerender(pane(raw));
+  await view.rerender(pane(block, raw));
   const quote = view.container.querySelector('.classroom-copilot-quote blockquote')!;
   expect(quote.textContent).toContain('坏公式');
   expect(quote.querySelector('.katex-error')).toBeTruthy();

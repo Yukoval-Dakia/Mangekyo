@@ -252,6 +252,8 @@ export async function readConceptAttemptEvidence(
   isUnavailable: (error: unknown) => boolean,
   window?: {
     readonly purpose: string; readonly limit?: number;
+    readonly checkStandalone?: boolean;
+    readonly appendedSubmissionIds?: readonly FactId[];
     readonly concepts?: ReadonlySet<FactId>; readonly held?: ReadonlySet<string>;
   },
 ): Promise<{
@@ -259,6 +261,7 @@ export async function readConceptAttemptEvidence(
   readonly incompleteConceptIds: ReadonlySet<string>;
   readonly unassistedRetries?: ReadonlySet<string>;
   readonly windowTruncated?: boolean;
+  readonly standalone?: boolean;
 }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
@@ -272,7 +275,13 @@ export async function readConceptAttemptEvidence(
   const scope = window && { purpose: window.purpose };
   const lookup = asReadTx(tx);
   let windowTruncated = false;
+  const appended = window?.appendedSubmissionIds;
   async function* pages() {
+    if (appended) {
+      windowTruncated = limit !== undefined && appended.length > limit;
+      yield* factIdBatches(limit !== undefined ? appended.slice(0, limit) : appended);
+      return;
+    }
     if (window && topics && limit === undefined) {
       if (!topics.size) return;
       yield* activeFactBatches(lookup, {
@@ -290,7 +299,10 @@ export async function readConceptAttemptEvidence(
   const unscoped = window ? undefined : await gradedCorrections(
     await listFactIds(lookup, { types: [workbookCorrectionType], order: 'created_desc' }), following,
   );
-  const readItem = openMountedWorkbookItems(tx, read, unavailable);
+  const hasCorrections = !!window?.checkStandalone && (await listFactIds(lookup, {
+    types: [workbookCorrectionType], order: 'created_desc', ...scope, limit: 1,
+  })).length > 0;
+  const readItem = openMountedWorkbookItems(tx, read, unavailable, !!appended);
   const attempts: ConceptEvidenceRow[] = [];
   const unassistedRetries = new Set<string>();
   const intakeHolds = attemptIntakeHolds(tx, window?.held);
@@ -412,7 +424,8 @@ export async function readConceptAttemptEvidence(
     for (const item of questions) {
       const { question, matched } = item;
       const { process, unassistedRetry } = await readItem(
-        submission.ref, paperFact.ref, question.id, birth.tick, paperBirth, window?.concepts ? question : undefined,
+        submission.ref, paperFact.ref, question.id, birth.tick, paperBirth,
+        window?.concepts || window?.appendedSubmissionIds ? question : undefined,
       );
       if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
       if (process.exposure.kind === 'unknown') continue;
@@ -450,6 +463,8 @@ export async function readConceptAttemptEvidence(
       }
     }
   };
+  // A complete prefix of local, automatically scored items has no external or later grading dependencies.
+  let standalone = !!window?.checkStandalone && !hasCorrections && !windowTruncated;
   for await (const ids of pages()) {
     await read.preloadFollowing?.(ids);
     const corrections: FactId[] = [];
@@ -462,12 +477,26 @@ export async function readConceptAttemptEvidence(
     const correctionsByItem = unscoped ?? await gradedCorrections(corrections, following);
     for (const id of ids) {
       const opened = await openAttempt(id);
-      if (!opened) continue;
+      if (!opened) {
+        standalone = false;
+        continue;
+      }
+      const offset = attempts.length;
       if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
       else await appendWorkbook(opened, correctionsByItem);
+      if (!standalone) continue;
+      const { paper } = opened.attempt;
+      const local = attempts.slice(offset);
+      standalone = opened.submission.type === workbookAttemptType && !paper.assessmentRelease &&
+        !paper.materialId && local.length > 0 &&
+        local.every(row => row.exposure === 'independent' && !row.assessment &&
+          row.basisRefs.length === 2 && row.basisRefs[1]?.id === row.conceptId) &&
+        paper.questions.every(q => (q.kind === 'exact' || q.kind === 'numeric') && !q.sourceQuestionRef &&
+          !q.intakeBasis && !q.sharedMaterials?.length && !!q.conceptIds?.length &&
+          q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
     }
   }
-  return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries };
+  return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries, ...(standalone && { standalone }) };
 }
 
 type PaperSlot = {

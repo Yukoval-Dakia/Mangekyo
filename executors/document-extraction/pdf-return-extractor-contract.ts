@@ -7,6 +7,7 @@ export type PaperRaster = {
   readonly height: number;
   readonly data: Uint8Array;
 };
+export type MarkedRaster = PaperRaster & { readonly redMask: Uint8Array };
 export type Anchor = {
   readonly issuanceId: string;
   readonly attemptId: string;
@@ -50,7 +51,7 @@ export type SlotPixels = {
 export type PdfReturnProtocol = {
   readonly decode: (text: string) => { readonly anchor: Anchor; readonly corner: number };
   readonly marks: PrintMarkers<Layout>;
-  readonly subtract: (input: { readonly clean: PaperRaster; readonly returned: PaperRaster;
+  readonly subtract: (input: { readonly clean: PaperRaster; readonly returned: MarkedRaster;
     readonly bbox: PixelBox; readonly slotKind: Slot['slotKind']; readonly photo: boolean }) => SlotPixels;
   readonly pixels: (slot: Slot, sheet: Sheet, raster: PaperRaster) => PixelBox;
 };

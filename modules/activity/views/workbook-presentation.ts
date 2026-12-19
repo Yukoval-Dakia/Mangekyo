@@ -1,4 +1,11 @@
-import { FactNotFoundError, factId, type FactId, type ReadContext } from '@mangekyo/kernel';
+import {
+  FactNotFoundError, factId, isFactMemoryHeld, isFactUnavailable, type FactId, type ReadContext,
+} from '@mangekyo/kernel';
+import {
+  AssetBasisError, assetType, checkQuestionTeachingSources, frozenBankQuestionBasis, questionAsset, questionPrompt,
+} from '@mangekyo/module-content/views/asset-contract';
+import { readQuestionState } from '@mangekyo/module-content/views/question-state';
+import { classroomFact, classroomType } from './classroom-values.ts';
 import { helpRef } from './help-exposure-values.ts';
 import { openSealedPractice } from './sealed-practice.ts';
 import { INT32_MAX, isInt32Revision, ITEM_ID_PATTERN } from './validation.ts';
@@ -10,6 +17,7 @@ import {
 } from './workbook-presentation-values.ts';
 
 export function isWorkbookAnswerDisplay(value: unknown) {
+  if (object(value).kind === 'bank_display') return false;
   const presentation = workbookPresentation(value);
   return presentation.kind === 'solution' && presentation.phase === 'displayed';
 }
@@ -61,4 +69,70 @@ export async function authorizeWorkbookPresentation(read: Pick<ReadContext, 'fac
       throw new WorkbookPresentationError('参考答案与实际反馈不匹配。');
     }
   }
+}
+
+type DisplayRead = Pick<ReadContext, 'fact'>;
+type DisplayOwner = ReturnType<typeof helpRef>;
+
+async function ifAvailable<T>(load: () => Promise<T>) {
+  try { return await load(); }
+  catch (error) {
+    if (!isFactUnavailable(error) && !(error instanceof AssetBasisError)) throw error;
+    return undefined;
+  }
+}
+
+export function displayQuestion(read: DisplayRead, id: FactId, frozen?: ReturnType<typeof frozenBankQuestionBasis>) {
+  return ifAvailable(async () => {
+    const guarded = {
+      async fact(target: FactId, options: Parameters<ReadContext['fact']>[1]) {
+        if (await isFactMemoryHeld(read, target)) throw new FactNotFoundError('题目依据已暂缓。');
+        return read.fact(target, { ...options, requirePurpose: 'teaching' });
+      },
+    };
+    const fact = await guarded.fact(id, { mode: 'following' });
+    if (fact.type !== assetType || object(fact.value).kind !== 'question') return;
+    const asset = questionAsset(fact.value);
+    const { state } = await readQuestionState(guarded, id);
+    if (state.restrictions.some(r => r.scope === 'all' || r.scope === 'practice')) return;
+    await checkQuestionTeachingSources(guarded, frozen ? { basis: frozen } : asset);
+    return { id, rev: fact.ref.rev, prompt: questionPrompt(asset) };
+  });
+}
+
+// 只持久化容器、版本、用途水位和题位。统计时从同版容器重开题目，不留另一份题目索引。
+export async function resolveBankDisplays(
+  read: DisplayRead, owner: DisplayOwner, items: readonly string[],
+  source: 'classroom' | 'question' | { epoch: string },
+) {
+  if (await isFactMemoryHeld(read, owner.id)) return [];
+  const fact = await ifAvailable(() => read.fact(owner.id, {
+    mode: 'pinned', rev: owner.rev, requirePurpose: 'teaching',
+  }));
+  if (!fact) return [];
+  if (typeof source === 'object') {
+    if (fact.accessEpoch !== source.epoch) return [];
+  } else {
+    if (fact.type !== (source === 'classroom' ? classroomType : workbookPaperType)) return [];
+    const current = await ifAvailable(() => read.fact(owner.id, { mode: 'following', requirePurpose: 'teaching' }));
+    if (current?.ref.rev !== owner.rev) return [];
+  }
+  const paper = fact.type === workbookPaperType ? workbookPaper(fact.value) : undefined;
+  const room = fact.type === classroomType ? classroomFact(fact.value) : undefined;
+  if (room && room.status !== 'active') return [];
+  const result = [];
+  for (const itemId of items) {
+    const item = paper?.questions.find(q => q.id === itemId);
+    const block = room?.handout?.blocks.find(b => b.id === itemId);
+    const quiz = block?.kind === 'question' && block.status !== 'skipped' && block.questionRef.source === 'iqdb'
+      ? block : undefined;
+    const ref = item?.sourceQuestionRef ?? quiz?.questionRef;
+    if (!ref) continue;
+    const frozen = item?.kind === 'bank' ? frozenBankQuestionBasis(item) : undefined;
+    const question = await displayQuestion(read, factId(ref.id), frozen);
+    if (!question || question.rev !== ref.rev) continue;
+    if (!frozen && question.prompt !== (quiz?.snapshot.prompt ?? item?.prompt)) continue;
+    result.push({ id: question.id, rev: question.rev, itemId, epoch: fact.accessEpoch });
+  }
+  return result;
 }

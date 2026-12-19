@@ -41,7 +41,7 @@ export type ClosureContext = {
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void;
 };
 
-const claimWindow = { purpose, limit: 32 };
+const claimLimit = 32;
 const privatePresets = new Set(['save_only', 'turn_only', 'ephemeral_24h']);
 
 function readClaim(fact: FactSnapshot) {
@@ -239,7 +239,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       if (state.reason === 'no-independent-evidence') targetConceptState = 'untested';
     }
     const ratings = await listLiveFactRows(tx, {
-      types: [evaluation.type], order: 'changed_desc', ...claimWindow,
+      types: [evaluation.type], order: 'changed_desc', purpose, limit: claimLimit,
     });
     const used = new Set<string>();
     for (const { id } of ratings) {

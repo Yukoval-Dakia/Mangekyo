@@ -13,22 +13,14 @@ const sample: ReviewEntry[] = [
     answer: '照片作答', answerKind: 'photo', expected: '重力与支持力', explanation: null,
     correction: { completed: true, verdict: 'correct', correctedAnswer: '隐私改答内容' },
   },
-  {
-    attemptId: 'att-2', paperId: 'p1', title: '代数卷', questionId: 'q-null', prompt: '输字面 null',
-    answer: 'null', expected: '42', explanation: null,
-  },
-  {
-    attemptId: 'att-3', paperId: 'p1', title: '代数卷', questionId: 'q-zero', prompt: '输数字零',
-    answer: '0', expected: '1', explanation: null,
-  },
-  {
-    attemptId: 'att-4', paperId: 'p1', title: '几何卷', questionId: 'q-mix', prompt: '图文题',
-    answer: '先作辅助线', expected: '证明全等', explanation: null,
-  },
-  {
-    attemptId: 'att-5', paperId: 'p1', title: '文本卷', questionId: 'q-lit', prompt: '字面照片作答',
-    answer: '照片作答', expected: '42', explanation: null,
-  },
+  ...([
+    ['att-2', '代数卷', 'q-null', '输字面 null', 'null', '42'],
+    ['att-3', '代数卷', 'q-zero', '输数字零', '0', '1'],
+    ['att-4', '几何卷', 'q-mix', '图文题', '先作辅助线', '证明全等'],
+    ['att-5', '文本卷', 'q-lit', '字面照片作答', '照片作答', '42'],
+  ] as const).map(([attemptId, title, questionId, prompt, answer, expected]) => ({
+    attemptId, paperId: 'p1', title, questionId, prompt, answer, expected, explanation: null,
+  })),
 ];
 
 it('MAN-556 错题卡与保存的复习单区分纯照片作答并保留字面原答', async () => {
@@ -47,13 +39,10 @@ it('MAN-556 错题卡与保存的复习单区分纯照片作答并保留字面�
   await flushMicrotasks();
   const cards = [...view.container.querySelectorAll('article.review-item')];
   expect(cards).toHaveLength(5);
-  expect(cards[0]!.textContent).toContain('原答　照片作答');
+  const answers = ['照片作答', 'null', '0', '先作辅助线', '照片作答'];
+  answers.forEach((answer, i) => expect(cards[i]!.textContent).toContain('原答　' + answer));
   expect(cards[0]!.textContent).not.toContain('null');
   expect(cards[0]!.textContent).not.toContain('未作答');
-  expect(cards[1]!.textContent).toContain('原答　null');
-  expect(cards[2]!.textContent).toContain('原答　0');
-  expect(cards[3]!.textContent).toContain('原答　先作辅助线');
-  expect(cards[4]!.textContent).toContain('原答　照片作答');
   const save = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('保存复习单'));
   expect(save).toBeDefined();
   await clickElement(save!);
