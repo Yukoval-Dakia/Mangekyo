@@ -1,7 +1,6 @@
-import { SlotReadError } from '@mangekyo/kernel';
-import { defineToolSpec, type ToolSpec } from '@mangekyo/executor-agent-platform';
+import { defineToolSpec, guidedFailure, type ToolSpec } from '@mangekyo/executor-agent-platform';
 import {
-  canonicalJsonString, commandId, factId, isFactUnavailable, readRecordedCommand,
+  canonicalJsonString, commandId, factId, readRecordedCommand,
   type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
@@ -11,7 +10,7 @@ import { offeringHead } from '@mangekyo/module-companion/views/surface-activity'
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { asRecord } from '@mangekyo/module-plan/views/validation';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import { stableId, studioHost, studioModule, toWitness, ulidExact } from '../core/identity.ts';
+import { RequestError, stableId, studioHost, studioModule, toWitness, ulidExact } from '../core/identity.ts';
 import { citationSigner } from '../core/settings.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { backgroundBlock } from './faculty-budget.ts';
@@ -28,14 +27,15 @@ const targetField = {
   type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$',
   description: '回顾用已见的概念 id，续读用教材 id。只有试卷或交卷时，先查找并打开关联概念。',
 };
-const denied = () => ({ content: JSON.stringify({ ok: false, code: 'unavailable', retryable: false }), isError: true });
+const denied = () => guidedFailure('inspect_surface', 'access_revoked', 'target');
+const invalid = (field: string) => guidedFailure('manage_offering', 'invalid_args', field);
 const success = (data: unknown) => ({ content: JSON.stringify({ ok: true, data }) });
 
 async function inspect(tx: ReadTransaction, scope: Scope, target: FactId) {
   await scope.authorize(tx);
   const now = Date.now();
-  if (!scope.known(target) || (scope.background && (await backgroundBlock(tx, now) ||
-      !(await currentResearchSettings(tx))?.enabled))) return;
+  if (scope.background && (await backgroundBlock(tx, now) || !(await currentResearchSettings(tx))?.enabled)) return;
+  if (!scope.known(target)) return guidedFailure('inspect_surface', 'evidence_not_opened', 'target');
   const purpose = scope.background ? researchPurpose : 'teaching';
   const facts = new Map<FactId, FactSnapshot>();
   const permitted = (fact: FactSnapshot) => {
@@ -75,12 +75,17 @@ async function inspect(tx: ReadTransaction, scope: Scope, target: FactId) {
 
 export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
   const host = studioHost(db, { actor: 'companion' });
-  const guarded = async (target: unknown, run: (id: FactId) => Promise<ReturnType<typeof success> | ReturnType<typeof denied>>) => {
-    if (typeof target !== 'string' || !ulidExact.test(target)) return denied();
+  const guarded = async (
+    target: unknown, run: (id: FactId) => Promise<{ content: string }>, signal?: AbortSignal,
+  ) => {
+    if (typeof target !== 'string' || !ulidExact.test(target))
+      return guidedFailure('inspect_surface', 'invalid_args', 'target');
     try { return await run(factId(target)); }
     catch (error) {
-      if (isFactUnavailable(error) || error instanceof SlotReadError) return denied();
-      throw error;
+      signal?.throwIfAborted();
+      if (error instanceof RequestError && error.responseCode === 'basis_stale')
+        return guidedFailure('inspect_surface', 'basis_stale', 'target');
+      return denied();
     }
   };
   return [
@@ -89,11 +94,12 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
       parameters: { type: 'object', additionalProperties: false, properties: { target: targetField }, required: ['target'] },
     } }, {
       label: '查看呈递资格', discoveryTopic, discoverable: true, access: 'read', journaled: false,
-      execute: args => guarded(args.target, async target => {
-        if (Object.keys(args).length !== 1) return denied();
+      guidedErrors: true,
+      execute: (args, ctx) => guarded(args.target, async target => {
+        if (Object.keys(args).length !== 1) return guidedFailure('inspect_surface', 'invalid_args', 'arguments');
         const result = await host.snapshot(tx => inspect(tx, scope, target));
-        return result ? success(result.view) : denied();
-      }),
+        return result && 'view' in result ? success(result.view) : result ?? denied();
+      }, ctx.signal),
     }),
     defineToolSpec({ type: 'function', function: {
       name: 'manage_offering', description: '凭 inspect_surface 结果安静登记或撤回。登记须选 anchor 与有效小时数。不会展示或执行操作。',
@@ -107,26 +113,38 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
       },
     } }, {
       label: '管理呈递', discoveryTopic, discoverable: true, access: 'serial', journaled: false,
+      guidedErrors: true,
       execute: (args, ctx) => guarded(args.target, async target => {
         const { op, intent, expectedRev, anchor, hours } = args;
         const keys = ['op', 'target', 'intent', 'expectedRev', 'basis'];
         if (op === 'upsert') keys.push('anchor', 'hours');
-        if ((op !== 'withdraw' && op !== 'upsert') || Object.keys(args).some(k => !keys.includes(k))) return denied();
+        if (op !== 'withdraw' && op !== 'upsert') return invalid('op');
+        if (Object.keys(args).some(k => !keys.includes(k))) return invalid('arguments');
+        if (intent !== 'review' && intent !== 'resume') return invalid('intent');
+        if (typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) || expectedRev < 0)
+          return invalid('expectedRev');
+        if (typeof args.basis !== 'string' || !args.basis) return invalid('basis');
         const command = commandId(stableId(manageOffering, scope.run, String(ctx.step)));
         return host.lockedCommand([await studioModule('companion')], createStudioCommandHooks(), async (tx, handle) => {
           ctx.signal?.throwIfAborted();
           const prepared = await inspect(tx, scope, target);
-          if (!prepared || prepared.view.intent !== intent || prepared.view.expectedRev !== expectedRev ||
-              prepared.view.basis !== args.basis || await readRecordedCommand(tx, command)) return denied();
+          if (!prepared) return denied();
+          if ('content' in prepared) return prepared;
+          if (prepared.view.expectedRev !== expectedRev || await readRecordedCommand(tx, command))
+            return guidedFailure('inspect_surface', 'version_conflict', 'expectedRev');
+          if (prepared.view.intent !== intent || prepared.view.basis !== args.basis)
+            return guidedFailure('inspect_surface', 'basis_stale', 'basis');
           const { id, goal, view, sources, now, watermark } = prepared;
           let input: Json;
           if (op === 'withdraw') {
-            if (!prepared.canWithdraw) return denied();
+            if (!prepared.canWithdraw) return guidedFailure('inspect_surface', 'not_found', 'target');
             input = { op, id, expectedRev };
           } else {
             const position = view.anchors.find(a => a === anchor);
-            if (view.blocked || !position || typeof hours !== 'number' || !Number.isInteger(hours) || hours < 1 || hours > 168)
-              return denied();
+            if (view.blocked || (!position && anchors.some(a => a === anchor))) return denied();
+            if (!position) return invalid('anchor');
+            if (typeof hours !== 'number' || !Number.isInteger(hours) || hours < 1 || hours > 168)
+              return invalid('hours');
             const primary: Offering['artifact']['primary'] = {
               kind: 'reminder', refs: [target], actions: [{ kind: 'source', ref: target }],
             };
@@ -142,7 +160,7 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
           });
           return receipt.state === 'done' ? success({ op, revision: receipt.wrote[0]?.rev }) : denied();
         });
-      }),
+      }, ctx.signal),
     }),
   ];
 }

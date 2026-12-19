@@ -12,12 +12,8 @@ import {
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
 import { readThresholdAnthology } from './threshold-anthology.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { materialType } from '@mangekyo/module-capture/views/intake-document';
-import { readWorkbookQuestionAttachments } from '@mangekyo/module-activity/views/workbook-attachments';
-import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
-import {
-  workbookAttempt, workbookAttemptType, WorkbookSourceMismatch, type WorkbookAttempt, type WorkbookQuestion,
-} from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { snapshotItemReader } from '../core/record-flow.ts';
 import {
   hypothesisStatus, managedUnderstanding, recallClaimEvidence, saveBeliefCommand, type memoryReceipt,
 } from '@mangekyo/module-companion/views/belief';
@@ -280,47 +276,14 @@ async function readOverviewForecasts(
   return forecasts;
 }
 
-// 只用本次已授权的快照，缺少固定版本时不以新版代读，也不逐题补查。
-function overviewItemReader({ snapshots, excluded }: OverviewOptions) {
-  const open = (id: string) => excluded.has(id) ? undefined : snapshots.get(id);
-  const read: Parameters<typeof readFrozenWorkbookBank>[0] = {
-    async fact(id, options) {
-      const fact = open(id);
-      if (!fact || (options.mode === 'pinned' && fact.ref.rev !== options.rev) ||
-          (options.requirePurpose && !purposeAllows(fact.purpose, options.requirePurpose))) {
-        throw new WorkbookSourceMismatch('当前快照无法核验题源。');
-      }
-      return fact;
-    },
-  };
-  return async (attempt: WorkbookAttempt, question: WorkbookQuestion) => {
-    const attachments = attempt.questionAttachments?.[question.id];
-    if (attachments?.length) {
-      const photos = await readWorkbookQuestionAttachments(async id => open(id) ?? null, attempt, question.id);
-      if (photos.length !== attachments.length) return false;
-    }
-    if (question.kind === 'bank' || question.sharedMaterials?.length) {
-      try {
-        await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
-      } catch (error) {
-        if (error instanceof WorkbookSourceMismatch) return false;
-        throw error;
-      }
-    }
-    return true;
-  };
-}
-
 async function* independentItems(options: OverviewOptions) {
   const { attemptEvidence, snapshots, excluded, suppressedItems } = options;
-  const readableItem = overviewItemReader(options);
+  const readableItem = snapshotItemReader(snapshots, excluded);
   for (const [id, rows] of Map.groupBy(attemptEvidence, row => row.submission.id)) {
     const fact = snapshots.get(id);
     if (!fact || excluded.has(id)) continue;
     const attempt = trySync(() => workbookAttempt(fact.value));
     if (!attempt || excluded.has(attempt.paperId)) continue;
-    const { materialId } = attempt.paper;
-    if (materialId && (excluded.has(materialId) || snapshots.get(materialId)?.type !== materialType)) continue;
     const questions = new Map(attempt.paper.questions.map(q => [q.id, q]));
     const readableByItem = new Map<string, boolean>();
     const ref = { id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
@@ -333,13 +296,9 @@ async function* independentItems(options: OverviewOptions) {
           row.exposure !== 'independent' || row.helpLevel !== 'independent' || excluded.has(conceptId)) continue;
       const q = questions.get(itemId);
       if (!q || suppressedItems.has(`${id}:${itemId}`) || q.conceptIds?.some(cid => excluded.has(cid))) continue;
-      if (q.sourceQuestionRef) {
-        const source = snapshots.get(q.sourceQuestionRef.id);
-        if (!source || excluded.has(source.ref.id) || source.ref.rev < row.questionRev ||
-            (q.kind === 'bank' && source.accessEpoch !== q.sourceAccessEpoch)) continue;
-      }
-      if (!readableByItem.has(itemId)) readableByItem.set(itemId, await readableItem(attempt, q));
-      if (!readableByItem.get(itemId)) continue;
+      const version = `${itemId}:${row.questionRev}`;
+      if (!readableByItem.has(version)) readableByItem.set(version, await readableItem(attempt, q, row.questionRev));
+      if (!readableByItem.get(version)) continue;
       const key = `${conceptId}:${itemId}`;
       if (seen.has(key)) continue;
       seen.add(key);

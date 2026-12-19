@@ -1,11 +1,12 @@
 import {
-  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readSlotDerivations, snapshotFactReaders,
-  revalidateManifest, type FactId, type FactSnapshot, type LiveFactRow, type ModelCompetitionOutputV1,
-  type ReadTransaction, type Tick,
+  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readSlotDerivations,
+  revalidateManifest, snapshotFactReaders, type FactId, type FactSnapshot, type LiveFactRow,
+  type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
+import { releaseItemOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
 import {
   workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType,
@@ -37,11 +38,13 @@ import {
   readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, staleFormalAssessmentFacts, workspaceAssessmentBasis,
   type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
-import { boundAssessmentPhotos, formalAssessmentSlotKey, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import {
+  boundAssessmentPhotos, competitionPhotosAllowed, formalAssessmentSlotKey, readWorkbookAssessment,
+} from '../core/workbook-assessment-read.ts';
 import { assertionSupport } from './assertion-evidence.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
-import { misconceptionRoots, readMisconceptionCheckpoint } from '../core/misconception-checkpoint.ts';
+import { misconceptionRoots, readGradeSlots, readMisconceptionCheckpoint } from '../core/misconception-checkpoint.ts';
 
 type SourceRef = ReturnType<typeof witness>;
 type Open = (id: string, pinned?: SourceRef) => Promise<FactSnapshot | undefined>;
@@ -145,11 +148,17 @@ async function attemptGrades(
   // Archived attempts can carry the original stage and help level that pre-submit history reads from stored feedback.
   const rawFeedback = new Map(arr(rec(fact.value).feedback).map(rec).map(row => [String(row.questionId), row]));
   const stages = new Map([...rawFeedback].map(([questionId, row]) => [questionId, canonicalErrorStage(row.errorStage)]));
+  const gradeIds = new Map<string, string>();
+  const judgments = new Map<string, 'correct' | 'partial' | 'incorrect'>();
   const wrong = feedback.flatMap(f => {
     const grade = assessed?.assessments.find(a => a.questionId === f.questionId);
     const appeal = appeals?.get(f.questionId);
     const projected = formalItemOutcome(paper, f.questionId, formal);
-    const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ?? f.result;
+    const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ??
+      (releaseItemOf(paper, f.questionId) ? undefined : f.result);
+    const gradeId = grade ? assessed?.gradeIds.get(f.questionId) : projected && formal?.derivationId;
+    if (gradeId) gradeIds.set(f.questionId, gradeId);
+    if (result === 'correct' || result === 'incorrect' || result === 'partial') judgments.set(f.questionId, result);
     if (result !== 'incorrect' && result !== 'partial') return [];
     const errorStage = grade ? canonicalErrorStage('errorStage' in grade && grade.errorStage)
       : projected ? projected.errorStage : f.errorStage ?? stages.get(f.questionId);
@@ -159,14 +168,17 @@ async function attemptGrades(
     return [{
       questionId: f.questionId, result, errorStage,
       ...(typeof helpLevel === 'string' ? { helpLevel } : {}),
-      gradeId: grade ? assessed?.gradeIds.get(f.questionId) : formal?.derivationId,
+      gradeId,
       cause: assessmentCause({ stage: errorStage, tag, reason: rawFeedback.get(f.questionId)?.mistakeReason }),
     }];
   });
-  return { wrong, sources, grades, ...(staleFormal ? { staleFormal } : {}), paper };
+  return {
+    wrong, judgments, gradeIds, sources, grades, paper, appeals: assessed?.appeals ?? appeals,
+    ...(staleFormal ? { staleFormal } : {}),
+  };
 }
 
-function gradedMistakeReader(
+export function gradedMistakeReader(
   tx: ReadTransaction, maySend: Recipient, trackGrade: boolean, use: Use = purpose, allowStaleFormalFacts = false,
 ) {
   async function prepare(fact: FactSnapshot) {
@@ -181,7 +193,11 @@ function gradedMistakeReader(
       const sources = [...common];
       if (!await open(itemId, (...args) => sources.push(args))) return;
       const result = await grades();
-      return { ...result, attempt, sources: [...sources, ...result.sources] };
+      const appeal = itemId && result.appeals?.get(itemId);
+      const extra = !itemId ? result.sources : result.sources.filter(([source]) =>
+        appeal && (source.ref.id === appeal.ref.id ||
+          appeal.basisRefs.some(r => r.id === source.ref.id && r.rev === source.ref.rev)));
+      return { ...result, attempt, sources: [...sources, ...extra] };
     };
   }
   // 只在本次读取、同一接收人内按已授权快照复用。不同题位的来源不能相互背书。
@@ -214,9 +230,12 @@ export function attemptGrantReader(tx: ReadTransaction) {
 async function observe(
   tx: ReadTransaction, fact: FactSnapshot, open: Open, maySend: Recipient, replaced: ReadonlySet<string>,
   readMistakes: ReturnType<typeof gradedMistakeReader>, grants: ReturnType<typeof attemptGrantReader>, use: Use, held: ReadonlySet<string>,
+  graded?: { itemId: string; conceptId: FactId },
 ): Promise<Observation | undefined> {
-  const row = trySync(() => contribution(fact.value));
-  if (!row || contributionId(row) !== fact.ref.id) return;
+  const row = graded
+    ? { ...graded, source: { ...fact.ref, accessEpoch: fact.accessEpoch }, origin: workbookAttemptType }
+    : trySync(() => contribution(fact.value));
+  if (!row || (!graded && contributionId(row) !== fact.ref.id)) return;
   const { source: ref, itemId, conceptId, origin } = row;
   if (replaced.has(ref.id)) return;
   const source = await open(ref.id);
@@ -307,13 +326,13 @@ async function observe(
     ...(staleFormal && staleFormal.derivationId === loss.gradeId ? staleFormal.facts : []),
   ];
   for (const w of gradeFacts) {
-    const opened = await open(w.id);
+    const opened = await open(w.id, w.mode === 'pinned' ? witness(w) : undefined);
     if (!opened || opened.ref.rev !== w.rev || opened.accessEpoch !== w.accessEpoch) return;
     sources.push(opened);
   }
   return {
     ...base, confirmed: true, ...loss.cause, evidence: [{
-      ...event(result.paper.assessmentRelease ? 'formal' : 'workbook', 'support'),
+      ...event(releaseItemOf(result.paper, itemId) ? 'formal' : 'workbook', 'support'),
       ...(loss.result ? { result: loss.result } : {}),
       ...(loss.errorStage ? { errorStage: loss.errorStage } : {}),
       ...(loss.helpLevel ? { helpLevel: loss.helpLevel } : {}),
@@ -330,6 +349,7 @@ function storedCompetitionOutput(value: unknown): ModelCompetitionOutputV1 | und
 
 async function competition(
   tx: ReadTransaction, slot: Awaited<ReturnType<typeof readSlotDerivations>>[number], open: Open, use: Use,
+  maySend: Recipient, held: ReadonlySet<string>,
 ): Promise<Competition | undefined> {
   const output = storedCompetitionOutput(slot.value);
   if (!output || output.state !== 'observed') return;
@@ -337,9 +357,11 @@ async function competition(
   if (!await manifestValidFor(tx, manifest, use, true)) return;
   const sources: FactSnapshot[] = [];
   for (const input of manifest.inputs) {
+    if (input.kind === 'slot' && await workspaceAssessmentBasis(tx, input, maySend, use)) continue;
     if (input.kind !== 'fact') return;
-    const source = await open(input.id);
+    const source = await open(input.id, input.mode === 'pinned' ? witness(input) : undefined);
     if (!source || source.ref.rev !== input.rev || source.accessEpoch !== input.accessEpoch) return;
+    if (!await competitionPhotosAllowed(tx, source, held)) return;
     sources.push(source);
   }
   if (!sources.length || !output.evidence_refs.length ||
@@ -497,6 +519,39 @@ export async function readMisconceptions(
       observations.push(item);
     } else if (!key && !held.has(row.id) && grantsPurpose(row.purpose, use)) unsupported.push({ id: row.id, rev: row.currentRev });
   }
+  // Pending items never create pointers. A later grade locates the submission, never authorizes it.
+  const slotsForGrades = checkpoint?.slotsForGrades ?? await readGradeSlots(tx);
+  const indexed = new Set(aliases.values());
+  const attempts = new Set(slotsForGrades.flatMap(slot => {
+    if (options.before !== undefined && BigInt(slot.changedTick) >= options.before) return [];
+    const scope = rec(slot.scopeKeys);
+    const id = str(scope.attemptId ?? rec(scope.submissionRef).id);
+    return id ? [id] : [];
+  }));
+  for (const id of attempts) {
+    const fact = await open(id);
+    if (fact?.type !== workbookAttemptType) continue;
+    const attempt = trySync(() => workbookAttempt(fact.value));
+    if (!attempt) continue;
+    for (const q of attempt.paper.questions) {
+      if (!releaseItemOf(attempt.paper, q.id) &&
+          !attempt.feedback.some(f => f.questionId === q.id && f.result === 'pending')) continue;
+      for (const conceptId of q.conceptIds ?? []) {
+        if (concepts?.length && !concepts.includes(conceptId)) continue;
+        if (indexed.has(JSON.stringify([id, q.id, conceptId]))) continue;
+        const item = await observe(tx, fact, open, maySend, replaced, readMistakes, grants, use, held,
+          { itemId: q.id, conceptId });
+        if (!item || (options.check && !(await Promise.all(item.sources.map(options.check))).every(Boolean))) continue;
+        const key = misconceptionPatternId(conceptId, item.pattern ?? 'unclassified');
+        const target = resolvePattern(key);
+        if (held.has(key) || (rawPatterns.has(key) && !target)) continue;
+        if (target && target.pattern.conceptId !== conceptId) continue;
+        item.patternId = target?.row.id ?? key;
+        if (target) item.pattern = target.pattern.patternKey;
+        observations.push(item);
+      }
+    }
+  }
   observations.reverse();
   const signals = new Map<string, Competition>();
   const slotKeys = [...new Set(observations.map(o => o.conceptId))];
@@ -508,7 +563,7 @@ export async function readMisconceptions(
   for (const key of slotKeys) {
     const slot = byConcept.get(key);
     if (!slot) continue;
-    const signal = await competition(tx, slot, open, use);
+    const signal = await competition(tx, slot, open, use, maySend, held);
     if (signal) signals.set(slot.slotKey, signal);
   }
   const isHeldGroup = (m: OpenedMisconception) =>

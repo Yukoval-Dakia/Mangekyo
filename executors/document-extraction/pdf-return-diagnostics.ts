@@ -1,4 +1,5 @@
 import type { PixelBox } from './paper-extraction.ts';
+import { hasRedStroke } from './paper-pixels.ts';
 import type { PaperRaster } from './pdf-return-extractor-contract.ts';
 import type { pdfDiagnosticRasters, PdfDiagnosticSlot } from './pdf-return-extractor-process.ts';
 
@@ -66,7 +67,7 @@ function* strokes({ width, height, data }: PaperRaster, box: PixelBox) {
 }
 
 export function pdfMarkOwner(page: ReturnType<typeof pdfDiagnosticRasters>, box: PixelBox): number | undefined {
-  const { width } = page.annotation;
+  const { width, data } = page.annotation;
   let owner: number | undefined;
   const regions = page.slots.flatMap(slot => [slot.bbox, ...slot.numberRegions].map(region => ({ region, slot })));
   for (const stroke of strokes(page.annotation, box)) {
@@ -84,10 +85,13 @@ export function pdfMarkOwner(page: ReturnType<typeof pdfDiagnosticRasters>, box:
       Math.max(left, region[0]), Math.max(top, region[1]),
       Math.min(right + 1, region[2]), Math.min(bottom + 1, region[3]),
     ];
-    // Enforce unique optical support even if printed label regions overlap at a corner.
+    // A box may cross a gutter. A mark cut exactly at the competing
+    // region's edge has no visible gap to disambiguate its owner.
     if (crop[0] >= crop[2] || crop[1] >= crop[3] || Math.max(crop[2] - crop[0], crop[3] - crop[1]) < 5) return;
     if (regions.some(({ slot: other, region: [l, t, r, b] }) =>
-      other !== slot && crop[0] < r && l < crop[2] && crop[1] < b && t < crop[3])) return;
+      other !== slot && box[0] < r && l < box[2] && box[1] < b && t < box[3] &&
+      crop[0] <= r && l <= crop[2] && crop[1] <= b && t <= crop[3])) return;
+    if (!hasRedStroke(page.annotation, crop, p => data[p * 4 + 1]! < 255)) return;
   }
   return owner;
 }

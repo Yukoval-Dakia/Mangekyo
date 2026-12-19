@@ -150,9 +150,9 @@ const understandingTransport =
 
 const carePause = openCarePause(db, companion);
 bindTtsCarePause(async () => (await carePause.read()).active);
-const { masterySnapshot } = openTransparency(db);
+const pythonHost = createPythonDeriverHost();
 const silentGardening = openSilentGardening(db, {
-  carePause, content, learner, companion, masterySnapshot, onMasterySignals,
+  carePause, content, learner, companion, python: pythonHost, onMasterySignals,
 });
 const fallbackBudgetUsd = resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD);
 const facultyBudget = openFacultyBudget(db, fallbackBudgetUsd);
@@ -164,7 +164,6 @@ const research = openResearch(
 const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: r => console.log(`[embeddings] synced ${r.indexed} facts for ${r.model} (${r.dim}d, remaining=${r.remaining})`),
 });
-const pythonHost = createPythonDeriverHost();
 const facultyEnabled = async (tx: Parameters<typeof currentResearchSettings>[0]) =>
   (await currentResearchSettings(tx))?.enabled === true && !(await carePause.paused(tx));
 
@@ -200,7 +199,10 @@ const assessmentHost = await loadHostModule<WorkbookAssessmentHost>(
 const codeSandbox = resolveCodeSandboxRunner()?.run;
 const workbookAssessment = openWorkbookAssessment(db, {
   ...createDefaultWorkbookAssessmentHost(), ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}), ...(assessmentHost ?? {}),
-  onCompleted: research.assessmentCompleted,
+  onCompleted: async (tx, tick, id) => {
+    await research.assessmentCompleted(tx, tick, id);
+    modelCompetitionSync.notifyFactsChanged([{ factType: workbookAssessmentSlot, kind: 'effective', ref: { id } }]);
+  },
 });
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
@@ -234,6 +236,9 @@ if (
 }
 
 const workbook = openWorkbook(db, activity, {
+  onRubricGraded: id => modelCompetitionSync.notifyFactsChanged([
+    { factType: workbookRubricAssessmentSlot, kind: 'effective', ref: { id } },
+  ]),
   capture, assessment: workbookAssessment, pythonHost, verificationConfigured: Boolean(iqdbHost),
   context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
   preSubmit: createStudioPreSubmitAuthority(),

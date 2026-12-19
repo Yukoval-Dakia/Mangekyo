@@ -3,10 +3,10 @@ import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
-  canonicalJsonString, createPropagationHooks, derivationId, factId, gatherSnapshot,
-  invalidateDerivationTree, listLiveFactRows, parseManifest, readAvailable, readFactRevHistory, readSlotDerivations,
-  readSlotStatus, revalidateManifest, snapshotFactReaders, storeSettledValue,
-  type Db, type DbTransaction, type DurableJobManager, type FactSnapshot, type LiveFactRow,
+  canonicalJsonString, createPropagationHooks, derivationId, factId, gatherSnapshot, invalidateDerivationTree,
+  listFactIds, listLiveFactRows, parseManifest, readAvailable, readFactRevHistory, readLearnerClock,
+  readSlotDerivations, readSlotStatus, revalidateManifest, snapshotFactReaders, storeSettledValue,
+  type Db, type DbTransaction, type DurableJobManager, type FactSnapshot, type LiveFactRow, type ManifestInput,
   type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
@@ -26,10 +26,13 @@ import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import {
   workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaper, workbookPaperType,
+  workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
-import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  knowledgeEdgeEvidenceType, knowledgeEdgeType, openOverviewEdge,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
@@ -39,7 +42,11 @@ import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-ass
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { contribution, misconceptionType, type OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
-import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
+import { formatErrorStageLabel } from '@mangekyo/module-learner/views/mastery';
+import {
+  attemptGrantReader, gradedMistakeReader, misconceptionWitnesses, readMisconceptions,
+} from '../knowledge/misconceptions.ts';
+import { boundAssessmentPhotos } from '../core/workbook-assessment-read.ts';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import {
@@ -53,18 +60,18 @@ import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/mo
 import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competition';
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
-import { syncMisconceptionStates } from '../core/misconception-state.ts';
+import { competitionInputsAvailable, syncMisconceptionStates } from '../core/misconception-state.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import {
-  competitionPassReader, competitionQuestionKey, expandChallengeTimes, unspoiledVariantNeighbors, workbookCompetitionLoad,
+  competitionPassReader, workbookCompetitionLoad,
 } from '../knowledge/competition-evidence.ts';
 import { openFactWith } from '../knowledge/claim-evidence.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import {
   livingMineTasks, scanStickyFactIds,
 } from './research-maintenance.ts';
-import { isRecord, listLiveFacts, parseLiveFacts, recheckFactBasis, trySync } from './research-shared.ts';
+import { isRecord, listLiveFacts, recheckFactBasis, trySync } from './research-shared.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 
 const normTopic = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '').slice(0, 80);
@@ -379,27 +386,40 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
   };
 }
 
+type CompetitionRef = ModelCompetitionAttemptRef & { basis: ManifestInput[] };
+const factInput = ({ ref, accessEpoch }: FactSnapshot, mode: 'following' | 'pinned' = 'following'): ManifestInput =>
+  ({ kind: 'fact', id: ref.id, rev: ref.rev, accessEpoch, mode });
+
 async function readCompetitionConceptEdges(tx: ReadTransaction) {
-  const edges = await listLiveFacts(tx, { types: [knowledgeEdgeType], jsonField: ['kind', 'targets_concept'], limit: 200 });
-  const conceptsByQuestion = new Map<string, string[]>();
-  const endpoint = (edge: unknown, side: 'from' | 'to') => String(recordAt(edge, side, 'sourceUse')?.id ?? '');
-  for (const { value } of edges) {
-    const questionId = endpoint(value, 'from');
-    const conceptId = endpoint(value, 'to');
-    if (questionId && conceptId) pushToMap(conceptsByQuestion, questionId, conceptId);
+  const edges = await listFactIds(tx, {
+    types: [knowledgeEdgeType], purpose: 'teaching', jsonField: ['kind', 'targets_concept'],
+  });
+  const held = await listMemoryHolds(tx);
+  const maySend = (f: FactSnapshot) => !held.has(f.ref.id) && !optionalRecord(f.value)?.turnOnly &&
+    !f.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
+  const concepts = new Map<string, string[]>();
+  const basis = new Map<string, ManifestInput[]>();
+  const ctx = { learner: tx.learner, purpose: 'teaching', read: snapshotFactReaders(tx)('teaching', maySend) };
+  await ctx.read.preloadFollowing(edges);
+  for (const id of edges) {
+    const edge = await openOverviewEdge(tx, ctx, id).catch(() => undefined);
+    if (!edge || edge.projected.kind !== 'targets_concept') continue;
+    const from = edge.projected.from.sourceUse.id, to = edge.projected.to.sourceUse.id;
+    pushToMap(concepts, from, to);
+    basis.set(from + to, [edge.fact, ...edge.basis].map(f => factInput(f)));
   }
-  return conceptsByQuestion;
+  return { concepts, basis, held, maySend };
 }
 
 async function gatherCompetitionPlan(
-  tx: ReadTransaction,
-  conceptsByQuestion: ReadonlyMap<string, readonly string[]>,
+  tx: ReadTransaction, edges: Awaited<ReturnType<typeof readCompetitionConceptEdges>>,
   onlyConcepts?: ReadonlySet<string>,
 ) {
-  const [attempts, crystals, helps] = await Promise.all([
-    parseLiveFacts(tx, { types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80 }, workbookAttempt),
-    readMisconceptions(tx, () => true, undefined, { includeResolved: true }),
-    listLiveFacts(tx, { types: [helpExposureType], limit: 200 }),
+  const { concepts: conceptsByQuestion, held, maySend } = edges;
+  const [attemptIds, crystals, helps] = await Promise.all([
+    listFactIds(tx, { types: [workbookAttemptType], purpose: storagePurpose }),
+    readMisconceptions(tx, maySend, onlyConcepts && [...onlyConcepts], { includeResolved: true }),
+    listLiveFacts(tx, { types: [helpExposureType], purpose: storagePurpose }),
   ]);
   const exposedKeys = new Set(helps.flatMap(({ value }) => {
     const mount = recordAt(value, 'mount');
@@ -407,66 +427,90 @@ async function gatherCompetitionPlan(
     const itemId = recordAt(mount, 'item')?.itemId;
     return typeof activityId === 'string' && activityId && typeof itemId === 'string' && itemId ? [`${activityId}:${itemId}`] : [];
   }));
-  const sources = crystals.items.flatMap(({ value: parsed }) => !onlyConcepts || onlyConcepts.has(parsed.conceptId)
-    ? parsed.sourceRefs.map(ref => ({ ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule }))
-    : []);
+  const sources = crystals.items.flatMap(({ value }) => value.sourceRefs.map(ref => ({
+    ...ref, conceptId: value.conceptId, signature: value.patternKey,
+    label: value.errorStage ? `常见${formatErrorStageLabel(value.errorStage)}误区` : value.rule,
+  })));
   const byAttempt = Map.groupBy(sources, ref => ref.id);
-  const challengesByConcept = new Map<string, Map<string, string>>();
-  const pass = competitionPassReader(tx);
-  const variantNeighbors = await unspoiledVariantNeighbors(tx, { purpose: storagePurpose });
-  for (const { id, rev, parsed } of attempts) {
-    for (const ref of byAttempt.get(id) ?? []) {
-      if (ref.rev !== rev || !parsed.feedback.some(f => f.questionId === ref.itemId && f.result === 'incorrect')) continue;
-      const item = parsed.paper.questions.find(q => q.id === ref.itemId);
-      const key = item && competitionQuestionKey(item);
-      if (key) {
-        let map = challengesByConcept.get(ref.conceptId);
-        if (!map) {
-          map = new Map<string, string>();
-          challengesByConcept.set(ref.conceptId, map);
-        }
-        if ((map.get(key) ?? parsed.submittedAt) >= parsed.submittedAt) map.set(key, parsed.submittedAt);
-      }
+  const independent = competitionPassReader(tx);
+  const read = snapshotFactReaders(tx)('teaching', maySend);
+  const grants = attemptGrantReader(tx);
+  const assess = gradedMistakeReader(tx, maySend, true, 'teaching', true);
+  const gatherTick = await readLearnerClock(tx);
+  const byConcept = new Map<string, CompetitionRef[]>();
+  async function* pages() {
+    for (let i = 0; i < attemptIds.length; i += 64) {
+      const ids = attemptIds.slice(i, i + 64);
+      yield* await listLiveFactRows(tx, { ids, types: [workbookAttemptType], purpose: storagePurpose });
     }
   }
-  const challenges = new Map(
-    [...challengesByConcept].map(([cid, seeds]) => [cid, expandChallengeTimes(seeds, variantNeighbors)]),
-  );
-  const byConcept = new Map<string, ModelCompetitionAttemptRef[]>();
-  for (const { id, rev, parsed } of attempts) {
+  for await (const { id, currentRev: rev, data } of pages()) {
+    const parsed = trySync(() => workbookAttempt(data));
+    if (!parsed) continue;
     const signatures = Map.groupBy((byAttempt.get(id) ?? []).filter(ref => ref.rev === rev), (ref): string => ref.conceptId);
     const linked = new Map(parsed.paper.questions.map(q => [
       q.id, new Set([...(q.conceptIds ?? []), ...(conceptsByQuestion.get(q.sourceQuestionRef?.id ?? '') ?? [])]),
     ]));
     const conceptIds = new Set([...signatures.keys(), ...[...linked.values()].flatMap(ids => [...ids])]);
-    if (!conceptIds.size) continue;
-    const independentByItem: Record<string, boolean> = {};
-    for (const { questionId } of parsed.feedback) independentByItem[questionId] = !exposedKeys.has(`${parsed.paperId}:${questionId}`);
+    if (!conceptIds.size || (onlyConcepts && ![...conceptIds].some(cid => onlyConcepts.has(cid)))) continue;
+    const fact = parsed.paperRev && await openFactWith(read, id);
+    const paper = fact && await openFactWith(read, factId(parsed.paperId));
+    const eligible = fact && paper && await grants(fact) && await grants(paper);
     for (const cid of conceptIds) {
       if (onlyConcepts && !onlyConcepts.has(cid)) continue;
-      const items = signatures.get(cid);
-      const signatureByItem = items && Object.fromEntries(
-        items.map(({ itemId, signature, label }) => [itemId, { signature, label }]),
-      );
-      const questions = parsed.paper.questions.filter(q => linked.get(q.id)?.has(cid) || signatureByItem?.[q.id]);
-      const zoneByItem: Record<string, 'bifurcation'> = {};
-      for (const item of questions) {
-        const key = competitionQuestionKey(item);
-        const challengedAt = key && challenges.get(cid)?.get(key);
-        if (!challengedAt || challengedAt >= parsed.submittedAt) continue;
-        if (await pass({ learner: tx.learner, id, rev: rev as Revision }, parsed, item.id)) {
-          independentByItem[item.id] = true;
-          zoneByItem[item.id] = 'bifurcation';
+      if (!byConcept.has(cid)) byConcept.set(cid, []);
+      if (held.has(cid) || held.has(id) || held.has(parsed.paperId)) continue;
+      const items = signatures.get(cid) ?? [];
+      const signatureByItem = Object.fromEntries(Map.groupBy(items, item => item.itemId));
+      const questions = parsed.paper.questions.filter(q => linked.get(q.id)?.has(cid) || signatureByItem[q.id]);
+      if (questions.every(q => exposedKeys.has(parsed.paperId + ':' + q.id))) continue;
+      const basis: ManifestInput[] = [];
+      const independentByItem: Record<string, boolean> = {};
+      const questionKeys: Record<string, string> = {};
+      const judgments: Record<string, 'partial' | 'incorrect' | 'correct'> = {};
+      const concept = eligible && await openFactWith(read, factId(cid));
+      for (const q of questions) {
+        const exposed = exposedKeys.has(parsed.paperId + ':' + q.id);
+        if (!concept || !fact || !paper || exposed || (q.kind === 'exact' && q.selfCheck)) continue;
+        if (!await boundAssessmentPhotos(tx, parsed, [q.id], held)) continue;
+        const result = await assess(fact, q.id);
+        const verdict = result?.judgments.get(q.id);
+        if (!result || !verdict || (verdict !== 'correct' && !signatureByItem[q.id])) continue;
+        if (!await independent(fact.ref, parsed, q.id, true)) continue;
+        basis.push(factInput(concept), factInput(paper));
+        const gradeId = result.gradeIds.get(q.id);
+        const grade = result.grades.find(g => g.slot.derivationId === gradeId);
+        if (grade) {
+          // A photo can authorize local grading without belonging to a teaching manifest.
+          const validity = await revalidateManifest(tx, {
+            version: 1, learner: tx.learner, gatherTick, purpose: 'teaching', inputs: [grade.slot],
+          });
+          if (validity.kind === 'valid' && validity.freshness === 'current') basis.push(grade.slot);
+          else basis.push(...grade.facts);
+        } else if (result.staleFormal && result.staleFormal.derivationId === gradeId) {
+          basis.push(...result.staleFormal.facts);
         }
+        for (const [source, mode] of result.sources) {
+          if (source.ref.id !== id && source.ref.id !== paper.ref.id) basis.push(factInput(source, mode));
+        }
+        const source = q.sourceQuestionRef?.id;
+        if (source) basis.push(...edges.basis.get(source + cid) ?? []);
+        questionKeys[q.id] = source ?? stableId('inline-item', q.prompt.trim());
+        judgments[q.id] = verdict;
+        independentByItem[q.id] = true;
       }
       const loadTierByItem = Object.fromEntries(questions.map(q => [
         q.id, workbookCompetitionLoad(parsed.paper, q.id, linked.get(q.id)?.size ?? 0, Boolean(parsed.pacing)),
       ]));
       pushToMap(byConcept, cid, {
-        id, rev: rev as Revision, independentByItem, loadTierByItem, zoneByItem, itemIds: questions.map(item => item.id),
-        ...(signatureByItem ? { signatureByItem } : {}),
+        id, rev: rev as Revision, independentByItem, loadTierByItem, questionKeys, judgments, basis, signatureByItem,
+        itemIds: questions.map(item => item.id),
       });
     }
+  }
+  for (const [cid, refs] of byConcept) {
+    const verified = refs.filter(ref => ref.basis.length);
+    if (verified.length) byConcept.set(cid, verified);
   }
   return byConcept;
 }
@@ -508,7 +552,7 @@ const modelCompetitionScopedTypes = new Set<string>([
 const modelCompetitionFullTypes = new Set<string>([
   knowledgeEdgeType, knowledgeEdgeEvidenceType, assetType, workspaceEntryType, 'content.knowledgeEntity',
   textbookPageType, captureSourceType, intakeFactType, materialType, workbookFormalAssessmentType, 'learner.evaluation',
-  posttestIssuanceType, posttestSubmissionType, retentionPaperType,
+  posttestIssuanceType, posttestSubmissionType, retentionPaperType, workbookRubricAssessmentType,
 ]);
 const isModelCompetitionChange = (change: ModelCompetitionChange) =>
   change.full === true || change.force === true || Boolean(change.conceptIds?.length) ||
@@ -725,7 +769,9 @@ async function isHealthyCurrentSlot(tx: ReadTransaction, prev: CompetitionSlotRo
 
 async function currentManifestValid(tx: ReadTransaction, manifest: ReturnType<typeof parseManifest>) {
   const valid = await revalidateManifest(tx, manifest);
-  return valid.kind === 'valid' && valid.freshness === 'current';
+  if (valid.kind !== 'valid' || valid.freshness !== 'current') return false;
+  return manifest.purpose === storagePurpose ||
+    await competitionInputsAvailable(tx, manifest.inputs, await listMemoryHolds(tx));
 }
 
 async function previousManifestValid(tx: ReadTransaction, prev: CompetitionSlotRow) {
@@ -836,7 +882,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
     try {
       const planned = await host.snapshot(async tx => {
         const edgesByQuestion = await readCompetitionConceptEdges(tx);
-        const resolved = await resolveModelCompetitionScope(tx, batch.changes, edgesByQuestion);
+        const resolved = await resolveModelCompetitionScope(tx, batch.changes, edgesByQuestion.concepts);
         const conceptIds = new Set([...resolved.conceptIds, ...batch.conceptIds]);
         const forceAll = resolved.forceAll || batch.forceAll;
         const scope: ModelCompetitionScope = {
@@ -852,7 +898,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
           });
           return { scope, plan, missing: active.filter(row => !plan.has(row.slotKey)).map(row => row.slotKey) };
         }
-        if (!scope.conceptIds.size) return { scope, plan: new Map<string, ModelCompetitionAttemptRef[]>(), missing: [] };
+        if (!scope.conceptIds.size) return { scope, plan: new Map<string, CompetitionRef[]>(), missing: [] };
         const plan = await gatherCompetitionPlan(tx, edgesByQuestion, scope.conceptIds);
         const active = await readSlotDerivations(tx, {
           slotTypes: [modelCompetitionType], slotKeys: [...scope.conceptIds],
@@ -881,10 +927,15 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       );
       for (const [conceptId, attemptRefs] of planned.plan) {
         if (stopped) break;
-        const { manifest, plan: gathered } = await gatherSnapshot(db, { learner: studioLearner, purpose: storagePurpose }, ctx =>
+        const { manifest: captured, plan: gathered } = await gatherSnapshot(db, {
+          learner: studioLearner, purpose: attemptRefs.some(ref => ref.basis.length) ? 'teaching' : storagePurpose,
+        }, ctx =>
           competition.gather(ctx, { conceptId, attemptRefs }),
         );
         if (gathered.kind !== 'input') continue;
+        const inputs = [...captured.inputs, ...attemptRefs.flatMap(ref => ref.basis)];
+        const unique = new Map(inputs.map(i => [canonicalJsonString(i), i]));
+        const manifest = parseManifest({ ...captured, inputs: [...unique.values()] });
         const outcome = await competition.derive(gathered.data as ModelCompetitionGatherData);
         if (outcome.kind !== 'value') continue;
         const accepted = modelCompetitionSlot.accept?.({ learner: studioLearner }, outcome, null);

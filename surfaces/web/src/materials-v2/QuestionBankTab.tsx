@@ -149,6 +149,7 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
         {!question.teachingAuthorized ? <Chip tone="neutral">仅保存</Chip>
           : masteryMeta ? <Chip tone={masteryMeta.chipTone}>{masteryMeta.label}</Chip>
             : <Chip tone={question.canPractice ? 'sage' : 'neutral'}>{question.statusLabel}</Chip>}
+        {question.exposureCount && <Chip tone="neutral">已呈现 {question.exposureCount} 次</Chip>}
         {compound && <Chip tone="info">复合大题 · {compound.partCount} 小问</Chip>}
       </div>
       <h3 className="mv2-item-title">{question.title}</h3>

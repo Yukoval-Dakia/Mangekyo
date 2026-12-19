@@ -24,7 +24,14 @@ def handle(request):
     version = DERIVERS.get(deriver) if isinstance(deriver, str) else None
     extra_keys = request.keys() - {"id", "deriver", "input"}
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
-    if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
+    replay = request.get("replay")
+    if "replay" in extra_keys and (
+        version not in ("cognition@6", "cognition@6.1") or not isinstance(replay, dict)
+        or replay.keys() != {"base", "publish"} or not isinstance(replay["base"], str)
+        or type(replay["publish"]) is not bool
+    ):
+        return {"id": request_id, "error": "invalid request"}
+    if version is None or "input" not in request or extra_keys - {"priorBundle", "replay"}:
         return {"id": request_id, "error": "invalid request"}
     if prior_bundle_mode is not None and (prior_bundle_mode not in ("shipped", "builtin") or version not in ("cognition@6", "cognition@6.1")):
         return {"id": request_id, "error": "invalid request"}
@@ -53,13 +60,15 @@ def handle(request):
             return {"id": request_id, "error": "invalid CanonicalEvidenceSlice@v1"}
         if version in ("cognition@6", "cognition@6.1"):
             import cognition_v6
-            if prior_bundle_mode == "builtin":
-                result = cognition_v6.derive(evidence, prior_bundle_path=None, method_version=version)
-            else:
-                result = cognition_v6.derive(evidence, method_version=version)
+            options = {"prior_bundle_path": None} if prior_bundle_mode == "builtin" else {}
+            result = cognition_v6.derive(evidence, method_version=version, replay=replay, **options)
             if not is_cognition_result(result) or result["method_version"] != version:
                 return {"id": request_id, "error": "invalid cognition output"}
-            return {"id": request_id, "value": {"kind": "value", "value": result}}
+            response = {"id": request_id, "value": {"kind": "value", "value": result}}
+            if replay is not None:
+                del replay["base"]
+                response["replay"] = replay
+            return response
         return {"id": request_id, "error": "unsupported deriver"}
     except Exception as exc:
         return {"id": request_id, "error": type(exc).__name__, "detail": _safe_error_detail(exc)}

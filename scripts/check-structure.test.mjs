@@ -12,6 +12,214 @@ const baseline = 'scripts/ratchet-baselines.json';
 const web = 'surfaces/web/src/widget.tsx';
 const host = 'runtime/host/core/adapter.ts';
 const view = 'modules/demo/views/read.ts';
+const ddl = 'kagamiSingleSchemaOwnership';
+const cache = 'noAdHocDataCaches';
+const scan = 'noBypassKagamiFullScan';
+
+describe('Kagami platform ownership', () => {
+  it.each([
+    ['kagamiSingleSchemaOwnership', view, "db.exec('CREATE TABLE side_data(id text)');"],
+    ['kagamiSingleSchemaOwnership', 'kernel/src/another.ts', 'sql`create temporary table tmp(i int)`;'],
+    ['kagamiSingleSchemaOwnership', 'kernel/src/work/work-queries.ts', "tx.query('CREATE UNLOGGED TABLE x(i int)');"],
+    ['kagamiSingleSchemaOwnership', 'ops/new.sql', 'CREATE MATERIALIZED\nVIEW copy AS SELECT 1;'],
+    ['kagamiSingleSchemaOwnership', 'scripts/other.mjs', "db.exec('CREATE ' + 'TEMP TABLE x(i int)');"],
+    [ddl, 'kernel/src/projections/p3.ts', "tx.query('CREATE TABLE x(i int)');"],
+    [ddl, view, "db.exec('CREATE ' + 'TEMP ' + 'TABLE x(i int)');"],
+    [ddl, host, "let sql = 'CRE';\nsql += 'ATE ';\nsql += 'TABLE t(id int)';\ntx.query(sql);"],
+    [ddl, host, "let sql;\nsql = 'CREATE ';\nsql += 'TEMP TABLE x(i int)';"],
+    [ddl, host, "let sql = 'CREATE ';\nsql += 'TABLE ';\nsql += 't(i int)';\ndb.exec(sql);"],
+    [ddl, host, "db.exec('CR'.concat('E', 'ATE ').concat('TABLE x(i int)'));"],
+    [ddl, host, "tx.query(['CRE', 'ATE TABLE t(i int)'].join(''));"],
+    [ddl, host, "const parts = ['CREATE', 'TEMP', 'TABLE t(i int)'] as const;\ndb.exec(parts.join(' '));"],
+    ...["[a, b] = ['CREATE', 'TABLE']", "{ a, b } = { a: 'CREATE', b: 'TABLE' }",
+      "{ v: [a, b] } = { v: ['CREATE', 'TABLE'] } as const"]
+      .map(binding => [ddl, host, `const ${binding};\ndb.exec(a + ' ' + b + ' x');`]),
+    ...["[...['CREATE'], 'TABLE', 'x']", "['CREATE', 'TABLE', 'x'].concat([])", "Array.of('CREATE', 'TABLE', 'x')",
+      "['CREATE'].concat(['TABLE'], 'x')"].map(parts => [ddl, host, `db.exec(${parts}.join(' '));`]),
+    [ddl, host, "const i = 0;\nconst parts = ['CREATE '];\ndb.exec(parts[i] + 'TABLE t(i int)');"],
+    [ddl, host, "const parts = ['CREATE ', ...rest];\ndb.exec(parts[0] + 'TABLE t(i int)');"],
+    [ddl, host, "const parts = { start: 'CRE', end: ['ATE', ' TABLE t(i int)'] };\n" +
+      "db.exec(parts.start + parts.end[0] + parts['end'][1]);"],
+    [ddl, host, "tx.query('SELECT * INTO TEMP TABLE tmp FROM src');"],
+    [ddl, 'ops/new.sql', 'select a, b\ninto /*local*/ temporary t from src;'],
+    [ddl, 'ops/new.sql', 'select 1 into table t;'],
+    [ddl, 'ops/new.sql', 'SELECT 1 INTO t;'],
+    [ddl, 'ops/new.sql', 'SELECT (SELECT count(*) FROM src) INTO TEMP TABLE "data";'],
+    [ddl, 'scripts/other.mjs', "const p = 'ATE TABLE x(i int)';\ndb.exec(`CRE${p}`);"],
+    [ddl, host, "const p = 'CR' + ('E' + 'ATE');\nconst q = `${p} GLOBAL TEMP`;\ndb.exec(q + ' TABLE t(i int)');"],
+    [ddl, 'ops/new.sql', "SELECT '--'; CREATE LOCAL TEMPORARY TABLE t(i int);"],
+    [ddl, 'ops/new.sql', 'SELECT "/*"; CREATE /* a */ FOREIGN TABLE t(i int) SERVER s; /* b */'],
+    [ddl, 'ops/new.sql', 'SELECT $q$--$q$; CREATE UNLOGGED TABLE t(i int);'],
+    [ddl, 'ops/new.sql', 'SELECT $$--$$; CREATE MATERIALIZED VIEW v AS SELECT 1;'],
+    [ddl, 'ops/new.sql', String.raw`SELECT E'\'--'; CREATE /* a /* b */ c */ TABLE t(i int);`],
+    ['noAdHocDataCaches', 'executors/demo/index.ts', 'const cache = new Map<string, number>();'],
+    ['noAdHocDataCaches', host, 'const state = (() => new Set())();'],
+    ['noAdHocDataCaches', host, 'class Store { static index = new Map(); }'],
+    ['noAdHocDataCaches', host, 'const index = new Set([1]);\nconst alias = index;\nalias.clear();'],
+    ['noAdHocDataCaches', host, 'const index = new Set([1]);\nindex.add(2);'],
+    ['noAdHocDataCaches', host, "import { writeFileSync as save } from 'node:fs';\nsave('a', s);"],
+    ['noAdHocDataCaches', host, "import * as io from 'node:fs';\nio.promises.open(p, 'w');"],
+    ['noAdHocDataCaches', host, "const { appendFile } = require('fs/promises');\nappendFile(p, s);"],
+    ['noAdHocDataCaches', 'runtime/host/core/tts-cache.ts', 'const another = new Set();'],
+    ['noAdHocDataCaches', host, "const io = await import('node:fs/promises');\nio.writeFile('f', data);"],
+    [cache, host, 'function create() { return new Map(); }\nconst data = create();\ndata.set(k, v);'],
+    [cache, host, 'const create = () => new Set();\nconst data = create();\ndata.add(k);'],
+    [cache, host, 'const data = create();\nfunction create() { return new WeakSet(); }\ndata.add(k);'],
+    [cache, host, 'const create = () => new WeakMap();\nconst data = create();\ndata.set(k, v);'],
+    [cache, 'runtime/host/core/stream-kit.ts', 'const another = new WeakMap();\nanother.set(k, v);'],
+    [cache, 'executors/demo/index.ts', 'const data = new WeakSet();\ndata.add(k);'],
+    [cache, host, 'const data = {};\nfunction put(k, v) { data[k] = v; }'],
+    [cache, host, 'const data = Object.create(null);\ndata[k] ??= value;'],
+    [cache, host, 'const data = [];\nconst alias = data;\nalias.push(value);'],
+    [cache, host, 'const data = (() => [])();\ndata.push(value);'],
+    [cache, host, 'const c: any = {};\nexport function f(v) { c.last = v; }'],
+    [cache, host, 'const c: any = { items: [] };\nc.items.push(v);'],
+    [cache, host, 'const c: any = {};\nc.byId[k] = v;'],
+    [cache, host, 'const c = { items: [] };\nconst alias = c.items;\nalias.push(v);'],
+    [cache, host, 'const c = {};\nObject.assign(c, v);'],
+    [cache, host, 'const c = {};\nObject.defineProperty(c, k, { value: v });'],
+    [cache, host, 'const c = {};\ndelete c[k];'],
+    [cache, host, 'const c = { n: 0 };\nc.n++;'],
+    [cache, host, 'const c = { n: 0 };\nc.n--;'],
+    [cache, host, 'const c = { n: 0 };\n++c.n;'],
+    [cache, host, 'let c = {};\nc = { ...c, [k]: v };'],
+    [cache, host, 'const c = { data: {} };\nlet obj = c;\nobj = { data: obj.data };\nread(obj.data);'],
+    [cache, host, 'let c = null as Map<any, any> | null;\nc = new Map();'],
+    [cache, host, 'let c: Map<string, number> | undefined;\nexport function get() { c ??= new Map(); }'],
+    [cache, host, 'const make = () => new Set();\nlet c;\nfunction get() { c ||= make(); }'],
+    ...['if (!c) c = new Map()', 'c = c ?? new Map()', 'c = c || (new WeakMap() as any)', 'c = Array.of(1)',
+      'c ||= {}', 'c = ok ? [] : c', 'c ??= (() => new WeakSet())()']
+      .map(stmt => [cache, host, `let c;\nexport function get() { ${stmt}; }`]),
+    ...['[o.a] = x', '({ a: o.a } = x)', 'for (o.k of x);', 'for (o.k in x);', 'Reflect.set(o, x, 1)',
+      'Reflect.defineProperty(o, x, {})', 'Reflect.deleteProperty(o, x)', 'Object.setPrototypeOf(o, x)',
+      'Array.prototype.push.call(o, x)', 'Array.prototype.splice.apply(o, x)']
+      .map(stmt => [cache, host, `const o = {};\n${stmt}`]),
+    [cache, host, 'export const registry = {};'],
+    [cache, host, 'export const registry = { items: [], byId: {} };'],
+    [cache, 'executors/demo/index.ts', 'export const items: string[] = [];'],
+    [cache, host, 'const registry = {};\nexport { registry as shared };'],
+    [cache, host, 'export const codes = [1, 2];\ncodes.push(n);'],
+    [cache, 'runtime/host/core/settings.ts', 'let activeSigner = {};\nactiveSigner = { key };'],
+    [cache, 'runtime/host/core/settings.ts', 'function createCitationSigner() { return {}; }\n' +
+      'let activeSigner = createCitationSigner();\nactiveSigner.data = value;'],
+    [cache, host, "import fs from 'node:fs';\nfs[key](p, s);"],
+    [cache, host, "import * as io from 'node:fs/promises';\nio[key](p, s);"],
+    [cache, host, "import { writeFileSync } from 'fs';\nconst [save] = [writeFileSync];\nsave(p, s);"],
+    [cache, host, "import fs from 'fs';\nlet save;\nsave = fs.writeFileSync;\nsave(p, s);"],
+    [cache, host, "import fs from 'fs';\nlet save;\n[save] = [fs.writeFileSync];\nsave(p, s);"],
+    ['noBypassKagamiFullScan', host, 'loadRecordFlowSnapshot(tx);'],
+    ['noBypassKagamiFullScan', host, 'listLiveFactRows(tx, { [limit]: n });'],
+    ['noBypassKagamiFullScan', host, 'hc.loadAuthorizedRecordFlowSnapshot(tx, opts);'],
+    ['noBypassKagamiFullScan', host, 'k.listLiveFactRows(tx, { types, ...(maybe && { ids }) });'],
+    ['noBypassKagamiFullScan', host, "import { listLiveFactRows as scan } from 'k';\nscan(tx, { limit: undefined });"],
+    [scan, host, 'listLiveFactRows.call(null, tx, {});'],
+    [scan, host, 'k.listLiveFactRows.apply(null, [tx, {}]);'],
+    [scan, host, 'const read = listLiveFactRows.bind(k);\nread(tx, {});'],
+    [scan, host, 'const obj = { scan: listLiveFactRows };\nobj.scan(tx, {});'],
+    [scan, host, 'const loadAuthorizedRecordFlowSnapshot = tx => read(tx);\nloadAuthorizedRecordFlowSnapshot(tx);'],
+    [scan, host, 'listLiveFactRows(tx, { ids, ...opts });'],
+    [scan, host, 'listLiveFactRows(tx, { limit: 1, ...opts });'],
+    [scan, host, 'listLiveFactRows(tx, { ids, ids: undefined });'],
+    [scan, host, 'const ids = undefined;\nlistLiveFactRows(tx, { ids });'],
+    [scan, host, 'const none = void 0;\nconst limit = none;\nlistLiveFactRows(tx, { limit });'],
+    [scan, host, '[1].map(listLiveFactRows);'],
+    [scan, host, '(0, listLiveFactRows)(tx);'],
+    [scan, host, 'Reflect.apply(listLiveFactRows, null, [tx, {}]);'],
+    [scan, host, "export { listLiveFactRows as read } from 'kernel';"],
+    [scan, host, "import { listLiveFactRows as read } from 'kernel';\nexport { read };"],
+    [scan, host, "export { loadAuthorizedRecordFlowSnapshot } from './record-flow';"],
+    [scan, host, 'function pass() { return api.loadRecordFlowSnapshot; }'],
+    [scan, host, 'const read = listLiveFactRows;'],
+    [scan, host, 'const read = listLiveFactRows;\n[1].map(read);'],
+    [scan, host, "const read = listLiveFactRows;\nexport { read as query };"],
+    [scan, host, "import { listLiveFactRows as read } from 'k';\nrun(read);"],
+    [scan, host, 'const limit = Infinity;\nlistLiveFactRows(tx, { limit });'],
+    ...['Infinity', '-Infinity', 'NaN', 'Number.POSITIVE_INFINITY', '0', '-1', '1 / 0', '1e999', '"12"']
+      .map(value => [scan, host, 'listLiveFactRows(tx, { limit: ' + value + ' });']),
+  ])('blocks %s at %s for %s', async (key, file, source) => {
+    const report = await check({ [file]: source });
+    expect(report.stats.semanticRatchets[key]).toBe(1);
+    expect(report.violations.some(v => v.includes('[' + key + ']') && v.includes(file))).toBe(true);
+    expect(report.ok).toBe(false);
+  });
+
+  it('distinguishes schema owners, metadata, per-instance state and bounded reads from bypasses', async () => {
+    const report = await check({
+      'kernel/src/projections/schema.ts': "const ddl = 'CREATE TABLE object_head(id text)';",
+      'kernel/src/db/notifications.ts': 'const buses = new WeakMap();\nbuses.set(db, bus);',
+      'ops/comments.sql': '-- CREATE FOREIGN TABLE x\nSELECT 1 /* CREATE TABLE t */;',
+      'ops/metadata.sql': 'WITH x AS (SELECT 1), y AS (INSERT INTO logs SELECT * FROM x) SELECT 1;',
+      'runtime/host/core/stream-kit.ts': 'const subscriptions = new WeakMap();\nsubscriptions.set(db, s);',
+      'runtime/host/core/test/setup.ts': "writeFileSync(x, 'CREATE TABLE test(i int)');",
+      'runtime/host/core/session-effects.ts': 'const activeTurnControllers = new Map();',
+      [host]: [
+        "import { readFile } from 'node:fs/promises';",
+        "import * as io from 'node:fs';",
+        "const reader = 'read' + 'FileSync';",
+        'io[reader](path);',
+        'const kinds = new Set(["ok"]);',
+        'const codes = new Map([["ok", 1]] as const);',
+        'export const labels = { ok: "OK" };',
+        'export const states = ["ok", "error"];',
+        'export const defaults = {} as const;',
+        'export const table = { rows: [] as const };',
+        'export const empty = ([] as const) satisfies readonly unknown[];',
+        'export const frozen = Object.freeze({});',
+        'export const state = { value: 0 } as const;',
+        'function put(state) { state.value++; Object.assign(state, { n: 1 }); }',
+        'let prefix = "CREATE ";',
+        'prefix = "DROP ";',
+        'prefix += "TABLE obsolete";',
+        'const phrase = ["SELECT 1;", "INSERT INTO t VALUES (1)"].join(" ");',
+        'const text = "SELECT 1; INSERT INTO t VALUES (1)";',
+        'const select = "SELECT 1 FROM t";',
+        'let c; function localCache(c) { c ??= new Map(); Reflect.set(c, k, v); }',
+        'const parts = [...parts]; parts.join(" ");',
+        'function list(Array) { return Array.of("CREATE", "TABLE").join(" "); }',
+        'const words = "SELECT \'INTO TEMP TABLE\' FROM t";',
+        'const loop = { text: loop.text + "suffix" };',
+        'const increment = +state.value;',
+        'export type { listLiveFactRows } from "k";',
+        'type Read = typeof loadRecordFlowSnapshot;',
+        'const limit = 32;',
+        'listLiveFactRows(tx, { limit });',
+        'const bounded = listLiveFactRows;\nbounded(tx, { limit: 2 });',
+        'listLiveFactRows(tx, { ids, limit: Infinity });',
+        'class Session { data = new Map(); }',
+        'const local = () => new Set();',
+        'function loadRecordFlowSnapshot() {}',
+        '// CREATE TABLE t(i int)',
+        'readFile(p);',
+        'function localOnly(fs) { fs.open(); }',
+        'const data = [];',
+        'function record(data) { data.push(1); }',
+        'function run() { const data = local(); data.add(1); }',
+        'const suffix = "ATE TABLE t(i int)";',
+        'function quoted() { const suffix = "DIT"; return `CRE${suffix}`; }',
+        'listLiveFactRows(tx, { ids });',
+        'k.listLiveFactRows(tx, { limit: 1 });',
+        'listLiveFactRows.call(null, tx, { ...opts, limit: 2 });',
+        'listLiveFactRows.apply(null, [tx, { ids, ...(type && { types: [type] }) }]);',
+      ].join('\n'),
+    });
+    expect(report.violations).toEqual([]);
+  });
+
+  it('enforces the full-scan ceiling at exactly one call above the baseline', async () => {
+    const config = { [baseline]: JSON.stringify({ semanticRatchets: { noBypassKagamiFullScan: 1 } }) };
+    const source = 'listLiveFactRows(tx, { types });';
+    expect((await check({ ...config, [host]: source })).ok).toBe(true);
+    const report = await check({ ...config, [host]: source + '\nloadWorkspaceRecordFlowSnapshot(tx);' });
+    expect(report.stats.semanticRatchets.noBypassKagamiFullScan).toBe(2);
+    expect(report.ok).toBe(false);
+  });
+
+  it('rejects a local baseline above the initial full-scan ceiling even without a git base', async () => {
+    const report = await check({ [baseline]: JSON.stringify({ semanticRatchets: { [scan]: 88 } }) });
+    expect(report.ok).toBe(false);
+    expect(report.violations.some(v => v.includes(scan))).toBe(true);
+  });
+});
 
 describe('production boundaries and semantic ratchets', () => {
   it.each([

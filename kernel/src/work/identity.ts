@@ -11,8 +11,10 @@ function encode(value: bigint, width: number): string {
   return result;
 }
 
+export const ulidTimePrefix = (ms: number) => encode(BigInt(ms), 10);
+
 export function newUlid(): string {
-  const time = BigInt(Date.now());
+  const time = ulidTimePrefix(Date.now());
   const randomness = BigInt(`0x${randomBytes(10).toString('hex')}`);
-  return encode(time, 10) + encode(randomness, 16);
+  return time + encode(randomness, 16);
 }

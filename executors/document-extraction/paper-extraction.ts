@@ -59,17 +59,46 @@ export function paperImageIsBlurry(bytes: Buffer, original: Page) {
 async function blurryPaperPreview(preview: ReturnType<typeof sharp>, original: Page) {
   if (original.width < 160 || original.height < 160) return true;
   const { data, info } = await preview.clone().flatten({ background: '#fff' }).greyscale().raw().toBuffer({ resolveWithObject: true });
-  let sharpEdges = 0;
-  for (let y = 1; y < info.height - 1; y++) {
-    for (let x = 1; x < info.width - 1; x++) {
-      const i = y * info.width + x;
-      const center = data[i] ?? 0;
-      const neighbors = (data[i - 1] ?? 0) + (data[i + 1] ?? 0) +
-        (data[i - info.width] ?? 0) + (data[i + info.width] ?? 0);
-      if (Math.abs(4 * center - neighbors) >= 24) sharpEdges++;
+  const { width, height } = info;
+  const scores: number[] = [];
+  for (let top = 2; top < height - 2; top += 40) for (let left = 2; left < width - 2; left += 40) {
+    // Both axes must resolve edges. Motion can preserve the perpendicular edges alone.
+    const horizontal = gradientScore(data, width, height, left, top, 1, width);
+    const vertical = gradientScore(data, width, height, left, top, width, 1);
+    // Long straight edges have no focus information along their length. Only
+    // two-axis patches (e.g. the ends of a bar) may vote. No votes fails closed.
+    if (horizontal.strong + vertical.strong < 8 ||
+        horizontal.score === undefined || vertical.score === undefined) continue;
+    scores.push(Math.min(horizontal.score, vertical.score));
+  }
+  scores.sort((a, b) => a - b);
+  return !scores.length || scores[Math.floor(scores.length / 2)]! < 1;
+}
+
+function gradientScore(data: Buffer, width: number, height: number, left: number, top: number,
+  step: number, across: number) {
+  // Median across the stroke rejects impulse noise without smoothing the edge along the gradient.
+  function sample(i: number) {
+    const a = data[i - across]!, b = data[i]!, c = data[i + across]!;
+    return Math.max(Math.min(a, b), Math.min(c, Math.max(a, b)));
+  }
+  let count = 0, strong = 0, fine = 0, coarse = 0;
+  for (let y = top; y < Math.min(height - 2, top + 40); y++) {
+    for (let x = left; x < Math.min(width - 2, left + 40); x++) {
+      const i = y * width + x;
+      const gradient = sample(i + step) - sample(i);
+      const wide = sample(i + 2 * step) - sample(i - step);
+      const contrast = Math.max(Math.abs(gradient), Math.abs(wide));
+      if (contrast < 8) continue;
+      if (contrast >= 36) strong++;
+      count++;
+      fine += gradient * gradient;
+      coarse += wide * wide;
     }
   }
-  return sharpEdges * 1000 < data.length;
+  // A sharp step has 1/3 of its three-pixel energy at one pixel, a ramp only 1/9.
+  // Require both relative sharpness and enough absolute contrast to resolve the stroke.
+  return { strong, score: count < 16 ? undefined : fine / Math.max(0.17 * coarse, 28 ** 2 * count) };
 }
 
 export async function extractPaperPage<TargetItem extends Target, Question>(original: PaperOriginal, stages: {

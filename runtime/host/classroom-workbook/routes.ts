@@ -555,6 +555,8 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     postOne('/api/classrooms/:ulid/handout-patch', (id, input) => classrooms.patchHandout(cid(id), input));
     abortablePost('/api/classrooms/:ulid/reprepare-handout', (input, signal, [id]) =>
       classrooms.reprepareHandout(cid(id!), input, signal));
+    post('/api/classrooms/:ulid/blocks/:seg/displayed', (input, [id, seg]) =>
+      classrooms.recordQuestionDisplay(cid(id!), seg!, input));
     post('/api/classrooms/:ulid/blocks/:seg/submit', (input, [id, seg]) => classrooms.submitBlock(cid(id!), seg!, input));
     post('/api/classrooms/:ulid/blocks/:seg/state', (input, [id, seg]) => classrooms.updateBlockState(cid(id!), seg!, input));
     post('/api/classrooms/:ulid/blocks/:seg/distill', (input, [id, seg]) => classrooms.distillBlock(cid(id!), seg!, input, deps.textbook));

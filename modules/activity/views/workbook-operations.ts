@@ -29,7 +29,7 @@ import { workbookStepVerdicts } from './workbook-derivation.ts';
 import type { StepAssessment } from './workbook-step-checks.ts';
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
-  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   workbookAssessmentResult, workbookQuestionsView, workbookRequestId, WorkbookSourceMismatch,
   type workbookCritiqueDefinition,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookQuestionView, type WorkbookSourceView,
@@ -184,6 +184,7 @@ export async function loadWorkbookDetail<
       : formal?.view;
     attempts.push({
       ...view, ...(Object.keys(stepVerdicts).length ? { stepVerdicts } : {}),
+      ...(mount?.paper.rev !== revision && !sameWorkbookJson(attempt.paper, paper) && { redoUnavailable: true }),
       ...(!sealedPractice && !snapshot.pending && {
         teaching: Boolean(snapshot.teaching && allowsPurpose(fact.purpose, 'teaching')),
       }),

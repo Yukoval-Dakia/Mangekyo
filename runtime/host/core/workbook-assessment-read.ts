@@ -15,7 +15,7 @@ import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook
 import { manifestEpochsMatch, projectFormalAssessmentFallback } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { listMemoryHolds } from './memory-holds.ts';
 import { stableId } from './identity.ts';
-import { factReader, grantsPurpose, manifestValidFor } from './read-support.ts';
+import { factReader, grantsPurpose, manifestValidFor, trySync } from './read-support.ts';
 
 export const assessmentExecutionFailed = '自动评估执行失败。';
 export const assessmentInputsBlocked = '冻结依据已变化或不可读取。';
@@ -65,6 +65,17 @@ export async function boundAssessmentPhotos(
     for (const photo of photos) ids.add(photo.originalId);
   }
   return ids;
+}
+
+// Competition outputs identify attempts, without individual item IDs. Recheck every bound photo.
+export async function competitionPhotosAllowed(
+  tx: k.ReadTransaction, fact: k.FactSnapshot, held: ReadonlySet<string>,
+) {
+  if (fact.type !== workbookAttemptType) return true;
+  const attempt = trySync(() => workbookAttempt(fact.value));
+  if (!attempt) return false;
+  const items = Object.keys(attempt.questionAttachments ?? {});
+  return !items.length || !!await boundAssessmentPhotos(tx, attempt, items, held);
 }
 
 export async function readFormalAssessment(

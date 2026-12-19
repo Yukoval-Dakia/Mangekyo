@@ -1,11 +1,13 @@
 import { checkQuestionMkx, parseMkxBlock } from './mkx-block.ts';
-import { factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision } from '@mangekyo/kernel';
+import {
+  canonicalJsonString, factId, isJson, type FactId, type JsonObject, type LearnerId, type Revision,
+} from '@mangekyo/kernel';
 import { assetType, buildSubQuestionAsset, freezeQuestionAssessment, parseTextbookBasis, questionTextBlocks } from './asset-contract.ts';
 import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './assessment.ts';
 import { parseEdgeWrite, spoilsNextValues, variantRelations, type KnowledgeSourceUse } from './knowledge-edge.ts';
 import { contentStableId } from './knowledge-entity.ts';
 import {
-  charBigramJaccard, compact, dedupeBy, fields, isPlainObject, key, opt, pageId, record, revision, safeSlice, text, tick,
+  compact, dedupeBy, fields, isPlainObject, key, opt, pageId, record, revision, safeSlice, text, tick,
 } from './parse.ts';
 import { questionTagKey, validateQuestionMetaReferences } from './question-state.ts';
 import { parseQuestionDraft, questionFields } from '../facts/question/draft.ts';
@@ -385,17 +387,59 @@ function questionMetadataDraft(
 const normalizedPrompt = (value: string) =>
   value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}+*/=<>^≠≤≥-]+/gu, '');
 
-function uniqueDrafts(drafts: readonly AuthoredQuestionDraftInput[], existing: readonly string[] | undefined) {
-  const seen = array(existing ?? [], 'existingQuestionPrompts', 128).map(item =>
-    normalizedPrompt(authoredText(item, 'existingQuestionPrompts', 8000)),
-  );
+// Tokenize numeric literals only. Keep signs, grouping, variable case, indices and powers.
+// Separate holes from literal text so no printable placeholder can collide with one.
+function formulaShape(prompt: string) {
+  const text = prompt.normalize('NFC').replace(/[！-～]/gu, c => c.normalize('NFKC'))
+    .replace(/\s+/gu, ' ').trim().replace(/\s*([+−*/=<>^_(){}-])\s*/gu, '$1');
+  const pieces: string[] = [];
+  let start = 0;
+  let scriptDepth = 0;
+  for (const { 0: token, index } of text.matchAll(/[(){}]|\d+(?:\.\d+)?/gu)) {
+    const before = text.slice(Math.max(0, index - 2), index);
+    const script = /[_^][+−-]?$/u.test(before);
+    if (token === '(' || token === '{') {
+      if (script || scriptDepth) scriptDepth++;
+    } else if (token === ')' || token === '}') {
+      if (scriptDepth) scriptDepth--;
+    } else if (!scriptDepth && !script && !/\p{L}$/u.test(before)) {
+      pieces.push(text.slice(start, index));
+      start = index + token.length;
+    }
+  }
+  return [...pieces, text.slice(start)];
+}
+
+const scope = (ids: readonly string[]) => [...new Set(ids)].sort();
+export function questionSkeleton(draft: Omit<AuthoredQuestionDraftInput, 'answer'>, fallback: readonly string[] = []) {
+  const concepts = scope(draft.conceptIds?.length ? draft.conceptIds : fallback);
+  const shape = formulaShape(draft.prompt);
+  const key = canonicalJsonString({
+    concepts, shape, format: draft.format ?? 'text', interaction: draft.interaction ?? draft.mkx ?? null,
+    response: draft.response_schema ?? null, sources: scope(draft.sourceIds ?? []),
+    parts: draft.parts?.map(part => [scope(part.conceptIds ?? concepts), formulaShape(part.prompt)]) ?? null,
+  });
+  return { key, concepts, shape, numeric: shape.length > 1 };
+}
+
+function uniqueDrafts(
+  drafts: readonly AuthoredQuestionDraftInput[], existing: readonly string[] | undefined, fallback: readonly string[],
+) {
+  // Historical prompts have only the request's concept scope. Compare their shared fields
+  // symmetrically, keeping the full structure for pairs of drafts and concurrent claims.
+  const requested = new Set(fallback);
+  const history = new Set(array(existing ?? [], 'existingQuestionPrompts', 128).map(item =>
+    canonicalJsonString(formulaShape(authoredText(item, 'existingQuestionPrompts', 8000))),
+  ));
+  const seen = new Set<string>();
   const accepted = [];
   for (const [draftIndex, draft] of drafts.entries()) {
     const prompt = authoredText(draft.prompt, 'prompt', 8000);
-    const normalized = normalizedPrompt(prompt);
-    if (seen.some(other => other === normalized || charBigramJaccard(other, normalized, s => s) >= 0.85)) continue;
-    seen.push(normalized);
-    accepted.push({ draft, prompt, normalized, draftIndex });
+    const skeleton = questionSkeleton(draft, fallback);
+    if (skeleton.concepts.every(id => requested.has(id)) && history.has(canonicalJsonString(skeleton.shape))) continue;
+    if (seen.has(skeleton.key)) continue;
+    seen.add(skeleton.key);
+    accepted.push({ draft, prompt, skeleton, draftIndex });
   }
   if (!accepted.length) invalid('drafts', '没有通过校验且不与现有题重复的新题。');
   return accepted;
@@ -452,9 +496,14 @@ export async function buildAuthoredQuestionDrafts(input: {
     );
     if (!isQuestion) invalid('sourceQuestionId', '错题变式需要原题的固定版本见证。');
   }
-  const accepted = uniqueDrafts(drafts, input.existingQuestionPrompts);
-  async function expandDraft({ draft, prompt, normalized, draftIndex }: (typeof accepted)[number], index: number) {
-    const id = await contentStableId('content.authoredQuestion', requestId, input.mode, String(index), normalized);
+  const accepted = uniqueDrafts(drafts, input.existingQuestionPrompts, input.conceptIds ?? []);
+  async function expandDraft({ draft, prompt, skeleton, draftIndex }: (typeof accepted)[number], index: number) {
+    // Concurrent requests claim the same scoped numeric structure through kernel creation.
+    const scoped = input.mode === 'concept_gap' && skeleton.numeric && skeleton.concepts.length > 0 &&
+      skeleton.concepts.every(id => witnesses.some(w => w.id === id && w.type.endsWith(':concept')));
+    const id = await (scoped
+      ? contentStableId('content.numericQuestion@1', skeleton.key)
+      : contentStableId('content.authoredQuestion', requestId, input.mode, String(index), normalizedPrompt(prompt)));
     const parent = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
     const entry = {
       draft, prompt, id, draftIndex, key: String(index + 1),

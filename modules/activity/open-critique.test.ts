@@ -28,22 +28,17 @@ const dimension = (dimension: string, reason: string) => ({
 });
 const critiqueOf = (value: unknown, draft: string) => openCritiqueValue(JSON.parse(JSON.stringify(value)), draft);
 
+// 用编号段落保留长稿和多段定位场景，锚点只出现一次。
+const supplement = (count: number, body: string) =>
+  Array.from({ length: count }, (_, i) => `补充说明 ${i + 1}：${body}`);
+
 // 人文史论开放论述（数据驱动，0 行学科硬编码）
 const humanitiesDraft = [
   '材料指出江南市镇在明代后期迅速兴起。我据此认为商品经济的发展是市镇繁荣的唯一原因，因为商人聚居于市镇。',
   '这一判断主要来自材料中“商贾辐辏”的记载，我认为它足以证明经济因素压倒了政治与文化因素。',
   '此外，材料没有提到赋役制度改革，所以我认为赋役制度与市镇兴衰无关，这一点不需要再论证。',
   '综上，市镇的兴起完全可以用商品经济单线解释，行文力求铺陈华丽，立意追求翻案出奇。',
-  '补充说明一：材料同时记载了市镇学塾、祠庙与漕运码头的设置，这些内容在我的论证中只被一笔带过，尚未展开为有效论据。',
-  '补充说明二：我在第二段曾经暗示交通便利也可能是因素之一，但没有继续追问它与商品经济之间的因果关系，留下了逻辑空档。',
-  '补充说明三：我还引用了地方志中关于市镇人口增长的数字，却没有说明数字的年代与口径，因此证据的可比性仍然存疑。',
-  '补充说明四：若要把“唯一原因”这一强命题立住，我需要逐一排除政治、文化与制度因素，而不是仅凭一条经济记载就完成排他论证。',
-  '补充说明五：这一段刻意保留我原本的语气与判断，不做任何整段代写，只供后续逐句锚点批注与单点复核使用。',
-  '补充说明六：我还要区分“材料没有提到”与“事实上不存在”这两种完全不同的论断，前者只反映材料边界，后者需要额外证据支持。',
-  '补充说明七：在第三段我原本想用赋役制度作为反例，但因为没有核对史料出处，只能暂时标注为待核实，而不是直接写成定论。',
-  '补充说明八：我计划在修改时只针对被批注的那一句下手，保留其余段落的个人语气，避免整篇被改写成统一模板腔。',
-  '补充说明九：对于行文是否华丽、立意是否新奇，我不打算接受任何分数，因为这些判断没有可证伪的客观标准。',
-  '补充说明十：这段留白用于容纳更多原稿句段，保证每处锚点批注都只针对局部，而不是把全文重写一遍。',
+  ...supplement(10, '补充论据时应核对材料年代与口径，区分材料未涉及和事实上不存在，保留其余段落的个人表述。'),
 ].join('\n');
 const humanities = {
   verifiableChecks: [
@@ -70,18 +65,7 @@ const labDraft = [
   '电路中我把滑动变阻器全部短接，直接让电流通过未知电阻，并预计电流约为 5A。',
   '实验只设置待测电阻一个组别，没有设置对照组，也没有记录环境温度。',
   '我认为一次读数即可得出结论，方案尽量追求器材组合的优雅与简洁。',
-  '补充说明一：我打算先闭合开关再调节滑片，但没有说明闭合前滑片应置于阻值最大处，这一步对电表安全至关重要。',
-  '补充说明二：我只记录了电压与电流各一次读数，没有设计多次测量取平均值的步骤，也没有给出数据记录表格。',
-  '补充说明三：我没有说明导线接触电阻与电表内阻对测量结果的影响，系统误差的来源尚未被识别。',
-  '补充说明四：如果要比较不同温度下的阻值变化，我还需要补充恒温装置与温度计，否则温度仍是未受控制的变量。',
-  '补充说明五：这一段刻意保留我原本的方案表述，不做任何整段代写，只供后续逐句锚点批注与单点复核使用。',
-  '补充说明六：我计划把“量程是否安全”“是否有对照”“是否控制变量”分开核查，而不是用一个总分掩盖每一项的具体缺口。',
-  '补充说明七：对于器材搭配是否优雅、电路布局是否美观，我不打算给出分数，因为这些判断没有可证伪的客观标准。',
-  '补充说明八：我还需要说明读数时视线应与表盘垂直，否则视差会引入额外误差，这一点在原方案里完全没有提到。',
-  '补充说明九：我计划在修改时只针对被批注的那一句下手，保留其余步骤的原始表述，避免整套方案被替换成标准答案。',
-  '补充说明十：对于方案是否优雅、布局是否美观，我不打算接受任何分数，因为这些判断同样没有可证伪的客观标准。',
-  '补充说明十一：这段留白用于容纳更多原稿句段，保证每处锚点批注都只针对局部，而不是把整套方案重写一遍。',
-  '补充说明十二：我还需要补充器材清单的规格核对，确保每一件器材的量程与安全边界都能被逐条客观核验。',
+  ...supplement(12, '补充实验时逐项检查仪表量程、接法和安全边界，记录温度、对照组与重复测量的误差。'),
 ].join('\n');
 const lab = {
   verifiableChecks: [
@@ -139,21 +123,18 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
 
   it('防代写硬守卫：允许短稿批注，拒绝全文改写范文', () => {
     const longDraft = '原'.repeat(400);
-    const verbose = [{
-      checkId: 'c1', label: '核查', state: 'gap', observation: '观'.repeat(120), followUpPrompt: '改？',
-    }];
-    expect(() => critiqueOf({ verifiableChecks: verbose, ungradableDimensions: [] }, longDraft)).not.toThrow();
-    expect(() => critiqueOf({ verifiableChecks: verbose, ungradableDimensions: [] }, '短原稿')).not.toThrow();
-    for (const phrase of ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten']) {
-      expect(() => critiqueOf({
-        verifiableChecks: [{ checkId: 'c1', label: '核查', state: 'gap', observation: phrase, followUpPrompt: '改？' }],
-        ungradableDimensions: [],
-      }, longDraft)).toThrow('全文代写');
-    }
-    expect(() => critiqueOf({
-      verifiableChecks: [{ checkId: 'c1', label: '核查', state: 'gap', observation: `${'段'.repeat(40)}\n\n${'段'.repeat(40)}` }],
+    const review = (observation: string, draft = longDraft, followUp?: string) => critiqueOf({
+      verifiableChecks: [check('c1', '核查', 'gap', observation, undefined, followUp)],
       ungradableDimensions: [],
-    }, longDraft)).toThrow('一个自然段');
+    }, draft);
+    for (const draft of [longDraft, '短原稿']) {
+      expect(() => review('观'.repeat(120), draft, '改？')).not.toThrow();
+    }
+    for (const phrase of ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten']) {
+      expect(() => review(phrase, longDraft, '改？')).toThrow('全文代写');
+    }
+    const paragraph = '段'.repeat(40);
+    expect(() => review([paragraph, paragraph].join('\n\n'))).toThrow('一个自然段');
   });
 
   it('ungradable 维度永不进入 cognition@6.1 掌握度折算（投影层硬守卫）', () => {
@@ -202,21 +183,16 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
       releaseRef, submissionRef,
       answers: [{ itemId: 'essay', slotId: 'draft', path: '', schemaVersion: 'v1', value: { kind: 'text', value: humanitiesDraft } }],
     }, release);
-    expect(() => assessmentResult({
+    const result = (outcome: object) => assessmentResult({
       releaseRef, submissionRef,
-      outcomes: [{ itemId: 'essay', criterionId: 'prose', state: 'scored', earned: 0, evidence: [{ slotId: 'draft', path: '' }] }],
-    }, release, submission)).toThrow('保持 unknown');
-    expect(assessmentResult({
-      releaseRef, submissionRef,
-      outcomes: [{ itemId: 'essay', criterionId: 'prose', state: 'qualitative', feedback: '仅客观核查',
-        evidence: [{ slotId: 'draft', path: '' }] }],
-    }, release, submission).outcomes[0]).toMatchObject({ state: 'qualitative' });
-    expect(workbookAssessmentResult({
-      verdict: 'partial', feedback: '双轨批注', evidence: ['商贾辐辏'], trace: [], critique: humanities,
-    }, humanitiesDraft).critique?.ungradableDimensions).toHaveLength(2);
-    expect(() => workbookAssessmentResult({
-      verdict: 'partial', score: { earned: 1, maximum: 4 }, feedback: '伪总分', evidence: ['商贾辐辏'], trace: [], critique: humanities,
-    }, humanitiesDraft)).toThrow('伪总分');
+      outcomes: [{ itemId: 'essay', criterionId: 'prose', evidence: [{ slotId: 'draft', path: '' }], ...outcome }],
+    }, release, submission);
+    expect(() => result({ state: 'scored', earned: 0 })).toThrow('保持 unknown');
+    expect(result({ state: 'qualitative', feedback: '仅客观核查' }).outcomes[0]?.state).toBe('qualitative');
+    const review = { verdict: 'partial', feedback: '双轨批注', evidence: ['商贾辐辏'], trace: [], critique: humanities };
+    expect(workbookAssessmentResult(review, humanitiesDraft).critique?.ungradableDimensions).toHaveLength(2);
+    const scored = { ...review, score: { earned: 1, maximum: 4 }, feedback: '伪总分' };
+    expect(() => workbookAssessmentResult(scored, humanitiesDraft)).toThrow('伪总分');
   });
 
   it('拒绝模型擅自替换题面维度、伪造修订历史或修改锚点外的原文', () => {
