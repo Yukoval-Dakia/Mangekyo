@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import {
+  collectGraphConceptSources, conceptQuestionInventory, indexRecordFlowSnapshot, projectRecordFlow,
+} from '@mangekyo/module-learner/views/record-flow';
+import { projectGraphAndBankCandidates } from './views/graph-candidates.ts';
+import { projectTodayCandidates } from './views/today.ts';
+import { resolveTodayHostView } from './views/today-extras.ts';
+import { projectStrategicAlignment } from './views/strategic-alignment.ts';
 import { projectMetacognitivePatterns } from './views/metacognitive-patterns.ts';
-import { flowFact } from '../learner/test/evidence.ts';
+import { flowEdge, flowFact } from '../learner/test/evidence.ts';
 import {
   buildMaintenanceContext,
   budgetYellowProposals,
@@ -116,14 +122,102 @@ describe('MAN-272 教研维护从研判到行动', () => {
   const context = buildMaintenanceContext(baseInput({ textbookPages: [other, page] }))!;
   const noop = { shouldAct: false, rationale: '无需维护', suggestedEdges: [] };
 
-  it('无对应页只对明确缺口补题，服从额度和停机', () => {
+  it('MAN-675 空决策、无效建议都不补教材或调用出题，显式草稿受库存和冷却约束', () => {
     const weak = mkConcept('weak', { masteryLevel: 'fragile', linkedQuestionCount: 0 });
-    const input = { ...context, concepts: [weak], textbookPages: [other] };
-    expect(planMaintenanceActions(noop, input)).toMatchObject({ questionGap: weak, textbookUpdates: [] });
-    expect(planMaintenanceActions(noop, input, { maxQuestionDrafts: 0 }).shouldAct).toBe(false);
-    expect(planMaintenanceActions(noop, { ...input, concepts: [mkConcept('c-solid')] }).shouldAct).toBe(false);
+    for (const input of [context, { ...context, concepts: [weak], textbookPages: [other] }]) {
+      for (const shouldAct of [false, true]) {
+        const plan = planMaintenanceActions({ ...noop, shouldAct }, input);
+        expect(plan).toMatchObject({ shouldAct: false, textbookUpdates: [], questionDrafts: [] });
+        expect(plan).not.toHaveProperty('questionGap');
+      }
+    }
+    const question = { conceptId: weak.id, prompt: '1+1', answer: '2', explanation: '相加', rationale: '检查' };
+    const proposal = { ...noop, shouldAct: true, suggestedQuestions: [question, { ...question, prompt: '3+1' }] };
+    const draft = (linkedQuestionCount: number, consumedQuestionCount: number, recent = false) => {
+      const concept = {
+        ...weak, linkedQuestionCount, consumedQuestionCount, attemptCount: 42, errorStages: ['reading'],
+      };
+      return planMaintenanceActions(proposal, { ...context, concepts: [concept] }, {
+        recentQuestionConcepts: new Set(recent ? [weak.id] : []),
+      }).questionDrafts;
+    };
+    expect(draft(0, 0)).toHaveLength(1);
+    expect(draft(2, 1)).toHaveLength(1);
+    expect([draft(41, 41), draft(1, 0), draft(3, 1), draft(0, 0, true)]).toEqual([[], [], [], []]);
     expect(buildMaintenanceContext(baseInput({ carePaused: true }), { force: true })).toBeNull();
   });
+});
+
+it('MAN-675 题版引用与考查边只计一次，作答时间进入今日排序，轮换不挤掉复学主题', () => {
+  const snap = indexRecordFlowSnapshot([
+    flowFact('old', 'content.asset', '1', { kind: 'concept', title: '旧概念' }),
+    flowFact('q', 'content.asset', '2', { kind: 'question', title: '题', basis: [{ id: 'old' }] }),
+    flowEdge('e', '3', 'targets_concept', 'question', 'q', 'concept', 'old'),
+    flowFact('a', 'activity.workbookAttempt', '4', {
+      submittedAt: '2026-03-01T10:00:00Z', feedback: [{ questionId: 'item', result: 'correct' }],
+      paper: { questions: [{ id: 'item', sourceQuestionRef: { id: 'q', rev: 1 }, conceptIds: ['old'] }] },
+    }),
+  ], []);
+  const flow = extractMaintenanceInputFromFlow(snap, {
+    currentDate: '2026-11-24', nowMs: NOW, questionInventory: conceptQuestionInventory(snap, new Set(['q'])),
+  });
+  expect(flow.concepts[0]).toMatchObject({ linkedQuestionCount: 1, consumedQuestionCount: 1 });
+  const source = collectGraphConceptSources(snap)[0]!;
+  const hot = Array.from({ length: 8 }, (_, i) => ({
+    ...source, id: 'hot' + i, subject: '数学', lastAttemptAt: '2026-11-23',
+    masteryLevel: 'fragile' as const, retrievability: 0.9,
+  }));
+  const old = { ...source, masteryLevel: 'solid' as const, subject: '数学' };
+  const sources = [...hot, old, ...['物理', '历史'].map(subject => ({ ...hot[0]!, id: subject, subject }))];
+  const pick = (day: string) => projectGraphAndBankCandidates(sources, [], { day, motifConceptId: 'hot7' })
+    .map(c => c.open?.id);
+  const a = pick('2026-11-24'), b = pick('2026-11-25');
+  expect(a).toHaveLength(6);
+  expect(a[0]).toBe('hot7');
+  expect(a).toContain('old');
+  expect(new Set([a.at(-1), b.at(-1)])).toEqual(new Set(['物理', '历史']));
+  const month = Array.from({ length: 28 }, (_, i) => pick(new Date(NOW + i * 86_400_000).toISOString().slice(0, 10)));
+  expect(new Set(month.flat()).size).toBe(sources.length);
+});
+
+it('MAN-675 重做同一题 20 次不会挤掉更早的消费记录，旧版和待批题不算消费', () => {
+  const ids = ['a', 'b', 'c', 'd'];
+  const snap = indexRecordFlowSnapshot([
+    flowFact('k', 'content.asset', '1', { kind: 'concept', title: '速度' }),
+    ...ids.map(id => flowFact(id, 'content.asset', '2', { kind: 'question', title: id, basis: [{ id: 'k' }] })),
+    ...['a', 'c', 'd', ...Array<string>(20).fill('b')].map((id, i) =>
+      flowFact('attempt' + i, 'activity.workbookAttempt', String(3 + i), {
+        submittedAt: new Date(NOW - 100000 + i).toISOString(),
+        feedback: [{ questionId: 'q', result: id === 'd' ? 'pending' : 'incorrect' }],
+        paper: { questions: [{ id: 'q', sourceQuestionRef: { id, rev: id === 'c' ? 2 : 1 }, conceptIds: ['k'] }] },
+      })),
+  ], []);
+  expect(projectRecordFlow('k', snap)?.attempts).toHaveLength(20);
+  expect(conceptQuestionInventory(snap, new Set(ids)).get('k')).toEqual({
+    linkedQuestionCount: 4, consumedQuestionCount: 2,
+  });
+});
+
+it('MAN-675 图谱 4+2 轮换的未知摸底题在收敛和护航阶段都让路', () => {
+  const now = new Date(NOW).toISOString(), day = now.slice(0, 10);
+  const view = resolveTodayHostView({ now, day }, [], [], []);
+  const pool = projectGraphAndBankCandidates(Array.from({ length: 8 }, (_, i) => ({
+    id: String(i), rev: 1, title: '概念' + i, masteryLevel: i < 4 ? 'fragile' : 'unknown',
+    linkedAttemptCount: 0, linkedQuestionCount: 1, retrievability: null, errorStageCount: 0,
+  })), [], { day });
+  const signals = {
+    carePaused: false, refusedTopics: [], refusalNotices: [], preferredFormat: null, preferRoam: false,
+    eveningCutoffHour: null, goalText: null, ruleDirectives: [], rubricTopics: [], mistakeCrystals: [],
+    cognitionCues: [], optimalStopMinutes: null, fatigue: null, totalEstimatedTokens: 0,
+  };
+  const pick = (manualOverride: 'sync' | 'shield' | 'converge') =>
+    projectTodayCandidates(pool, view, [], day, null, signals, projectStrategicAlignment({
+      now, campaign: { manualOverride }, capacity: { subjects: [] }, schoolPulse: { recentIngests10d: [] },
+    })).candidates;
+  expect(pick('sync').filter(c => c.kind === 'probe')).toHaveLength(2);
+  for (const phase of ['shield', 'converge'] as const) {
+    expect(pick(phase)).toEqual(pool.filter(c => c.kind === 'review'));
+  }
 });
 
 it('MAN-385 只计关联到当前作答的会话，概念标签区分学科，主题和重复提交不补门槛', () => {

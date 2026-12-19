@@ -1,5 +1,7 @@
 import { listWorkRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { selectReplayCases, summarizeRetentionReplay } from '@mangekyo/module-learner/views/retention-replay';
+import {
+  isReplayObservationId, selectReplayCases, summarizeRetentionReplay,
+} from '@mangekyo/module-learner/views/retention-replay';
 import {
   evaluateShadowCalibrationPk,
   evaluateShadowCalibrationPkFromCases,
@@ -35,6 +37,7 @@ const isReplayCaseRow = (raw: unknown): raw is ReplayCaseRow =>
   isRecord(raw) &&
   typeof raw.forecastId === 'string' &&
   raw.forecastId.length > 0 &&
+  isReplayObservationId(raw.observationId) &&
   isRecord(raw.recorded) &&
   isRecord(raw.shadow) &&
   isRecord(raw.baseline);
@@ -48,13 +51,11 @@ export async function readShadowCalibrationPkFromKeys(
   keys: readonly string[],
   readComparison: ShadowComparisonGet,
 ): Promise<ShadowCalibrationPkHostReport> {
-  let hasCaseReports = false;
   let targetShadowMethod: string | null = null;
   let anchorRawMethod: unknown;
-  let recordedMethod: string | null = null;
-  let allContributingAudited = true;
-  const casesByForecastId = new Map<string, ReplayCaseRow>();
-  const gates = { tristateMislabelCount: 0, assistedContaminationCount: 0, f37DriftCount: 0 };
+  const rows: (ReplayCaseRow & { reportIndex: number })[] = [];
+  const reportsWithInvalidIds = new Map<string | null, unknown[]>();
+  const audits: (ShadowHardGates | undefined)[] = [];
 
   for (const key of keys) {
     const comparison = await readComparison(key).catch(() => undefined);
@@ -68,47 +69,55 @@ export async function readShadowCalibrationPkFromKeys(
     const explicitGates = readExplicitHardGates(value.hardGates);
 
     if (!Array.isArray(value.cases)) {
-      if (hasCaseReports) continue;
+      if (rows.length) continue;
       const report = trySync(() => evaluateShadowCalibrationPk(value, undefined, explicitGates));
       if (!report) continue;
       const shadowMethod = formatMethodRef(value.method) ?? (typeof value.shadowMethod === 'string' ? value.shadowMethod : null);
       return { ...report, shadowMethod, recordedMethod: null, hardGatesAudited: explicitGates !== undefined && report.shadow.eligible > 0 };
     }
 
-    const validCases = selectReplayCases(value.cases.filter(isReplayCaseRow));
-    if (!validCases.length || !trySync(() => summarizeRetentionReplay(validCases))) continue;
-
     const shadowMethod =
       formatMethodRef(value.method) ??
       (typeof value.shadowMethod === 'string' && value.shadowMethod.trim() ? value.shadowMethod.trim() : null);
-    if (!hasCaseReports) {
-      hasCaseReports = true;
+    // 评分只用有效行，但同一候选的任一原始报告缺少后测标识时，仍交由单报告规则拒绝晋级。
+    if (value.cases.some(row => !isReplayObservationId(row?.observationId))) {
+      reportsWithInvalidIds.set(shadowMethod, value.cases);
+    }
+    const validCases = value.cases.filter(isReplayCaseRow);
+    if (!validCases.length || !trySync(() => summarizeRetentionReplay(validCases))) continue;
+
+    if (!rows.length) {
       targetShadowMethod = shadowMethod;
       anchorRawMethod = value.method;
     } else if (shadowMethod !== targetShadowMethod) continue;
 
-    let added = 0;
+    const reportIndex = audits.length;
+    audits.push(explicitGates);
     for (const row of validCases) {
-      if (casesByForecastId.has(row.forecastId)) continue;
-      casesByForecastId.set(row.forecastId, row);
-      added += 1;
-      recordedMethod ??= formatMethodRef(row.recorded?.method);
-    }
-    if (added > 0) {
-      if (!explicitGates) allContributingAudited = false;
-      else {
-        gates.tristateMislabelCount += explicitGates.tristateMislabelCount;
-        gates.assistedContaminationCount += explicitGates.assistedContaminationCount;
-        gates.f37DriftCount += explicitGates.f37DriftCount;
-      }
+      rows.push({ ...row, reportIndex });
     }
   }
 
-  if (!hasCaseReports || !casesByForecastId.size) {
+  // 跨报告先核对同一后测的结果，重复预测仍以最新报告为准。
+  const selected = selectReplayCases(rows, (a, b) => a.reportIndex - b.reportIndex);
+  if (!selected.length) {
     return { ...evaluateShadowCalibrationPkFromCases([]), shadowMethod: null, recordedMethod: null, hardGatesAudited: false };
   }
+  const gates = { tristateMislabelCount: 0, assistedContaminationCount: 0, f37DriftCount: 0 };
+  let allContributingAudited = true;
+  for (const index of new Set(selected.map(row => row.reportIndex))) {
+    const audit = audits[index];
+    if (!audit) allContributingAudited = false;
+    else {
+      gates.tristateMislabelCount += audit.tristateMislabelCount;
+      gates.assistedContaminationCount += audit.assistedContaminationCount;
+      gates.f37DriftCount += audit.f37DriftCount;
+    }
+  }
+  const recordedMethod = selected.map(row => formatMethodRef(row.recorded.method)).find(ref => ref !== null) ?? null;
   const summary = {
-    ...summarizeRetentionReplay([...casesByForecastId.values()]),
+    ...summarizeRetentionReplay(selected),
+    cases: reportsWithInvalidIds.get(targetShadowMethod),
     ...(anchorRawMethod !== undefined ? { method: anchorRawMethod } : {}),
     ...(targetShadowMethod !== null ? { shadowMethod: targetShadowMethod } : {}),
   } as RetentionReplaySummary;
