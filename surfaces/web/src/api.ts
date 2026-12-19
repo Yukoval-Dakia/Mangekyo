@@ -14,6 +14,7 @@ export interface ModelCapabilities {
   supportsVision: boolean; supportsReasoning: boolean; reasoningLevels?: string[];
   supportsTools: boolean; supportsPromptCaching?: boolean; inputModalities?: string[];
   source?: 'endpoint' | 'catalog' | 'manual';
+  capabilitiesSource?: 'catalog' | 'configured' | 'inferred';
 }
 export interface DiscoveredModel { id: string; displayName: string; ownedBy?: string; capabilities: ModelCapabilities }
 export interface DiscoverModelsResponse { models: DiscoveredModel[]; sourceUrl: string; protocol: ProviderProtocol }

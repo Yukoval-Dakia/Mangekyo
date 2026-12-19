@@ -258,6 +258,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 工作区搜索 | `runtime/host/knowledge/workspace-read.ts`、`modules/activity/views/workspace-search.ts` | 仅融合预算内同模型、正余弦和直接事实见证匹配的向量命中 | |
 | C5 契约 | `packages/contracts/learner-context.ts` | `ContextBlockId`、`CONTEXT_BLOCK_CATALOG`、`SURFACE_BLOCK_MASKS` 统一定义块号、目录与表面掩码 | |
 | C5 窗口 | `modules/companion/views/learner-context-assembler.ts` | B0–B9 掩码、窗口、水位与回退策略 | `STATIC_BLOCKS` 仅映射 B1/B2/B3/B5/B8 |
+| Token 估算 | `packages/contracts/index.ts`（`estimateTokenCount` / `estimateTokenTenths`） | 全仓统一字符比例口径（非 ASCII 码点 15 十分位、ASCII 4 十分位），预算、截断、人格与首轮 JIT 共用 | 禁止在调用方重复实现字符比例公式 |
 | 同伴复习 | `runtime/host/knowledge/companion-inventory.ts` | B3 复习索引上限 150 tokens，与分科检索、历史回顾共用逐题概念和题源授权复验。近 45 天仅保存的含错作答只报总份数，不入见证 | |
 | 场景预览 | `surfaces/web/src/memory-overview/KeypointsPreviewCard.tsx` | 按当前场景入选条目的事实和版本关联记忆，只展示核实后的预览正文及省略原因 | 禁止用全局偏好、共同证据或同名内容推断本次入选 |
 | 上下文装配 | `runtime/host/knowledge/{learner-context,current-learning-object,workspace-read}.ts`、`executors/teaching/first-turn-jit.ts` | `LearnerContextAssembler` 统一 C5、首轮 JIT 与记忆召回，复验用途、证据与暂停状态。选定笔记复用 `open_learning` 的同版读取，在 bridge 和整帧预算内按实际投递片段标明读取范围；候选、实际读取、已送模型和输出引用分开记录，`local:agent-context` 回执复核召回版本与暂缓 | 禁止各表面私拼上下文，标题锚点不能证明已读正文，引用不等同于学习者采纳 |
