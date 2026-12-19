@@ -15,7 +15,7 @@ import {
 import {
   createAgentCheckpointStore, ensureAgentCheckpoints, ensureLearnerRow, factId, listFactsStatus, listLiveFactRows,
   isRecord, readAvailable, readRecordedCommand,
-  recordCompletedEffect, requestWork,
+  admitBackgroundTask, requestWork,
   type CommandId, type DbTransaction, type LoadedModule, type Tick,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -41,7 +41,10 @@ import {
   confirmedTeachingMethod, fieldError, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose,
   requestCommand, RequestError, requestText, slotType, studioHost, studioLearner, studioModule, textbookUndoId,
 } from '../core/identity.ts';
-import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from '../core/reading.ts';
+import {
+  attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, readTeachingTurn, textSlice,
+} from '../core/reading.ts';
+import { listMemoryHolds } from '../core/memory-holds.ts';
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount, type ProviderSettings } from '../core/settings.ts';
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
@@ -60,8 +63,6 @@ import { questionWriteStatus } from './workspace-access.ts';
 
 export const SESSION_TITLE_STEP_KEY = 'session-title:v1';
 export const SESSION_TITLE_LABEL = 'companion:session-title';
-const titleInFlight = new Set<string>();
-const titleFailedAt = new Map<string, number>();
 
 function sanitizeConversationTitle(raw: string): string {
   const firstLine =
@@ -116,44 +117,44 @@ export function scheduleSessionTitle(
   input: { readonly sessionId: string; readonly question: string; readonly reply?: string | undefined },
 ): void {
   if (process.env.VITEST || process.env.NODE_ENV === 'test') return;
-  if (!input.question.trim() || titleInFlight.has(input.sessionId) || titleInFlight.size >= 3) return;
-  const lastFail = titleFailedAt.get(input.sessionId);
-  if (lastFail !== undefined && Date.now() - lastFail < 5 * 60 * 1000) return;
-  titleInFlight.add(input.sessionId);
+  if (!input.question.trim()) return;
   void (async () => {
-    const settings = await loadSettings('background').catch(() => null);
-    if (!settings?.baseUrl) return null;
-    const result = await runStructuredSkill(
-      conversationTitleSkill,
-      { question: input.question, ...(input.reply ? { reply: input.reply } : {}) },
-      {
-        provider: {
-          baseUrl: settings.baseUrl, protocol: settings.protocol, model: settings.model, reasoningEffort: settings.reasoningEffort,
-          ...(settings.apiKey ? { apiKey: settings.apiKey } : {}),
-          ...(settings.capabilities ? { capabilities: settings.capabilities } : {}),
+    const scope = { learner: studioLearner };
+    const digest = createHash('sha256').update(`${input.sessionId}:${input.question.slice(0, 400)}`)
+      .digest('hex').slice(0, 32);
+    const finish = await admitBackgroundTask(db, scope, {
+      kind: 'session-title', ownerId: input.sessionId, label: SESSION_TITLE_LABEL,
+      stepKey: SESSION_TITLE_STEP_KEY, digest,
+    });
+    if (!finish) return;
+    let title: string | undefined;
+    try {
+      const settings = await loadSettings('background');
+      if (!settings?.baseUrl) return;
+      const allowed = await db.snapshot(scope, async tx => {
+        const fact = await readTeachingTurn(tx, input.sessionId);
+        const turn = studyTurn(fact.value);
+        return !turn.turnOnly && turn.answer === input.question && !(await listMemoryHolds(tx)).has(input.sessionId);
+      });
+      if (!allowed) return;
+      const result = await runStructuredSkill(
+        conversationTitleSkill,
+        { question: input.question, ...(input.reply ? { reply: input.reply } : {}) },
+        {
+          provider: {
+            baseUrl: settings.baseUrl, protocol: settings.protocol,
+            model: settings.model, reasoningEffort: settings.reasoningEffort,
+            ...(settings.apiKey ? { apiKey: settings.apiKey } : {}),
+            ...(settings.capabilities ? { capabilities: settings.capabilities } : {}),
+          },
+          timeoutMs: 25_000,
         },
-        timeoutMs: 25_000,
-      },
-    );
-    const title = sanitizeConversationTitle(result.output);
-    if (!title) return null;
-    const digest = createHash('sha256').update(`${input.sessionId}:${input.question.slice(0, 400)}`).digest('hex').slice(0, 32);
-    await db.tx({ learner: studioLearner }, tx =>
-      tx.withLearnerWrite(tick =>
-        recordCompletedEffect(tx, tick, {
-          ownerKind: 'session', ownerId: input.sessionId, stepKey: SESSION_TITLE_STEP_KEY,
-          label: SESSION_TITLE_LABEL, input: { digest }, result: { title },
-        }),
-      ),
-    );
-    return title;
-  })()
-    .catch(() => null)
-    .then(saved => {
-      if (saved) titleFailedAt.delete(input.sessionId);
-      else titleFailedAt.set(input.sessionId, Date.now());
-    })
-    .finally(() => { titleInFlight.delete(input.sessionId); });
+      );
+      title = sanitizeConversationTitle(result.output);
+    } finally {
+      await finish(title);
+    }
+  })().catch(() => undefined);
 }
 
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '@mangekyo/teaching/session-feedback';

@@ -5,6 +5,7 @@ import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { evaluateLinkBeforeCreate, readLinkCandidates } from '../link-before-create.ts';
 import { utilizationPrior } from '../ranking.ts';
+import { recallGraph } from '../retrieval-graph.ts';
 import { recallStudyCandidates } from '../retrieve.ts';
 
 const learner = learnerId('00000000000000000000000021');
@@ -165,4 +166,39 @@ it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the 
         expect(result.items).toEqual([]);
       }));
     }
+  }));
+
+it.skipIf(!testDatabaseUrl)('MAN-642 reopens two-way links past a denied page in the current learner snapshot', () =>
+  withLearnerDatabase(learner, async db => {
+    const write = factWriter(db, { learner, purpose: 'teaching' });
+    const key = (n: number) => factId(String(n).padStart(26, '0'));
+    const witness = (id: string) => ({ id, rev: 1, epoch: '0', type: 'content.asset' });
+    const endpoint = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
+    const purpose = ['storage', 'teaching'];
+    const root = key(50), middle = key(51), leaf = key(52);
+    await write([root, middle, leaf].map(id => ({
+      kind: 'create', id, purpose, factType: 'content.asset', data: { kind: 'concept' },
+    })), 1);
+    await write(Array.from({ length: 26 }, (_, i) => ({
+      kind: 'create', id: key(100 + i), purpose, factType: 'content.knowledgeEdge',
+      data: { kind: 'prereq_of', from: endpoint(middle), to: endpoint(i === 25 ? leaf : root) },
+    })), 2);
+    const other = learnerId(key(99));
+    await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
+    const graph = (who = learner) => db.snapshot({ learner: who }, tx => recallGraph(tx, [root], {
+      openNode: async id => ({ id, label: 'x', concept: true, witnesses: [witness(id)] }),
+      openEdge: async id => id < key(124) ? undefined : [witness(id)],
+    }));
+    expect((await graph()).clues.map(c => c.id).sort()).toEqual([key(124), key(125)]);
+    expect((await graph(other)).clues).toEqual([]);
+    await write([{
+      kind: 'create', id: key(300), factType: 'companion.memoryHold', data: { target: middle, held: true },
+    }], 3);
+    expect((await graph()).clues).toEqual([]);
+    await write([{ kind: 'retract', id: key(300), expectedRev: 1 as Revision }], 4);
+    expect((await graph()).clues).toHaveLength(2);
+    await write([{ kind: 'set_purpose', id: leaf, expectedRev: 1 as Revision, purpose: ['storage'] }], 5);
+    expect((await graph()).clues.map(c => c.id)).toEqual([key(124)]);
+    await write([{ kind: 'set_purpose', id: key(124), expectedRev: 1 as Revision, purpose: ['storage'] }], 6);
+    expect((await graph()).clues).toEqual([]);
   }));
