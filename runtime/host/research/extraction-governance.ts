@@ -1,4 +1,7 @@
-import { deletionState, readFactRevHistory, readFactsWithRevs, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import {
+  deletionState, readFactRevHistory, readFactsWithRevs, type ReadTransaction, type Tick,
+} from '@mangekyo/kernel/host-api';
+import { ownWordsClaimTypes } from '@mangekyo/module-activity/views/takeaway-values';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
@@ -27,11 +30,11 @@ type Boundary = {
 const knownActivities = new Set(['page', 'notes', 'attempt', 'posttest', 'conversation', 'intake', 'artifact', 'feedback']);
 
 // Keep governance data local. Only admitted activity fragments can enter the model request.
-export async function extractionGovernance(tx: ReadTransaction, source: Activity) {
+export async function extractionGovernance(tx: ReadTransaction, source: Activity, publicationTick?: Tick) {
   const [held, rows, erased, targets] = await Promise.all([
     listMemoryHolds(tx),
     readFactsWithRevs(tx, {
-      types: [claimType, memoryAssertionType, learnerPreferenceType],
+      types: [...ownWordsClaimTypes, memoryAssertionType, learnerPreferenceType],
       includeRetracted: true, includeTombstoned: true,
     }),
     deletionState(tx),
@@ -62,6 +65,11 @@ export async function extractionGovernance(tx: ReadTransaction, source: Activity
     }
     const managed = row.author === 'learner' && BigInt(row.changedTick) > since;
     const inactive = held.has(row.id) || row.tombstoned || row.retractedRev !== null;
+    const preference = row.type === learnerPreferenceType ||
+      data?.category === 'preference' || data?.kind === 'preference';
+    // The post-write check sees this transaction's new assertions. They cannot veto their own publication.
+    const justPublished = row.type === memoryAssertionType && row.createdTick === publicationTick;
+    if (preference && data && !justPublished) preferences.push(data.scope ?? {});
     if (row.type !== learnerPreferenceType && !managed && !inactive) continue;
     blocked.add(row.id);
     if (!data) {
@@ -72,9 +80,7 @@ export async function extractionGovernance(tx: ReadTransaction, source: Activity
       if (target) blocked.add(target);
     }
     const scope = data.scope;
-    if (row.type === learnerPreferenceType || data.category === 'preference' || data.kind === 'preference') {
-      preferences.push(scope ?? {});
-    } else if (data.text && !scope?.object) texts.add(data.text);
+    if (!preference && data.text && !scope?.object) texts.add(data.text);
     if (scope?.anchor) {
       const anchor = claimAnchorOf(data);
       if (!anchor) unresolved = true;
@@ -83,7 +89,7 @@ export async function extractionGovernance(tx: ReadTransaction, source: Activity
         exclude(anchor.paperId, anchor.itemId);
         if (anchor.conceptId) blocked.add(anchor.conceptId);
       }
-    } else if (scope?.object) blocked.add(scope.object);
+    } else if (scope?.object && (!preference || inactive)) blocked.add(scope.object);
     for (const ref of data.links ?? []) blocked.add(ref.id);
     if (row.type !== claimType) for (const ref of data.evidence_refs ?? []) exclude(ref.id, ref.anchor);
     for (const ref of data.evidence ?? []) exclude(ref.id, ref.itemId);

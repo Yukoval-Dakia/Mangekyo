@@ -421,7 +421,7 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
             signal.throwIfAborted();
             const current = await readTodo(tx, todoId);
             const citations = entries.flatMap(e => e.data.evidence_refs);
-            const rules = await extractionGovernance(tx, source);
+            const rules = await extractionGovernance(tx, source, tick);
             const reopened = await openUnderstandingCitations(tx, citations, researchPurpose, maySend);
             if (
               current?.revision !== todo.revision ||

@@ -2,11 +2,17 @@ import { expect } from 'vitest';
 import { queryRetrievalIndexText } from '@mangekyo/kernel';
 import { commandId, emitTodo, eraseOriginal, listLiveFactRows, readTodo, type Tick } from '@mangekyo/kernel/host-api';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
+import {
+  ownWordsClaim, ownWordsClaimType, saveOwnWordsTakeawayInput,
+} from '@mangekyo/module-activity/views/takeaway-values';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
+import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { openTakeaway } from '../../classroom-workbook/takeaway.ts';
 import { conceptId, fixture, id, linkedQuestion, paperId } from '../../classroom-workbook/test/workbook-evidence.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, seedStudioFact, seedStudioRevisions, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { studioHost, studioLearner } from '../../core/identity.ts';
 import { recallCandidates, teachingFocus, teachingRecipient } from '../../knowledge/context-focus.ts';
@@ -26,14 +32,36 @@ studioPgTest('MAN-674 无关修改放行，按作用域隔离偏好、声明和�
   const host = studioHost(db);
   const [companion, learner] = await loadStudioTestModules('companion', 'learner');
   const { send } = studioTestCommands(db, [companion, learner], 'govern', 'storage');
-  const notes = ['free', 'scoped', 'early', 'managed', 'held', 'revoked'].map(id);
+  const allowed = ['free', 'scoped', 'early', 'claimNote', 'assertionNote', 'latePreference'].map(id);
+  const notes = [...allowed, ...['managed', 'held', 'revoked'].map(id)];
   await send('learner.declarePreference', 'early', {
     id: id('existing'), data: { text: '先讲定义', scope: { context: id('early') } },
   });
   const markdown = '我每次都先列方程再代入数值';
+  const materials = new Map([[id('claimNote'), id('book')], [id('assertionNote'), id('sheet')]]);
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const seed = seedStudioFact.bind(null, tx, tick);
+    for (const material of materials.values()) {
+      await seed(material, 'activity.textMaterial', { title: '材料', text: '例题' }, ['storage']);
+    }
+    const book = { id: id('book'), rev: 1, accessEpoch: '0' };
+    await seed(id('priorClaim'), 'companion.claim', structuredClaim({
+      origin: 'learner', action: 'remember', authority: 'directive', category: 'preference', sticky: true,
+      scope: { kind: 'object', object: book.id, basis: [book] },
+      text: '先讲定义', valid_until: null, evidence_refs: [], supersedes: null,
+    }), ['storage']);
+    const sheet = { id: id('sheet'), rev: 1, accessEpoch: '0' };
+    await seed(id('priorAssertion'), 'companion.memoryAssertion', extractedUnderstanding({
+      version: 2, kind: 'preference', text: '先画图', ttl: null, sticky: false, undo_token: id('undo'),
+      scope: { kind: 'object', object: sheet.id },
+      evidence_refs: [{ ...sheet, anchor: 'text', excerpt: '例题', direction: 'support' }],
+    }), ['storage'], { author: 'companion' });
+  }));
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     for (const note of notes) {
-      await seedStudioFact(tx, tick, note, 'activity.organizerNote', { title: '代数', markdown, source: null },
+      const material = materials.get(note);
+      const source = material ? { id: material, title: '材料' } : null;
+      await seedStudioFact(tx, tick, note, 'activity.organizerNote', { title: '代数', markdown, source },
         ['storage', researchPurpose, 'teaching']);
     }
   }));
@@ -50,12 +78,13 @@ studioPgTest('MAN-674 无关修改放行，按作用域隔离偏好、声明和�
   await send('learner.declarePreference', 'initial', pref);
   await send('learner.revisePreference', 'edit', { ...pref, expectedRev: 1, data: { ...pref.data, text: '先画图' } });
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    const object = id('managed');
-    await seedStudioFact(tx, tick, id('claim'), 'companion.claim', structuredClaim({
-      origin: 'learner', action: 'remember', authority: 'directive', category: 'claim', sticky: true,
-      scope: { kind: 'object', object, basis: [{ id: object, rev: 1, accessEpoch: '0' }] },
-      text: '保留本人写法', valid_until: null, evidence_refs: [], supersedes: null,
-    }), ['storage']);
+    for (const [category, object] of [['claim', id('managed')], ['preference', id('latePreference')]] as const) {
+      await seedStudioFact(tx, tick, id(category), 'companion.claim', structuredClaim({
+        origin: 'learner', action: 'remember', authority: 'directive', category, sticky: true,
+        scope: { kind: 'object', object, basis: [{ id: object, rev: 1, accessEpoch: '0' }] },
+        text: '保留本人写法', valid_until: null, evidence_refs: [], supersedes: null,
+      }), ['storage']);
+    }
     await seedStudioFact(tx, tick, id('hold'), 'companion.memoryHold', { target: id('held'), held: true }, ['storage']);
   }));
   const sampled: string[] = [];
@@ -75,17 +104,20 @@ studioPgTest('MAN-674 无关修改放行，按作用域隔离偏好、声明和�
   })!;
   for (const job of jobs) {
     await execute({ learner: studioLearner, workId: job.id, generation: '1' }, job.id, async () => true);
-    const success = [id('free'), id('scoped'), id('early')].includes(job.spec.sourceFactRev.id);
+    const success = allowed.includes(job.spec.sourceFactRev.id);
     expect((await host.snapshot(tx => readTodo(tx, job.id)))?.state).toBe(success ? 'completed' : 'cancelled');
   }
-  expect(sampled.sort()).toEqual([id('free'), id('scoped'), id('early'), id('revoked')].sort());
+  expect(sampled.sort()).toEqual([...allowed, id('revoked')].sort());
   const rows = await host.snapshot(tx => listLiveFactRows(tx, { types: ['companion.memoryAssertion'] }));
   const facts = rows.map(r => r.data as { scope: { object: string }; kind: string });
   const kinds = (key: string) => facts.filter(f => f.scope.object === id(key)).map(f => f.kind).sort();
   expect(kinds('free')).toEqual(['observation', 'preference']);
   expect(kinds('scoped')).toEqual(['observation']);
   expect(kinds('early')).toEqual(['observation']);
-  expect(facts).toHaveLength(4);
+  expect(kinds('claimNote')).toEqual(['observation']);
+  expect(kinds('assertionNote')).toEqual(['observation']);
+  expect(kinds('latePreference')).toEqual(['observation']);
+  expect(facts).toHaveLength(8);
 });
 
 studioPgTest('MAN-674 页面偏好按材料学科隔离，缺失或暂缓的材料阻断抽取', async db => {
@@ -149,6 +181,87 @@ studioPgTest('MAN-674 交入校正与作品交互依赖的材料、回合和挂�
   }
 });
 
+studioPgTest('MAN-674 教材追问重验页版、授权代次和上游材料', async db => {
+  const host = studioHost(db);
+  const material = { id: id('upstream'), type: 'activity.textMaterial', rev: 1, epoch: '0' };
+  const page = {
+    title: '代数', basis: [material],
+    blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '移项变号' } }],
+  };
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, material.id, material.type,
+      { title: '材料', text: '例题' }, ['storage', 'teaching']);
+    await seedStudioRevisions(tx, tick, id('page'), 'content.textbookPage', [page, { ...page, title: '新版' }],
+      ['storage', 'teaching']);
+    for (const [key, rev, accessEpoch] of [['older', 1, '0'], ['stale', 2, '1'], ['current', 2, '0']] as const) {
+      const sessionId = id(key);
+      await seedStudioFact(tx, tick, sessionId, 'activity.studyTurn', {
+        sessionId, caseId: 'companion', parentId: null, answer: '为什么变号？',
+        model: 'm', baseUrl: 'http://localhost', allowBackgroundUnderstanding: true,
+        textbookAsk: {
+          pageId: id('page'), rev, accessEpoch, blockId: 'b', kind: 'text_ask', purpose: 'learning',
+          occurredAt: new Date().toISOString(),
+        },
+      }, ['storage', 'teaching', researchPurpose]);
+    }
+  }));
+  expect(await inspect(host, 'older')).toEqual([]);
+  expect(await inspect(host, 'stale')).toEqual([]);
+  expect(await inspect(host, 'current')).toEqual([['message', true]]);
+  await mutateFactAccess(db, material.id, { purpose: ['storage'] });
+  expect(await inspect(host, 'current')).toEqual([]);
+  await mutateFactAccess(db, material.id, { purpose: ['teaching'] });
+  expect(await inspect(host, 'current')).toEqual([['message', true]]);
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id('hold'),
+    'companion.memoryHold', { target: material.id, held: true }, ['storage'])));
+  expect(await inspect(host, 'current')).toEqual([]);
+  await mutateFactAccess(db, id('hold'), { retract: true });
+  expect(await inspect(host, 'current')).toEqual([['message', true]]);
+  await mutateFactAccess(db, material.id, { retract: true });
+  expect(await inspect(host, 'current')).toEqual([]);
+});
+
+studioPgTest('MAN-674 对话选中页命中笔记偏好，只授权教学的学科不能排除冲突', async db => {
+  const host = studioHost(db);
+  const [activity, learner] = await loadStudioTestModules('activity', 'learner');
+  const { send } = studioTestCommands(db, [activity, learner], 'selected', 'storage');
+  await send('learner.declarePreference', 'pref', {
+    id: id('pref'), data: { text: '先画图', scope: { activity: 'notes', subject: '物理' } },
+  });
+  for (const key of ['local', 'teaching']) {
+    const selected = { kind: 'page' as const, id: id(key + 'Note'), rev: 1 };
+    await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, selected.id,
+      'activity.organizerNote', { title: '笔记', markdown: '移项', source: null, subject: '数学' },
+      key === 'local' ? ['storage', 'teaching'] : ['teaching'])));
+    const current = await host.snapshot(tx => readCurrentLearningObject(tx, selected, () => true));
+    await send('activity.submitTurn', key, { id: id(key), data: {
+      sessionId: id(key), caseId: 'companion', parentId: null, answer: '解释一下',
+      model: 'm', baseUrl: 'http://localhost', allowBackgroundUnderstanding: true,
+      currentObject: { ...selected, basisDigest: current!.basisDigest },
+    } });
+  }
+  expect(await inspect(host, 'local')).toEqual([['message', true]]);
+  expect(await inspect(host, 'teaching')).toEqual([['message', false]]);
+});
+
+studioPgTest('MAN-674 共享材料被暂缓时只排除引用它的题位', async db => {
+  const { host, question, savePaper, submit, send } = await fixture(db);
+  const source = { id: id('shared'), type: 'activity.textMaterial', rev: 1, epoch: '0' };
+  const sharedMaterials = [{ source, pieces: [{ text: '例题' }] }];
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, source.id, source.type,
+    { title: '材料', text: '例题' }, ['storage', 'teaching'])));
+  const paperId = id('sharedPaper');
+  await savePaper('shared', paperId, [{ ...question, sharedMaterials }, { ...question, id: 'q2' }]);
+  await submit('answer', paperId, { q1: '1', q2: '2' });
+  await send('activity.setWorkbookResearchUse', 'use', {
+    paperId, attemptId: id('answer'), revision: 1, allowed: true,
+  });
+  expect(await inspect(host, 'answer')).toEqual([['q1', true], ['q2', true]]);
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id('held'),
+    'companion.memoryHold', { target: source.id, held: true }, ['storage'])));
+  expect(await inspect(host, 'answer')).toEqual([['q2', true]]);
+});
+
 studioPgTest('MAN-674 当前题位的直绑概念和题库考查边均受暂缓约束', async db => {
   const base = await fixture(db);
   const { activity, host, question, workbook, savePaper, submit } = base;
@@ -199,17 +312,24 @@ studioPgTest('MAN-674 无概念的自留口诀撤回后，同卷重做仅排除�
   const { activity, host, question, savePaper, submit, send } = await fixture(db);
   const paper = id('repeat');
   const q = { ...question, conceptIds: [] };
-  await savePaper('repeat', paper, [q, { ...q, id: 'q2' }]);
-  await submit('original', paper, { q1: '1', q2: '1' });
+  await savePaper('repeat', paper, [q, { ...q, id: 'q2' }, { ...q, id: 'q3' }]);
+  await submit('original', paper, { q1: '1', q2: '1', q3: '1' });
   const takeaway = openTakeaway(db, activity);
   const saved = await takeaway.mutate(paper, id('original'), 'save', {
     requestId: id('memo'), itemId: 'q1', attemptRev: 1, text: '移项变号',
   });
   await takeaway.mutate(paper, undefined, 'undo', saved);
-  await submit('retry', paper, { q1: '2', q2: '2' });
+  const legacy = saveOwnWordsTakeawayInput({ id: id('legacy'), binding: {
+    paperId: paper, attempt: { id: id('original'), rev: 1 }, itemId: 'q3', requestId: id('old'), text: '先去括号',
+  } });
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, legacy.id, ownWordsClaimType,
+    ownWordsClaim(legacy.binding, undefined, '0' as Tick), ['storage'])));
+  await submit('retry', paper, { q1: '2', q2: '2', q3: '2' });
   await send('activity.setWorkbookResearchUse', 'use', {
     paperId: paper, attemptId: id('retry'), revision: 1, allowed: true,
   });
+  expect(await inspect(host, 'retry')).toEqual([['q2', true], ['q3', true]]);
+  await mutateFactAccess(db, legacy.id, { retract: true });
   expect(await inspect(host, 'retry')).toEqual([['q2', true]]);
 });
 

@@ -9,6 +9,7 @@ import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/lea
 import { artifactActionRecord } from '@mangekyo/module-activity/views/artifact-action-values';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { mountedArtifactType } from '@mangekyo/module-activity/views/shadow-observation-values';
+import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { optionalRecord, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
@@ -134,6 +135,8 @@ type Targets = {
   ids: Set<string>; slots: Set<string>; subjects: Set<string>; activities: Set<string>; required: Map<string, string>;
 };
 const localPurposes = ['storage', teachingPurpose, researchPurpose];
+const mayReadSubjects = (row: LiveFactRow) =>
+  row.purpose.includes('storage') || purposeAllows(row.purpose, researchPurpose);
 
 function addSubjects(subjects: Set<string>, value: unknown) {
   const data = optionalRecord(value);
@@ -172,15 +175,25 @@ async function activityContext(tx: ReadTransaction, source: Activity) {
     required.set(action.mountId, mountedArtifactType);
   }
   if (turn) {
+    const owner = (dep: FactSnapshot) => dep.ref.learner === tx.learner;
     common.add(turn.sessionId);
     if (turn.attachment) required.set(turn.attachment.id, materialType);
     if (turn.textbookAsk) {
-      required.set(turn.textbookAsk.pageId, textbookPageType);
+      const { pageId, rev, accessEpoch } = turn.textbookAsk;
+      let epoch: string | undefined;
+      const page = await resolveSource(tx, pageId, {
+        recipient: 'workspace', purpose: teachingPurpose, maySend: owner, ownerExternalRead: true,
+        rootType: textbookPageType,
+        track(dep) {
+          if (dep.ref.id === pageId) epoch = dep.accessEpoch;
+          required.set(dep.ref.id, dep.type);
+        },
+      }, 'following');
+      if (!page || page.rev !== rev || epoch !== accessEpoch) return;
       activities.add('page');
     }
     const selection = turn.currentObject;
     if (selection) {
-      const owner = (dep: FactSnapshot) => dep.ref.learner === tx.learner;
       const current = await readCurrentLearningObject(tx, selection, owner, true) ??
         await readCurrentLearningObject(tx, selection, owner, true, researchPurpose);
       if (!current || current.basisDigest !== selection.basisDigest) return;
@@ -191,13 +204,16 @@ async function activityContext(tx: ReadTransaction, source: Activity) {
       }
       const [root] = await listLiveFactRows(tx, { ids: [selection.id], purposes: localPurposes });
       if (!root || root.currentRev !== selection.rev) return;
-      addSubjects(subjects, root.data);
-      addSubjects(subjects, optionalRecord(root.data)?.paper);
+      if (mayReadSubjects(root)) {
+        addSubjects(subjects, root.data);
+        addSubjects(subjects, optionalRecord(root.data)?.paper);
+      }
       if (selection.kind === 'attempt') {
         attemptId = root.id;
         attempt = workbookAttempt(root.data);
       } else if (root.type === organizerNoteType) note = organizerNote(root.data);
     }
+    if (activities.has('page')) activities.add('notes');
   }
   if (note?.source) required.set(note.source.id, materialType);
   if (attempt) {
@@ -211,6 +227,12 @@ async function activityContext(tx: ReadTransaction, source: Activity) {
 async function questionTargets(tx: ReadTransaction, q: WorkbookQuestion, required: Map<string, string>) {
   for (const id of q.conceptIds ?? []) required.set(id, 'concept');
   for (const ref of (q.kind === 'bank' ? q.sourceBasis : q.intakeBasis) ?? []) required.set(ref.id, ref.type);
+  for (const material of q.sharedMaterials ?? []) {
+    // Frozen bank materials carry id/rev/type only. Inline materials also include the epoch.
+    const ref = sourceRefV1({ v: 1, fact: material.source, anchor: { kind: 'whole' } });
+    if (!ref) return false;
+    required.set(ref.fact.id, ref.fact.type);
+  }
   if (!q.sourceQuestionRef) return true;
   const question = q.sourceQuestionRef.id;
   required.set(question, 'question');
@@ -276,7 +298,7 @@ export async function activityTargets(tx: ReadTransaction, source: Activity) {
         targets.delete(anchor);
         break;
       }
-      if (row.purpose.includes('storage') || purposeAllows(row.purpose, researchPurpose)) addSubjects(target.subjects, row.data);
+      if (mayReadSubjects(row)) addSubjects(target.subjects, row.data);
     }
   }
   return targets;
