@@ -8,8 +8,7 @@ import { Interaction, InteractionReceipts } from './Interaction';
 import { interactionCheck } from './interaction-completeness';
 import { MkxBlock, type MkxBlockProps } from './MkxBlock.tsx';
 
-let mounted: MountedHarness;
-const report = vi.fn();
+let mounted: MountedHarness; const report = vi.fn();
 const find = <T extends HTMLElement = HTMLElement,>(selector: string) => mounted.container.querySelector<T>(selector)!;
 const button = (name: string) => [...mounted.container.querySelectorAll('button')].find(b => b.textContent === name)!;
 const last = () => report.mock.lastCall?.[2];
@@ -25,16 +24,10 @@ function Controlled(props: MkxBlockProps) {
     setRows(prev => [...prev.filter(row => row.slotId !== slotId || row.path !== path), { slotId, path, value }]);
   }} />;
 }
-
 async function show(source: string, props: Partial<MkxBlockProps> = {}) {
   mounted = await mountComponent(<Controlled source={source} {...props} />);
 }
-
-afterEach(async () => {
-  await mounted?.unmount();
-  vi.restoreAllMocks();
-  report.mockReset();
-});
+afterEach(async () => { await mounted?.unmount(); vi.restoreAllMocks(); report.mockReset(); });
 
 it('isolates presentation, invalid pointers, undeclared fields, wrong kinds and reserved tags', async () => {
   mounted = await mountComponent(<MkxBlock source={choice} onSlotChange={report} />);
@@ -48,86 +41,65 @@ it('isolates presentation, invalid pointers, undeclared fields, wrong kinds and 
 });
 
 it.each(['assessment', 'prompt'] as const)('MAN-323 hides single-letter bindings in %s mode', async mode => {
-  await show('<State name="r" initial={1}/><Slider bind="r" bindSlot="s"/>' +
-    '<Toggle bind="r" bindSlot="t"/>' + stage('<Drag axis="x" bind="r" bindSlot="s"/>'), {
+  await show('<State name="r" initial={1}/><Slider bind="r" bindSlot="s"/><Toggle bind="r" bindSlot="t"/>' +
+    stage('<Drag axis="x" bind="r" bindSlot="s"/>'), {
     mode, declaredSlots: [
       { slotId: 's', fields: [{ kind: 'numeric', path: '' }] },
       { slotId: 't', fields: [{ kind: 'text', path: '' }] },
     ],
   });
-  expect(find('.mkx-Slider label > span').textContent).toBe('数值调节');
-  expect(find('.mkx-Toggle label').textContent).toBe('开关选项');
+  expect(find('.mkx-Slider label > span').textContent).toBe('数值调节'); expect(find('.mkx-Toggle label').textContent).toBe('开关选项');
   expect(find('.mkx-Drag').getAttribute('aria-label')).toBe('拖动调节');
 });
 
 it('uses controlled radio navigation in prompt mode and locks the recorded selection', async () => {
   await show(choice, { mode: 'prompt' });
-  await pressKey(button('甲'), 'ArrowRight');
-  expect(button('乙').getAttribute('aria-checked')).toBe('true');
+  await pressKey(button('甲'), 'ArrowRight'); expect(button('乙').getAttribute('aria-checked')).toBe('true');
   await pressKey(button('甲'), ' ');
   expect(report).toHaveBeenLastCalledWith('s', '', { kind: 'structured', value: { kind: 'selection', ids: ['a'] } });
-  await mounted.rerender(<Controlled source={choice} readOnly />);
-  expect(button('甲').getAttribute('aria-checked')).toBe('true');
-  await clickElement(button('乙'));
-  expect(report).toHaveBeenCalledTimes(2);
+  await mounted.rerender(<Controlled source={choice} readOnly />); expect(button('甲').getAttribute('aria-checked')).toBe('true');
+  await clickElement(button('乙')); expect(report).toHaveBeenCalledTimes(2);
 });
 
 it('enforces min and max selection without blocking keyboard navigation', async () => {
-  await show(choice.replace('maxSelect="1"', 'minSelect="1" maxSelect="2"')
-    .replace('</ChoiceGroup>', '<Choice value="c">丙</Choice></ChoiceGroup>'));
+  await show(choice.replace('maxSelect="1"', 'minSelect="1" maxSelect="2"').replace('</ChoiceGroup>', '<Choice value="c">丙</Choice></ChoiceGroup>'));
   for (const label of ['甲', '甲', '乙', '丙']) await pressKey(button(label), 'Enter');
   expect(last().value.ids).toEqual(['a', 'b']);
-  await clickElement(button('甲'));
-  expect(last().value.ids).toEqual(['b']);
+  await clickElement(button('甲')); expect(last().value.ids).toEqual(['b']);
 });
 
 it('allows editing an exact-count multi-select ChoiceGroup instead of deadlocking', async () => {
-  await show(choice.replace('maxSelect="1"', 'minSelect="2" maxSelect="2"')
-    .replace('</ChoiceGroup>', '<Choice value="c">丙</Choice></ChoiceGroup>'));
-  await clickElement(button('甲'));
-  await clickElement(button('乙'));
-  expect(last().value.ids).toEqual(['a', 'b']);
-  await clickElement(button('甲'));
-  expect(last().value.ids).toEqual(['b']);
-  await clickElement(button('丙'));
-  expect(last().value.ids).toEqual(['b', 'c']);
-  await clickElement(button('甲'));
-  expect(last().value.ids).toEqual(['c', 'a']);
+  await show(choice.replace('maxSelect="1"', 'minSelect="2" maxSelect="2"').replace('</ChoiceGroup>', '<Choice value="c">丙</Choice></ChoiceGroup>'));
+  await clickElement(button('甲')); await clickElement(button('乙')); expect(last().value.ids).toEqual(['a', 'b']);
+  await clickElement(button('甲')); expect(last().value.ids).toEqual(['b']);
+  await clickElement(button('丙')); expect(last().value.ids).toEqual(['b', 'c']);
+  await clickElement(button('甲')); expect(last().value.ids).toEqual(['c', 'a']);
 });
 
 it('previews expressions through MathText and keeps code, numeric units and escaped paths distinct', async () => {
   await show('<InputSlot inputKind="expr" bindSlot="e"/><InputSlot inputKind="code" bindSlot="code"/>' +
     '<InputSlot inputKind="numeric" bindSlot="n" bindPath="/a~1b/~0" unit="cm"/>');
-  await input('input[type=text][aria-label="作答"]', 'x^2');
-  expect(find('.katex')).toBeTruthy();
+  await input('input[type=text][aria-label="作答"]', 'x^2'); expect(find('.katex')).toBeTruthy();
   expect(last()).toEqual({ kind: 'text', value: 'x^2' });
-  await input('textarea', 'a\nb');
-  expect(last().value).toBe('a\nb');
+  await input('textarea', 'a\nb'); expect(last().value).toBe('a\nb');
   await input('input[type=number]', '-1.25');
   expect(report).toHaveBeenLastCalledWith('n', '/a~1b/~0', { kind: 'numeric', value: -1.25, unit: 'cm' });
 });
 
 it('records unchanged order explicitly and reorders by keys and buttons', async () => {
   await show('<OrderList bindSlot="s"><OrderItem value="a">甲</OrderItem><OrderItem value="b">乙</OrderItem></OrderList>');
-  await pressKey(button('1. 甲'), 'Enter');
-  expect(last().value).toEqual({ kind: 'order', ids: ['a', 'b'] });
-  await pressKey(button('1. 甲'), 'ArrowDown');
-  expect(last().value.ids).toEqual(['b', 'a']);
-  await clickElement(find('[aria-label="上移 甲"]'));
-  expect(last().value.ids).toEqual(['a', 'b']);
+  await pressKey(button('1. 甲'), 'Enter'); expect(last().value).toEqual({ kind: 'order', ids: ['a', 'b'] });
+  await pressKey(button('1. 甲'), 'ArrowDown'); expect(last().value.ids).toEqual(['b', 'a']);
+  await clickElement(find('[aria-label="上移 甲"]')); expect(last().value.ids).toEqual(['a', 'b']);
 });
 
 it.each(['pair', 'group'])('records and undoes %s associations with native buttons', async mode => {
   const side = mode === 'pair' ? 'right' : 'bucket';
   await show('<MatchBoard mode="' + mode + '" bindSlot="s"><MatchItem id="a" side="left"/>' +
     '<MatchItem id="b" side="' + side + '"/></MatchBoard>');
-  const left = button('第 1 项');
-  const right = button('第 2 项');
-  await pressKey(left, ' ');
-  await pressKey(left, 'ArrowRight');
-  expect(document.activeElement).toBe(right);
-  await pressKey(right, 'Enter');
-  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 第 1 项');
+  const left = button('第 1 项'), right = button('第 2 项');
+  await pressKey(left, ' '); await pressKey(left, 'ArrowRight'); expect(document.activeElement).toBe(right);
+  await pressKey(right, 'Enter'); expect(button('撤销').getAttribute('aria-label')).toBe('撤销 第 1 项');
   expect(last().value).toEqual(mode === 'pair' ? { kind: 'pairs', pairs: [['a', 'b']] } : { kind: 'groups', groups: { b: ['a'] } });
   await clickElement(button('撤销'));
   expect(last().value).toEqual(mode === 'pair' ? { kind: 'pairs', pairs: [] } : { kind: 'groups', groups: {} });
@@ -141,94 +113,63 @@ it('binds numeric, text, selection, point and angular controls, including handle
     slotId, fields: [{ path: '', kind: (['numeric', 'numeric', 'text', 'structured', 'structured'] as const)[i]! }],
   })) };
   await show(source, props);
-  await input('input[type=range]', '5');
-  expect(last()).toEqual({ kind: 'numeric', value: 5, unit: 's' });
-  expect(find('.mkx-Metric').textContent).toContain('10');
-  const toggles = mounted.container.querySelectorAll('input[type=checkbox]');
-  await clickElement(toggles[0]!);
-  expect(last()).toEqual({ kind: 'text', value: 'true' });
-  await clickElement(toggles[1]!);
-  expect(last().value).toEqual({ kind: 'selection', ids: ['option'] });
+  await input('input[type=range]', '5'); expect(last()).toEqual({ kind: 'numeric', value: 5, unit: 's' });
+  expect(find('.mkx-Metric').textContent).toContain('10'); const toggles = mounted.container.querySelectorAll('input[type=checkbox]');
+  await clickElement(toggles[0]!); expect(last()).toEqual({ kind: 'text', value: 'true' });
+  await clickElement(toggles[1]!); expect(last().value).toEqual({ kind: 'selection', ids: ['option'] });
   const handles = mounted.container.querySelectorAll('.mkx-Drag');
-  await pressKey(handles[0]!, 'ArrowDown');
-  expect(last().value).toEqual({ kind: 'point', x: 0, y: 1 });
-  await pressKey(handles[1]!, 'ArrowRight');
-  expect(last()).toEqual({ kind: 'numeric', value: 6, unit: null });
-  await pressKey(handles[2]!, 'ArrowLeft');
-  expect(last().value).toBe(-1);
+  await pressKey(handles[0]!, 'ArrowDown'); expect(last().value).toEqual({ kind: 'point', x: 0, y: 1 });
+  await pressKey(handles[1]!, 'ArrowRight'); expect(last()).toEqual({ kind: 'numeric', value: 6, unit: null });
+  await pressKey(handles[2]!, 'ArrowLeft'); expect(last().value).toBe(-1);
   await mounted.rerender(<Controlled source={source} {...props} readOnly />);
   expect(find('.mkx-Drag').getAttribute('aria-disabled')).toBe('true');
-  await pressKey(find('.mkx-Drag'), 'ArrowUp');
-  await input('input[type=range]', '10');
+  await pressKey(find('.mkx-Drag'), 'ArrowUp'); await input('input[type=range]', '10');
   expect(report).toHaveBeenCalledTimes(6);
 });
 
 it('MAN-333 点击和方向键切换作图层后，两个图层各自保留坐标', async () => {
   await show(stage('<DrawLayer bindSlot="a" tools="point" label="起点"/><DrawLayer bindSlot="b" tools="point" label="终点"/>'));
-  const tabs = find('[role="tablist"][aria-label="作图层"]').querySelectorAll('button[role="tab"]');
-  expect(tabs).toHaveLength(2);
-  const first = tabs[0]!;
-  const second = tabs[1]!;
-  expect(first.getAttribute('aria-selected')).toBe('true');
-  await input('[aria-label="x 坐标"]', '12');
-  await clickElement(button('添加点'));
-  await clickElement(second);
-  expect(second.getAttribute('aria-selected')).toBe('true');
-  expect(first.getAttribute('aria-selected')).toBe('false');
+  const tabs = find('[role="tablist"][aria-label="作图层"]').querySelectorAll('button[role="tab"]'); expect(tabs).toHaveLength(2);
+  const first = tabs[0]!, second = tabs[1]!; expect(first.getAttribute('aria-selected')).toBe('true');
+  await input('[aria-label="x 坐标"]', '12'); await clickElement(button('添加点')); await clickElement(second);
+  expect(second.getAttribute('aria-selected')).toBe('true'); expect(first.getAttribute('aria-selected')).toBe('false');
   expect(find('svg circle')).toBeNull();
-  await input('[aria-label="x 坐标"]', '37');
-  await clickElement(button('添加点'));
-  await pressKey(second, 'ArrowLeft');
-  expect(document.activeElement).toBe(first);
-  expect(first.getAttribute('aria-selected')).toBe('true');
+  await input('[aria-label="x 坐标"]', '37'); await clickElement(button('添加点')); await pressKey(second, 'ArrowLeft');
+  expect(document.activeElement).toBe(first); expect(first.getAttribute('aria-selected')).toBe('true');
   expect(find('svg circle').getAttribute('cx')).toBe('12');
-  await pressKey(first, 'ArrowRight');
-  expect(find('svg circle').getAttribute('cx')).toBe('37');
+  await pressKey(first, 'ArrowRight'); expect(find('svg circle').getAttribute('cx')).toBe('37');
   expect(report).toHaveBeenCalledTimes(2);
 });
 
 it('MAN-333 切层保留未闭合的多边形，只有当前图层绘制画布', async () => {
   await show(stage('<DrawLayer bindSlot="a" tools="point|polygon"/><DrawLayer bindSlot="b" tools="point"/>'));
-  await clickElement(button('多边形'));
-  await clickElement(button('添加顶点'));
+  await clickElement(button('多边形')); await clickElement(button('添加顶点'));
   const tab = () => find('[role="tab"][aria-selected="true"]');
-  await pressKey(tab(), 'ArrowRight');
-  expect(find('svg circle')).toBeNull();
-  await pressKey(tab(), 'ArrowLeft');
-  expect(mounted.container.querySelectorAll('svg.mkx-Stage')).toHaveLength(1);
-  expect(find('svg circle')).not.toBeNull();
-  expect(button('多边形').getAttribute('aria-pressed')).toBe('true');
+  await pressKey(tab(), 'ArrowRight'); expect(find('svg circle')).toBeNull();
+  await pressKey(tab(), 'ArrowLeft'); expect(mounted.container.querySelectorAll('svg.mkx-Stage')).toHaveLength(1);
+  expect(find('svg circle')).not.toBeNull(); expect(button('多边形').getAttribute('aria-pressed')).toBe('true');
   expect(report).not.toHaveBeenCalled();
 });
 
 it('supports stylus coordinates, snapping, limits, undo, clear and keyboard polygon closure', async () => {
-  await show(draw('point|polygon'));
-  vi.spyOn(find('svg'), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 100));
-  const hit = find('.mkx-draw-hit');
-  Object.assign(hit, { getScreenCTM: () => null });
+  await show(draw('point|polygon')); vi.spyOn(find('svg'), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 100));
+  const hit = find('.mkx-draw-hit'); Object.assign(hit, { getScreenCTM: () => null });
   await act(async () => {
     hit.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'pen', bubbles: true, clientX: 61, clientY: 21 }));
   });
   expect(last().value).toEqual({ kind: 'points', points: [[10, 20]] });
-  await clickElement(button('撤销上一步'));
-  await clickElement(button('多边形'));
-  await clickElement(button('添加顶点'));
-  await input('[aria-label="x 坐标"]', '40');
-  await pressKey(find('[aria-label="x 坐标"]'), 'Enter');
-  await input('[aria-label="y 坐标"]', '48');
-  await clickElement(button('添加顶点'));
-  await clickElement(button('闭合多边形'));
+  await clickElement(button('撤销上一步')); await clickElement(button('多边形')); await clickElement(button('添加顶点'));
+  await input('[aria-label="x 坐标"]', '40'); await pressKey(find('[aria-label="x 坐标"]'), 'Enter');
+  await input('[aria-label="y 坐标"]', '48'); await clickElement(button('添加顶点')); await clickElement(button('闭合多边形'));
   expect(last().value.segments[2]).toEqual({ from: [40, 50], to: [10, 20], style: 'solid' });
   expect(button('添加顶点').disabled).toBe(true);
-  await clickElement(button('清空'));
-  expect(last().value.segments).toEqual([]);
+  await clickElement(button('清空')); expect(last().value.segments).toEqual([]);
 });
 
 it('connects labelled terminals as component and pin addresses', async () => {
   await show(stage('<Circle id="a.1" label="A" cx="10" cy="20"/><Circle id="b.2" label="B" cx="30" cy="40"/>' +
     '<DrawLayer bindSlot="s" tools="wire"/>'));
-  await clickElement(button('A · 端子 1'));
-  await clickElement(button('B · 端子 2'));
+  await clickElement(button('A · 端子 1')); await clickElement(button('B · 端子 2'));
   expect(last().value).toEqual({
     kind: 'circuit', components: [{ id: 'a', type: 'A', pins: ['1'] }, { id: 'b', type: 'B', pins: ['2'] }],
     wires: [{ from: ['a', '1'], to: ['b', '2'] }],
@@ -238,37 +179,27 @@ it('connects labelled terminals as component and pin addresses', async () => {
 it('keeps only the requested scalar and bounded array state in an explicit sandbox snapshot', async () => {
   const source = '<State name="k" initial={4}/><Sim bindSlot="s" bind={["k"]} captureKeys={["x","values"]}>' +
     'function onReset(s){s.x=0;s.values=[1,2];s.privateValue=3} function onStep(dt,s){s.x++} function onDraw(){}</Sim>';
-  await show(source);
-  expect(find('iframe').title).toBe('仿真实验');
-  const { frames } = await connectSim(find<HTMLIFrameElement>('iframe'));
-  await frames(1, 1);
-  expect(report).not.toHaveBeenCalled();
-  await clickElement(button('记录当前状态'));
+  await show(source); expect(find('iframe').title).toBe('仿真实验');
+  const { frames } = await connectSim(find<HTMLIFrameElement>('iframe')); await frames(1, 1);
+  expect(report).not.toHaveBeenCalled(); await clickElement(button('记录当前状态'));
   expect(last().value).toEqual({ kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 1, values: [1, 2] }, elapsedSec: 1 / 60 });
   await mounted.rerender(<Controlled source={source} readOnly />);
-  expect(find('iframe')).toBeNull();
-  expect(button('记录当前状态').disabled).toBe(true);
+  expect(find('iframe')).toBeNull(); expect(button('记录当前状态').disabled).toBe(true);
 });
 
 it('draws a dashed segment in one continuous touch and stops accepting changes when locked', async () => {
-  const source = draw('segment|dashed');
-  await show(source);
-  await pressKey(button('线段'), 'ArrowRight');
-  await pressKey(button('虚线'), ' ');
+  const source = draw('segment|dashed'); await show(source);
+  await pressKey(button('线段'), 'ArrowRight'); await pressKey(button('虚线'), ' ');
   vi.spyOn(find('svg'), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 100));
-  const hit = find('.mkx-draw-hit');
-  Object.assign(hit, { getScreenCTM: () => null, setPointerCapture: vi.fn() });
+  const hit = find('.mkx-draw-hit'); Object.assign(hit, { getScreenCTM: () => null, setPointerCapture: vi.fn() });
   const touch = async (type: string, x: number) => act(async () => {
     hit.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 3, pointerType: 'touch', clientX: x, clientY: 20 }));
   });
-  await touch('pointerdown', 11);
-  await touch('pointerup', 31);
+  await touch('pointerdown', 11); await touch('pointerup', 31);
   expect(last().value).toEqual({ kind: 'diagram', segments: [{ from: [10, 20], to: [30, 20], style: 'dashed' }] });
   await mounted.rerender(<Controlled source={source} readOnly />);
-  expect(find('.mkx-draw-hit')).toBeNull();
-  expect(find('line').getAttribute('stroke-dasharray')).toBe('5 4');
-  await clickElement(button('清空'));
-  expect(report).toHaveBeenCalledTimes(1);
+  expect(find('.mkx-draw-hit')).toBeNull(); expect(find('line').getAttribute('stroke-dasharray')).toBe('5 4');
+  await clickElement(button('清空')); expect(report).toHaveBeenCalledTimes(1);
 });
 
 it('offers text-only controls without SVG, formula preview or sandbox source and keeps slider bounds', async () => {
@@ -276,32 +207,22 @@ it('offers text-only controls without SVG, formula preview or sandbox source and
     '<InputSlot inputKind="numeric" bindSlot="num" unit="m"/><InputSlot inputKind="expr" bindSlot="e"/>' +
     stage('<Drag bindSlot="pt"/>') + '<Sim bindSlot="s" captureKeys={["n"]}>function onDraw(){}</Sim></Stack>';
   await show(source, { textOnly: true });
-  expect(find('svg, iframe, .katex')).toBeNull();
-  expect(mounted.container.textContent).not.toContain('onDraw');
-  expect(find('legend').textContent).toBe('仿真实验 · 仿真状态');
-  expect(find('.mkx-choices label').textContent).toBe('拖动调节 x');
+  expect(find('svg, iframe, .katex')).toBeNull(); expect(mounted.container.textContent).not.toContain('onDraw');
+  expect(find('legend').textContent).toBe('仿真实验 · 仿真状态'); expect(find('.mkx-choices label').textContent).toBe('拖动调节 x');
   const sliderInput = find<HTMLInputElement>('[aria-label="数值调节"]');
   expect([sliderInput.min, sliderInput.max, sliderInput.step]).toEqual(['0', '10', '1']);
-  await input('[aria-label="数值调节"]', '0');
+  await input('[aria-label="数值调节"]', '0'); expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
+  await input('[aria-label="数值调节"]', '11'); expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
   expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="数值调节"]', '11');
-  expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
+  await input('[aria-label="数值调节"]', '0.5'); expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
   expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="数值调节"]', '0.5');
-  expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
-  expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="数值调节"]', '6');
-  expect(sliderInput.getAttribute('aria-invalid')).toBeNull();
+  await input('[aria-label="数值调节"]', '6'); expect(sliderInput.getAttribute('aria-invalid')).toBeNull();
   expect(last()).toEqual({ kind: 'numeric', value: 6, unit: 'm' });
-  await input('input[type=number][aria-label="作答"]', '1.20');
-  expect(last()).toEqual({ kind: 'numeric', value: '1.20', unit: 'm' });
-  await input('input[type=text][aria-label="作答"]', 'x^2');
-  expect(find('.katex')).toBeNull();
-  await input('.mkx-choices label:first-child input', '2');
-  await input('.mkx-choices label:last-child input', '4');
+  await input('input[type=number][aria-label="作答"]', '1.20'); expect(last()).toEqual({ kind: 'numeric', value: '1.20', unit: 'm' });
+  await input('input[type=text][aria-label="作答"]', 'x^2'); expect(find('.katex')).toBeNull();
+  await input('.mkx-choices label:first-child input', '2'); await input('.mkx-choices label:last-child input', '4');
   expect(last().value).toEqual({ kind: 'point', x: 2, y: 4 });
-  await input('fieldset label:last-of-type input', '[3,4]');
-  await clickElement(button('记录当前状态'));
+  await input('fieldset label:last-of-type input', '[3,4]'); await clickElement(button('记录当前状态'));
   expect(last().value.state).toEqual({ n: [3, 4] });
 });
 
@@ -313,8 +234,7 @@ it('treats root slot maps as controlled and never edits a locked list or pair', 
     p: { kind: 'structured', value: { kind: 'pairs', pairs: [['x', 'y']] } },
   }} />);
   expect(button('1. 第 2 项').disabled).toBe(true);
-  await pressKey(button('1. 第 2 项'), 'ArrowDown');
-  await clickElement(button('撤销'));
+  await pressKey(button('1. 第 2 项'), 'ArrowDown'); await clickElement(button('撤销'));
   expect(report).not.toHaveBeenCalled();
 });
 
@@ -324,26 +244,18 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     '<MatchBoard mode="pair" bindSlot="p"><MatchItem id="c" side="left">$q$</MatchItem>' +
     '<MatchItem id="d" side="right">$BL_1I$</MatchItem></MatchBoard>';
   await show(source);
-  expect(mounted.container.querySelectorAll('button .katex')).toHaveLength(4);
-  expect(find('[aria-label="上移 m"]')).toBeTruthy();
-  await clickElement(find('[aria-label="配对"] button'));
-  await clickElement(find('[aria-label="配对"] .mkx-choices:nth-of-type(2) button'));
-  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 q');
-  expect(find('button p')).toBeNull();
-  await clickElement(find('[role="radio"] .katex'));
-  expect(last().value).toEqual({ kind: 'selection', ids: ['a'] });
+  expect(mounted.container.querySelectorAll('button .katex')).toHaveLength(4); expect(find('[aria-label="上移 m"]')).toBeTruthy();
+  await clickElement(find('[aria-label="配对"] button')); await clickElement(find('[aria-label="配对"] .mkx-choices:nth-of-type(2) button'));
+  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 q'); expect(find('button p')).toBeNull();
+  await clickElement(find('[role="radio"] .katex')); expect(last().value).toEqual({ kind: 'selection', ids: ['a'] });
   for (const props of [{ textOnly: true }, { visualMode: 'simple' as const }]) {
     await mounted.rerender(<Controlled source={source} {...props} />);
-    expect(find('.katex')).toBeNull();
-    expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
+    expect(find('.katex')).toBeNull(); expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
   }
 });
 
 function question(promptMkx: string, kind: 'text' | 'numeric' | 'structured' = 'structured') {
-  return {
-    checkId: 'probe', promptMkx, fallback: '试试看', skippable: true,
-    slots: [{ slotId: 's', fields: [{ path: '', kind }] }],
-  };
+  return { checkId: 'probe', promptMkx, fallback: '试试看', skippable: true, slots: [{ slotId: 's', fields: [{ path: '', kind }] }] };
 }
 
 it('MAN-363 按控件语义检查作答，保留零、显式关闭与有效快照', () => {
@@ -353,10 +265,9 @@ it('MAN-363 按控件语义检查作答，保留零、显式关闭与有效快�
     ] as [string, 'text', unknown[], unknown[]]),
     ['<InputSlot bindSlot="s" inputKind="numeric"/>', 'numeric', ['', ' ', 'NaN', Infinity, false], [0, '0', '0.0']],
     ['<Slider bindSlot="s"/>', 'numeric', ['', NaN], [0]],
-    [choice, 'structured', [{ kind: 'selection', ids: [] }, { kind: 'selection', ids: ['a', 'b'] }],
-      [{ kind: 'selection', ids: ['a'] }]],
-    [choice.replace('maxSelect="1"', 'minSelect="2"'), 'structured',
-      [{ kind: 'selection', ids: ['a', 'a'] }], [{ kind: 'selection', ids: ['a', 'b'] }]],
+    [choice, 'structured', [{ kind: 'selection', ids: [] }, { kind: 'selection', ids: ['a', 'b'] }], [{ kind: 'selection', ids: ['a'] }]],
+    [choice.replace('maxSelect="1"', 'minSelect="2"'), 'structured', [{ kind: 'selection', ids: ['a', 'a'] }],
+      [{ kind: 'selection', ids: ['a', 'b'] }]],
     ['<Toggle bindSlot="s"/>', 'text', ['', 'no'], ['true', 'false']],
     ['<Toggle bindSlot="s"/>', 'structured', [{}, { kind: 'selection' }], [{ kind: 'selection', ids: [] }]],
     [stage('<Drag axis="x" bindSlot="s"/>'), 'numeric', ['', Infinity], [0]],
@@ -389,36 +300,27 @@ it('MAN-363 未选足或清空画布后禁止提交，已交的图解和选择�
   prompt.slots[0]!.fields.push({ path: '/plot', kind: 'structured' });
   mounted = await mountComponent(<Interaction prompt={prompt} onDone={report} />);
   const submit = () => button('提交回答');
-  expect(submit().disabled).toBe(true);
-  await clickElement(button('甲'));
+  expect(submit().disabled).toBe(true); await clickElement(button('甲'));
   expect(find('.mkx-interaction-actions').textContent).toContain('请至少选择 2 项');
-  await clickElement(button('乙'));
-  expect(submit().disabled).toBe(true);
-  await clickElement(button('添加点'));
-  expect(submit().disabled).toBe(false);
-  await clickElement(button('清空'));
-  expect(submit().disabled).toBe(true);
+  await clickElement(button('乙')); expect(submit().disabled).toBe(true);
+  await clickElement(button('添加点')); expect(submit().disabled).toBe(false);
+  await clickElement(button('清空')); expect(submit().disabled).toBe(true);
   const answers = [
     { slotId: 's', path: '', value: { kind: 'structured', value: { kind: 'selection', ids: ['a', 'b'] } } },
     { slotId: 's', path: '/plot', value: { kind: 'structured', value: { kind: 'points', points: [[0, 0]] } } },
   ];
   await mounted.rerender(<InteractionReceipts items={[{ state: 'submitted', prompt, answers }]} />);
-  expect(find('.mkx')).toBeNull();
-  await clickElement(button('回看作答'));
+  expect(find('.mkx')).toBeNull(); await clickElement(button('回看作答'));
   expect(find('[data-state="submitted"] svg circle')).toBeTruthy();
-  expect(button('甲').disabled && button('甲').getAttribute('aria-pressed')).toBe('true');
-  expect(submit()).toBeUndefined();
+  expect(button('甲').disabled && button('甲').getAttribute('aria-pressed')).toBe('true'); expect(submit()).toBeUndefined();
   await mounted.rerender(<InteractionReceipts items={[{ state: 'skipped', prompt }]} />);
-  expect(find('[data-state="skipped"]').textContent).toContain(prompt.fallback);
-  expect(find('button, .mkx')).toBeNull();
+  expect(find('[data-state="skipped"]').textContent).toContain(prompt.fallback); expect(find('button, .mkx')).toBeNull();
 });
 
 it.each(['auto', 'simple'] as const)('MAN-368 %s 朗读与精简题干保留数学表达式', async visualMode => {
-  const task = '求满足 $x<5$ 的整数，再计算下式。';
-  const fallback = task + ' $2^{3}$';
+  const task = '求满足 $x<5$ 的整数，再计算下式。', fallback = task + ' $2^{3}$';
   const source = `<Stack><Card>${task}</Card><Formula expr="2^{3}"/><InputSlot bindSlot="s" inputKind="text"/></Stack>`;
-  await show(source, { mode: 'prompt', visualMode, fallback });
-  expect(find('article > p').textContent).toBe(fallback);
+  await show(source, { mode: 'prompt', visualMode, fallback }); expect(find('article > p').textContent).toBe(fallback);
 });
 
 it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照独立输入矢量', async visualMode => {
@@ -426,22 +328,13 @@ it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照�
   const source = '<Stack><Card>' + fallback + '</Card>' + stage('<Point x={30} y={50}/><Point visible={0} x={11} y={22}/>' +
     '<Point x={12} y={23} fill="none"/><Point x={13} y={24} stroke="none"/>' +
     '<Point x={75} y={65}/><Rect x={60} y={55} width={30} height={20} fill="primary"/>' +
-    '<Point x={15} y={26} fill="accent"/>' +
-    '<DrawLayer bindSlot="s" tools="vector"/>') + '</Stack>';
+    '<Point x={15} y={26} fill="accent"/>' + '<DrawLayer bindSlot="s" tools="vector"/>') + '</Stack>';
   const prompt = { ...question(source), fallback, ...(visualMode === 'simple' && { visualMode }) };
   mounted = await mountComponent(<Interaction prompt={prompt} onDone={report} />);
-  expect(find('article > p').textContent).toBe(fallback);
-  expect(Boolean(find('svg'))).toBe(visualMode === 'auto');
-  const guide = find('fieldset').textContent;
-  expect(guide).toContain('(0, 0)');
-  for (const point of ['(75, 65)', '(15, 26)', '(11, 22)', '(12, 23)', '(13, 24)']) {
-    expect(mounted.container.textContent).not.toContain(point);
-  }
-  await input('input[aria-label="x 坐标"]', '30');
-  await input('input[aria-label="y 坐标"]', '50');
-  await clickElement(button('添加起点'));
-  await input('input[aria-label="x 坐标"]', '90');
-  await clickElement(button('添加终点'));
-  expect(find('details').textContent).toContain('30,50 → 90,50');
-  expect(button('提交回答').disabled).toBe(false);
+  expect(find('article > p').textContent).toBe(fallback); expect(Boolean(find('svg'))).toBe(visualMode === 'auto');
+  const guide = find('fieldset').textContent; expect(guide).toContain('(0, 0)');
+  for (const point of ['(75, 65)', '(15, 26)', '(11, 22)', '(12, 23)', '(13, 24)']) expect(mounted.container.textContent).not.toContain(point);
+  await input('input[aria-label="x 坐标"]', '30'); await input('input[aria-label="y 坐标"]', '50'); await clickElement(button('添加起点'));
+  await input('input[aria-label="x 坐标"]', '90'); await clickElement(button('添加终点'));
+  expect(find('details').textContent).toContain('30,50 → 90,50'); expect(button('提交回答').disabled).toBe(false);
 });

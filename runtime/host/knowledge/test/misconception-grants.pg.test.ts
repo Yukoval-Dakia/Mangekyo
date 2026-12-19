@@ -1,81 +1,26 @@
 import { expect } from 'vitest';
 import {
-  acknowledgeStartedWork, commandId, eraseOriginal, factId, listLiveFactRows, parseManifest,
-  readLearnerClock, readSlotDerivations,
-  relayPending, type Db, type JsonObject, type Revision, type WorkRef,
+  commandId, eraseOriginal, factId, parseManifest, readLearnerClock, readSlotDerivations,
+  type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { workbookTextEvaluator } from '@mangekyo/module-activity/views/workbook-assessment-values';
-import {
-  workbookAssessmentPurpose, workbookDraft, workbookPaperType,
-} from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAssessmentPurpose } from '@mangekyo/module-activity/views/workbook-values';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { openWorkbookAssessment, prepareWorkbookRelease } from '../../classroom-workbook/workbook-assessment.ts';
-import { openWorkbook } from '../../classroom-workbook/workbook.ts';
-import {
-  displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest,
-} from '../../companion/test/fixtures/studio-pg.ts';
-import { loadStudioTestModules } from '../../companion/test/modules.ts';
-import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { studioLearner } from '../../core/identity.ts';
 import { readMisconceptionCheckpoint } from '../../core/misconception-checkpoint.ts';
-import { readWorkbookAssessment } from '../../core/workbook-assessment-read.ts';
 import { competitionInputsAvailable, syncMisconceptionStates } from '../../core/misconception-state.ts';
-import { readCurrentLearningObject, verifyTurnUses } from '../current-learning-object.ts';
+import { readCurrentLearningObject } from '../current-learning-object.ts';
 import { openStudioRetrieval } from '../studio-retrieval.ts';
 import { diagnosisCrystals, readMisconceptions, reviewMisconceptions } from '../misconceptions.ts';
 import { readElasticSediments } from '../textbook-sediments.ts';
 import { buildPreSubmitPitfallRule } from '../workbook-pre-submit.ts';
 import { createModelCompetitionScheduler, createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
-
-const id = (key: string) => factId(stableId('MAN-627', key));
-const research = 'background-research';
-
-async function fixture(db: Db) {
-  const modules = await loadStudioTestModules('activity', 'companion', 'learner');
-  const workbook = openWorkbook(db, modules[0]);
-  const host = studioHost(db);
-  const run = host.boundHandler(modules, createStudioCommandHooks(), undefined, { verifyTurnUses });
-  const concepts = Array.from({ length: 9 }, (_, i) => id(String(i)));
-  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    for (const concept of concepts) {
-      await seedStudioFact(tx, tick, concept, 'content.asset', {
-        kind: 'concept', title: concept, blocks: [], basis: [],
-      }, ['storage', 'teaching', research]);
-    }
-  }));
-  const questions = concepts.slice(1).map(concept => ({
-    kind: 'exact', prompt: '计算', answers: ['2'], selfCheck: false, conceptIds: [concepts[0], concept],
-  }));
-  const paper = await workbook.save({ requestId: 'paper-627', title: '练习', questions });
-  const answers = Object.fromEntries(paper.questions.map(q => [q.id, '1']));
-  const submit = (requestId: string) => workbook.submit(paper.id, { requestId, answers });
-  const attempt = factId((await submit('first-627')).attempts[0]!.id);
-  const pointers = () => host.snapshot(tx => listLiveFactRows(tx, { types: [misconceptionType] }));
-  const read = (purpose: 'teaching' | typeof research = 'teaching', denied?: string) =>
-    host.snapshot(async tx => (await readMisconceptions(tx, f => f.ref.id !== denied, undefined, { purpose })).items);
-  const teaching = (paperRev: number, attemptRev: number, enabled: boolean) =>
-    workbook.setTeaching(paper.id, attempt, { paperRev, attemptRev, enabled });
-  const background = (revision: number, allowed: boolean) => run({
-    requestId: 'background-' + revision, type: 'activity.setWorkbookResearchUse', purpose: 'storage',
-    input: { paperId: paper.id, attemptId: attempt, revision, allowed },
-  });
-  const submitTurn = (key: string, extra: JsonObject = {}) => run({
-    type: 'activity.submitTurn', purpose: 'teaching', requestId: key, input: { id: id(key), data: {
-      caseId: 'companion', sessionId: id(key), parentId: null, answer: '第 3 题', allowBackgroundUnderstanding: true,
-      model: 'test', baseUrl: 'http://127.0.0.1:9/v1', ...extra,
-    } },
-  });
-  const rebut = (conceptId: string) => run({
-    type: 'learner.declareCognitiveRebuttal', purpose: 'storage', requestId: 'rebuttal', input: {
-      id: id('rebuttal'), teach: true, data: {
-        kind: 'execution_slip', conceptId, targetSubmissionId: attempt, declaredAt: new Date().toISOString(),
-      },
-    },
-  });
-  return { host, workbook, run, concepts, paper, submit, attempt, pointers, read, teaching, background, submitTurn, rebut };
-}
+import {
+  competitionHarness, fixture, id, research, seedPartialEssayAssessment, seedScoredRubricAssessments,
+  submitPhotoEssay,
+} from './misconception-grants-fixture.ts';
 
 studioPgTest('MAN-641 two of nine concepts match the same-tick ledger for each recipient', async db => {
   const { host, run, paper, concepts, attempt, teaching, background } = await fixture(db);
@@ -213,28 +158,10 @@ studioPgTest('MAN-627 整卷追问不写指针，明确题位只补对话上下�
   expect(refs.filter(e => e.kind === 'rebuttal')).toHaveLength(1);
 });
 
-async function seedPhoto(host: ReturnType<typeof studioHost>, paperId: string, originalId: string) {
-  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, originalId, 'capture.source', {
-    kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: new Date().toISOString(),
-    unit: { kind: 'capture', title: '作答照片', blocks: [] },
-    originals: [{ blobRef: originalId, name: 'a.png', mediaType: 'image/png', size: 12, sha256: 'c'.repeat(64) }],
-    workbookAttachment: { paperId, itemId: 'q1', scope: 'once' },
-  }, ['storage', 'workbook-assessment'])));
-}
 
 studioPgTest('MAN-627 MAN-673 待批题不写错因，终评后凭原题位和评分依据读取', async db => {
   const { host, run, workbook, pointers, read, concepts } = await fixture(db);
-  const rubric = '列出推导过程';
-  const paper = await workbook.save({
-    requestId: 'essay-627', title: '推导', questions: [{ kind: 'rubric', prompt: '说明理由', rubric, conceptIds: [concepts[1]] }],
-  });
-  const originalId = id('q1');
-  await seedPhoto(host, paper.id, originalId);
-  const questionAttachments = { q1: [{ originalId, rev: 1 }] };
-  const result = await workbook.submit(paper.id, {
-    requestId: 'essay-answer', answers: { q1: 'x=1' }, assessmentConsent: [], questionAttachments,
-  });
-  const attemptId = factId(result.attempts[0]!.id);
+  const { rubric, paper, attemptId } = await submitPhotoEssay(host, workbook, concepts);
   const original = await pointers();
   expect(original).toHaveLength(16);
   expect(original.some(row => contribution(row.data).source.id === attemptId)).toBe(false);
@@ -245,11 +172,7 @@ studioPgTest('MAN-627 MAN-673 待批题不写错因，终评后凭原题位和�
     syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: scope })));
   const checkpoint = () => host.snapshot(tx => readMisconceptionCheckpoint(tx, scope));
   expect(await checkpoint()).toBeDefined();
-  const derivationId = await seedRubricAssessment(db, {
-    extraInputs: [{ id: id('q1'), rev: 1, accessEpoch: '0' }],
-    paperId: factId(paper.id), attemptId, questionId: 'q1', rubric, verdict: 'partial', evidence: ['x=1'],
-    paperRev: 2, attemptRev: 2, accessEpoch: '1', mode: 'following', errorStage: 'execution',
-  });
+  const derivationId = await seedPartialEssayAssessment(db, paper, attemptId, rubric);
   expect(await checkpoint()).toBeUndefined();
   const scoped = await host.snapshot(tx => readMisconceptions(tx, () => true, scope));
   expect(scoped.items.flatMap(m => m.value.sourceRefs)).toMatchObject([{ id: attemptId, derivationId }]);
@@ -277,61 +200,13 @@ studioPgTest('MAN-627 MAN-673 待批题不写错因，终评后凭原题位和�
 
 studioPgTest('MAN-673 两次终评部分得分形成竞争，独立新题消解，暂缓或撤权即时失效', async db => {
   const { host, run, workbook, concepts } = await fixture(db);
-  const conceptIds = [concepts[1]!];
   const scheduler = createModelCompetitionScheduler(db);
-  const current = () => host.snapshot(async tx => {
-    const result = await readMisconceptions(tx, () => true, conceptIds, { includeResolved: true });
-    return result.items[0]?.value;
-  });
-  const lossPhoto = id('loss-photo');
-  const passPhoto = id('pass-photo');
-  const material = id('shared');
-  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, material, 'capture.source', { kind: 'text' }, ['storage', 'teaching'])));
-  const submit = async (
-    prompt: string, partial: boolean,
-    { photo, shared, mixed }: { photo?: typeof lossPhoto; shared?: boolean; mixed?: boolean } = {},
-  ) => {
-    const rubric = '列出推导过程';
-    const question = partial ? { kind: 'rubric', rubric } : { kind: 'exact', answers: ['x=1'], selfCheck: false };
-    const paper = await workbook.save({
-      requestId: 'paper-' + prompt, title: prompt, questions: [{
-        ...question, prompt, conceptIds: mixed ? [...conceptIds, concepts[2]!] : conceptIds,
-        ...(shared && { sharedMaterials: [{
-          source: { id: material, type: 'capture.source', rev: 1, epoch: '0' }, pieces: [{ text: '材料' }],
-        }] }),
-      }],
-    });
-    const paperId = factId(paper.id);
-    if (photo) await seedPhoto(host, paperId, photo);
-    await displayPaperItems(workbook, paperId, 1, ['q1']);
-    const submission = await workbook.submit(paperId, {
-      requestId: 'submit-' + prompt, paperRev: 1, answers: { q1: 'x=1' }, assessmentConsent: [],
-      ...(photo && { questionAttachments: { q1: [{ originalId: photo, rev: 1 }] } }),
-    });
-    const attemptId = factId(submission.attempts[0]!.id);
-    await workbook.setTeaching(paperId, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
-    if (partial) await seedRubricAssessment(db, {
-      extraInputs: photo ? [{ id: photo, rev: 1, accessEpoch: '0' }] : [],
-      paperId, attemptId, questionId: 'q1', verdict: 'partial', rubric, evidence: ['x=1'], errorStage: 'execution',
-      paperRev: 2, attemptRev: 2, accessEpoch: '1', mode: 'following',
-    });
-    return { paperId, attemptId };
-  };
+  const { conceptIds, lossPhoto, passPhoto, material, current, write, hold, submit } =
+    await competitionHarness(db, host, workbook, concepts);
   await submit('loss-1', true, { photo: lossPhoto });
   await submit('loss-2', true);
   await scheduler.runNow({ conceptIds });
   expect((await current())?.competition?.competing_models).toMatchObject([{ evidence_count: 2 }]);
-  // The interactive command only accepts a subset of targets. Exercise imported holds on original photos.
-  const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
-  const hold = (target: string, held: boolean) => {
-    const key = id('hold-' + target);
-    const data = { target, held };
-    return write([held
-      ? { kind: 'create', id: key, factType: 'companion.memoryHold', purpose: ['storage'], data }
-      : { kind: 'correct', id: key, expectedRev: 1 as Revision, data },
-    ], (target === lossPhoto ? 10 : 20) + Number(held));
-  };
   await hold(lossPhoto, true);
   expect((await current())?.competition).toBeUndefined();
   await scheduler.runNow({ conceptIds });
@@ -384,52 +259,8 @@ studioPgTest('MAN-673 两次终评部分得分形成竞争，独立新题消解�
 
 studioPgTest('MAN-673 正式评定在先，教学授权在后，竞争按当前授权取回原终评', async db => {
   const { host, concepts } = await fixture(db);
-  const conceptIds = [concepts[1]!];
-  const [activity] = await loadStudioTestModules('activity');
-  const assessment = openWorkbookAssessment(db, {
-    resolveAssessmentRoute: async route => ({
-      id: route, reserve: async () => true, score: async () => ({
-        state: 'scored', earned: 0, feedback: '核对步骤', quote: '1', reportedModel: 'test',
-      }),
-    }),
-  });
-  const workbook = openWorkbook(db, activity, { assessment });
-  const original = 1 as Revision;
-  for (const prompt of ['first', 'second']) {
-    const paperId = id(prompt);
-    const releaseRef = { id: paperId, rev: original };
-    const draft = workbookDraft({ title: prompt, questions: [{
-      kind: 'rubric', prompt, rubric: '计算', conceptIds,
-    }] });
-    const release = prepareWorkbookRelease({ items: [{
-      itemId: 'q1', promptRef: releaseRef,
-      slots: [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
-      criteria: [{
-        criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], maximum: 1,
-        evaluator: workbookTextEvaluator, parameters: { routeId: 'test-route' },
-        missingEvidence: 'insufficient-evidence',
-        source: { kind: 'product-rubric', ref: releaseRef, path: '/questions/0/rubric' },
-      }],
-    }] }, paperId, draft);
-    await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, paperId, workbookPaperType, {
-      ...draft, savedAt: new Date().toISOString(), assessmentRelease: release,
-    }, ['storage', workbookAssessmentPurpose])));
-    await displayPaperItems(workbook, paperId, 1, ['q1']);
-    const answers = { q1: '1' };
-    const submitted = await workbook.submit(paperId, {
-      requestId: 'answer-' + prompt, paperRev: 1, answers, assessmentConsent: 'send-question-answer-rubric',
-    });
-    const attemptId = factId(submitted.attempts[0]!.id);
-    const ready: WorkRef[] = [];
-    await relayPending(db, async (_, intent) => {
-      const ref = await acknowledgeStartedWork(db, intent);
-      if (ref) ready.push(ref);
-    });
-    for (const ref of ready) await assessment.execute(ref);
-    const grade = await host.snapshot(tx => readWorkbookAssessment(tx, release, { id: attemptId, rev: original }));
-    expect(grade.state).toBe('complete');
-    await workbook.setTeaching(paperId, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
-  }
+  const { conceptIds, grades } = await seedScoredRubricAssessments(db, host, concepts);
+  expect(grades.map(grade => grade.state)).toEqual(['complete', 'complete']);
   const scheduler = createModelCompetitionScheduler(db);
   await scheduler.runNow({ conceptIds });
   scheduler.stop();
