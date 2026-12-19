@@ -128,10 +128,10 @@ export async function backfillTeachingGraph(db: Db, hooks: CommandHooks) {
     }
   };
   const rooms = await host.snapshot(tx => listLiveFactRows(tx, {
-    types: [classroomType], purpose: 'teaching',
+    types: [classroomType], purpose: 'teaching', limit: 4096,
   }, true));
   const questions = await host.snapshot(tx => listLiveFactRows(tx, {
-    types: [assetType, workspaceEntryType], purpose: 'teaching', jsonField: ['kind', 'question'],
+    types: [assetType, workspaceEntryType], purpose: 'teaching', jsonField: ['kind', 'question'], limit: 4096,
   }, true));
   for (const { id } of [...rooms, ...questions]) {
     await repair(async tx => {
