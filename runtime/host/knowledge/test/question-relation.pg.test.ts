@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { commandId, eraseOriginal, factId } from '@mangekyo/kernel/host-api';
+import { commandId, eraseOriginal, factId, isKernelErrorKind } from '@mangekyo/kernel/host-api';
 import { inspectStoredBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
@@ -16,6 +16,35 @@ import { stableId, storageRead, studioHost, studioLearner } from '../../core/ide
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openRelationReview } from '../organizer-relations.ts';
+
+studioPgTest('MAN-675 concurrent numeric variants claim one question per concept and structure', async db => {
+  const content = await loadStudioTestModule('content');
+  const { sendAs } = studioTestCommands(db, [content], 'man675', 'teaching');
+  const concept = stableId('linear');
+  const second = stableId('other');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const id of [concept, second]) {
+      const blocks = [{ id: 'a', parentId: null, body: { kind: 'text', text: id } }];
+      const data = { kind: 'concept', title: id, blocks };
+      await seedStudioFact(tx, tick, id, 'content.asset', data, ['storage', 'teaching']);
+    }
+  }));
+  const save = async (prompt: string, id = concept) => {
+    const requestId = stableId(prompt, id);
+    const { commands } = await buildAuthoredQuestionCommands({
+      requestId, mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }], conceptIds: [id],
+      drafts: [{ prompt, answer: '2', explanation: 'isolate x' }],
+    });
+    const cmd = commands[0]!;
+    return sendAs(cmd.type, requestId, cmd.input, 'companion');
+  };
+  const race = await Promise.allSettled([save('2x + 3 = 7'), save('5x+4=14')]);
+  expect(race.filter(r => r.status === 'fulfilled').map(r => r.value.state)).toEqual(['done']);
+  const failure = race.find(r => r.status === 'rejected');
+  expect(isKernelErrorKind(failure?.reason, 'already_exists')).toBe(true);
+  expect((await save('2x - 3 = 1')).state).toBe('done');
+  expect((await save('2x + 3 = 7', second)).state).toBe('done');
+});
 
 studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习资格', async db => {
   const content = await loadStudioTestModule('content');

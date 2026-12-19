@@ -221,25 +221,35 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
   const markReadingBlockPresented = useCallback(async (blockId: string) => {
     const current = roomRef.current;
     const blk = current?.handout?.blocks.find(b => b.id === blockId);
-    if (!current || current.status !== 'active' || (blk?.kind !== 'explanation' && blk?.kind !== 'mkx') ||
-        blk.status !== 'unpresented') return;
-    if (presentSentRef.current.has(blockId)) return;
-    presentSentRef.current.add(blockId);
+    if (!current || current.status !== 'active' || !blk || document.visibilityState === 'hidden') return;
+    const bank = blk.kind === 'question' && blk.questionRef.source === 'iqdb' && blk.status !== 'skipped';
+    if (!bank && ((blk.kind !== 'explanation' && blk.kind !== 'mkx') || blk.status !== 'unpresented')) return;
+    const key = bank ? `${blockId}:${blk.questionRef.id}:${blk.questionRef.rev}` : blockId;
+    if (presentSentRef.current.has(key)) return;
+    presentSentRef.current.add(key);
     try {
+      if (bank) {
+        await api(`${roomApi(current.id)}/blocks/${encodeURIComponent(blockId)}/displayed`, {
+          method: 'POST', body: { rev: current.rev },
+        });
+        return;
+      }
       const next = await api<Classroom>(`${roomApi(current.id)}/handout-patch`, {
         method: 'POST',
         body: { requestId: requestId(), expectedRev: current.rev, operations: [{ op: 'present', targetBlockId: blockId }] },
       });
       if (next.id === current.id) applyRoom(next);
     } catch {
-      presentSentRef.current.delete(blockId);
+      presentSentRef.current.delete(key);
       reloadRoom();
     }
   }, [applyRoom, reloadRoom]);
 
   const unpresentedReadingKey = useMemo(
     () => room?.status === 'active'
-      ? (room.handout?.blocks ?? []).filter(b => (b.kind === 'explanation' || b.kind === 'mkx') && b.status === 'unpresented')
+      ? (room.handout?.blocks ?? []).filter(b => b.kind === 'question'
+        ? b.questionRef.source === 'iqdb' && b.status !== 'skipped'
+        : (b.kind === 'explanation' || b.kind === 'mkx') && b.status === 'unpresented')
         .map(b => b.id).join(',')
       : '',
     [room?.status, room?.handout?.blocks],
@@ -278,7 +288,7 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
       observer.disconnect();
       for (const t of timers.values()) clearTimeout(t);
     };
-  }, [markReadingBlockPresented, unpresentedReadingKey]);
+  }, [markReadingBlockPresented, unpresentedReadingKey, room?.id, room?.rev]);
 
   const executeWrite = useCallback(async (op: ClassroomWrite): Promise<boolean> => {
     sending.current = true;

@@ -28,3 +28,24 @@ function parsePresentation(value: unknown) {
     ? { kind: 'solution' as const, paper, items: [...items].sort(), submission: helpRef(row.submission), ...gate }
     : { kind: 'question' as const, paper, items: [...items].sort(), ...gate, ...print, ...(row.attemptRef === undefined ? {} : { attemptRef: helpRef(row.attemptRef) }) };
 }
+
+function displayItem(value: unknown) {
+  if (typeof value !== 'string' || !ITEM_ID_PATTERN.test(value)) throw new WorkbookPresentationError('题位无效。');
+  return value;
+}
+
+export function presentationRequest(value: unknown) {
+  const row = object(value);
+  return row.kind === 'classroom'
+    ? { kind: 'classroom' as const, owner: helpRef(row.owner), itemId: displayItem(row.itemId) }
+    : workbookPresentation(row);
+}
+
+export function presentationFact(value: unknown) {
+  const row = object(value);
+  if (row.kind !== 'bank_display') return workbookPresentation(row);
+  if (typeof row.epoch !== 'string' || !/^\d+$/.test(row.epoch)) throw new WorkbookPresentationError('用途见证无效。');
+  return {
+    kind: 'bank_display' as const, owner: helpRef(row.owner), itemId: displayItem(row.itemId), epoch: row.epoch,
+  };
+}

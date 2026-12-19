@@ -10,7 +10,7 @@ import {
   failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
   listCompletedEffects, listFactsStatus, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
-  readSlotStatus, revalidateManifest, snapshotFactReaders, stableId,
+  listTombstonedIds, readSlotStatus, revalidateManifest, snapshotFactReaders, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -75,7 +75,9 @@ import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { trySync } from '../core/read-support.ts';
 import { authoringWitnesses } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-bank';
-import { bankReaders, inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
+import { displayQuestion } from '@mangekyo/module-activity/views/workbook-presentation';
+import { bankExposureCounts, bankReaders, inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { loadAuthoringBasis } from './learner-context.ts';
 
 export { inspectQuestion, questionBankSnapshot, readCurrentQuestionVerification } from './iqdb-read.ts';
@@ -160,11 +162,13 @@ export function parseAuthorRequest(raw: Record<string, unknown>) {
 }
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
-  const [teachingRows, assessmentPapers] = await Promise.all([
+  const held = await listMemoryHolds(tx);
+  const [teachingRows, assessmentPapers, counts] = await Promise.all([
     listLiveFactRows(tx, { types: EXPOSED_TEACHING_TYPES, purpose: 'teaching' }),
     readFactsWithRevs(tx, { types: ['activity.workbookPaper'], purpose: 'workbook-assessment' }),
+    bankExposureCounts(tx, held),
   ]);
-  const exposed = new Set<string>();
+  const exposed = new Set(counts.keys());
   const add = (v: unknown) => {
     const id = jsonText(v);
     if (id !== undefined) exposed.add(id);
@@ -176,14 +180,18 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
       if (!items || (id !== undefined && items.has(id))) add(rec(q.sourceQuestionRef).id);
     }
   };
-  // Every current teaching paper already exposes all its source questions, including mounted items.
-  for (const row of teachingRows) if (row.type === 'activity.workbookPaper') addQs(rec(row.data).questions);
+  // 旧卷与评测预留继续防重，只有实际送达的回执参与曝光计数。
+  for (const row of teachingRows) {
+    if (!held.has(row.id) && row.type === 'activity.workbookPaper') addQs(rec(row.data).questions);
+  }
   for (const row of assessmentPapers) {
+    if (held.has(row.id)) continue;
     const data = rec(row.data);
     if (row.purpose.includes('workbook-assessment') && Object.hasOwn(data, 'assessmentRelease')) addQs(data.questions);
   }
   const presentations: { paperId: string; rev: number; items: Set<string> }[] = [];
   for (const row of teachingRows) {
+    if (held.has(row.id)) continue;
     const data = rec(row.data);
     if (row.type === 'activity.workbookAttempt' || row.type === 'activity.retentionPosttestSubmission') {
       addQs(rec(data.paper).questions);
@@ -213,8 +221,17 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
     const liveTeaching = new Set<string>(paperFacts.filter(f => hasTeaching(f.purpose)).map(f => f.id));
     const revData = new Map(paperRevs.filter(r => hasTeaching(r.purpose)).map(r => [`${r.factId}:${r.rev}`, r.data]));
     for (const p of presentations) {
-      if (liveTeaching.has(p.paperId)) addQs(rec(revData.get(`${p.paperId}:${p.rev}`)).questions, p.items);
+      if (!held.has(p.paperId) && liveTeaching.has(p.paperId)) {
+        addQs(rec(revData.get(`${p.paperId}:${p.rev}`)).questions, p.items);
+      }
     }
+  }
+  for (const id of held) exposed.delete(id);
+  const read = teachingRead(tx);
+  const refs = [...exposed].filter(id => ulidExact.test(id) && !counts.has(id)).map(id => factId(id));
+  for (const id of await listTombstonedIds(tx, 'fact', refs)) exposed.delete(id);
+  for (const row of await listFactsStatus(tx, refs, assetType)) {
+    if (!await displayQuestion(read, row.id)) exposed.delete(row.id);
   }
   return exposed;
 }
@@ -414,7 +431,8 @@ export function openIqdb(
     questions: () =>
       host.snapshot(async tx => {
         const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
-        const { snapshots, conceptsFor } = await questionBankSnapshot(tx, { purpose: 'storage' });
+        const { snapshots, conceptsFor, held } = await questionBankSnapshot(tx, { purpose: 'storage' });
+        const counts = await bankExposureCounts(tx, held);
         const questions = rows.map(row => {
           const fact = snapshots.get(row.id);
           const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
@@ -429,7 +447,7 @@ export function openIqdb(
           };
         });
         return {
-          questions,
+          questions: questions.map(row => ({ ...row, exposureCount: counts.get(row.id) ?? 0 })),
           archetypeFolding: foldArchetypeClusters({ ...foldingInputsFromSnapshots(snapshots), requiredPurpose: 'storage' }),
         };
       }),

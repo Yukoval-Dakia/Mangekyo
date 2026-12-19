@@ -98,6 +98,9 @@ export async function inspectStoredBankQuestion(read: Pick<ReadContext, 'fact'>,
   return {
     public: {
       id: fact.ref.id, rev: fact.ref.rev, title: asset.title, prompt: questionPrompt(asset),
+      ...(asset.intakeStructure?.choices && {
+        choices: asset.intakeStructure.choices, multiple: asset.intakeStructure.multiple,
+      }),
       status, verificationStatus: 'pending' as const,
       maturity: questionMaturity(asset, status === 'restricted' ? status : undefined),
     },

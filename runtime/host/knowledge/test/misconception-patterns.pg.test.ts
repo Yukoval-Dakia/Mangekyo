@@ -142,18 +142,18 @@ async function fixture(db: Db) {
       },
     },
   });
+  const attemptRef = (id: string, rev: number, accessEpoch: string) =>
+    ({ id, rev, accessEpoch, origin: 'activity.workbookAttempt', itemId: item });
+  type SourceRef = ReturnType<typeof attemptRef>;
+  const firstRef = (id: string, origin: string, itemId: string = id) =>
+    ({ id, rev: 1, accessEpoch: '0', origin, itemId });
+  const pattern = (patternKey: string, purpose: 'storage' | 'teaching', sourceRefs: SourceRef[]) => ({
+    id: misconceptionPatternId(concept, patternKey), conceptId: concept, patternKey, sourceRefs, purpose,
+  });
   const customPattern = (
     attemptId: string, rev: number, accessEpoch: string,
     purpose: 'storage' | 'teaching' = 'storage', key = 'tag:careless',
-  ) => ({
-    id: misconceptionPatternId(concept, key),
-    conceptId: concept,
-    patternKey: key,
-    sourceRefs: [{
-      id: attemptId, rev, accessEpoch, origin: 'activity.workbookAttempt', itemId: item,
-    }],
-    purpose,
-  });
+  ) => pattern(key, purpose, [attemptRef(attemptId, rev, accessEpoch)]);
   const define = (suffix: string, payload: object, purpose?: 'storage' | 'teaching') =>
     propose(db, 'learner.defineMisconceptionPattern', 'define-644-' + suffix, payload, purpose);
   const merge = (requestId: string, patternId: FactId, expectedRev: number, into: FactId, targetRev: number) =>
@@ -164,6 +164,21 @@ async function fixture(db: Db) {
     propose(db, 'learner.withdrawMisconceptionPattern', requestId, { id: patternId, expectedRev });
   const decide = (proposalId: string, selection: 'accept' | 'reject' = 'accept') =>
     decideMisconceptionPatternProposal(db, proposalId, selection);
+  const approvePattern = async (
+    suffix: string, payload: ReturnType<typeof pattern>, commandPurpose?: 'teaching',
+  ) => {
+    const proposal = await define(suffix, payload, commandPurpose);
+    expect((await decide(proposal.proposals[0]!)).wrote).toHaveLength(1);
+    return payload.id;
+  };
+  const approveCorrection = async (key: string, purpose: 'storage' | 'teaching') => {
+    const correction = (await pointers()).map(row => row.data as PointerData)
+      .find(row => row.origin === 'activity.workbookCorrection')!;
+    const ref = firstRef(correction.source.id, correction.origin, item);
+    return approvePattern('correction-parent', pattern(key, purpose, [ref]));
+  };
+  const approveTurnSource = (suffix: string, sourceId: string, origin: string) =>
+    approvePattern(suffix, pattern('tag:' + suffix, 'teaching', [firstRef(sourceId, origin)]), 'teaching');
   const mergeDirect = (patternId: FactId, into: FactId, expectedRev: number, targetRev = 1) =>
     submitMisconceptionPatternCommand(db, {
       type: 'learner.mergeMisconceptionPattern',
@@ -298,12 +313,9 @@ async function fixture(db: Db) {
       verification: { id: proofId, rev: 1, accessEpoch: '0' },
     }, 'companion', 'teaching');
   const submitSame = async (requestId: string) => {
-    const [first, concurrent] = await Promise.all([
-      workbook.submit(paper.id, { requestId, answers: { [item]: '3' } }),
-      workbook.submit(paper.id, { requestId, answers: { [item]: '3' } }),
-    ]);
-    const replayed = await workbook.submit(paper.id, { requestId, answers: { [item]: '3' } });
-    return [first, concurrent, replayed] as const;
+    const send = () => workbook.submit(paper.id, { requestId, answers: { [item]: '3' } });
+    const [first, concurrent] = await Promise.all([send(), send()]);
+    return [first, concurrent, await send()] as const;
   };
   const wholePaperTurn = async (attemptId: string, attemptRev: number, requestId: string) => {
     const selection = { kind: 'attempt' as const, id: attemptId, rev: attemptRev };
@@ -346,7 +358,7 @@ async function fixture(db: Db) {
       if (sync) await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [concept] });
     }));
   };
-  const eraseAttempt = (actor: 'learner' | 'companion', confirmed: boolean, root: FactId,
+  const eraseFact = (actor: 'learner' | 'companion', confirmed: boolean, root: FactId,
     expectedRev: number, requestId: string) => eraseOriginal(
     db, host.scope,
     { actor, confirmed, requestId: commandId(id(requestId)), root, expectedRev },
@@ -357,12 +369,13 @@ async function fixture(db: Db) {
     commandId: command as never, requestId,
   });
   return {
+    approveCorrection, approveTurnSource, approvePattern, pattern, attemptRef,
     host, run, workbook, paper, item, concept, seed,
     factSticky, revisionAuthor, submit, pointers, patterns, patternRow, findPattern,
     states, read, pitfallContext, teach, teachCurrent, hold, append, correct, rebut, customPattern, define, merge,
     withdraw, decide, mergeDirect, directDefine, seedCrossPattern, seedOtherLearner, seedChecks, publish,
     seedPitfallBasis, createEdge, verifyPitfallEdge, submitSame, wholePaperTurn, markHelpLevel,
-    seedAppeal, eraseAttempt, undo, sendAs, content,
+    seedAppeal, eraseFact, undo, sendAs, content,
   };
 }
 
@@ -400,7 +413,7 @@ studioPgTest('MAN-641 concept checkpoint matches the ledger across grant and evi
   expect(await f.read()).toEqual([]);
   await f.teachCurrent(attempt, true);
   await compare();
-  await f.eraseAttempt('learner', true, attempt, 4, 'erase-641');
+  await f.eraseFact('learner', true, attempt, 4, 'erase-641');
   expect(await compare()).toBeUndefined();
   expect(await f.read()).toEqual([]);
 }, { timeout: 60_000 });
@@ -528,19 +541,7 @@ studioPgTest('MAN-644 模式身份、授权收窄、生命周期、竞争状态�
   });
   expect(await f.pointers()).toHaveLength(1);
   await f.correct(a1, 4, '4');
-  const correctionSource = (await f.pointers())
-    .map(row => row.data as PointerData)
-    .find(row => row.origin === 'activity.workbookCorrection')!.source.id;
-  const heldCustomId = misconceptionPatternId(f.concept, 'tag:correction');
-  const heldCustom = await f.define('correction-parent', {
-    id: heldCustomId, conceptId: f.concept, patternKey: 'tag:correction',
-    sourceRefs: [{
-      id: correctionSource, rev: 1, accessEpoch: '0',
-      origin: 'activity.workbookCorrection', itemId: f.item,
-    }],
-    purpose: 'storage',
-  });
-  expect((await f.decide(heldCustom.proposals[0]!)).wrote).toHaveLength(1);
+  const heldCustomId = await f.approveCorrection('tag:correction', 'storage');
   expect(await f.states([heldCustomId])).not.toEqual([]);
   await f.hold(a1, true);
   expect(await f.states([heldCustomId])).toEqual([]);
@@ -566,7 +567,7 @@ studioPgTest('MAN-644 模式身份、授权收窄、生命周期、竞争状态�
   });
   expect((await f.read())[0]?.value.stateRef).toBeDefined();
   const erase = (actor: 'learner' | 'companion', confirmed: boolean) =>
-    f.eraseAttempt(actor, confirmed, a1, 4, 'erase-644');
+    f.eraseFact(actor, confirmed, a1, 4, 'erase-644');
   await expect(erase('companion', true)).rejects.toMatchObject({ status: 403 });
   await expect(erase('learner', false)).rejects.toMatchObject({ status: 403 });
   expect((await erase('learner', true)).stages.accessBlocked).toBe(true);
@@ -868,21 +869,7 @@ studioPgTest('MAN-644 R3 伙伴草稿、originActor 与父作答/父回合联动
     sourceRefs: expect.not.arrayContaining([expect.objectContaining({ id: checkId })]),
   });
   await f.correct(a2, 2, '4');
-  const correctionId = (await f.pointers())
-    .map(row => row.data as PointerData)
-    .find(row => row.origin === 'activity.workbookCorrection')!.source.id;
-  const correctionPatternId = misconceptionPatternId(f.concept, 'tag:correction-parent');
-  const correctionDef = await f.define('correction-parent', {
-    id: correctionPatternId,
-    conceptId: f.concept,
-    patternKey: 'tag:correction-parent',
-    sourceRefs: [{
-      id: correctionId, rev: 1, accessEpoch: '0',
-      origin: 'activity.workbookCorrection', itemId: f.item,
-    }],
-    purpose: 'teaching',
-  });
-  expect((await f.decide(correctionDef.proposals[0]!)).wrote).toHaveLength(1);
+  const correctionPatternId = await f.approveCorrection('tag:correction-parent', 'teaching');
   expect((await f.patternRow(correctionPatternId))?.purpose).toEqual(['storage', 'teaching']);
   await f.teachCurrent(a2, false);
   expect((await f.patternRow(correctionPatternId))?.purpose).toEqual(['storage']);
@@ -913,38 +900,20 @@ studioPgTest('MAN-644 R3 伙伴草稿、originActor 与父作答/父回合联动
     kind: 'observation', scope: { kind: 'object', object: f.concept },
     belief: { turn: turnId, forgotten: false },
   }, ['storage', 'teaching']);
-  const checkPatternId = misconceptionPatternId(f.concept, 'tag:turn-check');
-  const memPatternId = misconceptionPatternId(f.concept, 'tag:turn-memory');
-  const checkDef = await f.define('turn-check', {
-    id: checkPatternId, conceptId: f.concept, patternKey: 'tag:turn-check',
-    sourceRefs: [{
-      id: turnCheckId, rev: 1, accessEpoch: '0',
-      origin: 'activity.interactiveCheck', itemId: turnCheckId,
-    }],
-    purpose: 'teaching',
-  }, 'teaching');
-  expect((await f.decide(checkDef.proposals[0]!)).wrote).toHaveLength(1);
-  const memDef = await f.define('turn-memory', {
-    id: memPatternId, conceptId: f.concept, patternKey: 'tag:turn-memory',
-    sourceRefs: [{
-      id: turnMemId, rev: 1, accessEpoch: '0',
-      origin: 'companion.memoryAssertion', itemId: turnMemId,
-    }],
-    purpose: 'teaching',
-  }, 'teaching');
-  expect((await f.decide(memDef.proposals[0]!)).wrote).toHaveLength(1);
-  expect((await f.patternRow(checkPatternId))?.purpose).toEqual(['storage', 'teaching']);
-  expect((await f.patternRow(memPatternId))?.purpose).toEqual(['storage', 'teaching']);
+  const patterns = [
+    await f.approveTurnSource('turn-check', turnCheckId, 'activity.interactiveCheck'),
+    await f.approveTurnSource('turn-memory', turnMemId, 'companion.memoryAssertion'),
+  ];
+  const expectAccess = async (purpose: string[]) => {
+    for (const id of patterns) expect((await f.patternRow(id))?.purpose).toEqual(purpose);
+  };
+  await expectAccess(['storage', 'teaching']);
   await f.hold(turnId, true);
-  expect((await f.patternRow(checkPatternId))?.purpose).toEqual(['storage']);
-  expect((await f.patternRow(memPatternId))?.purpose).toEqual(['storage']);
-  expect(await f.states([checkPatternId])).toEqual([]);
-  expect(await f.states([memPatternId])).toEqual([]);
+  await expectAccess(['storage']);
+  for (const id of patterns) expect(await f.states([id])).toEqual([]);
   await f.hold(turnId, false);
-  expect((await f.patternRow(checkPatternId))?.purpose).toEqual(['storage', 'teaching']);
-  expect((await f.patternRow(memPatternId))?.purpose).toEqual(['storage', 'teaching']);
-  expect(await f.states([checkPatternId])).not.toEqual([]);
-  expect(await f.states([memPatternId])).not.toEqual([]);
+  await expectAccess(['storage', 'teaching']);
+  for (const id of patterns) expect(await f.states([id])).not.toEqual([]);
 });
 
 studioPgTest('MAN-644 R3 拍卷图谱不为暂缓错因模式授予教学边', async db => {
@@ -1017,26 +986,11 @@ studioPgTest('MAN-644 R4 来源暂缓或撤回时模式用途 fail-closed', asyn
   const a1 = await f.submit('attempt-644-r4-f1');
   const a2 = await f.submit('attempt-644-r4-f2');
   await f.teachCurrent(a1, true);
-  const [ref1, ref2] = await f.host.snapshot(tx => Promise.all([
-    f.host.read(tx, 'storage').fact(a1, { mode: 'following' }),
-    f.host.read(tx, 'storage').fact(a2, { mode: 'following' }),
-  ]));
-  const patternId = misconceptionPatternId(f.concept, 'tag:fail-closed');
-  const def = await f.define('fail-closed', {
-    id: patternId, conceptId: f.concept, patternKey: 'tag:fail-closed',
-    sourceRefs: [
-      {
-        id: a1, rev: ref1.ref.rev, accessEpoch: ref1.accessEpoch,
-        origin: 'activity.workbookAttempt', itemId: f.item,
-      },
-      {
-        id: a2, rev: ref2.ref.rev, accessEpoch: ref2.accessEpoch,
-        origin: 'activity.workbookAttempt', itemId: f.item,
-      },
-    ],
-    purpose: 'storage',
-  });
-  expect((await f.decide(def.proposals[0]!)).wrote).toHaveLength(1);
+  const sources = await f.host.snapshot(tx => Promise.all([a1, a2].map(async id => {
+    const { ref, accessEpoch } = await f.host.read(tx, 'storage').fact(id, { mode: 'following' });
+    return f.attemptRef(id, ref.rev, accessEpoch);
+  })));
+  const patternId = await f.approvePattern('fail-closed', f.pattern('tag:fail-closed', 'storage', sources));
   expect((await f.patternRow(patternId))?.purpose).toEqual(['storage']);
   await f.hold(a2, true);
   expect((await f.patternRow(patternId))?.purpose).toEqual(['storage']);
@@ -1082,18 +1036,7 @@ studioPgTest('MAN-644 R4 指针检索按概念与模式族隔离', async db => {
     errorStage: 'execution',
     occurredAt: new Date().toISOString(),
   });
-  const patternId = misconceptionPatternId(f.concept, 'tag:r4-state');
-  const def = await f.define('r4-state', {
-    id: patternId,
-    conceptId: f.concept,
-    patternKey: 'tag:r4-state',
-    sourceRefs: [{
-      id: checkId, rev: 1, accessEpoch: '0',
-      origin: 'activity.interactiveCheck', itemId: checkId,
-    }],
-    purpose: 'teaching',
-  }, 'teaching');
-  expect((await f.decide(def.proposals[0]!)).wrote).toHaveLength(1);
+  const patternId = await f.approveTurnSource('r4-state', checkId, 'activity.interactiveCheck');
   expect((await f.patternRow(patternId))?.purpose).toEqual(['storage', 'teaching']);
   const c2 = id('r4-concept-2');
   const c2Asset = parseAsset({
@@ -1101,20 +1044,15 @@ studioPgTest('MAN-644 R4 指针检索按概念与模式族隔离', async db => {
   });
   await f.seed(c2, 'content.asset', c2Asset);
   const m2 = id('r4-pointer-m2');
-  await f.seed(m2, misconceptionType, {
+  const pointer = {
     source: { id: checkId, rev: 1, accessEpoch: '0' },
-    origin: 'activity.interactiveCheck',
-    itemId: checkId,
-    conceptId: c2,
-    patternId: misconceptionPatternId(c2, 'unclassified'),
+    origin: 'activity.interactiveCheck', itemId: checkId,
+  };
+  await f.seed(m2, misconceptionType, {
+    ...pointer, conceptId: c2, patternId: misconceptionPatternId(c2, 'unclassified'),
   }, ['storage']);
   const legacy = id('r4-legacy-pointer');
-  await f.seed(legacy, misconceptionType, {
-    source: { id: checkId, rev: 1, accessEpoch: '0' },
-    origin: 'activity.interactiveCheck',
-    itemId: checkId,
-    conceptId: f.concept,
-  }, ['storage']);
+  await f.seed(legacy, misconceptionType, { ...pointer, conceptId: f.concept }, ['storage']);
   await f.host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [f.concept] });
   }));
@@ -1126,18 +1064,9 @@ studioPgTest('MAN-644 R4 指针检索按概念与模式族隔离', async db => {
   const slotRef = {
     learner: studioLearner, type: misconceptionStateType, key: patternId,
   };
-  const teachingSlot = await f.host.snapshot(tx =>
-    f.host.read(tx, 'teaching').slot(slotRef, { mode: 'following' }));
-  expect(teachingSlot.outcome.kind).toBe('value');
-  await eraseOriginal(db, f.host.scope, {
-    actor: 'learner',
-    confirmed: true,
-    requestId: commandId(id('erase-r4-m2')),
-    root: m2,
-    expectedRev: 1,
-  }, async () => ({ ids: [m2], commandTypes: [], hasObject: false }), async () => {});
+  const slot = () => f.host.snapshot(tx => f.host.read(tx, 'teaching').slot(slotRef, { mode: 'following' }));
+  expect((await slot()).outcome.kind).toBe('value');
+  await f.eraseFact('learner', true, m2, 1, 'erase-r4-m2');
   expect(await f.states([patternId])).toHaveLength(1);
-  const afterErase = await f.host.snapshot(tx =>
-    f.host.read(tx, 'teaching').slot(slotRef, { mode: 'following' }));
-  expect(afterErase.outcome.kind).toBe('value');
+  expect((await slot()).outcome.kind).toBe('value');
 });

@@ -34,6 +34,10 @@ export type Contribution = ReturnType<typeof contribution>;
 export const contributionId = ({ source, origin, itemId, conceptId }: Contribution) =>
   factId(stableId(misconceptionType, origin, source.id, String(source.rev), source.accessEpoch, itemId, conceptId));
 
+export function releasedItemIds(paper: unknown) {
+  return new Set(arr(rec(rec(paper).assessmentRelease).items).map(i => rec(i).itemId));
+}
+
 export function contributions(fact: FactSnapshot, attempt?: FactSnapshot): Contribution[] {
   const d = rec(fact.value);
   if (d.turnOnly || !evidenceTypes.has(fact.type)) return [];
@@ -68,11 +72,14 @@ export function contributions(fact: FactSnapshot, attempt?: FactSnapshot): Contr
   if (correction && (attempt?.type !== 'activity.workbookAttempt' || attempt.ref.id !== rec(d.attempt).id ||
       attempt.ref.rev !== rec(d.attempt).rev || attempt.accessEpoch !== d.accessEpoch)) return [];
   const raw = correction ? rec(attempt?.value) : d;
-  return arr(rec(raw.paper).questions).map(rec).flatMap(q => {
+  const paper = rec(raw.paper);
+  const released = releasedItemIds(paper);
+  return arr(paper.questions).map(rec).flatMap(q => {
     const item = str(q.id);
     if (correction && item !== d.itemId) return [];
     const result = arr(raw.feedback).map(rec).find(f => f.questionId === item)?.result;
-    if (!correction && !['incorrect', 'partial', 'pending'].includes(str(result)) && !rec(raw.paper).assessmentRelease) return [];
+    if (result === 'pending' || (!correction &&
+        (released.has(item) || result !== 'incorrect' && result !== 'partial'))) return [];
     return entries(arr(q.conceptIds), item);
   });
 }
@@ -95,10 +102,12 @@ export function misconceptionStatus(
   const initial = confirmed ? 'active' : 'suspected';
   if (output?.state !== 'observed') return initial;
   const view = projectModelCompetitionView(output);
-  const model = view.competingModels.find(m => m.model_id === competitionSignature(key));
-  if (!model) return initial;
+  const matching = view.competingModels.filter(m => m.model_id === competitionSignature(key));
+  if (matching.length !== 1) return initial;
+  const model = matching[0]!;
   if (view.loadStatus === 'relapsed_under_load') return 'relapsed';
-  if (view.loadStatus === 'inhibited_under_load') return 'resolved';
+  if (model.sprt_state === 'unsupported' && view.highLoadPasses > 0 &&
+      view.loadStatus === 'inhibited_under_load') return 'resolved';
   if (view.loadStatus === 'suppressed_low_load') return 'suppressed_low_load';
   return model.sprt_state === 'dominant' ? 'active' : initial;
 }

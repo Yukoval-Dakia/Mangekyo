@@ -64,6 +64,9 @@
     }
   },
   "semanticRatchets": {
+    "kagamiSingleSchemaOwnership": 0,
+    "noAdHocDataCaches": 0,
+    "noBypassKagamiFullScan": 87,
     "fakeModuleExports": 0,
     "nonKernelRawSqlCalls": 0,
     "nonKernelCoreDmlWrites": 0,

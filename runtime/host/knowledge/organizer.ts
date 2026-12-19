@@ -391,6 +391,11 @@ export function openOrganizer(
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
+        practice: Object.fromEntries(candidates.flatMap(({ id, open }) => {
+          if (open?.kind !== 'activity' || id !== `concept:${open.id}@${open.rev}`) return [];
+          const stats = flowSnap.practice?.get(open.id);
+          return stats && stats.lastAtMs <= Date.parse(restSettings.now) ? [[id, stats] as const] : [];
+        })),
         ...(examPocketTopics ? { examPocketTopics } : {}),
         ...(rollingLoad ? { rollingLoad } : {}),
         // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.

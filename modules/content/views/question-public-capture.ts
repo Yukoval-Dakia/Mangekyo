@@ -1,6 +1,6 @@
 import { factId, type Json, type JsonObject } from '@mangekyo/kernel';
 import type { AssetReadContext, AssetReference, QuestionAsset } from './asset-contract.ts';
-import { hasPurpose } from './parse.ts';
+import { compact, fields, hasPurpose, isPlainObject, key, opt, record, text } from './parse.ts';
 import { jsonObject } from './question-effects.ts';
 
 export const intakeDiagramSourceType = 'activity.intakeDocument';
@@ -44,7 +44,27 @@ export function projectPublicCaptureMaterial(value: Json, anchor: AssetReference
   return material.length ? material : undefined;
 }
 
-function box(value: Json | undefined, role: 'diagram' | 'photo' | 'neighbor') {
+export function intakeStructure(value: unknown) {
+  const row = record(value);
+  fields(row, 'draftId', 'choices', 'multiple', 'corrections');
+  const choices = opt(row.choices, options => {
+    if (!Array.isArray(options) || options.length < 2 || options.length > 60) throw new Error('题卡选项无效。');
+    return options.map(option => {
+      const item = record(option);
+      fields(item, 'label', 'text');
+      return { label: text(item.label, '选项标签'), text: text(item.text, '选项') };
+    });
+  });
+  const corrections = opt(row.corrections, path => {
+    if (!Array.isArray(path) || path.length !== 5 || path[0] !== 'extraction' || path[1] !== 'drafts' ||
+        path[2] !== 'questions' || typeof path[3] !== 'string' || !/^\d+$/.test(path[3]) ||
+        path[4] !== 'corrections') throw new Error('手改锚点无效。');
+    return path.map(String);
+  });
+  return compact({ draftId: key(row.draftId), choices, multiple: choices && row.multiple === true, corrections });
+}
+
+function box(value: unknown, role: 'diagram' | 'photo' | 'neighbor') {
   if (!Array.isArray(value) || value.length !== 4) return;
   const [left, top, right, bottom] = role === 'diagram' ? value.map(n => typeof n === 'number' ? n / 1000 : n) : value;
   if (role !== 'neighbor' && left === 0 && top === 0 && right === 1 && bottom === 1) return;
@@ -52,13 +72,21 @@ function box(value: Json | undefined, role: 'diagram' | 'photo' | 'neighbor') {
     0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1 ? { left, top, right, bottom } : undefined;
 }
 
+export function validDiagram(ref: unknown) {
+  return isPlainObject(ref) && !!box(ref.bbox, 'diagram');
+}
+
 export function intakeDiagramAnchors(value: Json) {
-  if (!jsonObject(value) || value.blindDrop !== true || !jsonObject(value.extraction) ||
+  if (!jsonObject(value) || (value.blindDrop !== true && value.requestedExtraction !== 'vision_llm') ||
+      !jsonObject(value.extraction) ||
       !jsonObject(value.extraction.drafts) || !Array.isArray(value.extraction.drafts.questions)) return [];
   return value.extraction.drafts.questions.flatMap((row, index) => {
     if (!jsonObject(row) || typeof row.draftId !== 'string' || !jsonObject(row.diagramCropRef)) return [];
-    if (!box(row.diagramCropRef.bbox, 'diagram')) return [];
-    return [{ draftId: row.draftId, path: ['extraction', 'drafts', 'questions', String(index), 'diagramCropRef'] }];
+    if (!validDiagram(row.diagramCropRef)) return [];
+    return [{
+      draftId: row.draftId, caption: typeof row.diagramDescription === 'string' ? row.diagramDescription : '原卷图式',
+      path: ['extraction', 'drafts', 'questions', String(index), 'diagramCropRef'],
+    }];
   });
 }
 

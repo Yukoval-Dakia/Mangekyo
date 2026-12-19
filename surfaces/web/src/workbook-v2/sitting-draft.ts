@@ -1,13 +1,15 @@
 import type { MkxSlot } from '@mangekyo/contracts/presentation';
 import { remember, remembered } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
-import { enqueue } from '../offline-queue';
+import { enqueue, type OutboxReplayEvent } from '../offline-queue';
+import { subscribeQueueChanged } from '../offline/client-store.ts';
 import { isRecord, parseStructuredBankAnswerRows } from '../shared/safe-values.ts';
 import type { ItemPacing } from '../workbook-pacing';
-import { forgetSubmission, freezeSubmission, readFrozenSubmission } from '../workbook-submission';
+import { forgetSubmission, freezeSubmission, readFrozenSubmission, samePaperFocus } from '../workbook-submission';
 import { ApiError, deletedSubmission, isNotFound, submitAttempt, type SubmitAttemptBody } from './api.ts';
 import type {
-  Confidence, FocusedQuestion, PendingAttachment, QuestionAttachmentsPayload, WorkbookV2Attempt, WorkbookV2Detail,
+  Confidence, FocusedQuestion, PendingAttachment, PreSubmitPitfall, QuestionAttachmentsPayload,
+  WorkbookV2Attempt, WorkbookV2Detail,
 } from './types';
 
 export type ItemState = { answer: string; confidence: Confidence | null; scratch?: string };
@@ -19,6 +21,40 @@ export type SittingDraft = {
   timing?: Record<string, ItemTiming>;
 };
 export type BankSchemaSlot = MkxSlot;
+
+export const filterFocused = <T extends { id: string }>(list: readonly T[], ids?: readonly string[]) =>
+  ids?.length ? list.filter(q => ids.includes(q.id)) : list;
+
+export function focusedPitfalls(rows: readonly PreSubmitPitfall[], ids?: readonly string[]) {
+  if (!ids?.length) return rows;
+  return rows.flatMap(row => {
+    if (!row.anchors.length) return [row];
+    const anchors = row.anchors.filter(a => ids.includes(a.itemId));
+    return anchors.length ? [{ ...row, anchors }] : [];
+  });
+}
+
+function matchesSitting(draft: SittingDraft, receipt: {
+  requestId: string; paperRev?: number; focusIds?: readonly string[];
+}) {
+  return receipt.requestId === draft.requestId &&
+    (!draft.focusIds.length || receipt.paperRev === draft.revision) &&
+    samePaperFocus(draft.focusIds.length ? draft.focusIds : undefined, receipt.focusIds);
+}
+
+export function subscribeSittingReplay(
+  paperId: string, draft: SittingDraft, accept: (paper: WorkbookV2Detail, attempt: WorkbookV2Attempt) => void,
+) {
+  return subscribeQueueChanged(detail => {
+    const ev = detail as Partial<OutboxReplayEvent> | null;
+    if (ev?.kind !== 'replayed' || ev.commandKind !== 'paper' || ev.paperId !== paperId ||
+        ev.requestId !== draft.requestId) return;
+    const next = ev.receipt as unknown as WorkbookV2Detail | undefined;
+    if (next?.id !== paperId || !Array.isArray(next.attempts)) return;
+    const attempt = next.attempts.find(a => matchesSitting(draft, a));
+    if (attempt) accept(next, attempt);
+  });
+}
 
 function isAnswerKind(kind: unknown): kind is MkxSlot['fields'][number]['kind'] {
   return kind === 'numeric' || kind === 'text' || kind === 'structured' || kind === 'trace' || kind === 'attachment';
@@ -46,6 +82,8 @@ export function readDraft(raw: string | null, paper: WorkbookV2Detail): SittingD
       typeof draft.frozen !== 'boolean' ||
       (draft.hadAttachments !== undefined && typeof draft.hadAttachments !== 'boolean') ||
       !Array.isArray(draft.focusIds) || !Array.isArray(draft.flaggedIds) ||
+      new Set(draft.focusIds).size !== draft.focusIds.length ||
+      (draft.focusIds.length && (paper.sealedPractice || !paper.revision)) ||
       (draft.consentedIds !== undefined && (!Array.isArray(draft.consentedIds) || draft.consentedIds.some(id => !ids.has(id)))) ||
       !isRecord(draft.items) || !draft.focusIds.every(id => ids.has(id)) || !draft.flaggedIds.every(id => ids.has(id)) ||
       (draft.currentId !== null && !ids.has(draft.currentId))
@@ -169,7 +207,8 @@ export function buildAttemptTiming(
 ): { effectiveDurationMs?: number; pacing?: ItemPacing } {
   const source = liveTiming ?? active.timing ?? {};
   const canPace = paper.sealedPractice !== true && paper.revision !== undefined && paper.questions.length > 0;
-  const items = paper.questions.map(q => {
+  const questions = filterFocused(paper.questions, active.focusIds);
+  const items = questions.map(q => {
     const entry = source[q.id];
     const skipped = Boolean(entry?.skipped);
     return {
@@ -218,8 +257,12 @@ export function buildSubmissionBody(
       })
     : [];
   const assessmentConsent = assessmentConsentFor(requiresConsent, new Set(consentedIds));
+  const focusIds = active.focusIds.length ? active.focusIds : undefined;
+  if (focusIds && (paper.sealedPractice || !paper.revision || active.revision !== paper.revision ||
+      !samePaperFocus(focusIds, questions.map(q => q.id)))) throw new Error('重做题位已变化，请重新打开试卷。');
   return {
     requestId: active.requestId, answers,
+    ...(focusIds && { focusIds }),
     ...(Object.keys(confidence).length ? { confidence } : {}),
     ...(Object.keys(questionAttachments).length ? { questionAttachments } : {}),
     ...(paper.sealedPractice !== true && paper.revision !== undefined ? { paperRev: paper.revision } : {}),
@@ -238,6 +281,8 @@ export async function recoverPaperDraft(
   const raw = draftRaw(paperId);
   const stored = readDraft(raw, paper);
   const receivedAttempt = paper.attempts?.find(a => a.requestId === stored?.requestId);
+  if (stored && receivedAttempt && !matchesSitting(stored, receivedAttempt))
+    throw new Error('交卷回执与本次选题范围不一致。');
   let recoverable = stored && !receivedAttempt ? stored : null;
   let expectedRaw = raw;
   let invalidNotice = false;
@@ -247,7 +292,8 @@ export async function recoverPaperDraft(
     const body = await readFrozenSubmission(paperId, id, isCurrent);
     if (!isActive()) return { recoverable: null, expectedRaw, receivedAttempt, invalidNotice };
     if (!isCurrent()) throw new Error('草稿或删除状态已变化。');
-    if (body && (body.requestId !== id || body.deletionWatermark !== deletionGeneration)) throw new Error('无法核对原交卷请求。');
+    if (body && (!matchesSitting(recoverable, body) || body.deletionWatermark !== deletionGeneration))
+      throw new Error('无法核对原交卷请求。');
     if (!body) {
       recoverable = { ...recoverable, frozen: false };
       expectedRaw = writeDraft(paperId, raw, recoverable);
@@ -282,11 +328,13 @@ export async function dispatchFrozenAttempt(args: {
           ...body, ...(args.assessmentDestination && { assessmentDestination: args.assessmentDestination }),
           deletionWatermark: bindDeletionWatermark(active.requestId),
         }));
+    if (!immutable || !isCurrentSitting() || !matchesSitting(active, immutable))
+      throw new Error('无法核对原交卷请求，请重新打开试卷。');
     immutablePayload = immutable;
-    if (!immutable || !isCurrentSitting()) throw new Error('无法核对原交卷请求，请重新打开试卷。');
     const next = await submitAttempt(paperId, immutable);
-    const received = next?.attempts?.find(a => a.requestId === active.requestId);
-    if (!received || next.id !== paperId || (immutable.paperRev !== undefined && received.paperRev !== immutable.paperRev)) {
+    const received = next?.attempts?.find(a => matchesSitting(active, a));
+    if (!received || next.id !== paperId ||
+        (immutable.paperRev !== undefined && received.paperRev !== immutable.paperRev)) {
       throw new Error('还不能确认交卷是否成功，可以重试。');
     }
     const stillCurrent = isCurrentSitting();
