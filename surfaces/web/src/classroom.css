@@ -213,8 +213,13 @@
   }
   .classroom-copilot-quote > div { display: flex; align-items: center; justify-content: space-between; }
   .classroom-copilot-quote blockquote {
-    margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow-y: auto;
+    margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9rem; min-width: 0; max-width: 100%;
+    overflow-x: hidden; overflow-y: auto;
   }
+  .classroom-copilot-quote blockquote p { margin: 0 0 4px; min-width: 0; max-width: 100%; }
+  .classroom-copilot-quote blockquote p:last-child { margin-bottom: 0; }
+  .classroom-copilot-quote blockquote p:has(.katex) { overflow: auto hidden; }
+  .classroom-copilot-quote blockquote .katex-display { margin: 0.35em 0; }
   .classroom-copilot-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
   .classroom-copilot-head p { margin: 2px 0 0; }
   .classroom-focus-pill {

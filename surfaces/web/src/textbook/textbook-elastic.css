@@ -111,6 +111,7 @@
   .tb-minefield { display: grid; gap: 14px; margin: 14px 0; padding: 18px 20px; border: 1px solid var(--surface-card-ring); }
   .tb-minefield h4 { margin: 0 0 8px; font-size: var(--type-title-md); }
   .tb-minefield > header { padding-bottom: 12px; border-bottom: 1px solid var(--surface-card-ring); justify-content: space-between; }
+  .tb-minefield > header > div { min-width: 0; overflow-wrap: anywhere; }
   .tb-minefield > header p { margin: 4px 0 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
   .tb-minefield ul { margin: 0; padding-inline-start: 20px; display: grid; gap: 8px; }
   .tb-minefield li { font-size: var(--type-body-sm); line-height: 1.65; overflow-wrap: anywhere; }

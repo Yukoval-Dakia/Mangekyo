@@ -80,10 +80,18 @@ export async function recheckFactBasis(
     readonly check?: (read: ReturnType<typeof createAuthorizedFactReader>, current: FactSnapshot) => Promise<void>;
   },
 ) {
-  const read = createAuthorizedFactReader(tx, purpose, maySend);
   const held = await listMemoryHolds(tx);
+  const read = createAuthorizedFactReader(tx, purpose, fact => !held.has(fact.ref.id) && maySend(fact));
   for (const original of facts) {
-    const current = await read.fact(original.ref.id, { mode: 'following' });
+    let current: FactSnapshot;
+    try {
+      current = await read.fact(original.ref.id, { mode: 'following' });
+    } catch (error) {
+      if (held.has(original.ref.id) || isFactUnavailable(error)) {
+        throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
+      }
+      throw error;
+    }
     if (held.has(current.ref.id) || current.ref.rev !== original.ref.rev || current.accessEpoch !== original.accessEpoch) {
       throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
     }

@@ -89,6 +89,56 @@ export const threadClass = (variant: ThreadVariant, part: 'turn' | 'user' | 'rep
 const PIVOT_PROMPT_RE = /^【(换个视角看|微支架|温和止损|概念偏差)[^】]*】([^\n]*)(?:\n([\s\S]*))?$/;
 const QUOTE_HEADER_RE = /^【引用(?:学习项|当前页面)：([^】]+)】\n([\s\S]*)$/;
 const FEYNMAN_PROMPT_RE = /^\[活动：我来教同伴\]\n([\s\S]*)$/;
+type PivotFields = { readonly excerpt?: string | undefined; readonly idea?: string | undefined };
+type ParsedPivot = { readonly kind: string; readonly topic?: string | undefined } & PivotFields;
+
+function parsePivotFields(rest: string): PivotFields {
+  const excerpt: string[] = [];
+  const idea: string[] = [];
+  let target: 'excerpt' | 'idea' | undefined;
+  for (const line of rest.split('\n')) {
+    if (line.startsWith('题干/段落：')) {
+      target = 'excerpt';
+      excerpt.push(line.slice('题干/段落：'.length));
+    } else if (line.startsWith('我目前的思路：')) {
+      target = 'idea';
+      idea.push(line.slice('我目前的思路：'.length));
+    } else if (target === 'excerpt') excerpt.push(line);
+    else if (target === 'idea') idea.push(line);
+  }
+  const join = (lines: string[]) => lines.join('\n').trim() || undefined;
+  return { excerpt: join(excerpt), idea: join(idea) };
+}
+
+function parsePivot(raw: string): ParsedPivot | undefined {
+  const match = PIVOT_PROMPT_RE.exec(raw);
+  if (!match) return undefined;
+  const [, kind = '', head = '', rest = ''] = match;
+  const topic = /「([^」]+)」/.exec(head)?.[1];
+  return { kind, topic, ...parsePivotFields(rest) };
+}
+
+function pivotSummary(kind: string, topic?: string): string {
+  if (kind === '换个视角看') return topic ? `想换个视角理解「${topic}」` : '想换个角度看这道题';
+  if (kind === '微支架') {
+    return topic ? `在「${topic}」这一步需要一点提示` : '需要这一步的思路提示';
+  }
+  if (kind === '温和止损') {
+    return topic ? `先看清「${topic}」的关键思路` : '先看清这道题的关键思路';
+  }
+  return topic ? `请帮我拆解「${topic}」的概念卡点` : '请帮我拆解这个概念卡点';
+}
+
+export function formatCopilotQuote(raw: string): { readonly badge?: string; readonly text: string } {
+  const pivot = parsePivot(raw.trim());
+  if (!pivot) return formatUserBubbleText(raw);
+  const text = [
+    pivotSummary(pivot.kind, pivot.topic),
+    pivot.excerpt ? `题目：${pivot.excerpt}` : '',
+    pivot.idea ? `我的思路：${pivot.idea}` : '',
+  ].filter(Boolean).join('\n\n');
+  return { badge: pivot.kind, text };
+}
 
 export function formatUserBubbleText(raw: string): { readonly badge?: string; readonly text: string } {
   const trimmed = raw.trim();
@@ -101,18 +151,11 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
   const cited = trimmed.startsWith('引用提示：');
   const source = cited ? trimmed.slice('引用提示：'.length) : trimmed;
   const boundary = cited ? source.indexOf('\n\n') : -1;
-  const pivot = PIVOT_PROMPT_RE.exec(boundary < 0 ? source : source.slice(0, boundary));
+  const pivot = parsePivot(boundary < 0 ? source : source.slice(0, boundary));
   if (pivot) {
-    const [, kind, head = '', rest = ''] = pivot;
-    const topic = /「([^」]+)」/.exec(head)?.[1];
-    const idea = /(?:^|\n)我目前的思路：([^\n]+)/.exec(rest)?.[1]?.trim();
-    const summary =
-      kind === '换个视角看' ? (topic ? `想换个视角理解「${topic}」` : '想换个角度看这道题')
-        : kind === '微支架' ? (topic ? `在「${topic}」这一步需要一点提示` : '需要这一步的思路提示')
-        : kind === '温和止损' ? (topic ? `先看清「${topic}」的关键思路` : '先看清这道题的关键思路')
-        : (topic ? `请帮我拆解「${topic}」的概念卡点` : '请帮我拆解这个概念卡点');
-    const text = idea ? `${summary}\n我的思路：${idea}` : summary;
-    return { badge: kind!, text: boundary < 0 ? text : text + source.slice(boundary) };
+    const summary = pivotSummary(pivot.kind, pivot.topic);
+    const text = pivot.idea ? `${summary}\n我的思路：${pivot.idea}` : summary;
+    return { badge: pivot.kind, text: boundary < 0 ? text : text + source.slice(boundary) };
   }
   const quote = QUOTE_HEADER_RE.exec(trimmed);
   if (quote) {

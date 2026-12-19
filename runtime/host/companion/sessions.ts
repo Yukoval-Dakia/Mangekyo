@@ -187,7 +187,7 @@ async function readRecentConversations(tx: ReadTransaction) {
   for (const row of rows) {
     const fact = await readAvailable(() => readOwnStudyTurn(tx, row.id));
     if (!fact) continue;
-    const { answer, turnOnly, caseId } = studyTurn(fact.value);
+    const { answer, turnOnly, caseId, attachment } = studyTurn(fact.value);
     const crisis = row.isCrisis || evaluateCrisisSupport(answer ?? '') !== undefined;
     if (crisis || turnOnly) {
       result.push({ id: row.id, title: crisis ? '安全支持对话' : '仅本轮使用的对话', caseId });
@@ -195,7 +195,7 @@ async function readRecentConversations(tx: ReadTransaction) {
     }
     if (!answer) continue;
     const generated = row.generatedTitle && stripMkxToFallback(row.generatedTitle).trim();
-    if (!generated && missingTitles.length < 3)
+    if (!attachment?.inquiry && !generated && missingTitles.length < 3)
       missingTitles.push({ sessionId: row.id, question: answer, ...(row.firstReply && { reply: row.firstReply }) });
     result.push({ id: row.id, title: generated || fallbackConversationTitle(answer), caseId });
   }
@@ -541,13 +541,19 @@ export async function openStudio(
     const material = requested && await host.snapshot(tx => bindAttachment(tx, requested, bindId));
     if (material) request.attachment = material.attachment;
     const turnOnly = material?.turnOnly;
-    const attachment = origin?.attachment ?? request.attachment;
+    const attachment = origin?.attachment ?? material?.attachment;
+    const inquiry = attachment?.inquiry;
+    const isolated = inquiry?.scope === 'selection-only';
+    if (inquiry && (request.allowBackgroundUnderstanding ||
+        (isolated && (request.grants.length || request.currentObject)))) {
+      throw new RequestError(400, '请重新确认追问范围。');
+    }
     const { grants, currentObject, allowBackgroundUnderstanding } = effectiveRequest(request, turnOnly);
     const settings = await loadSettings(turnTask(selected, attachment?.mode === 'prepare'));
-    const agent = !turnOnly && isAgentCase(selected);
+    const agent = !turnOnly && !isolated && isAgentCase(selected);
     const mcp = bindTurnMcp(grants, agent, settings);
     const workspaceRevision =
-      !turnOnly && selected === 'companion' && !(origin?.attachment && !origin.workspaceRevision)
+      agent && selected === 'companion' && !(origin?.attachment && !origin.workspaceRevision)
         ? await workspaceRouteRevision(settings)
         : undefined;
     const account = await bindTurnAccount(request, origin, settings, workspaceRevision);

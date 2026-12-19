@@ -223,14 +223,38 @@ export function clozeHint(card: Pick<SessionCard, 'cloze' | 'gloss'>, target: st
 }
 
 export function clozeChunks(card: SessionCard, { target, segments }: Cloze): readonly string[] {
-  const pool = [target];
+  const answer = target.trim();
   const visible = segments.filter(s => !s.blank).map(s => s.text).join(' ');
-  for (const word of visible.match(/[\p{L}\p{N}]+/gu) ?? []) {
-    if (pool.length === 4) break;
-    if (word.length > 2 && !pool.some(i => clozeMatches(i, word))) pool.push(word);
+  const words = visible.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const visibleWords = new Set<string>();
+  for (let i = 0; i < words.length; i += 1) {
+    let joined = '';
+    for (let j = i; j < Math.min(words.length, i + 4); j += 1) {
+      joined += normalizeAnswer(words[j]!);
+      visibleWords.add(joined);
+    }
   }
-  for (const item of card.lang === 'zh' ? ['之', '其', '而', '以'] : ['the', 'of', 'into', 'quite']) {
-    if (pool.length < 4 && !pool.some(i => clozeMatches(i, item))) pool.push(item);
+  const visibleText = normalizeAnswer(visible);
+  const blocked = new Set([normalizeAnswer(answer), normalizeAnswer(card.head)]);
+  const usable = (raw: string) => {
+    const value = raw.trim();
+    if (!value || /[\r\n\t\u0000-\u001f]/u.test(value) || !/[\p{L}\p{N}]/u.test(value)) return false;
+    if (/[$\\{}^_=<>|.!?。！？；;，,]/.test(value) || value.length > (card.lang === 'zh' ? 16 : 40)) return false;
+    if (card.lang === 'en' && value.split(/\s+/).length > 4) return false;
+    if (card.lang === 'zh' ? !/\p{Script=Han}/u.test(value) : /\p{Script=Han}/u.test(value)) return false;
+    const normalized = normalizeAnswer(value);
+    if (!normalized || blocked.has(normalized) || visibleWords.has(normalized)) return false;
+    return !(card.lang === 'zh' && visibleText.includes(normalized));
+  };
+  const pool = [answer];
+  const seen = new Set([normalizeAnswer(answer)]);
+  for (const raw of card.distractors ?? []) {
+    if (pool.length === 4) break;
+    if (!usable(raw)) continue;
+    const normalized = normalizeAnswer(raw);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    pool.push(raw.trim());
   }
   return deterministicShuffle(pool, card.key);
 }

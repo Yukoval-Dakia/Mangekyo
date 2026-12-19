@@ -1,13 +1,17 @@
 import { appendMisconception, contributions, evidenceTypes } from '@mangekyo/module-learner/views/misconception';
+import { misconceptionPatternType, parseMisconceptionPattern } from '@mangekyo/module-learner/views/misconception-pattern';
+import { misconceptionParentRef } from '@mangekyo/module-content/views/misconception-source';
 import { createPropagationHooks } from '@mangekyo/kernel/host-api';
 import {
-  commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, lockLearner,
-  readAvailable, readLearnerClock, stableId, withinLearnerTransaction, withLearnerLock,
+  commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, factId,
+  listLiveFactRows, lockLearner, readAvailable, readFactOrigin, readLearnerClock,
+  stableId, withinLearnerTransaction, withLearnerLock,
   type CommandHandler, type CommandHooks, type CommandId, type CommandReceipt, type CommandRequest,
   type CommandRuntimeOptions, type DbTransaction, type FactId, type FactReadOptions, type FactSnapshot,
   type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel';
-import type { Db, LoadedModule, SnapshotOptions } from '@mangekyo/kernel/host-api';
+import { isUneditedCompanionDraft, type Db, type LoadedModule, type SnapshotOptions } from '@mangekyo/kernel/host-api';
+import { syncMisconceptionStates } from './misconception-state.ts';
 
 export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose' | 'deletionWatermark'> & Readonly<{
   requestId?: string; id?: CommandId; actor?: CommandRequest['actor'];
@@ -31,25 +35,148 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
         ...hooks,
         async onFactsChanged(tx, tick, changes) {
           await hooks.onFactsChanged(tx, tick, changes);
-          if (!options.learnerModule) return;
-          for (const { factType, kind, ref } of changes) {
-            if (!evidenceTypes.has(factType) || kind === 'retract' || kind === 'set_purpose') continue;
-            const source = await readAvailable(() => createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
-            if (!source || source.ref.rev !== ref.rev) continue;
-            let turnUses: string[] | undefined;
-            if (factType === 'activity.studyTurn') {
-              turnUses = await extra?.verifyTurnUses?.(tx, source);
-              if (!turnUses?.length) continue;
-            } else if (factType !== 'activity.workbookCorrection' && !contributions(source).length) continue;
-            const handle = createCommandHandler(boundDb(tx), {
-              modules: [await options.learnerModule()], hooks: createPropagationHooks([]),
+          if (options.learnerModule) {
+            const learnerModules = async () => [await options.learnerModule!()];
+            let internalHandle: CommandHandler | undefined;
+            const internal = async () => {
+              internalHandle ??= createCommandHandler(boundDb(tx), {
+                modules: await learnerModules(), hooks: createPropagationHooks([]),
+              });
+              return internalHandle;
+            };
+            const runInternal = async (
+              actor: 'learner' | 'companion', type: string, key: string, input: Json,
+            ) => (await internal())({
+              learner, actor, purpose: 'storage', type,
+              id: commandId(key), input,
             });
-            await handle({
-              learner, actor: 'companion', purpose: 'storage', type: appendMisconception,
-              id: commandId(stableId(appendMisconception, ref.id, String(ref.rev), source.accessEpoch)),
-              input: { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch, ...(turnUses && { turnUses }) },
-            });
+            const alignPattern = async (
+              patternId: string, key: string, originActor: 'learner' | 'companion',
+            ) => {
+              if (originActor === 'companion' &&
+                  !await isUneditedCompanionDraft(tx, factId(patternId))) return;
+              await runInternal(
+                originActor, 'learner.alignMisconceptionPatternPurpose', key, { id: patternId },
+              );
+            };
+            const alignReferencing = async (
+              targetId: string, kind: 'concept' | 'source', key: string, originActor: 'learner' | 'companion',
+            ) => {
+              const rows = await listLiveFactRows(tx, {
+                types: [misconceptionPatternType], order: 'changed_desc', limit: 512,
+              });
+              const parentCache = new Map<string, string | undefined>();
+              for (const row of rows) {
+                let pattern;
+                try { pattern = parseMisconceptionPattern(row.data); } catch { continue; }
+                if (pattern.withdrawn || pattern.mergedIntoId !== null) continue;
+                let matches = kind === 'concept'
+                  ? pattern.conceptId === targetId
+                  : pattern.sourceRefs.some(entry => entry.id === targetId);
+                if (!matches && kind === 'source') {
+                  for (const entry of pattern.sourceRefs) {
+                    if (!parentCache.has(entry.id)) {
+                      const source = await readAvailable(() =>
+                        createCommandReadContext(tx, 'storage').fact(factId(entry.id), { mode: 'following' }));
+                      parentCache.set(
+                        entry.id,
+                        source ? misconceptionParentRef(entry.origin, source.value)?.id : undefined,
+                      );
+                    }
+                    if (parentCache.get(entry.id) === targetId) { matches = true; break; }
+                  }
+                }
+                if (matches) {
+                  await alignPattern(
+                    row.id, stableId('learner.alignMisconceptionPatternPurpose', row.id, key), originActor,
+                  );
+                }
+              }
+            };
+            for (const { factType, kind, ref } of changes) {
+              const origin = await readFactOrigin(tx, ref.id, ref.rev);
+              const originActor = origin?.author === 'learner' ? 'learner' : 'companion';
+              if (factType === misconceptionPatternType) {
+                if (kind !== 'set_purpose' && kind !== 'retract') {
+                  await alignPattern(
+                    ref.id,
+                    stableId('learner.alignMisconceptionPatternPurpose', ref.id, kind, String(ref.rev)),
+                    originActor,
+                  );
+                }
+                continue;
+              }
+              if (factType === 'companion.memoryHold') {
+                const hold = await readAvailable(() =>
+                  createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
+                const value = hold?.value && typeof hold.value === 'object'
+                  ? hold.value as Record<string, unknown> : {};
+                const target = typeof value.target === 'string' ? value.target : '';
+                if (target) {
+                  const key = stableId('hold', ref.id, kind, String(ref.rev), target);
+                  let livePattern = false;
+                  try {
+                    const rows = await listLiveFactRows(tx, {
+                      types: [misconceptionPatternType], ids: [factId(target)], limit: 1,
+                    });
+                    if (rows[0]) {
+                      const pattern = parseMisconceptionPattern(rows[0].data);
+                      livePattern = !pattern.withdrawn && pattern.mergedIntoId === null;
+                    }
+                  } catch {
+                    livePattern = false;
+                  }
+                  if (livePattern) {
+                    await alignPattern(
+                      target, stableId('hold-pattern', ref.id, kind, String(ref.rev), target), originActor,
+                    );
+                  }
+                  await alignReferencing(target, 'concept', key, originActor);
+                  await alignReferencing(target, 'source', key, originActor);
+                }
+                continue;
+              }
+              if (kind === 'set_purpose' || kind === 'retract') {
+                if (factType === 'content.asset') {
+                  await alignReferencing(
+                    ref.id, 'concept',
+                    stableId('concept', ref.id, kind, String(ref.rev)), originActor,
+                  );
+                } else if (evidenceTypes.has(factType)) {
+                  await alignReferencing(
+                    ref.id, 'source',
+                    stableId('source', ref.id, kind, String(ref.rev)), originActor,
+                  );
+                }
+                continue;
+              }
+              if (!evidenceTypes.has(factType)) continue;
+              const source = await readAvailable(() =>
+                createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
+              if (!source || source.ref.rev !== ref.rev) continue;
+              let turnUses: string[] | undefined;
+              if (factType === 'activity.studyTurn') {
+                turnUses = await extra?.verifyTurnUses?.(tx, source);
+                if (!turnUses?.length) continue;
+              } else if (factType !== 'activity.workbookCorrection' && !contributions(source).length) continue;
+              const receipt = await runInternal(
+                'companion', appendMisconception,
+                stableId(appendMisconception, ref.id, String(ref.rev), source.accessEpoch),
+                { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch, ...(turnUses && { turnUses }) },
+              );
+              const read = createCommandReadContext(tx, 'storage');
+              for (const written of receipt.wrote) {
+                const fact = await readAvailable(() => read.fact(written.id, { mode: 'following' }));
+                if (!fact || fact.type !== misconceptionPatternType) continue;
+                await alignPattern(
+                  written.id,
+                  stableId('learner.alignMisconceptionPatternPurpose', written.id, ref.id, String(ref.rev), source.accessEpoch),
+                  originActor,
+                );
+              }
+            }
           }
+          await syncMisconceptionStates(tx, tick, changes);
         },
       },
     });

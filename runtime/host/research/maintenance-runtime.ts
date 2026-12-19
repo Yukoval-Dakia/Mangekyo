@@ -1,0 +1,86 @@
+import type { FactSnapshot, Json } from '@mangekyo/kernel/host-api';
+import { UsageAggregator, type AgentUsage } from '@mangekyo/executor-agent-platform';
+import { RequestError } from '../core/identity.ts';
+import { isRecord } from './research-shared.ts';
+import { agentSources, isQuietCode, quietReason, type AgentSource } from './schedule-agent-job.ts';
+
+/** A step checks only the facts it actually read or published, plus its job trigger and goal. */
+export type MaintenanceBasis = readonly FactSnapshot[];
+
+export const maintenanceBasisFacts = (
+  snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>,
+): MaintenanceBasis => {
+  const unique = [...new Set(ids)];
+  const facts = unique.map(id => snapshots.get(id)).filter((fact): fact is FactSnapshot => fact !== undefined);
+  if (facts.length !== unique.length) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
+  return facts;
+};
+
+export const mergeBasisFacts = (...groups: readonly MaintenanceBasis[]): MaintenanceBasis => {
+  const facts = new Map<string, FactSnapshot>();
+  for (const group of groups) for (const fact of group) facts.set(`${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}`, fact);
+  return [...facts.values()];
+};
+
+export const publishErrorCode = (error: unknown) =>
+  error instanceof RequestError && error.responseCode ? error.responseCode : error instanceof Error ? error.name : 'unknown';
+
+/** Per-run failure, stop and usage ledger shared across sequential maintenance steps. */
+export class MaintenanceStepState {
+  readonly receipts: AgentUsage[] = [];
+  readonly failureCodes: string[] = [];
+  sourceFailure: RequestError | undefined;
+  stopped = false;
+  haltCode: string | undefined;
+
+  constructor(
+    private readonly jobSources: readonly AgentSource[],
+    private readonly goalSource?: AgentSource,
+  ) {}
+
+  sourcesFor(basis: MaintenanceBasis): AgentSource[] {
+    return [...agentSources(basis), ...this.jobSources, ...(this.goalSource ? [this.goalSource] : [])];
+  }
+
+  captureUsage(result: Json): AgentUsage | undefined {
+    if (!isRecord(result) || !isRecord(result.usage)) return undefined;
+    const usage = result.usage as AgentUsage;
+    this.receipts.push(usage);
+    return usage;
+  }
+
+  aggregateUsage(model: string): AgentUsage {
+    const total = new UsageAggregator(model, 0);
+    for (const receipt of this.receipts) total.addRaw(receipt);
+    return total.finish(this.receipts.reduce((sum, item) => sum + item.durationMs, 0));
+  }
+
+  recordFailureCode(code: string) {
+    if (code && !this.failureCodes.includes(code)) this.failureCodes.push(code);
+  }
+
+  failCode(code: string, message = '学习依据或后台状态已变更。', error?: unknown) {
+    this.recordFailureCode(code);
+    this.stopped = true;
+    this.haltCode ??= code;
+    if (!this.sourceFailure && (isQuietCode(code) || code === 'effect_outcome_unknown'))
+      this.sourceFailure = error instanceof RequestError ? error : new RequestError(409, message, code);
+  }
+
+  failStep(error: unknown, fallback = 'step_failed') {
+    const code = quietReason(error) ?? (error instanceof RequestError ? error.responseCode : undefined)
+      ?? publishErrorCode(error) ?? fallback;
+    this.recordFailureCode(code || fallback);
+    if (isQuietCode(code) || code === 'effect_outcome_unknown') {
+      this.stopped = true;
+      this.haltCode ??= code;
+      this.sourceFailure ??= error instanceof RequestError ? error : new RequestError(409, '学习依据已变更。', code);
+    }
+  }
+
+  failExternal(error: RequestError) {
+    this.sourceFailure = error;
+    this.stopped = true;
+    this.haltCode ??= error.responseCode ?? 'basis_stale';
+  }
+}

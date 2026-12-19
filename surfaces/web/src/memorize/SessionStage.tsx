@@ -196,6 +196,8 @@ function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: 
   const [typed, setTyped] = useState('');
   const [status, setStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
   const chunks = useMemo(() => clozeChunks(card, cloze), [card, cloze]);
+  const canChunk = chunks.length >= 4;
+  const useKeyboard = keyboard || !canChunk;
   const answer = (value: string) => {
     if (status !== 'idle') return;
     const correct = clozeMatches(cloze.target, value);
@@ -207,7 +209,7 @@ function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: 
     }
   };
   useObjectiveKeys(
-    !keyboard && status === 'idle', chunks, answer, status === 'wrong',
+    !useKeyboard && status === 'idle', chunks, answer, status === 'wrong',
     () => settle('incorrect'), status === 'correct', () => settle('correct'),
   );
   return (
@@ -217,7 +219,7 @@ function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: 
         <p className="m3-card recite-reveal" role="status">填对了，继续下一题。</p>
       ) : (
         <>
-          {!keyboard ? (
+          {!useKeyboard ? (
             <div className="recite-chunks" role="group" aria-label="点选词块填空">
               {chunks.map(chunk => (
                 <button key={chunk} type="button" className="recite-chunk" lang={card.lang} onClick={() => answer(chunk)}>
@@ -229,7 +231,7 @@ function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: 
             <form className="recite-typed" onSubmit={(e: FormEvent) => { e.preventDefault(); if (typed.trim()) answer(typed); }}>
               <input
                 value={typed} autoFocus lang={card.lang} aria-label="输入填入的内容" autoCapitalize="off" autoCorrect="off"
-                onChange={e => { setTyped(e.target.value); setStatus('idle'); }}
+                onChange={e => setTyped(e.target.value)}
               />
               <button type="submit" className="primary-button">确定</button>
             </form>
@@ -240,9 +242,11 @@ function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: 
               lang={card.lang} onNext={() => settle('incorrect')}
             />
           )}
-          <button type="button" className="text-button" onClick={() => { setKeyboard(!keyboard); setStatus('idle'); }}>
-            {keyboard ? '换成点选块' : '改用键盘输入'}
-          </button>
+          {canChunk && (
+            <button type="button" className="text-button" onClick={() => setKeyboard(!keyboard)}>
+              {keyboard ? '换成点选块' : '改用键盘输入'}
+            </button>
+          )}
         </>
       )}
     </>
