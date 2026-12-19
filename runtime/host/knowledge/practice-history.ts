@@ -140,7 +140,7 @@ export async function readPracticeHistory(
   const base = snapshotFactReaders(tx)(purpose, maySend);
   const read = createExternalSourceReader(tx, { base, purpose, recipient: maySend });
   const result = await readConceptAttemptEvidence(tx, read, links.filter(l => concepts.has(l.conceptId)), isFactUnavailable, {
-    purpose, limit: 32, concepts,
+    purpose, concepts, held,
   });
   const open = (id: FactId) => readAvailable(() => read.fact(id, { mode: 'following' }));
   // Count visible submissions, not rows. One paper can have several

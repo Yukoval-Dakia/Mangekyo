@@ -132,7 +132,10 @@ function appendEvidence(
   row: Omit<ConceptEvidenceRow, 'conceptId' | 'questionId' | 'questionRev'>,
 ) {
   const attributed = eventAttributedKcIds(row);
+  const seen = new Set<FactId>();
   for (const { conceptId, questionId, questionRev, edgeRef } of links) {
+    if (seen.has(conceptId)) continue;
+    seen.add(conceptId);
     const outcome = attributed ? eventKcOutcome(row, conceptId) : row.outcome;
     if (attributed && outcome === 'unknown') continue;
     rows.push({ conceptId, questionId, questionRev, ...row, outcome, basisRefs: [...row.basisRefs, edgeRef] });
@@ -240,6 +243,10 @@ function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<st
   };
 }
 
+function workbookTargets(concepts: ReadonlySet<FactId>, links: readonly QuestionConceptLink[]) {
+  return { concepts: [...concepts], questions: [...new Set(links.map(link => link.questionId))] };
+}
+
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
@@ -258,24 +265,44 @@ export async function readConceptAttemptEvidence(
 }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const match = matchConceptLinks(read, links, unavailable, window?.purpose === 'storage' ? tx : undefined);
+  const topics = window?.concepts;
+  const scoped = topics ? links.filter(link => topics.has(link.conceptId)) : links;
+  const match = matchConceptLinks(read, scoped, unavailable, window?.purpose === 'storage' ? tx : undefined);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
   const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
   const limit = window?.limit;
-  const recent = (types: string[], max = limit) => listFactIds(asReadTx(tx), {
-    types, order: 'created_desc', ...(max !== undefined && { limit: max }), ...(window && { purpose: window.purpose }),
-  });
-  const [rawSubmissionIds, correctionIds] = await Promise.all([
-    window?.appendedSubmissionIds ?? recent(
-      links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType],
-      limit === undefined ? undefined : limit + 1),
-    listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', ...(window && { purpose: window.purpose }) }),
-  ]);
-  const windowTruncated = limit !== undefined && rawSubmissionIds.length > limit;
-  const submissionIds = windowTruncated ? rawSubmissionIds.slice(0, limit) : rawSubmissionIds;
-  for (const batch of factIdBatches([...submissionIds, ...correctionIds])) await read.preloadFollowing?.(batch);
-  const correctionsByItem = await gradedCorrections(correctionIds, following);
-  const readItem = openMountedWorkbookItems(tx, read, unavailable, !!window?.appendedSubmissionIds);
+  const types = scoped.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType];
+  const scope = window && { purpose: window.purpose };
+  const lookup = asReadTx(tx);
+  let windowTruncated = false;
+  const appended = window?.appendedSubmissionIds;
+  async function* pages() {
+    if (appended) {
+      windowTruncated = limit !== undefined && appended.length > limit;
+      yield* factIdBatches(limit !== undefined ? appended.slice(0, limit) : appended);
+      return;
+    }
+    if (window && topics && limit === undefined) {
+      if (!topics.size) return;
+      yield* activeFactBatches(lookup, {
+        types, purpose: window.purpose, workbookTargets: workbookTargets(topics, scoped),
+      });
+      return;
+    }
+    const ids = await listFactIds(lookup, {
+      types, order: 'created_desc', ...scope, ...(limit !== undefined && { limit: limit + 1 }),
+    });
+    windowTruncated = limit !== undefined && ids.length > limit;
+    yield* factIdBatches(ids.slice(0, limit));
+  }
+  type Corrections = Awaited<ReturnType<typeof gradedCorrections>>;
+  const unscoped = window ? undefined : await gradedCorrections(
+    await listFactIds(lookup, { types: [workbookCorrectionType], order: 'created_desc' }), following,
+  );
+  const hasCorrections = !!window?.checkStandalone && (await listFactIds(lookup, {
+    types: [workbookCorrectionType], order: 'created_desc', ...scope, limit: 1,
+  })).length > 0;
+  const readItem = openMountedWorkbookItems(tx, read, unavailable, !!appended);
   const attempts: ConceptEvidenceRow[] = [];
   const unassistedRetries = new Set<string>();
   const intakeHolds = attemptIntakeHolds(tx, window?.held);
@@ -295,8 +322,7 @@ export async function readConceptAttemptEvidence(
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
-      const topics = window?.concepts;
-      if (topics && !matched.some(c => topics.has(c.conceptId)) && !question.conceptIds?.some(id => topics.has(id)) &&
+      if (topics && !matched.length && !question.conceptIds?.some(id => topics.has(id)) &&
           !masteryCriteria?.some(c => c.kcLinks?.some(link => topics.has(link.kcId)))) continue;
       if (matched.length || question.conceptIds?.length || masteryCriteria?.some(c => c.kcLinks?.length)) {
         const excluded = releaseCriteria?.length !== masteryCriteria?.length;
@@ -348,7 +374,9 @@ export async function readConceptAttemptEvidence(
       exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
     });
   };
-  const appendWorkbook = async ({ submission, attempt, questions, birth }: ConceptAttempt) => {
+  const appendWorkbook = async (
+    { submission, attempt, questions, birth }: ConceptAttempt, correctionsByItem: Corrections,
+  ) => {
     if (!birth) return;
     const original = { submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: birth.tick };
     const paperFact = await following(attempt.paperId);
@@ -380,7 +408,9 @@ export async function readConceptAttemptEvidence(
       if (appeal) {
         const matchedIds = new Set(matched.map(link => link.conceptId));
         const links = releaseCriteria?.flatMap(c => c.kcLinks ?? []) ?? [];
-        links.filter(link => !matchedIds.has(link.kcId)).forEach(link => incompleteConceptIds.add(link.kcId));
+        for (const { kcId } of links) {
+          if (!matchedIds.has(kcId) && (!topics || topics.has(kcId))) incompleteConceptIds.add(kcId);
+        }
         const scoreNorm = appeal.score && appeal.score.earned / appeal.score.maximum;
         return { outcome: appeal.verdict, scoreNorm, projected: undefined, appeal };
       }
@@ -400,7 +430,10 @@ export async function readConceptAttemptEvidence(
       if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
       if (process.exposure.kind === 'unknown') continue;
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
-      const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
+      // Keep sibling targets until item-level hold suppression has run (readGrowthHolds).
+      const authorized = await authorizeConceptTargets(
+        following, matched, question, paperFact.ref, outcome, projected?.criteria,
+      );
       if (!authorized) continue;
       const { targets, authorizedCriteria } = authorized;
       const sources = [factRefMeta(paperFact)];
@@ -431,26 +464,37 @@ export async function readConceptAttemptEvidence(
     }
   };
   // A complete prefix of local, automatically scored items has no external or later grading dependencies.
-  let standalone = !!window?.checkStandalone && !correctionIds.length && !windowTruncated;
-  for (const id of submissionIds) {
-    const opened = await openAttempt(id);
-    if (!opened) {
-      standalone = false;
-      continue;
+  let standalone = !!window?.checkStandalone && !hasCorrections && !windowTruncated;
+  for await (const ids of pages()) {
+    await read.preloadFollowing?.(ids);
+    const corrections: FactId[] = [];
+    if (window) {
+      for await (const batch of activeFactBatches(lookup, {
+        types: [workbookCorrectionType], purpose: window.purpose, correctionAttempts: ids,
+      })) corrections.push(...batch);
     }
-    const offset = attempts.length;
-    if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
-    else await appendWorkbook(opened);
-    if (!standalone) continue;
-    const { paper } = opened.attempt;
-    const local = attempts.slice(offset);
-    standalone = opened.submission.type === workbookAttemptType && !paper.assessmentRelease &&
-      !paper.materialId && local.length > 0 &&
-      local.every(row => row.exposure === 'independent' && !row.assessment &&
-        row.basisRefs.length === 2 && row.basisRefs[1]?.id === row.conceptId) &&
-      paper.questions.every(q => (q.kind === 'exact' || q.kind === 'numeric') && !q.sourceQuestionRef &&
-        !q.intakeBasis && !q.sharedMaterials?.length && !!q.conceptIds?.length &&
-        q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
+    for (const batch of factIdBatches(corrections)) await read.preloadFollowing?.(batch);
+    const correctionsByItem = unscoped ?? await gradedCorrections(corrections, following);
+    for (const id of ids) {
+      const opened = await openAttempt(id);
+      if (!opened) {
+        standalone = false;
+        continue;
+      }
+      const offset = attempts.length;
+      if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
+      else await appendWorkbook(opened, correctionsByItem);
+      if (!standalone) continue;
+      const { paper } = opened.attempt;
+      const local = attempts.slice(offset);
+      standalone = opened.submission.type === workbookAttemptType && !paper.assessmentRelease &&
+        !paper.materialId && local.length > 0 &&
+        local.every(row => row.exposure === 'independent' && !row.assessment &&
+          row.basisRefs.length === 2 && row.basisRefs[1]?.id === row.conceptId) &&
+        paper.questions.every(q => (q.kind === 'exact' || q.kind === 'numeric') && !q.sourceQuestionRef &&
+          !q.intakeBasis && !q.sharedMaterials?.length && !!q.conceptIds?.length &&
+          q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
+    }
   }
   return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries, ...(standalone && { standalone }) };
 }
@@ -478,7 +522,9 @@ export async function readPaperConceptQuestions(
   const selected = new Map<FactId, PaperCandidate>();
   if (!concepts.size) return { byConcept, selected };
   const batches = candidates ? factIdBatches([...candidates.keys()])
-    : activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose });
+    : activeFactBatches(asReadTx(tx), {
+      types: [workbookPaperType], purpose, workbookTargets: workbookTargets(concepts, links),
+    });
   for await (const paperIds of batches) {
     await read.preloadFollowing?.(paperIds);
     const batch = new Map<FactId, PaperCandidate>();

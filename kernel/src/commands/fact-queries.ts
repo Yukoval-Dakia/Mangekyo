@@ -23,6 +23,8 @@ const factOrderSql = {
 
 export type ActiveFactsQuery = Readonly<{
   types: readonly string[]; purpose: string; afterId?: FactId; limit?: number; kinds?: readonly string[];
+  workbookTargets?: { concepts: readonly FactId[]; questions: readonly FactId[] };
+  correctionAttempts?: readonly FactId[];
 }>;
 export type LiveFactRow = Readonly<{
   id: FactId; type: string; currentRev: number; accessEpoch: Tick;
@@ -30,7 +32,8 @@ export type LiveFactRow = Readonly<{
 }>;
 export type JsonFilterClause =
   | { readonly field: string; readonly op: 'eq'; readonly value: string }
-  | { readonly field: string; readonly op: 'in'; readonly values: readonly string[] }
+  | { readonly field: string | readonly [string, ...string[]]; readonly op: 'in';
+      readonly values: readonly string[] }
   | { readonly field: string; readonly op: 'inOrMissing'; readonly values: readonly string[] };
 export type LiveFactRowsQuery = Pick<FactIdsQuery, 'purpose' | 'jsonField' | 'order' | 'limit'> & Readonly<{
   types?: readonly string[]; ids?: readonly string[]; purposes?: readonly string[];
@@ -120,7 +123,8 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
   }
   for (const clause of q.jsonClauses ?? []) {
     if (clause.op === 'in' && !clause.values.length) return null;
-    const field = `r.data->>$${b.params.push(clause.field)}`;
+    const key = b.params.push(clause.field);
+    const field = typeof clause.field === 'string' ? `r.data->>$${key}` : `r.data#>>$${key}::text[]`;
     if (clause.op === 'eq') {
       b.where.push(`${field}=$${b.params.push(clause.value)}`);
     } else if (clause.op === 'in') {
@@ -136,12 +140,34 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
   if (purposes) b.where.push("r.kind='value'", `(${LIVE_PURPOSE}) && $${b.params.push([...purposes, 'all'])}::text[]`);
   return { tail: b.tail(factOrderSql[q.order ?? 'changed_desc'], q.limit), params: b.params };
 }
+// Kagami supplies addresses only. During backfill, check the frozen paper for missing or stale catalog rows.
+const workbookCandidates = `AND (f.id IN (
+  SELECT e.from_id FROM object_edge e JOIN learners l ON (l.id,l.shadow_build)=(e.learner_id,e.build_id)
+  WHERE e.learner_id=$1 AND e.valid_to_tick IS NULL AND e.state='structural' AND (
+    (e.relation='targets_concept' AND e.to_id=ANY($7::text[])) OR
+    (e.relation='frozen_question' AND e.to_id=ANY($8::text[])))
+  ) OR CASE WHEN NOT EXISTS (
+    SELECT 1 FROM object_head h JOIN learners l ON (l.id,l.shadow_build)=(h.learner_id,h.build_id)
+    WHERE (h.learner_id,h.object_id,h.current_rev,h.access_epoch)=(f.learner_id,f.id,f.current_rev,f.access_epoch)
+      AND h.extractor_version=2 AND h.lifecycle='indexed'
+  ) THEN EXISTS (
+    SELECT 1 FROM (SELECT COALESCE(r.data->'paper',r.data) AS paper) frozen
+    WHERE jsonb_path_query_array(paper,'$.questions[*].conceptIds[*]') ?| $7
+       OR jsonb_path_query_array(paper,'$.assessmentRelease.items[*].criteria[*].kcLinks[*].kcId') ?| $7
+       OR jsonb_path_query_array(paper,'$.questions[*].sourceQuestionRef.id') ?| $8
+  ) ELSE FALSE END)`;
+
 export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) => tx.query<{ id: FactId }>(
   `SELECT f.id ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL
      AND r.kind='value' AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
      AND ${NOT_TOMBSTONED} AND ($4::text IS NULL OR f.id>$4)
-     AND ($6::text[] IS NULL OR ${catalogKind}=ANY($6)) ORDER BY f.id LIMIT $5`,
-  [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100, q.kinds ?? null],
+     AND ($6::text[] IS NULL OR ${catalogKind}=ANY($6))
+     ${q.workbookTargets ? workbookCandidates :
+       q.correctionAttempts ? "AND r.data#>>'{attempt,id}'=ANY($7::text[])" : ''}
+     ORDER BY f.id LIMIT $5`,
+  [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100, q.kinds ?? null,
+    ...q.workbookTargets ? [q.workbookTargets.concepts, q.workbookTargets.questions]
+      : q.correctionAttempts ? [q.correctionAttempts] : []],
 );
 export async function* activeFactBatches(tx: ReadTransaction, query: Omit<ActiveFactsQuery, 'afterId' | 'limit'>) {
   const limit = 256;

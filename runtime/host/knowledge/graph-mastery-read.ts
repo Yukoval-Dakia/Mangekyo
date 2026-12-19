@@ -60,8 +60,10 @@ export async function readMotifPairs(tx: ReadTransaction, check: ExternalSourceC
   const edges = graph.edges.filter(edge => edge.kind === 'shares_motif' &&
     (!pageId || concepts.has(edge.fromId) || concepts.has(edge.toId)));
   if (!edges.length) return { read, pairs: [], concepts };
-  const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
   const held = await access.readHolds();
+  const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
+    purpose, held, concepts: new Set(edges.flatMap(edge => [edge.fromId, edge.toId])),
+  });
   const independent = new Set(visibleConceptEvidence(attempts, held).filter(a =>
     a.exposure === 'independent' && a.outcome !== 'unknown' && a.evidenceKind !== 'correction',
   ).map(a => a.conceptId));
@@ -122,16 +124,17 @@ export async function readMasterySnapshot(
     }),
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check, causes);
+  const conceptIds = graph.nodes.map(n => n.id);
   const local = python && use === 'storage' && !permits && !held.size && !suppressedConcepts?.size;
   const checkpoint = local ? await readCognitionCheckpoint(tx, defaultRetentionMethod) : undefined;
   const prefix = checkpoint?.prefix;
   const evidence = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
-    purpose: use, held, ...(prepareCheckpoint && { checkStandalone: true }),
+    purpose: use, held, concepts: new Set(conceptIds),
+    ...(prepareCheckpoint && { checkStandalone: true }),
     ...(prefix && { appendedSubmissionIds: prefix.appended }),
   });
   const { incompleteConceptIds, windowTruncated, unassistedRetries } = evidence;
   const rows = prefix ? [...evidence.attempts, ...prefix.attempts as ConceptEvidenceRow[]] : evidence.attempts;
-  const conceptIds = graph.nodes.map(n => n.id);
   const conceptSet = new Set<string>(conceptIds);
   const visible = visibleConceptEvidence(selectAttempts ? selectAttempts(rows) : rows, held, suppressedConcepts);
   const attempts = visible.filter(row => conceptSet.has(row.conceptId)).map(row => {
