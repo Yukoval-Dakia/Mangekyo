@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { tempRepoFixture } from './fixtures/temp-repo.mjs';
-import { analyzeTestHealth, evaluateTestBudget, TEST_RATIO_FLOORS } from './check-test-budget.mjs';
+import { analyzeTestHealth, evaluateTestBudget, registersTests, TEST_RATIO_FLOORS } from './check-test-budget.mjs';
 
 const run = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL('./check-test-budget.mjs', import.meta.url));
@@ -120,5 +120,14 @@ describe('check-test-budget (ADR-0045)', () => {
     expect(noInteractive.report.violations).toEqual([
       expect.stringContaining('lacks interactive DOM/UI tests'),
     ]);
+  }, 15_000);
+
+  it('recognizes local test wrappers and concise describe arrows without misclassifying helpers', () => {
+    const localWrap = "import { it } from 'vitest';\nfunction wrap(n, fn) { it(n, fn); }\nwrap('a', () => {});";
+    const concise = "import { describe, it } from 'vitest';\ndescribe('s', () => it('a', () => {}));";
+    const unusedExport = "import { it } from 'vitest';\nexport const h = (n, fn) => it(n, fn);";
+    expect(registersTests('a.test.ts', localWrap)).toBe(true);
+    expect(registersTests('b.test.ts', concise)).toBe(true);
+    expect(registersTests('fixtures/h.ts', unusedExport)).toBe(false);
   });
 });

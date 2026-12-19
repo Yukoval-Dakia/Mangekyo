@@ -91,6 +91,25 @@ export function registersTests(filePath, source, parsed) {
       callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
     return ts.isIdentifier(callee) ? callee.text : null;
   };
+  const containsTestCall = node => {
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      const root = calleeName(node.expression);
+      if (root && testNames.has(root)) return true;
+    }
+    return Boolean(ts.forEachChild(node, containsTestCall));
+  };
+  for (const statement of file.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name && statement.body && containsTestCall(statement.body)) {
+      testNames.add(statement.name.text);
+    } else if (ts.isVariableStatement(statement)) {
+      for (const decl of statement.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer && ts.isFunctionLike(decl.initializer) &&
+            decl.initializer.body && containsTestCall(decl.initializer.body)) {
+          testNames.add(decl.name.text);
+        }
+      }
+    }
+  }
   const visit = node => {
     if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
     if (ts.isCallExpression(node) && node.arguments.length >= 2) {
@@ -98,7 +117,7 @@ export function registersTests(filePath, source, parsed) {
       if (root && testNames.has(root)) return true;
       if (root && suiteNames.has(root)) {
         for (const arg of node.arguments) {
-          if (ts.isFunctionLike(arg) && arg.body && ts.forEachChild(arg.body, visit)) return true;
+          if (ts.isFunctionLike(arg) && arg.body && visit(arg.body)) return true;
         }
         return false;
       }
