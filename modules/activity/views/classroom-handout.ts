@@ -185,8 +185,11 @@ function parseHandoutBlock(raw: unknown, fallbackId: string, status: HandoutBloc
   }
   const title = bounded(o.title, 180);
   if (o.kind === 'explanation') {
-    const conceptId = optBounded(o.conceptId, 64);
-    return { id, kind: 'explanation', title, markdown: bounded(o.markdown, 8000, true), ...(conceptId ? { conceptId } : {}), status, ...oral };
+    const conceptId = typeof o.conceptId === 'string' ? o.conceptId.trim() : undefined;
+    return {
+      id, kind: 'explanation', title, markdown: bounded(o.markdown, 8000, true), status, ...oral,
+      ...(isUlid(conceptId) && { conceptId }),
+    };
   }
   if (o.kind === 'question') {
     const snapshot = parseQuestionSnapshot(o.snapshot ?? o);

@@ -22,6 +22,18 @@ it('keeps a presented legacy question intact and treats its text key as a refere
   }
 });
 
+it('MAN-672 · 自带讲义与旧课堂都保留讲解内容并忽略非 ULID 的概念', () => {
+  const turn = factId('01KFS4AAA00000000000000010');
+  const block = { id: 'e', kind: 'explanation', title: '图', markdown: '图文', conceptId: 'mechanics.vt-graph' };
+  const doc = buildHandoutFromDrafts([block], { presentFirst: true, source: 'caller' });
+  expect(doc.blocks[0]).not.toHaveProperty('conceptId');
+  const start = seedClassroom({ topic: 't', minutes: 15 }, turn, undefined, doc);
+  const handout = { ...doc, blocks: [{ ...block, status: 'presented' }] };
+  const restored = classroomFact({ ...start, handout }).handout!.blocks[0];
+  expect(restored).toMatchObject({ id: 'e', markdown: block.markdown, status: 'presented' });
+  expect(restored).not.toHaveProperty('conceptId');
+});
+
 it('MAN-672 · 讲义推进、跳过和结束均由块投影，旧课堂保留原进度', () => {
   const turn = factId('01KFS4AAA00000000000000010');
   const doc = buildHandoutFromDrafts(['a', 'b', 'c', 'd'].map(id => ({

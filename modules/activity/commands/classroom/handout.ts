@@ -78,6 +78,7 @@ export function applyHandoutPatch(
   if (!Array.isArray(ops) || !ops.length || ops.length > 8) throw new ClassroomValidationError('讲义修订操作须为 1 到 8 项。');
   const nextRev = doc.rev + 1;
   const blocks: HandoutBlock[] = [...doc.blocks];
+  let activeBlockId = doc.activeBlockId;
   const changed: string[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = optionalRecord(ops[i]);
@@ -100,6 +101,7 @@ export function applyHandoutPatch(
       if (wasPresented(target)) continue;
       if (target.status === 'skipped') throw new ClassroomConflict(`讲义块「${target.title}」已跳过，不可再标记呈现。`);
       blocks[idx] = { ...target, status: 'presented', frozenAtRev: nextRev };
+      activeBlockId = target.id;
     } else if (target.status !== 'unpresented') {
       throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`);
     } else if (op.op === 'delete') {
@@ -112,7 +114,8 @@ export function applyHandoutPatch(
     }
     changed.push(target.id);
   }
-  return { handout: changed.length ? { ...doc, rev: nextRev, blocks } : doc, changedBlockIds: changed };
+  const handout = changed.length ? { ...doc, rev: nextRev, blocks, ...(activeBlockId && { activeBlockId }) } : doc;
+  return { handout, changedBlockIds: changed };
 }
 
 export function presentHandoutBlock(

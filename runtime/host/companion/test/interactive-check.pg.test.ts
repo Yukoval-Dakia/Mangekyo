@@ -1,5 +1,7 @@
 import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
+import { readCognitionEvents } from '../../classroom-workbook/test/workbook-evidence.ts';
+import { openTextbook } from '../../knowledge/textbook.ts';
 import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
@@ -722,6 +724,54 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     { selected: [{ id: 'd', text: 'v={{k}}' }] },
     { selected: [{ id: 'n', text: ':note[提示]' }] },
   ]);
+});
+
+studioPgTest('MAN-672 以教材章节开课，随堂题继承章节概念并送入认知推导', async db => {
+  await using interaction = await openInteraction(db, () => JSON.stringify({ teachBack: '说明面积公式。', blocks: [
+    { kind: 'explanation', title: '面积', markdown: '长乘宽' },
+    { id: 'q', kind: 'question', title: '随堂题', snapshot: { kind: 'short-answer', prompt: '长三宽二呢？' },
+      gradingKey: { expected: '6', explanation: '3 × 2 = 6' } },
+  ] }), true);
+  const [content] = await loadStudioTestModules('content');
+  const { send } = studioTestCommands(db, [content], 'chapter-lesson', 'teaching');
+  const id = stableId('chapter-page'), hooks = createStudioCommandHooks();
+  await send('content.createTextbookPage', 'page', {
+    id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
+    page: { title: '面积', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '长乘宽' } }] },
+  });
+  const concept = await openTextbook(db, content, hooks).linkConcept({ id, requestId: 'chapter-link', title: '面积' });
+  const rooms = openClassrooms(db, interaction.activity, hooks);
+  const room = await rooms.start({
+    requestId: 'chapter-start', topic: '面积', currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
+  });
+  expect(room.conceptIds).toEqual([concept.id]);
+  expect(room.handout?.blocks[1]).toMatchObject({ snapshot: { conceptIds: [concept.id] } });
+  const { checkId } = await rooms.submitBlock(room.id, 'q', { requestId: 'chapter-answer', answer: '6' });
+  expect(await readCognitionEvents(db)).toMatchObject([{
+    ref: checkId, method: 'interactive_check', concept_ids: [concept.id], outcome: 'correct', help_level: 'hinted',
+  }]);
+});
+
+studioPgTest('MAN-672 未聚焦的课堂追问采用刚呈现的讲解概念', async db => {
+  await using interaction = await openInteraction(db, () => undefined);
+  const { send } = studioTestCommands(db, [interaction.activity], 'present-lesson', 'teaching');
+  const a = stableId('concept-a'), b = stableId('concept-b');
+  for (const id of [a, b]) await send('activity.saveWorkspaceEntry', id, {
+    id, entry: { kind: 'concept', title: id, body: id, tags: [], links: [] }, basis: [],
+  });
+  const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
+  const room = await rooms.start({ requestId: 'present-start', topic: 't', blocks: [
+    { id: 'e1', kind: 'explanation', title: 'a', markdown: 'a', conceptId: a },
+    { id: 'e2', kind: 'explanation', title: 'b', markdown: 'b', conceptId: b },
+  ] });
+  const shown = await rooms.presentBlock(room.id, 'e2', { requestId: 'present-next' });
+  const chat = await rooms.chat(room.id, { requestId: 'present-chat', message: '再试一次' });
+  const { tool } = learnerInteraction(db, room.sessionId, chat.turnId, false, false, true);
+  const result = await tool.execute(prompt, {
+    round: 0, step: 1, callId: 'next-block', priorRead: Promise.resolve(), archive: createToolResultArchive(),
+  });
+  expect(result).toMatchObject({ kind: 'suspended', checkpoint: { conceptIds: [b] } });
+  expect(shown.activeStepId).toBe('e2');
 });
 
 studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后保持一致', async db => {

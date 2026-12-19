@@ -63,7 +63,9 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
       <div className="classroom-question-stem">
         <MathText text={stripMkxToFallback(block.snapshot.prompt, { preserveSymbols: true })} />
       </div>
-      {block.status !== 'answered' && !archived ? (
+      {block.status === 'skipped' ? (
+        <p className="classroom-inline-hint" role="status">本题已跳过，无需作答。</p>
+      ) : block.status !== 'answered' && !archived ? (
         <div className="classroom-question-input">
           {block.snapshot.choices?.length ? (
             <div className="classroom-choice-group" role="radiogroup" aria-label="题目选项">
@@ -147,7 +149,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       const previous = [...prev.previous];
       for (const [key, draft] of Object.entries(active)) {
         const question = questions.get(key);
-        if (question && !question.answerState) continue;
+        if (question && question.status !== 'skipped' && !question.answerState) continue;
         // 只留本人写的演算，不复制旧选项或已提交的答案。
         if (draft.typed && draft.value.trim() && draft.value.trim() !== question?.answerState?.answer) {
           previous.push(draft.value);

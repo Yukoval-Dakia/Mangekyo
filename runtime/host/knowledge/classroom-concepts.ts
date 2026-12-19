@@ -1,31 +1,45 @@
 import { factId, readable, stableId, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { classroomFact, classroomType, type Classroom } from '@mangekyo/module-activity/views/classroom-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { optionalRecord } from '@mangekyo/module-activity/views/validation';
+import { isUlid, optionalRecord } from '@mangekyo/module-activity/views/validation';
+import { assetType, checkTextbookBasis, parseAsset } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEndpointKind } from '@mangekyo/module-content/views/knowledge-edge';
-import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import {
+  knowledgeGraphReader, readAuthorizedKnowledgeGraph,
+} from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { isKnowledgeUnavailable } from '@mangekyo/module-content/views/knowledge-reads';
 import { purpose, teachingRead } from '../core/identity.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { createKnowledgeGraphAccess } from './source-read.ts';
 
 export async function pageConcepts(tx: ReadTransaction, id: string) {
-  const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, teachingRead(tx), purpose));
-  return graph.nodes.filter(n => n.chapters?.some(c => c.id === id) || n.sources.some(s => s.id === id)).map(n => n.id);
+  const access = createKnowledgeGraphAccess(tx, teachingRead(tx), purpose);
+  const graph = await readAuthorizedKnowledgeGraph(tx, { ...access, motifEvidence: true });
+  const matches = (entry: { id: string }) => entry.id === id;
+  return graph.nodes.filter(n => n.entityKind === 'concept' &&
+    (n.chapters?.some(matches) || n.textbooks.some(matches) || n.sources.some(matches))).map(n => n.id);
 }
 
 export async function allowedConcepts(tx: ReadTransaction, ids: readonly string[], session?: string) {
   if (!ids.length) return [];
-  const held = await listMemoryHolds(tx);
+  const access = createKnowledgeGraphAccess(tx, teachingRead(tx), purpose);
+  const held = await access.readHolds();
   if (session && (held.has(session) || held.has(stableId('classroom', session)))) return [];
-  const read = teachingRead(tx);
-  const access = createKnowledgeGraphAccess(tx, read, purpose, undefined, undefined, held);
+  const read = await knowledgeGraphReader(access);
   const allowed: string[] = [];
   for (const id of new Set(ids)) {
-    if (held.has(id)) continue;
-    const fact = await readable(() => read.fact(factId(id), { mode: 'following' }));
-    if (!fact || knowledgeEndpointKind(fact) !== 'concept') continue;
-    const data = optionalRecord(fact.value);
-    if (data && !data.merged_into && !data.mergedInto && await access.verifyFact(fact)) allowed.push(id);
+    if (!isUlid(id)) continue;
+    try {
+      const fact = await read.fact(factId(id), { mode: 'following' });
+      if (knowledgeEndpointKind(fact) !== 'concept') continue;
+      const data = optionalRecord(fact.value);
+      if (!data || data.merged_into || data.mergedInto) continue;
+      if (fact.type === assetType) await checkTextbookBasis(read, parseAsset(fact.value).basis ?? []);
+      else if (!await access.verifyFact(fact)) continue;
+      allowed.push(id);
+    } catch (error) {
+      if (!isKnowledgeUnavailable(access, error)) throw error;
+    }
   }
   return allowed;
 }
