@@ -37,6 +37,7 @@ import {
 import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { compact, editSequence, hasPurpose, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
+import { planLessonPage } from './textbook-evolution.ts';
 import { authorBook, prepareBook, publishBook } from './textbook-publishing.ts';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
@@ -697,17 +698,10 @@ export function openTextbook(
   }
   return {
     get,
-    insertBase: async (input: { learner: LearnerId; id: string; requestId: string; blockId: string; purpose: string }) => {
-      const page = await get(input);
-      if (page.kind !== 'textbook' || !page.blocks.some(block => block.id === input.blockId)) return page.rev;
-      // Recover only the base. revise still checks the full command identity, including the page and body.
-      const key = revisionCommandId(input.learner, input.requestId);
-      const prior = await hostFor(input.learner).snapshot(tx => readRecordedCommand(tx, key));
-      if (prior?.state !== 'done' || prior.type !== reviseTextbookCommand)
-        throw requestError(409, '这一块已在目标教材页中，请刷新查看。');
-      const edit = (prior.input as { input: TextbookRevision }).input;
-      if (edit.id !== page.id) throw requestError(409, '这次请求已用于其他教材页，请刷新后重试。');
-      return edit.expectedRev;
+    collectLesson: async (tx: DbTransaction, input: Parameters<typeof planLessonPage>[1]) => {
+      const plan = await planLessonPage(tx, input);
+      const ref = 'replay' in plan ? plan.replay : (await sendContent(tx.learner, tx, plan.command)).wrote[0]!;
+      return { pageId: ref.id, rev: ref.rev, blockId: plan.blockId, href: `/textbooks/page#textbook=${ref.id}` };
     },
     minefield: async (input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }) => {
       const { learner, purpose } = scopedRead(input);
