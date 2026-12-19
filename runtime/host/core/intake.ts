@@ -496,16 +496,18 @@ export function openIntake(
         if ((value.expectedIntakeRev !== undefined && value.expectedIntakeRev !== facts.document.ref.rev) ||
             (value.expectedMaterialRev !== undefined && value.expectedMaterialRev !== facts.material.ref.rev))
           throw new RequestError(409, '题卡已更新，请重新核对再生成练习。');
-        const draft = parseRequest(
-          () =>
-            buildWorkbookDraftFromIntakeSelection(
+        const draft = parseRequest(() => {
+          try {
+            return buildWorkbookDraftFromIntakeSelection(
               facts.document.value,
               value as IntakeWorkbookSelection,
               { rev: facts.material.ref.rev, accessEpoch: facts.material.accessEpoch },
               { id: facts.intakeId, rev: facts.document.ref.rev, epoch: facts.document.accessEpoch },
-            ),
-          '微卷选题格式无效。',
-        );
+            );
+          } catch (error) {
+            throw classifyConfirmIntakeError(error);
+          }
+        }, '微卷选题格式无效。');
         const saved = await target.save({
           requestId: value.requestId,
           title: draft.title,

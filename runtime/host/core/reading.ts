@@ -3,6 +3,7 @@ import {
   factId,
   FactNotFoundError,
   isFactReadDenied,
+  isRecord,
   isFactUnavailable,
   listFactsStatus,
   listLiveFactRows,
@@ -21,6 +22,8 @@ import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-value
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
+import { groundedSlice } from '@mangekyo/module-content/views/source-interrogation-view';
+import { readCarePauseStatus } from './care-pause.ts';
 import { busFactReader, grantsPurpose } from './read-support.ts';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from '@mangekyo/module-activity/views/sources-existed';
@@ -74,6 +77,10 @@ export async function readMaterialText(tx: ReadTransaction, id: string) {
 
 type AttachmentBinding = { id: FactId; phase: 'bind' | 'read' };
 
+export const readingGrant = (fact: FactSnapshot) => ({
+  purpose: fact.purpose, purposePreset: isRecord(fact.value) ? fact.value.purposePreset : undefined,
+});
+
 function allowsRestrictedAttachment(
   facts: readonly FactSnapshot[], document: IntakeDocument | undefined, once: boolean, binding?: AttachmentBinding,
 ) {
@@ -97,7 +104,9 @@ export async function attachmentSources(
   binding?: AttachmentBinding,
 ) {
   const source = await readMaterialText(tx, attachment.id);
-  if (!source || source.title !== attachment.title || !source.text.includes(attachment.text)) return;
+  const { inquiry } = attachment;
+  if (!source || (inquiry?.scope !== 'selection-only' && source.title !== attachment.title)) return;
+  if (!inquiry && !source.text.includes(attachment.text)) return;
   const { fact, textFact } = source.sourceRef;
   const storage = storageRead(tx);
   const facts = await Promise.all(
@@ -108,13 +117,19 @@ export async function attachmentSources(
   const selection = attachment.selection;
   const once = selection?.once === true;
   const restricted = once || preset === 'turn_only' || facts.some(row => row.purpose.includes('turn-only'));
+  if (inquiry) {
+    if (restricted || fact.type !== materialType || fact.rev !== inquiry.materialRev ||
+        textFact?.rev !== inquiry.intakeRev || (await readCarePauseStatus(tx)).active) return;
+    const grants = facts.map(readingGrant);
+    if (!groundedSlice({ ...source, grants }, inquiry.start, attachment.text, 'passage')) return;
+  }
   if (selection) {
     const advance = restricted && binding?.phase === 'read' ? 1 : 0;
     if (fact.rev !== selection.materialRev + advance || textFact?.rev !== selection.intakeRev + advance) return;
   }
   if (restricted) {
     if (!allowsRestrictedAttachment(facts, document, once, binding)) return;
-  } else if (document || fact.type === captureSourceType || selection) {
+  } else if (document || fact.type === captureSourceType || selection || inquiry) {
     if (preset === 'save_only' || !facts.every(row => grantsPurpose(row.purpose, 'teaching'))) return;
     const teaching = busFactReader(tx, purpose);
     if (!await readable(() => Promise.all(facts.map(row => teaching.fact(row.ref.id, { mode: 'following' }))))) return;

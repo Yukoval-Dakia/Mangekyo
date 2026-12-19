@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { estimateTokenCount } from '@mangekyo/contracts';
 import {
   factId, isFactUnavailable, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead,
   listLiveFactRows, readAvailable, snapshotFactReaders,
@@ -38,6 +39,7 @@ export { readPlaybookRecall, readPlaybookEvidence } from './context-playbooks.ts
 import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { assertionSupport } from './assertion-evidence.ts';
+import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
 import { activeClaimSupport, openFactWith } from './claim-evidence.ts';
 import { purpose as teachingPurpose, studioLearner, toWitness, ulidExact, purposeReader } from '../core/identity.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
@@ -99,7 +101,7 @@ function activeBlock(
 ): ContextBlockId | null {
   if (isExpired(data, nowMs)) return null;
   if (type === 'companion.carePause') return data.active === false || data.resumedAt ? null : 'B0';
-  if (type === 'companion.claim') return claimBlock(data);
+  if (type === 'companion.claim') return isOwnWordsClaim(data) ? null : claimBlock(data);
   if (type === 'companion.memoryAssertion' && data.kind === 'misconception') return null;
   if (type === 'companion.memoryAssertion')
     return asRec(data.belief).forgotten === true || data.cognitive_state === 'resolved' ? null : 'B7';
@@ -874,10 +876,9 @@ type FirstTurnRequest = {
   assembled?: boolean; carePaused?: boolean;
 };
 
-const boundTokens = (t: string) => Math.max(1, Math.ceil([...t].reduce((n, c) => n + (c.charCodeAt(0) > 0x7f ? 1.5 : 0.35), 0)));
 const defaultTokenizer: FirstTurnJitTokenizer = {
-  countTextTokens: t => boundTokens(t) + 4,
-  countInputTokens: f => f.reduce((s, m) => s + boundTokens(m.content) + 12, 8),
+  countTextTokens: t => estimateTokenCount(t) + 4,
+  countInputTokens: f => f.reduce((s, m) => s + estimateTokenCount(m.content) + 12, 8),
 };
 const jitCandidateTypes = ['learner.playbook', 'companion.claim', 'learner.preference'] as const;
 export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {

@@ -1,6 +1,6 @@
 import type { FactId } from '@mangekyo/kernel';
 import { ClassroomConflict } from '../../views/classroom.ts';
-import type { Classroom, ClassroomOperation } from '../../views/classroom-values.ts';
+import { withHandout, type Classroom, type ClassroomOperation } from '../../views/classroom-values.ts';
 import { freezeHandoutArchive as freezeArchive } from './handout.ts';
 
 export function transitionClassroom(state: Classroom, op: ClassroomOperation, turnId: FactId): Classroom {
@@ -20,6 +20,17 @@ export function transitionClassroom(state: Classroom, op: ClassroomOperation, tu
   }
   const next = op === 'finish' ? undefined : state.steps.find(s => s.status === 'pending');
   const { pending: _pending, ...base } = state;
+  if (state.handout) {
+    const rev = state.handout.rev + 1;
+    const blocks = state.handout.blocks.map(b => {
+      if (b.id === next?.id) return { ...b, status: 'presented' as const, frozenAtRev: rev };
+      if (b.status !== 'answered' && ((op === 'skip' && b.id === active?.id) || (!next && b.status === 'unpresented')))
+        return { ...b, status: 'skipped' as const };
+      return b;
+    });
+    return withHandout(next ? base : { ...base, status: 'finished', finishedAt: new Date().toISOString() },
+      { ...state.handout, rev, blocks, ...(next && { activeBlockId: next.id }) });
+  }
   return {
     ...base, ...(next ? { lastTurnId: turnId } : {}), status: next ? 'active' : 'finished',
     ...(!next ? { finishedAt: new Date().toISOString() } : {}),

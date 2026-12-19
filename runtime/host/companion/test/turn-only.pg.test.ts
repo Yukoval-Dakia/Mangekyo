@@ -8,7 +8,6 @@ import {
   turnOnlyPurpose,
   type Tick,
 } from '../../../../kernel/src/index.ts';
-import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
 import { readTurnStreamEvents } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { extractLocalDocument } from '@mangekyo/executor-document-extraction/local';
@@ -21,7 +20,7 @@ import { getSession, openStudio, recentConversations } from '../sessions.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import pg from 'pg';
 import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
-import { teach } from '../teach.ts';
+import { runTeachingWorker } from './fixtures/teaching-worker.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { localTeachingModel, startTeachingClock, seedStudioFact } from './fixtures/studio-pg.ts';
@@ -137,19 +136,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         expect((await start(contenders[0]?.status === 'fulfilled' ? 'private-aaa' : 'private-bbb', true)).id).toBe(first.id);
         const completed = vi.fn(async () => {});
         const execute = async () => {
-          const lane = { deriver: confirmedTeachingMethod };
-          let dispatched = 0;
-          await relayPending(
-            db,
-            async (_, intent) => {
-              const ref = await acknowledgeStartedWork(db, intent, lane);
-              if (!ref) throw new Error('Missing confirmed teaching work');
-              dispatched++;
-              await teach(db, ref, undefined, [], completed);
-            },
-            lane,
-          );
-          expect(dispatched).toBe(1);
+          expect(await runTeachingWorker(db, { deriver: confirmedTeachingMethod }, completed)).toBe(1);
         };
         await execute();
         const privateSession = await getSession(db, first.id);

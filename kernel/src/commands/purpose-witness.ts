@@ -1,3 +1,18 @@
+// The general history check also serves personal storage, where an intervening
+// withdrawal is meaningful history. Only a pin continuation requires strict growth.
+export function grantChainSql(learner: string, id: string, before: string, after: string, expanding = false) {
+  const growth = expanding ? `
+      AND r.write_kind='set_purpose' AND r.sticky=p.sticky
+      AND NOT ('all'=ANY(p.purpose))
+      AND ('all'=ANY(r.purpose) OR (r.purpose @> p.purpose AND NOT p.purpose @> r.purpose))` : '';
+  return `SELECT count(*) FILTER (WHERE r.kind='value' AND r.data=base.data AND r.corrects_rev=p.rev
+      AND r.purpose IS DISTINCT FROM p.purpose${growth})=(${after}-${before}) AS unchanged
+    FROM fact_revs base JOIN fact_revs r ON (r.learner_id,r.fact_id)=(base.learner_id,base.fact_id)
+    JOIN fact_revs p ON (p.learner_id,p.fact_id,p.rev)=(r.learner_id,r.fact_id,r.rev-1)
+    WHERE base.learner_id=${learner} AND base.fact_id=${id} AND base.rev=${before} AND base.kind='value'
+      AND r.rev>${before} AND r.rev<=${after}`;
+}
+
 export const followingRevisionFloor = (fact: string, purpose: string) => `CASE WHEN ${fact}.current_rev=1 THEN 1 ELSE (
   WITH RECURSIVE equivalent(rev) AS (SELECT ${fact}.current_rev UNION ALL
     SELECT equivalent.rev-1 FROM equivalent

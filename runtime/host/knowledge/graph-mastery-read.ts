@@ -145,21 +145,25 @@ export async function readMasterySnapshot(
         busWitnessOf(mount.turn, 'following'), busWitnessOf(concept, 'pinned')],
     }] : [],
   );
-  const auxiliaryRead = graphEvidenceReader(tx, readers, purpose, check);
+  const checkUse = use === 'storage' ? purpose : use;
+  const auxiliaryRead = graphEvidenceReader(tx, readers, checkUse, check, permits);
   if (python) {
-    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose, order: 'changed_desc' });
+    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose: checkUse, order: 'changed_desc' });
     for (let i = 0; i < ids.length; i += 256) await auxiliaryRead.preloadFollowing(ids.slice(i, i + 256));
     for (const id of ids) {
       if (held.has(id)) continue;
       const fact = await readable(() => auxiliaryRead.fact(id, { mode: 'following' }));
       if (!fact) continue;
       const { turnId, sessionId } = interactiveCheck(fact.value);
-      if (!turnId || held.has(turnId) || (sessionId && held.has(sessionId))) continue;
+      if (!turnId || held.has(turnId) || (sessionId && (held.has(sessionId) || held.has(stableId('classroom', sessionId))))) continue;
       const turn = await readable(() => auxiliaryRead.fact(factId(turnId), { mode: 'following' }));
       if (!turn || turn.type !== 'activity.studyTurn') continue;
       for (const event of interactiveEvents(fact)) {
-        if (held.has(event.concept_ids[0]!) || !conceptSet.has(event.concept_ids[0]!)) continue;
-        auxiliaryEvidence.push({ event, witnesses: [busWitnessOf(fact, 'following'), busWitnessOf(turn, 'following')] });
+        const id = event.concept_ids[0]!;
+        if (held.has(id) || suppressedConcepts?.has(id) || !conceptSet.has(id)) continue;
+        const concept = await readable(() => auxiliaryRead.fact(factId(id), { mode: 'following' }));
+        if (!concept) continue;
+        auxiliaryEvidence.push({ event, witnesses: [fact, turn, concept].map(f => busWitnessOf(f, 'following')) });
       }
     }
   }

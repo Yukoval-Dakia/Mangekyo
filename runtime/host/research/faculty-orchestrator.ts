@@ -19,7 +19,7 @@ import type {
 } from '@mangekyo/kernel';
 import {
   acknowledgeStartedWork, commandId, createAuthorizedFactReader, createCommandReadContext, factId, finishWork,
-  isFactUnavailable, listFactIds, readAvailable,
+  isFactUnavailable, listFactIds, listLiveFactRows, readAvailable, snapshotFactReaders,
   listEffectRows, newUlid, patchEffectResult, readFactRevHistory, recordCompletedEffect, runEffect, stableId as kernelStableId,
   type CommandHooks, type Db, type DbTransaction, type DurableJobHandler, type DurableJobManager,
   type FactId, type FactReadOptions, type FactSnapshot, type Json,
@@ -58,11 +58,12 @@ import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { runDurableEndpointEffect } from '../core/http-kit.ts';
 import { stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
 import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import {
-  listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync,
+  listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis, trySync,
 } from './research-shared.ts';
 import { openDirectiveActions } from './standing-mandates.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
@@ -205,30 +206,70 @@ export const conformFlywheelStepOutcome = (o: {
   ...(o.watchTriggers?.length ? { watchTriggers: o.watchTriggers } : {}),
 });
 
-const listPendingWatches = async (tx: ReadTransaction): Promise<WatchRow[]> =>
-  (await parseLiveFacts(tx, { types: [orchestratorWatchType] }, orchestratorWatch))
-    .filter(r => r.parsed.status === 'pending').map(({ id, rev, parsed: watch }) => ({ id, rev, watch }));
+const watchSubjects = ({ trigger }: WatchRow['watch']) => trigger.kind === 'on_scheduled_reverify' ? [trigger.targetId]
+  : trigger.kind === 'on_concept_independent_attempt' ? [trigger.playbookId, ...trigger.conceptIds] : [];
 
-const listInquiryBacklog = async (tx: ReadTransaction) =>
-  (await parseLiveFacts(tx, { types: [inquiryBacklogEntryType], order: 'created_desc' }, inquiryBacklogEntry, { reverse: true, limit: 40 }))
-    .map(row => row.parsed);
+// 旧的观察、冷却和待办可能只在去重键里保留了原始巡检对象。
+const lintPrefixes = { orphan_page: 'dream-lint-orphan_page-', coverage_gap: 'dream-lint-coverage_gap-' };
+function keySubjects(key: string) {
+  const prefix = Object.values(lintPrefixes).find(p => key.startsWith(p));
+  if (prefix) return [key.slice(prefix.length)];
+  return ulidExact.test(key) ? [key] : [];
+}
 
-const listActiveDismissals = async (tx: ReadTransaction, nowMs: number) =>
-  (await listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'dismissal'] })).flatMap(({ value }) => {
+async function withVisibleSubjects<T>(
+  tx: ReadTransaction, held: ReadonlySet<string>, rows: readonly T[], references: (row: T) => readonly string[],
+) {
+  const candidates = rows.map(row => ({ ...row, subjects: references(row) }));
+  const subjects = candidates.flatMap(r => r.subjects);
+  const ids = [...new Set(subjects)].filter(id => !held.has(id) && ulidExact.test(id));
+  const live = ids.length ? await listLiveFactRows(tx, { ids, purpose: PURPOSE }, true) : [];
+  const visible = new Set<string>(live.map(row => row.id));
+  return candidates.filter(r => r.subjects.every(id => id === 'question-corpus' || visible.has(id)));
+}
+
+async function listPendingWatches(tx: ReadTransaction, held: ReadonlySet<string>) {
+  const rows = (await parseLiveFacts(tx, { types: [orchestratorWatchType], purpose: PURPOSE }, orchestratorWatch))
+    .filter(r => !held.has(r.id) && r.parsed.status === 'pending');
+  return withVisibleSubjects(tx, held, rows.map(({ id, rev, parsed: watch }) => ({ id, rev, watch })),
+    r => [...watchSubjects(r.watch), ...keySubjects(r.watch.dedupKey)]);
+}
+
+async function listInquiryBacklog(tx: ReadTransaction, held: ReadonlySet<string>) {
+  const rows = (await parseLiveFacts(tx, {
+    types: [inquiryBacklogEntryType], purpose: PURPOSE, order: 'created_desc',
+  }, inquiryBacklogEntry, { reverse: true })).filter(r => !held.has(r.id));
+  const visible = await withVisibleSubjects(tx, held, rows.map(({ id, parsed }) => ({ id, ...parsed })),
+    r => [...r.subjectIds, ...keySubjects(r.dedupKey)]);
+  return visible.slice(0, 40);
+}
+
+async function listActiveDismissals(tx: ReadTransaction, held: ReadonlySet<string>, nowMs: number) {
+  const rows = (await listLiveFacts(tx, {
+    types: [blackboardEntryType], purpose: PURPOSE, jsonField: ['kind', 'dismissal'],
+  })).flatMap(({ id, value }) => {
     const d = value as Record<string, unknown> | null;
     return (
-      d && typeof d.summary === 'string' &&
+      !held.has(id) && d && typeof d.summary === 'string' &&
       dismissalIsActive(typeof d.cooldownUntilMs === 'number' ? d.cooldownUntilMs : undefined, nowMs)
     )
-      ? [d.summary.slice(0, 200)] : [];
+      ? [{ id, key: d.summary.slice(0, 200) }] : [];
   });
+  return withVisibleSubjects(tx, held, rows, row => keySubjects(row.key));
+}
 
 export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promise<readonly EntropyDebtItem[]> {
+  return scanVisibleEntropy(tx, await listMemoryHolds(tx), nowMs);
+}
+
+async function scanVisibleEntropy(tx: ReadTransaction, held: ReadonlySet<string>, nowMs: number) {
   const items: EntropyDebtItem[] = [];
   const push = (dimension: DataEntropyDimension, subjectId: string, detail: string, ageDays = 0) =>
     items.push({ dimension, subjectId, detail, ageDays, weight: weightFor(dimension, ageDays) });
-  const safeIds = (q: Parameters<typeof listFactIds>[1]) => listFactIds(tx, q).catch(() => [] as FactId[]);
-  const safeRows = (q: Parameters<typeof listLiveFacts>[1]) => listLiveFacts(tx, q).catch(() => []);
+  const safeIds = async (q: Parameters<typeof listFactIds>[1]) =>
+    (await listFactIds(tx, { ...q, purpose: PURPOSE })).filter(id => !held.has(id));
+  const safeRows = async (q: Parameters<typeof listLiveFacts>[1]) =>
+    (await listLiveFacts(tx, { ...q, purpose: PURPOSE })).filter(row => !held.has(row.id));
   const [conceptIds, nameIds, edgeRows, pageRows, questionIds, stateRows] = await Promise.all([
     safeIds({ types: ['content.asset'], jsonField: ['kind', 'concept'] }), safeIds({ types: ['companion.knowledgeName'] }),
     safeRows({ types: ['content.knowledgeEdge'] }), safeRows({ types: ['content.textbookPage'] }),
@@ -251,8 +292,13 @@ export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promi
   const unclustered = questionIds.filter(id => !clustered.has(id)).length;
   if (unclustered > 24) push('unclustered_questions', 'question-corpus', `${unclustered} 道题缺少处置/归簇状态`);
 
-  const read = createCommandReadContext(tx, PURPOSE);
-  for (const id of await listPlaybookIds(tx, 24)) {
+  const authorized = createAuthorizedFactReader(tx, PURPOSE, fact => !held.has(fact.ref.id));
+  const read: ReadContext = {
+    ...createCommandReadContext(tx, PURPOSE),
+    fact: async <Value = Json>(id: FactId, options: FactReadOptions) =>
+      await authorized.fact(id, options) as FactSnapshot<Value>,
+  };
+  for (const id of await listPlaybookIds(tx, 24, held)) {
     const source = await readAvailable(() => read.fact(id, { mode: 'following' }));
     if (!source) continue;
     const entry = playbook(source.value, { allowStatus: true });
@@ -264,7 +310,8 @@ export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promi
         conflicts += 1;
     }
     if (conflicts) push('disputed_playbooks', id, `方法存在 ${conflicts} 条可重开冲突证据`);
-    const evidence = await readPlaybookEvidence(tx, source, true);
+    const evidence = await readPlaybookEvidence(tx, source);
+    if (evidence?.verificationRefs.some(ref => held.has(ref.id))) continue;
     const last = evidence?.summary.lastEvidenceAt;
     if (typeof last === 'string') {
       const age = Math.floor((nowMs - Date.parse(last)) / MS_PER_DAY);
@@ -275,27 +322,40 @@ export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promi
   return rankEntropyDebts(items, 16);
 }
 
-async function listRevisitCandidates(tx: ReadTransaction) {
+async function listRevisitCandidates(tx: ReadTransaction, held: ReadonlySet<string>) {
   const [pages, questions] = await Promise.all([
-    listLiveFacts(tx, { types: ['content.textbookPage'], purpose: PURPOSE, order: 'changed_desc', limit: 12 }).catch(() => []),
-    listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'question'] }).catch(() => []),
+    listLiveFacts(tx, { types: ['content.textbookPage'], purpose: PURPOSE, order: 'changed_desc', limit: 12 + held.size }),
+    listLiveFacts(tx, { types: [blackboardEntryType], purpose: PURPOSE, jsonField: ['kind', 'question'] }),
   ]);
   const counts = new Map<string, number>();
-  for (const { value } of questions) {
+  for (const { id, value } of questions) {
+    if (held.has(id)) continue;
     const refs = (value as { refs?: readonly { id?: string }[] } | null)?.refs;
     if (!Array.isArray(refs)) continue;
     for (const refId of new Set(refs.map(r => r?.id).filter((id): id is string => typeof id === 'string')))
       counts.set(refId, (counts.get(refId) ?? 0) + 1);
   }
-  return pages.map(r => ({
+  return pages.filter(r => !held.has(r.id)).slice(0, 12).map(r => ({
     id: r.id, rev: r.rev, kind: 'textbook_page' as const, title: r.id, openContradictionCount: counts.get(r.id) ?? 0,
   }));
 }
 
+function lintKey(debt: EntropyDebtItem) {
+  const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
+  return (lintPrefixes[kind] + debt.subjectId).slice(0, 160);
+}
+
+function hasCruiseWork({ pendingTodos, firedWatches, revisitCandidates }: FacultyCruiseInput['overview']) {
+  return pendingTodos.length > 0 || firedWatches.length > 0 ||
+    revisitCandidates.some(c => c.openContradictionCount > 0);
+}
+
 async function gatherCruiseEvidence(
-  tx: ReadTransaction, input: FacultyCruiseInput, directives: readonly StandingDirectiveRow[], maySend: ExternalSourceRecipient,
+  tx: ReadTransaction, input: FacultyCruiseInput, basis: readonly FactSnapshot[],
+  directives: readonly StandingDirectiveRow[], maySend: ExternalSourceRecipient,
 ) {
-  const facts = new Map<FactId, FactSnapshot>();
+  await recheckFactBasis(tx, PURPOSE, basis, maySend);
+  const facts = new Map(basis.map(f => [f.ref.id, f]));
   const mandates: { id: string; rev: number; text: string }[] = [];
   for (const row of directives) {
     const fact = await readActiveMandate(tx, PURPOSE, row.id, row.rev, maySend);
@@ -348,15 +408,17 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   ) {
     const signal = source === 'dreaming' ? undefined : source;
     if (!proposals.length || signal?.aborted) return 0;
-    const backlog = await listInquiryBacklog(tx);
+    const held = await listMemoryHolds(tx);
+    const backlog = await listInquiryBacklog(tx, held);
     const knownKeys = new Set(backlog.map(entry => entry.dedupKey));
     const queued = source === 'dreaming' ? backlog.length : backlog.filter(e => e.status === 'queued' || e.status === 'advancing').length;
     let count = 0;
     for (const { dedupKey, kind, subjectIds, rationale, suggestedSmallBudget } of proposals) {
       if (signal?.aborted) break;
-      if (knownKeys.has(dedupKey)) continue;
+      const id = stableFactId('inquiry', learnerKey, dedupKey);
+      if (held.has(id) || knownKeys.has(dedupKey)) continue;
       count += await emit(tx, proposeInquiryCommand, {
-        id: stableFactId('inquiry', learnerKey, dedupKey), queuedCount: queued + count,
+        id, queuedCount: queued + count,
         entry: { dedupKey, kind, subjectIds, rationale, suggestedSmallBudget },
       }, `propose-inquiry-${dedupKey}`).then(() => 1).catch(() => 0);
     }
@@ -410,19 +472,22 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     return { inquiriesProposed, nowDecisions };
   }
 
-  async function runDreamingCycle(nowMs: number, entropy: readonly EntropyDebtItem[], signal: AbortSignal) {
-    const admission = await host.snapshot(async tx => {
-      const row = await readLiveFact(tx, dreamingStateId(), dreamingOutcomeType).catch(() => null);
-      const outcomes = (row && trySync(() => dreamingOutcomeState(row.value).outcomes)) || [];
-      return dreamingAdmission({ zeroEffectOutcomes: outcomes, failures: outcomes, nowMs });
-    });
-    if (admission.status === 'skip' || signal.aborted) return;
+  async function runDreamingCycle(
+    nowMs: number, entropy: readonly EntropyDebtItem[], basis: readonly FactSnapshot[], signal: AbortSignal,
+  ) {
     await host.lockedTx(async tx => {
-      if (signal.aborted) return;
+      if (signal.aborted || !(await isEnabled(tx))) return;
+      const id = dreamingStateId();
+      if ((await listMemoryHolds(tx)).has(id)) return;
+      const row = await readAvailable(() => host.read(tx, PURPOSE).fact(id, { mode: 'following' }));
+      if (row && row.type !== dreamingOutcomeType) return;
+      const outcomes = (row && trySync(() => dreamingOutcomeState(row.value).outcomes)) || [];
+      if (dreamingAdmission({ zeroEffectOutcomes: outcomes, failures: outcomes, nowMs }).status === 'skip') return;
+      await recheckFactBasis(tx, PURPOSE, basis, () => true);
       const proposals = entropy.slice(0, 8).map(debt => {
         const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
         return {
-          dedupKey: `dream-lint-${kind}-${debt.subjectId}`.slice(0, 160),
+          dedupKey: lintKey(debt),
           kind: wikiLintFindingToInquiryKind(kind), subjectIds: [debt.subjectId],
           rationale: debt.detail.slice(0, 600), suggestedSmallBudget: 0.2,
         };
@@ -430,7 +495,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       const count = await proposeInquiries(tx, proposals, 'dreaming');
       await emit(
         tx, recordDreamingOutcomeCommand,
-        { id: dreamingStateId(), record: { atMs: nowMs, failed: false, wroteFactCount: count, netReduction: 0 } },
+        { id, record: { atMs: nowMs, failed: false, wroteFactCount: count, netReduction: 0 } },
         `dream-outcome-${kernelStableId(String(nowMs), 's', String(count))}`,
       ).catch(() => undefined);
     });
@@ -451,12 +516,6 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     const nowMs = request.cruiseAtMs ?? Math.floor(wallNow / 300_000) * 300_000;
     const wait = (recheckAtMs = nowMs + 60_000) => ({ status: 'waiting' as const, recheckAtMs });
     const beat = classifyCruiseBeat(request.wakeHint);
-    if (beat === 'slow' && deps.flywheel?.schedule) {
-      const reviewed = await deps.flywheel.schedule({
-        beat, entrypoint: 'intervention-lift-batch', trigger: 'on_weekly_audit', budgetUsd: 0, signal,
-      }).catch(() => false);
-      if (!reviewed) return { ...wait(), weeklyAuditDeferred: true as const };
-    }
     const cruiseKey = `cruise-${kernelStableId(request.orchestratorRef, request.wakeRef ?? String(Math.floor(nowMs / 300_000)), beat)}`;
     const eventKind = request.wakeHint?.eventKind;
     const cruiseTrigger: FlywheelTriggerKind = eventKind === 'connector.delta'
@@ -473,76 +532,107 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       }));
     };
     const configuredBudgetUsd = await host.snapshot(readBudgetUsd);
-    let directiveIds: readonly string[];
-    if (request.wakeHint?.directiveIds) {
-      directiveIds = request.wakeHint.directiveIds;
-    } else if (eventKind) {
-      directiveIds = [];
-    } else {
-      const pinned = await runEffect(
-        db,
-        {
-          learner: studioLearner, ownerKind: 'session', ownerId: stableId('studio-endpoint-effects'),
-          stepKey: stableId('faculty-cruise-mandates', cruiseKey), label: FACULTY_CRUISE_MANDATES_EFFECT_LABEL,
-          input: { beat, wakeRef: request.wakeRef ?? null, cruiseKey },
-        },
-        async () => {
-          const inFlight = await runningMandateIds();
-          return host.snapshot(async tx => {
-            const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
-            if (!today) return [];
-            const scheduled = (await listStandingDirectives(tx)).filter(
-              row => row.directive.match.kind === 'exam_approaching' && !inFlight.has(row.id),
-            );
-            return matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today }).map(row => row.directiveId);
-          });
-        },
-      );
-      if (pinned.kind !== 'done' || !Array.isArray(pinned.result)) return wait();
-      directiveIds = pinned.result.filter((id): id is string => typeof id === 'string');
-    }
-    const batchCount = Math.max(1, Math.ceil(directiveIds.length / MAX_NOW));
+    const hinted = request.wakeHint?.directiveIds ?? (eventKind ? [] : undefined);
+    const mandateEffect = {
+      ownerKind: 'session' as const, ownerId: stableId('studio-endpoint-effects'),
+      stepKey: stableId('faculty-cruise-mandates', cruiseKey), label: FACULTY_CRUISE_MANDATES_EFFECT_LABEL,
+    };
+    const inFlight = hinted ? undefined : await runningMandateIds();
     const split = beatBudgetSplit(beat, configuredBudgetUsd > 0 ? configuredBudgetUsd : 1);
-    const phase1 = await host.snapshot(async tx => {
-      const [entropy, watches, backlog, allDirectives, revisitCandidates, dismissedKeys] = await Promise.all([
-        scanDataEntropy(tx, nowMs), listPendingWatches(tx), listInquiryBacklog(tx),
-        directiveIds.length ? listStandingDirectives(tx) : [],
-        beat === 'fast' ? Promise.resolve([]) : listRevisitCandidates(tx), listActiveDismissals(tx, nowMs),
+    const scan = await host.snapshot(async tx => {
+      const held = await listMemoryHolds(tx);
+      const [entropy, watches, backlog, allDirectives, revisitCandidates, dismissals] = await Promise.all([
+        scanVisibleEntropy(tx, held, nowMs), listPendingWatches(tx, held), listInquiryBacklog(tx, held),
+        hinted?.length === 0 ? [] : listStandingDirectives(tx, held),
+        beat === 'fast' ? [] : listRevisitCandidates(tx, held), listActiveDismissals(tx, held, nowMs),
       ]);
-      const matchedIds = new Set(directiveIds);
-      const directives = allDirectives.filter(r => matchedIds.has(r.id) && r.directive.status === 'active');
+      // 重试沿用已固定的嘱托。首次巡航先只读匹配，确认有工作后再固定。
+      const [pinned] = hinted ? [] : await listEffectRows(tx, mandateEffect);
+      let matched = hinted;
+      if (pinned) {
+        if (pinned.state !== 'done' || !Array.isArray(pinned.result)) return wait();
+        matched = pinned.result.filter((id): id is string => typeof id === 'string');
+      }
+      if (!matched) {
+        const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+        const scheduled = allDirectives.filter(row => row.directive.match.kind === 'exam_approaching' && !inFlight?.has(row.id));
+        matched = today ? matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today })
+          .map(row => row.directiveId) : [];
+      }
+      const active = new Map<string, StandingDirectiveRow>();
+      for (const row of allDirectives) if (row.directive.status === 'active') active.set(row.id, row);
+      const directives = [...new Set(matched)].flatMap(id => active.get(id) ?? []);
+      const batchCount = Math.max(1, Math.ceil(directives.length / MAX_NOW));
+      const dismissedKeys = dismissals.map(row => row.key);
       const dueWatches = watches.filter(({ watch }) => {
         const at = watchWakeAtMs(watch);
         return (at !== undefined && at <= wallNow && at <= watch.expiresAtMs) ||
           (eventKind !== undefined && watchMatchesEvent(watch, { kind: eventKind }, wallNow));
       });
       const dueIds = new Set(dueWatches.map(r => r.id));
-      const openBacklog = backlog.filter(r => r.status !== 'verified' && r.status !== 'dismissed');
+      const activeWatches = watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs > wallNow)
+        .map(r => ({ dedupKey: r.watch.dedupKey, expiresAtMs: r.watch.expiresAtMs }));
+      const blocked = new Set([...dismissedKeys, ...activeWatches.map(w => w.dedupKey)]);
+      const openBacklog = backlog.filter(r => r.status === 'queued' && !blocked.has(r.dedupKey));
+      // 常驻的孤点和缺少归簇状态只供巡检，不能每次唤醒付费决策。
+      const urgent = entropy.filter(d => d.weight >= 4 && !blocked.has(lintKey(d)));
+      const pendingTodos = openBacklog
+        .filter(r => !r.dedupKey.startsWith('dream-lint-') || urgent.some(d => lintKey(d) === r.dedupKey))
+        .map(r => ({ id: r.dedupKey, title: String(r.kind) }));
+      for (const debt of urgent) {
+        const id = lintKey(debt);
+        if (!backlog.some(r => r.dedupKey === id)) pendingTodos.push({ id, title: debt.dimension });
+      }
       const input: FacultyCruiseInput = {
         beat, currentDate: new Date(nowMs).toISOString().slice(0, 10), nowMs,
         maintenanceUsd: split.maintenanceUsd / (2 * batchCount),
         explorationUsd: split.explorationUsd / (2 * batchCount), mandateTexts: [],
         overview: {
-          pendingTodos: [], dismissedKeys, revisitCandidates,
+          pendingTodos, dismissedKeys, revisitCandidates, activeWatches,
           recentSignals: eventKind ? [{ kind: eventKind, summary: eventKind }] : [],
           inquiryBacklog: openBacklog.map(({ dedupKey, kind }) => ({ dedupKey, kind, rationale: kind })),
           entropyTop: entropy.map(({ dimension, subjectId, weight }) => ({ dimension, subjectId, detail: dimension, weight })),
-          activeWatches: watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs > wallNow)
-            .map(r => ({ dedupKey: r.watch.dedupKey, expiresAtMs: r.watch.expiresAtMs })),
           firedWatches: dueWatches.map(({ watch }) => ({ dedupKey: watch.dedupKey, rationale: watch.trigger.kind })),
         },
       };
       const nextWatchAtMs = watches.map(r => watchWakeAtMs(r.watch)).filter((t): t is number => t !== undefined && t > wallNow)
         .reduce((m, t) => Math.min(m, t), Number.POSITIVE_INFINITY);
+      const recheckAtMs = Math.min(nowMs + BEAT_RECHECK_MS[beat], nextWatchAtMs);
+      if (!directives.length && !hasCruiseWork(input.overview)) return { status: 'skipped' as const, recheckAtMs };
+
+      const ids = [...new Set([
+        ...entropy.map(d => d.subjectId), ...openBacklog.flatMap(r => [r.id, ...r.subjects]),
+        ...watches.filter(r => dueIds.has(r.id) || r.watch.expiresAtMs > wallNow).flatMap(r => [r.id, ...r.subjects]),
+        ...dismissals.flatMap(r => [r.id, ...r.subjects]),
+      ])].filter(id => id !== 'question-corpus').map(id => factId(id));
+      const read = snapshotFactReaders(tx)(PURPOSE, fact => !held.has(fact.ref.id));
+      await read.preloadFollowing(ids);
+      const basis = await Promise.all(ids.map(id => read.fact(id, { mode: 'following' })));
       return {
-        input, directives, dueWatches, entropy,
+        status: 'ready' as const, input, directives, dueWatches, entropy, basis, batchCount, recheckAtMs,
+        pinMandates: !hinted && !pinned,
         backlogForSignals: openBacklog.map(({ dedupKey, kind, rationale, subjectIds }) => ({ dedupKey, kind, rationale, subjectIds })),
         expiredWatches: watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs <= wallNow),
-        nextWatchAtMs: Number.isFinite(nextWatchAtMs) ? nextWatchAtMs : null,
       };
     });
     if (signal.aborted) return wait();
 
+    if (scan.status !== 'ready') return scan;
+    const phase1 = scan;
+    const { batchCount, recheckAtMs } = phase1;
+    const directiveIds = phase1.directives.map(row => row.id);
+    if (beat === 'slow' && deps.flywheel?.schedule) {
+      const reviewed = await deps.flywheel.schedule({
+        beat, entrypoint: 'intervention-lift-batch', trigger: 'on_weekly_audit', budgetUsd: 0, signal,
+      }).catch(() => false);
+      if (!reviewed) return { ...wait(), weeklyAuditDeferred: true as const };
+    }
+    if (phase1.pinMandates) {
+      const pinned = await runEffect(db, {
+        ...mandateEffect, learner: studioLearner, input: { beat, wakeRef: request.wakeRef ?? null, cruiseKey },
+      }, async () => directiveIds);
+      if (pinned.kind !== 'done' || JSON.stringify(pinned.result) !== JSON.stringify(directiveIds)) return wait();
+    }
     function resolveBatch(batchIndex: number) {
       const batch = directiveIds.slice(batchIndex * MAX_NOW, (batchIndex + 1) * MAX_NOW);
       reportActivityProgress();
@@ -563,8 +653,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         };
         const { input, facts } = await host.snapshot(async tx => {
           await live(tx);
-          return gatherCruiseEvidence(tx, phase1.input, phase1.directives.filter(r => batch.includes(r.id)), route.maySend);
+          return gatherCruiseEvidence(
+            tx, phase1.input, phase1.basis, phase1.directives.filter(r => batch.includes(r.id)), route.maySend,
+          );
         });
+        if (!input.mandates.length && !hasCruiseWork(input.overview)) return { result: null };
         const authorize = async (tx: ReadTransaction) => {
           await route.authorize?.();
           await live(tx);
@@ -585,7 +678,9 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
               async () => {
                 const sources = agentSources(facts.values());
                 const completed = await schedule_agent_job.execute(db, {
-                  skillId: facultyCruiseSkill.id, basisDigest: stableId(beat, JSON.stringify(sources), ...batch), sources, signal,
+                  skillId: facultyCruiseSkill.id, sources, signal,
+                  basisDigest: stableId(beat, JSON.stringify(sources), ...batch,
+                    ...input.overview.pendingTodos.map(t => t.id), ...phase1.dueWatches.map(w => w.id)),
                 }, signal => runBackgroundSkill(facultyCruiseSkill, input, {
                   provider: route.provider, requestId, signal,
                   ...(input.overview.revisitCandidates.length && { discoverable: offeringTools(db, {
@@ -595,10 +690,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
                       if (!facts.has(fact.ref.id)) throw requestError(409, '教研依据变更。', 'basis_stale');
                     },
                   }) }),
-                  transport: cruiseBudget(route.provider.activeProviderId, async () => {
-                    await route.authorize?.();
-                    signal.throwIfAborted();
-                  }),
+                  transport: cruiseBudget(route.provider.activeProviderId, () => host.snapshot(authorize)),
                 }), result => result.output.decisions.length + result.output.inquiryProposals.length > 0);
                 return {
                   ...completed, servedModelAudit: audit(completed.usage.reportedModel), sourceFactIds,
@@ -687,13 +779,12 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     }
 
     return withActivityProgressPulse(async () => {
-      if (beat !== 'fast') await runDreamingCycle(nowMs, phase1.entropy, signal);
-
+      if (beat !== 'fast' && phase1.entropy.length) await runDreamingCycle(nowMs, phase1.entropy, phase1.basis, signal);
       const localZeroCost = configuredBudgetUsd <= 0 && await localRouteAvailable('background');
       const allowLlmCruise = configuredBudgetUsd > 0 || localZeroCost;
 
       const signalResult = await dispatchFacultySignals({
-        db, ...(deps.jobs ? { jobs: deps.jobs } : {}), cruiseKey,
+        db, ...(deps.jobs ? { jobs: deps.jobs } : {}), cruiseKey, basis: phase1.basis,
         dismissedKeys: phase1.input.overview.dismissedKeys, inquiryBacklog: phase1.backlogForSignals,
         allowLlmDispatch: allowLlmCruise, budgetUsd: configuredBudgetUsd, zeroCostOnly: localZeroCost,
         emit, signal,
@@ -703,13 +794,18 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       let spawnedChildren = signalResult.classroomPrepDispatched + signalResult.livingMineDispatched;
       let advanced = signalResult.conceptualSurgeryRecorded > 0;
 
+      if (phase1.expiredWatches.length) await host.lockedTx(async tx => {
+        if (signal.aborted || !(await isEnabled(tx))) return;
+        for (const row of phase1.expiredWatches) await consumeWatch(tx, row, 'cancelled');
+      });
       for (let batchIndex = 0; batchIndex < batchCount && !signal.aborted && allowLlmCruise; batchIndex++) {
         const resolved = await resolveBatch(batchIndex);
         if (!resolved || signal.aborted) continue;
         const dueWatches = phase1.dueWatches.filter(row => resolved.dueWatches.some(w => w.id === row.id && w.rev === row.rev));
         const application = await host.lockedTx(async tx => {
           if (!(await isEnabled(tx)) || signal.aborted) return;
-          const read = createAuthorizedFactReader(tx, PURPOSE, resolved.maySend);
+          const held = await listMemoryHolds(tx);
+          const read = createAuthorizedFactReader(tx, PURPOSE, fact => !held.has(fact.ref.id) && resolved.maySend(fact));
           const firedInCruise = new Set<string>();
           for (const w of resolved.witnesses) {
             const cur = await readAvailable(() => read.fact(w.id, { mode: 'following' }));
@@ -730,7 +826,6 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             }
           }
           const app = await applyCruiseOutput(tx, resolved.output, cruiseKey, nowMs, dueWatches, signal);
-          for (const row of phase1.expiredWatches) await consumeWatch(tx, row, 'cancelled');
           return { ...app, firedInCruise };
         });
         if (!application) continue;
@@ -742,7 +837,6 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         }
       }
       if (signal.aborted) return wait();
-      const recheckAtMs = Math.min(nowMs + BEAT_RECHECK_MS[beat], phase1.nextWatchAtMs ?? Infinity);
       return spawnedChildren > 0 || advanced ? { status: 'advanced' as const, spawnedChildren } : wait(recheckAtMs);
     }, { signal });
   }
@@ -836,8 +930,9 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       const delivery = { ownerId: EVENT_WAKE_OWNER, stepKey: wakeRef };
       const receipts = await listEffectRows(tx, { ...delivery, labels: [EVENT_WAKE_LABEL, MATCHED_WAKE_LABEL] });
       if (receipts.some(row => (row.result as { signalled: boolean }).signalled)) return;
-      const directiveIds = matchStandingDirectives(await listStandingDirectives(tx), event).map(row => row.directiveId);
-      if (directiveIds.length || (await listPendingWatches(tx)).some(row => watchMatchesEvent(row.watch, event, at)))
+      const held = await listMemoryHolds(tx);
+      const directiveIds = matchStandingDirectives(await listStandingDirectives(tx, held), event).map(row => row.directiveId);
+      if (directiveIds.length || (await listPendingWatches(tx, held)).some(row => watchMatchesEvent(row.watch, event, at)))
         return { directiveIds, fallback: false };
       if (!isHighSignalWake(event)) return;
 
@@ -906,9 +1001,11 @@ type MatchedMandate = {
   readonly directiveId: FactId; readonly rev: number; readonly text: string; readonly matchKind: StandingDirective['match']['kind'];
 };
 
-export const listStandingDirectives = async (tx: ReadTransaction): Promise<StandingDirectiveRow[]> =>
-  (await parseLiveFacts(tx, { types: [standingDirectiveType], order: 'created_desc' }, standingDirective, { reverse: true }))
-    .filter(r => r.parsed.status !== 'cancelled').map(({ id, rev, parsed: directive }) => ({ id, rev, directive }));
+export const listStandingDirectives = async (tx: ReadTransaction, held?: ReadonlySet<string>): Promise<StandingDirectiveRow[]> =>
+  (await parseLiveFacts(tx, {
+    types: [standingDirectiveType], purpose: held ? PURPOSE : 'storage', order: 'created_desc',
+  }, standingDirective, { reverse: true }))
+    .filter(r => !held?.has(r.id) && r.parsed.status !== 'cancelled').map(({ id, rev, parsed: directive }) => ({ id, rev, directive }));
 
 export const matchStandingDirectives = (directives: readonly StandingDirectiveRow[], event: MandateWakeEvent): MatchedMandate[] =>
   directives.filter(row => directiveMatchesEvent(row.directive, event))
@@ -930,8 +1027,11 @@ export function openStandingMandates(db: Db, companion: LoadedModule) {
   };
 }
 
-export const listPlaybookIds = (tx: ReadTransaction, limit = 100) =>
-  listFactIds(tx, { types: [playbookType], order: 'changed_desc', limit });
+export async function listPlaybookIds(tx: ReadTransaction, limit = 100, holds?: ReadonlySet<string>) {
+  const held = holds ?? await listMemoryHolds(tx);
+  const ids = await listFactIds(tx, { types: [playbookType], purpose: PURPOSE, order: 'changed_desc', limit: limit + held.size });
+  return ids.filter(id => !held.has(id)).slice(0, limit);
+}
 
 export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
   const host = studioHost(db);
@@ -950,7 +1050,7 @@ export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
         });
         const entries = [];
         const now = Date.now();
-        for (const id of await listPlaybookIds(tx)) {
+        for (const id of await listFactIds(tx, { types: [playbookType], purpose: 'storage', order: 'changed_desc', limit: 100 })) {
           const current = await readAvailable(() => first.fact(id, { mode: 'following' }));
           if (!current) continue;
           const entry = playbook(current.value, { allowStatus: true });
