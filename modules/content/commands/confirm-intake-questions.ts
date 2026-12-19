@@ -1,5 +1,11 @@
-import { defineCommand, factId, stableId, type FactId, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../views/asset-contract.ts';
+import {
+  defineCommand, factId, stableId, type FactId, type FactSnapshot, type FactWrite, type Revision,
+} from '@mangekyo/kernel';
+import {
+  buildSubQuestionAsset, checkTextbookBasis, mergeTextbookBasis, parseAsset, questionAsset, questionPrompt,
+  type AssetReadContext, type Block, type QuestionAsset,
+} from '../views/asset-contract.ts';
+import { rebindIntakeSources } from '../facts/question/intake-sources.ts';
 import materialFact from '../facts/material.ts';
 import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../views/intake-answer-reference.ts';
 import {
@@ -9,9 +15,25 @@ import {
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import { knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
-import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
+import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, revision, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
-import { createQuestionWrites, writeQuestion } from './question/writes.ts';
+import {
+  createQuestionWrites, supersedePendingMetaDraft, writeQuestion, writeQuestionRevision,
+} from './question/writes.ts';
+
+// 同批更正的母题尚未落库，只允许小题核对已校验的新题版，其他读取仍走原权限检查。
+function withRevisedParent(ctx: AssetReadContext, parent: FactSnapshot): AssetReadContext {
+  return {
+    learner: ctx.learner,
+    read: {
+      async fact(id, options) {
+        if (id === parent.ref.id && options.mode === 'pinned' && options.rev === parent.ref.rev &&
+            (!options.requirePurpose || hasPurpose(parent.purpose, options.requirePurpose))) return parent;
+        return ctx.read.fact(id, options);
+      },
+    },
+  };
+}
 
 export default defineCommand({
   type: confirmIntakeQuestionsCommand, destructive: true, schema: { parse: parseConfirmIntakeQuestions },
@@ -66,32 +88,56 @@ export default defineCommand({
       return use;
     };
 
+    const revisedParents = new Map<FactId, FactSnapshot>();
     const save = async (id: FactId, asset: QuestionAsset, linked: boolean, stagedParent?: FactId, parent = false) => {
       if (newQuestions.has(id)) return freshUse(id);
       const existing = await find(id);
       if (existing) {
         if (existing.type !== assetType) throw new IntakeQuestionConfirmConflict('题目标识已被其他记录占用。');
         const saved = questionAsset(existing.value);
-        if (asset.manualClarificationVerified && !saved.manualClarificationVerified) {
-          throw new IntakeQuestionConfirmConflict('已有题目缺少本次题面复核记录，请在题库中核对。');
-        }
         if (stagedParent && !saved.blocks.some(b => b.body.kind === 'sharedMaterial' && b.body.source.fact.id === stagedParent)) {
           throw new IntakeQuestionConfirmConflict('已保存小题的共用题干与本次确认内容不一致。');
         }
+        const revisedParent = stagedParent ? revisedParents.get(stagedParent) : undefined;
+        const sources = new Map([[material.ref.id, material]]);
+        if (intake) sources.set(intake.ref.id, intake);
+        if (asset.intakeConfirmed && stagedParent) {
+          sources.set(stagedParent, revisedParent ?? await ctx.read.fact(stagedParent, { mode: 'following' }));
+        }
+        const rebound = asset.intakeConfirmed ? rebindIntakeSources(saved, sources) : saved;
         const diagram = (question: QuestionAsset) => question.blocks.find(block => block.id === 'diagram')?.body;
-        if (!stagedParent && (questionPrompt(saved) !== questionPrompt(asset) || (parent
-          ? !citesMaterial(saved) : saved.title !== asset.title || !jsonDeepEqual(diagram(saved), diagram(asset))))) {
+        if (questionPrompt(saved) !== questionPrompt(asset) || !jsonDeepEqual(diagram(rebound), diagram(asset)) ||
+            (parent ? !citesMaterial(saved) : saved.title !== asset.title)) {
           throw new IntakeQuestionConfirmConflict('已保存的题面与本次确认内容不一致，请在题库中更正。');
         }
-        if (linked || parent) {
+        const data = asset.intakeConfirmed ? questionAsset({
+          ...rebound, basis: mergeTextbookBasis(rebound.basis, asset.basis ?? []),
+          intakeConfirmed: true, manualClarificationVerified: asset.manualClarificationVerified,
+        }) : saved;
+        const changed = !jsonDeepEqual(saved, data);
+        if (linked || parent || changed) {
           requirePurpose(existing.purpose, '已有题目');
           await checkTextbookBasis(ctx.read, saved.basis ?? []);
         }
-        return sourceUseOf(existing);
+        if (!changed) return sourceUseOf(existing);
+        if (!citesMaterial(saved) || input.expectedIntakeRev === undefined) {
+          throw new IntakeQuestionConfirmConflict('请按当前原件版本重新核对题目。');
+        }
+        const context = revisedParent ? withRevisedParent(ctx, revisedParent) : ctx;
+        const expectedRev = existing.ref.rev;
+        const write = { kind: 'correct' as const, id, expectedRev, data };
+        writes.push(
+          ...await writeQuestionRevision(context, write, existing.purpose),
+          ...await supersedePendingMetaDraft(ctx.read, existing.ref),
+        );
+        const next = { ...existing, ref: { ...existing.ref, rev: revision(expectedRev + 1) }, value: data };
+        if (parent) revisedParents.set(id, next);
+        return sourceUseOf(next);
       }
       const prepared = questionAsset(asset);
-      writes.push(...(stagedParent && newQuestions.has(stagedParent)
-        ? await createQuestionWrites(ctx, id, prepared, purpose) : await writeQuestion(ctx, { id, asset: prepared, teaching }, 'revise')));
+      writes.push(...(stagedParent && (newQuestions.has(stagedParent) || revisedParents.has(stagedParent))
+        ? await createQuestionWrites(ctx, id, prepared, purpose)
+        : await writeQuestion(ctx, { id, asset: prepared, teaching }, 'revise')));
       newQuestions.set(id, prepared);
       return freshUse(id);
     };
