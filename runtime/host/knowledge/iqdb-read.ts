@@ -35,7 +35,8 @@ export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: Questi
 
 export async function questionBankSnapshot(
   tx: ReadTransaction,
-  options: Pick<RecordFlowOptions, 'workbookEvidence' | 'maySend' | 'learningAsOfMs'> & { purpose: 'storage' | 'teaching' },
+  options: Pick<RecordFlowOptions, 'directory' | 'workbookEvidence' | 'maySend' | 'learningAsOfMs'>
+    & { purpose: 'storage' | 'teaching' },
   holds?: ReadonlySet<string>,
 ) {
   const held = holds ?? await listMemoryHolds(tx);

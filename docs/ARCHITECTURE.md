@@ -265,7 +265,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
 | 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |
 | 记忆链接 | `kernel/src/retrieval-store.ts` | `queryLinkEmbeddingCandidates` 在截取候选前检查目标与双方来源 | 暂缓项不返回正文或分数，不占候选名额 |
-| 检索水位 | `kernel/src/retrieval-store.ts` | `readRetrievalMaxTick` 按调用者指定的事实类型查询，知识边类型由 `retrieval-graph.ts` 持有 | |
+| 后台去重 | `kernel/src/projections/admission.ts` | 标题与策略复算复用学习者范围内的本地准入回执 | 只保留期限和状态，外部调用在锁外 |
+| 目录与邻接检索 | `kernel/src/projections/frontier.ts` | 题库、选题和名称按目录取证，图检索逐跳查双向边 | 同快照复核用途、暂缓与来源，禁止跨请求缓存 |
 | 召回 | `executors/memory-engine/` | 今天计划、伴学与 dialectic 统一走 `facade.ts` 的 `recallStudy`，单预算、单嵌入配置、`degraded[]` 回执 | |
 | 检索 | `executors/memory-engine/{retrieve,ranking,link-before-create}.ts` | PG18 过滤 HNSW、15 步认知 PPR、时效复核。memory-engine@2 以独立偏好对校准重排，链接逐对核验主体、命题、作用域、条件与极性 | 向量相似度只筛候选。无同义确认时保留独立记忆 |
 | 工作区搜索 | `runtime/host/knowledge/workspace-read.ts`、`modules/activity/views/workspace-search.ts` | 仅融合预算内同模型、正余弦和直接事实见证匹配的向量命中 | |

@@ -1,3 +1,5 @@
+export { admitBackgroundTask } from './projections/admission.ts';
+export { readFlowDirectory, type FlowDirectory } from './projections/frontier.ts';
 export { conceptIdentities, publishConceptCheckpoints, readConceptCheckpoints } from './projections/checkpoint.ts';
 export { backfillCatalog } from './projections/catalog.ts';
 export { compactSupersededDerivations } from './derivations/compact.ts';

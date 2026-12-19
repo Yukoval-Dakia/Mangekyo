@@ -1,3 +1,4 @@
+import { liveHoldTargets } from './projections/holds.ts';
 import { readLearnerRow, readSlotDerivations } from './commands/fact-queries.ts';
 import { queryOne, queryRows } from './db/insert.ts';
 import type { DbQuery, DbTransaction, ReadTransaction, SqlValue } from './db/types.ts';
@@ -69,13 +70,6 @@ export const enableHnswIterativeScan = async (tx: DbQuery, ignoreError = false) 
   const p = tx.query('SET LOCAL hnsw.iterative_scan = relaxed_order');
   await (ignoreError ? p.catch(() => {}) : p);
 };
-export const readRetrievalMaxTick = (tx: ReadTransaction, factType: string) => queryOne<Readonly<{
-  schemaName: string; edgeTick: string; learnerClock: string; tombstoneCount: number; inWriteTx: boolean;
-}>>(tx, `SELECT current_schema() AS "schemaName",
-  COALESCE((SELECT MAX(changed_tick) FROM facts WHERE learner_id=$1 AND type=$2), 0)::text AS "edgeTick",
-  COALESCE((SELECT clock FROM learners WHERE id=$1), 0)::text AS "learnerClock",
-  COALESCE((SELECT COUNT(*)::int FROM tombstones WHERE learner_id=$1 AND kind='fact'), 0) AS "tombstoneCount",
-  (txid_current_if_assigned() IS NOT NULL) AS "inWriteTx"`, [tx.learner, factType]).then(r => r ?? null, () => null);
 export async function recordRetrievalUseInDb(tx: ReadTransaction, entries: readonly RetrievalUseRecord[]) {
   const playbookEvents = new Set<string>();
   for (const e of entries) {
@@ -173,12 +167,6 @@ export function queryLinkEmbeddingCandidates(
   }>;
   if (!opts.vector.length || !opts.factTypes.length) return Promise.resolve({ rows: [] as readonly Row[], hnswUsed: false });
   const params = [tx.learner, opts.factTypes, opts.model, opts.incomingSources ?? []];
-  // Resolve live holds once in the same snapshot, before either path limits or returns candidate data.
-  const held = `ARRAY(SELECT hr.data->>'target' FROM facts h JOIN fact_revs hr
-    ON (hr.learner_id,hr.fact_id,hr.rev)=(h.learner_id,h.id,h.current_rev)
-    WHERE h.learner_id=$1 AND h.type='companion.memoryHold' AND h.retracted_rev IS NULL
-      AND hr.data->>'held'='true' AND NOT EXISTS (
-        SELECT 1 FROM tombstones t WHERE t.learner_id=h.learner_id AND t.kind='fact' AND t.id=h.id))`;
   return runVecQuery<Row>(tx, opts.vector, true, opts.pgvec, {
     selectCols: `i.fact_id AS id, i.rev, i.fact_type AS type, ${NON_EMPTY} AS text,
       i.conclusion_tier AS "conclusionTier", i.source_ids AS "sourceIds"`,
@@ -186,7 +174,7 @@ export function queryLinkEmbeddingCandidates(
     guardSql: `i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND i.invalid_at IS NULL AND f.retracted_rev IS NULL
       AND f.purpose && ARRAY['teaching','all']::text[] AND r.purpose && ARRAY['teaching','all']::text[]
       AND r.kind='value' AND ${NOT_ERASED}
-      AND NOT ((ARRAY[i.fact_id] || i.source_ids || $4::text[]) && ${held})`,
+      AND NOT ((ARRAY[i.fact_id] || i.source_ids || $4::text[]) && ${liveHoldTargets})`,
     hnswParams: [...params, vectorLiteral(opts.vector), opts.limit ?? 5],
     fallbackParams: [...params, opts.fallbackLimit ?? 64],
   });
