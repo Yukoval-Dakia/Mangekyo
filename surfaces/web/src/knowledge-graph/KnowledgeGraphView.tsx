@@ -72,26 +72,82 @@ function getStickyTopClearance(detailPane: HTMLElement): number {
   return (Number.isFinite(parsed) && parsed > 0 ? parsed : 60) + TOP_BAR_GAP;
 }
 
-function scrollRowInPane(row: HTMLElement, behavior: ScrollBehavior, preferPaneScroll: boolean): void {
+function computeRevealScrollTop(
+  rectTop: number,
+  rectBottom: number,
+  topClearance: number,
+  viewportHeight: number,
+): number | null {
+  const scrollY = window.scrollY || window.pageYOffset || 0;
+  const topAligned = Math.max(0, scrollY + rectTop - topClearance);
+  let nextTop: number | null = null;
+  if (rectTop < topClearance) {
+    nextTop = topAligned;
+  } else if (viewportHeight > 0 && rectBottom > viewportHeight) {
+    const bottomAligned = Math.max(0, scrollY + rectBottom - viewportHeight + TOP_BAR_GAP);
+    nextTop = Math.min(bottomAligned, topAligned);
+  }
+  if (nextTop === null || Math.abs(nextTop - scrollY) < 1) return null;
+  return nextTop;
+}
+
+function getDetailTitleRect(anchor: HTMLElement): DOMRect | null {
+  const detailPane = anchor.closest('.kg-layout')?.querySelector<HTMLElement>('.kg-detail-pane');
+  if (!detailPane) return null;
+  const target = detailPane.querySelector<HTMLElement>('.kg-detail-title') ?? detailPane;
+  const rect = target.getBoundingClientRect();
+  return rect.height > 0 ? rect : null;
+}
+
+function scrollRowInPane(row: HTMLElement, behavior: ScrollBehavior, preferPaneScroll: boolean): boolean {
   const pane = row.closest<HTMLElement>('.kg-list-pane');
   if (pane && (preferPaneScroll || isScrollableY(pane))) {
-    const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
-    if (maxScroll <= 0) return;
     const paneRect = pane.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
-    if (paneRect.height <= 0 || rowRect.height <= 0) return;
-    if (rowRect.top >= paneRect.top && rowRect.bottom <= paneRect.bottom) return;
-    const rowOffsetTop = rowRect.top - paneRect.top + pane.scrollTop;
-    const targetTop = rowRect.height >= paneRect.height
-      ? rowOffsetTop
-      : rowOffsetTop - (paneRect.height - rowRect.height) / 2;
-    const nextTop = Math.max(0, Math.min(maxScroll, targetTop));
-    if (Math.abs(nextTop - pane.scrollTop) < 1) return;
-    if (typeof pane.scrollTo === 'function') pane.scrollTo({ top: nextTop, behavior });
-    else pane.scrollTop = nextTop;
-    return;
+    if (paneRect.height <= 0 || rowRect.height <= 0) return false;
+    const topClearance = getStickyTopClearance(pane);
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+    const visibleTop = Math.max(paneRect.top, topClearance);
+    const visibleBottom = viewportHeight > 0 ? Math.min(paneRect.bottom, viewportHeight) : paneRect.bottom;
+    if (visibleBottom > visibleTop && rowRect.top >= visibleTop && rowRect.bottom <= visibleBottom) return false;
+    const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+    let nextRowTop = rowRect.top;
+    let nextRowBottom = rowRect.bottom;
+    if (maxScroll > 0) {
+      const alignTop = visibleBottom > visibleTop ? visibleTop : paneRect.top;
+      const alignBottom = visibleBottom > visibleTop ? visibleBottom : paneRect.bottom;
+      const alignHeight = alignBottom - alignTop;
+      const desiredTop = rowRect.height >= alignHeight
+        ? alignTop
+        : alignTop + (alignHeight - rowRect.height) / 2;
+      const nextTop = Math.max(0, Math.min(maxScroll, pane.scrollTop + (rowRect.top - desiredTop)));
+      if (Math.abs(nextTop - pane.scrollTop) >= 1) {
+        const scrolledBy = nextTop - pane.scrollTop;
+        if (typeof pane.scrollTo === 'function') pane.scrollTo({ top: nextTop, behavior });
+        else pane.scrollTop = nextTop;
+        nextRowTop -= scrolledBy;
+        nextRowBottom -= scrolledBy;
+      }
+    }
+    const rowScrollTop = computeRevealScrollTop(nextRowTop, nextRowBottom, topClearance, viewportHeight);
+    if (rowScrollTop === null) return false;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    let nextScrollTop = rowScrollTop;
+    if (rowScrollTop < scrollY) {
+      const titleRect = getDetailTitleRect(pane);
+      if (titleRect) {
+        const titleScrollTop = computeRevealScrollTop(titleRect.top, titleRect.bottom, topClearance, viewportHeight);
+        if (titleScrollTop !== null && titleScrollTop < nextScrollTop) nextScrollTop = titleScrollTop;
+      }
+    }
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: nextScrollTop, behavior });
+      return true;
+    }
+    return false;
   }
   row.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior });
+  return false;
 }
 
 function revealDetailIfOccluded(detailPane: HTMLElement, behavior: ScrollBehavior): void {
@@ -100,20 +156,13 @@ function revealDetailIfOccluded(detailPane: HTMLElement, behavior: ScrollBehavio
   if (rect.height <= 0) return;
   const topClearance = getStickyTopClearance(detailPane);
   const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-  const scrollY = window.scrollY || window.pageYOffset || 0;
-  const topAligned = Math.max(0, scrollY + rect.top - topClearance);
-  let nextTop: number | null = null;
-  if (rect.top < topClearance) {
-    nextTop = topAligned;
-  } else if (viewportHeight > 0 && rect.bottom > viewportHeight) {
-    const bottomAligned = Math.max(0, scrollY + rect.bottom - viewportHeight + TOP_BAR_GAP);
-    nextTop = Math.min(bottomAligned, topAligned);
-  }
-  if (nextTop === null || Math.abs(nextTop - scrollY) < 1) return;
-  if (typeof window.scrollTo === 'function') window.scrollTo({ top: nextTop, behavior });
+  const nextTop = computeRevealScrollTop(rect.top, rect.bottom, topClearance, viewportHeight);
+  if (nextTop !== null && typeof window.scrollTo === 'function') window.scrollTo({ top: nextTop, behavior });
 }
 
-function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNodeId, dimmedIds, preferPaneScroll }: {
+function TreeList({
+  flat, nodes, edges, pending, selectedId, onSelect, focusNodeId, dimmedIds, preferPaneScroll, onWindowScrolled,
+}: {
   flat: boolean;
   nodes: readonly KnowledgeGraphNode[];
   edges: KnowledgeGraphResponse['edges'];
@@ -123,6 +172,7 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
   focusNodeId?: string | null | undefined;
   dimmedIds?: ReadonlySet<string>;
   preferPaneScroll: boolean;
+  onWindowScrolled?: () => void;
 }) {
   const forest = useMemo(() => flat ? buildTreeForest(nodes, [], []) : buildTreeForest(nodes, edges, pending),
     [flat, nodes, edges, pending]);
@@ -156,10 +206,10 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
     }
     const frame = requestAnimationFrame(() => {
       const row = rootRef.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(focusNodeId)}"]`);
-      if (row) scrollRowInPane(row, scrollBehavior(), preferPaneScroll);
+      if (row && scrollRowInPane(row, scrollBehavior(), preferPaneScroll)) onWindowScrolled?.();
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusNodeId, forest, preferPaneScroll]);
+  }, [focusNodeId, forest, preferPaneScroll, onWindowScrolled]);
 
   const toggle = (id: string) =>
     setCollapsed(curr => {
@@ -251,6 +301,11 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   const selectedId = selection.id;
   const detailPaneRef = useRef<HTMLElement>(null);
   const revealedSeqRef = useRef(0);
+  const selectionSeqRef = useRef(0);
+  selectionSeqRef.current = selection.seq;
+  const markDetailRevealed = useCallback(() => {
+    revealedSeqRef.current = selectionSeqRef.current;
+  }, []);
   const appliedFocusRef = useRef<string | null>(null);
   const focusNodeId = props.focusNodeId ?? null;
 
@@ -325,7 +380,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
     const seq = selection.seq;
     let cancelled = false;
     const frame = requestAnimationFrame(() => {
-      if (cancelled || detailPaneRef.current !== pane) return;
+      if (cancelled || detailPaneRef.current !== pane || revealedSeqRef.current === seq) return;
       revealedSeqRef.current = seq;
       revealDetailIfOccluded(pane, scrollBehavior());
     });
@@ -414,7 +469,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
         <div className="kg-list-pane">
           <TreeList flat={viewMode === 'list'} nodes={visibleNodes} edges={edges} pending={pending}
             selectedId={activeSelectedId} onSelect={selectNode} focusNodeId={selectedId}
-            dimmedIds={dimmedIds} preferPaneScroll={isDesktop} />
+            dimmedIds={dimmedIds} preferPaneScroll={isDesktop} onWindowScrolled={markDetailRevealed} />
           {viewMode === 'graph' && (
             <Disclosure variant="card" lazy summary="跨域母题">
               <MotifConstellationPanel motifs={extras.motifs} onSelectNode={selectNode} allowInvite={!extras.calmShield} />

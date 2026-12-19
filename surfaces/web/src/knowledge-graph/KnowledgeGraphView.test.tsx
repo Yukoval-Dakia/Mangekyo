@@ -134,6 +134,40 @@ it('快速连续切换仅执行最后一次滚动，且保留移动底部面板�
   expect(env.winScroll).toHaveBeenCalledWith({ top: 138, behavior: 'smooth' });
 });
 
+it('短列表深链选中视口外行时滚入视口且不遮挡详情标题', async () => {
+  const env = setupEnv({ topBarBottom: 76, scrollY: 0, reduced: true });
+  await using view = scoped(
+    await mountComponent(<KnowledgeGraphView data={makeData()} fetchOnMount={false} focusNodeId="n3" />),
+  );
+  env.shell.appendChild(view.container);
+  const pane = view.container.querySelector<HTMLElement>('.kg-list-pane')!;
+  pane.style.overflowY = 'auto';
+  Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 400 });
+  Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 400 });
+  Object.defineProperty(pane, 'scrollTop', { configurable: true, value: 0, writable: true });
+  pane.getBoundingClientRect = () => mkRect({ top: 560, bottom: 960, height: 400 });
+  const paneScroll = vi.fn();
+  pane.scrollTo = paneScroll;
+  const row = view.container.querySelector<HTMLElement>('[data-node-id="n3"]')!;
+  row.getBoundingClientRect = () => mkRect({ top: 910, bottom: 956, height: 46 });
+  const title = view.container.querySelector<HTMLElement>('.kg-detail-title')!;
+  title.getBoundingClientRect = () => mkRect({ top: 560, bottom: 588, height: 28 });
+  await env.flushFrames();
+  expect(paneScroll).not.toHaveBeenCalled();
+  expect(env.winScroll).toHaveBeenCalledTimes(1);
+  expect(env.winScroll).toHaveBeenCalledWith({ top: 68, behavior: 'auto' });
+  expect(560 - 68).toBeGreaterThanOrEqual(76 + 12);
+  env.winScroll.mockClear();
+  Object.defineProperty(window, 'scrollY', { configurable: true, value: 68 });
+  pane.getBoundingClientRect = () => mkRect({ top: 492, bottom: 892, height: 400 });
+  row.getBoundingClientRect = () => mkRect({ top: 842, bottom: 888, height: 46 });
+  title.getBoundingClientRect = () => mkRect({ top: 492, bottom: 520, height: 28 });
+  await clickElement(row.querySelector<HTMLButtonElement>('.kg-tree-select')!);
+  await env.flushFrames();
+  expect(paneScroll).not.toHaveBeenCalled();
+  expect(env.winScroll).not.toHaveBeenCalled();
+});
+
 it('移动端打开底部面板且不触发桌面端顶栏校正滚动', async () => {
   const mobile = setupEnv({ desktop: false });
   await using mv = scoped(await mountComponent(<KnowledgeGraphView data={makeData()} fetchOnMount={false} />));
