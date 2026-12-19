@@ -67,7 +67,7 @@ export async function alignIntakeConcepts(
   const doc = await findFact(read, intakeIdFor(input.materialId));
   const discipline = doc ? intakeDocument(doc.value).extraction.drafts?.subject ?? undefined : undefined;
   const candidates = new Map<FactId, ResolvableEntityInput>();
-  const rows = await listLiveFactRows(tx, { types: [assetType], purpose, jsonField: ['kind', 'concept'] });
+  const rows = await listLiveFactRows(tx, { types: [assetType], purpose, jsonField: ['kind', 'concept'], limit: 4096 });
   const scopes = await conceptScopes(tx, rows, purpose, held);
   for (const row of rows) {
     if (held.has(row.id) || !isPlainObject(row.data)) continue;
