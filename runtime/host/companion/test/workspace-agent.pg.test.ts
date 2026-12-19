@@ -5,7 +5,7 @@ import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { createLearningTurnAdapter } from '@mangekyo/teaching/learning-tools';
-import { openQuestionForRelease } from '@mangekyo/module-content/views/question-state';
+import { openQuestionForRelease, questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { readProposalById } from '@mangekyo/kernel/host-api';
 import { studioLearner, stableId, storageRead } from '../../core/identity.ts';
@@ -15,6 +15,8 @@ import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/mod
 import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
 import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { externalSourceRecipient, openStudioExternalSourceHost } from '../../core/external-source-host.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { openTextbook } from '../../knowledge/textbook.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { saveBusAnnotation } from '../../knowledge/bus-surface.ts';
 import { encodePassageRef } from '../../knowledge/bus-passage-ref.ts';
@@ -543,6 +545,13 @@ studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修�
   expect(meta).toMatchObject({ data: { status: 'proposed', rev: 2 } });
   expect(await db.snapshot({ learner: studioLearner }, tx => readProposalById(tx, meta.data.proposalId)))
     .toMatchObject({ type: 'content.proposeQuestionMeta', input: { expectedRev: 2, append_metadata } });
+  await using http = await startStudioHttp(db, {});
+  const api = studioJsonApi(http.origin);
+  const accept = (id: string) => api('POST', '/api/proposals/' + id + '/accept', {});
+  expect(await accept(meta.data.proposalId)).toMatchObject({ status: 200, body: { status: 'confirmed' } });
+  const hint_ladder = { l1: 'a', l2: 'b', l3: 'c', source_ref: questionId };
+  const hints = { ref: questionId, expected_rev: 2, append_metadata: { hint_ladder } };
+  expect(await call(q, hints)).toMatchObject({ code: 'invalid_args' });
   const address = { slotId: 'length', path: '' };
   const contract = {
     response_schema: [{ slotId: 'length', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] }],
@@ -598,8 +607,22 @@ studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修�
   expect(await call(q, { ...protect, append_metadata: solution })).toMatchObject({ code: 'invalid_args' });
   expect(await call(q, protect)).toMatchObject({ data: { status: 'proposed', confirmationRequired: true } });
   expect(await read(original)).toMatchObject({ ref: { rev: 1 }, value: { title: base.title } });
-  const cited = await call(q, { ...base, sources: [original], append_metadata: solution });
+  const tags = [{ ...append_metadata.tags[0], source_ref: original }];
+  const cited = await call(q, { ...base, sources: [original], append_metadata: { ...solution, tags } });
   expect(cited.data).toMatchObject({ status: 'draft', metaProposalId: expect.any(String) });
+  const metaId = cited.data.metaProposalId;
+  expect((await api('GET', '/api/ai/activity')).body).toMatchObject({
+    pendingProposals: expect.arrayContaining([expect.objectContaining({ id: metaId, kind: 'question_meta' })]),
+  });
+  expect(await accept(metaId)).toMatchObject({ status: 200, body: { status: 'confirmed' } });
+  const draftId = await questionMetaDraftId((await read(cited.data.ref)).ref);
+  expect(await read(draftId)).toMatchObject({
+    purpose: ['storage'], value: { sticky: true, append_metadata: { ...solution, tags } },
+  });
+  const denied = await call(q, { ...base, sources: [original], append_metadata: solution });
+  await mutateFactAccess(db, original, { purpose: ['storage'] });
+  expect((await accept(denied.data.metaProposalId)).status).toBe(409);
+  await mutateFactAccess(db, original, { purpose: ['storage', 'teaching'] });
   expect((await read(cited.data.ref)).value).toMatchObject({
     blocks: [{ id: 'prompt' }, { body: { kind: 'reference', target: { fact: { id: original } } } }],
   });
@@ -615,4 +638,107 @@ studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修�
     seedStudioFact(tx, tick, stableId('hold'), memoryHoldType, { target: pageId, held: true }, ['storage'])));
   expect(await call(page, reorder)).toMatchObject({ code: 'access_revoked' });
   expect(await call(q, { ...base, sources: [pageId] })).toMatchObject({ code: 'basis_stale' });
+});
+
+studioPgTest('MAN-629 暂缓继承的题源或题解来源后，修订及已有提议均不可写', async db => {
+  const { send } = studioTestCommands(db, await loadStudioTestModules('content'), 'sources', 'teaching');
+  await using http = await startStudioHttp(db, {});
+  const api = studioJsonApi(http.origin);
+  for (const kind of ['question', 'meta']) {
+    const source = stableId(kind, 'source');
+    const id = stableId(kind, 'target');
+    const basis = [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }];
+    await send('content.saveQuestion', source, {
+      id: source, purpose: 'teaching', asset: simpleQuestionAsset('S'),
+    });
+    const asset = simpleQuestionAsset('Q');
+    await send('content.saveQuestion', id, {
+      id, purpose: 'teaching', asset: kind === 'question' ? { ...asset, basis } : asset,
+    });
+    if (kind === 'meta') {
+      await send('content.proposeQuestionMeta', 'meta', {
+        id, expectedRev: 1, basis,
+        append_metadata: { solutions: [{ method: 'A', explanation: 'B', source_ref: source }] },
+      });
+    }
+    const holdId = stableId(kind, 'hold');
+    const pins: WorkspaceWitness[] = [];
+    let interrupt = false;
+    const tools = openWorkspaceTools({
+      db, turn: stableId(kind, 'revision'), prior: [], maySend: () => true,
+      async authorize(tx) {
+        if (!interrupt) return;
+        interrupt = false;
+        // Pin the read snapshot before a second connection commits the hold. Only the write lock sees it.
+        await storageRead(tx).fact(factId(id), { mode: 'following' });
+        await db.tx({ learner: studioLearner }, other => other.withLearnerWrite(tick =>
+          seedStudioFact(other, tick, holdId, memoryHoldType, { target: source, held: true }, ['storage'])));
+      },
+      track: w => { if (w.id === id) pins.push(w); },
+      draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
+    });
+    const opened = JSON.parse(await tools.execute('open_learning', { refs: id }, 1));
+    expect(opened.items).toMatchObject([{ id, rev: 1 }]);
+    const edit = { ref: id, expected_rev: 1, patch: { title: 'Q2' } };
+    const proposal = await tools.saveQuestion!(edit, 2);
+    expect(proposal).toMatchObject({ data: { status: 'proposed' } });
+    if (!proposal.ok) throw new Error(proposal.code);
+    const key = commandId(proposal.data.proposalId!);
+    const snapshot = <T>(fn: Parameters<typeof db.snapshot<T>>[1]) => db.snapshot({ learner: studioLearner }, fn);
+    expect(await snapshot(tx => readProposalById(tx, key))).toMatchObject({
+      type: 'content.correctQuestion', input: { basis: [] },
+    });
+    interrupt = true;
+    expect(await tools.saveQuestion!(edit, 3)).toMatchObject({ code: 'basis_stale' });
+    expect(await tools.saveQuestion!(edit, 4)).toMatchObject({ code: 'basis_stale' });
+    const accept = () => api('POST', '/api/proposals/' + key + '/accept', {});
+    expect((await accept()).status).toBe(409);
+    expect(await snapshot(tx => readProposalById(tx, key))).toMatchObject({ state: 'pending' });
+    const current = await snapshot(tx => storageRead(tx).fact(factId(id), { mode: 'following' }));
+    expect(current).toMatchObject({ ref: { rev: 1 }, value: { title: 'Q' } });
+    await mutateFactAccess(db, holdId, { retract: true });
+    expect(await accept()).toMatchObject({ status: 200, body: { status: 'confirmed' } });
+  }
+});
+
+studioPgTest('MAN-629 定位编辑保护锚点和整棵子树，按提议顺序移出子块后删除父块', async db => {
+  const [content] = await loadStudioTestModules('content');
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+  await using http = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi(http.origin);
+  const tools = openWorkspaceTools({
+    db, turn: stableId('sticky'), prior: [], authorize: async () => {}, track() {}, maySend: () => true,
+  });
+  let step = 0;
+  const save = async (args: Record<string, unknown>) => JSON.parse(await tools.execute('save_page', args, ++step));
+  const block = (id: string, parentId: string | null = null, text = id) =>
+    ({ id, parentId, body: { kind: 'text', text } });
+  const blocks = [block('box'), block('child', 'box'), block('note', 'child', '[pin:A]'), block('free')];
+  const { ref } = await save({ title: 'P', blocks });
+  const patch = (...patch: object[]) => save({ ref, expected_rev: 1, patch });
+  const move = { op: 'move_block', target: 'free', parent_id: null, before_id: null };
+  const insert = { ...move, op: 'insert_block', target: 'new', content: 'N' };
+  const accept = (id: string, body: object) => api('POST', '/api/proposals/' + id + '/accept', body);
+  for (const edit of [
+    { ...insert, parent_id: 'note' }, { ...insert, parent_id: 'box', before_id: 'child' },
+    { ...move, parent_id: 'note' }, { ...move, parent_id: 'box', before_id: 'child' },
+    { ...move, target: 'box' },
+  ]) {
+    const result = await patch(edit);
+    expect(result).toMatchObject({ status: 'proposed', rev: 1 });
+    const preview = await textbook.proposal({ id: ref, learner: studioLearner }, result.proposalId);
+    expect(preview.items).toMatchObject([{ sticky: true, state: 'ready' }]);
+    expect((await accept(result.proposalId, {})).status).toBe(400);
+  }
+  const read = () => db.snapshot({ learner: studioLearner }, tx =>
+    storageRead(tx).fact(factId(ref), { mode: 'following' }));
+  expect(await read()).toMatchObject({ ref: { rev: 1 }, value: { blocks } });
+  const batch = await patch({ ...move, target: 'child' }, { op: 'delete_block', target: 'box' });
+  expect(batch).toMatchObject({ status: 'proposed', rev: 1 });
+  expect(await accept(batch.proposalId, { blockIds: ['child', 'box'] })).toMatchObject({
+    status: 200, body: { status: 'applied', result: { id: ref, rev: 2 } },
+  });
+  expect((await read()).value).toMatchObject({
+    blocks: [blocks[2], block('free'), block('child')], retiredBlockIds: ['box'],
+  });
 });

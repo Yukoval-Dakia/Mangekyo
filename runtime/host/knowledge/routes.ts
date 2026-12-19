@@ -40,7 +40,7 @@ import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 import {
   fieldError, intakeIdFor, loadedDeriver, purpose, stableId, studioHost, studioLearner, studioModule, ulidExact,
 } from '../core/identity.ts';
-import { canAcceptQuestionMeta } from './question-meta-review.ts';
+import { canAcceptQuestionChange } from './question-meta-review.ts';
 import { boardNotes } from './board-notes.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
@@ -396,7 +396,9 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     post('/api/materials/:ulid/public-link', (input, [sourceId]) => handlePublicLinkRead(db, { ...input, sourceId }, deps.publicLinkDeps));
     for (const decision of ['accept', 'reject'] as const) {
       postOne(`/api/proposals/:seg/${decision}`, (id, input) =>
-        handleUnifiedProposalDecision(db, { ...deps, canAcceptQuestionMeta }, decodeURIComponent(id), decision, input));
+        handleUnifiedProposalDecision(
+          db, { ...deps, canAcceptQuestionChange }, decodeURIComponent(id), decision, input,
+        ));
     }
     get('/api/me/context-preview', (_p, { searchParams: sp }) => {
       const p = sp.get('privacyProfile');

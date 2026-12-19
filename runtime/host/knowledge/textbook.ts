@@ -42,11 +42,11 @@ import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '@mangekyo/module-content/views/textbook-classroom-patch';
 import {
-  defaultTextbookBlockIds, filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal, textbookPositionAnchors,
+  defaultTextbookBlockIds, filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal, stickyEditCheck,
   parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
 } from '@mangekyo/module-content/views/textbook-edits';
 import {
-  extractBlockSummaryText, projectElasticTextbook, stickyTextbookBlocks,
+  extractBlockSummaryText, projectElasticTextbook,
   type ElasticMasteryConceptInput, type ElasticTextbookProjection,
 } from '@mangekyo/module-content/views/textbook-elastic';
 import {
@@ -552,9 +552,9 @@ export function openTextbook(
     const { items, rebaseable } = changed
       ? filterRebasedPreviewItems(basePage, currentPage, rawItems)
       : { items: rawItems, rebaseable: false };
-    const sticky = stickyTextbookBlocks(basePage);
-    if (changed) for (const id of stickyTextbookBlocks(currentPage)) sticky.add(id);
-    const reviewed = items.map(item => sticky.has(item.edit.blockId) || textbookPositionAnchors(item.edit).some(id => sticky.has(id))
+    const protectedEdit = stickyEditCheck(basePage);
+    const currentProtection = changed && stickyEditCheck(currentPage);
+    const reviewed = items.map(item => protectedEdit(item.edit) || (currentProtection && currentProtection(item.edit))
       ? { ...item, sticky: true } : item);
     const key = decisionId(proposal.id);
     const decision = await readRecordedCommand(tx, key);
@@ -1247,6 +1247,7 @@ export function openTextbook(
     },
   };
 }
+
 export const createTextbookCommand = 'content.createTextbookPage';
 export const reviseTextbookDraftCommand = 'content.reviseTextbookDraft';
 export const reviseTextbookCommand = 'content.reviseTextbookPage';
@@ -1348,8 +1349,7 @@ export function openWorkspaceTextbook(options: {
         ]);
         const page = textbookPageFrom(baseFact);
         await checkTextbookBasis(read, page.basis ?? []);
-        const sticky = stickyTextbookBlocks(page);
-        const protectedBlock = input.edits.some(edit => sticky.has(edit.blockId));
+        const protectedBlock = input.edits.some(stickyEditCheck(page));
         return { title: page.title, epoch: current.accessEpoch, draft: draft && !protectedBlock, preview };
       });
       const previewFailure = findTextbookPreviewFailure(plan.draft || parsed.positioned, plan.preview.items);

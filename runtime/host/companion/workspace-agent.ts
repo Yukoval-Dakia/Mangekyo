@@ -13,7 +13,7 @@ import {
 import { canonicalJsonString, FactReadDeniedError } from '@mangekyo/kernel';
 import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
-  commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied,
+  commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactReadDenied,
   isFactUnavailable, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable, recordLocalRead, stableId, type Db,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
@@ -41,6 +41,7 @@ import { parseQuestionMetaProposal, parseSaveQuestion, QuestionAuthoringError } 
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { previewQuestionMeta, QuestionMetaConflict, questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
+import { checkQuestionRevisionSources } from '../knowledge/question-meta-review.ts';
 import { buildWorkspaceQuestionCommands } from '../knowledge/authoring.ts';
 import { pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
 import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
@@ -320,10 +321,11 @@ function openWorkspaceQuestion(
         await authorize(tx);
         const held = await listMemoryHolds(tx);
         if (held.has(id) || pins.some(w => held.has(w.id))) throw new AssetBasisError('题目或来源已暂缓。', 'basis_stale');
+        return held;
       };
       const opened = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
         const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
-        await recheck(tx);
+        const held = await recheck(tx);
         const reopenPin = ({ id, rev, epoch }: DraftWitness) => read.reopen({ id, rev, accessEpoch: epoch, mode: 'pinned' });
         const reopened = await Promise.all(
           pins
@@ -354,17 +356,15 @@ function openWorkspaceQuestion(
         if (targetFact.type !== assetType || targetFact.ref.rev !== parsed.expected_rev) return { failure: questionConflict(schema) };
         if (optionalRecord(targetFact.value)?.kind !== 'question')
           return { failure: toolFailure('invalid_args', '请选择题目资产。', schema, 'ref') };
-        const metaSnap = !Object.keys(parsed.patch).length
-          ? await createAuthorizedFactReader(tx, commandPurpose, maySend)
-              .fact(await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }), { mode: 'following' })
-              .catch(e => (isFactNotFound(e) ? undefined : Promise.reject(e)))
-          : undefined;
+        const own = createAuthorizedFactReader(tx, commandPurpose, maySend);
+        const metaSnap = await checkQuestionRevisionSources(targetFact, held, own, read);
         const targetTitle = String(optionalRecord(targetFact.value)?.title ?? '题目草稿');
         return {
           pins: reopened, commandPurpose, targetTitle,
           protectedQuestion: Object.keys(parsed.patch).length > 0 && !(await isUneditedCompanionDraft(tx, id)),
           target: {
-            current: targetFact.value, questionEpoch: targetFact.accessEpoch, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}),
+            current: targetFact.value, questionEpoch: targetFact.accessEpoch,
+            ...(!Object.keys(parsed.patch).length && metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}),
           },
         };
       });
@@ -387,7 +387,7 @@ function openWorkspaceQuestion(
         return toolFailure('invalid_args', '请先确认题面修改，再为新版本补充题解。', schema);
       const content = await studioModule('content');
       const proposal = await host.lockedTx(async tx => {
-        await recheck(tx);
+        const held = await recheck(tx);
         const reader = createExternalSourceReader(tx, { purpose, recipient: maySend });
         const draftIds = new Set([id, await questionStateId(id),
           await questionMetaDraftId({ learner: studioLearner, id, rev: rev as Revision }),
@@ -396,6 +396,10 @@ function openWorkspaceQuestion(
         const useStorage = commandPurpose === 'storage' || parsed.kind === 'create';
         const fact = ((fid, opts) =>
           (useStorage && draftIds.has(fid) ? stored : reader).fact(fid, opts)) as ReadContext['fact'];
+        if (parsed.kind === 'revise') {
+          const target = await fact(id, { mode: 'pinned', rev: parsed.expected_rev });
+          await checkQuestionRevisionSources(target, held, { fact }, reader);
+        }
         const handle = host.boundHandler([content], {
           ...createStudioCommandHooks({ afterFactsChanged: authorize }),
           async beforeProposal(_, request) {

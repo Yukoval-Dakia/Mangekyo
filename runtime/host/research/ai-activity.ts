@@ -432,7 +432,7 @@ async function readProposals(
       continue;
     }
     if (row.type === 'content.proposeQuestionMeta') {
-      const meta = await reviewQuestionMeta(tx, row.input, held, readTeaching);
+      const meta = await reviewQuestionMeta(tx, row.input, held, readTeaching, row.purpose);
       if (meta) pushProp(row.id, 'question_meta', row.type, meta.title, meta.summary, meta.id, row.created_tick, reviewActions(row.id));
       continue;
     }
