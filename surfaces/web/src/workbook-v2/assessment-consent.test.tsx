@@ -108,7 +108,16 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   vi.spyOn(frozen, 'freezeSubmission').mockImplementation(async (_paper, _id, _current, build) => build());
   vi.spyOn(frozen, 'forgetSubmission').mockResolvedValue(undefined);
   vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
-  mockGrantedReview();
+  mockReviewActions();
+  const firstDisplay = Promise.withResolvers<{ recorded: boolean }>();
+  const displays = new Map<string, AbortSignal | undefined>();
+  vi.spyOn(transport, 'api').mockImplementation((async (path, init) => {
+    if (!path.endsWith('/presentation')) return {};
+    const { phase, items, permit } = init?.body as { phase: string; items: [string]; permit?: string };
+    if (phase === 'permit') return { permit: items[0] };
+    if (phase === 'displayed' && permit === items[0]) displays.set(permit, init?.signal);
+    return items[0] === 'one' ? firstDisplay.promise : { recorded: true };
+  }) as typeof transport.api);
   const profile = { ...reviewProfile(mode === 'local', '阅卷', 'review-model'), accountRevision: 'account-1' };
   vi.spyOn(access, 'loadWorkspaceProviders').mockResolvedValue({ providers: [{ ...profile, authorized: mode === 'workspace' }] });
   const questions = ['one', 'two'].map(id => ({
@@ -137,6 +146,10 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   expect(submit).not.toHaveBeenCalled();
   expect(view.container.textContent?.includes('可能产生费用')).toBe(mode === 'paid');
   await clickElement(button(mode === 'paid' ? '交卷并批改' : '确认交卷')!);
+  expect([...displays.keys()]).toEqual(['one', 'two']);
+  expect(displays.get('one')?.aborted).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  await act(async () => firstDisplay.resolve({ recorded: true }));
   expect(submit).toHaveBeenCalledOnce();
   expect(submit.mock.calls[0]?.[1].assessmentConsent).toEqual(['one', 'two']);
   expect(submit.mock.calls[0]?.[1].assessmentDestination).toEqual(mode === 'paid' ? {

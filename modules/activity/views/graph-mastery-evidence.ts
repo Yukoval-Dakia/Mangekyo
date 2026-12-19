@@ -12,7 +12,7 @@ import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
 import { asReadTx, busWitnessOf } from './validation.ts';
-import { activityEvidenceSlice } from './evidence.ts';
+import { activityEvidenceSlice, classifyEvidenceNovelty } from './evidence.ts';
 import { readMasteryRebuttals } from './mastery-rebuttals.ts';
 
 type EvidenceRead = Parameters<typeof readConceptAttemptEvidence>[1];
@@ -100,12 +100,16 @@ export async function buildGraphMasteryBatch(
       if (row.attempt.evidenceKind !== 'correction') row.concepts.forEach(id => incomplete.add(id));
     }
   }
-  const observations = anchored.map(({ row }) => ({
-    submission: row.attempt.submission, occurredAt: row.attempt.occurredAt, concepts: row.concepts, novelty: 'same' as const,
-    helpLevel: row.attempt.helpLevel, result: row.attempt.outcome, ...(row.attempt.itemId ? { itemId: row.attempt.itemId } : {}),
-    ...(row.attempt.scoreNorm !== undefined ? { score: row.attempt.scoreNorm } : {}), ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
-    ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
-  }));
+  const observations = classifyEvidenceNovelty(anchored.map(({ row: { attempt, concepts }, anchor }) => ({
+    submission: attempt.submission, occurredAt: attempt.occurredAt, concepts,
+    itemId: attempt.itemId ?? '', paperId: attempt.questionId,
+    ...(anchor.question.type === 'content.asset' && { sourceQuestionId: attempt.questionId }),
+    ...(attempt.promptKey && { promptKey: attempt.promptKey }),
+    helpLevel: attempt.helpLevel, result: attempt.outcome,
+    ...(attempt.scoreNorm !== undefined && { score: attempt.scoreNorm }),
+    ...(attempt.errorStage && { errorStage: attempt.errorStage }),
+    ...(attempt.criteria?.length && { criteria: attempt.criteria }),
+  })));
   const rawGraph = input.conceptGraph ?? graphMasteryConceptGraph(conceptIds, []);
   const rebuttals = await readMasteryRebuttals(asReadTx(input.tx), input.read, scope, requested, input.isUnavailable);
   const evidenceConcepts = new Set<string>();
@@ -176,6 +180,7 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
         ? { interferenceKind: node.interferenceKind } : {}),
       ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+      ...(node.masteryProbability !== undefined && { masteryProbability: node.masteryProbability }),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
       ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
       ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),

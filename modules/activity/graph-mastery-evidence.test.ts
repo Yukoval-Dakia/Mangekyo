@@ -4,7 +4,9 @@ import {
 } from '@mangekyo/kernel';
 import { projectGraphConceptMastery } from '@mangekyo/module-learner/views/graph-mastery';
 import { conceptForecastSignals, type ConceptEvidenceRow } from './views/concept-evidence.ts';
-import { buildGraphMasteryBatch } from './views/graph-mastery-evidence.ts';
+import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
+import { defaultRetentionMethod, type CognitionOutput } from '@mangekyo/module-learner/views/retention';
+import { buildGraphMasteryBatch, projectGraphMastery } from './views/graph-mastery-evidence.ts';
 
 const id = (text: string) => text as FactId;
 const rev = 1 as BusWitness['rev'];
@@ -17,7 +19,8 @@ function batchInput(rows: readonly ConceptEvidenceRow[], missing?: string) {
     async fact(value: FactId, _options: unknown) {
       counts.fact++;
       if (value === missing) throw Object.assign(new Error('denied'), { name: 'FactReadDeniedError' });
-      return { ref: { learner, id: value, rev }, type: 'x', accessEpoch: '1' as Tick, value: {}, purpose: [] };
+      const type = rows.find(r => r.submission.id === value)?.submission.type ?? 'content.asset';
+      return { ref: { learner, id: value, rev }, type, accessEpoch: '1' as Tick, value: {}, purpose: [] };
     },
   };
   return {
@@ -31,6 +34,70 @@ function batchInput(rows: readonly ConceptEvidenceRow[], missing?: string) {
 }
 
 describe('buildGraphMasteryBatch', () => {
+  const at = (i: number) => new Date(Date.UTC(2026, 0, i * 2 + 1)).toISOString();
+  const series = (concepts: FactId[], n: number) => Array.from({ length: n }, (_, i) =>
+    concepts.map((conceptId): ConceptEvidenceRow => ({
+      conceptId, questionId: id('q' + i), questionRev: rev, promptKey: 'stem-' + i, itemId: 'slot',
+      submission: { id: id('s' + i), rev, type: 'activity.workbookAttempt' },
+      occurredAt: at(i), recordedTick: String(i + 1) as Tick, outcome: 'correct',
+      exposure: 'independent', helpLevel: 'independent', basisRefs: [],
+    }))).flat();
+  const scope = (asOf: string) => ({
+    learner, purpose: 'teaching', recipientId: 'learner', asOf, clockWatermark: '100' as Tick,
+  });
+
+  it('uses earlier visible stems and sources, without projecting private prompt keys', async () => {
+    const rows = series([id('a')], 4);
+    const attempts = [
+      rows[0]!, { ...rows[1]!, questionId: rows[0]!.questionId }, { ...rows[2]!, promptKey: 'stem-0' },
+      rows[3]!, { ...rows[3]!, conceptId: id('b') },
+    ];
+    const { input } = batchInput(attempts.reverse());
+    const { slice } = await buildGraphMasteryBatch(input, scope(at(3)), ['a', 'b']);
+    expect(slice.events.map(e => e.item_novelty)).toEqual(['isomorphic', 'same', 'same', 'transfer']);
+    expect(JSON.stringify(slice)).not.toContain('stem-0');
+  });
+
+  it('passes spaced recall through the Python worker and the real graph classifier', async () => {
+    const python = createPythonDeriverHost();
+    const project = async (attempts: ConceptEvidenceRow[]) => {
+      const concepts = [...new Set(attempts.map(a => a.conceptId))];
+      const request = { ...batchInput(attempts).input, scope: scope(attempts.at(-1)!.occurredAt), concepts };
+      const { mastery } = await projectGraphMastery(request, {
+        methodVersion: defaultRetentionMethod, reopen: async refs => refs,
+        evaluate: async slice => {
+          const result = await python.derive('learner/cognition@6.1', slice);
+          if (result.kind !== 'ok' || result.outcome.kind !== 'value') throw new Error(JSON.stringify(result));
+          return result.outcome.value as CognitionOutput;
+        },
+      });
+      return [...mastery.values()];
+    };
+    try {
+      const single = [id('a')];
+      for (const rows of [series(single, 4), series([...single, id('b'), id('c')], 12)]) {
+        const nodes = await project(rows);
+        expect(nodes).toHaveLength(new Set(rows.map(r => r.conceptId)).size);
+        for (const node of nodes) {
+          expect(node.status).toBe('steady');
+          const [lo, hi] = node.masteryInterval!;
+          expect(hi - lo).toBeLessThanOrEqual(0.50);
+          expect(node.masteryProbability).toBeGreaterThanOrEqual(lo);
+          expect(node.masteryProbability).toBeLessThanOrEqual(hi);
+        }
+      }
+      const rows = series(single, 12);
+      expect((await project(rows.slice(0, 1)))[0]?.status).toBe('fragile');
+      expect((await project(rows.map(r => ({ ...r, occurredAt: at(0) }))))[0]?.status).toBe('fragile');
+      const mistakes = rows.map((r, i) => i % 2 ? r : { ...r, outcome: 'incorrect' as const });
+      expect((await project(mistakes))[0]?.status).toBe('fragile');
+      const pairs = series(single, 60).map((r, i) => i % 4 >= 2 ? r : { ...r, outcome: 'incorrect' as const });
+      expect((await project(pairs))[0]?.status).toBe('fragile');
+      const helped = rows.map(r => ({ ...r, exposure: 'exposed' as const, helpLevel: 'solution_seen' as const }));
+      expect((await project(helped))[0]?.status).toBe('unknown');
+    } finally { await python.close(); }
+  });
+
   it('keeps true help levels and fail-closes only affected concepts when an anchor is unavailable', async () => {
     const attempt = (conceptId: string, helpLevel: ConceptEvidenceRow['helpLevel']) => ({
       conceptId: id(conceptId),

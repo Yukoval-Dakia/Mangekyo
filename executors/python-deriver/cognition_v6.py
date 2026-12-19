@@ -1,8 +1,7 @@
 """Pure Python stdlib learner/cognition@6.1 Dynamic State-Space EKF-IRT + Dual-Track FSRS deriver.
 
 Irreducible 4-scalar per-KC state (mu, var, s_long, s_short) + global learner intercept stu_mu:
-  * Causal EKF-IRT with EKF_LEARN_FAIL = 0.0 (misses never raise mastery) and exact rank-1
-    Woodbury diagonal variance update for multi-KC observations.
+  * Causal EKF-IRT with fractional item information (@6 retains its rank-1 replay).
   * Dual-track FSRS-6/7 forgetting with smooth exp(-dt_raw / 3.0) short-track taper (zero 7-day cliff)
     and dual confusion interference: encoding decay I^enc = sum w * exp(-dt_nb / 2.0) and
     active retrieval competitor strength I^ret = sum w * R_long(dt_nb).
@@ -16,6 +15,7 @@ from collections import defaultdict
 from math import exp, fsum, isfinite, log, sqrt
 
 from cognition_primitives import (
+    EKF_DEFAULTS, REFERENCE_PEEK_SLONG_MULT, load_ekf_parameters,
     ALPHA_SPACE_DEFAULT, BASE_S_LONG, EPS, ERROR_LOSS, FIRE_MAX_PATH_WEIGHT, FIRE_MIN_DURATION_MS,
     FIRE_SPEED_GATE_MS, FIRE_THETA_GATE, GH_NODES, GH_WEIGHTS, INIT_S_SHORT, KLI_COSTS, KLI_PROFILES,
     KNOWLEDGE_FORMS, MAX_STABILITY_DAYS, MIN_STABILITY_DAYS, NOVELTY, REFERENCE_PEEK_FIRE_MULT,
@@ -28,17 +28,6 @@ from cognition_primitives import (
 )
 
 _USE_SHIPPED_DEFAULT = object()
-
-# Layer 1 Dynamic State-Space EKF-IRT hyperparameters
-EKF_Q_STEP = 0.055          # Per-attempt mastery evolution variance
-EKF_Q_TIME = 0.020          # Time-scaled drift variance per log(1 + dt_days)
-EKF_VAR_MIN = 0.08          # Floor on posterior variance
-EKF_VAR_MAX = 2.40          # Cap on posterior variance
-EKF_LEARN_PASS = 0.16       # Direct skill acquisition increment on independent pass
-EKF_LEARN_FAIL = 0.0        # Independent miss NEVER gets positive mastery drift
-STU_PRIOR_VAR = 0.85        # Global learner intercept prior variance
-STU_Q_STEP = 0.008          # Slow session-level learner momentum drift
-
 
 def _eff_theta(mu, psi, r_c):
     return mu + psi * log(r_c if r_c > EPS else EPS)
@@ -105,7 +94,11 @@ def _predict_physics_item(kc_links, item_model, is_comp, mu_map, var_map, r_map,
 class CausalCognitiveState:
     """Strictly causal O(1)-per-step Dynamic State-Space EKF-IRT + Dual-Track FSRS-6/7 state."""
 
-    def __init__(self, graph, kli_by_kc, kli_profiles, encompassing_closure, reverse_encompassing, r_mrr_by_kli):
+    def __init__(self, graph, kli_by_kc, kli_profiles, encompassing_closure, reverse_encompassing, r_mrr_by_kli,
+                 ekf=None):
+        self.v7 = ekf is not None
+        self.ekf = ekf or EKF_DEFAULTS
+        self.var_bounds = self.ekf["var_min"], self.ekf["var_max"]
         self.graph = graph
         self.kli_by_kc = kli_by_kc
         self.kli_profiles = kli_profiles
@@ -125,7 +118,7 @@ class CausalCognitiveState:
         self.slip_rebutted_kcs, self.unrebutted_miss_kcs, self.verify_intent_kcs = set(), set(), set()
 
         # Global learner causal intercept & FIRe prior credit for unobserved prerequisites
-        self.stu_mu, self.stu_var = 0.0, STU_PRIOR_VAR
+        self.stu_mu, self.stu_var = 0.0, self.ekf["stu_prior_var"]
         self.fire_prior_credit = defaultdict(float)
         self.fire_basis_refs, self.fire_basis_seen = defaultdict(list), defaultdict(set)
 
@@ -197,7 +190,9 @@ class CausalCognitiveState:
                 dt_raw = max(0.0, at_days - prev_raw)
                 dt_eff = max(0.0, at_days - self.t_eff.get(kc, prev_raw))
                 r_mix, r_long, r_short = dual_track_retention(dt_eff, dt_raw, s_l, s_s, prof["kappa"], prof["gamma"], i_enc)
-                v_p = min(EKF_VAR_MAX, var_c + EKF_Q_STEP + EKF_Q_TIME * log(1.0 + dt_raw))
+                # Elapsed time can broaden a forecast. Reading the state is never another attempt.
+                step = 0.0 if self.v7 else self.ekf["q_step"]
+                v_p = min(self.ekf["var_max"], var_c + step + self.ekf["q_time"] * log(1.0 + dt_raw))
             pred_mu[kc], pred_var[kc] = mu_c, v_p
             r_map[kc], r_long_map[kc], r_short_map[kc] = r_mix, r_long, r_short
             dt_raw_map[kc] = None if prev_raw is None else dt_raw
@@ -207,7 +202,7 @@ class CausalCognitiveState:
         )
         return p_phys, pred_var, r_map, r_long_map, r_short_map, i_enc_map, i_ret_map, conf_terms_map, dt_raw_map, jacs
 
-    def update_independent(self, obs, *, spaced_recall=False):
+    def update_independent(self, obs):
         """Apply strict causal EKF-IRT + FSRS-6/7 + FIRe 2.0 update for one independent observation."""
         at_days = obs["at_days"]
         kc_links = obs["kc_links"]
@@ -230,10 +225,13 @@ class CausalCognitiveState:
         err_stage = obs.get("error_stage")
         err_loss_base = ERROR_LOSS.get(err_stage, 1.0) if is_miss else 1.0
         w_conf_base = _confidence_weight(obs)
+        low_conf_guess = self.v7 and w_conf_base < 1
+        if self.v7 and is_ref_peek:
+            w_conf_base *= REFERENCE_PEEK_SLONG_MULT
         w_nov = NOVELTY[novelty]
         kc_reb = {
             kc: (
-                is_reb_guess and (reb_guess_kcs is None or kc in reb_guess_kcs),
+                low_conf_guess or (is_reb_guess and (reb_guess_kcs is None or kc in reb_guess_kcs)),
                 is_reb_slip and (reb_slip_kcs is None or kc in reb_slip_kcs),
             )
             for kc, _ in kc_links
@@ -247,17 +245,19 @@ class CausalCognitiveState:
             if kc_links else w_nov * err_loss_base * w_conf_base
         )
 
-        # Exact rank-1 Woodbury EKF measurement update for dynamic (mu_c, var_c)
         fisher = 1.0 / max(1e-4, p_phys * (1.0 - p_phys))
         err_sig = y - p_phys
-        denom_ekf = 1.0 + fsum(pred_var[kc] * j_c * j_c * fisher * phi_by_kc[kc] for kc, j_c in jacs)
-        base_learn_delta = (EKF_LEARN_PASS * w_nov) if y >= 0.5 else EKF_LEARN_FAIL
+        if not self.v7:
+            denom_ekf = 1.0 + fsum(pred_var[kc] * j * j * fisher * phi_by_kc[kc] for kc, j in jacs)
+        base_learn_delta = self.ekf["learn_pass"] * w_nov if y >= 0.5 else 0.0
         if is_ref_peek and y >= 0.5:
-            base_learn_delta *= 0.45
+            base_learn_delta *= REFERENCE_PEEK_SLONG_MULT
 
         # Causal 1D EKF update of global learner ability intercept
-        stu_v_p = min(1.5, self.stu_var + STU_Q_STEP)
+        stu_v_p = min(1.5, self.stu_var + self.ekf["stu_q_step"])
         j_sum = fsum(j_c for _, j_c in jacs)
+        if self.v7 and j_sum > 0:
+            obs["responsibility"] = {kc: j / j_sum for kc, j in jacs}
         stu_denom = 1.0 + stu_v_p * j_sum * j_sum * fisher * phi_eff
         stu_k = (stu_v_p * j_sum * fisher * phi_eff) / stu_denom
         self.stu_mu = _clamp(self.stu_mu + 0.55 * stu_k * err_sig, -2.6, 2.6)
@@ -280,16 +280,31 @@ class CausalCognitiveState:
                     self.max_interval_days[kc] = dt_raw
 
             j_c = jac_map.get(kc, 0.0)
-            v_p = pred_var[kc]
-            info_c = v_p * j_c * j_c * fisher * phi_c
-            k_gain = (v_p * j_c * fisher * phi_c) / max(EPS, denom_ekf)
+            if self.v7:
+                # Fractional likelihood: responsibility j_c / J times item information J² / p(1-p).
+                # With V the previous posterior, Q < V² I implies (V+Q)/(1+(V+Q)I) < V for I > 0.
+                info = j_c * j_sum * fisher * phi_c
+                v = self.var[kc]
+                drift = 0.0 if dt_raw is None else self.ekf["q_step"] + self.ekf["q_time"] * log(1 + dt_raw)
+                prior = min(self.ekf["var_max"], v + v * v * info * drift / (1 + drift))
+                post_var = prior / (1 + prior * info)
+                k_gain = post_var * j_c * fisher * phi_c
+                # A fixed positive drift would eventually reward alternating misses and passes.
+                learn_delta *= w_conf * min(1.0, post_var / prof["tau"] ** 2)
+                if kc in self.unrebutted_miss_kcs:
+                    # Credit recovery in proportion to recent net success (passes minus misses).
+                    success = self.kc_ewma_fast[kc]
+                    learn_delta *= max(0.0, success - (1.0 - success))
+            else:
+                v_p = pred_var[kc]
+                k_gain = (v_p * j_c * fisher * phi_c) / max(EPS, denom_ekf)
+                post_var = v_p * (1.0 - v_p * j_c * j_c * fisher * phi_c / max(EPS, denom_ekf))
             self.prev_mu[kc] = self.mu[kc]
             ekf_step = (k_gain * max(0.0, err_sig)) if (is_ref_peek and y >= 0.5) else (k_gain * err_sig)
             self.mu[kc] = _clamp(self.mu[kc] + ekf_step + learn_delta * w, -5.5, 5.5)
-            post_var = v_p * (1.0 - info_c / max(EPS, denom_ekf))
             if kc_guess:
                 post_var += 0.35
-            self.var[kc] = _clamp(post_var, EKF_VAR_MIN, EKF_VAR_MAX)
+            self.var[kc] = _clamp(post_var, *self.var_bounds)
 
             # Continuous ln(RT) fluency modulation for declarative memory_discrimination passes
             # Too-fast (<500ms) or lucky-guess (confidence <= 0.35 or learner rebuttal) passes NEVER get an ln(RT) fluency bonus
@@ -314,7 +329,7 @@ class CausalCognitiveState:
             # A repeated item supplies recall evidence as short-term memory fades, but no extra IRT or transfer credit.
             recall_weight = w_nov
             independent_pass = y >= 0.5 and not (is_ref_peek or is_lucky_guess or is_too_fast)
-            if spaced_recall and independent_pass and novelty == "same" and dt_raw is not None and dt_raw >= 0.5:
+            if self.v7 and independent_pass and novelty == "same" and dt_raw is not None and dt_raw >= 0.5:
                 recall_weight += (NOVELTY["isomorphic"] - w_nov) * (1.0 - exp(-dt_raw / 3.0))
             self.s_long[kc], self.s_short[kc] = _stability_transition(
                 self.s_long[kc], self.s_short[kc], dt_raw, r_map[kc], y,
@@ -363,7 +378,7 @@ class CausalCognitiveState:
                         continue
                     pen = _clamp(e_path * (1.0 - y) * err_loss * w, 0.0, 0.75)
                     if pen > 1e-5:
-                        self.var[higher_kc] = _clamp(self.var[higher_kc] + 0.45 * pen, EKF_VAR_MIN, EKF_VAR_MAX)
+                        self.var[higher_kc] = _clamp(self.var[higher_kc] + 0.45 * pen, *self.var_bounds)
                         self.s_long[higher_kc] = max(MIN_STABILITY_DAYS, self.s_long[higher_kc] * (1.0 - 0.35 * pen))
 
             # Bidirectional Asymmetric FIRe (2): Downward Credit with Speed-Gated, Too-Fast, & Lucky-Guess Blocking
@@ -418,10 +433,10 @@ class CausalCognitiveState:
         for kc in concepts:
             if kind == "feel_shaky":
                 if kc in self.direct_observed:
-                    self.var[kc] = _clamp(self.var[kc] + 0.40, EKF_VAR_MIN, EKF_VAR_MAX)
+                    self.var[kc] = _clamp(self.var[kc] + 0.40, *self.var_bounds)
             elif kind == "lucky_guess":
                 if kc in self.direct_observed:
-                    self.var[kc] = _clamp(self.var[kc] + 0.35, EKF_VAR_MIN, EKF_VAR_MAX)
+                    self.var[kc] = _clamp(self.var[kc] + 0.35, *self.var_bounds)
             elif kind == "execution_slip":
                 self.slip_rebutted_kcs.add(kc)
                 self.active_hc_error_kcs.discard(kc)
@@ -592,7 +607,11 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     }
     encompassing = _build_encompassing_closure(slice_data, cyclic_nodes)
     reverse_encompassing = _build_reverse_encompassing_closure(encompassing)
-    state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing, r_mrr_by_kli)
+    ekf = None
+    if method_version == "cognition@6.1":
+        ekf = load_ekf_parameters() if loaded_prior["status"] == "verified_file" else EKF_DEFAULTS
+    state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing,
+                                 r_mrr_by_kli, ekf)
 
     obs_by_kc = defaultdict(list)
     timeline = [
@@ -605,7 +624,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     timeline.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
     for _, _, _, entry_kind, payload in timeline:
         if entry_kind == "obs":
-            state.update_independent(payload, spaced_recall=method_version == "cognition@6.1")
+            state.update_independent(payload)
             for kc, _ in payload["kc_links"]:
                 obs_by_kc[kc].append(payload)
         else:
@@ -680,7 +699,10 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 "interval": [r6(info["interval"][0]), r6(info["interval"][1])],
                 "stability_days": r6(info["stability_days"]), "r_now": r6(info["r_curve"]),
                 "evidence_refs": ev_refs,
-                "attribution": [{"criterion_id": o["criterion_id"], "responsibility": r6(1.0 / len(o["kc_links"]))} for o in obs_by_kc[kc]],
+                "attribution": [{
+                    "criterion_id": o["criterion_id"],
+                    "responsibility": r6(o.get("responsibility", {}).get(kc, 1.0 / len(o["kc_links"]))),
+                } for o in obs_by_kc[kc]],
                 "control_state": control_state,
             }
         elif state.fire_prior_credit[kc] > 0.0 and state.fire_basis_refs[kc]:
@@ -815,7 +837,8 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                     dt_axis, dt_axis, info["stability_days"], state.s_short[kc], prof["kappa"], prof["gamma"], info["i_enc"]
                 )
                 p_axis, (low_a, high_a) = _gh_predict(_eff_theta(th_axis, prof["psi"], r_axis_curve), std_axis, *default_irt)
-                p_axis = r_axis = _clamp(p_axis, 1e-4, 1.0 - 1e-4)
+                p_axis = _clamp(p_axis, 1e-4, 1.0 - 1e-4)
+                r_axis = r_axis_curve if state.v7 else p_axis
                 low_axis, high_axis = min(low_a, p_axis), max(high_a, p_axis)
             state_vector.append({
                 "concept_id": kc, "representation": rep, "context": ctx, "method": method, "item_novelty": novelty,

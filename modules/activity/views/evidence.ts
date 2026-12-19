@@ -216,7 +216,7 @@ export function classifyEvidenceNovelty(rawItems: readonly ActivityEvidenceNovel
       if (witnessed && !repeat && sourceQuestionId) {
         const newCombination = promptKey && concepts.length > 1 && familiar && !seenCombinations.has(combination);
         novelty = newCombination ? 'transfer' : 'isomorphic';
-      } else if (witnessed && !repeat && familiar) novelty = 'isomorphic';
+      } else if (witnessed && !repeat && (promptKey || familiar)) novelty = 'isomorphic';
       observations.push({ ...row, novelty });
       if (witnessed && row.helpLevel !== 'unknown') updates.push({ key, promptKey, concepts, combination, sourceQuestionId });
     }

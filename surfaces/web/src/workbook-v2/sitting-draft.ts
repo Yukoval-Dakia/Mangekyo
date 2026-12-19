@@ -244,6 +244,7 @@ export type SubmitDispatchResult =
   | { kind: 'queued' } | { kind: 'error'; message: string; cause?: unknown };
 
 export async function dispatchFrozenAttempt(args: {
+  settleDisplays: () => Promise<void[]>;
   paperId: string; paper: WorkbookV2Detail; questions: readonly FocusedQuestion[]; active: SittingDraft;
   itemsByQuestion: Readonly<Record<string, readonly PendingAttachment[]>>; checkSnapshot: ReadonlyMap<string, string> | null;
   consentedIds: readonly string[]; frozenRaw: string | null; isCurrentSitting: () => boolean;
@@ -261,6 +262,7 @@ export async function dispatchFrozenAttempt(args: {
           deletionWatermark: bindDeletionWatermark(active.requestId),
         }));
     immutablePayload = immutable;
+    await args.settleDisplays();
     if (!immutable || !isCurrentSitting()) throw new Error('无法核对原交卷请求，请重新打开试卷。');
     const next = await submitAttempt(paperId, immutable);
     const received = next?.attempts?.find(a => a.requestId === active.requestId);

@@ -18,7 +18,7 @@ import {
   type CognitionOutput, type CognitionPriorBeliefMeta, type ParameterFitStatus,
 } from './retention.ts';
 import {
-  buildFallbackCriterion, classifyMasteryState, compareId, DECIMAL_TICK_RE, deriveCanonicalOrigin,
+  buildFallbackCriterion, classifyMasteryState, compareId, DAY_MS, DECIMAL_TICK_RE, deriveCanonicalOrigin,
   extractEventCoordinates, extractPriorBeliefMeta, indexBeliefsByKc, MASTERY_CROSSING_PROBABILITY,
   type CanonicalDerivationOrigin, wideMasteryInterval,
 } from './mastery.ts';
@@ -327,11 +327,25 @@ function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[]
     }
   }
   if (!latest) return null;
-  const isWeak = eventKcIsWeak(latest.attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY);
+  const last = latest.attempt.event;
+  const weak = (event: EvidenceEventV1) => eventKcIsWeak(event, conceptId, MASTERY_CROSSING_PROBABILITY) ||
+    event.method === 'reference_peek' || event.claim_ids.includes('signal:reference_peek');
+  // A fresh FSRS reset alone cannot establish mastery. Require a successful delayed check.
+  const cutoff = Date.parse(last.occurred_at) - DAY_MS;
+  let previous: Attempt | undefined;
+  for (const a of allAttempts) {
+    if (Date.parse(a.event.occurred_at) <= cutoff && newer(a, previous, conceptId)) previous = a;
+  }
+  const isWeak = weak(last) || Boolean(belief?.control_state && (
+    belief.control_state.cramming_risk || !previous || weak(previous.event) ||
+    (belief.probability ?? 0) < MASTERY_CROSSING_PROBABILITY
+  ));
   const { row } = selectEffectiveBucket(entries, latest.entry, isWeak);
   // Either the effective axis or the aggregate concept can rule out a steady label.
   const axisInterval = row.uncertainty.kind === 'interval' ? [row.uncertainty.low, row.uncertainty.high] as const : undefined;
-  const interval = wideMasteryInterval(axisInterval) ? axisInterval : belief?.interval ?? axisInterval;
+  const useAxis = wideMasteryInterval(axisInterval) || !belief?.interval;
+  const interval = useAxis ? axisInterval : belief.interval;
+  const probability = useAxis ? row.mastery_prob : belief.probability;
   const state = classifyMasteryState({
     isWeak, retrievability: Math.min(row.r_now!, belief?.r_now ?? 1), interval, crossingAt: row.crossing_at, nowMs: now,
   });
@@ -360,19 +374,18 @@ function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[]
       submissionId: submission.id, submissionRev: submission.rev, occurredAt: selected.event.occurred_at, itemId, href,
     };
   }
-  return { conceptId, state, anchor: selectAnchor(), row, interval, attempts: allAttempts };
+  return { conceptId, state, anchor: selectAnchor(), row, interval, probability, attempts: allAttempts };
 }
 
 type Projection = { concept: TextbookMasteryConcept; detail: VerifiedConceptMasteryDetail };
 function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>, belief?: CognitionBeliefSummary): Projection {
-  const { conceptId, state, anchor, row, attempts, interval } = history;
+  const { conceptId, state, anchor, row, attempts, interval, probability } = history;
   const crossingAt = belief?.control_state?.crossing_at ?? row.crossing_at;
   const canonicalOrigin = deriveCanonicalOrigin(belief?.env_policy);
   const priorBelief = extractPriorBeliefMeta(belief);
   const policy = belief?.env_policy ? { envPolicy: belief.env_policy } : {};
   const crossing = crossingAt ? { crossingAt } : {};
   const uncertainty = interval ? { masteryInterval: interval } : {};
-  const probability = belief?.probability ?? row.mastery_prob;
   const fitStatus = readParameterFitStatus(belief?.parameter_fit?.fit_status);
   return {
     concept: {

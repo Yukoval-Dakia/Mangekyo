@@ -204,7 +204,7 @@ function WorkbookSession({
   const currentReviewVerdict = current ? effectiveVerdict(current.id) : undefined;
   const currentCorrected = current ? correctedItemIds.has(current.id) : false;
   const stuckEligible = Boolean(submittedAttempt && current && currentReviewVerdict === 'incorrect' && !currentCorrected);
-  const activeItems = useMemo(() => (current ? [current.id] : []), [current]);
+  const activeItems = useMemo(() => (current && !checkingDraft ? [current.id] : []), [current, checkingDraft]);
   const presentation = useWorkbookPresentation(
     paperId, submittedAttempt ? submittedAttempt.paperRev : paper?.revision, activeItems,
     submittedAttempt ? {
@@ -214,10 +214,7 @@ function WorkbookSession({
   const currentFeedback = current ? feedbackByQuestion.get(current.id) : undefined;
   const solutionEligible = currentFeedback?.expected != null &&
     !(typeof currentFeedback.expected === 'object' && currentFeedback.expected.kind === 'rubric');
-  const solutionItems = useMemo(
-    () => (submittedAttempt && current && solutionEligible && presentation.allowed ? [current.id] : []),
-    [submittedAttempt, current, solutionEligible, presentation.allowed],
-  );
+  const solutionItems = submittedAttempt && solutionEligible && presentation.allowed ? activeItems : [];
   const solutionPresentation = useWorkbookPresentation(
     paperId, submittedAttempt?.paperRev, solutionItems,
     submittedAttempt ? { kind: 'solution', attempt: submittedAttempt } : undefined,
@@ -355,6 +352,7 @@ function WorkbookSession({
   }, [checkingDraft, hasAttachments, sitting?.hadAttachments, submittedAttempt, attachmentWarning, mutateSitting]);
 
   const patchItem = (itemId: string, patch: Partial<ItemState>) => mutateSitting(draft => {
+    presentation.witnessInput(itemId);
     const previous = draft.items[itemId] ?? emptyItem();
     const imported = !paper?.attempts?.length && previous.scratch === undefined ? priorScratch(paperId, itemId) : '';
     return {
@@ -487,6 +485,7 @@ function WorkbookSession({
     setSubmitState({ busy: true, error: '', queued: false });
     try {
       const outcome = await dispatchFrozenAttempt({
+        settleDisplays: presentation.settleDisplays,
         paperId, paper, questions, active: { ...active, timing: timingSnapshot },
         itemsByQuestion: attachments.itemsByQuestion, checkSnapshot: checkSnapshot.current,
         consentedIds, frozenRaw, isCurrentSitting, liveTiming: timingSnapshot,
@@ -1007,7 +1006,7 @@ function WorkbookSession({
         !sitting?.focusIds?.length && !answered.size && index === 0 && <PacingOpeningReminder paperId={paperId} />}
       {current && (
         <>
-          {!presentation.allowed && (!presentation.frozenTextAllowed || presentation.error) && (
+          {(presentation.error || (!presentation.allowed && !presentation.frozenTextAllowed)) && (
             <Banner tone={presentation.error ? 'danger' : 'info'}
               action={presentation.error ? <Button variant="text" size="sm" onClick={presentation.retry}>重试</Button> : undefined}>
               {presentation.error ?? '正在准备题面…'}

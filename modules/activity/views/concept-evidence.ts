@@ -44,6 +44,7 @@ export type ConceptEvidenceRow = {
   readonly conceptId: FactId;
   readonly submission: { readonly id: FactId; readonly rev: Revision; readonly type: string };
   readonly questionId: FactId; readonly questionRev: Revision; readonly itemId?: string;
+  readonly promptKey?: string;
   readonly occurredAt: string; readonly recordedTick: Tick;
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
   readonly exposure: 'independent' | 'exposed' | 'unknown';
@@ -339,6 +340,7 @@ export async function readConceptAttemptEvidence(
       unavailable,
     );
     appendEvidence(attempts, item.matched, {
+      ...(item.question.prompt.trim() && { promptKey: stableId(item.question.prompt.normalize('NFC').trim()) }),
       submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: cutoff,
       itemId: issuance.itemId, outcome: feedbackOutcome(attempt, issuance.itemId),
       exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
@@ -407,6 +409,7 @@ export async function readConceptAttemptEvidence(
       const basisRefs = [...sources];
       if (appeal) basisRefs.push({ ...appeal.ref, type: workbookAppealGradeType }, ...appeal.basisRefs);
       appendEvidence(attempts, targets, {
+        ...(question.prompt.trim() && { promptKey: stableId(question.prompt.normalize('NFC').trim()) }),
         ...original, itemId: question.id, outcome, exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs,
         ...(assessments.has(question.id) && { assessment: assessments.get(question.id)! }),
         ...(scoreNorm != null && { scoreNorm }),
