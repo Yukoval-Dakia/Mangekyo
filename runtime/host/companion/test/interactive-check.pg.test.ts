@@ -3,62 +3,25 @@ import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { readCognitionEvents } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { expect, vi } from 'vitest';
-import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
-import { openDurableJobs, blockWorkForSlot, createAgentCheckpointStore, readLearnerClock, requestWork, type Db } from '@mangekyo/kernel/host-api';
-import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { blockWorkForSlot, createAgentCheckpointStore, openDurableJobs, readLearnerClock, requestWork } from '@mangekyo/kernel/host-api';
+import { responseFrame, sseResponse } from '../../../../executors/teaching/test/chat.ts';
+import {
+  confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner,
+} from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { openStudio, getSession, sessionMountPermissions, unavailableReplyMessage } from '../sessions.ts';
-import pg from 'pg';
-import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
-import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
-import { teach } from '../teach.ts';
-import { openStudioTestConfig } from './fixtures/studio-config.ts';
-import { jsonBody, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { mutateFactAccess, localTeachingModel, startTeachingClock, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { getSession, sessionMountPermissions, unavailableReplyMessage } from '../sessions.ts';
+import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
+import { mutateFactAccess, seedStudioFact, startTeachingClock, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
 import { displayArtifactSchema, mountArtifact } from '../../classroom-workbook/presentation-store.ts';
-import { createStudioCritiqueRoutePack } from '../../knowledge/studio-critique-routes.ts';
 import { openCarePause } from '../../core/care-pause.ts';
-
-const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
-const prompt = {
-  promptMkx: '<InputSlot bindSlot="s" inputKind="text" placeholder="二加二等于几？"/>',
-  slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
-  fallback: '二加二等于几？', intent: 'micro_check', check: { evaluator: 'discrete', criteria: answers },
-};
-
-async function readPrompt(origin: string, turn: string) {
-  const abort = new AbortController();
-  const timeout = setTimeout(() => abort.abort(), 3500);
-  try {
-    const res = await fetch(origin + '/api/sessions/' + turn + '/events', { signal: abort.signal });
-    expect(res.status).toBe(200);
-    const reader = res.body!.getReader();
-    let body = '';
-    for (;;) {
-      const packet = await reader.read();
-      if (packet.done) throw new Error(body);
-      body += new TextDecoder().decode(packet.value);
-      const data = body.match(/event: ?interaction_prompt\r?\ndata: ?(.+)\r?\n/);
-      if (!data) continue;
-      expect(body).not.toContain('criteria');
-      const value = JSON.parse(data[1]!).prompt;
-      expect(value).toMatchObject({ skippable: true, fallback: prompt.fallback, slots: prompt.slots });
-      return value.checkId as string;
-    }
-  } finally {
-    clearTimeout(timeout);
-    abort.abort();
-  }
-}
-
-function setInteractionHour(hour: number) {
-  vi.setSystemTime(new Date(2026, 5, 15, hour));
-}
+import {
+  answers, checks, controls, demo, genuiRows, invalidMarkup, openInteraction, prompt, readPrompt,
+  setInteractionHour, slider, snapshot, task, vectors,
+} from './interactive-harness.ts';
 
 studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识点均不可挂起，诊断不泄露具体状态', async db => {
   startTeachingClock();
@@ -78,79 +41,13 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
         round: 0, step: 1, callId: key, priorRead: Promise.resolve(), archive: createToolResultArchive(),
       });
       if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
-      expect(JSON.parse(result.content)).toMatchObject({
-        code: 'invalid_args', field: 'conceptIds', retryable: false,
-      });
-      expect(result.content).not.toContain(id(key));
-      expect(result.content).not.toContain('私有样本');
+      expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'conceptIds', retryable: false });
+      expect(result.content).not.toContain(id(key));       expect(result.content).not.toContain('私有样本');
       messages.add(result.content);
     }
     expect(messages.size).toBe(1);
-  } finally {
-    vi.useRealTimers();
-  }
+  } finally { vi.useRealTimers(); }
 });
-
-async function openInteraction(db: Db, ask: (
-  round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
-) => Record<string, unknown> | string | Response | undefined, workspace = false, enableJit = false) {
-  startTeachingClock();
-  const config = openStudioTestConfig('man-299-');
-  const { route, configure } = localTeachingModel('m-context', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
-  configure(config, '追问', workspace && 'r1', 'provider');
-  const { baseUrl, model } = route;
-  const [activity] = await loadStudioTestModules('activity');
-  await prepareSessionEvents(db);
-  const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
-  const studio = await openStudio(db, activity, { enableJit });
-  const { origin, close } = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] }, { sessions: studio });
-  const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
-  const actualFetch = globalThis.fetch;
-  const results = new Map<string, string>();
-  const canAsk: boolean[] = [];
-  let round = 0;
-  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-    if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
-    const req = JSON.parse(String(init?.body));
-    for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
-    canAsk.push(req.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'ask_learner') ?? false);
-    const reply = ask(round, results, req.messages);
-    const id = 'ask-' + round++;
-    if (reply instanceof Response) return reply;
-    const delta = typeof reply === 'object'
-      ? { tool_calls: [{ index: 0, ...toolCall(id, 'view' in reply ? 'mount_artifact' : 'ask_learner', reply) }] }
-      : { content: reply ?? '我们继续学习。' };
-    return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
-  });
-  async function runWorker(lane: WorkDeliveryLane = workspace ? { deriver: learningToolsMethod } : 'pending') {
-    await relayPending(db, async (_, intent) => {
-      const ref = await acknowledgeStartedWork(db, intent, lane);
-      if (ref) await teach(db, ref);
-    }, lane);
-  }
-  const start = async (requestId: string, question = '请考考我的加法', materialId?: string) => {
-    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question,
-      ...(materialId && { attachment: { id: materialId, mode: 'ask' } }), ...(workspace && { route }) });
-    expect(started.status, JSON.stringify(started.body)).toBe(202);
-    await runWorker();
-    return started.body.id;
-  };
-  const respond = (id: string, input: object) => api('POST', '/api/interactions/' + id + '/respond', input);
-  async function session(id: string) {
-    const { status, body } = await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)('GET', '/api/sessions/' + id);
-    expect(status).toBe(200);
-    return body;
-  }
-  const receipts = async (id: string) => (await session(id)).interactionReceipts;
-  async function dispose() {
-    vi.useRealTimers();
-    mock.mockRestore();
-    await stop();
-    await close();
-    config.close();
-  }
-  return { activity, api, origin, results, canAsk, runWorker, start, respond, route, config, session, receipts, [Symbol.asyncDispose]: dispose };
-}
 
 for (const scope of ['complete', 'partial', 'unsupported', 'unsupported-cited', 'edit']) {
   studioPgTest(`MAN-457 笔记同版首轮取证、引用与撤权（${scope}）`, async db => {
@@ -160,17 +57,14 @@ for (const scope of ['complete', 'partial', 'unsupported', 'unsupported-cited', 
     const reply = (scope === 'unsupported-cited' ? tail : quote) + '[[cite:' + id + ']]';
     const requests: string[] = [];
     await using interaction = await openInteraction(db, (_, __, messages) => {
-      const input = JSON.stringify(messages);
-      requests.push(input);
-      if (scope === 'unsupported') return tail;
+      const input = JSON.stringify(messages);       requests.push(input);       if (scope === 'unsupported') return tail;
       return input.includes(quote) ? reply : undefined;
     }, true, true);
     const { activity, api, route, runWorker, session } = interaction;
     const { send } = studioTestCommands(db, [activity], 'man457', 'storage', { hooks: createStudioCommandHooks() });
     await send('activity.organizerCreateNote', 'create', { id, title, markdown, materialId: null });
     const ask = (rev: number) => api('POST', '/api/sessions', {
-      requestId: 'ask-457-' + rev, caseId: 'companion', route, question: '请引用正文中的复测编号。',
-      currentObject: { kind: 'page', id, rev },
+      requestId: 'ask-457-' + rev, caseId: 'companion', route, question: '请引用正文中的复测编号。', currentObject: { kind: 'page', id, rev },
     });
     expect((await ask(1)).status).toBe(403);
     await send('activity.setWorkspaceTeaching', 'grant', { id, expectedRev: 1, enabled: true });
@@ -178,10 +72,8 @@ for (const scope of ['complete', 'partial', 'unsupported', 'unsupported-cited', 
     expect(start.status).toBe(202);
     await runWorker();
     const turn = (await session(start.body.id)).turns[0]!;
-    expect(turn).toMatchObject({
-      reads: [{ id, rev: 2, truncated: partial }],
-      workspaceBasis: [{ id, rev: 2, mode: 'pinned', type: 'activity.organizerNote' }],
-    });
+    expect(turn).toMatchObject({ reads: [{ id, rev: 2, truncated: partial }],
+      workspaceBasis: [{ id, rev: 2, mode: 'pinned', type: 'activity.organizerNote' }] });
     expect(requests).toHaveLength(1);
     expect(turn.reads[0]!.text).toContain(quote);
     expect(requests[0]).toContain(turn.reads[0]!.text);
@@ -204,14 +96,12 @@ studioPgTest('MAN-400 演练建议只读，夜间与照护暂停不启动会话�
     const path = '/api/learner/autonomy-readiness?timeZone=' + zone + '&hour=12&override=full_support';
     expect(await api('GET', path)).toMatchObject({ status: 200, body: {
       decision: { safetyFallbackReason: overriddenByLearner ? 'learner_override' : blockedReason, overriddenByLearner },
-      soloFlight: { state: blockedReason ? 'blocked' : 'candidate', blockedReason, active: false, assistantMuted: false, startedAt: null },
-    } });
+      soloFlight: { state: blockedReason ? 'blocked' : 'candidate', blockedReason,
+        active: false, assistantMuted: false, startedAt: null } } });
     expect(await clock()).toEqual(before);
   };
   vi.setSystemTime(new Date('2026-06-15T13:15:00Z'));
-  await check('UTC', null);
-  await check('UTC', null);
-  await check('Asia/Tokyo', 'tired_night');
+  await check('UTC', null), await check('UTC', null), await check('Asia/Tokyo', 'tired_night');
   expect(canAsk).toHaveLength(0);
   const ask = async (index: number) => {
     const id = await start('direct-help-' + index, '请帮我看看下一步怎么做');
@@ -304,14 +194,12 @@ studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying
   const paperId = stableId('man372-paper'), attemptId = stableId('man372-attempt');
   const question = { id: 'q1', kind: 'numeric', prompt: '试卷计算题', answer: 4, tolerance: 0, unit: null, explanation: null };
   await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
-    title: '独立小测', materialId: null, savedAt: new Date().toISOString(), questions: [question],
-  } });
+    title: '独立小测', materialId: null, savedAt: new Date().toISOString(), questions: [question] } });
   const grant = (id: string, key: string, enabled: boolean, expectedRev = 1) =>
     send('activity.setWorkspaceTeaching', key, { id, expectedRev, enabled });
   await grant(paperId, 'paper-use', true);
   await send('activity.submitWorkbookAttempt', 'attempt', { id: attemptId, data: {
-    paperId, requestId: 'original-372', submittedAt: new Date().toISOString(), answers: { q1: '17' },
-  } });
+    paperId, requestId: 'original-372', submittedAt: new Date().toISOString(), answers: { q1: '17' } } });
   await grant(attemptId, 'attempt-use', true);
   const next = await api('POST', path + '/answers', { parentId: id, requestId: 'second-372', answer: '看看这份原答',
     route, currentObject: { kind: 'attempt', id: attemptId, rev: 2 } });
@@ -345,8 +233,7 @@ studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying
     const frame = await stream.text();
     expect(frame).toContain('event: complete');
     expect(JSON.parse(frame.match(/data: (.+)/)![1]!)).toEqual({
-      session: { id, caseId: 'companion', currentTurnId: turn, status: 'ready' }, message: unavailableReplyMessage,
-    });
+      session: { id, caseId: 'companion', currentTurnId: turn, status: 'ready' }, message: unavailableReplyMessage });
     expect(JSON.stringify(history) + frame).not.toMatch(/仅限原卷的讲解|试卷计算题|独立小测/);
     expect(await work()).toEqual(finished);
     expect(canAsk.length).toBe(calls);
@@ -428,9 +315,7 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     .toEqual([{ tier: 'independent_witnessed' }]);
   const other = await start('next-probe');
   const pending = await readPrompt(origin, other);
-  const next = await api('POST', '/api/sessions/' + other + '/answers', {
-    answer: '换个话题', requestId: 'new-topic', parentId: other,
-  });
+  const next = await api('POST', '/api/sessions/' + other + '/answers', { answer: '换个话题', requestId: 'new-topic', parentId: other });
   expect(next.status).toBe(202);
   expect(next.body.currentTurnId).not.toBe(other);
   expect(await createAgentCheckpointStore(db, studioLearner, other).status(other)).toBe('abandoned');
@@ -446,25 +331,9 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   expect((await getSession(db, cold)).interactionReceipts).toBeUndefined();
 }, { timeout: 20000 });
 
-const slider = (stroke: string) => ({
-  promptMkx: `<Stack>二加二等于几？<Stage><Line x1="0" y1="0" x2="90" y2="10" stroke="${stroke}"/></Stage>
-    <Slider label="和" bindSlot="s" bind="x" min="0" max="90"/></Stack>`,
-  intent: 'micro_check', fallback: '求二加二的和。', slots: [{ slotId: 's', fields: [{ kind: 'numeric' }] }],
-});
-const invalidMarkup = { ok: false, code: 'invalid_args', field: 'promptMkx' };
-const checks = (db: Db) => db.query("SELECT id FROM facts WHERE type='activity.interactiveCheck'");
-
-const demo = {
-  version: 1, id: 'demo', revision: 'r1', title: '朝代', fallback: '唐在宋之前。',
-  sections: [{ id: 'main', layout: 'stack', title: '顺序', nodes: [{ kind: 'text', id: 'body', text: '唐 → 宋' }] }],
-};
 studioPgTest('MAN-566 挂起前后不同字段的挂载失败共用两次额度', async db => {
-  await using interaction = await openInteraction(db, round => [
-    { view: { ...demo, version: 3 } },
-    prompt,
-    { view: { ...demo, title: 42 } },
-    { view: demo },
-  ][round], true);
+  await using interaction = await openInteraction(db, round =>
+    [{ view: { ...demo, version: 3 } }, prompt, { view: { ...demo, title: 42 } }, { view: demo }][round], true);
   const { start, respond, runWorker, results } = interaction;
   const turn = await start('resume-mount-566');
   const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
@@ -506,9 +375,8 @@ studioPgTest('MAN-381 停问作品保留图片，禁止音频转为跟读录音�
   const turn = await start('audio-381');
   expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false });
   expect(JSON.parse(results.get('ask-1')!).data).toMatchObject({ state: 'done', actions: [] });
-  expect(await getSession(db, turn)).toMatchObject({ turns: [{ artifacts: [{
-    view: { sections: [{ nodes: [{ kind: 'text' }] }] },
-  }] }] });
+  expect(await getSession(db, turn)).toMatchObject({
+    turns: [{ artifacts: [{ view: { sections: [{ nodes: [{ kind: 'text' }] }] } }] }] });
   const denied = await mountArtifact(db, turn, 3, { view: asset('audio') },
     async () => { throw Error('unexpected write'); }, undefined, true);
   expect(denied).toMatchObject({ ok: false, code: 'invalid_args', field: 'view' });
@@ -542,9 +410,8 @@ for (const mode of ['night', 'refusal', 'pause', 'sealed']) {
     const { data } = JSON.parse(results.get('ask-1')!);
     expect(data).toMatchObject({ turnId: turn, state: 'done', actions: [] });
     expect(await studioHost(db).snapshot(tx => currentPrompt(tx, turn))).toBeUndefined();
-    expect(await getSession(db, turn)).toMatchObject({
-      status: 'ready', turns: [{ artifacts: [{ mountId: data.mountId, predicting: false, submitted: false }] }],
-    });
+    expect(await getSession(db, turn)).toMatchObject({ status: 'ready',
+      turns: [{ artifacts: [{ mountId: data.mountId, predicting: false, submitted: false }] }] });
   });
 }
 
@@ -616,61 +483,8 @@ for (const prior of [false, true]) {
   });
 }
 
-const structured = (value: object) => ({ kind: 'structured', value });
-const numeric = (value: number | string, unit: string) => ({ kind: 'numeric', value, unit });
-const vectors = { kind: 'vectors', vectors: [{ from: [160, 100], to: [160, 40] }, { from: [160, 100], to: [160, 160] }] };
-const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elapsedSec: 1 };
-const task = '分别完成下列作图、调节和填写任务。';
-const controls = `<Stack><Card>${task}</Card>
-  <Clock name="t" controls/><State name="k" initial={4}/>
-  <ChoiceGroup bindSlot="s" bindPath="/choice" visible={1}>
-    <Choice value="1" visible={1}>1</Choice>
-    <Choice value="b"><Formula expr="\\left(\\sym{base}{x^2}\\right)" syms={{ base: "x" }} visible={1}/></Choice>
-    <Choice value="c">未选择的干扰项</Choice>
-  </ChoiceGroup>
-  <OrderList bindSlot="s" bindPath="/order"><OrderItem value="写式">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
-  <MatchBoard bindSlot="s" bindPath="/pairs">
-    <MatchItem id="a" side="left">力</MatchItem><MatchItem id="b" side="right">牛</MatchItem>
-  </MatchBoard>
-  <MatchBoard bindSlot="s" bindPath="/groups" mode="group">
-    <MatchItem id="a" side="left">速度</MatchItem><MatchItem id="b" side="bucket">矢量</MatchItem>
-  </MatchBoard>
-  <Stage viewBox="0 0 320 200">
-    <Point x={t} y={40}/><DrawLayer bindSlot="s" bindPath="/draw" tools="vector"/>
-    <Axes domainX={[-10,10]} domainY={[-10,10]}>
-      <Group><Drag bindSlot="s" bindPath="/drag" bind="u,v"/></Group>
-    </Axes>
-    <Drag bindSlot="s" bindPath="/canvas" bind="p,q"/>
-  </Stage>
-  <Slider bindSlot="s" bindPath="/slider" bind="k" unit="s"/>
-  <Toggle bindSlot="s" bindPath="/toggle" bind="grid" label=" " title="否"/>
-  <Toggle bindSlot="s" bindPath="/toggle" bind="other" label="隐藏的开关" visible={0}/>
-  <Toggle bindSlot="s" bindPath="/off" bind="trace"/>
-  <Toggle bindSlot="s" bindPath="/textOff" bind="labels"/>
-  <Sim bindSlot="s" bindPath="/sim" bind={["k"]} captureKeys={["x"]}>function onDraw(){}</Sim>
-  <InputSlot bindSlot="s" bindPath="/n" inputKind="numeric" unit="m"/>
-  <InputSlot bindSlot="s" bindPath="/e" inputKind="expr"/>
-  <InputSlot bindSlot="s" bindPath="/c" inputKind="code"/>
-  <ChoiceGroup bindSlot="s" bindPath="/plain"><Choice value="b">乙</Choice><Choice value="a">甲</Choice></ChoiceGroup>
-  <ChoiceGroup bindSlot="s" bindPath="/dynamic"><Choice value="d"><Formula expr="v={{k}}"/></Choice></ChoiceGroup>
-  <ChoiceGroup bindSlot="s" bindPath="/note"><Choice value="n" label="隐藏的标题">:note[提示]</Choice></ChoiceGroup>
-</Stack>`;
-
 studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径还原的语义，未设 check 时不代判', async db => {
-  const data = {
-    choice: structured({ kind: 'selection', ids: ['b', '1'] }), order: structured({ kind: 'order', ids: ['b', '写式'] }),
-    pairs: structured({ kind: 'pairs', pairs: [['a', 'b']] }), groups: structured({ kind: 'groups', groups: { b: ['a'] } }),
-    draw: structured(vectors), drag: structured({ kind: 'point', x: -4, y: 8 }), canvas: structured({ kind: 'point', x: 40, y: 80 }),
-    slider: numeric(4, 's'), toggle: structured({ kind: 'selection', ids: ['grid'] }),
-    off: structured({ kind: 'selection', ids: [] }), textOff: { kind: 'text', value: 'false' },
-    sim: structured(snapshot), n: numeric('2.00', 'm'),
-    e: { kind: 'text', value: 'x+1' }, c: { kind: 'text', value: 'print(3)' },
-    plain: structured({ kind: 'selection', ids: ['b'] }),
-    dynamic: structured({ kind: 'selection', ids: ['d'] }),
-    note: structured({ kind: 'selection', ids: ['n'] }),
-  };
-  const rows = Object.entries(data).map(([key, value]) => ({ slotId: 's', path: '/' + key, value }));
-  const fields = rows.map(({ path, value }) => ({ path, kind: value.kind }));
+  const { rows, fields } = genuiRows();
   const continuation = '接下来核对你的作图。';
   await using interaction = await openInteraction(db, round =>
     round === 0 ? { promptMkx: controls, slots: [{ slotId: 's', fields }], intent: 'micro_check' } : continuation);
@@ -702,10 +516,8 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     checkId, turnId: turn, sessionId: turn, conceptIds: [], intent: 'micro_check', promptSummary: '旧题',
     response: { answers: rows.slice(0, 2) }, outcome: 'unknown', occurredAt: new Date().toISOString(),
   });
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, stableId('man376', 'hold'), 'companion.memoryHold',
-      { target: mounted!.checkId, held: true }, ['storage']);
-  }));
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, stableId('man376', 'hold'), 'companion.memoryHold', { target: mounted!.checkId, held: true }, ['storage'])));
   expect(await interaction.receipts(turn)).toEqual([{ turnId: turn, checkId, state: 'submitted', promptSummary: '旧题',
     answers: ['已选 2 项', '已排序 2 项'] }]);
   expect(receipt.readableAnswers).toMatchObject([
@@ -718,10 +530,9 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     { control: 'Drag', coordinateSystem: 'canvas-local', bind: 'p,q', value: { x: 40, y: 80 } },
     { bind: 'k', value: 4, unit: 's' }, { toggles: [{ bind: 'grid', checked: true }, { bind: 'other', checked: false }] },
     { control: 'Toggle', bind: 'trace', checked: false }, { control: 'Toggle', bind: 'labels', checked: false },
-    { bind: ['k'], snapshot },
-    { inputKind: 'numeric', value: '2.00', unit: 'm' }, { inputKind: 'expr', value: 'x+1' }, { inputKind: 'code', value: 'print(3)' },
-    { selected: [{ id: 'b', text: '乙' }] },
-    { selected: [{ id: 'd', text: 'v={{k}}' }] },
+    { bind: ['k'], snapshot }, { inputKind: 'numeric', value: '2.00', unit: 'm' },
+    { inputKind: 'expr', value: 'x+1' }, { inputKind: 'code', value: 'print(3)' },
+    { selected: [{ id: 'b', text: '乙' }] }, { selected: [{ id: 'd', text: 'v={{k}}' }] },
     { selected: [{ id: 'n', text: ':note[提示]' }] },
   ]);
 });
@@ -737,13 +548,11 @@ studioPgTest('MAN-672 以教材章节开课，随堂题继承章节概念并送�
   const id = stableId('chapter-page'), hooks = createStudioCommandHooks();
   await send('content.createTextbookPage', 'page', {
     id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
-    page: { title: '面积', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '长乘宽' } }] },
-  });
+    page: { title: '面积', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '长乘宽' } }] } });
   const concept = await openTextbook(db, content, hooks).linkConcept({ id, requestId: 'chapter-link', title: '面积' });
   const rooms = openClassrooms(db, interaction.activity, hooks);
   const room = await rooms.start({
-    requestId: 'chapter-start', topic: '面积', currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
-  });
+    requestId: 'chapter-start', topic: '面积', currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route });
   expect(room.conceptIds).toEqual([concept.id]);
   expect(room.handout?.blocks[1]).toMatchObject({ snapshot: { conceptIds: [concept.id] } });
   const { checkId } = await rooms.submitBlock(room.id, 'q', { requestId: 'chapter-answer', answer: '6' });
@@ -757,13 +566,11 @@ studioPgTest('MAN-672 未聚焦的课堂追问采用刚呈现的讲解概念', a
   const { send } = studioTestCommands(db, [interaction.activity], 'present-lesson', 'teaching');
   const a = stableId('concept-a'), b = stableId('concept-b');
   for (const id of [a, b]) await send('activity.saveWorkspaceEntry', id, {
-    id, entry: { kind: 'concept', title: id, body: id, tags: [], links: [] }, basis: [],
-  });
+    id, entry: { kind: 'concept', title: id, body: id, tags: [], links: [] }, basis: [] });
   const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
   const room = await rooms.start({ requestId: 'present-start', topic: 't', blocks: [
     { id: 'e1', kind: 'explanation', title: 'a', markdown: 'a', conceptId: a },
-    { id: 'e2', kind: 'explanation', title: 'b', markdown: 'b', conceptId: b },
-  ] });
+    { id: 'e2', kind: 'explanation', title: 'b', markdown: 'b', conceptId: b }] });
   const shown = await rooms.presentBlock(room.id, 'e2', { requestId: 'present-next' });
   const chat = await rooms.chat(room.id, { requestId: 'present-chat', message: '再试一次' });
   const { tool } = learnerInteraction(db, room.sessionId, chat.turnId, false, false, true);
@@ -788,12 +595,10 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   }, true);
   const { send } = studioTestCommands(db, [interaction.activity], 'man424', 'teaching');
   await send('activity.saveWorkspaceEntry', 'concept', {
-    id: stableId('man424-concept'), entry: { kind: 'concept', title: '加速度', body, tags: [], links: [] }, basis: [],
-  });
+    id: stableId('man424-concept'), entry: { kind: 'concept', title: '加速度', body, tags: [], links: [] }, basis: [] });
   const id = stableId('man424-page');
   await send('activity.saveWorkspaceEntry', 'page', {
-    id, entry: { kind: 'page', title: '记录', body, tags: [], links: [] }, basis: [],
-  });
+    id, entry: { kind: 'page', title: '记录', body, tags: [], links: [] }, basis: [] });
   const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
   const prep = { conceptId: stableId('man424-concept'), requestId: 'queued-424', topic: '第二段', minutes: 10, currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
     studyMethodTemplateId: 'worked_faded_independent', studyMethodTemplateVersion: 1 };
@@ -814,9 +619,7 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content, teachBack: '请口述速度变化量如何计算。', conceptId: prep.conceptId });
   for (const lesson of [direct, room])
     expect(lesson.handout?.blocks[1]).toMatchObject({ snapshot: { conceptIds: [prep.conceptId] } });
-  const chat = await rooms.chat(room.id, {
-    requestId: 'man672-question', message: '再试一次', blockId: room.handout!.blocks[1]!.id,
-  });
+  const chat = await rooms.chat(room.id, { requestId: 'man672-question', message: '再试一次', blockId: room.handout!.blocks[1]!.id });
   const { tool } = learnerInteraction(db, room.sessionId, chat.turnId, false, false, true);
   const suspension = await tool.execute(prompt, {
     round: 0, step: 1, callId: 'in-lesson', priorRead: Promise.resolve(), archive: createToolResultArchive(),
@@ -825,8 +628,8 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   expect(room.studyMethodPlan?.steps).toEqual(direct.studyMethodPlan!.steps);
   expect(seen.map(request => request.conceptId)).toEqual([undefined, prep.conceptId]);
   for (const request of seen) expect(request).toMatchObject({
-    currentLearningObject: { content: room.material!.content }, studySteps: direct.studyMethodPlan!.steps.map(s => s.title),
-  });
+    currentLearningObject: { content: room.material!.content },
+    studySteps: direct.studyMethodPlan!.steps.map(s => s.title) });
   await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
   await expect(rooms.get(room.id)).rejects.toMatchObject({ status: 404 });
   jobs.stop();
@@ -842,11 +645,9 @@ studioPgTest('MAN-474 教学课堂手写卷冻结已学块，教材换版后拒�
   const id = stableId('man474-page'), hooks = createStudioCommandHooks();
   await send('content.createTextbookPage', 'page', {
     id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
-    page: { title: '面积', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '长乘宽' } }] },
-  });
+    page: { title: '面积', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '长乘宽' } }] } });
   const room = await openClassrooms(db, interaction.activity, hooks).prep({
-    requestId: 'man474-prep', topic: '面积', currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
-  });
+    requestId: 'man474-prep', topic: '面积', currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route });
   if (room.mode !== 'ready') throw new Error();
   const capturePapers = openCapturePapers(db, capture, interaction.activity, hooks);
   const { origin, close } = await startStudioHttp(db, { capturePapers });
@@ -860,8 +661,7 @@ studioPgTest('MAN-474 教学课堂手写卷冻结已学块，教材换版后拒�
     expect(printed.questionAnchors.map(q => q.itemId)).toEqual(['shown']);
     expect(await (await download({ issuanceId })).bytes()).toEqual(await pdf.bytes());
     await send('content.reviseTextbookPage', 'edit', {
-      id, expectedRev: 1, clientEditSeq: 1, edits: [{ kind: 'rewrite', blockId: 'b', body: { kind: 'text', text: '新版' } }],
-    });
+      id, expectedRev: 1, clientEditSeq: 1, edits: [{ kind: 'rewrite', blockId: 'b', body: { kind: 'text', text: '新版' } }] });
     for (const source of [direct, { issuanceId }]) expect((await download(source)).status).toBe(404);
   } finally { await close(); }
 });
@@ -898,7 +698,6 @@ studioPgTest('MAN-566 无单位判据支持正确、错误和跳过，并发重�
   expect((await checks(db)).rows).toHaveLength(3);
 });
 
-
 studioPgTest('MAN-568 跨预览边界引文展开建课且重开不插入伪省略符', async db => {
   const id = stableId('man568-boundary-page'), title = '边界材料';
   const prefix = '甲'.repeat(590), quote = '乙'.repeat(20), text = prefix + quote + '丙'.repeat(3001 - 610);
@@ -914,13 +713,10 @@ studioPgTest('MAN-568 跨预览边界引文展开建课且重开不插入伪省�
   }, true);
   const { send } = studioTestCommands(db, [interaction.activity], 'man568-boundary', 'teaching');
   await send('activity.saveWorkspaceEntry', 'page', {
-    id, entry: { kind: 'page', title, body: text, tags: [], links: [] }, basis: [],
-  });
+    id, entry: { kind: 'page', title, body: text, tags: [], links: [] }, basis: [] });
   const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
-  const start = () => rooms.start({
-    requestId: 'boundary-568', topic: title, minutes: 10, route: interaction.route,
-    currentObject: { id, kind: 'page', rev: 1 },
-  });
+  const start = () => rooms.start({ requestId: 'boundary-568', topic: title, minutes: 10, route: interaction.route,
+    currentObject: { id, kind: 'page', rev: 1 } });
   const room = await start();
   expect(room.material?.quote).toEqual({ start: 590, end: 610 });
   expect(room.material?.content.slice(590, 610)).toBe(quote);
