@@ -395,11 +395,13 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 盲审 | `executors/teaching/skills/faculty-blind-rehearsal-skill.ts` | presentation_clarity 视觉表达门控 | 禁止盲审异常直接丢弃可读草稿 |
 | 创作 | `runtime/host/knowledge/{authoring,curiosity}.ts`、`modules/companion/views/maintenance-history.ts` | 题目与教材草稿装配成有序命令，维护历史投影 | |
 | **9. 学科判分、纸面闭环与考前节律** | `runtime/host/core/intake-vision.ts` | 交入、拍回、PDF 共用耐久视觉管道 | 禁止绕过锚定快照或授权基线解析回传 PDF |
-| 视觉提取 | `executors/document-extraction/paper-process-vision.ts` | 整页定位和单题细读 | 发送结果不明不得重发 |
+| 视觉提取 | `executors/document-extraction/paper-{process-vision,extraction}.ts` | 整页定位与单题细读，按双向梯度充分的图块判清晰度 | 发送结果不明不得重发 |
+| 红笔识别 | `executors/document-extraction/paper-{ink,pixels}.ts` | 拍照与 PDF 共用局部纸色校正和笔迹核心连通判断 | 无可信纸色参考时不得确认扣分 |
 | 板书与课堂笔记 | `modules/capture/views/vision-paper-ocr.ts`、`runtime/host/core/capture-receipt.ts`、`runtime/host/knowledge/{board-basis,board-notes,source-read}.ts`、`runtime/host/companion/workspace-agent.ts` | 教学授权下黄灯提议。按交入版本核对原提议、板书与原件配对、方向及全部来源。列表、审批、反链和采纳后的局部裁图共用知识关系暂缓判定，回执重放时复核 | 暂缓不删除已采纳边，不改变本人原件权限。禁止判分、自动改写教材 |
 | 防雷卡拍回 | `surfaces/web/src/ui/{UnifiedCaptureSheet,CaptureInputs}.tsx`、`surfaces/web/src/{issued-paper-marker,today-v2/pocket-photo}.ts`、`executors/document-extraction/pdf-return-extractor-export.ts`、`modules/plan/views/offline-deliverables.ts`、`runtime/host/knowledge/organizer-offline.ts` | 复用交入选图和纸卷定位码读写。PK3 逐行绑定本人、学习日、整卡内容、来源授权与删除代次。照片仅在本机读格，冲突或模糊须手选。确认后同事务复核版次和所选条目，以个人笔记命令幂等保存 | 禁止发送或留存照片、按编号跨版套用、写入作答或掌握依据 |
 | PDF 回传 | `runtime/host/classroom-workbook/{capture-papers,pdf-roundtrip,classroom,classroom-start}.ts`、`modules/capture/views/{paper,pdf-diagnostic-target}.ts` | 锚定 PDF 往返与诊断作业查询。发卷、复读、诊断和笔迹避坑锚按本人事实类型读取来源，课堂沿用教学用途，打印时复核随课材料当前版本、授权见证与已学块。个人发行记录与冻结原版沿用存储用途 | 禁止在请求内等待模型或在来源失效、未确认时交付原版 |
-| 回传解析 | `executors/document-extraction/pdf-return-extractor*.ts` | 同页跨日黑红双层墨水四层回看（`clean/ink/red/overlay`） | |
+| 回传解析 | `executors/document-extraction/pdf-return-*.ts` | 同页跨日四层回看（`clean/ink/red/overlay`） | 跨题贴边不确认 |
+| 模板差分 | `modules/capture/views/template-subtraction.ts` | 对照原卷分离学生笔迹和批改 | 红笔掩码须复核模板色差和回传纸色 |
 | 纸面闭环 | `modules/capture/views/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts` | 笔迹热区、校外纸卷盲投 | |
 | 复盘投影 | `modules/capture/views/{paper,paper-answers,paper-process-assessment-view}.ts` | 原件与复盘投影 | |
 | 纸卷判分 | `modules/capture/views/paper-process-assessment.ts` | 以 `strokeTrace` 的停顿与擦除热区诊断过程 | |
