@@ -698,7 +698,7 @@ export class ToolRegistry {
   }
 }
 
-type RecoveryPhase = 'offered' | 'recovering' | 'retry' | 'finished';
+type RecoveryPhase = 'offered' | 'recovering' | 'retry' | 'repaired' | 'finished';
 type ToolPolicyState = Readonly<Record<string, number | boolean>>;
 export type ToolRecoveryPolicy = {
   snapshot(): ToolPolicyState;
@@ -747,11 +747,12 @@ export function createRecoveryGuard(
       const offeredKey = !offered.has(id) && offered.has(anyTarget) ? anyTarget : id;
       const chain = keys ? undefined : offered.get(offeredKey), current = state.get(id);
       const recovery = Boolean(chain && state.get(chain) === 'offered');
-      const retry = keys ? keys.some(k => state.get(k) === 'retry') : !recovery && current === 'retry';
-      const exhausted = keys && (state.has(anyTarget + '*') ||
-        keys.some(k => state.get(k) === 'finished' || inFlight.has(k)));
-      if (inFlight.has(id) || current === 'finished' || exhausted ||
-          (!recovery && chain && state.has(chain)) || (!recovery && !retry && current)) {
+      const retry = !keys && !recovery && current === 'retry';
+      const exhausted = keys
+        ? state.has(anyTarget + '*') || keys.some(k => state.get(k) === 'finished' || inFlight.has(k))
+        : inFlight.has(id) || current === 'finished' ||
+          (!recovery && chain && state.has(chain)) || (!recovery && !retry && current);
+      if (exhausted) {
         if (spec?.guidedErrors) return {
           ...guidedFailure(name, 'limit_exceeded', 'arguments'), summary: 'Recovery exhausted',
         };
@@ -761,7 +762,7 @@ export function createRecoveryGuard(
         };
       }
       if (recovery && chain) state.set(chain, 'recovering');
-      if (retry && !keys) state.set(id, 'finished');
+      if (retry) state.set(id, 'finished');
       const locked = keys ?? (recovery || retry || fields.has(id) ? [id] : []);
       for (const key of locked) inFlight.add(key);
       let result: T;
@@ -778,14 +779,22 @@ export function createRecoveryGuard(
         ['access_revoked', 'unavailable', 'unconfirmed', 'external_source_unconfirmed',
           'execution_failed', 'partial_success', 'tool_error'].includes(String(payload?.code));
       if (keys) {
-        for (const key of keys) if (state.get(key) === 'retry') state.set(key, 'finished');
-        if (payload?.ok !== false) return result;
-        if (noRetry || payload.code === 'limit_exceeded' || payload.code === 'budget_or_limit')
-          state.set(anyTarget + '*', 'finished');
-        else if (!retry) {
-          for (const key of keys) state.set(key, 'retry');
+        // A successful repair permits further calculations, but never another repair.
+        if (payload?.ok !== false) {
+          for (const key of keys) if (state.get(key) === 'retry') state.set(key, 'repaired');
           return result;
         }
+        let canRetry = !noRetry && payload.code !== 'limit_exceeded' && payload.code !== 'budget_or_limit';
+        if (!canRetry) state.set(anyTarget + '*', 'finished');
+        // Charge every source even when another one exhausts this call's allowance.
+        for (const key of keys) {
+          const phase = state.get(key);
+          if (phase === 'retry' || phase === 'repaired') {
+            state.set(key, 'finished');
+            canRetry = false;
+          } else state.set(key, 'retry');
+        }
+        if (canRetry) return result;
         const { next: _next, ...error } = payload;
         return { ...result, isError: true, content: JSON.stringify({ ...error, recovery_exhausted: true }) };
       }

@@ -867,6 +867,25 @@ const handlesFor = async (
   return { ok: true, handles };
 };
 
+function openedSourceIds(data: unknown): string[] {
+  if (!isRecord(data) || !Array.isArray(data.items)) return [];
+  const ids = new Set<string>();
+  for (const item of data.items) {
+    if (!isRecord(item) || item.ok === false) continue;
+    const fact = isRecord(item.sourceRef) ? item.sourceRef.fact : undefined;
+    const id = isRecord(fact) && typeof fact.id === 'string' ? fact.id : item.id;
+    if (typeof id === 'string') ids.add(id);
+    // A trajectory can be rooted at a concept or a different attempt.
+    if (!Array.isArray(item.observations)) continue;
+    for (const observation of item.observations) {
+      if (!isRecord(observation)) continue;
+      if (typeof observation.id === 'string') ids.add(observation.id);
+      if (typeof observation.correctionOf === 'string') ids.add(observation.correctionOf);
+    }
+  }
+  return [...ids];
+}
+
 // Reopening, combining or deriving handles cannot refresh an input fact's allowance.
 function sandboxSourceIds({ inputs }: ToolArgs, archive?: ToolResultArchive) {
   if (!Array.isArray(inputs) || inputs.length > 8) return [];
@@ -1021,13 +1040,7 @@ export function buildLearningToolSpecs(
           return failOut(val, `学习工具 · ${name}`);
         }
         const radar = name === 'read_context' && args.intent === 'radar' && isRecord(val.data) && 'in_flight_todos' in val.data;
-        const items = name === 'open_learning' && isRecord(val.data) ? val.data.items : undefined;
-        const sources = Array.isArray(items) ? items.flatMap(item => {
-          if (!isRecord(item) || item.ok === false) return [];
-          const fact = isRecord(item.sourceRef) ? item.sourceRef.fact : undefined;
-          if (isRecord(fact) && typeof fact.id === 'string') return [fact.id];
-          return typeof item.id === 'string' ? [item.id] : [];
-        }) : [];
+        const sources = name === 'open_learning' ? openedSourceIds(val.data) : [];
         const pub = publishLearningWithArchive(ctx.archive, name, ctx.step, output, [], radar, sources);
         emitMeta(ctx.callId, pub);
         return teachingToolResult(pub.content, { ...pub, summary: `学习工具 · ${name}`, ...(image ? { image: image as ToolImage } : {}) });

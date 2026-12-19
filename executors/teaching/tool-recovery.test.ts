@@ -29,16 +29,67 @@ const learningSpecs = (open: (args: Record<string, unknown>) => unknown) => buil
   execute: async (_, args) => ({ ok: true, data: { items: [open(args)] } }),
 }, model);
 
-async function exhaustSandbox(archive: ToolResultArchive, source: string) {
+function failingSandbox(archive: ToolResultArchive) {
   const registry = new ToolRegistry({ specs: [sandboxSpec()] });
   const guard = createRecoveryGuard(registry, undefined, undefined, archive);
   const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code: 'invalid_args' }) }));
-  const run = (input: string) => guard.run('run_sandbox', { inputs: [input] }, execute);
+  const run = (...inputs: string[]) => guard.run('run_sandbox', { inputs }, execute);
+  return { run, execute };
+}
+
+async function exhaustSandbox(archive: ToolResultArchive, source: string) {
+  const { run, execute } = failingSandbox(archive);
   await run(source);
   await run(source);
   expect(execute).toHaveBeenCalledTimes(2);
   return { run, execute };
 }
+
+it('charges a fresh input even when another input uses up its retry in the same failure', async () => {
+  const archive = createToolResultArchive();
+  const a = archive.store('res', 1, 'a', undefined, ['factA']);
+  const b = archive.store('res', 2, 'b', undefined, ['factB']);
+  const { run, execute } = failingSandbox(archive);
+  await run(a);
+  expect(JSON.parse((await run(a, b)).content)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
+  expect(JSON.parse((await run(b)).content)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
+  expect(JSON.parse((await run(b)).content)).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
+it('allows calculation chains after repair but never grants a second repair, even after restore', async () => {
+  const archive = createToolResultArchive();
+  const source = archive.store('res', 0, 'raw', undefined, ['factA']);
+  const sandbox = sandboxSpec(model);
+  const registry = new ToolRegistry({ specs: [sandbox] });
+  let guard = createRecoveryGuard(registry, undefined, undefined, archive);
+  const runEffect = vi.fn(async ({ index }: { index: number }) => JSON.stringify(index === 2 || index === 3
+    ? { ok: true, text: String(index), artifacts: [] }
+    : { ok: false, code: 'execution_failed', field: 'code', message: 'invalid expression' }));
+  async function calculate(step: number, input: string) {
+    const args = { inputs: [input], code: 'print(1)' };
+    const result = await guard.run(sandbox.name, args, async () => {
+      const output = await sandbox.execute(args, {
+        step, round: 0, callId: String(step), archive, priorRead: Promise.resolve(), effectLedger: { runEffect },
+      });
+      if (typeof output === 'string' || 'kind' in output) throw new Error('Expected sandbox result');
+      return output;
+    });
+    return JSON.parse(result.content);
+  }
+  expect(await calculate(1, source)).toMatchObject({ code: 'invalid_args', next: expect.anything() });
+  const repaired = await calculate(2, source);
+  expect(repaired.ok).toBe(true);
+  expect(archive.handle(repaired.handle)?.sourceIds).toEqual(['factA']);
+  const chained = await calculate(3, repaired.handle);
+  expect(chained.ok).toBe(true);
+  guard = createRecoveryGuard(registry, guard.snapshot(), undefined, archive);
+  const failed = await calculate(4, chained.handle);
+  expect(failed).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
+  expect(failed).not.toHaveProperty('next');
+  expect(await calculate(5, source)).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
+  expect(runEffect).toHaveBeenCalledTimes(4);
+});
 
 it.each([1, 8200])('charges sandbox results (%i chars) and artifacts to every input fact', async length => {
   const archive = createToolResultArchive();
@@ -60,6 +111,47 @@ it.each([1, 8200])('charges sandbox results (%i chars) and artifacts to every in
   }
   await run(other);
   expect(execute).toHaveBeenCalledTimes(3);
+});
+
+it('shares raw repair limits with attempts and corrections opened through other trajectory roots', async () => {
+  const archive = createToolResultArchive();
+  const conceptId = 'addition';
+  const attempt = {
+    id: 'attemptA', rev: 1, conceptId, at: '2026-01-01T00:00:00Z', paper: 'Arithmetic', ordinal: 1,
+    itemId: 'q1', question: '2 + 3', answer: '4', sourceLabel: '交卷时的反馈', citation: '[[cite:attemptA]]',
+    outcome: 'incorrect', verdictLabel: '判错', independent: true, help: 'independent',
+  };
+  const correction = {
+    ...attempt, id: 'correctionA', correctionOf: attempt.id, at: '2026-01-02T00:00:00Z', answer: '5',
+    sourceLabel: '本人订正记录', citation: '[[cite:correctionA]]', outcome: 'correct', verdictLabel: '判对',
+    independent: false, help: 'solution_seen',
+  };
+  const specs = learningSpecs(({ refs, lens }) => {
+    const root = { ok: true, id: refs, rev: 1, lens };
+    if (lens === 'raw') return { ...root, kind: 'attempt', scope: 'submission_only', answer: attempt.answer };
+    return {
+      ...root, asOf: '2026-01-03T00:00:00Z', topics: [{ id: conceptId, title: 'Addition', limited: true }],
+      observations: refs === conceptId ? [attempt] : refs === 'attemptB' ? [correction] : [attempt, correction],
+    };
+  });
+  const open = specs.find(tool => tool.name === 'open_learning')!;
+  async function read(step: number, args: Record<string, unknown>) {
+    const output = await open.execute(args, {
+      step, round: 0, callId: String(step), archive, priorRead: Promise.resolve(),
+    });
+    if (typeof output === 'string' || 'kind' in output) throw new Error('Expected learning result');
+    return JSON.parse(output.content).handle;
+  }
+  const raw = await read(1, { refs: attempt.id, lens: 'raw', part: { number: 1, field: 'answer' } });
+  const { run, execute } = await exhaustSandbox(archive, raw);
+  for (const refs of [conceptId, 'attemptB', attempt.id]) {
+    const handle = await read(2, { refs, lens: 'trajectory', part: 'mixed' });
+    const ids = new Set([refs, attempt.id]);
+    if (refs !== conceptId) ids.add(correction.id);
+    expect(archive.handle(handle)?.sourceIds?.toSorted()).toEqual([...ids].sort());
+    expect(JSON.parse((await run(handle)).content)).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
+  }
+  expect(execute).toHaveBeenCalledTimes(2);
 });
 
 it.each([{ lens: 'trajectory' }, { scope: 'submission_only' }, { scope: 'directory' }])(
