@@ -1,9 +1,10 @@
 import { expect, expectTypeOf, it } from 'vitest';
+import { publishEvidence } from '../../test/authorized-read.ts';
 import { factWriter } from '../../test/fact-writer.ts';
 import { independentPgConnection, testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import {
-  commandId, createPropagationHooks, derivationId, factId, learnerId, openAuthorizedRead, storeSettledValue,
-  type AuthorizedReadContext, type ReadContext, type Revision, type Tick,
+  commandId, factId, learnerId, openAuthorizedRead,
+  type AuthorizedReadContext, type ManifestInput, type ReadContext, type Revision, type Tick,
 } from '../index.ts';
 import { authorizedReadBrand } from '../declarations/types.ts';
 import { eraseOriginal } from '../lifecycle.ts';
@@ -81,24 +82,35 @@ pg('checks the recipient on derived evidence and refuses a retracted pin', () =>
     const write = factWriter(db, scope);
     await write([create(teaching)], 1);
     const ref = { learner, type: 'note.summary', key: 'a' };
+    const fact: ManifestInput = { kind: 'fact', id, ...first, accessEpoch: '0' as Tick };
     await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
-      await storeSettledValue(tx, tick, {
-        kind: 'publish', previous: null, id: derivationId(newUlid()), deriver: 'test/v1',
-        slotType: ref.type, key: ref.key, scope: {}, value: { kind: 'value', value: 'derived' },
-        manifest: {
-          version: 1, learner, purpose: actor.purpose, gatherTick: tick,
-          inputs: [{ kind: 'fact', id, ...first, accessEpoch: '0' as Tick }],
-        },
-      }, createPropagationHooks([]));
-      await tx.query('UPDATE slot_state SET evidence_eligible=true WHERE learner_id=$1 AND slot_type=$2',
-        [learner, ref.type]);
+      const publish = (type: string, inputs: ManifestInput[]) => publishEvidence(tx, tick, type, inputs);
+      const source = await publish(ref.type, [fact]);
+      await publish('note.copy', [{ kind: 'slot', mode: 'pinned', ...source }]);
+      const empty = await publish('note.empty', []);
+      await publish('note.nested', [{ kind: 'slot', mode: 'pinned', ...empty }]);
+      await publish('note.mixed', [fact, {
+        kind: 'range', slotType: empty.slotType, scope: {}, watermark: tick,
+        members: [{ slotKey: empty.slotKey, derivationId: empty.derivationId }],
+      }]);
+      await publish('note.absent', [{
+        kind: 'range', slotType: 'note.unused', scope: {}, watermark: tick, members: [],
+      }]);
     }));
     await db.snapshot(scope, async tx => {
       const read = await openAuthorizedRead(tx, actor);
-      expect((await read.range(ref.type, {})).members).toHaveLength(1);
       const denied = await openAuthorizedRead(tx, { ...actor, maySend: () => false });
-      await expect(denied.slot(ref, first)).rejects.toMatchObject({ reason: 'recipient' });
-      await expect(denied.range(ref.type, {})).rejects.toMatchObject({ reason: 'recipient' });
+      for (const type of [ref.type, 'note.copy']) {
+        const slot = await read.slot({ ...ref, type }, first);
+        expect(slot.outcome).toEqual({ kind: 'value', value: 'derived' });
+        expect((await read.range(type, {})).members).toEqual([slot]);
+      }
+      for (const [reader, type] of [
+        [denied, ref.type], [denied, 'note.empty'], [read, 'note.nested'], [read, 'note.mixed'], [read, 'note.absent'],
+      ] as const) {
+        await expect(reader.slot({ ...ref, type }, first)).rejects.toMatchObject({ reason: 'recipient' });
+        await expect(reader.range(type, {})).rejects.toMatchObject({ reason: 'recipient' });
+      }
     });
     await write([{ kind: 'retract', id, expectedRev: first.rev }], 2);
     await db.snapshot(scope, async tx => {

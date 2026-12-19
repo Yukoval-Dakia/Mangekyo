@@ -35,7 +35,7 @@ export async function readStillAuthorized(tx: DbQuery, learner: LearnerId, epoch
      ))`,
     [learner, epoch, head?.id ?? null, head?.rev ?? null],
   );
-  return result.rowCount === 1;
+  return result.rows.length === 1;
 }
 export function createSnapshotTx(scope: LearnerScope, query: DbQuery['query'], locked: boolean): ReadTransaction {
   const tx = { learner: scope.learner, query };

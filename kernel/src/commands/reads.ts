@@ -10,7 +10,7 @@ import type {
   ReadPurpose, SlotRef,
 } from '../declarations/types.ts';
 import { parseManifest } from '../derivations/manifest.ts';
-import { manifestFactInputs, revalidateManifest } from '../derivations/revalidate.ts';
+import { collectManifestWitnesses, revalidateManifest } from '../derivations/revalidate.ts';
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
 import { listLiveFactRows, listTombstonedIds, readLearnerRow, type JsonFilterClause } from './fact-queries.ts';
@@ -317,7 +317,7 @@ async function readLearnerWatermark(tx: ReadTransaction): Promise<Tick> {
   if (!row) throw new Error(`Learner ${tx.learner} does not exist`);
   return toTick(row.clock);
 }
-type VerifyInputs = (inputs: Awaited<ReturnType<typeof manifestFactInputs>>) => Promise<void>;
+type VerifyInputs = (inputs: Awaited<ReturnType<typeof collectManifestWitnesses>>) => Promise<void>;
 async function validateSlotDerivation<Value>(
   tx: ReadTransaction, purpose: string, slotType: string, watermark: Tick, row: SlotDerivationRow,
   verifyInputs?: VerifyInputs,
@@ -345,7 +345,8 @@ async function validateSlotDerivation<Value>(
   }
   if (manifest!.learner !== tx.learner) fail('learner_mismatch', `${dLabel} belongs to another learner`);
   if (manifest!.gatherTick !== row.gather_tick) fail('invalid', `${dLabel} gather tick does not match manifest`);
-  const factInputs = await manifestFactInputs(tx, manifest!.inputs);
+  const witnesses = await collectManifestWitnesses(tx, manifest!.inputs);
+  const factInputs = witnesses.facts;
   if (factInputs.length && (await listTombstonedIds(tx, 'fact', [...new Set(factInputs.map(i => i.id))])).size > 0) {
     fail('erased', `${dLabel} depends on an erased fact`);
   }
@@ -354,7 +355,7 @@ async function validateSlotDerivation<Value>(
   if (purpose !== manifest!.purpose && (await revalidateManifest(tx, manifest!, purpose)).kind === 'invalid') {
     fail('denied', `${dLabel} does not allow read purpose ${purpose}`);
   }
-  await verifyInputs?.(factInputs);
+  await verifyInputs?.(witnesses);
   return {
     id: derivationId(row.derivation_id!),
     slot: { learner: tx.learner, type: slotType, key: row.slot_key },
@@ -437,10 +438,11 @@ export async function openAuthorizedRead<P extends ReadPurpose>(
     if (!await check(authEpochTick, head)) failRead('changed', 'Read authority changed');
     return snapshot;
   }
-  const verifyInputs: VerifyInputs = async inputs => {
+  const verifyInputs: VerifyInputs = async ({ facts, hasUnwitnessedLeaf }) => {
+    if (!facts.length || hasUnwitnessedLeaf) failRead('recipient', 'Derived evidence lacks a fact witness');
     const reader = snapshotFactReaders(tx)(purpose, maySend);
-    await reader.preloadPinned(inputs);
-    for (const { id, rev } of inputs) await reader.fact(id, { mode: 'pinned', rev: rev as Revision });
+    await reader.preloadPinned(facts);
+    for (const { id, rev } of facts) await reader.fact(id, { mode: 'pinned', rev: rev as Revision });
   };
   return Object.freeze({
     [authorizedReadBrand]: true as const,
