@@ -205,6 +205,22 @@ export function projectCognitiveRebuttalsIntoEvents(
   return out;
 }
 
+/** Drop evidence-free, edge-free orphan concept nodes while retaining every evidence node and edge component. */
+export function trimConceptGraphNodes(
+  graph: NonNullable<CanonicalEvidenceSliceV2['concept_graph']>,
+  evidenceConceptIds: Iterable<string>,
+): NonNullable<CanonicalEvidenceSliceV2['concept_graph']> {
+  const known = new Set(graph.nodes.map(node => node.kc_id));
+  const keep = new Set<string>();
+  for (const id of evidenceConceptIds) if (known.has(id)) keep.add(id);
+  const edges = graph.edges;
+  for (const edge of edges) {
+    keep.add(edge.from_kc_id);
+    keep.add(edge.to_kc_id);
+  }
+  return { nodes: graph.nodes.filter(node => keep.has(node.kc_id)), edges };
+}
+
 /** Assemble a deterministic CanonicalEvidenceSliceV2 with canonical ordering and deduplicated concept graph. */
 export function buildCanonicalEvidenceSliceV2(
   input: Omit<CanonicalEvidenceSliceV2Input, 'events'> & { readonly events: readonly SliceEvent[] },

@@ -1,4 +1,4 @@
-import type { CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
+import type { BusWitness, CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcIsWeak, eventKcOutcome, eventKcPartialScore } from './evidence-refs.ts';
 import {
   classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, summarizeCorrectionMastery, toConceptMasteryStatus,
@@ -17,6 +17,7 @@ export type ConceptMasteryView = {
   readonly masteryCrossingAt?: string;
   readonly masteryInterval?: readonly [number, number];
   readonly fitStatus?: ParameterFitStatus;
+  readonly stabilityDays?: number;
   readonly status: ConceptMasteryStatus; readonly retrievability: number | null; readonly independentCount: number;
   readonly correctionCount?: number; readonly lastCorrectionAt?: string;
   readonly basisRefs: readonly ConceptMasteryBasisRef[];
@@ -37,6 +38,8 @@ export type ConceptForecastSignal = {
   readonly interval?: readonly [number, number];
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
   readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
+  readonly basisWitnesses?: readonly BusWitness[];
+  readonly stabilityDays?: number;
   readonly fitStatus?: ParameterFitStatus;
 };
 
@@ -167,6 +170,8 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
       ...(usableForecast?.interval ? { masteryInterval: usableForecast.interval } : {}),
       ...(usableForecast?.crossingAt ? { masteryCrossingAt: usableForecast.crossingAt } : {}),
       ...(usableForecast?.fitStatus ? { fitStatus: usableForecast.fitStatus } : {}),
+      ...(usableForecast?.stabilityDays !== undefined && Number.isFinite(usableForecast.stabilityDays)
+        ? { stabilityDays: usableForecast.stabilityDays } : {}),
       ...(corrected.correctionCount > 0 ? { correctionCount: corrected.correctionCount } : {}),
       ...(corrected.lastCorrectionAt ? { lastCorrectionAt: corrected.lastCorrectionAt } : {}),
       basisRefs,
@@ -286,6 +291,8 @@ export function extractConceptForecastSignals(
       signals.push({
         conceptId, effectiveTick: row.effectiveTick, observedThrough: row.observedThrough,
         probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
+        ...(row.basisWitnesses ? { basisWitnesses: row.basisWitnesses } : {}),
+        ...(row.stabilityDays !== undefined ? { stabilityDays: row.stabilityDays } : {}),
         ...(row.interval ? { interval: row.interval } : {}),
         ...(row.crammingRisk === true ? { crammingRisk: true } : {}),
         ...(row.interferenceKind ? { interferenceKind: row.interferenceKind } : {}),
