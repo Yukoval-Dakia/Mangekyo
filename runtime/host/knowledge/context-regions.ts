@@ -222,7 +222,8 @@ export async function collectRecallRegions(
   async function collectLearnerModel() {
     const includeMastery = tutoring && wants('learner_model');
     const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-      purpose, maySend: canRecall, excludedIds: held, workbookEvidence: includeMastery ? 'mastery' : true,
+      purpose, maySend: canRecall, excludedIds: held,
+      ...(!wants('learner_model') ? { directory: 'names' } : { workbookEvidence: includeMastery ? 'mastery' : true }),
       ...(includeMastery && { learningAsOfMs: Date.parse(at) }),
     });
     if (targeted) for (const [id, fact] of snapshots) {

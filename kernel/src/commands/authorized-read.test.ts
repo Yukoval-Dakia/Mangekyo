@@ -2,7 +2,9 @@ import { expect, it } from 'vitest';
 import { publishEvidence } from '../../test/authorized-read.ts';
 import { factWriter } from '../../test/fact-writer.ts';
 import { withLearnerDatabase } from '../../test/learner-database.ts';
-import { factId, learnerId, openAuthorizedRead, withinLearnerTransaction, type Tick } from '../index.ts';
+import {
+  factId, learnerId, openAuthorizedRead, readAvailable, withinLearnerTransaction, type Tick,
+} from '../index.ts';
 import { newUlid } from '../work/identity.ts';
 
 it('delivers authorized evidence on PGlite until a hold advances the authorization epoch', { timeout: 20_000 }, () => {
@@ -32,9 +34,9 @@ it('delivers authorized evidence on PGlite until a hold advances the authorizati
         kind: 'create', id: factId(newUlid()), factType: 'companion.memoryHold',
         data: { target: id, held: true }, purpose: ['storage'],
       }], 2);
-      await expect(read.fact(id, following)).rejects.toMatchObject({ reason: 'changed' });
-      await expect(read.slot(ref, following)).rejects.toMatchObject({ reason: 'changed' });
-      await expect(read.range(ref.type, {})).rejects.toMatchObject({ reason: 'changed' });
+      await expect(readAvailable(() => read.fact(id, following))).rejects.toMatchObject({ reason: 'changed' });
+      await expect(readAvailable(() => read.slot(ref, following))).rejects.toMatchObject({ reason: 'changed' });
+      await expect(readAvailable(() => read.range(ref.type, {}))).rejects.toMatchObject({ reason: 'changed' });
     });
   }, { postgres: false });
 });

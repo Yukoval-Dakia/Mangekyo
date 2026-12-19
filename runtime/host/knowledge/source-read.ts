@@ -331,8 +331,8 @@ function sourceTraversal(
     let initial: MisconceptionPattern;
     try { initial = parseMisconceptionPattern(pinned.value); } catch { return false; }
     if (initial.withdrawn) return false;
-    let current: FactSnapshot;
-    try { current = await reader.fact(pinned.ref.id, { mode: 'following' }); } catch { return false; }
+    let current = await readable(() => reader.fact(pinned.ref.id, { mode: 'following' }));
+    if (!current) return false;
     const seen = new Set<string>();
     let conceptId: FactId | undefined;
     for (let depth = 0; depth < 16; depth += 1) {
@@ -362,9 +362,9 @@ function sourceTraversal(
       }
       if (pattern.mergedIntoId === null) return true;
       if (seen.has(pattern.mergedIntoId) || held.has(pattern.mergedIntoId)) return false;
-      let next: FactSnapshot;
-      try { next = await reader.fact(pattern.mergedIntoId, { mode: 'following' }); } catch { return false; }
-      if (next.type !== misconceptionPatternType) return false;
+      const nextId = pattern.mergedIntoId;
+      const next = await readable(() => reader.fact(nextId, { mode: 'following' }));
+      if (next?.type !== misconceptionPatternType) return false;
       current = next;
     }
     return false;
@@ -402,7 +402,8 @@ function sourceTraversal(
         ownerRead ? 'learner' : access.maySend,
         access.readExternalWitness,
       );
-    } catch {
+    } catch (error) {
+      if (isFactReadDenied(error) && error.reason === 'changed') throw error;
       throw new FactReadDeniedError('recipient', '外部来源或选源对当前接收人已不可用。');
     }
     const key = `${sourceId}:${fact.ref.rev}`;
@@ -678,9 +679,8 @@ async function checkMisconceptionEdgeHolds(
     for (let depth = 0; depth < 16; depth += 1) {
       if (seen.has(currentId) || held.has(currentId)) throw new KnowledgeEdgeBasisError('错因模式端点已暂缓或形成环路。');
       seen.add(currentId);
-      let fact: FactSnapshot;
-      try { fact = await read.fact(factId(currentId), { mode: 'following' }); }
-      catch { throw new KnowledgeEdgeBasisError('错因模式端点已失效或未授权。'); }
+      const fact = await readable(() => read.fact(factId(currentId), { mode: 'following' }));
+      if (!fact) throw new KnowledgeEdgeBasisError('错因模式端点已失效或未授权。');
       if (fact.type !== misconceptionPatternType) throw new KnowledgeEdgeBasisError('错因模式端点类型不符。');
       let pattern: MisconceptionPattern;
       try { pattern = parseMisconceptionPattern(fact.value); } catch { throw new KnowledgeEdgeBasisError('错因模式端点无效。'); }
@@ -690,9 +690,8 @@ async function checkMisconceptionEdgeHolds(
       }
       for (const entry of pattern.sourceRefs) {
         if (held.has(entry.id)) throw new KnowledgeEdgeBasisError('错因模式来源已暂缓。');
-        let source: FactSnapshot;
-        try { source = await read.fact(factId(entry.id), { mode: 'following' }); }
-        catch { continue; }
+        const source = await readable(() => read.fact(factId(entry.id), { mode: 'following' }));
+        if (!source) continue;
         const parent = await resolveMisconceptionParent(reader, entry.origin, source);
         if (!parent.ok) throw new KnowledgeEdgeBasisError('错因模式父作答或父回合已失效或已暂缓。');
       }

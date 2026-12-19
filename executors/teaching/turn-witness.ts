@@ -77,10 +77,22 @@ export function exposeRecalledItems(
     }
   };
   for (const group of entries(data.keypoints)) {
-    for (const point of entries(group.keypoints)) if (point.lane === 'soft') remember(point.factRef, point.text);
+    for (const point of entries(group.keypoints)) {
+      if (point.lane === 'soft' || (point.lane === 'hard' && point.topic === 'preference' && !point.truncated)) {
+        remember(point.factRef, point.text);
+      }
+    }
   }
   for (const item of entries(data.verified_playbooks)) remember(item, item.steps, item.counters);
-  for (const item of entries(data.memory)) if (item.kind === 'misconception') remember(item.factRef, item.text);
+  for (const item of entries(data.memory)) {
+    if (item.factRef) remember(item.factRef, item.text);
+    else remember(item, item.text, isRecord(item.assertion) ? item.assertion.text : undefined);
+  }
+  for (const item of [...entries(data.claims), ...entries(data.preferences)]) {
+    if (item.authority === 'directive' && item.kind !== 'refusal' && typeof item.text === 'string') {
+      remember(item, item.text);
+    }
+  }
 }
 export type TurnSlotBasis<TSlot extends TurnSlotInput = TurnSlotInput> = { slot: TSlot; facts: readonly TurnFactInput[] };
 export type TurnMemoryPacket<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {

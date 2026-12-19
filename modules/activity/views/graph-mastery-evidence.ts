@@ -12,7 +12,7 @@ import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
 import { asReadTx, busWitnessOf } from './validation.ts';
-import { activityEvidenceSlice } from './evidence.ts';
+import { activityEvidenceSlice, classifyEvidenceNovelty } from './evidence.ts';
 import { readMasteryRebuttals } from './mastery-rebuttals.ts';
 
 type EvidenceRead = Parameters<typeof readConceptAttemptEvidence>[1];
@@ -82,11 +82,15 @@ export async function buildGraphMasteryBatch(
   const requested = new Set(conceptIds);
   const qKeys = new Set(input.links.filter(l => requested.has(l.conceptId)).map(l => `${l.questionId}:${l.questionRev}`));
   const links = input.links.filter(l => qKeys.has(`${l.questionId}:${l.questionRev}`));
-  const { attempts, incompleteConceptIds } = input.evidence ?? await readConceptAttemptEvidence(input.tx, input.read, links, input.isUnavailable);
+  const { attempts, incompleteConceptIds, windowTruncated } = input.evidence ??
+    await readConceptAttemptEvidence(input.tx, input.read, links, input.isUnavailable);
   const grouped = new Map<string, { attempt: ConceptEvidenceRow; concepts: string[] }>();
   for (const attempt of attempts) {
     const key = `${attempt.submission.id}:${attempt.submission.rev}:${attempt.itemId ?? attempt.questionId}`;
     const row = grouped.get(key) ?? { attempt, concepts: [] };
+    if (attempt.uncertainNovelty && !row.attempt.uncertainNovelty) {
+      row.attempt = { ...row.attempt, uncertainNovelty: true };
+    }
     if (!row.concepts.includes(attempt.conceptId)) row.concepts.push(attempt.conceptId);
     grouped.set(key, row);
   }
@@ -100,12 +104,18 @@ export async function buildGraphMasteryBatch(
       if (row.attempt.evidenceKind !== 'correction') row.concepts.forEach(id => incomplete.add(id));
     }
   }
-  const observations = anchored.map(({ row }) => ({
-    submission: row.attempt.submission, occurredAt: row.attempt.occurredAt, concepts: row.concepts, novelty: 'same' as const,
-    helpLevel: row.attempt.helpLevel, result: row.attempt.outcome, ...(row.attempt.itemId ? { itemId: row.attempt.itemId } : {}),
-    ...(row.attempt.scoreNorm !== undefined ? { score: row.attempt.scoreNorm } : {}), ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
-    ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
-  }));
+  const observations = classifyEvidenceNovelty(anchored.map(({ row: { attempt, concepts }, anchor }) => ({
+    submission: attempt.submission, occurredAt: attempt.occurredAt, concepts,
+    uncertainNovelty: !!windowTruncated || !!attempt.uncertainNovelty || concepts.some(c => incomplete.has(c)),
+    itemId: attempt.itemId ?? '', paperId: attempt.questionId,
+    ...(anchor.question.type === 'content.asset' && { sourceQuestionId: attempt.questionId }),
+    ...(attempt.promptKey && { promptKey: attempt.promptKey }),
+    helpLevel: attempt.helpLevel, result: attempt.outcome,
+    ...(attempt.scoreNorm !== undefined && { score: attempt.scoreNorm }),
+    ...(attempt.confidence !== undefined && { confidence: attempt.confidence }),
+    ...(attempt.errorStage && { errorStage: attempt.errorStage }),
+    ...(attempt.criteria?.length && { criteria: attempt.criteria }),
+  })));
   const rawGraph = input.conceptGraph ?? graphMasteryConceptGraph(conceptIds, []);
   const rebuttals = await readMasteryRebuttals(asReadTx(input.tx), input.read, scope, requested, input.isUnavailable);
   const evidenceConcepts = new Set<string>();
@@ -115,11 +125,18 @@ export async function buildGraphMasteryBatch(
   for (const { data } of rebuttals) evidenceConcepts.add(data.conceptId);
   for (const { event } of input.auxiliaryEvidence ?? []) for (const id of event.concept_ids) evidenceConcepts.add(id);
   const conceptGraph = trimConceptGraphNodes(rawGraph, evidenceConcepts);
+  // Only equality within this batch is relevant. Never put a frozen prompt or its hash on the wire.
+  const promptGroups = new Map<string, number>();
   return {
     slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, {
       conceptGraph, authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
     }),
-    anchors: anchored.map(({ anchor }) => anchor),
+    anchors: anchored.map(({ anchor, row: { attempt: { promptKey } } }) => {
+      if (!promptKey) return anchor;
+      const promptGroup = promptGroups.get(promptKey) ?? promptGroups.size;
+      promptGroups.set(promptKey, promptGroup);
+      return { ...anchor, promptGroup };
+    }),
     rebuttals, ...(input.auxiliaryEvidence?.length ? { auxiliaryEvidence: input.auxiliaryEvidence } : {}),
     completeConceptIds: conceptIds.filter(id => !incomplete.has(id)),
   };
@@ -176,6 +193,7 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
         ? { interferenceKind: node.interferenceKind } : {}),
       ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+      ...(node.masteryProbability !== undefined && { masteryProbability: node.masteryProbability }),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
       ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
       ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),

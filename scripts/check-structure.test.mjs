@@ -513,3 +513,177 @@ describe('ratchet updates', () => {
     });
   });
 });
+
+const brandDeclaration = {
+  'kernel/src/host-api.ts': "export type { AuthorizedReadContext } from './declarations/types.ts';",
+  'kernel/src/declarations/types.ts': `
+    export declare const authorizedReadBrand: unique symbol;
+    export interface AuthorizedReadContext<P = 'teaching'> {
+      readonly [authorizedReadBrand]: P;
+      fact(id: string): unknown;
+    }`,
+};
+const brandImport = "import type { AuthorizedReadContext } from '@mangekyo/kernel/host-api';";
+
+it('rejects raw model reads and direct grants through aliases, accepts branded reads and commands', async () => {
+  const report = await check({
+    ...brandDeclaration,
+    'runtime/host/knowledge/authoring.ts': `
+      import type { AuthorizedReadContext } from '@mangekyo/kernel/host-api';
+      import { listLiveFactRows as rows } from '@mangekyo/kernel/host-api';
+      export function assemble(read: AuthorizedReadContext, raw: any, tx: any, kernel: any) {
+        const scan = rows;
+        scan(tx);
+        kernel['read' + 'SlotDerivations'](tx);
+        raw.fact('id');
+        (raw as AuthorizedReadContext).fact('id');
+        const loose: ReadContext = raw;
+        return read.fact('id');
+      }`,
+    'runtime/host/research/research-shared.ts': `
+      const candidateIds = tx => listFactIds(tx);
+      export function recheckFactBasis(tx) {
+        return candidateIds(tx).map(id => teachingRead(tx).slot(id));
+      }`,
+    [host]: `
+      import { applyFactWrites as save } from '@mangekyo/kernel';
+      const { insert: put } = tx;
+      put('fact_revs', {});
+      tx['query'](statement);
+      save(tx, [{ kind: 'set_purpose', expectedRev: 3 }]);
+      send('activity.setWorkspaceTeaching', { enabled: false });
+      const bus = tx;
+      bus.query({ types: ['note'] });
+      const busScope = createBusScope(tx, actor);
+      busScope.query({ types: ['note'] });
+    `,
+  });
+  const blocked = report.violations.filter(line => line.includes('unsafeAuthReadAndGrantWrites'));
+  expect(blocked.map(line => line.split(':').slice(0, 2).join(':')).sort()).toEqual([
+    ...[5, 7, 8, 9, 10].map(n => 'runtime/host/knowledge/authoring.ts:' + n),
+    ...[4, 4].map(n => 'runtime/host/research/research-shared.ts:' + n),
+    ...[3, 4, 5, 6, 6, 9].map(n => host + ':' + n),
+  ].sort());
+});
+
+it('follows same-file helpers and rejects raw references before they can be called indirectly', async () => {
+  const report = await check({
+    'runtime/host/research/research-shared.ts': `
+      import { createCommandReadContext as raw } from '@mangekyo/kernel/host-api';
+      function rawFact(tx) { return raw(tx); }
+      const nested = tx => rawFact(tx);
+      const unused = tx => raw(tx);
+      let outside;
+      outside = raw;
+      export function recheckFactBasis(tx) {
+        let scan = () => null;
+        scan = createCommandReadContext;
+        const bag = { f: createCommandReadContext };
+        const writers = { save: applyFactWrites };
+        const bound = raw.bind(null);
+        const shorthand = { raw };
+        const member = { f: tx.fact };
+        return [nested(tx), scan(tx), bag.f(tx), outside(tx), writers.save(tx)];
+      }`,
+    'runtime/host/companion/learning-sdk.ts': 'function readAttemptRefs(tx) { return listLiveFactRows(tx); }',
+  });
+  const blocked = report.violations.filter(line => line.includes('unsafeAuthReadAndGrantWrites'));
+  expect(blocked.map(line => line.split(':').slice(0, 2).join(':')).sort()).toEqual([
+    'runtime/host/companion/learning-sdk.ts:1',
+    ...[3, 7, 10, 11, 12, 13, 14, 15].map(n => 'runtime/host/research/research-shared.ts:' + n),
+  ].sort());
+});
+
+it('rejects forged reader assignments, helper returns and unbranded destructuring', async () => {
+  const report = await check({
+    ...brandDeclaration,
+    'runtime/host/knowledge/authoring.ts': `${brandImport}
+      export function assemble(raw: any) {
+        const forged: AuthorizedReadContext<'teaching'> = raw as any;
+        const forge = (x: any): AuthorizedReadContext<'teaching'> => x;
+        let other: AuthorizedReadContext;
+        other = raw;
+        const { fact: stolen } = raw;
+        function forgeBlock(x: unknown): AuthorizedReadContext { return x as any; }
+        const invalid: AuthorizedReadContext = raw as unknown;
+        return [forged.fact('a'), forge(raw).fact('b'), other.fact('c'), stolen('d')];
+      }`,
+  });
+  const blocked = report.violations.filter(line => line.includes('unsafeAuthReadAndGrantWrites'));
+  expect(blocked.map(line => Number(line.split(':')[1]))).toEqual([3, 4, 6, 7, 8, 9]);
+});
+
+it('accepts methods destructured from a branded reader and bus queries under arbitrary aliases', async () => {
+  const report = await check({
+    ...brandDeclaration,
+    'runtime/host/knowledge/authoring.ts': `${brandImport}
+      import type { PipelineBus } from '@mangekyo/kernel/host-api';
+      export async function assemble(read: AuthorizedReadContext, tx: any, actor: any, typed: PipelineBus) {
+        const { fact } = read;
+        const { fact: lookup } = read;
+        const bundle = { read } as const;
+        const { read: { fact: nested } } = bundle;
+        nested('c');
+        const scope = createBusScope(tx, actor);
+        const arbitrary = scope;
+        await scope.query({ types: ['note'] });
+        await arbitrary.query({ types: ['note'] });
+        await typed.query({ types: ['note'] });
+        return [fact('a'), lookup('b')];
+      }`,
+    'packages/contracts/pipeline.ts': 'export type PipelineBus = { query(filter: unknown): unknown };',
+    'kernel/src/host-api.ts': brandDeclaration['kernel/src/host-api.ts'] +
+      "\nexport type { PipelineBus } from '../../packages/contracts/pipeline.ts';",
+  });
+  expect(report.violations).toEqual([]);
+});
+
+it('blocks nested reader forgeries and indirect storage access at each extraction site', async () => {
+  const cases = [
+    'async function forge(): Promise<AuthorizedReadContext> { return raw; }',
+    'const union: AuthorizedReadContext | false = raw;',
+    'const wrapped = raw as { read: AuthorizedReadContext };',
+    'const tuple = <[AuthorizedReadContext]>raw;',
+    'const indexed = raw as { [k: string]: AuthorizedReadContext };',
+    'const cast = raw as Promise<AuthorizedReadContext>;',
+    'const both = raw as AuthorizedReadContext & { other: string };',
+    'const anyBox: { read: AuthorizedReadContext } = raw;',
+    'const chain = raw as Recursive;',
+    'const generic = factory<AuthorizedReadContext>(raw);',
+    'const instance = new Box<{ read: AuthorizedReadContext }>(raw);',
+    'const [{ fact } = legit] = [raw];',
+    '({ fact: f } = raw);',
+    '({ insert: put } = tx);',
+    '({ query: sql } = tx);',
+    'const bound = scope.query.bind(tx);',
+    'mutable.query({ types: [] });',
+  ];
+  const report = await check({
+    ...brandDeclaration,
+    'packages/contracts/pipeline.ts': 'export type PipelineBus = { query(filter: unknown): unknown };',
+    'runtime/host/knowledge/authoring.ts': `${brandImport}
+      declare function createBusScope(tx: any): import('../../../packages/contracts/pipeline.ts').PipelineBus;
+      type Recursive = { next: Recursive, reader: AuthorizedReadContext };
+      function assemble(tx: any, raw: any, legit: AuthorizedReadContext) {
+        const scope = createBusScope(tx);
+        let mutable = scope;
+        mutable = tx;
+        ${cases.join('\n')}
+      }`,
+  });
+  const lines = report.violations.filter(s => s.includes('unsafeAuthReadAndGrantWrites')).map(s => +s.split(':')[1]);
+  expect([...new Set(lines)]).toEqual(cases.map((_, i) => i + 8));
+});
+
+it('follows renamed exports through static fields and destructuring assignments', async () => {
+  const report = await check({
+    'runtime/host/research/research-shared.ts': `
+      class Helper { static run = createCommandReadContext; }
+      let outside;
+      [outside] = [createCommandReadContext];
+      function impl(tx) { return [Helper.run(tx), outside(tx)]; }
+      export { impl as recheckFactBasis };`,
+  });
+  const hits = report.violations.filter(s => s.includes('unsafeAuthReadAndGrantWrites'));
+  expect(hits.map(s => +s.split(':')[1])).toEqual([2, 4]);
+});

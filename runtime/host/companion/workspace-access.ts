@@ -5,7 +5,7 @@ import {
   commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, mapKernelError,
   assertDeletionWatermark, isFactUnavailable, readCommandsLog, readFactOrigin,
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
-  type ReadTransaction,
+  type DbTransaction, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
@@ -37,13 +37,17 @@ import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
-import { storageRead, studioHost, studioLearner, studioModule, syntheticStudyRecords, teachingRead, ulidExact } from '../core/identity.ts';
+import {
+  storageRead, studioHost, studioLearner, syntheticStudyRecords, teachingRead, ulidExact,
+} from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
 import { loadWorkspaceRecordFlowSnapshot } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
 import {
   readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
 } from '@mangekyo/module-activity/views/workspace-catalog';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
+import { setTakeawayTeaching, syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
 import { saveQuestionCommand } from '../knowledge/authoring.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
@@ -145,14 +149,14 @@ export function openWorkspaceAccess(
 ) {
   const host = studioHost(db);
   const hooks = createStudioCommandHooks(onResearchChanged ? { afterFactsChanged: onResearchChanged } : {});
-  const handle = host.boundHandler(
-    [activity, content, capture, plan], hooks,
-    undefined,
+  const bind = (tx?: DbTransaction) => host.boundHandler(
+    [activity, content, capture, plan], hooks, tx,
     { crossModuleWrites: {
       [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType, goal.type, organizerTask.type, planRule.type] },
     } },
   );
 
+  const handle = bind();
   const categoryViews = categories.map(({ id, label }) => ({ id, label }));
   const flowSnapshot = async (tx: ReadTransaction) =>
     loadWorkspaceRecordFlowSnapshot(tx, syntheticStudyRecords, await listMemoryHolds(tx));
@@ -353,58 +357,57 @@ export function openWorkspaceAccess(
         return { ...record, interaction: view };
       });
     },
-    async setTeaching(
-      id: string, input: unknown,
-    ): Promise<{ id: string; rev: number; teaching: boolean; research?: boolean; changed: boolean }> {
+    setTeaching: (id: string, input: unknown) => host.lockedTx<{
+      id: string; rev: number; teaching: boolean; research?: boolean; changed: boolean;
+    }>(async tx => {
       const itemId = requireFactId(id);
       const requested = workspaceTeachingUse(input);
       if (!requested.ok) throw teachingFailure(requested.reason);
       const { use, expectedRev, enabled } = requested;
-      const { row, link, pin } = await host.snapshot(async tx => {
-        const current = await readWorkspaceAccessRow(tx, itemId);
-        return {
-          row: current,
-          pin: use === 'teaching' && current?.type === claimType &&
-            (await currentTakeaways(tx, 'storage')).some(item => item.id === itemId),
-          link: use === 'teaching' && current?.type === materialType ? await materialIntakeLink(tx, itemId) : undefined,
-        };
-      });
+      const row = await readWorkspaceAccessRow(tx, itemId);
       if (!row) throw requestError(404, '找不到这条学习记录。');
+      const question = use === 'teaching' && row.type === assetType && purposesOf(row.purpose).includes('storage') &&
+        parseAsset((await storageRead(tx).fact(itemId, { mode: 'following' })).value).kind === 'question';
+      const pin = use === 'teaching' && row.type === claimType &&
+        (await currentTakeaways(tx, 'storage')).some(item => item.id === itemId);
+      const link = use === 'teaching' && row.type === materialType ? await materialIntakeLink(tx, itemId) : undefined;
       const checked = validateWorkspaceTeachingRequest({
         row,
-        allowedType: pin || (allowedTypes.has(row.type) && row.type !== assetType)
+        allowedType: row.type === assetType ? question : pin || allowedTypes.has(row.type)
+          || (use === 'teaching' && row.type === classroomType)
           || row.type === workbookPresentationType || row.type === workbookCorrectionType
           || (use === 'teaching' && (row.type === passageAnnotation.type || row.type === planRule.type)),
         synthetic: row.type === studyRecordType && syntheticStudyRecords.has(row.id),
         purposes: purposesOf(row.purpose), use, expectedRev, enabled, ...(link ? { link } : {}),
       });
       if (!checked.ok) throw teachingFailure(checked.reason);
-      if (!checked.changed) return { ...checked, changed: false };
+      const linked = question || pin || row.type === classroomType || row.type === workspaceEntryType;
+      const cascade = enabled && use === 'teaching' && linked;
+      const key = commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled)));
+      if (!checked.changed) {
+        const refreshed = cascade ? await syncTeachingGraph(db, tx, hooks, itemId, key) : undefined;
+        return { ...checked, rev: refreshed ?? checked.rev, changed: refreshed !== undefined };
+      }
       const { purpose, flags, row: current } = checked;
       const textbook = current.type === textbookPageType;
-      const type = textbook
+      const type = question ? 'content.setQuestionTeaching' : textbook
         ? use === 'teaching' ? 'content.setTextbookTeaching' : 'content.setTextbookResearch'
         : setWorkspaceTeachingCommand;
-      const data = { id: itemId, expectedRev, enabled,
+      const data = question ? { id: itemId, expectedRev, allowed: enabled } : { id: itemId, expectedRev, enabled,
         ...(!textbook && use === 'background-research' ? { use } : {}), ...(link?.id ? { intakeId: link.id } : {}) };
       try {
-        const changePurpose = pin
-          ? host.boundHandler([activity, await studioModule('companion')], hooks, undefined, {
-              crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [claimType] } },
-            })
-          : handle;
-        const receipt = await changePurpose({
-          purpose, type,
-          id: commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled))), input: data,
-        });
+        const receipt = pin
+          ? await setTakeawayTeaching(db, tx, hooks, key, { id: itemId, expectedRev, enabled })
+          : await bind(tx)({ purpose, type, id: key, input: data });
+        const refreshed = cascade ? await syncTeachingGraph(db, tx, hooks, itemId, key) : undefined;
         const ref = receipt.wrote.find(w => w.id === current.id);
         if (!ref && !(link && receipt.wrote.some(w => w.id === link.id))) throw requestError(500, '这次设置没有返回记录。');
-        return { id: current.id, rev: ref?.rev ?? current.rev, ...flags, changed: true };
+        return { id: current.id, rev: refreshed ?? ref?.rev ?? current.rev, ...flags, changed: true };
       } catch (error) {
         if (error instanceof IntakeLearningConflict) throw requestError(409, error.message);
         throw translate(error);
       }
-    },
+    }),
     setProvider(id: string, input: unknown) {
       if (!providerIdentifier.test(id)) throw requestError(400, '模型配置无效。');
       return host.lockedTx(async () => {

@@ -37,6 +37,7 @@ export function setWorkspaceTeachingInput(input: unknown) {
   }
   const parsed = {
     id: factId(value.id), expectedRev: revision(value.expectedRev), enabled: value.enabled,
+    rebindConcept: value.rebindConcept === true,
     ...(value.purpose === turnResearchPurpose ? { purpose: value.purpose } : {}),
   };
   const use = 'use' in value ? value.use : parsed.purpose ?? 'teaching';

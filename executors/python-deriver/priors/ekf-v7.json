@@ -1,0 +1,15 @@
+{
+  "version": "ekf-v7",
+  "parameters": {
+    "q_step": 0.055,
+    "q_time": 0.02,
+    "var_min": 0.08,
+    "var_max": 2.4,
+    "learn_pass": 0.16,
+    "stu_prior_var": 0.85,
+    "stu_q_step": 0.008
+  },
+  "provenance": {
+    "content_hash": "sha256:5db389ba057bc9cb40e9ff95ec2012788582a2088c435846e2211a6cf5829c2b"
+  }
+}

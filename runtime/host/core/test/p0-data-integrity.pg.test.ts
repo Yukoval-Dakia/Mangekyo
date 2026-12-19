@@ -1,18 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-import * as onboardingSkill from '@mangekyo/teaching/skills/onboarding-skill';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { expect, it } from 'vitest';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { commandId, factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../../kernel/src/declarations/types.ts';
-import { openDurableJobs } from '@mangekyo/kernel/host-api';
 import {
-  blockWorkForSlot,
-  deleteSessionEffects,
-  ensureSlotStateRow,
-  patchEffectResult,
-  recordCompletedEffect,
-  requestWork,
+  blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, patchEffectResult, recordCompletedEffect, requestWork,
   upsertCompletedEffect,
 } from '../../../../kernel/src/work/index.ts';
 import { manageMemoryAssertionCommand, memoryAssertionType } from '../../../../modules/companion/views/memory-assertion.ts';
@@ -20,17 +12,12 @@ import { externalSelectionFactId } from '../../../../modules/capture/views/exter
 import { createStudioCommandHooks } from '../command-hooks.ts';
 import { openStudioExternalSourceHost } from '../external-source-host.ts';
 import { researchSettingsId, stableId, studioLearner } from '../identity.ts';
-import { openOnboarding } from '../onboarding.ts';
-import { openOrganizer } from '../../knowledge/organizer.ts';
-import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { seedLegacySelection } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-
-const suite = testDatabaseUrl ? describe : describe.skip;
-
-function withPostgres(run: Parameters<typeof withLearnerDatabase>[1]) {
-  return withLearnerDatabase(studioLearner, run, { postgres: true });
-}
+import {
+  proposalRejectionHarness, stickyAssertionHarness, suite, withAppendOnlyTriggers, withImmutableFactTypeTrigger,
+  withOnboardingRig, withPostgres,
+} from './p0-data-integrity-fixture.ts';
 
 suite('P0 data integrity regressions (PG18)', () => {
   it('toggles facts.sticky on learner toggle-sticky and blocks companion writes on sticky facts', async () => {
@@ -38,44 +25,7 @@ suite('P0 data integrity regressions (PG18)', () => {
     await withPostgres(async db => {
       const hooks = createStudioCommandHooks();
       const { send } = studioTestCommands(db, [companion], 'p0-sticky', 'teaching', { hooks });
-      const assertionId = factId(stableId('p0-sticky', 'assertion'));
-      const assertionData = {
-        version: 2,
-        kind: 'observation',
-        text: '学习者习惯先画图再列式',
-        scope: { kind: 'general' },
-        ttl: null,
-        sticky: false,
-        undo_token: factId(stableId('p0-sticky', 'undo')),
-        evidence_refs: [
-          {
-            id: factId(stableId('p0-sticky', 'attempt')),
-            rev: 1,
-            accessEpoch: '0',
-            anchor: 'item1',
-            direction: 'support',
-            excerpt: '先画受力图再列式',
-          },
-        ],
-        belief: {
-          turn: factId(stableId('p0-sticky', 'turn')),
-          supersedes: null,
-          forgotten: false,
-        },
-      };
-
-      const writeAsCompanion = (write: Parameters<typeof applyFactWrites>[2][number]) =>
-        db.tx({ learner: studioLearner }, tx =>
-          tx.withLearnerWrite(tick =>
-            applyFactWrites(
-              tx,
-              tick,
-              [write],
-              { actor: 'companion', purpose: 'teaching', commandId: commandId(stableId('p0-sticky', write.kind)) },
-              type => companion.facts.get(type),
-            ),
-          ),
-        );
+      const { assertionId, assertionData, writeAsCompanion } = stickyAssertionHarness(db, companion);
       await writeAsCompanion({
         kind: 'create',
         id: assertionId,
@@ -116,39 +66,8 @@ suite('P0 data integrity regressions (PG18)', () => {
     await withPostgres(async db => {
       const hooks = createStudioCommandHooks();
       const { send, sendAs } = studioTestCommands(db, [activity, content], 'p0-prop', 'teaching', { hooks });
-      const c1 = factId(stableId('p0-prop', 'c1'));
-      const c2 = factId(stableId('p0-prop', 'c2'));
-      const tb1 = factId(stableId('p0-prop', 'tb1'));
-
-      for (const [key, id, title] of [['cmd-c1', c1, '极限'], ['cmd-c2', c2, '导数']] as const) {
-        await send('activity.saveWorkspaceEntry', key, {
-          id, entry: { kind: 'concept', title, body: '定义', tags: [], links: [] }, basis: [],
-        });
-      }
-      await send('content.createTextbookPage', 'cmd-tb1', {
-        id: tb1,
-        clientEditSeq: 0,
-        purpose: ['storage', 'teaching'],
-        page: {
-          title: '微积分讲义',
-          blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '正文' } }],
-          basis: [{ id: c1, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
-        },
-      });
-
-      const c1Use = { id: c1, rev: 1, accessEpoch: '0' };
-      const c2Use = { id: c2, rev: 1, accessEpoch: '0' };
-      const proposeEdge = (key: string, factKey: string, kind: 'prereq_of' | 'related_to', to: typeof c2Use) =>
-        sendAs('content.createKnowledgeEdge', key, {
-          id: factId(stableId('p0-prop', factKey)),
-          purpose: 'teaching',
-          edge: {
-            kind, scope: 'calculus',
-            from: { kind: 'concept', sourceUse: c1Use },
-            to: { kind: 'concept', sourceUse: to },
-            sourceUses: [c1Use, to],
-          },
-        }, 'companion');
+      const { c1, c2, c2Use, proposeEdge, revise } =
+        await proposalRejectionHarness(db, { send, sendAs });
 
       // Valid proposal succeeds before revocation
       const okEdge = await proposeEdge('edge-ok', 'edge-ok-fact', 'prereq_of', c2Use);
@@ -169,15 +88,6 @@ suite('P0 data integrity regressions (PG18)', () => {
       await expect(
         proposeEdge('edge-denied-purpose', 'edge-denied-fact', 'related_to', c2Epoch1),
       ).rejects.toMatchObject({ reason: 'purpose' });
-
-      const revise = (key: string, source: typeof c1, clientEditSeq: number, text: string) =>
-        sendAs('content.reviseTextbookPage', key, {
-          id: tb1,
-          expectedRev: 1,
-          clientEditSeq,
-          edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text } }],
-          basis: [{ id: source, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
-        }, 'companion', 'storage');
 
       // Stale basis epoch on content.reviseTextbookPage is rejected even under storage purpose
       await expect(revise('tb-stale-basis', c2, 1, '改写')).rejects.toMatchObject({ reason: 'changed' });
@@ -209,59 +119,9 @@ suite('P0 data integrity regressions (PG18)', () => {
     );
     await withPostgres(async db => {
       // Enforce append-only invariants directly inside PG18 via triggers!
-      await db.query(`
-        CREATE OR REPLACE FUNCTION forbid_append_only_violation() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-          IF TG_OP = 'DELETE' THEN
-            RAISE EXCEPTION 'append-only violation: DELETE forbidden on %', TG_TABLE_NAME;
-          END IF;
-          IF TG_TABLE_NAME = 'facts' AND TG_OP = 'UPDATE' THEN
-            IF NEW.type IS DISTINCT FROM OLD.type THEN
-              RAISE EXCEPTION 'immutability violation: facts.type mutated';
-            END IF;
-            IF NEW.current_rev < OLD.current_rev THEN
-              RAISE EXCEPTION 'append-only violation: facts.current_rev decreased';
-            END IF;
-            IF OLD.retracted_rev IS NOT NULL AND NEW.retracted_rev IS NULL AND NEW.current_rev <= OLD.current_rev THEN
-              RAISE EXCEPTION 'append-only violation: retracted_rev cleared without new revision';
-            END IF;
-          END IF;
-          RETURN NEW;
-        END $$
-      `);
-      await db.query(`CREATE TRIGGER p0_no_delete_fact_revs BEFORE DELETE ON fact_revs
-        FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()`);
-      await db.query(`CREATE TRIGGER p0_no_delete_facts BEFORE DELETE ON facts
-        FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()`);
-      await db.query(`CREATE TRIGGER p0_strict_facts_update BEFORE UPDATE ON facts
-        FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()`);
-      const skill = vi.spyOn(onboardingSkill, 'runOnboardingSkill').mockImplementation(async input => ({
-        plan: { ...onboardingSkill.buildManualOnboardingPlan(input), source: 'llm', campaign: 'sprint' },
-      }));
-      try {
-        const nowMs = Date.parse('2026-11-24T08:00:00+08:00');
-        const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => '2026-11-25T08:00:00Z');
-        const today = () => organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
-        const onboarding = openOnboarding(
-          db,
-          { plan, content, companion, learner },
-          {
-            now: () => new Date(nowMs),
-            loadProvider: async () => mockProviderSettings(),
-            authorizeModel: async () => {},
-          },
-        );
-        const handler = onboarding.durableHandler();
-        const jobs = openDurableJobs(db, {
-          learner: studioLearner,
-          handlers: { onboarding: handler },
-          dispatcher: {
-            dispatch: async job => {
-              await jobs.executeJob(job.id);
-            },
-          },
-        });
-
+      await withAppendOnlyTriggers(db, () => withOnboardingRig(
+        db, { plan, content, companion, learner, activity }, async rig => {
+        const { onboarding, jobs, today, nowMs } = rig;
         const runSetup = async (requestId: string, quickPrefs: Json, mode = 'llm') => {
           const job = await jobs.start('onboarding', {
             requestId, quickPrefs, mode,
@@ -364,31 +224,15 @@ suite('P0 data integrity regressions (PG18)', () => {
           { rev: 2, kind: 'value', corrects_rev: 1, text: '覆盖偏好' },
           { rev: 3, kind: 'value', corrects_rev: 2, text: '旧偏好' },
         ]);
-      } finally {
-        skill.mockRestore();
-        await db.query('DROP TRIGGER IF EXISTS p0_no_delete_fact_revs ON fact_revs');
-        await db.query('DROP TRIGGER IF EXISTS p0_no_delete_facts ON facts');
-        await db.query('DROP TRIGGER IF EXISTS p0_strict_facts_update ON facts');
-        await db.query('DROP FUNCTION IF EXISTS forbid_append_only_violation()');
-      }
+        },
+      ));
     });
   });
 
   it('revokes legacy capture.<connectorId>Selection without mutating immutable facts.type', async () => {
     const [capture] = await loadStudioTestModules('capture');
     await withPostgres(async db => {
-      await db.query(`
-        CREATE OR REPLACE FUNCTION forbid_fact_type_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-          IF NEW.type IS DISTINCT FROM OLD.type THEN
-            RAISE EXCEPTION 'immutability violation: facts.type mutated from % to %', OLD.type, NEW.type;
-          END IF;
-          RETURN NEW;
-        END $$
-      `);
-      await db.query(`CREATE TRIGGER p0_immutable_fact_type BEFORE UPDATE ON facts
-        FOR EACH ROW EXECUTE FUNCTION forbid_fact_type_mutation()`);
-      try {
+      await withImmutableFactTypeTrigger(db, async () => {
         const externalHost = openStudioExternalSourceHost(db, capture);
         const connector = externalHost.registry.list().find(c => c.descriptor.kind === 'source')!;
         const connectorId = connector.descriptor.id;
@@ -418,10 +262,7 @@ suite('P0 data integrity regressions (PG18)', () => {
           [studioLearner, legacySelFactId],
         );
         expect(signals.rows).toEqual([{ change_kind: 'grant', fenced: true }, { change_kind: 'revoke', fenced: true }]);
-      } finally {
-        await db.query('DROP TRIGGER IF EXISTS p0_immutable_fact_type ON facts');
-        await db.query('DROP FUNCTION IF EXISTS forbid_fact_type_mutation()');
-      }
+      });
     });
   });
 

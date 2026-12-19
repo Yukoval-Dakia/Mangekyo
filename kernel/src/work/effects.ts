@@ -9,7 +9,7 @@ import { learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json, JsonObject } from '../declarations/types.ts';
 import type { Manifest } from '../derivations/manifest.ts';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark, LifecycleError } from '../lifecycle.ts';
-import { isFactUnavailable } from '../commands/errors.ts';
+import { isFactNotFound, isFactReadDenied } from '../commands/errors.ts';
 import type { WorkRef, WorkRequest } from './demand.ts';
 import { newUlid, ulidTimePrefix } from './identity.ts';
 import { assertPayloadWork } from './payload.ts';
@@ -69,7 +69,7 @@ const rejectionAudit = (error: unknown) => {
   return JSON.stringify({ rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code });
 };
 const isSettlementRejection = (error: unknown) => {
-  if (error instanceof LifecycleError || isFactUnavailable(error)) return true;
+  if (error instanceof LifecycleError || isFactNotFound(error) || isFactReadDenied(error)) return true;
   if (!error || typeof error !== 'object') return false;
   const status = (error as { status?: unknown }).status;
   return (typeof status === 'number' && status >= 400 && status < 500)

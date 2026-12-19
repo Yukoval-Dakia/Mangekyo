@@ -1,4 +1,5 @@
 import { playbookDistillerPrompt } from '@mangekyo/teaching/teaching-skills';
+import { openModelRead } from '../core/outbound-read.ts';
 import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { cleanText, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
@@ -6,10 +7,10 @@ import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
-  cancelWork, commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
+  cancelWork, commandId, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId, FactReadDeniedError,
   gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
   readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, readSlotDerivations, requestCatalogedWork, requestWork,
-  sealCandidate,
+  admitBackgroundTask, sealCandidate,
   stableId, submitCandidate, type CandidateHooks, type CandidatePolicy, type CommandHooks, type Db, type DerivationId,
   type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId, type LoadedModule,
   type ReadContext, type ReadTransaction, type Revision, type Tick, type WorkRef,
@@ -631,7 +632,8 @@ async function runLane<T>(
   try {
     const items = await load();
     return items === null ? { items: [], state: 'unknown' } : { items, state: items.length ? 'computed' : 'empty' };
-  } catch {
+  } catch (error) {
+    if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
     return { items: [], state: 'unavailable' };
   }
 }
@@ -786,11 +788,13 @@ export async function runLiftRecompute(
     });
     return { status: 'applied', playbookId: playbook.id, verdict: summary.verdict, derivationId: sealed.id, lanes };
   } catch (error) {
+    if (error instanceof FactReadDeniedError && error.reason === 'changed') {
+      if (owned) await cancelOwnedWork(deps, owned);
+      throw error;
+    }
     return skip(signal?.aborted ? 'aborted' : failureReason, errorMessage(error));
   }
 }
-
-const inFlight = new Set<string>();
 
 export async function runWeeklyLiftV2(
   deps: PlaybookLiftRunnerDeps,
@@ -805,18 +809,20 @@ export async function runWeeklyLiftV2(
         results.push(skippedResult(playbook.id, 'aborted'));
         break;
       }
-      const key = `${deps.learner}:${playbook.id}:${playbook.version}`;
-      if (inFlight.has(key)) {
+      const release = await admitBackgroundTask(deps.db, { learner: deps.learner }, {
+        kind: 'weekly-lift', ownerId: playbook.id, version: playbook.version,
+      });
+      if (!release) {
         results.push(skippedResult(playbook.id, 'already_running'));
         continue;
       }
-      inFlight.add(key);
       try {
         results.push(await runLiftRecompute(deps, playbook, { asOf, ...(signal ? { signal } : {}) }));
       } catch (error) {
+        if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
         results.push(skippedResult(playbook.id, signal?.aborted ? 'aborted' : 'pipeline_incomplete', { detail: errorMessage(error) }));
       } finally {
-        inFlight.delete(key);
+        await release();
       }
     }
     return { asOf, results, aborted: signal?.aborted ?? false };
@@ -909,15 +915,15 @@ async function collectDistillSources(
     ? subjectIds.slice(0, 8)
     : await listFactIds(tx, { types: distillRawTypes, purpose: distillPurpose, order: 'created_desc', limit: 8 });
   const facts = new Map<FactId, FactSnapshot>();
-  const workbook = studioWorkbookEvidence(distillPurpose, maySend);
-  const read = createAuthorizedFactReader(tx, distillPurpose, maySend);
+  const { read, maySend: permitted } = await openModelRead(tx, distillPurpose, maySend);
+  const workbook = studioWorkbookEvidence(distillPurpose, permitted);
   const sources: DistillSource[] = [];
   for (const id of ids) {
     const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
     if (!fact || !distillRawTypes.includes(fact.type)) continue;
     const basis = new Map<FactId, FactSnapshot>();
     const sample = await readDistillSample(fact, () =>
-      openTrackedSource(tx, id, distillPurpose, maySend, f => basis.set(f.ref.id, f)));
+      openTrackedSource(tx, id, distillPurpose, permitted, f => basis.set(f.ref.id, f)));
     if (!sample) continue;
     const { text, conceptIds } = sample;
     if (fact.type === 'activity.workbookAttempt') {

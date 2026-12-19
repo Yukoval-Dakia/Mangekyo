@@ -9,22 +9,21 @@ import {
 } from '@mangekyo/teaching/python-sdk';
 import { questionScope } from '@mangekyo/teaching/question-read-receipts';
 import {
-  snapshotFactReaders,
-  createCommandReadContext,
+  type AuthorizedReadContext,
   factId,
   isFactUnavailable,
+  isFactWitnessMismatch,
   listFactIds,
   listFactsStatus,
   readFactCommandBirth,
   stableId,
-  listLiveFactRows,
   listRevisionProvenance,
   readAvailable,
   type CanonicalEvidenceSliceV1,
   type EvidenceEventV1,
   type FactId,
-  type FactSnapshot,
-  type LiveFactRow,
+  type FactIdsQuery,
+  type FactReadOptions,
   type ReadTransaction,
   type Revision,
   type Tick,
@@ -54,14 +53,14 @@ import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmeti
 import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
 import { recordAt } from '@mangekyo/module-activity/views/validation';
 import { readQuestionState } from '@mangekyo/module-content/views/question-release';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { eventAttributionStatus } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '@mangekyo/module-learner/views/retention-slice';
 import { readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { checkStudioExternalFact, createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose, purposeReader } from '../core/identity.ts';
+import { checkStudioExternalFact } from '../core/external-source-host.ts';
+import { openModelRead } from '../core/outbound-read.ts';
+import { purpose } from '../core/identity.ts';
 import {
   openKnowledgeEdge,
   openWorkbookQuestionSources,
@@ -73,7 +72,7 @@ import {
 } from '../knowledge/source-read.ts';
 import { readForgettingRisks, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import { isResearchUnavailable, trySync } from '../research/research-shared.ts';
-import { openControlledSubmission, studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
+import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { readWorkspaceAppealGrades } from '../knowledge/workspace-read.ts';
 
 const tutoringFallback = { tool: 'read_context', args: { intent: 'tutoring' } } as const;
@@ -81,8 +80,39 @@ const firstRev = 1 as Revision;
 const badPaperMsg = '请提供当前获准的试卷引用。';
 const badKcMsg = '请提供可读取的知识点 ID。';
 
+type TeachingRead = AuthorizedReadContext<'teaching'>;
+
+async function* visibleCandidates(
+  tx: ReadTransaction, read: TeachingRead, query: FactIdsQuery, through?: bigint,
+) {
+  const ids = await listFactIds(tx, { ...query, purpose });
+  let eligible: Set<FactId> | undefined;
+  if (through !== undefined) {
+    const heads = await listFactsStatus(tx, ids);
+    const refs = heads.map(row => ({ id: row.id, rev: row.currentRev as Revision }));
+    const ticks = await listRevisionProvenance(tx, refs);
+    eligible = new Set(ticks.filter(row => BigInt(row.tick) <= through).map(row => row.id));
+  }
+  for (const id of ids) {
+    if (eligible && !eligible.has(id)) continue;
+    const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
+    if (fact) yield fact;
+  }
+}
+
+function trackedModelFact(
+  tx: ReadTransaction, read: TeachingRead, maySend: WorkspaceSourceRecipient, track: SourceTrack,
+) {
+  return async (id: FactId, options: FactReadOptions) => {
+    const snapshot = await read.fact(id, options);
+    await checkStudioExternalFact(tx, snapshot, purpose, maySend);
+    track(snapshot, options.mode);
+    return snapshot;
+  };
+}
+
 async function readAttemptRefs(
-  tx: ReadTransaction,
+  tx: ReadTransaction, reader: AuthorizedReadContext<'teaching'>,
   selection: {
     paperIds: readonly string[] | null;
     wholePaper: boolean;
@@ -93,17 +123,10 @@ async function readAttemptRefs(
 ) {
   const { paperIds, wholePaper, since, asOf } = selection;
   const types = wholePaper ? [workbookAttemptType] : [workbookAttemptType, posttestSubmissionType];
-  const attempts = await listLiveFactRows(tx, {
-    types, purpose, order: 'created_desc',
-    ...(wholePaper && { jsonClauses: [{ field: 'focusIds', op: 'inOrMissing', values: [] }] }),
-  });
-  if (!attempts.length) return [];
-  const revisions = attempts.map(s => ({ id: s.id, rev: s.currentRev as Revision }));
-  const tickById = new Map((await listRevisionProvenance(tx, revisions)).map(p => [p.id, BigInt(p.tick)]));
-  const watermark = BigInt(selection.watermark);
+  const query = { types, order: 'created_desc' } as const;
+  const attempts = visibleCandidates(tx, reader, query, BigInt(selection.watermark));
   const paperSet = paperIds ? new Set(paperIds) : null;
   const issuanceIds = paperSet && !wholePaper && new Set(await listFactIds(tx, { types: [posttestIssuanceType], purpose }));
-  const reader = createCommandReadContext(tx, purpose);
   const matchesIssuance = memoAsync(async (pid: string) => {
     if (!paperSet || !issuanceIds || !issuanceIds.has(factId(pid))) return false;
     const issuance = await readAvailable(() => reader.fact(factId(pid), { mode: 'pinned', rev: firstRev }));
@@ -111,10 +134,10 @@ async function readAttemptRefs(
     return typeof paper === 'string' && paperSet.has(paper);
   });
   const refs: { id: string; rev: number }[] = [];
-  for (const { id, type, data, currentRev } of attempts) {
-    const tick = tickById.get(id);
-    const val = data as { submittedAt?: unknown; paperId?: unknown } | null;
-    if (tick === undefined || tick > watermark || typeof val?.submittedAt !== 'string') continue;
+  for await (const { ref, type, value: data } of attempts) {
+    const val = data as { submittedAt?: unknown; paperId?: unknown; focusIds?: unknown } | null;
+    if (wholePaper && val?.focusIds != null) continue;
+    if (typeof val?.submittedAt !== 'string') continue;
     if ((since !== null && val.submittedAt < since) || val.submittedAt > asOf) continue;
     if (paperSet) {
       const pid = typeof val.paperId === 'string' ? val.paperId : '';
@@ -123,7 +146,7 @@ async function readAttemptRefs(
         : type === posttestSubmissionType && pid && await matchesIssuance(pid);
       if (!matches) continue;
     }
-    refs.push({ id, rev: currentRev });
+    refs.push({ id: ref.id, rev: ref.rev });
     if (refs.length > pythonAttemptsLimit) break;
   }
   return refs;
@@ -149,7 +172,7 @@ async function readPrerequisites(tx: ReadTransaction, args: PythonRead['args'], 
 export async function readLearningSdk(
   tx: ReadTransaction,
   request: PythonRead,
-  access: {
+  recipient: {
     maySend: WorkspaceSourceRecipient;
     track: SourceTrack;
     trackRetention(basis: RetentionBasis): void;
@@ -161,7 +184,9 @@ export async function readLearningSdk(
   watermark: Tick,
 ): Promise<{ value: PythonReadValue } | LearningError> {
   const { args, method } = request;
-  if (method === 'questions') return readPythonQuestions(tx, args, watermark, access);
+  const { read, maySend } = await openModelRead(tx, purpose, recipient.maySend);
+  const access = { ...recipient, maySend };
+  if (method === 'questions') return readPythonQuestions(tx, args, watermark, access, read);
   if (method === 'kg_prereqs') return readPrerequisites(tx, args, access);
   if (method === 'forgetting_risks') {
     const horizonHours = typeof args.horizon_hours === 'number' ? args.horizon_hours : 48;
@@ -170,8 +195,8 @@ export async function readLearningSdk(
   }
   if (args.subject !== undefined) return absent('subject', '作答没有可核对的学科归属。');
 
-  const base = snapshotFactReaders(tx)(purpose, access.maySend);
-  const tracked = createExternalSourceReader(tx, { purpose, base, recipient: access.maySend, track: access.track });
+  const trackedFact = trackedModelFact(tx, read, maySend, access.track);
+  const tracked = { fact: trackedFact };
   const includeExamItems = method === 'evidence_slice' && args.exam_pacing_items === true;
   const wholePaper = includeExamItems || (method === 'evidence_slice' && args.exam_pacing === true);
   const events: EvidenceEventV1[] = [];
@@ -179,18 +204,18 @@ export async function readLearningSdk(
     const paperIds = Array.isArray(args.paper_ids) ? args.paper_ids : null;
     for (const id of paperIds ?? []) {
       if (!isSourceFactId(id)) return absent('paper_ids', badPaperMsg);
-      const paper = await readAvailable(() => tracked.fact(factId(id), { mode: 'following' }));
+      const paper = await readAvailable(() => trackedFact(factId(id), { mode: 'following' }));
       if (!paper && access.known(id)) return toolFailure('access_revoked', '先前打开的试卷已不可用。', tutoringFallback);
       if (paper?.type !== workbookPaperType && paper?.type !== retentionPaperType) return absent('paper_ids', badPaperMsg);
     }
     const since = typeof args.since === 'string' ? new Date(args.since).toISOString() : null;
-    const refs = await readAttemptRefs(tx, { paperIds, wholePaper, since, asOf, watermark });
+    const refs = await readAttemptRefs(tx, read, { paperIds, wholePaper, since, asOf, watermark });
     if (!refs.length) return [];
     if (refs.length > pythonAttemptsLimit)
       return toolFailure('limit_exceeded', `本次选择超过 ${pythonAttemptsLimit} 份作答，请缩小时间范围。`, tutoringFallback);
     const recordExam = (event: EvidenceEventV1) => events.push(event);
     const reader = wholePaper ? { ...access, includeExamItems, cutoff: watermark, recordExam } : access;
-    const declared = await readPythonAttempts(tx, { refs }, reader);
+    const declared = await resolvePythonAttempts(tx, { refs }, reader, read);
     if (declared.ok && !declared.issues.length) return declared.rows;
     if (declared.issues?.some(item => item.code === 'access_revoked'))
       return toolFailure('access_revoked', '先前打开的作答已不可使用。', tutoringFallback);
@@ -219,7 +244,7 @@ export async function readLearningSdk(
   }
 
   async function collectAttempt(rowId: string) {
-    const fact = await tracked.fact(factId(rowId), { mode: 'following' });
+    const fact = await trackedFact(factId(rowId), { mode: 'following' });
     const ref = { id: fact.ref.id, rev: fact.ref.rev };
     const attempt = workbookAttempt(fact.value);
     const { questions } = attempt.paper;
@@ -275,7 +300,6 @@ export async function readLearningSdk(
     }
     for (const item of items) await collectItem(item);
   }
-  await base.preloadFollowing(rows.map(row => factId(row.id)));
   for (const row of rows) await collectAttempt(row.id);
   const slice = activityEvidenceSlice(watermark, asOf, undefined, classifyEvidenceNovelty(rawItems));
   return { value: { ...slice, omissions: [...(slice.omissions ?? []), ...omissions] } };
@@ -296,6 +320,14 @@ export async function readPythonAttempts(
     cutoff?: Tick;
   },
 ): Promise<PythonAttemptsRead> {
+  const { read, maySend } = await openModelRead(tx, purpose, access.maySend);
+  return resolvePythonAttempts(tx, args, { ...access, maySend }, read);
+}
+
+async function resolvePythonAttempts(
+  tx: ReadTransaction, args: Record<string, unknown>,
+  access: Parameters<typeof readPythonAttempts>[2], read: TeachingRead,
+): Promise<PythonAttemptsRead> {
   const scope = parsePythonAttemptSelection(args);
   if (!scope)
     return {
@@ -305,8 +337,7 @@ export async function readPythonAttempts(
       message: `请传 1–${pythonAttemptsLimit} 个不重复的作答 refs（{id, rev?}）。只统计一份卷时可传 paper_id。`,
     };
   const { paperId: scopePaperId, attempts } = scope;
-  const readers = snapshotFactReaders(tx);
-  const read = readers(purpose, access.maySend);
+  const evidence = studioWorkbookEvidence(purpose, access.maySend);
   const deniedCode = (id: string) => (access.known(id) ? ('access_revoked' as const) : ('not_found' as const));
   const open = async (id: string, types: readonly string[]) => {
     const fact = await readAvailable(() => read.fact(factId(id), { mode: 'following' }));
@@ -316,7 +347,6 @@ export async function readPythonAttempts(
     const paper = await open(scopePaperId, [workbookPaperType, retentionPaperType]);
     if ('code' in paper) return { ok: false, code: paper.code, field: 'paper_id', message: '请使用当前可读的试卷。' };
   }
-  await read.preloadFollowing(attempts.map(ref => factId(ref.id)));
   async function resolveAttempt(ref: (typeof attempts)[number]): Promise<{ row: PythonAttemptRow } | { code: AttemptIssueCode }> {
     const opened = await open(ref.id, [workbookAttemptType, posttestSubmissionType]);
     if ('code' in opened) return { code: opened.code };
@@ -334,8 +364,8 @@ export async function readPythonAttempts(
       const birth = await readActivitySubmissionBirth(tx, opened.fact.ref, posttestSubmissionType);
       if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return { code: 'unknown' };
       try {
-        const tracked = readers(purpose, access.maySend, { onRead: sources.track });
-        const { source } = await openControlledSubmission(tx, tracked, attempt, birth.tick);
+        const tracked = { fact: trackedModelFact(tx, read, access.maySend, sources.track) };
+        const { source } = await evidence.openControlledSubmission(tx, tracked, attempt, birth.tick);
         paperId = source.ref.id;
         if (scopePaperId && paperId !== scopePaperId) return { code: 'not_found' };
       } catch (error) {
@@ -398,11 +428,10 @@ async function practiceExposure(
   tx: ReadTransaction,
   ref: Parameters<typeof arithmeticPracticePaperId>[0],
   version: number,
-  maySend: WorkspaceSourceRecipient,
+  read: AuthorizedReadContext<'teaching'>,
   track: SourceTrack,
 ) {
   const id = await arithmeticPracticePaperId(ref);
-  const read = purposeReader(tx, maySend);
   const custodyId = await practiceCustodyId(id);
   const record = await readPracticeCustody(read, custodyId);
   if (!record) {
@@ -435,10 +464,10 @@ async function confirmedAnswerDisplay(
   tx: ReadTransaction,
   source: WorkbookSourceQuestionRef,
   through: Tick,
+  read: AuthorizedReadContext<'teaching'>,
   maySend: WorkspaceSourceRecipient,
   track: SourceTrack,
 ): Promise<true | null> {
-  const read = purposeReader(tx, maySend);
   for (const row of await workbookAnswerDisplayCandidates(tx, source, through, purpose, 8)) {
     try {
       const evidence = await Promise.all([row.display_id, row.paper_id, row.attempt_id].map(id => read.fact(id, { mode: 'following' })));
@@ -465,11 +494,12 @@ async function confirmedAnswerDisplay(
 type EdgeEndpoint = { id?: unknown; rev?: unknown };
 const revisionKey = (ref?: EdgeEndpoint) => `${ref?.id}:${ref?.rev}`;
 
-function indexConceptEdges(edgePool: readonly LiveFactRow[], conceptKeys: ReadonlySet<string>, throughTick: bigint) {
+async function questionCandidates(
+  tx: ReadTransaction, read: TeachingRead, conceptKeys: ReadonlySet<string>, through: bigint,
+) {
   const edgesByQuestionRev = new Map<string, FactId[]>();
-  const ids = new Set<string>();
-  for (const { id, data, changedTick } of edgePool) {
-    if (BigInt(changedTick) > throughTick) continue;
+  const edges = { types: [knowledgeEdgeType], jsonField: ['kind', 'targets_concept'] } as const;
+  if (conceptKeys.size) for await (const { ref, value: data } of visibleCandidates(tx, read, edges, through)) {
     const edge = data as {
       kind?: unknown;
       from?: { sourceUse?: EdgeEndpoint };
@@ -477,31 +507,19 @@ function indexConceptEdges(edgePool: readonly LiveFactRow[], conceptKeys: Readon
     } | null;
     if (edge?.kind !== 'targets_concept' || edge.to?.kind !== 'concept' || !conceptKeys.has(revisionKey(edge.to.sourceUse)))
       continue;
-    if (typeof edge.from?.sourceUse?.id !== 'string') continue;
-    ids.add(edge.from.sourceUse.id);
-    pushToMap(edgesByQuestionRev, revisionKey(edge.from.sourceUse), id);
+    pushToMap(edgesByQuestionRev, revisionKey(edge.from?.sourceUse), ref.id);
   }
-  return { edgesByQuestionRev, ids: [...ids] };
-}
-
-async function questionCandidates(
-  tx: ReadTransaction, conceptKeys: ReadonlySet<string>, conceptIds: readonly string[], throughTick: bigint,
-  held: ReadonlySet<string>,
-) {
-  const edges = conceptIds.length ? await listLiveFactRows(tx, {
-    types: [knowledgeEdgeType], purpose, order: 'id',
-    jsonClauses: [{ field: ['to', 'sourceUse', 'id'], op: 'in', values: conceptIds }],
-  }) : [];
-  const { edgesByQuestionRev, ids } = indexConceptEdges(edges.filter(e => !held.has(e.id)), conceptKeys, throughTick);
-  const candidatePool = await listLiveFactRows(tx, {
-    types: [workspaceEntryType, assetType], purpose, order: 'created_desc',
-    jsonField: ['kind', 'question'], ...(conceptIds.length && { ids }),
-  });
-  const custodyRows = conceptIds.length ? [] : await listLiveFactRows(tx, { types: [practiceCustodyType], purpose });
-  const custodiedQuestions = new Set(custodyRows.map(row => recordAt(row.data, 'question')?.id));
+  const custodiedQuestions = new Set<string>();
+  if (!conceptKeys.size) for await (const row of visibleCandidates(tx, read, { types: [practiceCustodyType] })) {
+    const qid = (row.value as { question?: { id?: unknown } } | null)?.question?.id;
+    if (typeof qid === 'string') custodiedQuestions.add(qid);
+  }
+  const candidates = {
+    types: [workspaceEntryType, assetType], order: 'created_desc', jsonField: ['kind', 'question'],
+  } as const;
   const questions: FactId[] = [];
-  for (const { id, currentRev, changedTick, type } of candidatePool) {
-    if (held.has(id) || BigInt(changedTick) > throughTick) continue;
+  for await (const { ref, type } of visibleCandidates(tx, read, candidates, through)) {
+    const { id, rev: currentRev } = ref;
     if (type === assetType && !conceptKeys.size && !custodiedQuestions.has(id)) continue;
     if (conceptKeys.size && !edgesByQuestionRev.has(`${id}:${currentRev}`)) continue;
     if (questions.length === pythonQuestionsScanLimit) return { questions, edgesByQuestionRev, truncated: true };
@@ -515,16 +533,12 @@ async function readPythonQuestions(
   args: PythonRead['args'],
   through: Tick,
   access: Parameters<typeof readLearningSdk>[2],
+  read: TeachingRead,
 ): Promise<{ value: PythonReadValue } | LearningError> {
-  const held = await listMemoryHolds(tx);
-  const maySend: WorkspaceSourceRecipient = Object.assign(
-    (fact: FactSnapshot) => !held.has(fact.ref.id) && access.maySend(fact),
-    access.maySend.recipientId ? { recipientId: access.maySend.recipientId } : {},
-  );
+  const { maySend } = access;
   const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true } as const;
   const conceptKeys = new Set<string>();
   const conceptWitnesses: QuestionWitness[] = [];
-  const conceptIds: string[] = [];
   for (const id of Array.isArray(args.kc_ids) ? args.kc_ids : []) {
     const source = isSourceFactId(id)
       ? await resolveSource(tx, id, { ...sourceAccess, track: (...w) => conceptWitnesses.push(w) })
@@ -537,10 +551,9 @@ async function readPythonQuestions(
         ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
         : absent('kc_ids', '请提供当前可读取的知识点 ID。');
     }
-    conceptIds.push(source.id);
     conceptKeys.add(revisionKey(source.sourceRef.fact));
   }
-  const pool = await questionCandidates(tx, conceptKeys, conceptIds, BigInt(through), held);
+  const pool = await questionCandidates(tx, read, conceptKeys, BigInt(through));
   let truncated = pool.truncated;
   let known = false;
   let unknown = false;
@@ -551,7 +564,9 @@ async function readPythonQuestions(
     truncated ||= edges.length > pythonQuestionsScanLimit;
     const kcIds = new Set<string>();
     for (const edgeId of edges.slice(0, pythonQuestionsScanLimit)) {
-      const edge = await openKnowledgeEdge(tx, edgeId, sourceAccess);
+      let edge;
+      try { edge = await openKnowledgeEdge(tx, edgeId, sourceAccess); }
+      catch (error) { if (isFactWitnessMismatch(error)) continue; throw error; }
       if (edge?.value.kind !== 'targets_concept') continue;
       const { from, to } = edge;
       if (
@@ -574,10 +589,10 @@ async function readPythonQuestions(
     if (!kcIds) return;
     const custody =
       root.type === assetType
-        ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, maySend, track))
+        ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, read, track))
         : undefined;
     if (root.type !== workspaceEntryType && !custody) return;
-    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, maySend, track);
+    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, read, maySend, track);
     const answerExposed =
       confirmed ?? (custody?.kind === 'sealed' && (await questionNegativeCurrent(tx, root.ref.id, access.turn, true)) ? false : null);
     if (answerExposed === null) unknown = true;

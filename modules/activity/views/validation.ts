@@ -32,7 +32,7 @@ export const isValidScore = (score: { earned?: unknown; maximum?: unknown } | nu
 export const denialReasonOf = (error: unknown): unknown =>
   error instanceof Error && 'reason' in error ? (error as { readonly reason?: unknown }).reason : undefined;
 export const isDenialReason = (error: unknown): boolean =>
-  ['purpose', 'retracted', 'recipient', 'changed'].includes(String(denialReasonOf(error)));
+  ['purpose', 'retracted', 'recipient'].includes(String(denialReasonOf(error)));
 export const allowsPurpose = (purposes: readonly string[], purpose: string): boolean =>
   purposes.includes(purpose) || purposes.includes('all');
 export const sameJsonValue = (left: unknown, right: unknown): boolean =>
@@ -110,9 +110,8 @@ export function utcTimestamp(value: unknown, invalid: ErrorFactory, catchInvalid
 export const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 export const asText = (value: unknown): string | null => (value == null ? null : String(value));
 export const isFactUnavailableOrDenied = (error: unknown): boolean =>
-  isFactUnavailable(error) ||
-  isDenialReason(error) ||
-  (error instanceof Error && (error.name === 'FactReadDeniedError' || error.name === 'FactNotFoundError'));
+  denialReasonOf(error) !== 'changed' && (isFactUnavailable(error) || isDenialReason(error) ||
+    (error instanceof Error && (error.name === 'FactReadDeniedError' || error.name === 'FactNotFoundError')));
 export const checkedRecordParser = (invalidRecord: ErrorFactory, invalidFields: ErrorFactory = invalidRecord) =>
   (input: unknown, allowed: readonly string[]) => {
     const row = recordParser(invalidRecord)(input);
