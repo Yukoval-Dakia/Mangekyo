@@ -5,7 +5,7 @@ import type { WireSlice } from '../../executors/python-deriver/schema.ts';
 import { defaultRetentionMethod, freezeCognition, type CognitionOutput, type RetentionInput } from './views/retention.ts';
 import { buildRetentionForecastPayload } from './views/retention-slice.ts';
 import { assertCognitionTristateInvariant, type CognitionHardGateResult } from './views/shadow-calibration-pk.ts';
-import { atDay, fid, mkEv, mkSlice, rev } from './test/evidence.ts';
+import { atDay, fid, mkCrit, mkEv, mkSlice, rev } from './test/evidence.ts';
 
 type V6Out = CognitionOutput & CognitionHardGateResult;
 
@@ -41,6 +41,39 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
   const proceduralGraph = (id: string) => directedGraph(['H', 'P'], 'procedural_fluency', [edge('H', 'P', 'encompasses', id)]);
   const deriveAt = (day: number, events: ReturnType<typeof mkEv>[], extra: Partial<WireSlice> = {}) =>
     derive({ as_of_at: atDay(day), events, ...extra });
+
+  it('MAN-641 全图检查点只恢复同版同序前缀，FIRe、多概念、受助与反驳逐字段等价', async () => {
+    const method = 'learner/cognition@6.1';
+    const earlier = mkEv('higher', ['H'], { effective_duration_ms: 15_000 });
+    const missed = mkEv('miss', ['P'], { occurred_at: atDay(2), outcome: 'incorrect', confidence: 0.9 });
+    const graph = proceduralGraph('verified');
+    const prefix = mkSlice({ as_of_at: atDay(3), concept_graph: graph, events: [earlier, missed] });
+    const initial = await host.derive(method, prefix, { replay: { base: '', publish: true } });
+    if (initial.kind !== 'ok' || !initial.replay?.state) throw new Error('missing checkpoint');
+    const base = initial.replay.state;
+    const extra = [
+      mkEv('help', ['H'], { occurred_at: atDay(4), help_level: 'hinted' }),
+      mkEv('rebuttal', ['P'], {
+        occurred_at: atDay(4), outcome: 'unknown', claim_ids: ['rebuttal:feel_shaky:observation:P'],
+      }),
+      mkEv('together', ['H', 'P'], { occurred_at: atDay(5), criteria: [mkCrit('c', ['H', 'P'])] }),
+    ];
+    const next = { ...prefix, as_of_at: atDay(8), events: [...prefix.events, ...extra] };
+    const compare = async (input: WireSlice, reused: number, deriver = method, state = base) => {
+      const actual = await host.derive(deriver, input, { replay: { base: state, publish: false } });
+      expect(actual).toMatchObject({ kind: 'ok', replay: { reused } });
+      if (actual.kind === 'ok') expect(await host.derive(deriver, input)).toEqual({
+        kind: 'ok', outcome: actual.outcome,
+      });
+    };
+    await compare(next, 2);
+    await compare({ ...next, concept_graph: proceduralGraph('replacement') }, 0);
+    const corrected = mkEv('miss', ['P'], { occurred_at: atDay(2), outcome: 'correct', confidence: 0.9 });
+    await compare({ ...next, events: [earlier, corrected, ...extra] }, 0);
+    await compare({ ...next, events: [...next.events, mkEv('late', ['H'], { occurred_at: atDay(1) })] }, 0);
+    await compare(next, 0, 'learner/cognition@6');
+    await compare(next, 0, method, base.slice(0, -1));
+  });
 
   it('bidirectional FIRe: upward failure penetration, speed/misconception blocking, and reference_peek attenuation', async () => {
     expect(defaultRetentionMethod).toBe('cognition@6.1');

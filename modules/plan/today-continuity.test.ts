@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { planToday } from './derivers/today/schedule.ts';
 import { projectFirstWeekArc, type FirstWeekTrace } from './views/first-week-arc.ts';
+import { binaryEntropy, practicePosterior } from './views/practice-value.ts';
 import { projectPendingCorrectionCandidates, type PlanCandidate } from './views/today.ts';
 import { buildTodayContinuity, resolveTodayHostView } from './views/today-extras.ts';
 
@@ -20,6 +21,30 @@ const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Pa
 });
 
 describe('today builtin start and next-day continuity', () => {
+  it('MAN-675 ranks by posterior information, forecast risk and spacing after hard exclusions', () => {
+    const now = '2026-12-15T04:00:00Z';
+    const recent = { correct: 1, total: 2, lastAtMs: Date.parse(now) };
+    const precise = { ...recent, correct: 50, total: 100 };
+    const old = { ...recent, lastAtMs: Date.parse('2026-12-01') };
+    const prior = practicePosterior({ ...recent, correct: 0, total: 0 });
+    expect(prior.gain).toBeCloseTo(1 - 0.5 / Math.LN2, 10);
+    expect(binaryEntropy(0) + binaryEntropy(1)).toBe(0);
+    expect(practicePosterior(precise).variance).toBeLessThan(practicePosterior(recent).variance);
+    const first = (a: typeof recent, b: typeof recent, retention = 0.8) => planToday({
+      now, timeZone: 'UTC', includeBuiltinPacks: false,
+      constraints: { budget_min: 5, locks: [], deadlines: [] },
+      practice: { a, b },
+      candidates: [
+        mk('a', 'review', 5, { retention: 0.8 }), mk('b', 'review', 5, { retention }),
+        mk('excluded', 'review', 5, { refused: true, information: 1, retention: 0 }),
+      ],
+    }).items.map(item => item.candidate.id);
+    expect(first(precise, recent)).toEqual(['b']);
+    expect(first(recent, precise)).toEqual(['a']);
+    expect(first(recent, recent, 0.2)).toEqual(['b']);
+    expect(first(recent, old)).toEqual(['b']);
+  });
+
   it('MAN-375 boosts only the exact available day-two action and keeps unrelated reasons and order', () => {
     const clock = { now: '2026-12-15T04:00:00Z', timeZone: 'Asia/Shanghai' };
     const source = { kind: 'workbook', paperId: 'p', attemptId: 'a', itemId: 'q' } as const;

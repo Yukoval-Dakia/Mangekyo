@@ -84,11 +84,14 @@ export const unknownExamTimeValue = (paper: ExamTimeValueRef, attemptRef: ExamTi
 });
 
 export function workbookExamPacingEvent(
-  { id, rev }: FactRef, { submittedAt, effectiveDurationMs, paper }: WorkbookAttempt, frozen: AssessmentRevisionRef,
+  { id, rev }: FactRef, { submittedAt, effectiveDurationMs, paper, focusIds }: WorkbookAttempt,
+  frozen: AssessmentRevisionRef,
   formal?: { state: string; releaseRef: AssessmentRevisionRef; score: FormalAssessmentValue['score']; result?: FormalAssessmentValue['result'] },
   appeals?: WorkbookAppealGrades,
 ) {
-  const score = formal?.state === 'complete' && wholePaperCovered(paper) ? currentWorkbookScore(paper, formal.result, formal.score, appeals) : null;
+  if (focusIds) return;
+  const score = formal?.state === 'complete' && wholePaperCovered(paper)
+    ? currentWorkbookScore(paper, formal.result, formal.score, appeals) : null;
   return {
     ref: id, rev, occurred_at: submittedAt, ...blankExamEvent,
     ...(effectiveDurationMs === undefined ? {} : { effective_duration_ms: effectiveDurationMs }),
@@ -107,7 +110,8 @@ export function workbookExamPacingItems(
   },
   appeals?: WorkbookAppealGrades,
 ): EvidenceEventV1[] {
-  if (!attempt.pacing || attempt.paperRev !== frozen.rev || attempt.paperId !== frozen.id) return [];
+  if (attempt.focusIds || !attempt.pacing) return [];
+  if (attempt.paperRev !== frozen.rev || attempt.paperId !== frozen.id) return [];
   const paperKey = paperKeyOf(frozen);
   const release = attempt.paper.assessmentRelease;
   const scaleKey =
@@ -278,7 +282,7 @@ export const controlledWorkbookHelp = (
 function authoritativeItemDurations(attempt: WorkbookAttempt, paperRef: ExamTimeValueRef) {
   const { effectiveDurationMs: total, pacing, paper: { questions } } = attempt;
   if (
-    !questions.length || attempt.paperId !== paperRef.id || attempt.paperRev !== paperRef.rev ||
+    attempt.focusIds || !questions.length || attempt.paperId !== paperRef.id || attempt.paperRev !== paperRef.rev ||
     !isDurationMs(total, 1) || pacing?.version !== 1 || pacing.items.length !== questions.length
   ) return;
   const durations = new Map<string, number>();

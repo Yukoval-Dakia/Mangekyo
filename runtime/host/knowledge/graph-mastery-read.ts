@@ -1,6 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
   createBusScope, factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock, snapshotFactReaders, stableId,
+  readCognitionCheckpoint, type publishCognitionCheckpoint,
   type FactSnapshot, type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -21,6 +22,7 @@ import { purpose, ulidExact } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
 import type { LearnerMisconceptions } from './misconceptions.ts';
@@ -88,7 +90,11 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
   retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
-  { permits, selectAttempts, suppressedConcepts, causes, held: currentHolds, readers = snapshotFactReaders(tx) }: {
+  {
+    permits, selectAttempts, suppressedConcepts, causes, held: currentHolds,
+    readers = snapshotFactReaders(tx), prepareCheckpoint = false,
+  }: {
+    prepareCheckpoint?: boolean;
     readers?: ReturnType<typeof snapshotFactReaders>;
     held?: ReadonlySet<string>;
     suppressedConcepts?: ReadonlySet<string> | undefined;
@@ -116,9 +122,19 @@ export async function readMasterySnapshot(
     }),
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check, causes);
-  const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
-    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose: use, held },
-  );
+  const local = python && use === 'storage' && !permits && !held.size && !suppressedConcepts?.size;
+  const checkpoint = local ? await readCognitionCheckpoint(tx, defaultRetentionMethod) : undefined;
+  const prefix = checkpoint?.prefix;
+  const prefixRows = prefix ? prefix.attempts as ConceptEvidenceRow[] : [];
+  const evidence = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
+    purpose: use, held, ...(prepareCheckpoint && { checkStandalone: true }),
+    ...(prefix && {
+      appendedSubmissionIds: prefix.appended,
+      prefixSubmissionIds: [...new Set(prefixRows.map(row => row.submission.id))],
+    }),
+  });
+  const { incompleteConceptIds, windowTruncated, unassistedRetries } = evidence;
+  const rows = prefix ? [...evidence.attempts, ...prefixRows] : evidence.attempts;
   const conceptIds = graph.nodes.map(n => n.id);
   const conceptSet = new Set<string>(conceptIds);
   const visible = visibleConceptEvidence(rows, held, suppressedConcepts, selectAttempts?.(rows));
@@ -177,13 +193,17 @@ export async function readMasterySnapshot(
   const allForecasts = conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds)
     .filter(signal => !held.has(signal.conceptId) && !suppressedConcepts?.has(signal.conceptId) &&
       signal.basisRefs.every(ref => !held.has(ref.id) && !suppressedConcepts?.has(ref.id)));
-  const cognition = python
+  let candidate: Parameters<typeof publishCognitionCheckpoint>[1] | undefined;
+  const publish = local && prepareCheckpoint && !selectAttempts && !incompleteConceptIds.size &&
+    !windowTruncated && attempts.length === rows.length;
+  const watermark = python ? await readLearnerClock(tx) : undefined;
+  const cognition = python && watermark
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
         conceptGraph,
         evidence: { attempts, incompleteConceptIds, ...(windowTruncated ? { windowTruncated } : {}) },
         auxiliaryEvidence, forecasts: allForecasts,
-        scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
+        scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: watermark },
         concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
       }, masteryEvaluator('graph', python, async refs => {
         const opened: BusWitness[] = [];
@@ -196,7 +216,24 @@ export async function readMasterySnapshot(
           }
         }
         return opened;
-      }))
+      }, checkpoint || publish ? {
+        base: checkpoint?.state ?? '',
+        ...(publish && {
+          prepare(state, slice, refs) {
+            if (state === checkpoint?.state || !slice.concept_graph) return;
+            const { nodes, edges } = slice.concept_graph;
+            const selected = new Set(refs.map(ref => ref.id));
+            const complete = evidence.standalone && attempts.every(row => selected.has(row.submission.id) &&
+              row.basisRefs.every(ref => selected.has(ref.id)));
+            candidate = {
+              learner: tx.learner, watermark, method: defaultRetentionMethod, state, refs,
+              graph: [...nodes.map(n => ({ id: n.kc_id })), ...edges.map(e => e.ref)],
+              assessments: attempts.flatMap(row => row.assessment ?? []),
+              ...(complete && { attempts }),
+            };
+          },
+        }),
+      } : undefined))
     : undefined;
   const latestTickByConcept = new Map<string, bigint>();
   for (const row of attempts) {
@@ -208,15 +245,18 @@ export async function readMasterySnapshot(
   const mastery = cognition?.mastery ?? projectBatchConceptMastery({
     asOf, conceptIds, attempts, forecasts: allForecasts, incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
+  const reviewed = await withCapturedPaperReview(
+    tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
+  );
+  await checkpoint?.assertCurrent();
   return {
+    ...(candidate && { checkpoint: candidate }),
     openEvidence: () => openMasteryEvidence(tx, use, attempts, permits),
     readers, read, graph, paperCandidates, attempts, incompleteConceptIds, unassistedRetries,
     masteryEdges: conceptGraph?.edges ?? [],
     attemptsWindowTruncated: windowTruncated, retention, shadowEvidence, forecasts: currentForecasts,
     ...(cognition ? { cognition: cognition.view } : {}),
-    mastery: await withCapturedPaperReview(
-      tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
-    ),
+    mastery: reviewed,
   };
 }
 

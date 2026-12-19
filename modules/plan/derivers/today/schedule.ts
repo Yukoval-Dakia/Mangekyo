@@ -9,6 +9,7 @@ import { freshMaterialSummary, freshMaterialWindowDays, isFirstHourMaterial } fr
 import { hasActiveGoal } from '../../views/goal-values.ts';
 import { packCandidates } from '../../views/offline-pack.ts';
 import { pendingCorrectionSummary } from '../../views/pending-corrections.ts';
+import { practiceValue } from '../../views/practice-value.ts';
 import { isProtectedToday, savedRecipe, todayWarmupRules, type Campaign, type PlanRule } from '../../views/rules.ts';
 import { activeStormRule, isRoamModeActive } from '../../views/school-copilot.ts';
 import { matchesC5Refusal } from '../../views/today-c5-signals.ts';
@@ -530,14 +531,16 @@ function scorePersonalization(candidate: PlanCandidate, ctx: ScoringContext, add
 
 function rankCandidate(candidate: PlanCandidate, ctx: ScoringContext, tradeoffs: Tradeoff[]): Ranked | null {
   if (!isRankable(candidate, ctx)) return null;
-  const info = candidate.information ?? (candidate.retention === undefined ? 0 : 4 * candidate.retention * (1 - candidate.retention));
+  const { practice, now } = ctx.input;
+  const evidence = practice && Object.hasOwn(practice, candidate.id) ? practice[candidate.id] : undefined;
+  const value = practiceValue(candidate, evidence, Date.parse(now));
   const why = [candidate.reason];
-  let score = 20 + 30 * info + (1 - (candidate.retention ?? 1)) * 12;
+  let score = 20 + value.score;
   const add: AddScore = (delta, note) => {
     score += delta;
     if (note) why.push(note);
   };
-  scoreEvidence(candidate, info, ctx, add);
+  scoreEvidence(candidate, value.info, ctx, add);
   const due = [candidate.id, candidate.goalId, candidate.topic]
     .flatMap(ref => ref === undefined ? [] : ctx.deadlines.get(ref) ?? []).sort()[0];
   if (scoreSchoolwork(candidate, ctx, add, tradeoffs, due) === 'covered') return null;

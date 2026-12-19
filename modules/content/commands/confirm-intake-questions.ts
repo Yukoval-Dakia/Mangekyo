@@ -55,16 +55,27 @@ export default defineCommand({
     if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev) throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
     const reviews = intakeDraftReviews(intake, input);
     const diagramPaths = new Map(intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
-      intake.value.materialId === input.materialId ? intakeDiagramAnchors(intake.value).map(({ draftId, path }) => [draftId, path]) : []);
+      intake.value.materialId === input.materialId
+      ? intakeDiagramAnchors(intake.value).map(entry => [entry.draftId, entry]) : []);
     const withIntake = (asset: QuestionAsset, draftId: string, includeDiagram = true): QuestionAsset => {
-      const path = includeDiagram && diagramPaths.get(draftId);
+      const diagram = includeDiagram && diagramPaths.get(draftId);
       const review = reviews.get(draftId);
-      if (!intake || (!review && !path)) return asset;
+      if (!intake || (!review && !diagram)) return asset;
       requirePurpose(intake.purpose, '原件');
       const witness = { id: intake.ref.id, rev: intake.ref.rev, epoch: intake.accessEpoch, type: intake.type };
       const reviewed = { ...asset, ...review, basis: [...(asset.basis ?? []), witness] };
-      if (!path) return reviewed;
-      const image: Block = { id: 'diagram', parentId: asset.promptBlockId, body: { kind: 'image', alt: '原卷图式', source: { fact: intake.ref, type: intakeDiagramSourceType, anchor: { kind: 'path', path } } } };
+      if (!includeDiagram) {
+        const { intakeStructure: _parent, ...part } = reviewed;
+        return part;
+      }
+      if (!diagram) return reviewed;
+      const image: Block = {
+        id: 'diagram', parentId: asset.promptBlockId, body: {
+          kind: 'image', alt: diagram.caption, source: {
+            fact: intake.ref, type: intakeDiagramSourceType, anchor: { kind: 'path', path: diagram.path },
+          },
+        },
+      };
       return { ...reviewed, blocks: [...asset.blocks, image] };
     };
     const [writes, knownConcepts, seenEdges, newQuestions] = [[] as FactWrite[], new Map<string, KnowledgeSourceUse>(), new Set<FactId>(), new Map<FactId, QuestionAsset>()];
@@ -111,7 +122,8 @@ export default defineCommand({
           throw new IntakeQuestionConfirmConflict('已保存的题面与本次确认内容不一致，请在题库中更正。');
         }
         const data = asset.intakeConfirmed ? questionAsset({
-          ...rebound, basis: mergeTextbookBasis(rebound.basis, asset.basis ?? []),
+          ...rebound, intakeStructure: asset.intakeStructure,
+          basis: mergeTextbookBasis(rebound.basis, asset.basis ?? []),
           intakeConfirmed: true, manualClarificationVerified: asset.manualClarificationVerified,
         }) : saved;
         const changed = !jsonDeepEqual(saved, data);

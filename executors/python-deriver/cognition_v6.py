@@ -11,7 +11,9 @@ Irreducible 4-scalar per-KC state (mu, var, s_long, s_short) + global learner in
     env_policy, 9-pt Gauss-Hermite exact MI / est_min ranked_probes, zero-magic-number stopping_signal,
     and restored high-confidence-error / concept-graph-cycle anomalies.
 """
+import json
 from collections import defaultdict
+from hashlib import sha256
 from math import exp, fsum, isfinite, log, sqrt
 
 from cognition_primitives import (
@@ -102,6 +104,14 @@ def _predict_physics_item(kc_links, item_model, is_comp, mu_map, var_map, r_map,
     return _clamp(g + span * q_prod, 1e-4, 1.0 - 1e-4), [(kc, span * q_prod * w * a * (1.0 - p_r)) for kc, w, p_r in p_raws]
 
 
+def _obs_key(obs):
+    """Stable identity for caching per-observation v7 outputs without mutating replay payloads."""
+    return json.dumps([
+        obs["source_key"], obs["ev_ref"], obs["criterion_id"],
+        [[kc, str(w)] for kc, w in obs["kc_links"]], obs["axes"], obs["novelty"],
+    ], separators=(",", ":"))
+
+
 class CausalCognitiveState:
     """Strictly causal O(1)-per-step Dynamic State-Space EKF-IRT + Dual-Track FSRS-6/7 state."""
 
@@ -110,6 +120,7 @@ class CausalCognitiveState:
         self.v7 = ekf is not None
         self.ekf = ekf or EKF_DEFAULTS
         self.var_bounds = self.ekf["var_min"], self.ekf["var_max"]
+        self.no_irt_kcs, self.responsibility = {}, {}
         self.graph = graph
         self.kli_by_kc = kli_by_kc
         self.kli_profiles = kli_profiles
@@ -252,12 +263,14 @@ class CausalCognitiveState:
             for kc, (kc_guess, kc_slip) in kc_reb.items()
         }
         # Suppress dependent observations before computing the shared intercept and axis residuals.
+        no_irt_kcs = set()
         if self.v7:
-            obs["no_irt_kcs"] = {
+            no_irt_kcs = {
                 kc for kc, (guess, _) in kc_reb.items()
                 if guess or (novelty == "same" and dt_raw_map[kc] is not None and dt_raw_map[kc] < 0.5)
             }
-            for kc in obs["no_irt_kcs"]:
+            self.no_irt_kcs[_obs_key(obs)] = sorted(no_irt_kcs)
+            for kc in no_irt_kcs:
                 phi_by_kc[kc] = 0.0
         phi_eff = (
             fsum(phi_by_kc[kc] * w for kc, w in kc_links) / max(EPS, fsum(w for _, w in kc_links))
@@ -276,7 +289,7 @@ class CausalCognitiveState:
         stu_v_p = min(1.5, self.stu_var + self.ekf["stu_q_step"])
         j_sum = fsum(j_c for _, j_c in jacs)
         if self.v7 and j_sum > 0:
-            obs["responsibility"] = {kc: j / j_sum for kc, j in jacs}
+            self.responsibility[_obs_key(obs)] = {kc: j / j_sum for kc, j in jacs}
         stu_denom = 1.0 + stu_v_p * j_sum * j_sum * fisher * phi_eff
         stu_k = (stu_v_p * j_sum * fisher * phi_eff) / stu_denom
         self.stu_mu = _clamp(self.stu_mu + 0.55 * stu_k * err_sig, -2.6, 2.6)
@@ -289,7 +302,7 @@ class CausalCognitiveState:
             err_loss = min(err_loss_base, 0.25) if kc_slip else err_loss_base
             w_conf = min(w_conf_base, 0.25) if kc_guess else w_conf_base
             phi_c = phi_by_kc[kc]
-            learn_delta = 0.0 if kc_guess or (self.v7 and kc in obs["no_irt_kcs"]) else base_learn_delta
+            learn_delta = 0.0 if kc_guess or (self.v7 and kc in no_irt_kcs) else base_learn_delta
             kli = self.kli_by_kc.get(kc, "procedural_fluency")
             prof = self.kli_profiles[kli]
             dt_raw = dt_raw_map[kc]
@@ -562,7 +575,58 @@ def _compute_ranked_probes(slice_data, state, observed_summary, kli_by_kc, kli_p
     return ranked_probes, ranked_candidates
 
 
-def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None, method_version="cognition@6.1"):
+# Only causal sufficient statistics cross the replay boundary. Rebuild the graph,
+# current-time predictions, evidence ordering and assisted track from the authorized slice.
+_REPLAY_FIELDS = (
+    "mu", "var", "s_long", "s_short", "prev_mu", "t_eff", "last_indep_days", "kc_ewma_fast",
+    "s_long_day_start", "interval_days", "max_interval_days", "kc_n", "same_day_passes",
+    "lapse_streak", "hc_clear_streak", "direct_observed", "active_hc_error_kcs",
+    "slip_rebutted_kcs", "unrebutted_miss_kcs", "verify_intent_kcs", "fire_prior_credit", "fire_basis_refs",
+    "no_irt_kcs", "responsibility",
+)
+
+
+def _digest(value):
+    wire = json.dumps(value, sort_keys=True, default=sorted, allow_nan=False, separators=(",", ":"))
+    return sha256(wire.encode()).hexdigest()
+
+
+def _resume(base, context, timeline, fresh):
+    # Compare actual causal order (including ties, criterion weights and rebuttals),
+    # not just the newest timestamp. Any changed prefix forces a clean replay.
+    if base:
+        try:
+            data = json.loads(base)
+            n = data["length"]
+            if (type(n) is int and 0 < n <= len(timeline) and data["context"] == context
+                    and data["prefix"] == _digest(timeline[:n]) and data["seal"] == _digest(data["stats"])):
+                state = fresh()
+                stats = data["stats"]
+                state.stu_mu, state.stu_var = stats["student"]
+                for key in _REPLAY_FIELDS:
+                    getattr(state, key).update(stats[key])
+                for kc, counts in stats["errors"].items():
+                    state.error_stage_counts[kc].update(counts)
+                for kc, refs in state.fire_basis_refs.items():
+                    state.fire_basis_seen[kc].update((ref["id"], ref["rev"]) for ref in refs)
+                return state, n
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            pass
+    return fresh(), 0
+
+
+def _snapshot(state, context, timeline):
+    stats = {key: getattr(state, key) for key in _REPLAY_FIELDS}
+    stats["student"] = [state.stu_mu, state.stu_var]
+    stats["errors"] = state.error_stage_counts
+    return json.dumps({
+        "context": context, "length": len(timeline), "prefix": _digest(timeline),
+        "stats": stats, "seal": _digest(stats),
+    }, default=sorted, allow_nan=False, separators=(",", ":"))
+
+
+def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_version=None,
+           method_version="cognition@6.1", *, replay=None):
     """Derive learner/cognition@6.1 (and @6) tristate beliefs_v2 and V1-compatible state_vector."""
     ts_cache = {}
     now_days = _ts_to_days(slice_data["as_of_at"], ts_cache)
@@ -629,8 +693,11 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     ekf = None
     if method_version == "cognition@6.1":
         ekf = load_ekf_parameters() if loaded_prior["status"] == "verified_file" else EKF_DEFAULTS
-    state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing,
-                                 r_mrr_by_kli, ekf)
+
+    def fresh():
+        return CausalCognitiveState(
+            graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing, r_mrr_by_kli, ekf,
+        )
 
     obs_by_kc = defaultdict(list)
     timeline = [
@@ -641,15 +708,30 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         for at_days, ev_ref, kind, concepts in extracted.get("rebuttal_events", ())
     ]
     timeline.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
-    for _, _, _, entry_kind, payload in timeline:
+    if replay is None:
+        state, start = fresh(), 0
+    else:
+        context = _digest([
+            "causal-state-v1", method_version, loaded_prior, kli_profiles, r_mrr_by_kli, ekf,
+            slice_data.get("schema_version"), slice_data.get("authorization"), slice_data.get("concept_graph"),
+        ])
+        state, start = _resume(replay["base"], context, timeline, fresh)
+    for index, (_, _, _, entry_kind, payload) in enumerate(timeline):
         if entry_kind == "obs":
-            state.update_independent(payload)
             for kc, _ in payload["kc_links"]:
                 obs_by_kc[kc].append(payload)
-        else:
+            if index >= start:
+                state.update_independent(payload)
+        elif index >= start:
             reb_kind, reb_kcs = payload
             if reb_kcs:
                 state.apply_rebuttal_signal(reb_kind, reb_kcs)
+
+    if replay is not None:
+        replay["reused"] = start
+        replay["replayed"] = len(timeline) - start
+        if replay["publish"] and timeline:
+            replay["state"] = _snapshot(state, context, timeline)
 
     observed_kcs = set(state.direct_observed)
     observed_summary = {}
@@ -720,7 +802,9 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 "evidence_refs": ev_refs,
                 "attribution": [{
                     "criterion_id": o["criterion_id"],
-                    "responsibility": r6(o.get("responsibility", {}).get(kc, 1.0 / len(o["kc_links"]))),
+                    "responsibility": r6(
+                        state.responsibility.get(_obs_key(o), {}).get(kc, 1.0 / len(o["kc_links"]))
+                    ),
                 } for o in obs_by_kc[kc]],
                 "control_state": control_state,
             }
@@ -841,7 +925,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 prof = kli_profiles[kli_by_kc[kc]]
                 grad, hess = 0.0, 1.0 / (0.45 * 0.45)
                 for o in axis_obs:
-                    if state.v7 and kc in o["no_irt_kcs"]:
+                    if state.v7 and kc in state.no_irt_kcs.get(_obs_key(o), ()):
                         continue
                     a_o, b_o, g_o, s_o = o["item_model"]
                     sp_o = max(EPS, 1.0 - g_o - s_o)

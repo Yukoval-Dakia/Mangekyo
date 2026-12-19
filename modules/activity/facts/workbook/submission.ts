@@ -8,9 +8,18 @@ const duration = (value: unknown, minimum: number): number => {
   return value;
 };
 
-export function workbookPacingFields(row: Record<string, unknown>): Pick<WorkbookAttempt, 'paperRev' | 'pacing' | 'effectiveDurationMs'> {
-  const result: Pick<WorkbookAttempt, 'paperRev' | 'pacing' | 'effectiveDurationMs'> = {};
+type Sitting = Pick<WorkbookAttempt, 'paperRev' | 'pacing' | 'effectiveDurationMs' | 'focusIds'>;
+
+export function workbookPacingFields(row: Record<string, unknown>): Sitting {
+  const result: Sitting = {};
   if (row.paperRev !== undefined) result.paperRev = int32Revision(row.paperRev, () => new Error('交卷卷版无效。'));
+  if (row.focusIds !== undefined) {
+    const ids = row.focusIds;
+    if (!result.paperRev || !Array.isArray(ids) || !ids.length || ids.length > maxQuestions ||
+        !ids.every(isQuestionId) || new Set(ids).size !== ids.length)
+      throw new Error('重做需指定卷版和不重复的题位。');
+    result.focusIds = [...ids].sort();
+  }
   if (row.effectiveDurationMs !== undefined) {
     result.effectiveDurationMs = duration(row.effectiveDurationMs, result.paperRev === undefined ? 1 : 0);
   }
@@ -25,6 +34,7 @@ export function workbookPacingFields(row: Record<string, unknown>): Pick<Workboo
   const items = Array.from(pacing.items, (value): NonNullable<WorkbookAttempt['pacing']>['items'][number] => {
     const { questionId, effectiveDurationMs, skipped, returned, ...extra } = record(value);
     if (!isQuestionId(questionId) || seen.has(questionId)) throw new Error('逐题过程题位无效或重复。');
+    if (result.focusIds && !result.focusIds.includes(questionId)) throw new Error('计时超出了重做范围。');
     if (typeof skipped !== 'boolean' || typeof returned !== 'boolean' || (!skipped && returned) || Object.keys(extra).length) throw new Error('逐题过程的跳过或返回标记无效。');
     const ms = duration(effectiveDurationMs, 0);
     seen.add(questionId);
@@ -36,13 +46,15 @@ export function workbookPacingFields(row: Record<string, unknown>): Pick<Workboo
   return result;
 }
 
-export function assessmentConsent(value: unknown): Pick<WorkbookAttemptRequest, 'assessmentConsent'> {
+export function assessmentConsent(
+  value: unknown, focusIds?: string[],
+): Pick<WorkbookAttemptRequest, 'assessmentConsent'> {
   if (value === undefined) return {};
-  if (Array.isArray(value) && value.length <= 100 && value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 240)) {
-    return { assessmentConsent: [...new Set<string>(value)].sort() };
-  }
-  if (value !== workbookAssessmentConsent) throw new Error('自动评阅授权格式无效。');
-  return { assessmentConsent: value };
+  if (value === workbookAssessmentConsent) return { assessmentConsent: focusIds ?? value };
+  if (!Array.isArray(value) || value.length > maxQuestions ||
+      value.some(id => typeof id !== 'string' || !id.length || id.length > 240 || (focusIds && !focusIds.includes(id))))
+    throw new Error('自动评阅授权格式无效。');
+  return { assessmentConsent: [...new Set<string>(value)].sort() };
 }
 
 export function assessmentDestination(value: unknown): Pick<WorkbookAttemptRequest, 'assessmentDestination'> {

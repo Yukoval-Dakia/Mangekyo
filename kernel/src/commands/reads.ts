@@ -17,6 +17,7 @@ import { listLiveFactRows, listTombstonedIds, readLearnerRow, type JsonFilterCla
 import { isUneditedCompanionDraft } from './draft-state.ts';
 import { revisionsOnlyChangeGrants } from './fact-collection.ts';
 import { markLearnerLocked, readStillAuthorized } from '../db/learner.ts';
+import { cognitionCheckpointSlot } from '../projections/checkpoint.ts';
 import { readAuthChangedTick } from '../projections/barrier.ts';
 import { followingRevisionFloor, grantChainSql } from './purpose-witness.ts';
 
@@ -204,7 +205,8 @@ const requireFactId = (id: FactId): FactId =>
 const requireRevision = (rev: Revision): number =>
   typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 1 ? rev : failReq('Fact revision must be a positive integer');
 const requireSlotType = (slotType: string): string =>
-  typeof slotType === 'string' && slotTypePattern.test(slotType) ? slotType : failReq('Slot type is invalid');
+  typeof slotType === 'string' && slotType !== cognitionCheckpointSlot && slotTypePattern.test(slotType)
+    ? slotType : failReq('Slot type is invalid');
 const isPlainObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const purposeAllows = (purposes: readonly string[], purpose: string) => purposes.includes('all') || purposes.includes(purpose);
 

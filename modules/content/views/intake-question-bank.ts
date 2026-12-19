@@ -12,7 +12,7 @@ import { contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEn
 import {
   choice, compact, dedupeBy, fields, findFact, isPlainObject, opt, record as object, revision, storable,
 } from './parse.ts';
-import { intakeDiagramSourceType } from './question-public-capture.ts';
+import { intakeDiagramSourceType, intakeStructure, validDiagram } from './question-public-capture.ts';
 import { materialType } from './text-material.ts';
 
 export const confirmIntakeQuestionsCommand = 'content.confirmIntakeQuestions';
@@ -228,9 +228,13 @@ export function answerableDraft(draft: Record<string, unknown>) {
   const typed = ['fill_blank', 'short_answer', 'calculation', 'proof', 'code'].includes(type);
   if (!typed && !choice && type !== 'other') return false;
   const hasChoices = distinctChoices(type === 'multiple_choice', options) !== null;
-  if (choice) return hasChoices;
-  if ((Array.isArray(parts) && parts.length) || hasChoices) return true;
-  if (draft.diagramDescription === stem) return false;
+  if (draft.diagramRequired || draft.diagramDescription || draft.diagramCropRef) {
+    if (!validDiagram(draft.diagramCropRef) || typeof draft.diagramDescription !== 'string' ||
+        !draft.diagramDescription.trim() || draft.diagramDescription === stem) return false;
+    if (draft.diagramRequired && !draft.task && !(Array.isArray(parts) && parts.length)) return false;
+  }
+  if (choice || options.length) return hasChoices;
+  if (Array.isArray(parts) && parts.length) return true;
   if (typeof draft.task === 'string' && draft.task.trim() && stem.includes(draft.task)) return true;
   // 旧版无 task 的明确作答题型仍可核对。含图或「其他」不能只凭非空文字判断。
   return typed && !draft.diagramCropRef && !draft.diagramDescription && draft.kind === undefined;
@@ -263,7 +267,11 @@ export function intakeDraftReviews(intake: FactSnapshot | undefined, input: Conf
     throw new IntakeQuestionConfirmConflict('请重新打开拍卷原件。');
   }
   const { drafts } = document.extraction;
-  const reviews = new Map<string, { intakeConfirmed: true; manualClarificationVerified?: true }>();
+  const reviews = new Map<string, {
+    intakeConfirmed: true;
+    manualClarificationVerified?: true;
+    intakeStructure?: ReturnType<typeof intakeStructure>;
+  }>();
   // 普通文本材料可手工划题，没有视觉草稿的核对凭证。
   if (!drafts && document.requestedExtraction !== 'vision_llm' &&
       !input.items.some(item => item.clarificationConfirmed)) return reviews;
@@ -281,7 +289,16 @@ export function intakeDraftReviews(intake: FactSnapshot | undefined, input: Conf
         !sameJsonValue(draft.parts?.map(partIdentity) ?? [], item.parts?.map(partIdentity) ?? [])) {
       throw new IntakeQuestionConfirmConflict('题面与原件不符，请重新核对。');
     }
-    reviews.set(item.draftId, reviewIntakeDraft(draft, item.clarificationConfirmed, input.expectedIntakeRev, intake.ref.rev));
+    const review = reviewIntakeDraft(draft, item.clarificationConfirmed, input.expectedIntakeRev, intake.ref.rev);
+    const corrections = Array.isArray(draft.corrections) && draft.corrections.length
+      ? ['extraction', 'drafts', 'questions', String(drafts.questions.indexOf(draft)), 'corrections'] : undefined;
+    const choices = item.options?.length ? item.options : undefined;
+    reviews.set(item.draftId, choices || corrections ? {
+      ...review,
+      intakeStructure: intakeStructure({
+        draftId: item.draftId, choices, multiple: draft.questionType === 'multiple_choice', corrections,
+      }),
+    } : review);
   }
   return reviews;
 }

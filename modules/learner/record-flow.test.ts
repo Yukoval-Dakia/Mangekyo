@@ -95,6 +95,11 @@ it('邻接概念不污染掌握度、独立卷面行不串入概念视图、冻�
 });
 
 it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合错题', () => {
+  const submittedAt = '2026-11-29T08:00:00Z';
+  const questions = [
+    { id: 'i1', sourceQuestionRef: { id: 'q1', rev: 1 } },
+    { id: 'i2', sourceQuestionRef: { id: 'q2', rev: 1 } },
+  ];
   const snap = indexRecordFlowSnapshot(
     [
       flowFact('c1', 'content.asset', '1', { kind: 'concept', title: '换元定义域' }),
@@ -105,34 +110,22 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
       flowEdge('e2', '1', 'targets_concept', 'question', 'q2', 'concept', 'c1'),
       flowEdge('e3', '1', 'targets_concept', 'question', 'q2', 'concept', 'c2'),
       flowFact('at1', 'activity.workbookAttempt', '2', {
-        paperId: 'p1',
-        submittedAt: '2026-11-29T08:00:00Z',
-        paper: {
-          questions: [
-            { id: 'i1', sourceQuestionRef: { id: 'q1', rev: 1 } },
-            { id: 'i2', sourceQuestionRef: { id: 'q2', rev: 1 } },
-          ],
-        },
-        feedback: [
-          { questionId: 'i1', result: 'incorrect', errorStage: 'modeling' },
-          { questionId: 'i2', result: 'incorrect', errorStage: 'modeling' },
-        ],
+        paperId: 'p1', submittedAt, paper: { questions },
+        feedback: questions.map(({ id }) => ({ questionId: id, result: 'incorrect', errorStage: 'modeling' })),
       }),
     ],
     [],
   );
-  expect(collectSingleConceptFaultWitnesses(snap, new Map([['at1', new Set(['i1', 'i2'])]]))).toEqual([
-    {
-      attemptId: 'at1',
-      questionId: 'q1',
-      conceptId: 'c1',
-      conceptTitle: '换元定义域',
-      errorStage: 'modeling',
-      witnessKind: 'single_kc',
-      occurredAt: '2026-11-29T08:00:00Z',
-    },
-  ]);
-  expect(collectSingleConceptFaultWitnesses(snap, new Map([['at1', new Set()]]))).toEqual([]);
+  const witnesses = (snapshot: typeof snap, ...items: string[]) =>
+    collectSingleConceptFaultWitnesses(snapshot, new Map([['at1', new Set(items)]]));
+  const attempt = { attemptId: 'at1', occurredAt: submittedAt };
+  expect(witnesses(snap, 'i1', 'i2')).toEqual([{
+    ...attempt, questionId: 'q1', conceptId: 'c1', conceptTitle: '换元定义域',
+    errorStage: 'modeling', witnessKind: 'single_kc',
+  }]);
+  expect(witnesses(snap)).toEqual([]);
+  const criterion = { criterionId: 'cr1', maximum: 2 };
+  const kcLinks = [{ kcId: 'c2', weight: 1, role: 'target', source: 'authored' }];
   const snapWithDirect = indexRecordFlowSnapshot(
     [
       ...snap.factsById.values(),
@@ -140,33 +133,21 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
         title: '卷',
         assessmentRelease: {
           id: 'rel1',
-          items: [
-            {
-              itemId: 'i2',
-              criteria: [{ criterionId: 'cr1', maximum: 2, kcLinks: [{ kcId: 'c2', weight: 1, role: 'target', source: 'authored' }] }],
-            },
-          ],
+          items: [{ itemId: 'i2', criteria: [{ ...criterion, kcLinks }] }],
         },
       }),
     ],
     [slot('fa-direct', 'activity.workbookFormalAssessment', 'at1', {
       result: {
         submissionRef: { id: 'at1' },
-        outcomes: [{ itemId: 'i2', criterionId: 'cr1', outcome: 'incorrect', earned: 0, maximum: 2, errorStage: 'execution' }],
+        outcomes: [{ ...criterion, itemId: 'i2', outcome: 'incorrect', earned: 0, errorStage: 'execution' }],
       },
     })],
   );
-  expect(collectSingleConceptFaultWitnesses(snapWithDirect, new Map([['at1', new Set(['i2'])]]))).toEqual([
-    {
-      attemptId: 'at1',
-      questionId: 'q2',
-      conceptId: 'c2',
-      conceptTitle: '单调性',
-      errorStage: 'execution',
-      witnessKind: 'direct_criterion',
-      occurredAt: '2026-11-29T08:00:00Z',
-    },
-  ]);
+  expect(witnesses(snapWithDirect, 'i2')).toEqual([{
+    ...attempt, questionId: 'q2', conceptId: 'c2', conceptTitle: '单调性',
+    errorStage: 'execution', witnessKind: 'direct_criterion',
+  }]);
 });
 
 it('照护暂停不进入讨论、直接记录或同伴见证，同概念的普通对话仍可见', () => {

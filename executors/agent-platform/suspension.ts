@@ -38,6 +38,7 @@ export type PendingTurn = {
   suspendedAt: number;
   remaining: number;
   position: number;
+  activated?: string[];
   remainingBudget: number;
   tool_call_id: string;
   roundSkills: string[];
