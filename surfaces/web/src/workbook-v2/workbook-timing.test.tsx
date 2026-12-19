@@ -1,0 +1,188 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import * as transport from '../api.ts';
+import * as deletion from '../deletion-watermark.ts';
+import * as frozen from '../workbook-submission.ts';
+import { WorkbookSurface } from './WorkbookSurface.tsx';
+import * as api from './api.ts';
+import { buildAttemptTiming, draftStorageKey, readDraft, type SittingDraft } from './sitting-draft.ts';
+import type { PreSubmitPitfall, WorkbookV2Detail } from './types.ts';
+
+const PAPER_ID = 'man476-paper';
+const BASE_TIME = Date.parse('2026-12-19T00:00:00.000Z');
+const QUESTIONS = [
+  { id: 'q1', kind: 'exact' as const, prompt: 'Q1', selfCheck: false as const },
+  { id: 'q2', kind: 'exact' as const, prompt: 'Q2', selfCheck: false as const },
+];
+const PAPER: WorkbookV2Detail = { id: PAPER_ID, revision: 1, title: 'Timing', questions: QUESTIONS };
+
+const setVisibility = (state: DocumentVisibilityState) => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+};
+const dispatch = (target: EventTarget, type: string) => act(async () => { target.dispatchEvent(new Event(type)); });
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const savedDraft = () => readDraft(localStorage.getItem(draftStorageKey(PAPER_ID)), PAPER);
+const findButton = (root: HTMLElement, label: string) =>
+  [...root.querySelectorAll('button')].find(b => b.textContent === label);
+const answerInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[type=text], textarea')!;
+
+function mockBase() {
+  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
+  vi.spyOn(frozen, 'freezeSubmission').mockImplementation(async (_p, _id, _c, build) => build());
+  vi.spyOn(frozen, 'forgetSubmission').mockResolvedValue(undefined);
+  vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
+  vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+  vi.spyOn(transport, 'api').mockImplementation(async path =>
+    path.endsWith('/presentation') ? { permit: 'granted', recorded: true }
+      : path.includes('/exam-pacing')
+        ? { status: 'insufficient', positiveStrategyExamples: [], bottleneckItems: [], crossAttemptTradeoffs: [] }
+        : {});
+}
+
+const mockSubmit = (id: string) => vi.spyOn(api, 'submitAttempt').mockImplementation(async (_, body) => ({
+  ...PAPER,
+  attempts: [{
+    id, requestId: body.requestId, submittedAt: new Date().toISOString(), paperRev: 1, questions: QUESTIONS,
+  }],
+}));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(BASE_TIME);
+  localStorage.clear();
+  setVisibility('visible');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  localStorage.clear();
+  setVisibility('visible');
+});
+
+it('persists active duration across refresh, pauses during pre-submit, and resumes on return', async () => {
+  mockBase();
+  let resolvePitfalls!: (value: PreSubmitPitfall[]) => void;
+  vi.spyOn(api, 'loadPreSubmitPitfalls').mockImplementation(
+    () => new Promise(resolve => { resolvePitfalls = resolve; }),
+  );
+  const submit = mockSubmit('att-1');
+
+  const first = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={PAPER} />);
+  await setInputValue(answerInput(first.container), 'ans-1');
+  await advance(40_000);
+  await dispatch(window, 'pagehide');
+  await first.unmount();
+  expect(savedDraft()?.timing?.q1?.ms).toBe(40_000);
+
+  await advance(300_000);
+  const second = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={PAPER} />);
+  await advance(10_000);
+  await clickElement(findButton(second.container, '交卷')!);
+
+  await advance(4_000);
+  await dispatch(window, 'focus');
+  await dispatch(document, 'visibilitychange');
+  await advance(4_000);
+  await act(async () => { resolvePitfalls([]); });
+
+  await advance(6_000);
+  await dispatch(window, 'focus');
+  await advance(6_000);
+  expect(savedDraft()?.timing?.q1?.ms).toBe(50_000);
+
+  await clickElement(findButton(second.container, '回去看')!);
+  await advance(5_000);
+  await clickElement(findButton(second.container, '交卷')!);
+  await clickElement(findButton(second.container, '交已做部分')!);
+
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[1].effectiveDurationMs).toBe(55_000);
+  const items = submit.mock.calls[0]?.[1].pacing?.items ?? [];
+  expect(items.find(i => i.questionId === 'q1')?.effectiveDurationMs).toBe(50_000);
+  expect(items.find(i => i.questionId === 'q2')?.effectiveDurationMs).toBe(5_000);
+  await second.unmount();
+});
+
+it('submits frozen duration right at 50s without counting check or confirm wait', async () => {
+  mockBase();
+  vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
+  const submit = mockSubmit('att-2');
+
+  const first = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={PAPER} />);
+  await setInputValue(answerInput(first.container), 'ans-2');
+  await advance(40_000);
+  await dispatch(window, 'pagehide');
+  await first.unmount();
+  await advance(300_000);
+
+  const second = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={PAPER} />);
+  await advance(10_000);
+  await clickElement(findButton(second.container, '交卷')!);
+  await advance(20_000);
+  await clickElement(findButton(second.container, '交已做部分')!);
+
+  expect(submit.mock.calls[0]?.[1].effectiveDurationMs).toBe(50_000);
+  await second.unmount();
+});
+
+it('flushes pending draft on blur/hidden/pagehide and protects unrelated drafts', async () => {
+  mockBase();
+  vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
+
+  const browse = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={PAPER} />);
+  await advance(5_000);
+  await clickElement(findButton(browse.container, '下一题 ›')!);
+  await dispatch(window, 'blur');
+  setVisibility('hidden');
+  await dispatch(document, 'visibilitychange');
+  await dispatch(window, 'pagehide');
+  await browse.unmount();
+  expect(localStorage.getItem(draftStorageKey(PAPER_ID))).toBeNull();
+
+  setVisibility('visible');
+  const pending = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={PAPER} />);
+  await advance(3_000);
+  await setInputValue(answerInput(pending.container), 'draft-a');
+  await advance(100);
+  await dispatch(window, 'blur');
+  setVisibility('hidden');
+  await dispatch(document, 'visibilitychange');
+  await dispatch(window, 'pagehide');
+  expect(savedDraft()?.items.q1?.answer).toBe('draft-a');
+  expect(savedDraft()?.timing?.q1?.ms).toBe(3_100);
+
+  const otherTabRaw = JSON.stringify({
+    requestId: 'other-tab-req-1', revision: 1, items: { q1: { answer: 'from-other', confidence: null } },
+    focusIds: [], flaggedIds: [], currentId: 'q1', frozen: false, consentedIds: [],
+  } satisfies SittingDraft);
+  localStorage.setItem(draftStorageKey(PAPER_ID), otherTabRaw);
+  await dispatch(window, 'pagehide');
+  expect(localStorage.getItem(draftStorageKey(PAPER_ID))).toBe(otherTabRaw);
+
+  localStorage.removeItem(draftStorageKey(PAPER_ID));
+  await pending.unmount();
+  expect(localStorage.getItem(draftStorageKey(PAPER_ID))).toBeNull();
+});
+
+it('omits timing when unobserved and keeps skip/return flags without fabricating 1ms', () => {
+  const baseDraft: SittingDraft = {
+    requestId: 'timing-req-0001', revision: 1, items: { q1: { answer: 'ok', confidence: null } },
+    focusIds: [], flaggedIds: [], currentId: 'q1', frozen: false,
+  };
+  expect(buildAttemptTiming(PAPER, baseDraft, {})).toEqual({});
+  expect(buildAttemptTiming(PAPER, baseDraft, { q1: { ms: 0 } })).toEqual({});
+  expect(buildAttemptTiming({ ...PAPER, sealedPractice: true }, baseDraft, { q1: { ms: 0 } })).toEqual({});
+  expect(buildAttemptTiming(PAPER, baseDraft, { q1: { ms: 0, skipped: true, returned: true } })).toEqual({
+    effectiveDurationMs: 0,
+    pacing: {
+      version: 1,
+      items: [
+        { questionId: 'q1', skipped: true, returned: true, effectiveDurationMs: 0 },
+        { questionId: 'q2', skipped: false, returned: false, effectiveDurationMs: 0 },
+      ],
+    },
+  });
+});

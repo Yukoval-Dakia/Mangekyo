@@ -1,5 +1,6 @@
 import pg from 'pg';
-import { createLearnerTx, createSnapshotTx, lockLearner } from './learner.ts';
+import { createLearnerQueries, createSnapshotTx, lockLearner, readStillAuthorized } from './learner.ts';
+import { liveReadCheck } from './types.ts';
 import type { Db, DbQuery, LearnerScope, ReadTransaction, SnapshotOptions, SqlValue } from './types.ts';
 
 function createClientRunner(client: pg.PoolClient) {
@@ -43,18 +44,19 @@ export function createPgDb(pool: pg.Pool, options: Readonly<{ schema?: string }>
       throw error;
     } finally { client.release(broken); }
   }
-  return {
-    async query<Row>(sql: string, params: readonly SqlValue[] = []) {
-      const client = await connect();
-      let broken = false;
-      try {
-        const result = await client.query(sql, [...params]);
-        return { rows: result.rows as Row[], rowCount: result.rowCount ?? result.rows.length };
-      } catch (error) {
-        if (!(error instanceof pg.DatabaseError)) broken = true;
-        throw error;
-      } finally { client.release(broken); }
-    },
+  async function query<Row>(sql: string, params: readonly SqlValue[] = []) {
+    const client = await connect();
+    let broken = false;
+    try {
+      const result = await client.query(sql, [...params]);
+      return { rows: result.rows as Row[], rowCount: result.rowCount ?? result.rows.length };
+    } catch (error) {
+      if (!(error instanceof pg.DatabaseError)) broken = true;
+      throw error;
+    } finally { client.release(broken); }
+  }
+  const db: Db = {
+    ...createLearnerQueries(query, run => runInTransaction('BEGIN', run)),
     schemaTransaction: run => runInTransaction('BEGIN ISOLATION LEVEL READ COMMITTED', query => run({ query })),
     async snapshot<Result>(
       scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>, { lockLearner: locked = false }: SnapshotOptions = {},
@@ -64,15 +66,28 @@ export function createPgDb(pool: pg.Pool, options: Readonly<{ schema?: string }>
         try {
           return await runInTransaction(beginSql, async query => {
             const tx = createSnapshotTx(scope, query, locked);
-            if (locked) await lockLearner(tx, scope.learner);
-            return read(tx);
+            if (locked) {
+              await lockLearner(tx, scope.learner);
+              return read(tx);
+            }
+            // REPEATABLE READ cannot see a revoke committed after this snapshot.
+            // Never queue a second checkout behind readers that hold the entire pool.
+            return read({
+              ...tx,
+              [liveReadCheck]: (epoch, head) => {
+                if (pool.totalCount >= pool.options.max && pool.idleCount <= pool.waitingCount) {
+                  return Promise.resolve(false);
+                }
+                return readStillAuthorized(db, scope.learner, epoch, head);
+              },
+            });
           });
         } catch (error) {
           if (!(locked && attempt < 5 && error instanceof pg.DatabaseError && error.code === '40001')) throw error;
         }
       }
     },
-    tx: (scope, run) => runInTransaction('BEGIN', query => run(createLearnerTx(scope, query))),
     close: () => pool.end(),
   };
+  return db;
 }

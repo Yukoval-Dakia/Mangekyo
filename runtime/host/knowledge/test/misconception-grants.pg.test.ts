@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import {
-  commandId, eraseOriginal, factId, listLiveFactRows, type Db, type JsonObject, type Revision,
+  commandId, eraseOriginal, factId, listLiveFactRows, readLearnerClock, type Db, type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
@@ -10,6 +10,8 @@ import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } 
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { readMisconceptionCheckpoint } from '../../core/misconception-checkpoint.ts';
+import { syncMisconceptionStates } from '../../core/misconception-state.ts';
 import { readCurrentLearningObject, verifyTurnUses } from '../current-learning-object.ts';
 import { openStudioRetrieval } from '../studio-retrieval.ts';
 import { diagnosisCrystals, readMisconceptions, reviewMisconceptions } from '../misconceptions.ts';
@@ -64,6 +66,41 @@ async function fixture(db: Db) {
   });
   return { host, workbook, run, concepts, paper, submit, attempt, pointers, read, teaching, background, submitTurn, rebut };
 }
+
+studioPgTest('MAN-641 two of nine concepts match the same-tick ledger for each recipient', async db => {
+  const { host, run, paper, concepts, attempt, teaching, background } = await fixture(db);
+  await teaching(1, 1, true);
+  await background(2, true);
+  await run({
+    type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'paper-641',
+    input: { id: paper.id, expectedRev: 2, enabled: true, use: research },
+  });
+  const scope = [concepts[0]!, concepts[3]!];
+  await host.snapshot(async tx => {
+    expect(await readMisconceptionCheckpoint(tx, scope)).toBeUndefined();
+    const fallback = await readMisconceptions(tx, () => true, scope, { purpose: research });
+    expect(fallback.items.flatMap(item => item.value.sourceRefs)).toHaveLength(9);
+  });
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: scope })));
+  await host.snapshot(async tx => {
+    const checkpoint = await readMisconceptionCheckpoint(tx, scope);
+    expect(await readMisconceptionCheckpoint(tx, concepts)).toBeUndefined();
+    const pointers = checkpoint?.live.filter(row => row.type === misconceptionType);
+    expect(pointers).toHaveLength(9);
+    expect(pointers!.every(row => scope.includes(contribution(row.data).conceptId))).toBe(true);
+    const before = BigInt((await readLearnerClock(tx))!) + 1n;
+    for (const purpose of ['teaching', research] as const) {
+      for (const blocked of [undefined, attempt]) {
+        const check = async (fact: { ref: { id: string } }) => fact.ref.id !== blocked;
+        const ledger = await readMisconceptions(tx, () => true, scope, { purpose, check, before });
+        const fast = await readMisconceptions(tx, () => true, scope, { purpose, check });
+        expect(fast).toEqual(ledger);
+        expect(fast.items.flatMap(item => item.value.sourceRefs)).toHaveLength(blocked ? 0 : 9);
+      }
+    }
+  });
+}, { timeout: 60_000 });
 
 studioPgTest('MAN-627 授权只改变可读用途，八题十六个原指针不增写，旧副本不能绕过暂缓', async db => {
   const { host, run, paper, attempt, pointers, read, teaching, background, submit } = await fixture(db);

@@ -20,8 +20,7 @@ export function startTeachingClock() {
   vi.setSystemTime(new Date(2026, 5, 15, 12));
 }
 
-export function localTeachingModel(model: string, accountRevision: string) {
-  const baseUrl = 'http://127.0.0.1:9/v1';
+export function localTeachingModel(model: string, accountRevision: string, baseUrl = 'http://127.0.0.1:9/v1') {
   const protocol = 'openai';
   const provider = { baseUrl, protocol, model, reasoningEffort: 'high' };
   const route = { ...provider, providerId: 'default', accountRevision };
@@ -57,6 +56,20 @@ export function seedStudioFact(
   options: SeedOptions = {},
 ) {
   return seedStudioRevisions(tx, tick, id, type, [data], purpose, options);
+}
+
+// For independent first revisions at one tick. Seed referenced facts before dependent batches.
+export async function seedStudioBatch(
+  tx: DbTransaction, tick: Tick, type: string, records: readonly { id: string; data: unknown }[], purpose: string[],
+) {
+  const scope = { learner_id: tx.learner, purpose, sticky: false };
+  await tx.insert('facts', records.map(({ id }) => ({
+    ...scope, id, type, current_rev: 1, created_tick: tick, changed_tick: tick,
+  })));
+  await tx.insert('fact_revs', records.map(({ id, data }) => ({
+    ...scope, fact_id: id, rev: 1, kind: 'value', author: 'learner', command_id: id, tick,
+    data: JSON.stringify(data),
+  })));
 }
 
 export async function seedStudioRevisions(

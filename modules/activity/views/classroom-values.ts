@@ -1,6 +1,6 @@
 import { derivationId, factId, type DerivationId, type FactId } from '@mangekyo/kernel';
 import { parseStudyMethodPlanInstance, type StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
-import { parseHandoutDocument, type HandoutDocument } from './classroom-handout.ts';
+import { classroomConceptIds, parseHandoutDocument, type HandoutDocument } from './classroom-handout.ts';
 import { factIdParser, int32Revision, isPositiveRevision, parseEnum, textValue } from './validation.ts';
 import { object } from './study-values.ts';
 import { studyCurrentObjectSelection } from './turn-values.ts';
@@ -11,6 +11,7 @@ export const classroomOperations = ['adjust', 'advance', 'skip', 'finish', 'arch
 export type ClassroomOperation = (typeof classroomOperations)[number];
 export type Step = { id: string; title: string; status: 'pending' | 'active' | 'presented' | 'skipped'; turnId?: FactId };
 export type Classroom = {
+  conceptIds?: readonly string[];
   version?: 2; topic: string; minutes: number; sessionId: FactId; status: 'active' | 'finished' | 'archived';
   finishedAt?: string;
   prepRationale?: string;
@@ -27,17 +28,46 @@ const idField = factIdParser(() => new Error('课堂引用无效。'));
 export function classroomStart(raw: Record<string, unknown>) {
   const { topic, minutes = 20, currentObject, studyMethodTemplateId: templateId, studyMethodTemplateVersion: templateVersion } = raw;
   if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 3 || minutes > 90) throw new Error('课堂时长须为 3 到 90 分钟。');
-  if (currentObject !== undefined && Object.keys(object(currentObject)).length !== 3) throw new Error('当前学习对象须包含类型、ID 和版本。');
+  if (currentObject !== undefined && Object.keys(object(currentObject)).some(k => !['kind', 'id', 'rev', 'itemId'].includes(k)))
+    throw new Error('当前学习对象须包含类型、ID 和版本。');
   if ((templateId === undefined) !== (templateVersion === undefined)) throw new Error('学法模板标识与版本必须同时提供。');
   if (templateId !== undefined && (typeof templateId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(templateId) || !isPositiveRevision(templateVersion))) {
     throw new Error('学法模板选择无效。');
   }
   return {
-    topic: boundedText(topic, 300), minutes,
+    topic: boundedText(topic, 300), minutes, ...classroomConceptIds(raw),
     ...(raw.rationale === undefined ? {} : { rationale: boundedText(raw.rationale, 320) }),
     ...(currentObject === undefined ? {} : { currentObject: studyCurrentObjectSelection(currentObject) }),
     ...(templateId === undefined ? {} : { studyMethodTemplateId: templateId, studyMethodTemplateVersion: templateVersion as number }),
   };
+}
+
+// V2 以讲义为准。旧课堂可能只推进了 steps，且编排生成的 ID 与讲义 ID 不同。
+export function withHandout(state: Classroom, doc: HandoutDocument): Classroom {
+  const prior = new Map(state.steps.map(s => [s.id, s]));
+  const legacy = !doc.activeBlockId && state.status === 'active';
+  const position = state.steps.findIndex(s => s.status === 'active');
+  const blocks = doc.blocks.map((block, i) => {
+    if (!legacy || block.status === 'answered' || block.status === 'skipped') return block;
+    const step = prior.get(block.id) ?? state.steps[i];
+    if (step?.status === 'skipped') return { ...block, status: 'skipped' as const };
+    if (step?.turnId && block.status === 'unpresented' && step.status !== 'pending')
+      return { ...block, status: 'presented' as const, frozenAtRev: doc.rev };
+    return block;
+  });
+  const active = state.status === 'active'
+    ? doc.activeBlockId ?? blocks.find(b => b.id === state.steps[position]?.id)?.id
+      ?? blocks[position]?.id ?? blocks.find(b => b.status === 'presented' || b.status === 'answered')?.id
+    : undefined;
+  const steps = blocks.map((b, i): Step => {
+    const status = b.status === 'unpresented' ? 'pending' : b.status === 'skipped' ? 'skipped'
+      : b.id === active ? 'active' : 'presented';
+    const turnId = prior.get(b.id)?.turnId ?? (legacy ? state.steps[i]?.turnId : undefined) ?? state.lastTurnId;
+    return { id: b.id, title: b.title, status,
+      ...((status === 'active' || status === 'presented') && { turnId }) };
+  });
+  const { activeBlockId: _, ...rest } = doc;
+  return { ...state, version: 2, steps, handout: { ...rest, blocks, ...(active && { activeBlockId: active }) } };
 }
 
 export function classroomFact(input: unknown): Classroom {
@@ -61,6 +91,7 @@ export function classroomFact(input: unknown): Classroom {
   const pending = raw.pending === undefined ? undefined : object(raw.pending);
   const { topic, minutes } = classroomStart(raw);
   const state: Classroom = {
+    ...classroomConceptIds(raw),
     ...(raw.version === 2 ? { version: 2 as const } : {}), topic, minutes, status, steps, plans,
     ...(raw.prepRationale === undefined ? {} : { prepRationale: boundedText(raw.prepRationale, 320) }),
     ...(typeof raw.finishedAt === 'string' && Number.isFinite(Date.parse(raw.finishedAt)) ? { finishedAt: raw.finishedAt } : {}),
@@ -68,9 +99,10 @@ export function classroomFact(input: unknown): Classroom {
     ...(raw.studyMethodPlan === undefined ? {} : { studyMethodPlan: parseStudyMethodPlanInstance(raw.studyMethodPlan) }),
     ...(raw.handout === undefined ? {} : { handout: parseHandoutDocument(raw.handout) }),
   };
-  if (!pending) return state;
+  const current = state.handout ? withHandout(state, state.handout) : state;
+  if (!pending) return current;
   if (status !== 'active' || (pending.kind !== 'start' && pending.kind !== 'adjust')) throw new Error('课堂编排状态无效。');
-  return { ...state, pending: { turnId: idField(pending.turnId), kind: pending.kind } };
+  return { ...current, pending: { turnId: idField(pending.turnId), kind: pending.kind } };
 }
 
 export function classroomRoute(raw: unknown) {

@@ -7,9 +7,9 @@ import {
 } from '@mangekyo/contracts/agent-harness';
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
-  classifyFatalProviderError, checkProviderOutcome, inferModelCapabilities, invokeWatchedCompletion, LlmTransportError,
+  classifyFatalProviderError, checkProviderOutcome, invokeWatchedCompletion, LlmTransportError,
   profileFor, providerEndpoint, providerIdentifier,
-  providerProtocol, sanitizeProtocolMarkup, verifyTeachingModel,
+  providerProtocol, resolveModelCapabilities, sanitizeProtocolMarkup, verifyTeachingModel,
   type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
   type ProviderTurn, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
@@ -312,7 +312,7 @@ async function runLoop<TInput, TOutput>(
   const stateInput = pending?.state;
   const now = options.now ?? (() => Date.now());
   const profile = profileFor(options.provider), protocol = providerProtocol(options.provider), endpoint = providerEndpoint(options.provider);
-  const capabilities = options.provider.capabilities ?? inferModelCapabilities(profile.model);
+  const capabilities = resolveModelCapabilities(profile.model, protocol, options.provider.capabilities);
   const turnId = stateInput?.turnId ?? options.turnId ?? `${spec.id}-${randomUUID()}`;
   const baseRequestId = normalizeRequestId(options.requestId ?? turnId, spec.id);
 

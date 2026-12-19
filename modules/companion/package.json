@@ -45,6 +45,7 @@
     "./views/worksheet-policy": "./views/worksheet-policy.ts"
   },
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
     "@mangekyo/module-activity": "workspace:*",
     "@mangekyo/module-capture": "workspace:*",

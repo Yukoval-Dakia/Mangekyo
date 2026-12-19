@@ -1,3 +1,5 @@
+import { estimateTokenCount } from '@mangekyo/contracts';
+
 export const companionPersonaType = 'companion.persona';
 export const savePersonaCommand = 'companion.savePersona';
 export const MAX_PERSONA_CHARS = 200;
@@ -57,12 +59,6 @@ export function effectiveCompanionPersona(persona: CompanionPersona, nowIso: str
   return Object.freeze(rest);
 }
 
-function estimatePersonaTokens(text: string): number {
-  let score = 0;
-  for (const ch of text) score += ch.charCodeAt(0) > 0x7f ? 1.5 : 0.35;
-  return Math.max(1, Math.ceil(score));
-}
-
 function cleanText(raw: unknown, label: string): string {
   if (typeof raw !== 'string' || !raw.isWellFormed() || CONTROL_CHARS.test(raw)) throw new Error(`${label}格式无效。`);
   return raw.trim().replace(/\s+/g, ' ');
@@ -89,12 +85,12 @@ function renderPersona(p: CompanionPersona, maxTokens?: number): string {
   const style = isNaturalBaseline(p) ? '' : `|${TONE_LABELS[tone]}/${STRICTNESS_LABELS[strictness]}/${PACING_LABELS[hintPacing]}`;
   const head = `称呼:${p.addressAs}${style}`;
   const full = `${head}${p.note ? `|注:${p.note}` : ''}${PERSONA_REDLINE_SUFFIX}`;
-  if (maxTokens === undefined || estimatePersonaTokens(full) <= maxTokens) return full;
+  if (maxTokens === undefined || estimateTokenCount(full) <= maxTokens) return full;
   if (!p.note) return `${head}${PERSONA_REDLINE_SUFFIX}`;
   const chars = [...p.note];
   for (let len = chars.length - 1; len >= 1; len -= 1) {
     const candidate = `${head}|注:${chars.slice(0, len).join('')}…${PERSONA_REDLINE_SUFFIX}`;
-    if (estimatePersonaTokens(candidate) <= maxTokens) return candidate;
+    if (estimateTokenCount(candidate) <= maxTokens) return candidate;
   }
   return `${head}${PERSONA_REDLINE_SUFFIX}`;
 }
