@@ -1,8 +1,9 @@
 import { queryLinkEmbeddingCandidates } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { factId, learnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { commandId, factId, learnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
+import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { evaluateLinkBeforeCreate, readLinkCandidates } from '../link-before-create.ts';
 import { utilizationPrior } from '../ranking.ts';
 import { recallGraph } from '../retrieval-graph.ts';
@@ -201,4 +202,57 @@ it.skipIf(!testDatabaseUrl)('MAN-642 reopens two-way links past a denied page in
     expect((await graph()).clues.map(c => c.id)).toEqual([key(124)]);
     await write([{ kind: 'set_purpose', id: key(124), expectedRev: 1 as Revision, purpose: ['storage'] }], 6);
     expect((await graph()).clues).toEqual([]);
+  }));
+
+it.skipIf(!testDatabaseUrl)('MAN-642 falls back to the ledger after erasure and rebuild before catalog catch-up', () =>
+  withLearnerDatabase(learner, async db => {
+    const write = factWriter(db, { learner, purpose: 'teaching' });
+    const key = (n: number) => factId(String(n).padStart(26, '0'));
+    const witness = (id: string) => ({ id, rev: 1, epoch: '0', type: 'content.asset' });
+    const endpoint = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
+    const purpose = ['storage', 'teaching'];
+    const root = key(60), middle = key(61), leaf = key(62), erased = key(63);
+    await write([root, middle, leaf, erased].map(id => ({
+      kind: 'create', id, purpose, factType: 'content.asset', data: { kind: 'concept' },
+    })), 1);
+    const edge = (n: number, from: string, to: string) => ({
+      kind: 'create' as const, id: key(n), purpose, factType: 'content.knowledgeEdge',
+      data: { kind: 'prereq_of', from: endpoint(from), to: endpoint(to) },
+    });
+    await write([edge(150, root, middle), edge(151, middle, leaf), edge(152, root, erased)], 2);
+    const graph = (who = learner) => db.snapshot({ learner: who }, tx => recallGraph(tx, [root], {
+      openNode: async id => ({ id, label: 'x', concept: true, witnesses: [witness(id)] }),
+      openEdge: async id => [witness(id)],
+    }));
+    const keys = async (who = learner) => (await graph(who)).clues.map(c => c.id).sort();
+    expect(await keys()).toEqual([key(150), key(151), key(152)]);
+    await eraseOriginal(db, { learner }, {
+      actor: 'learner', confirmed: true, requestId: commandId(key(900)), root: erased, expectedRev: 1,
+    }, async () => ({ ids: [erased], commandTypes: [], hasObject: false }), async () => {});
+    const objects = (await db.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM object_edge WHERE learner_id=$1', [learner])).rows[0]!.count;
+    expect(objects).toBe(0);
+    expect(await keys()).toEqual([key(150), key(151)]);
+    const other = learnerId(key(199));
+    await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
+    expect(await keys(other)).toEqual([]);
+    await write([{
+      kind: 'create', id: key(300), factType: 'companion.memoryHold', data: { target: middle, held: true },
+    }], 3);
+    expect(await keys()).toEqual([]);
+    await write([{ kind: 'retract', id: key(300), expectedRev: 1 as Revision }], 4);
+    expect(await keys()).toEqual([key(150), key(151)]);
+    await write([{ kind: 'set_purpose', id: leaf, expectedRev: 1 as Revision, purpose: ['storage'] }], 5);
+    expect(await keys()).toEqual([key(150)]);
+    await db.query('SELECT shadow_queue($1, clock) FROM learners WHERE id=$1', [learner]);
+    const work = (await db.query<{ id: string; generation: string }>(
+      `SELECT id, generation::text FROM work WHERE learner_id=$1
+        AND slot_type='kernel.projectionShadow' AND state='ready'
+        ORDER BY generation DESC LIMIT 1`, [learner])).rows[0]!;
+    const rebuilt = (await db.query<{ ok: boolean }>('SELECT rebuild_shadow($1,$2,$3) ok',
+      [learner, work.id, work.generation])).rows[0]!;
+    expect(rebuilt.ok).toBe(true);
+    expect((await db.query<{ build: string }>(
+      'SELECT shadow_build::text AS build FROM learners WHERE id=$1', [learner])).rows[0]!.build).toBe('2');
+    expect(await keys()).toEqual([key(150)]);
   }));
