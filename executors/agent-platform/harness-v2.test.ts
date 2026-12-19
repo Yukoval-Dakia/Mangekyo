@@ -41,6 +41,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
         return { model: provider.model, toolCalls: [
           find('show', 'sample'), find('suggestion'), find('removed'), find('hidden'),
           { id: 'pause', type: 'function', function: { name: 'ask', arguments: '{}' } },
+          { id: 'again', type: 'function', function: { name: 'ask', arguments: '{}' } },
         ] };
       },
     };
@@ -48,8 +49,13 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     if (paused.kind !== 'suspended') throw new Error('Expected pause');
     registry.unregister('removed');
     registry.unregister('hidden');
-    const done = await resumeAgent(paused.checkpoint, { ok: true }, spec, null, options);
+    registry.unregister('ask');
+    const answer = { ok: true, answers: [4] };
+    const done = await resumeAgent(paused.checkpoint, answer, spec, null, options);
     if (done.kind !== 'done') throw new Error('Expected completion');
+    const replies = done.result.state.messages.flatMap(m =>
+      m.role === 'tool' && m.name === 'ask' ? [[m.tool_call_id, JSON.parse(m.content)]] : []);
+    expect(replies).toMatchObject([['pause', answer], ['again', { ok: false, code: 'tool_unavailable' }]]);
     const receipts = done.result.state.messages.flatMap(m =>
       m.role === 'tool' && m.name === 'find_tools' ? [m.content] : []);
     expect(receipts.map(content => JSON.parse(content))).toEqual([

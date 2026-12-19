@@ -762,12 +762,14 @@ async function runLoop<TInput, TOutput>(
           let preTripped = false;
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
             if (overBudget) return toolFail('limit_exceeded', 'Use existing results.', 'Tool budget exhausted');
+            // Only the checkpoint's matched call consumes the answer. The tool may be closed to new calls.
+            if (resumed && parsedArgs) return { ...replay.result, summary: replay.result.summary ?? label };
             if (!toolSpec) {
               return toolFail('tool_unavailable', 'Tool unavailable.', 'Unavailable', {
                 next: { tool: 'find_tools', args: { query: name } },
               });
             }
-            if (!resumed && toolSpec?.maxCallsPerTurn !== undefined) {
+            if (!resumed && toolSpec.maxCallsPerTurn !== undefined) {
               const counts = state.limitedToolCalls ??= {};
               const count = (Object.hasOwn(counts, name) ? counts[name]! : 0) + 1;
               if (count > toolSpec.maxCallsPerTurn) return toolFail('limit_exceeded', 'Use existing results.', 'Tool limit');
@@ -776,7 +778,6 @@ async function runLoop<TInput, TOutput>(
             if (!parsedArgs) return toolSpec.guidedErrors
               ? { ...guidedFailure(name, 'invalid_args', 'arguments'), summary: label }
               : toolFail('invalid_args', 'Expected JSON object.', 'Invalid args', { field: 'arguments' });
-            if (resumed) return { ...replay.result, summary: replay.result.summary ?? label };
             for (const h of hookList) {
               const decision = await h.beforeToolCall?.({ round, name, args: parsedArgs, state });
               if (decision?.block) return toolFail('access_revoked', decision.reason, `Blocked · ${name}`);
