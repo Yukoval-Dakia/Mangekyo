@@ -1,13 +1,17 @@
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
-import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, hasUnsettledSessionEffect } from './effects.ts';
+import {
+  effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, expireResearchAnalysis,
+  hasUnsettledSessionEffect, retireExpiredEffects,
+} from './effects.ts';
 import type { Db, DbTransaction } from '../db/types.ts';
 import { factId, learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json } from '../declarations/types.ts';
 import { gatherSnapshot } from '../derivations/gather.ts';
 import { applyKernelSchema, kernelSchemaStatements, workerStorage } from '../schema.ts';
-import { resumeBlockedWork } from './demand.ts';
-import { newUlid } from './identity.ts';
+import { ensureSlotStateRow, resumeBlockedWork } from './demand.ts';
+import { newUlid, ulidTimePrefix } from './identity.ts';
+import { emitTodo } from './todos.ts';
 import { acknowledgeStartedWork, blockRoutedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
@@ -32,6 +36,62 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
   const write = <T>(run: (tx: DbTransaction, tick: Tick) => Promise<T>) =>
     db.tx({ learner }, tx => tx.withLearnerWrite(tick => run(tx, tick)));
   const usage = () => db.snapshot({ learner }, effectBudgetUsage);
+
+  it('MAN-675 retires only expired, fenced reservations and keeps the unknown billing identity', async () => {
+    const other = learnerId(newUlid());
+    await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
+    const ownerId = newUlid();
+    const slot = { slotType: 'activity.teachingFeedback', slotKey: newUlid(), deriver: 'teach' };
+    const nowMs = Date.UTC(2025, 0, 2);
+    const { ref, todoId } = await write(async (tx, tick) => {
+      await ensureSlotStateRow(tx, tick, slot.slotType, slot.slotKey);
+      const todo = await emitTodo(tx, tick, {
+        dedupKey: 'extract', trigger: { kind: 'immediate' }, workerProfile: 'personalized_extractor',
+        goal: 'extract', refs: [], sourceFactRev: { id: newUlid(), revision: 1, accessEpoch: '0' },
+        autonomyTier: 1, budgetCap: 1, settingsRevision: 1, expiresAtMs: nowMs + 1000,
+      }, nowMs, async () => true);
+      return { ref: await requestWork(tx, tick, slot), todoId: todo!.id };
+    });
+    const req = { learner, ownerKind: 'session', ownerId, stepKey: 'old', label: 'test', input: {} } as const;
+    const atAge = (ms: number) => ulidTimePrefix(nowMs - ms) + newUlid().slice(10);
+    const ancient = () => atAge(86_400_001);
+    const provider = ancient();
+    const collect = () => db.tx({ learner }, tx => retireExpiredEffects(tx, nowMs));
+    for (const who of [learner, other]) {
+      await db.tx({ learner: who }, tx => tx.withLearnerWrite(tick => tx.insert('effects', [
+        { step_key: 'old', provider_effect_id: provider },
+        { step_key: 'fresh', provider_effect_id: atAge(86_400_000) },
+        { step_key: 'reply', provider_effect_id: ancient(), result: '{}' },
+        { step_key: 'active', provider_effect_id: ancient(), payload_work_id: who === learner ? ref.workId : null },
+        { step_key: 'slot', provider_effect_id: ancient(), owner_id: slot.slotKey },
+        { step_key: 'todo', provider_effect_id: ancient(), owner_id: todoId, owner_kind: 'derivation' },
+        { step_key: 'work', provider_effect_id: ancient(), owner_id: ref.workId },
+      ].map(row => ({
+        learner_id: who, owner_id: ownerId, owner_kind: 'session', label: req.label,
+        started_tick: tick, input_digest: 'old', state: 'started', reserved_usd_micros: 10, budget_route: 'test',
+        result: null, payload_work_id: null, ...row,
+      })))));
+      if (who === learner) expect(await collect()).toBe(0);
+      await db.tx({ learner: who }, tx => tx.withLearnerWrite(generation => tx.insert('erasure_requests', {
+        learner_id: who, request_id: 'expired', root_id: 'other', expected_rev: 1, generation,
+      })));
+    }
+    await db.tx({ learner }, tx => expireResearchAnalysis(tx, nowMs, 1));
+    expect(await collect()).toBe(0);
+    expect(await usage()).toEqual({ held: 70n, settled: 0n });
+    const send = vi.fn(async () => 'unexpected');
+    expect(await runEffect(db, req, send)).toEqual({ kind: 'unknown', providerEffectId: provider });
+    expect(send).not.toHaveBeenCalled();
+    const steps = async (who: string) => (await db.query<{ step_key: string }>(
+      'SELECT step_key FROM effects WHERE learner_id=$1 ORDER BY step_key', [who],
+    )).rows.map(row => row.step_key);
+    const kept = ['active', 'fresh', 'reply', 'slot', 'todo', 'work'];
+    expect(await steps(learner)).toEqual(kept);
+    expect(await steps(other)).toEqual([...kept, 'old'].sort());
+    expect(await db.tx({ learner: other }, tx => retireExpiredEffects(tx, nowMs))).toBe(5);
+    expect(await steps(other)).toEqual(['fresh', 'reply']);
+    expect(await steps(learner)).toEqual(kept);
+  });
 
   it('PRD §9.5 serializes priced effects, charges once and holds unknown amounts across changed limits', async () => {
     const req = { learner, ownerKind: 'session', ownerId: newUlid(), label: 'test-scout', input: { route: 'one' } } as const;
