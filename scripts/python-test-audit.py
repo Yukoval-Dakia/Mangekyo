@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 
 def wide_lines(source, limit):
+    source = source.replace('\r\n', '\n').replace('\r', '\n')
     lines = source.split('\n')
     lengths = list(map(len, lines))
     for token in tokenize.generate_tokens(io.StringIO(source).readline):

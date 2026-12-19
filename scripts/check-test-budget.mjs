@@ -74,24 +74,38 @@ export function isTestSource(relPath) {
 export function registersTests(filePath, source, parsed) {
   if (filePath.endsWith('.py')) return /^\s*(?:async\s+)?def test_\w+\s*\(/m.test(source);
   const file = parsed ?? ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, scriptKindFor(filePath));
-  const names = new Set(['it', 'test', 'studioPgTest', 'pgTest']);
+  const testNames = new Set(['it', 'test', 'studioPgTest', 'pgTest']);
+  const suiteNames = new Set(['describe', 'suite']);
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !['vitest', 'node:test'].includes(statement.moduleSpecifier.text)) continue;
     const bindings = statement.importClause?.namedBindings;
     if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) {
-      if (names.has((element.propertyName ?? element.name).text)) names.add(element.name.text);
+      const orig = (element.propertyName ?? element.name).text;
+      if (testNames.has(orig)) testNames.add(element.name.text);
+      if (suiteNames.has(orig)) suiteNames.add(element.name.text);
     }
   }
-  const visit = node => {
-    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
-      let callee = node.expression;
-      while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee) || ts.isTaggedTemplateExpression(callee))
-        callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
-      if (ts.isIdentifier(callee) && names.has(callee.text)) return true;
-    }
-    return ts.forEachChild(node, visit);
+  const calleeName = expr => {
+    let callee = expr;
+    while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee) || ts.isTaggedTemplateExpression(callee))
+      callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
+    return ts.isIdentifier(callee) ? callee.text : null;
   };
-  return Boolean(visit(file));
+  const visit = node => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      const root = calleeName(node.expression);
+      if (root && testNames.has(root)) return true;
+      if (root && suiteNames.has(root)) {
+        for (const arg of node.arguments) {
+          if (ts.isFunctionLike(arg) && arg.body && ts.forEachChild(arg.body, visit)) return true;
+        }
+        return false;
+      }
+    }
+    return Boolean(ts.forEachChild(node, visit));
+  };
+  return Boolean(ts.forEachChild(file, visit));
 }
 
 function roundRatio(testLines, prodLines) {

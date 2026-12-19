@@ -126,6 +126,7 @@ export async function createWidthCheck(root, options = {}) {
   return (name, file, { test = false, pythonHits } = {}) => {
     const existing = baseFiles?.has(name);
     if (test) {
+      if (!resolved.ok) return [];
       if (existing && !changed.has(name)) return [];
       const hits = pythonHits ?? wideLines(file, TEST_CODE_LINE_LENGTH);
       if (!hits.length) return [];

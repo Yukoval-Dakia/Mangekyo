@@ -246,9 +246,16 @@ async function scanTests({
   const fixtures = new Map();
   const callers = new Map();
   const python = {};
+  const isTestEntryFile = name =>
+    /\.(?:test|spec|contract)\.[cm]?[jt]sx?$/i.test(name) || /(?:^|\/)test_[^/]+\.py$/i.test(name);
   function record(name, source, parsed, imports) {
+    const isFixtureDir = /(?:^|\/)test\/fixtures\//.test(name);
+    if (isFixtureDir && !isTestEntryFile(name)) {
+      fixtures.set(name, source);
+      return;
+    }
     if (!registersTests(name, source, parsed)) {
-      if (/(?:^|\/)test\/fixtures\//.test(name)) fixtures.set(name, source);
+      if (isFixtureDir) fixtures.set(name, source);
       return;
     }
     for (const target of imports()) {

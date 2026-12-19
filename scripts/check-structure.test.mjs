@@ -227,19 +227,24 @@ describe('test boundaries', () => {
     const use = "import { seed } from './fixtures/seed.ts';\nit('uses seed', () => seed());";
     const files = {
       'test/fixtures/seed.ts': 'export const seed = () => 1;',
-      'test/fixtures/real.ts': "it('real', () => {});",
+      'test/fixtures/wrap.ts': "import { it } from 'vitest';\nexport const h = () => it('fake', () => {});",
+      'test/fixtures/real.test.ts': "it('real', () => {});",
       'test/helper.ts': "import './fixtures/seed.ts';",
-      'test/one.ts': `import './fixtures/seed.ts';\n${use}`,
+      'test/one.ts': `import './fixtures/seed.ts';\nimport './fixtures/wrap.ts';\n${use}`,
       'test/two.ts': "import type { S } from './fixtures/seed.ts';\nit('lazy', () => import('./fixtures/seed.ts'));",
       'test/fixtures/data.py': 'seed = 1',
       'test/one.py': 'from .fixtures.data import seed\ndef test_one(): assert seed',
     };
     const failed = await check(files);
     expect(failed.ok).toBe(false);
-    expect(failed.stats.underusedFixtures).toBe(2);
-    expect(failed.stats.fixtureCallers).toEqual({ 'test/fixtures/seed.ts': 1, 'test/fixtures/data.py': 1 });
+    expect(failed.stats.underusedFixtures).toBe(3);
+    expect(failed.stats.fixtureCallers).toEqual({
+      'test/fixtures/seed.ts': 1, 'test/fixtures/wrap.ts': 1, 'test/fixtures/data.py': 1,
+    });
     const shared = await check({
-      ...files, 'test/two.ts': use.replace('seed.ts', 'seed'), 'test/two.py': files['test/one.py'],
+      ...files,
+      'test/two.ts': `import './fixtures/wrap.ts';\n${use.replace('seed.ts', 'seed')}`,
+      'test/two.py': files['test/one.py'],
     });
     expect(shared.violations).toEqual([]);
   });
