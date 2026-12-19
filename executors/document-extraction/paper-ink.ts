@@ -2,11 +2,11 @@ import sharp from 'sharp';
 import type { PaperImage, PixelBox } from './paper-extraction.ts';
 import { classifyPaperInk, darkInk, hasRedStroke, redInk } from './paper-pixels.ts';
 
-async function readInk(bytes: Buffer) {
+async function readInk(bytes: Buffer, includeDark = false) {
   const { data, info } = await sharp(bytes, { limitInputPixels: 64_000_000 })
     .flatten({ background: '#fff' }).toColourspace('srgb').removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const page = { data, width: info.width, height: info.height };
-  return { ...page, ink: classifyPaperInk(page, 3) };
+  return { ...page, ink: classifyPaperInk(page, 3, includeDark) };
 }
 
 export async function confirmPaperLosses<T extends { readonly index: number; readonly observedLoss?: { readonly points: number; readonly bbox?: PixelBox } }>(
@@ -25,7 +25,7 @@ export async function confirmPaperLosses<T extends { readonly index: number; rea
 }
 
 export async function firstPassImage(bytes: Buffer) {
-  const { data, ink, width, height } = await readInk(bytes);
+  const { data, ink, width, height } = await readInk(bytes, true);
   if (!ink.includes(redInk)) return;
   for (let p = 0; p < ink.length; p++) {
     if (ink[p] === redInk) data.fill(255, p * 3, p * 3 + 3);

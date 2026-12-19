@@ -5,47 +5,81 @@ export const redInk = 1;
 export const darkInk = 2;
 const tileSize = 32;
 const margin = 8;
+const darkLevel = 0.78;
+const neutral = [255, 255, 255] as const;
+type White = readonly [number, number, number];
 
-// The upper quartile tolerates dark print and occasional glare. Overlap the
-// samples so a thin stroke on a block boundary has paper on both sides.
-function paperWhite({ data, width, height }: Raster, stride: number, left: number, top: number) {
-  const histogram = new Uint16Array(3 * 256);
-  let count = 0;
-  for (let y = Math.max(0, top - margin); y < Math.min(height, top + tileSize + margin); y++) {
-    for (let x = Math.max(0, left - margin); x < Math.min(width, left + tileSize + margin); x++) {
+// Keep clipped highlights out of the color estimate. A white sheet can be
+// entirely clipped, so retain that evidence separately from tinted paper.
+function paperWhite({ data, width, height }: Raster, stride: number, tile?: PixelBox): White | undefined {
+  const [left, top, right, bottom] = tile ?? [0, 0, width, height];
+  const histogram = new Uint32Array(3 * 256);
+  let count = 0, clipped = 0;
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
       const i = (y * width + x) * stride;
+      const r = data[i]!, g = data[i + 1]!, b = data[i + 2]!;
+      const low = Math.min(r, g, b);
+      const high = Math.max(r, g, b);
+      if (high >= 252 && low >= 248) {
+        clipped++;
+        continue;
+      }
+      // Exclude the sensor floor and saturated inks, even if they fill the tile.
+      const redCast = r - Math.max(g, b) > 0.1 * r && g - b < 0.5 * (r - g);
+      if (low < 40 || low < 0.45 * high || redCast) continue;
       for (let c = 0; c < 3; c++) histogram[c * 256 + data[i + c]!]!++;
       count++;
     }
   }
-  function quartile(start: number) {
-    let remaining = Math.floor(count / 4);
-    for (let v = 255; v > 24; v--) {
+  const area = (right - left) * (bottom - top);
+  if (count < area / 16) {
+    if (clipped === area || (!tile && clipped >= area / 16)) return neutral;
+    return;
+  }
+  function median(start: number) {
+    let remaining = Math.floor(count / 2);
+    for (let v = 255; v >= 40; v--) {
       remaining -= histogram[start + v]!;
       if (remaining < 0) return v;
     }
-    return 24; // bound gain near the sensor noise floor
+    throw new Error('Empty paper histogram');
   }
-  return [quartile(0), quartile(256), quartile(512)] as const;
+  const r = median(0), g = median(256), b = median(512);
+  // When white dominates, ignore dark print and nearly achromatic JPEG fringes.
+  const peak = Math.max(r, g, b);
+  if (clipped > count && (peak < darkLevel * 255 || peak - Math.min(r, g, b) < 0.065 * peak)) return neutral;
+  return [r, g, b];
 }
 
 export function classifyPaperInk(page: Raster, stride: 3 | 4, includeDark = true) {
   const { width, height, data } = page;
+  const spatial = width > 1 && height > 1;
   const ink = new Uint8Array(width * height);
+  let fallback: White | null | undefined;
   for (let top = 0; top < height; top += tileSize) for (let left = 0; left < width; left += tileSize) {
-    const [wr, wg, wb] = paperWhite(page, stride, left, top);
-    for (let y = top; y < Math.min(height, top + tileSize); y++) for (let x = left; x < Math.min(width, left + tileSize); x++) {
+    const right = Math.min(width, left + tileSize), bottom = Math.min(height, top + tileSize);
+    const local = paperWhite(page, stride, [
+      Math.max(0, left - margin), Math.max(0, top - margin),
+      Math.min(width, right + margin), Math.min(height, bottom + margin),
+    ]);
+    // Scan the full page at most once, including when it has no usable paper.
+    if (!local && fallback === undefined) fallback = paperWhite(page, stride) ?? null;
+    // A one-dimensional mask can separate raw colors but cannot establish paper evidence.
+    const white = local ?? fallback ?? (includeDark && !spatial ? neutral : undefined);
+    if (!white) continue;
+    const [wr, wg, wb] = white;
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
       const p = y * width + x, i = p * stride;
       const r = data[i]! / wr, g = data[i + 1]! / wg, b = data[i + 2]! / wb;
       // Red must dominate both balanced channels and absorb green against the paper.
       const chroma = r - Math.max(g, b);
       if (g < 0.95 && chroma > Math.max(0.065 * r, 8 / Math.min(wr, wg, wb)) && g - b < 0.8 * (r - g)) {
         ink[p] = redInk;
-      } else if (includeDark && Math.min(r, g, b) < 0.78) ink[p] = darkInk;
+      } else if (includeDark && Math.min(r, g, b) < darkLevel) ink[p] = darkInk;
     }
   }
-  // A one-dimensional crop lacks spatial context for despeckling.
-  if (width > 1 && height > 1) {
+  if (spatial) {
     for (let p = 0; p < ink.length; p++) {
       if (ink[p] !== redInk) continue;
       const x = p % width;
@@ -89,13 +123,17 @@ export function hasRedStroke(page: Raster, box: PixelBox, redAt: (position: numb
       maxX = Math.max(maxX, u);
       minY = Math.min(minY, v);
       maxY = Math.max(maxY, v);
-      if (Math.max(maxX - minX, maxY - minY) + 1 >= span) return true;
+      if (Math.max(maxX - minX, maxY - minY) + 1 >= Math.max(6, span)) return true;
       for (let j = Math.max(v - 1, top); j <= Math.min(v + 1, bottom - 1); j++) {
         for (let i = Math.max(u - 1, left); i <= Math.min(u + 1, right - 1); i++) {
           if (visit(i, j)) queue.push(j * width + i);
         }
       }
     }
+    // Chroma subsampling can spread a dot across several rows and columns.
+    // For shorter marks require a thin trace, one pixel per step along the long axis.
+    const length = Math.max(maxX - minX, maxY - minY) + 1;
+    if (length >= span && queue.length === length) return true;
   }
   return false;
 }

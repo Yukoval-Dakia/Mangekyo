@@ -85,12 +85,86 @@ it('keeps faint and dim red strokes across block boundaries but never borrows ev
     data.set(mark ? pen : x < 64 ? [250, 248, 250] : [86, 76, 67], (y * width + x) * 3);
   }
   const bytes = await sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
-  const boxes = [[24, 24, 41, 41], [88, 24, 105, 41], [37, 37, 60, 51], [-1, 20, 40, 40]] as const;
+  const boxes = [
+    [24, 24, 41, 41], [88, 24, 105, 41], [37, 37, 60, 51], [-1, 20, 40, 40], [30, 30, 34, 34],
+  ] as const;
   const items = boxes.map((bbox, index) => ({ index, observedLoss: { points: 2, bbox } }));
   const result = await confirmPaperLosses(bytes, items);
-  expect(result).toEqual([items[0], items[1], { index: 2 }, { index: 3 }]);
+  expect(result).toEqual([items[0], items[1], { index: 2 }, { index: 3 }, items[4]]);
   const mask = await maskRedPaperInk({ data: bytes.toString('base64'), mediaType: 'image/png' }, [0, 0, width, height]);
   expect(boxes.slice(0, 2).map(mask.redOnlyAt)).toEqual([true, true]);
+});
+
+it.each([
+  { width: 160, height: 160, shape: 'stripe' },
+  { width: 640, height: 480, shape: 'spot' },
+  { width: 16, height: 16, shape: 'solid red' },
+])('never infers ink from glare or missing paper evidence ($shape)', async ({ width, height, shape }) => {
+  const paper = shape === 'solid red' ? [255, 0, 0] : [255, 235, 225];
+  const data = Buffer.alloc(width * height * 3, 255);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (shape === 'stripe' && x >= 72 && x < 88) continue;
+    if (shape === 'spot' && (x - 320) ** 2 + (y - 240) ** 2 <= 30 ** 2) continue;
+    data.set(paper, (y * width + x) * 3);
+  }
+  const bbox = [0, 0, width, height] as const;
+  const page = sharp(data, { raw: { width, height, channels: 3 } });
+  for (const mediaType of ['image/png', 'image/jpeg'] as const) {
+    const encoded = mediaType === 'image/png' ? page.clone().png() : page.clone().jpeg({ quality: 85 });
+    const bytes = await encoded.toBuffer();
+    const item = { index: 1, observedLoss: { points: 2, bbox } };
+    expect(await confirmPaperLosses(bytes, [item])).toEqual([{ index: 1 }]);
+    const source = { ...original(bytes), mediaType };
+    const crop = await resolvePaperCrop(source, { sha256: source.sha256, bbox });
+    if (!crop) throw new Error('crop did not resolve');
+    const mask = await maskRedPaperInk(crop, bbox);
+    expect(mask.annotationUrl).toBeUndefined();
+  }
+});
+
+it.each([40, 96])('masks and confirms the center of a %ipx wide red stroke', async thickness => {
+  const width = 160, height = 160;
+  const data = Buffer.alloc(width * height * 3, 255);
+  for (let y = 0; y < height; y++) {
+    const start = (y * width + (width - thickness) / 2) * 3;
+    data.fill(Buffer.from([220, 40, 40]), start, start + thickness * 3);
+  }
+  const bytes = await sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  const bbox = [64, 40, 96, 120] as const;
+  const item = { index: 1, observedLoss: { points: 2, bbox } };
+  expect(await confirmPaperLosses(bytes, [item])).toEqual([item]);
+  const image = { data: bytes.toString('base64'), mediaType: 'image/png' } as const;
+  const mask = await maskRedPaperInk(image, [0, 0, width, height]);
+  expect(mask.redOnlyAt(bbox)).toBe(true);
+  const pixels = await sharp(Buffer.from(mask.image.data, 'base64')).raw().toBuffer();
+  expect(pixels.every(value => value === 255)).toBe(true);
+});
+
+it.each([40, 80])('rejects chroma bleed around disconnected 2×2 dots in JPEG q%i', async quality => {
+  const width = 640, height = 480;
+  const data = Buffer.alloc(width * height * 3, 255);
+  for (let y = 0; y < height; y += 16) for (let x = 0; x < width; x += 16) {
+    for (const row of [y, y + 1]) data.set([242, 25, 22, 242, 25, 22], (row * width + x) * 3);
+  }
+  const bytes = await sharp(data, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality, chromaSubsampling: '4:2:0' }).toBuffer();
+  const bbox = [300, 224, 340, 256] as const;
+  const item = { index: 1, observedLoss: { points: 2, bbox } };
+  expect(await confirmPaperLosses(bytes, [item])).toEqual([{ index: 1 }]);
+});
+
+it.each(['horizontal', 'vertical'])('rejects a page of %s rules with or without horizontal motion', async axis => {
+  const width = 900, height = 700;
+  const data = Buffer.alloc(width * height, 255);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if ((axis === 'horizontal' ? y : x) % 20 < 2) data[y * width + x] = 0;
+  }
+  const page = sharp(data, { raw: { width, height, channels: 1 } });
+  const kernel = Array.from({ length: 63 }, (_, i) => Number(i >= 21 && i < 42));
+  const moving = page.clone().convolve({ width: 21, height: 3, kernel });
+  for (const image of [page, moving]) {
+    expect(await paperImageIsBlurry(await image.png().toBuffer(), { width, height })).toBe(true);
+  }
 });
 
 it('admits sparse sharp writing and rejects defocus and horizontal camera motion', async () => {

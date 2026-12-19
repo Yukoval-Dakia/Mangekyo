@@ -30,7 +30,12 @@ export function subtractPaperSlot(input: {
     const cleanR = channel(clean.data, source), cleanG = channel(clean.data, source + 1), cleanB = channel(clean.data, source + 2);
     const before = Math.min(cleanR, cleanG, cleanB);
     const changed = Math.max(Math.abs(cleanR - r), Math.abs(cleanG - g), Math.abs(cleanB - b)) > 24;
-    const correction = returned.redMask[source / 4] === 1 && (changed || cleanG - g > 8);
+    // Measure the extra red over both template channels. Discount the yellow
+    // shift of warm paper, which also absorbs green but absorbs even more blue.
+    const redGreen = (r - g) - (cleanR - cleanG);
+    const redBlue = (r - b) - (cleanR - cleanB);
+    const yellow = Math.max(0, redBlue - redGreen);
+    const correction = returned.redMask[source / 4] === 1 && redBlue > 8 && redGreen - yellow > 12;
     let localBase = before;
     if (photo && changed && !correction && Math.max(r, g, b) < 125) {
       // Camera antialiasing moves the clean edge by a few pixels after reprojection.
