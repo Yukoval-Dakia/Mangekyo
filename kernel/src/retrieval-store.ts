@@ -136,7 +136,9 @@ async function runVecQuery<Row>(
   if (ext && vector.length === 512) {
     if (pgvec.hasIterativeScan) await enableHnswIterativeScan(tx, ignoreIterError);
     const op = `e.vec_half OPERATOR(${ext}.<=>) $${spec.vecPos}::${ext}.halfvec(512)`;
-    const rows = await queryRows<Row>(tx, `SELECT ${spec.selectCols}, GREATEST(0::real, (1 - (${op}))::real) AS ${spec.scoreAlias}
+    const cosine = `NULLIF((1 - (${op}))::real, 'NaN'::real)`;
+    const rows = await queryRows<Row>(tx, `SELECT ${spec.selectCols},
+      LEAST(1::real, GREATEST(0::real, ${cosine})) AS ${spec.scoreAlias}
       ${EMB_JOIN} WHERE e.learner_id=$1 AND e.model=$${spec.modelPos} AND e.vec_half IS NOT NULL AND ${spec.guardSql}
       ORDER BY ${op} ASC LIMIT $${spec.hnswParams.length}`, spec.hnswParams);
     return { rows, hnswUsed: true };
@@ -161,6 +163,7 @@ export function queryLinkEmbeddingCandidates(
   tx: ReadTransaction,
   opts: Readonly<{
     factTypes: readonly string[]; model: string; vector: readonly number[];
+    incomingSources?: readonly string[];
     pgvec?: Readonly<{ schema: string | null; hasIterativeScan: boolean }>; limit?: number; fallbackLimit?: number;
   }>,
 ) {
@@ -169,15 +172,23 @@ export function queryLinkEmbeddingCandidates(
     conclusionTier: RetrievalConclusionTier | null; sourceIds: string[] | null;
   }>;
   if (!opts.vector.length || !opts.factTypes.length) return Promise.resolve({ rows: [] as readonly Row[], hnswUsed: false });
+  const params = [tx.learner, opts.factTypes, opts.model, opts.incomingSources ?? []];
+  // Resolve live holds once in the same snapshot, before either path limits or returns candidate data.
+  const held = `ARRAY(SELECT hr.data->>'target' FROM facts h JOIN fact_revs hr
+    ON (hr.learner_id,hr.fact_id,hr.rev)=(h.learner_id,h.id,h.current_rev)
+    WHERE h.learner_id=$1 AND h.type='companion.memoryHold' AND h.retracted_rev IS NULL
+      AND hr.data->>'held'='true' AND NOT EXISTS (
+        SELECT 1 FROM tombstones t WHERE t.learner_id=h.learner_id AND t.kind='fact' AND t.id=h.id))`;
   return runVecQuery<Row>(tx, opts.vector, true, opts.pgvec, {
     selectCols: `i.fact_id AS id, i.rev, i.fact_type AS type, ${NON_EMPTY} AS text,
       i.conclusion_tier AS "conclusionTier", i.source_ids AS "sourceIds"`,
-    scoreAlias: 'similarity', modelPos: 3, vecPos: 4, fallbackOrder: 'i.occurred_at DESC',
+    scoreAlias: 'similarity', modelPos: 3, vecPos: 5, fallbackOrder: 'i.occurred_at DESC',
     guardSql: `i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND i.invalid_at IS NULL AND f.retracted_rev IS NULL
       AND f.purpose && ARRAY['teaching','all']::text[] AND r.purpose && ARRAY['teaching','all']::text[]
-      AND r.kind='value' AND ${NOT_ERASED}`,
-    hnswParams: [tx.learner, [...opts.factTypes], opts.model, vectorLiteral(opts.vector), opts.limit ?? 5],
-    fallbackParams: [tx.learner, [...opts.factTypes], opts.model, opts.fallbackLimit ?? 64],
+      AND r.kind='value' AND ${NOT_ERASED}
+      AND NOT ((ARRAY[i.fact_id] || i.source_ids || $4::text[]) && ${held})`,
+    hnswParams: [...params, vectorLiteral(opts.vector), opts.limit ?? 5],
+    fallbackParams: [...params, opts.fallbackLimit ?? 64],
   });
 }
 export function queryRetrievalIndexText(

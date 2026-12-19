@@ -4,7 +4,8 @@ import {
 } from '@mangekyo/kernel';
 import { normalizeVector } from './embedding-client.ts';
 import {
-  coldPoolPunctureThreshold, cosineSimilarity, dice, MIN_SEMANTIC_SIMILARITY, ngrams, rankRetrieval, type RankingCandidate, type Tier,
+  coldPoolPunctureThreshold, cosineSimilarity, dice, MIN_SEMANTIC_SIMILARITY, ngrams, rankRetrieval,
+  reranker, type RankingCandidate, type Tier,
 } from './ranking.ts';
 import { deriveCognitivePprWeights, recallGraph, type GraphPorts } from './retrieval-graph.ts';
 import {
@@ -58,7 +59,7 @@ export function recallTextMatch(query: string) {
     const grams = ngrams(text);
     // A single common bigram in two long passages is not evidence of a shared topic.
     const shared = [...terms].filter(token => token.length > 1 && grams.has(token));
-    return shared.length >= 2 && (shared.length >= 3 || dice(terms, grams) >= 0.2);
+    return shared.length >= 2 && (shared.length >= 3 || dice(terms, grams) >= reranker.overlap);
   };
 }
 
@@ -226,8 +227,9 @@ function graphCandidate(clue: {
   id: string; point: Point; witnesses: readonly Witness[]; concepts: readonly string[]; pprScore?: number
 }, now: number): Candidate {
   return {
-    id: clue.id, summary: clue.point.text, concepts: clue.concepts, tier: 'hot', occurredAt: now, importanceFloor: 0.35,
-    hits: 0, misses: 0, missStreak: 0, pedagogicalValue: 0.72, point: clue.point, witnesses: clue.witnesses,
+    id: clue.id, summary: clue.point.text, concepts: clue.concepts, tier: 'hot', occurredAt: now,
+    importanceFloor: reranker.graphPrior.floor, pedagogicalValue: reranker.graphPrior.pedagogy,
+    hits: 0, misses: 0, missStreak: 0, point: clue.point, witnesses: clue.witnesses,
     ...(clue.pprScore !== undefined ? { pprScore: clue.pprScore } : {}),
   };
 }
@@ -236,7 +238,9 @@ function positiveFallbackScore(row: IndexCandidate, queryGrams: ReadonlySet<stri
   if (typeof row.cosine === 'number' && row.cosine > 0) return row.cosine;
   const related = row.concepts.some(id => anchorIds.has(id)) || row.basis.some(id => anchorIds.has(id));
   const labelOverlap = row.tags.length ? Math.max(...row.tags.map(tag => dice(queryGrams, ngrams(tag)))) : 0;
-  return Math.min(1, 0.55 * Number(related) + 0.45 * dice(queryGrams, ngrams(row.terms)) + 0.15 * labelOverlap);
+  const { graph, lexical } = reranker.weights;
+  const overlap = Math.max(labelOverlap, dice(queryGrams, ngrams(row.terms)));
+  return (graph * Number(related) + lexical * overlap) / (graph + lexical);
 }
 
 export async function recallStudyCandidates(
@@ -268,10 +272,11 @@ export async function recallStudyCandidates(
     ? extraCandidates
         .map(row => {
           const text = row.terms.normalize('NFKC').toLowerCase();
-          const score = Math.max(dice(qGrams, ngrams(row.terms)), qTerms.some(t => text.includes(t)) ? 0.35 : 0);
+          const token = qTerms.some(t => text.includes(t)) ? reranker.tokenMatch : 0;
+          const score = Math.max(dice(qGrams, ngrams(row.terms)), token);
           return { row: { ...row, lexical: score }, score };
         })
-        .filter(entry => entry.score >= 0.07)
+        .filter(entry => entry.score >= reranker.lexicalFloor)
         .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))
         .map(entry => entry.row)
     : [];
@@ -294,9 +299,14 @@ export async function recallStudyCandidates(
     return rowTick < BigInt(staleness.watermark.latestRawTick) ? { ...row, stale: true } : row;
   };
 
+  // Hydration is shared across lanes. Bind scores to the same revision and authorization epoch.
+  const version = (r: IndexCandidate) => JSON.stringify([rowKey(r), r.id, r.type, r.rev, r.epoch]);
+  const vectors = new Map(semanticRows.map(r => [version(r), r.cosine ?? 0]));
+  const lexical = new Map([...extraLexical, ...lexicalRows].map(r => [version(r), r.lexical]));
   const opened = new Map<string, Candidate | null>();
   const hydrate = async (rawRow: IndexCandidate, pprScore?: number) => {
     const row = markStale(rawRow);
+    if ([row.id, ...row.basis, ...(row.sourceIds ?? [])].some(id => ports.held.has(id))) return;
     const cached = opened.get(rowKey(row));
     if (cached !== undefined) {
       if (cached && pprScore !== undefined && (cached.pprScore ?? 0) < pprScore) {
@@ -305,6 +315,8 @@ export async function recallStudyCandidates(
       return cached ?? undefined;
     }
     const view = await ports.openCandidate(row);
+    const direct = view?.witnesses.some(w =>
+      w.id === row.id && w.type === row.type && w.rev === row.rev && w.epoch === row.epoch);
     const memoryType = (row.causeId || row.type === 'companion.memoryAssertion' || row.type === 'learner.misconception') &&
       view?.point.topic === 'misconception' ? 'misconception' : row.type;
     const candidate: Candidate | undefined = view && !view.witnesses.some(ref => ports.held.has(ref.id)) ? {
@@ -314,7 +326,9 @@ export async function recallStudyCandidates(
       },
       witnesses: view.witnesses, occurredAt: new Date(row.occurredAt).getTime(),
       ...(row.lastUsedAt ? { lastUsedAt: new Date(row.lastUsedAt).getTime() } : {}),
-      importanceFloor: row.floor, pedagogicalValue: Math.min(1, view.pedagogy + (row.examId ? 0.15 : 0)),
+      semantic: direct ? vectors.get(version(row)) ?? 0 : 0,
+      lexical: Math.max(dice(qGrams, ngrams(view.point.text)), direct ? lexical.get(version(row)) ?? 0 : 0),
+      importanceFloor: row.floor, pedagogicalValue: Math.min(1, view.pedagogy + (row.examId ? reranker.examBonus : 0)),
       hits: row.hits, misses: row.misses, missStreak: row.streak,
       ...(row.conclusionTier ? { conclusionTier: row.conclusionTier } : {}), ...(row.stale ? { stale: true } : {}),
       ...(pprScore !== undefined ? { pprScore } : {}), ...(view.cluster ? { cluster: view.cluster } : {}),
@@ -395,7 +409,7 @@ export async function recallStudyCandidates(
       .filter(hasUnexplainedSignal)
       .filter(row => related(row) || row.concepts.some(id => graphIds.has(id)))
       .map(row => ({ row, score: positiveFallbackScore(row, grams, graphIds) }))
-      .filter(entry => entry.score >= 0.07)
+      .filter(entry => entry.score >= reranker.lexicalFloor)
       .sort((a, b) => b.score - a.score || b.row.lexical - a.row.lexical || a.row.id.localeCompare(b.row.id))
       .map(entry => entry.row);
   }
