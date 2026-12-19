@@ -156,11 +156,13 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
   );
 }
 
-export function verdictMeta(assessment: Pick<WorkbookV2Assessment, 'verdict'> | undefined): { label: string; tone: 'ok' | 'warn' | 'info' } | null {
+export function verdictMeta(
+  assessment: Pick<WorkbookV2Assessment, 'verdict'> | undefined,
+): { label: string; tone: 'ok' | 'warn' | 'info' } | null {
   if (!assessment || assessment.verdict === 'pending') return null;
   if (assessment.verdict === 'correct') return { label: '正确', tone: 'ok' };
   if (assessment.verdict === 'partial') return { label: '部分正确', tone: 'info' };
-  return { label: '待订正', tone: 'warn' };
+  return { label: '有偏差', tone: 'warn' };
 }
 
 const checkLabels = { met: '满足', partial: '部分满足', unmet: '未满足', pending: '待核对' } as const;

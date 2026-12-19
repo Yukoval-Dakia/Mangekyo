@@ -3,6 +3,7 @@ import type { ReadTransaction } from '../db/types.ts';
 import { factId, type FactId, type Revision } from '../declarations/ids.ts';
 import type { FactSnapshot, ReadContext } from '../declarations/types.ts';
 import { readAvailable } from './errors.ts';
+import { grantChainSql } from './purpose-witness.ts';
 
 export { readAvailable as readable };
 export const readFactType = async (tx: ReadTransaction, id: FactId): Promise<string | null> =>
@@ -37,10 +38,6 @@ export async function readValueRevisions(tx: ReadTransaction, read: Pick<ReadCon
 export const revisionsOnlyChangeGrants = async (tx: ReadTransaction, id: FactId, before: Revision, after: Revision) =>
   (await queryOne<{ unchanged: boolean }>(
     tx,
-    `SELECT count(*) FILTER (WHERE r.kind='value' AND r.data=base.data AND r.corrects_rev=p.rev
-        AND r.purpose IS DISTINCT FROM p.purpose)=($4::int-$3::int) AS unchanged
-     FROM fact_revs base JOIN fact_revs r ON (r.learner_id,r.fact_id)=(base.learner_id,base.fact_id)
-     JOIN fact_revs p ON (p.learner_id,p.fact_id,p.rev)=(r.learner_id,r.fact_id,r.rev-1)
-     WHERE base.learner_id=$1 AND base.fact_id=$2 AND base.rev=$3 AND base.kind='value' AND r.rev>$3 AND r.rev<=$4`,
+    grantChainSql('$1', '$2', '$3::int', '$4::int'),
     [tx.learner, id, before, after],
   ))?.unchanged === true;

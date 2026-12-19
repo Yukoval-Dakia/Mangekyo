@@ -9,7 +9,7 @@ import type { SittingDraft } from './sitting-draft.ts';
 import type { FocusedQuestion, PreSubmitPitfall, ScorePair, WorkbookV2Attempt, WorkbookV2Detail } from './types.ts';
 
 const NAV_VERDICT_LABELS: Readonly<Record<string, string>> = {
-  correct: '正确', incorrect: '待订正', partial: '部分正确', pending: '待批改', unanswered: '未作答',
+  correct: '正确', incorrect: '有偏差', partial: '部分正确', pending: '待批改', unanswered: '未作答',
 };
 
 function attemptSummary(attempt: WorkbookV2Attempt, questions: readonly FocusedQuestion[]) {
@@ -193,7 +193,7 @@ export function WorkbookQuestionNav({
         {questions.map((question, order) => {
           const summary = summariesByQuestion[question.id];
           const navVerdict = submitted ? verdictOf(question.id) : undefined;
-          const isCorrected = correctedItemIds.has(question.id);
+          const isCorrected = submitted && correctedItemIds.has(question.id);
           const flagged = !submitted && flaggedItems.has(question.id);
           const isAnswered = !submitted && answered.has(question.id);
           const classes = [
@@ -203,7 +203,9 @@ export function WorkbookQuestionNav({
           ].filter(Boolean).join(' ');
           const score = submitted && scoreOf?.(question.id);
           const label = [
-            `第 ${order + 1} 题`, flagged && '存疑', (navVerdict && NAV_VERDICT_LABELS[navVerdict]) || (isAnswered && '已作答'),
+            `第 ${order + 1} 题`, flagged && '存疑',
+            (navVerdict && NAV_VERDICT_LABELS[navVerdict]) || (isAnswered && '已作答'),
+            isCorrected && '已订正',
             score && `得分 ${score.earned} / ${score.maximum}`,
           ].filter(Boolean).join('，');
           return (
