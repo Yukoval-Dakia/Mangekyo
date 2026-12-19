@@ -11,11 +11,10 @@ import {
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { pointer } from '@mangekyo/module-content/views/assessment';
 import { isFactUnavailableOrDenied, isPlainObject, optionalRecord } from '@mangekyo/module-activity/views/validation';
-import { knowledgeEndpointKind } from '@mangekyo/module-content/views/knowledge-edge';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { allowedConcepts, interactionConcepts } from '../knowledge/classroom-concepts.ts';
 import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
+import { purpose, RequestError, stableId, studioHost, studioLearner } from '../core/identity.ts';
 import { readableAnswers } from './readable-answers.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 
@@ -113,7 +112,9 @@ const storedTurnState = (raw: unknown) => {
   return rec && 'turnState' in rec ? rec.turnState : undefined;
 };
 
-export function learnerInteraction(db: Db, session: string, turn: string, simple: boolean, answered: boolean) {
+export function learnerInteraction(
+  db: Db, session: string, turn: string, simple: boolean, answered: boolean, classroom = false,
+) {
   const host = studioHost(db);
   const store = createAgentCheckpointStore(db, studioLearner, session);
   let readState: (() => unknown) | undefined;
@@ -168,7 +169,12 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
         return invalidArgs('args');
       }
       try {
-        await host.snapshot(tx => verifyConcepts(tx, prompt.conceptIds));
+        const conceptIds = await host.snapshot(async tx => {
+          if (!prompt.conceptIds.length) return classroom ? interactionConcepts(tx, session, turn) : [];
+          await verifyConcepts(tx, prompt.conceptIds, session);
+          return prompt.conceptIds;
+        });
+        if (conceptIds.length) checkpoint = { ...checkpoint, conceptIds };
         const id = stableId('interaction', turn, String(ctx.round), ctx.callId);
         const turnState = readState?.();
         return {
@@ -196,15 +202,8 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
   };
 }
 
-async function verifyConcepts(tx: ReadTransaction, ids: readonly string[]) {
-  if (!ids.length) return;
-  const held = await listMemoryHolds(tx);
-  const read = teachingRead(tx);
-  for (const id of ids) {
-    const fact = await read.fact(factId(id), { mode: 'following' });
-    const data = optionalRecord(fact.value);
-    if (held.has(id) || knowledgeEndpointKind(fact) !== 'concept' || !data || data.merged_into || data.mergedInto) throw stale();
-  }
+async function verifyConcepts(tx: ReadTransaction, ids: readonly string[], session: string) {
+  if ((await allowedConcepts(tx, ids, session)).length !== ids.length) throw stale();
 }
 
 export async function currentPrompt(tx: ReadTransaction, turnId: string): Promise<InteractionPrompt | undefined> {
@@ -254,7 +253,7 @@ export async function respondToInteraction(
     async afterFactsChanged(tx, tick, changes) {
       await onLearningChanges(tx, tick, changes);
       if (!await queueAgentResponse(tx, row, { content })) throw stale();
-      await verifyConcepts(tx, conceptIds);
+      await verifyConcepts(tx, conceptIds, row.sessionId);
       await indexLearningCheck(tx, checkId);
       await requeue(tx, tick, factId(row.turnId));
     },

@@ -4,14 +4,106 @@ import { commandId, factId, learnerId } from '../../../../kernel/src/declaration
 import type { TextbookBlock } from '@mangekyo/module-content/views/textbook-page';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { stableId, studioLearner } from '../../core/identity.ts';
-import { openTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';
+import { openTextbook, openWorkspaceTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { studioPgTest } from './fixtures/studio-pg.ts';
+import { seedStudioFact, seedStudioRevisions, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { mockProviderSettings } from './fixtures/studio-config.ts';
 
 const learner = learnerId(stableId('textbook', 'learner'));
+
+studioPgTest('MAN-672 暂缓概念后隐藏教材提议，拒绝采纳、手动引用和同伴写入', async db => {
+  const [content, companion] = await loadStudioTestModules('content', 'companion');
+  const { send, sendAs } = studioTestCommands(db, [content, companion], 'held-page', 'teaching');
+  const id = stableId('held-page'), target = stableId('held-concept');
+  const basis = [{ id: target, rev: 1, epoch: '0', type: 'content.asset' }];
+  const body = { kind: 'text', text: '分母表示平分的份数。' };
+  const blocks = [{ id: 'a', parentId: null, body }];
+  const purpose = ['storage', 'teaching'];
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, target, 'content.asset', { kind: 'concept', title: '分数', blocks }, purpose)));
+  await send('content.createTextbookPage', 'create', {
+    id, clientEditSeq: 0, purpose, page: { title: '分数', blocks, basis },
+  });
+  const edits = [{ kind: 'insert_after', afterId: 'a', blockId: 'b', body }];
+  const { commandId } = await sendAs('content.reviseTextbookPage', 'suggest', {
+    id, expectedRev: 1, clientEditSeq: 1, edits,
+  }, 'companion');
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+  await using http = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi(http.origin);
+  const path = '/api/textbooks/' + id, proposal = path + '/proposals/' + commandId;
+  expect((await api('GET', proposal)).status).toBe(200);
+  await send('companion.setMemoryHold', 'hold', { target, held: true }, 'storage');
+  expect.soft((await api('GET', path + '/proposals')).body).toMatchObject({ proposals: [] });
+  expect.soft((await api('GET', proposal)).status).toBe(403);
+  expect.soft((await api('POST', proposal, { blockIds: ['b'] })).status).toBe(403);
+  const request = { requestId: 'held-write', clientEditSeq: 2 };
+  expect.soft((await api('POST', path, { ...request, expectedRev: 1, edits })).status).toBe(403);
+  const source = {
+    fact: { learner: studioLearner, id: target, rev: 1 }, type: 'content.asset', anchor: { kind: 'whole' },
+  };
+  for (const ref of [{ kind: 'image', source, alt: '图' }, { kind: 'reference', target: source, role: 'citation' }]) {
+    const page = { title: '来源', blocks: [{ id: 'a', parentId: null, body: ref }] };
+    expect.soft((await api('POST', '/api/textbooks', { ...request, page })).status).toBe(403);
+  }
+  const save = openWorkspaceTextbook({
+    db, turn: stableId('held-turn'), opened: new Map(), basis: () => basis,
+    maySend: () => true, async authorize() {}, saved() {},
+  });
+  expect.soft(await save({ title: '分数', blocks: [...blocks, { id: 'b', parentId: null, body }] }, 1))
+    .toMatchObject({ ok: false, code: 'access_revoked' });
+  await send('companion.setMemoryHold', 'release', { target, held: false }, 'storage');
+  expect.soft((await api('GET', path)).body).toMatchObject({ rev: 1, blocks });
+  expect((await api('GET', proposal)).body).toMatchObject({ status: 'proposed' });
+});
+
+studioPgTest('MAN-672 手动空页和 save_page 空壳、无依据、超块数、超码点及满 20 版均不写入', async db => {
+  const [content] = await loadStudioTestModules('content');
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+  const title = '平行线', type = 'content.textbookPage';
+  const block = (id: string) => ({ id, parentId: null, body: { kind: 'text', text: '直线' + id } });
+  const list = { id: 'list', parentId: null, body: { kind: 'list', order: 'bullet' } };
+  await using http = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi(http.origin);
+  for (const blocks of [[], [list]]) {
+    const requestId = 'manual-empty-' + blocks.length;
+    const response = await api('POST', '/api/textbooks', { requestId, clientEditSeq: 1, page: { title, blocks } });
+    expect.soft(response.status).toBe(400);
+  }
+  const page = { title, blocks: [block('a'), block('b')] };
+  const refs = [1, 20].map(rev => ({ id: stableId(title, String(rev)), rev, type, epoch: '0' }));
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const { id, rev } of refs)
+      await seedStudioRevisions(tx, tick, id, type, [page, ...Array(rev - 1).fill(page)], ['storage', 'teaching']);
+  }));
+  const [first, full] = refs;
+  const basis: typeof refs = [];
+  const saved: unknown[] = [];
+  const save = openWorkspaceTextbook({
+    db, turn: stableId('growth-turn'), opened: new Map(refs.map(r => [r.id, r])), basis: () => basis,
+    maySend: () => true, async authorize() {}, saved: receipt => saved.push(receipt),
+  });
+  let step = 0;
+  const denied = async (args: object) => expect.soft(await save({ ...args }, ++step)).toMatchObject({ ok: false });
+  await denied(page);
+  basis.push(first!);
+  await denied({ title, content: '单段' });
+  await denied({ title, blocks: [block('a'), list] });
+  await denied({ title, blocks: Array.from({ length: 64 }, (_, i) => block(String(i))) });
+  const patch = (ref: string, content: string) => ({
+    ref, patch: [{ op: 'insert_after', target: 'a', block_id: 'c', content }],
+  });
+  await denied(patch(first!.id, '𠮷'.repeat(11995)));
+  await denied(patch(full!.id, '新段落'));
+  await denied({
+    ref: first!.id, patch: [{ op: 'replace_anchor', target: 'a', anchor: 'a', content: '字'.repeat(12000) }],
+  });
+  expect.soft(saved).toEqual([]);
+  expect(await save(page, ++step)).toMatchObject({ ok: true, status: 'saved' });
+  expect(await save(patch(first!.id, '𠮷'.repeat(11994)), ++step)).toMatchObject({ ok: true, status: 'proposed' });
+});
 
 it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and scopes reference access', () =>
   withLearnerDatabase(learner, async db => {

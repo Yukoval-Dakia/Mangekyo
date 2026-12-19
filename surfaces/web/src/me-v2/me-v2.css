@@ -130,4 +130,6 @@
   .study-folio-print blockquote { border-inline-start: 0.5pt solid #91968c; padding-inline-start: 1em; }
   .study-folio-print ol { list-style: decimal; }
   .study-folio-print ul { list-style: disc; }
+  .study-folio-print .katex-display { overflow: visible; break-inside: avoid; }
+  .study-folio-print .katex-display > .katex { max-width: 100%; }
 }

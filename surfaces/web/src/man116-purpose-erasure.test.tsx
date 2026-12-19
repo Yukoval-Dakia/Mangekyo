@@ -5,6 +5,7 @@ import { clickElement, flushMicrotasks, mountComponent, setInputValue, type Moun
 import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
 import { ClassroomPrint } from './classroom-print';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
+import type { Classroom } from './classroom-contract';
 import { Organizer } from './organizer';
 import { useClassroomPreparations } from './classroom-preparations';
 import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
@@ -79,6 +80,30 @@ it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读
     await clickElement(view.container.querySelector('.m3-banner-actions button')!);
     expect(actions()).toHaveLength(2);
   } finally { await view.unmount(); }
+});
+
+it('MAN-672 跳过随堂题后保留题面并撤下作答与提交控件', async () => {
+  const lesson = (status: 'unpresented' | 'skipped'): Classroom => ({
+    id: MATERIAL, rev: 1, topic: 't', minutes: 5, status: 'active', sessionId: MATERIAL, steps: [], activeStepId: null,
+    handout: { version: 2, rev: 1, blocks: [{
+      id: 'q', title: 'q', kind: 'question', status, questionRef: { id: MATERIAL, rev: 1, source: 'inline' },
+      snapshot: { kind: 'choice', prompt: '1+1', choices: ['1', '2'] },
+    }] },
+  });
+  function Lesson() {
+    const [room, setRoom] = useState(lesson('unpresented'));
+    return <ClassroomHandoutPane room={room} focusedBlockId={null} onFocusBlock={vi.fn()} onRoomUpdated={setRoom}
+      onArchive={async () => false} archiving={false} />;
+  }
+  reply = () => json({ ...lesson('skipped'), changedBlockIds: ['q'] });
+  await using view = scoped(await mountComponent(<Lesson />));
+  const body = () => view.container.querySelector('.classroom-question-block')!;
+  expect(body().querySelectorAll('button')).toHaveLength(3);
+  await clickElement(view.container.querySelector('.classroom-block-actions button:last-child')!);
+  expect(body().closest('[data-status]')?.getAttribute('data-status')).toBe('skipped');
+  expect(body().querySelector('.classroom-question-stem')?.textContent).toContain('1+1');
+  expect(body().querySelector('button, textarea, input, [role=radiogroup]')).toBeNull();
+  expect(body().querySelector('[role=status]')).not.toBeNull();
 });
 
 it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不复用旧结果', async () => {
