@@ -45,9 +45,10 @@ function excerpt(value: string | number | null | undefined, limit: number) {
 export function practiceDirectoryEntry(fact: FactSnapshot) {
   const attempt = workbookAttempt(fact.value);
   const { id, rev } = fact.ref;
+  const items = attempt.paper.questions.filter(q => !attempt.focusIds || attempt.focusIds.includes(q.id)).length;
   return {
     ok: true as const, id, rev, kind: 'attempt', title: excerpt(attempt.paper.title, 80),
-    submittedAt: attempt.submittedAt, items: attempt.paper.questions.length, scope: 'directory', fields: submissionFields,
+    submittedAt: attempt.submittedAt, items, scope: 'directory', fields: submissionFields,
     open: { refs: id, lens: 'raw', part: 'submission' }, byItem: { refs: id, lens: 'raw', part: 'catalog' },
     scopeNote: '仅目录。核对交卷日期与题号，版本不符就停。只看一栏时按题序传 number、requested 和 field。',
   };
@@ -92,16 +93,16 @@ export function readSubmissionPart(fact: FactSnapshot, selection: PracticeSelect
     id, rev, title: excerpt(attempt.paper.title, 80), kind: 'attempt', lens: 'raw',
     submittedAt: attempt.submittedAt, referenceAnswer: 'unavailable', assessment: 'unavailable', independence: 'unknown',
   };
-  const samples = attempt.paper.questions.map((item, i) => ({
-    number: i + 1, sample: 'q' + sha256Hex(JSON.stringify([id, rev, fact.accessEpoch, i, item.id])).slice(0, 16),
-  }));
+  const samples = attempt.paper.questions.flatMap((item, i) => !attempt.focusIds || attempt.focusIds.includes(item.id)
+    ? [{ number: i + 1, sample: 'q' + sha256Hex(JSON.stringify([id, rev, fact.accessEpoch, i, item.id])).slice(0, 16) }]
+    : []);
   if (selection === 'catalog') return {
     ...base, scope: 'directory', samples, fields: submissionFields,
     next: '使用题序对应的 sample。按学习者要求的栏目选 field，同一短语在两栏的记载可能完全不同。查原句另传 query。',
   };
   const row = selection.number === undefined
     ? samples.find(entry => entry.sample === selection.sample)
-    : samples[selection.number - 1];
+    : samples.find(entry => entry.number === selection.number);
   if (!row || !selection.field || (selection.sample !== undefined && row.sample !== selection.sample)) return;
   const item = attempt.paper.questions[row.number - 1]!;
   return {

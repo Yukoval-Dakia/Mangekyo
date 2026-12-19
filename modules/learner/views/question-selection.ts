@@ -431,12 +431,14 @@ function exposurePaperLookup(snap: FlowGraphSnapshot) {
 
 function attemptedQuestions(data: Record<string, unknown>, resolvePaper: ReturnType<typeof exposurePaperLookup>) {
   const { id: paperId, questions } = resolvePaper(submissionPaperId(data));
+  const focusIds = data.focusIds;
   const sourceByItem = new Map<string, string>();
   for (const raw of questions.length ? questions : arr(rec(data.paper).questions)) {
     const q = rec(raw);
     const item = str(q.id);
+    if (!item || (Array.isArray(focusIds) && !focusIds.includes(item))) continue;
     const source = str(rec(q.sourceQuestionRef).id) || (paperId && `${paperId}#${item}`);
-    if (item && source) sourceByItem.set(item, source);
+    if (source) sourceByItem.set(item, source);
   }
   const feedback = arr(data.feedback).map(rec);
   const answers = Object.entries(rec(data.answers));
@@ -568,9 +570,11 @@ function* authorizedAttemptFeedback(snap: FlowGraphSnapshot, authorized: (id: st
     const paperId = str(data.paperId);
     const paperData = rec(referencedFact(snap, paperId)?.data ?? data.paper);
     const sourceByItem = resolvePaperItemSourceMap(snap, paperId, data.paper);
+    const focusIds = data.focusIds;
     for (const rawRow of arr(data.feedback)) {
       const row = rec(rawRow);
       const itemId = str(row.questionId);
+      if (Array.isArray(focusIds) && !focusIds.includes(itemId)) continue;
       const questionId = sourceByItem.get(itemId);
       if (!questionId || !authorized(questionId)) continue;
       yield { fact, data, paperData, row, itemId, questionId, occurredAt };

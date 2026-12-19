@@ -238,7 +238,9 @@ function selectAttempt(
   const paper = snap.factsById.get(str(data.paperId));
   if ((paper || mistakeItemId) && !canUse(paper, snap, held)) return undefined;
   const questionsById = recordFlowAttemptQuestions(data, paper?.data);
-  const rows = arr(data.feedback).map(rec);
+  const focusIds = data.focusIds;
+  const rows = arr(data.feedback).map(rec)
+    .filter(row => !Array.isArray(focusIds) || focusIds.includes(str(row.questionId)));
   const isWrong = (row: Record<string, unknown>) =>
     ['incorrect', 'partial'].includes(snap.assessmentsByKey.get(`${attemptId}:${str(row.questionId)}`)?.verdict ?? str(row.result));
   const sourceOf = (row: Record<string, unknown>) => str(rec(questionsById.get(str(row.questionId))?.sourceQuestionRef).id);

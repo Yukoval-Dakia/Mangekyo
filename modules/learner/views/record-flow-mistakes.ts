@@ -3,10 +3,12 @@ import type { FlowGraphSnapshot, RawFlowFact, RecordFlowAttempt, RecordFlowMisco
 
 export function recordFlowAttemptQuestions(attempt: unknown, currentPaper: unknown) {
   const byItem = new Map<string, Record<string, unknown>>();
+  const focusIds = rec(attempt).focusIds;
   for (const paper of [rec(currentPaper), rec(rec(attempt).paper)]) {
     for (const raw of arr(paper.questions)) {
       const q = rec(raw);
-      if (str(q.id)) byItem.set(str(q.id), q);
+      const id = str(q.id);
+      if (id && (!Array.isArray(focusIds) || focusIds.includes(id))) byItem.set(id, q);
     }
   }
   return byItem;
@@ -14,10 +16,13 @@ export function recordFlowAttemptQuestions(attempt: unknown, currentPaper: unkno
 
 export function* attemptItems(data: Record<string, unknown>, paper?: unknown) {
   const questions = recordFlowAttemptQuestions(data, paper);
+  const focusIds = data.focusIds;
   for (const raw of arr(data.feedback)) {
     const feedback = rec(raw);
     const itemId = str(feedback.questionId);
-    if (itemId) yield { itemId, feedback, question: questions.get(itemId) };
+    if (itemId && (!Array.isArray(focusIds) || focusIds.includes(itemId))) {
+      yield { itemId, feedback, question: questions.get(itemId) };
+    }
   }
 }
 

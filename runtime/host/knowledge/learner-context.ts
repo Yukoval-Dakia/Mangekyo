@@ -966,7 +966,8 @@ async function firstTurnSlots(
     const evidence = studioWorkbookEvidence(teachingPurpose, maySend);
     const tracked = readers(teachingPurpose, maySend, { onRead: (item, mode) => extraBasis.push(toWitness(item, mode)) });
     const cutoff = await readLearnerClock(tx);
-    for (const itemId of new Set(attempt.feedback.map(i => i.questionId))) {
+    for (const itemId of new Set(attempt.feedback
+      .filter(i => !attempt.focusIds || attempt.focusIds.includes(i.questionId)).map(i => i.questionId))) {
       if (!itemId) continue;
       const ids = await readAvailable(async () => {
         const target = await evidence.openRetentionTarget(tx, tracked, factId(attempt.paperId), itemId);

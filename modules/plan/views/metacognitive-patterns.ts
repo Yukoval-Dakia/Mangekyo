@@ -231,13 +231,15 @@ function evidenceFromAttempt(
     };
   }
 
+  const focusIds = data.focusIds;
+  const selected = (id: string) => !Array.isArray(focusIds) || focusIds.includes(id);
   const rows = new Map<string, Record<string, unknown>>();
   for (const raw of asList(data.feedback)) {
     const row = asRecord(raw);
     const itemId = trimmedStr(row.questionId) || trimmedStr(row.itemId);
-    if (itemId) rows.set(itemId, row);
+    if (itemId && selected(itemId)) rows.set(itemId, row);
   }
-  for (const itemId of assessedItems) if (!rows.has(itemId)) rows.set(itemId, {});
+  for (const itemId of assessedItems) if (selected(itemId) && !rows.has(itemId)) rows.set(itemId, {});
   const confidences = asRecord(data.confidences);
   const helpLevels = asRecord(data.helpLevels);
   return [...rows].flatMap(([itemId, row]): Evidence[] => {
