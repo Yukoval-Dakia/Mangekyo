@@ -52,28 +52,30 @@ export function LegacyReadOnlyChat({
           <Button variant="tonal" icon={<Icon name="plus" />} onClick={onNewChat}>新对话</Button>
         </div>
       </PageTitle>
-      <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
-        <section className="personal-chat" aria-label="历史对话只读记录">
-          <p role="status">这段旧版对话已归档为只读记录，无法继续追问；如需继续学习，请开始新对话。</p>
-          {session.turns.length > 0 ? (
-            <ol className="chat-thread">
-              {session.turns.map((turn, idx) => (
-                <li className="turn" key={turn.turnId ?? `${session.id}:${idx}`}>
-                  {turn.answer && <div className="learner-message"><p>{turn.answer}</p></div>}
-                  {turn.message && (
-                    <article className="companion-turn">
-                      <Message text={turn.message} onNavigate={onNavigate} />
-                    </article>
-                  )}
-                </li>
-              ))}
-            </ol>
-          ) : <p role="status">这条历史对话暂无可展示的回复内容。</p>}
-          <div className="companion-title-actions">
-            <Button variant="tonal" onClick={onNewChat}>开始新对话</Button>
-          </div>
-        </section>
-        <ChatHistory chats={chats} activeId={session.id} />
+      <div className="chat-layout-scope">
+        <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
+          <section className="personal-chat" aria-label="历史对话只读记录">
+            <p role="status">这段旧版对话已归档为只读记录，无法继续追问；如需继续学习，请开始新对话。</p>
+            {session.turns.length > 0 ? (
+              <ol className="chat-thread">
+                {session.turns.map((turn, idx) => (
+                  <li className="turn" key={turn.turnId ?? `${session.id}:${idx}`}>
+                    {turn.answer && <div className="learner-message"><p>{turn.answer}</p></div>}
+                    {turn.message && (
+                      <article className="companion-turn">
+                        <Message text={turn.message} onNavigate={onNavigate} />
+                      </article>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            ) : <p role="status">这条历史对话暂无可展示的回复内容。</p>}
+            <div className="companion-title-actions">
+              <Button variant="tonal" onClick={onNewChat}>开始新对话</Button>
+            </div>
+          </section>
+          <ChatHistory chats={chats} activeId={session.id} />
+        </div>
       </div>
     </>
   );
@@ -140,15 +142,18 @@ function ChatRoom({
       <PageTitle title="同伴">
         <div className="companion-title-actions"><Button variant="tonal" icon={<Icon name="plus" />} onClick={onNewChat}>新对话</Button></div>
       </PageTitle>
-      <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
-        <CompanionCorePane
-          mode="page" active caseId={mode} initial={initial} settings={settings} source={source}
-          curiosity={Boolean(exploration)} quote={exploration?.quote} supplement={exploration?.supplement} onReceived={onReceived}
-          startWithReading={!exploration && mode === 'companion' && !initial && !source && !entry && !prepare}
-          prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
-          onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
-        />
-        <ChatHistory chats={chats} activeId={activeId} />
+      <div className="chat-layout-scope">
+        <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
+          <CompanionCorePane
+            mode="page" active caseId={mode} initial={initial} settings={settings} source={source}
+            curiosity={Boolean(exploration)} quote={exploration?.quote}
+            supplement={exploration?.supplement} onReceived={onReceived}
+            startWithReading={!exploration && mode === 'companion' && !initial && !source && !entry && !prepare}
+            prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
+            onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
+          />
+          <ChatHistory chats={chats} activeId={activeId} />
+        </div>
       </div>
     </>
   );
