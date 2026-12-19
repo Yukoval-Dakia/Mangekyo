@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness';
+import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness';
 import { TurnArtifact } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import * as transport from '../api';
@@ -47,8 +47,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
 });
-
-const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
 function button(panel: Element, text: string) {
   return [...panel.querySelectorAll('button')].find(item => item.textContent === text)!;

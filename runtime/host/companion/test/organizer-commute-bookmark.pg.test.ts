@@ -63,15 +63,24 @@ function instrumentStudioHost(overrides: HostOverrides) {
   };
 }
 
-studioPgTest('MAN-663 通勤书签锁外准备仅装配一次且不阻塞并发轻写', async db => {
+async function commute(db: Parameters<typeof fixture>[0]) {
   const base = await fixture(db);
-  const at = base.now;
+  let at = base.now;
   const organizer = openOrganizer(db, base.activity, base.plan, hooks, undefined, undefined, () => at);
   await base.firstAnswer();
   const params = new URLSearchParams({ timeZone: base.timeZone });
-  const episode = await organizer.commuteAudio(params);
-  const segment = episode.segments.find(item => item.conceptId === conceptId) ?? episode.segments[0]!;
-  const request = episode.bookmarks[segment.segmentId]!;
+  const bookmark = async () => {
+    const { bookmarks, segments } = await organizer.commuteAudio(params);
+    const segment = segments.find(item => item.conceptId === conceptId);
+    return bookmarks[(segment ?? segments[0]!).segmentId]!;
+  };
+  const advanceDay = () => { at = new Date(Date.parse(at) + 86_400_000).toISOString(); };
+  return { base, organizer, bookmark, advanceDay };
+}
+
+studioPgTest('MAN-663 通勤书签锁外准备仅装配一次且不阻塞并发轻写', async db => {
+  const { organizer, bookmark } = await commute(db);
+  const request = await bookmark();
   const originalPlanning = planning.planningFlow;
   let counting = false;
   let reopens = 0;
@@ -116,18 +125,7 @@ studioPgTest('MAN-663 通勤书签锁外准备仅装配一次且不阻塞并发�
 });
 
 studioPgTest('MAN-663 通勤书签并发变更锁外重算并以专用冲突码拒绝', async db => {
-  const base = await fixture(db);
-  const at = base.now;
-  const organizer = openOrganizer(db, base.activity, base.plan, hooks, undefined, undefined, () => at);
-  await base.firstAnswer();
-  const params = new URLSearchParams({ timeZone: base.timeZone });
-  const bookmark = async (kind?: 'intro') => {
-    const episode = await organizer.commuteAudio(params);
-    const segment = kind === 'intro'
-      ? episode.segments.find(item => item.kind === 'intro') ?? episode.segments[0]!
-      : episode.segments.find(item => item.conceptId === conceptId) ?? episode.segments[0]!;
-    return episode.bookmarks[segment.segmentId]!;
-  };
+  const { base, organizer, bookmark } = await commute(db);
   const [companion] = await loadStudioTestModules('companion');
   const claims = studioTestCommands(db, [companion], 'man663-claims', 'storage');
   const host = instrumentStudioHost({ lockDurations: [] });
@@ -138,8 +136,8 @@ studioPgTest('MAN-663 通勤书签并发变更锁外重算并以专用冲突码�
     if (counting) reopens += 1;
     return originalPlanning(tx);
   });
-  const saveWith = async (mutate: () => Promise<void>, kind?: 'intro') => {
-    const request = await bookmark(kind);
+  const saveWith = async (mutate: () => Promise<void>) => {
+    const request = await bookmark();
     host.armBeforeLock(mutate);
     host.start();
     counting = true;
@@ -151,13 +149,13 @@ studioPgTest('MAN-663 通勤书签并发变更锁外重算并以专用冲突码�
     }
   };
   try {
-    await expect(saveWith(() => mutateFactAccess(db, conceptId, {
-      purpose: ['storage'], bumpEpoch: true,
-    }))).rejects.toMatchObject({ status: 410 });
-    await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+    const grant = (purpose: string[]) => mutateFactAccess(db, conceptId, { purpose, bumpEpoch: true });
+    const restore = () => grant(['storage', 'teaching']);
+    await expect(saveWith(() => grant(['storage']))).rejects.toMatchObject({ status: 410 });
+    await restore();
     await expect(saveWith(async () => {
-      await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
-      await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+      await grant(['storage']);
+      await restore();
     })).rejects.toMatchObject({ status: 410 });
     await expect(saveWith(async () => {
       const receipt = await claims.send('companion.setMemoryHold', 'hold-concept', { target: conceptId, held: true });
@@ -195,14 +193,8 @@ studioPgTest('MAN-663 通勤书签并发变更锁外重算并以专用冲突码�
 });
 
 studioPgTest('MAN-663 通勤书签幂等重试保留编辑并拒绝已撤回笔记', async db => {
-  const base = await fixture(db);
-  let at = base.now;
-  const organizer = openOrganizer(db, base.activity, base.plan, hooks, undefined, undefined, () => at);
-  await base.firstAnswer();
-  const params = new URLSearchParams({ timeZone: base.timeZone });
-  const episode = await organizer.commuteAudio(params);
-  const segment = episode.segments.find(item => item.conceptId === conceptId) ?? episode.segments[0]!;
-  const request = episode.bookmarks[segment.segmentId]!;
+  const { organizer, bookmark, advanceDay } = await commute(db);
+  const request = await bookmark();
   const dayIn = (zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, dateStyle: 'short' })
     .format(new Date(request.commute.at));
   const otherZone = ['Pacific/Kiritimati', 'Pacific/Pago_Pago']
@@ -217,7 +209,7 @@ studioPgTest('MAN-663 通勤书签幂等重试保留编辑并拒绝已撤回笔�
     title: '用户修改', markdown: '保留用户后续编辑',
   });
   expect(edited.rev).toBe(2);
-  at = new Date(Date.parse(base.now) + 86_400_000).toISOString();
+  advanceDay();
   await expect(organizer.note(request, request.deletionWatermark)).resolves.toEqual(first);
   expect((await organizer.snapshot()).notes.find(note => note.id === first.id))
     .toMatchObject({ title: '用户修改', markdown: '保留用户后续编辑' });

@@ -127,14 +127,14 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
         requestId: fresh(`retry-${tag}`),
       });
     };
-    const freshGraded = async (tag: string) => {
-      const paperId = await createPaper(fresh(`paper-${tag}`));
+    const freshGraded = async (tag: string, questions?: Record<string, unknown>[]) => {
+      const paperId = await createPaper(fresh(`paper-${tag}`), questions);
       const attemptId = await submitAttempt(paperId, fresh(`attempt-${tag}`));
       await setTeaching(paperId, attemptId, 1, true);
       await grade(paperId, attemptId, tag);
       return { paperId, attemptId };
     };
-    const attachmentSetup = async (tag: string) => {
+    const gradedWithAttachment = async (tag: string) => {
       const paperId = await createPaper(fresh(`paper-${tag}`), [
         rubricItem('q1', '说明推理过程'), rubricItem('q2', '补充说明'),
       ]);
@@ -149,6 +149,7 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       await writes([
         { kind: 'set_purpose', id: attachmentId, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'] },
       ], ++writeSeq);
+      await grade(paperId, attemptId, tag);
       return { paperId, attemptId, attachmentId, attachment };
     };
     const expectPending = (res: { status: number; body: Record<string, unknown> }) => {
@@ -163,56 +164,55 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
         resolution: { verdict: 'correct', score: { earned: 1, maximum: 1 }, outcome: 'overturned' },
       });
     };
+    type Submission = Awaited<ReturnType<typeof freshGraded>>;
+    const expectBlocked = async ({ paperId, attemptId }: Submission, tag: string, send = appeal) => {
+      const before = calls;
+      const res = await send(paperId, attemptId, tag);
+      expectPending(res);
+      expect(calls).toBe(before);
+      return res.body;
+    };
+    const revisePaper = async ({ paperId }: Submission, title: string) => {
+      const id = factId(paperId);
+      const fact = await studioHost(db).snapshot(tx => storageRead(tx).fact(id, { mode: 'following' }));
+      await writes([{
+        kind: 'correct', id, expectedRev: 2 as Revision,
+        data: { ...(fact.value as Record<string, unknown>), title },
+      }], ++writeSeq);
+    };
 
-    const positive = await attachmentSetup('positive');
-    await grade(positive.paperId, positive.attemptId, 'positive');
+    const positive = await gradedWithAttachment('positive');
     expectResolved(await appeal(positive.paperId, positive.attemptId, 'positive'));
     expectResolved(await retry(positive.paperId, positive.attemptId, 'positive'));
     expect(calls).toBe(2);
 
     const held = await freshGraded('hold');
     await holds.send('companion.setMemoryHold', 'hold-on', { target: held.attemptId, held: true });
-    let before = calls;
-    expectPending(await appeal(held.paperId, held.attemptId, 'hold-pending'));
-    expect(calls).toBe(before);
+    const beforeHold = calls;
+    await expectBlocked(held, 'hold-pending');
     await holds.send('companion.setMemoryHold', 'hold-off', { target: held.attemptId, held: false });
     expectResolved(await retry(held.paperId, held.attemptId, 'hold-recover'));
-    expect(calls).toBe(before + 1);
+    expect(calls).toBe(beforeHold + 1);
 
     const paperDrift = await freshGraded('paper-drift');
-    const paperFact = await studioHost(db).snapshot(tx =>
-      storageRead(tx).fact(factId(paperDrift.paperId), { mode: 'following' }));
-    await writes([{
-      kind: 'correct', id: factId(paperDrift.paperId), expectedRev: 2 as Revision,
-      data: { ...(paperFact.value as Record<string, unknown>), title: '卷面已改' },
-    }], ++writeSeq);
-    before = calls;
-    expectPending(await appeal(paperDrift.paperId, paperDrift.attemptId, 'paper-drift'));
-    expect(calls).toBe(before);
+    await revisePaper(paperDrift, '卷面已改');
+    await expectBlocked(paperDrift, 'paper-drift');
 
-    const basisDrift = await attachmentSetup('basis-drift');
-    await grade(basisDrift.paperId, basisDrift.attemptId, 'basis-drift');
+    const basisDrift = await gradedWithAttachment('basis-drift');
     await writes([{
       kind: 'correct', id: basisDrift.attachmentId, expectedRev: 2 as Revision,
       data: { ...basisDrift.attachment, unit: { kind: 'capture', title: '照片已改', blocks: [] } },
     }], ++writeSeq);
-    before = calls;
-    expectPending(await appeal(basisDrift.paperId, basisDrift.attemptId, 'basis-drift'));
-    expect(calls).toBe(before);
+    await expectBlocked(basisDrift, 'basis-drift');
 
-    const retracted = await attachmentSetup('retract');
-    await grade(retracted.paperId, retracted.attemptId, 'retract');
+    const retracted = await gradedWithAttachment('retract');
     expectPending(await appeal(retracted.paperId, retracted.attemptId, 'retract-save', false));
     await mutateFactAccess(db, retracted.attachmentId, { retract: true });
-    before = calls;
-    expectPending(await retry(retracted.paperId, retracted.attemptId, 'retract-recover'));
-    expect(calls).toBe(before);
+    await expectBlocked(retracted, 'retract-recover', retry);
 
     const revoked = await freshGraded('revoke');
     await setTeaching(revoked.paperId, revoked.attemptId, 2, false);
-    before = calls;
-    expectPending(await appeal(revoked.paperId, revoked.attemptId, 'revoke'));
-    expect(calls).toBe(before);
+    await expectBlocked(revoked, 'revoke');
 
     for (const mode of ['revoke', 'drift', 'hold'] as const) {
       const raced = await freshGraded(`race-${mode}`);
@@ -220,33 +220,20 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
         if (mode === 'revoke') await setTeaching(raced.paperId, raced.attemptId, 2, false);
         else if (mode === 'hold') {
           await holds.send('companion.setMemoryHold', 'race-hold', { target: raced.attemptId, held: true });
-        } else {
-          const fact = await studioHost(db).snapshot(tx =>
-            storageRead(tx).fact(factId(raced.paperId), { mode: 'following' }));
-          await writes([{
-            kind: 'correct', id: factId(raced.paperId), expectedRev: 2 as Revision,
-            data: { ...(fact.value as Record<string, unknown>), title: '并发改动' },
-          }], ++writeSeq);
-        }
+        } else await revisePaper(raced, '并发改动');
       };
-      before = calls;
+      const before = calls;
       expectPending(await appeal(raced.paperId, raced.attemptId, `race-${mode}`));
       expect(calls).toBe(before + 1);
       expect(beforeReply).toBeUndefined();
     }
 
-    const gradeWithMaterial = async (id: string, tag: string) => {
-      const paperId = await createPaper(fresh(`paper-${tag}`), [{
-        ...rubricItem('q1', '结合材料说明推理'),
-        sharedMaterials: [{
-          source: { id, type: 'capture.source', rev: 1, epoch: '0' }, pieces: [{ text: '材料' }],
-        }],
-      }]);
-      const attemptId = await submitAttempt(paperId, fresh(`attempt-${tag}`));
-      await setTeaching(paperId, attemptId, 1, true);
-      await grade(paperId, attemptId, tag);
-      return { paperId, attemptId };
-    };
+    const gradeWithMaterial = (id: string, tag: string) => freshGraded(tag, [{
+      ...rubricItem('q1', '结合材料说明推理'),
+      sharedMaterials: [{
+        source: { id, type: 'capture.source', rev: 1, epoch: '0' }, pieces: [{ text: '材料' }],
+      }],
+    }]);
     for (const tag of ['late-grant', 'regrant'] as const) {
       const id = factId(stableId('man661-material', tag));
       const teaching = ['storage', 'teaching'];
@@ -257,7 +244,7 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       const change = (rev: number, purpose: string[]) => writes([
         { kind: 'set_purpose', id, expectedRev: rev as Revision, purpose },
       ], ++writeSeq);
-      before = calls;
+      const before = calls;
       if (tag === 'late-grant') {
         const saved = await appeal(paperId, attemptId, tag, false);
         expectPending(saved);
@@ -289,7 +276,7 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       kind: 'set_purpose', id: factId(pinnedPaper), expectedRev: 2 as Revision,
       purpose: ['storage', 'teaching', 'background-research'],
     }], ++writeSeq);
-    before = calls;
+    const before = calls;
     expectResolved(await retry(pinnedPaper, pinnedAttempt, 'pinned'));
     expect(calls).toBe(before + 1);
 
@@ -298,13 +285,11 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       seedStudioFact(tx, tick, externalId, 'capture.source', {
         kind: 'external', connectorId: 'notion', externalId: 'missing', sourceSelectionId: 'missing',
       }, ['storage'])));
-    const { paperId: externalPaper, attemptId: externalAttempt } = await gradeWithMaterial(externalId, 'external');
+    const external = await gradeWithMaterial(externalId, 'external');
     await writes([
       { kind: 'set_purpose', id: externalId, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'] },
     ], ++writeSeq);
-    before = calls;
-    expectPending(await appeal(externalPaper, externalAttempt, 'external'));
-    expect(calls).toBe(before);
+    await expectBlocked(external, 'external');
 
     const { connector, ingest, pageId } = await selectedSource(db, (await externalTeachingRecipients())[0]!.id);
     using access = vi.spyOn(connector, 'confirmResourceAccess').mockResolvedValue('authorized');
@@ -312,12 +297,9 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     expectResolved(await appeal(allowed.paperId, allowed.attemptId, 'authorized'));
     const selected = await gradeWithMaterial(ingest.id, 'selected');
     access.mockClear().mockResolvedValue('withdrawn');
-    before = calls;
-    const denied = await appeal(selected.paperId, selected.attemptId, 'withdrawn');
-    expectPending(denied);
-    expect(denied.body.priorAssessmentSnapshot).toMatchObject({ source: 'rubric' });
+    const denied = await expectBlocked(selected, 'withdrawn');
+    expect(denied.priorAssessmentSnapshot).toMatchObject({ source: 'rubric' });
     expect(access).toHaveBeenCalledWith(expect.objectContaining({ resourceId: pageId }));
-    expect(calls).toBe(before);
   } finally {
     config.close();
     await provider.close();

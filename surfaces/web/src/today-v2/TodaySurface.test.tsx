@@ -9,7 +9,7 @@ import { discardQueued, readOutboxSummary, synchronizeQueue } from '../offline-q
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { persistCommuteBookmark, TodayCommuteAudio } from './TodayCommuteAudio';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, scoped, setInputValue, type MountedHarness } from '../__tests__/dom-harness.ts';
 import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import { bookmarkQueueId, commuteBookmarksKey, commuteClips, withoutPersonalReveal, type CommuteBookmark } from '../shared/commute-audio';
@@ -18,8 +18,6 @@ import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { legacyPaperOriginal } from './today-plan';
 import { TodaySurface } from './TodaySurface.tsx';
 import type { TodayCandidate, TodayPlanV2 } from './today-types.ts';
-
-const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
 const CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA0';
 const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';

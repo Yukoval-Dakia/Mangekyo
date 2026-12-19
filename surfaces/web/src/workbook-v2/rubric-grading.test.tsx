@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
 import * as deletion from '../deletion-watermark.ts';
 import { useWorkbookPresentation } from '../workbook-presentation.tsx';
@@ -18,11 +18,19 @@ const grade = (questionId: string): WorkbookV2Assessment => ({
   feedback: '还缺一步推导', evidence: [],
 });
 
-async function start(count: number, submitted = true, photo = false) {
+function mockReview() {
   vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
   vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
   vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
   vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+}
+
+const rubricQuestions = (count: number, prefix = '题干 ') => Array.from({ length: count }, (_, i) => ({
+  id: 'q' + (i + 1), kind: 'rubric' as const, prompt: prefix + (i + 1), rubricVersion: '1',
+}));
+
+async function start(count: number, submitted = true, photo = false) {
+  mockReview();
   const held = Promise.withResolvers<{ permit: string }>();
   const solution = Promise.withResolvers<{ permit: string }>();
   const grants: string[] = [];
@@ -37,9 +45,7 @@ async function start(count: number, submitted = true, photo = false) {
     }
     return { permit: 'granted' };
   }) as typeof transport.api);
-  const questions = Array.from({ length: count }, (_, i) => ({
-    id: 'q' + (i + 1), kind: 'rubric' as const, prompt: '冻结题干 ' + (i + 1), rubricVersion: '1',
-  }));
+  const questions = rubricQuestions(count, '冻结题干 ');
   const paper = (...assessments: WorkbookV2Assessment[]): WorkbookV2Detail => ({
     id: 'paper', revision: 3, title: '物理', questions: submitted ? [] : questions,
     attempts: submitted ? [{
@@ -67,7 +73,7 @@ async function start(count: number, submitted = true, photo = false) {
   );
   const button = (text: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === text);
   const nav = (n: number) => view.container.querySelectorAll<HTMLButtonElement>('.wbv2-num')[n - 1]!;
-  return { ...view, button, nav, paper, held, solution, grants, requests, [Symbol.asyncDispose]: view.unmount };
+  return { ...scoped(view), button, nav, paper, held, solution, grants, requests };
 }
 
 it('MAN-404 纯照片正式评分后可填写反思并刷新为已订正', async () => {
@@ -199,18 +205,16 @@ it('MAN-279 授权拒绝后重试仍隐藏正文，许可不能跨作答修订�
     });
     return <button onClick={permission.retry}>{permission.frozenTextAllowed ? '冻结题干' : permission.error}</button>;
   }
-  const view = await mountComponent(<Page rev={1} generation="0" />);
-  try {
-    expect(view.container.textContent).toContain('题面已不可读取');
-    await clickElement(view.container.querySelector('button')!);
-    expect(view.container.textContent).not.toContain('冻结题干');
-    await act(async () => retry.resolve({ permit: 'restored' }));
-    expect(view.container.textContent).toContain('冻结题干');
-    await view.rerender(<Page rev={2} generation="0" />);
-    await view.rerender(<Page rev={2} generation="1" />);
-    const permits = request.mock.calls.filter(([, init]) => (init?.body as { phase: string }).phase === 'permit');
-    expect(permits).toHaveLength(4);
-  } finally { await view.unmount(); }
+  await using view = scoped(await mountComponent(<Page rev={1} generation="0" />));
+  expect(view.container.textContent).toContain('题面已不可读取');
+  await clickElement(view.container.querySelector('button')!);
+  expect(view.container.textContent).not.toContain('冻结题干');
+  await act(async () => retry.resolve({ permit: 'restored' }));
+  expect(view.container.textContent).toContain('冻结题干');
+  await view.rerender(<Page rev={2} generation="0" />);
+  await view.rerender(<Page rev={2} generation="1" />);
+  const permits = request.mock.calls.filter(([, init]) => (init?.body as { phase: string }).phase === 'permit');
+  expect(permits).toHaveLength(4);
 });
 
 it('MAN-279 暂时无法签发题面许可时保留冻结文本，仍不挂载解析', async () => {
@@ -224,16 +228,9 @@ it('MAN-279 暂时无法签发题面许可时保留冻结文本，仍不挂载�
 });
 
 it('MAN-580 订正状态在题头、底部和导航中独立于原判且不跨考次继承', async () => {
-  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
-  vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
-  vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
-  vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+  mockReview();
   vi.spyOn(transport, 'api').mockResolvedValue({ permit: 'granted', recorded: true });
-  const questions = [
-    { id: 'q1', kind: 'rubric' as const, prompt: '题干 1', rubricVersion: '1' },
-    { id: 'q2', kind: 'rubric' as const, prompt: '题干 2', rubricVersion: '1' },
-    { id: 'q3', kind: 'rubric' as const, prompt: '题干 3', rubricVersion: '1' },
-  ];
+  const questions = rubricQuestions(3);
   const assessments: WorkbookV2Assessment[] = [
     {
       id: 'a1', questionId: 'q1', verdict: 'incorrect',
@@ -253,63 +250,59 @@ it('MAN-580 订正状态在题头、底部和导航中独立于原判且不跨�
   const newest = makeAttempt('attempt-2', '2026-01-03T00:00:00Z');
   const older = makeAttempt('attempt-1', '2026-01-02T00:00:00Z');
   const initial: WorkbookV2Detail = { id: 'p', revision: 1, title: '复测', questions: [], attempts: [newest, older] };
-  const view = await mountComponent(<WorkbookSurface paperId="p" initialPaper={initial} />);
-  try {
-    const head = () => view.container.querySelector('.wbv2-qhead')!;
-    const nav = (n: number) => view.container.querySelectorAll<HTMLButtonElement>('.wbv2-num')[n - 1]!;
-    expect(head().querySelector('[data-tone="danger"]')).toBeTruthy();
+  await using view = scoped(await mountComponent(<WorkbookSurface paperId="p" initialPaper={initial} />));
+  const head = () => view.container.querySelector('.wbv2-qhead')!;
+  const nav = (n: number) => view.container.querySelectorAll<HTMLButtonElement>('.wbv2-num')[n - 1]!;
+  const correct = () => clickElement(view.container.querySelector('.wbv2-correction-note button')!);
+  const expectPending = () => {
     expect(head().querySelector('[data-tone="amber"]')).toBeTruthy();
     expect(head().querySelector('.wbv2-corrected-badge')).toBeNull();
-    expect(nav(1).getAttribute('aria-label')).not.toContain('待订正');
-    expect(nav(1).getAttribute('aria-label')).not.toContain('已订正');
-
-    const mark = vi.spyOn(api, 'markCorrected').mockRejectedValueOnce(new Error('网络错误'))
-      .mockResolvedValueOnce({ id: 'saved' });
-    vi.spyOn(api, 'loadPaper').mockResolvedValue({
-      ...initial, attempts: [makeAttempt('attempt-2', newest.submittedAt, ['q1', 'q2']), older],
-    });
-    await clickElement(view.container.querySelector<HTMLButtonElement>('.wbv2-correction-note button')!);
-    expect(head().querySelector('[data-tone="amber"]')).toBeTruthy();
-    expect(head().querySelector('.wbv2-corrected-badge')).toBeNull();
-
-    await clickElement(view.container.querySelector<HTMLButtonElement>('.wbv2-correction-note button')!);
-    expect(mark).toHaveBeenCalledTimes(2);
-    expect(head().querySelector('[data-tone="danger"]')).toBeTruthy();
+  };
+  const expectCorrected = (n: number, tone: string, score: string) => {
+    expect(head().querySelector('[data-tone="' + tone + '"]')).toBeTruthy();
     expect(head().querySelector('[data-tone="amber"]')).toBeNull();
     expect(head().querySelector('.wbv2-corrected-badge')).toBeTruthy();
-    expect(head().textContent).not.toContain('待订正');
-    expect(view.container.querySelector('.wbv2-rubric-meta')?.textContent).toContain('0 / 10');
-    expect(view.container.querySelector('.wbv2-correction-row .wbv2-corrected-badge')).toBeTruthy();
-    expect(nav(1).className).toContain('is-correct');
-    expect(nav(1).getAttribute('aria-label')).toContain('已订正');
-    expect(nav(1).getAttribute('aria-label')).toContain('0 / 10');
-    expect(nav(1).getAttribute('aria-label')).not.toContain('待订正');
-    expect(nav(1).getAttribute('aria-label')).not.toContain('正确');
+    const label = nav(n).getAttribute('aria-label');
+    expect(label).toContain('已订正');
+    expect(label).toContain(score);
+    expect(label).not.toContain('待订正');
+  };
+  expect(head().querySelector('[data-tone="danger"]')).toBeTruthy();
+  expectPending();
+  expect(nav(1).getAttribute('aria-label')).not.toContain('待订正');
+  expect(nav(1).getAttribute('aria-label')).not.toContain('已订正');
 
-    await clickElement(nav(2));
-    expect(head().querySelector('[data-tone="info"]')).toBeTruthy();
-    expect(head().querySelector('[data-tone="amber"]')).toBeNull();
-    expect(head().querySelector('.wbv2-corrected-badge')).toBeTruthy();
-    expect(nav(2).getAttribute('aria-label')).toContain('部分正确');
-    expect(nav(2).getAttribute('aria-label')).toContain('已订正');
-    expect(nav(2).getAttribute('aria-label')).toContain('5 / 10');
-    expect(nav(2).getAttribute('aria-label')).not.toContain('待订正');
+  const mark = vi.spyOn(api, 'markCorrected').mockRejectedValueOnce(new Error('网络错误'))
+    .mockResolvedValueOnce({ id: 'saved' });
+  vi.spyOn(api, 'loadPaper').mockResolvedValue({
+    ...initial, attempts: [makeAttempt('attempt-2', newest.submittedAt, ['q1', 'q2']), older],
+  });
+  await correct();
+  expectPending();
+  await correct();
+  expect(mark).toHaveBeenCalledTimes(2);
+  expectCorrected(1, 'danger', '0 / 10');
+  expect(head().textContent).not.toContain('待订正');
+  expect(view.container.querySelector('.wbv2-rubric-meta')?.textContent).toContain('0 / 10');
+  expect(view.container.querySelector('.wbv2-correction-row .wbv2-corrected-badge')).toBeTruthy();
+  expect(nav(1).className).toContain('is-correct');
+  expect(nav(1).getAttribute('aria-label')).not.toContain('正确');
 
-    await clickElement(nav(3));
-    expect(head().querySelector('[data-tone="amber"]')).toBeNull();
-    expect(head().querySelector('.wbv2-corrected-badge')).toBeNull();
-    expect(nav(3).getAttribute('aria-label')).not.toContain('待订正');
+  await clickElement(nav(2));
+  expectCorrected(2, 'info', '5 / 10');
+  expect(nav(2).getAttribute('aria-label')).toContain('部分正确');
 
-    const olderBtn = [...view.container.querySelectorAll('.wbv2-history button')]
-      .find(b => b.textContent?.includes('第 1 次')) as HTMLButtonElement;
-    await clickElement(olderBtn);
-    await clickElement(nav(1));
-    expect(head().querySelector('[data-tone="amber"]')).toBeTruthy();
-    expect(head().querySelector('.wbv2-corrected-badge')).toBeNull();
-    expect(nav(1).getAttribute('aria-label')).not.toContain('已订正');
-  } finally {
-    await view.unmount();
-  }
+  await clickElement(nav(3));
+  expect(head().querySelector('[data-tone="amber"]')).toBeNull();
+  expect(head().querySelector('.wbv2-corrected-badge')).toBeNull();
+  expect(nav(3).getAttribute('aria-label')).not.toContain('待订正');
+
+  const olderBtn = [...view.container.querySelectorAll('.wbv2-history button')]
+    .find(b => b.textContent?.includes('第 1 次')) as HTMLButtonElement;
+  await clickElement(olderBtn);
+  await clickElement(nav(1));
+  expectPending();
+  expect(nav(1).getAttribute('aria-label')).not.toContain('已订正');
 });
 
 it('MAN-580 无资格、申诉改判及冻结题面均不误标待订正', async () => {
@@ -322,44 +315,39 @@ it('MAN-580 无资格、申诉改判及冻结题面均不误标待订正', async
       score: { earned: 0, maximum: 10 }, feedback: '', evidence: [],
     },
   };
-  const ineligible = await mountComponent(<FocusedQuestionCard {...base} />);
-  try {
+  const card = async (component: React.ReactElement) => scoped(await mountComponent(component));
+  {
+    await using ineligible = await card(<FocusedQuestionCard {...base} />);
     expect(ineligible.container.querySelector('.wbv2-qhead [data-tone="amber"]')).toBeNull();
     expect(ineligible.container.querySelector('.wbv2-qhead [data-tone="danger"]')).toBeTruthy();
-  } finally {
-    await ineligible.unmount();
   }
-  const appealed = await mountComponent(
-    <FocusedQuestionCard {...base}
-      correction={{ attemptRev: 1, recorded: false }} onCorrect={() => {}}
-      reviewActions={{
-        paperId: 'p', attemptId: 'a', itemId: 'q1', suggestPartial: false, onSelf: () => {}, onAppeal: () => {},
-        appeal: {
-          status: 'resolved', stale: false, history: [], reason: 'r', submittedAt: '2026-01-01',
-          priorAssessmentSnapshot: {
-            verdict: 'incorrect', feedback: '', attemptRef: { id: 'a', rev: 1 },
+  {
+    await using appealed = await card(
+      <FocusedQuestionCard {...base}
+        correction={{ attemptRev: 1, recorded: false }} onCorrect={() => {}}
+        reviewActions={{
+          paperId: 'p', attemptId: 'a', itemId: 'q1', suggestPartial: false, onSelf: () => {}, onAppeal: () => {},
+          appeal: {
+            status: 'resolved', stale: false, history: [], reason: 'r', submittedAt: '2026-01-01',
+            priorAssessmentSnapshot: {
+              verdict: 'incorrect', feedback: '', attemptRef: { id: 'a', rev: 1 },
+            },
+            resolution: {
+              outcome: 'overturned', verdict: 'correct', rationale: 'r', resolvedAt: '2026-01-02', model: 'm',
+            },
           },
-          resolution: {
-            outcome: 'overturned', verdict: 'correct', rationale: 'r', resolvedAt: '2026-01-02', model: 'm',
-          },
-        },
-      }} />,
-  );
-  try {
+        }} />,
+    );
     expect(appealed.container.querySelector('.wbv2-qhead [data-tone="sage"]')).toBeTruthy();
     expect(appealed.container.querySelector('.wbv2-qhead [data-tone="amber"]')).toBeNull();
     expect(appealed.container.querySelector('.wbv2-correction-row')).toBeNull();
-  } finally {
-    await appealed.unmount();
   }
-  const frozen = await mountComponent(
-    <FocusedQuestionCard {...base} frozenTextOnly correction={{ attemptRev: 1, recorded: true }} />,
-  );
-  try {
+  {
+    await using frozen = await card(
+      <FocusedQuestionCard {...base} frozenTextOnly correction={{ attemptRev: 1, recorded: true }} />,
+    );
     expect(frozen.container.querySelector('.wbv2-qhead [data-tone="danger"]')?.textContent).toContain('0 / 10');
     expect(frozen.container.querySelector('.wbv2-qhead .wbv2-corrected-badge')).toBeTruthy();
     expect(frozen.container.querySelector('.wbv2-qhead')?.textContent).not.toContain('待订正');
-  } finally {
-    await frozen.unmount();
   }
 });
