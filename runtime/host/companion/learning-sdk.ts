@@ -15,7 +15,6 @@ import {
   isFactWitnessMismatch,
   listFactIds,
   listFactsStatus,
-  readFactCommandBirth,
   stableId,
   listRevisionProvenance,
   readAvailable,
@@ -51,7 +50,6 @@ import { currentWorkbookScore, workbookAttemptView } from '@mangekyo/module-acti
 import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
-import { recordAt } from '@mangekyo/module-activity/views/validation';
 import { readQuestionState } from '@mangekyo/module-content/views/question-release';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { eventAttributionStatus } from '@mangekyo/module-learner/views/evidence-slice-v2';
@@ -441,11 +439,6 @@ async function practiceExposure(
     if (state.arithmeticPractice || state.restrictions.some(
       r => ['all', 'practice', purpose].includes(r.scope),
     )) return;
-    const birth = await readFactCommandBirth(tx, ref, {
-      rev: 1, factType: assetType, commandTypes: ['content.saveQuestion'],
-    });
-    const input = recordAt(birth?.commandInput, 'input');
-    if (!input || input.id !== ref || input.arithmeticPractice !== undefined) return;
     track(snapshot, 'following');
     return { kind: 'bank' as const };
   }
