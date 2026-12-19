@@ -10,16 +10,20 @@ const exactExp = { kind: 'exact' as const, values: ['42'] };
 const numExp = { kind: 'numeric' as const, value: 1, tolerance: 0, unit: null };
 
 function makeAttempt(): WorkbookAttempt {
-  const questions: WorkbookAttempt['paper']['questions'] = [
-    { id: 'photo-bad', kind: 'rubric', prompt: '照片判错', rubric: '步骤', rubricVersion: '1', explanation: null },
-    { id: 'photo-part', kind: 'rubric', prompt: '照片部分', rubric: '步骤', rubricVersion: '1', explanation: null },
-    { id: 'lit-null', kind: 'exact', prompt: '输 null', answers: ['42'], selfCheck: false, explanation: null },
-    { id: 'num-zero', kind: 'numeric', prompt: '输零', answer: 1, tolerance: 0, unit: null, explanation: null },
-    { id: 'mixed', kind: 'rubric', prompt: '图文混答', rubric: '步骤', rubricVersion: '1', explanation: null },
-    { id: 'lit-photo', kind: 'exact', prompt: '字面照片', answers: ['42'], selfCheck: false, explanation: null },
-    { id: 'blank', kind: 'rubric', prompt: '未作答', rubric: '步骤', rubricVersion: '1', explanation: null },
-    { id: 'pending-photo', kind: 'rubric', prompt: '待评', rubric: '步骤', rubricVersion: '1', explanation: null },
-  ];
+  const rubric = { kind: 'rubric', rubric: '步骤', rubricVersion: '1' } as const;
+  const exact = { kind: 'exact' as const, answers: ['42'], selfCheck: false };
+  const numeric = { kind: 'numeric' as const, answer: 1, tolerance: 0, unit: null };
+  const rows = [
+    ['photo-bad', '照片判错', rubric, null, 'pending', rubricExp],
+    ['photo-part', '照片部分', rubric, null, 'pending', rubricExp],
+    ['lit-null', '输 null', exact, 'null', 'incorrect', exactExp],
+    ['num-zero', '输零', numeric, 0, 'incorrect', numExp],
+    ['mixed', '图文混答', rubric, '先移项', 'pending', rubricExp],
+    ['lit-photo', '字面照片', exact, '照片作答', 'incorrect', exactExp],
+    ['blank', '未作答', rubric, null, 'unanswered', rubricExp],
+    ['pending-photo', '待评', rubric, null, 'pending', rubricExp],
+  ] as const;
+  const questions = rows.map(([id, prompt, rule]) => ({ id, prompt, ...rule, explanation: null }));
   return {
     paperId: 'paper-1', requestId: 'req-1', submittedAt: '2026-01-01T00:00:00.000Z', gradingVersion: '1',
     paper: { title: '练习卷', materialId: null, savedAt: '2026-01-01T00:00:00.000Z', questions },
@@ -29,20 +33,9 @@ function makeAttempt(): WorkbookAttempt {
       mixed: [{ originalId: otherPhotoId, rev: 1 as Revision }],
       'pending-photo': [{ originalId: photoId, rev: 1 as Revision }],
     },
-    answers: {
-      'photo-bad': null, 'photo-part': null, 'lit-null': 'null', 'num-zero': 0,
-      mixed: '先移项', 'lit-photo': '照片作答', blank: null, 'pending-photo': null,
-    },
-    feedback: [
-      { questionId: 'photo-bad', result: 'pending', answer: null, expected: rubricExp, explanation: null },
-      { questionId: 'photo-part', result: 'pending', answer: null, expected: rubricExp, explanation: null },
-      { questionId: 'lit-null', result: 'incorrect', answer: 'null', expected: exactExp, explanation: null },
-      { questionId: 'num-zero', result: 'incorrect', answer: 0, expected: numExp, explanation: null },
-      { questionId: 'mixed', result: 'pending', answer: '先移项', expected: rubricExp, explanation: null },
-      { questionId: 'lit-photo', result: 'incorrect', answer: '照片作答', expected: exactExp, explanation: null },
-      { questionId: 'blank', result: 'unanswered', answer: null, expected: rubricExp, explanation: null },
-      { questionId: 'pending-photo', result: 'pending', answer: null, expected: rubricExp, explanation: null },
-    ],
+    answers: Object.fromEntries(rows.map(([id, , , answer]) => [id, answer])),
+    feedback: rows.map(([questionId, , , answer, result, expected]) =>
+      ({ questionId, result, answer, expected, explanation: null })),
   };
 }
 
@@ -68,14 +61,12 @@ it('MAN-556 按空值与同题位附件区分纯照片错题，保留字面 null
     expect(JSON.stringify(byId.get(id))).not.toContain(photoId);
     expect(JSON.stringify(byId.get(id))).not.toContain('/api/materials/');
   }
-  expect(byId.get('lit-null')).toMatchObject({ answer: 'null' });
-  expect(byId.get('lit-null')?.answerKind).toBeUndefined();
-  expect(byId.get('num-zero')).toMatchObject({ answer: '0' });
-  expect(byId.get('num-zero')?.answerKind).toBeUndefined();
-  expect(byId.get('mixed')).toMatchObject({ answer: '先移项' });
-  expect(byId.get('mixed')?.answerKind).toBeUndefined();
-  expect(byId.get('lit-photo')).toMatchObject({ answer: '照片作答' });
-  expect(byId.get('lit-photo')?.answerKind).toBeUndefined();
+  for (const [id, answer] of [
+    ['lit-null', 'null'], ['num-zero', '0'], ['mixed', '先移项'], ['lit-photo', '照片作答'],
+  ] as const) {
+    expect(byId.get(id)).toMatchObject({ answer });
+    expect(byId.get(id)?.answerKind).toBeUndefined();
+  }
 });
 
 it('MAN-556 空附件列表或邻题附件不把空值误标为照片作答', () => {
