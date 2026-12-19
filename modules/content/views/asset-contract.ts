@@ -1,5 +1,5 @@
 import {
-  isJson, learnerId, parseFactRevisionBasis,
+  commandId, isJson, learnerId, parseFactRevisionBasis, type CommandId,
   type Asset as KernelAsset, type FactId, type FactRef, type FactRevisionBasis,
   type FactSnapshot, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
@@ -112,7 +112,12 @@ export type ContentUnit = { readonly title: string; readonly basis?: readonly As
       readonly assessment_contract?: readonly JsonObject[];
     }
   | { readonly kind: 'discipline'; readonly tags?: readonly string[]; readonly discipline_context?: DisciplineContext }
-  | ({ readonly kind: KnowledgeEntityKind; readonly tags?: readonly string[] } & Omit<
+  | ({
+      readonly kind: KnowledgeEntityKind;
+      readonly tags?: readonly string[];
+      readonly discipline?: string;
+      readonly intakeConfirmationId?: CommandId;
+    } & Omit<
       ReturnType<typeof parseKnowledgeEntity>,
       'kind' | 'canonicalName'
     >)
@@ -476,7 +481,8 @@ export function parseAsset(input: unknown): Asset {
     return { kind, ...base(), ...compact({ discipline_context: opt(value.discipline_context, parseDisciplineContext) }) };
   }
   if (kind === 'concept' || kind === 'method' || kind === 'archetype') {
-    fields(value, ...common, 'tags', 'aliases', 'embedding', 'merged_into', 'mergedInto', 'kliProfile');
+    fields(value, ...common, 'tags', 'aliases', 'embedding', 'merged_into', 'mergedInto', 'kliProfile',
+      'discipline', 'intakeConfirmationId');
     const unit = parseUnit(value);
     const { canonicalName: _, ...entity } = parseKnowledgeEntity({
       kind,
@@ -486,7 +492,13 @@ export function parseAsset(input: unknown): Asset {
       mergedInto: value.mergedInto,
       ...compact({ embedding: value.embedding, kliProfile: value.kliProfile }),
     });
-    return { ...unit, ...entity, blocks: parseAssetBlocks(value.blocks), ...parseTags(value) };
+    return {
+      ...unit, ...entity, blocks: parseAssetBlocks(value.blocks), ...parseTags(value),
+      ...compact({
+        discipline: opt(value.discipline, raw => text(raw, '学科').trim()),
+        intakeConfirmationId: opt(value.intakeConfirmationId, raw => commandId(text(raw, '拍卷确认命令'))),
+      }),
+    };
   }
   fields(value, ...common, 'tags');
   return { kind, ...base() };

@@ -6,6 +6,10 @@ import {
 import { methodUndoToken, type StudyMethodTemplate } from '@mangekyo/module-content/views/study-method-template';
 import { textbookPageFrom, type TextbookReadContext } from '@mangekyo/module-content/views/textbook-page';
 
+import {
+  checkMergePurposes, evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand,
+} from '@mangekyo/module-content/views/graph-evolution';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
   commandId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, mapKernelError, patchEffectResult,
@@ -187,11 +191,38 @@ export function pendingGardeningProposal(
   return proposal;
 }
 
+type MergeTarget = { id: string; rev: number; anyLearnerRev: boolean; purpose: readonly string[] };
+
+export function requireMergeConfirmation(
+  request: { targetIds?: unknown; targetRevisions?: unknown }, source: MergeTarget, target: MergeTarget,
+) {
+  checkMergePurposes(source.purpose, target.purpose);
+  if ((source.anyLearnerRev || target.anyLearnerRev) &&
+      (!jsonDeepEqual(request.targetIds, [source.id, target.id]) ||
+       !jsonDeepEqual(request.targetRevisions, [source.rev, target.rev]))) {
+    throw requestError(409, '请核对两个原创概念的身份与当前版本后再合并。', 'proposal_mismatch');
+  }
+}
+
+async function checkMergeProposal(
+  tx: ReadTransaction, input: Record<string, unknown>, body: Record<string, unknown>, purpose: string,
+) {
+  const rows = await readFactsWithRevs(tx, {
+    types: [assetType], ids: [String(input.id), String(input.into)], purpose, includeAnyLearnerRev: true,
+  });
+  const source = rows.find(row => row.id === input.id);
+  const target = rows.find(row => row.id === input.into);
+  if (!source || !target || source.currentRev !== input.expectedRev || target.currentRev !== input.targetRev)
+    throw requestError(409, '合并目标或版本已变化，请刷新后重试。', 'revision_conflict');
+  requireMergeConfirmation(body, { ...source, rev: source.currentRev }, { ...target, rev: target.currentRev });
+}
+
 const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content', 'learner', 'plan']);
 const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
 function translateProposalError(error: unknown): never {
   if (error instanceof RequestError) throw error;
-  if (isFactUnavailable(error) || isFactWitnessMismatch(error))
+  if (error instanceof KnowledgeMergeConflict) throw requestError(409, error.message, 'proposal_conflict');
+  if (isFactUnavailable(error) || isFactWitnessMismatch(error) || error instanceof AssetBasisError)
     throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
   throw mapKernelError(error, {
     proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
@@ -278,6 +309,11 @@ export async function handleUnifiedProposalDecision(
     type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
   }, async (tx, proposedInput) => {
     if (action === 'reject') return null;
+    if (isRecord(proposedInput) && (proposal.type === mergeEntityCommand ||
+        proposal.type === 'content.normalizeEquivalentEntity' ||
+        (proposal.type === evolveGraphCommand && proposedInput.action === 'merge'))) {
+      await checkMergeProposal(tx, proposedInput, body, purpose);
+    }
     if ((proposal.type === 'content.proposeQuestionMeta' || proposal.type === 'content.correctQuestion') &&
         !await handlers.canAcceptQuestionChange(tx, proposal.type, proposedInput, purpose)) {
       throw requestError(409, '题目或依据已变化，请重新查看待审建议。', 'proposal_unavailable');

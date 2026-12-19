@@ -12,8 +12,10 @@ import {
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseKnowledgeEdge, readEdgeSources, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
-import { matchBoardTopic } from '@mangekyo/module-content/views/entity-resolver';
-import { sourceUseOf } from '@mangekyo/module-content/views/parse';
+import { matchBoardTopic, sameDiscipline } from '@mangekyo/module-content/views/entity-resolver';
+import type { ReceiptConceptClaim } from '@mangekyo/module-content/views/intake-question-bank';
+import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
+import { compact, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata } from '@mangekyo/module-content/views/textbook-elastic';
 import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import { checkStudioExternalFact } from './external-source-host.ts';
@@ -21,6 +23,8 @@ import { intakeIdFor, purpose, RequestError, stableId, teachingRead, ulidExact }
 import type { HostCommandInput, LearnerHost } from './learner-host.ts';
 import { propose_revision } from './propose-revision.ts';
 import { trySync } from './read-support.ts';
+import { conceptScopes, reservedConceptNames } from './intake-concepts.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { digest } from './intake-lifecycle.ts';
 import { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
 
@@ -52,11 +56,16 @@ async function edgeAllowed(tx: ReadTransaction, edge: KnowledgeEdge) {
   }
 }
 
-async function conceptCatalog(tx: ReadTransaction) {
+async function conceptCatalog(tx: ReadTransaction, discipline?: string) {
   const rows = await listLiveFactRows(tx, { types: [assetType], purpose, jsonField: ['kind', 'concept'], order: 'id' });
+  const held = await listMemoryHolds(tx);
+  const scopes = await conceptScopes(tx, rows, purpose, held);
   const catalog: CaptureReceiptConceptEntry[] = [];
   for (const { id, data } of rows) {
+    const scope = scopes.get(id);
+    if (held.has(id) || scope === null || !sameDiscipline({ discipline }, { discipline: scope })) continue;
     const asset = trySync(() => parseAsset(data));
+    if (asset?.basis?.some(b => held.has(b.id))) continue;
     if (asset?.kind !== 'concept' || asset.merged_into || !(await sourcesAllowed(tx, asset))) continue;
     catalog.push({ id, title: asset.title, aliases: asset.aliases });
   }
@@ -121,7 +130,7 @@ export async function projectReceipt(
     const receipt = buildCaptureLearnabilityReceipt(input);
     return { receipt: { ...receipt, canUpgradeToLearning: sourceId !== document.materialId && receipt.canUpgradeToLearning } };
   }
-  const concepts = await conceptCatalog(tx);
+  const concepts = await conceptCatalog(tx, document.extraction.drafts?.subject ?? undefined);
   const [link] = await listLiveFactRows(tx, {
     types: [knowledgeEdgeType], purpose, jsonField: ['scope', scopeFor(document.materialId)],
   });
@@ -158,9 +167,10 @@ export async function openReceiptSource(tx: ReadTransaction, id: FactId, expecte
 }
 
 export async function linkReceiptConcept(
-  tx: ReadTransaction, id: FactId, input: Record<string, unknown>, send: (cmd: HostCommandInput) => Promise<unknown>,
+  tx: ReadTransaction, id: FactId, input: Record<string, unknown>,
+  send: (cmd: HostCommandInput, claim?: ReceiptConceptClaim) => Promise<unknown>,
 ) {
-  const { source, receipt, concepts, link } = await openReceiptSource(tx, id, input.expectedRev);
+  const { source, doc, receipt, concepts, link } = await openReceiptSource(tx, id, input.expectedRev);
   if (receipt.state !== 'learning' || !concepts) throw new RequestError(403, '请先授权学习。');
   const selected = input.conceptId;
   const from = sourceUseOf(source);
@@ -168,13 +178,16 @@ export async function linkReceiptConcept(
   let concept: FactSnapshot;
   if (selected === null && receipt.matchedConcept.isNewTopic && input.title === receipt.matchedConcept.title) {
     const entityId = factId(stableId('capture-topic', key));
+    const nameId = await knowledgeNameId('concept', input.title);
+    const reserved = await reservedConceptNames(tx, [nameId]);
+    const discipline = doc.extraction.drafts?.subject ?? undefined;
     await send({
       type: 'content.createKnowledgeEntity', purpose, id: commandId(stableId('capture-create', key)),
       input: {
         id: entityId, purpose, entity: { kind: 'concept', canonicalName: input.title, aliases: [], merged_into: null },
         resolution: { decision: 'no-match', reason: '本人确认收进新概念包', candidates: [], sourceUses: [from] },
       },
-    });
+    }, { claimName: !reserved.has(nameId), ...compact({ discipline }) });
     concept = await teachingRead(tx).fact(entityId, { mode: 'following' });
   } else {
     if (typeof selected !== 'string' || !ulidExact.test(selected) || !concepts.some(c => c.id === selected))
@@ -203,8 +216,10 @@ export const boardScope = '课堂板书原图';
 export const boardProposalId = (from: KnowledgeEdge['from']['sourceUse']) =>
   stableId('board-link', from.id, String(from.rev), from.accessEpoch);
 
-async function boardTarget(tx: ReadTransaction, primaryHints: readonly string[], anchorHints: readonly string[]) {
-  const concepts = await conceptCatalog(tx);
+async function boardTarget(
+  tx: ReadTransaction, primaryHints: readonly string[], anchorHints: readonly string[], discipline?: string,
+) {
+  const concepts = await conceptCatalog(tx, discipline);
   let candidates: { id: string; title: string }[] | undefined;
   for (const hints of [primaryHints, anchorHints]) {
     if (!hints.length) continue;
@@ -247,7 +262,7 @@ export async function proposeBoardLink(
     ...pageExtractions?.flatMap(p => [p.chapterTitle, p.chapterId, p.paperTitle]) ?? [],
   ].filter((s): s is string => !!s?.trim());
   const anchorHints = spatialAnchors?.map(a => a.summary).filter(s => s.trim()) ?? [];
-  const target = await boardTarget(tx, primaryHints, anchorHints);
+  const target = await boardTarget(tx, primaryHints, anchorHints, drafts?.subject ?? undefined);
   if (!target) return;
   const { book, conceptId } = target;
   const from = sourceUseOf(source);

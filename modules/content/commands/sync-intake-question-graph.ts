@@ -52,7 +52,7 @@ async function openConcept(ctx: AssetReadContext, use: KnowledgeSourceUse, mater
     const [source] = sources;
     if (concept.blocks.length || concept.aliases.length || sources.length !== 1 ||
         source?.type !== materialType || source.id !== material.ref.id ||
-        use.id !== await intakeConceptId(concept.title)) {
+        use.id !== await intakeConceptId(concept.title, concept.intakeConfirmationId)) {
       return;
     }
   }

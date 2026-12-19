@@ -126,8 +126,9 @@ export async function readMasterySnapshot(
   const checkpoint = local ? await readCognitionCheckpoint(tx, defaultRetentionMethod) : undefined;
   const prefix = checkpoint?.prefix;
   const prefixRows = prefix ? prefix.attempts as ConceptEvidenceRow[] : [];
+  // 保留同题暂缓标记直到 selectAttempts 和 visibleConceptEvidence 完成题位裁剪。
   const evidence = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
-    purpose: use, held, ...(prepareCheckpoint && { checkStandalone: true }),
+    purpose: use, ...(prepareCheckpoint && { checkStandalone: true }),
     ...(prefix && {
       appendedSubmissionIds: prefix.appended,
       prefixSubmissionIds: [...new Set(prefixRows.map(row => row.submission.id))],

@@ -2,7 +2,15 @@ import type { FactId, Revision } from '@mangekyo/kernel';
 import { parseGraphEvolution, parseMergeKnowledgeEntity } from '../facts/knowledge-entity/proposal.ts';
 import type { AssetReadContext } from './asset-contract.ts';
 import { contentStableId, openKnowledgeEntity } from './knowledge-entity.ts';
+import { hasPurpose } from './parse.ts';
 import { knowledgeEdgeType, readKnowledgeUse } from './knowledge-edge.ts';
+
+export class KnowledgeMergeConflict extends Error {}
+
+export function checkMergePurposes(left: readonly string[], right: readonly string[]) {
+  if (!left.every(p => hasPurpose(right, p)) || !right.every(p => hasPurpose(left, p)))
+    throw new KnowledgeMergeConflict('请先核对两个概念的允许用途。');
+}
 
 export const mergeEntityCommand = 'content.mergeKnowledgeEntity';
 export const evolveGraphCommand = 'content.evolveGraph';
