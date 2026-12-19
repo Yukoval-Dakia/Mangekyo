@@ -13,6 +13,20 @@ and closes the host during shutdown.
 | `plan/exam-pacing@1` | `plan/exam-pacing@1` |
 | `plan/exam-pacing@2` | `plan/exam-pacing@2` (one submission’s item time-value bar) |
 
+### EKF v7 on the cognition@6.1 route (MAN-673)
+
+The versioned parameters live in `priors/ekf-v7.json`. An invalid or incomplete bundle falls back as a unit.
+The historical @6 route keeps its original update. For @6.1, let jᵢ be an item's probability derivative for
+concept i and J = Σ jᵢ. The diagonal approximation assigns fraction jᵢ/J of J²/[p(1−p)] to each concept
+before evidence weighting. Equal sensitivities therefore split a single item's information k ways.
+
+For weighted information I > 0 and previous variance V, drift d = q_step + q_time log(1 + elapsed days)
+gives Q = V² I d/(1+d), with zero drift on first observation. P = min(V_max, V + Q) satisfies
+P − V < V² I ≤ VP I. Hence P/(1 + P I) < V until the variance floor and the bounded sequence converges.
+This applies at observation times without rebuttals or adverse signals. Idle forecasts may widen.
+Convergence of variance alone does not guarantee mastery. Replay tests check the probability interval and
+the graph classifier separately, including delayed recall and weak evidence.
+
 All four retention routes accept only the v1 slice defined by [schema.json](./schema.json).
 `@mangekyo/kernel` exports the input type `CanonicalEvidenceSliceV1`.
 `schema.ts` exports `CognitionResult` and the input and output guards

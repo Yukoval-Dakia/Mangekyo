@@ -251,9 +251,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 首批活教材 | `runtime/host/research/research-maintenance.ts` | 按学科选题，书架读取失败回执。空书架显式重试仅对规划与撰写跳过冷却和熔断 | 保留授权、照护暂停、预算和发布去重 |
 | 声明式 Event Hooks | `kernel/src/event-hooks.ts`、`runtime/host/research/event-hooks.ts` | 六类学习事件、纯条件、静音与内核效果账本冷却 | 仅可读投影、调度白名单技能或返回 L2 待审意图，禁止直写事实和弹窗 |
 | **4. 外源连接器与摄入** | `runtime/host/core/external-source-host.ts`（按库构造来源校验器，显式传入的连接器注册表优先。远端确认绑定事实版次、访问代次和资源键，选源代次或删除水位变化后须重新确认）, `executors/connectors/`, `kernel/src/external-source-guard.ts`, `modules/capture/views/{external-selection,external-source}.ts`（设置页共用选源，外发前核对授权连续性），`modules/capture/`，`runtime/host/core/{intake,intake-http,intake-link,capture-receipt,intake-voice,intake-voice-source}.ts`（摄入请求、语音口述、回执与错误映射），`modules/capture/views/{public-link,capture-receipt}.ts`（外发前后核对链接目标与交入回执） | AES-256-GCM 凭证库（`connector:<id>` vault 为唯一权威：Exa 密钥三态——缺失=未设置→env/`connector:exa` 回退，空串=显式清空，非空=已设置；MinerU 只读 `apiKey` 字段并以 `MANGEKYO_MINERU_TOKEN` 回退，服务地址只认 `MANGEKYO_MINERU_BASE_URL`，connector schema 不再重复配置）、IPv4/IPv6 SSRF 守卫 `BoundedHttp`（`boundedFetch` 覆盖响应头期限；非流式响应体经 `withBoundedFetch` + `readBoundedBytes`/`readBoundedText` 覆盖完整消费期限与字节上限）、唯一 `McpTransport`、自动挂载已启用 MCP、内核撤权零泄漏 `ExternalSourceGuard`、统一 `capture.source` 摄入管线、`enableIntakeLearningCommand` 同事务升级并幂等排识别、离线队列按记录用途重放 | 禁止在 `kernel/modules/runtime` 写死外部厂商名（如 `notion` 须为 0）；禁止各页造私有下载器或手工 MCP 勾选器；禁止前端假改用途或把 `ephemeral_24h` 落入持久离线队列 |
-| **5. 认知大脑与记忆引擎** | `executors/python-deriver/cognition_v6.py` | `cognition@6.1` 双向非对称 FIRe、FSRS-6、最优停时、ADR-0011 三态 | 禁止 TS 复算或硬编码间隔表 |
+| **5. 认知大脑与记忆引擎** | `executors/python-deriver/cognition_v6.py` | `cognition@6.1` EKF v7、FIRe、FSRS、三态，低置信猜对不抬升均值 | 禁止 TS 复算或硬编码间隔 |
 | 掌握与镜像 | `modules/learner/views/{mastery,mastery-mirror}.ts` | 保持率界线 0.60，静默成长镜与按季原件对照共用文本净化 | 禁止未验证结论直写画像 |
-| 遗忘与复现 | `modules/activity/views/{concept-evidence,mastery-rebuttals}.ts` | 已授权独立作答、认知反驳与传递陈旧度闭环 | 禁止单次失误弹窗追问 |
+| 遗忘与复现 | `modules/activity/views/{concept-evidence,mastery-rebuttals}.ts`、`modules/learner/views/textbook-mastery.ts` | 已授权独立作答、认知反驳与传递陈旧度闭环，稳固须连续跨日异题复核且近期错误未反复 | 历史缺口不得提高新颖度，禁止单次失误弹窗追问 |
 | 复现节律 | `modules/learner/views/recovery-rhythm.ts` | 从授权证据投影复现节律 | |
 | FIRe | `modules/plan/views/{fire-credit,fire-compression,knowledge-graph-motif}.ts` | 断档母题与记忆回执共用先修边，仅投影隐式信用。考日只读，见 ADR-0038 | |
 | 相似度 | `kernel/src/bus.ts` | 统一用 `cosineSimilarity`，业务层保留模型匹配、缺测和分值范围语义 | |

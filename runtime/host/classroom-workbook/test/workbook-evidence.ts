@@ -117,8 +117,10 @@ async function saveSource(send: Send, prompt: string, key = 'source') {
   return source;
 }
 
-async function linkSource(send: Send, source: Awaited<ReturnType<typeof saveSource>>, key = 'target') {
-  const concept = sourceUse(conceptId);
+async function linkSource(
+  send: Send, source: Awaited<ReturnType<typeof saveSource>>, key = 'target', target = conceptId,
+) {
+  const concept = sourceUse(target);
   await send('content.createKnowledgeEdge', key, { id: id(key), purpose: 'teaching', edge: {
     kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
     from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
