@@ -1,14 +1,15 @@
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import type { FactId, JsonObject, LearnerId, Revision, Tick } from '@mangekyo/kernel';
 import { applyTextbookEdit } from '../facts/textbook/revision.ts';
-import { parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
+import { parseTextbookRevision, type previewTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {
   endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { contentStableId } from './knowledge-entity.ts';
 import { compact, dedupeBy, safeSlice, storable, ulidPattern } from './parse.ts';
 import {
-  parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage, type TextbookBasis, type TextbookBlock, type TextbookBlockBody,
+  parseTextbookBasis, parseTextbookBlockBody, parseTextbookPage,
+  type TextbookBasis, type TextbookBlock, type TextbookBlockBody, type TextbookPage,
 } from './textbook-page.ts';
 
 export const textbookConceptLimit = 12;
@@ -17,7 +18,59 @@ export class TextbookAuthoringNotFoundError extends Error {
   readonly code = 'no_sufficient_basis' as const;
 }
 export class TextbookAuthoringValidationError extends Error {
-  readonly code = 'invalid_draft' as const;
+  constructor(message: string, options?: ErrorOptions, readonly code: GrowthLimit | 'invalid_draft' = 'invalid_draft') {
+    super(message, options);
+  }
+}
+
+type GrowthLimit = 'textbook_block_limit' | 'textbook_size_limit' | 'textbook_revision_limit';
+
+// Bound automatic growth, never the parser for historical pages, manual edits or undo.
+export function textbookGrowthLimit(
+  rev: number, blocks: readonly TextbookBlock[], additions: readonly TextbookBlockBody[],
+): GrowthLimit | undefined {
+  if (rev >= 20) return 'textbook_revision_limit';
+  if (blocks.length + additions.length > 32) return 'textbook_block_limit';
+  let remaining = 12_000;
+  for (const body of [...blocks.map(b => b.body), ...additions]) {
+    const content = body.kind === 'text' ? body.text : JSON.stringify(body);
+    for (const _ of content) if (--remaining < 0) return 'textbook_size_limit';
+  }
+  return undefined;
+}
+
+function checkGrowth(rev: number, blocks: readonly TextbookBlock[], additions: readonly TextbookBlockBody[]) {
+  const limit = textbookGrowthLimit(rev, blocks, additions);
+  if (limit) throw new TextbookAuthoringValidationError('请先精简或拆分教材章节。', undefined, limit);
+}
+
+export function checkTextbookCreation(page: TextbookPage, mode: 'manual' | 'automatic') {
+  const count = page.blocks.filter(b => b.body.kind !== 'list').length;
+  if (!count) invalid('教材需要有效内容。');
+  if (mode === 'manual') return;
+  if (count < 2) invalid('教材需要至少两个有效内容块。');
+  if (!page.basis?.length) throw new TextbookAuthoringNotFoundError('没有足够的已授权依据。');
+  checkGrowth(0, [], page.blocks.map(b => b.body));
+}
+
+export function checkTextbookPatchGrowth(
+  rev: number, blocks: readonly TextbookBlock[], items: Awaited<ReturnType<typeof previewTextbookRevision>>['items'],
+) {
+  const replaced = new Set<string>();
+  const additions: TextbookBlockBody[] = [];
+  for (const item of items) {
+    if (item.state !== 'ready') continue;
+    if (item.before) replaced.add(item.edit.blockId);
+    if (item.after) additions.push(item.after.block.body);
+  }
+  checkGrowth(rev, blocks.filter(b => !replaced.has(b.id)), additions);
+}
+
+export function textbookSupplement(blocks: readonly TextbookBlock[], blockId: string, body: TextbookBlockBody) {
+  const root = blocks.find(b => !b.parentId && b.id.startsWith('cls.')) ?? blocks.find(b => !b.parentId);
+  const parentId = root?.id ?? null;
+  const beforeId = blocks.find(b => b.parentId === parentId)?.id ?? null;
+  return { kind: 'insert' as const, blockId, parentId, beforeId, body };
 }
 
 export type AuthoringWitnessInput = {
@@ -266,6 +319,7 @@ function boundedBlocks(blocks: readonly TextbookBlock[]) {
     if (block.body.kind === 'reference' && block.body.role === 'question' && block.body.presentation === 'embed')
       invalid('教材超过 64 块，无法完整保留微检验题目，请精简章节。');
   }
+  if (pending.size) invalid('教材块超限或层级无效，请精简章节。');
   return out;
 }
 
@@ -326,7 +380,7 @@ export async function buildAuthoredTextbookDraft(input: {
   const title = clean(draft.title, '标题', 240);
   try {
     const page = parseTextbookPage({ title, blocks: boundedBlocks(rawBlocks), tags, basis });
-    if (!page.blocks.length) invalid('教材至少需要一个有效块。');
+    checkTextbookCreation(page, 'automatic');
     const edges: { key: string; value: JsonObject }[] = [];
     const pageUse = { id: pageId, rev: 1 as Revision, accessEpoch: '0' as Tick };
     const addEdge = async (key: string, kind: 'explains' | 'derived_from', witness: NormalizedWitness, toKind: KnowledgeEndpointKind) => {
@@ -378,6 +432,8 @@ export async function buildCompanionTextbookRevisionDraft(
     update.proposedAddition ?? update.suggestedAddition ?? [update.title, update.summary].filter(Boolean).join('\n\n'), '建议补充内容',
   );
   const changeSummary = clean(update.changeSummary ?? update.title ?? update.summary ?? update.rationale, '修订摘要', 1000);
+  checkGrowth(page.rev, page.blocks, [{ kind: 'text', text: addition }]);
+  if (page.blocks.some(b => b.body.kind === 'text' && b.body.text.trim() === addition)) invalid('教材已有这段内容。');
   const used = new Set([...page.blocks.map(b => b.id), ...(page.retiredBlockIds ?? []), ...(page.movedBlocks ?? []).map(m => m.blockId)]);
   let [nonce, blockId] = [0, ''];
   do {
@@ -386,10 +442,7 @@ export async function buildCompanionTextbookRevisionDraft(
     );
     blockId = `companion-${raw.slice(-24).toLowerCase()}`;
   } while (used.has(blockId));
-  const last = page.blocks.findLast(block => block.parentId === null);
-  const edit = last
-    ? { kind: 'insert_after' as const, blockId, afterId: last.id, body: { kind: 'text' as const, text: addition } }
-    : { kind: 'insert' as const, blockId, parentId: null, beforeId: null, body: { kind: 'text' as const, text: addition } };
+  const edit = textbookSupplement(page.blocks, blockId, { kind: 'text', text: addition });
   const addedBasis = dedupeBy(
     (update.basis ?? []).map(authoringWitness).filter((w): w is NormalizedWitness => w !== undefined)
       .map(w => ({ id: w.id as FactId, rev: w.rev as Revision, epoch: w.epoch, type: w.type.split(':')[0]! })),
