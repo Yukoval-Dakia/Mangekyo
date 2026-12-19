@@ -15,6 +15,7 @@ import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/st
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
 import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
+import { loadRecordFlowSnapshot } from '../../core/record-flow.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
@@ -54,6 +55,10 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   await displayPaperItems(workbook, target, 1, ['essay', 'q1', 'edge']);
   const answers = { essay: '两边同减', q1: '2', edge: '1', unseen: '1' };
   await submit('answer', target, answers);
+  const practice = (held = new Set<string>()) => db.snapshot({ learner: studioLearner }, async tx =>
+    (await loadRecordFlowSnapshot(tx, held)).practice?.get(conceptId));
+  expect(await practice()).toMatchObject({ correct: 1, total: 2 });
+  expect(await practice(new Set([attemptId]))).toBeUndefined();
   const overview = openTransparency(db).memoryOverview;
   const profile = async () => (await overview()).conceptProfiles.find(c => c.conceptId === conceptId);
   expect(await profile()).toMatchObject({ independentCount: 2, evidenceRefs: [{ id: attemptId, rev: 1 }] });
@@ -65,7 +70,9 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   expect((await profile())?.independentCount).toBe(3);
   await mutateFactAccess(db, id('source'), { purpose: ['teaching'], bumpEpoch: true });
   expect((await profile())?.independentCount).toBe(1);
+  expect((await practice())?.total).toBe(1);
   await mutateFactAccess(db, materialId, { purpose: ['teaching'], bumpEpoch: true });
+  expect(await practice()).toBeUndefined();
   expect(await profile()).toMatchObject({ independentCount: 0, evidenceRefs: [] });
 });
 
