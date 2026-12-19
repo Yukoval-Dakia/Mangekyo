@@ -114,7 +114,16 @@ async function execute<T>(
   }
 }
 
-type JobKind = 'research_maintenance' | 'faculty_child' | 'classroom_prep' | 'textbook_generate';
+export const FACULTY_PREP_JOB_KIND = 'faculty_classroom_prep';
+// Only enqueue can supply this envelope. prepare consumes it before the kernel persists the job.
+const scheduledPrep = Symbol('scheduledPrep');
+export function readScheduledPrep(raw: Record<string, unknown> & { [scheduledPrep]?: Record<string, unknown> }) {
+  const input = raw[scheduledPrep];
+  if (!input) throw new RequestError(403, '请从后台巡航发起此任务。');
+  return input;
+}
+
+type JobKind = 'research_maintenance' | 'faculty_child' | typeof FACULTY_PREP_JOB_KIND | 'textbook_generate';
 type Job = Pick<Parameters<DurableJobHandler['run']>[0], 'id' | 'input'>;
 async function admit(db: Db, jobs: DurableJobManager, job: Job) {
   if (!Array.isArray(job.input.sources)) return true;
@@ -142,6 +151,6 @@ export const schedule_agent_job = {
   },
   enqueue(jobs: DurableJobManager, kind: JobKind, input: Record<string, unknown>) {
     // The durable_jobs (learner, kind, request_id) constraint is authoritative across relays and retries.
-    return jobs.start(kind, input);
+    return jobs.start(kind, kind === FACULTY_PREP_JOB_KIND ? { [scheduledPrep]: input } : input);
   },
 };
