@@ -661,6 +661,22 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(fetchLog.some(call => call.url.includes('/sessions'))).toBe(false);
   });
 
+  it('MAN-467 自填问题复核选段，不转发题名或 MCP 授权', async () => {
+    const sourceAsk = { id: MATERIAL, quote: 'Selected467', start: 5, materialRev: 3 };
+    const inquiry = { scope: 'selection-only', start: 5, materialRev: 3 };
+    const focus = { label: 'Title467', sourceAsk };
+    const attachment = { id: MATERIAL, mode: 'ask', title: focus.label, text: sourceAsk.quote, inquiry };
+    reply = url => url.endsWith('/interrogate') ? json({ kind: 'premise', attachment }) : json({}, 409);
+    await using view = scoped(await mountComponent(
+      <CompanionCorePane mode="lens" settings={settings} activeFocus={focus} />,
+    ));
+    await setInputValue(view.container.querySelector('textarea')!, 'Q467');
+    await clickElement(view.container.querySelector('button[type=submit]')!);
+    const post = String(fetchLog.find(c => c.url.endsWith('/api/sessions'))?.init?.body);
+    expect(JSON.parse(post)).toMatchObject({ question: 'Q467', mcpGrants: [], attachment: { inquiry } });
+    expect(post).not.toContain(focus.label);
+  });
+
   it('同伴：带「仅本轮」材料附件时锁定为 turn_only，胶囊只读呈现', async () => {
     const attachment: StudyAttachment = { id: MATERIAL, title: '私密卷', text: '某段原文',
       mode: 'ask', selection: { materialRev: 1, intakeRev: 1, once: true } };

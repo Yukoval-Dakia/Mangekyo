@@ -7,6 +7,7 @@ import { isSourceFactId } from './source-values.ts';
 import { asReadTx, isStorable } from './validation.ts';
 import { legacyWorkspaceKinds, sourceSearchExcerpt, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
 import { workbookAttemptType, workbookPaperType } from './workbook-values.ts';
+import passageAnnotation from '../facts/passage-annotation.ts';
 import { workspaceEntryKinds, workspaceTagLimit } from './workspace-catalog.ts';
 import { workspaceEntryType, workspaceShareableTypes } from './workspace-entry-values.ts';
 import type { LearningOverviewWitness } from './workspace-values.ts';
@@ -17,6 +18,7 @@ export const candidateLimit = 256;
 // page. Both recall channels must consider the same eligible source types.
 const additionalTypes: Readonly<Record<string, readonly string[]>> = {
   page: [textbookPageType, assetType], question: [assetType], concept: [assetType], material: [intakeFactType],
+  note: [passageAnnotation.type],
 };
 const searchableTypes = new Set([...workspaceShareableTypes, ...Object.values(additionalTypes).flat()]);
 

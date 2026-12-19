@@ -35,6 +35,12 @@ function includeReading(state: cls.Classroom, lesson?: PreparedClassroomHandout)
 const prepAttempt = (request: string, retryOf?: string) =>
   retryOf ? k.stableId('classroom-prep-retry', request, retryOf) : request;
 
+function rejectCruiseFields(raw: Record<string, unknown>) {
+  if (raw.backgroundCruise !== undefined || raw.budgetUsd !== undefined || raw.sources !== undefined) {
+    throw conflict('请从后台巡航发起此任务。');
+  }
+}
+
 function rejectUntrustedLesson(raw: Record<string, unknown>) {
   if (raw.currentLearningObject !== undefined || raw.studySteps !== undefined || raw.studyMethodPlan !== undefined
     || (raw.blocks !== undefined && (raw.currentObject || raw.studyMethodTemplateId))) {
@@ -352,6 +358,7 @@ export function openClassrooms(
     }));
 
   const prepareJob = async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
+    rejectCruiseFields(raw);
     const start = preparationStart(raw);
     const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '模型配置无效。');
     const retryOf = raw.retryOf === undefined ? undefined : hc.clientRequest(raw.retryOf);
@@ -359,16 +366,15 @@ export function openClassrooms(
     const requestId = prepAttempt(root, retryOf);
     const bound = !!(start.currentObject || start.studyMethodTemplateId || route);
     rejectUntrustedLesson(raw);
-    if (requestId !== raw.requestId
-      || (raw.blocks !== undefined && (bound || raw.backgroundCruise))
-      || (bound && raw.backgroundCruise)) throw conflict('请仅提交随课材料和学法的引用。');
+    if (requestId !== raw.requestId || (raw.blocks !== undefined && bound)) {
+      throw conflict('请仅提交随课材料和学法的引用。');
+    }
     const binding = bound ? await host.lockedTx(async tx =>
       (await resolveLesson(tx, classroomSession(root), start, route)).binding) : undefined;
     if (raw.binding !== undefined && raw.binding !== binding) throw conflict('备课依据已变更。');
     const input = {
       ...start, requestId, prepRequestId: root, ...(retryOf && { retryOf }), ...(route && { route }), ...(binding && { binding }),
       ...(Array.isArray(raw.blocks) && { blocks: raw.blocks }),
-      ...(raw.backgroundCruise === true && { backgroundCruise: true, budgetUsd: raw.budgetUsd, sources: raw.sources }),
     };
     if (retryOf) {
       const previous = await jobs?.get(retryOf);
@@ -430,6 +436,8 @@ export function openClassrooms(
     );
   };
   const runPreparation = async (ctx: Parameters<k.DurableJobHandler['run']>[0]) => {
+    // Old classroom_prep rows cannot distinguish an internal dispatch from an HTTP submission.
+    rejectCruiseFields(ctx.input);
     const input = { ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}` };
     const room = await prepInBackground(input, undefined, undefined, ctx.signal);
     const { id, topic, handoutReady, handoutDegraded, carePause } = room;
@@ -692,7 +700,6 @@ export function openClassrooms(
       return { jobId: job?.id ?? null, classroom: { id: room.id, topic, handoutReady, handoutDegraded, carePause } };
     },
     prep: async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
-      if (raw.backgroundCruise) throw conflict('请从后台巡航发起此任务。');
       const requestId = hc.clientRequest(raw.requestId);
       const retryOf = raw.retryOf === undefined ? undefined : hc.clientRequest(raw.retryOf);
       const { input } = await handleErrors(() => prepareJob({

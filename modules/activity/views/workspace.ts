@@ -7,7 +7,10 @@ import {
   parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody,
 } from '@mangekyo/module-content/views/textbook-page';
 import goalFact from '@mangekyo/module-plan/facts/goal';
+import ruleFact from '@mangekyo/module-plan/facts/rule';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
+import { planRuleDisplay } from '@mangekyo/module-plan/views/rules';
+import passageAnnotation from '../facts/passage-annotation.ts';
 import { materialType, textMaterial } from './library-values.ts';
 import { organizerNote, organizerNoteType } from './organizer-note.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
@@ -28,6 +31,7 @@ export const legacyWorkspaceKinds: Readonly<Record<string, readonly string[]>> =
   note: [organizerNoteType],
   goal: [goalFact.type],
   task: [taskFact.type],
+  rule: [ruleFact.type],
 };
 export const workspaceRecordKinds = [...workspaceEntryKinds, ...Object.keys(legacyWorkspaceKinds)];
 export const workspaceRecordKind = (type: string) =>
@@ -143,7 +147,27 @@ function formatAttemptQuestions(attempt: WorkbookAttempt, detailed: boolean): st
     .join(detailed ? '\n' : '\n\n');
 }
 
+function annotationDisplay(value: unknown) {
+  const parsed = tryOr(() => passageAnnotation.schema.parse(value));
+  if (!parsed || parsed.deleted) return;
+  const quote = typeof parsed.anchor.quote === 'string' ? parsed.anchor.quote.trim() : '';
+  const body = [quote && `摘录：${quote}`, parsed.note?.trim()].filter(Boolean).join('\n\n') || parsed.ref;
+  return { title: parsed.kind === 'note' ? '段落批注' : '段落高亮', body, sourceId: parsed.sourceId, ref: parsed.ref };
+}
+
 export function activityWorkspaceDisplay(type: string, value: unknown): WorkspaceDisplay | undefined {
+  if (type === passageAnnotation.type) {
+    const note = annotationDisplay(value);
+    if (!note) return undefined;
+    return {
+      title: note.title, excerpt: summary(note.body), text: cleanText(`${note.title}\n\n${note.body}`),
+      kind: 'note', links: [note.sourceId],
+    };
+  }
+  if (type === ruleFact.type) {
+    const rule = planRuleDisplay(value);
+    return { title: rule.title, excerpt: summary(rule.text), text: cleanText(`${rule.title}\n\n${rule.text}`) };
+  }
   if (type === workbookPaperType) {
     const paper = workbookPaper(value);
     const questions = paper.questions
@@ -245,6 +269,14 @@ function sourceText(fact: FactSnapshot) {
     const n = organizerNote(fact.value);
     return { field: 'markdown', title: n.title, text: n.markdown };
   }
+  if (fact.type === passageAnnotation.type) {
+    const a = annotationDisplay(fact.value);
+    return a && { field: 'note', title: a.title, text: a.body };
+  }
+  if (fact.type === ruleFact.type) {
+    const view = planRuleDisplay(fact.value);
+    return { field: 'text', title: view.title, text: view.text };
+  }
   if (fact.type === workspaceEntryType) {
     const e = workspaceEntry(fact.value);
     return { field: 'body', title: e.title, text: e.body };
@@ -263,8 +295,10 @@ export const sourceSearchExcerpt = (fact: FactSnapshot, content: SourceProjectio
         ? (goalFact.schema.parse(fact.value).text ?? '')
         : fact.type === taskFact.type
           ? taskFact.schema.parse(fact.value).date
-          : fact.type === materialType
-            ? typeof content === 'string' ? content : ''
+          : fact.type === passageAnnotation.type
+            ? typeof content === 'string' ? content : (sourceText(fact)?.text ?? '')
+            : fact.type === materialType
+              ? typeof content === 'string' ? content : ''
             : (sourceText(fact)?.text ?? '');
     const text = stripMkxToFallback(raw).replace(/\s+/g, ' ').trim();
     return text.length <= 240 ? text : `${textSlice(text, 0, 239).content}…`;
@@ -314,9 +348,16 @@ export const projectSource = (
         content: typeof data.patternKey === 'string' && data.patternKey ? data.patternKey : 'unclassified',
       };
     }
-    if (fact.type === intakeFactType || (recipient === 'workspace' && fact.type === organizerNoteType)) {
-      const s = sourceText(fact)!;
-      return { title: s.title, content: s.text };
+    if (fact.type === intakeFactType || (recipient === 'workspace' &&
+        (fact.type === organizerNoteType || fact.type === passageAnnotation.type || fact.type === ruleFact.type))) {
+      const s = sourceText(fact);
+      if (!s) return;
+      const note = fact.type === passageAnnotation.type ? annotationDisplay(fact.value) : undefined;
+      return {
+        title: s.title, content: s.text,
+        ...(note ? { kind: 'note', links: [note.sourceId] } : {}),
+        ...(fact.type === ruleFact.type ? { kind: 'rule' } : {}),
+      };
     }
     if (recipient === 'workspace' && fact.type === textbookPageType) {
       const page = textbookPageFrom(fact);
@@ -439,6 +480,7 @@ export const categories = (
     ['record', '学习记录', [studyRecordType]],
     ['goal', '目标', [goalFact.type]],
     ['task', '任务', [taskFact.type]],
+    ['rule', '规划规则', [ruleFact.type]],
     ['entry', '生成条目', [workspaceEntryType, assetType]],
   ] as const
 ).map(([id, label, types]) => ({ id, label, types: types as readonly string[] }));

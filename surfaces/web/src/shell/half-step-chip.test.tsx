@@ -10,6 +10,9 @@ import type { Route } from '../model-route';
 import { AppShell, openReferenceWorkslot } from './AppShell';
 import { CompanionCorePane } from './DeskLens.tsx';
 import { resolveTurnCitations } from './inline-citations';
+import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
+import type { Classroom, HandoutBlock } from '../classroom-contract';
+import { buildDignityPivotPrompt } from '../workbook-v2/DignityPivotBar';
 
 const provider = {
   protocol: 'openai' as const, model: 'gpt-4o', reasoningEffort: 'low' as const, baseUrl: 'http://127.0.0.1/v1',
@@ -416,4 +419,132 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
   expect(display('OpenRouter · anthropic/claude-sonnet')).toBe('OpenRouter · anthropic/claude-sonnet');
   expect(display('DeepSeek · auto-deepseek')).toBe('DeepSeek · auto-deepseek');
   expect(display('auto/group/flash')).toBe('api.openai.example · flash');
+});
+
+function classroomFixture() {
+  const block: HandoutBlock = {
+    id: 'b1', kind: 'question', title: '斜面受力', status: 'unpresented',
+    questionRef: { id: 'q1', rev: 1, source: 'inline' },
+    snapshot: { prompt: '质量 $m_1=2\\,\\text{kg}$ 的木块沿斜面下滑。', kind: 'short-answer' },
+  };
+  const other: HandoutBlock = {
+    id: 'b2', kind: 'explanation', title: '受力分析', status: 'presented', markdown: '先画图。',
+  };
+  const room: Classroom = {
+    id: 'CLASSROOM', sessionId: 'session', topic: '力学', status: 'active', rev: 1, minutes: 10, activeStepId: null,
+    steps: [], handout: { version: 2, rev: 1, blocks: [block, other] },
+  };
+  return { block, other, room };
+}
+
+it.each(['one_step_scaffold', 'lateral_angle'] as const)(
+  'MAN-534 %s 引用预览显示目的与题目演算并渲染数学，发送仍用原始提示', async action => {
+    mockSessionStream();
+    const { room, block } = classroomFixture();
+    const title = '斜面受力';
+    const stem =
+      '质量 $m_1=2\\,\\text{kg}$ 的木块沿倾角 $\\theta$ 的斜面下滑，求 $a=\\frac{F_1-F_2}{m_1+m_2}$。';
+    const draft = '我先写 $F_1=m_1 g\\sin\\theta$，速度 $v_0=3\\,\\text{m/s}$。';
+    const raw = buildDignityPivotPrompt(action, { title, prompt: stem, draft });
+    const api = vi.spyOn(transport, 'api').mockImplementation(async url => (
+      String(url).endsWith('/chat')
+        ? { classroom: room, turnId: 't1' }
+        : { id: room.sessionId, status: 'ready', turns: [] }
+    ));
+    const pane = (prefillPrompt?: string) => <ClassroomCopilotPane room={room} focusedBlock={block}
+      prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()} />;
+    await using view = scoped(await mountComponent(pane()));
+    await view.rerender(pane(raw));
+    const quote = view.container.querySelector('.classroom-copilot-quote blockquote')!;
+    const internalHead = raw.split('\n')[0]!;
+    expect(quote.textContent).not.toContain(internalHead);
+    expect(quote.textContent).not.toContain(internalHead.replace(`「${title}」`, ''));
+    expect(quote.textContent).toContain(title);
+    await vi.waitFor(() => expect(quote.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(3));
+    const tex = [...quote.querySelectorAll('.katex annotation')].map(node => node.textContent).join('\n');
+    expect(tex).toContain('m_1=2');
+    expect(tex).toContain('\\text{kg}');
+    expect(tex).toContain('\\frac{F_1-F_2}{m_1+m_2}');
+    expect(tex).toContain('v_0=3');
+    expect(tex).toContain('\\text{m/s}');
+    expect(quote.querySelector('.katex .mfrac')).toBeTruthy();
+    expect(quote.querySelector('.katex .msupsub')).toBeTruthy();
+    expect(quote.querySelectorAll('p').length).toBeGreaterThanOrEqual(3);
+    expect(quote.textContent).not.toContain('$');
+    const own = '换个视角，只提示这一步：$x_2=\\frac{1}{2}$';
+    const input = view.container.querySelector('textarea')!;
+    await setInputValue(input, own);
+    expect(input.value).toBe(own);
+    await clickElement(view.container.querySelector('button[type=submit]')!);
+    const call = api.mock.calls.find(([url]) => String(url).endsWith('/chat'))!;
+    expect(call[1]?.body).toEqual(expect.objectContaining({
+      blockId: block.id, message: '引用提示：' + raw + '\n\n' + own,
+    }));
+  },
+);
+
+it('MAN-534 移除引用、换段与失败恢复保留原始载荷和草稿隔离', async () => {
+  mockSessionStream();
+  const { room, block, other } = classroomFixture();
+  const rawA = buildDignityPivotPrompt('one_step_scaffold', {
+    title: block.title, prompt: '$a=\\frac{1}{2}$', draft: '我的草稿',
+  });
+  const rawB = buildDignityPivotPrompt('lateral_angle', { title: other.title, prompt: '受力 $F=ma$' });
+  const chat = vi.fn().mockRejectedValueOnce(new transport.ApiError(503))
+    .mockResolvedValue({ classroom: room, turnId: 't1' });
+  const api = vi.spyOn(transport, 'api').mockImplementation(async url => (
+    String(url).endsWith('/chat') ? chat() : { id: room.sessionId, status: 'ready', turns: [] }
+  ));
+  const pane = (focused: HandoutBlock | null, prefillPrompt?: string) => <ClassroomCopilotPane room={room}
+    focusedBlock={focused} prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()}
+    onHandoutUpdated={vi.fn()} />;
+  await using view = scoped(await mountComponent(pane(block)));
+  await view.rerender(pane(block, rawA));
+  const input = () => view.container.querySelector('textarea')!;
+  const preview = () => view.container.querySelector('.classroom-copilot-quote');
+  await setInputValue(input(), '我的草稿');
+  await view.rerender(pane(other));
+  expect(input().value).toBe('');
+  expect(preview()).toBeNull();
+  await view.rerender(pane(other, rawB));
+  expect(preview()?.textContent).toContain(other.title);
+  expect(preview()?.textContent).not.toContain(block.title);
+  await clickElement(preview()!.querySelector('button')!);
+  expect(preview()).toBeNull();
+  await view.rerender(pane(block));
+  expect(input().value).toBe('我的草稿');
+  expect(preview()?.textContent).toContain(block.title);
+  await clickElement(view.container.querySelector('button[type=submit]')!);
+  expect(view.container.querySelector('.m3-banner[data-tone="danger"]')).toBeTruthy();
+  expect(input().value).toBe('我的草稿');
+  expect(preview()?.textContent).toContain('我的草稿');
+  await clickElement(view.container.querySelector('button[type=submit]')!);
+  const calls = api.mock.calls.filter(([url]) => String(url).endsWith('/chat'));
+  expect(calls).toHaveLength(2);
+  for (const call of calls) expect(call[1]?.body).toEqual(expect.objectContaining({
+    blockId: block.id, message: '引用提示：' + rawA + '\n\n我的草稿',
+  }));
+  expect(preview()).toBeNull();
+});
+
+it('MAN-534 异常公式安全回退，依据失效清空引用但保留本人文字', async () => {
+  mockSessionStream();
+  const { room, block } = classroomFixture();
+  const raw = buildDignityPivotPrompt('one_step_scaffold', {
+    title: block.title, prompt: '坏公式 $\\frac{1}{$ 与 <img src="x" onerror="alert(1)">', draft: '先代 $x_1=2$',
+  });
+  vi.spyOn(transport, 'api').mockResolvedValue({ id: room.sessionId, status: 'ready', turns: [] });
+  const pane = (prefillPrompt?: string) => <ClassroomCopilotPane room={room} focusedBlock={block}
+    prefillPrompt={prefillPrompt} onClearPrefill={vi.fn()} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()} />;
+  await using view = scoped(await mountComponent(pane()));
+  await view.rerender(pane(raw));
+  const quote = view.container.querySelector('.classroom-copilot-quote blockquote')!;
+  expect(quote.textContent).toContain('坏公式');
+  expect(quote.querySelector('.katex-error')).toBeTruthy();
+  expect(quote.querySelector('img, script')).toBeNull();
+  const input = view.container.querySelector('textarea')!;
+  await setInputValue(input, '保留我的字');
+  await act(async () => notifyAccessChange());
+  expect(view.container.querySelector('.classroom-copilot-quote')).toBeNull();
+  expect(input.value).toBe('保留我的字');
 });

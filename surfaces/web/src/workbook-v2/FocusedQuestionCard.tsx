@@ -5,6 +5,7 @@ import {
   artifactNodes, compileArtifact, type Answer, type ArtifactIntentV1, type InteractiveArtifact, type InteractiveNodeV2, type ViewNode,
 } from '../../../shared/presentation/index.ts';
 import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
+import { ObjectiveChoiceList, stripChoiceOptionsSuffix, type ObjectiveChoice } from '../workbook-choices.tsx';
 import { QuietFeynmanInvite } from '../feynman-ui';
 import { assessmentNote } from '../learning-labels.ts';
 import { normalizeMathDelimiters } from '../math-blocks.ts';
@@ -54,7 +55,7 @@ const HINT_RUNGS = [
   { key: 'solution', level: 'solution', button: '查看 L3 完整解答', heading: 'L3 完整解答' },
 ] as const;
 
-export type ObjectiveChoice = { readonly label: string; readonly text: string };
+export type { ObjectiveChoice };
 const CHOICE_LINE_RE = /^\s*(?:[（(]([A-H])[)）]|([A-H])\s*[.、．)）:：])\s*(.+)$/;
 const INLINE_CHOICE_RE = /(?:^|[^A-Za-z0-9_$])([A-F])[.、．)）]\s*/g;
 const isSeqChoices = (items: readonly ObjectiveChoice[]) =>
@@ -410,12 +411,25 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
     const media = question.blocks?.length || question.sharedMaterials?.length || reviewAttachments?.length ||
       (question.kind === 'bank' && question.interaction != null);
     const score = assessment?.score;
+    const appeal = props.reviewActions?.appeal;
+    const resolvedCorrect =
+      appeal?.status === 'resolved' && !appeal.stale && appeal.resolution.verdict === 'correct';
+    const isCorrected = props.correction?.recorded === true;
+    const pendingCorrection = Boolean(props.correction && !isCorrected && !resolvedCorrect);
+    const meta = verdictMeta(assessment);
+    const metaTone = meta?.tone === 'ok' ? 'sage' : meta?.tone === 'warn' ? 'danger' : 'info';
     return (
       <article className="wbv2-card" tabIndex={-1} data-wbv2-question-id={question.id}
         aria-label={`第 ${index + 1} 题，共 ${total} 题`}>
         <header className="wbv2-qhead">
           <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
-          {assessment && <Chip>{verdictMeta(assessment)?.label}{score && ` 得分 ${score.earned} / ${score.maximum}`}</Chip>}
+          {assessment && (meta || score) && (
+            <Chip tone={metaTone}>
+              {meta?.label}{score && `${meta ? ' ' : ''}得分 ${score.earned} / ${score.maximum}`}
+            </Chip>
+          )}
+          {isCorrected && <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>}
+          {pendingCorrection && <Chip tone="amber">待订正</Chip>}
         </header>
         <div className="wbv2-prompt" style={{ whiteSpace: 'pre-wrap' }}>
           <MathText text={normalizeMathDelimiters(foldTexEscapes(prompt))} mathOnly />
@@ -537,6 +551,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
   const conceptId = question.conceptIds?.[0] ?? feedback?.dualBacktrace?.target?.conceptIds?.[0];
   const reviewMistake = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
+  const isCorrected = props.correction?.recorded === true;
+  const pendingCorrection = Boolean(
+    submitted && props.correction && !isCorrected && currentResolution?.verdict !== 'correct',
+  );
   const verdict = verdictMeta(currentResolution) ?? (assessment?.critique ? { label: '已批注', tone: 'info' as const } : null) ??
     verdictMeta(assessment) ??
     (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
@@ -599,8 +617,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     </aside>
   ) : null;
 
-  const optionLines = question.choice?.options.map(o => `\n${o.label}. ${o.text}`).join('');
-  const stemText = optionLines && question.prompt.endsWith(optionLines) ? question.prompt.slice(0, -optionLines.length) : question.prompt;
+  const stemText = stripChoiceOptionsSuffix(question.prompt, question.choice);
   const scratchLen = scratch.trim().length;
   const { hintLadder, masterFirst30s } = props;
   const questionWorkNode = (
@@ -654,19 +671,14 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
         </div>
       )}
       {objectiveChoices.length >= 2 && (!submitted || question.choice) && (
-        <div className="wbv2-choices" role={multiple ? 'group' : 'radiogroup'} aria-label={multiple ? '多选题选项' : '单选题选项'}>
-          {objectiveChoices.map(choice => {
-            const selected = selectedLabels.includes(choice.label);
-            return (
-              <label key={choice.label} className="wbv2-choice" data-selected={selected || undefined}>
-                <input type={multiple ? 'checkbox' : 'radio'} name={`answer-${paperId}-${question.id}`}
-                  checked={selected} disabled={submitted || disabled} onChange={() => selectOption(choice.label)} />
-                <span className="wbv2-choice-key">{choice.label}</span>
-                <span className="wbv2-choice-text"><MathText text={foldTexEscapes(choice.text)} /></span>
-              </label>
-            );
-          })}
-        </div>
+        <ObjectiveChoiceList
+          options={objectiveChoices}
+          multiple={multiple}
+          name={`answer-${paperId}-${question.id}`}
+          selectedLabels={selectedLabels}
+          disabled={submitted || disabled}
+          onSelect={selectOption}
+        />
       )}
       {!submitted ? (
         <>
@@ -829,10 +841,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             <AssessTrigger key={props.assessmentDestination.scope}
               destination={props.assessmentDestination} onAssess={props.onAssess} />
           )}
-          {props.correction && props.onCorrect && (
+          {props.correction && props.onCorrect && (isCorrected || pendingCorrection) && (
             <div className="wbv2-correction-row">
               <MarkCorrectedButton key={attemptId + '/' + question.id}
-                busy={props.correctionBusy === true} recorded={props.correction.recorded === true}
+                busy={props.correctionBusy === true} recorded={isCorrected}
                 onMark={props.onCorrect} />
             </div>
           )}
@@ -861,6 +873,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           {submitted && verdict && (
             <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>{verdict.label}</Chip>
           )}
+          {submitted && isCorrected && (
+            <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>
+          )}
+          {pendingCorrection && <Chip tone="amber">待订正</Chip>}
           {submitted && reviewStatus === 'correct' && conceptId && attemptId && (
             <AnswerCorrection guessed conceptId={conceptId} targetSubmissionId={submissionTarget(attemptId, question.id)}
               onChange={props.onCorrection} />

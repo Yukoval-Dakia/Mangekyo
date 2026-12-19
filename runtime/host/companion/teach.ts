@@ -233,7 +233,7 @@ function teachingSurface(classroom: Submission['classroom']) {
 
 function scheduleFirstReplyTitle(db: Db, submission: Submission, feedback: TeachFeedback) {
   const { parentId, classroom, turnOnly, sessionId, answer } = submission;
-  if (parentId || classroom || turnOnly || !answer) return;
+  if (parentId || classroom || turnOnly || submission.attachment?.inquiry || !answer) return;
   const reply = asStr(feedback.reply) ?? asStr(feedback.guidance);
   scheduleSessionTitle(db, { sessionId, question: answer, ...(reply && { reply }) });
 }
@@ -429,6 +429,7 @@ export async function teach(
     );
     const { original, origin, learningV1, task, settings, checkWorkspaceRoute, authorizeWorkspace, grants, mcpServers } = prepared;
     attachmentOrigin = prepared.attachmentOrigin;
+    if (origin.attachment?.inquiry && !original.teaching) stale();
     checkTurnAccount = prepared.checkTurnAccount;
     if (submission.workspaceRevision) authorizeWorkspaceRecipient = authorizeWorkspace;
     if (submission.workspaceRevision) maySend.recipientId = makeRecipientId(modelRecipientId(settings, submission.workspaceRevision));
@@ -793,7 +794,7 @@ export async function teach(
                 if (methodRef && !method) return;
                 const packet = await memoryGateway(`context-v1:${step}`, {
                   intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }), ...(section && { section }),
-                  ...(intent === 'history' && { toolRead: true }),
+                  ...(['history', 'execution', 'reflection', 'planning'].includes(intent) && { toolRead: true }),
                   ...(intent === 'tutoring' && {
                     ...(assembled && { methodCatalog: true }), ...(method && { method }),
                     toolRead: true, scene: memoryScene, retrievalQuery: query ?? submission.answer ?? '',

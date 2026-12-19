@@ -1,6 +1,7 @@
 import { factId, type FactId, type FactRevisionBasis, type Revision, type Tick } from '@mangekyo/kernel';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import goal from '@mangekyo/module-plan/facts/goal';
+import rule from '@mangekyo/module-plan/facts/rule';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { helpExposureType } from './help-exposure-values.ts';
 import { materialType } from './library-values.ts';
@@ -30,7 +31,7 @@ export type WorkspaceFactInput = {
 export const workspaceAttemptTypes = ['activity.studyRecord', workbookAttemptType];
 export const workspaceShareableTypes = [
   ...workspaceAttemptTypes, workbookPaperType, workbookCorrectionType, materialType, organizerNoteType, goal.type,
-  organizerTask.type, workspaceEntryType, ownWordsClaimType, helpExposureType,
+  organizerTask.type, rule.type, workspaceEntryType, ownWordsClaimType, helpExposureType,
 ];
 export const workspaceInput = (witness: WorkspaceWitness): WorkspaceFactInput => ({
   kind: 'fact', id: factId(witness.id), rev: witness.rev as Revision, accessEpoch: witness.epoch as Tick,
