@@ -142,6 +142,10 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   await fill();
   await clickElement(button('下一题 ›')!);
   await fill();
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback));
+  await clickElement(button('‹ 上一题')!);
+  await clickElement(button('下一题 ›')!);
   await clickElement(button('交卷')!);
   expect(submit).not.toHaveBeenCalled();
   expect(view.container.textContent?.includes('可能产生费用')).toBe(mode === 'paid');
@@ -150,6 +154,8 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   expect(displays.get('one')?.aborted).toBe(false);
   expect(submit).not.toHaveBeenCalled();
   await act(async () => firstDisplay.resolve({ recorded: true }));
+  expect(submit).not.toHaveBeenCalled();
+  await act(async () => { while (frames.length) frames.shift()!(16); });
   expect(submit).toHaveBeenCalledOnce();
   expect(submit.mock.calls[0]?.[1].assessmentConsent).toEqual(['one', 'two']);
   expect(submit.mock.calls[0]?.[1].assessmentDestination).toEqual(mode === 'paid' ? {

@@ -190,6 +190,9 @@ export function useWorkbookPresentation(
   useEffect(() => {
     if (!permit) return;
     const controller = new AbortController();
+    const scheduled = Promise.withResolvers<void>();
+    pending.current.add(scheduled.promise);
+    void scheduled.promise.then(() => pending.current.delete(scheduled.promise));
     let sent = false;
     const confirm = () => {
       if (sent || controller.signal.aborted || document.visibilityState !== 'visible') return;
@@ -210,13 +213,13 @@ export function useWorkbookPresentation(
           setReceipts(new Map([[key, {key, error: error.message, denied: true}]]));
         } else setConfirmationError({key, error: '未收到展示回执。'});
       });
-      pending.current.add(receipt);
-      void receipt.finally(() => pending.current.delete(receipt));
+      scheduled.resolve(receipt);
     };
     if (answering) confirmInput.current = confirm;
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(confirm); });
     return () => {
       cancelAnimationFrame(frame);
+      if (!sent) scheduled.resolve();
       controller.abort();
       confirmInput.current = undefined;
     };
