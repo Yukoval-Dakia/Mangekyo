@@ -7,7 +7,7 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { stableId, storageRead, studioHost } from '../../core/identity.ts';
+import { stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { backfillTeachingGraph, startTeachingBackfill } from '../teaching-cascade.ts';
 import { openIqdb } from '../iqdb.ts';
 
@@ -230,6 +230,85 @@ studioPgTest('MAN-672 · 无边题及多依据题回填刷新旧材料见证，�
     });
   }
 });
+
+async function linkQuestion(send: Awaited<ReturnType<typeof setup>>['send']) {
+  const from = { id: id('root'), rev: 1, accessEpoch: '0' };
+  const to = { ...from, id: id('concept') };
+  await send('content.createKnowledgeEdge', 'link', {
+    id: id('link'), edge: {
+      kind: 'targets_concept', scope: 'test', sourceUses: [from, to],
+      from: { kind: 'question', sourceUse: from }, to: { kind: 'concept', sourceUse: to },
+    },
+  });
+}
+
+studioPgTest('MAN-672 · 教材页、资产和工作区依据纯扩权后同步题版、概念和边', async db => {
+  const { host, send, workspace, iqdb, grant, read } = await setup(db);
+  const page = source('page', 'content.textbookPage');
+  const entry = source('entry', 'activity.workspaceEntry');
+  const asset = source('origin', 'content.asset');
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, page.id, page.type, { title: 'P', blocks: [], basis: [] }, ['storage']);
+    await seedStudioFact(tx, tick, entry.id, entry.type, {
+      kind: 'page', title: 'E', body: 'E', tags: [], links: [], basis: [],
+    }, ['storage']);
+  }));
+  await send('content.saveQuestion', 'origin', { id: asset.id, asset: simpleQuestionAsset('Q'), purpose: 'storage' });
+  await workspace.setTeaching(page.id, { ...share, purpose: 'background-research' });
+  const basis = [page, { ...page, rev: 2, epoch: '1' }, asset, entry];
+  const question = simpleQuestionAsset('root');
+  const target = { fact: { learner: studioLearner, id: page.id, rev: 1 }, type: page.type };
+  const body = { kind: 'reference', role: 'citation', target: { ...target, anchor: { kind: 'whole' } } };
+  await send('content.saveQuestion', 'root', {
+    id: id('root'), purpose: 'storage',
+    asset: { ...question, basis, blocks: [...question.blocks, { id: 'cite', parentId: null, body }] },
+  });
+  await linkQuestion(send);
+  await workspace.setTeaching(page.id, { ...share, expectedRev: 2 });
+  for (const witness of [asset, entry]) await workspace.setTeaching(witness.id, share);
+  const receipt = await iqdb().setTeaching(id('root'), grant);
+  expect(await read('root')).toMatchObject({
+    ref: { rev: 3 }, value: {
+      basis: [{ ...page, rev: 3, epoch: '2' }, ...[asset, entry].map(w => ({ ...w, rev: 2, epoch: '1' }))],
+      blocks: [expect.anything(), { body: { target: { fact: { id: page.id, rev: 3 } } } }],
+    },
+  });
+  expect(receipt).toMatchObject({ rev: 3, changed: true });
+  expect((await read('concept')).purpose).toContain('teaching');
+  expect(await read('link')).toMatchObject({
+    purpose: ['storage', 'teaching'], value: { from: { sourceUse: { id: id('root'), rev: 3, accessEpoch: '1' } } },
+  });
+});
+
+for (const mode of ['storage', 'held', 'teaching']) {
+  studioPgTest('MAN-679 · 工作区题目级联递归检查教材页的材料授权 · ' + mode, async db => {
+    const { host, send, workspace, read } = await setup(db);
+    const material = source('text');
+    const page = source('page', 'content.textbookPage');
+    const teaching = ['storage', 'teaching'];
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, material.id, material.type, { title: 'M', text: 'M' },
+        mode === 'storage' ? ['storage'] : teaching);
+      if (mode === 'held') await seedStudioFact(tx, tick, id('hold-text'), 'companion.memoryHold', {
+        target: material.id, held: true,
+      }, ['storage']);
+      await seedStudioFact(tx, tick, page.id, page.type, { title: 'P', blocks: [], basis: [material] }, teaching);
+      await seedStudioFact(tx, tick, id('root'), 'activity.workspaceEntry', {
+        kind: 'question', title: 'Q', body: 'Q', answer: 'A', tags: [], links: [],
+        basis: [{ id: page.id, rev: 1, epoch: '0' }],
+      }, ['storage']);
+    }));
+    await linkQuestion(send);
+    await workspace.setTeaching(id('root'), share);
+    expect((await read('root')).purpose).toEqual(teaching);
+    const expected = mode === 'teaching' ? teaching : ['storage'];
+    expect((await read('concept')).purpose).toEqual(expected);
+    expect((await read('link')).purpose).toEqual(expected);
+    expect(await backfillTeachingGraph(db, createStudioCommandHooks())).toEqual({ failed: 0 });
+    expect((await read('concept')).purpose).toEqual(expected);
+    expect((await read('link')).purpose).toEqual(expected);
+  });
+}
 
 studioPgTest('MAN-672 · 口诀补授之前重绑拍卷概念的纯扩权材料', async db => {
   const material = source('m');

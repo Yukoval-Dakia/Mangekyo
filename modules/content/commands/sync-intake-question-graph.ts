@@ -115,17 +115,30 @@ async function readIntakeGraph(
   return { edges, concepts };
 }
 
+async function checkGraphSources(read: AssetReadContext['read'], fact: FactSnapshot) {
+  if (fact.type === assetType) {
+    const asset = parseAsset(fact.value);
+    await checkQuestionTeachingSources(read, asset);
+    return asset;
+  }
+  if (fact.type === workspaceEntryType) {
+    // Start at the entry so the shared checker follows its untyped revision witnesses.
+    const { ref: { id, rev }, accessEpoch: epoch, type } = fact;
+    await checkQuestionTeachingSources(read, { basis: [{ id, rev, epoch, type }] });
+  }
+  return undefined;
+}
+
 async function writeIntakeQuestionGraph(
   ctx: AssetReadContext, question: FactSnapshot, edgeIds: readonly FactId[], step: IntakeGraphStep,
 ): Promise<readonly FactWrite[]> {
   const { read } = ctx;
   if (!teaching(question) || knowledgeEndpointKind(question) !== 'question') return [];
-  const asset = question.type === assetType ? parseAsset(question.value) : undefined;
+  const asset = await checkGraphSources(read, question);
   const shared = asset && await intakeSharedParentSources(read, question);
   const basis = asset?.basis?.find(w => w.type === materialType);
   const material = shared?.material ?? (basis && await openIntakeMaterial(read, basis));
   if ((shared && !teaching(shared.parent)) || (material && !teaching(material))) return [];
-  if (asset) await checkQuestionTeachingSources(read, asset);
   const questionIds = new Set([question.ref.id]);
   if (shared) questionIds.add(shared.parent.ref.id);
   const { edges, concepts } = await readIntakeGraph(ctx, questionIds, edgeIds, Boolean(shared));
@@ -181,7 +194,7 @@ async function writeIntakeQuestionGraph(
     }
     if (step === 'teach_edges' && !changed && await available(async () => {
       for (const source of await verifyKnowledgeEdge(teachingCtx, edge)) {
-        if (source.type === assetType) await checkQuestionTeachingSources(teachingCtx.read, parseAsset(source.value));
+        await checkGraphSources(teachingCtx.read, source);
       }
       return true;
     })) writes.push(allowTeaching(fact));

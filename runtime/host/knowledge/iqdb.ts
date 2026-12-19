@@ -682,10 +682,12 @@ export function openIqdb(
             if (allowed && materialIds.size) questionRev = await refresh(questionId, questionRev);
             const receipt = await execute('content.setQuestionTeaching', questionId, questionRev, allowed);
             const rev = receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev;
-            if (allowed) await syncTeachingGraph(db, tx, hooks!, questionId, requestId, shared?.parent.ref.id);
+            const refreshed = allowed
+              ? await syncTeachingGraph(db, tx, hooks!, questionId, requestId, shared?.parent.ref.id)
+              : undefined;
             return {
-              id: questionId, rev, teachingAuthorized: allowed,
-              changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
+              id: questionId, rev: refreshed ?? rev, teachingAuthorized: allowed,
+              changed: refreshed !== undefined || receipt.wrote.length > 0 || questionRev !== expectedRev,
               sourceMaterialAuthorized: authorizeSources || sources.every(source => source.teaching),
             };
         });
