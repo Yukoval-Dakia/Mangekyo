@@ -1,4 +1,6 @@
-import { factId, isFactUnavailable, type FactId, type FactSnapshot } from '@mangekyo/kernel';
+import {
+  factId, isFactMemoryHeld, isFactUnavailable, stableId, type CommandId, type FactId, type FactSnapshot,
+} from '@mangekyo/kernel';
 import {
   AssetBasisError, assetType, checkSharedMaterialProvenance, isPurposeWidenedContinuation,
   parseAsset, questionAsset, sameJsonValue, type AssetBasis, type AssetReadContext,
@@ -8,9 +10,12 @@ import {
 } from '../facts/question/intake-sources.ts';
 import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
-import { contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName } from './knowledge-entity.ts';
+import { extractDisciplines } from './knowledge-graph-overview.ts';
 import {
-  choice, compact, dedupeBy, fields, findFact, isPlainObject, opt, record as object, revision, storable,
+  conceptNameKey, contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
+} from './knowledge-entity.ts';
+import {
+  choice, compact, dedupeBy, fields, findFact, hasPurpose, isPlainObject, opt, record as object, revision, storable,
 } from './parse.ts';
 import { intakeDiagramSourceType, intakeStructure, validDiagram } from './question-public-capture.ts';
 import { materialType } from './text-material.ts';
@@ -25,10 +30,56 @@ const answerStatuses = ['present', 'absent', 'unclear'] as const;
 const redInkVerdicts = ['correct', 'wrong', 'partial', 'unclear', 'none'] as const;
 type IntakeRead = AssetReadContext['read'];
 
+const intakeId = (materialId: string) => factId(stableId('intake-document', materialId));
+
+function intakeSubject(document: Record<string, unknown> | undefined) {
+  const extraction = document?.extraction;
+  const drafts = isPlainObject(extraction) ? extraction.drafts : undefined;
+  const subject = isPlainObject(drafts) && typeof drafts.subject === 'string' ? drafts.subject.trim() : undefined;
+  return subject || undefined;
+}
+
+export async function readIntakeDocument(read: IntakeRead, materialId: FactId) {
+  const intake = await findFact(read, intakeId(materialId));
+  const document = intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
+    intake.value.materialId === materialId ? intake.value : undefined;
+  return { intake, document, discipline: intakeSubject(document) };
+}
+
+// 早期拍卷只记录材料，交入回执直接记录原件。显式学科不能绕过任一原件的授权。
+export function conceptIntakeIds(value: unknown) {
+  const ids = new Set<FactId>();
+  if (isPlainObject(value) && value.kind === 'concept' && Array.isArray(value.basis)) {
+    for (const source of value.basis) {
+      if (source.type === materialType) ids.add(intakeId(source.id));
+      if (source.type === intakeDiagramSourceType) ids.add(source.id);
+    }
+  }
+  return ids;
+}
+
+// null 表示见证不可用或学科冲突，只有完整核验后仍无学科时才返回 undefined。
+export function conceptDiscipline(
+  value: unknown, purpose: readonly string[], ids: ReadonlySet<FactId>,
+  documents: ReadonlyMap<FactId, { data: unknown; purpose: readonly string[] }>,
+) {
+  const subjects = extractDisciplines(value);
+  for (const id of ids) {
+    const doc = documents.get(id);
+    if (!doc || !purpose.every(p => hasPurpose(doc.purpose, p)) || !isPlainObject(doc.data) ||
+        typeof doc.data.materialId !== 'string' || intakeId(doc.data.materialId) !== id ||
+        !isPlainObject(doc.data.extraction)) return null;
+    const subject = intakeSubject(doc.data);
+    if (subject) subjects.push(subject);
+  }
+  return new Set(subjects.map(normalizeKnowledgeName)).size > 1 ? null : subjects[0];
+}
+
 export const intakeQuestionId = (materialId: FactId, draftId: string, partId?: string): Promise<FactId> =>
   contentStableId('content.intakeQuestion', materialId, draftId, ...(partId === undefined ? [] : [partId]));
-export const intakeConceptId = (name: string): Promise<FactId> =>
-  contentStableId('content.intakeConcept', 'concept', normalizeKnowledgeName(knowledgeName(name)));
+export const intakeConceptId = (name: string, confirmation?: CommandId): Promise<FactId> =>
+  contentStableId('content.intakeConcept', 'concept', normalizeKnowledgeName(knowledgeName(name)),
+    ...(confirmation ? [confirmation] : []));
 export const intakeQuestionConceptEdgeId = (questionId: FactId, conceptId: FactId): Promise<FactId> =>
   contentStableId(knowledgeEdgeType, 'targets_concept', questionId, conceptId);
 export const intakePartEdgeId = (child: FactId, parent: FactId) => contentStableId(knowledgeEdgeType, 'part_of', child, parent);
@@ -36,17 +87,38 @@ export const intakeSharedId = (materialId: FactId, rev: number, shared: string) 
   contentStableId('content.intakeSharedMaterial', materialId, String(rev), shared);
 
 // 历史卷不重新认领后来增加的边。使用证据时逐项复核冻结见证与当前读取用途。
-export async function currentIntakeBasis(read: IntakeRead, basis: readonly AssetBasis[]) {
+export async function currentIntakeBasis(
+  reader: IntakeRead, basis: readonly AssetBasis[], held?: ReadonlySet<string>,
+) {
+  const checked = new Set<FactId>();
+  const read: IntakeRead = {
+    async fact(id, options) {
+      if (!checked.has(id) && (held?.has(id) ?? await isFactMemoryHeld(reader, id))) throw new AssetBasisError();
+      checked.add(id);
+      return reader.fact(id, options);
+    },
+  };
   try {
-    for (const w of basis) {
+    const witnesses = [...basis];
+    for (const [index, w] of basis.entries()) {
       const current = await read.fact(w.id, { mode: 'following' });
       if (current.type !== w.type) return false;
       if (current.ref.rev === w.rev && current.accessEpoch === w.epoch) continue;
-      if (current.type !== assetType || parseAsset(current.value).kind !== 'question') return false;
+      if (current.type !== assetType) return false;
+      const asset = parseAsset(current.value);
       const pinned = await read.fact(w.id, { mode: 'pinned', rev: w.rev });
-      if (!await isPurposeWidenedContinuation(read, pinned, w.epoch)) return false;
+      if (asset.kind === 'question') {
+        if (!await isPurposeWidenedContinuation(read, pinned, w.epoch)) return false;
+        continue;
+      }
+      // 仅延续同一授权代次、相邻且只增加合并指针的概念，并重新打开整条重定向链。
+      if (asset.kind !== 'concept' || !asset.merged_into || current.ref.rev !== w.rev + 1 ||
+          current.accessEpoch !== w.epoch || !sameJsonValue(parseAsset(pinned.value), { ...asset, merged_into: null }))
+        return false;
+      await openKnowledgeEntity(read, w.id);
+      witnesses[index] = { ...w, rev: current.ref.rev };
     }
-    await checkSharedMaterialProvenance(read, basis);
+    await checkSharedMaterialProvenance(read, witnesses);
     return true;
   } catch (error) {
     if (isFactUnavailable(error) || error instanceof AssetBasisError) return false;
@@ -310,11 +382,20 @@ export function intakeQuestionFullPrompt(item: ConfirmIntakeQuestionsItem): stri
   return prompt;
 }
 
-export async function resolveIntakeConceptEntity(read: IntakeRead, name: string) {
-  const named = await openKnowledgeName(read, 'concept', name);
+export type IntakeConceptMatch = FactId | { confirmationId: CommandId; claimName: boolean };
+export type ReceiptConceptClaim = { claimName: boolean; discipline?: string };
+
+export async function resolveIntakeConceptEntity(
+  read: IntakeRead & { conceptMatches?: ReadonlyMap<string, IntakeConceptMatch> }, name: string,
+) {
+  const match = read.conceptMatches?.get(conceptNameKey(name));
+  if (match && typeof match !== 'string') {
+    return { id: await intakeConceptId(name, match.confirmationId), opened: undefined, ...match };
+  }
+  const named = match ? await openKnowledgeEntity(read, match) : await openKnowledgeName(read, 'concept', name);
   const id = named?.snapshot.ref.id ?? await intakeConceptId(name);
   const opened = named ?? (await findFact(read, id) ? await openKnowledgeEntity(read, id) : undefined);
-  return { id: opened?.snapshot.ref.id ?? id, opened };
+  return { id: opened?.snapshot.ref.id ?? id, opened, claimName: true, confirmationId: undefined };
 }
 
 export async function summarizeIntakeQuestionConfirmation(

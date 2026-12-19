@@ -1,7 +1,8 @@
 import type { FactId, FactSnapshot, Revision } from '@mangekyo/kernel';
 import { checkedEdit, readCopy, rebuildTextbookDraft, sameTextbookBlockPosition } from '../facts/textbook/revision.ts';
+import { stickyTextbookBlocks } from './textbook-elastic.ts';
 import { pushMapValue } from './content-guard.ts';
-import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text } from './parse.ts';
+import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text, uniqueList } from './parse.ts';
 import { parseReflectionDecision, textbookUpdateSource, type ReflectionDecision, type TextbookUpdateSource } from './asset-contract.ts';
 import {
   checkTextbookBasis, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
@@ -32,6 +33,22 @@ export function textbookPositionAnchors(edit: TextbookEdit): readonly string[] {
   if (edit.kind === 'insert_after') return [edit.afterId];
   if (edit.kind === 'insert' || edit.kind === 'move') return [edit.parentId, edit.beforeId].filter(id => id !== null);
   return [];
+}
+
+export function stickyEditCheck(page: TextbookPage) {
+  const sticky = stickyTextbookBlocks(page);
+  const parents = new Map(page.blocks.map(block => [block.id, block.parentId]));
+  const protectedMoves = new Set<string>();
+  for (const id of sticky) {
+    let parent = parents.get(id);
+    while (parent && !protectedMoves.has(parent)) {
+      protectedMoves.add(parent);
+      parent = parents.get(parent);
+    }
+  }
+  return (edit: TextbookEdit) => sticky.has(edit.blockId)
+    || textbookPositionAnchors(edit).some(id => sticky.has(id))
+    || (edit.kind === 'move' && protectedMoves.has(edit.blockId));
 }
 
 export const changesTextbookPosition = (edit: TextbookEdit) =>
@@ -105,7 +122,7 @@ export function parseTextbookRevision(input: unknown): TextbookRevision {
   const edits = list(value.edits).map(parseEdit);
   if (edits.length > 1 && edits.some(edit => edit.kind === 'learner_reflection_pin')) throw new Error('教材边注须单独确认。');
   if (!edits.length) throw new Error('教材修订必须包含编辑。');
-  if (new Set(edits.map(edit => edit.blockId)).size !== edits.length) throw new Error('同一教材修订内每个块只能编辑一次。');
+  uniqueList(edits, edit => edit.blockId, '同一教材修订的块标识');
   return {
     id: pageId(value.id),
     expectedRev: revision(value.expectedRev),
@@ -114,6 +131,8 @@ export function parseTextbookRevision(input: unknown): TextbookRevision {
     ...compact({ basis: opt(value.basis, parseTextbookBasis), updateSource: opt(value.updateSource, textbookUpdateSource) }),
   };
 }
+
+const positionedEdit = (edit: TextbookEdit) => edit.kind === 'move' || edit.kind === 'insert';
 
 export function parseSavePage(input: Record<string, unknown>) {
   if (input.ref === undefined) {
@@ -157,7 +176,9 @@ export function parseSavePage(input: Record<string, unknown>) {
         throw new Error('教材 patch 操作无效。');
     }
   });
-  return { kind: 'patch' as const, ref: text(input.ref, '页引用'), expectedRev: opt(input.expected_rev, revision), edits };
+  uniqueList(edits, edit => edit.blockId, '同一教材修订的块标识');
+  const positioned = edits.some(positionedEdit);
+  return { kind: 'patch' as const, ref: text(input.ref, '页引用'), expectedRev: opt(input.expected_rev, revision), edits, positioned };
 }
 
 type BlockPosition = ReturnType<typeof locateTextbookBlock<TextbookBlockBody>>;
@@ -183,7 +204,9 @@ async function reviewRevision(ctx: TextbookReadContext, revInput: TextbookRevisi
   if (mode === 'proposal') await checkTextbookBasis(ctx.read, [...(basePage.basis ?? []), ...(revInput.basis ?? [])]);
   const basis = revInput.basis && mergeTextbookBasis(basePage.basis, revInput.basis);
   const results = new Map<string, EditReview>();
-  for (const group of mode === 'ordered' ? [revInput.edits] : groupTextbookEdits(revInput.edits)) {
+  // A move may free a container for a later deletion without naming that container as a destination.
+  const ordered = mode === 'ordered' || (mode === 'proposal' && revInput.edits.some(positionedEdit));
+  for (const group of ordered ? [revInput.edits] : groupTextbookEdits(revInput.edits)) {
     let page = basePage;
     for (const edit of group) {
       const before = locateTextbookBlock(page.blocks, edit.blockId);

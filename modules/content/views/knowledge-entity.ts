@@ -12,6 +12,10 @@ export const parseKliProfile = (value: unknown): KliProfile => choice(value, kli
 export const knowledgeEntityKind = (value: unknown): KnowledgeEntityKind => choice(value, knowledgeEntityKinds, '规范实体类别');
 export const normalizeKnowledgeName = (name: string) => name.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
 
+// 与持久化名称索引分离，保留算符、小数点和其他可能改变含义的标点。
+export const conceptNameKey = (name: string) =>
+  normalizeKnowledgeName(name).replace(/[\s•,、:;「」【】]+/gu, '') || normalizeKnowledgeName(name);
+
 export function knowledgeName(value: unknown) {
   const name = text(value, '实体名称').trim();
   if (!normalizeKnowledgeName(name) || name.length > 240) throw new Error('实体名称无效。');
@@ -92,7 +96,9 @@ export async function openKnowledgeEntity(read: AssetReadContext['read'], id: Fa
   }
 }
 
-export async function openKnowledgeName(read: AssetReadContext['read'], kind: KnowledgeEntityKind, name: string) {
+export async function openKnowledgeName(
+  read: AssetReadContext['read'], kind: KnowledgeEntityKind, name: string,
+) {
   const fact = await findFact(read, await knowledgeNameId(kind, name));
   if (!fact) return undefined;
   if (fact.type !== knowledgeNameType) throw new Error('规范名称索引类型不符。');

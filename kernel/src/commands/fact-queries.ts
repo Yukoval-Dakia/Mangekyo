@@ -594,8 +594,9 @@ type PendingProposalCursor = { id: string; created_tick: Tick };
 export const listPendingProposals = (
   tx: ReadTransaction, limit = 128, types?: readonly string[], after?: PendingProposalCursor,
 ) => tx.query<{
-  id: string; type: string; input: unknown; created_tick: Tick;
-}>(`SELECT p.command_id AS id, c.type, p.input, p.created_tick::text FROM proposals p
+  id: string; type: string; input: unknown; created_tick: Tick; purpose: string;
+}>(`SELECT p.command_id AS id, c.type, p.input, p.created_tick::text,
+    COALESCE(c.input->>'purpose', 'storage') AS purpose FROM proposals p
   JOIN commands c ON (c.learner_id,c.id)=(p.learner_id,p.command_id)
   WHERE p.learner_id=$1 AND p.state='pending' AND ($3::text[] IS NULL OR c.type=ANY($3))
     AND ($4::bigint IS NULL OR p.created_tick < $4 OR (p.created_tick=$4 AND p.command_id > $5))

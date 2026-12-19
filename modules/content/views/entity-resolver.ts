@@ -1,12 +1,13 @@
 import { cosineSimilarity as vectorCosine, factId, type FactId } from '@mangekyo/kernel';
 import { compareText, entityRedirectTarget, indexLatestById, purposeAllowed, pushMapValue } from './content-guard.ts';
-import { normalizeKnowledgeName, type KnowledgeEntityKind } from './knowledge-entity.ts';
+import { conceptNameKey, normalizeKnowledgeName, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { assetType } from './asset-contract.ts';
 import { workspaceEntryType } from './knowledge-edge.ts';
 import { compact, isPlainObject } from './parse.ts';
 
 export type EntityEmbedding = { readonly model: string; readonly vector: readonly number[] };
 export type ResolvableEntityInput = {
+  readonly discipline?: string;
   readonly id: FactId;
   readonly kind: KnowledgeEntityKind;
   readonly canonicalName: string;
@@ -78,6 +79,7 @@ export type EntityResolutionThresholds = {
   readonly embeddingWeight?: number;
 };
 export type ResolveKnowledgeEntityQuery = {
+  readonly discipline?: string;
   readonly kind: KnowledgeEntityKind;
   readonly name: string;
   readonly aliases?: readonly string[];
@@ -169,8 +171,8 @@ function normalizedNgramDice(leftNorm: string, rightNorm: string) {
   if (!leftNorm || !rightNorm) return 0;
   if (leftNorm === rightNorm) return 1;
   const [leftChars, rightChars] = [
-    Array.from(leftNorm.replace(/[^\p{L}\p{N}]+/gu, '')),
-    Array.from(rightNorm.replace(/[^\p{L}\p{N}]+/gu, '')),
+    Array.from(leftNorm.replace(/[^\p{L}\p{N}·]+/gu, '')),
+    Array.from(rightNorm.replace(/[^\p{L}\p{N}·]+/gu, '')),
   ];
   if (!leftChars.length || !rightChars.length) return 0;
   const unigramOnly = leftChars.length === 1 || rightChars.length === 1;
@@ -214,10 +216,13 @@ export function followEntityRedirect(id: FactId, entityById: ReadonlyMap<FactId,
   }
 }
 
+export const sameDiscipline = (a: { discipline?: string | undefined }, b: { discipline?: string | undefined }) =>
+  normalizeKnowledgeName(a.discipline ?? '') === normalizeKnowledgeName(b.discipline ?? '');
+
 function nameEntries(canonical: string, aliases?: readonly string[]) {
   const entries: EntityNameEntry[] = [];
   const add = (name: string, matchedBy: EntityNameEntry['matchedBy']) => {
-    const normalized = normalizeKnowledgeName(name);
+    const normalized = conceptNameKey(name);
     if (normalized) entries.push({ name, normalized, matchedBy });
   };
   // Both exact and n-gram ties retain the first match, so the canonical name must precede aliases.
@@ -324,12 +329,16 @@ export function resolveKnowledgeEntity(
   const entityById = indexLatestById(entities);
   let excludedCount = 0;
   const eligibleEntries: EligibleEntry[] = [];
-  const allowed = (entity: ResolvableEntityInput) => isEligible(entity, requiredPurpose, query.revokedIds);
+  const allowed = (entity: ResolvableEntityInput) => isEligible(entity, requiredPurpose, query.revokedIds) &&
+    (!query.discipline || sameDiscipline(query, entity));
   for (const entry of entityById.values()) {
     if (entry.kind !== query.kind) continue;
     const { finalEntity: target, redirectChain } = followEntityRedirect(entry.id, entityById);
     if (!target) continue;
-    if (!redirectChain.every(id => allowed(entityById.get(id)!)) || !allowed(target)) {
+    if (!allowed(target) || !redirectChain.every(id => {
+      const hop = entityById.get(id)!;
+      return allowed(hop) && sameDiscipline(hop, target);
+    })) {
       excludedCount += 1;
       continue;
     }
@@ -360,7 +369,7 @@ export function resolveKnowledgeEntity(
       `发现 ${ranked.length} 个不同规范实体精确撞名，需交由上下文裁决`,
     ]);
   }
-  if (top1 && top1.score >= semanticLink) {
+  if (top1 && top1.embeddingScore !== null && top1.score >= semanticLink) {
     const clear =
       !top2 ||
       top2.score < disambiguation ||
@@ -545,6 +554,7 @@ export function findDuplicateEntityCandidates(
       const normalized = new Set(leftEntries.map(entry => entry.normalized));
       for (let j = i + 1; j < bucket.length; j++) {
         const right = bucket[j]!;
+        if (!sameDiscipline(left, right)) continue;
         const match = exactMatch(normalized, names[j]!) ?? bestLexicalMatch(leftEntries, names[j]!, right.canonicalName);
         const scores = scoreMatch(match, cosineSimilarity(left.embedding, right.embedding), weights);
         if (scores.score < minScore) continue;
