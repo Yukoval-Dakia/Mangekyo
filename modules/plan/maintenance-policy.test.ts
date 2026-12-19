@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { collectGraphConceptSources, indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import {
+  collectGraphConceptSources, conceptQuestionInventory, indexRecordFlowSnapshot, projectRecordFlow,
+} from '@mangekyo/module-learner/views/record-flow';
 import { projectGraphAndBankCandidates } from './views/graph-candidates.ts';
+import { projectTodayCandidates } from './views/today.ts';
+import { resolveTodayHostView } from './views/today-extras.ts';
+import { projectStrategicAlignment } from './views/strategic-alignment.ts';
 import { projectMetacognitivePatterns } from './views/metacognitive-patterns.ts';
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
 import {
@@ -153,7 +158,9 @@ it('MAN-675 题版引用与考查边只计一次，作答时间进入今日排�
       paper: { questions: [{ id: 'item', sourceQuestionRef: { id: 'q', rev: 1 }, conceptIds: ['old'] }] },
     }),
   ], []);
-  const flow = extractMaintenanceInputFromFlow(snap, { currentDate: '2026-11-24', nowMs: NOW });
+  const flow = extractMaintenanceInputFromFlow(snap, {
+    currentDate: '2026-11-24', nowMs: NOW, questionInventory: conceptQuestionInventory(snap, new Set(['q'])),
+  });
   expect(flow.concepts[0]).toMatchObject({ linkedQuestionCount: 1, consumedQuestionCount: 1 });
   const source = collectGraphConceptSources(snap)[0]!;
   const hot = Array.from({ length: 8 }, (_, i) => ({
@@ -171,6 +178,46 @@ it('MAN-675 题版引用与考查边只计一次，作答时间进入今日排�
   expect(new Set([a.at(-1), b.at(-1)])).toEqual(new Set(['物理', '历史']));
   const month = Array.from({ length: 28 }, (_, i) => pick(new Date(NOW + i * 86_400_000).toISOString().slice(0, 10)));
   expect(new Set(month.flat()).size).toBe(sources.length);
+});
+
+it('MAN-675 重做同一题 20 次不会挤掉更早的消费记录，旧版和待批题不算消费', () => {
+  const ids = ['a', 'b', 'c', 'd'];
+  const snap = indexRecordFlowSnapshot([
+    flowFact('k', 'content.asset', '1', { kind: 'concept', title: '速度' }),
+    ...ids.map(id => flowFact(id, 'content.asset', '2', { kind: 'question', title: id, basis: [{ id: 'k' }] })),
+    ...['a', 'c', 'd', ...Array<string>(20).fill('b')].map((id, i) =>
+      flowFact('attempt' + i, 'activity.workbookAttempt', String(3 + i), {
+        submittedAt: new Date(NOW - 100000 + i).toISOString(),
+        feedback: [{ questionId: 'q', result: id === 'd' ? 'pending' : 'incorrect' }],
+        paper: { questions: [{ id: 'q', sourceQuestionRef: { id, rev: id === 'c' ? 2 : 1 }, conceptIds: ['k'] }] },
+      })),
+  ], []);
+  expect(projectRecordFlow('k', snap)?.attempts).toHaveLength(20);
+  expect(conceptQuestionInventory(snap, new Set(ids)).get('k')).toEqual({
+    linkedQuestionCount: 4, consumedQuestionCount: 2,
+  });
+});
+
+it('MAN-675 图谱 4+2 轮换的未知摸底题在收敛和护航阶段都让路', () => {
+  const now = new Date(NOW).toISOString(), day = now.slice(0, 10);
+  const view = resolveTodayHostView({ now, day }, [], [], []);
+  const pool = projectGraphAndBankCandidates(Array.from({ length: 8 }, (_, i) => ({
+    id: String(i), rev: 1, title: '概念' + i, masteryLevel: i < 4 ? 'fragile' : 'unknown',
+    linkedAttemptCount: 0, linkedQuestionCount: 1, retrievability: null, errorStageCount: 0,
+  })), [], { day });
+  const signals = {
+    carePaused: false, refusedTopics: [], refusalNotices: [], preferredFormat: null, preferRoam: false,
+    eveningCutoffHour: null, goalText: null, ruleDirectives: [], rubricTopics: [], mistakeCrystals: [],
+    cognitionCues: [], optimalStopMinutes: null, fatigue: null, totalEstimatedTokens: 0,
+  };
+  const pick = (manualOverride: 'sync' | 'shield' | 'converge') =>
+    projectTodayCandidates(pool, view, [], day, null, signals, projectStrategicAlignment({
+      now, campaign: { manualOverride }, capacity: { subjects: [] }, schoolPulse: { recentIngests10d: [] },
+    })).candidates;
+  expect(pick('sync').filter(c => c.kind === 'probe')).toHaveLength(2);
+  for (const phase of ['shield', 'converge'] as const) {
+    expect(pick(phase)).toEqual(pool.filter(c => c.kind === 'review'));
+  }
 });
 
 it('MAN-385 只计关联到当前作答的会话，概念标签区分学科，主题和重复提交不补门槛', () => {

@@ -3,7 +3,7 @@ import { fragmentPreview, fragmentTypes, learningMaterialIds, recentCapture } fr
 import { recentFlowFragments } from '@mangekyo/module-learner/views/authoring-basis';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
-  recordFlowAttemptQuestions, projectRecordFlow,
+  projectRecordFlow,
   type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
 } from '@mangekyo/module-learner/views/record-flow';
 import { asRecord, cleanBounded, trimmedStr } from './validation.ts';
@@ -175,6 +175,7 @@ export function extractMaintenanceInputFromFlow(
   snap: FlowGraphSnapshot,
   meta: Pick<MaintenanceBuildInput, 'currentDate' | 'nowMs' | 'carePaused' | 'lastRunAtMs' | 'lastRunTick'> & {
     readonly accessEpochs?: ReadonlyMap<string, string>;
+    readonly questionInventory?: ReadonlyMap<string, { linkedQuestionCount: number; consumedQuestionCount: number }>;
     readonly misconceptionStages?: ReadonlyMap<string, ReadonlySet<string>>;
     readonly misconceptionTick?: string;
   },
@@ -211,23 +212,15 @@ export function extractMaintenanceInputFromFlow(
     const { title } = flow.identity;
     const summary = extractTextExcerpt(fact.data, true) ?? cleanBounded(asRecord(fact.data).body, 600);
     const stages = [...flow.misconceptions, ...flow.attempts].map(item => item.errorStage ?? '');
-    const questions = new Set((snap.neighborsById.get(fact.id) ?? [])
-      .map(e => e.targetId).filter(id => isAssetKind(snap.factsById.get(id), 'question')));
-    const consumed = new Set<string>();
-    for (const { attemptId, paperId, itemId, verdict } of flow.attempts) {
-      if (verdict === 'pending') continue;
-      const items = recordFlowAttemptQuestions(snap.factsById.get(attemptId)?.data, snap.factsById.get(paperId)?.data);
-      const source = asRecord(items.get(itemId)?.sourceQuestionRef);
-      const id = trimmedStr(source.id);
-      if (questions.has(id) && snap.factsById.get(id)?.rev === source.rev) consumed.add(id);
-    }
+    const stock = meta.questionInventory?.get(fact.id);
     concepts.push({
       ...revisionOf(fact), title, ...(summary ? { summary } : {}),
       masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
       beliefState: flow.mastery.beliefState ?? 'unknown',
       ...(flow.mastery.independentCount !== undefined ? { independentCount: flow.mastery.independentCount } : {}),
       errorStages: dedupeStrings([...(meta.misconceptionStages?.get(fact.id) ?? []), ...stages], 8, 48),
-      linkedQuestionCount: questions.size, consumedQuestionCount: consumed.size, updatedTick: fact.createdTick,
+      linkedQuestionCount: stock?.linkedQuestionCount ?? 0, consumedQuestionCount: stock?.consumedQuestionCount ?? 0,
+      updatedTick: fact.createdTick,
     });
     if (flow.graphNeighbors.length === 0) {
       const excerpt = summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念';

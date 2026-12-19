@@ -51,6 +51,7 @@ import {
 } from '@mangekyo/module-content/views/question-state';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
+import { conceptQuestionInventory } from '@mangekyo/module-learner/views/record-flow';
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { canonicalErrorStage, formatErrorStageLabel, type ErrorStage } from '@mangekyo/module-learner/views/mastery';
@@ -266,13 +267,14 @@ export async function saveLiveOverlays(
   return saved;
 }
 
-async function collectGardenCandidates(
+async function inspectMaintenanceQuestions(
   tx: ReadTransaction,
   snapshots: ReadonlyMap<string, FactSnapshot>,
   teachingRead: ReturnType<typeof createAuthorizedFactReader>,
   allowUnverified: boolean,
   forcedTeachingIds?: ReadonlySet<string>,
-): Promise<GardenCandidateWithSol[]> {
+) {
+  const practiceReady = new Set<string>();
   const candidates: GardenCandidateWithSol[] = [];
   for (const { ref, accessEpoch, asset, samples, sampleAttempts, ...candidate } of gardenQuestionCandidates(snapshots, forcedTeachingIds)) {
     try {
@@ -280,6 +282,7 @@ async function collectGardenCandidates(
       if (state.restrictions.length > 0 || state.arithmeticPractice) continue;
       const bank = await inspectQuestion(tx, ref.id, ref.rev, allowUnverified);
       if (!bank?.public.practiceReady) continue;
+      practiceReady.add(ref.id);
       const metadata = await teachingRead
         .fact(await questionMetaDraftId(ref), { mode: 'following' })
         .catch(err => (isFactNotFound(err) ? undefined : Promise.reject(err)));
@@ -299,7 +302,7 @@ async function collectGardenCandidates(
       /* skip unreadable question */
     }
   }
-  return candidates;
+  return { practiceReady, candidates };
 }
 
 type MaintenanceDeps = {
@@ -612,7 +615,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         conceptUses.set(id, { id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
         if (purposeAllows(fact.purpose, readPurpose)) teachingIds.add(id);
       }
+      const { practiceReady, candidates } = await inspectMaintenanceQuestions(
+        tx, snapshots, reader, !deps.verificationConfigured, force ? teachingIds : undefined,
+      );
       const flow = extractMaintenanceInputFromFlow(snap, {
+        questionInventory: conceptQuestionInventory(snap, practiceReady),
         currentDate: history.currentDate, nowMs, lastRunAtMs: history.lastRunAtMs, lastRunTick: history.lastRunTick, accessEpochs,
         misconceptionStages, ...(latestCause && { misconceptionTick: latestCause.changedTick }),
       });
@@ -635,9 +642,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         recentQuestionConcepts: new Set(runs.flatMap(silentActionCandidates)
           .filter(a => a.kind === 'authoredQuestions' && nowMs - a.at < 72 * 3_600_000)
           .flatMap(a => a.basis.map(ref => ref.id))),
-        gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(
-          tx, snapshots, reader, !deps.verificationConfigured, force ? teachingIds : undefined,
-        ),
+        gardenCandidates: retryBootstrap ? [] : candidates,
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
         settingsRevision: settings?.revision ?? 0,
       };
@@ -1141,7 +1146,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     if (state.sourceFailure) recordFailureCode(state.sourceFailure.responseCode ?? 'basis_stale');
     if (state.stopped && !failureCodes.length) recordFailureCode(state.haltCode ?? 'step_failed');
     const durableOutputs =
-      counts.proposedEdges + counts.proposedTextbookUpdates +
+      counts.proposedEdges + counts.proposedTextbookUpdates + Number(Boolean(counts.prepNoteId)) +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +
       progress.compressedEmergencyCards + progress.reinterpretedAttempts;
     const hadSubstantiveProgress = durableOutputs > 0 && failureCodes.length === 0;

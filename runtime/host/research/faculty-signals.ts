@@ -3,10 +3,11 @@ import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
-  canonicalJsonString, createAuthorizedFactReader, createPropagationHooks, derivationId, factId, gatherSnapshot,
+  canonicalJsonString, createPropagationHooks, derivationId, factId, gatherSnapshot,
   invalidateDerivationTree, listLiveFactRows, parseManifest, readAvailable, readFactRevHistory, readSlotDerivations,
   readSlotStatus, revalidateManifest, snapshotFactReaders, storeSettledValue,
-  type Db, type DbTransaction, type DurableJobManager, type LiveFactRow, type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
+  type Db, type DbTransaction, type DurableJobManager, type FactSnapshot, type LiveFactRow,
+  type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
@@ -54,6 +55,7 @@ import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { syncMisconceptionStates } from '../core/misconception-state.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import {
   competitionPassReader, competitionQuestionKey, expandChallengeTimes, unspoiledVariantNeighbors, workbookCompetitionLoad,
 } from '../knowledge/competition-evidence.ts';
@@ -62,7 +64,7 @@ import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import {
   livingMineTasks, scanStickyFactIds,
 } from './research-maintenance.ts';
-import { isRecord, listLiveFacts, parseLiveFacts, trySync } from './research-shared.ts';
+import { isRecord, listLiveFacts, parseLiveFacts, recheckFactBasis, trySync } from './research-shared.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 
 const normTopic = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '').slice(0, 80);
@@ -117,6 +119,7 @@ function practiceSignals(snap: FlowGraphSnapshot, topics: readonly WeakTopic[]) 
 
 export async function dispatchFacultySignals(input: {
   readonly db: Db; readonly jobs?: DurableJobManager; readonly cruiseKey: string; readonly dismissedKeys: readonly string[];
+  readonly basis: readonly FactSnapshot[];
   readonly inquiryBacklog: readonly SignalInquiryEntry[]; readonly allowLlmDispatch: boolean; readonly budgetUsd: number;
   readonly zeroCostOnly: boolean; readonly signal: AbortSignal;
   readonly emit: (tx: DbTransaction, type: string, body: unknown, requestId: string) => Promise<unknown>;
@@ -128,22 +131,26 @@ export async function dispatchFacultySignals(input: {
   reportActivityProgress();
 
   const scan = await host.snapshot(async tx => {
+    const read = await recheckFactBasis(tx, researchPurpose, input.basis, () => true);
+    const held = await listMemoryHolds(tx);
     const [crystals, classrooms, blackboardRows, stickyIds, flow] = await Promise.all([
-      readMisconceptions(tx, () => true, undefined, { purpose: researchPurpose }),
-      listLiveFacts(tx, { types: ['activity.classroom'], jsonField: ['status', 'active'], limit: 24 }),
-      listLiveFacts(tx, { types: [blackboardEntryType], jsonField: ['kind', 'finding'], limit: 60 }),
-      scanStickyFactIds(tx),
-      loadAuthorizedRecordFlowSnapshot(tx, { purpose: researchPurpose, workbookEvidence: true }),
+      readMisconceptions(tx, f => !held.has(f.ref.id), undefined, { purpose: researchPurpose }),
+      listLiveFacts(tx, { types: ['activity.classroom'], purpose: researchPurpose, jsonField: ['status', 'active'], limit: 24 }),
+      listLiveFacts(tx, { types: [blackboardEntryType], purpose: researchPurpose, jsonField: ['kind', 'finding'], limit: 60 }),
+      scanStickyFactIds(tx, researchPurpose),
+      loadAuthorizedRecordFlowSnapshot(tx, {
+        purpose: researchPurpose, excludedIds: held, questionLinkHolds: held, workbookEvidence: true,
+      }),
     ]);
-    const read = createAuthorizedFactReader(tx, researchPurpose, () => true);
     const activeTopics = new Set<string>();
     let preppedActiveCount = 0;
     for (const row of classrooms) {
+      if (held.has(row.id)) continue;
       const topic = optionalRecord(row.value)?.topic;
       if (typeof topic === 'string') activeTopics.add(normTopic(topic));
       if (typeof recordAt(row.value, 'handout')?.preparedByJobId === 'string') preppedActiveCount += 1;
     }
-    const existingSummaries = new Set(blackboardRows.map(r => optionalRecord(r.value)?.summary).filter(s => typeof s === 'string'));
+    const existingSummaries = new Set(blackboardRows.filter(r => !held.has(r.id)).map(r => optionalRecord(r.value)?.summary));
     const titleOf = async (id: string) => {
       const snap = flow.snapshots.get(id) ?? await openFactWith(read, factId(id));
       const val = optionalRecord(snap?.value);

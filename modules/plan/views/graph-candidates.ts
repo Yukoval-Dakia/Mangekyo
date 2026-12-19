@@ -149,6 +149,9 @@ export function projectGraphAndBankCandidates(
         : '推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。',
       ...(source.goalId ? { goalId: source.goalId } : {}),
       ...(source.retrievability !== null ? { retention: source.retrievability } : {}),
+      ...(source.masteryLevel === 'unknown' && {
+        uncertainty: { kind: 'unknown' as const, reason: '掌握情况尚不明确', needed: '一次独立作答' },
+      }),
       linkedQuestionCount: Math.max(0, Math.floor(count)),
     };
   });
