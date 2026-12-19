@@ -22,9 +22,7 @@ import { isPositiveRevision } from '@mangekyo/module-activity/views/validation';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType, IntakeLearningConflict } from '@mangekyo/module-capture/views/intake-document';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
-import {
-  intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
-} from '@mangekyo/module-content/views/intake-question-graph';
+import { syncTeachingGraph } from './teaching-cascade.ts';
 import { withSilentCompletion } from '../core/silent-action-effects.ts';
 import { buildAuthoredQuestionCommands, checkIqdbAuthoringTarget } from './authoring.ts';
 import {
@@ -672,18 +670,11 @@ export function openIqdb(
                 await refresh(shared.parent.ref.id, shared.parent.ref.rev),
                 true,
               );
-              questionRev = await refresh(questionId, questionRev);
             }
+            if (allowed && materialIds.size) questionRev = await refresh(questionId, questionRev);
             const receipt = await execute('content.setQuestionTeaching', questionId, questionRev, allowed);
             const rev = receipt.wrote.find(w => w.id === questionId)?.rev ?? questionRev;
-            if (shared) {
-              const edgeIds = await listIntakeQuestionEdgeIds(tx, [questionId, shared.parent.ref.id]);
-              for (const step of edgeIds.length ? intakeGraphSteps : []) {
-                await run(syncIntakeQuestionGraphCommand, stableId('iqdb-intake-graph', questionId, requestId, step), {
-                  id: questionId, expectedRev: rev, edgeIds, step,
-                });
-              }
-            }
+            if (allowed) await syncTeachingGraph(db, tx, hooks!, questionId, requestId, shared?.parent.ref.id);
             return {
               id: questionId, rev, teachingAuthorized: allowed,
               changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
