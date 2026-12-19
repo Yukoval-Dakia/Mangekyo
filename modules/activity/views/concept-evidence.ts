@@ -74,13 +74,21 @@ export function visibleConceptEvidence(
   });
   if (visible.length === rows.length) return visible;
   const kept = new Set(visible);
-  const gaps = new Map<string, number>();
+  const gaps = new Map<string, { ms: number; tick: bigint }>();
   for (const row of rows) {
     if (kept.has(row) || row.evidenceKind === 'correction') continue;
-    gaps.set(row.conceptId, Math.min(gaps.get(row.conceptId) ?? Infinity, Date.parse(row.occurredAt)));
+    const gap = gaps.get(row.conceptId);
+    const tick = BigInt(row.recordedTick);
+    gaps.set(row.conceptId, {
+      ms: Math.min(gap?.ms ?? Infinity, Date.parse(row.occurredAt)),
+      tick: gap && gap.tick < tick ? gap.tick : tick,
+    });
   }
-  return visible.map(row => Date.parse(row.occurredAt) > (gaps.get(row.conceptId) ?? Infinity)
-    ? { ...row, uncertainNovelty: true } : row);
+  return visible.map(row => {
+    const gap = gaps.get(row.conceptId);
+    return gap && (Date.parse(row.occurredAt) >= gap.ms || BigInt(row.recordedTick) > gap.tick)
+      ? { ...row, uncertainNovelty: true } : row;
+  });
 }
 
 export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], eligible: ReadonlySet<FactId>, asOf: string) {
@@ -208,7 +216,8 @@ async function authorizeConceptTargets(
     return kept.length ? [{ ...c, kc_links: kept }] : [];
   });
   if (attributed && !eventAttributedKcIds({ criteria: authorizedCriteria })) return;
-  return { targets, authorizedCriteria };
+  const complete = [attributed, question.conceptIds].every(ids => !ids || ids.every(id => authorizedKcIds.has(id)));
+  return { targets, authorizedCriteria, complete };
 }
 
 async function gradedCorrections(ids: readonly FactId[], following: (id: string) => Promise<FactSnapshot | undefined>) {
@@ -253,33 +262,53 @@ function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<st
 }
 
 // A denied submission has no authorized concept list. Use only its birth tick, never its body.
-// Erasure also removes the birth record, so only concepts created after the deletion are provably unaffected.
+// A question may have been answered before it acquired a concept link. Erasure removes even the answer's tick.
 async function guardNovelty(
-  tx: ActivityEvidenceReadScope, types: string[], readable: ReadonlySet<FactId>, attempts: ConceptEvidenceRow[],
-  missing: ReadonlySet<string>,
+  tx: ActivityEvidenceReadScope, links: readonly QuestionConceptLink[], readable: ReadonlySet<FactId>,
+  attempts: ConceptEvidenceRow[], missing: ReadonlySet<string>, unresolved: ReadonlySet<FactId>,
 ) {
   if (!attempts.length) return attempts;
   const scope = asReadTx(tx);
   const [inventory, [erasure]] = await Promise.all([
-    listFactIds(scope, { types, includeRetracted: true }), listErasureRequestsRows(scope, { limit: 1 }),
+    listFactIds(scope, { types: [posttestSubmissionType, workbookAttemptType], includeRetracted: true }),
+    listErasureRequestsRows(scope, { limit: 1 }),
   ]);
   const hidden = inventory.filter(id => !readable.has(id));
   if (!hidden.length && !erasure) {
-    return missing.size ? attempts.map(row => missing.has(row.conceptId) ? { ...row, uncertainNovelty: true } : row) : attempts;
+    if (!missing.size) return attempts;
+    return attempts.map(row => missing.has(row.conceptId) ? { ...row, uncertainNovelty: true } : row);
   }
   const concepts = new Set(attempts.map(row => row.conceptId));
-  const origins = await listRevisionProvenance(tx, [...concepts, ...hidden].map(id => ({ id, rev: 1 as Revision })));
+  const related = links.filter(link => concepts.has(link.conceptId));
+  const ids = new Set([...concepts, ...hidden, ...related.map(link => link.questionId)]);
+  const origins = await listRevisionProvenance(tx, [...ids].map(id => ({ id, rev: 1 as Revision })));
+  if (origins.length !== ids.size) return attempts.map(row => ({ ...row, uncertainNovelty: true }));
+  const birth = new Map(origins.map(row => [row.id, BigInt(row.tick)]));
+  const starts = new Map([...concepts].map(id => [id, birth.get(id)!]));
+  for (const { questionId, conceptId } of related) {
+    const tick = birth.get(questionId)!;
+    if (tick < starts.get(conceptId)!) starts.set(conceptId, tick);
+  }
+  // When the source or its edge is hidden, the current graph cannot bound how early it was answered.
+  let unresolvedFrom: bigint | undefined;
+  const gaps = hidden.map(id => {
+    const tick = birth.get(id)!;
+    if (unresolved.has(id) && (unresolvedFrom === undefined || tick < unresolvedFrom)) unresolvedFrom = tick;
+    return tick;
+  }).sort(compareTicks);
   const erasedThrough = BigInt(erasure?.generation ?? 0);
-  const firstGap = new Map<FactId, bigint | undefined>();
-  let nextGap: bigint | undefined;
-  for (const { id, tick } of origins.toSorted((a, b) => compareTicks(b.tick, a.tick))) {
-    if (!concepts.has(id)) nextGap = BigInt(tick);
-    else firstGap.set(id, BigInt(tick) <= erasedThrough ? 0n : nextGap);
+  const firstGap = new Map<FactId, bigint>();
+  let index = 0;
+  for (const [id, start] of [...starts].sort((a, b) => compareTicks(a[1], b[1]))) {
+    while (index < gaps.length && gaps[index]! < start) index++;
+    if (start <= erasedThrough) firstGap.set(id, 0n);
+    else if (index < gaps.length) firstGap.set(id, gaps[index]!);
   }
   return attempts.map(row => {
     const gap = firstGap.get(row.conceptId);
-    return missing.has(row.conceptId) || origins.length !== concepts.size + hidden.length ||
-      (gap !== undefined && gap < BigInt(row.recordedTick))
+    const tick = BigInt(row.recordedTick);
+    return missing.has(row.conceptId) || (gap !== undefined && gap < tick) ||
+      (unresolvedFrom !== undefined && unresolvedFrom < tick)
       ? { ...row, uncertainNovelty: true } : row;
   });
 }
@@ -318,6 +347,7 @@ export async function readConceptAttemptEvidence(
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
   const readable = new Set<FactId>();
+  const unresolved = new Set<FactId>();
   const missing = new Set<string>();
   const unassistedRetries = new Set<string>();
   const intakeHolds = attemptIntakeHolds(tx, window?.held);
@@ -326,7 +356,6 @@ export async function readConceptAttemptEvidence(
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) return;
     const attempt = tryOr(() => workbookAttempt(submission.value));
     if (!attempt) return;
-    readable.add(id);
     const { paper } = attempt;
     const held = await intakeHolds(paper.questions);
     const releases = Map.groupBy(paper.assessmentRelease?.items ?? [], item => item.itemId);
@@ -338,6 +367,7 @@ export async function readConceptAttemptEvidence(
         continue;
       }
       const matched = basis ? [] : await match(question.sourceQuestionRef);
+      if (question.sourceQuestionRef && !matched.length && !question.conceptIds?.length) unresolved.add(id);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
@@ -351,10 +381,11 @@ export async function readConceptAttemptEvidence(
     }
     if (!questions.length) return;
     const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
-    return { submission, attempt, questions, birth };
+    const resolved = !unresolved.has(id) && questions.length === paper.questions.length;
+    return { submission, attempt, questions, birth, resolved };
   };
   type ConceptAttempt = NonNullable<Awaited<ReturnType<typeof openAttempt>>>;
-  const appendPosttest = async ({ submission, attempt, questions, birth }: ConceptAttempt) => {
+  const appendPosttest = async ({ submission, attempt, questions, birth, resolved }: ConceptAttempt) => {
     const markIncomplete = (items: typeof questions) => {
       for (const { matched } of items) for (const link of matched) incompleteConceptIds.add(link.conceptId);
     };
@@ -388,15 +419,20 @@ export async function readConceptAttemptEvidence(
       },
       unavailable,
     );
+    const outcome = feedbackOutcome(attempt, issuance.itemId);
+    if (resolved && questions.length === 1 && item.matched.length && outcome !== 'unknown' &&
+        process.exposure.kind !== 'unknown') readable.add(submission.ref.id);
     appendEvidence(attempts, item.matched, {
       ...(item.question.prompt.trim() && { promptKey: stableId(item.question.prompt.normalize('NFC').trim()) }),
       submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: cutoff,
-      itemId: issuance.itemId, outcome: feedbackOutcome(attempt, issuance.itemId),
+      itemId: issuance.itemId, outcome,
       exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
     });
   };
-  const appendWorkbook = async ({ submission, attempt, questions, birth }: ConceptAttempt) => {
+  const appendWorkbook = async ({ submission, attempt, questions, birth, resolved }: ConceptAttempt) => {
+    let complete = resolved;
     const markMissing = (items: typeof questions) => {
+      complete = false;
       for (const { question, matched, releaseCriteria } of items) {
         question.conceptIds?.forEach(id => missing.add(id));
         matched.forEach(link => missing.add(link.conceptId));
@@ -459,8 +495,12 @@ export async function readConceptAttemptEvidence(
       }
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
       const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
-      if (!authorized) continue;
+      if (!authorized?.targets.length) {
+        markMissing([item]);
+        continue;
+      }
       const { targets, authorizedCriteria } = authorized;
+      if (!authorized.complete) complete = false;
       const sources = [factRefMeta(paperFact)];
       if (question.kind !== 'bank' && question.intakeBasis) {
         for (const { id, rev, type } of question.intakeBasis) {
@@ -488,6 +528,7 @@ export async function readConceptAttemptEvidence(
         });
       }
     }
+    if (complete) readable.add(submission.ref.id);
   };
   for (const id of submissionIds) {
     const opened = await openAttempt(id);
@@ -495,7 +536,8 @@ export async function readConceptAttemptEvidence(
     if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
     else await appendWorkbook(opened);
   }
-  const guarded = limit === undefined ? await guardNovelty(tx, types, readable, attempts, missing) : attempts;
+  const guarded = limit === undefined
+    ? await guardNovelty(tx, links, readable, attempts, missing, unresolved) : attempts;
   return { attempts: guarded, incompleteConceptIds, windowTruncated, unassistedRetries };
 }
 

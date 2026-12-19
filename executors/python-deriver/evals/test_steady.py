@@ -39,6 +39,24 @@ class SteadyReplay(unittest.TestCase):
                 self.assertEqual(beliefs[0]["control_state"]["mu_dot"], 0)
         self.assertGreater(next(trajectory(1, 1, confidence=0.36))[0]["control_state"]["mu_dot"], 0)
 
+    def test_repeated_stem_does_not_train_irt_before_half_a_day(self):
+        events = []
+        for i, minute in enumerate([0, 1, 2, 3, 4, 724]):
+            at = (datetime(2026, 1, 1) + timedelta(minutes=minute)).isoformat() + "Z"
+            events.append({
+                "ref": str(i), "rev": 1, "occurred_at": at, "concept_ids": ["k"],
+                "item_novelty": "same" if i else "isomorphic", "help_level": "independent", "outcome": "correct",
+            })
+            result = derive({"as_of_at": at, "events": events, "candidate_pool": []})
+            state = result["beliefs_v2"][0]["control_state"]
+            if not i:
+                initial = state["var"]
+            elif i < 5:
+                self.assertEqual(state["var"], initial)
+                self.assertEqual(state["mu_dot"], 0)
+            else:
+                self.assertLess(state["var"], initial)
+
     def test_equal_responsibilities_conserve_first_item_precision(self):
         tau = load_shipped_prior_bundle()["kli_profiles"]["procedural_fluency"]["tau"]
 

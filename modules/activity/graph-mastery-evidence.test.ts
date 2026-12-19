@@ -77,6 +77,15 @@ describe('buildGraphMasteryBatch', () => {
     }
   });
 
+  it('preserves a hidden predecessor across equal timestamps and clock rollback', () => {
+    const [prior, retry] = series([id('a')], 2);
+    for (const occurredAt of [at(0), at(-1)]) {
+      const rows = [prior!, { ...retry!, occurredAt }];
+      const visible = visibleConceptEvidence(rows, new Set([prior!.submission.id]));
+      expect(visible).toEqual([{ ...rows[1], uncertainNovelty: true }]);
+    }
+  });
+
   it('passes spaced recall through the Python worker and the real graph classifier', async () => {
     const python = createPythonDeriverHost();
     const project = async (attempts: ConceptEvidenceRow[], guess?: string) => {
@@ -116,6 +125,24 @@ describe('buildGraphMasteryBatch', () => {
       for (const repeat of [{ questionId: id('q0') }, { promptKey: 'stem-0' }]) {
         expect((await project(rows.map(r => ({ ...r, ...repeat }))))[0]?.status).toBe('fragile');
       }
+      for (const period of [2, 3]) {
+        const alternating = rows.slice(0, 5).map((row, i) => ({ ...row, questionId: id('q' + i % period) }));
+        expect.soft((await project(alternating))[0]?.status).toBe('fragile');
+      }
+      const recycled = [...rows.slice(0, -1), { ...rows.at(-1)!, promptKey: 'stem-0' }];
+      expect.soft((await project(recycled))[0]?.status).toBe('fragile');
+      const drills = rows.slice(0, 5).map((r, i) => ({
+        ...r, promptKey: 'stem-0', occurredAt: new Date(Date.parse(at(0)) + i * 60_000).toISOString(),
+      }));
+      for (const hours of [25, 48]) {
+        const occurredAt = new Date(Date.parse(at(0)) + hours * 3_600_000).toISOString();
+        const afterDrills = await project([...drills, { ...rows[5]!, occurredAt }]);
+        expect(afterDrills[0]?.status).toBe('fading');
+      }
+      const reversed = rows.map((r, i) => ({ ...r, recordedTick: String(rows.length - i) as Tick }));
+      expect.soft((await project(reversed))[0]?.status).toBe('fragile');
+      const rollback = [{ ...rows[0]!, recordedTick: '99' as Tick, outcome: 'incorrect' as const }, ...rows.slice(1)];
+      expect.soft((await project(rollback))[0]?.status).toBe('fragile');
       for (const confidence of [0, 0.35]) {
         const guessed = [...rows.slice(0, -1), { ...rows.at(-1)!, confidence }];
         const batch = await buildGraphMasteryBatch(batchInput(guessed).input, scope(at(11)), single);

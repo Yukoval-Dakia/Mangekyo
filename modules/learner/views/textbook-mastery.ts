@@ -321,11 +321,18 @@ function reviewEvidence(
   };
   const [last, previous] = recent;
   if (!last || weak(last)) return { weak: true, confirmed: false };
+  const latestRecorded = attempts.reduce((latest, row) => {
+    const delta = BigInt(row.anchor.recordedAt) - BigInt(latest.anchor.recordedAt);
+    return delta > 0n || (delta === 0n && compareAttempts(row, latest, conceptId) > 0) ? row : latest;
+  }, last);
+  if (weak(latestRecorded)) return { weak: true, confirmed: false };
   // Only consecutive attempts can witness delayed recall. Two weak results in eight still indicate instability.
-  const confirmed = !!previous && !weak(previous) &&
+  const key = questionKey(last);
+  const confirmed = latestRecorded === last && !!previous && !weak(previous) &&
+    BigInt(last.anchor.recordedAt) >= BigInt(previous.anchor.recordedAt) &&
     Date.parse(last.event.occurred_at) - Date.parse(previous.event.occurred_at) >= DAY_MS &&
-    questionKey(last) !== questionKey(previous) &&
-    (last.anchor.promptGroup === undefined || last.anchor.promptGroup !== previous.anchor.promptGroup) &&
+    attempts.every(prior => prior === last || (key !== questionKey(prior) &&
+      (last.anchor.promptGroup === undefined || last.anchor.promptGroup !== prior.anchor.promptGroup))) &&
     recent.filter(weak).length < 2;
   return { weak: false, confirmed };
 }
@@ -342,7 +349,8 @@ function selectEffectiveBucket(entries: readonly VerifiedBucketRow[], latest: Ve
 
 function conceptHistory(
   conceptId: string, entries: readonly VerifiedBucketRow[], scope: TextbookMasteryScope,
-  allowed: (ref: BusWitness) => boolean, claims: ReadonlyMap<string, readonly string[]>, belief?: CognitionBeliefSummary,
+  allowed: (ref: BusWitness) => boolean, claims: ReadonlyMap<string, readonly string[]>,
+  belief?: CognitionBeliefSummary,
 ) {
   const now = Date.parse(scope.asOf);
   if (entries.some(({ row }) => row.r_now === undefined || !(row.r_now >= 0 && row.r_now <= 1) ||

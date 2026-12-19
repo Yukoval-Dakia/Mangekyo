@@ -88,7 +88,9 @@ export async function buildGraphMasteryBatch(
   for (const attempt of attempts) {
     const key = `${attempt.submission.id}:${attempt.submission.rev}:${attempt.itemId ?? attempt.questionId}`;
     const row = grouped.get(key) ?? { attempt, concepts: [] };
-    if (attempt.uncertainNovelty && !row.attempt.uncertainNovelty) row.attempt = { ...row.attempt, uncertainNovelty: true };
+    if (attempt.uncertainNovelty && !row.attempt.uncertainNovelty) {
+      row.attempt = { ...row.attempt, uncertainNovelty: true };
+    }
     if (!row.concepts.includes(attempt.conceptId)) row.concepts.push(attempt.conceptId);
     grouped.set(key, row);
   }

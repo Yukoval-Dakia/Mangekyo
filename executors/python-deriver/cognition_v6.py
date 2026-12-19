@@ -251,10 +251,13 @@ class CausalCognitiveState:
             kc: w_nov * (min(err_loss_base, 0.25) if kc_slip else err_loss_base) * (min(w_conf_base, 0.25) if kc_guess else w_conf_base)
             for kc, (kc_guess, kc_slip) in kc_reb.items()
         }
-        # A guessed pass cannot train either mean, including the shared intercept and axis residuals.
+        # Suppress dependent observations before computing the shared intercept and axis residuals.
         if self.v7:
-            obs["guessed_kcs"] = {kc for kc, (guess, _) in kc_reb.items() if guess}
-            for kc in obs["guessed_kcs"]:
+            obs["no_irt_kcs"] = {
+                kc for kc, (guess, _) in kc_reb.items()
+                if guess or (novelty == "same" and dt_raw_map[kc] is not None and dt_raw_map[kc] < 0.5)
+            }
+            for kc in obs["no_irt_kcs"]:
                 phi_by_kc[kc] = 0.0
         phi_eff = (
             fsum(phi_by_kc[kc] * w for kc, w in kc_links) / max(EPS, fsum(w for _, w in kc_links))
@@ -286,7 +289,7 @@ class CausalCognitiveState:
             err_loss = min(err_loss_base, 0.25) if kc_slip else err_loss_base
             w_conf = min(w_conf_base, 0.25) if kc_guess else w_conf_base
             phi_c = phi_by_kc[kc]
-            learn_delta = 0.0 if kc_guess else base_learn_delta
+            learn_delta = 0.0 if kc_guess or (self.v7 and kc in obs["no_irt_kcs"]) else base_learn_delta
             kli = self.kli_by_kc.get(kc, "procedural_fluency")
             prof = self.kli_profiles[kli]
             dt_raw = dt_raw_map[kc]
@@ -838,7 +841,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 prof = kli_profiles[kli_by_kc[kc]]
                 grad, hess = 0.0, 1.0 / (0.45 * 0.45)
                 for o in axis_obs:
-                    if state.v7 and kc in o["guessed_kcs"]:
+                    if state.v7 and kc in o["no_irt_kcs"]:
                         continue
                     a_o, b_o, g_o, s_o = o["item_model"]
                     sp_o = max(EPS, 1.0 - g_o - s_o)
