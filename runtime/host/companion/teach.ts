@@ -793,7 +793,7 @@ export async function teach(
                 if (methodRef && !method) return;
                 const packet = await memoryGateway(`context-v1:${step}`, {
                   intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }), ...(section && { section }),
-                  ...(intent === 'history' && { toolRead: true }),
+                  ...(['history', 'execution', 'reflection', 'planning'].includes(intent) && { toolRead: true }),
                   ...(intent === 'tutoring' && {
                     ...(assembled && { methodCatalog: true }), ...(method && { method }),
                     toolRead: true, scene: memoryScene, retrievalQuery: query ?? submission.answer ?? '',

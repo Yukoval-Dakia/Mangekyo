@@ -351,7 +351,7 @@ export function openLearningTools(options: {
       query = saved.query;
       section = saved.section;
     }
-    if ((intent === 'tutoring' || intent === 'history') && options.admitPersonalRecall?.() === false) return pausedRecall();
+    if (intent !== 'management' && options.admitPersonalRecall?.() === false) return pausedRecall();
     const context = await options.readContext(intent, step, expand, query, method, section);
     if (!context || context.omitted.some(item => item.reason === 'basis_stale'))
       return toolFailure('basis_stale', '上下文见证已变化。', contextRetry(intent, query));

@@ -32,6 +32,7 @@ import {
   type Tick,
 } from '@mangekyo/kernel/host-api';
 import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arithmetic-practice-history';
+import passageAnnotation from '@mangekyo/module-activity/facts/passage-annotation';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
@@ -76,6 +77,9 @@ import { boardBasisReader, isBoardCandidate } from './board-basis.ts';
 import { intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import {
+  annotationAnchor, extractPassageBlocks, INTAKE_REF, OWN_REF, projectionFromPayload,
+} from './bus-passage-ref.ts';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -176,8 +180,9 @@ const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
 const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
 const acceptsRoot = ({ type, value }: FactSnapshot, access: SourceAccess, ref?: SourceRefV1) =>
   (!access.rootType || type === access.rootType) && (!ref || type === ref.fact.type) &&
-  (type === assetType || type === intakeFactType || type === textbookPageType || type === misconceptionPatternType ||
-    workspaceShareableTypes.includes(type) || (type === claimType && isOwnWordsClaim(value)));
+  (type === assetType || type === intakeFactType || type === textbookPageType ||
+    type === misconceptionPatternType || type === passageAnnotation.type || workspaceShareableTypes.includes(type) ||
+    (type === claimType && isOwnWordsClaim(value)));
 
 async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: SourceAccess): Promise<boolean> {
   const original = await readPinned(reader, ref.fact);
@@ -222,6 +227,9 @@ function sourceTraversal(
   target?: { id: string; reference: SourceRefV1 | undefined },
 ) {
   const vocabulary = access.recipient === 'workspace' && access[vocabularyAccess];
+  const hideHeld = access.recipient === 'workspace' && !access.ownerExternalRead;
+  const holds = memoAsync(() => listMemoryHolds(tx));
+  const isHeld = async (id: string) => hideHeld && (await holds()).has(id);
   const seen = new Map<string, { fact: FactSnapshot; pinned: boolean }>();
   const linked = new Set<FactId>();
   const [path, checkedAttempts] = [new Set<string>(), new Set<string>()];
@@ -365,20 +373,32 @@ function sourceTraversal(
     // Root workspace submissions verify every paper source together before projection.
     if (root && fact.type === workbookAttemptType && access.recipient === 'workspace' && !vocabulary) return true;
     if (fact.type === workbookAttemptType) return visitPaper(workbookAttempt(fact.value).paper);
+    if (fact.type === passageAnnotation.type) {
+      const annotation = passageAnnotation.schema.parse(fact.value);
+      if (annotation.deleted) return false;
+      for (const witness of annotation.basis) {
+        const opened = await visit(witness.id);
+        if (!opened || !await matchesBasis(opened, witness)) return false;
+      }
+    }
     return true;
   }
 
   async function visit(sourceId: string, revision?: Revision, ownerTurnWitness = false): Promise<FactSnapshot | undefined> {
-    if (path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
+    if ((await isHeld(sourceId)) || path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
     const options = revision === undefined ? ({ mode: 'following' } as const) : ({ mode: 'pinned', rev: revision } as const);
     const fact = ownerTurnWitness ? await readOwnStudyTurn(tx, sourceId, options) : await reader.fact(factId(sourceId), options);
     const ownerRead = access.recipient === 'learner' || access.ownerExternalRead;
-    await checkStudioExternalFact(
-      tx, fact,
-      ownerRead ? storagePurpose : sourcePurpose(access),
-      ownerRead ? 'learner' : access.maySend,
-      access.readExternalWitness,
-    );
+    try {
+      await checkStudioExternalFact(
+        tx, fact,
+        ownerRead ? storagePurpose : sourcePurpose(access),
+        ownerRead ? 'learner' : access.maySend,
+        access.readExternalWitness,
+      );
+    } catch {
+      throw new FactReadDeniedError('recipient', '外部来源或选源对当前接收人已不可用。');
+    }
     const key = `${sourceId}:${fact.ref.rev}`;
     if (path.has(key)) return;
     const visited = seen.get(key);
@@ -397,7 +417,32 @@ function sourceTraversal(
     return fact;
   }
 
-  return { visit, visitPaper, seen, questionSources, get rootAsset() { return rootAsset; } };
+  return { visit, visitPaper, seen, questionSources, isHeld, get rootAsset() { return rootAsset; } };
+}
+
+function annotationQuote(fact: FactSnapshot, seen: ReadonlyMap<string, { readonly fact: FactSnapshot }>): string {
+  const parsed = passageAnnotation.schema.parse(fact.value);
+  const payload = annotationAnchor(parsed.ref);
+  if (!payload || payload.id !== parsed.sourceId) return '';
+  const witness = parsed.basis.find(item => item.id === parsed.sourceId);
+  if (!witness) return '';
+  const original = seen.get(`${parsed.sourceId}:${witness.rev}`)?.fact;
+  if (!original || original.ref.id !== parsed.sourceId) return '';
+  const pairedMaterial = original.type === materialType &&
+    (parsed.ref.startsWith(OWN_REF) || parsed.ref.startsWith(INTAKE_REF));
+  let adapted = original;
+  if (pairedMaterial) {
+    const intakeId = relatedIntakeId(original.ref.id);
+    const intakeWitness = parsed.basis.find(item => item.id === intakeId);
+    if (intakeWitness) {
+      const intake = seen.get(`${intakeId}:${intakeWitness.rev}`)?.fact;
+      if (!intake || !isMaterialIntakePair(original.ref.id, intake)) return '';
+      adapted = { ...intake, value: { text: intakeTextOf(intake).text } };
+    }
+  } else if (original.type === intakeFactType) {
+    adapted = { ...original, value: { text: tryOr(() => intakeTextOf(original).text) ?? '' } };
+  }
+  return projectionFromPayload(extractPassageBlocks(adapted), payload)?.quote.trim() ?? '';
 }
 
 async function resolveSourceInner(
@@ -415,7 +460,7 @@ async function resolveSourceInner(
   // 固定题面要求教学授权，不能沿用学习者的存储读取器。
   const reader = pinnedQuestion ? snapshotFactReaders(tx)(teachingPurpose, fact => sourceMaySend(access, fact)) : read;
   const traversal = sourceTraversal(tx, access, reader, { id, reference });
-  const { visit, seen, questionSources } = traversal;
+  const { visit, seen, questionSources, isHeld } = traversal;
 
   async function sourceBody(fact: FactSnapshot) {
     if (fact.type === intakeFactType) {
@@ -429,6 +474,7 @@ async function resolveSourceInner(
     }
     if (fact.type !== materialType) return fact;
     const documentId = relatedIntakeId(fact.ref.id);
+    if (await isHeld(documentId)) return;
     const current = await catchUnavailable(() => reader.fact(documentId, { mode: 'following' }), isFactNotFound);
     if (!current) return text ? undefined : fact;
     if (!isMaterialIntakePair(fact.ref.id, current)) return;
@@ -464,9 +510,26 @@ async function resolveSourceInner(
       access.trackWorkbookBasis?.(basis);
     }
     const { rootAsset } = traversal;
+    const quote = fact.type === passageAnnotation.type ? annotationQuote(fact, seen) : '';
+    if (fact.type === passageAnnotation.type && !quote) return;
+    const parsedAnnotation = fact.type === passageAnnotation.type ? passageAnnotation.schema.parse(fact.value) : undefined;
+    const projectionFact = quote && parsedAnnotation
+      ? {
+          ...fact,
+          value: {
+            ...(fact.value as Record<string, unknown>),
+            anchor: { ...(parsedAnnotation.anchor as Record<string, unknown>), quote },
+          } as FactSnapshot['value'],
+        }
+      : body;
     const asset = rootAsset ? await projectAsset(reader, fact, rootAsset, target, pinnedQuestion) : undefined;
-    const projection = rootAsset ? asset?.projection : project(body, target, access.recipient);
-    if (!projection) return;
+    const projected = rootAsset ? asset?.projection : project(projectionFact, target, access.recipient);
+    if (!projected) return;
+    if (fact.type === passageAnnotation.type && typeof projected.content !== 'string') return;
+    const note = parsedAnnotation?.note?.trim();
+    const projection = fact.type === passageAnnotation.type && target.kind === 'whole'
+      ? { ...projected, content: [quote && `摘录：${quote}`, note].filter(Boolean).join('\n\n') }
+      : projected;
     // 普通资产只回报根和练习状态，固定题面需回报完整依据。
     if (asset && !pinnedQuestion) {
       access.track?.(fact, reference ? mode : 'following');
