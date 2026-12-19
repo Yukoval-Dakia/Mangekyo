@@ -5,6 +5,7 @@ import { clickElement, flushMicrotasks, mountComponent, setInputValue, type Moun
 import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
 import { ClassroomPrint } from './classroom-print';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
+import type { Classroom } from './classroom-contract';
 import { Organizer } from './organizer';
 import { useClassroomPreparations } from './classroom-preparations';
 import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
@@ -79,6 +80,30 @@ it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读
     await clickElement(view.container.querySelector('.m3-banner-actions button')!);
     expect(actions()).toHaveLength(2);
   } finally { await view.unmount(); }
+});
+
+it('MAN-672 跳过随堂题后保留题面并撤下作答与提交控件', async () => {
+  const lesson = (status: 'unpresented' | 'skipped'): Classroom => ({
+    id: MATERIAL, rev: 1, topic: 't', minutes: 5, status: 'active', sessionId: MATERIAL, steps: [], activeStepId: null,
+    handout: { version: 2, rev: 1, blocks: [{
+      id: 'q', title: 'q', kind: 'question', status, questionRef: { id: MATERIAL, rev: 1, source: 'inline' },
+      snapshot: { kind: 'choice', prompt: '1+1', choices: ['1', '2'] },
+    }] },
+  });
+  function Lesson() {
+    const [room, setRoom] = useState(lesson('unpresented'));
+    return <ClassroomHandoutPane room={room} focusedBlockId={null} onFocusBlock={vi.fn()} onRoomUpdated={setRoom}
+      onArchive={async () => false} archiving={false} />;
+  }
+  reply = () => json({ ...lesson('skipped'), changedBlockIds: ['q'] });
+  await using view = scoped(await mountComponent(<Lesson />));
+  const body = () => view.container.querySelector('.classroom-question-block')!;
+  expect(body().querySelectorAll('button')).toHaveLength(3);
+  await clickElement(view.container.querySelector('.classroom-block-actions button:last-child')!);
+  expect(body().closest('[data-status]')?.getAttribute('data-status')).toBe('skipped');
+  expect(body().querySelector('.classroom-question-stem')?.textContent).toContain('1+1');
+  expect(body().querySelector('button, textarea, input, [role=radiogroup]')).toBeNull();
+  expect(body().querySelector('[role=status]')).not.toBeNull();
 });
 
 it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不复用旧结果', async () => {
@@ -659,6 +684,22 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(uploads).toHaveLength(2);
     expect(new Set(uploads.map(call => (call.init!.body as FormData).get('requestId'))).size).toBe(1);
     expect(fetchLog.some(call => call.url.includes('/sessions'))).toBe(false);
+  });
+
+  it('MAN-467 自填问题复核选段，不转发题名或 MCP 授权', async () => {
+    const sourceAsk = { id: MATERIAL, quote: 'Selected467', start: 5, materialRev: 3 };
+    const inquiry = { scope: 'selection-only', start: 5, materialRev: 3 };
+    const focus = { label: 'Title467', sourceAsk };
+    const attachment = { id: MATERIAL, mode: 'ask', title: focus.label, text: sourceAsk.quote, inquiry };
+    reply = url => url.endsWith('/interrogate') ? json({ kind: 'premise', attachment }) : json({}, 409);
+    await using view = scoped(await mountComponent(
+      <CompanionCorePane mode="lens" settings={settings} activeFocus={focus} />,
+    ));
+    await setInputValue(view.container.querySelector('textarea')!, 'Q467');
+    await clickElement(view.container.querySelector('button[type=submit]')!);
+    const post = String(fetchLog.find(c => c.url.endsWith('/api/sessions'))?.init?.body);
+    expect(JSON.parse(post)).toMatchObject({ question: 'Q467', mcpGrants: [], attachment: { inquiry } });
+    expect(post).not.toContain(focus.label);
   });
 
   it('同伴：带「仅本轮」材料附件时锁定为 turn_only，胶囊只读呈现', async () => {

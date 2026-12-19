@@ -18,6 +18,26 @@ function finishJobs(jobs: ReturnType<typeof openDurableJobs>, db: ReturnType<typ
 }
 
 describe('durable-jobs', () => {
+  it('rolls back a bound start on one PGlite connection and releases the binding for later work', async () => {
+    const db = createPgliteDb(new PGlite());
+    const jobs = openDurableJobs(db, { learner, handlers: { work: { run: async () => {} } } });
+    await using cleanup = finishJobs(jobs, db);
+    await jobs.list();
+    const request = { requestId: 'bound-start' };
+    const retry = Promise.withResolvers<void>();
+    let later: ReturnType<typeof jobs.start>;
+    const failure = new Error('rollback');
+    await expect(db.tx({ learner }, tx => tx.withBoundQueries(async () => {
+      await jobs.start('work', request);
+      later = retry.promise.then(() => jobs.start('work', request));
+      throw failure;
+    }))).rejects.toBe(failure);
+    expect(await jobs.list()).toEqual([]);
+    retry.resolve();
+    const committed = await later!;
+    expect(await jobs.list()).toEqual([committed]);
+  });
+
   it('never launches in-process, enforces requestId idempotency, survives SSE disconnect, and supports cancel', async () => {
     const db = createPgliteDb(new PGlite());
     let runs = 0;

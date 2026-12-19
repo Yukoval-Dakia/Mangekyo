@@ -8,6 +8,7 @@ import {
   eraseOriginal,
   factId,
   LifecycleError,
+  listLiveFactRows,
   workerStorage,
   type CommandHooks,
   type Db,
@@ -29,7 +30,9 @@ import { markStudyText, readCurrentStudyMark, studyMarkId, withdrawStudyMark } f
 import { StudyMarkUnavailable } from '@mangekyo/module-learner/views/study-mark';
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
-import { recordVocabEncounterCommand, vocabEncounterId, type VocabEncounter } from '@mangekyo/module-learner/views/vocab-encounter';
+import {
+  recordVocabEncounterCommand, vocabEncounterId, vocabEncounterType, type VocabEncounter,
+} from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import {
   collectCompressionInputs, compressReviewCards, projectCompressionReceipt, resolveCompressionOutcome, selectCompressionMotif,
@@ -322,11 +325,20 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const clientKey = hc.clientRequest(requestKey);
       const id = vocabEncounterId(clientKey);
       const existing = await optionalFact(teaching(tx), id);
-      const recorded = existing ? vocabEncounter.schema.parse(existing.value) : data;
+      let recorded = existing ? vocabEncounter.schema.parse(existing.value) : data;
+      const locked = !existing && data.opportunity
+        ? await listLiveFactRows(tx, {
+          types: [vocabEncounterType], purpose: 'teaching', jsonField: ['opportunity', data.opportunity], limit: 1,
+        }).then(rows => rows.find(row => row.type === vocabEncounterType))
+        : undefined;
+      if (locked) recorded = vocabEncounter.schema.parse(locked.data);
+      else if (!existing && data.opportunity
+        && await memRead.readMemorizeOpportunity(tx, data.key) !== data.opportunity)
+        throw fail(409, '这张卡已经更新，请刷新后继续。');
       const encounterData = { ...recorded, requestKey: clientKey };
       const compression = await loadEncounterCompression(tx, encounterData);
       let submission = existing?.ref;
-      if (!existing) {
+      if (!existing && !locked) {
         const receipt = await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
         submission = receipt.wrote.find(ref => ref.id === id);
       }
@@ -337,6 +349,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const value = schedules.get(encounterData.key);
       return {
         ...feedback,
+        ...(locked ? { converged: true } : {}),
+        ...(encounterData.requestId ? { requestId: encounterData.requestId } : {}),
         key: encounterData.key,
         level: value?.level ?? 0,
         dueDay: value?.dueDay ?? encounterData.day,

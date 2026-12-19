@@ -1,0 +1,16 @@
+{"case":"corroborated-vs-recent","support":0.5,"freshness":-0.8,"tier":-0.5}
+{"case":"specific-term-vs-hot","lexical":0.7,"freshness":-0.5,"tier":-0.5}
+{"case":"paraphrase-vs-fragment","semantic":0.9,"lexical":-0.4,"utility":-0.1}
+{"case":"fresh-vs-obsolete","freshness":0.9,"utility":-0.2,"tier":0.5}
+{"case":"directive-vs-inference","confidence":0.7,"semantic":-0.1,"freshness":-0.3}
+{"case":"often-used-vs-ignored","utility":0.7,"pedagogy":-0.1}
+{"case":"teaching-value-vs-recency","pedagogy":0.8,"freshness":-0.4}
+{"case":"anchored-vs-incidental","graph":0.6,"lexical":-0.1,"support":0.25}
+{"case":"dual-channel-vs-popular","support":0.25,"semantic":0.7,"utility":-0.5}
+{"case":"topical-vs-unrelated","support":0.25,"lexical":0.5,"pedagogy":-0.4,"confidence":-0.4}
+{"case":"current-vs-stale","confidence":0.9,"lexical":-0.2,"freshness":0.5}
+{"case":"active-vs-cold","tier":0.9,"semantic":-0.1}
+{"case":"repeatedly-useful","utility":0.6,"freshness":0.7,"tier":-0.1}
+{"case":"convergent-vs-graph-only","support":0.5,"pedagogy":0.5,"graph":-0.4}
+{"case":"multiple-independent-matches","support":0.5,"utility":-0.2,"tier":0.2}
+{"case":"strong-path-vs-distant","graph":0.75,"pedagogy":0.2,"confidence":-0.2}

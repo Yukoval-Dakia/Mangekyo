@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { deepStrictEqual } from 'node:assert';
+import { fitted } from './fit-memory-reranker.mjs';
 
 const require = createRequire(new URL('../runtime/host/package.json', import.meta.url));
 require('tsx/esm/api').register();
 const { summarizeRetentionReplay } = await import('../modules/learner/views/retention-replay.ts');
 const { classifyMasteryState } = await import('../modules/learner/views/mastery.ts');
-const { rankRetrieval } = await import('../executors/memory-engine/ranking.ts');
+const { rankRetrieval, reranker } = await import('../executors/memory-engine/ranking.ts');
 const { classifyLinkCandidate } = await import('../executors/memory-engine/link-before-create.ts');
 const { planToday } = await import('../modules/plan/derivers/today/schedule.ts');
 const { composeMemorizeSession } = await import('../modules/plan/views/vocab-deck-practice.ts');
@@ -34,6 +36,7 @@ function cognitionMetrics() {
     interval: [Math.max(0, probability - 0.1), Math.min(1, probability + 0.1)],
   });
   const cases = rows.map(row => ({
+    observationId: row.observationId ?? row.id,
     forecastId: row.id, exposure: row.exposure, observed: row.observed,
     recorded: { method: { id: 'cognition', version: '6.1' }, estimate: estimated(row.p), status: row.status },
     shadow: { method: { id: 'shadow', version: '1' }, estimate: estimated(row.shadowP), status: row.status },
@@ -59,8 +62,11 @@ function ndcgAt5(picked, relevant) {
 }
 
 function memoryMetrics() {
+  deepStrictEqual(reranker.weights, fitted, 'Reproduce the deployed weights with node evals/fit-memory-reranker.mjs');
   const rows = readJsonl('memory-zh-negation.jsonl');
   const ndcgs = [];
+  const recalls = [];
+  let unconfirmedSynonyms = 0;
   let conflicts = 0;
   let falseMerges = 0;
   for (const row of rows) {
@@ -74,6 +80,7 @@ function memoryMetrics() {
         [channel, (row.lanes[channel] ?? []).map(id => byId.get(id)).filter(Boolean)]));
       const picked = rankRetrieval(lanes, false, NOW_MS, 5).map(entry => entry.candidate.id);
       ndcgs.push(ndcgAt5(picked, new Set(row.rel)));
+      recalls.push(row.rel.filter(id => picked.includes(id)).length / row.rel.length);
       continue;
     }
     const decision = classifyLinkCandidate({
@@ -84,11 +91,15 @@ function memoryMetrics() {
     if (row.expect !== 'merge') {
       conflicts += 1;
       if (decision.decision === 'merge') falseMerges += 1;
+    } else if (decision.decision !== 'merge') {
+      unconfirmedSynonyms += 1;
     }
   }
   const ndcgAt5Score = ndcgs.length ? ndcgs.reduce((sum, value) => sum + value, 0) / ndcgs.length : 0;
   return {
     'memory.ndcgAt5': round(ndcgAt5Score),
+    'memory.recallAt5': round(recalls.reduce((sum, r) => sum + r, 0) / recalls.length),
+    'memory.unconfirmedSynonyms': unconfirmedSynonyms,
     'memory.zhNegationFalseMergeRate': round(conflicts ? falseMerges / conflicts : 0),
     'memory.conflicts': conflicts,
     'memory.falseMerges': falseMerges,

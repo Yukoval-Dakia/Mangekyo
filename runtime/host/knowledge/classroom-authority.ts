@@ -79,7 +79,7 @@ export async function authorizedOrigin(tx: k.ReadTransaction, state: cls.Classro
     const parts = opened.reading?.parts;
     const rendered = parts?.map((part, i) =>
       (i > 0 && parts[i - 1]!.end < part.start ? '\n[…]\n' : '') + part.text).join('');
-    return { origin, material: {
+    return { origin, materialBasis: opened.basis, material: {
       title, content: rendered ?? content, truncated, rev: origin.currentObject.rev,
       ...(parts && receipt && { parts, quote: receipt.quote, totalChars: receipt.totalChars }),
     } };

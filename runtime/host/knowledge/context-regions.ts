@@ -102,7 +102,7 @@ export async function collectRecallRegions(
   const at = new Date().toISOString();
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => pushToMap(results, region, entry);
-  const canRecall = tutoring ? teachingRecipient(maySend) : maySend;
+  const canRecall = tutoring || (options.toolRead && intent !== 'management') ? teachingRecipient(maySend) : maySend;
   const read = readers(purpose, options.toolRead ? canRecall : maySend);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
   const wants = (region: MemoryRegion) => requested.includes(region);
@@ -182,6 +182,7 @@ export async function collectRecallRegions(
     const goal = await readGoal(tx, overview);
     if (goal.state === 'unavailable') return drop('revoked');
     if (goal.state !== 'set' || goal.text === null) return;
+    if (held.has(goal.witness.id)) return drop('held');
     const root = known.get(goal.witness.id);
     if (!root) return drop('basis_stale');
     if (goal.status === 'active') recordHard(root, 'goal', goal.text);
@@ -189,9 +190,33 @@ export async function collectRecallRegions(
   }
 
   async function collectTasks() {
-    const tasks = await readTasks(tx, overview);
-    if (!('items' in tasks)) return;
-    for (const item of tasks.items) add('scheduled_tasks', { value: item, sent: [known.get(item.id)!] });
+    const wantsScheduled = wants('scheduled_tasks'), wantsTodo = wants('todo');
+    const scheduled = wantsScheduled ? await readTasks(tx, overview) : undefined;
+    const todoTasks = wantsTodo ? await readTasks(tx, overview, null) : undefined;
+    if ((!scheduled || !('items' in scheduled)) && (!todoTasks || !('items' in todoTasks))) return;
+    const today = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(Date.parse(at));
+    const reportedHeld = new Set<string>();
+    if (scheduled && 'items' in scheduled) for (const item of scheduled.items) {
+      if (held.has(item.id)) {
+        reportedHeld.add(item.id);
+        drop('held');
+        continue;
+      }
+      const knownWitness = known.get(item.id);
+      if (knownWitness) add('scheduled_tasks', { value: item, sent: [knownWitness] });
+    }
+    if (todoTasks && 'items' in todoTasks) for (const item of todoTasks.items) {
+      if (held.has(item.id)) {
+        if (!reportedHeld.has(item.id)) drop('held');
+        continue;
+      }
+      if (item.done || item.date < today) continue;
+      const knownWitness = known.get(item.id);
+      if (knownWitness) add('todo', { value: item, sent: [knownWitness] });
+    }
   }
 
   async function collectLearnerModel() {
@@ -451,13 +476,15 @@ export async function collectRecallRegions(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
-  const history = wants('chronicle') && intent === 'history';
+  const wantsChronicle = wants('chronicle') && ['history', 'execution', 'reflection'].includes(intent);
+  const wantsInventory = wants('inventory');
   const objectId = scope.preference.context;
-  if (history && options.section !== 'inventory' && objectId && options.toolRead && options.owner.kind === 'session') {
+  if (wantsChronicle && options.section !== 'inventory' && objectId && options.toolRead && options.owner.kind === 'session') {
     const prior = await priorDiscussion(tx, options.owner.id, objectId, held, maySend, query ? focus.matches : undefined);
     for (const quote of prior) add('chronicle', quote);
   }
-  const inventory = history && options.section !== 'discussion'
+  const wantsChronicleInventory = wantsChronicle && options.section !== 'discussion';
+  const inventory = wantsChronicleInventory || wantsInventory
     ? await readCompanionInventory(tx, maySend, Date.parse(at), options.trackGrade, held) : undefined;
   if (inventory) {
     for (const item of inventory.items) {
@@ -467,11 +494,13 @@ export async function collectRecallRegions(
       if (options.trackGrade) item.grades.forEach(options.trackGrade);
       const witnesses = inventoryWitnesses(item);
       const sent = witnesses.filter(w => w.id === item.value.id);
-      add('chronicle', { value: item.value, sent, basis: witnesses.filter(w => w.id !== item.value.id) });
+      const record = { value: item.value, sent, basis: witnesses.filter(w => w.id !== item.value.id) };
+      if (wantsChronicleInventory) add('chronicle', record);
+      if (wantsInventory) add('inventory', record);
     }
   }
   if (wants('goal') || wantsKeypoints) await collectGoal();
-  if (wants('scheduled_tasks')) await collectTasks();
+  if (wants('scheduled_tasks') || wants('todo')) await collectTasks();
   if (wants('experience') && isSourceFactId(scope.experienceTurn)) await collectExperience(scope.experienceTurn);
   if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, filter), 'revoked', collectClaim);
   if (management && options.beliefTools) {
@@ -513,7 +542,8 @@ export async function collectRecallRegions(
   }
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
-  if (!wantsKeypoints || !retrieved) return { results, omissions, inventoryNotice: inventory?.notice };
+  if (!wantsKeypoints || !retrieved)
+    return { results, omissions, inventoryNotice: intent === 'history' ? inventory?.notice : undefined };
   const { keypoints, graph, witnesses, bytes, expiresAt, packet } = retrieved;
   omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
   const hardCount = keypoints.filter(p => p.lane === 'hard').length;

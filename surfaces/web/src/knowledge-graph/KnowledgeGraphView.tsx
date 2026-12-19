@@ -49,7 +49,120 @@ function useGraphData(props: KnowledgeGraphViewProps) {
   };
 }
 
-function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNodeId, dimmedIds }: {
+const TOP_BAR_GAP = 12;
+
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+function isScrollableY(el: HTMLElement): boolean {
+  const overflowY = getComputedStyle(el).overflowY;
+  return overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay';
+}
+
+function getStickyTopClearance(detailPane: HTMLElement): number {
+  const topBar = detailPane.closest('.product-shell')?.querySelector<HTMLElement>('.app-top-bar')
+    ?? document.querySelector<HTMLElement>('.app-top-bar');
+  if (topBar) {
+    const rect = topBar.getBoundingClientRect();
+    if (rect.height > 0) return Math.max(0, rect.bottom) + TOP_BAR_GAP;
+  }
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--top-bar-height');
+  const parsed = Number.parseFloat(raw);
+  return (Number.isFinite(parsed) && parsed > 0 ? parsed : 60) + TOP_BAR_GAP;
+}
+
+function computeRevealScrollTop(
+  rectTop: number,
+  rectBottom: number,
+  topClearance: number,
+  viewportHeight: number,
+): number | null {
+  const scrollY = window.scrollY || window.pageYOffset || 0;
+  const topAligned = Math.max(0, scrollY + rectTop - topClearance);
+  let nextTop: number | null = null;
+  if (rectTop < topClearance) {
+    nextTop = topAligned;
+  } else if (viewportHeight > 0 && rectBottom > viewportHeight) {
+    const bottomAligned = Math.max(0, scrollY + rectBottom - viewportHeight + TOP_BAR_GAP);
+    nextTop = Math.min(bottomAligned, topAligned);
+  }
+  if (nextTop === null || Math.abs(nextTop - scrollY) < 1) return null;
+  return nextTop;
+}
+
+function getDetailTitleRect(anchor: HTMLElement): DOMRect | null {
+  const detailPane = anchor.closest('.kg-layout')?.querySelector<HTMLElement>('.kg-detail-pane');
+  if (!detailPane) return null;
+  const target = detailPane.querySelector<HTMLElement>('.kg-detail-title') ?? detailPane;
+  const rect = target.getBoundingClientRect();
+  return rect.height > 0 ? rect : null;
+}
+
+function scrollRowInPane(row: HTMLElement, behavior: ScrollBehavior, preferPaneScroll: boolean): boolean {
+  const pane = row.closest<HTMLElement>('.kg-list-pane');
+  if (pane && (preferPaneScroll || isScrollableY(pane))) {
+    const paneRect = pane.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (paneRect.height <= 0 || rowRect.height <= 0) return false;
+    const topClearance = getStickyTopClearance(pane);
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+    const visibleTop = Math.max(paneRect.top, topClearance);
+    const visibleBottom = viewportHeight > 0 ? Math.min(paneRect.bottom, viewportHeight) : paneRect.bottom;
+    if (visibleBottom > visibleTop && rowRect.top >= visibleTop && rowRect.bottom <= visibleBottom) return false;
+    const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+    let nextRowTop = rowRect.top;
+    let nextRowBottom = rowRect.bottom;
+    if (maxScroll > 0) {
+      const alignTop = visibleBottom > visibleTop ? visibleTop : paneRect.top;
+      const alignBottom = visibleBottom > visibleTop ? visibleBottom : paneRect.bottom;
+      const alignHeight = alignBottom - alignTop;
+      const desiredTop = rowRect.height >= alignHeight
+        ? alignTop
+        : alignTop + (alignHeight - rowRect.height) / 2;
+      const nextTop = Math.max(0, Math.min(maxScroll, pane.scrollTop + (rowRect.top - desiredTop)));
+      if (Math.abs(nextTop - pane.scrollTop) >= 1) {
+        const scrolledBy = nextTop - pane.scrollTop;
+        if (typeof pane.scrollTo === 'function') pane.scrollTo({ top: nextTop, behavior });
+        else pane.scrollTop = nextTop;
+        nextRowTop -= scrolledBy;
+        nextRowBottom -= scrolledBy;
+      }
+    }
+    const rowScrollTop = computeRevealScrollTop(nextRowTop, nextRowBottom, topClearance, viewportHeight);
+    if (rowScrollTop === null) return false;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    let nextScrollTop = rowScrollTop;
+    if (rowScrollTop < scrollY) {
+      const titleRect = getDetailTitleRect(pane);
+      if (titleRect) {
+        const titleScrollTop = computeRevealScrollTop(titleRect.top, titleRect.bottom, topClearance, viewportHeight);
+        if (titleScrollTop !== null && titleScrollTop < nextScrollTop) nextScrollTop = titleScrollTop;
+      }
+    }
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: nextScrollTop, behavior });
+      return true;
+    }
+    return false;
+  }
+  row.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior });
+  return false;
+}
+
+function revealDetailIfOccluded(detailPane: HTMLElement, behavior: ScrollBehavior): void {
+  const target = detailPane.querySelector<HTMLElement>('.kg-detail-title') ?? detailPane;
+  const rect = target.getBoundingClientRect();
+  if (rect.height <= 0) return;
+  const topClearance = getStickyTopClearance(detailPane);
+  const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+  const nextTop = computeRevealScrollTop(rect.top, rect.bottom, topClearance, viewportHeight);
+  if (nextTop !== null && typeof window.scrollTo === 'function') window.scrollTo({ top: nextTop, behavior });
+}
+
+function TreeList({
+  flat, nodes, edges, pending, selectedId, onSelect, focusNodeId, dimmedIds, preferPaneScroll, onWindowScrolled,
+}: {
   flat: boolean;
   nodes: readonly KnowledgeGraphNode[];
   edges: KnowledgeGraphResponse['edges'];
@@ -58,6 +171,8 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
   onSelect: (id: string) => void;
   focusNodeId?: string | null | undefined;
   dimmedIds?: ReadonlySet<string>;
+  preferPaneScroll: boolean;
+  onWindowScrolled?: () => void;
 }) {
   const forest = useMemo(() => flat ? buildTreeForest(nodes, [], []) : buildTreeForest(nodes, edges, pending),
     [flat, nodes, edges, pending]);
@@ -91,11 +206,10 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
     }
     const frame = requestAnimationFrame(() => {
       const row = rootRef.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(focusNodeId)}"]`);
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      row?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+      if (row && scrollRowInPane(row, scrollBehavior(), preferPaneScroll)) onWindowScrolled?.();
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusNodeId, forest]);
+  }, [focusNodeId, forest, preferPaneScroll, onWindowScrolled]);
 
   const toggle = (id: string) =>
     setCollapsed(curr => {
@@ -183,7 +297,15 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   const [dimBlanks, setDimBlanks] = useState(true);
   const [searchText, setSearchText] = useState('');
   const deferredQuery = useDeferredValue(searchText.trim().toLowerCase());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string | null; seq: number }>({ id: null, seq: 0 });
+  const selectedId = selection.id;
+  const detailPaneRef = useRef<HTMLElement>(null);
+  const revealedSeqRef = useRef(0);
+  const selectionSeqRef = useRef(0);
+  selectionSeqRef.current = selection.seq;
+  const markDetailRevealed = useCallback(() => {
+    revealedSeqRef.current = selectionSeqRef.current;
+  }, []);
   const appliedFocusRef = useRef<string | null>(null);
   const focusNodeId = props.focusNodeId ?? null;
 
@@ -222,7 +344,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
       setDiscipline('');
       setSearchText('');
     }
-    setSelectedId(id);
+    setSelection(curr => ({ id, seq: curr.seq + 1 }));
   };
   useEffect(() => {
     if (!focusNodeId) {
@@ -248,7 +370,25 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
     ) : [],
     [extras.pairs, selected],
   );
-  const clearSelection = useCallback(() => setSelectedId(null), []);
+  const clearSelection = useCallback(() => setSelection(curr => ({ id: null, seq: curr.seq + 1 })), []);
+
+  useEffect(() => {
+    if (!isDesktop || !selectedId || selection.seq === 0 || activeSelectedId !== selectedId) return;
+    if (revealedSeqRef.current === selection.seq) return;
+    const pane = detailPaneRef.current;
+    if (!pane) return;
+    const seq = selection.seq;
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      if (cancelled || detailPaneRef.current !== pane || revealedSeqRef.current === seq) return;
+      revealedSeqRef.current = seq;
+      revealDetailIfOccluded(pane, scrollBehavior());
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [activeSelectedId, isDesktop, selectedId, selection.seq]);
 
   if (loading) return <SurfaceCard tone="low" pad="comfortable" aria-busy="true"><LoadingIndicator label="正在整理概念…" /></SurfaceCard>;
   if (error) return <EmptyState title={`概念中心暂时不可用：${error}`} description="稍后再试，或先从教材与题目积累学习记录。" />;
@@ -328,7 +468,8 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
       <div className="kg-layout">
         <div className="kg-list-pane">
           <TreeList flat={viewMode === 'list'} nodes={visibleNodes} edges={edges} pending={pending}
-            selectedId={activeSelectedId} onSelect={selectNode} focusNodeId={selectedId} dimmedIds={dimmedIds} />
+            selectedId={activeSelectedId} onSelect={selectNode} focusNodeId={selectedId}
+            dimmedIds={dimmedIds} preferPaneScroll={isDesktop} onWindowScrolled={markDetailRevealed} />
           {viewMode === 'graph' && (
             <Disclosure variant="card" lazy summary="跨域母题">
               <MotifConstellationPanel motifs={extras.motifs} onSelectNode={selectNode} allowInvite={!extras.calmShield} />
@@ -336,7 +477,9 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
           )}
           <ConceptTraces />
         </div>
-        {isDesktop && detailBody && <aside className="kg-detail-pane" aria-label="概念邻域与详情">{detailBody}</aside>}
+        {isDesktop && detailBody && (
+          <aside ref={detailPaneRef} className="kg-detail-pane" aria-label="概念邻域与详情">{detailBody}</aside>
+        )}
       </div>
 
       {!isDesktop && (

@@ -13,6 +13,7 @@ const LIVE_PURPOSE = `CASE WHEN f.purpose=r.purpose OR 'all'=ANY(r.purpose) THEN
   WHEN 'all'=ANY(f.purpose) THEN r.purpose ELSE ARRAY(SELECT p FROM unnest(f.purpose) p WHERE p=ANY(r.purpose)) END`;
 const SCHEMA_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const SEARCH_DOC = `concat_ws(' ', r.data->>'title', r.data->>'body', r.data->>'text', r.data->>'markdown',
+  r.data->>'note', r.data#>>'{anchor,quote}', r.data->>'topic', r.data->'scope',
   r.data#>>'{paper,title}', r.data#>>'{extraction,text}', r.data->'tags',
   jsonb_path_query_array(r.data, '$.questions[*].prompt'), jsonb_path_query_array(r.data, '$.paper.questions[*].prompt'))`;
 const factOrderSql = {

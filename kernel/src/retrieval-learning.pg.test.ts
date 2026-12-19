@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { factWriter } from '../test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../test/learner-database.ts';
 import { factId, learnerId, type Revision } from './declarations/ids.ts';
+import { withinLearnerTransaction } from './db/learner.ts';
 import { stableId } from './declarations/random.ts';
 import { readPendingEmbeddingRows } from './retrieval-store.ts';
 import { ensureLearningRetrieval } from './retrieval-learning.ts';
@@ -11,6 +12,26 @@ const learner = learnerId(stableId('learning-upgrade'));
 const material = factId(stableId('material')), intake = factId(stableId('intake-document', material));
 const page = factId(stableId('page'));
 const purpose = ['storage', 'teaching'];
+
+it.skipIf(!testDatabaseUrl)('MAN-666 only the two row projectors opt out of JIT', () =>
+  withLearnerDatabase(learner, async db => {
+    await ensureLearningRetrieval(db);
+    const scope = { learner, purpose: 'teaching' };
+    await db.tx(scope, async tx => {
+      await tx.query('SET LOCAL jit = on');
+      // Observe the setting at each real index insert without relying on timings or the host's LLVM build.
+      await tx.query("ALTER TABLE retrieval_index ADD COLUMN projected_jit text DEFAULT current_setting('jit')");
+      await factWriter(withinLearnerTransaction(db, tx), scope)([
+        { kind: 'create', id: page, factType: 'content.asset', data: { kind: 'concept', title: 'A' }, purpose },
+        { kind: 'create', id: material, factType: 'activity.textMaterial', data: { text: 'B' }, purpose },
+      ], 1);
+      const { rows } = await tx.query(
+        "SELECT projected_jit, current_setting('jit') AS caller_jit FROM retrieval_index WHERE learner_id=$1",
+        [learner],
+      );
+      expect(rows).toEqual(Array(2).fill({ projected_jit: 'off', caller_jit: 'on' }));
+    });
+  }, { initialize: db => applyKernelSchema(db) }));
 
 it.skipIf(!testDatabaseUrl)('MAN-284 upgrades v24 functions and historical sources once, then follows new revisions', () =>
   withLearnerDatabase(learner, async db => {

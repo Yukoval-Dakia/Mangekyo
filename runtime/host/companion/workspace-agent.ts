@@ -13,9 +13,10 @@ import {
 import { canonicalJsonString } from '@mangekyo/kernel';
 import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
-  commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson, isUneditedCompanionDraft,
-  isKernelErrorKind, readable, recordLocalRead, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
-  type Json, type Manifest, type ReadTransaction, type Revision, type Tick,
+  commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied,
+  isFactUnavailable, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable, recordLocalRead, stableId, type Db,
+  type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest,
+  type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LearnerHost } from '../core/learner-host.ts';
 import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
@@ -60,6 +61,7 @@ import { readBoardLinks } from '../knowledge/board-notes.ts';
 import { practiceDirectoryEntry, readPracticeHistory, readSubmissionPart } from '../knowledge/practice-history.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openWorkspaceTextbook } from '../knowledge/textbook.ts';
 import { readLearnerRadar, verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
@@ -406,10 +408,10 @@ function openWorkspaceQuestion(
 
 export async function reopenWorkspaceBasis(
   host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient,
-  submissionOnlyKeys: ReadonlySet<string> = new Set(),
+  submissionOnlyKeys: ReadonlySet<string> = new Set(), check?: ExternalSourceCheck,
 ) {
   const reader = createExternalSourceReader(tx, {
-    purpose, recipient: maySend, base: host.trackingReader(tx, purpose, maySend),
+    purpose, recipient: maySend, base: host.trackingReader(tx, purpose, maySend), ...(check && { check }),
   });
   const bankWitnesses: WorkspaceWitness[] = [];
   let derivedSource = false;
@@ -825,10 +827,12 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     if (sourceProjection !== 1 && workspaceReadout && readItems(name, value).some(isWholeNoteItem))
       throw new TeachingError('evidence_scope', '笔记读取规则已变化，请重新发送。');
 
-    const current = await host.snapshot(async tx => {
+    const current = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
       if (legacyWorkbookRead || (pythonAttempts && pythonAttemptsProjection !== 1)) return false;
+      const held = await listMemoryHolds(tx);
+      if (witnesses.some(witness => held.has(witness.id))) return false;
       const reopened = await catchUnavailable(
-        () => reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis), isWorkbookUnavailable);
+        () => reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis, check), isWorkbookUnavailable);
       if (!reopened) return false;
       if (reopened.derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
       if ((assessmentBasis.length && !options.trackAssessment) || (retentionBasis.length && !options.trackRetention)) return false;
@@ -840,6 +844,9 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       trackRead(name, value, payload, reopened);
       await authorize(tx);
       return true;
+    }).catch(error => {
+      if (isFactUnavailable(error) || isExternalSourceUnconfirmed(error)) return false;
+      throw error;
     });
 
     if (!current) return staleRead(name, args, payload, legacyWorkbookRead);

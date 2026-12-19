@@ -200,7 +200,8 @@ const textbookBlockBody = {
 };
 function savePageTool(bodySchema: object) {
   return toolDef('save_page',
-    '新建教材传 title 与 content 或 blocks。' +
+    '新建教材须有本轮已打开的依据，传 title 与 blocks，至少两个非列表内容块。' +
+    '每页至多 32 块、12000 码点，满 20 版后请拆分。' +
     '修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。' +
     'target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。' +
     'links 使用本轮实际打开的来源 id。' +
@@ -291,7 +292,7 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     '学习者点名的笔记用 query 传精确标题和 kind:page，按 namedPages 的 open 参数打开后再引用。' +
     '用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
     subject: { ...text, description: '单独传学科名或「全部」，按科列出授权原件和近45天已批改错题。' },
-    query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', ...workspaceKinds], type: 'string' },
+    query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', 'rule', ...workspaceKinds], type: 'string' },
     kinds: strings, tags: strings, since: text, related: text, cursor: text,
     submittedOn: { ...text, description: 'UTC 交卷日 YYYY-MM-DD，仅查 attempt。不可和 since 或 subject 混传。' },
     conceptId: text, hops: { type: 'integer', minimum: 0, maximum: 2 }, edgeKinds: strings,

@@ -1,5 +1,6 @@
+import { estimateTokenCount } from '@mangekyo/contracts';
 import { isRecord } from '@mangekyo/kernel';
-import { hasCatalogModel, inferModelCapabilities } from './model-discovery.ts';
+import { resolveModelCapabilities } from './model-discovery.ts';
 import type { ModelTask } from './model-routes.ts';
 import type { ProviderProfile, StoredSettings } from './provider-settings.ts';
 import {
@@ -62,8 +63,8 @@ export type CapabilityGateResult = { readonly ok: true } | { readonly ok: false;
 
 /** Judge explicit and known catalog capabilities. A custom OCR alias may have no catalog record. */
 export function checkRouteCapability(profile: ModelRoute, requirement: RouteRequirement): CapabilityGateResult {
-  const caps = profile.capabilities ?? inferModelCapabilities(profile.model, profile.protocol);
-  if (requirement.vision && !caps.supportsVision && (profile.capabilities || hasCatalogModel(profile.model))) {
+  const caps = resolveModelCapabilities(profile.model, profile.protocol, profile.capabilities);
+  if (requirement.vision && !caps.supportsVision && caps.capabilitiesSource !== 'inferred') {
     return { ok: false, reason: '该模型不支持图像输入。请换用支持视觉的模型，或使用本地识别／手动录入。' };
   }
   if (requirement.tools && !caps.supportsTools) {
@@ -99,8 +100,7 @@ function estimateWireInputTokens({ messages = [], tools, system, instructions, r
   if (instructions !== undefined) prompt.push(instructions);
   if (responseFormat !== undefined) prompt.push(responseFormat);
   const text = JSON.stringify(prompt);
-  const nonAscii = text.replace(/[\x00-\x7f]/g, '').length;
-  return Math.ceil(nonAscii * 1.45 + (text.length - nonAscii) / 3.6) + imageTokens;
+  return estimateTokenCount(text) + imageTokens;
 }
 
 const minimumCompletionOutputTokens = 256;
@@ -115,8 +115,8 @@ export function resolveModelMaxOutputTokens(
 ): number {
   const model = provider.model ?? teachingProfile.model;
   const protocol = provider.protocol ?? 'openai';
-  const caps = provider.capabilities ?? inferModelCapabilities(model, protocol);
-  const authoritative = Boolean(provider.capabilities || hasCatalogModel(model));
+  const caps = resolveModelCapabilities(model, protocol, provider.capabilities);
+  const authoritative = caps.capabilitiesSource !== 'inferred';
   if (opts?.explicitCap !== undefined && Number.isFinite(opts.explicitCap) && opts.explicitCap > 0) {
     const requested = Math.floor(opts.explicitCap);
     return Math.max(minimumCompletionOutputTokens, authoritative ? Math.min(caps.maxOutputTokens, requested) : requested);
@@ -150,7 +150,7 @@ export function checkCompletionRequest(provider: TeachingProvider, body: string)
   if (!Array.isArray(messages)) return;
   const model = provider.model ?? teachingProfile.model;
   const profile = { ...provider, model, protocol: provider.protocol ?? 'openai' };
-  const caps = provider.capabilities ?? inferModelCapabilities(model, profile.protocol);
+  const caps = resolveModelCapabilities(model, profile.protocol, provider.capabilities);
   const hasImages = messages.some(message =>
     isRecord(message) && Array.isArray(message.content) && message.content.some(part =>
       isRecord(part) && (part.type === 'image_url' || part.type === 'input_image'),

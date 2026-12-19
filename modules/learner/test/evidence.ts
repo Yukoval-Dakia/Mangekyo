@@ -37,6 +37,7 @@ export const pkEst = (p: number | null) => p === null ? { kind: 'unknown' as con
 
 export const pkRow = (i: number, recordedP: number, shadowP: number | null, contaminated = false): RetentionReplayCases[number] => ({
   forecastId: `f${i}`,
+  observationId: `o${i}`,
   exposure: contaminated ? 'exposed' : 'independent',
   observed: i % 2 ? 'incorrect' : 'correct',
   recorded: {

@@ -277,6 +277,8 @@ export async function runCompanionAgent(
       transformToolResult: mountGuard.transformToolResult,
       cacheTtl: '1h',
       ...budget,
+      ...(options.inquiryScope && { strictCompletion: true, fallbackToJsonOnTool400: false }),
+      ...(options.inquiryScope === 'selection-only' && { maxModelCalls: 1 }),
       ...(toolCallBudget !== undefined ? { toolCallBudget, maxRounds: rounds } : {}),
       ...(options.maxCompletionTokens !== undefined ? { maxTokens: options.maxCompletionTokens } : {}),
       verifyModelFamily: true,
@@ -371,6 +373,10 @@ export async function runCompanionAgent(
     };
     const runOptions: AgentRunOptions = {
       provider: options.provider,
+      ...(options.inquiryScope && { maxRetries: 0 }),
+      ...(options.inquiryScope === 'selection-only' && {
+        steering: { pollSteer: async () => [], pollFollowUp: async () => [] },
+      }),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
       effectLedger: ledgerFromRunEffect(
@@ -500,7 +506,10 @@ export async function executeCompanionTurn<
     allowDirectiveDraft?: boolean;
     memoryTurn?: string;
     teachingCraft?: TeachingCraftSignals;
-    attachment?: { readonly id: string; readonly title: string; readonly text: string; readonly mode?: string };
+    attachment?: {
+      readonly id: string; readonly title: string; readonly text: string; readonly mode?: string;
+      readonly inquiry?: { readonly scope: 'selection-only' | 'authorized' };
+    };
     settings: ProviderSettings;
     grants: readonly { readonly id: string; readonly url: string; readonly allowedTools: string[] }[];
     mcpServers: McpServer[];
@@ -583,15 +592,19 @@ export async function executeCompanionTurn<
   if (!answer) throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(answer);
   if (crisis) return emptyFeedback({ message: crisis.message, carePause: crisis.carePause });
-  if (submission.turnOnly) {
+  const inquiryScope = attachment?.inquiry?.scope;
+  const isolated = inquiryScope === 'selection-only';
+  if (submission.turnOnly || isolated) {
     if (!attachment) throw new ChangedEvidence();
-    const assembledContext = await ports.assembleContext?.();
+    const assembledContext = isolated ? undefined : await ports.assembleContext?.();
     if (assembledContext && 'restored' in assembledContext) throw new ChangedEvidence();
     await onProgress({ phase: 'thinking' });
     const result = await runCompanionTurn(
-      answer, [], composeCompanionMaterial({ attachment }),
+      answer, [], isolated ? attachment.text : composeCompanionMaterial({ attachment }),
       {
         turnId: slotKey, provider: settings, runEffect, onProgress,
+        ...(isolated && { inquiryScope, toolCallBudget: 0 }),
+        ...(params.signal && { signal: params.signal }),
         ...(assembledContext ? { assembledContext } : {}),
         ...(assembledContext?.dialoguePacing && { teachingCraft: { dialoguePacing: assembledContext.dialoguePacing } }),
         ...(onTextDelta ? { onTextDelta } : {}),
@@ -843,6 +856,7 @@ export async function executeCompanionTurn<
     material,
     {
       turnId: slotKey,
+      ...(inquiryScope && { inquiryScope }),
       citationBasis: () => [
         ...ledger.draftBasis(), ...evidence.citationBasis(), ...workspace?.basis() ?? [],
         ...currentObject?.basis ?? [], ...jit?.basis ?? [],

@@ -40,3 +40,14 @@ pnpm eval:offline
 `modules/capture/views/paper-process.ts`，输出结构化 JSON 指标、各门禁通过态，并与
 `baselines/v0-prototype.json`（改造前 `origin/main@b669ba52f` 实跑基线）对比。
 退出码只校验运行成功且无相对基线退化；门禁未达项作为待改缺口如实报告。
+
+### MAN-674 · memory-engine@2
+
+`node evals/fit-memory-reranker.mjs` 从独立的 `memory-reranker-v2.jsonl` 重算九项权重。
+16 对合成偏好用归一化特征差值表示，正值表示优先项在该特征上更高，缺项差值为零。
+用非负约束的成对逻辑回归拟合，L2 系数为 1，权重归一化后保留六位小数。
+`pnpm eval:offline` 校验部署权重可重现。候选准入、时效曲线与多样性上限仍是显式策略。
+这组小样本用于初始校准，无法推断真实档案上的收益。
+
+冻结的中文回放集只验收，标签不传给判定器。额外报告三组查询的宏平均 Recall@5 和未获确认的同义对数。
+无结构化证据的改写保留两条独立记忆，结构化同义合并与反转拒绝由 `semantics.test.ts` 单独验证。

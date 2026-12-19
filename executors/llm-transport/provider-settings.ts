@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { isLocalServiceHost } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
-import { inferModelCapabilities, type CapabilitySource, type ModelCapabilities } from './model-discovery.ts';
+import {
+  inferModelCapabilities, resolveModelCapabilities,
+  type CapabilitiesSource, type CapabilitySource, type ModelCapabilities,
+} from './model-discovery.ts';
 import { readModelFallbackRoutes, readModelRouteEfforts, readModelRoutes, type ModelFallbackRoutes, type ModelRouteEfforts, type ModelRoutes, type ModelTask } from './model-routes.ts';
 import { teachingProfile } from './provider.ts';
 import { normalizeTtsSettings, type TtsStoredSettings } from './tts-options.ts';
 
-export type { CapabilitySource, ModelCapabilities } from './model-discovery.ts';
+export type { CapabilitiesSource, CapabilitySource, ModelCapabilities } from './model-discovery.ts';
 
 export type ProviderProtocol = 'openai' | 'anthropic';
 export type VisualModeSetting = 'auto' | 'rich' | 'simple';
@@ -142,6 +145,8 @@ function readCapabilities(value: unknown): ModelCapabilities | undefined {
   const reasoningLevels = boundedList(raw.reasoningLevels, '思考深度列表', effortOf);
   const inputModalities = boundedList(raw.inputModalities, '输入模态列表', m => text(m, '输入模态', 32).toLowerCase());
   const source: CapabilitySource | undefined = raw.source === 'endpoint' || raw.source === 'catalog' || raw.source === 'manual' ? raw.source : undefined;
+  const capabilitiesSource: CapabilitiesSource | undefined = raw.capabilitiesSource === 'catalog'
+    || raw.capabilitiesSource === 'configured' || raw.capabilitiesSource === 'inferred' ? raw.capabilitiesSource : undefined;
   return {
     contextWindow, maxOutputTokens, supportsVision, supportsReasoning, supportsTools,
     ...(autoCompactTokenLimit === undefined ? {} : { autoCompactTokenLimit }),
@@ -149,6 +154,7 @@ function readCapabilities(value: unknown): ModelCapabilities | undefined {
     ...(supportsPromptCaching === undefined ? {} : { supportsPromptCaching }),
     ...(inputModalities ? { inputModalities } : {}),
     ...(source === undefined ? {} : { source }),
+    ...(capabilitiesSource === undefined ? {} : { capabilitiesSource }),
   };
 }
 
@@ -270,7 +276,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
 export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey = ''): ProviderSettings {
   const profileId = (task && stored.routes?.[task]) || stored.activeProviderId;
   const active = stored.providers.find(provider => provider.id === profileId) ?? stored.providers[0]!;
-  const resolveCaps = (p: ProviderProfile): ModelCapabilities => p.capabilities ?? inferModelCapabilities(p.model, p.protocol);
+  const resolveCaps = (p: ProviderProfile): ModelCapabilities => resolveModelCapabilities(p.model, p.protocol, p.capabilities);
   const taskEffort = task ? stored.routeEfforts?.[task] : undefined;
   return {
     ...(stored.tts ? { tts: stored.tts } : {}), ...(stored.routes ? { routes: stored.routes } : {}),
