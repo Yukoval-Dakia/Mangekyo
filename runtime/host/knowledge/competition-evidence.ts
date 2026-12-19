@@ -32,7 +32,7 @@ export async function unspoiledVariantNeighbors(
   access: { readonly purpose: string; readonly maySend?: (fact: FactSnapshot) => boolean },
 ): Promise<ReadonlyMap<string, readonly string[]>> {
   const rows = await listLiveFactRows(tx, {
-    types: [knowledgeEdgeType], purpose: 'storage', jsonField: ['kind', 'variant_of'],
+    types: [knowledgeEdgeType], purpose: 'storage', jsonField: ['kind', 'variant_of'], limit: 4096,
   });
   const unspoiled = new Map<string, Set<string>>();
   const spoiled = new Set<string>();
