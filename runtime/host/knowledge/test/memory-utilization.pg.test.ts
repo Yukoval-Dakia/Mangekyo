@@ -123,6 +123,37 @@ for (const mode of ['correct', 'incorrect', 'hold', 'erase', 'hint', 'late expos
   });
 }
 
+studioPgTest('MAN-674 paper pure purpose widening keeps practice credit until teaching is withdrawn', async db => {
+  const { workbook, send, expose, stats, rows } = await fixture(db, true);
+  await expose();
+  await expose();
+  const before = { ...empty, exposed: 1, cited: 1 };
+  expect(await stats()).toEqual(before);
+  const paper = await workbook.save({
+    requestId: 'paper-674-grant', title: 'test',
+    questions: [{ kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [concept] }],
+  });
+  const itemId = paper.questions[0]!.id;
+  await displayPaperItems(workbook, factId(paper.id), 1, [itemId]);
+  const result = await workbook.submit(paper.id, {
+    requestId: 'submit-674-grant', paperRev: 1, answers: { [itemId]: '2' },
+  });
+  expect(await stats()).toEqual(before);
+  await workbook.setTeaching(paper.id, result.attempts[0]!.id, { paperRev: 1, attemptRev: 1, enabled: true });
+  expect(await stats()).toEqual({ ...before, correct: 1 });
+  const credited = await rows();
+  await send('activity.setWorkspaceTeaching', 'paper-research', {
+    id: paper.id, expectedRev: 2, enabled: true, use: 'background-research',
+  });
+  expect(await stats()).toEqual({ ...before, correct: 1 });
+  expect(await rows()).toEqual(credited);
+  await send('activity.setWorkspaceTeaching', 'paper-revoke-teaching', {
+    id: paper.id, expectedRev: 3, enabled: false, use: 'teaching',
+  });
+  expect(await stats()).toEqual(empty);
+  expect(await rows()).toEqual([]);
+});
+
 for (const action of ['hold', 'revoke', 'erase', 'already revoked', 'already held'] as const) {
   studioPgTest(`MAN-674 legacy playbook trigger — ${action}`, async db => {
     const { host, send, stats, rows } = await fixture(db);

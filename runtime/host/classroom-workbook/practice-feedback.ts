@@ -1,9 +1,9 @@
 import {
-  attachPracticeOutcome, factId, pendingPracticeCitations, readAvailable,
+  attachPracticeOutcome, factId, pendingPracticeCitations, practiceSourceKey, readAvailable,
   type DbTransaction, type FactId, type FactSnapshot, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems } from '@mangekyo/module-activity/views/evidence-read';
-import { workbookAttempt } from '@mangekyo/module-activity/views/workbook-values';
+import { sharedMaterialWitnesses, workbookAttempt } from '@mangekyo/module-activity/views/workbook-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { storageRead, teachingRead } from '../core/identity.ts';
 import { listMemoryHolds } from '../core/memory-holds.ts';
@@ -37,13 +37,17 @@ export async function recordPracticeFeedback(tx: DbTransaction, id: FactId) {
     if (!q?.conceptIds?.some(c => concepts.has(c))) continue;
     if (q.kind === 'rubric' || (q.kind === 'exact' && q.selfCheck)) continue;
     if (attempt.process?.some(item => item.itemId === questionId && item.kind === 'revision')) continue;
-    const basis = new Set([paperId]);
-    const opened = await open(questionId, f => { basis.add(f.ref.id); });
+    const tracked = new Set<string>();
+    const opened = await open(questionId, f => { tracked.add(f.ref.id); });
     if (!opened || (attempt.paperRev && opened.paper.rev !== attempt.paperRev)) continue;
     if (paper.ref.rev !== opened.paper.rev &&
         !await equivalentGrantRevision(tx, paperId, opened.paper.rev, paper)) return;
     const { process } = await mounted(submission.ref, opened.paper, questionId, opened.birth.tick);
     if (process.helpLevel !== 'independent') continue;
+    // Shared materials are fixed-epoch witnesses: keep their bare ids so any change clears credit.
+    const shared = new Set<string>(sharedMaterialWitnesses(q.sharedMaterials).map(witness => witness.id));
+    const basis = new Set([practiceSourceKey(paperId)]);
+    for (const source of tracked) basis.add(shared.has(source) ? source : practiceSourceKey(source));
     for (const concept of q.conceptIds) {
       if (!concepts.has(concept)) continue;
       const source = await current(concept);
@@ -51,7 +55,7 @@ export async function recordPracticeFeedback(tx: DbTransaction, id: FactId) {
       if ((source.value as { kind?: string })?.kind !== 'concept') continue;
       for (const { event, concepts } of pending) {
         if (concepts.includes(concept) && !outcomes.has(event)) {
-          outcomes.set(event, { event, basis: [...basis, concept], result });
+          outcomes.set(event, { event, basis: [...basis, practiceSourceKey(concept)], result });
         }
       }
       concepts.delete(concept);
