@@ -181,7 +181,9 @@ const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, c
   await afterFactUpdate(tx, tick, changes);
 };
 
+const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const maintenance = openKnowledgeMaintenance(db, {
+  verificationConfigured: Boolean(iqdbHost),
   content, activity, learner, carePause, silentGardening,
   runLift: (asOf, signal) => runLiftBatch(asOf, signal),
   afterFactsChanged: onStudioFactsChanged,
@@ -207,7 +209,6 @@ const shadowPrefix = shadowRetentionMethod === 'cognition@6' ? 'auto-shadow-v6-'
 const retention = openRetention(db, activity, configuredRetentionMethod, pythonHost, key =>
   retentionComparison.start({ method: shadowRetentionMethod, keys: [key], requestId: shadowPrefix + key }).then(() => undefined),
 );
-const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const artifactWitness = mode === 'web'
   ? undefined
   : ((await loadHostModule<ReadArtifactAssessmentWitness>(

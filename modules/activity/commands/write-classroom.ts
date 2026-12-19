@@ -6,7 +6,6 @@ import {
   presentHandoutBlock,
   recordHandoutQuestionAnswer,
   replaceDegradedHandout,
-  syncHandoutSteps,
   updateHandoutArtifactState,
 } from './classroom/handout.ts';
 import { transitionClassroom } from './classroom/transition.ts';
@@ -23,12 +22,13 @@ import {
   classroomMutation,
   classroomOperations,
   classroomType,
+  withHandout,
   type Classroom,
   type ClassroomOperation,
 } from '../views/classroom-values.ts';
 import { object } from '../views/study-values.ts';
 import { studyTurn, studyTurnType } from '../views/turn-values.ts';
-import { int32Revision, isNonEmptyString, isUlid, optionalRecord } from '../views/validation.ts';
+import { int32Revision, isNonEmptyString, optionalRecord } from '../views/validation.ts';
 import { classroomCheckSummary, interactiveCheck, interactiveCheckType } from '../views/interactive-check.ts';
 
 type ParsedClassroomCommand =
@@ -159,8 +159,9 @@ export default defineCommand({
       case 'start':
       case 'prep': {
         if (snapshot.kind !== 'create') throw new ClassroomConflict('课堂状态无效。');
+        const data = await snapshot.bindConcepts(snapshot.state);
         return [
-          { kind: 'create', id: parsed.id, factType: classroomType, data: snapshot.state, purpose: ['teaching'] },
+          { kind: 'create', id: parsed.id, factType: classroomType, data, purpose: ['teaching'] },
           { kind: 'create', id: snapshot.turn.id, factType: studyTurnType, data: snapshot.turn.data, purpose: ['teaching'] },
         ];
       }
@@ -174,10 +175,9 @@ export default defineCommand({
           ...replaceDegradedHandout(parsed.id, state.handout, repreparedBlocks),
           ...(snapshot.reading && { reading: snapshot.reading }),
         };
-        const steps: Classroom['steps'] = syncHandoutSteps(handout, state.lastTurnId);
-        steps[0] = { ...steps[0]!, status: 'active', turnId: state.lastTurnId };
         const { prepRationale: _used, ...base } = state;
-        return [{ kind: 'correct', id: parsed.id, expectedRev: snapshot.rev, data: { ...base, handout, steps } }];
+        const data = await snapshot.bindConcepts(withHandout({ ...base, steps: [] }, handout));
+        return [{ kind: 'correct', id: parsed.id, expectedRev: snapshot.rev, data }];
       }
       case 'patch_handout': {
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');
@@ -186,24 +186,27 @@ export default defineCommand({
           throw new ClassroomConflict('课堂已更新，请刷新。');
         }
         const patched = applyHandoutPatch(ensureHandout(state), parsed.operations, state.status);
-        const steps = syncHandoutSteps(patched.handout, state.lastTurnId);
+        const bound = await snapshot.bindConcepts({ ...state, handout: patched.handout });
+        // 暂缓只过滤本次读和新增绑定，不能因其他块编辑而覆盖已有题位的历史快照。
+        const blocks = patched.handout.blocks.map((block, i) =>
+          block.updatedByAiRev === patched.handout.rev && patched.changedBlockIds.includes(block.id)
+            ? bound.handout!.blocks[i]! : block);
         return [{
           kind: 'correct',
           id: parsed.id,
           expectedRev: rev,
-          data: { ...state, version: 2 as const, handout: patched.handout, steps },
+          data: withHandout(state, { ...patched.handout, blocks }),
         }];
       }
       case 'present_block': {
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');
         const { rev, state } = snapshot;
         const next = presentHandoutBlock(ensureHandout(state), parsed.blockId, state.status);
-        const steps = syncHandoutSteps(next.handout, state.lastTurnId);
         return [{
           kind: 'correct',
           id: parsed.id,
           expectedRev: rev,
-          data: { ...state, version: 2 as const, handout: next.handout, steps },
+          data: withHandout(state, next.handout),
         }];
       }
       case 'submit_block': {
@@ -216,12 +219,13 @@ export default defineCommand({
           helpExposed: parsed.helpExposed,
           submissionRef: { id: parsed.submissionId, rev: 1 as Revision },
         });
-        const steps = syncHandoutSteps(recorded.handout, state.lastTurnId);
         const { answerState, snapshot: question } = recorded.block;
+        const bound = await snapshot.bindConcepts({ ...state, handout: recorded.handout });
+        const target = bound.handout?.blocks.find(b => b.id === parsed.blockId);
         if (!answerState) throw new ClassroomConflict('题目尚未作答。');
         const check = interactiveCheck({
           checkId: parsed.submissionId, sessionId: state.sessionId, turnId: state.lastTurnId,
-          conceptIds: isUlid(question.conceptId) ? [question.conceptId] : [],
+          conceptIds: target?.kind === 'question' ? target.snapshot.conceptIds ?? [] : [],
           intent: 'micro_check', promptSummary: classroomCheckSummary(question.prompt, recorded.block.title),
           response: { answers: [{ slotId: 'answer', path: '', value: { kind: 'text', value: answerState.answer } }] },
           outcome: answerState.result === 'correct' || answerState.result === 'incorrect' ? answerState.result : 'unknown',
@@ -232,7 +236,7 @@ export default defineCommand({
             kind: 'correct',
             id: parsed.id,
             expectedRev: rev,
-            data: { ...state, version: 2 as const, handout: recorded.handout, steps },
+            data: withHandout(state, recorded.handout),
           },
           {
             kind: 'create',
@@ -247,7 +251,7 @@ export default defineCommand({
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');
         const { rev, state } = snapshot;
         const handout = updateHandoutArtifactState(ensureHandout(state), parsed.blockId, parsed.patch);
-        return [{ kind: 'correct', id: parsed.id, expectedRev: rev, data: { ...state, version: 2 as const, handout } }];
+        return [{ kind: 'correct', id: parsed.id, expectedRev: rev, data: withHandout(state, handout) }];
       }
       case 'distill_mark': {
         if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');

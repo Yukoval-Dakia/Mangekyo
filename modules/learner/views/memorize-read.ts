@@ -10,8 +10,9 @@ import {
 import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
 import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './retention.ts';
 import {
-  addDays, classifyMemorizeCardKind, classifyMemorizeDeck, isVocabScheduleDue, vocabEncounterType, vocabStudyKey,
-  type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext, type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
+  addDays, classifyMemorizeCardKind, classifyMemorizeDeck, isVocabScheduleDue, memorizeOpportunity,
+  vocabEncounterType, vocabStudyKey, type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext,
+  type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
 } from './vocab-encounter.ts';
 import { readPracticeStudyMarks, readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
 import type { StudyReaders } from './study-mark.ts';
@@ -171,6 +172,20 @@ export function projectVocabSchedule(
     });
   }
   return { schedules, ...(cognitionOutput?.stopping_signal ? { stoppingSignal: cognitionOutput.stopping_signal } : {}) };
+}
+
+export async function readMemorizeOpportunity(tx: ReadTransaction, key: string): Promise<string> {
+  const query = { types: [vocabEncounterType], purpose: 'teaching', jsonField: ['key', key] } as const;
+  const rows = await listLiveFactRows(tx, query);
+  let updatedAt = '';
+  let encounters = 0;
+  for (const row of rows) {
+    const value = row.data as VocabEncounter | undefined;
+    if (!value || value.key !== key || !value.signal || typeof value.createdAt !== 'string') continue;
+    encounters += 1;
+    if (value.createdAt > updatedAt) updatedAt = value.createdAt;
+  }
+  return memorizeOpportunity(key, encounters ? { updatedAt, encounters } : undefined);
 }
 
 export async function readVocabScheduleEvidence(tx: ReadTransaction, asOf?: string): Promise<VocabScheduleEvidence | undefined> {

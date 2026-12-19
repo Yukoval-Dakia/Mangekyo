@@ -4,7 +4,7 @@ import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import { parseTextbookBlockBody, type TextbookBlockBody } from '@mangekyo/module-content/views/textbook-page';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import type { HelpExposureEvent } from './help-exposure-values.ts';
-import { factIdParser, int32Revision, isNonEmptyString, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
+import { factIdParser, int32Revision, isUlid, isNonEmptyString, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
 import { object } from './study-values.ts';
 
 export class ClassroomConflict extends Error {
@@ -23,7 +23,8 @@ type HandoutMasterFirst30s = {
 };
 export type HandoutQuestionSnapshot = {
   readonly prompt: string; readonly kind: 'choice' | 'short-answer' | 'rubric';
-  readonly choices?: readonly string[]; readonly conceptId?: string; readonly masterFirst30s?: HandoutMasterFirst30s;
+  readonly choices?: readonly string[]; readonly conceptIds?: readonly string[];
+  readonly conceptId?: string; readonly masterFirst30s?: HandoutMasterFirst30s;
 };
 type HandoutQuestionGradingKey = { readonly expected?: string; readonly explanation?: string };
 export type HandoutQuestionAnswerState = {
@@ -66,6 +67,7 @@ export type HandoutPatchOp =
   | { readonly op: 'replace'; readonly targetBlockId: string; readonly block: HandoutBlockDraft }
   | { readonly op: 'delete' | 'skip' | 'present'; readonly targetBlockId: string };
 export type HandoutDocument = {
+  readonly activeBlockId?: string;
   readonly reading?: HandoutReading;
   readonly source?: 'caller' | 'model' | 'fallback';
   readonly version: 2; readonly rev: number; readonly preparedByJobId?: string;
@@ -143,6 +145,13 @@ function parseMasterFirst30s(raw: unknown): HandoutMasterFirst30s | undefined {
   };
 }
 
+export function classroomConceptIds(o: Record<string, unknown>) {
+  if (o.conceptIds === undefined) return isUlid(o.conceptId) ? { conceptIds: [o.conceptId] } : {};
+  if (!Array.isArray(o.conceptIds) || o.conceptIds.length > 4 || !o.conceptIds.every(isUlid))
+    throw new ClassroomValidationError('课堂概念标识无效。');
+  return { conceptIds: [...new Set(o.conceptIds)] };
+}
+
 function parseQuestionSnapshot(raw: unknown): HandoutQuestionSnapshot {
   const o = object(raw);
   const kind = o.kind ?? 'short-answer';
@@ -153,6 +162,7 @@ function parseQuestionSnapshot(raw: unknown): HandoutQuestionSnapshot {
   const masterFirst30s = parseMasterFirst30s(o.masterFirst30s);
   return {
     prompt: bounded(o.prompt, 4000, true), kind: kind as HandoutQuestionSnapshot['kind'],
+    ...classroomConceptIds(o),
     ...(choices?.length ? { choices } : {}), ...(conceptId ? { conceptId } : {}), ...(masterFirst30s ? { masterFirst30s } : {}),
   };
 }
@@ -181,8 +191,11 @@ function parseHandoutBlock(raw: unknown, fallbackId: string, status: HandoutBloc
   }
   const title = bounded(o.title, 180);
   if (o.kind === 'explanation') {
-    const conceptId = optBounded(o.conceptId, 64);
-    return { id, kind: 'explanation', title, markdown: bounded(o.markdown, 8000, true), ...(conceptId ? { conceptId } : {}), status, ...oral };
+    const conceptId = typeof o.conceptId === 'string' ? o.conceptId.trim() : undefined;
+    return {
+      id, kind: 'explanation', title, markdown: bounded(o.markdown, 8000, true), status, ...oral,
+      ...(isUlid(conceptId) && { conceptId }),
+    };
   }
   if (o.kind === 'question') {
     const snapshot = parseQuestionSnapshot(o.snapshot ?? o);
@@ -245,6 +258,7 @@ export function parseHandoutDocument(input: unknown): HandoutDocument {
     ? raw.source : legacyDraft ? 'fallback' : undefined;
   const preparedByJobId = optBounded(raw.preparedByJobId, 80);
   return {
+    ...(typeof raw.activeBlockId === 'string' && { activeBlockId: raw.activeBlockId }),
     version: 2, rev, blocks, ...(source ? { source } : {}),
     ...(raw.reading !== undefined && { reading: handoutReading(raw.reading) }),
     ...(preparedByJobId ? { preparedByJobId } : {}),

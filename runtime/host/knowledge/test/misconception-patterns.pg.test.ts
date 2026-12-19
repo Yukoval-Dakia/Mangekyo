@@ -31,6 +31,7 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { syncMisconceptionStates } from '../../core/misconception-state.ts';
+import { readMisconceptionCheckpoint } from '../../core/misconception-checkpoint.ts';
 import { readCurrentLearningObject, verifyTurnUses } from '../current-learning-object.ts';
 import { readMisconceptionPitfallContext, readMisconceptions } from '../misconceptions.ts';
 import { decideMisconceptionPatternProposal, submitMisconceptionPatternCommand } from '../misconception-patterns.ts';
@@ -328,7 +329,7 @@ async function fixture(db: Db) {
   );
   const seedAppeal = async (
     attemptId: FactId, attemptRev: number, accessEpoch: string,
-    verdict: 'correct' | 'partial' | 'incorrect',
+    verdict: 'correct' | 'partial' | 'incorrect', sync = true,
   ) => {
     const gradeId = workbookAppealGradeId(
       { paperId: paper.id as FactId, attemptId, itemId: item }, attemptRev as never,
@@ -342,7 +343,7 @@ async function fixture(db: Db) {
           inputs: [{ kind: 'fact', id: attemptId, rev: attemptRev, accessEpoch, mode: 'pinned' }],
         },
       }, ['storage', 'teaching']);
-      await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [concept] });
+      if (sync) await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [concept] });
     }));
   };
   const eraseAttempt = (actor: 'learner' | 'companion', confirmed: boolean, root: FactId,
@@ -364,6 +365,128 @@ async function fixture(db: Db) {
     seedAppeal, eraseAttempt, undo, sendAs, content,
   };
 }
+
+studioPgTest('MAN-641 concept checkpoint matches the ledger across grant and evidence changes', async db => {
+  const f = await fixture(db);
+  const attempt = await f.submit('attempt-641');
+  const scope = [f.concept];
+  const compare = (allowed = true) => f.host.snapshot(async tx => {
+    const recipient = (fact: { ref: { id: string } }) => allowed || fact.ref.id !== attempt;
+    for (const purpose of ['teaching', 'background-research'] as const) {
+      const ledger = await readMisconceptions(tx, recipient, undefined, { purpose });
+      const scoped = await readMisconceptions(tx, recipient, scope, { purpose });
+      expect(scoped).toEqual(ledger);
+      if (!allowed || purpose === 'background-research') expect(scoped.items).toEqual([]);
+    }
+    return readMisconceptionCheckpoint(tx, scope);
+  });
+  await f.teachCurrent(attempt, true);
+  const initial = await compare();
+  expect(initial?.states).toHaveLength(1);
+  expect(initial?.live.map(r => r.id).sort()).toEqual([
+    (await f.patterns())[0]!.id, (await f.pointers())[0]!.id,
+  ].sort());
+  await compare(false);
+  await f.correct(attempt, 2, '4');
+  const updated = await compare();
+  expect(updated?.states).toHaveLength(1);
+  expect(updated!.states[0]!.id).not.toBe(initial!.states[0]!.id);
+  await f.hold(attempt, true);
+  await compare();
+  expect(await f.read()).toEqual([]);
+  await f.hold(attempt, false);
+  await f.teachCurrent(attempt, false);
+  await compare();
+  expect(await f.read()).toEqual([]);
+  await f.teachCurrent(attempt, true);
+  await compare();
+  await f.eraseAttempt('learner', true, attempt, 4, 'erase-641');
+  expect(await compare()).toBeUndefined();
+  expect(await f.read()).toEqual([]);
+}, { timeout: 60_000 });
+
+studioPgTest('MAN-641 missing or shadow coverage cannot authorize a scoped result', async db => {
+  const f = await fixture(db);
+  await f.teachCurrent(await f.submit('coverage-641'), true);
+  const compare = () => f.host.snapshot(async tx => {
+    const scoped = await readMisconceptions(tx, () => true, [f.concept]);
+    expect(scoped).toEqual(await readMisconceptions(tx, () => true));
+    expect(scoped.items).toHaveLength(1);
+    return readMisconceptionCheckpoint(tx, [f.concept]);
+  });
+  const head = (await compare())!.states[0]!;
+  const target = [studioLearner, head.id];
+  for (const change of ["coverage='shadow'", 'validated_auth_tick=0', 'generation=generation+1']) {
+    await db.query(`UPDATE projection_head SET ${change} WHERE learner_id=$1 AND derivation_id=$2`, target);
+    expect(await compare()).toBeUndefined();
+    await db.query(`UPDATE projection_head h SET coverage='complete',validated_auth_tick=l.auth_changed_tick,
+      generation=0 FROM learners l WHERE h.learner_id=l.id AND l.id=$1 AND h.derivation_id=$2`, target);
+    expect(await compare()).toBeDefined();
+  }
+  await db.query(`DELETE FROM dependency WHERE learner_id=$1 AND output_key=$2 AND role='access'`, target);
+  expect(await compare()).toBeUndefined();
+}, { timeout: 60_000 });
+
+studioPgTest('MAN-641 isolate a lost range, republish and discard overturned evidence', async db => {
+  const f = await fixture(db);
+  const attempt = await f.submit('range-641');
+  await f.teachCurrent(attempt, true);
+  const scoped = () => f.host.snapshot(async tx => {
+    const scope = [f.concept];
+    const actual = await readMisconceptions(tx, () => true, scope);
+    expect(actual).toEqual(await readMisconceptions(tx, () => true));
+    return readMisconceptionCheckpoint(tx, scope);
+  });
+  const original = (await scoped())!;
+  const state = original.states[0]!;
+  expect((await f.read())[0]?.value.support).toEqual([expect.objectContaining({ id: attempt })]);
+  await f.seed(id('other-concept'), misconceptionPatternType, {
+    conceptId: id('unrelated'), patternKey: 'other', sourceRefs: [], mergedIntoId: null, withdrawn: false,
+  });
+  expect((await scoped())?.live).toEqual(original.live);
+  await db.query('DELETE FROM scope_member WHERE learner_id=$1 AND current_id=$2', [studioLearner, state.id]);
+  expect(await scoped()).toBeUndefined();
+  await f.host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [f.concept] })));
+  expect((await scoped())?.states).toHaveLength(1);
+  await f.seedAppeal(attempt, 2, '1', 'correct', false);
+  expect(await scoped()).toBeUndefined();
+  expect((await f.read()).flatMap(item => item.value.support ?? []).some(ref => ref.id === attempt)).toBe(false);
+  await f.host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [f.concept] })));
+  expect((await scoped())?.states[0]?.id).not.toBe(state.id);
+  await f.seed(id('hold-641'), 'companion.memoryHold', { held: true, target: attempt }, ['storage']);
+  expect(await scoped()).toBeUndefined();
+  expect(await f.read()).toEqual([]);
+}, { timeout: 60_000 });
+
+studioPgTest('MAN-641 scoped legacy evidence respects cross-scope corrections and event gaps', async db => {
+  const f = await fixture(db);
+  const attempt = await f.submit('legacy-641');
+  await f.teachCurrent(attempt, true);
+  const legacy = id('legacy-641');
+  const compare = () => f.host.snapshot(async tx => {
+    const scope = [f.concept];
+    const ledger = await readMisconceptions(tx, () => true);
+    expect(await readMisconceptions(tx, () => true, scope)).toEqual(ledger);
+    return { ledger, checkpoint: await readMisconceptionCheckpoint(tx, scope) };
+  });
+  await f.seed(legacy, 'companion.memoryAssertion', {
+    kind: 'misconception', scope: { kind: 'object', object: f.concept }, text: 'legacy-641',
+    evidence_refs: [{ id: attempt, rev: 2, accessEpoch: '1', direction: 'support', anchor: f.item }],
+  });
+  const initial = await compare();
+  expect(initial.checkpoint).toBeDefined();
+  expect(initial.ledger.items.some(item => item.fact.ref.id === legacy)).toBe(true);
+  await f.seed(id('new-641'), 'companion.memoryAssertion', {
+    version: 1, scope: { kind: 'object', object: id('other') }, supersedes: { id: legacy },
+  }, ['storage']);
+  const current = await compare();
+  expect(current.checkpoint).toBeDefined();
+  expect(current.ledger.items.some(item => item.fact.ref.id === legacy)).toBe(false);
+  await db.query('DELETE FROM evidence_event WHERE learner_id=$1 AND source_id=$2', [studioLearner, attempt]);
+  expect((await compare()).checkpoint).toBeUndefined();
+}, { timeout: 60_000 });
 
 studioPgTest('MAN-644 模式身份、授权收窄、生命周期、竞争状态与永久删除', async db => {
   const f = await fixture(db);

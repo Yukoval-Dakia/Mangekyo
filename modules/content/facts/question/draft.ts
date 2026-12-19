@@ -12,11 +12,14 @@ export function parseQuestionDraft(value: Record<string, unknown>) {
   const purpose = questionPurpose(value.purpose);
   if (value.expectedRev === undefined) {
     fields(value, 'id', 'asset', 'purpose');
-    return { id, asset: questionAsset(value.asset), ...compact({ purpose }) };
+    const asset = questionAsset(value.asset);
+    if (asset.intakeConfirmed) throw new Error('题卡核对记录只能由拍卷确认生成。');
+    return { id, asset, ...compact({ purpose }) };
   }
   fields(value, 'id', 'expectedRev', 'patch', 'basis');
   const patch = record(value.patch);
   fields(patch, ...questionFields);
-  if (!Object.keys(patch).length) throw new Error('题目修改需要局部差异。');
-  return { id, expectedRev: revision(value.expectedRev), patch, basis: parseTextbookBasis(value.basis ?? []) };
+  const basis = parseTextbookBasis(value.basis ?? []);
+  if (!Object.keys(patch).length && !basis.length) throw new Error('题目修改需要局部差异。');
+  return { id, expectedRev: revision(value.expectedRev), patch, basis };
 }

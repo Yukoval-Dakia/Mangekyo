@@ -592,16 +592,17 @@ export function openPlanningDay(
     const selection = !offline && !paused && lastOpenedAt && hostView.inactiveDays >= compressionGapDays
       ? selectCompressionMotif({ ...collectCompressionInputs(flowSnap, now, graphSources), lastOpenedAt, now, requirePractice: true })
       : null;
-    const graphAndBank = projectGraphAndBankCandidates(
-      graphSources, gatheredRules, selection ? { motifConceptId: selection.motifConceptId } : undefined,
-    );
-    if (offline && goal) for (const candidate of graphAndBank) candidate.goalId = goal.id;
     const papers = [...paperById.values()];
-    const forDay = (done: ReadonlySet<string | null>, date: string, at: string) =>
-      projectOrganizerCandidatesForDay(
+    const forDay = (done: ReadonlySet<string | null>, date: string, at: string) => {
+      const graphAndBank = projectGraphAndBankCandidates(graphSources, gatheredRules, {
+        day: date, ...(date === day && selection && { motifConceptId: selection.motifConceptId }),
+      });
+      if (offline && goal) for (const candidate of graphAndBank) candidate.goalId = goal.id;
+      return projectOrganizerCandidatesForDay(
         papers, done, date, at, freshSources, pendingCorrections,
         date === day ? annotateCompressionMotif(graphAndBank, selection) : graphAndBank, visibleIntakePapers,
       );
+    };
     const todayCandidates = forDay(completed, day, restSettings.now);
     if (vocabRehearsal) todayCandidates.push(vocabRehearsal);
     if (tomorrowTarget) tomorrowCandidates = forDay(tomorrowCompleted, tomorrowTarget.day, tomorrowTarget.startsAt);

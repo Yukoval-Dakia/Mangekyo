@@ -32,18 +32,17 @@ export type AuthorizedClassroomSnapshot =
     };
 
 const classroomRead = Symbol('classroomRead');
+type ClassroomReader = (id: FactId) => Promise<AuthorizedClassroomSnapshot>;
+type BindConcepts = (state: Classroom) => Promise<Classroom>;
 
-export function bindClassroomRead(
-  base: ReadContext,
-  readAuthorized: (id: FactId) => Promise<AuthorizedClassroomSnapshot>,
-) {
-  return Object.assign(base, { [classroomRead]: readAuthorized });
+export function bindClassroomRead(base: ReadContext, readAuthorized: ClassroomReader, bindConcepts: BindConcepts) {
+  return Object.assign(base, { [classroomRead]: { readAuthorized, bindConcepts } });
 }
 
-export function readAuthorizedClassroom(read: ReadContext, id: FactId): Promise<AuthorizedClassroomSnapshot> {
-  const readAuthorized = (
-    read as ReadContext & { [classroomRead]?: (id: FactId) => Promise<AuthorizedClassroomSnapshot> }
-  )[classroomRead];
-  if (!readAuthorized) throw new Error('课堂命令须由正式宿主读取。');
-  return readAuthorized(id);
+export async function readAuthorizedClassroom(read: ReadContext, id: FactId) {
+  const access = (read as ReadContext & { [classroomRead]?: { readAuthorized: ClassroomReader; bindConcepts: BindConcepts } })
+    [classroomRead];
+  if (!access) throw new Error('课堂命令须由正式宿主读取。');
+  const snapshot = await access.readAuthorized(id);
+  return { ...snapshot, bindConcepts: access.bindConcepts };
 }
