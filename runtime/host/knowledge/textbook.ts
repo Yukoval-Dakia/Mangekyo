@@ -1329,8 +1329,9 @@ export function openWorkspaceTextbook(options: {
         });
         return finishSaved(receipt.wrote[0]!.rev, parsed.page.title, '0');
       }
-      const openedHead = [...opened.values()].findLast(w =>
+      const versions = [...opened.values()].filter(w =>
         w.id === id && w.type === textbookPageType && (pinned === undefined || w.rev === pinned));
+      const openedHead = versions.findLast(w => w.rev === parsed.expectedRev) ?? versions.at(-1);
       if (!openedHead) return err('evidence_not_opened', 'ref', '本轮尚未打开这份教材版本。', reopenTextbookAction(id));
       if (parsed.expectedRev !== undefined && parsed.expectedRev !== openedHead.rev)
         return err('version_conflict', 'expected_rev', '预期版本和已打开版本不一致。', reopenTextbookAction(id));
@@ -1342,7 +1343,7 @@ export function openWorkspaceTextbook(options: {
         await checkTextbookBasis(read, input.basis ?? []);
         const [draft, preview, baseFact] = await Promise.all([
           existing ? existing.type === reviseTextbookDraftCommand : isUneditedCompanionDraft(tx, id),
-          previewTextbookRevision({ learner: tx.learner, read }, input),
+          previewTextbookRevision({ learner: tx.learner, read }, input, parsed.positioned),
           read.fact(id, { mode: 'pinned', rev: input.expectedRev }),
         ]);
         const page = textbookPageFrom(baseFact);
@@ -1351,7 +1352,7 @@ export function openWorkspaceTextbook(options: {
         const protectedBlock = input.edits.some(edit => sticky.has(edit.blockId));
         return { title: page.title, epoch: current.accessEpoch, draft: draft && !protectedBlock, preview };
       });
-      const previewFailure = findTextbookPreviewFailure(plan.draft, plan.preview.items);
+      const previewFailure = findTextbookPreviewFailure(plan.draft || parsed.positioned, plan.preview.items);
       if (previewFailure) return err('invalid_args', 'patch', previewFailure, reopenTextbookAction(id));
       const result = await propose_revision(handle, {
         actor: 'companion', purpose: teaching, id: cmdKey,

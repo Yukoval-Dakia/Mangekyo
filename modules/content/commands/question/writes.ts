@@ -2,45 +2,16 @@ import type { CommandContext, FactId, FactSnapshot, FactWrite, Revision } from '
 import { arithmeticPractice, arithmeticQuestionId, openArithmeticPractice } from '../../views/arithmetic-practice.ts';
 import {
   assetBodyReference, assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment,
-  mergeTextbookBasis, parseAssetBlocks, parseQuestionBlockBody, questionAsset, requireTextbookBodyBasis,
+  questionAsset, requireTextbookBodyBasis,
   verifyAssetBlockReference,
-  type AssetReadContext, type Block, type QuestionAsset,
+  type AssetReadContext, type QuestionAsset,
 } from '../../views/asset-contract.ts';
-import { compact, fields, findFact, hasPurpose, record, revision, text } from '../../views/parse.ts';
+import { patchAsset } from '../../facts/question/draft.ts';
+import { compact, findFact, hasPurpose, revision } from '../../views/parse.ts';
 import type { parseQuestionWrite } from './input.ts';
 import {
   parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType, readQuestionState,
 } from '../../views/question-state.ts';
-
-function patchAsset(asset: QuestionAsset, { patch, basis }: Extract<ReturnType<typeof parseQuestionWrite>, { expectedRev: number }>) {
-  const { prompt, sources, shared_materials, interaction, mkx, ...contract } = patch;
-  const original = asset.blocks.find(block => block.id === asset.promptBlockId)!;
-  let blocks = [...asset.blocks];
-  if (prompt !== undefined) {
-    const edit = record(prompt);
-    fields(edit, 'block_id', 'anchor', 'replacement');
-    if (edit.block_id !== original.id || original.body.kind !== 'text') throw new Error('题干块与固定题版不符。');
-    const anchor = text(edit.anchor, '题干锚点');
-    const start = original.body.text.indexOf(anchor);
-    if (start < 0 || start !== original.body.text.lastIndexOf(anchor)) throw new Error('题干锚点须恰好匹配一次。');
-    const replacement = text(edit.replacement, '题干替换文字', true);
-    const revised: Block = {
-      ...original,
-      body: { kind: 'text', text: original.body.text.slice(0, start) + replacement + original.body.text.slice(start + anchor.length) },
-    };
-    blocks = blocks.map(block => (block === original ? revised : block));
-  }
-  const replacements = [
-    [sources, 'reference'], [shared_materials, 'sharedMaterial'], [interaction, 'interaction'], [mkx, 'mkx'],
-  ] as const;
-  for (const [input, kind] of replacements) {
-    if (input === undefined) continue;
-    const edits = parseAssetBlocks(input, parseQuestionBlockBody);
-    if (edits.some(block => block.body.kind !== kind || block.parentId !== null)) throw new Error('替换块类型不匹配。');
-    blocks = [...blocks.filter(block => block.body.kind !== kind), ...edits];
-  }
-  return questionAsset({ ...asset, ...contract, blocks, basis: mergeTextbookBasis(asset.basis, basis) });
-}
 
 async function verifyQuestion(ctx: CommandContext, id: FactId, rev: Revision, asset: QuestionAsset) {
   if (asset.response_schema !== undefined && asset.assessment_contract !== undefined) freezeQuestionAssessment(asset, { id, rev });

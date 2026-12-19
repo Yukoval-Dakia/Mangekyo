@@ -31,7 +31,7 @@ import { pinPublicSearchArgs } from './tool-input.ts';
 import { learningToolError } from './tool-error.ts';
 import { methodLocator, type PreparedRecall, type TurnWorkspaceWitness } from './turn-witness.ts';
 import {
-  editHandoutBlocksTool, modelWriteOutput, retrieveMemoryDefinition, workspaceDefinitions, workspaceToolResult,
+  editHandoutBlocksTool, modelWriteOutput, retrieveMemoryDefinition, legacyWorkspaceDefinitions, workspaceToolResult,
   type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
 
@@ -430,7 +430,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const narrowSaves = workspace?.narrowSaves;
   const nativeDefs = workspace
     ? [
-        ...(workspace.presentationOnly ? [] : narrowSaves ? narrowWorkspaceDefinitions : workspaceDefinitions),
+        ...(workspace.presentationOnly ? [] : narrowSaves ? narrowWorkspaceDefinitions : legacyWorkspaceDefinitions),
         ...(workspace.presentationTool ? [workspace.presentationTool] : []),
       ]
     : [];
