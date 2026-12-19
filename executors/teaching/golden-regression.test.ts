@@ -14,6 +14,38 @@ import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.t
 import { companionScenarios } from './test/golden/companion.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
 import { toolScenarios } from './test/golden/tools.ts';
+import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
+import { diagramSavePageTool, legacyWorkspaceDefinitions, workspaceDefinitions } from './workspace-tools.ts';
+import { resolveSavePageWithCalcArtifacts } from './calc-artifacts.ts';
+
+it('MAN-629 两种教材工具校验操作字段，旧回放保留四种编辑，移块后仍能插图', () => {
+  const page = (defs: typeof workspaceDefinitions) => defs.find(d => d.function.name === 'save_page')!;
+  const target = 'p', content = '段落';
+  const old = [
+    { op: 'replace_block', target, content }, { op: 'replace_anchor', target, anchor: '段', content },
+    { op: 'insert_after', target, block_id: 'b', content }, { op: 'delete_block', target },
+  ];
+  const move = { op: 'move_block', target, parent_id: null, before_id: 'a' };
+  const insert = { ...move, op: 'insert_block', before_id: null, content };
+  const handle = '@calc_plot';
+  const expanded = resolveSavePageWithCalcArtifacts({ patch: [move], insert_artifacts: [handle] }, new Map([
+    [handle, {
+      handle, artifactId: 'diagram1', artifactRev: 1, outputSha256: '0'.repeat(64),
+      frozenAtIso: new Date(0).toISOString(),
+      producer: 'python_calculation_sandbox', mediaKind: 'png_plot', mediaType: 'image/png', url: '/plot.png',
+    }],
+  ]));
+  expect(expanded.patch).toMatchObject([move, { op: 'insert_after', target, block_id: 'calc-diagram1-0' }]);
+  const legacy = page(legacyWorkspaceDefinitions);
+  for (const def of [legacy, page(workspaceDefinitions), diagramSavePageTool]) {
+    const accepts = (patch: unknown) =>
+      validateJsonSchemaArgs(def.function.parameters, { ref: 'page', expected_rev: 1, patch }).ok;
+    for (const op of old) expect(accepts([op])).toBe(true);
+    for (const patch of [[move], [insert], expanded.patch]) expect(accepts(patch)).toBe(def !== legacy);
+    for (const bad of [{ ...move, content }, { ...move, before_id: 0 }, { ...move, op: 'insert_block' }])
+      expect(accepts([bad])).toBe(false);
+  }
+});
 
 it('MAN-569 损坏图解最多一次无工具自修，失败回落文字', async () => {
   const fence = '```', diagram = (line: string) => [fence + 'mkx fallback="斜率变化"', '<State name="x" initial={2}/>', '<Stack><Stage viewBox="0 0 24 24"><Line ' + line + '/></Stage><Slider bind="x" min={0} max={5}/></Stack>', fence].join('\n');

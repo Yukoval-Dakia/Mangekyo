@@ -235,7 +235,7 @@ async function retirePlaybook(db: Db, proposalId: string, id: CommandId, body: R
 
 export async function handleUnifiedProposalDecision(
   db: Db, handlers: {
-    canAcceptQuestionMeta(tx: ReadTransaction, input: unknown): Promise<boolean>;
+    canAcceptQuestionChange(tx: ReadTransaction, type: string, input: unknown, purpose: string): Promise<boolean>;
     relationReview: Record<'accept' | 'reject', (id: string) => Promise<unknown>>;
     textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection: 'accept' | { blockIds: unknown }): Promise<unknown> };
   },
@@ -278,7 +278,8 @@ export async function handleUnifiedProposalDecision(
     type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
   }, async (tx, proposedInput) => {
     if (action === 'reject') return null;
-    if (proposal.type === 'content.proposeQuestionMeta' && !await handlers.canAcceptQuestionMeta(tx, proposedInput)) {
+    if ((proposal.type === 'content.proposeQuestionMeta' || proposal.type === 'content.correctQuestion') &&
+        !await handlers.canAcceptQuestionChange(tx, proposal.type, proposedInput, purpose)) {
       throw requestError(409, '题目或依据已变化，请重新查看待审建议。', 'proposal_unavailable');
     }
     return proposedInput;

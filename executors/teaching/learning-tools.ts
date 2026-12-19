@@ -1,3 +1,4 @@
+import { saveQuestionDefinition } from './question-tool.ts';
 import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
 import { isRecord, type JsonObject, type ToolErrorCode } from '@mangekyo/kernel';
@@ -463,19 +464,6 @@ export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'w
     ? { ok: true, data: { code: value.code, items }, warnings }
     : { ...(items.length === 1 && warnings[0] ? warnings[0] : adaptWorkspaceError(value, name, catalog)), items };
 }
-
-const saveQuestionDefinition = toolDef(
-  'save_question',
-  '保存独立题面草稿；若是大题下的小题，可用 shared_materials 引用大题共享题干/阅读材料，并用 save_edge 建立 part_of 关系。题库核验前不可发放。',
-  {
-    title: { type: 'string', maxLength: 240 },
-    prompt: { type: 'string', maxLength: 8000 },
-    shared_materials: { ...stringListSchema, maxItems: 8 },
-    response_schema: { type: 'array', items: { type: 'object' }, maxItems: 32 },
-    assessment_contract: { type: 'array', items: { type: 'object' }, maxItems: 32 },
-  },
-  ['title', 'prompt'],
-);
 
 // The agentVersion 2 catalog names its narrow saves directly; save_workspace stays only in v1 replay.
 export const narrowWorkspaceDefinitions: ToolDefinition[] = [
@@ -1009,7 +997,7 @@ export function buildLearningToolSpecs(
     return defineToolSpec(def, {
       access, discoverable, journaled: false, label: toolDisplayLabel(name),
       ...(name === 'search_learning' && { independentRead: true }),
-      ...(name === 'save_page' && { outlineVariants: true }),
+      ...((name === 'save_page' || name === 'save_question') && { outlineVariants: true }),
       ...(name === 'mount_artifact' && canDraw && {
         outlineVariants: { fields: ['predictionPrompt'] },
         examplesForDiscovery: artifactExamples,

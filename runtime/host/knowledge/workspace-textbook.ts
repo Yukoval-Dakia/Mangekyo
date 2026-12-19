@@ -8,9 +8,8 @@ import {
   checkTextbookCreation, checkTextbookPatchGrowth, TextbookAuthoringNotFoundError, TextbookAuthoringValidationError,
 } from '@mangekyo/module-content/views/textbook-authoring';
 import {
-  parseSavePage, parseTextbookRevision, previewTextbookRevision,
+  parseSavePage, parseTextbookRevision, previewTextbookRevision, stickyEditCheck,
 } from '@mangekyo/module-content/views/textbook-edits';
-import { stickyTextbookBlocks } from '@mangekyo/module-content/views/textbook-elastic';
 import {
   checkTextbookBasis, parseTextbookBasis, textbookPageFrom, textbookPageType,
 } from '@mangekyo/module-content/views/textbook-page';
@@ -106,8 +105,9 @@ export function openWorkspaceTextbook(options: {
           });
           return { rev: receipt.wrote[0]!.rev, title: page.title, epoch: '0' };
         }
-        const openedHead = [...opened.values()].findLast(w =>
+        const versions = [...opened.values()].filter(w =>
           w.id === id && w.type === textbookPageType && (pinned === undefined || w.rev === pinned));
+        const openedHead = versions.findLast(w => w.rev === parsed.expectedRev) ?? versions.at(-1);
         if (!openedHead) return err('evidence_not_opened', 'ref', '本轮尚未打开这份教材版本。', reopenTextbookAction(id));
         if (parsed.expectedRev !== undefined && parsed.expectedRev !== openedHead.rev)
           return err('version_conflict', 'expected_rev', '预期版本和已打开版本不一致。', reopenTextbookAction(id));
@@ -124,11 +124,11 @@ export function openWorkspaceTextbook(options: {
         assertTextbookUnheld(held, id, page, input);
         if (changed) assertTextbookUnheld(held, id, textbookPageFrom(current));
         await checkTextbookBasis(read, [...basis, ...(page.basis ?? [])]);
-        const preview = await previewTextbookRevision({ learner: tx.learner, read }, input);
+        const preview = await previewTextbookRevision({ learner: tx.learner, read }, input, parsed.positioned);
         const draft = existing ? existing.type === reviseTextbookDraftCommand : await isUneditedCompanionDraft(tx, id);
-        const sticky = stickyTextbookBlocks(page);
-        const review = !draft || input.edits.some(edit => sticky.has(edit.blockId));
-        const failure = findTextbookPreviewFailure(!review, preview.items);
+        const protectedEdit = stickyEditCheck(page);
+        const review = !draft || input.edits.some(protectedEdit);
+        const failure = findTextbookPreviewFailure(!review || parsed.positioned, preview.items);
         if (failure) return err('invalid_args', 'patch', failure, reopenTextbookAction(id));
         checkTextbookPatchGrowth(input.expectedRev, page.blocks, preview.items);
         if (review) await options.authorize(tx);

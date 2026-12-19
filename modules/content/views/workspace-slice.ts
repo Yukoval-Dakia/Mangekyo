@@ -1,10 +1,12 @@
 import type { FactId, JsonObject, LearnerId, ManifestInput, Revision } from '@mangekyo/kernel';
-import { assetType, questionAsset } from './asset-contract.ts';
+import { submittedInputIds, validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
+import { assetType, freezeQuestionAssessment, questionAsset } from './asset-contract.ts';
+import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from './assessment.ts';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType, sourceUse } from './knowledge-edge.ts';
 import { compact, dedupeBy, isPlainObject, opt, parseWireRef, ulidPattern } from './parse.ts';
 import { parseQuestionMetaProposal, QuestionAuthoringError, type parseSaveQuestion } from './question-authoring.ts';
 import { validateQuestionMetaReferences } from './question-state.ts';
-import { parseQuestionDraft } from '../facts/question/draft.ts';
+import { parseQuestionDraft, patchAsset } from '../facts/question/draft.ts';
 import type { parseSavePage } from './textbook-edits.ts';
 
 export { assetType, isPlainObject };
@@ -212,6 +214,7 @@ export type WorkspaceQuestionDraftOptions = {
   readonly learner?: LearnerId;
   readonly purpose?: 'storage' | 'teaching';
   readonly basis: readonly QuestionWitness[];
+  readonly current?: unknown;
   readonly questionEpoch?: string;
   readonly expectedMetaRev?: Revision;
 };
@@ -231,14 +234,14 @@ function factIdLike(ref: string): string {
 
 export function buildWorkspaceQuestionDraft(parsed: ReturnType<typeof parseSaveQuestion>, options: WorkspaceQuestionDraftOptions) {
   const { id, learner } = options;
-  let question: JsonObject | undefined;
+  let question: ReturnType<typeof parseQuestionDraft> | undefined;
   let metaRev: number;
   if (parsed.kind === 'create') {
     question = parseQuestionDraft({
       id,
       asset: buildDraftQuestionAsset(parsed, options.basis, learner === undefined ? undefined : { learner }),
       ...compact({ purpose: options.purpose }),
-    }) as unknown as JsonObject;
+    });
     metaRev = 1;
   } else {
     if (factIdLike(parsed.ref) !== id) throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识与本轮修订目标不一致。');
@@ -255,8 +258,25 @@ export function buildWorkspaceQuestionDraft(parsed: ReturnType<typeof parseSaveQ
         expectedRev: parsed.expected_rev,
         patch: { ...parsed.patch, ...converted },
         basis: options.basis,
-      }) as unknown as JsonObject;
+      });
       metaRev = parsed.expected_rev + 1;
+    }
+  }
+  if (question) {
+    const asset = question.expectedRev === undefined ? question.asset : patchAsset(questionAsset(options.current), question);
+    const interaction = asset.blocks.find(b => b.body.kind === 'interaction')?.body;
+    const mkx = asset.blocks.some(b => b.body.kind === 'mkx');
+    if (mkx && interaction) throw new QuestionAuthoringError('invalid_args', 'mkx', '请只选择一种交互题面。');
+    if (Boolean(asset.response_schema) !== Boolean(asset.assessment_contract) || (mkx && !asset.response_schema))
+      throw new QuestionAuthoringError('invalid_args', 'response_schema', '作答位和评分标准须配套。');
+    const frozen = asset.response_schema && freezeQuestionAssessment(asset, { id, rev: metaRev as Revision }).items[0];
+    if (frozen) for (const criterion of frozen.criteria)
+      if (isExtendedQuestionEvaluator(criterion.evaluator)) validateExtendedQuestionCriterion(criterion, frozen.slots);
+    if (interaction?.kind === 'interaction') {
+      const checked = validateInteractiveArtifactV1(interaction.view);
+      const inputs = checked.ok && submittedInputIds(checked.view);
+      if (!inputs || frozen?.slots.some(slot => !inputs.has(slot.slotId)))
+        throw new QuestionAuthoringError('invalid_args', 'interaction', '交互题面或作答位无效。');
     }
   }
   let meta: JsonObject | undefined;
@@ -276,7 +296,7 @@ export function buildWorkspaceQuestionDraft(parsed: ReturnType<typeof parseSaveQ
     const { expectedMetaRev, ...draft } = proposal;
     meta = { ...draft, ...compact({ expectedMetaRev }) } as unknown as JsonObject;
   }
-  return compact({ question, meta });
+  return compact({ question: question as unknown as JsonObject | undefined, meta });
 }
 
 export const hasAttemptAnswerContent = (answers: Record<string, string | number | undefined | null>): boolean =>
