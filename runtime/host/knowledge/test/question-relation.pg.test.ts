@@ -3,7 +3,7 @@ import { commandId, eraseOriginal, factId, isKernelErrorKind } from '@mangekyo/k
 import { inspectStoredBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  mutateFactAccess, questionAssessmentContract, seedStudioBatch, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readVerificationContext, seedVerification } from '../../companion/test/fixtures/question-verification.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -16,19 +16,15 @@ import { stableId, storageRead, studioHost, studioLearner } from '../../core/ide
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openRelationReview } from '../organizer-relations.ts';
+import {
+  contentCommands, seedConcepts, seedLegacyQuestionEdge, seedPaperMaterialGraph, seedRelatedEdge, seedTailGrantGraph,
+} from './question-relation-fixture.ts';
 
 studioPgTest('MAN-675 concurrent numeric variants claim one question per concept and structure', async db => {
-  const content = await loadStudioTestModule('content');
-  const { sendAs } = studioTestCommands(db, [content], 'man675', 'teaching');
+  const { sendAs } = await contentCommands(db, 'man675');
   const concept = stableId('linear');
   const second = stableId('other');
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    for (const id of [concept, second]) {
-      const blocks = [{ id: 'a', parentId: null, body: { kind: 'text', text: id } }];
-      const data = { kind: 'concept', title: id, blocks };
-      await seedStudioFact(tx, tick, id, 'content.asset', data, ['storage', 'teaching']);
-    }
-  }));
+  await seedConcepts(db, [concept, second]);
   const save = async (prompt: string, id = concept) => {
     const requestId = stableId(prompt, id);
     const { commands } = await buildAuthoredQuestionCommands({
@@ -78,8 +74,7 @@ studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习�
 });
 
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
-  const content = await loadStudioTestModule('content');
-  const { sendAs } = studioTestCommands(db, [content], 'man553', 'teaching');
+  const { content, sendAs } = await contentCommands(db, 'man553');
   expect.assertions(17);
   await using http = await startStudioHttp(db, { relationReview: openRelationReview(db, content) });
   type Suggestion = { id: string; kind: string; title: string; actions: { accept: { path: string } } };
@@ -88,18 +83,7 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
   const id = stableId('man553-concept'), title = '合并数量';
   const seed = (key: string, type: string, value: unknown) => db.tx({ learner: studioLearner }, tx =>
     tx.withLearnerWrite(tick => seedStudioFact(tx, tick, key, type, value, ['storage', 'teaching'])));
-  await seed(id, 'content.asset', { kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }] });
-  const legacy = stableId('legacy-question');
-  await seed(legacy, 'activity.workspaceEntry', {
-    kind: 'question', title: '旧题', body: '1+2=?', answer: 'hidden_answer', rubric: 'hidden_rubric', basis: [],
-  });
-  const sourceUses = [legacy, id].map(id => ({ id, rev: 1, accessEpoch: '0' }));
-  const edge = await sendAs('content.createKnowledgeEdge', 'legacy', {
-    id: stableId('legacy-edge'), purpose: 'teaching', edge: {
-      kind: 'targets_concept', scope: 'legacy', sourceUses,
-      from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
-    },
-  }, 'companion');
+  const { edge } = await seedLegacyQuestionEdge(db, sendAs, id, title);
   const old = await pending();
   expect(old).toMatchObject([{ id: edge.proposals[0], title: expect.stringContaining('1+2=?') }]);
   expect(JSON.stringify(old)).not.toMatch(/hidden_answer|hidden_rubric/);
@@ -142,26 +126,15 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
 });
 
 studioPgTest('MAN-560 · 关系端点或附加依据暂缓后，图谱和两条采纳路径均复核', async db => {
-  const [content, activity, companion] = await loadStudioTestModules('content', 'activity', 'companion');
-  const { sendAs } = studioTestCommands(db, [content], 'man560', 'teaching');
+  const { content, sendAs } = await contentCommands(db, 'man560');
+  const [, activity, companion] = await loadStudioTestModules('content', 'activity', 'companion');
   const relationReview = openRelationReview(db, content);
   await using http = await startStudioHttp(db, { relationReview, memoryManagement: openMemoryManagement(db, activity, companion) });
   const api = studioJsonApi<{ pendingProposals: { proposalId: string }[] }>(http.origin);
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.pendingProposals.map(p => p.proposalId);
   for (const index of [0, 1, 2]) {
     const key = String(index);
-    const sourceUses = [0, 1, 2].map(n => ({ id: stableId('concept', key, String(n)), rev: 1, accessEpoch: '0' }));
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      for (const { id } of sourceUses) await seedStudioFact(tx, tick, id, 'content.asset', {
-        kind: 'concept', title: id, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: id } }],
-      }, ['storage', 'teaching']);
-    }));
-    const { proposals: [proposalId] } = await sendAs('content.createKnowledgeEdge', key, {
-      id: stableId('edge', key), purpose: 'teaching', edge: {
-        kind: 'related_to', scope: key, sourceUses,
-        from: { kind: 'concept', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
-      },
-    }, 'companion');
+    const { sourceUses, proposalId } = await seedRelatedEdge(db, sendAs, key);
     const path = '/api/workspace/relations/proposals/' + proposalId;
     expect(await graph()).toContain(proposalId);
     expect((await api('GET', path)).body).toMatchObject({ status: 'pending' });
@@ -183,28 +156,7 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   const api = studioJsonApi<{ nodes: { id: string; questions: { id: string }[] }[]; paperId: string }>(http.origin);
   const id = (n: number) => String(n).padStart(26, '0');
   const { send } = studioTestCommands(db, [content], 'tail-grants', 'storage');
-  await send('content.saveQuestion', 'question', { id: id(600), purpose: 'storage', asset: simpleQuestionAsset(id(600)) });
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    const purpose = ['storage', 'teaching'];
-    const concepts = Array.from({ length: 513 }, (_, i) => {
-      const title = id(i + 1);
-      const blocks = [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }];
-      return { id: title, data: { kind: 'concept', title, blocks } };
-    });
-    await seedStudioBatch(tx, tick, 'content.asset', [
-      ...concepts, { id: id(601), data: simpleQuestionAsset(id(601)) },
-    ], purpose);
-    const edges = Array.from({ length: 1025 }, (_, i) => {
-      const refs = i === 0 ? [600, 513, 2] : [601, 1 + (i % 512)];
-      const sourceUses = refs.map(n => ({ id: id(n), rev: 1, accessEpoch: '0' }));
-      const data = {
-        scope: String(i), kind: 'targets_concept', sourceUses,
-        from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
-      };
-      return { id: id(1000 + i), data };
-    });
-    await seedStudioBatch(tx, tick, 'content.knowledgeEdge', edges, purpose);
-  }));
+  await seedTailGrantGraph(db, send, id);
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.nodes;
   const nodes = await graph();
   expect(nodes).toHaveLength(513);
@@ -248,40 +200,7 @@ studioPgTest('MAN-607 旧工作区概念暂缓时仅留无证据恢复行，恢�
 });
 
 studioPgTest('MAN-607 暂缓或擦除原卷材料后，题位、对照标题和额外见证边一并退出', async db => {
-  const id = (key: string) => factId(stableId('paper-material', key));
-  const materialId = id('material');
-  const title = 'confidential-paper-title';
-  const concept = id('concept');
-  const paper = id('paper');
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    const seed = (key: string, type: string, value: unknown) =>
-      seedStudioFact(tx, tick, id(key), type, value, ['storage', 'teaching']);
-    await seed('material', 'activity.textMaterial', { title, text: title });
-    await seed('intake', 'activity.intakeDocument', { title, materialId, purposePreset: 'learning' });
-    await seed('paper', 'activity.workbookPaper', {
-      title, materialId, savedAt: new Date().toISOString(),
-      questions: [{ id: 'item', kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [concept] }],
-    });
-    for (const kind of ['concept', 'archetype']) await seed(kind, 'content.asset', {
-      kind, title: kind, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: kind } }],
-    });
-    await seed('original', 'content.asset', {
-      ...simpleQuestionAsset('original'), basis: [{ id: paper, rev: 1, epoch: '0', type: 'activity.workbookPaper' }],
-    });
-    await seed('variant', 'content.asset', simpleQuestionAsset('variant'));
-    const edge = (kind: string, keys: string[], from: string, to: string, extra = {}) => {
-      const sourceUses = keys.map(key => ({ id: id(key), rev: 1, accessEpoch: '0' }));
-      return seed(kind, 'content.knowledgeEdge', {
-        scope: 'test', kind, sourceUses, ...extra, from: { kind: from, sourceUse: sourceUses[0] },
-        to: { kind: to, sourceUse: sourceUses[1] },
-      });
-    };
-    await edge('instance_of', ['original', 'archetype'], 'question', 'archetype');
-    await edge('variant_of', ['variant', 'original'], 'question', 'question', {
-      variant: { familyId: 'math', preserved: ['sum'], changed: ['input'], spoilsNext: 'former' },
-    });
-    await edge('related_to', ['concept', 'archetype', 'intake'], 'concept', 'archetype');
-  }));
+  const { id, materialId, title, concept, paper } = await seedPaperMaterialGraph(db);
   const view = openTransparency(db);
   const check = async (available: boolean) => {
     const graph = await view.knowledgeGraph();
