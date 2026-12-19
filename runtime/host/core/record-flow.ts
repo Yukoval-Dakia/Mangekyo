@@ -1,7 +1,7 @@
 import {
   createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
   manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest, revalidateSnapshotManifest, snapshotFactReaders,
-  type FactSnapshot, type ReadTransaction, type Revision,
+  readFlowDirectory, type FlowDirectory, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
@@ -69,6 +69,7 @@ async function checkExternalFact(
 }
 
 export type RecordFlowOptions = {
+  directory?: FlowDirectory;
   learningAsOfMs?: number;
   includePosttestEvidence?: boolean;
   workbookEvidence?: boolean | 'mastery' | 'practice' | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
@@ -188,12 +189,14 @@ async function loadRecordFlow(
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
   const { excludedIds } = options;
-  const [liveFacts, rawDerivs] = await Promise.all([
+  const [liveFacts, rawDerivs] = options.directory ? [
+    await readFlowDirectory(tx, options.directory, use), [],
+  ] as const : await Promise.all([
     listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
   // A held index may predate the current grant. Use it only to suppress, never as flow evidence.
-  const heldIndexes = excludedIds?.size
+  const heldIndexes = !options.directory && excludedIds?.size
     ? await listLiveFactRows(tx, { types: [misconceptionType], ids: [...excludedIds] }) : [];
   const heldAttempts: (typeof liveFacts)[number][] = [];
   const heldAttemptIds = new Set<string>();

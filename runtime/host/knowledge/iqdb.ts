@@ -431,7 +431,7 @@ export function openIqdb(
     questions: () =>
       host.snapshot(async tx => {
         const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
-        const { snapshots, conceptsFor, held } = await questionBankSnapshot(tx, { purpose: 'storage' });
+        const { snapshots, conceptsFor, held } = await questionBankSnapshot(tx, { purpose: 'storage', directory: 'bank' });
         const counts = await bankExposureCounts(tx, held);
         const questions = rows.map(row => {
           const fact = snapshots.get(row.id);
@@ -585,7 +585,9 @@ export function openIqdb(
           throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
         }
         const read = teachingRead(tx);
-        const { conceptsFor } = await questionBankSnapshot(tx, { purpose });
+        const { conceptsFor } = await questionBankSnapshot(tx, {
+          purpose, directory: { questions: refs.map(ref => ref.id) },
+        });
         const questions = await Promise.all(refs.map(async (ref, index) => {
           const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
           if (!asset) throw requestError(409, '题目当前不可读取。');

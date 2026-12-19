@@ -1,3 +1,4 @@
+export { projectedNeighbors } from './projections/frontier.ts';
 export { revisionsOnlyChangeGrants, readable } from './commands/fact-collection.ts';
 export { canonicalizeJson, canonicalJsonString, type CanonicalJsonOptions } from './commands/canonical.ts';
 export * from './presentation-contract.ts';

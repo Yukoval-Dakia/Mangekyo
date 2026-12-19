@@ -10,7 +10,7 @@ import {
   cancelWork, commandId, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId, FactReadDeniedError,
   gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
   readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, readSlotDerivations, requestCatalogedWork, requestWork,
-  sealCandidate,
+  admitBackgroundTask, sealCandidate,
   stableId, submitCandidate, type CandidateHooks, type CandidatePolicy, type CommandHooks, type Db, type DerivationId,
   type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId, type LoadedModule,
   type ReadContext, type ReadTransaction, type Revision, type Tick, type WorkRef,
@@ -796,8 +796,6 @@ export async function runLiftRecompute(
   }
 }
 
-const inFlight = new Set<string>();
-
 export async function runWeeklyLiftV2(
   deps: PlaybookLiftRunnerDeps,
   options: { readonly asOf?: string; readonly limit?: number; readonly signal?: AbortSignal } = {},
@@ -811,19 +809,20 @@ export async function runWeeklyLiftV2(
         results.push(skippedResult(playbook.id, 'aborted'));
         break;
       }
-      const key = `${deps.learner}:${playbook.id}:${playbook.version}`;
-      if (inFlight.has(key)) {
+      const release = await admitBackgroundTask(deps.db, { learner: deps.learner }, {
+        kind: 'weekly-lift', ownerId: playbook.id, version: playbook.version,
+      });
+      if (!release) {
         results.push(skippedResult(playbook.id, 'already_running'));
         continue;
       }
-      inFlight.add(key);
       try {
         results.push(await runLiftRecompute(deps, playbook, { asOf, ...(signal ? { signal } : {}) }));
       } catch (error) {
         if (error instanceof FactReadDeniedError && error.reason === 'changed') throw error;
         results.push(skippedResult(playbook.id, signal?.aborted ? 'aborted' : 'pipeline_incomplete', { detail: errorMessage(error) }));
       } finally {
-        inFlight.delete(key);
+        await release();
       }
     }
     return { asOf, results, aborted: signal?.aborted ?? false };
