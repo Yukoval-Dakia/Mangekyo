@@ -1,7 +1,8 @@
 import { isFactMemoryHeld, listLiveFactRows, type FactId, type FactSnapshot } from '@mangekyo/kernel';
 import { checkIntakeAssetContinuation, openWidenedSource } from '../facts/question/intake-sources.ts';
 import {
-  AssetBasisError, checkQuestionTeachingSources, parseAsset, sameJsonValue, type Asset, type AssetReadContext,
+  AssetBasisError, checkQuestionTeachingSources, mergeTextbookBasis, parseAsset, sameJsonValue, type Asset,
+  type AssetBasis, type AssetReadContext,
 } from './asset-contract.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import type { ContentReadScope } from './knowledge-graph-overview.ts';
@@ -25,20 +26,36 @@ export function unheldSourceRead(read: SourceRead): SourceRead {
   });
 }
 
+async function refreshedBasis(read: SourceRead, asset: Asset) {
+  const basis: AssetBasis[] = [];
+  for (const source of asset.basis ?? []) {
+    const origin = await openWidenedSource(read, source, source.type, false);
+    if (!hasPurpose(origin.purpose, 'teaching')) return undefined;
+    basis.push(origin.accessEpoch !== source.epoch
+      ? { ...source, rev: origin.ref.rev, epoch: origin.accessEpoch } : source);
+  }
+  return mergeTextbookBasis(basis, []);
+}
+
 export async function resolveTeachingConcept(
   read: SourceRead, epoch: string, pinned: FactSnapshot, current: FactSnapshot, concept: Asset,
 ) {
   if (concept.kind !== 'concept' || concept.merged_into) return;
-  const basis = [];
-  for (const source of concept.basis ?? []) {
-    const origin = await openWidenedSource(read, source, source.type);
-    if (!hasPurpose(origin.purpose, 'teaching')) return;
-    basis.push({ ...source, rev: origin.ref.rev, epoch: origin.accessEpoch });
-  }
+  const basis = await refreshedBasis(read, concept);
+  if (!basis) return;
   const rebound = { ...concept, basis };
+  const currentAsset = parseAsset(current.value);
+  if (hasPurpose(current.purpose, 'teaching') && currentAsset.kind === 'concept' && !currentAsset.merged_into) {
+    const currentBasis = await refreshedBasis(read, currentAsset);
+    if (currentBasis) {
+      await checkQuestionTeachingSources(read, { ...currentAsset, basis: currentBasis });
+      await checkIntakeAssetContinuation(read, epoch, pinned, current, currentAsset);
+      return { current, rebound, bound: true };
+    }
+  }
   await checkQuestionTeachingSources(read, rebound);
   await checkIntakeAssetContinuation(read, epoch, pinned, current, rebound);
-  const bound = sameJsonValue(parseAsset(current.value).basis ?? [], basis);
+  const bound = sameJsonValue(mergeTextbookBasis(parseAsset(current.value).basis ?? [], []), basis);
   if (!bound && (hasPurpose(current.purpose, 'teaching') || concept.blocks.some(b => b.body.kind !== 'text'))) {
     return;
   }

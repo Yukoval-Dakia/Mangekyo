@@ -345,3 +345,108 @@ studioPgTest('MAN-672 · 口诀不得穿透题目依据的嵌套暂缓标记', a
   await backfillTeachingGraph(db, createStudioCommandHooks());
   expect((await read('concept')).purpose).toEqual(['storage']);
 });
+
+for (const mode of ['storage', 'deleted', 'held'] as const) {
+  studioPgTest('MAN-679 · 批注上游材料授权反例 · ' + mode, async db => {
+    const { host, send, workspace, read } = await setup(db);
+    const material = source('material');
+    const annotation = source('annotation', 'activity.passageAnnotation');
+    const basis = [{ id: material.id, rev: 1, epoch: '0' }];
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, material.id, material.type, { title: 'M', text: 'M' }, ['storage']);
+      await seedStudioFact(tx, tick, annotation.id, annotation.type, {
+        annotationId: id('annotation'), sourceId: material.id, kind: 'note', basis,
+        ...(mode === 'deleted' ? { deleted: true } : {}),
+      }, ['storage', 'teaching']);
+      if (mode === 'held') await seedStudioFact(tx, tick, id('hold-annotation'), 'companion.memoryHold', {
+        target: annotation.id, held: true,
+      }, ['storage']);
+      await seedStudioFact(tx, tick, id('root'), 'activity.workspaceEntry', {
+        kind: 'question', title: 'Q', body: 'Q', answer: 'A', tags: [], links: [],
+        basis: [{ id: annotation.id, rev: 1, epoch: '0' }],
+      }, ['storage']);
+    }));
+    await linkQuestion(send);
+    await workspace.setTeaching(id('root'), share);
+    expect(await backfillTeachingGraph(db, createStudioCommandHooks())).toEqual({ failed: 0 });
+    expect((await read('concept')).purpose).toEqual(['storage']);
+    expect((await read('link')).purpose).toEqual(['storage']);
+  });
+}
+
+function seedPatternGraph() {
+  const material = source('material');
+  const check = source('check', 'activity.interactiveCheck');
+  const pattern = source('pattern', 'learner.misconceptionPattern');
+  const concept = source('pattern-concept', 'content.asset');
+  return { material, check, pattern, concept };
+}
+
+async function seedPattern(
+  host: Awaited<ReturnType<typeof setup>>['host'],
+  graph: ReturnType<typeof seedPatternGraph>, withdrawn: boolean,
+) {
+  const { material, check, pattern, concept } = graph;
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, material.id, material.type, { title: 'M', text: 'M' }, ['storage']);
+    await seedStudioFact(tx, tick, check.id, check.type, {}, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, concept.id, concept.type, {
+      kind: 'concept', title: 'PC', aliases: [], blocks: [],
+      basis: [{ id: material.id, rev: 1, epoch: '0', type: material.type }],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, pattern.id, pattern.type, {
+      conceptId: concept.id, patternKey: 'tag:slip', mergedIntoId: null, withdrawn,
+      sourceRefs: [{ id: check.id, rev: 1, accessEpoch: '0', origin: check.type, itemId: 'q1' }],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, id('root'), 'activity.workspaceEntry', {
+      kind: 'question', title: 'Q', body: 'Q', answer: 'A', tags: [], links: [],
+      basis: [{ id: pattern.id, rev: 1, epoch: '0' }],
+    }, ['storage']);
+  }));
+}
+
+for (const mode of ['storage', 'withdrawn'] as const) {
+  studioPgTest('MAN-679 · 错因模式底层材料仅 storage 或已撤回时拒绝教学授权 · ' + mode, async db => {
+    const { host, send, workspace, read } = await setup(db);
+    await seedPattern(host, seedPatternGraph(), mode === 'withdrawn');
+    await linkQuestion(send);
+    await workspace.setTeaching(id('root'), share);
+    expect(await backfillTeachingGraph(db, createStudioCommandHooks())).toEqual({ failed: 0 });
+    expect((await read('concept')).purpose).toEqual(['storage']);
+    expect((await read('link')).purpose).toEqual(['storage']);
+  });
+}
+
+studioPgTest('MAN-672 · 两次纯扩权后题源多次重绑、概念就绪与 teach_edges 均不再卡死', async db => {
+  const page = source('page', 'content.textbookPage');
+  const { host, send, workspace, iqdb, grant, read } = await setup(db, [page]);
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, page.id, page.type, { title: 'P', blocks: [], basis: [] }, ['storage'])));
+  const question = simpleQuestionAsset('root');
+  await send('content.saveQuestion', 'root', {
+    id: id('root'), purpose: 'storage', asset: { ...question, basis: [page] },
+  });
+  await linkQuestion(send);
+  await workspace.setTeaching(page.id, share);
+  await iqdb().setTeaching(id('root'), grant);
+  expect(await read('root')).toMatchObject({ ref: { rev: 3 } });
+  expect(await read('concept')).toMatchObject({
+    ref: { rev: 3 }, purpose: ['storage', 'teaching'], value: { basis: [{ ...page, rev: 2, epoch: '1' }] },
+  });
+  const from = { id: id('root'), rev: 1, accessEpoch: '0' };
+  const to = { id: id('concept'), rev: 1, accessEpoch: '0' };
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id('old-edge'), 'content.knowledgeEdge', {
+    kind: 'targets_concept', scope: 'legacy', sourceUses: [from, to],
+    from: { kind: 'question', sourceUse: from }, to: { kind: 'concept', sourceUse: to },
+  }, ['storage'])));
+  await workspace.setTeaching(page.id, { ...share, expectedRev: 2, purpose: 'background-research' });
+  expect(await backfillTeachingGraph(db, createStudioCommandHooks())).toEqual({ failed: 0 });
+  expect(await read('root')).toMatchObject({
+    ref: { rev: 4 }, value: { basis: [{ ...page, rev: 3, epoch: '2' }] },
+  });
+  expect(await read('concept')).toMatchObject({
+    ref: { rev: 3 }, purpose: ['storage', 'teaching'], value: { basis: [{ ...page, rev: 2, epoch: '1' }] },
+  });
+  expect((await read('old-edge')).purpose).toEqual(['storage', 'teaching']);
+  expect((await read('link')).purpose).toEqual(['storage', 'teaching']);
+});

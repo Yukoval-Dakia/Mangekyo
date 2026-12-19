@@ -1,5 +1,5 @@
 import {
-  commandId, isJson, learnerId, parseFactRevisionBasis, type CommandId,
+  commandId, factId, isFactMemoryHeld, isJson, learnerId, parseFactRevisionBasis, verifyGrantOnlyRevisions, type CommandId,
   type Asset as KernelAsset, type FactId, type FactRef, type FactRevisionBasis,
   type FactSnapshot, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
@@ -8,8 +8,9 @@ import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
   choice, compact, dedupeBy, fields, hasPurpose, intInRange, jsonDeepEqual, key, list,
-  opt, optionalKey, pageId, record, revision, text, tick,
+  opt, optionalKey, pageId, record, revision, text, tick, ulidPattern,
 } from './parse.ts';
+import { misconceptionSourceOrigins, parseMisconceptionTurnUses, resolveMisconceptionParent } from './misconception-source.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
 import { intakeDiagramSourceType, intakeStructure } from './question-public-capture.ts';
 
@@ -630,7 +631,128 @@ function frozenWorkbookBasis(value: unknown): AssetBasis[] {
 const pinnedSources = (basis: readonly AssetBasis[] = []): QuestionSource[] =>
   basis.map(source => ({ mode: 'pinned', ...source }));
 
-function questionSources(fact: FactSnapshot, invalid: () => AssetBasisError): QuestionSource[] {
+type MisconceptionSourceRef = {
+  readonly id: FactId; readonly rev: Revision; readonly accessEpoch: string;
+  readonly origin: string; readonly itemId: string; readonly turnUses?: readonly string[];
+};
+type MisconceptionPatternValue = {
+  readonly conceptId: FactId;
+  readonly sourceRefs: readonly MisconceptionSourceRef[];
+  readonly mergedIntoId: FactId | null;
+  readonly withdrawn: boolean;
+};
+
+function parseMisconceptionPatternValue(value: unknown): MisconceptionPatternValue {
+  const data = record(value);
+  const conceptId = text(data.conceptId, '错因模式概念');
+  if (!ulidPattern.test(conceptId)) throw new Error('错因模式概念无效。');
+  const patternKey = text(data.patternKey, '错因模式标识');
+  if (patternKey.length > 120) throw new Error('错因模式标识无效。');
+  if (typeof data.withdrawn !== 'boolean') throw new Error('错因模式撤回状态无效。');
+  const mergedIntoId = data.mergedIntoId == null
+    ? null : pageId(data.mergedIntoId);
+  if (mergedIntoId !== null && !ulidPattern.test(mergedIntoId)) throw new Error('错因模式重定向无效。');
+  const sourceRefs = list(data.sourceRefs).map(raw => {
+    const entry = record(raw);
+    const id = text(entry.id, '错因模式来源');
+    if (!ulidPattern.test(id)) throw new Error('错因模式来源无效。');
+    const accessEpoch = text(entry.accessEpoch, '错因模式来源访问代次');
+    if (!/^(0|[1-9][0-9]*)$/.test(accessEpoch)) throw new Error('错因模式来源访问代次无效。');
+    const origin = text(entry.origin, '错因模式来源类型');
+    if (!misconceptionSourceOrigins.has(origin)) throw new Error('错因模式来源类型无效。');
+    const itemId = text(entry.itemId, '错因模式来源题位');
+    if (itemId.length > 256) throw new Error('错因模式来源题位无效。');
+    const turnUses = parseMisconceptionTurnUses(origin, entry.turnUses);
+    if (origin === 'activity.studyTurn' && !turnUses?.length) throw new Error('错因模式对话来源用途无效。');
+    return {
+      id: factId(id), rev: revision(entry.rev), accessEpoch, origin, itemId,
+      ...(turnUses ? { turnUses } : {}),
+    };
+  });
+  if (!sourceRefs.length || sourceRefs.length > 128) throw new Error('错因模式需要来源见证。');
+  return { conceptId: factId(conceptId), sourceRefs, mergedIntoId, withdrawn: data.withdrawn };
+}
+
+const pinnedSourceOf = (snapshot: FactSnapshot): QuestionSource => ({
+  mode: 'pinned', id: snapshot.ref.id, rev: snapshot.ref.rev, epoch: snapshot.accessEpoch, type: snapshot.type,
+});
+
+async function grantContinuation(read: AssetReader, entry: MisconceptionSourceRef, current: FactSnapshot) {
+  if (current.ref.rev === entry.rev) return current.accessEpoch === entry.accessEpoch;
+  if (entry.origin !== 'activity.workbookAttempt' || current.ref.rev < entry.rev ||
+      BigInt(current.accessEpoch) - BigInt(entry.accessEpoch) !== BigInt(current.ref.rev - entry.rev) ||
+      current.ref.rev - entry.rev > 16) return false;
+  if (await verifyGrantOnlyRevisions(read, entry.id, entry.rev, current.ref.rev)) return true;
+  try {
+    let previous = await read.fact(entry.id, { mode: 'pinned', rev: entry.rev });
+    for (let rev = entry.rev + 1; rev <= current.ref.rev; rev += 1) {
+      const next = rev === current.ref.rev ? current
+        : await read.fact(entry.id, { mode: 'pinned', rev: rev as Revision });
+      if (next.type !== previous.type || !jsonDeepEqual(next.value, previous.value) ||
+          jsonDeepEqual(next.purpose, previous.purpose)) return false;
+      previous = next;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function misconceptionSources(read: AssetReader, fact: FactSnapshot): Promise<QuestionSource[]> {
+  const initial = parseMisconceptionPatternValue(fact.value);
+  if (initial.withdrawn || await isFactMemoryHeld(read, fact.ref.id)) throw new Error('错因模式已撤回或暂缓。');
+  const sources: QuestionSource[] = [];
+  const seen = new Set<FactId>();
+  let current = await read.fact(fact.ref.id, { mode: 'following' });
+  let conceptId: FactId | undefined;
+  for (let depth = 0; depth < 16; depth += 1) {
+    if (seen.has(current.ref.id) || await isFactMemoryHeld(read, current.ref.id)) throw new Error('错因模式已失效。');
+    seen.add(current.ref.id);
+    if (current.type !== 'learner.misconceptionPattern') throw new Error('错因模式类型不符。');
+    const pattern = parseMisconceptionPatternValue(current.value);
+    if (pattern.withdrawn) throw new Error('错因模式已撤回。');
+    if (conceptId === undefined) {
+      conceptId = pattern.conceptId;
+      if (await isFactMemoryHeld(read, conceptId)) throw new Error('错因模式概念已暂缓。');
+      const concept = await read.fact(conceptId, { mode: 'following' });
+      if (concept.type !== assetType) throw new Error('错因模式概念类型不符。');
+      const asset = parseAsset(concept.value);
+      if (asset.kind !== 'concept' || asset.merged_into) throw new Error('错因模式概念已失效。');
+      sources.push(pinnedSourceOf(concept));
+    } else if (pattern.conceptId !== conceptId) {
+      throw new Error('错因模式重定向不能跨概念。');
+    }
+    for (const entry of pattern.sourceRefs) {
+      if (await isFactMemoryHeld(read, entry.id)) throw new Error('错因模式来源已暂缓。');
+      const source = await read.fact(entry.id, { mode: 'following' });
+      if (source.type !== entry.origin || !await grantContinuation(read, entry, source)) {
+        throw new Error('错因模式来源已失效。');
+      }
+      const turnOnly = record(source.value).turnOnly === true ||
+        source.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:'));
+      if (turnOnly) throw new Error('错因模式来源不能是仅本轮内容。');
+      const parent = await resolveMisconceptionParent(read, entry.origin, source, {
+        ...(entry.origin === 'activity.workbookCorrection' || entry.origin === 'activity.studyTurn'
+          ? { item: { conceptId: pattern.conceptId, itemId: entry.itemId } } : {}),
+      });
+      if (!parent.ok) throw new Error('错因模式父记录已失效。');
+      if (parent.parent) sources.push(pinnedSourceOf(parent.parent));
+      sources.push(pinnedSourceOf(source));
+    }
+    if (pattern.mergedIntoId === null) return sources;
+    if (seen.has(pattern.mergedIntoId) || await isFactMemoryHeld(read, pattern.mergedIntoId)) {
+      throw new Error('错因模式重定向已失效。');
+    }
+    const next = await read.fact(pattern.mergedIntoId, { mode: 'following' });
+    if (next.type !== 'learner.misconceptionPattern') throw new Error('错因模式重定向类型不符。');
+    current = next;
+  }
+  throw new Error('错因模式合并链过长。');
+}
+
+async function questionSources(
+  read: AssetReader, fact: FactSnapshot, invalid: () => AssetBasisError,
+): Promise<QuestionSource[]> {
   try {
     if (fact.type === 'activity.workspaceEntry') {
       return list(record(fact.value).basis).map(input => ({ mode: 'following', ...parseFactRevisionBasis(input) }));
@@ -639,6 +761,19 @@ function questionSources(fact: FactSnapshot, invalid: () => AssetBasisError): Qu
     if (fact.type === textbookPageType) return pinnedSources(textbookPageFrom(fact).basis);
     if (fact.type === 'activity.workbookPaper') return pinnedSources(frozenWorkbookBasis(fact.value));
     if (fact.type === 'activity.workbookAttempt') return pinnedSources(frozenWorkbookBasis(record(fact.value).paper));
+    if (fact.type === 'activity.passageAnnotation') {
+      if (await isFactMemoryHeld(read, fact.ref.id)) throw new Error('批注已暂缓。');
+      const annotation = record(fact.value);
+      if (annotation.deleted === true) throw new Error('批注已删除。');
+      const basis = list(annotation.basis);
+      if (!basis.length || basis.length > 2) throw new Error('批注依据无效。');
+      const sources = basis.map(input => ({ mode: 'following' as const, ...parseFactRevisionBasis(input) }));
+      for (const source of sources) {
+        if (await isFactMemoryHeld(read, source.id)) throw new Error('批注依据已暂缓。');
+      }
+      return sources;
+    }
+    if (fact.type === 'learner.misconceptionPattern') return await misconceptionSources(read, fact);
     return [];
   } catch {
     throw invalid();
@@ -672,14 +807,14 @@ export async function checkSharedMaterialProvenance(
     }
     if (revisions.has(revision)) continue;
     revisions.add(revision);
-    pending.push(...questionSources(source, () => new AssetBasisError('共享材料上游依据无效。')));
+    pending.push(...await questionSources(read, source, () => new AssetBasisError('共享材料上游依据无效。')));
   }
 }
 
 export async function checkQuestionTeachingSources(
   read: AssetReader,
   asset: Pick<QuestionAsset, 'basis'>,
-  grantOnly?: (id: FactId, before: Revision, after: Revision) => Promise<boolean>,
+  grantOnly?: (id: FactId, before: Revision, after: Revision, epoch: string) => Promise<boolean>,
 ) {
   const pending = pinnedSources(asset.basis);
   const checked = new Map<string, FactSnapshot>();
@@ -701,7 +836,7 @@ export async function checkQuestionTeachingSources(
       if (
         current.ref.rev <= source.rev ||
         BigInt(current.accessEpoch) <= BigInt(source.epoch) ||
-        !(await grantOnly(source.id, source.rev, current.ref.rev))
+        !(await grantOnly(source.id, source.rev, current.ref.rev, source.epoch))
       )
         throw unavailable();
       source = { ...source, rev: current.ref.rev, epoch: current.accessEpoch };
@@ -722,7 +857,7 @@ export async function checkQuestionTeachingSources(
       if (current.ref.rev !== source.rev) throw unavailable();
     }
     checked.set(k, fact);
-    pending.push(...questionSources(fact, unavailable));
+    pending.push(...await questionSources(read, fact, unavailable));
   }
 }
 

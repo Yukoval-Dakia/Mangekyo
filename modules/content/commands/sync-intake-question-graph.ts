@@ -1,8 +1,9 @@
 import {
-  defineCommand, isFactMemoryHeld, isFactUnavailable, type FactId, type FactSnapshot, type FactWrite,
+  defineCommand, isFactMemoryHeld, isFactUnavailable, type FactId, type FactSnapshot, type FactWrite, type Revision,
 } from '@mangekyo/kernel';
 import {
-  AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, type AssetReadContext,
+  AssetBasisError, assetType, checkQuestionTeachingSources, isPurposeWidenedContinuation, parseAsset,
+  type AssetReadContext,
 } from '../views/asset-contract.ts';
 import {
   checkIntakeAssetContinuation, openIntakeMaterial,
@@ -118,7 +119,18 @@ async function readIntakeGraph(
 async function checkGraphSources(read: AssetReadContext['read'], fact: FactSnapshot) {
   if (fact.type === assetType) {
     const asset = parseAsset(fact.value);
-    await checkQuestionTeachingSources(read, asset);
+    // Basis witnesses may lag behind a monotonic pure-widening grant chain on the source.
+    const grantOnly = async (id: FactId, before: Revision, after: Revision, epoch: string) => {
+      try {
+        const pinned = await read.fact(id, { mode: 'pinned', rev: before });
+        if (pinned.ref.id !== id || pinned.ref.rev !== before) return false;
+        const widened = await isPurposeWidenedContinuation(read, pinned, epoch);
+        return widened?.ref.rev === after;
+      } catch {
+        return false;
+      }
+    };
+    await checkQuestionTeachingSources(read, asset, grantOnly);
     return asset;
   }
   if (fact.type === workspaceEntryType) {
