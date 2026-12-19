@@ -37,7 +37,7 @@ export async function recordPracticeFeedback(tx: DbTransaction, id: FactId) {
     if (!q?.conceptIds?.some(c => concepts.has(c))) continue;
     if (q.kind === 'rubric' || (q.kind === 'exact' && q.selfCheck)) continue;
     if (attempt.process?.some(item => item.itemId === questionId && item.kind === 'revision')) continue;
-    const basis = new Set([id, paperId]);
+    const basis = new Set([paperId]);
     const opened = await open(questionId, f => { basis.add(f.ref.id); });
     if (!opened || (attempt.paperRev && opened.paper.rev !== attempt.paperRev)) continue;
     if (paper.ref.rev !== opened.paper.rev &&
@@ -57,5 +57,5 @@ export async function recordPracticeFeedback(tx: DbTransaction, id: FactId) {
       concepts.delete(concept);
     }
   }
-  await attachPracticeOutcome(tx, [...outcomes.values()]);
+  await attachPracticeOutcome(tx, [...outcomes.values()], id);
 }

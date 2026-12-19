@@ -281,6 +281,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 跟读自评回看 | `runtime/host/knowledge/shadow-observations.ts`、`runtime/host/companion/learning-tools.ts`、`executors/teaching/learning-tools.ts` | 同伴按需用 `read_context` 的 `shadow` 视点读取最近一次获准的练习原句和当时自评，可按原句片段精确定位；重验作品、教学来源、用途、暂缓与关怀暂停 | 禁止由提问含某个词自动装配自评，禁止发送随记或据自评推断发音和掌握 |
 | 学情与干预 | `runtime/host/knowledge/context-cognition.ts`、`kernel/src/derivations/revalidate.ts`、`modules/learner/views/{retention,record-flow-mastery}.ts`、`runtime/host/companion/metacognitive-evidence.ts` | 限量补查目标作用域的当前推导，复验清单和逐条授权。首轮和按需读取按相同条件区分独立、受助、原题和迁移，三态信念与反证约束技能选择 | 受助记录、先验或原题答对均不能证明独立迁移 |
 | 教学投递与引用 | `runtime/host/companion/{teach,learning-tools}.ts`、`runtime/host/knowledge/{teaching-memory-basis,recall-preview}.ts`、`executors/teaching/{turn-witness,recall-evidence,submission-attribution,companion-review,companion-tools}.ts`、`executors/teaching/skills/companion-skill.ts`、`executors/memory-engine/utilization.ts`、`surfaces/web/src/shell/{inline-citations.ts,AgentThinkingSteps.tsx,ReferenceWorkslot.tsx}` | 分开记录上下文候选、实际请求与有效引文，恢复时沿用原回合见证，引用预览重新验权；仅比对实际发出的可唯一归因原文，缺引文可核对一次，候选初稿不送往进度与增量流；以实际被接收请求和最终可见逐字引文判定利用 | 不以标题、词语重合或共同证据名义记作引用，不将引用计作学习成效 |
+| ↳ 投递记账 | `runtime/host/knowledge/memory-utilization.ts` | 发布时复核授权与来源 | 排除暂缓项 |
+| ↳ 练习关联 | `runtime/host/classroom-workbook/practice-feedback.ts` | 匹配后续独立作答 | 受助不计 |
+| ↳ 利用统计 | `kernel/src/retrieval-feedback.ts` | 按引用汇总并复核依据 | 撤权即清理 |
 | 暂停记忆 | `runtime/host/knowledge/memory-holds.ts` | 行内引文经 `/api/bus/resolve` 复核，ReferenceWorkslot 与概念卡共用 `memoryHold`，推荐与上下文尊重暂缓 | 暂停条目零泄漏 |
 | 记忆区域 | `runtime/host/knowledge/context-regions.ts` | 按意图和问题投影授权区域，续页绑定问题、区域、可读版本与已投递内容。预算裁剪后仅标记完整装包的偏好 | 原始作答不占候选窗口 |
 | 记忆分页 | `modules/companion/views/{memory-claims,understanding,recall-packet}.ts` | 替代关系、理解版本与分页 | 按相同见证与原文排除已入请求的完整偏好和当轮提问 |

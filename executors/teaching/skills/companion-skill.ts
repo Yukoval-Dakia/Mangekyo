@@ -760,7 +760,7 @@ export async function executeCompanionTurn<
     }
     const roots = [jit.context.slots.misconception, ...jit.context.slots.pedagogy?.playbooks ?? []];
     for (const w of jit.basis) for (const item of roots) {
-      if (!item || item.ref !== w.id || item.rev !== w.rev) continue;
+      if (!item || item.truncated || item.ref !== w.id || item.rev !== w.rev) continue;
       const envelope = JSON.stringify({ ref: item.ref, rev: item.rev, text: item.text }).slice(0, -1);
       evidence.stage(w, [item.text], envelope);
     }

@@ -67,8 +67,12 @@ function GardeningHealthBar({ health, onOpenLog }: { health: GardeningHealth | u
       </div>
       {usage && usage.exposed > 0 && (
         <p>记忆带入 {usage.exposed} 次，其中原文引用 {usage.cited} 次。
-          {usage.correct + usage.incorrect > 0 &&
-            `引用后关联的独立练习答对 ${usage.correct} 次，答错 ${usage.incorrect} 次。每条引用分别统计。`}
+          {usage.correct + usage.incorrect > 0 && (
+            <>
+              引用后关联的独立练习答对 {usage.correct} 次，答错 {usage.incorrect} 次。
+              每条引用分别统计。
+            </>
+          )}
         </p>
       )}
       {showSuggestions && <CalmGardeningPanel />}
