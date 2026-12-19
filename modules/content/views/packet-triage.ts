@@ -194,7 +194,9 @@ function packetStem(item: PacketQuestionItem) {
   const text = item.stem.normalize('NFC').trim().replace(/[！-～]/gu, c => c.normalize('NFKC'));
   const label = item.numberLabel?.trim();
   const labelled = label && text.startsWith(label) && /\d/u.test(label) && !/[\d.+-]$/u.test(label);
-  const body = labelled ? text.slice(label.length) : text.replace(/^\d{1,4}(?:、|\.(?=\p{L}|\s)|\)\s+)/u, '');
+  // A leading quantity followed by 、 and another number belongs to the problem.
+  const body = labelled ? text.slice(label.length)
+    : text.replace(/^\d{1,4}(?:、(?=\s*\p{L})|\.(?=\p{L}|\s)|\)\s+)/u, '');
   return body.trim().replace(/[\u00ad\u200b]/gu, '').replace(/\s+/gu, ' ')
     .replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu, '')
     .replace(/ *([=+*/<>−-]) */gu, '$1').replace(/[。?]$/u, '');

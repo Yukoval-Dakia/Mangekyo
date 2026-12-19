@@ -28,3 +28,13 @@ it('does not read decimals, exponents or a label prefix as interchangeable item 
   const rows = runPacketTriage({ packetId: 'p', title: 'set', items }).selective;
   expect(rows.map(row => row.duplicateOfId)).toEqual([null, null, null, '0']);
 });
+
+it.each([
+  ['2、3的最大公约数是多少？', '4、3的最大公约数是多少？'],
+  ['1、2、3的平均数是多少？', '5、2、3的平均数是多少？'],
+  ['１、 ２、３的平均数是多少？', '５、 ２、３的平均数是多少？'],
+])('keeps the first quantity in %s distinct from %s', (a, b) => {
+  const items = [a, b].map((stem, i) => ({ stem, id: String(i), numberLabel: `第${i + 1}题` }));
+  const rows = runPacketTriage({ packetId: 'p', title: 'set', items }).selective;
+  expect(rows.map(row => row.duplicateOfId)).toEqual([null, null]);
+});
