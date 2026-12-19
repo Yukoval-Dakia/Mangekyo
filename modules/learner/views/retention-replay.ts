@@ -9,7 +9,7 @@ type ReconciliationStatus = ReturnType<typeof reconcileRetention>['status'];
 type Score = { probability: number | null; expected?: 'correct' | 'incorrect' };
 type ReplayCase = {
   forecastId: string;
-  observationId?: string;
+  observationId: string;
   exposure: RetentionObservation['exposure']['kind'] | null;
   observed: RetentionObservation['result'] | null;
   recorded: { method: RetentionForecast['method']; estimate: RetentionEstimate; status: ReconciliationStatus };
@@ -51,17 +51,30 @@ export function retentionBaseline({ input }: RetentionForecast): Score {
 export const independentOutcome = (status: string) =>
   status === 'matched' || status === 'missed' || status === 'observed';
 
+export const isReplayObservationId = (id: unknown): id is string => typeof id === 'string' && id.trim().length > 0;
+
 const independentEligible = (row: ReplayCase, status: string = row.recorded.status) =>
   independentOutcome(status) && row.exposure === 'independent' &&
   (row.observed === 'correct' || row.observed === 'incorrect');
 
 // Published reports omit observation timestamps. In that case keep the first eligible row in report order.
 export function selectReplayCases<T extends ReplayCase>(cases: readonly T[], compare?: (a: T, b: T) => number) {
+  const observed = new Map<string, ReplayCase['observed']>();
+  const conflicts = new Set<string>();
+  const identified = cases.filter(row => isReplayObservationId(row.observationId));
+  // 同一预测的重复行也可能互相矛盾，必须在按预测选取之前检查所有后测。
+  for (const row of identified) {
+    const id = row.observationId.trim();
+    if (!observed.has(id)) observed.set(id, row.observed);
+    else if (observed.get(id) !== row.observed) conflicts.add(id);
+  }
   const selected = new Map<string, T>();
   const eligible = (row: T) => independentEligible(row, String(row.recorded.status));
-  for (const row of cases) {
+  for (const row of identified) {
+    if (conflicts.has(row.observationId.trim())) continue;
     const prior = selected.get(row.forecastId);
-    if (!prior || (compare ? compare(row, prior) < 0 : !eligible(prior) && eligible(row))) selected.set(row.forecastId, row);
+    const order = prior && compare ? compare(row, prior) : 0;
+    if (!prior || order < 0 || (order === 0 && !eligible(prior) && eligible(row))) selected.set(row.forecastId, row);
   }
   return [...selected.values()];
 }
@@ -186,9 +199,10 @@ export function summarizeRetentionReplay(input: readonly ReplayCase[]) {
   // 不同冻结预测也可能共用同一道后测。先按线上可评分性选一次，选择过程不读候选得分。
   const outcomes = new Map<string, ReplayCase>();
   for (const row of selectReplayCases(input)) {
-    const key = row.observationId && independentEligible(row) ? `outcome:${row.observationId}` : `forecast:${row.forecastId}`;
+    const key = independentEligible(row) ? `outcome:${row.observationId.trim()}` : `forecast:${row.forecastId}`;
     const prior = outcomes.get(key);
-    if (!prior || (prior.recorded.estimate.kind !== 'probabilistic' && row.recorded.estimate.kind === 'probabilistic')) {
+    if (!prior || (prior.recorded.estimate.kind !== 'probabilistic' &&
+        row.recorded.estimate.kind === 'probabilistic')) {
       outcomes.set(key, row);
     }
   }
@@ -221,6 +235,7 @@ export function summarizeRetentionReplay(input: readonly ReplayCase[]) {
     recorded, shadow: summarize(cases, 'shadow'), baseline: summarize(cases, 'baseline'),
     paired: {
       ...summarizeSet(pairedCases), baselineCommon: summarizeSet(commonCases),
+      distinctObservationCount: new Set(pairedCases.map(row => row.observationId.trim())).size,
       brierGainSE: pairedBrierGainSE(pairedCases),
     },
     recordedByMethod: [...byMethod.entries()].sort(([a], [b]) => a.localeCompare(b))

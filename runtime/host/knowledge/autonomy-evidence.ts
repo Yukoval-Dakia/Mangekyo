@@ -2,7 +2,9 @@ import {
   parseManifest, readCurrentValueDerivations, revalidateManifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { manifestValidFor } from '../core/read-support.ts';
-import { forecastType, type RetentionForecast, type RetentionObservation } from '@mangekyo/module-learner/views/retention';
+import {
+  forecastType, type RetentionForecast, type RetentionObservation,
+} from '@mangekyo/module-learner/views/retention';
 
 export async function readAutonomyEvidence(tx: ReadTransaction, purpose?: 'teaching') {
   const rawForecasts = await readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 40);
@@ -11,7 +13,8 @@ export async function readAutonomyEvidence(tx: ReadTransaction, purpose?: 'teach
     if (row.value.kind !== 'value') continue;
     const { method } = row.value.value;
     // predict.forecast 也持有考试区间，只有保持预测带 method 和题位历史。
-    if (!method || (`${method.id}@${method.version}` !== 'cognition@6.1' && !row.deriver.includes('cognition@6.1'))) continue;
+    if (!method || (`${method.id}@${method.version}` !== 'cognition@6.1' &&
+        !row.deriver.includes('cognition@6.1'))) continue;
     const manifest = parseManifest(row.manifest);
     const valid = purpose
       ? await manifestValidFor(tx, manifest, purpose, true).catch(() => false)

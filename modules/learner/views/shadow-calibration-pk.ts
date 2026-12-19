@@ -1,9 +1,12 @@
 import type { MasteryBeliefV2, ShadowCalibrationPkWire } from '@mangekyo/kernel';
 import type { CognitionOutput, retentionSlice } from './retention.ts';
-import { summarizeRetentionReplay } from './retention-replay.ts';
+import { isReplayObservationId, summarizeRetentionReplay } from './retention-replay.ts';
 
 export type RetentionReplaySummary = ReturnType<typeof summarizeRetentionReplay>;
-type CalibrationSummary = Omit<RetentionReplaySummary, 'paired'> & Partial<Pick<RetentionReplaySummary, 'paired'>>;
+type CalibrationSummary = Omit<RetentionReplaySummary, 'paired'> & {
+  readonly paired?: RetentionReplaySummary['paired'];
+  readonly cases?: unknown;
+};
 export type RetentionReplayCases = Parameters<typeof summarizeRetentionReplay>[0];
 
 export type ShadowPromotionThresholds = {
@@ -184,7 +187,17 @@ export function evaluateShadowCalibrationPk(
     const verdictReason = `硬门禁未通过（${failures.join('，')}），禁止晋升，继续保持当前线上模型。`;
     return { ...reportBase, verdict: 'keep_active', verdictReason };
   }
-  if (!paired || recorded.eligible < minimum || !hasScores(recorded, minimum) || !hasScores(shadow, minimum) ||
+  if (paired && replaySummary.recorded.scored >= minimum &&
+      (missingPairedCount !== 0 || shadow.scored !== recorded.scored)) {
+    return { ...reportBase, verdict: 'keep_active', verdictReason: '候选模型未逐条覆盖线上模型已评分的独立后测。' };
+  }
+  // 旧摘要可能曾按预测标识凑足配对数，缺少独立后测去重计数时必须重新回放。
+  const { cases } = replaySummary;
+  const identified = cases === undefined ||
+    (Array.isArray(cases) && cases.every(row => isReplayObservationId(row?.observationId)));
+  if (!paired || !identified || paired.distinctObservationCount !== recorded.scored ||
+      !validGateCount(replaySummary.recorded.scored) || replaySummary.recorded.scored < minimum ||
+      recorded.eligible < minimum || !hasScores(recorded, minimum) || !hasScores(shadow, minimum) ||
       brierGainSE === null || !Number.isFinite(brierGainSE) || brierGainSE < 0) {
     const reasons = [
       ...(!paired ? ['摘要未提供成对样本交集，无法进行公平 PK 对比'] : []),
@@ -195,9 +208,6 @@ export function evaluateShadowCalibrationPk(
     return { ...reportBase, verdict: 'insufficient_sample', verdictReason: `${reasons.join('，')}。` };
   }
 
-  if (missingPairedCount !== 0 || shadow.scored !== recorded.scored) {
-    return { ...reportBase, verdict: 'keep_active', verdictReason: '候选模型未逐条覆盖线上模型已评分的独立后测。' };
-  }
   const baselineOk = baseline.brier === null || (baselineShadow.brier !== null && baselineShadow.brier <= baseline.brier + EPS);
   return { ...reportBase, ...compareScores(recorded, shadow, baselineOk, resolved, brierGainSE) };
 }
@@ -222,7 +232,8 @@ function compareScores(
   const significant = recorded.brier - shadow.brier > BRIER_Z * brierGainSE + EPS;
   const logLoss = compareLogLoss(recorded.logLoss, shadow.logLoss, resolved.minLogLossImprovement);
   const eceWins = shadow.calibrationError <= recorded.calibrationError - resolved.minCalibrationImprovement + EPS;
-  if (coverageOk && intervalCoverageOk && brierWins && significant && logLoss.wins && !logLoss.regressed && eceWins && baselineOk) {
+  if (coverageOk && intervalCoverageOk && brierWins && significant &&
+      logLoss.wins && !logLoss.regressed && eceWins && baselineOk) {
     return {
       verdict: 'shadow_wins_ready',
       verdictReason: '配对 Brier 改善显著，校准误差改善达标，LogLoss 未退化，逐条覆盖、硬门禁和基准检查通过，可以进入提议阶段。',

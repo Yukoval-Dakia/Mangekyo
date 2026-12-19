@@ -32,6 +32,25 @@ it('MAN-673 降低配置、重复预测或补入受助记录都不能凑够晋�
   expect(evaluate(repeated)).toMatchObject({ verdict: 'insufficient_sample', nextEvidenceNeeded: 18 });
 });
 
+it('MAN-673 无后测标识的预测不能作为独立样本', () => {
+  for (const id of [undefined, '', '  ']) {
+    const rows = wins.slice(0, 20).map(row => ({ ...row, observationId: id ?? '' }));
+    if (id === undefined) rows.forEach(row => Reflect.deleteProperty(row, 'observationId'));
+    expect(evaluate(rows)).toMatchObject({ verdict: 'insufficient_sample', recorded: { scored: 0 } });
+    const archive = { ...summarizeRetentionReplay(wins.slice(0, 20)), cases: rows };
+    expect(evaluateShadowCalibrationPk(archive).verdict).toBe('insufficient_sample');
+  }
+});
+
+it('MAN-673 同一后测出现冲突结果时，正反顺序都只保留其余观测', () => {
+  const clean = wins.slice(0, 19);
+  const a = pkRow(20, 0.6, 0.9);
+  const b = { ...pkRow(21, 0.4, 0.1), observationId: a.observationId };
+  for (const conflict of [[a, b], [b, a], [a, { ...b, forecastId: a.forecastId }, a]]) {
+    expect(summarizeRetentionReplay([...clean, ...conflict])).toEqual(summarizeRetentionReplay(clean));
+  }
+});
+
 it('MAN-673 总覆盖率相同也不能拿其他题替代丢弃的题', () => {
   const extra = pkRow(30, 0.5, 1);
   extra.recorded.estimate = pkEst(null);
@@ -40,6 +59,7 @@ it('MAN-673 总覆盖率相同也不能拿其他题替代丢弃的题', () => {
   const invalid = pkRow(28, 0.5, 1);
   invalid.shadow.status = 'awaiting-independent';
   expect(evaluate([...wins, invalid]).verdict).toBe('keep_active');
+  expect(evaluate([...wins.slice(0, 19), invalid])).toMatchObject({ verdict: 'keep_active', missingPairedCount: 1 });
 });
 
 it('MAN-673 配对 Brier 改善要超过抽样噪声，缺少配对方差的旧摘要不能晋级', () => {
@@ -49,9 +69,11 @@ it('MAN-673 配对 Brier 改善要超过抽样噪声，缺少配对方差的旧�
   expect(report.brierGainSE).toBeCloseTo(Math.sqrt(0.15 ** 2 * 0.99 / 19), 8);
   expect(report.verdict).toBe('tied_keep_active');
   expect(evaluate(wins).verdict).toBe('shadow_wins_ready');
-  const summary = summarizeRetentionReplay(wins);
-  Reflect.deleteProperty(summary.paired, 'brierGainSE');
-  expect(evaluateShadowCalibrationPk(summary).verdict).toBe('insufficient_sample');
+  for (const field of ['brierGainSE', 'distinctObservationCount']) {
+    const summary = summarizeRetentionReplay(wins);
+    Reflect.deleteProperty(summary.paired, field);
+    expect(evaluateShadowCalibrationPk(summary).verdict).toBe('insufficient_sample');
+  }
 });
 
 it('MAN-673 单份回放也复核冻结的硬门禁审计，缺失、污染或漂移都不能晋级', () => {
