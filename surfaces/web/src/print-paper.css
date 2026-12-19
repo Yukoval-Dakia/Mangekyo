@@ -4,20 +4,48 @@
   .clean-workbook h2 { font-size: 1.1rem; }
   .clean-workbook :is(h1, h2, h3) { break-after: avoid; }
   .clean-workbook h2 small { font-size: .85rem; font-weight: normal; }
+  .clean-workbook .print-question-type {
+    margin-inline-start: 0.5rem; padding: 0.05rem 0.5rem; border: 1px solid var(--outline-variant);
+    border-radius: 999px; color: var(--on-surface-variant); vertical-align: middle;
+  }
+  .clean-workbook .print-meta { margin-block: 0.75rem 1.5rem; }
+  .clean-workbook .print-choices { display: grid; gap: 0.45rem; margin-block: 0.75rem 0.25rem; }
+  .clean-workbook .print-choice {
+    display: flex; align-items: flex-start; gap: 0.55rem; line-height: 1.55;
+    break-inside: avoid; overflow-wrap: anywhere;
+  }
+  .clean-workbook .print-choice-mark {
+    flex: none; width: 0.95rem; height: 0.95rem; margin-top: 0.3rem;
+    border: 1.5px solid currentColor; background: transparent; box-sizing: border-box;
+  }
+  .clean-workbook .print-choice-mark--single { border-radius: 50%; }
+  .clean-workbook .print-choice-mark--multiple { border-radius: 2px; }
+  .clean-workbook .print-choice-key { flex: none; font-weight: 600; min-width: 1.35rem; }
+  .clean-workbook .print-choice-key::after { content: "."; }
+  .clean-workbook .print-choice-text { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+  .clean-workbook .print-choice-text p { margin: 0; }
+  .clean-workbook .print-choice-text .katex-display { overflow: visible; margin-block: 0.25rem; }
+  .clean-workbook .print-question-unit { margin: 0.45rem 0 0; color: var(--on-surface-variant); }
   .clean-workbook img { max-width: 100%; height: auto; }
   .answer-lines { height: 70px; background: repeating-linear-gradient(to bottom, transparent 0 22px, var(--outline-variant) 22px 23px); }
+  .answer-lines--essay { height: 154px; }
 
   @media print {
     .clean-workbook { page: workbook; font-size: 11pt; line-height: 1.55; }
-    .clean-workbook .formatted-reply pre { white-space: pre-wrap; }
-    .clean-workbook .formatted-reply pre,
-    .clean-workbook .formatted-reply .katex-display { overflow: visible; }
+    .clean-workbook :is(.formatted-reply, .print-choice-text) pre { white-space: pre-wrap; }
+    .clean-workbook :is(.formatted-reply, .print-choice-text) pre,
+    .clean-workbook :is(.formatted-reply, .print-choice-text) .katex-display { overflow: visible; }
     .clean-workbook,
     .clean-workbook section,
     .clean-workbook .formatted-reply { break-inside: auto; overflow: visible; }
     .clean-workbook .formatted-reply { font-size: 11pt; }
     .clean-workbook .print-shared-material p { orphans: 2; widows: 2; }
-    .clean-workbook .answer-lines { break-inside: avoid; border-bottom: 1px solid #aaa; }
+    .clean-workbook .print-question-type { color: #333; border-color: #888; }
+    .clean-workbook .print-choice-mark { border-color: #222; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .clean-workbook .answer-lines {
+      break-inside: avoid; border-bottom: 1px solid #aaa;
+      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
     @page workbook {
       margin: 18mm;
       @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; }
