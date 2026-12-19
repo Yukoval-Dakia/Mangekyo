@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { createWidthCheck } from './changed-line-width.mjs';
+import { createWidthCheck, TEST_CODE_LINE_LENGTH } from './changed-line-width.mjs';
+import { isTestSource, registersTests } from './check-test-budget.mjs';
 import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
 import { callbackSignature, checkExplicitExports, checkViewBoundaries, localTypeDeclarations } from './check-view-boundaries.mjs';
@@ -202,24 +205,79 @@ function testTargetLayerOf({ specifier, fromFile, rootDir, modulePackageNames, e
   return null;
 }
 
-async function scanTestLayerInversions({
+// ADR-0045: only these exact pre-gate blobs may retain their historical caller counts.
+const legacyFixtures = new Map([
+  ['runtime/host/companion/test/fixtures/correction-micro-variant.ts', {
+    minimum: 0, digest: 'c46312a3535aba75864d6ffaf8d8d5dec742adfdc14a1aa9a30e3d534b44a9fc',
+  }],
+  ['runtime/host/companion/test/fixtures/question-verification.ts', {
+    minimum: 1, digest: '110d7c4a58a92b6a572e706002d73fad1094b6651f4bf8ffe6b07ea672316504',
+  }],
+]);
+
+function staticTestImports(file, locations) {
+  const imports = [];
+  for (const { text, node } of locations) {
+    if (!text.startsWith('.')) continue;
+    const parent = node.parent;
+    const runtimeImport = ts.isImportDeclaration(parent) && !pureImport(parent);
+    const importEquals = ts.isExternalModuleReference(parent) && !parent.parent.isTypeOnly;
+    const requireCall = ts.isCallExpression(parent) && ts.isIdentifier(parent.expression);
+    if (!runtimeImport && !importEquals && !requireCall) continue;
+    const options = { allowJs: true, moduleResolution: ts.ModuleResolutionKind.Bundler };
+    const target = ts.resolveModuleName(text, file, options, ts.sys).resolvedModule;
+    if (target) imports.push(target.resolvedFileName);
+  }
+  return imports;
+}
+
+async function scanTests({
   rootDir,
+  checkWidth,
   modulePackageNames,
   checkConstructImports,
   executorPackageNames,
   runtimeNames,
   surfaceNames,
 }) {
-  const files = await listSourceFiles(rootDir, rootDir, isTestFilePath);
+  const files = await listSourceFiles(rootDir, rootDir, rel => isTestSource(normalizeRel(rel)));
   const hits = [];
+  const widthHits = [];
+  const fixtures = new Map();
+  const callers = new Map();
+  const python = {};
+  const isTestEntryFile = name =>
+    /\.(?:test|spec|contract)\.[cm]?[jt]sx?$/i.test(name) || /(?:^|\/)test_[^/]+\.py$/i.test(name);
+  function record(name, source, parsed, imports) {
+    const isFixtureDir = /(?:^|\/)test\/fixtures\//.test(name);
+    if (isFixtureDir && !isTestEntryFile(name)) {
+      fixtures.set(name, source);
+      return;
+    }
+    if (!registersTests(name, source, parsed)) {
+      if (isFixtureDir) fixtures.set(name, source);
+      return;
+    }
+    for (const target of imports()) {
+      const rel = normalizeRel(path.relative(rootDir, path.resolve(rootDir, target)));
+      if (!callers.has(rel)) callers.set(rel, new Set());
+      callers.get(rel).add(name);
+    }
+  }
   for (const file of files) {
     const relToRoot = normalizeRel(path.relative(rootDir, file));
+    const source = await fs.readFile(file, 'utf8');
+    if (file.endsWith('.py')) {
+      python[relToRoot] = source;
+      continue;
+    }
+    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+    widthHits.push(...checkWidth(relToRoot, sourceFile, { test: true }));
+    const { locations, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
+    record(relToRoot, source, sourceFile, () => staticTestImports(file, locations));
+    if (!isTestFilePath(relToRoot)) continue;
     const fromLayer = layerOfRelPath(relToRoot);
     const forbiddenTargets = TEST_LAYER_FORBIDDEN_EDGES.get(fromLayer);
-    if (!forbiddenTargets && !SOURCE_EXTENSIONS.has(path.extname(file))) continue;
-    const source = await fs.readFile(file, 'utf8');
-    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-    const { locations, dynamicUnknownNodes } = scanSpecifiers(sourceFile);
     checkConstructImports(relToRoot, locations, true);
     if (!forbiddenTargets) continue;
     const constants = new Map();
@@ -265,7 +323,29 @@ async function scanTestLayerInversions({
       );
     }
   }
-  return { files: files.length, hits };
+  if (Object.keys(python).length) {
+    const script = fileURLToPath(new URL('./python-test-audit.py', import.meta.url));
+    const output = execFileSync('python3', ['-I', script, String(TEST_CODE_LINE_LENGTH)], {
+      input: JSON.stringify(python), encoding: 'utf8',
+    });
+    for (const [name, { hits: pythonHits, imports }] of Object.entries(JSON.parse(output))) {
+      widthHits.push(...checkWidth(name, null, { test: true, pythonHits }));
+      record(name, python[name], null, () => imports);
+    }
+  }
+  const fixtureHits = [];
+  const fixtureCallers = {};
+  for (const [name, source] of fixtures) {
+    const count = callers.get(name)?.size ?? 0;
+    fixtureCallers[name] = count;
+    if (count >= 2) continue;
+    const legacy = legacyFixtures.get(name);
+    if (legacy && count >= legacy.minimum && createHash('sha256').update(source).digest('hex') === legacy.digest) {
+      continue;
+    }
+    fixtureHits.push(`${name}: fixture needs at least 2 distinct static test importers, found ${count}`);
+  }
+  return { files: files.length, hits, widthHits, fixtureHits, fixtureCallers };
 }
 
 // MAN-206: production files must not take a runtime edge into test scaffolding. Only
@@ -2609,8 +2689,9 @@ export async function checkStructure(root, { baseRef } = {}) {
   stats.auditedTools = wiring.stats.tools;
   stats.auditedRoutes = wiring.stats.routes;
 
-  const testLayers = await scanTestLayerInversions({
+  const testLayers = await scanTests({
     rootDir,
+    checkWidth,
     modulePackageNames,
     checkConstructImports,
     executorPackageNames,
@@ -2619,7 +2700,10 @@ export async function checkStructure(root, { baseRef } = {}) {
   });
   stats.testFilesAudited = testLayers.files;
   stats.testLayerInversions = testLayers.hits.length;
-  for (const hit of testLayers.hits) violations.push(hit);
+  stats.overlongTestLines = testLayers.widthHits.length;
+  stats.fixtureCallers = testLayers.fixtureCallers;
+  stats.underusedFixtures = testLayers.fixtureHits.length;
+  violations.push(...testLayers.hits, ...testLayers.widthHits, ...testLayers.fixtureHits);
 
   return { ok: violations.length === 0, violations, advisories, stats };
 }
@@ -3061,6 +3145,7 @@ async function main() {
       `hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
+      `overlongTestLines=${result.stats.overlongTestLines}; underusedFixtures=${result.stats.underusedFixtures}; ` +
       `testSupportImports=${result.stats.testSupportImports}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ${result.stats.auditedBlocks} blocks, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,

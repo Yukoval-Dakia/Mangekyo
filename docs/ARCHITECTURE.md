@@ -71,7 +71,8 @@ packages/contracts              ← @mangekyo/contracts：零外部依赖的跨�
 
 ## 2. 内核数据模型、统一总线与生效协议
 
-[ADR-0051](adr/0051-unified-compute-storage-platform.md) 决定以单一事实账本和八张可重建物理投影支持长期档案。P0 仅建基准，P1 起经契约评审分阶段迁移。现行读写、授权与生效协议继续有效。
+[ADR-0051](adr/0051-unified-compute-storage-platform.md) 确立统一计算与存储平台 **Kagami（镜心）**，以单一事实账本和八张可重建物理投影支持长期档案。
+P0 仅建基准，P1 起经契约评审分阶段迁移。现行读写、授权与生效协议继续有效。
 
 ### 2.1 学习者串行时钟与核心表
 
@@ -204,7 +205,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 
 ## 5. 九大平台能力与复用地图（防重复造轮子权威清单）
 
-统一计算与存储平台按 [ADR-0051 §2、§7](adr/0051-unified-compute-storage-platform.md) 复用以下原语。各阶段接通生产入口时同步更新本表。
+统一计算与存储平台 **Kagami（镜心）** 按 [ADR-0051 §2、§7](adr/0051-unified-compute-storage-platform.md) 复用以下原语。
+各阶段接通生产入口时同步更新本表。
 
 沿一次实际教学回合检查这些原语如何协作，见 [Agent 验收指南](AGENT.md)。
 
@@ -588,7 +590,10 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
   - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 软观测参考（消除拆子包绕过漏洞；硬阻断以单文件上限 `singleFileMax`、宿主内部分层与 15 项语义棘轮为准）。
   - `packages/contracts/`（零外部依赖）与 `packages/presentation-runtime/`（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）：包级基线 `lineBudgets.{packagesContracts,packagesPresentationRuntime}` 处于软观测模式，单文件受 `singleFileMax` 硬阻断约束。
   - `surfaces/shared/` 与 `surfaces/web/`（含 TS/JS 与 CSS）：`surfaces/web/` **单文件**硬顶 ≤ 1,100 行（`lineBudgets.surfacesWebFileMax`，硬阻断，见 [ADR-0043](adr/0043-tighten-single-file-caps.md)）；包级基线 `lineBudgets.{surfacesShared,surfacesWeb}` 处于软观测模式。
-  - 跨语言测试健康度与精简上限：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；按 [ADR-0045](adr/0045-lean-high-signal-test-ceiling.md) Step 2 已正式锁定全仓 `< 10%` 硬上限（`MAX_TEST_RATIO = 0.10`，`testRatio >= 0.10` 或 `webInteractiveTestFiles === 0` 均非零失败，取代 [ADR-0029](adr/0029-test-architecture-gates.md) §2 旧分层下限；ADR-0029 §1 `testLayerInversions=0`、§3 acceptance 与 §4 迁移等价完整保留）。
+  - `pnpm check:test-budget` 按 [ADR-0045](adr/0045-lean-high-signal-test-ceiling.md) 统计 TS/JS 与 Python 非空测试占比。
+    全仓达到 10% 预警，达到 12% 或 `webInteractiveTestFiles === 0` 硬阻断。
+    取代 [ADR-0029](adr/0029-test-architecture-gates.md) §2 旧下限，保留其余条款。
+    `check:structure` 独立阻断新增或修改的测试代码行超过 120 字符，以及 `test/fixtures/` 下 H 类文件缺少两个静态测试调用方。存量例外见 ADR-0045。
 - **`lineTargets` 已删键**：`scripts/ratchet-baselines.json` 不包含无依据的绝对规模「长期目标」键，不参与 `check:structure`、`ratchet:down` 或 CI；文档、PR 说明与验收**不得**再把旧目标数字当成承诺或门禁。当前唯一硬阻断行数门禁是单文件上限（`singleFileMax` / `surfacesWebFileMax`），包级 `lineBudgets` 按 [ADR-0040](adr/0040-advisory-package-line-budgets.md) 处于 `advisory` 软观测。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序参考。
 - **15 项语义防作弊棘轮（`scripts/ratchet-baselines.json` 的 `semanticRatchets` 共 15 个子键，当前基线全为 `0`；数值以基线文件为唯一权威；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 与 `htmlSinkWrites` 已清零（第 14、15 项））**：

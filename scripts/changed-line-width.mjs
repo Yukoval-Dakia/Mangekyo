@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { resolveBaseCommit } from './check-baseline-direction.mjs';
 
 const MAX_CODE_LINE_LENGTH = 220;
+export const TEST_CODE_LINE_LENGTH = 120;
 
 // Comment ranges are trivia, not AST nodes. Collect them from every token's leading and
 // trailing trivia so a line that merely starts with `/*` is not treated as comment-only.
@@ -35,9 +36,9 @@ function collectCommentRanges(sourceFile) {
 // AST-aware anti-compression check: a line is overlong only when its code (everything that is
 // not comment trivia or a single literal token) exceeds the ceiling. This keeps long prompt
 // strings/comments legal without letting either material hide compressed executable code.
-function wideLines(sourceFile, limit) {
+export function wideLines(sourceFile, limit) {
   const source = sourceFile.text;
-  const lines = source.split('\n');
+  const lines = source.split(/\r?\n/);
   const candidateLines = new Set();
   for (let i = 0; i < lines.length; i += 1) {
     if (lines[i].length > limit) candidateLines.add(i);
@@ -122,8 +123,24 @@ export async function createWidthCheck(root, options = {}) {
     changed = new Set(git('diff', '-z', '--no-ext-diff', '--no-renames', '--name-only', resolved.commit, '--').split('\0'));
   }
 
-  return (name, file) => {
+  return (name, file, { test = false, pythonHits } = {}) => {
     const existing = baseFiles?.has(name);
+    if (test) {
+      if (!resolved.ok) return [];
+      if (existing && !changed.has(name)) return [];
+      const hits = pythonHits ?? wideLines(file, TEST_CODE_LINE_LENGTH);
+      if (!hits.length) return [];
+      const added = new Set();
+      if (existing) {
+        const patch = git('diff', '-U0', '--inter-hunk-context=0', '--no-ext-diff', '--no-textconv', '--no-renames',
+          '--text', resolved.commit, '--', `:(literal)${name}`);
+        for (const [, start, count = '1'] of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+          for (let i = 0; i < Number(count); i++) added.add(Number(start) + i);
+        }
+      }
+      return hits.filter(hit => !existing || added.has(hit.line)).map(({ line, codeLength }) =>
+        `${name}:${line}: ${codeLength} chars exceeds ${TEST_CODE_LINE_LENGTH}-char test code line ceiling`);
+    }
     const limit = resolved.ok && (!existing || changed.has(name)) ? width : MAX_CODE_LINE_LENGTH;
     const hits = wideLines(file, limit);
     const inherited = new Map();

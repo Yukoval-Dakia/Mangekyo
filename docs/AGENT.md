@@ -6,6 +6,8 @@
 
 ## 单独跑这条线
 
+统一计算与存储平台定名为 [Kagami（镜心）](adr/0051-unified-compute-storage-platform.md)。以下验收以当前已接通的读写与授权协议为准。
+
 在仓库根目录执行。数据库测试需要 `MANGEKYO_TEST_DATABASE_URL` 指向可丢弃的 PostgreSQL 18 测试库，设置方法沿用仓库数据库测试。缺失时 `test:agent:pg` 会直接失败。
 
 ```sh

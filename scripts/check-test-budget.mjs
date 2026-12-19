@@ -36,9 +36,9 @@ const REPORT_LAYERS = [
   'scripts',
 ];
 
-// ADR-0045 Step 2: enforce repo-wide strict < 10% test-ratio ceiling (replaces ADR-0029 §2 floors).
 export const TEST_RATIO_FLOORS = {};
-export const MAX_TEST_RATIO = 0.10;
+export const SOFT_TEST_RATIO = 0.10;
+export const MAX_TEST_RATIO = 0.12;
 
 function countNonEmptyLines(text) {
   return text.split(/\r?\n/).filter(line => line.trim().length > 0).length;
@@ -63,27 +63,68 @@ function scriptKindFor(filePath) {
   return ts.ScriptKind.TS;
 }
 
-function registersTests(filePath, source) {
+export function isTestSource(relPath) {
+  if (relPath.startsWith('research/') || relPath.split('/').some(part => IGNORED_DIRS.has(part))) return false;
+  return CODE_FILE_PATTERN.test(relPath) && !relPath.endsWith('.d.ts') && (
+    ACCEPTANCE_OR_EVAL_PATTERN.test(relPath) || TEST_PATH_PATTERN.test(relPath) ||
+    PYTHON_TEST_FILE_PATTERN.test(path.basename(relPath))
+  );
+}
+
+export function registersTests(filePath, source, parsed) {
   if (filePath.endsWith('.py')) return /^\s*(?:async\s+)?def test_\w+\s*\(/m.test(source);
-  const file = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, scriptKindFor(filePath));
-  const names = new Set(['it', 'test', 'studioPgTest', 'pgTest']);
+  const file = parsed ?? ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, scriptKindFor(filePath));
+  const testNames = new Set(['it', 'test', 'studioPgTest', 'pgTest']);
+  const suiteNames = new Set(['describe', 'suite']);
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !['vitest', 'node:test'].includes(statement.moduleSpecifier.text)) continue;
     const bindings = statement.importClause?.namedBindings;
     if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) {
-      if (names.has((element.propertyName ?? element.name).text)) names.add(element.name.text);
+      const orig = (element.propertyName ?? element.name).text;
+      if (testNames.has(orig)) testNames.add(element.name.text);
+      if (suiteNames.has(orig)) suiteNames.add(element.name.text);
+    }
+  }
+  const calleeName = expr => {
+    let callee = expr;
+    while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee) || ts.isTaggedTemplateExpression(callee))
+      callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
+    return ts.isIdentifier(callee) ? callee.text : null;
+  };
+  const containsTestCall = node => {
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      const root = calleeName(node.expression);
+      if (root && testNames.has(root)) return true;
+    }
+    return Boolean(ts.forEachChild(node, containsTestCall));
+  };
+  for (const statement of file.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name && statement.body && containsTestCall(statement.body)) {
+      testNames.add(statement.name.text);
+    } else if (ts.isVariableStatement(statement)) {
+      for (const decl of statement.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer && ts.isFunctionLike(decl.initializer) &&
+            decl.initializer.body && containsTestCall(decl.initializer.body)) {
+          testNames.add(decl.name.text);
+        }
+      }
     }
   }
   const visit = node => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
     if (ts.isCallExpression(node) && node.arguments.length >= 2) {
-      let callee = node.expression;
-      while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee) || ts.isTaggedTemplateExpression(callee))
-        callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
-      if (ts.isIdentifier(callee) && names.has(callee.text)) return true;
+      const root = calleeName(node.expression);
+      if (root && testNames.has(root)) return true;
+      if (root && suiteNames.has(root)) {
+        for (const arg of node.arguments) {
+          if (ts.isFunctionLike(arg) && arg.body && visit(arg.body)) return true;
+        }
+        return false;
+      }
     }
-    return ts.forEachChild(node, visit);
+    return Boolean(ts.forEachChild(node, visit));
   };
-  return Boolean(visit(file));
+  return Boolean(ts.forEachChild(file, visit));
 }
 
 function roundRatio(testLines, prodLines) {
@@ -126,12 +167,7 @@ export async function analyzeTestHealth(rootDir) {
       const bucket = buckets.get(layer) ?? { prodNonEmptyLines: 0, testNonEmptyLines: 0, helperNonEmptyLines: 0 };
       if (!buckets.has(layer)) buckets.set(layer, bucket);
 
-      const isTest =
-        ACCEPTANCE_OR_EVAL_PATTERN.test(relPath) ||
-        TEST_PATH_PATTERN.test(relPath) ||
-        PYTHON_TEST_FILE_PATTERN.test(entry.name);
-
-      if (!isTest) {
+      if (!isTestSource(relPath)) {
         bucket.prodNonEmptyLines += lines;
       } else if (registersTests(fullPath, source)) {
         bucket.testNonEmptyLines += lines;
@@ -169,12 +205,7 @@ export async function analyzeTestHealth(rootDir) {
   }
 
   const warnings = [];
-  const webLayer = layers['surfaces/web'];
-  if (webLayer && webLayer.prodNonEmptyLines > 0 && webInteractiveTestFiles === 0) {
-    warnings.push(
-      `surfaces/web lacks interactive DOM/UI tests (0 interactive test files across ${webTestFiles} unit test files; testRatio=${webLayer.testRatio})`,
-    );
-  }
+  if (webInteractiveTestFiles === 0) warnings.push(NO_INTERACTIVE_WEB_TESTS);
 
   return {
     mode: 'test-health-report',
@@ -197,15 +228,25 @@ function exactRepoTestRatio(report) {
   return report.testRatio;
 }
 
-// Warnings and ceiling breaches are real failures (MAN-196 / ADR-0045): a health report that only
-// prints is a suggestion, not a gate.
+const NO_INTERACTIVE_WEB_TESTS = 'surfaces/web lacks interactive DOM/UI tests';
+
 export function evaluateTestBudget(report, { floors = TEST_RATIO_FLOORS, maxTestRatio = MAX_TEST_RATIO } = {}) {
   const violations = [...(report.warnings ?? [])];
+  const advisories = [];
+  if (report.webInteractiveTestFiles === 0 && !violations.includes(NO_INTERACTIVE_WEB_TESTS)) {
+    violations.push(NO_INTERACTIVE_WEB_TESTS);
+  }
   const actualRatio = exactRepoTestRatio(report);
   if (typeof maxTestRatio === 'number' && typeof actualRatio === 'number' && actualRatio >= maxTestRatio) {
     violations.push(
       `repo test ratio ${Number(actualRatio.toFixed(6))} meets or exceeds hard ceiling ${maxTestRatio}` +
         ` (test=${report.testNonEmptyLines ?? 0}, prod=${report.prodNonEmptyLines ?? 0}, helper=${report.helperNonEmptyLines ?? 0})`,
+    );
+  } else if (actualRatio >= SOFT_TEST_RATIO && actualRatio < maxTestRatio) {
+    const remaining = (maxTestRatio - actualRatio) * 100;
+    advisories.push(
+      `repo test ratio ${(actualRatio * 100).toFixed(4)}% reached the ${SOFT_TEST_RATIO * 100}% target; ` +
+      `${remaining.toFixed(4)} percentage points below the ${maxTestRatio * 100}% hard ceiling`,
     );
   }
   for (const [layer, floor] of Object.entries(floors)) {
@@ -217,14 +258,18 @@ export function evaluateTestBudget(report, { floors = TEST_RATIO_FLOORS, maxTest
       );
     }
   }
-  return { ok: violations.length === 0, violations };
+  return { ok: violations.length === 0, violations, advisories };
 }
 
 async function main() {
   const root = path.resolve(process.argv[2] ?? fileURLToPath(new URL('..', import.meta.url)));
   const report = await analyzeTestHealth(root);
   const verdict = evaluateTestBudget(report);
-  console.log(JSON.stringify({ ...report, maxTestRatio: MAX_TEST_RATIO, violations: verdict.violations }, null, 2));
+  console.log(JSON.stringify({
+    ...report, exactRepoTestRatio: exactRepoTestRatio(report), softTestRatio: SOFT_TEST_RATIO,
+    maxTestRatio: MAX_TEST_RATIO, violations: verdict.violations, advisories: verdict.advisories,
+  }, null, 2));
+  for (const advisory of verdict.advisories) console.warn(`\x1b[33mtest-budget advisory: ${advisory}\x1b[0m`);
   if (!verdict.ok) {
     for (const violation of verdict.violations) console.error(`test-budget: ${violation}`);
     process.exitCode = 1;
