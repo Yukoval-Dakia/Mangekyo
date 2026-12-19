@@ -13,7 +13,9 @@ import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseKnowledgeEdge, readEdgeSources, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { matchBoardTopic, sameDiscipline } from '@mangekyo/module-content/views/entity-resolver';
-import { sourceUseOf } from '@mangekyo/module-content/views/parse';
+import type { ReceiptConceptClaim } from '@mangekyo/module-content/views/intake-question-bank';
+import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
+import { compact, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata } from '@mangekyo/module-content/views/textbook-elastic';
 import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import { checkStudioExternalFact } from './external-source-host.ts';
@@ -21,7 +23,7 @@ import { intakeIdFor, purpose, RequestError, stableId, teachingRead, ulidExact }
 import type { HostCommandInput, LearnerHost } from './learner-host.ts';
 import { propose_revision } from './propose-revision.ts';
 import { trySync } from './read-support.ts';
-import { conceptScopes } from './intake-concepts.ts';
+import { conceptScopes, reservedConceptNames } from './intake-concepts.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { digest } from './intake-lifecycle.ts';
 import { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
@@ -165,9 +167,10 @@ export async function openReceiptSource(tx: ReadTransaction, id: FactId, expecte
 }
 
 export async function linkReceiptConcept(
-  tx: ReadTransaction, id: FactId, input: Record<string, unknown>, send: (cmd: HostCommandInput) => Promise<unknown>,
+  tx: ReadTransaction, id: FactId, input: Record<string, unknown>,
+  send: (cmd: HostCommandInput, claim?: ReceiptConceptClaim) => Promise<unknown>,
 ) {
-  const { source, receipt, concepts, link } = await openReceiptSource(tx, id, input.expectedRev);
+  const { source, doc, receipt, concepts, link } = await openReceiptSource(tx, id, input.expectedRev);
   if (receipt.state !== 'learning' || !concepts) throw new RequestError(403, '请先授权学习。');
   const selected = input.conceptId;
   const from = sourceUseOf(source);
@@ -175,13 +178,16 @@ export async function linkReceiptConcept(
   let concept: FactSnapshot;
   if (selected === null && receipt.matchedConcept.isNewTopic && input.title === receipt.matchedConcept.title) {
     const entityId = factId(stableId('capture-topic', key));
+    const nameId = await knowledgeNameId('concept', input.title);
+    const reserved = await reservedConceptNames(tx, [nameId]);
+    const discipline = doc.extraction.drafts?.subject ?? undefined;
     await send({
       type: 'content.createKnowledgeEntity', purpose, id: commandId(stableId('capture-create', key)),
       input: {
         id: entityId, purpose, entity: { kind: 'concept', canonicalName: input.title, aliases: [], merged_into: null },
         resolution: { decision: 'no-match', reason: '本人确认收进新概念包', candidates: [], sourceUses: [from] },
       },
-    });
+    }, { claimName: !reserved.has(nameId), ...compact({ discipline }) });
     concept = await teachingRead(tx).fact(entityId, { mode: 'following' });
   } else {
     if (typeof selected !== 'string' || !ulidExact.test(selected) || !concepts.some(c => c.id === selected))

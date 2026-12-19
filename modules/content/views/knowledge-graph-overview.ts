@@ -133,15 +133,19 @@ async function* graphCandidates(
 const firstNonEmpty = (raw: unknown, ...keys: string[]) =>
   isPlainObject(raw) ? keys.map(k => raw[k]).find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() : undefined;
 
-export function extractDiscipline(raw: unknown): string | undefined {
-  const direct = firstNonEmpty(raw, 'discipline', 'subject');
-  if (direct || !isPlainObject(raw) || !Array.isArray(raw.tags)) return direct;
+export function extractDisciplines(raw: unknown): string[] {
+  const values = [firstNonEmpty(raw, 'discipline'), firstNonEmpty(raw, 'subject')].filter(
+    (value): value is string => !!value,
+  );
+  if (!isPlainObject(raw) || !Array.isArray(raw.tags)) return values;
   for (const tag of raw.tags) {
     const m = typeof tag === 'string' ? /^(?:discipline|subject|学科)\s*[:：]\s*(.+)$/i.exec(tag.trim()) : null;
-    if (m?.[1]?.trim()) return m[1].trim();
+    if (m?.[1]?.trim()) values.push(m[1].trim());
   }
-  return undefined;
+  return values;
 }
+
+export const extractDiscipline = (raw: unknown) => extractDisciplines(raw)[0];
 
 const factTitle = (fact: FactSnapshot): string => firstNonEmpty(fact.value, 'title', 'canonicalName') ?? fact.ref.id;
 

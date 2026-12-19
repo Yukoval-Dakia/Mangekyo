@@ -88,12 +88,12 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
     await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
   }
   await using server = await startStudioHttp(db, {});
-  for (const state of ['initial', 'hold', 'resume']) {
-    const held = state === 'hold';
-    if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: shared, held });
+  const main = id('merged-concept');
+  await createConcept('main', main, '等式的性质');
+  const check = async (target: FactId, held: boolean) => {
     const result = await overview();
     expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
-    expect(result.conceptProfiles.find(c => c.conceptId === shared)?.independentCount).toBe(held ? 0 : 2);
+    expect(result.conceptProfiles.find(c => c.conceptId === target)?.independentCount).toBe(held ? 0 : 2);
     expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
     if (result.quietMasteryMirror.status === 'ready') {
       const { past, present } = result.quietMasteryMirror.card;
@@ -106,7 +106,24 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
     const response = await fetch(server.origin + '/api/export?format=folio');
     expect(response.status).toBe(200);
     expect((await response.text()).includes(item.prompt)).toBe(!held);
-  }
+  };
+  const pauseAndResume = async (target: FactId) => {
+    for (const held of [true, false]) {
+      await claims.send('companion.setMemoryHold', `${target}-${held}`, { target, held });
+      await check(target, held);
+    }
+  };
+  await check(shared, false);
+  await pauseAndResume(shared);
+  await base.send('content.mergeKnowledgeEntity', 'merge', {
+    id: shared, into: main, expectedRev: 1, targetRev: 1,
+  });
+  await check(main, false);
+  await pauseAndResume(main);
+  // 旧暂缓标记也可能只命中重定向见证，当前命令不再允许暂缓副概念。
+  await base.host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, id('legacy-hold'), 'companion.memoryHold', { target: shared, held: true }, ['storage'])));
+  await check(main, true);
 });
 
 studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、雷区和历史版始终可读', async db => {

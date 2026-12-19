@@ -38,8 +38,10 @@ export async function readGrowthHolds(tx: ReadTransaction, check: ExternalSource
   // 先排除整道共享题和所属订正，再走同一套掌握推导，保留可用的预测、误区与认知证据。
   const selectAttempts = (rows: readonly ConceptEvidenceRow[]) => {
     if (!held.size) return rows;
-    for (const { conceptId, submission, itemId } of rows) {
-      if (excluded.has(conceptId) || held.has(submission.id)) suppressedItems.add(`${submission.id}:${itemId}`);
+    for (const { conceptId, submission, itemId, basisRefs } of rows) {
+      if (excluded.has(conceptId) || held.has(submission.id) || basisRefs.some(ref => excluded.has(ref.id))) {
+        suppressedItems.add(`${submission.id}:${itemId}`);
+      }
     }
     return rows.filter(row => !suppressedItems.has(`${row.submission.id}:${row.itemId}`) &&
       !(row.evidenceKind === 'correction' && row.basisRefs.some(ref =>

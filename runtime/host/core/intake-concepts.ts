@@ -8,11 +8,10 @@ import {
   resolveKnowledgeEntity, sameDiscipline, type ResolvableEntityInput,
 } from '@mangekyo/module-content/views/entity-resolver';
 import {
-  assetType, IntakeQuestionConfirmConflict, materialType, resolveIntakeConceptEntity,
+  assetType, conceptDiscipline, conceptIntakeIds, IntakeQuestionConfirmConflict,
   type ConfirmIntakeQuestionsInput, type IntakeConceptMatch,
 } from '@mangekyo/module-content/views/intake-question-bank';
 import { conceptNameKey, knowledgeNameId, openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
-import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { compact, findFact, isPlainObject } from '@mangekyo/module-content/views/parse';
 import { createExternalSourceReader } from './external-source-host.ts';
 import { intakeIdFor } from './identity.ts';
@@ -20,29 +19,26 @@ import { listMemoryHolds } from './memory-holds.ts';
 
 // 存量拍卷没有学科标签。按原件批量读取结构化学科，暂缓的见证不可当成无学科。
 export async function conceptScopes(
-  tx: ReadTransaction, rows: readonly { id: FactId; data: unknown }[], purpose: string, held: ReadonlySet<string>,
+  tx: ReadTransaction, rows: readonly { id: FactId; data: unknown; purpose: readonly string[] }[],
+  purpose: string, held: ReadonlySet<string>,
 ) {
-  const sources = new Map<FactId, FactId>();
-  const scopes = new Map<FactId, string | null>();
-  for (const { id, data } of rows) {
-    if (held.has(id) || !isPlainObject(data) || data.kind !== 'concept') continue;
-    const direct = extractDiscipline(data);
-    if (direct) scopes.set(id, direct);
-    else if (Array.isArray(data.basis)) {
-      const ref = data.basis.find(b => b.type === materialType || b.type === intakeFactType);
-      if (ref) sources.set(id, ref.type === materialType ? intakeIdFor(ref.id) : ref.id);
-    }
-  }
-  const ids = [...new Set(sources.values())];
+  const concepts = rows.filter(row => !held.has(row.id) && isPlainObject(row.data) && row.data.kind === 'concept')
+    .map(row => ({ row, sources: conceptIntakeIds(row.data) }));
+  const ids = [...new Set(concepts.flatMap(({ sources }) => [...sources]))];
   const docs = ids.length ? await listLiveFactRows(tx, { types: [intakeFactType], ids, purpose }) : [];
-  const subjects = new Map(docs.filter(d => !held.has(d.id)).map(d =>
-    [d.id, intakeDocument(d.data).extraction.drafts?.subject]));
-  for (const [id, source] of sources) {
-    const subject = subjects.get(source);
-    if (held.has(source)) scopes.set(id, null);
-    else if (subject) scopes.set(id, subject);
+  const documents = new Map(docs.filter(d => !held.has(d.id)).map(d => [d.id, d]));
+  const scopes = new Map<FactId, string | null>();
+  for (const { row, sources } of concepts) {
+    const scope = conceptDiscipline(row.data, row.purpose, sources, documents);
+    if (scope !== undefined) scopes.set(row.id, scope);
   }
   return scopes;
+}
+
+export async function reservedConceptNames(tx: ReadTransaction, ids: readonly FactId[]) {
+  return new Set([
+    ...(await listFactsStatus(tx, ids)).map(row => row.id), ...await listTombstonedIds(tx, 'fact', ids),
+  ]);
 }
 
 // 与入库共用学习者写锁，不接受客户端指定的实体。
@@ -99,20 +95,10 @@ export async function alignIntakeConcepts(
     const result = resolveKnowledgeEntity({ kind: 'concept', name, ...compact({ discipline }) }, catalog);
     if (result.decision === 'needs_agent_disambiguation') throw conflict();
     if (result.decision === 'exact_link' && result.targetId) matches.set(key, result.targetId);
-    else {
-      try {
-        if ((await resolveIntakeConceptEntity(read, name)).opened) throw conflict();
-      } catch (error) {
-        if (!isFactUnavailable(error) && !(error instanceof AssetBasisError)) throw error;
-      }
-      claims.set(key, await knowledgeNameId('concept', name));
-    }
+    else claims.set(key, await knowledgeNameId('concept', name));
   }
   // 新概念统一按本次确认生成。旧键只判断占用，命令和回执不再以存储权限读回隐藏实体。
-  const ids = [...claims.values()];
-  const reserved = new Set([
-    ...(await listFactsStatus(tx, ids)).map(row => row.id), ...await listTombstonedIds(tx, 'fact', ids),
-  ]);
+  const reserved = await reservedConceptNames(tx, [...claims.values()]);
   for (const [key, id] of claims) matches.set(key, { confirmationId, claimName: !reserved.has(id) });
   return { data: { ...input, items }, matches };
 }

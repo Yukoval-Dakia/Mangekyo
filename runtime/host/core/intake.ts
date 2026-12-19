@@ -597,7 +597,10 @@ export function openIntake(
     },
     linkConcept: async (materialId: string, input: Record<string, unknown>) => {
       const id = factId(materialId);
-      await host.lockedTx(tx => linkReceiptConcept(tx, id, input, host.boundHandler([content], hooks, tx)));
+      await host.lockedTx(tx => linkReceiptConcept(tx, id, input, (command, receiptConcept) =>
+        host.boundHandler([content], hooks, tx, {
+          bindCommandRead: (_tx, _request, base) => ({ ...base, receiptConcept }),
+        })(command)));
       return await voice.metadata(id) ?? metadataFor(id);
     },
     enableLearning: async (materialId: string, input: unknown) => {

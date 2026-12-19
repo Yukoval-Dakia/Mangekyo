@@ -10,11 +10,12 @@ import {
 } from '../facts/question/intake-sources.ts';
 import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
+import { extractDisciplines } from './knowledge-graph-overview.ts';
 import {
   conceptNameKey, contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
 } from './knowledge-entity.ts';
 import {
-  choice, compact, dedupeBy, fields, findFact, isPlainObject, opt, record as object, revision, storable,
+  choice, compact, dedupeBy, fields, findFact, hasPurpose, isPlainObject, opt, record as object, revision, storable,
 } from './parse.ts';
 import { intakeDiagramSourceType } from './question-public-capture.ts';
 import { materialType } from './text-material.ts';
@@ -29,14 +30,49 @@ const answerStatuses = ['present', 'absent', 'unclear'] as const;
 const redInkVerdicts = ['correct', 'wrong', 'partial', 'unclear', 'none'] as const;
 type IntakeRead = AssetReadContext['read'];
 
-export async function readIntakeDocument(read: IntakeRead, materialId: FactId) {
-  const intake = await findFact(read, factId(stableId('intake-document', materialId)));
-  const document = intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
-    intake.value.materialId === materialId ? intake.value : undefined;
+const intakeId = (materialId: string) => factId(stableId('intake-document', materialId));
+
+function intakeSubject(document: Record<string, unknown> | undefined) {
   const extraction = document?.extraction;
   const drafts = isPlainObject(extraction) ? extraction.drafts : undefined;
   const subject = isPlainObject(drafts) && typeof drafts.subject === 'string' ? drafts.subject.trim() : undefined;
-  return { intake, document, discipline: subject || undefined };
+  return subject || undefined;
+}
+
+export async function readIntakeDocument(read: IntakeRead, materialId: FactId) {
+  const intake = await findFact(read, intakeId(materialId));
+  const document = intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
+    intake.value.materialId === materialId ? intake.value : undefined;
+  return { intake, document, discipline: intakeSubject(document) };
+}
+
+// 早期拍卷只记录材料，交入回执直接记录原件。显式学科不能绕过任一原件的授权。
+export function conceptIntakeIds(value: unknown) {
+  const ids = new Set<FactId>();
+  if (isPlainObject(value) && value.kind === 'concept' && Array.isArray(value.basis)) {
+    for (const source of value.basis) {
+      if (source.type === materialType) ids.add(intakeId(source.id));
+      if (source.type === intakeDiagramSourceType) ids.add(source.id);
+    }
+  }
+  return ids;
+}
+
+// null 表示见证不可用或学科冲突，只有完整核验后仍无学科时才返回 undefined。
+export function conceptDiscipline(
+  value: unknown, purpose: readonly string[], ids: ReadonlySet<FactId>,
+  documents: ReadonlyMap<FactId, { data: unknown; purpose: readonly string[] }>,
+) {
+  const subjects = extractDisciplines(value);
+  for (const id of ids) {
+    const doc = documents.get(id);
+    if (!doc || !purpose.every(p => hasPurpose(doc.purpose, p)) || !isPlainObject(doc.data) ||
+        typeof doc.data.materialId !== 'string' || intakeId(doc.data.materialId) !== id ||
+        !isPlainObject(doc.data.extraction)) return null;
+    const subject = intakeSubject(doc.data);
+    if (subject) subjects.push(subject);
+  }
+  return new Set(subjects.map(normalizeKnowledgeName)).size > 1 ? null : subjects[0];
 }
 
 export const intakeQuestionId = (materialId: FactId, draftId: string, partId?: string): Promise<FactId> =>
@@ -330,6 +366,7 @@ export function intakeQuestionFullPrompt(item: ConfirmIntakeQuestionsItem): stri
 }
 
 export type IntakeConceptMatch = FactId | { confirmationId: CommandId; claimName: boolean };
+export type ReceiptConceptClaim = { claimName: boolean; discipline?: string };
 
 export async function resolveIntakeConceptEntity(
   read: IntakeRead & { conceptMatches?: ReadonlyMap<string, IntakeConceptMatch> }, name: string,

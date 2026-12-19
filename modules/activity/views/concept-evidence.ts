@@ -2,7 +2,7 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, derivationId, factId, isFactMemoryHeld, listFactIds, listRevisionProvenance, parseManifest,
+  activeFactBatches, derivationId, factId, listFactIds, listRevisionProvenance, parseManifest,
   revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
@@ -189,7 +189,8 @@ function conceptReader(
     try {
       const opened = await openKnowledgeEntity({
         async fact(target, options) {
-          if (held?.has(target) ?? await isFactMemoryHeld(read, target)) throw new AssetBasisError();
+          // 未传暂缓集时保留重定向见证，供上层先排除整道共享题。
+          if (held?.has(target)) throw new AssetBasisError();
           return read.fact(target, options);
         },
       }, fact.ref.id);
