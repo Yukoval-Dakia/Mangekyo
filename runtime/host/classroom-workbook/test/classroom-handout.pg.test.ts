@@ -187,6 +187,7 @@ it('preserves a read-only V2 block through classroom edits, question submission,
     })).rejects.toMatchObject({ status: 409 });
 
     // 5. 1-click distill GenUI 2.0 artifact block into Personal Textbook (kind: 'interaction')
+    await rooms.presentBlock(factId(prepped.id), 'b3', { requestId: 'present-b3-0001' });
     const distilled = await rooms.distillBlock(factId(prepped.id), 'b3', { requestId: 'distill-b3-0001' }, textbook);
     expect(distilled.href).toContain('/textbooks/page#textbook=');
     const tbPage = await textbook.get({ learner: studioLearner, id: distilled.pageId, purpose: 'storage' });

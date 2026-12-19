@@ -160,10 +160,11 @@ export function parseSavePage(input: Record<string, unknown>) {
   return { kind: 'patch' as const, ref: text(input.ref, '页引用'), expectedRev: opt(input.expected_rev, revision), edits };
 }
 
-type EditReview = { readonly edit: TextbookEdit; readonly before: ReturnType<typeof locateTextbookBlock> } & (
+type BlockPosition = ReturnType<typeof locateTextbookBlock<TextbookBlockBody>>;
+type EditReview = { readonly edit: TextbookEdit; readonly before: BlockPosition } & (
   | {
       readonly state: 'ready';
-      readonly after: ReturnType<typeof locateTextbookBlock>;
+      readonly after: BlockPosition;
       readonly source: Awaited<ReturnType<typeof verifyTextbookBodyReference>>;
     }
   | { readonly state: 'invalid'; readonly reason: string }

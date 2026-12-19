@@ -1,5 +1,6 @@
 import type { FactSnapshot, Json } from '@mangekyo/kernel/host-api';
 import { UsageAggregator, type AgentUsage } from '@mangekyo/executor-agent-platform';
+import { TextbookAuthoringValidationError } from '@mangekyo/module-content/views/textbook-authoring';
 import { RequestError } from '../core/identity.ts';
 import { isRecord } from './research-shared.ts';
 import { agentSources, isQuietCode, quietReason, type AgentSource } from './schedule-agent-job.ts';
@@ -23,6 +24,7 @@ export const mergeBasisFacts = (...groups: readonly MaintenanceBasis[]): Mainten
 };
 
 export const publishErrorCode = (error: unknown) =>
+  error instanceof TextbookAuthoringValidationError ? error.code :
   error instanceof RequestError && error.responseCode ? error.responseCode : error instanceof Error ? error.name : 'unknown';
 
 /** Per-run failure, stop and usage ledger shared across sequential maintenance steps. */
