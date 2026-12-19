@@ -87,19 +87,6 @@ export function expandChallengeSet(seeds: ReadonlySet<string>, neighbors: Readon
   return expanded;
 }
 
-export function expandChallengeTimes(
-  seeds: ReadonlyMap<string, string>, neighbors: ReadonlyMap<string, readonly string[]>,
-): Map<string, string> {
-  const expanded = new Map(seeds);
-  for (const [key, at] of seeds) {
-    for (const next of neighbors.get(key) ?? []) {
-      const prev = expanded.get(next);
-      if (prev === undefined || at < prev) expanded.set(next, at);
-    }
-  }
-  return expanded;
-}
-
 export function competitionPassReader(tx: ReadTransaction) {
   const mounted = openMountedWorkbookItems(tx, storageRead(tx));
   return async (ref: FactRef, attempt: WorkbookAttempt, itemId: string, assessed = false) => {

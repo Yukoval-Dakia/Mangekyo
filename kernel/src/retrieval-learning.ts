@@ -71,7 +71,7 @@ async function defineLearningRetrieval(tx: DbQuery) {
 // Overload for learning records only. The v24 two-argument projector continues to own all other shapes.
 async function defineLearningProjector(tx: DbQuery) {
   await tx.query(`CREATE OR REPLACE FUNCTION rebuild_retrieval_fact(who text,target text,revision integer)
-    RETURNS void LANGUAGE plpgsql AS $learning$
+    RETURNS void LANGUAGE plpgsql SET jit = off AS $learning$
     DECLARE subject record; terms text; dependencies text[]; concepts text[]; labels text[]; upstream_tick bigint;
     BEGIN
       SELECT f.type,f.changed_tick,r.data INTO subject FROM facts f
@@ -186,6 +186,10 @@ export async function ensureLearningRetrieval(db: Db) {
   await db.schemaTransaction(async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(7264040, hashtext(current_schema()::text))');
     await defineLearningRetrieval(tx);
+    // Both recursive checks cap the upstream set at 65 rows. After ANALYZE their estimated costs
+    // can still trigger LLVM compilation per fact. Match the learning projector on the v24 overload
+    // for both fresh and upgraded databases. PostgreSQL restores the caller's jit setting on return.
+    await tx.query('ALTER FUNCTION rebuild_retrieval_fact(text, text) SET jit = off');
     await defineLearningProjector(tx);
     await defineLearningRefresh(tx);
     await tx.query(`SELECT rebuild_retrieval_fact(f.learner_id,f.id,f.current_rev) FROM facts f

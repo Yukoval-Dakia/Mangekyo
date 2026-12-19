@@ -2,9 +2,11 @@ import {
   bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, canonicalJsonString, createCommandReadContext,
   derivationId, factId,
   invalidateDerivationTree, listLiveFactRows,
-  manifestFactInputs, MissingSlotInputs, parseManifest, readLearnerClock, readSlotDerivations, revalidateManifest,
-  stableId, storeSettledValue, type CommandHooks, type DbTransaction, type DerivationSnapshot, type FactReadOptions,
-  type ManifestInput, type ReadContext, type SlotRef, type Tick,
+  manifestFactInputs, MissingSlotInputs, parseManifest, readAvailable, readLearnerClock,
+  readSlotDerivations, revalidateManifest,
+  publishConceptCheckpoints, storeSettledValue, type CommandHooks, type DbTransaction,
+  type DerivationSnapshot, type FactReadOptions,
+  type ManifestInput, type ReadContext, type ReadTransaction, type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
   misconceptionPatternType, parseMisconceptionPattern, type MisconceptionPattern,
@@ -14,7 +16,9 @@ import {
 } from '@mangekyo/module-learner/views/misconception-state';
 import { isModelCompetitionOutput } from '@mangekyo/module-learner/views/model-competition';
 import { rec } from '@mangekyo/module-learner/views/mastery';
+import { competitionPhotosAllowed } from './workbook-assessment-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { checkpointId, readConceptCoverage } from './misconception-checkpoint.ts';
 
 const relevantTypes = new Set<string>([
   misconceptionPatternType, 'learner.misconception', 'companion.memoryHold', 'content.asset',
@@ -22,6 +26,19 @@ const relevantTypes = new Set<string>([
   'activity.workbookAttempt', 'activity.interactiveCheck', 'activity.workbookCorrection',
   'learner.cognitiveRebuttal', 'companion.memoryAssertion', 'activity.studyTurn',
 ]);
+
+export async function competitionInputsAvailable(
+  tx: ReadTransaction, inputs: ManifestInput[], held: ReadonlySet<string>,
+) {
+  const read = createCommandReadContext(tx, 'teaching');
+  for (const input of await manifestFactInputs(tx, inputs)) {
+    if (held.has(input.id)) return false;
+    const fact = await readAvailable(() => read.fact(input.id, input.mode === 'pinned'
+      ? { mode: 'pinned', rev: input.rev as Revision } : { mode: 'following' }));
+    if (!fact || !await competitionPhotosAllowed(tx, fact, held)) return false;
+  }
+  return true;
+}
 
 export async function syncMisconceptionStates(
   tx: DbTransaction, tick: Tick, changes: Parameters<CommandHooks['onFactsChanged']>[2],
@@ -80,6 +97,11 @@ export async function syncMisconceptionStates(
     invalidKeys.push(row.id);
   }
   if (invalidKeys.length) await invalidate([...new Set(invalidKeys)], 'misconception-pattern-unavailable');
+  const published: string[] = [];
+  const concepts = [...new Set([...groups.keys()].map(id => parsed.get(id)!.pattern.conceptId))]
+    .filter(id => !options.conceptIds?.length || options.conceptIds.includes(id));
+  if (!concepts.length) return;
+  const coverage = await readConceptCoverage(tx, concepts);
   for (const [targetId, group] of groups) {
     const targetPattern = parsed.get(targetId)?.pattern;
     if (!targetPattern) continue;
@@ -109,8 +131,7 @@ export async function syncMisconceptionStates(
           const manifest = parseManifest(row.manifest);
           const verdict = await revalidateManifest(tx, manifest);
           if (verdict.kind !== 'valid' || verdict.freshness !== 'current') throw new Error('stale');
-          const factInputs = await manifestFactInputs(tx, manifest.inputs);
-          if (factInputs.some(input => held.has(input.id))) throw new Error('held');
+          if (!await competitionInputsAvailable(tx, manifest.inputs, held)) throw new Error('held');
           const raw = rec(row.value);
           const value = raw.kind === 'value' && raw.value !== undefined ? raw.value : row.value;
           if (!isModelCompetitionOutput(value)) throw new Error('invalid outcome');
@@ -148,13 +169,15 @@ export async function syncMisconceptionStates(
     if (prev && prev.manifest && prev.value &&
         canonicalJsonString(prev.value) === canonicalJsonString(storedValue) &&
         canonicalJsonString(prev.manifest) === canonicalJsonString(manifest)) continue;
+    const id = checkpointId(targetId, manifest, storedValue, coverage.get(targetPattern.conceptId) ?? '');
     await storeSettledValue(tx, writeTick, {
       kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: misconceptionStateType,
-      key: targetId,
-      id: derivationId(stableId('misconception-state', targetId, writeTick, canonicalJsonString(manifest))),
+      key: targetId, id,
       deriver: misconceptionStateDeriver,
       scope: { patternId: collected.patternId, conceptId: collected.value.conceptId, patternKey: collected.value.patternKey },
       value: storedValue, manifest,
     }, { onSlotChanged: async () => {} });
+    published.push(id);
   }
+  await publishConceptCheckpoints(tx, misconceptionStateType, writeTick, published);
 }

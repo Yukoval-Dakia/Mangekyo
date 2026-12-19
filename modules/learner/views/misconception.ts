@@ -68,12 +68,14 @@ export function contributions(fact: FactSnapshot, attempt?: FactSnapshot): Contr
   if (correction && (attempt?.type !== 'activity.workbookAttempt' || attempt.ref.id !== rec(d.attempt).id ||
       attempt.ref.rev !== rec(d.attempt).rev || attempt.accessEpoch !== d.accessEpoch)) return [];
   const raw = correction ? rec(attempt?.value) : d;
-  return arr(rec(raw.paper).questions).map(rec).flatMap(q => {
+  const paper = rec(raw.paper);
+  const released = new Set(arr(rec(paper.assessmentRelease).items).map(i => rec(i).itemId));
+  return arr(paper.questions).map(rec).flatMap(q => {
     const item = str(q.id);
     if (correction && item !== d.itemId) return [];
     const result = arr(raw.feedback).map(rec).find(f => f.questionId === item)?.result;
     if (result === 'pending' || (!correction &&
-        (rec(raw.paper).assessmentRelease || result !== 'incorrect' && result !== 'partial'))) return [];
+        (released.has(item) || result !== 'incorrect' && result !== 'partial'))) return [];
     return entries(arr(q.conceptIds), item);
   });
 }

@@ -1,6 +1,6 @@
 import { hookSlot, onLearningChanges, onMasterySignals, relayHook } from './research/event-hooks.ts';
 import {
-  schedule_agent_job, quietReason, checkAgentSources, backgroundBlock, type AgentSource,
+  FACULTY_PREP_JOB_KIND, schedule_agent_job,
 } from './research/schedule-agent-job.ts';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
@@ -19,7 +19,7 @@ import { currentWorkDelivery, workCancellationSignal, type WorkFailureCause } fr
 import { createPgDb } from '@mangekyo/kernel/host-api';
 import {
   attachPgNotificationListener, ensureDatabaseSchema, ExternalSourceTemporaryError,
-  getDbNotificationBus, openDurableJobs, type DurableJobManager, WORK_OUTBOX_CHANNEL,
+  getDbNotificationBus, type DurableJobManager, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { refreshCatalog } from './core/catalog-recovery.ts';
@@ -43,7 +43,9 @@ import { sourceBuildId } from './core/build.ts';
 import { openCarePause } from './core/care-pause.ts';
 import { createStudioCommandHooks } from './core/command-hooks.ts';
 import { executeExternalBlockWork, openStudioExternalSourceHost } from './core/external-source-host.ts';
-import { confirmedTeachingMethod, learningToolsMethod, RequestError, studioHost, studioLearner, studioModule } from './core/identity.ts';
+import {
+  confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner, studioModule,
+} from './core/identity.ts';
 import { openVisionIntakeWork, paperVisionDeriver, paperVisionSlot, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
@@ -64,11 +66,12 @@ import {
   backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority,
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
-  openRetentionComparison, openStandingMandates, openTransparency, parseBootstrapRetry, prepareClassroomHandout,
+  openRetentionComparison, openStandingMandates, openTransparency, parseBootstrapRetry,
   reopenRetentionPairs, retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
 import type { StudioJitCounter } from './knowledge/learner-context.ts';
+import { classroomJobHandlers, openStudioJobs } from './companion/classroom-jobs.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
 import { openStudio } from './companion/sessions.ts';
@@ -178,7 +181,9 @@ const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, c
   await afterFactUpdate(tx, tick, changes);
 };
 
+const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const maintenance = openKnowledgeMaintenance(db, {
+  verificationConfigured: Boolean(iqdbHost),
   content, activity, learner, carePause, silentGardening,
   runLift: (asOf, signal) => runLiftBatch(asOf, signal),
   afterFactsChanged: onStudioFactsChanged,
@@ -207,7 +212,6 @@ const shadowPrefix = shadowRetentionMethod === 'cognition@6' ? 'auto-shadow-v6-'
 const retention = openRetention(db, activity, configuredRetentionMethod, pythonHost, key =>
   retentionComparison.start({ method: shadowRetentionMethod, keys: [key], requestId: shadowPrefix + key }).then(() => undefined),
 );
-const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
 const artifactWitness = mode === 'web'
   ? undefined
   : ((await loadHostModule<ReadArtifactAssessmentWitness>(
@@ -258,7 +262,7 @@ const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studio
 const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: studioHooks });
 const preemption = createLanePreemptionController();
 const classroom = openClassrooms(db, activity, studioHooks);
-const durableJobs: DurableJobManager = openDurableJobs(db, {
+const durableJobs: DurableJobManager = openStudioJobs(db, {
   learner: studioLearner,
   handlers: {
     onboarding: { ...onboarding.durableHandler(), lane: 'user-async' },
@@ -268,46 +272,7 @@ const durableJobs: DurableJobManager = openDurableJobs(db, {
       prepare: async input => ({ requestId: parseAuthorRequest(input).requestId, input }),
       run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal),
     },
-    classroom_prep: {
-      prepare: input => classroom.prepareJob(input, durableJobs),
-      lane: 'user-async',
-      run: ctx =>
-        withActivityProgressPulse(async () => {
-          if (!ctx.input.backgroundCruise) return classroom.runPreparation(ctx);
-          if (ctx.input.currentObject || ctx.input.route || ctx.input.studyMethodTemplateId || ctx.input.binding
-            || ctx.input.currentLearningObject || ctx.input.studySteps) throw new RequestError(409, '巡航任务不能携带随课材料。');
-          const { topic, minutes, conceptId, rationale, budgetUsd } = ctx.input;
-          const input = {
-            topic, minutes, conceptId, rationale, budgetUsd, backgroundCruise: true,
-            requestId: ctx.requestId, jobId: `job-${ctx.requestId}`,
-          };
-          const task = preemption.registerPreemptible(ctx.signal);
-          const sources = (ctx.input.sources ?? []) as AgentSource[];
-          try {
-            const prepared = await schedule_agent_job.execute(db, {
-              skillId: 'classroom-prep', basisDigest: JSON.stringify([ctx.input.topic, sources]), signal: task.signal, sources,
-            }, async signal => {
-              const lesson = await prepareClassroomHandout(input, {
-                db, requestId: ctx.requestId, signal, reserveFacultySpend: facultyBudget.reserve,
-              });
-              if (lesson.reason === 'cruise_budget_zero') throw new RequestError(409, '后台备课已暂停。', 'faculty_budget_exhausted');
-              return lesson;
-            }, lesson => lesson.source === 'model');
-            if (prepared.source !== 'model') return { skipped: true };
-            return await classroom.prepInBackground(input, prepared, async tx => {
-              const reason = await backgroundBlock(tx);
-              if (reason) throw new RequestError(409, '后台备课已暂停。', reason);
-              await checkAgentSources(tx, sources);
-              task.signal.throwIfAborted();
-            });
-          } catch (error) {
-            if (task.signal.aborted || quietReason(error)) return { skipped: true };
-            throw error;
-          } finally {
-            task.dispose();
-          }
-        }, { signal: ctx.signal }),
-    },
+    ...classroomJobHandlers(db, classroom, () => durableJobs, preemption, facultyBudget.reserve),
     research_maintenance: {
       lane: 'bg-staff-speculative',
       prepare: async input => {
@@ -556,7 +521,7 @@ async function runWorkerLoop(signal: AbortSignal) {
     },
     relayDurableJobs: async (dispatch, lane) => {
       await durableJobs.relayPendingJobs(async job => {
-        if (job.kind === 'research_maintenance' || job.kind === FACULTY_CHILD_JOB_KIND || job.input?.backgroundCruise) {
+        if (['research_maintenance', FACULTY_CHILD_JOB_KIND, FACULTY_PREP_JOB_KIND].includes(job.kind)) {
           if (!await schedule_agent_job.admit(db, durableJobs, { id: job.id, input: job.input ?? {} })) return;
         }
         await dispatch(job.executionRef!, job.lane);

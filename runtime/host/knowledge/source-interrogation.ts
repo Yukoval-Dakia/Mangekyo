@@ -1,8 +1,9 @@
 import {
-  factId, isRecord, readable, listFactIds, listFactsStatus, listLiveFactRows, readAvailable, snapshotFactReaders,
+  factId, readable, listFactIds, listFactsStatus, listLiveFactRows, readAvailable, snapshotFactReaders,
   type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
+import { studyAttachment } from '@mangekyo/module-activity/views/turn-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { readingPositionId, readReadingPosition } from '@mangekyo/module-content/views/reading-position';
 import {
@@ -16,12 +17,8 @@ import { openReceiptSource } from '../core/capture-receipt.ts';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { intakeIdFor, RequestError, storageRead, teachingRead } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
-import { readMaterialText } from '../core/reading.ts';
+import { readingGrant, readMaterialText } from '../core/reading.ts';
 import { resolveSource } from './source-read.ts';
-
-const grant = (fact: FactSnapshot) => ({
-  purpose: fact.purpose, purposePreset: isRecord(fact.value) ? fact.value.purposePreset : undefined,
-});
 
 async function openOriginal(tx: ReadTransaction, id: string) {
   const material = await readMaterialText(tx, id);
@@ -31,7 +28,7 @@ async function openOriginal(tx: ReadTransaction, id: string) {
   const facts = await Promise.all([fact, ...(textFact ? [textFact] : [])].map(ref =>
     read.fact(factId(ref.id), { mode: 'following' })));
   const authorized = await readable(() => Promise.all(facts.map(row => teachingRead(tx).fact(row.ref.id, { mode: 'following' }))));
-  const grants = authorized?.map(grant) ?? [];
+  const grants = authorized?.map(readingGrant) ?? [];
   return { material, facts, source: { id, title: material.title, text: material.text, grants } };
 }
 
@@ -70,7 +67,7 @@ export async function sourceShelf(tx: ReadTransaction, ids: readonly FactId[]) {
   return async (fact: FactSnapshot) => {
     const id = fact.ref.id;
     const document = intakeIdFor(id);
-    const learningUse = permitted.has(id) && canInterrogate([grant(fact)]) &&
+    const learningUse = permitted.has(id) && canInterrogate([readingGrant(fact)]) &&
       (!byId.has(document) || (permitted.has(document) && !saved.has(document)));
     const position = await readReadingPosition(read, id);
     return { learningUse, ...quietShelfEntry(id, learningUse ? counts : new Map(), position?.updatedAt ?? null) };
@@ -82,7 +79,7 @@ export async function sourceReading(tx: ReadTransaction, id: string, forCompanio
   const shelf = await sourceShelf(tx, [factId(id)]);
   const entry = await shelf(facts[0]!);
   const learningUse = entry.learningUse && canInterrogate(source.grants);
-  if (forCompanion && !learningUse && !facts.some(row => grant(row).purposePreset === 'turn_only'))
+  if (forCompanion && !learningUse && !facts.some(row => readingGrant(row).purposePreset === 'turn_only'))
     throw new RequestError(403, '这份原件尚未授权学习。');
   const interrogation = learningUse && facts[0]?.type === materialType ? sourceInterrogationView(source) : null;
   return { ...material, ...entry, learningUse, interrogation };
@@ -99,8 +96,11 @@ export async function interrogateSource(tx: ReadTransaction, id: string, input: 
   if (!slice) throw new RequestError(422, '选段未逐字命中原文，请重新选择同一段中的原话，摘入时仅限一句。');
   const quote = slice.body.text;
   if (input.action === 'premise') {
-    const selection = textFact && { materialRev: fact.rev, intakeRev: textFact.rev };
-    return { kind: 'premise' as const, attachment: { id, title: source.title, text: quote, mode: 'ask', selection } };
+    const { scope, start } = input;
+    if (scope !== 'selection-only' && scope !== 'authorized') throw new RequestError(400, '请确认追问范围。');
+    const inquiry = { scope, start, materialRev: fact.rev, intakeRev: textFact?.rev };
+    const attachment = studyAttachment({ id, title: source.title, text: quote, mode: 'ask', inquiry });
+    return { kind: 'premise' as const, attachment };
   }
   if (input.action !== 'compare' && input.action !== 'quote') throw new RequestError(400, '追问方式无效。');
   const receipt = textFact && source.grants[1]?.purposePreset === 'learning'

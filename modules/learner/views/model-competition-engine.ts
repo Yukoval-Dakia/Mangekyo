@@ -56,7 +56,9 @@ export type ModelCompetitionAttemptRef = {
   readonly independentByItem?: Readonly<Record<string, boolean>>;
   readonly questionKeys?: Readonly<Record<string, string>>;
   readonly judgments?: Readonly<Record<string, ModelCompetitionAttemptSample['verdict']>>;
-  readonly signatureByItem?: Readonly<Record<string, { readonly signature: string; readonly label?: string }>>;
+  readonly signatureByItem?: Readonly<Record<string, readonly {
+    readonly signature: string; readonly label?: string;
+  }[]>>;
   readonly loadTierByItem?: Readonly<Record<string, LoadTier>>;
   readonly zoneByItem?: Readonly<Record<string, EvidenceZone>>;
   readonly loadTier?: LoadTier | 'low' | 'high';

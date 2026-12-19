@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
-import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
 import { factId, parseManifest } from '../../../../kernel/src/index.ts';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
@@ -8,7 +7,7 @@ import * as context from '../../knowledge/learner-context.ts';
 import { readRecallPreview } from '../../knowledge/recall-preview.ts';
 import { openStudio } from '../sessions.ts';
 import { prepareSessionEvents } from '../stream.ts';
-import { teach } from '../teach.ts';
+import { runTeachingWorker } from './fixtures/teaching-worker.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { localTeachingModel, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { openMemoryManagement } from '../memory-management.ts';
@@ -136,11 +135,7 @@ for (const scenario of scenarios) {
       }
       const first = await studio.start('companion', 'c5-proof-only', '怎样比较两个分数？', undefined, undefined, route);
       const lane = workspace ? { deriver: learningToolsMethod } : 'pending';
-      await relayPending(db, async (_, intent) => {
-        const ref = await acknowledgeStartedWork(db, intent, lane);
-        if (!ref) throw new Error('Missing teaching work');
-        await teach(db, ref);
-      }, lane);
+      await runTeachingWorker(db, lane);
       if (!jit) expect(witnessed).toBe(true);
       if (hold || example === 'late revoke' || example === 'late expiry refusal' || example === 'expired method') {
         expect(paused).toBe(true);

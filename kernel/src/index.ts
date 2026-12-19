@@ -16,6 +16,7 @@ export type { CommandHandler, CommandHooks, CommandRequest, CommandRuntimeOption
 export { createCommandHandler } from './commands/handle.ts';
 export {
   createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError, SlotReadError,
+  openAuthorizedRead,
   bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, isFactMemoryHeld,
   isFactUneditedCompanionDraft, listReadableFactRefs, snapshotFactReaders, verifyGrantOnlyRevisions,
   type ReadableFactFilter, type ReadableFactRef,

@@ -587,7 +587,8 @@ let sharedPacingHost: PythonDeriverHost | undefined;
 
 export function openWorkbook(
   db: k.Db, activity: LoadedModule,
-  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, onRubricGraded, context = {}, preSubmit, pythonHost,
+  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, onRubricGraded,
+    context = {}, preSubmit, pythonHost,
     verificationConfigured = false }: {
     capture?: LoadedModule; context?: WorkbookContextAuthority; preSubmit?: WorkbookPreSubmitAuthority;
     pythonHost?: PythonDeriverHost; assessment?: ReturnType<typeof openWorkbookAssessment>; verificationConfigured?: boolean;

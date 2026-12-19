@@ -3,6 +3,7 @@
  * Committed Compaction Checkpoints keep normal rounds' KV-cache prefix invariant;
  * pluggable LLM compactor falls back to structured deterministic summarization preserving goals, ULIDs, handles & errors.
  */
+import { estimateTokenCount } from '@mangekyo/contracts';
 import { buildDeterministicCompactionSummary, type CompactionCheckpoint } from '@mangekyo/contracts/agent-harness';
 import type { ModelCapabilities } from '@mangekyo/executor-llm-transport/discovery';
 import { isRecord } from '@mangekyo/kernel';
@@ -22,15 +23,7 @@ export type ManagedContextResult<T extends ContextMessageLike> = Readonly<{
   messages: T[]; prunedToolMessages: number; compactedMessages: number; estimatedTokens: number; checkpoint?: CompactionCheckpoint;
 }>;
 
-export function estimateTokens(text: string): number {
-  if (!text) return 0;
-  let cjk = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef)) cjk += 1;
-  }
-  return Math.max(1, Math.ceil(cjk * 1.45 + (text.length - cjk) / 3.6));
-}
+export const estimateTokens = estimateTokenCount;
 
 export function computeContextBudget(capabilities?: Partial<ModelCapabilities>): ContextBudget {
   const contextWindow = Math.max(4_096, Math.floor(capabilities?.contextWindow ?? 128_000));

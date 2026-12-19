@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { factId, stableId, type Revision } from '@mangekyo/kernel';
 import { misconceptionStatus } from '../../views/misconception.ts';
 import type { ModelCompetitionAttemptSample } from '../../views/model-competition-engine.ts';
-import { computeModelCompetition as score } from './scoring.ts';
+import { computeModelCompetition as score, extractModelCompetitionSamples } from './scoring.ts';
 
 it('MAN-673 D338 independent recovery, repeated items, assistance and relapse', () => {
   const replay = new URL('../../../../evals/datasets/cognition-d338-replay.jsonl', import.meta.url);
@@ -29,6 +29,36 @@ it('MAN-673 D338 independent recovery, repeated items, assistance and relapse', 
   expect(score([...errors, ...high])).toMatchObject({ relapse_state: 'inhibited_under_load', camouflage_zone: false });
   const relapse = { ...sample('z', 'incorrect'), timed: true };
   expect(misconceptionStatus(true, signature, score([...errors, ...high, relapse]))).toBe('relapsed');
+  const singlePass = score([...errors, high[0]!]);
+  expect(singlePass.relapse_state).toBe('suppressed_low_load');
+  const samePaper = { ...relapse, itemId: 'q0', questionKey: 'new', verdict: 'correct' as const };
+  expect(score([...low, samePaper, relapse])).toEqual(score([...low, relapse]));
+  const after = high.map((_, i) => ({ ...sample('zz' + i, 'correct'), timed: true }));
+  const relapsed = [...low, relapse];
+  expect(score([...relapsed, { ...after[0]!, timed: false }]).reason).toBe('relapsed_under_load');
+  const recovered = score([...relapsed, ...after]);
+  expect(recovered.reason).toBeUndefined();
+  expect(recovered.relapse_state).toBe('inhibited_under_load');
   const other = errors.map(s => ({ ...s, signature: 'stage:modeling' }));
   expect(score([...errors, ...other, ...high]).high_load_passes).toBe(0);
+});
+
+it('同题两个错因共享一次题目历史，未区分模式的通过不抵消任一模式', () => {
+  const signatures = ['a', 'b'].map(signature => ({ signature, label: 'label-' + signature }));
+  const samples = ['one', 'two'].flatMap(key => {
+    const id = factId(stableId(key));
+    return extractModelCompetitionSamples(id, 1 as Revision, {
+      feedback: [{ questionId: 'q', result: 'incorrect', helpLevel: 'independent' }],
+    }, { id, signatureByItem: { q: [...signatures, signatures[0]!] }, questionKeys: { q: 'same' } });
+  });
+  const first = samples.filter(s => s.signature === 'a');
+  const expected = score(first).competing_models[0]!.log_likelihood_ratio;
+  const result = score([...samples, {
+    attemptId: factId(stableId('pass')), attemptRev: 1 as Revision, itemId: 'new', submittedAt: 'later',
+    questionKey: 'new', independent: true, verdict: 'correct', timed: true,
+  }]);
+  expect(result.competing_models).toEqual(signatures.map(({ signature, label }) => expect.objectContaining({
+    model_id: signature, label, evidence_count: 2, log_likelihood_ratio: expected,
+  })));
+  expect(result.high_load_passes).toBe(0);
 });
