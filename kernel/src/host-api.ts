@@ -1,3 +1,4 @@
+export { conceptIdentities, publishConceptCheckpoints, readConceptCheckpoints } from './projections/checkpoint.ts';
 export { backfillCatalog } from './projections/catalog.ts';
 export { createAgentCheckpointStore, ensureAgentCheckpoints, readAgentSuspension, queueAgentResponse } from './agent-checkpoints.ts';
 // Host-only kernel runtime barrel (ADR-0018, ADR-0027): explicit named exports only.
