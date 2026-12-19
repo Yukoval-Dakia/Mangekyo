@@ -1,16 +1,22 @@
 import { expect, vi } from 'vitest';
-import { createRecoveryGuard } from '@mangekyo/executor-agent-platform';
+import { createRecoveryGuard, runAgent } from '@mangekyo/executor-agent-platform';
 import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
-import { studioLearner, stableId } from '../../core/identity.ts';
+import { createLearningTurnAdapter } from '@mangekyo/teaching/learning-tools';
+import { openQuestionForRelease, questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { readProposalById } from '@mangekyo/kernel/host-api';
+import { studioLearner, stableId, storageRead } from '../../core/identity.ts';
 import { fixture, id, paperId, conceptId } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
 import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
 import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
 import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { externalSourceRecipient, openStudioExternalSourceHost } from '../../core/external-source-host.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { openTextbook } from '../../knowledge/textbook.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { saveBusAnnotation } from '../../knowledge/bus-surface.ts';
 import { encodePassageRef } from '../../knowledge/bus-passage-ref.ts';
@@ -19,7 +25,7 @@ import { openLearningTools } from '../learning-tools.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
 studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
   const { host, workbook, firstAnswer, basisAnswer, submit, now } = await fixture(db);
@@ -469,4 +475,270 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
   expect(found.namedPages).toEqual([expect.objectContaining({ id: pageId, title, rev: 1 })]);
   const opened = JSON.parse(await tools.execute('open_learning', found.namedPages[0].open, 2));
   expect(opened).toMatchObject({ ok: true, items: [expect.objectContaining({ id: pageId, title })] });
+});
+
+studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修订并保留本人原稿', async db => {
+  const turn = stableId('man629'), maySend = () => true, authorize = async () => {};
+  const pins: WorkspaceWitness[] = [];
+  const workspace = openWorkspaceTools({
+    db, turn, prior: [], maySend, authorize, narrowSaves: true, track: w => pins.push(w),
+    draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
+  });
+  const tools = openLearningTools({ db, turn, workspace, maySend, authorize, manageBeliefs: false,
+    trackRetention() {}, track() {}, authorizeRemote: async () => true, onDelivered() {},
+    saveBelief: async () => '', readContext: async () => undefined });
+  const { registry, execute } = createLearningTurnAdapter(tools, 'local');
+  const q = 'save_question', page = 'save_page';
+  const base = { title: '量尺', prompt: '求长度。' };
+  const block = (id: string, parentId: string | null = null) =>
+    ({ id, parentId, body: { kind: 'text', text: id } });
+  const blocks = [block('one'), block('child', 'one'), block('two')];
+  const calls = [
+    ['find_tools', { query: q }], [q, base],
+    ['find_tools', { query: page }], [page, { title: '讲义', blocks }],
+  ] as const;
+  const results: { ref: string }[] = [];
+  let round = 0;
+  await runAgent({
+    id: 'save-tools', maxRounds: 6, parallelToolCalls: false, tools: () => registry,
+    buildInitialMessages: () => [{ role: 'user', content: '保存' }], finalize: state => state.lastText,
+  }, null, {
+    provider: { baseUrl: 'https://test.invalid/v1', model: 'local', protocol: 'openai' },
+    transport: async (_, body) => {
+      const { tools, messages } = JSON.parse(body);
+      if (round) results.push(JSON.parse(messages.at(-1).content).data);
+      const call = calls[round++];
+      if (!call) return { model: 'local', content: 'done' };
+      const [name, args] = call;
+      expect(tools.some((t: { function: { name: string } }) => t.function.name === name)).toBe(true);
+      const fn = { name, arguments: JSON.stringify(args) };
+      return { model: 'local', content: '', toolCalls: [{ id: 'c' + round, type: 'function', function: fn }] };
+    },
+  });
+  for (const i of [0, 2]) {
+    const name = calls[i + 1]![0];
+    expect(results[i]).toMatchObject({ tool: name, parameters: registry.get(name)!.parameters });
+  }
+  expect(results[1]).toMatchObject({ status: 'draft', rev: 1, undoable: true });
+  expect(results[3]).toMatchObject({ status: 'saved', rev: 1 });
+  const questionId = results[1]!.ref, pageId = results[3]!.ref;
+  const read = (id: string) => db.snapshot({ learner: studioLearner }, tx =>
+    storageRead(tx).fact(factId(id), { mode: 'following' }));
+  let step = 50;
+  const call = async (name: string, args: Record<string, unknown>, index = ++step) =>
+    JSON.parse((await execute(name, args, index, Promise.resolve()))!.content);
+  const target = { ref: questionId, expected_rev: 1 };
+  const patch = { prompt: { block_id: 'prompt', anchor: '长度', replacement: '宽度' } };
+  const edit = { ...target, patch };
+  const revised = await call(q, edit);
+  expect(revised).toMatchObject({ data: { status: 'draft', rev: 2 } });
+  expect(await call(q, edit, step)).toEqual(revised);
+  expect(await call(q, edit)).toMatchObject({ code: 'version_conflict' });
+  expect(await read(questionId)).toMatchObject({ purpose: ['storage'], value: {
+    title: base.title, blocks: [{ body: { text: '求宽度。' } }],
+  } });
+  await expect(db.snapshot({ learner: studioLearner }, tx =>
+    openQuestionForRelease(storageRead(tx), factId(questionId), 'teaching'))).rejects.toThrow();
+  const append_metadata = { solutions: [{ method: '数格', explanation: '逐格累加' }],
+    tags: [{ kind: 'target_skill', term: '测量', scope: '边长', source_ref: questionId }] };
+  const meta = await call(q, { ref: questionId, expected_rev: 2, append_metadata });
+  expect(meta).toMatchObject({ data: { status: 'proposed', rev: 2 } });
+  expect(await db.snapshot({ learner: studioLearner }, tx => readProposalById(tx, meta.data.proposalId)))
+    .toMatchObject({ type: 'content.proposeQuestionMeta', input: { expectedRev: 2, append_metadata } });
+  await using http = await startStudioHttp(db, {});
+  const api = studioJsonApi(http.origin);
+  const accept = (id: string) => api('POST', '/api/proposals/' + id + '/accept', {});
+  expect(await accept(meta.data.proposalId)).toMatchObject({ status: 200, body: { status: 'confirmed' } });
+  const hint_ladder = { l1: 'a', l2: 'b', l3: 'c', source_ref: questionId };
+  const hints = { ref: questionId, expected_rev: 2, append_metadata: { hint_ladder } };
+  expect(await call(q, hints)).toMatchObject({ code: 'invalid_args' });
+  const address = { slotId: 'length', path: '' };
+  const contract = {
+    response_schema: [{ slotId: 'length', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] }],
+    assessment_contract: [{ criterionId: 'c', inputs: [address], evaluator: { id: 'range', version: '1' },
+      parameters: { expected: 4 }, maximum: 1, missingEvidence: 'insufficient-evidence' }],
+  };
+  const mkx = { source: '<Slider bindSlot="length" min={0} max={10}/>', fallback: '滑动' };
+  const nodes = [
+    { kind: 'range', id: 'length', label: '长度', unit: '米', values: [1, 4], initial: 0 },
+    { kind: 'action', id: 'send', intent: 'submit', inputs: ['length'], label: '确定' },
+  ];
+  const interaction = { version: 1, id: 'view', revision: 'r1', title: '尺', fallback: base.prompt,
+    sections: [{ id: 'main', layout: 'stack', title: '选取', nodes }] };
+  for (const extra of [{ mkx }, { interaction }]) {
+    const saved = await call(q, { ...base, ...contract, ...extra });
+    expect(saved.data).toMatchObject({ rev: 1, status: 'draft' });
+    expect((await read(saved.data.ref)).value).toMatchObject({ ...contract, blocks: [
+      { id: 'prompt' }, { id: Object.keys(extra)[0] },
+    ] });
+  }
+  for (const invalid of [{ ...base, ...target }, target, { ...target, patch: {} }, { ...base, interaction: {} },
+    { ...base, ...contract, interaction, mkx }, { ...base, ...contract, mkx: { ...mkx, source: '<Bad/>' } },
+    { ...base, ...contract, assessment_contract: [{}] }, { ...target, patch: { answer: '4' } }])
+    expect(await call(q, invalid)).toMatchObject({ code: 'invalid_args' });
+  expect(await call(q, { ...base, sources: [pageId] })).toMatchObject({ code: 'evidence_not_opened' });
+  const position = { parent_id: null, before_id: null };
+  const move = { op: 'move_block', target: 'child', ...position };
+  const insert = { op: 'insert_block', target: 'new', ...position, content: 'new' };
+  const modify = (...patch: object[]) => ({ ref: pageId, expected_rev: 1, patch });
+  for (const bad of [{ ...move, target: 'one', parent_id: 'child' }, { ...move, before_id: 'one', parent_id: 'two' },
+    { ...insert, target: 'one' }, { ...insert, extra: true }, { ...move, content: 'x' }, { ...move, parent_id: 1 }])
+    expect(await call(page, modify(bad))).toMatchObject({ code: 'invalid_args' });
+  expect(await call(page, modify(move, move))).toMatchObject({ code: 'invalid_args' });
+  const changes = modify({ ...move, parent_id: 'two' }, { ...insert, before_id: 'one' },
+    { ...insert, target: 'tail', content: 'tail' });
+  const changed = await call(page, changes);
+  expect(changed).toMatchObject({ data: { status: 'saved', rev: 2 } });
+  expect(await call(page, changes, step)).toEqual(changed);
+  expect(await call(page, changes)).toMatchObject({ code: 'version_conflict' });
+  expect((await read(pageId)).value).toMatchObject({
+    blocks: [block('new'), block('one'), block('two'), block('child', 'two'), block('tail')],
+  });
+
+  const { send } = studioTestCommands(db, await loadStudioTestModules('content'), '629', 'storage');
+  const original = stableId('original-question');
+  await send('content.saveQuestion', 'original', {
+    id: original, asset: simpleQuestionAsset(base.title, base.prompt), purpose: 'teaching',
+  });
+  const protect = { ref: original, expected_rev: 1, patch: { title: '改写' } };
+  expect(await call(q, protect)).toMatchObject({ code: 'evidence_not_opened' });
+  expect(await call('open_learning', { refs: original })).toMatchObject({ data: { items: [{ id: original }] } });
+  const solution = { solutions: append_metadata.solutions };
+  expect(await call(q, { ...protect, append_metadata: solution })).toMatchObject({ code: 'invalid_args' });
+  expect(await call(q, protect)).toMatchObject({ data: { status: 'proposed', confirmationRequired: true } });
+  expect(await read(original)).toMatchObject({ ref: { rev: 1 }, value: { title: base.title } });
+  const tags = [{ ...append_metadata.tags[0], source_ref: original }];
+  const cited = await call(q, { ...base, sources: [original], append_metadata: { ...solution, tags } });
+  expect(cited.data).toMatchObject({ status: 'draft', metaProposalId: expect.any(String) });
+  const metaId = cited.data.metaProposalId;
+  expect((await api('GET', '/api/ai/activity')).body).toMatchObject({
+    pendingProposals: expect.arrayContaining([expect.objectContaining({ id: metaId, kind: 'question_meta' })]),
+  });
+  expect(await accept(metaId)).toMatchObject({ status: 200, body: { status: 'confirmed' } });
+  const draftId = await questionMetaDraftId((await read(cited.data.ref)).ref);
+  expect(await read(draftId)).toMatchObject({
+    purpose: ['storage'], value: { sticky: true, append_metadata: { ...solution, tags } },
+  });
+  const denied = await call(q, { ...base, sources: [original], append_metadata: solution });
+  await mutateFactAccess(db, original, { purpose: ['storage'] });
+  expect((await accept(denied.data.metaProposalId)).status).toBe(409);
+  await mutateFactAccess(db, original, { purpose: ['storage', 'teaching'] });
+  expect((await read(cited.data.ref)).value).toMatchObject({
+    blocks: [{ id: 'prompt' }, { body: { kind: 'reference', target: { fact: { id: original } } } }],
+  });
+  await send('content.reviseTextbookPage', 'own', { id: pageId, expectedRev: 2, clientEditSeq: 1,
+    edits: [{ kind: 'rewrite', blockId: 'one', body: { kind: 'text', text: '本人原稿' } }] });
+  expect(await call('open_learning', { refs: pageId })).toMatchObject({ data: { items: [{ rev: 3 }] } });
+  const reorder = { ref: pageId, expected_rev: 3, patch: [move] };
+  expect(await call(page, reorder)).toMatchObject({ data: { status: 'proposed', rev: 3 } });
+  expect(await read(pageId)).toMatchObject({ ref: { rev: 3 } });
+  await send('content.correctQuestion', 'concurrent', { id: original, expectedRev: 1, patch: { title: '本人新改' } });
+  expect(await call(q, protect)).toMatchObject({ code: 'version_conflict' });
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, stableId('hold'), memoryHoldType, { target: pageId, held: true }, ['storage'])));
+  expect(await call(page, reorder)).toMatchObject({ code: 'access_revoked' });
+  expect(await call(q, { ...base, sources: [pageId] })).toMatchObject({ code: 'basis_stale' });
+});
+
+studioPgTest('MAN-629 暂缓继承的题源或题解来源后，修订及已有提议均不可写', async db => {
+  const { send } = studioTestCommands(db, await loadStudioTestModules('content'), 'sources', 'teaching');
+  await using http = await startStudioHttp(db, {});
+  const api = studioJsonApi(http.origin);
+  for (const kind of ['question', 'meta']) {
+    const source = stableId(kind, 'source');
+    const id = stableId(kind, 'target');
+    const basis = [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }];
+    await send('content.saveQuestion', source, {
+      id: source, purpose: 'teaching', asset: simpleQuestionAsset('S'),
+    });
+    const asset = simpleQuestionAsset('Q');
+    await send('content.saveQuestion', id, {
+      id, purpose: 'teaching', asset: kind === 'question' ? { ...asset, basis } : asset,
+    });
+    if (kind === 'meta') {
+      await send('content.proposeQuestionMeta', 'meta', {
+        id, expectedRev: 1, basis,
+        append_metadata: { solutions: [{ method: 'A', explanation: 'B', source_ref: source }] },
+      });
+    }
+    const holdId = stableId(kind, 'hold');
+    const pins: WorkspaceWitness[] = [];
+    let interrupt = false;
+    const tools = openWorkspaceTools({
+      db, turn: stableId(kind, 'revision'), prior: [], maySend: () => true,
+      async authorize(tx) {
+        if (!interrupt) return;
+        interrupt = false;
+        // Pin the read snapshot before a second connection commits the hold. Only the write lock sees it.
+        await storageRead(tx).fact(factId(id), { mode: 'following' });
+        await db.tx({ learner: studioLearner }, other => other.withLearnerWrite(tick =>
+          seedStudioFact(other, tick, holdId, memoryHoldType, { target: source, held: true }, ['storage'])));
+      },
+      track: w => { if (w.id === id) pins.push(w); },
+      draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
+    });
+    const opened = JSON.parse(await tools.execute('open_learning', { refs: id }, 1));
+    expect(opened.items).toMatchObject([{ id, rev: 1 }]);
+    const edit = { ref: id, expected_rev: 1, patch: { title: 'Q2' } };
+    const proposal = await tools.saveQuestion!(edit, 2);
+    expect(proposal).toMatchObject({ data: { status: 'proposed' } });
+    if (!proposal.ok) throw new Error(proposal.code);
+    const key = commandId(proposal.data.proposalId!);
+    const snapshot = <T>(fn: Parameters<typeof db.snapshot<T>>[1]) => db.snapshot({ learner: studioLearner }, fn);
+    expect(await snapshot(tx => readProposalById(tx, key))).toMatchObject({
+      type: 'content.correctQuestion', input: { basis: [] },
+    });
+    interrupt = true;
+    expect(await tools.saveQuestion!(edit, 3)).toMatchObject({ code: 'basis_stale' });
+    expect(await tools.saveQuestion!(edit, 4)).toMatchObject({ code: 'basis_stale' });
+    const accept = () => api('POST', '/api/proposals/' + key + '/accept', {});
+    expect((await accept()).status).toBe(409);
+    expect(await snapshot(tx => readProposalById(tx, key))).toMatchObject({ state: 'pending' });
+    const current = await snapshot(tx => storageRead(tx).fact(factId(id), { mode: 'following' }));
+    expect(current).toMatchObject({ ref: { rev: 1 }, value: { title: 'Q' } });
+    await mutateFactAccess(db, holdId, { retract: true });
+    expect(await accept()).toMatchObject({ status: 200, body: { status: 'confirmed' } });
+  }
+});
+
+studioPgTest('MAN-629 定位编辑保护锚点和整棵子树，按提议顺序移出子块后删除父块', async db => {
+  const [content] = await loadStudioTestModules('content');
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+  await using http = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi(http.origin);
+  const tools = openWorkspaceTools({
+    db, turn: stableId('sticky'), prior: [], authorize: async () => {}, track() {}, maySend: () => true,
+  });
+  let step = 0;
+  const save = async (args: Record<string, unknown>) => JSON.parse(await tools.execute('save_page', args, ++step));
+  const block = (id: string, parentId: string | null = null, text = id) =>
+    ({ id, parentId, body: { kind: 'text', text } });
+  const blocks = [block('box'), block('child', 'box'), block('note', 'child', '[pin:A]'), block('free')];
+  const { ref } = await save({ title: 'P', blocks });
+  const patch = (...patch: object[]) => save({ ref, expected_rev: 1, patch });
+  const move = { op: 'move_block', target: 'free', parent_id: null, before_id: null };
+  const insert = { ...move, op: 'insert_block', target: 'new', content: 'N' };
+  const accept = (id: string, body: object) => api('POST', '/api/proposals/' + id + '/accept', body);
+  for (const edit of [
+    { ...insert, parent_id: 'note' }, { ...insert, parent_id: 'box', before_id: 'child' },
+    { ...move, parent_id: 'note' }, { ...move, parent_id: 'box', before_id: 'child' },
+    { ...move, target: 'box' },
+  ]) {
+    const result = await patch(edit);
+    expect(result).toMatchObject({ status: 'proposed', rev: 1 });
+    const preview = await textbook.proposal({ id: ref, learner: studioLearner }, result.proposalId);
+    expect(preview.items).toMatchObject([{ sticky: true, state: 'ready' }]);
+    expect((await accept(result.proposalId, {})).status).toBe(400);
+  }
+  const read = () => db.snapshot({ learner: studioLearner }, tx =>
+    storageRead(tx).fact(factId(ref), { mode: 'following' }));
+  expect(await read()).toMatchObject({ ref: { rev: 1 }, value: { blocks } });
+  const batch = await patch({ ...move, target: 'child' }, { op: 'delete_block', target: 'box' });
+  expect(batch).toMatchObject({ status: 'proposed', rev: 1 });
+  expect(await accept(batch.proposalId, { blockIds: ['child', 'box'] })).toMatchObject({
+    status: 200, body: { status: 'applied', result: { id: ref, rev: 2 } },
+  });
+  expect((await read()).value).toMatchObject({
+    blocks: [blocks[2], block('free'), block('child')], retiredBlockIds: ['box'],
+  });
 });

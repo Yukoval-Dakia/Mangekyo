@@ -198,12 +198,20 @@ const textbookBlockBody = {
     target: { anyOf: [text, { type: 'object' }] }, allOf: { type: 'array', items: { type: 'object' } },
   },
 };
-function savePageTool(bodySchema: object) {
+function savePageTool(bodySchema: object, legacy = false) {
+  const operation = (op: string, extra: object = {}) => ({
+    type: 'object', required: ['op', 'target', ...Object.keys(extra)], additionalProperties: false,
+    properties: { op: { enum: [op] }, target: { ...text, minLength: 1 }, ...extra },
+  });
+  const position = { type: ['string', 'null'], minLength: 1 };
+  const placement = { parent_id: position, before_id: position };
+  const content = { anyOf: [text, bodySchema] };
   return toolDef('save_page',
     '新建教材须有本轮已打开的依据，传 title 与 blocks，至少两个非列表内容块。' +
     '每页至多 32 块、12000 码点，满 20 版后请拆分。' +
     '修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。' +
     'target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。' +
+    (legacy ? '' : 'move_block 的 target 为原块，insert_block 为新块并传 content。两者都传 parent_id（根级为 null）与 before_id（同级块前，末尾为 null）。') +
     'links 使用本轮实际打开的来源 id。' +
     'insert_artifacts 可传本轮 @calc_* 句柄将验算图表或摘要插入教材。' +
     '本人编辑过的页返回可选差异，尚未应用。', {
@@ -218,12 +226,18 @@ function savePageTool(bodySchema: object) {
     },
     patch: {
       type: 'array', minItems: 1, maxItems: 24,
-      items: {
+      items: legacy ? {
         type: 'object', required: ['op', 'target'], additionalProperties: false,
         properties: {
           op: { type: 'string', enum: ['replace_block', 'insert_after', 'replace_anchor', 'delete_block'] },
-          target: text, block_id: text, anchor: text, content: { anyOf: [text, bodySchema] },
+          target: text, block_id: text, anchor: text, content,
         },
+      } : {
+        oneOf: [
+          operation('replace_block', { content }), operation('insert_after', { block_id: text, content }),
+          operation('replace_anchor', { anchor: text, content: text }), operation('delete_block'),
+          operation('move_block', placement), operation('insert_block', { ...placement, content }),
+        ],
       },
     },
   });
@@ -239,7 +253,6 @@ export const diagramSavePageTool = savePageTool({
     },
   }],
 });
-// This order and wire schema are part of the provider request digest for v1 turns.
 export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('read_learner_radar', '读取当前获准的冻结保持预测和对账、目标、未完成任务、先修查询入口及可用卷面。缺证时保留未知。', {
     scope: { type: 'object', additionalProperties: false, properties: { subject_id: text, kc_ids: { ...strings, maxItems: 8 } } },
@@ -325,6 +338,11 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     answer: text, rubric: text, id: { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$', description: '仅更新时用已有 id；创建时省略。' }, rev: integer,
   }),
 ];
+// The exact wire schema is part of the provider request digest for agentVersion 1 replay.
+export const legacyWorkspaceDefinitions = workspaceDefinitions.map(def =>
+  def.function.name === 'save_page' ? savePageTool(textbookBlockBody, true) : def,
+);
+
 export const retrieveMemoryDefinition = toolDef('retrieve_memory',
   '查找目前获准使用的旧记忆。根据学习者的自然语言判断目标，含糊时先问清。query 可省略，或传可能出现在旧条目中的一小段原文字词。', { query: text });
 export const memoryToolDefinitions = [retrieveMemoryDefinition];
