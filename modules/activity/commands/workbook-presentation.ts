@@ -27,7 +27,7 @@ export default defineCommand({
       });
       if (!exists) writes.push({
         kind: 'create', id: key, factType: workbookPresentationType, purpose: ['teaching'],
-        data: { kind: 'bank_display', owner, itemId, epoch: shown.epoch },
+        data: { kind: 'bank_display', owner: shown.owner, itemId, epoch: shown.epoch },
       });
     }
     return writes;

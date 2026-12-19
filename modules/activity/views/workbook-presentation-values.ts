@@ -5,6 +5,7 @@ import { object } from './study-values.ts';
 
 export const workbookPresentationType = 'activity.workbookPresentation';
 export const recordWorkbookPresentationCommand = 'activity.recordWorkbookPresentation';
+export const recordWorkbookExposureCommand = 'activity.recordWorkbookExposure';
 export class WorkbookPresentationError extends Error {}
 
 export function workbookPresentation(value: unknown) {
@@ -39,6 +40,15 @@ export function presentationRequest(value: unknown) {
   return row.kind === 'classroom'
     ? { kind: 'classroom' as const, owner: helpRef(row.owner), itemId: displayItem(row.itemId) }
     : workbookPresentation(row);
+}
+
+export function bankExposureRequest(value: unknown) {
+  const row = object(value);
+  const owner = helpRef(row.owner);
+  if (!Array.isArray(row.items) || !row.items.length || row.items.length > 100) {
+    throw new WorkbookPresentationError('题库曝光题位无效。');
+  }
+  return { owner, items: [...new Set(row.items.map(displayItem))].sort() };
 }
 
 export function presentationFact(value: unknown) {
