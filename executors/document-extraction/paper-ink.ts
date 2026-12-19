@@ -1,59 +1,42 @@
 import sharp from 'sharp';
 import type { PaperImage, PixelBox } from './paper-extraction.ts';
+import { classifyPaperInk, darkInk, hasRedStroke, redInk } from './paper-pixels.ts';
 
-const redInk = 1;
-const darkInk = 2;
-const isRed = (r: number, g: number, b: number) => r > 65 && r > g + 35 && r > b + 25;
+async function readInk(bytes: Buffer) {
+  const { data, info } = await sharp(bytes, { limitInputPixels: 64_000_000 })
+    .flatten({ background: '#fff' }).toColourspace('srgb').removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const page = { data, width: info.width, height: info.height };
+  return { ...page, ink: classifyPaperInk(page, 3) };
+}
 
 export async function confirmPaperLosses<T extends { readonly index: number; readonly observedLoss?: { readonly points: number; readonly bbox?: PixelBox } }>(
   bytes: Buffer, items: readonly T[],
 ) {
   if (!items.some(item => item.observedLoss)) return items;
-  const { data, info } = await sharp(bytes, { limitInputPixels: 64_000_000 })
-    .flatten({ background: '#fff' }).toColourspace('srgb').removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const page = await readInk(bytes);
   return items.map(item => {
     if (!item.observedLoss) return item;
-    const [left, top, right, bottom] = item.observedLoss.bbox ?? [0, 0, 0, 0];
-    let redPixels = 0;
-    for (let y = top; y < bottom; y++) {
-      for (let x = left; x < right; x++) {
-        const i = (y * info.width + x) * info.channels;
-        if (isRed(data[i]!, data[i + 1]!, data[i + 2]!) && ++redPixels >= 9) return item;
-      }
-    }
+    const { bbox } = item.observedLoss;
+    if (bbox && hasRedStroke(page, bbox, p => page.ink[p] === redInk)) return item;
     const clean: { -readonly [K in keyof T]: T[K] } = { ...item };
     delete clean.observedLoss;
     return clean;
   });
 }
 
-export async function firstPassImage(bytes: Buffer, classify = false) {
-  const { data, info: { width, height } } = await sharp(bytes, { limitInputPixels: 64_000_000 })
-    .flatten({ background: '#ffffff' }).toColourspace('srgb').removeAlpha().raw()
-    .toBuffer({ resolveWithObject: true });
-  const ink = Buffer.alloc(classify ? width * height : 0);
-  let hasRed = false;
-  for (let position = 0; position < width * height; position++) {
-    const offset = position * 3;
-    const red = data[offset] ?? 255;
-    const green = data[offset + 1] ?? 255;
-    const blue = data[offset + 2] ?? 255;
-    if (isRed(red, green, blue)) {
-      if (classify) ink[position] = redInk;
-      data.fill(255, offset, offset + 3);
-      hasRed = true;
-    } else if (classify && 0.2126 * red + 0.7152 * green + 0.0722 * blue < 175) {
-      ink[position] = darkInk;
-    }
+export async function firstPassImage(bytes: Buffer) {
+  const { data, ink, width, height } = await readInk(bytes);
+  if (!ink.includes(redInk)) return;
+  for (let p = 0; p < ink.length; p++) {
+    if (ink[p] === redInk) data.fill(255, p * 3, p * 3 + 3);
   }
-  if (!hasRed) return;
   const masked = await sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
   return { masked, ink, width, height };
 }
 
 /** Evidence crops still resolve to the original. */
 export async function maskRedPaperInk(image: PaperImage, [originX, originY]: PixelBox) {
-  const separated = await firstPassImage(Buffer.from(image.data, 'base64'), true);
+  const separated = await firstPassImage(Buffer.from(image.data, 'base64'));
   if (!separated) return { image, redOnlyAt: () => false, annotationUrl: undefined };
   const { masked, ink, width, height } = separated;
   const data = Buffer.alloc(width * height * 3, 255);

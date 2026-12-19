@@ -12,7 +12,9 @@ export function pdfSlotPixels(slot: PdfSlot, page: { readonly width: number; rea
 const channel = (data: Uint8Array, index: number) => data[index] ?? 255;
 
 export function subtractPaperSlot(input: {
-  readonly clean: PaperRaster; readonly returned: PaperRaster; readonly bbox: PaperBox;
+  readonly clean: PaperRaster;
+  readonly returned: PaperRaster & { readonly redMask: Uint8Array };
+  readonly bbox: PaperBox;
   readonly slotKind: PdfSlot['slotKind']; readonly photo: boolean;
 }) {
   const { clean, returned, bbox: [left, top, right, bottom], slotKind, photo } = input;
@@ -28,7 +30,7 @@ export function subtractPaperSlot(input: {
     const cleanR = channel(clean.data, source), cleanG = channel(clean.data, source + 1), cleanB = channel(clean.data, source + 2);
     const before = Math.min(cleanR, cleanG, cleanB);
     const changed = Math.max(Math.abs(cleanR - r), Math.abs(cleanG - g), Math.abs(cleanB - b)) > 24;
-    const correction = changed && r > g + 37 && r > b + 30;
+    const correction = returned.redMask[source / 4] === 1 && (changed || cleanG - g > 8);
     let localBase = before;
     if (photo && changed && !correction && Math.max(r, g, b) < 125) {
       // Camera antialiasing moves the clean edge by a few pixels after reprojection.

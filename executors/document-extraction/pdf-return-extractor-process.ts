@@ -1,5 +1,6 @@
 import type { PixelBox } from './paper-extraction.ts';
-import type { PaperRaster, PdfReturnProtocol, Sheet } from './pdf-return-extractor-contract.ts';
+import { hasRedStroke } from './paper-pixels.ts';
+import type { MarkedRaster, PaperRaster, PdfReturnProtocol, Sheet } from './pdf-return-extractor-contract.ts';
 import type { ExtractedPdfPage } from './pdf-return-extractor.ts';
 
 export function enclosePdfBoxes(a: PixelBox, b: PixelBox): PixelBox {
@@ -48,7 +49,7 @@ function numberRegions(sheet: Sheet, slot: Sheet['slots'][number], previous?: Sh
 export function pdfDiagnosticRasters(input: {
   readonly sheet: Sheet;
   readonly clean: PaperRaster;
-  readonly returned: PaperRaster;
+  readonly returned: MarkedRaster;
   readonly photo: boolean;
   readonly protocol: PdfReturnProtocol;
 }) {
@@ -94,10 +95,6 @@ export function pdfMarkOwner(page: DiagnosticRasters, box: PixelBox): number | u
   const [owner] = owners;
   if (owners.length !== 1 || crossing.length > 1 || !owner ||
       (!crossing.length && !owner.numberRegions.some(region => contains(region, box)))) return;
-  let threshold = 9;
-  const { data, width } = page.annotation;
-  for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) {
-    if ((data[(y * width + x) * 4 + 1] ?? 255) < 255 && --threshold === 0) return owner.position;
-  }
-  return undefined;
+  const { annotation } = page;
+  return hasRedStroke(annotation, box, p => annotation.data[p * 4 + 1]! < 255) ? owner.position : undefined;
 }

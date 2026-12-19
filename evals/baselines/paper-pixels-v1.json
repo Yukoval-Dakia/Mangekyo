@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "fc6ba17186c1793eeeb17f84f3eb4711a94e56e6",
+  "metrics": {
+    "paperPixels.f1": 0.4,
+    "paperPixels.falsePositiveRate": 0.6,
+    "paperPixels.focusAccuracy": 0.375
+  }
+}

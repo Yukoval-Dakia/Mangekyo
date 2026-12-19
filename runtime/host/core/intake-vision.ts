@@ -773,7 +773,7 @@ function decodePdfStage(value: unknown, page: PaperProcessPage, raster: Diagnost
     const matches = keyed.get(slot.position) ?? [];
     const [row] = matches;
     if (slot.blackPixels <= 8 || matches.length !== 1 || !row) return emptySlot(slot);
-    const hasRedInk = stage.verifyMarks && raster.redPixels > 8 && pdfMarkOwner(raster, slot.bbox) === slot.position;
+    const hasRedInk = stage.verifyMarks && raster.redPixels > 0 && pdfMarkOwner(raster, slot.bbox) === slot.position;
     const question = decodeSteps(row, page, slot, stage.bbox, hasRedInk);
     const loss = stage.verifyMarks ? paperRedLoss(row.observedLoss, 1000, 1000) : undefined;
     const lossBox = loss && pagePixelBox(loss.bbox, stage.bbox);
@@ -977,7 +977,7 @@ async function diagnosePdfReturnPage(
     };
     const [preview, red] = await Promise.all([
       pdfRasterPng(raster.answer, pageSideLimit),
-      raster.redPixels > 8 ? pdfRasterPng(raster.annotation, pageSideLimit) : undefined,
+      raster.redPixels > 0 ? pdfRasterPng(raster.annotation, pageSideLimit) : undefined,
     ]);
     coarse = await recognize({ mediaType: 'image/png', data: preview.toString('base64') }, fullStage, red);
     items = pdfClassifiedItems(raster, coarse);

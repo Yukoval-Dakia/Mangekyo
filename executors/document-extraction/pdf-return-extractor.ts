@@ -1,6 +1,7 @@
 import {
-  PdfReturnError, type Anchor, type Layout, type PaperRaster, type PdfReturnProtocol, type Sheet,
+  PdfReturnError, type Anchor, type Layout, type MarkedRaster, type PaperRaster, type PdfReturnProtocol, type Sheet,
 } from './pdf-return-extractor-contract.ts';
+import { classifyPaperInk } from './paper-pixels.ts';
 import { alignPdfReturn, findPdfMarkers } from './pdf-return-extractor-markers.ts';
 import { pdfRasterPng, rasterPdf, rasterPhoto } from './pdf-return-extractor-raster.ts';
 
@@ -16,7 +17,11 @@ function matchedSheet(template: Template, anchor: Anchor) {
       || layoutHash !== anchor.layoutHash || !sheet) throw invalidPdfReturn();
   return { index, sheet };
 }
-function slices(protocol: PdfReturnProtocol, sheet: Sheet, clean: PaperRaster, returned: PaperRaster, photo: boolean) {
+function markRaster(raster: PaperRaster): MarkedRaster {
+  return { ...raster, redMask: classifyPaperInk(raster, 4, false) };
+}
+
+function slices(protocol: PdfReturnProtocol, sheet: Sheet, clean: PaperRaster, returned: MarkedRaster, photo: boolean) {
   return sheet.slots.map(slot => {
     const bbox = protocol.pixels(slot, sheet, clean);
     return { slot, bbox, ...protocol.subtract({ clean, returned, bbox, slotKind: slot.slotKind, photo }) };
@@ -49,7 +54,7 @@ function composeOverlay(clean: PaperRaster, black: Uint8Array, red: Uint8Array, 
 async function matchedPhoto(bytes: Buffer, clean: PaperRaster) {
   const raster = await rasterPhoto(bytes);
   if (raster.width !== clean.width || raster.height !== clean.height) throw invalidPdfReturn();
-  return raster;
+  return markRaster(raster);
 }
 
 export type ExtractedPdfPage = {
@@ -80,7 +85,7 @@ export async function extractReturnedPdf(input: {
     const { raster, warped } = await alignPdfReturn({ clean, returned, sheet, marks, decode: protocol.decode, corners });
     await consume({
       anchor, width: raster.width, height: raster.height, original: await pdfRasterPng(raster), warped: warped || !isPdf,
-      slots: slices(protocol, sheet, clean, raster, warped || !isPdf),
+      slots: slices(protocol, sheet, clean, markRaster(raster), warped || !isPdf),
     });
   }
   if (!seen.size) throw invalidPdfReturn();
@@ -94,7 +99,8 @@ export async function readPdfReturnSlot(input: SlotRequest & {
   if (!slot) return undefined;
   const clean = await readCleanPage(input.template, index, input.signal), bbox = input.protocol.pixels(slot, sheet, clean);
   if (input.layer === 'clean') return pdfRasterPng(cropRaster(clean, bbox));
-  const sub = (src: PaperRaster, photo: boolean) => input.protocol.subtract({ clean, returned: src, bbox, slotKind: slot.slotKind, photo });
+  const sub = (src: MarkedRaster, photo: boolean) =>
+    input.protocol.subtract({ clean, returned: src, bbox, slotKind: slot.slotKind, photo });
   const corrPhoto = input.correctionWarped ?? input.warped;
   if (input.layer === 'red' && input.correction) {
     const redCrop = sub(await matchedPhoto(input.correction, clean), corrPhoto);
