@@ -16,9 +16,78 @@ import {
   displayPaperItems, mutateFactAccess, seedStudioFact, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
-import { conceptId, fixture, id, linkedQuestion, paperId, linkSource, scopedPython } from './workbook-evidence.ts';
+import {
+  conceptId, fixture, id, linkedQuestion, paperId, linkSource, saveSource, scopedPython,
+} from './workbook-evidence.ts';
 
 const purpose = 'teaching';
+
+studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读取模式', async db => {
+  const { host, send, workbook, question, savePaper, submit, createConcept } = await fixture(db);
+  const modern = id('modern'), legacy = id('legacy'), paper = id('legacy-paper'), attempt = id('answer');
+  await createConcept('modern', modern, '方程变形', conceptId);
+  await send('activity.saveWorkspaceEntry', 'legacy', {
+    id: legacy, entry: { kind: 'concept', title: '旧知识点', body: '代数', tags: [], links: [] },
+    basis: [{ id: conceptId, rev: 1, epoch: '0' }],
+  }, purpose);
+  await savePaper('legacy-paper', paper, [{ ...question, conceptIds: [legacy] }]);
+  await displayPaperItems(workbook, paper, 1, [question.id]);
+  await submit('answer', paper);
+  await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  const inspect = (deny = false) => host.snapshot(async tx => {
+    const modes = [];
+    for (const focusId of [modern, attempt]) {
+      const result = await collectCalibration(tx, {
+        focusId, guard: { localHour: 12 }, maySend: fact => !deny || fact.ref.id !== conceptId,
+      });
+      modes.push(result?.basis.filter(w => w.fact.ref.id === conceptId).map(w => w.mode));
+    }
+    return modes;
+  });
+  const allowed = [['pinned'], ['following']], blocked = [undefined, undefined];
+  expect(await inspect()).toEqual(allowed);
+  expect(await inspect(true)).toEqual(blocked);
+  const commands = studioTestCommands(db, await loadStudioTestModules('companion'), 'holds', 'storage');
+  for (const held of [true, false]) {
+    await commands.send('companion.setMemoryHold', 'hold-' + held, { target: conceptId, held });
+    expect(await inspect()).toEqual(held ? blocked : allowed);
+  }
+  await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
+  expect(await inspect()).toEqual(blocked);
+});
+
+studioPgTest('MAN-631 仅有受助作答时，校准保留确定概念的题目边及其依据', async db => {
+  const context = await fixture(db);
+  const { host, send, workbook, savePaper, submit, now } = context;
+  const { conceptIds: _, ...question } = await linkedQuestion(context);
+  await linkSource(send, await saveSource(send, '另一题', 'other'), 'unused');
+  const paper = id('linked'), focusId = id('helped'), issuance = { id: paper, rev: 1 };
+  await savePaper('linked', paper, [question]);
+  await displayPaperItems(workbook, paper, 1, [question.id]);
+  await send('activity.recordHelpExposure', 'hint', {
+    id: id('hint'), data: {
+      kind: 'displayed', mount: { activityId: paper, issuance, item: { itemId: question.id } },
+      alsoAppliesTo: [], content: issuance, step: { kind: 'hint_l1', order: 1 },
+    },
+  });
+  // 普通提示默认仅存储。为教学读取同时授权当前记录和固定的首版回执。
+  await mutateFactAccess(db, id('hint'), { purpose: ['storage', purpose] });
+  await db.tx({ learner: studioLearner }, tx => tx.query(
+    'UPDATE fact_revs SET purpose=$3 WHERE learner_id=$1 AND fact_id=$2 AND rev=1',
+    [studioLearner, id('hint'), ['storage', purpose]],
+  ));
+  await submit('helped', paper);
+  await workbook.setTeaching(paper, focusId, { paperRev: 1, attemptRev: 1, enabled: true });
+  const graph = await host.snapshot(tx => readMasterySnapshot(tx, purpose, async () => {}, now));
+  expect(graph.attempts).toMatchObject([{ conceptId, exposure: 'exposed' }]);
+  const result = await host.snapshot(tx => collectCalibration(tx, { focusId, guard: { localHour: 12 } }));
+  expect(result?.targetConceptState).toBe('untested');
+  const basis = result?.basis.map(({ fact, mode }) => [fact.ref.id, mode]);
+  expect(basis).toEqual(expect.arrayContaining([
+    [id('target'), 'following'], [conceptId, 'pinned'], [conceptId, 'following'], [id('note'), 'pinned'],
+  ]));
+  expect(result?.basis.map(w => w.fact.ref.id)).not.toContain(id('unused'));
+});
 
 studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍以同一原卷独立作答为证', async db => {
   const { host, workbook, firstAnswer, now, paper, question } = await fixture(db);

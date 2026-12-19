@@ -20,7 +20,9 @@ import { projectMetacognitivePatterns, type MetacognitiveObservation } from '@ma
 import { purpose } from '../core/identity.ts';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { openKnowledgeEdge, openWorkbookQuestionSources } from '../knowledge/source-read.ts';
+import {
+  openKnowledgeEdge, openWorkbookQuestionSources, resolveSource, type SourceTrack,
+} from '../knowledge/source-read.ts';
 import { openControlledSubmission } from '../knowledge/posttest-reads.ts';
 import { isResearchUnavailable } from '../research/research-shared.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -106,8 +108,12 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   const observations: MetacognitiveObservation[] = [];
   const asOfAt = new Date(input.submittedAtMs ?? Date.now()).toISOString();
   if (topics.size || question) {
+    const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true } as const;
     const links: QuestionConceptLink[] = [];
-    const proofs = new Map<string, CalibrationBasis[]>();
+    const proofs = new Map<string, Parameters<SourceTrack>[]>();
+    const recordOpened = (opened: Parameters<SourceTrack>[]) => {
+      for (const [fact, mode = 'following'] of opened) recordWitness(fact, mode);
+    };
     const candidates = (end: string, ids: string[]) => listLiveFactRows(tx, {
       types: [knowledgeEdgeType], purpose, order: 'id', jsonClauses: [
         { field: 'kind', op: 'eq', value: 'targets_concept' },
@@ -116,9 +122,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     }, true);
     const addLink = async (id: FactSnapshot['ref']['id']) => {
       if (proofs.has(id)) return;
-      const edge = await openKnowledgeEdge(tx, id, {
-        recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true,
-      });
+      const edge = await openKnowledgeEdge(tx, id, sourceAccess);
       if (edge?.value.kind !== 'targets_concept' || edge.from.kind !== 'question' || edge.to.kind !== 'concept') return;
       const [source, current] = await Promise.all([open(edge.from.id), open(edge.to.id)]);
       const value = optionalRecord(current?.value);
@@ -127,13 +131,19 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
       topics.add(edge.to.id);
       links.push({ conceptId: edge.to.id, questionId: edge.from.id, questionRev: edge.from.rev,
         edgeRef: { id, rev: edge.value.rev, type: knowledgeEdgeType } });
-      proofs.set(id, edge.opened.map(([fact, mode = 'following']) => ({ fact, mode })));
+      proofs.set(id, edge.opened);
+      // 当前题的边决定校准范围，即使没有独立作答也要能复核。其他题仅在采用其证据时登记。
+      if (edge.from.id === question) recordOpened(edge.opened);
     };
     if (question) for (const { id } of await candidates('from', [question])) await addLink(id);
     for (const topic of topics) {
-      const fact = await open(topic);
-      const value = optionalRecord(fact?.value);
-      if (!fact || value?.kind !== 'concept' || value.merged_into || value.mergedInto) return;
+      const opened: Parameters<SourceTrack>[] = [];
+      const resolved = await resolveSource(tx, topic, { ...sourceAccess, track: (...w) => opened.push(w) });
+      if (resolved?.kind !== 'concept') return;
+      const root = opened.find(([fact]) => fact.ref.id === topic && fact.ref.rev === resolved.rev)?.[0];
+      const value = optionalRecord(root?.value);
+      if (value?.kind !== 'concept' || value.merged_into || value.mergedInto) return;
+      recordOpened(opened);
     }
     if (!topics.size) return;
     for (const { id } of await candidates('to', [...topics])) await addLink(id);
@@ -166,7 +176,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
         if (!fact || fact.type !== ref.type) return false;
         const isAttempt = fact.type === workbookAttemptType || fact.type === posttestSubmissionType;
         if (isAttempt && !await verifyAttempt(fact)) return false;
-        for (const proof of proofs.get(ref.id) ?? []) recordWitness(proof.fact, proof.mode);
+        recordOpened(proofs.get(ref.id) ?? []);
         recordWitness(fact, 'pinned');
       }
       return true;
