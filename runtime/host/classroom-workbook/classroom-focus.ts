@@ -27,6 +27,7 @@ export async function handoutCare(tx: ReadTransaction, sessionId: FactId, topic:
 // the turn is queued. The answer needs its own current teaching authority.
 export async function readClassroomFocus(
   tx: ReadTransaction, sessionId: FactId, blockId: string, handoutRev: Revision, trial?: MkxTrial,
+  use: 'chat' | 'distill' = 'chat',
 ) {
   const reader = teachingRead(tx);
   const roomId = factId(stableId('classroom', sessionId));
@@ -35,7 +36,7 @@ export async function readClassroomFocus(
   const room = await readAvailable(() => reader.fact(roomId, { mode: 'pinned', rev: handoutRev }));
   if (room?.type !== classroom.type) return;
   const state = classroom.schema.parse(room.value);
-  if (state.sessionId !== sessionId || state.status !== 'active') return;
+  if (state.sessionId !== sessionId || (use === 'chat' && state.status !== 'active')) return;
   const block = state.handout?.blocks.find(b => b.id === blockId);
   if (!block || (block.status !== 'presented' && block.status !== 'answered')) return;
   const pinned = [room];

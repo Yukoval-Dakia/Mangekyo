@@ -21,7 +21,10 @@ export type AnkiParseResult = {
   readonly entries: readonly ParsedVocabEntry[]; readonly media: readonly VocabMediaRef[];
   readonly stats: { readonly total: number; readonly merged: number; readonly skipped: number };
   readonly warnings: readonly string[];
-  readonly mapping?: { readonly head: string; readonly gloss: string; readonly example?: string; readonly phonetic?: string };
+  readonly mapping?: {
+    readonly head: string; readonly gloss: string; readonly example?: string; readonly phonetic?: string;
+    readonly needsConfirmation?: boolean;
+  };
 };
 
 export class VocabImportError extends Error {
@@ -36,7 +39,7 @@ const [unzipTotalLimit, bombRatio, bombFloor] = [200 * 1024 * 1024, 100, 10 * 10
 const [mediaFileLimit, mediaTotalLimit, entriesCap] = [2 * 1024 * 1024, 100 * 1024 * 1024, 5000];
 const [stagingTtlMs, maxZipEntries] = [15 * 60 * 1000, 50_000];
 const [stagingTokenPattern, stagingDigestPattern] = [/^[0-9a-f]{32}$/, /^[0-9a-f]{64}$/];
-const [phoneticPattern, listCodePattern] = [/^[\[/(][^\]/)]{1,80}[\]/)]$/, /^(?:list|unit|lesson|day|group|part|vol)\s*\d+$/i];
+const phoneticPattern = /^[\[/(][^\]/)]{1,80}[\]/)]$/;
 const audioTypes: Readonly<Record<string, string>> = {
   '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.opus': 'audio/opus',
 };
@@ -351,6 +354,12 @@ function readCollection(sqlite: Buffer) {
       'notetypes', 'SELECT id, config FROM notetypes LIMIT 1000', colRow?.models,
       r => nonEmptyNames(jsonObject(r.config)), nonEmptyNames,
     );
+    const fields = tryAll<{ ntid: number; ord: number; name: string }>(
+      'fields', 'SELECT ntid, ord, name FROM fields ORDER BY ntid, ord LIMIT 20000',
+    );
+    for (const [mid, rows] of Map.groupBy(fields, row => sqlKey(row.ntid))) {
+      if (rows.every((row, i) => row.ord === i && typeof row.name === 'string')) models.set(mid, rows.map(r => r.name));
+    }
     const deckNames = loadIndex(
       'decks', 'SELECT id, name FROM decks LIMIT 1000', colRow?.decks,
       r => strName(r.name), v => strName((v as Record<string, unknown> | null)?.name),
@@ -449,13 +458,8 @@ function parseTextRows(text: string): string[][] {
   });
 }
 /* ---- 字段推断、装配、去重 ---- */
-const headerWords = new Set([
-  'word', 'term', 'head', 'definition', 'meaning', 'vocab', '词头', '单词', '词汇', '词', '释义', '意思', '例句',
-]);
-const looksLikeHeader = (cells: readonly string[]) =>
-  cells.some(cell => headerWords.has(cell.trim().toLowerCase()) || headerWords.has(cell.trim()));
 type FieldRole = 'head' | 'gloss' | 'example' | 'phonetic' | 'tags';
-type RoleMap = { head: number; gloss?: number; example?: number; phonetic?: number };
+type RoleMap = { head: number; gloss?: number; example?: number; phonetic?: number; inferred?: boolean };
 const roleSpecs: readonly (readonly [FieldRole, readonly string[], readonly string[]])[] = [
   ['head', ['word', 'term', 'front', 'head', 'vocab', 'expression', '词头', '单词', '词汇', '正面', 'danci', 'cihui'], []],
   [
@@ -467,57 +471,51 @@ const roleSpecs: readonly (readonly [FieldRole, readonly string[], readonly stri
   ['phonetic', ['phonetic', 'pronunciation', 'yinbiao', 'accent', '音标', '发音', '英音', '美音'], ['uk', 'us', 'ipa', 'kk', 'dj']],
   ['tags', ['tags', '标签'], ['tag', 'list', 'unit', 'group']],
 ];
-const headExcludePattern = /(?:root|etym|audio|sound|image|img|pic|note|family)/;
-
-function matchFieldRole(rawName: string): FieldRole | undefined {
-  const lowered = rawName.trim().toLowerCase();
-  if (!lowered) return undefined;
-  const tokens = lowered.split(/[^a-z0-9\p{Script=Han}]+/u).filter(Boolean);
-  for (const [role, subs, exacts] of roleSpecs) {
-    if (role === 'head' && headExcludePattern.test(lowered)) continue;
-    if (exacts.some(tok => tokens.includes(tok)) || subs.some(word => lowered.includes(word))) return role;
+function namedColumns(names: readonly string[]) {
+  const columns = new Map<FieldRole, number>();
+  let ambiguous = false;
+  for (const [index, raw] of names.entries()) {
+    const name = raw.trim().toLowerCase();
+    const role = roleSpecs.find(([, aliases, codes]) => aliases.includes(name) || codes.includes(name))?.[0];
+    if (role && columns.has(role)) ambiguous = true;
+    else if (role) columns.set(role, index);
   }
-  return undefined;
+  return { columns, ambiguous };
 }
-function inferRolesByName(names: readonly string[], columnCount: number): RoleMap | undefined {
-  const byRole = new Map<FieldRole, number>();
-  names.slice(0, columnCount).forEach((name, index) => {
-    const found = matchFieldRole(name);
-    if (found && found !== 'tags' && !byRole.has(found)) byRole.set(found, index);
-  });
-  const [head, gloss, example, phonetic] = [byRole.get('head'), byRole.get('gloss'), byRole.get('example'), byRole.get('phonetic')];
-  if (head === undefined || gloss === undefined) return undefined;
-  return { head, gloss, ...(example !== undefined ? { example } : {}), ...(phonetic !== undefined ? { phonetic } : {}) };
-}
-function inferRolesByContent(rows: readonly (readonly string[])[]): RoleMap {
-  const sample = rows.slice(0, 60).map(row => row.map(cell => cleanHtml(cell).text));
-  const width = Math.max(...sample.map(row => row.length), 1);
-  const column = (index: number) => sample.map(row => row[index] ?? '').filter(Boolean);
-  const isSentence = (value: string) => value.length >= 25 && (/\s/.test(value) || /[。！？]/.test(value));
-  const findCol = (pred: (vals: readonly string[]) => boolean, ...skip: (number | undefined)[]) => {
-    for (let i = 1; i < width; i += 1) {
-      if (skip.includes(i)) continue;
-      const values = column(i);
-      if (values.length && pred(values)) return i;
+
+function resolveRoles(names: readonly string[], rows: readonly (readonly string[])[]): RoleMap {
+  const { columns: named, ambiguous } = namedColumns(names);
+  const roles: Partial<RoleMap> = { ...Object.fromEntries(named), inferred: ambiguous };
+  if (roles.head !== undefined && roles.gloss !== undefined) return { ...roles, head: roles.head };
+  const sample = rows.slice(0, 60).map(row => row.map(cleanHtml));
+  const width = Math.max(...sample.map(row => row.length), 0);
+  const candidates = [];
+  for (let i = 0; i < width; i++) {
+    if ([...named.values()].includes(i)) continue;
+    const values = sample.flatMap(row => row[i]?.text ? [row[i]!] : []);
+    if (!values.length) continue;
+    if (width > 2 && roles.phonetic === undefined && values.every(v => phoneticPattern.test(v.text))) {
+      roles.phonetic = i;
+      continue;
     }
-    return undefined;
-  };
-  const majority = (test: (v: string) => boolean) => (vals: readonly string[]) =>
-    vals.filter(test).length >= Math.ceil(vals.length / 2);
-  const phonetic = findCol(majority(v => phoneticPattern.test(v)));
-  let example = findCol(majority(isSentence), phonetic);
-  let gloss = findCol(() => true, example, phonetic);
-  if (gloss === undefined && example !== undefined) [gloss, example] = [example, undefined];
-  return {
-    head: 0,
-    ...(gloss !== undefined ? { gloss } : {}),
-    ...(example !== undefined ? { example } : {}),
-    ...(phonetic !== undefined ? { phonetic } : {}),
-  };
+    const lengths = values.map(v => v.text.length).sort((a, b) => a - b);
+    const media = values.filter(v => v.mediaRefs.length || v.cloze).length;
+    candidates.push({ i, coverage: values.length - media, median: lengths[Math.floor(lengths.length / 2)]! });
+  }
+  // Prefer populated text to optional media. For a two-column pair keep the deck's declared order.
+  if (candidates.length > 2) candidates.sort((a, b) => b.coverage - a.coverage || a.median - b.median);
+  const head = roles.head ?? candidates.shift()?.i ?? -1;
+  const gloss = roles.gloss ?? candidates.shift()?.i;
+  if (roles.example === undefined && candidates[0]?.coverage && candidates[0].median >= 25) {
+    roles.example = candidates[0].i;
+  }
+  return { ...roles, head, ...(gloss !== undefined ? { gloss } : {}), inferred: true };
 }
+
 function buildMapping(roles: RoleMap, names: readonly string[]): NonNullable<AnkiParseResult['mapping']> {
   const label = (index: number | undefined) => (index !== undefined ? names[index] || `第 ${index + 1} 列` : undefined);
   return {
+    ...(roles.inferred ? { needsConfirmation: true } : {}),
     head: label(roles.head) ?? '词头', gloss: label(roles.gloss) ?? '释义',
     ...(roles.example !== undefined ? { example: label(roles.example)! } : {}),
     ...(roles.phonetic !== undefined ? { phonetic: label(roles.phonetic)! } : {}),
@@ -544,22 +542,6 @@ function cleanGlossAndPhonetic(rawGloss: string, headKey: string, lang: 'en' | '
   }
   return { gloss: lines.slice(start).join('\n').trim(), phonetic };
 }
-function fallbackGloss(
-  cleaned: readonly ReturnType<typeof cleanHtml>[], roles: RoleMap, lang: 'en' | 'zh', headKey: string, example: string,
-): string {
-  if (example) {
-    const lines = example.split('\n').map(l => l.trim()).filter(Boolean);
-    const chosen = (lang === 'en' ? lines.find(hasHan) : undefined) ?? lines.find(l => studyKey(lang, l) !== headKey);
-    if (chosen) return chosen;
-  }
-  for (let i = 0; i < cleaned.length; i += 1) {
-    if (i === roles.head || i === roles.gloss || i === roles.example || i === roles.phonetic) continue;
-    const text = cleaned[i]!.text.trim();
-    if (text && !phoneticPattern.test(text) && !listCodePattern.test(text) && studyKey(lang, text) !== headKey) return text;
-  }
-  return '';
-}
-
 function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly string[]): ParsedVocabEntry | 'empty_head' | 'empty_gloss' {
   const cleaned = cells.map(cleanHtml);
   const head = (cleaned[roles.head]?.text ?? '').replace(/\s+/g, ' ').slice(0, 200).trim();
@@ -569,7 +551,7 @@ function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly 
   const field = (idx: number | undefined) => (idx !== undefined ? (cleaned[idx]?.text ?? '').trim() : '');
   const example = trimLinesToCap(field(roles.example), 600);
   const parsed = cleanGlossAndPhonetic(field(roles.gloss), headKey, lang, field(roles.phonetic));
-  const gloss = trimLinesToCap(parsed.gloss || fallbackGloss(cleaned, roles, lang, headKey, example), 2000);
+  const gloss = trimLinesToCap(parsed.gloss, 2000);
   if (!gloss) return 'empty_gloss';
   const phonetic = parsed.phonetic.replace(/\s+/g, ' ').slice(0, 120).trim();
   const cloze = cleaned.map(item => item.cloze).find(Boolean);
@@ -630,6 +612,7 @@ function finishResult(
   deckName: string, entries: readonly ParsedVocabEntry[], total: number, extraSkipped: number,
   media: readonly VocabMediaRef[], warnings: string[], mapping?: AnkiParseResult['mapping'],
 ): AnkiParseResult {
+  if (mapping?.needsConfirmation) warnings.unshift('部分字段的对应关系不明确，请在导入前核对词头与释义。');
   const { merged, mergedCount } = mergeEntries(entries);
   const capped = merged.slice(0, entriesCap);
   const skipped = extraSkipped + Math.max(0, merged.length - capped.length);
@@ -717,17 +700,9 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
     if (bucket.length < 60) bucket.push(note.fields as string[]);
   }
   const rolesCache = new Map<string, RoleMap>();
-  const rolesOf = (mid: string, width: number) => {
-    const key = `${mid}:${width}`;
-    let roles = rolesCache.get(key);
-    if (!roles) {
-      roles = inferRolesByName(data.models.get(mid) ?? [], width) ?? inferRolesByContent(rowsByMid.get(mid) ?? []);
-      rolesCache.set(key, roles);
-    }
-    return roles;
-  };
+  for (const [mid, rows] of rowsByMid) rolesCache.set(mid, resolveRoles(data.models.get(mid) ?? [], rows));
   const { entries, emptyHead } = assembleBatch(
-    data.notes, note => ({ fields: note.fields, roles: rolesOf(note.mid, note.fields.length), tags: note.tags }),
+    data.notes, note => ({ fields: note.fields, roles: rolesCache.get(note.mid)!, tags: note.tags }),
     '牌组里没有可用的词条。', warnings,
   );
   const referenced = new Set(entries.flatMap(entry => entry.mediaKeys));
@@ -740,19 +715,20 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   const firstDeck = data.notes.find(note => note.deck)?.deck ?? data.fallbackDeck;
   const deckName = firstDeck ? firstDeck.split('::').pop()! : filename.replace(/\.[^.]+$/, '');
   const firstNote = data.notes.find(note => note.fields.length);
-  const firstRoles = firstNote ? rolesOf(firstNote.mid, firstNote.fields.length) : undefined;
-  const mapping = firstRoles ? buildMapping(firstRoles, data.models.get(firstNote!.mid) ?? []) : undefined;
-  return finishResult(deckName, cleanedEntries, data.notes.length, emptyHead, media, warnings, mapping);
+  const firstRoles = firstNote ? rolesCache.get(firstNote.mid) : undefined;
+  const mapping = firstRoles && buildMapping(firstRoles, data.models.get(firstNote!.mid) ?? []);
+  const inferred = [...rolesCache.values()].some(roles => roles.inferred);
+  return finishResult(deckName, cleanedEntries, data.notes.length, emptyHead, media, warnings,
+    mapping && inferred ? { ...mapping, needsConfirmation: true } : mapping);
 }
 function parseTextImport(filename: string, bytes: Buffer): AnkiParseResult {
   const warnings: string[] = [];
   let rows = parseTextRows(decodeTextFile(bytes, warnings));
   if (!rows.length) fail(422, '文件里没有可导入的词条。');
   let headerNames: readonly string[] = [];
-  if (rows.length > 1 && looksLikeHeader(rows[0]!)) [headerNames, rows] = [rows[0]!, rows.slice(1)];
-  if (!rows.length) fail(422, '文件里没有可导入的词条。');
-  const width = Math.max(...rows.map(row => row.length));
-  const roles = (headerNames.length ? inferRolesByName(headerNames, width) : undefined) ?? inferRolesByContent(rows);
+  const { columns: named } = namedColumns(rows[0]!);
+  if (rows.length > 1 && named.has('head') && named.has('gloss')) [headerNames, rows] = [rows[0]!, rows.slice(1)];
+  const roles = resolveRoles(headerNames, rows);
   const batch = assembleBatch(rows, row => ({ fields: row, roles, tags: [] }), '文件里没有可用的词条。', warnings);
   const mapping = buildMapping(roles, headerNames);
   return finishResult(filename.replace(/\.[^.]+$/, ''), batch.entries, rows.length, batch.emptyHead, [], warnings, mapping);
