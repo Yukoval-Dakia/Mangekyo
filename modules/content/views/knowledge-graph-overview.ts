@@ -76,6 +76,7 @@ export type EvolutionLink = {
   fact: FactSnapshot; resource: GraphResource; blockId?: string; explains: boolean;
 };
 export type AuthorizedKnowledgeGraph = {
+  readonly redirects: ReadonlyMap<FactId, FactId>;
   readonly visibleEdgeIds: ReadonlySet<FactId>;
   readonly targetEdgeIds: ReadonlySet<FactId>;
   readonly contrastTargets: ReadonlyMap<string, FactId>;
@@ -132,15 +133,19 @@ async function* graphCandidates(
 const firstNonEmpty = (raw: unknown, ...keys: string[]) =>
   isPlainObject(raw) ? keys.map(k => raw[k]).find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() : undefined;
 
-export function extractDiscipline(raw: unknown): string | undefined {
-  const direct = firstNonEmpty(raw, 'discipline', 'subject');
-  if (direct || !isPlainObject(raw) || !Array.isArray(raw.tags)) return direct;
+export function extractDisciplines(raw: unknown): string[] {
+  const values = [firstNonEmpty(raw, 'discipline'), firstNonEmpty(raw, 'subject')].filter(
+    (value): value is string => !!value,
+  );
+  if (!isPlainObject(raw) || !Array.isArray(raw.tags)) return values;
   for (const tag of raw.tags) {
     const m = typeof tag === 'string' ? /^(?:discipline|subject|学科)\s*[:：]\s*(.+)$/i.exec(tag.trim()) : null;
-    if (m?.[1]?.trim()) return m[1].trim();
+    if (m?.[1]?.trim()) values.push(m[1].trim());
   }
-  return undefined;
+  return values;
 }
+
+export const extractDiscipline = (raw: unknown) => extractDisciplines(raw)[0];
 
 const factTitle = (fact: FactSnapshot): string => firstNonEmpty(fact.value, 'title', 'canonicalName') ?? fact.ref.id;
 
@@ -241,13 +246,15 @@ export async function knowledgeGraphReader(
 export async function readAuthorizedKnowledgeGraph(
   tx: ContentReadScope, scope: KnowledgeGraphOverviewAccess,
 ): Promise<AuthorizedKnowledgeGraph> {
+  const aliasToCanonical = new Map<FactId, FactId>();
   const visibleEdgeIds = new Set<FactId>();
   const targetEdgeIds = new Set<FactId>();
   const contrastTargets = new Map<string, FactId>();
   const contrastFacts = new Map<string, FactSnapshot>();
   if (!scope.purpose.trim() || !scope.recipient.trim()) {
     return {
-      visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [],
+      visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, redirects: aliasToCanonical,
+      nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [],
     };
   }
   const access: KnowledgeGraphOverviewAccess = { ...scope, read: await knowledgeGraphReader(scope) };
@@ -272,7 +279,7 @@ export async function readAuthorizedKnowledgeGraph(
   const chapters = new Map<FactId, Map<FactId, string>>();
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const entityBasis = new Map<FactId, readonly AssetBasis[]>();
-  const aliasToCanonical = new Map<FactId, FactId>();
+  const redirectedNames = new Map<FactId, Set<string>>();
   const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
     ...node, resources: { questions: new Map(), textbooks: new Map(), notes: new Map(), externalBlocks: new Map() },
   }));
@@ -282,6 +289,13 @@ export async function readAuthorizedKnowledgeGraph(
       const asset = parseAsset(snapshot.value);
       if (asset.basis?.length && !access.motifEvidence) entityBasis.set(snapshot.ref.id, asset.basis);
       for (const ref of redirects) aliasToCanonical.set(ref.id, snapshot.ref.id);
+      if (redirects.length) {
+        const old = parseAsset((await access.read.fact(id, { mode: 'following' })).value);
+        if (old.kind === 'concept') {
+          const names = getOrInit(redirectedNames, snapshot.ref.id, () => new Set<string>());
+          for (const name of [old.title, ...old.aliases]) if (name !== entity.canonicalName) names.add(name);
+        }
+      }
       registerNode({
         id: snapshot.ref.id, rev: snapshot.ref.rev, factType: assetType, entityKind: entity.kind,
         title: entity.canonicalName, aliases: [...entity.aliases], summary: assetSummary(asset),
@@ -518,7 +532,8 @@ export async function readAuthorizedKnowledgeGraph(
     const counts = { questions: questions.size, textbooks: textbooks.size, notes: notes.size, externalBlocks: externalBlocks.size };
     const linked = chapters.get(node.id);
     return {
-      ...node, counts, questions: [...questions.values()], textbooks: [...textbooks.values()],
+      ...node, aliases: [...new Set([...node.aliases, ...redirectedNames.get(node.id) ?? []])],
+      counts, questions: [...questions.values()], textbooks: [...textbooks.values()],
       sources: [...notes.values(), ...externalBlocks.values()],
       ...(linked ? { chapters: [...linked].map(([id, title]) => ({ id, title })) } : {}),
     };
@@ -527,7 +542,7 @@ export async function readAuthorizedKnowledgeGraph(
   const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));
   return {
     visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes, edges, pendingProposals, questionConceptLinks,
-    ...compact({ evolutionLinks }),
+    redirects: aliasToCanonical, ...compact({ evolutionLinks }),
   };
 }
 

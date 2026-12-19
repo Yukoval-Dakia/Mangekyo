@@ -1172,8 +1172,9 @@ export function verifyPaperSources(
     } else await readFrozenWorkbookBank(read, { ...paper, questions }, sourceAccess.track);
     for (const question of questions) {
       const { kind, sourceQuestionRef, prompt } = question;
-      if (kind === 'bank' || !sourceQuestionRef) continue;
+      if (kind === 'bank') continue;
       if (question.intakeBasis && !await currentIntakeBasis(read, question.intakeBasis)) return;
+      if (!sourceQuestionRef) continue;
       const readable = await licensedQuestionCopy(tx, sourceQuestionRef, sourceAccess.purpose);
       const { type } = await read.fact(factId(readable.id), { mode: 'pinned', rev: readable.rev as Revision });
       if (

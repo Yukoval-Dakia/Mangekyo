@@ -30,7 +30,7 @@ async function openIntakeConcept(ctx: AssetReadContext, use: KnowledgeSourceUse,
   const [source] = concept.basis ?? [];
   if (concept.kind !== 'concept' || concept.merged_into !== null || concept.blocks.length || concept.aliases.length ||
       concept.basis?.length !== 1 || source?.id !== material.ref.id || source.type !== materialType ||
-      use.id !== await intakeConceptId(concept.title)) return;
+      use.id !== await intakeConceptId(concept.title, concept.intakeConfirmationId)) return;
   const origin = await openIntakeMaterial(ctx.read, source);
   const rebound = { ...concept, basis: [{ ...source, rev: origin.ref.rev, epoch: origin.accessEpoch }] };
   const current = await ctx.read.fact(use.id, { mode: 'following' });

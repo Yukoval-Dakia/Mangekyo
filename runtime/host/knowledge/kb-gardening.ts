@@ -1,6 +1,7 @@
 import { isRevisionCommand, propose_revision } from '../core/propose-revision.ts';
 import {
-  decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
+  decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS,
+  pendingGardeningProposal, requireMergeConfirmation,
 } from '../core/decisions.ts';
 import {
   derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed, isFactUnavailable,
@@ -22,6 +23,7 @@ import {
   type GardeningDecisionRow, type GardeningGreenRow, type HostContentRow, type HostSourceUse,
 } from '@mangekyo/module-companion/views/kb-gardening-view';
 import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
+import { KnowledgeMergeConflict } from '@mangekyo/module-content/views/graph-evolution';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { arr, rec } from '@mangekyo/module-learner/views/mastery';
@@ -29,6 +31,9 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
+import { compact } from '@mangekyo/module-content/views/parse';
+import { conceptScopes } from '../core/intake-concepts.ts';
+import { listMemoryHolds } from '../core/memory-holds.ts';
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 import { listGardeningContent, listGardeningDependencies } from '@mangekyo/module-companion/views/gardening-inputs';
@@ -76,6 +81,8 @@ const isOriginalPage = (row: Pick<HostContentRow, 'anyLearnerRev' | 'data'>) =>
   row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
 function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
+  if (error instanceof KnowledgeMergeConflict)
+    return { status: 409, message: error.message, code: 'proposal_conflict' };
   if (isExternalSourceUnconfirmed(error))
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
   if (error instanceof ExternalSourceUncheckedError)
@@ -135,6 +142,8 @@ function extractPaperSourceQuestionIds(data: Record<string, unknown>): FactId[] 
     .filter((id): id is FactId => typeof id === 'string' && id.length === 26);
 }
 async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyContentUse, nowMs = Date.now()) {
+  const held = await listMemoryHolds(tx);
+  const verify = async (use: HostSourceUse) => !held.has(use.id) && verifyContent(use);
   const [{ rows }, { rows: auxRows }, clockTick] = await Promise.all([
     listGardeningContent(tx), listGardeningDependencies(tx), readLearnerClock(tx),
   ]);
@@ -142,8 +151,9 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
   const updated = (row: ScanRow) => asIso(row.data.updatedAt) ??
     new Date(nowMs - Math.min(Math.max(0, clock - Number(row.changedTick ?? clock)), 24 * 3650) * 3_600_000).toISOString();
   const { entries, revokedIds, knownLiveIds, edgeRows, snapshotRows, conceptIds } =
-    await indexAuthorizedContent(rows.map(raw => ({ ...raw, data: rec(raw.data) })), verifyContent);
-  const dependencies = await readDependencies(auxRows, entries, revokedIds, knownLiveIds, verifyContent);
+    await indexAuthorizedContent(rows.map(raw => ({ ...raw, data: rec(raw.data) })), verify, held);
+  const scopes = await conceptScopes(tx, snapshotRows.filter(row => !row.revoked), 'storage', held);
+  const dependencies = await readDependencies(auxRows, entries, revokedIds, knownLiveIds, verify);
   const { stoppedQuestionIds, attemptCounts, externalRefCounts, ...evidence } = dependencies;
   const { edges, referenceCounts, assetRefs } = indexEdges(edgeRows, conceptIds);
   const entities: SnapItems<'entities'> = [];
@@ -154,8 +164,11 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
     const { id, data, revoked, purpose, sticky } = row;
     const { kind, merged_into, aliases } = data;
     if (kind !== 'concept' && kind !== 'method' && kind !== 'archetype') return;
+    const discipline = scopes.get(id);
+    if (discipline === null) return;
     entities.push({
       id, kind, canonicalName, ...(revoked ? { revoked: true } : {}), referenceCount: referenceCounts.get(id) ?? 0,
+      ...compact({ discipline }),
       learnerAuthored: row.anyLearnerRev === true, hasDefinition: arr(data.blocks).length > 0,
       ...(Array.isArray(aliases) && !revoked ? { aliases: asStrings(aliases) } : {}),
       ...(typeof merged_into === 'string' && merged_into ? { merged_into: merged_into as FactId } : {}), purpose, sticky, updatedAt,
@@ -265,12 +278,14 @@ function indexEdges(rows: readonly HostContentRow[], conceptIds: ReadonlySet<Fac
   return { edges, referenceCounts, assetRefs };
 }
 
-async function indexAuthorizedContent(rows: readonly ScanRow[], verifyContent: VerifyContentUse) {
+async function indexAuthorizedContent(
+  rows: readonly ScanRow[], verifyContent: VerifyContentUse, held: ReadonlySet<string>,
+) {
   const rawById = new Map(rows.map(row => [row.id, row]));
   const [revokedMemo, visiting] = [new Map<FactId, boolean>(), new Set<FactId>()];
   const isRowRevoked = async (raw: ScanRow): Promise<boolean> => {
     if (revokedMemo.has(raw.id)) return revokedMemo.get(raw.id)!;
-    if (raw.retracted || !purposeAllowed(raw.purpose, 'storage')) return true;
+    if (held.has(raw.id) || raw.retracted || !purposeAllowed(raw.purpose, 'storage')) return true;
     if (visiting.has(raw.id)) return false;
     visiting.add(raw.id);
     let revoked = false;
@@ -433,6 +448,7 @@ async function planAcceptCommands(
     assertNotRed(plan, [mergeId as string], proposal.proposalKind);
     const merge = needLive(mergeId, '合并目标已变化，请刷新后重试。');
     const keep = needLive(keepId, '合并目标已变化，请刷新后重试。');
+    requireMergeConfirmation(request, merge, keep);
     guardSticky(merge, '合出侧已设置 sticky 保护，严禁合并。');
     if (typeof merge.data.merged_into === 'string') mismatch('合出侧已是重定向实体。');
     const mergeIn = { action: 'merge', ...revOf(merge), into: keepId, targetRev: keep.rev };
