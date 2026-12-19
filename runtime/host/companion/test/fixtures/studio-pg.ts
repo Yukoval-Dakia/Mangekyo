@@ -20,8 +20,7 @@ export function startTeachingClock() {
   vi.setSystemTime(new Date(2026, 5, 15, 12));
 }
 
-export function localTeachingModel(model: string, accountRevision: string) {
-  const baseUrl = 'http://127.0.0.1:9/v1';
+export function localTeachingModel(model: string, accountRevision: string, baseUrl = 'http://127.0.0.1:9/v1') {
   const protocol = 'openai';
   const provider = { baseUrl, protocol, model, reasoningEffort: 'high' };
   const route = { ...provider, providerId: 'default', accountRevision };
