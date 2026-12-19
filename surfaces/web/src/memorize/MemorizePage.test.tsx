@@ -7,7 +7,10 @@ import { ApiError } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { reportEncounter } from '../offline/encounter-receipts';
-import { clozeChunks, clozeHint, clozeMatches, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
+import {
+  clozeChunks, clozeHint, clozeMatches, memorizeSessionSnapshotKey, normalizeAnswer, reconcilePendingTask,
+  resolveTask, resumeSession,
+} from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
 
@@ -78,7 +81,7 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   onTestFinished(() => { vi.useRealTimers().restoreAllMocks().unstubAllGlobals(); });
   const cards = ['alpha', 'beta'].map((head): api.SessionCard => ({
     head, key: head, gloss: head, example: `pick ${head}`, lang: 'en', origin: 'personal', mode: 'cloze',
-    cloze: { target: head, hint: `clue-${head.length}` },
+    cloze: { target: head, hint: `clue-${head.length}` }, distractors: ['go', 'eat', 'see'],
   }));
   vi.spyOn(api, 'fetchMemorizeSession').mockResolvedValue({
     cards, day: '2026-01-01', source: { kind: 'today', label: 'test' },
@@ -97,7 +100,7 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   await ready();
   expect(view.container.innerHTML).not.toContain('clue-5');
   await tick(180);
-  await pick('pick');
+  await pick('go');
   const judged = await withClientLock(key, () => readGuardedValue(key));
   await view.rerender(<MemorizePage key="resume" search="" />);
   await ready();
@@ -150,4 +153,103 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   localStorage.setItem(latestKey, '1');
   await act(async () => { window.dispatchEvent(new Event(latestKey)); });
   expect(statuses()).toEqual(['confirmed', 'failed']);
+});
+
+it('MAN-563 填空词块只取同语种获准候选，目标按实际挖空值唯一出现且顺序稳定', () => {
+  const card: api.SessionCard = {
+    head: 'take', key: 'en:take', gloss: '', lang: 'en', origin: 'imported', mode: 'cloze',
+    example: 'It took up glucose.', cloze: { target: 'took' },
+    distractors: ['went', 'WENT!', 'glucose', 'up', 'take', 'took', '跑', 'seen', '$x$', 'done', 'went'],
+  };
+  const task = resolveTask(card);
+  expect(task.mode).toBe('cloze');
+  const chunks = clozeChunks(card, task.cloze!);
+  expect(chunks).toContain('took');
+  expect(chunks.filter(item => clozeMatches('took', item))).toHaveLength(1);
+  expect(chunks).toEqual(expect.arrayContaining(['went', 'seen', 'done']));
+  expect(chunks).toHaveLength(4);
+  expect(new Set(chunks.map(normalizeAnswer)).size).toBe(chunks.length);
+  expect(clozeChunks(card, task.cloze!)).toEqual(chunks);
+  const zh: api.SessionCard = {
+    ...card, head: '能量', key: 'zh:能量', lang: 'zh', example: '细胞吸收能量。',
+    cloze: { target: '能量' },
+    distractors: ['能量', '吸收', '释放', '运输', 'energy', '释放'],
+  };
+  const zhChunks = clozeChunks(zh, resolveTask(zh).cloze!);
+  expect(zhChunks).toContain('能量');
+  expect(zhChunks).toEqual(expect.arrayContaining(['释放', '运输']));
+  expect(zhChunks).not.toContain('吸收');
+  expect(zhChunks).not.toContain('energy');
+  expect(new Set(zhChunks.map(normalizeAnswer)).size).toBe(zhChunks.length);
+});
+
+it('MAN-563 刷新、撤权或旧快照只使用新题面候选，同题保留首答与帮助记录', () => {
+  const base: api.SessionCard = {
+    head: 'take', key: 'en:take', gloss: '', lang: 'en', origin: 'imported', mode: 'cloze',
+    example: 'It took up glucose.', cloze: { target: 'took' },
+  };
+  const stale = { ...base, distractors: ['revoked', 'glucose', 'the'] };
+  const saved = {
+    cards: [stale], progress: new Map([[stale.key, { outcome: 'correct' as const, hintUsed: true, requeued: false }]]),
+    index: 0, done: false, day: '2026-01-01', recentAttempts: [],
+  };
+  const freshCard = { ...base, distractors: ['went', 'seen', 'done'] };
+  const fresh = {
+    cards: [freshCard], progress: new Map(), index: 0, done: false, day: '2026-01-01', recentAttempts: [],
+  };
+  const same = resumeSession(fresh, { ...saved, cards: [freshCard] });
+  expect(same.cards[0]?.distractors).toEqual(['went', 'seen', 'done']);
+  expect(same.progress.get(base.key)).toMatchObject({ hintUsed: true, outcome: 'correct' });
+  const revoked = { ...base, distractors: [] as string[] };
+  const denied = resumeSession({ ...fresh, cards: [revoked] }, saved);
+  expect(denied.cards[0]?.distractors).toEqual([]);
+  expect(denied.cards[0]?.distractors).not.toContain('revoked');
+  expect(denied.progress.size).toBe(0);
+});
+
+it('MAN-563 候选足够显示稳定词块并切换键盘，不足退回键盘', async ({ onTestFinished }) => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  const base: api.SessionCard = {
+    head: 'take', key: 'en:take', gloss: '', lang: 'en', origin: 'imported', mode: 'cloze',
+    example: 'It took up glucose.', cloze: { target: 'took' },
+  };
+  const fetchSession = vi.spyOn(api, 'fetchMemorizeSession');
+  const session = (card: api.SessionCard) => ({
+    cards: [card], day: '2026-02-02', source: { kind: 'deck', label: 't' },
+  });
+  fetchSession.mockResolvedValue(session({ ...base, distractors: ['went', 'glucose', 'seen', 'done', 'the'] }));
+  const view = await mountComponent(<MemorizePage search="?deck=man563" />);
+  onTestFinished(() => view.unmount());
+  const waitFor = async (check: () => void) => {
+    for (let i = 0; i < 50; i += 1) {
+      try { check(); return; } catch {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      }
+    }
+    check();
+  };
+  const chunkTexts = () => Array.from(view.container.querySelectorAll('.recite-chunk'), el => el.textContent);
+  await waitFor(() => expect(chunkTexts()).toHaveLength(4));
+  const firstOrder = chunkTexts();
+  expect(firstOrder).toEqual(expect.arrayContaining(['took', 'went', 'seen', 'done']));
+  expect(firstOrder).not.toContain('glucose');
+  expect(firstOrder).not.toContain('the');
+  await clickElement(view.container.querySelector('.recite-main .text-button')!);
+  expect(view.container.querySelector('input[aria-label]')).toBeTruthy();
+  expect(view.container.querySelectorAll('.recite-chunk')).toHaveLength(0);
+  await view.unmount();
+  const again = await mountComponent(<MemorizePage key="again" search="?deck=man563" />);
+  onTestFinished(() => again.unmount());
+  await waitFor(() => expect(
+    Array.from(again.container.querySelectorAll('.recite-chunk'), el => el.textContent),
+  ).toEqual(firstOrder));
+  await again.unmount();
+  fetchSession.mockResolvedValue(session({ ...base, distractors: ['went', 'glucose', 'took'] }));
+  const thin = await mountComponent(<MemorizePage key="thin" search="?deck=man563" />);
+  onTestFinished(() => thin.unmount());
+  await waitFor(() => expect(thin.container.querySelector('input[aria-label]')).toBeTruthy());
+  expect(thin.container.querySelectorAll('.recite-chunk')).toHaveLength(0);
+  expect(Array.from(thin.container.querySelectorAll('.recite-main button'), el => el.textContent)
+    .some(text => text?.includes('点选块'))).toBe(false);
 });
