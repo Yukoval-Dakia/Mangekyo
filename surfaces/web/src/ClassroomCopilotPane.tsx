@@ -9,7 +9,8 @@ import { subscribeDeletionWatermark } from './deletion-watermark';
 import { Dictation } from './classroom-voice';
 import type { useConversation } from './conversation';
 import type { ApplySnapshot } from './presentation/TurnArtifact';
-import { EMPTY_MOUNTS, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
+import { EMPTY_MOUNTS, formatCopilotQuote, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
+import MathText from './math-text';
 import type { SpoilerShieldState } from './shell/desk-lens-events';
 import { SpoilerShieldBanner } from './shell/DeskLens';
 import {
@@ -101,6 +102,7 @@ function CopilotSession({
   const previous = [...drafts].flatMap(([key, value]) => typeof key === 'number' ? [value] : []);
   const draft = drafts.get(scope) ?? emptyDraft;
   const { input, quote, error } = draft;
+  const quotePreview = useMemo(() => (quote ? formatCopilotQuote(quote) : undefined), [quote]);
   const message = [quote && `引用提示：${quote}`, input.trim()].filter(Boolean).join('\n\n');
   const access = useRef(0);
   const stream = useRef<SessionStream | undefined>(undefined);
@@ -485,12 +487,14 @@ function CopilotSession({
                 <Chip key={q} selected={quote === q} onClick={() => cite(q)}>{q}</Chip>
               ))}
             </div>
-            {quote && <div className="classroom-copilot-quote" role="group" aria-label="随追问发送的引用">
-              <div><strong>引用提示</strong>
-                <Button variant="text" size="sm" onClick={() => edit({ quote: '' })}>移除引用</Button>
+            {quote && quotePreview && (
+              <div className="classroom-copilot-quote" role="group" aria-label="随追问发送的引用">
+                <div><strong>{quotePreview.badge ? `引用提示 · ${quotePreview.badge}` : '引用提示'}</strong>
+                  <Button variant="text" size="sm" onClick={() => edit({ quote: '' })}>移除引用</Button>
+                </div>
+                <blockquote><MathText text={quotePreview.text} /></blockquote>
               </div>
-              <blockquote>{quote}</blockquote>
-            </div>}
+            )}
             <textarea
               ref={composerRef} rows={3} maxLength={2000} value={input}
               aria-label={focusedBlock ? `针对「${focusedBlock.title}」向随堂讲师提问` : '向随堂讲师提问或调整后续讲义'}
