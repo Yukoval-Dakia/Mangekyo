@@ -32,6 +32,7 @@ import { isPlainObject, projectWorkspacePreview, ulidFactPattern } from '@mangek
 import { encodeCursor, WorkspaceCatalogInputError, workspaceCatalogPage, workspaceCatalogQuery } from '../core/activity-requests.ts';
 import { projectRecordFlow, summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
+import planRule from '@mangekyo/module-plan/facts/rule';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
@@ -148,7 +149,7 @@ export function openWorkspaceAccess(
     [activity, content, capture, plan], hooks,
     undefined,
     { crossModuleWrites: {
-      [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType, goal.type, organizerTask.type] },
+      [setWorkspaceTeachingCommand]: { set_purpose: [materialType, intakeFactType, goal.type, organizerTask.type, planRule.type] },
     } },
   );
 
@@ -373,7 +374,7 @@ export function openWorkspaceAccess(
         row,
         allowedType: pin || (allowedTypes.has(row.type) && row.type !== assetType)
           || row.type === workbookPresentationType || row.type === workbookCorrectionType
-          || (use === 'teaching' && row.type === passageAnnotation.type),
+          || (use === 'teaching' && (row.type === passageAnnotation.type || row.type === planRule.type)),
         synthetic: row.type === studyRecordType && syntheticStudyRecords.has(row.id),
         purposes: purposesOf(row.purpose), use, expectedRev, enabled, ...(link ? { link } : {}),
       });

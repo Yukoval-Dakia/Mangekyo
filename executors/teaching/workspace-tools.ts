@@ -291,7 +291,7 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     '学习者点名的笔记用 query 传精确标题和 kind:page，按 namedPages 的 open 参数打开后再引用。' +
     '用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
     subject: { ...text, description: '单独传学科名或「全部」，按科列出授权原件和近45天已批改错题。' },
-    query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', ...workspaceKinds], type: 'string' },
+    query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', 'rule', ...workspaceKinds], type: 'string' },
     kinds: strings, tags: strings, since: text, related: text, cursor: text,
     submittedOn: { ...text, description: 'UTC 交卷日 YYYY-MM-DD，仅查 attempt。不可和 since 或 subject 混传。' },
     conceptId: text, hops: { type: 'integer', minimum: 0, maximum: 2 }, edgeKinds: strings,

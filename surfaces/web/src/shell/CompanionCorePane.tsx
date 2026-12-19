@@ -88,18 +88,24 @@ export function CompanionCorePane({
   const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
   const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
   const shared = session?.attachment;
+  const sourceAsk = sessionId ? undefined : activeFocus?.sourceAsk;
+  const askSelection = useRef<(question: string) => Promise<void>>(null);
+  const isolated = shared?.inquiry?.scope === 'selection-only';
   const {
     route, reviewingRoute, loadingRoute, routeError, routeUnavailable, routeChanged, sendBlocked, reviewNewRoute, finishReview,
   } = useCompanionRoute(allSettings, {
-    preparing, hasSource: Boolean(source), hasShared: Boolean(shared), accountConflict: chat.accountConflict,
+    preparing, hasSource: Boolean(source || sourceAsk), hasShared: Boolean(shared),
+    accountConflict: chat.accountConflict,
   });
+  const recipient = providerDisplayName(allSettings, route);
+  const inquiryRecipient = active && route?.accountRevision && !sendBlocked && !routeChanged ? recipient : null;
   const isTurnOnly = isTurnOnlySession({ source, attachment: attachment ?? shared, session: session ?? initial });
   const [turnPurpose, setTurnPurpose] = useState<IntakePurpose>(startWithReading ? 'learning' : 'save_only');
   const turnScoped = Boolean(curiosity) || isTurnOnly || turnPurpose === 'turn_only';
   const { binding, setBinding, bindingError, setBindingError, startPrivateTurn } = usePrivateTurn(chat.start, curiosity);
-  const permitted = useMemo(() => (turnScoped ? [] : (allSettings?.mcpServers ?? [])
+  const permitted = useMemo(() => (turnScoped || shared?.inquiry ? [] : (allSettings?.mcpServers ?? [])
     .filter(s => s.enabled && s.allowedTools.length)
-    .map(({ id, url, allowedTools }) => ({ id, url, allowedTools }))), [allSettings?.mcpServers, turnScoped]);
+    .map(({ id, url, allowedTools }) => ({ id, url, allowedTools }))), [allSettings?.mcpServers, turnScoped, shared]);
   const { scratchUi, setScratchUi, keepScratchAsDraft } = useScratchDraft(scratchAsk);
   const [openingRecord, setOpeningRecord] = useState(entry);
   const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
@@ -115,6 +121,7 @@ export function CompanionCorePane({
   const draftKey = sessionId ? `free-chat:${sessionId}` : openingKey;
   const [opening, setOpening] = useState(() => {
     if (curiosity) return supplement ?? '';
+    if (sourceAsk) return '';
     const saved = remembered(draftKey);
     if (saved !== null) return saved;
     if (!isPage) return '';
@@ -173,10 +180,10 @@ export function CompanionCorePane({
   useEffect(() => {
     if (!sessionId || sessionId === lastId.current) return;
     lastId.current = sessionId;
-    if (!curiosity) remember(openingKey, null);
+    if (!curiosity && !activeFocus?.sourceAsk) remember(openingKey, null);
     onSessionCreated?.(sessionId);
     onReloadChats?.();
-  }, [sessionId, openingKey, curiosity, onSessionCreated, onReloadChats]);
+  }, [sessionId, openingKey, curiosity, activeFocus?.sourceAsk, onSessionCreated, onReloadChats]);
   useEffect(() => {
     if (!isPage || !sessionId || session?.status !== 'ready' || (session.turns.length ?? 0) !== 1) return;
     const timer = window.setTimeout(() => onReloadChats?.(), 2600);
@@ -189,15 +196,15 @@ export function CompanionCorePane({
   const teaching = !curiosity && caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
-  const allowBg = (caseId === 'companion' && !turnScoped && !teaching && !motif) || undefined;
+  const allowBg = (caseId === 'companion' && !turnScoped && !teaching && !motif && !shared?.inquiry) || undefined;
   const canBindQuestion = caseId === 'companion' && !prepare && !attachment && !source && !scratchAsk && !teaching;
   const edit = useCallback((text: string) => {
     if (sessionId) chat.editDraft(text);
     else {
       setOpening(text);
-      if (!curiosity) remember(draftKey, text || null);
+      if (!curiosity && !sourceAsk) remember(draftKey, text || null);
     }
-  }, [sessionId, chat.editDraft, draftKey, curiosity]);
+  }, [sessionId, chat.editDraft, draftKey, curiosity, sourceAsk]);
   const editText = useCallback((text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)),
     [edit, teaching, maxLength]);
   useEffect(() => {
@@ -213,7 +220,9 @@ export function CompanionCorePane({
   const exploring = curiosity && !sessionId;
   const privateText = exploring ? [quote, value].filter(Boolean).join('\n\n') : value;
   const messageTooLong = (turnScoped ? privateText : composedPayload).length > 4000;
-  const canSendContent = exploring ? Boolean(quote.trim() && canBindQuestion && route?.accountRevision)
+  const canSendContent = sourceAsk ? Boolean(inquiryRecipient && value.trim())
+    : isolated ? Boolean(value.trim())
+    : exploring ? Boolean(quote.trim() && canBindQuestion && route?.accountRevision)
     : attachment || turnScoped ? Boolean(value.trim()) : Boolean(value.trim() || pickedItems.length > 0 || quote || scratchAsk);
   const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
   const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
@@ -222,7 +231,7 @@ export function CompanionCorePane({
     });
   const { canSteer, steer, editSteer, submitSteer } = useCompanionSteer({
     mode: caseId,
-    pending: pending && !curiosity && !binding,
+    pending: pending && !curiosity && !binding && !isolated && !sourceAsk,
     sessionId,
     sessionStatus: session?.status,
     currentTurnId: session?.currentTurnId,
@@ -268,6 +277,7 @@ export function CompanionCorePane({
     if (proposal || pending || sendBlocked || fatalLock || !canSendContent || messageTooLong ||
         chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
+    if (sourceAsk) return askSelection.current?.(value.trim());
     if (motif && !turnScoped) {
       setBindingError('');
       setBinding(true);
@@ -278,7 +288,7 @@ export function CompanionCorePane({
         return;
       }
     }
-    const effectiveRecord = turnScoped ? undefined :
+    const effectiveRecord = turnScoped || isolated ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
     const learnerAsk = textbookAsk && (textbookAsk.kind === 'text_ask' || (quote && textbookAsk.kind === 'voice_ask')) &&
@@ -291,7 +301,10 @@ export function CompanionCorePane({
     const paperTarget = !turnScoped ? readPaperHintTarget(preferredHint) : null;
     trackPaperHint(paperTarget);
     let ok = false;
-    if (turnScoped && (sessionId || !isTurnOnly)) ok = await startPrivateTurn(privateText.trim(), canBindQuestion, route);
+    if (isolated) ok = await chat.send([], route);
+    else if (turnScoped && (sessionId || !isTurnOnly)) {
+      ok = await startPrivateTurn(privateText.trim(), canBindQuestion, route);
+    }
     else if (isScratchSubmit && scratchAsk) ok = await submitScratchTurn(scratchAsk, effectiveRecord, paperTarget);
     else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, signals);
     else if (sessionId) {
@@ -392,16 +405,14 @@ export function CompanionCorePane({
   const interruptedAction = <SmBtn type="button" onClick={() => void copySource(partial!, '已复制已生成内容')}>复制已生成</SmBtn>;
   const problemAction = chat.retryOperation || chat.problem?.source === 'read'
     ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
-  const recipient = providerDisplayName(allSettings, route);
   const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
-  const sourceAsk = activeFocus?.sourceAsk;
   const jump = <JumpToLatestButton visible={showJumpToLatest}
     onClick={() => scrollToBottom(!isPage)} />;
   const confirmation = !pending && !turnScoped && motif && !quote && latest &&
     <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />;
   const threadContent = <>
-    {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
-      recipient={route?.accountRevision && !sendBlocked && !routeChanged ? recipient : null}
+    {sourceAsk && <SourceInquiry key={JSON.stringify([sourceAsk, route, inquiryRecipient])}
+      source={sourceAsk} busy={toolbarLocked} ask={askSelection} recipient={inquiryRecipient}
       onAsk={(prompt, selected) => chat.start(prompt, selected, [], route, undefined, false)} />}
     {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
     {isPage && source && !sessionId && (
@@ -488,8 +499,10 @@ export function CompanionCorePane({
     !canSteer && messageTooLong ? '问题超出长度上限，请缩短后发送。' : ''].filter(Boolean);
   const settingsBtn = !route ? <Button variant="text" size="sm" {...(onOpenSettings
     ? { onClick: onOpenSettings } : { href: '/me?section=models' })}>打开学习设置</Button> : undefined;
-  const confirmHref = shared ? `/companion?material=${encodeURIComponent(shared.id)}${preparing ? '&mode=prepare' : ''}` : '/companion';
-  const showRouteReview = isPage && !sessionId && !pending && !chat.retryOperation && !reviewingRoute && route
+  const confirmHref = shared && !shared.inquiry
+    ? `/companion?material=${encodeURIComponent(shared.id)}${preparing ? '&mode=prepare' : ''}` : '/companion';
+  const showRouteReview = (isPage || sourceAsk) && !sessionId && !pending && !chat.retryOperation && !reviewingRoute
+    && route
     && (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' || routeChanged);
   const composerForm = (
     <form className={isPage ? 'chat-composer' : 'companion-drawer-composer'}
@@ -517,7 +530,8 @@ export function CompanionCorePane({
         ? '还没有连接模型，先在学习设置里选一个即可开始对话。' : '模型配置刚刚改过，确认后用新模型继续。'}</Banner>}
       {showRouteReview && <SmBtn disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</SmBtn>}
       {dangerBanners.map((msg, i) => <Banner key={i} tone="danger">{msg}</Banner>)}
-      {!turnScoped && turnPurpose === 'save_only' && (
+      {isolated && <small>继续提问也只发送新问题和原选段，不包含题名、背景或历史对话。</small>}
+      {!sourceAsk && !isolated && !turnScoped && turnPurpose === 'save_only' && (
         <div className="field-help">
           草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。
           {startWithReading && !sessionId && route && (
@@ -533,7 +547,7 @@ export function CompanionCorePane({
       )}
       {isTurnOnly && <div className="companion-privacy-bar" role="status"><Chip
         tone="amber">🔒 仅本轮隐私模式</Chip><span>本轮不会带入外部工具或写入后台整理。</span></div>}
-      <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
+      {!sourceAsk && !isolated && <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
         <PurposeCapsule
           value={turnScoped ? 'turn_only' : turnPurpose} disabled={toolbarLocked || isTurnOnly || Boolean(curiosity)}
           onChange={purpose => {
@@ -558,7 +572,7 @@ export function CompanionCorePane({
               textarea.current?.focus();
             }}>{teaching || live?.active ? '退出「我来教同伴」' : '我来教同伴'}</SmBtn>
         )}
-      </div>
+      </div>}
       {pickedItems.length > 0 && !turnScoped && (
         <StudyObjectChips items={pickedItems} disabled={toolbarLocked}
           onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />

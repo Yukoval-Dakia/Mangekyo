@@ -13,7 +13,7 @@ export { revalidateManifestBatch, type BatchManifestRequest } from './derivation
 export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
 export { countStorageOnlyFacts } from './commands/fact-queries.ts';
 export { readCommandProposals, readProposalById, readRecordedCommand, undoCommand } from './commands/handle.ts';
-export { isUneditedCompanionDraft } from './commands/writes.ts';
+export { isUneditedCompanionDraft } from './commands/draft-state.ts';
 export {
   attachPgNotificationListener, getDbNotificationBus, hasPgNotificationListener, TURN_STREAM_CHANNEL, WORK_OUTBOX_CHANNEL
 } from './db/notifications.ts';
@@ -30,9 +30,12 @@ export {
 } from './durable-jobs.ts';
 export { exportLearnerArchive } from './export-archive.ts';
 export {
+  type AuthorizedReadContext, type AuthorizedFactOptions, type ReadPurpose, openAuthorizedRead,
   type AssembledLearnerContext, type AssembleLearnerContextInput, type BusWitness, cancelPendingWork, type CanonicalEvidenceSliceV1,
   canonicalizeJson, type CanonicalJsonOptions, canonicalJsonString, classifyKernelError, type CommandHooks, commandId, type CommandId,
   type CommandReceipt, type CommandRequest, type ConclusionTier, type ContextBlockId, type ContextSurface, createAuthorizedFactReader,
+  bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, isFactMemoryHeld,
+  isFactUneditedCompanionDraft, listReadableFactRefs, type ReadableFactFilter, type ReadableFactRef,
   createBusScope, createCommandHandler, createCommandReadContext, createExternalSourceReadFence, createExternalSourceReadPlan, createHmac,
   createPropagationHooks, createToolError, type CriterionObservationV2, type DbQuery, type DbTransaction, type DeclarationSurface,
   defineModule, deleteTurnStreamByTurns, deleteWorkOutboxForWork, derivationId, type DerivationId, type DerivationSnapshot,

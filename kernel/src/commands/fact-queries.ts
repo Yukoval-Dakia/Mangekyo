@@ -13,6 +13,7 @@ const LIVE_PURPOSE = `CASE WHEN f.purpose=r.purpose OR 'all'=ANY(r.purpose) THEN
   WHEN 'all'=ANY(f.purpose) THEN r.purpose ELSE ARRAY(SELECT p FROM unnest(f.purpose) p WHERE p=ANY(r.purpose)) END`;
 const SCHEMA_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const SEARCH_DOC = `concat_ws(' ', r.data->>'title', r.data->>'body', r.data->>'text', r.data->>'markdown',
+  r.data->>'note', r.data#>>'{anchor,quote}', r.data->>'topic', r.data->'scope',
   r.data#>>'{paper,title}', r.data#>>'{extraction,text}', r.data->'tags',
   jsonb_path_query_array(r.data, '$.questions[*].prompt'), jsonb_path_query_array(r.data, '$.paper.questions[*].prompt'))`;
 const factOrderSql = {
@@ -27,8 +28,13 @@ export type LiveFactRow = Readonly<{
   id: FactId; type: string; currentRev: number; accessEpoch: Tick;
   purpose: readonly string[]; createdTick: Tick; changedTick: Tick; data: unknown;
 }>;
+export type JsonFilterClause =
+  | { readonly field: string; readonly op: 'eq'; readonly value: string }
+  | { readonly field: string; readonly op: 'in'; readonly values: readonly string[] }
+  | { readonly field: string; readonly op: 'inOrMissing'; readonly values: readonly string[] };
 export type LiveFactRowsQuery = Pick<FactIdsQuery, 'purpose' | 'jsonField' | 'order' | 'limit'> & Readonly<{
-  types?: readonly string[]; ids?: readonly string[]; purposes?: readonly string[]; stickyOnly?: boolean;
+  types?: readonly string[]; ids?: readonly string[]; purposes?: readonly string[];
+  stickyOnly?: boolean; jsonClauses?: readonly JsonFilterClause[];
 }>;
 export type FactsWithRevsQuery = LiveFactRowsQuery & Readonly<{
   learnerId?: string; includeRetracted?: boolean;
@@ -111,6 +117,19 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
     const field = key === 'kind' ? catalogKind
       : typeof key === 'string' ? `r.data->>$${b.params.push(key)}` : `r.data#>>$${b.params.push(key)}::text[]`;
     b.where.push(`${field}=$${b.params.push(value)}`);
+  }
+  for (const clause of q.jsonClauses ?? []) {
+    if (clause.op === 'in' && !clause.values.length) return null;
+    const field = `r.data->>$${b.params.push(clause.field)}`;
+    if (clause.op === 'eq') {
+      b.where.push(`${field}=$${b.params.push(clause.value)}`);
+    } else if (clause.op === 'in') {
+      b.where.push(`${field}=ANY($${b.params.push([...clause.values])}::text[])`);
+    } else if (!clause.values.length) {
+      b.where.push(`${field} IS NULL`);
+    } else {
+      b.where.push(`(${field} IS NULL OR ${field}=ANY($${b.params.push([...clause.values])}::text[]))`);
+    }
   }
   const purposes = q.purpose === undefined ? q.purposes : [q.purpose];
   if (purposes && (!purposes.length || purposes.some(p => !p))) return null;

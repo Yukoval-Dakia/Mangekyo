@@ -596,7 +596,7 @@ export async function buildAuthoredQuestionDrafts(input: {
     for (const concept of concepts) await addWitnessEdge('targets_concept', `concept-${concept.id}`, concept);
     if (sourceQuestion)
       await addWitnessEdge('variant_of', 'variant', sourceQuestion, { variant: authoredVariant(draft, factId(sourceQuestion.id)) });
-    if (mistake && ['work', 'claim'].includes(authoringEndpointKind(mistake) ?? ''))
+    if (mistake && ['work', 'claim', 'misconception'].includes(authoringEndpointKind(mistake) ?? ''))
       await addWitnessEdge('addresses_pitfall', 'mistake', mistake);
   }
   return { questions, drafts: projected };

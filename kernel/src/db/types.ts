@@ -10,7 +10,12 @@ export type QueryResult<Row> = Readonly<{ rows: readonly Row[]; rowCount: number
 export type LearnerScope = Readonly<{ learner: LearnerId }>;
 export type DbQuery = { query<Row>(sql: string, params?: readonly SqlValue[]): Promise<QueryResult<Row>> };
 export const snapshotClock = Symbol('snapshotClock');
-export type ReadTransaction = DbQuery & LearnerScope & { readonly [snapshotClock]?: () => Promise<Tick | undefined> };
+export const liveReadCheck = Symbol.for('@mangekyo.kernel.db.liveReadCheck');
+export type ReadHead = { readonly id: string; readonly rev: number };
+export type ReadTransaction = DbQuery & LearnerScope & {
+  readonly [snapshotClock]?: () => Promise<Tick | undefined>;
+  readonly [liveReadCheck]?: (epoch: Tick, head?: ReadHead) => Promise<boolean>;
+};
 export type DbTransaction = ReadTransaction & {
   insert<Row>(table: string, values: InsertRow | readonly InsertRow[], options?: InsertOptions): Promise<QueryResult<Row>>;
   /** Bind this adapter's db.query calls to the transaction for the duration of run. */

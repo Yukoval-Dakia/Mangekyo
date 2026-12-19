@@ -604,14 +604,17 @@ export function openOrganizer(
       if (rec && (rec.commute !== undefined || /^commute_[A-F0-9]{26}$/.test(requestId))) {
         if (wm === undefined || rec.deletionWatermark !== wm) throw new RequestError(400, '请核对删除进度。');
         const reopen = openBookmark(rec.commute, requestId);
-        return host.offlineGuarded(
-          () => requestId,
-          async (tx, check) => { await reopen(tx, check); },
+        return host.preparedWrite(
+          wm,
           async (tx, check) => {
             const draft = await reopen(tx, check);
             const id = factId(stableId('organizer-note', requestId));
             const command = prepareOrganizerNote(activity, draft, id);
             const key = commandId(stableId('organizer-command', command.type, requestId));
+            return { id, command, key };
+          },
+          async (tx, prepared) => {
+            const { id, command, key } = prepared;
             // 同一期的问候语会随时段变化。核权后按首次命令重试，保留用户后续编辑。
             const prior = await readRecordedCommand(tx, key);
             if (prior) {
@@ -625,7 +628,13 @@ export function openOrganizer(
             if (!ref || ref.id !== id) throw new RequestError(500, '无法确认书签保存结果。');
             return { id, rev: ref.rev, requestId };
           },
-        )(rec, wm).catch(error => {
+          {
+            conflict: {
+              code: 'commute_bookmark_stale',
+              message: '这段串讲或授权已变化，请重新打开。',
+            },
+          },
+        ).catch(error => {
           if (isFactReadDenied(error) || isFactNotFound(error)) throw new RequestError(410, '这段串讲已失效，请重新打开。');
           throw translateOrganizerError(error);
         });

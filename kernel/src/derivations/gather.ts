@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { canonicalJsonString } from '../commands/canonical.ts';
 import { readLearnerRow } from '../commands/fact-queries.ts';
-import { createCommandReadContext } from '../commands/reads.ts';
+import {
+  bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, createCommandReadContext,
+} from '../commands/reads.ts';
 import { queryOne, queryRows } from '../db/insert.ts';
 import type { Db, ReadTransaction } from '../db/types.ts';
 import { derivationId, factId, learnerId, type FactId, type Revision, type Tick } from '../declarations/ids.ts';
@@ -72,9 +74,7 @@ export async function gatherSnapshot(
       const val = await queryOne<{ value: unknown }>(tx, 'SELECT value FROM derivations WHERE learner_id=$1 AND id=$2', [tx.learner, id]);
       return { id: derivationId(id), slot: ref, outcome: outcomeSchema.parse(val?.value) as Outcome<Value> };
     };
-    const ctx: GatherContext = {
-      learner: tx.learner, snapshotTick: manifest.gatherTick,
-      read: {
+    const gatherRead: ReadContext = {
         fact: <Value = Json>(id: FactId, options: Parameters<ReadContext['fact']>[1]) => track(async () => {
           const snapshot = await base.fact<Value>(id, options);
           manifest.inputs.push({ kind: 'fact', id, rev: snapshot.ref.rev, accessEpoch: snapshot.accessEpoch, mode: options.mode });
@@ -106,7 +106,13 @@ export async function gatherSnapshot(
           }).inputs[0]!);
           return { watermark: manifest.gatherTick, members };
         }),
-      },
+    };
+    const ctx: GatherContext = {
+      learner: tx.learner, snapshotTick: manifest.gatherTick,
+      read: bindFactIndex(
+        bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory(gatherRead, tx), tx), tx, scope.purpose),
+        tx, scope.purpose,
+      ),
     };
     let plan: GatherInput<Json> | Waiting;
     try {

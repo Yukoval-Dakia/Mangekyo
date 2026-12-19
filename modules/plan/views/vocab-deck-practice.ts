@@ -178,18 +178,32 @@ export function projectVocabDeckPractice(input: {
     evidence: chosen.map(w => w.key), delayImpact: '',
   };
 }
-const normHead = (head: string, lang: 'en' | 'zh') => (lang === 'en' ? head.trim().toLowerCase() : head.trim());
-function addUniqueHead(head: string, lang: 'en' | 'zh', seen: Set<string>, picked: string[]) {
-  const n = normHead(head, lang);
-  if (!n || seen.has(n)) return;
+const normOption = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+function usableOption(raw: string, lang: 'en' | 'zh') {
+  const value = raw.trim();
+  if (!value || /[\r\n\t\u0000-\u001f]/u.test(value) || !/[\p{L}\p{N}]/u.test(value)) return false;
+  if (/[$\\{}^_=<>|.!?。！？；;，,]/.test(value)) return false;
+  if (value.length > (lang === 'zh' ? 16 : 40) || (lang === 'en' && value.split(/\s+/).length > 4)) return false;
+  return lang === 'zh' ? /\p{Script=Han}/u.test(value) : !/\p{Script=Han}/u.test(value);
+}
+function addUniqueHead(
+  head: string, lang: 'en' | 'zh', seen: Set<string>, picked: string[], accept?: (head: string) => boolean,
+) {
+  const n = normOption(head);
+  if (!n || seen.has(n) || (accept && !accept(head))) return;
   seen.add(n);
   picked.push(head);
 }
-function pickHashed(candidates: readonly string[], key: string, lang: 'en' | 'zh', seen: Set<string>, picked: string[]) {
-  const fresh = candidates.filter(h => Boolean(normHead(h, lang)) && !seen.has(normHead(h, lang)));
-  for (let i = 0; fresh.length && picked.length < 3 && i < fresh.length + 3; i += 1)
-    addUniqueHead(fresh[Number.parseInt(stableId('vocab-distractor', key, String(i)).slice(0, 8), 16) % fresh.length]!, lang, seen, picked);
-  for (let i = 0; i < fresh.length && picked.length < 3; i += 1) addUniqueHead(fresh[i]!, lang, seen, picked);
+function pickHashed(
+  candidates: readonly string[], key: string, lang: 'en' | 'zh', seen: Set<string>, picked: string[],
+  accept?: (head: string) => boolean,
+) {
+  const fresh = candidates.filter(h => Boolean(normOption(h)) && !seen.has(normOption(h)) && (!accept || accept(h)));
+  for (let i = 0; fresh.length && picked.length < 3 && i < fresh.length + 3; i += 1) {
+    const at = Number.parseInt(stableId('vocab-distractor', key, String(i)).slice(0, 8), 16) % fresh.length;
+    addUniqueHead(fresh[at]!, lang, seen, picked, accept);
+  }
+  for (let i = 0; i < fresh.length && picked.length < 3; i += 1) addUniqueHead(fresh[i]!, lang, seen, picked, accept);
 }
 function buildDistractorPools(pool: readonly EnrichedSessionRow[]): DistractorPool {
   const buckets = new Map<string, Set<string>>();
@@ -200,25 +214,64 @@ function buildDistractorPools(pool: readonly EnrichedSessionRow[]): DistractorPo
   }
   return new Map([...buckets].map(([k, s]) => [k, [...s]]));
 }
-/** recognize 干扰项：优先取知识图谱易混邻居，不足 3 个再按同主题、同语种邻近项稳定散列补齐。 */
-export function memorizeDistractors(
+function collectDistractors(
   pool: readonly EnrichedSessionRow[], key: string, lang: 'en' | 'zh',
-  confusableMap?: ReadonlyMap<string, readonly string[]>, target?: Pick<EnrichedSessionRow, 'head' | 'conceptId' | 'topic'>,
-  pools?: DistractorPool,
+  confusableMap: ReadonlyMap<string, readonly string[]> | undefined,
+  target: Pick<EnrichedSessionRow, 'head' | 'conceptId' | 'topic'> | undefined,
+  pools: DistractorPool | undefined, accept?: (head: string) => boolean,
 ): readonly string[] {
   const self = target ?? pool.find(item => item.key === key);
-  const seen = new Set<string>(self?.head ? [normHead(self.head, lang)] : []);
+  const seen = new Set<string>(self?.head ? [normOption(self.head)] : []);
   const picked: string[] = [];
   for (const lookup of confusableMap?.size ? [key, self?.conceptId, self?.head, self?.head?.toLowerCase()] : []) {
     for (const raw of (lookup ? confusableMap!.get(lookup) : undefined) ?? []) {
-      addUniqueHead(raw.trim(), lang, seen, picked);
+      addUniqueHead(raw.trim(), lang, seen, picked, accept);
       if (picked.length >= 3) return picked;
     }
   }
   const idx = pools ?? buildDistractorPools(pool);
-  if (self?.topic) pickHashed(idx.get(`${lang}:${self.topic}`) ?? [], `${key}:topic`, lang, seen, picked);
-  if (picked.length < 3) pickHashed(idx.get(lang) ?? [], key, lang, seen, picked);
+  if (self?.topic) pickHashed(idx.get(`${lang}:${self.topic}`) ?? [], `${key}:topic`, lang, seen, picked, accept);
+  if (picked.length < 3) pickHashed(idx.get(lang) ?? [], key, lang, seen, picked, accept);
   return picked;
+}
+/** recognize 干扰项：优先取易混邻居，不足 3 个再按同主题、同语种稳定散列补齐。 */
+export function memorizeDistractors(
+  pool: readonly EnrichedSessionRow[], key: string, lang: 'en' | 'zh',
+  confusableMap?: ReadonlyMap<string, readonly string[]>,
+  target?: Pick<EnrichedSessionRow, 'head' | 'conceptId' | 'topic'>,
+  pools?: DistractorPool,
+): readonly string[] {
+  return collectDistractors(pool, key, lang, confusableMap, target, pools);
+}
+function clozeContext(row: EnrichedSessionRow) {
+  const target = (row.cloze?.target ?? row.head).trim();
+  const example = row.example ?? '';
+  const present = row.lang === 'zh' ? example.includes(target) : example.toLowerCase().includes(target.toLowerCase());
+  if (!target || !present) return null;
+  const words = example.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const visible = new Set<string>();
+  for (let i = 0; i < words.length; i += 1) {
+    let joined = '';
+    for (let j = i; j < Math.min(words.length, i + 4); j += 1) {
+      joined += normOption(words[j]!);
+      visible.add(joined);
+    }
+  }
+  const visibleText = normOption(example);
+  const blocked = new Set([normOption(target), normOption(row.head)]);
+  const accept = (raw: string) => {
+    const value = normOption(raw);
+    if (!usableOption(raw, row.lang) || !value || blocked.has(value) || visible.has(value)) return false;
+    return !(row.lang === 'zh' && visibleText.includes(value));
+  };
+  return { accept };
+}
+function memorizeClozeDistractors(
+  pool: readonly EnrichedSessionRow[], row: EnrichedSessionRow, pools: DistractorPool,
+): readonly string[] {
+  const context = clozeContext(row);
+  if (!context) return [];
+  return collectDistractors(pool, row.key, row.lang, undefined, row, pools, context.accept);
 }
 /** 会话选卡纯逻辑：命中优先；积压态降序可提取度先救将忘、新卡 0%、深遗忘入冰盒；否则 cognition@6.1 到期 60% + 新词 40%。 */
 export function composeMemorizeSession(
@@ -235,6 +288,12 @@ export function composeMemorizeSession(
       : level >= 3 && row.audioKey ? 'shadow'
       : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
     const card = { ...row, mode, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
+    const clozeLike = mode === 'cloze' || mode === 'transfer' || mode === 'shadow'
+      || (mode === 'recognize' && !!row.cloze);
+    if (clozeLike) {
+      pools ??= buildDistractorPools(rows);
+      return { ...card, distractors: memorizeClozeDistractors(rows, row, pools) };
+    }
     if (mode !== 'recognize' || !row.gloss) return card;
     pools ??= buildDistractorPools(rows);
     return { ...card, distractors: memorizeDistractors(rows, row.key, row.lang, options?.confusableMap, row, pools) };

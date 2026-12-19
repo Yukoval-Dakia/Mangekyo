@@ -1,12 +1,13 @@
 import { expect, vi } from 'vitest';
 import {
   commandId, eraseOriginal, factId, listEffectRows, listPendingProposals, listWorkRows, openDurableJobs, readWork, relayPending,
-  type Db, type FactChange, type FactId, type Revision,
+  type Db, type FactChange, type FactId, type Json, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
 import { createLanePreemptionController } from '@mangekyo/temporal';
 import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -231,7 +232,12 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     expect(await read(MAINTENANCE_CALL_LABEL)).toMatchObject([
       { result: { completed: false, outputs: ['invalid', 'invalid'] } },
     ]);
-    expect(await read(MAINTENANCE_LABEL)).toHaveLength(0);
+    expect(await read(MAINTENANCE_LABEL)).toMatchObject([
+      { result: { failureCodes: ['provider_response'] } },
+    ]);
+    await studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick =>
+      seedStudioFact(tx, tick, factId(stableId('maintenance-signal')), 'activity.textMaterial',
+        { title: '新信号', text: '新增学习材料' }, ['storage', 'teaching', 'background-research'])));
     const job = await jobs.start('research_maintenance', { force: false, eventTrigger: 'material_ingested' });
     const done = { status: 'done', result: { ran: true, proposedEdges: 1 } };
     expect(await jobs.executeJob(job.id)).toMatchObject(done);
@@ -245,7 +251,10 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     expect(await read(MAINTENANCE_CALL_LABEL)).toContainEqual(expect.objectContaining({
       result: expect.objectContaining({ completed: true, outputs: ['truncated', 'accepted'] }),
     }));
-    expect(await read(MAINTENANCE_LABEL)).toMatchObject([{ result: { proposedEdges: 1, inputTokens: 80, outputTokens: 24 } }]);
+    expect(await read(MAINTENANCE_LABEL)).toMatchObject([
+      { result: { proposedEdges: 1, inputTokens: 80, outputTokens: 24 } },
+      { result: { failureCodes: ['provider_response'] } },
+    ]);
     expect(await studioHost(db).snapshot(async tx => (await listPendingProposals(tx)).rows)).toHaveLength(1);
   } finally {
     sendModel.mockRestore();
@@ -308,11 +317,13 @@ studioPgTest('MAN-300 再解读共用提议命令，重放保留原提议且不�
 
 studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨报', async db => {
   const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
-  const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort(), host = studioHost(db), c = factId(stableId('man660-c'));
+  const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort();
+  const host = studioHost(db), c = factId(stableId('man660-c'));
   const badId = factId(stableId('man660-bad'));
   const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } });
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, c, 'content.asset', { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, c, 'content.asset',
+      { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, q1, 'content.asset', simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
     await seedStudioFact(tx, tick, q2, 'content.asset', simpleQuestionAsset('题二', '2+2'), ['storage', 'teaching']);
     for (const q of [q1, q2]) {
@@ -344,3 +355,352 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   const metaRows = await host.snapshot(tx => tx.query("SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
   expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([2, false]);
 });
+
+
+for (const mode of ['ocr', 'retract', 'hold', 'erase'] as const) {
+  studioPgTest(`MAN-662 维护并发 ${mode}：步骤依据收窄、结算拒绝可审计、用量诚实`, async db => {
+    const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+    const host = studioHost(db);
+    const q = factId(stableId('man662-q'));
+    const c = factId(stableId('man662-c'));
+    const ocrMat = factId(stableId('man662-ocr-material'));
+    const ocrDoc = factId(stableId('intake-document', ocrMat));
+    const metaId = await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never });
+    const ref = (id: string) => JSON.stringify({
+      v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' },
+    });
+    const usage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
+    const writer = factWriter(db, { learner: studioLearner, purpose: 'teaching' });
+    const pendingDoc = {
+      materialId: ocrMat,
+      title: '在途拍卷',
+      purposePreset: 'learning',
+      requestedExtraction: 'vision_llm',
+      original: { name: 'paper.png', mediaType: 'image/png', size: 8, sha256: '0'.repeat(64) },
+      extraction: {
+        status: 'pending', method: 'vision_llm', text: '', error: null, warnings: [],
+        pages: null, truncated: false, characterCount: 0, stage: 'queued',
+      },
+    };
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, c, 'content.asset',
+        { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, q, 'content.asset',
+        simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
+        { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, metaId, 'content.questionMetaDraft',
+        { id: q, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, ocrMat, 'activity.textMaterial',
+        { title: '在途拍卷', text: '正在识别' }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, ocrDoc, 'activity.intakeDocument', pendingDoc, ['storage', 'teaching']);
+    }));
+    let calls = 0;
+    let upgraded = false;
+    const { run } = openKnowledgeMaintenance(db, {
+      activity,
+      content,
+      carePause: openCarePause(db, companion),
+      loadProvider: async () => mockProviderSettings(),
+      agent: async context => {
+        calls += 1;
+        expect(JSON.stringify(context)).not.toContain('在途拍卷');
+        return { proposal: { shouldAct: false, rationale: '巡查' }, usage } as never;
+      },
+      gardenMeta: async input => {
+        calls += 1;
+        if (mode === 'ocr' && !upgraded) {
+          upgraded = true;
+          await writer([
+            {
+              kind: 'correct', id: ocrMat, expectedRev: 1 as Revision,
+              data: { title: '在途拍卷', text: 'OCR 完成', savedAt: new Date().toISOString() },
+            },
+            {
+              kind: 'correct', id: ocrDoc, expectedRev: 1 as Revision,
+              data: {
+                ...pendingDoc,
+                extraction: {
+                  status: 'ok', method: 'vision_llm', text: 'OCR 完成', error: null, warnings: [],
+                  pages: 1, truncated: false, characterCount: 6, stage: 'ready',
+                },
+              },
+            },
+          ], 1);
+        } else if (mode === 'retract') {
+          await mutateFactAccess(db, q, { retract: true });
+        } else if (mode === 'hold') {
+          await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+            seedStudioFact(tx, tick, stableId('man662-hold'), 'companion.memoryHold',
+              { target: q, held: true }, ['storage'])));
+        } else if (mode === 'erase') {
+          await eraseOriginal(db, { learner: studioLearner }, {
+            actor: 'learner', confirmed: true, requestId: commandId(stableId('man662-erase')),
+            root: metaId, expectedRev: 1,
+          }, async () => ({ ids: [metaId], commandTypes: [], hasObject: false }), async () => {});
+        }
+        return {
+          draft: {
+            questionId: input.questionId,
+            rationale: '园艺',
+            solutions: [],
+            tags: [{
+              kind: 'target_skill', term: mode === 'ocr' ? '保留' : '受限', scope: '题',
+              source_ref: ref(input.questionId),
+            }],
+          },
+          usage,
+        } as never;
+      },
+    });
+    const result = await run({ force: true });
+    const callRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_CALL_LABEL }));
+    const runRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
+    const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
+    expect(calls).toBe(2);
+    expect(callRows.some(row => row.state === 'started')).toBe(false);
+    if (mode === 'ocr') {
+      expect(result).toMatchObject({ ran: true, failureCodes: [], gardenedQuestionMeta: 1 });
+      expect(runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes: [] } }]);
+      expect(pending.rows).toHaveLength(1);
+      expect((await db.query('SELECT current_rev FROM facts WHERE id=ANY($1)', [[ocrMat, ocrDoc]])).rows)
+        .toEqual([{ current_rev: 2 }, { current_rev: 2 }]);
+    } else if (mode === 'erase') {
+      expect(result).toMatchObject({ ran: true, failureCodes: ['basis_stale'], gardenedQuestionMeta: 0 });
+      expect(runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes: ['basis_stale'] } }]);
+      expect(pending.rows).toHaveLength(0);
+      const receipts = await host.snapshot(tx => tx.query<{
+        settlement: string; owner_kind: string; step_key: string;
+      }>('SELECT settlement, owner_kind, step_key FROM erased_effect_receipts WHERE learner_id=$1', [studioLearner]));
+      expect(receipts.rows).toMatchObject([{
+        settlement: 'unknown', owner_kind: 'session', step_key: expect.stringContaining('garden:'),
+      }]);
+      expect(callRows.filter(row => row.state === 'unknown')).toHaveLength(0);
+    } else {
+      const rejected = callRows.filter(row => row.state === 'unknown');
+      expect(result).toMatchObject({ ran: true, failureCodes: ['basis_stale'], gardenedQuestionMeta: 0 });
+      expect(rejected).toMatchObject([{ result: { rejected: true, status: 409, code: 'basis_stale' } }]);
+      expect(JSON.stringify([rejected, pending.rows, runRows])).not.toContain('受限');
+      expect(runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes: ['basis_stale'] } }]);
+      expect(pending.rows).toHaveLength(0);
+    }
+  });
+}
+
+for (const mode of ['hold', 'epoch'] as const) {
+  const name = `MAN-662 传递上游依赖在途 ${mode === 'hold' ? '暂缓' : '访问代次变更'} 时拦截发布`;
+  studioPgTest(name, async db => {
+    const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+    const host = studioHost(db);
+    const q = factId(stableId('man662-transitive-q'));
+    const m = factId(stableId('man662-transitive-m'));
+    const ref = (id: string) => JSON.stringify({
+      v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' },
+    });
+    const usage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, m, 'content.asset',
+        { kind: 'concept', title: '上游材料', blocks: [] }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, q, 'content.asset', {
+        ...simpleQuestionAsset('依赖上游的题目', '1+1'),
+        basis: [{ id: m, rev: 1, epoch: '0', type: 'content.asset' }],
+      }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
+        { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }),
+        'content.questionMetaDraft',
+        { id: q, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, ['storage', 'teaching']);
+    }));
+    const { run } = openKnowledgeMaintenance(db, {
+      activity,
+      content,
+      carePause: openCarePause(db, companion),
+      loadProvider: async () => mockProviderSettings(),
+      agent: async () => ({ proposal: { shouldAct: false, rationale: '巡查' }, usage }) as never,
+      gardenMeta: async input => {
+        if (mode === 'hold') {
+          const { send } = studioTestCommands(db, [companion], 'man662-transitive-hold', 'storage');
+          await send('companion.setMemoryHold', 'hold-upstream', { target: m, held: true });
+        } else {
+          await mutateFactAccess(db, m, { bumpEpoch: true });
+        }
+        return {
+          draft: {
+            questionId: input.questionId,
+            rationale: '园艺',
+            solutions: [],
+            tags: [{ kind: 'target_skill', term: '受限', scope: '题', source_ref: ref(input.questionId) }],
+          },
+          usage,
+        } as never;
+      },
+    });
+    const result = await run({ force: true });
+    const callRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_CALL_LABEL }));
+    const runRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
+    const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
+    const rejected = callRows.filter(row => row.state === 'unknown');
+    expect(result).toMatchObject({ ran: true, failureCodes: ['basis_stale'], gardenedQuestionMeta: 0 });
+    expect(callRows.some(row => row.state === 'started')).toBe(false);
+    expect(rejected).toMatchObject([{ result: { rejected: true, status: 409, code: 'basis_stale' } }]);
+    expect(JSON.stringify([rejected, pending.rows, runRows])).not.toContain('受限');
+    expect(runRows).toMatchObject([{
+      result: { inputTokens: 20, outputTokens: 10, failureCodes: ['basis_stale'] },
+    }]);
+    expect(pending.rows).toHaveLength(0);
+  });
+}
+
+
+studioPgTest('MAN-662 多题园艺撞 basis_stale 后立即早退，不再调用第二题', async db => {
+  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+  const host = studioHost(db);
+  const [first, second] = ([
+    factId(stableId('man662-garden-a')),
+    factId(stableId('man662-garden-b')),
+  ] as [FactId, FactId]).sort();
+  const c = factId(stableId('man662-garden-c'));
+  const ref = (id: string) => JSON.stringify({
+    v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' },
+  });
+  const usage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, c, 'content.asset',
+      { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
+    for (const q of [first, second]) {
+      await seedStudioFact(tx, tick, q, 'content.asset',
+        simpleQuestionAsset('题-' + q.slice(-4), '1+1'), ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
+        { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }),
+        'content.questionMetaDraft',
+        { id: q, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, ['storage', 'teaching']);
+    }
+  }));
+  const gardenCalls: string[] = [];
+  const { run } = openKnowledgeMaintenance(db, {
+    activity,
+    content,
+    carePause: openCarePause(db, companion),
+    loadProvider: async () => mockProviderSettings(),
+    agent: async () => ({ proposal: { shouldAct: false, rationale: '巡查' }, usage }) as never,
+    gardenMeta: async input => {
+      gardenCalls.push(input.questionId);
+      if (input.questionId === first) await mutateFactAccess(db, first, { retract: true });
+      return {
+        draft: {
+          questionId: input.questionId,
+          rationale: '园艺',
+          solutions: [],
+          tags: [{ kind: 'target_skill', term: '受限', scope: '题', source_ref: ref(input.questionId) }],
+        },
+        usage,
+      } as never;
+    },
+  });
+  const result = await run({ force: true });
+  const callRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_CALL_LABEL }));
+  const runRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
+  expect(gardenCalls).toEqual([first]);
+  expect(result).toMatchObject({ ran: true, failureCodes: ['basis_stale'], gardenedQuestionMeta: 0 });
+  expect(callRows.some(row => row.stepKey.includes(second))).toBe(false);
+  expect(runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes: ['basis_stale'] } }]);
+});
+
+for (const mode of ['text', 'failed'] as const) {
+  studioPgTest(`MAN-662 交入边界：${mode === 'text' ? '纯文本立即唤醒' : 'OCR 失败终态后唤醒'}`,
+    async db => {
+    const host = studioHost(db);
+    const materialId = factId(stableId('man662-boundary-material-' + mode));
+    const docId = factId(stableId('intake-document', materialId));
+    const original = { name: 'paper.png', mediaType: 'image/png', size: 8, sha256: '0'.repeat(64) };
+    const pending = {
+      status: 'pending', method: 'vision_llm', text: '', error: null, warnings: [],
+      pages: null, truncated: false, characterCount: 0, stage: 'queued',
+    };
+    const failed = {
+      status: 'failed', method: 'vision_llm', text: '', error: '视觉识别失败。', warnings: [],
+      pages: null, truncated: false, characterCount: 0, stage: 'failed',
+    };
+    const text = {
+      status: 'ok', method: 'utf8', text: '纯文本内容', error: null, warnings: [],
+      pages: null, truncated: false, characterCount: 5,
+    };
+    const doc = (extraction: object, requested: boolean) => ({
+      materialId,
+      title: '边界原件',
+      purposePreset: 'learning',
+      ...(requested ? { requestedExtraction: 'vision_llm' } : {}),
+      original,
+      extraction,
+    });
+    const hooks = () => host.snapshot(tx => listWorkRows(tx, { slotTypes: [hookSlot] }));
+    const emit = async (changes: readonly FactChange[]) => host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      onLearningChanges(tx, tick, changes)));
+    if (mode === 'text') {
+      await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, materialId, 'activity.textMaterial', {
+          title: '边界原件', text: '纯文本内容', savedAt: new Date().toISOString(),
+        }, ['storage', 'teaching', 'background-research']);
+        await seedStudioFact(tx, tick, docId, 'activity.intakeDocument', doc(text, false),
+          ['storage', 'teaching', 'background-research']);
+      }));
+      await emit([
+        {
+          kind: 'create', ref: { learner: studioLearner, id: materialId, rev: 1 as Revision },
+          factType: 'activity.textMaterial',
+        },
+        {
+          kind: 'create', ref: { learner: studioLearner, id: docId, rev: 1 as Revision },
+          factType: 'activity.intakeDocument',
+        },
+      ]);
+    } else {
+      await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, materialId, 'activity.textMaterial',
+          { title: '边界原件', text: '正在识别', savedAt: new Date().toISOString() },
+          ['storage', 'teaching', 'background-research']);
+        await seedStudioFact(tx, tick, docId, 'activity.intakeDocument', doc(pending, true),
+          ['storage', 'teaching', 'background-research']);
+      }));
+      await emit([
+        {
+          kind: 'create', ref: { learner: studioLearner, id: materialId, rev: 1 as Revision },
+          factType: 'activity.textMaterial',
+        },
+        {
+          kind: 'create', ref: { learner: studioLearner, id: docId, rev: 1 as Revision },
+          factType: 'activity.intakeDocument',
+        },
+      ]);
+      expect(await hooks()).toHaveLength(0);
+      const writer = factWriter(db, { learner: studioLearner, purpose: 'teaching' });
+      await writer([
+        {
+          kind: 'correct', id: materialId, expectedRev: 1 as Revision,
+          data: { title: '边界原件', text: '识别失败', savedAt: new Date().toISOString() },
+        },
+        { kind: 'correct', id: docId, expectedRev: 1 as Revision, data: doc(failed, true) as unknown as Json },
+      ], 1);
+      await emit([
+        {
+          kind: 'correct', ref: { learner: studioLearner, id: materialId, rev: 2 as Revision },
+          factType: 'activity.textMaterial',
+        },
+        {
+          kind: 'correct', ref: { learner: studioLearner, id: docId, rev: 2 as Revision },
+          factType: 'activity.intakeDocument',
+        },
+      ]);
+    }
+    const rows = await hooks();
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.slotKey)).toMatchObject({
+      eventTrigger: 'material_ingested',
+      sources: [
+        { id: materialId, rev: mode === 'text' ? 1 : 2 },
+        { id: docId, rev: mode === 'text' ? 1 : 2 },
+      ],
+    });
+  });
+}

@@ -1,0 +1,8 @@
+{"id":"cog-01","kind":"sustained_correct","exposure":"independent","observed":"correct","status":"matched","p":0.82,"shadowP":0.84,"baselineP":0.7,"mastery":{"isWeak":false,"retrievability":0.82}}
+{"id":"cog-02","kind":"sustained_correct","exposure":"independent","observed":"correct","status":"matched","p":0.9,"shadowP":0.88,"baselineP":0.8,"mastery":{"isWeak":false,"retrievability":0.9}}
+{"id":"cog-03","kind":"sustained_correct","exposure":"independent","observed":"correct","status":"matched","p":0.76,"shadowP":0.78,"baselineP":0.65,"mastery":{"isWeak":false,"retrievability":0.74}}
+{"id":"cog-04","kind":"sustained_correct","exposure":"independent","observed":"correct","status":"matched","p":0.68,"shadowP":0.72,"baselineP":0.6,"mastery":{"isWeak":false,"retrievability":0.73}}
+{"id":"cog-05","kind":"multi_concept","exposure":"independent","observed":"correct","status":"matched","p":0.62,"shadowP":0.66,"baselineP":0.5,"mastery":{"isWeak":true,"retrievability":0.8}}
+{"id":"cog-06","kind":"multi_concept","exposure":"independent","observed":"incorrect","status":"matched","p":0.35,"shadowP":0.32,"baselineP":0.4,"mastery":{"isWeak":true,"retrievability":0.81}}
+{"id":"cog-07","kind":"late_correction","exposure":"exposed","observed":"correct","status":"contaminated","p":0.8,"shadowP":0.8,"baselineP":0.7,"mastery":null}
+{"id":"cog-08","kind":"late_correction","exposure":"unknown","observed":"unknown","status":"awaiting-independent","p":0.7,"shadowP":0.7,"baselineP":0.6,"mastery":null}

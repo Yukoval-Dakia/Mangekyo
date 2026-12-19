@@ -57,6 +57,47 @@ export async function matchesFactVersion(
   const fact = await read.fact(id, mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev });
   return fact.ref.rev === rev && fact.accessEpoch === accessEpoch ? fact : undefined;
 }
+const purposeAllows = (purposes: readonly string[], use: string) => purposes.includes(use) || purposes.includes('all');
+const continuationStepLimit = 16;
+export async function equivalentGrantRevision(
+  tx: k.ReadTransaction, id: k.FactId, pinnedRev: k.Revision, current: k.FactSnapshot,
+) {
+  if (current.ref.id !== id || current.ref.learner !== tx.learner) return false;
+  if (current.ref.rev <= pinnedRev) return false;
+  const steps = current.ref.rev - pinnedRev;
+  if (steps > continuationStepLimit || BigInt(current.accessEpoch) < BigInt(steps)) return false;
+  if (!await k.revisionsOnlyChangeGrants(tx, id, pinnedRev, current.ref.rev)) return false;
+  const storage = storageRead(tx);
+  try {
+    let previous = (await storage.fact(id, { mode: 'pinned', rev: pinnedRev })).purpose;
+    for (let rev = pinnedRev + 1; rev <= current.ref.rev; rev++) {
+      const next = rev === current.ref.rev
+        ? current.purpose : (await storage.fact(id, { mode: 'pinned', rev: rev as k.Revision })).purpose;
+      if (
+        !previous.every(use => purposeAllows(next, use)) ||
+        !next.some(use => !purposeAllows(previous, use))
+      ) return false;
+      previous = next;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+export async function readPinnedWithGrants(
+  tx: k.ReadTransaction, read: FactReader, id: k.FactId, options: Extract<k.FactReadOptions, { mode: 'pinned' }>,
+) {
+  try {
+    return await read.fact(id, options);
+  } catch (error) {
+    if (!k.isFactReadDenied(error) || error.reason !== 'purpose') throw error;
+    const current = await read.fact(id, {
+      mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }),
+    });
+    if (!await equivalentGrantRevision(tx, id, options.rev, current)) throw error;
+    return current;
+  }
+}
 export async function loadWorkbookAttempt(
   read: FactReader,
   paperId: k.FactId,

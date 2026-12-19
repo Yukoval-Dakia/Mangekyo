@@ -33,7 +33,7 @@ const ENTRY_LABELS: Record<EntryKind, string> = {
 };
 const CATEGORY_LABELS: Record<string, string> = {
   practice: '练习', paper: '试卷', attempt: '作答', note: '笔记', textbook: '个人教材',
-  material: '材料', record: '学习记录', entry: '生成条目',
+  material: '材料', record: '学习记录', goal: '学习目标', task: '学习任务', rule: '规划规则', entry: '生成条目',
 };
 const AUTHOR_LABELS: Record<AccessItem['author'], string> = {
   companion: '学习同伴生成', learner: '本人保存', unknown: '来源未标注',
@@ -230,7 +230,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
               <div className="access-record-head">
                 <div className="access-record-copy">
                   <div className="access-record-labels">
-                    <span className="access-kind">{item.kind ? ENTRY_LABELS[item.kind] : CATEGORY_LABELS[item.category] ?? '记录'}</span>
+                    <span className="access-kind">{(item.kind ? ENTRY_LABELS[item.kind] : undefined) ?? CATEGORY_LABELS[item.category] ?? '记录'}</span>
                     <span>{AUTHOR_LABELS[item.author]}</span>
                   </div>
                   <div className="access-record-title-row"><strong>{item.title}</strong></div>

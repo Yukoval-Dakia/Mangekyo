@@ -4,6 +4,8 @@ import type { KnowledgeGraphMastery } from '@mangekyo/module-content/views/knowl
 import {
   graphMasteryConceptGraph, projectGraphConceptMastery, type GraphConceptMasteryEvaluator, type GraphConceptMasteryView,
 } from '@mangekyo/module-learner/views/graph-mastery';
+import { trimConceptGraphNodes } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import type { ConceptForecastSignal } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { summarizeCorrectionMastery } from '@mangekyo/module-learner/views/mastery';
 import type { TextbookMasteryEvidenceBatch, TextbookMasteryScope } from '@mangekyo/module-learner/views/textbook-mastery';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
@@ -20,6 +22,7 @@ export type GraphMasteryEvidenceInput = {
   readonly read: EvidenceRead;
   readonly isUnavailable: (error: unknown) => boolean; readonly evidence?: ConceptEvidence; readonly conceptGraph?: CanonicalEvidenceSliceV2['concept_graph'];
   readonly auxiliaryEvidence?: TextbookMasteryEvidenceBatch['auxiliaryEvidence'];
+  readonly forecasts?: readonly ConceptForecastSignal[];
 };
 
 export async function withCapturedPaperReview(
@@ -103,8 +106,15 @@ export async function buildGraphMasteryBatch(
     ...(row.attempt.scoreNorm !== undefined ? { score: row.attempt.scoreNorm } : {}), ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
     ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
   }));
-  const conceptGraph = input.conceptGraph ?? graphMasteryConceptGraph(conceptIds, []);
+  const rawGraph = input.conceptGraph ?? graphMasteryConceptGraph(conceptIds, []);
   const rebuttals = await readMasteryRebuttals(asReadTx(input.tx), input.read, scope, requested, input.isUnavailable);
+  const evidenceConcepts = new Set<string>();
+  for (const observation of observations) for (const id of observation.concepts) evidenceConcepts.add(id);
+  for (const attempt of attempts) evidenceConcepts.add(attempt.conceptId);
+  for (const id of incomplete) evidenceConcepts.add(id);
+  for (const { data } of rebuttals) evidenceConcepts.add(data.conceptId);
+  for (const { event } of input.auxiliaryEvidence ?? []) for (const id of event.concept_ids) evidenceConcepts.add(id);
+  const conceptGraph = trimConceptGraphNodes(rawGraph, evidenceConcepts);
   return {
     slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, {
       conceptGraph, authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
@@ -121,8 +131,13 @@ export async function projectGraphMastery(input: GraphMasteryEvidenceInput & {
 }, evaluator: GraphConceptMasteryEvaluator) {
   const evidence = input.evidence ?? await readConceptAttemptEvidence(input.tx, input.read, input.links, input.isUnavailable);
   const batch = await buildGraphMasteryBatch({ ...input, evidence }, input.scope, input.concepts);
+  const fallback = {
+    ...(input.forecasts ? { forecasts: input.forecasts } : {}),
+    ...(input.activeMisconceptionConceptIds
+      ? { activeMisconceptionConceptIds: input.activeMisconceptionConceptIds } : {}),
+  };
   const view = await projectGraphConceptMastery(
-    { ...input.scope, concepts: input.concepts.map(conceptId => ({ conceptId })) },
+    { ...input.scope, concepts: input.concepts.map(conceptId => ({ conceptId })), ...(Object.keys(fallback).length ? { fallback } : {}) },
     batch,
     evaluator,
   );
@@ -164,7 +179,8 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
       ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
       ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),
-      basisRefs: [...seen.values()], ...(corr.status === 'unknown' ? { reason: 'no-independent-evidence' as const } : {}),
+      basisRefs: [...seen.values()],
+      ...(corr.status === 'unknown' ? { reason: node.reason ?? 'no-independent-evidence' as const } : {}),
     }];
   }));
 }
