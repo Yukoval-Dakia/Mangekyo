@@ -1,4 +1,5 @@
 import { isTextbookLinkKind } from '@mangekyo/module-content/views/textbook-mastery-pulse';
+import { kliProfiles } from '@mangekyo/module-content/views/knowledge-entity';
 import { workbookAppealGrade } from '../facts/workbook/appeal.ts';
 import { workbookAppealGradeType } from './workbook-appeal-grade.ts';
 import type {
@@ -43,8 +44,9 @@ export type CognitionConceptEdge = {
   readonly from_kc_id: string; readonly to_kc_id: string; readonly kind: CognitionConceptEdgeKind;
   readonly weight: number; readonly verified: boolean; readonly ref: { readonly id: string; readonly rev: number };
 };
+type ConceptInput = Omit<ConceptGraphNodeV2, 'kli_profile'> & { readonly kli_profile?: KliProfileV2 };
 export type CognitionInputsFromSnap = {
-  readonly conceptGraph: { readonly nodes: readonly ConceptGraphNodeV2[]; readonly edges: readonly CognitionConceptEdge[] };
+  readonly conceptGraph: { readonly nodes: readonly ConceptInput[]; readonly edges: readonly CognitionConceptEdge[] };
   readonly examHorizonDays: number | null;
   readonly deadlines: readonly { readonly ref: string; readonly at: string }[];
 };
@@ -411,12 +413,8 @@ export function recordFlowStudyMarks(snapshot: FlowGraphSnapshot, conceptId: str
 
 const activeErrorCount = (misconceptions: readonly RecordFlowMisconception[]) =>
   misconceptions.filter(m => Boolean(m.errorStage) || m.status === 'active' || m.status === 'observed').length;
-const KLI_PROFILES = new Set<KliProfileV2>(['memory_discrimination', 'procedural_fluency', 'principle_intuition', 'open_construction']);
 const STUDY_STAGES = new Set<StudyStageV2>(['learned', 'current', 'not_started', 'excluded']);
 const TARGET_LEVELS = new Set<TargetLevelV2>(['school', 'exam', 'selective', 'olympiad']);
-const MEMORY_KLI_RE = /思政|政治|历史|地理|生物|语文|古诗|文言|英语|日语|法语|词汇|单词|背诵|记忆|法条|法律|history|biology|politics|geography|vocab/i;
-const OPEN_KLI_RE = /写作|作文|论文|论述|演讲|辩论|设计|创作|案例分析|实验设计|writing|essay|composition|design/i;
-const PRINCIPLE_KLI_RE = /原理|哲学|经济|直觉|公理|定理证明|概念辨析|philosophy|economics|principle|intuition|theory/i;
 const COGNITION_EDGES: Readonly<Record<string, CognitionConceptEdgeKind>> = {
   encompasses: 'encompasses', subskill_of: 'subskill_of', part_of: 'subskill_of', prereq_of: 'prereq_of',
   prerequisite: 'prereq_of', confuses_with: 'confuses_with', confusable: 'confuses_with', contrasts_with: 'contrasts_with',
@@ -426,16 +424,10 @@ const mkAssessment = (verdict?: string, errorStage?: string, scoreText?: string,
   ...(verdict ? { verdict } : {}), ...(errorStage ? { errorStage } : {}),
   ...(scoreText ? { scoreText } : {}), ...(assessedAt ? { assessedAt } : {}),
 });
-export function inferConceptKliProfile(fact: RawFlowFact | undefined, snap?: FlowGraphSnapshot): KliProfileV2 {
-  const explicit = str(rec(fact?.data).kli_profile) || str(rec(fact?.data).kliProfile);
-  if (KLI_PROFILES.has(explicit as KliProfileV2)) return explicit as KliProfileV2;
-  const upstream = fact && snap
-    ? (snap.upstreamById.get(fact.id) ?? []).map(l => snap.factsById.get(l.targetId))
-      .filter((f): f is RawFlowFact => Boolean(f) && factKind(f!) === 'discipline')
-      .map(f => `${factTitle(f)} ${factSubject(f) ?? ''} ${str(rec(rec(f.data).discipline_context).learningScope)}`) : [];
-  const text = [...(fact ? [factSubject(fact) ?? '', factTitle(fact), ...factTags(fact)] : []), ...upstream].join(' ');
-  return OPEN_KLI_RE.test(text) ? 'open_construction' : MEMORY_KLI_RE.test(text) ? 'memory_discrimination'
-    : PRINCIPLE_KLI_RE.test(text) ? 'principle_intuition' : 'procedural_fluency';
+export function inferConceptKliProfile(fact: RawFlowFact | undefined): KliProfileV2 | undefined {
+  const data = rec(fact?.data);
+  const explicit = data.kliProfile ?? data.kli_profile;
+  return kliProfiles.find(profile => profile === explicit);
 }
 
 function cognitionEdges(facts: readonly RawFlowFact[], kept: ReadonlySet<string>): CognitionConceptEdge[] {
@@ -477,12 +469,14 @@ export function buildCognitionInputsFromSnap(
     } else if (CONCEPTUAL_KINDS.has(factKind(f))) nodeIds.add(f.id);
   }
   const kept = [...nodeIds].sort().slice(0, 256);
-  const nodes: ConceptGraphNodeV2[] = kept.map(kcId => {
+  const nodes: ConceptInput[] = kept.map(kcId => {
     const f = snap.factsById.get(kcId);
     const d = rec(f?.data);
+    const profile = inferConceptKliProfile(f);
     const [stage, level] = [str(d.study_stage) || str(d.studyStage), str(d.target_level) || str(d.targetLevel)];
     return {
-      kc_id: kcId, kli_profile: inferConceptKliProfile(f, snap),
+      kc_id: kcId,
+      ...(profile ? { kli_profile: profile } : {}),
       ...(STUDY_STAGES.has(stage as StudyStageV2) ? { study_stage: stage as StudyStageV2 } : {}),
       ...(TARGET_LEVELS.has(level as TargetLevelV2) ? { target_level: level as TargetLevelV2 } : {}),
     };
