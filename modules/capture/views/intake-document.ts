@@ -317,7 +317,8 @@ export function intakeDocument(input: unknown): IntakeDocument {
     throw new Error('课堂笔记锚点与原件页码不匹配。');
   }
   if (extraction.drafts?.questions.some(({ diagramCropRef: ref, pageNumber }) => ref && (
-    !document.blindDrop || ref.page !== (pageNumber ?? 1) || (!pdf && ref.rasterSha256 !== undefined) || !matches(ref.page, ref.sha256)))) {
+    (!document.blindDrop && document.requestedExtraction !== 'vision_llm') || ref.page !== (pageNumber ?? 1) ||
+    (!pdf && ref.rasterSha256 !== undefined) || !matches(ref.page, ref.sha256)))) {
     throw new Error('图式裁切与原件不匹配。');
   }
   if (extraction.paperProcess?.some(({ page, originalSha256, sha256 }) =>

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { createWidthCheck, TEST_CODE_LINE_LENGTH } from './changed-line-width.mjs';
+import { kagamiCeilingViolations } from './check-baseline-direction.mjs';
 import { isTestSource, registersTests } from './check-test-budget.mjs';
 import { planReleaseHistory } from './ratchet-history.mjs';
 import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
@@ -50,6 +51,9 @@ const PRESENTATION_RUNTIME_PACKAGE = '@mangekyo/presentation-runtime';
 const RATCHET_REL_PATH = path.join('scripts', 'ratchet-baselines.json');
 const WORKSPACE_CATEGORIES = ['modules', 'executors', 'runtime', 'surfaces', 'packages'];
 const SEMANTIC_RATCHET_KEYS = [
+  'kagamiSingleSchemaOwnership',
+  'noAdHocDataCaches',
+  'noBypassKagamiFullScan',
   'fakeModuleExports',
   'nonKernelRawSqlCalls',
   'nonKernelCoreDmlWrites',
@@ -937,14 +941,30 @@ function checkConstructExports(name, field, violations) {
   }
 }
 
+const isPlus = node => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+
+function foldString(raw, resolve, unknown = null) {
+  const node = unwrapRuntimeExpression(raw);
+  if (isPlus(node)) {
+    const left = foldString(node.left, resolve, unknown);
+    const right = foldString(node.right, resolve, unknown);
+    return left === null || right === null ? null : left + right;
+  }
+  if (ts.isTemplateExpression(node)) {
+    let text = node.head.text;
+    for (const span of node.templateSpans) {
+      const value = foldString(span.expression, resolve, unknown);
+      if (value === null) return null;
+      text += value + span.literal.text;
+    }
+    return text;
+  }
+  return literalText(node) ?? resolve?.(node) ?? unknown;
+}
+
 function staticKey(node) {
   if (ts.isComputedPropertyName(node)) return staticKey(node.expression);
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = literalText(node.left);
-    const right = literalText(node.right);
-    if (left !== null && right !== null) return left + right;
-  }
-  return ts.isIdentifier(node) ? node.text : literalText(node);
+  return ts.isIdentifier(node) ? node.text : foldString(node);
 }
 
 // Inspect the constructed value, never the spelling of the variable holding it.
@@ -2067,6 +2087,672 @@ function hasQueryCall(node) {
   return ts.forEachChild(node, hasQueryCall);
 }
 
+// ADR-0051. These are schema owners, not a blanket exception for kernel code.
+const schemaOwners = new Set([
+  'schema', 'lifecycle', 'durable-jobs', 'agent-checkpoints', 'retrieval-index', 'retrieval-utilization',
+  'projections/schema', 'work/todos',
+].map(name => `kernel/src/${name}.ts`));
+
+// Pin each exception to one declaration. A second cache in the same file is still a violation.
+const existingCollections = new Map([
+  // Cancellation, in-flight operations, process-local registries and transient audio.
+  ['runtime/host/core/session-effects.ts', ['activeTurnControllers', 'cancelledTurnIds']],
+  ['runtime/host/core/stream-kit.ts', ['subscriptions']], // Active SSE subscribers per notification bus.
+  ['runtime/host/core/identity.ts', ['loadedModules']],
+  ['runtime/host/classroom-workbook/rubric-recovery.ts', ['rejectedDigests']],
+  ['runtime/host/core/tts-cache.ts', ['memory', 'knownCacheDirs']],
+  ['runtime/host/companion/sessions.ts', ['titleInFlight', 'titleFailedAt']],
+  ['runtime/host/knowledge/bus-assets.ts', ['byType']],
+  ['runtime/host/research/playbook-lift-runner.ts', ['inFlight']],
+  // Connector lifetimes, temporary file cleanup and executable metadata.
+  ['executors/connectors/mcp-transport.ts', ['mcpCircuits']],
+  ['executors/connectors/notion/oauth.ts', ['pendingMcp', 'pendingRest']],
+  ['executors/document-extraction/anki.ts', ['stagingSweeps']],
+  ['executors/document-extraction/original.ts', ['ephemeralSweeps']],
+  ['executors/python-deriver/schema.ts', ['regexCache']],
+  ['executors/agent-platform/tool-registry.ts', ['vectorCache']],
+  ['executors/teaching/companion-receipts.ts', ['labels', 'prefixes']],
+  ['executors/teaching/learning-tools.ts', ['workspaceDefinitionByName', 'PASSTHROUGH_CODES']],
+  ['executors/teaching/teaching-skills.ts', ['skillById']],
+  ['executors/teaching/skills/living-mine-skill.ts', ['allowedSlots']],
+  ['executors/memory-engine/retrieval-graph.ts', ['kindSet', 'adjacencyCache']], // P5 retires adjacencyCache.
+]);
+
+const fsWrites = new Set([
+  'writeFile', 'appendFile', 'open', 'createWriteStream', 'write', 'writev', 'rename', 'copyFile', 'cp',
+  'truncate', 'ftruncate', 'mkdir', 'mkdtemp', 'unlink', 'rm', 'rmdir', 'link', 'symlink',
+]);
+
+// Only the existing audio path and cleanup operations, once each.
+const existingWrites = new Map([
+  ['runtime/host/knowledge/tts-route.ts', [
+    'mkdir(cacheDir, { recursive: true, mode: 0o700 })',
+    'writeFile(join(cacheDir, key), audio.bytes, { mode: 0o600 })',
+  ]],
+  ['runtime/host/core/tts-cache.ts', ['rm(dir, { recursive: true, force: true })']],
+  ['runtime/host/core/settings.ts', ['rm(legacyFile, { force: true })']],
+]);
+
+// Bind the already parsed file on demand. Local declarations (including later function
+// declarations) and shorthand values must respect shadowing without resolving dependencies.
+function localDeclarations(source) {
+  let checker;
+  return node => {
+    if (!checker) {
+      const options = { noLib: true, noResolve: true, types: [], allowJs: true, noEmit: true };
+      const host = ts.createCompilerHost(options);
+      host.getSourceFile = name => name === source.fileName ? source : undefined;
+      checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
+    }
+    const symbol = ts.isShorthandPropertyAssignment(node.parent)
+      ? checker.getShorthandAssignmentValueSymbol(node.parent)
+      : ts.isExportSpecifier(node.parent) ? checker.getExportSpecifierLocalTargetSymbol(node.parent)
+      : checker.getSymbolAtLocation(node);
+    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  };
+}
+
+function literalPropertyName(name) {
+  return ts.isComputedPropertyName(name) ? foldString(name.expression) : staticKey(name);
+}
+
+function literalMember(base, key) {
+  if (!base || key === null) return;
+  if (Array.isArray(base)) {
+    // An unknown spread leaves earlier indices intact.
+    if (/^\d+$/.test(key) && !base.slice(0, Number(key)).some(ts.isSpreadElement)) return base[Number(key)];
+    return;
+  }
+  if (ts.isArrayLiteralExpression(base) && /^\d+$/.test(key)) return base.elements[Number(key)];
+  if (!ts.isObjectLiteralExpression(base)) return;
+  const prop = base.properties.findLast(p => p.name && literalPropertyName(p.name) === String(key));
+  if (prop && (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop))) {
+    return prop.initializer ?? prop.name;
+  }
+}
+
+function bindingKey(decl) {
+  return ts.isArrayBindingPattern(decl.parent)
+    ? decl.parent.elements.indexOf(decl) : literalPropertyName(decl.propertyName ?? decl.name);
+}
+
+function constantStrings(declaration) {
+  const strings = new Map();
+  const folding = new Set();
+  function fold(node) {
+    if (!node || Array.isArray(node) || folding.has(node)) return null;
+    folding.add(node);
+    const value = foldString(node, resolve);
+    folding.delete(node);
+    return value;
+  }
+  function binding(decl, seen) {
+    if (!decl) return;
+    if (ts.isVariableDeclaration(decl) && decl.initializer && (decl.parent.flags & ts.NodeFlags.Const)) {
+      return literal(decl.initializer, seen);
+    }
+    if (ts.isBindingElement(decl) && !decl.dotDotDotToken) {
+      const member = literalMember(binding(decl.parent.parent, seen), bindingKey(decl));
+      if (member) return literal(member, seen);
+    }
+  }
+  // Keep the element expressions until join or a member read needs their values.
+  function elements(items, seen) {
+    return items.flatMap(item => {
+      if (!ts.isSpreadElement(item)) return item;
+      const spread = literal(item.expression, new Set(seen));
+      return Array.isArray(spread) ? spread : item;
+    });
+  }
+  function literal(raw, seen = new Set()) {
+    const node = unwrapRuntimeExpression(raw);
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (ts.isIdentifier(node)) return binding(declaration(node), seen);
+    if (ts.isArrayLiteralExpression(node)) return elements(node.elements, seen);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const key = ts.isPropertyAccessExpression(node) ? node.name.text : fold(node.argumentExpression);
+      const member = literalMember(literal(node.expression, seen), key);
+      if (member) return literal(member, seen);
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      const method = runtimeMemberName(node.expression);
+      if (method === 'of') {
+        const ctor = unwrapRuntimeExpression(node.expression.expression);
+        if (ts.isIdentifier(ctor) && ctor.text === 'Array' && !declaration(ctor)) return elements(node.arguments, seen);
+      }
+      if (method === 'concat') {
+        const base = literal(node.expression.expression, new Set(seen));
+        if (!Array.isArray(base)) return node;
+        return base.concat(elements(node.arguments, seen).flatMap(arg => {
+          const value = literal(arg, new Set(seen));
+          return Array.isArray(value) ? value : arg;
+        }));
+      }
+    }
+    return node;
+  }
+  function resolve(node) {
+    if (ts.isNumericLiteral(node)) return node.text;
+    if (ts.isIdentifier(node)) {
+      const decl = declaration(node);
+      if (decl && ts.isBindingElement(decl)) return fold(literal(node));
+      if (!decl || !ts.isVariableDeclaration(decl)) return null;
+      if (!strings.has(decl) && decl.initializer) {
+        strings.set(decl, null); // Break cycles.
+        strings.set(decl, fold(decl.initializer));
+      }
+      return strings.get(decl);
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      return fold(literal(node));
+    }
+    if (!ts.isCallExpression(node)) return null;
+    const method = runtimeMemberName(node.expression);
+    if (method === 'concat') {
+      const parts = [node.expression.expression, ...node.arguments].map(fold);
+      return parts.includes(null) ? null : parts.join('');
+    }
+    if (method === 'join') {
+      const array = literal(node.expression.expression);
+      if (!Array.isArray(array)) return null;
+      const separator = node.arguments.length ? fold(node.arguments[0]) : ',';
+      const parts = array.map(fold);
+      return separator === null || parts.includes(null) ? null : parts.join(separator);
+    }
+    return null;
+  }
+  function update(node) {
+    const kind = node.operatorToken.kind;
+    if (kind !== ts.SyntaxKind.PlusEqualsToken && kind !== ts.SyntaxKind.EqualsToken) return;
+    const left = unwrapRuntimeExpression(node.left);
+    if (!ts.isIdentifier(left)) return;
+    const decl = declaration(left);
+    if (!decl || !ts.isVariableDeclaration(decl) || !(decl.parent.flags & ts.NodeFlags.Let)) return;
+    const before = kind === ts.SyntaxKind.PlusEqualsToken ? fold(left) : '';
+    const right = fold(node.right);
+    const value = before === null || right === null ? null : before + right;
+    strings.set(decl, value);
+    if (kind !== ts.SyntaxKind.PlusEqualsToken || !before || !right) return;
+    // A later append of the table name or column list does not create a second table.
+    let complete = false;
+    checkDdl(before, () => { complete = true; });
+    if (!complete) return value;
+  }
+  return { resolve, update };
+}
+
+function mayOverwrite(raw, key) {
+  const node = unwrapRuntimeExpression(raw);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    return mayOverwrite(node.right, key);
+  }
+  if (ts.isConditionalExpression(node)) return mayOverwrite(node.whenTrue, key) || mayOverwrite(node.whenFalse, key);
+  if (!ts.isObjectLiteralExpression(node)) return true;
+  return node.properties.some(p => {
+    if (ts.isSpreadAssignment(p)) return mayOverwrite(p.expression, key);
+    const name = literalPropertyName(p.name);
+    return name === null || name === key;
+  });
+}
+
+function positiveLimit(raw, target) {
+  let value = target(raw);
+  if (value && ts.isPrefixUnaryExpression(value) && value.operator === ts.SyntaxKind.PlusToken) {
+    value = target(value.operand);
+  }
+  // Keep runtime parameters distinct from the known unbounded JS numeric constants.
+  if (typeof value === 'string') {
+    return !['undefined', 'Infinity', 'NaN', 'POSITIVE_INFINITY', 'NEGATIVE_INFINITY'].includes(value);
+  }
+  if (!value || !ts.isNumericLiteral(value)) return false;
+  const number = Number(value.text);
+  return Number.isFinite(number) && number > 0;
+}
+
+function boundedFactRead(query, target) {
+  const options = query && unwrapRuntimeExpression(query);
+  if (!options || !ts.isObjectLiteralExpression(options)) return false;
+  // The last possible writer wins, independently for each bound.
+  return ['ids', 'limit'].some(key => {
+    for (let i = options.properties.length - 1; i >= 0; i--) {
+      const p = options.properties[i];
+      if (ts.isSpreadAssignment(p)) {
+        if (mayOverwrite(p.expression, key)) return false;
+        continue;
+      }
+      const name = literalPropertyName(p.name);
+      if (name === null) return false;
+      if (name !== key) continue;
+      if (!ts.isShorthandPropertyAssignment(p) && !ts.isPropertyAssignment(p)) return false;
+      const value = p.initializer ?? p.name;
+      return key === 'limit' ? positiveLimit(value, target) : target(value) !== 'undefined';
+    }
+    return false;
+  });
+}
+
+// Keep allocation nodes as identities for mutation checks. Only API names cross
+// import boundaries. An unknown fs property may be a writer.
+function kagamiTargets(source, declaration, constant) {
+  const fileApi = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises']);
+  const aliases = new Map();
+  const fsMember = name => name === 'promises' || name === 'default' ? 'node:fs' : 'fs.' + (name ?? '*');
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+    const fs = fileApi.has(statement.moduleSpecifier.text);
+    const { name, namedBindings } = statement.importClause;
+    if (fs && name) aliases.set(statement.importClause, 'node:fs');
+    if (!namedBindings) continue;
+    if (ts.isNamespaceImport(namedBindings)) {
+      if (fs) aliases.set(namedBindings, 'node:fs');
+    } else for (const el of namedBindings.elements) {
+      const key = (el.propertyName ?? el.name).text;
+      aliases.set(el, fs ? fsMember(key) : key);
+    }
+  }
+  function member(base, key, seen) {
+    if (base === 'node:fs') return fsMember(key);
+    const value = literalMember(base, key);
+    return value ? target(value, seen) : key;
+  }
+  function target(raw, seen = new Set()) {
+    const node = unwrapRuntimeExpression(raw);
+    if (seen.has(node)) return null;
+    seen.add(node);
+    if (node.kind === ts.SyntaxKind.NullKeyword || ts.isVoidExpression(node)) return 'undefined';
+    if (ts.isIdentifier(node)) {
+      const decl = declaration(node);
+      if (!decl || seen.has(decl)) return node.text;
+      if (aliases.has(decl)) return aliases.get(decl);
+      seen.add(decl);
+      if (ts.isFunctionDeclaration(decl)) return decl;
+      if (ts.isVariableDeclaration(decl) && decl.initializer) return target(decl.initializer, seen);
+      if (ts.isBindingElement(decl) && decl.parent.parent.initializer) {
+        const base = target(decl.parent.parent.initializer, seen);
+        return member(base, bindingKey(decl), seen);
+      }
+      return node.text;
+    }
+    if (ts.isAwaitExpression(node)) return target(node.expression, seen);
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      return fileApi.has(node.arguments[0]?.text) ? 'node:fs' : null;
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const key = ts.isPropertyAccessExpression(node) ? node.name.text
+        : ts.isNumericLiteral(node.argumentExpression) ? Number(node.argumentExpression.text)
+        : foldString(node.argumentExpression, constant);
+      return member(target(node.expression, seen), key, seen);
+    }
+    return node;
+  }
+  function assign(left, value) {
+    if (ts.isArrayLiteralExpression(left)) {
+      left.elements.forEach((item, i) => assign(item, member(value, i, new Set())));
+      return;
+    }
+    if (!ts.isIdentifier(left)) return;
+    const decl = declaration(left);
+    if (decl) aliases.set(decl, value);
+  }
+  return { target, assign };
+}
+
+const collections = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
+const mutators = new Set([
+  'set', 'add', 'delete', 'clear', 'push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'sort', 'reverse', 'copyWithin',
+]);
+const objectWrites = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf']);
+const reflectWrites = new Set(['set', 'defineProperty', 'deleteProperty', 'setPrototypeOf']);
+const containerAssignments = new Set([
+  ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken,
+]);
+const logicalOperators = new Set([
+  ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken,
+]);
+
+function writesFirstArgument(callee, method, target) {
+  if (objectWrites.has(method) && target(callee.expression) === 'Object') return true;
+  if (reflectWrites.has(method) && target(callee.expression) === 'Reflect') return true;
+  if (method !== 'call' && method !== 'apply') return false;
+  const fn = unwrapRuntimeExpression(callee.expression);
+  if (!mutators.has(runtimeMemberName(fn))) return false;
+  const owner = unwrapRuntimeExpression(fn.expression);
+  return runtimeMemberName(owner) === 'prototype' && target(owner.expression) === 'Array';
+}
+
+function moduleVariable(decl) {
+  return decl && ts.isVariableDeclaration(decl) && ts.isVariableStatement(decl.parent.parent)
+    && ts.isSourceFile(decl.parent.parent.parent);
+}
+
+function literalContainer(node, target) {
+  return ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node)
+    || (ts.isNewExpression(node) && ['Array', 'Object'].includes(target(node.expression)));
+}
+
+function writableEmptyLiteral(raw) {
+  const literal = unwrapRuntimeExpression(raw);
+  for (let node = raw; node !== literal; node = node.expression) {
+    if ((ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) && ts.isConstTypeReference(node.type)) {
+      return false;
+    }
+  }
+  if (ts.isArrayLiteralExpression(literal)) return literal.elements.every(writableEmptyLiteral);
+  return ts.isObjectLiteralExpression(literal) && literal.properties.every(prop =>
+    ts.isPropertyAssignment(prop) && writableEmptyLiteral(prop.initializer));
+}
+
+function valueExport(node) {
+  return ts.isExportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly;
+}
+
+function localAllocation(node) {
+  return ts.findAncestor(node, n => {
+    if (ts.isFunctionLike(n)) {
+      let fn = n;
+      while (ts.isParenthesizedExpression(fn.parent)) fn = fn.parent;
+      return !(ts.isCallExpression(fn.parent) && fn.parent.expression === fn);
+    }
+    return ts.isPropertyDeclaration(n) && !n.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
+  });
+}
+
+function returnsContainer(call, target) {
+  const callee = unwrapRuntimeExpression(call.expression);
+  const fn = target(callee);
+  if (fn === 'Array' || fn === 'Object') return true;
+  if (callee.expression && (fn === 'create' || fn === 'fromEntries') && target(callee.expression) === 'Object') {
+    return true;
+  }
+  if (callee.expression && (fn === 'of' || fn === 'from') && target(callee.expression) === 'Array') return true;
+  if (!fn || !ts.isFunctionLike(fn) || !fn.body) return false;
+  function container(expr) {
+    const result = target(expr);
+    if (!result) return false;
+    if (literalContainer(result, target)) return true;
+    // Only top-level IIFEs already have their collection checked as a module allocation.
+    return ts.isNewExpression(result) && collections.has(target(result.expression))
+      && (fn !== callee || localAllocation(result));
+  }
+  function returned(node) {
+    if (ts.isFunctionLike(node)) return false;
+    if (ts.isReturnStatement(node)) return node.expression && container(node.expression);
+    return ts.forEachChild(node, returned);
+  }
+  return ts.isBlock(fn.body) ? returned(fn.body) : container(fn.body);
+}
+
+function apiName(value) {
+  if (!value || !ts.isFunctionLike(value)) return value;
+  return ts.isVariableDeclaration(value.parent) ? value.parent.name.text : value.name?.text;
+}
+
+const scanApi = name => typeof name === 'string'
+  && (name === 'listLiveFactRows' || /^load\w*RecordFlowSnapshot$/.test(name));
+
+function resolveApi(raw, target, consumed) {
+  const path = new Set();
+  const name = apiName(target(raw, path));
+  // The final use owns the count. Do not count the same reference again at
+  // every intermediate alias, or classify an alias of a bounded read as a scan.
+  if (scanApi(name)) {
+    for (const part of path) if (part !== raw) consumed.add(part);
+  }
+  return name;
+}
+
+function forwardedCall(node, target, consumed) {
+  const callee = unwrapRuntimeExpression(node.expression);
+  const method = runtimeMemberName(callee);
+  const forwarded = method === 'call' || method === 'apply' || method === 'bind';
+  const fn = forwarded ? callee.expression : callee;
+  const name = resolveApi(fn, target, consumed);
+  if (scanApi(name)) consumed.add(fn);
+  let query = node.arguments[forwarded ? 2 : 1];
+  if (method === 'apply') {
+    const args = node.arguments[1] && unwrapRuntimeExpression(node.arguments[1]);
+    query = args && ts.isArrayLiteralExpression(args) ? args.elements[1] : undefined;
+  }
+  return { name, query };
+}
+
+function scanReference(node, target, consumed) {
+  if (valueExport(node)) {
+    const original = node.propertyName ?? node.name;
+    return node.parent.parent.moduleSpecifier ? original.text : resolveApi(original, target, consumed);
+  }
+  if (!isValueReference(node)) return;
+  const parent = node.parent;
+  if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isBindingElement(parent)
+    || (parent.name === node && !ts.isShorthandPropertyAssignment(parent))) return;
+  if (!ts.findAncestor(node, ts.isTypeNode)) return resolveApi(node, target, consumed);
+}
+
+function sqlFragment(node, constant) {
+  if (!ts.isStringLiteralLike(node) && !isPlus(node) && !ts.isTemplateExpression(node)
+    && !(ts.isCallExpression(node) && ['concat', 'join'].includes(runtimeMemberName(node.expression)))) return null;
+  let outer = node;
+  while (unwrapRuntimeExpression(outer.parent) === node) outer = outer.parent;
+  if (isPlus(outer.parent) || ts.isTemplateSpan(outer.parent)) return null;
+  return foldString(node, constant, ' ');
+}
+
+function checkKagami(file, source, hits) {
+  const host = file.startsWith('runtime/host/');
+  const checkCache = host || file.startsWith('executors/');
+  const checkSchema = !schemaOwners.has(file);
+  if (!checkSchema && !checkCache) return;
+  const caches = new Set(existingCollections.get(file));
+  const writes = new Set(existingWrites.get(file));
+  const declaration = localDeclarations(source);
+  const { resolve: constant, update } = constantStrings(declaration);
+  const { target, assign } = kagamiTargets(source, declaration, constant);
+  let streamTransport = file === 'kernel/src/work/work-queries.ts';
+  const mutated = new Set();
+  const reassigned = new Set();
+  const assignedCollections = new Set();
+  const exposed = new Set();
+  const pending = [];
+  const references = new Map();
+  const consumed = new Set();
+  // Follow receivers as well as their values. Resolving c.items alone loses the owner c
+  // when the field is a separate allocation or has not been initialized yet.
+  function mutate(raw) {
+    const path = new Set();
+    mutated.add(target(raw, path));
+    for (const part of path) mutated.add(part);
+  }
+  function recordAssignment(decl, raw) {
+    const value = unwrapRuntimeExpression(raw);
+    if (ts.isConditionalExpression(value)) {
+      recordAssignment(decl, value.whenTrue);
+      recordAssignment(decl, value.whenFalse);
+    } else if (ts.isBinaryExpression(value) && logicalOperators.has(value.operatorToken.kind)) {
+      recordAssignment(decl, value.left);
+      recordAssignment(decl, value.right);
+    } else if (ts.isNewExpression(value) && collections.has(target(value.expression))) {
+      // Let the allocation check count this node once, even inside a function.
+      assignedCollections.add(value);
+    } else if (literalContainer(value, target) || (ts.isCallExpression(value) && returnsContainer(value, target))) {
+      reassigned.add(decl);
+    }
+  }
+  function signerCall(node) {
+    return node && ts.isCallExpression(node) && node.expression.getText(source) === 'createCitationSigner';
+  }
+  function write(raw, value) {
+    const left = unwrapRuntimeExpression(raw);
+    if (ts.isArrayLiteralExpression(left)) {
+      for (const item of left.elements) write(item);
+    } else if (ts.isObjectLiteralExpression(left)) {
+      for (const prop of left.properties) {
+        if (ts.isPropertyAssignment(prop)) write(prop.initializer);
+        else if (ts.isShorthandPropertyAssignment(prop)) write(prop.name);
+        else if (ts.isSpreadAssignment(prop)) write(prop.expression);
+      }
+    } else if (ts.isSpreadElement(left)) {
+      write(left.expression);
+    } else if (ts.isBinaryExpression(left) && left.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      write(left.left);
+    } else if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
+      mutate(left.expression);
+    } else if (ts.isIdentifier(left)) {
+      let decl = declaration(left);
+      const init = decl?.initializer && unwrapRuntimeExpression(decl.initializer);
+      // Startup can replace the citation signing service. Writes to its fields still count.
+      const signer = file === 'runtime/host/core/settings.ts' && left.text === 'activeSigner' && signerCall(init);
+      if (signer && signerCall(value)) return;
+      if (init && !signer) mutated.add(init);
+      while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
+      if (value && moduleVariable(decl)) recordAssignment(decl, value);
+    }
+  }
+  function visit(node) {
+    const report = (key, reason) => hits[key].push(`${file}:${lineOf(source, node)}: ${reason}`);
+    let text = checkSchema && ((ts.isBinaryExpression(node) && update(node)) || sqlFragment(node, constant));
+    if (text) {
+      // Only the existing volatile stream table, once. New UNLOGGED tables must also use a schema owner.
+      if (streamTransport && /^CREATE UNLOGGED TABLE IF NOT EXISTS studio_turn_stream \(/.test(text)) {
+        streamTransport = false;
+        text = text.slice('CREATE'.length);
+      }
+      checkDdl(text, reason => report('kagamiSingleSchemaOwnership', reason));
+    }
+    if (checkCache && ts.isNewExpression(node) && collections.has(target(node.expression))) {
+      const arg = node.arguments?.[0] && unwrapRuntimeExpression(node.arguments[0]);
+      const name = ts.isVariableDeclaration(node.parent) ? node.parent.name.getText(source) : '';
+      const assigned = assignedCollections.has(node);
+      if (assigned || (!localAllocation(node) && !caches.delete(name))) {
+        const flag = () => report('noAdHocDataCaches', 'module collection ' + node.expression.getText(source));
+        if (!assigned && arg && ts.isArrayLiteralExpression(arg) && arg.elements.length) {
+          pending.push(() => { if (mutated.has(node)) flag(); });
+        } else flag();
+      }
+    }
+    if (checkCache && moduleVariable(node)) {
+      const init = node.initializer && unwrapRuntimeExpression(node.initializer);
+      if (init && node.parent.parent.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        exposed.add(target(init));
+      }
+      const candidate = init && (literalContainer(init, target) || ts.isCallExpression(init));
+      if (candidate || !(node.parent.flags & ts.NodeFlags.Const)) {
+        pending.push(() => {
+          // Nonempty tables of metadata are legal until written. An exported empty
+          // container can be populated by consumers without any local write.
+          const writable = candidate && (mutated.has(init)
+            || (exposed.has(init) && writableEmptyLiteral(node.initializer)));
+          if (reassigned.has(node) || (writable && (!ts.isCallExpression(init) || returnsContainer(init, target)))) {
+            report('noAdHocDataCaches', 'mutable module container ' + node.name.getText(source));
+          }
+        });
+      }
+    }
+    if (checkCache && valueExport(node) && !node.parent.parent.moduleSpecifier) {
+      exposed.add(target(node.propertyName ?? node.name));
+    }
+    if (checkCache && ts.isExportAssignment(node)) {
+      exposed.add(target(node.expression));
+      if (writableEmptyLiteral(node.expression)) report('noAdHocDataCaches', 'mutable default export');
+    }
+    if (checkCache && ts.isBinaryExpression(node)) {
+      const { kind } = node.operatorToken;
+      const left = unwrapRuntimeExpression(node.left);
+      if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) {
+        write(left, containerAssignments.has(kind) ? node.right : undefined);
+      }
+      if (kind === ts.SyntaxKind.EqualsToken) assign(left, target(node.right));
+    }
+    if (checkCache && (ts.isForInStatement(node) || ts.isForOfStatement(node))) write(node.initializer);
+    if (checkCache && ts.isDeleteExpression(node)) write(node.expression);
+    if (checkCache && (ts.isPostfixUnaryExpression(node) || ts.isPrefixUnaryExpression(node))
+      && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+      write(node.operand);
+    }
+    if (checkCache && ts.isCallExpression(node)) {
+      const callee = unwrapRuntimeExpression(node.expression);
+      const method = runtimeMemberName(callee);
+      if (mutators.has(method)) mutate(callee.expression);
+      if (node.arguments.length && writesFirstArgument(callee, method, target)) {
+        mutate(node.arguments[0]);
+      }
+    }
+    if (host && ts.isCallExpression(node)) {
+      const { name, query } = forwardedCall(node, target, consumed);
+      if (scanApi(name) && !(name === 'listLiveFactRows' && boundedFactRead(query, target))) {
+        report('noBypassKagamiFullScan', name);
+      }
+      if (name === 'fs.*' || (typeof name === 'string' && name.startsWith('fs.')
+        && fsWrites.has(name.slice(3).replace(/Sync$/, '')))) {
+        const call = node.getText(source);
+        if (!writes.delete(call)) report('noAdHocDataCaches', name);
+      }
+    }
+    if (host && !consumed.has(node)) {
+      const name = scanReference(node, target, consumed);
+      if (scanApi(name)) references.set(node, () => report('noBypassKagamiFullScan', name));
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  for (const [reference, flag] of references) if (!consumed.has(reference)) flag();
+  for (const check of pending) check();
+}
+
+const tableKind = /(?:(?:global|local)\s+)?temp(?:orary)?|unlogged|foreign/;
+const createObject = new RegExp(
+  String.raw`\bcreate\s+(?:(?:(?:${tableKind.source})\s+)?table|materialized\s+view)\b`, 'gi',
+);
+const quotedSql = /\b[Ee]'(?:\\[^]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|(\$(?:[A-Za-z_]\w*)?\$)[^]*?\1/;
+
+function stripSqlComments(text) {
+  if (!text.includes('--') && !text.includes('/*')) return text;
+  // Quoted SQL (including procedural bodies) stays intact. Only nested comment
+  // delimiters have meaning inside PostgreSQL block comments.
+  const tokens = new RegExp(String.raw`${quotedSql.source}|--[^\r\n]*|/\*`, 'g');
+  const delimiters = /\/\*|\*\//g;
+  let start = 0;
+  let sql = '';
+  for (let token; (token = tokens.exec(text));) {
+    if (!token[0].startsWith('--') && token[0] !== '/*') continue;
+    sql += text.slice(start, token.index) + ' ';
+    if (token[0] === '/*') {
+      delimiters.lastIndex = tokens.lastIndex;
+      let depth = 1;
+      while (depth) {
+        const part = delimiters.exec(text);
+        if (!part) return sql;
+        depth += part[0] === '/*' ? 1 : -1;
+      }
+      tokens.lastIndex = delimiters.lastIndex;
+    }
+    start = tokens.lastIndex;
+  }
+  return sql + text.slice(start);
+}
+
+function checkDdl(text, report) {
+  const sql = stripSqlComments(text);
+  for (const match of sql.matchAll(createObject)) report(match[0]);
+  if (!/\binto\b/i.test(sql)) return;
+  // INTO belongs to a SELECT list at the same nesting level. A SELECT in a
+  // preceding CTE must not turn INSERT INTO in another CTE into a schema write.
+  const unquoted = sql.replace(new RegExp(quotedSql.source, 'g'), 'quoted');
+  const selecting = [false];
+  for (const [token] of unquoted.toLowerCase().matchAll(/\b(?:select|from|insert|merge|into(?=\s+\w))\b|[();]/g)) {
+    if (token === '(') selecting.push(false);
+    else if (token === ')') {
+      if (selecting.length > 1) selecting.pop();
+    } else if (token === ';') selecting.splice(0, selecting.length, false);
+    else {
+      if (token === 'into' && selecting.at(-1)) report('SELECT INTO');
+      selecting[selecting.length - 1] = token === 'select';
+    }
+  }
+}
+
 function findCoreDmlWrites(relToRoot, sourceFile) {
   const hits = [];
   const visit = node => {
@@ -2440,6 +3126,9 @@ export async function checkStructure(root, { baseRef } = {}) {
     executorLines: {},
     existingPackages: {},
     semanticRatchets: {
+      kagamiSingleSchemaOwnership: 0,
+      noAdHocDataCaches: 0,
+      noBypassKagamiFullScan: 0,
       fakeModuleExports: 0,
       nonKernelRawSqlCalls: 0,
       nonKernelCoreDmlWrites: 0,
@@ -2560,7 +3249,11 @@ export async function checkStructure(root, { baseRef } = {}) {
   }
   groups.push({ dir: sharedDir, kind: 'shared', name: 'shared', label: 'surfaces/shared/' });
 
+  const audited = new Set();
   const semanticHits = {
+    kagamiSingleSchemaOwnership: [],
+    noAdHocDataCaches: [],
+    noBypassKagamiFullScan: [],
     fakeModuleExports: await scanFakeModuleExports(moduleDirs, violations),
     nonKernelRawSqlCalls: [],
     nonKernelCoreDmlWrites: [],
@@ -2653,6 +3346,8 @@ export async function checkStructure(root, { baseRef } = {}) {
       }
 
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      audited.add(file);
+      checkKagami(relToRoot, sourceFile, semanticHits);
       if (budgeted && group.kind === 'module' && relToRoot.startsWith(`modules/${group.name}/views/`)) {
         checkViewBoundaries(sourceFile, relToRoot, violations);
       }
@@ -2829,6 +3524,8 @@ export async function checkStructure(root, { baseRef } = {}) {
     }
     if (WEB_JS_EXTENSIONS.has(ext)) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      audited.add(file);
+      checkKagami(relToRoot, sourceFile, semanticHits);
       if (isBudgetWebSourceFile(relToRoot)) checkConstructImports(relToRoot, scanSpecifiers(sourceFile).locations);
       const testSupportHits = checkTestSupportImport({
         relToRoot,
@@ -2864,9 +3561,34 @@ export async function checkStructure(root, { baseRef } = {}) {
     );
   }
 
+  // Cover scripts, ops, root files, Python and SQL outside the package passes above.
+  const remaining = await listSourceFiles(rootDir, rootDir, rel => {
+    const file = normalizeRel(rel);
+    return !audited.has(path.join(rootDir, rel)) && !GENERATED_DIR_PATTERN.test(file)
+      && !TEST_SUPPORT_FILE_PATTERN.test(file) && !isTestSource(file)
+      && (isSourceFile(file) || /\.(?:py|sql|sh)$/i.test(file));
+  });
+  for (const file of remaining) {
+    const rel = normalizeRel(path.relative(rootDir, file));
+    const text = await fs.readFile(file, 'utf8');
+    if (isSourceFile(rel)) {
+      const parsed = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      checkKagami(rel, parsed, semanticHits);
+    } else {
+      checkDdl(text.replace(/^\s*#.*$/gm, ''), reason => {
+        semanticHits.kagamiSingleSchemaOwnership.push(rel + ': ' + reason);
+      });
+    }
+  }
+
   // Enforce all semantic Anti-Goodhart ratchets (default ceiling 0 for scalars and for
   // every hostDeepInternalImports sub-tree when no ratchet file exists).
-  const ratchetCeilings = baselines?.semanticRatchets ?? {};
+  violations.push(...kagamiCeilingViolations(baselines));
+  const ratchetCeilings = {
+    ...baselines?.semanticRatchets,
+    kagamiSingleSchemaOwnership: 0,
+    noAdHocDataCaches: 0,
+  };
   for (const key of SEMANTIC_RATCHET_KEYS) {
     const subKeys = SEMANTIC_RATCHET_SUBKEYS.get(key);
     if (subKeys) {
@@ -3357,6 +4079,8 @@ async function main() {
       `${result.stats.runtimeFiles} runtime / ${result.stats.runtimeLines}L merged, ` +
       `${result.stats.sharedFiles} shared / ${result.stats.sharedLines}L, ` +
       `${result.stats.webFiles} web / ${result.stats.webLines}L [${result.stats.webCodeLines} code + ${result.stats.webCssLines} css]; ` +
+      `kagamiSingleSchemaOwnership=${r.kagamiSingleSchemaOwnership}, noAdHocDataCaches=${r.noAdHocDataCaches}, ` +
+      `noBypassKagamiFullScan=${r.noBypassKagamiFullScan}, ` +
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +

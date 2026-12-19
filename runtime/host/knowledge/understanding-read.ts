@@ -110,7 +110,7 @@ export async function openUnderstandingActivity(
   if (dependencies.length) {
     const ids = new Set(dependencies.map(w => w.id));
     const types = [...new Set(dependencies.map(w => w.type))];
-    const live = await listLiveFactRows(tx, { types, purpose: researchPurpose });
+    const live = await listLiveFactRows(tx, { ids: [...ids], types, purpose: researchPurpose }, true);
     const allowed = live.filter(
       row => ids.has(row.id) && (!opened || (row.purpose.includes(researchPurpose) && row.purpose.includes(activePurpose))),
     );

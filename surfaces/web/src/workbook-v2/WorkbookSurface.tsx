@@ -6,8 +6,6 @@ import { assessmentNote } from '../learning-labels.ts';
 import { useDraftWatermark } from '../draft-watermark.tsx';
 import { loadWorkspaceProviders, type WorkspaceProvider } from '../workspace-access.tsx';
 import { forTask, selectedRoute } from '../model-route.ts';
-import { subscribeQueueChanged } from '../offline/client-store.ts';
-import type { OutboxReplayEvent } from '../offline-queue.ts';
 import { openDeskLens, setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
 import { Banner, Button, Disclosure, EmptyState, LoadingIndicator } from '../ui';
 import { subscribeProcessTraces } from '../ui/ProcessTraceAnchorPill';
@@ -27,7 +25,8 @@ import { MistakeVariantBar } from './MistakeVariantBar.tsx';
 import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
 import { ReadingWorkspace, readingGroupOf, type MaterialFocus } from './ReadingWorkspace.tsx';
 import {
-  dispatchFrozenAttempt, draftRaw, draftStorageKey, emptyItem, findIncompleteNumericIndex,
+  dispatchFrozenAttempt, draftRaw, draftStorageKey, emptyItem, filterFocused, findIncompleteNumericIndex,
+  focusedPitfalls, subscribeSittingReplay,
   priorScratch, readDraft, recoverPaperDraft, resolveTimingDraftUpdate, retireDraft, sameGeneration, writeDraft,
   type ItemState, type SittingDraft,
 } from './sitting-draft.ts';
@@ -49,8 +48,6 @@ const verdictTone = (r: string | undefined): 'correct' | 'partial' | 'incorrect'
   r === 'correct' || r === 'partial' || r === 'incorrect' || r === 'pending' ? r : undefined;
 const isMistake = (v: string | undefined) => v === 'incorrect' || v === 'partial';
 const own = <T,>(rec: Record<string, T> | undefined, id?: string) => (id && rec && Object.hasOwn(rec, id) ? rec[id] : undefined);
-const filterFocused = <T extends { id: string }>(list: readonly T[], ids?: readonly string[]) =>
-  ids?.length ? list.filter(q => ids.includes(q.id)) : list;
 
 function formatGradingErrorMessage(order: number, message: string): string {
   const trimmed = message.trim();
@@ -179,16 +176,19 @@ function WorkbookSession({
     ? paper?.questions ?? []
     : submittedAttempt.questions ?? (typeof submittedAttempt.paperRev === 'number' && submittedAttempt.paperRev === paper?.revision
       ? paper.questions : []);
-  const questions = !submittedAttempt ? filterFocused(allQuestions, sitting?.focusIds) : allQuestions;
+  const focusIds = submittedAttempt ? submittedAttempt.focusIds : sitting?.focusIds;
+  const questions = filterFocused(allQuestions, focusIds);
+  const paperIndex = (position: number) => focusIds?.length ? allQuestions.indexOf(questions[position]!) : position;
+  const originalIndex = paperIndex(index);
   const total = questions.length;
   const current = questions[index];
   const formalCriteria = submittedAttempt?.formalAssessment?.criteria;
   const readingGroup = useMemo(() => {
-    const group = readingGroupOf(questions, current?.id, formalCriteria);
+    const group = readingGroupOf(questions, current?.id, formalCriteria, allQuestions);
     if (!group || singleQuestionOnly) return null;
     const chars = group.material.paragraphs.reduce((sum, p) => sum + p.text.length, 0);
     return chars >= 240 || group.material.paragraphs.length >= 3 ? group : null;
-  }, [questions, current?.id, singleQuestionOnly, formalCriteria]);
+  }, [questions, allQuestions, current?.id, singleQuestionOnly, formalCriteria]);
 
   const feedbackByQuestion = new Map((submittedAttempt?.feedback ?? []).map(r => [r.questionId, r]));
   const assessmentByQuestion = new Map<string, WorkbookV2Assessment>((submittedAttempt?.assessments ?? []).map(r => [r.questionId, r]));
@@ -288,7 +288,8 @@ function WorkbookSession({
     const params = new URLSearchParams(location.search);
     const requestedItem = params.get('item');
     const selected = paper.attempts?.find(a => a.id === params.get('attempt'));
-    if (requestedItem && !selected?.questions?.some(q => q.id === requestedItem)) {
+    const history = filterFocused(selected?.questions ?? [], selected?.focusIds);
+    if (requestedItem && !history.some(q => q.id === requestedItem)) {
       setLoadError('这道原题当前无法打开。');
       return;
     }
@@ -312,9 +313,9 @@ function WorkbookSession({
         setIndex(Math.max(0, filterFocused(paper.questions, rec.focusIds).findIndex(q => q.id === rec.currentId)));
       }
       setSubmittedAttempt(selected ?? recovered.receivedAttempt ?? (!recovered.recoverable ? paper.attempts?.[0] : undefined) ?? null);
-      if (requestedItem) {
-        setIndex(Math.max(0, (selected?.questions ?? paper.questions ?? []).findIndex(q => q.id === requestedItem)));
-        setFocusItemId(requestedItem);
+      if (selected) {
+        setIndex(Math.max(0, history.findIndex(q => q.id === requestedItem)));
+        if (requestedItem) setFocusItemId(requestedItem);
       }
       setCheckingDraft(false);
     })();
@@ -390,7 +391,8 @@ function WorkbookSession({
     [questions, items, attachments.summariesByQuestion],
   );
   const silent = paper?.sealedPractice || paper?.examMode;
-  const visiblePitfalls = answered.size ? cachedPitfalls : cachedPitfalls?.filter(p => p.showBeforeAnswer);
+  const relevantPitfalls = focusedPitfalls(cachedPitfalls ?? [], focusIds);
+  const visiblePitfalls = answered.size ? relevantPitfalls : relevantPitfalls.filter(p => p.showBeforeAnswer);
   const toggleFlag = (itemId: string) => mutateSitting(draft => ({
     ...draft, currentId: itemId,
     flaggedIds: draft.flaggedIds.includes(itemId) ? draft.flaggedIds.filter(id => id !== itemId) : [...draft.flaggedIds, itemId],
@@ -461,7 +463,7 @@ function WorkbookSession({
       const incomplete = findIncompleteNumericIndex(questions, active.items);
       if (incomplete >= 0) {
         setIndex(incomplete);
-        setSubmitError(`第 ${incomplete + 1} 题的数值指数尚未写完，请补全后交卷。`);
+        setSubmitError(`第 ${paperIndex(incomplete) + 1} 题的数值指数尚未写完，请补全后交卷。`);
         return;
       }
     }
@@ -531,24 +533,16 @@ function WorkbookSession({
   }, [paperId, sitting?.requestId, submittedAttempt?.id, timer.releaseSubmitHold]);
 
   useEffect(() => {
-    if (!submitState.queued || !sitting) return;
-    const reqId = sitting.requestId;
-    const onQueueChange = (detail: unknown) => {
-      const ev = detail && typeof detail === 'object' ? (detail as Partial<OutboxReplayEvent>) : null;
-      if (ev?.kind !== 'replayed' || ev.commandKind !== 'paper' || ev.paperId !== paperId || ev.requestId !== reqId) return;
-      const next = ev.receipt as unknown as WorkbookV2Detail | undefined;
-      const attempt = next?.attempts?.find(a => a.requestId === reqId);
-      if (!next || !attempt) return;
+    if (!sitting?.frozen) return;
+    return subscribeSittingReplay(paperId, sitting, (next, attempt) => {
       justSubmitted.current = true;
-      resetLocalSitting(savedRaw.current, reqId);
+      resetLocalSitting(savedRaw.current, sitting.requestId);
       setSubmitState(IDLE_SUBMIT);
       setSubmittedAttempt(attempt);
       setPaper(next);
       setIndex(0);
-    };
-    const unsubscribe = subscribeQueueChanged(onQueueChange);
-    return () => unsubscribe();
-  }, [submitState.queued, sitting, paperId]);
+    });
+  }, [sitting, paperId]);
   const snapshotAnswers = () => new Map(questions.map(q => [q.id, items[q.id]?.answer ?? '']));
   const closeSubmitCard = () => {
     timer.releaseSubmitHold();
@@ -561,7 +555,8 @@ function WorkbookSession({
     if (!sitting || !answered.size || busy || preSubmit.open) return;
     timer.holdForSubmit();
     const initialAnswers = snapshotAnswers();
-    const openWith = (pitfalls: readonly PreSubmitPitfall[], unavailable = false) => {
+    const openWith = (rows: readonly PreSubmitPitfall[], unavailable = false) => {
+      const pitfalls = focusedPitfalls(rows, sitting.focusIds);
       if (pitfalls.length) checkSnapshot.current ??= initialAnswers;
       setPreSubmit({ open: true, loading: false, unavailable, pitfalls });
     };
@@ -755,8 +750,9 @@ function WorkbookSession({
   const jumpToMaterial = (anchor: WorkbookMaterialAnchor) => setMaterialFocus(prev => ({
     ...anchor, paragraphId: readingGroup?.anchorIds.get(anchor) ?? anchor.paragraphId, nonce: (prev?.nonce ?? 0) + 1,
   }));
-  const retryIds = submittedAttempt && paper
-    ? paper.questions.filter(q => isMistake(effectiveVerdict(q.id))).map(q => q.id) : [];
+  const retryIds = submittedAttempt && !submittedAttempt.redoUnavailable && paper?.revision && !paper.sealedPractice
+    ? paper.questions.filter(q => feedbackByQuestion.has(q.id) && isMistake(effectiveVerdict(q.id))).map(q => q.id)
+    : [];
 
   const mode: 'sitting' | 'review' = paper && !checkingDraft && !submittedAttempt ? 'sitting' : 'review';
   useEffect(() => {
@@ -845,7 +841,7 @@ function WorkbookSession({
     if (!current || !submittedAttempt || typeof window === 'undefined') return;
     const mistakeSummary = currentFeedback?.dualBacktrace?.similarMistakes?.[0]?.inference.mechanismSummary ?? currentAssessment?.feedback;
     openDeskLens('backtrace', {
-      title: `第 ${index + 1} 题 · 历史练习对照`, paperId, itemId: current.id, attemptId: submittedAttempt.id,
+      title: `第 ${originalIndex + 1} 题 · 历史练习对照`, paperId, itemId: current.id, attemptId: submittedAttempt.id,
       prompt: current.prompt.replace(/\s+/g, ' ').trim().slice(0, 180),
       ...(currentConceptId ? { conceptId: currentConceptId } : {}),
       ...(faultPattern ? { conceptTitle: faultPattern.conceptTitle, anchorText: faultPattern.anchor.tenSecondCheck } : {}),
@@ -860,7 +856,8 @@ function WorkbookSession({
       stuckReorientation={stuckEligible ? presentation.stuckReorientation : undefined}
       key={submittedAttempt ? `${reviewKey}:${current.id}` : `${paperId}:${current.id}`}
       paperId={paperId} paperRev={submittedAttempt ? (submittedAttempt.paperRev ?? paper.revision) : paper.revision}
-      index={index} total={total} question={current} answer={submittedAttempt ? '' : currentItem.answer}
+      index={originalIndex} total={allQuestions.length} question={current}
+      answer={submittedAttempt ? '' : currentItem.answer}
       onAnswer={submittedAttempt ? () => {} : (itemId, nextAnswer) => patchItem(itemId, { answer: nextAnswer })}
       attachmentController={attachments} frozenTextOnly={presentation.frozenTextAllowed && !presentation.allowed}
       hintLadder={waitingForSolution ? undefined : paper.hintLadders?.[current.id]}
@@ -964,17 +961,17 @@ function WorkbookSession({
         if (!failure || !pendingIds.includes(question.id)) return null;
         return (
           <div className="wbv2-error" key={question.id} role="alert">
-            {formatGradingErrorMessage(order, failure.message)}{' '}
+            {formatGradingErrorMessage(paperIndex(order), failure.message)}{' '}
             <Button variant="text" size="sm" disabled={Boolean(busyAction)}
               onClick={() => failure.unknown
                 ? void runReviewAction('assess', question.id, refreshPaper, () => '请联网后刷新卷面。')
                 : handleAssess([question.id])}>
-              {failure.unknown ? '刷新批改结果' : `重试第 ${order + 1} 题`}
+              {failure.unknown ? '刷新批改结果' : `重试第 ${paperIndex(order) + 1} 题`}
             </Button>
           </div>
         );
       })}
-      {submittedAttempt && !singleQuestionOnly && !paper.sealedPractice && total > 1 && (
+      {submittedAttempt && !submittedAttempt.focusIds && !singleQuestionOnly && !paper.sealedPractice && total > 1 && (
         <ExamPacingMirrorCard key={reviewKey} paperId={paperId} attempt={submittedAttempt} onChange={refreshPaper} />
       )}
       {draftError && (
@@ -995,7 +992,8 @@ function WorkbookSession({
       )}
       {total === 0 && submittedAttempt && <p className="wbv2-confirm-text" role="status">这次作答的原卷题面暂时无法打开。</p>}
       {!singleQuestionOnly && total > 1 && (
-        <WorkbookQuestionNav questions={questions} index={index} submitted={Boolean(submittedAttempt)} answered={answered}
+        <WorkbookQuestionNav questions={questions} index={index} paperIndex={paperIndex}
+          submitted={Boolean(submittedAttempt)} answered={answered}
           flaggedItems={flaggedItems} correctedItemIds={correctedItemIds} summariesByQuestion={attachments.summariesByQuestion}
           scoreOf={id => assessmentByQuestion.get(id)?.score} verdictOf={effectiveVerdict} onGo={go} />
       )}
@@ -1032,20 +1030,21 @@ function WorkbookSession({
           {currentMistake && submittedAttempt && presentation.allowed && (
             <Disclosure className="wbv2-more-review" variant="card" summary="更多复盘方式">
               <MistakeVariantBar key={`${submittedAttempt.id}:${current.id}`} paperId={paperId} attemptId={submittedAttempt.id}
-                attemptRev={submittedAttempt.rev} questionId={current.id} questionIndex={index} questionPrompt={current.prompt}
+                attemptRev={submittedAttempt.rev} questionId={current.id} questionIndex={originalIndex}
+                questionPrompt={current.prompt}
                 onCite={onCiteToCompanion} onNavigate={onNavigateQuestion} />
               <div className="wbv2-variant-row">
                 <Button variant="tonal" size="sm" onClick={openBacktraceInLens}>在同伴侧栏查看历史回溯</Button>
               </div>
               <WorkbookBacktraceReview key={`${reviewKey}:${current.id}:${deletionGeneration}`} open={backtraceOpen}
                 onOpen={() => setBacktraceOpen(true)} onClose={() => setBacktraceOpen(false)} paperId={paperId}
-                questionId={current.id} questionNumber={index + 1} attemptId={submittedAttempt.id}
+                questionId={current.id} questionNumber={originalIndex + 1} attemptId={submittedAttempt.id}
                 onCite={onCiteToCompanion} onNavigateQuestion={onNavigateQuestion} />
             </Disclosure>
           )}
         </>
       )}
-      {!silent && !submittedAttempt && !preSubmit.open && visiblePitfalls && visiblePitfalls.length > 0 && (
+      {!silent && !submittedAttempt && !preSubmit.open && visiblePitfalls.length > 0 && (
         <aside className="wbv2-pitfall-strip" aria-label="卷前防踩坑提醒">
           <p className="wbv2-pitfall-head">卷前防踩坑提醒（无剧透，可直接交卷）</p>
           <ul className="wbv2-pitfall-list">
@@ -1085,7 +1084,8 @@ function WorkbookSession({
     <div className="wbv2">
       {content}
       {!submittedAttempt && (
-        <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id} index={index} total={total}
+        <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id}
+          index={index} total={total} paperIndex={paperIndex} paperTotal={allQuestions.length}
           lock={attachments.lock} queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
           watermarkNotice={watermark.notice} flagged={Boolean(current && flaggedItems.has(current.id))}
           submissionBlocked={submissionBlocked} preSubmitOpen={preSubmit.open}

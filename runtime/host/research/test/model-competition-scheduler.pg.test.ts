@@ -10,7 +10,9 @@ import { modelCompetitionType } from '@mangekyo/module-learner/views/model-compe
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { mutateFactAccess, seedStudioFact, seedStudioRevisions, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, seedStudioFact, seedStudioRevisions, simpleQuestionAsset, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createModelCompetitionScheduler, type ModelCompetitionChange } from '../faculty-signals.ts';
 
@@ -38,6 +40,38 @@ function attemptData(index: number, conceptIds: readonly string[]) {
 
 const change = (factType: string, kind: string, id: string): ModelCompetitionChange => ({
   factType, kind, ref: { id, rev: 1 as Revision },
+});
+
+studioPgTest('MAN-673 历史作答和概念边均越过 200 条后仍能找到唯一关联', async db => {
+  const host = studioHost(db);
+  const scheduler = createModelCompetitionScheduler(db);
+  const target = conceptId(201);
+  const question = factId(stableId('tail-question'));
+  const other = factId(stableId('other-question'));
+  const edges = Array.from({ length: 202 }, (_, i) => factId(stableId('edge', String(i)))).sort();
+  const oldest = attemptData(0, [conceptId(0)]);
+  Object.assign(oldest.paper.questions[0]!, { sourceQuestionRef: { id: question, rev: 1 } });
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, attemptId(0), workbookAttemptType, oldest, ['storage'])));
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const seed = (id: string, type: string, data: unknown) =>
+      seedStudioFact(tx, tick, id, type, data, ['storage', 'teaching']);
+    await seed(question, assetType, simpleQuestionAsset('tail'));
+    await seed(other, assetType, simpleQuestionAsset('other'));
+    await seed(target, assetType, {
+      kind: 'concept', title: 'tail', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: 't' } }],
+    });
+    for (const [i, edge] of edges.entries()) {
+      const sourceUses = [i === 201 ? question : other, target].map(id => ({ id, rev: 1, accessEpoch: '0' }));
+      await seed(edge, knowledgeEdgeType, {
+        kind: 'targets_concept', scope: String(i), sourceUses,
+        from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
+      });
+      if (i) await seed(attemptId(i), workbookAttemptType, attemptData(i, [conceptId(0)]));
+    }
+  }));
+  expect(await scheduler.runNow({ conceptIds: [target] })).toEqual([target]);
+  scheduler.stop();
 });
 
 studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并保持授权失效安全', async db => {

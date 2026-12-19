@@ -2,10 +2,11 @@ import {
   bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, canonicalJsonString, createCommandReadContext,
   derivationId, factId,
   invalidateDerivationTree, listLiveFactRows,
-  manifestFactInputs, MissingSlotInputs, parseManifest, readLearnerClock, readSlotDerivations, revalidateManifest,
+  manifestFactInputs, MissingSlotInputs, parseManifest, readAvailable, readLearnerClock,
+  readSlotDerivations, revalidateManifest,
   publishConceptCheckpoints, storeSettledValue, type CommandHooks, type DbTransaction,
   type DerivationSnapshot, type FactReadOptions,
-  type ManifestInput, type ReadContext, type SlotRef, type Tick,
+  type ManifestInput, type ReadContext, type ReadTransaction, type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
   misconceptionPatternType, parseMisconceptionPattern, type MisconceptionPattern,
@@ -15,6 +16,7 @@ import {
 } from '@mangekyo/module-learner/views/misconception-state';
 import { isModelCompetitionOutput } from '@mangekyo/module-learner/views/model-competition';
 import { rec } from '@mangekyo/module-learner/views/mastery';
+import { competitionPhotosAllowed } from './workbook-assessment-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { checkpointId, readConceptCoverage } from './misconception-checkpoint.ts';
 
@@ -24,6 +26,19 @@ const relevantTypes = new Set<string>([
   'activity.workbookAttempt', 'activity.interactiveCheck', 'activity.workbookCorrection',
   'learner.cognitiveRebuttal', 'companion.memoryAssertion', 'activity.studyTurn',
 ]);
+
+export async function competitionInputsAvailable(
+  tx: ReadTransaction, inputs: ManifestInput[], held: ReadonlySet<string>,
+) {
+  const read = createCommandReadContext(tx, 'teaching');
+  for (const input of await manifestFactInputs(tx, inputs)) {
+    if (held.has(input.id)) return false;
+    const fact = await readAvailable(() => read.fact(input.id, input.mode === 'pinned'
+      ? { mode: 'pinned', rev: input.rev as Revision } : { mode: 'following' }));
+    if (!fact || !await competitionPhotosAllowed(tx, fact, held)) return false;
+  }
+  return true;
+}
 
 export async function syncMisconceptionStates(
   tx: DbTransaction, tick: Tick, changes: Parameters<CommandHooks['onFactsChanged']>[2],
@@ -116,8 +131,7 @@ export async function syncMisconceptionStates(
           const manifest = parseManifest(row.manifest);
           const verdict = await revalidateManifest(tx, manifest);
           if (verdict.kind !== 'valid' || verdict.freshness !== 'current') throw new Error('stale');
-          const factInputs = await manifestFactInputs(tx, manifest.inputs);
-          if (factInputs.some(input => held.has(input.id))) throw new Error('held');
+          if (!await competitionInputsAvailable(tx, manifest.inputs, held)) throw new Error('held');
           const raw = rec(row.value);
           const value = raw.kind === 'value' && raw.value !== undefined ? raw.value : row.value;
           if (!isModelCompetitionOutput(value)) throw new Error('invalid outcome');

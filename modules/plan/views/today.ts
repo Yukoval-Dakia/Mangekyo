@@ -7,6 +7,7 @@ import type { FirstWeekArc } from './first-week-arc.ts';
 import type { FreshMaterialSummary } from './fresh-materials.ts';
 import type { PlanGoal } from './goal-values.ts';
 import type { PendingCorrectionSummary } from './pending-corrections.ts';
+import type { PracticeEvidence } from './practice-value.ts';
 import type { RollingLoadProjection } from './rolling-load.ts';
 import type { PlanRule } from './rules.ts';
 import { applyRoamMode, isRoamModeActive } from './school-copilot.ts';
@@ -47,6 +48,7 @@ const durations = ['3min', '5min', '15min', '30min+', '45min+'] as const;
 export type TodayDuration = (typeof durations)[number];
 export type TodayPlan = ReturnType<typeof planToday>;
 export type TodayInput = {
+  practice?: Readonly<Record<string, PracticeEvidence>>;
   now: string; timeZone: string; constraints: CanonicalEvidenceSliceV1['constraints']; candidates: readonly PlanCandidate[];
   goal?: PlanGoal; rules?: readonly PlanRule[];
   lastOpenedAt?: string; mode?: 'one-hand' | 'voice' | 'any'; duration?: TodayDuration; reducedPressure?: boolean;

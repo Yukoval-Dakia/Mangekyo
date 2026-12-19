@@ -386,7 +386,7 @@ export async function runCompanionAgent(
       requireDispatch: Boolean(options.jitContext),
       legacyReadOrder: !options.learningTools,
       ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
-      useRecoveryGuard: Boolean(options.learningTools || ask || workspace),
+      useRecoveryGuard: Boolean(options.learningTools || ask || workspace || registry.has('run_sandbox')),
       sink: {
         ...forwardProgress(options.onProgress && (async progress => {
           if (progress.phase !== 'replying' || (!review.diagram && !review.tentative)) await options.onProgress?.(progress);

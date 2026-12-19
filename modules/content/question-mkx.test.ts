@@ -6,7 +6,7 @@ import {
   questionAsset,
   type QuestionAsset,
 } from './views/asset-contract.ts';
-import { parseSaveQuestion } from './views/question-authoring.ts';
+import { buildAuthoredQuestionDrafts, parseSaveQuestion, questionSkeleton } from './views/question-authoring.ts';
 import { backgroundSummary, buildQuestionStructure, type StructuredMkxBlock } from './views/question-structure.ts';
 import { projectQuestionPrompt } from './views/question-verification.ts';
 import { buildDraftQuestionAsset } from './views/workspace-slice.ts';
@@ -22,6 +22,49 @@ const criterion = {
   parameters: { expected: 4 }, maximum: 1, missingEvidence: 'insufficient-evidence',
 };
 const contract = { response_schema: slots, assessment_contract: [criterion] };
+
+it('MAN-675 filters numeric clones without merging powers, parts, response slots or concepts', async () => {
+  const prompt = '2x^2 + 3 = 11';
+  const key = (text: string) => questionSkeleton({ prompt: text, conceptIds: ['b', 'a'] }).key;
+  expect(key(prompt)).toBe(key('９x^2+1.5=42'));
+  expect(key(prompt)).not.toBe(key('2x^3 + 3 = 11'));
+  expect(key(prompt)).not.toBe(key('2(x^2 + 3) = 11'));
+  for (const [left, right] of [
+    ['x^(2)+1=0', 'x^(3)+1=0'], ['x^{-2}+1=0', 'x^{-3}+1=0'],
+    ['x^{2/3}+1=0', 'x^{2/5}+1=0'], ['x^{n+2}+1=0', 'x^{n+3}+1=0'],
+    ['α1+2=0', 'α2+3=0'], ['x^-2+1=0', 'x^-3+1=0'],
+    ['x_{n+(i+2)}+1=0', 'x_{n+(i+3)}+1=0'],
+  ] as const) expect(key(left)).not.toBe(key(right));
+  expect(key('2x^{(n+2)/3}+4=0')).toBe(key('5x^{(n+2)/3}+1=7'));
+  const draft = { prompt, answer: '2', explanation: 'x > 0', conceptIds: ['a', 'b'] };
+  expect(questionSkeleton(draft).key).toBe(key(prompt));
+  expect(questionSkeleton({ ...draft, response_schema: slots }).key).not.toBe(key(prompt));
+  const part = { label: 'i', prompt: 'x+3', answer: '5' };
+  expect(questionSkeleton({ ...draft, parts: [part] }).key).not.toBe(
+    questionSkeleton({ ...draft, parts: [{ ...part, prompt: 'x-3' }] }).key,
+  );
+  const { questions } = await buildAuthoredQuestionDrafts({
+    requestId: 'set', mode: 'concept_gap', witnesses: [], conceptIds: ['a', 'b'],
+    existingQuestionPrompts: ['7x^2 + 9 = 37'],
+    drafts: [draft, { ...draft, conceptIds: ['c'] }, { ...draft, prompt: '5x^2+4=24', conceptIds: ['c'] }],
+  });
+  expect(questions.map(q => q.draftIndex)).toEqual([1]);
+});
+
+it('MAN-675 compares historical prompt shapes within the requested concepts despite draft-only fields', async () => {
+  const draft = { prompt: '2x+3=7', answer: '2', explanation: 'isolate x' };
+  const input = {
+    requestId: 'history', mode: 'concept_gap' as const, witnesses: [], conceptIds: ['b', 'a'],
+    existingQuestionPrompts: ['5x+4=14'],
+  };
+  for (const extra of [{ sourceIds: ['source'] }, { conceptIds: ['a'] }, contract]) {
+    const { questions } = await buildAuthoredQuestionDrafts({
+      ...input, drafts: [{ ...draft, ...extra }, { ...draft, prompt: '2x-3=1' }],
+    });
+    expect(questions.map(q => q.draftIndex)).toEqual([1]);
+  }
+});
+
 const create = { title: '读数', prompt: prompt.body.text, mkx, ...contract };
 const question: QuestionAsset = {
   kind: 'question', promptBlockId: prompt.id, title: create.title, blocks: [prompt, diagram], ...contract,

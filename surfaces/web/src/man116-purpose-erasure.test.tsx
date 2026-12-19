@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
+import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from './__tests__/dom-harness.ts';
 import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
 import { ClassroomPrint } from './classroom-print';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
@@ -18,8 +18,6 @@ import { exploreCuriosity, SaveCuriosity } from './CuriosityEcho';
 import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
-
-const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
 const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
 const json = (body: unknown, status = 200, headers: Record<string, string> = { 'Content-Type': 'application/json' }) =>

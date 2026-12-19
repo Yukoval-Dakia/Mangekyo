@@ -32,6 +32,40 @@ Kagami（镜心）采用单一事实账本、八张可重建物理投影和统�
 
 例如撤回一张试卷后，立即屏蔽依赖它的错因提示及教材摘录，保留独立存在的概念、其他试卷和由其他来源独立支持的结论。混合摘要须以剩余合格证据重算后重新发布。
 
+### 1.3 Kagami（镜心）唯一存储/计算/管理平台铁律
+
+[MAN-677](https://linear.app/yukoval-studios/issue/MAN-677) 将以下约束纳入 CI。
+存量数据与今后六大支柱、Wave C、Wave D 的所有存储、计算和管理能力都必须通过 Kagami 接入。
+禁止各域另建账本、缓存学习者档案、自管持久化或独立维护派生状态。执行器只消费授权切片，结果经内核既有生效协议提交。
+
+`@mangekyo/kernel` 在 Kagami 内统一管理两个层次。
+
+- **不可变权威主账本层**包含 `learners`、`facts`、`fact_revs`、`commands`、`proposals`、
+  `derivations`、`slot_state`、`work*`、`effects`、`durable_jobs*`、`agent_checkpoints`、
+  `tombstones`、`erasure*`。追加历史、可变工作状态和永久擦除遵守 §1.1 的各自协议。
+- **可丢弃投影层**包含 `object_head`、`object_part`、`object_edge`、`evidence_event`、`dependency`、
+  `scope_member`、`projection_head`、`change_set`。丢弃后只能按当前权限和有效见证从主账本重建。
+
+P4 将 `record-flow.ts` 的热路径逐项切到有界投影读。P5 拆除 `adjacencyCache` 并将 `working_todo_events`
+的独立管理路径迁回内核统一协议。P6 按 §8 清零旧调用、影子双读和过渡例外，保留必要历史与撤权屏障。
+
+`pnpm check:structure` 执行三条语义棘轮。新增能力必须复用平台，既有例外不授予同文件新增旁路的权限。
+
+- `kagamiSingleSchemaOwnership` 硬上限为 0。新建表、临时表和物化视图的语句只准放在内核指定的权威文件中。
+  现有 `studio_turn_stream` 仅保留原有 UNLOGGED 传输表，禁止新增同类存储。
+  检查覆盖 `SELECT … INTO [TEMP | TEMPORARY] [TABLE]`，并在文件内折叠字面量、常量成员、
+  顺序赋值与 `+=`、模板、`concat` 和 `join`。静态 AST 无法确定运行时入参、外部输入或跨函数拼出的
+  SQL 全文。评审须追溯这些动态来源，建表权限仍归内核。
+- `noAdHocDataCaches` 硬上限为 0。宿主与执行器不得新增模块级可变集合缓存，宿主不得私写本地文件。
+  检查模块级容器的重赋值、属性链写入及可变空对象或空数组的导出。导出空常量须用 `as const` 或
+  `Object.freeze`。只读常量表、请求内临时集合可用。存量运行态按文件和绑定名登记，音频与清理写入逐调用登记。
+- `noBypassKagamiFullScan` 初始上限为 87。宿主有 19 处 `load*RecordFlowSnapshot` 调用和 68 处
+  未显式指定 `ids` 或 `limit` 的 `listLiveFactRows` 调用。仅按类型、用途过滤或可选展开仍计为无界。
+  显式为 `undefined` 或可能被后续展开覆盖的字段不能作为上界。`limit` 须为有限正数。
+  回调、间接调用、透传和再导出同样受检，类型引用与声明本身不计数。
+  每次拆除旧路径须同步下调基线。基线不得高于 87 或基准提交的值，即使 ADR 提及该键也不得上调。
+  禁止新增或用别名、二次封装规避。
+
 ## 2. Kagami（镜心）八张内核物理投影的最小契约
 
 以下给出关系模式和必要的访问方向。每一项均为 PG18 物理表。复用已有事实头、槽位头、检索与 outbox 的原始值，只在投影保留有查询价值的列和定位键。不得另建同名业务写入口。
@@ -249,7 +283,11 @@ P1（MAN-638）在内核一次追加八表、构建代和变化捕获。下表�
 | P5 跨域消费 | a 编辑器、课堂与教材稳定块引用。b 外源能力和双水位。c 研究问题及 WAIT，随后接入 Offering 与五地 | 同权 UI、工具、后台证据身份差异为零。获准变化最终均有处理结果，节流与重启不丢项。无锚点的教材有明确待核状态。独立授权、预算、静默、撤回、拒绝及旧观察器恢复通过。P3 未过不得启用真实自主研究 | 关闭新增研究和主动交付，保留同步封锁、原始作品、问题、处理进度和待审回执 |
 | P6 删除旧路 | a 对每处替代入口撤去影子双读。b 删除旧实现及临时开关。c 固化结构与性能回归 | §8 清单清零，三档全部达到 §6.2，D219 对照完成。正常后台下核心读 P95 较空闲恶化 ≤30%，持续负载队列可追平，停止输入后无永久积压。全仓门禁通过 | 使用兼容当前 schema 的已验证版本与安全构建代，必要时隔离重建，不恢复第二套生产权威 |
 
-**每片共同门禁。** 关联对应工单，按 [AGENTS.md](../../AGENTS.md) 执行 `pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:architecture-map`、`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`。保持 15 项语义棘轮、测试层倒置与 HTML 汇点零违例，测试占比达到 10% 预警、达到 12% 硬阻断，Web 交互防盲，禁止 Prompt 措辞断言。
+**每片共同门禁。** 关联对应工单，按 [AGENTS.md](../../AGENTS.md) 执行 `pnpm check:contracts`、
+`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:architecture-map`、
+`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`。
+18 项语义棘轮只准递减，测试层倒置与 HTML 汇点保持零违例。测试占比达到 10% 预警、达到 12% 硬阻断，
+保留 Web 交互防盲，禁止 Prompt 措辞断言。
 
 涉及锁、并发、失效、恢复和迁移必须执行真实 PG18 `pnpm test:pg`，不得用跳过或内存数据库代替。保持架构 §2.6 十五条内核不变量。按 ADR-0029 §4 更新迁移计数测试及发布元数据，验证 v1 升级与新建等价、版本连续、重复初始化幂等，另验证本轮前一生产版带数据升级、旧 worker 拒绝和中断续建。性能门禁使用固定机器与可复现负载，单测只验证确定性行为和访问上界。
 

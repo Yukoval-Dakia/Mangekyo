@@ -131,7 +131,8 @@ async function readAttemptRefs(
   });
   const refs: { id: string; rev: number }[] = [];
   for await (const { ref, type, value: data } of attempts) {
-    const val = data as { submittedAt?: unknown; paperId?: unknown } | null;
+    const val = data as { submittedAt?: unknown; paperId?: unknown; focusIds?: unknown } | null;
+    if (wholePaper && val?.focusIds != null) continue;
     if (typeof val?.submittedAt !== 'string') continue;
     if ((since !== null && val.submittedAt < since) || val.submittedAt > asOf) continue;
     if (paperSet) {
@@ -260,7 +261,9 @@ export async function readLearningSdk(
     }
     const paperId = controlled?.source.ref.id ?? factId(attempt.paperId);
     const issuedItemId = controlled?.issued?.issuance?.itemId;
-    const items = issuedItemId ? questions.filter(q => q.id === issuedItemId) : questions;
+    const items = questions.filter(q =>
+      issuedItemId ? q.id === issuedItemId : !attempt.focusIds || attempt.focusIds.includes(q.id),
+    );
     if (!items.length) return omit(ref, 'unresolved-item-identity');
     const pacing = new Map(attempt.pacing?.items.map(e => [e.questionId, e.effectiveDurationMs]));
     async function collectItem(item: WorkbookQuestion) {
@@ -272,7 +275,7 @@ export async function readLearningSdk(
         if (BigInt(recordedAt) > BigInt(watermark) || observation.submittedAt > asOf)
           return omit(ref, 'outside-evidence-window', item.id);
         const concepts = await evidence.readItemDimensions(tx, tracked, item.sourceQuestionRef, tick);
-        const itemDuration = pacing.get(item.id) ?? (questions.length === 1 ? duration : undefined);
+        const itemDuration = pacing.get(item.id) ?? (items.length === 1 ? duration : undefined);
         rawItems.push({
           submission: ref,
           itemId: item.id,
@@ -371,9 +374,13 @@ async function resolvePythonAttempts(
       if (attempt.paper.assessmentRelease)
         formal = (await readReleasedAssessment(tx, attempt, opened.fact, sources, access.cutoff)) as ReleasedAssessmentOutcome;
       appeals = await readWorkspaceAppealGrades(tx, opened.fact, sources.maySend, sources.track, access.cutoff);
-      access.recordExam?.(workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal, appeals));
-      if (access.includeExamItems && access.recordExam) {
-        for (const item of workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal, appeals)) access.recordExam(item);
+      if (access.recordExam && !attempt.focusIds) {
+        const event = workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal, appeals);
+        if (event) access.recordExam(event);
+        if (access.includeExamItems) {
+          const items = workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal, appeals);
+          items.forEach(access.recordExam);
+        }
       }
     }
     for (const fact of collected) access.track(...fact);
