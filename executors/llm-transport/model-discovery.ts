@@ -67,6 +67,7 @@ const MH = ['medium', 'high'] as const;
 
 const CATALOG_ROWS: readonly CatalogRow[] = [
   [/(?:^|-)deepseek-v4/i, 1_000_000, 128_000, true, true, true, MH_MAX],
+  [/^deepseek-vl/i, 131_072, 8_192, true, false, true],
   [/(?:^|-)deepseek-(?:r1|reasoner)/i, 131_072, 65_536, false, true, true, LMH],
   [/(?:^|-)deepseek-(?:v3|chat)/i, 131_072, 8_192, false, false, true],
   [/claude-(?:opus|sonnet|haiku)-4/i, 200_000, 64_000, true, true, true, LMH_MAX],
@@ -79,12 +80,17 @@ const CATALOG_ROWS: readonly CatalogRow[] = [
   [/^gpt-4o/i, 128_000, 16_384, true, false, true],
   [/^gemini-(?:3|2\.5)/i, 1_048_576, 65_536, true, true, true, LMH],
   [/^gemini-(?:2\.0|1\.5)/i, 1_048_576, 8_192, true, false, true],
+  [/^qwen3-?vl|^qwen3-?omni/i, 131_072, 32_768, true, true, true, LMH],
+  [/^qwen-vl|^qwen2(?:\.5)?-?vl|^qwen2\.5-?omni/i, 131_072, 8_192, true, false, false],
   [/^qwen3|^qwq/i, 131_072, 32_768, false, true, true, LMH],
   [/^qwen2\.5/i, 131_072, 8_192, false, false, false],
+  [/^kimi-vl/i, 128_000, 8_192, true, false, true],
   [/^kimi-k[23]|^moonshot/i, 262_144, 32_768, true, true, true, MH],
   [/^glm-5|^glm-4\.5/i, 200_000, 65_536, true, true, true, ['high', 'max']],
   [/^glm-4/i, 128_000, 16_384, false, false, false],
   [/^grok-[34]/i, 256_000, 65_536, true, true, true, ['low', 'high']],
+  [/^llama-?3\.2.*vision/i, 128_000, 8_192, true, false, false],
+  [/^minimax-vl/i, 128_000, 8_192, true, false, false],
   [/^llama-?[34]|^mistral|^codestral|^minimax/i, 128_000, 8_192, false, false, false],
 ];
 

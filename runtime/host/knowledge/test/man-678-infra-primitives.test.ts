@@ -140,4 +140,24 @@ describe('MAN-678 explicit model capability precedence', () => {
       ...explicit, source: 'manual', capabilitiesSource: 'configured',
     });
   });
+
+  it('recognizes catalogued vision variants without guessing unknown models', () => {
+    const visionModels = [
+      'qwen-vl', 'qwen2-vl', 'qwen2.5-vl', 'qwen3-vl', 'qwen3-omni',
+      'llama-3.2-vision', 'meta-llama/llama-3.2-11b-vision-instruct',
+      'deepseek-vl', 'kimi-vl', 'minimax-vl',
+    ];
+    for (const model of visionModels) {
+      expect(inferModelCapabilities(model, 'openai')).toMatchObject({
+        supportsVision: true, capabilitiesSource: 'catalog',
+      });
+      expect(checkRouteCapability({ model }, { vision: true }).ok).toBe(true);
+    }
+    for (const model of ['qwen3', 'qwen2.5', 'llama-3.2', 'mystery-vl-vision-omni']) {
+      expect(inferModelCapabilities(model, 'openai')).toMatchObject({
+        supportsVision: false,
+        capabilitiesSource: model.startsWith('mystery') ? 'inferred' : 'catalog',
+      });
+    }
+  });
 });
