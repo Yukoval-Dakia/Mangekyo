@@ -208,6 +208,13 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 统一计算与存储平台 **Kagami（镜心）** 按 [ADR-0051 §2、§7](adr/0051-unified-compute-storage-platform.md) 复用以下原语。
 各阶段接通生产入口时同步更新本表。
 
+**历史推导维护（MAN-677）**　宿主通过 `runtime/host/core/learner-host.ts` 的
+`compactSupersededDerivations` 显式执行一批，唯一实现为 `kernel/src/derivations/compact.ts`。
+每槽保留最近 3 条非影子历史（`superseded` 或 `failed`），另保留当前、末次、投影头及被引用的推导。
+每批默认至多 128 条，上限 512。每次仅清理无下游引用的推导及其输出依赖，分批重入直至删除数为零。
+快照规划后在学习者锁内核对时钟、代次和在途引用，与影子重建互斥。并发变化时放弃本批，重新调用即可。
+压缩只推进回放下界，重建显式登记历史覆盖缺口。保留事实、命令、效果、变更目录及独立擦除凭据。
+
 沿一次实际教学回合检查这些原语如何协作，见 [Agent 验收指南](AGENT.md)。
 
 教学选择与可验证事实的边界见 [ADR-0048 提案](adr/0048-agent-evidence-and-teaching-choice.md)。该提案不扩大现有授权范围。
@@ -223,6 +230,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | **3. 耐久作业、实时流与自更新** | `kernel/src/durable-jobs.ts`, `kernel/src/work/{demand,effects,index,work-queries}.ts`, `kernel/src/sse-parser.ts`, `executors/temporal/`, `ops/release-updater/`, `surfaces/web/src/api.ts`, `surfaces/web/src/offline/client-store.ts` | `durable_jobs` 为状态表 + `durable_job_events` 事件流；dispatch/status 由 owner 模块内 4 条 UPDATE 推进（`kernel/src/durable-jobs.ts:197,205,222,230`），跨模块只读、禁止第二写路径。宿主通过 `readDurableJobRequest` 精确查询请求的作业与状态；PG `LISTEN/NOTIFY`、Temporal 三车道（共享预打包 `workflowBundle`，教材和出题通过实际读流刷新进度）、断流续传（`Disconnect ≠ Cancel`，回读已终止的作业即停止重连）、前端唯一 IndexedDB `mangekyo-client-v1` + 唯一 `EventSource(?includeMounts=1)`、零 `docker.sock` PID 1 监管器 + Ed25519 签名不可变发行包 | 禁止新建第二个 `indexedDB.open` 或全局 `EventSource`；禁止手写 SSE 解析器；禁止前端 `abort` 直接取消后台作业；禁止 `openStudio` 启动时动态注入全局 PG DDL trigger |
 | 统一计算与存储平台影子代 | `kernel/src/schema.ts`、`kernel/src/projections/{schema,capture,authority,recovery,extract,catalog,query,p3,barrier}.ts`、`kernel/src/derivations/{batch-revalidate,propagation}.ts`、`kernel/src/bus.ts`、`kernel/src/commands/{reads,writes,handle}.ts`、`kernel/src/work/{effects,wait}.ts`、`runtime/host/core/catalog-recovery.ts`、`runtime/host/server.ts` | ADR-0051 P1 在原事务捕获变化，按原记录顺序回放。外源选源与拒绝同步推进授权水位，复用 routed outbox 和最高工作代次。按快照批量打开当前与固定修订，交付前逐条复验。P2 在同事务维护目录、部件、双向边和证据候选，历史逐页提取后按变化水位追赶。总线 v1 游标仅限原快照与接收方，原领域复核见证和证据资格。P3 在 v26 维护正反依赖、范围成员区间与投影水位，按快照批量拓扑复核固定修订、跟随时点与范围成员，撤权屏障与清理出站同事务登记，Temporal 沿反向依赖分批去重清理并推进验证水位。重建仅写影子代 | 禁止影子命中授予权限、跨代拼接、回退删除或授权水位 |
 | ↳ 同用途授权读 | `kernel/src/declarations/types.ts`、`kernel/src/commands/{reads,purpose-witness}.ts`、`kernel/src/derivations/revalidate.ts`、`kernel/src/db/{learner,pg}.ts` | `openAuthorizedRead` 绑定用途、接收方策略和授权水位。槽位与范围成员的每条推导链都须追溯到事实并逐项通过接收方策略。钉住读取默认取指定版，显式延续时逐跳证明内容未变且权限只增，交付前复核水位与当前版。事务外发布须重新打开上下文 | 禁止只比较首尾用途或内容来推断授权连续 |
+| ↳ 推导清理 | `kernel/src/derivations/compact.ts`、`runtime/host/core/learner-host.ts` | MAN-677 显式分批回收 | 不删除被引用的推导 |
 | ↳ 分段读证 | `executors/agent-platform/evidence-window.ts`、`packages/contracts/agent-harness.ts` | 复用归档文本读取的 UTF-16 半开区间。显式提供版本、已读片段和未读区间，支持按位置或原文定位。题目分栏可另查同一行短区间内的全部检索词，标明非连续命中。宿主复核用途、接收方、版本和原文后才可在总额内展开 | 不把检索词、目录、命中条数或区间外的文字算作已核引文 |
 | ↳ 随课取证 | `runtime/host/knowledge/{classroom-prep,classroom-authority,current-learning-object}.ts`、`runtime/host/classroom-workbook/{classroom-start,classroom-focus,classroom}.ts`、`modules/activity/views/classroom-handout.ts`、`executors/teaching/skills/{classroom-skill,lesson-reading}.ts` | 备课在 3000 字内按原文或位置展开一次。长材料保留版次、已读区间与逐字引文位置，课堂读取按原授权重开，单个长答累计最多 320 字，超出不静默截断。课堂追问钉住所见版本，传当轮展示块、已授权的既有作答、讲解或图解初始定义；口头复述不计作独立作答 | 只按原授权重读；未读区间不得声明已核实。不用未来作答回填当轮，不把仅展示或复述当作掌握 |
 | ↳ 交卷检索与原文 | `modules/activity/views/workspace-search.ts`、`kernel/src/commands/fact-queries.ts`、`runtime/host/knowledge/{workspace-read,practice-history}.ts`、`runtime/host/companion/workspace-agent.ts` | 模型按交卷日、版次和题号选证。查找只给目录，单栏按题序、字段和定位原文取片段，读整份需显式选 submission；对照按判定和最短整天数选择，保留并列 | 目录不证明读过具体内容，不同修订或授权时期的定位符不能复用 |
