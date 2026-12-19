@@ -271,6 +271,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 召回 | `executors/memory-engine/` | 今天计划、伴学与 dialectic 统一走 `facade.ts` 的 `recallStudy`，单预算、单嵌入配置、`degraded[]` 回执 | |
 | 检索 | `executors/memory-engine/{retrieve,ranking,link-before-create}.ts` | PG18 过滤 HNSW、15 步认知 PPR、时效复核。memory-engine@2 以独立偏好对校准重排，链接逐对核验主体、命题、作用域、条件与极性 | 向量相似度只筛候选。无同义确认时保留独立记忆 |
 | 工作区搜索 | `runtime/host/knowledge/workspace-read.ts`、`modules/activity/views/workspace-search.ts` | 仅融合预算内同模型、正余弦和直接事实见证匹配的向量命中 | |
+| 口诀召回 | `kernel/src/retrieval-store.ts` | 按已授权作答或概念查口诀，宿主复核版本与当前作用域 | 不扩大存储用途 |
 | C5 契约 | `packages/contracts/learner-context.ts` | `ContextBlockId`、`CONTEXT_BLOCK_CATALOG`、`SURFACE_BLOCK_MASKS` 统一定义块号、目录与表面掩码 | |
 | C5 窗口 | `modules/companion/views/learner-context-assembler.ts` | B0–B9 掩码、窗口、水位与回退策略 | `STATIC_BLOCKS` 仅映射 B1/B2/B3/B5/B8 |
 | Token 估算 | `packages/contracts/index.ts`（`estimateTokenCount` / `estimateTokenTenths`） | 全仓统一字符比例口径（非 ASCII 码点 15 十分位、ASCII 4 十分位），预算、截断、人格与首轮 JIT 共用 | 禁止在调用方重复实现字符比例公式 |
