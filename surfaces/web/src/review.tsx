@@ -20,7 +20,7 @@ export type ReviewEntry = {
   paperId: string; title: string; questionId: string; prompt: string;
   recurringErrorCluster?: ErrorCluster;
   shellStrip?: ShellStripView | null; contrastPairs?: readonly ContrastPairView[];
-  answer: string; expected: string; explanation: string | null;
+  answer: string; answerKind?: 'photo'; expected: string; explanation: string | null;
   correction?: {
     completed: boolean; verdict?: 'correct' | 'incorrect' | 'partial' | 'pending' | 'self-check';
     correctedAnswer?: string | number; repairedStepIndex?: number;
@@ -59,6 +59,10 @@ function useReviewEntries() {
   return {data, error, reload: () => setRevision(n => n + 1)};
 }
 
+function reviewSheetAnswer(item: ReviewEntry) {
+  return item.answerKind === 'photo' ? '照片作答（未随附图片）' : item.answer;
+}
+
 export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void) | undefined }) {
   const items = useReviewEntries();
   const [busy, setBusy] = useState(false);
@@ -69,10 +73,14 @@ export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void)
   const active = statuses.includes(filter) ? filter : '';
   const visible = active ? items.data?.filter(item => correctionStatus(item) === active) : items.data;
   const entries: string[] = [];
+  let hasPhotoOnly = false;
   for (const item of visible ?? []) {
-    const text = '《'+item.title+'》\n题目：'+item.prompt+'\n我的作答：'+item.answer+'\n参考答案：'+item.expected;
-    if ([...entries,text].join('\n\n').length > 3000 || entries.length >= 5) break;
+    const answerText = reviewSheetAnswer(item);
+    const text = '《' + item.title + '》\n题目：' + item.prompt
+      + '\n我的作答：' + answerText + '\n参考答案：' + item.expected;
+    if ([...entries, text].join('\n\n').length > 3000 || entries.length >= 5) break;
     entries.push(text);
+    if (item.answerKind === 'photo') hasPhotoOnly = true;
   }
   async function discuss() {
     if (busy) return;
@@ -109,7 +117,11 @@ export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void)
     {entries.length > 0 && (
         <section className="goal-panel">
       <h2>这几题可能错在同一步吗？</h2>
-      <p>将下方前 {entries.length} 题的题面、原答和参考答案保存为复习单。改答和反思不随单保存。与同伴讨论前需授权学习。</p>
+      <p>
+        将下方前 {entries.length} 题的题面、原答和参考答案保存为复习单。
+        {hasPhotoOnly ? '照片作答仅记说明，不随单附带图片。' : ''}
+        改答和反思不随单保存。与同伴讨论前需授权学习。
+      </p>
       <button className="tonal-button" disabled={busy} onClick={() => void discuss()}>保存复习单，找同伴分析</button>
       {error && <p role="alert">{error}</p>}
     </section>
@@ -142,7 +154,8 @@ function ReviewCard({item, focused, onNavigate,
     <small>{item.title}</small>{' '}<Chip>{correctionStatus(item)}</Chip>
     <div role="heading" aria-level={2} style={{ fontSize: '1.15rem', fontWeight: 650, lineHeight: 1.6 }}>
         <MathText text={foldTexEscapes(item.prompt)} />
-    </div><MathText text={`原答　${foldTexEscapes(item.answer)}`} />
+    </div>
+    <MathText text={item.answerKind === 'photo' ? '原答　照片作答' : `原答　${foldTexEscapes(item.answer)}`} />
     {item.correction?.correctedAnswer !== undefined && (
       <Disclosure variant="card" lazy summary={item.correction.repairedStepIndex === undefined
         ? '查看我的改答' : `查看我的改答 · 修复第 ${item.correction.repairedStepIndex + 1} 步`}>

@@ -411,12 +411,25 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
     const media = question.blocks?.length || question.sharedMaterials?.length || reviewAttachments?.length ||
       (question.kind === 'bank' && question.interaction != null);
     const score = assessment?.score;
+    const appeal = props.reviewActions?.appeal;
+    const resolvedCorrect =
+      appeal?.status === 'resolved' && !appeal.stale && appeal.resolution.verdict === 'correct';
+    const isCorrected = props.correction?.recorded === true;
+    const pendingCorrection = Boolean(props.correction && !isCorrected && !resolvedCorrect);
+    const meta = verdictMeta(assessment);
+    const metaTone = meta?.tone === 'ok' ? 'sage' : meta?.tone === 'warn' ? 'danger' : 'info';
     return (
       <article className="wbv2-card" tabIndex={-1} data-wbv2-question-id={question.id}
         aria-label={`第 ${index + 1} 题，共 ${total} 题`}>
         <header className="wbv2-qhead">
           <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
-          {assessment && <Chip>{verdictMeta(assessment)?.label}{score && ` 得分 ${score.earned} / ${score.maximum}`}</Chip>}
+          {assessment && (meta || score) && (
+            <Chip tone={metaTone}>
+              {meta?.label}{score && `${meta ? ' ' : ''}得分 ${score.earned} / ${score.maximum}`}
+            </Chip>
+          )}
+          {isCorrected && <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>}
+          {pendingCorrection && <Chip tone="amber">待订正</Chip>}
         </header>
         <div className="wbv2-prompt" style={{ whiteSpace: 'pre-wrap' }}>
           <MathText text={normalizeMathDelimiters(foldTexEscapes(prompt))} mathOnly />
@@ -538,6 +551,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
   const conceptId = question.conceptIds?.[0] ?? feedback?.dualBacktrace?.target?.conceptIds?.[0];
   const reviewMistake = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
+  const isCorrected = props.correction?.recorded === true;
+  const pendingCorrection = Boolean(
+    submitted && props.correction && !isCorrected && currentResolution?.verdict !== 'correct',
+  );
   const verdict = verdictMeta(currentResolution) ?? (assessment?.critique ? { label: '已批注', tone: 'info' as const } : null) ??
     verdictMeta(assessment) ??
     (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
@@ -824,10 +841,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             <AssessTrigger key={props.assessmentDestination.scope}
               destination={props.assessmentDestination} onAssess={props.onAssess} />
           )}
-          {props.correction && props.onCorrect && (
+          {props.correction && props.onCorrect && (isCorrected || pendingCorrection) && (
             <div className="wbv2-correction-row">
               <MarkCorrectedButton key={attemptId + '/' + question.id}
-                busy={props.correctionBusy === true} recorded={props.correction.recorded === true}
+                busy={props.correctionBusy === true} recorded={isCorrected}
                 onMark={props.onCorrect} />
             </div>
           )}
@@ -856,6 +873,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           {submitted && verdict && (
             <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>{verdict.label}</Chip>
           )}
+          {submitted && isCorrected && (
+            <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>
+          )}
+          {pendingCorrection && <Chip tone="amber">待订正</Chip>}
           {submitted && reviewStatus === 'correct' && conceptId && attemptId && (
             <AnswerCorrection guessed conceptId={conceptId} targetSubmissionId={submissionTarget(attemptId, question.id)}
               onChange={props.onCorrection} />

@@ -81,12 +81,21 @@ function studyTurnAccess(value: Record<string, unknown>) {
   if (optedIn !== undefined && (optedIn !== true || !companionAnswer)) throw new Error('本轮后台理解授权无效。');
   const accountRevision = opt(value.accountRevision, accountRevisionOf);
   const attachment = opt(value.attachment, studyAttachment);
+  const hasBasis = typeof value.attachmentBasis === 'string' && /^[a-f0-9]{64}$/.test(value.attachmentBasis);
+  if (attachment?.inquiry) {
+    const isolated = attachment.inquiry.scope === 'selection-only';
+    if (!companionAnswer || value.parentId !== null || !accountRevision || !hasBasis ||
+        value.accountConfirmation !== 1 || value.turnOnly || value.classroom || optedIn ||
+        (isolated && persistentTurnFields.some(key => value[key]))) {
+      throw new Error('原文追问的发送范围无效。');
+    }
+  }
   if (attachment?.exploration && value.turnOnly !== true) throw new Error('共探仅限本轮。');
   if (attachment?.selection?.once && value.turnOnly !== true) throw new Error('选段只可用于本轮。');
   if (value.turnOnly !== undefined && (
     value.turnOnly !== true || !companionAnswer || value.parentId !== null || attachment?.mode !== 'ask' ||
     !accountRevision || value.accountConfirmation !== 1 || optedIn || persistentTurnFields.some(key => value[key]) ||
-    typeof value.attachmentBasis !== 'string' || !/^[a-f0-9]{64}$/.test(value.attachmentBasis)
+    !hasBasis
   )) throw new Error('仅本轮材料需要单独确认模型账户，并在本轮关闭持续学习和外部工具。');
   return { answer, caseId, allowBackgroundUnderstanding: optedIn, accountRevision, attachment, turnOnly: value.turnOnly } as const;
 }
@@ -128,15 +137,30 @@ function explorationIntent(value: Record<string, unknown>) {
   return { exploration: true as const };
 }
 
+function inquiryOf(value: Record<string, unknown>) {
+  if (value.inquiry === undefined) return;
+  const { scope, start, materialRev, intakeRev } = object(value.inquiry);
+  if (value.mode !== 'ask' || value.selection !== undefined || value.exploration !== undefined ||
+      (scope !== 'selection-only' && scope !== 'authorized') || typeof start !== 'number' ||
+      !Number.isSafeInteger(start) || start < 0 || !isPositiveRevision(materialRev) ||
+      (intakeRev !== undefined && !isPositiveRevision(intakeRev))) throw new Error('追问选段无效。');
+  return { scope, start, materialRev, ...(intakeRev !== undefined && { intakeRev }) } as const;
+}
+
 export function studyAttachment(input: unknown) {
   const value = object(input);
   if (value.mode !== 'ask' && value.mode !== 'prepare') throw new Error('材料使用方式无效');
+  const inquiry = inquiryOf(value);
   const selection = value.selection === undefined ? undefined : object(value.selection);
   if (selection && (!isPositiveRevision(selection.materialRev) || !isPositiveRevision(selection.intakeRev) || (selection.once !== undefined && selection.once !== true))) {
     throw new Error('选段版本无效');
   }
   return {
-    id: factId(field(value, 'id')), title: field(value, 'title', 240), text: field(value, 'text', 16_000), mode: value.mode as 'ask' | 'prepare',
+    id: factId(field(value, 'id')),
+    title: inquiry?.scope === 'selection-only' ? '原文选段' : field(value, 'title', 240),
+    text: field(value, 'text', 16_000),
+    mode: value.mode as 'ask' | 'prepare',
+    ...(inquiry && { inquiry }),
     ...explorationIntent(value),
     ...(selection ? { selection: { materialRev: selection.materialRev as number, intakeRev: selection.intakeRev as number, ...(selection.once === true ? { once: true as const } : {}) } } : {}),
   };
@@ -145,7 +169,7 @@ export function studyAttachment(input: unknown) {
 export function studyAttachmentRequest(input: unknown) {
   const value = object(input);
   if (value.mode !== 'ask' && value.mode !== 'prepare') throw new Error('材料使用方式无效');
-  return value.title === undefined && value.text === undefined
+  return value.title === undefined && value.text === undefined && value.inquiry === undefined
     ? { id: factId(field(value, 'id')), mode: value.mode as 'ask' | 'prepare', ...explorationIntent(value) }
     : studyAttachment(input);
 }
