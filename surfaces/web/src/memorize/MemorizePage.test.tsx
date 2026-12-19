@@ -8,8 +8,8 @@ import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { reportEncounter } from '../offline/encounter-receipts';
 import {
-  clozeChunks, clozeHint, clozeMatches, memorizeSessionSnapshotKey, normalizeAnswer, reconcilePendingTask,
-  resolveTask, resumeSession,
+  clozeChunks, clozeHint, clozeMatches, deserializeSessionSnapshot, memorizeSessionSnapshotKey, normalizeAnswer,
+  reconcilePendingTask, resolveTask, resumeSession,
 } from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
@@ -252,4 +252,40 @@ it('MAN-563 候选足够显示稳定词块并切换键盘，不足退回键盘',
   expect(thin.container.querySelectorAll('.recite-chunk')).toHaveLength(0);
   expect(Array.from(thin.container.querySelectorAll('.recite-main button'), el => el.textContent)
     .some(text => text?.includes('点选块'))).toBe(false);
+});
+
+it('MAN-485 双页同机会先答锁定，旧页迟到成功只收敛不覆盖', async ({ onTestFinished }) => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  onTestFinished(() => { vi.restoreAllMocks().unstubAllGlobals(); });
+  const opportunity = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const card: api.SessionCard = {
+    head: 'alpha', key: 'alpha', gloss: '甲', lang: 'zh', origin: 'personal', mode: 'recall', opportunity };
+  vi.spyOn(api, 'fetchMemorizeSession').mockResolvedValue({
+    cards: [card], day: '2026-01-01', source: { kind: 'today', label: 'test' } });
+  const post = vi.spyOn(api, 'postVocabEncounter').mockResolvedValue({ key: 'alpha', level: 0, dueDay: '2026-01-01' });
+  localStorage.clear();
+  history.replaceState({}, '');
+  const key = memorizeSessionSnapshotKey();
+  const ready = () => act(() => withClientLock(key, async () => {}));
+  const answer = async (view: Awaited<ReturnType<typeof mountComponent>>, label: string) => {
+    await clickElement(view.container.querySelector('.recite-recall-flip')!);
+    const button = Array.from(view.container.querySelectorAll('.recite-recall-actions button'))
+      .find(el => el.textContent?.includes(label))!;
+    await clickElement(button);
+  };
+  const a = await mountComponent(<MemorizePage search="" />);
+  await ready();
+  const b = await mountComponent(<MemorizePage search="" />);
+  onTestFinished(async () => { await a.unmount(); await b.unmount(); });
+  await ready();
+  await answer(a, '没想起来');
+  await ready();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls[0]![0]).toMatchObject({ opportunity, signal: { outcome: 'incorrect' } });
+  await answer(b, '独立想对了');
+  await ready();
+  expect(post).toHaveBeenCalledTimes(1);
+  const saved = deserializeSessionSnapshot(await withClientLock(key, () => readGuardedValue(key)));
+  expect(saved).toMatchObject({ done: true, reports: [{ id: post.mock.calls[0]![1] }] });
+  expect(b.container.innerHTML).toContain('这一组完成了');
 });

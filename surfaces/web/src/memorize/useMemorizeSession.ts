@@ -7,7 +7,7 @@ import {
 } from '../offline/encounter-receipts';
 import { reconcileReports, sendEncounter, type EncounterPayload } from './encounters';
 import { synchronizeQueue } from '../offline/offline-outbox';
-import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome } from './api';
+import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome, type SessionCard } from './api';
 import {
   advanceQueue, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey, reconcilePendingTask,
   resolveMemorizeStoppingLine, resolveTask, resumeSession, serializeSessionSnapshot, type DeserializedSession,
@@ -28,6 +28,48 @@ const measureAnswer = (outcome: MemorizeOutcome, shownAt: number) => ({
   outcome, latencyMs: Math.min(30000, Math.round(performance.now() - shownAt)),
 });
 
+type FirstAnswer = { readonly outcome: MemorizeOutcome; readonly latencyMs: number; readonly hintUsed: boolean;
+  readonly taskMode?: SessionCard['mode']; readonly requestId: string; readonly opportunity: string };
+type SavedLock = { readonly state: 'settled' | 'pending'; readonly saved: DeserializedSession;
+  readonly first?: FirstAnswer };
+const opportunityOf = (card: Pick<SessionCard, 'key' | 'opportunity'>) => card.opportunity ?? card.key;
+const payloadFor = (card: SessionCard, day: string, first: FirstAnswer): EncounterPayload => ({
+  key: card.key, lang: card.lang, day,
+  ...(card.deckId ? { deckId: card.deckId } : {}),
+  ...(card.conceptId ? { conceptId: card.conceptId } : {}),
+  ...(card.dripId ? { dripId: card.dripId } : {}),
+  ...(card.opportunity ? { opportunity: card.opportunity } : {}),
+  signal: {
+    outcome: first.outcome, latencyMs: first.latencyMs, hintUsed: first.hintUsed,
+    taskMode: first.taskMode ?? resolveTask(card).mode, sourceOrigin: card.origin,
+  },
+});
+// 同机会首次判定写入快照并锁定结果、帮助、耗时与请求号；旧页只能收敛到该判定。
+function savedLock(saved: DeserializedSession, card: SessionCard, day: string): SavedLock | undefined {
+  if (saved.day !== day) return undefined;
+  if (saved.done) return { state: 'settled', saved };
+  const savedCard = saved.cards.find(item => item.key === card.key);
+  const sameCard = savedCard && opportunityOf(savedCard) === opportunityOf(card);
+  if (!sameCard) return savedCard || saved.reports?.length ? { state: 'settled', saved } : undefined;
+  const entry = saved.progress.get(card.key);
+  if (entry?.outcome !== undefined) return { state: 'settled', saved };
+  if (!entry?.pending || !entry.pendingId) return undefined;
+  return { state: 'pending', saved, first: {
+    ...entry.pending, hintUsed: entry.hintUsed, requestId: entry.pendingId, opportunity: opportunityOf(card) } };
+}
+function alignSessionOpportunities(saved: DeserializedSession | null, fresh: DeserializedSession) {
+  if (!saved) return saved;
+  const cards = new Map(fresh.cards.map(card => [card.key, card]));
+  const progress = new Map(saved.progress);
+  let changed = false;
+  for (const old of saved.cards) {
+    const card = cards.get(old.key), entry = progress.get(old.key);
+    if (entry && card?.opportunity && old.opportunity && card.opportunity !== old.opportunity) {
+      progress.delete(old.key); changed = true;
+    }
+  }
+  return changed ? { ...saved, progress } : saved;
+}
 // 历史记录仅标明此页的请求归属。完成与否不能用来推断写入结果。
 type SessionHistory = { snapshotKey: string; watermark: string; day: string; done: boolean; ids: string[] };
 function pageRequests(snapshotKey: string, watermark: string) {
@@ -131,29 +173,36 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   const chain = useRef(Promise.resolve());
 
   const generation = useRef('');
+  const writeSnapshot = useCallback(async (
+    next: DeserializedSession, watermark: string, saved?: DeserializedSession | null, fresh = false,
+  ) => {
+    if (watermark !== observedDeletionWatermark()) return;
+    const reports = next.reports ?? [];
+    if (!next.day || (!next.cards.length && !reports.length)) return deleteGuardedValue(snapshotKey);
+    const prior = new Map((!fresh && saved?.day === next.day ? saved.reports : undefined)?.map(r => [r.id, r]));
+    const merged = reports.map(report => {
+      const savedReport = prior.get(report.id);
+      return !savedReport || (isSettled(report.status) && !isSettled(savedReport.status)) ? report : savedReport;
+    });
+    const snapshot = serializeSessionSnapshot({
+      ...(next.done ? { ...EMPTY, done: true, day: next.day } : next), reports: merged });
+    await writeGuardedValue(snapshotKey, snapshot, watermark);
+  }, [snapshotKey]);
+
   const saveSnapshot = useCallback(
-    (next: DeserializedSession) => {
+    (next: DeserializedSession, fresh = false) => {
       const watermark = generation.current;
-      const reports = next.reports ?? [];
       void withIdb(() => withClientLock(snapshotKey, async () => {
         if (watermark !== observedDeletionWatermark()) return;
-        if (!next.day || (!next.cards.length && !reports.length)) return deleteGuardedValue(snapshotKey);
         // 与迟到的在线回执和跨页重放共用快照锁。完成后只保留回执元数据。
-        const saved = reports.length ? deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark)) : null;
-        const prior = new Map(saved?.reports?.map(r => [r.id, r]));
-        const snapshot = serializeSessionSnapshot({
-          ...(next.done ? { ...EMPTY, done: true, day: next.day } : next),
-          reports: reports.map(report => {
-            const savedReport = prior.get(report.id);
-            // 上次本机写入失败时，允许页面已拿到的明确结果修复旧的在途状态。
-            if (!savedReport || (isSettled(report.status) && !isSettled(savedReport.status))) return report;
-            return savedReport;
-          }),
-        });
-        if (watermark === observedDeletionWatermark()) await writeGuardedValue(snapshotKey, snapshot, watermark);
+        const saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark));
+        const card = next.cards[next.index];
+        const locked = !fresh && saved && card ? savedLock(saved, card, next.day) : undefined;
+        if (locked) return setState(locked.saved);
+        await writeSnapshot(next, watermark, saved, fresh);
       }), undefined);
     },
-    [snapshotKey],
+    [setState, snapshotKey, writeSnapshot],
   );
 
   const enqueueEncounter = useCallback((payload: EncounterPayload, id = requestId()): EncounterReport => {
@@ -273,18 +322,19 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}),
           recentAttempts: [],
         };
-        const saved = await readSnapshot(fresh.day);
-        let next = resumeSession(fresh, saved);
-        if (saved?.reports?.length && saved.day === fresh.day && history.state?.memorizeFirstRequest === saved.reports[0]?.id) {
+        const aligned = alignSessionOpportunities(await readSnapshot(fresh.day), fresh);
+        let next = resumeSession(fresh, aligned);
+        if (aligned?.reports?.length && aligned.day === fresh.day
+          && history.state?.memorizeFirstRequest === aligned.reports[0]?.id) {
           // 已经记入的卡可能从今天的队列消失，仍保留本次打开的请求归属。
-          next = saved.done ? saved : { ...next, reports: saved.reports };
+          next = aligned.done ? aligned : { ...next, reports: aligned.reports };
         }
         if (ctrl.signal.aborted) return;
         if (generation.current !== observedDeletionWatermark()) return expireSession();
         const page = pageRequests(snapshotKey, generation.current);
         if (page && page.day !== fresh.day) clearPageRequests();
         apply(next);
-        if (!next.done || !next.reports?.length) saveSnapshot(next);
+        if (!next.done || !next.reports?.length) saveSnapshot(next, true);
       } catch (error) {
         if (ctrl.signal.aborted) return;
         const denied = error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
@@ -335,30 +385,53 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       const current = cur?.cards[cur.index];
       if (!cur || !current) return;
       const prior = cur.progress.get(current.key);
-      const first = prior?.pending ?? measureAnswer(outcome, shownAt.current);
-      const next = advanceAttempt(cur, first);
-      shownAt.current = performance.now();
-      let updated = next;
-      if (!prior?.requeued) {
-        const report = enqueueEncounter({
-          key: current.key,
-          lang: current.lang,
-          day: cur.day,
-          ...(current.deckId ? { deckId: current.deckId } : {}),
-          ...(current.conceptId ? { conceptId: current.conceptId } : {}),
-          ...(current.dripId ? { dripId: current.dripId } : {}),
-          signal: {
-            outcome: first.outcome, latencyMs: first.latencyMs, hintUsed: prior?.hintUsed ?? false,
-            taskMode: prior?.pending?.taskMode ?? resolveTask(current).mode, sourceOrigin: current.origin,
-          },
-        }, prior?.pendingId);
-        updated = { ...next, reports: [...(cur.reports ?? []), report] };
+      const localFirst = prior?.pending ?? measureAnswer(outcome, shownAt.current);
+      const localLock: FirstAnswer | undefined = prior?.requeued ? undefined : {
+        outcome: localFirst.outcome, latencyMs: localFirst.latencyMs, hintUsed: prior?.hintUsed ?? false,
+        taskMode: prior?.pending?.taskMode ?? resolveTask(current).mode, requestId: prior?.pendingId ?? requestId(),
+        opportunity: opportunityOf(current) };
+      let fastReport: EncounterReport | undefined;
+      let initial = advanceAttempt(cur, localFirst);
+      if (localLock && prior?.pending) {
+        fastReport = enqueueEncounter(payloadFor(current, cur.day, localLock), localLock.requestId);
+        initial = { ...initial, reports: [...(cur.reports ?? []), fastReport] };
       }
-      rememberPage(snapshotKey, generation.current, updated);
-      setState(updated);
-      saveSnapshot(updated);
+      shownAt.current = performance.now();
+      rememberPage(snapshotKey, generation.current, initial);
+      setState(initial);
+      const active = sessionId.current, watermark = generation.current;
+      void withIdb(() => withClientLock(snapshotKey, async () => {
+        if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
+        const saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark));
+        const existing = !prior?.requeued && saved ? savedLock(saved, current, cur.day) : undefined;
+        if (existing?.state === 'settled') {
+          if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
+          rememberPage(snapshotKey, watermark, existing.saved);
+          return setState(existing.saved);
+        }
+        const pendingLock = existing?.state === 'pending' ? existing : undefined;
+        const pending = pendingLock?.first;
+        const lock: FirstAnswer | undefined = prior?.requeued ? undefined
+          : pending ? { ...pending, taskMode: pending.taskMode ?? resolveTask(current).mode }
+            : localLock && { ...localLock };
+        const base = pendingLock ? pendingLock.saved : cur;
+        const first = pending ? { outcome: pending.outcome, latencyMs: pending.latencyMs } : localFirst;
+        let updated = advanceAttempt(base, first);
+        if (lock) {
+          const reports = updated.reports ?? [];
+          if (!reports.some(report => report.id === lock.requestId)) {
+            const report = fastReport?.id === lock.requestId ? fastReport
+              : enqueueEncounter(payloadFor(current, base.day, lock), lock.requestId);
+            updated = { ...updated, reports: [...reports, report] };
+          }
+        }
+        await writeSnapshot(updated, watermark, saved);
+        if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
+        rememberPage(snapshotKey, watermark, updated);
+        setState(updated);
+      }), undefined);
     },
-    [currentTurn, enqueueEncounter, saveSnapshot, setState, snapshotKey],
+    [currentTurn, enqueueEncounter, setState, snapshotKey, writeSnapshot],
   );
 
   const useHint = useCallback(() => {

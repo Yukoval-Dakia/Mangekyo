@@ -1,6 +1,6 @@
 import { stableId } from '@mangekyo/kernel';
 import {
-  isQaMemorizeCard, isVocabScheduleDue, type MemorizeCardKind, type MemorizeDeckKind,
+  isQaMemorizeCard, isVocabScheduleDue, memorizeOpportunity, type MemorizeCardKind, type MemorizeDeckKind,
   type MemorizeSourceContext, type MemorizeTaskMode, type SessionCard, type SessionRow,
 } from '@mangekyo/module-learner/views/vocab-encounter';
 import type { PlanCandidate } from './today.ts';
@@ -13,7 +13,7 @@ type PracticeWord = {
 export type SessionSchedule = {
   readonly level: number; readonly dueDay: string; readonly lapseStreak?: number;
   readonly rLong?: number; readonly rMrr?: number; readonly stabilityDays?: number; readonly crossingAt?: string;
-  readonly updatedAt?: string;
+  readonly updatedAt?: string; readonly encounters?: number;
 };
 export type EnrichedSessionRow = SessionRow & { readonly topic?: string };
 export type EnrichedSessionCard = SessionCard & { readonly topic?: string };
@@ -287,7 +287,8 @@ export function composeMemorizeSession(
       : level >= 4 && row.backtrace ? 'transfer'
       : level >= 3 && row.audioKey ? 'shadow'
       : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
-    const card = { ...row, mode, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
+    const opportunity = memorizeOpportunity(row.key, schedule);
+    const card = { ...row, mode, opportunity, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
     const clozeLike = mode === 'cloze' || mode === 'transfer' || mode === 'shadow'
       || (mode === 'recognize' && !!row.cloze);
     if (clozeLike) {
