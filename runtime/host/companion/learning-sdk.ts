@@ -12,9 +12,10 @@ import {
   type AuthorizedReadContext,
   factId,
   isFactUnavailable,
+  isFactWitnessMismatch,
   listFactIds,
-  stableId,
   listFactsStatus,
+  stableId,
   listRevisionProvenance,
   readAvailable,
   type CanonicalEvidenceSliceV1,
@@ -48,7 +49,8 @@ import {
 import { currentWorkbookScore, workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { readQuestionState } from '@mangekyo/module-content/views/question-release';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { eventAttributionStatus } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '@mangekyo/module-learner/views/retention-slice';
@@ -428,8 +430,19 @@ async function practiceExposure(
   track: SourceTrack,
 ) {
   const id = await arithmeticPracticePaperId(ref);
-  const record = await readPracticeCustody(read, await practiceCustodyId(id));
-  if (!record || record.value.question.id !== ref || record.value.paper.id !== id) return;
+  const custodyId = await practiceCustodyId(id);
+  const record = await readPracticeCustody(read, custodyId);
+  if (!record) {
+    // A hidden or withdrawn custody record must never downgrade a sealed exercise to a bank prompt.
+    if ((await listFactsStatus(tx, [custodyId])).length) return;
+    const { state, snapshot } = await readQuestionState(read, ref);
+    if (state.arithmeticPractice || state.restrictions.some(
+      r => ['all', 'practice', purpose].includes(r.scope),
+    )) return;
+    track(snapshot, 'following');
+    return { kind: 'bank' as const };
+  }
+  if (record.value.question.id !== ref || record.value.paper.id !== id) return;
   if (record.value.kind === 'sealed' && record.value.question.rev !== version) {
     const licensed = await licensedQuestionCopy(tx, record.value.question, purpose);
     const fact = await read.fact(ref, { mode: 'pinned', rev: licensed.rev });
@@ -490,7 +503,7 @@ async function questionCandidates(
     pushToMap(edgesByQuestionRev, revisionKey(edge.from?.sourceUse), ref.id);
   }
   const custodiedQuestions = new Set<string>();
-  for await (const row of visibleCandidates(tx, read, { types: [practiceCustodyType] })) {
+  if (!conceptKeys.size) for await (const row of visibleCandidates(tx, read, { types: [practiceCustodyType] })) {
     const qid = (row.value as { question?: { id?: unknown } } | null)?.question?.id;
     if (typeof qid === 'string') custodiedQuestions.add(qid);
   }
@@ -500,7 +513,7 @@ async function questionCandidates(
   const questions: FactId[] = [];
   for await (const { ref, type } of visibleCandidates(tx, read, candidates, through)) {
     const { id, rev: currentRev } = ref;
-    if (type === assetType && !custodiedQuestions.has(id)) continue;
+    if (type === assetType && !conceptKeys.size && !custodiedQuestions.has(id)) continue;
     if (conceptKeys.size && !edgesByQuestionRev.has(`${id}:${currentRev}`)) continue;
     if (questions.length === pythonQuestionsScanLimit) return { questions, edgesByQuestionRev, truncated: true };
     questions.push(id);
@@ -516,14 +529,17 @@ async function readPythonQuestions(
   read: TeachingRead,
 ): Promise<{ value: PythonReadValue } | LearningError> {
   const { maySend } = access;
-  const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true } as const;
+  const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true } as const;
   const conceptKeys = new Set<string>();
   const conceptWitnesses: QuestionWitness[] = [];
   for (const id of Array.isArray(args.kc_ids) ? args.kc_ids : []) {
     const source = isSourceFactId(id)
       ? await resolveSource(tx, id, { ...sourceAccess, track: (...w) => conceptWitnesses.push(w) })
       : undefined;
-    if (source?.kind !== 'concept' || source.sourceRef.fact.type !== workspaceEntryType) {
+    const root = conceptWitnesses.find(([fact]) => fact.ref.id === id && fact.ref.rev === source?.rev)?.[0];
+    const asset = root?.type === assetType ? parseAsset(root.value) : undefined;
+    if (source?.kind !== 'concept' ||
+        (root?.type !== workspaceEntryType && !(asset?.kind === 'concept' && !asset.merged_into))) {
       return typeof id === 'string' && access.known(id)
         ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
         : absent('kc_ids', '请提供当前可读取的知识点 ID。');
@@ -541,7 +557,9 @@ async function readPythonQuestions(
     truncated ||= edges.length > pythonQuestionsScanLimit;
     const kcIds = new Set<string>();
     for (const edgeId of edges.slice(0, pythonQuestionsScanLimit)) {
-      const edge = await openKnowledgeEdge(tx, edgeId, sourceAccess);
+      let edge;
+      try { edge = await openKnowledgeEdge(tx, edgeId, sourceAccess); }
+      catch (error) { if (isFactWitnessMismatch(error)) continue; throw error; }
       if (edge?.value.kind !== 'targets_concept') continue;
       const { from, to } = edge;
       if (
@@ -576,10 +594,10 @@ async function readPythonQuestions(
     for (const witness of witnesses) access.track(...witness);
     if (args.answer_exposed !== undefined && args.answer_exposed !== answerExposed) return;
     const prompt = root.type === workspaceEntryType ? workspaceEntry(root.value).body : source.content;
-    if (typeof prompt !== 'string') return;
+    if (typeof prompt !== 'string' || !prompt.trim()) return;
     return {
       id, rev: source.rev, title: source.title, prompt, kc_ids: kcIds, answer_exposed: answerExposed,
-      ...(custody && { practice_id: custody.paperId }),
+      ...(custody && custody.kind !== 'bank' && { practice_id: custody.paperId }),
     };
   }
 

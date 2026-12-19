@@ -301,10 +301,20 @@ async function loadRecordFlow(
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
   const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
   const legacy = derivations.some(d => d.slotType === 'learner.cognition');
+  const readEvidence = () => {
+    const links = conceptLinksFromSnap({ factsById: new Map(allowed.map(f => [f.id, f])) });
+    const concepts = new Set(links.map(link => link.conceptId));
+    for (const fact of snapshots.values()) {
+      if (fact.type !== 'content.asset' && fact.type !== 'activity.workspaceEntry') continue;
+      if (['concept', 'method', 'archetype'].includes(str(rec(fact.value).kind))) concepts.add(fact.ref.id);
+    }
+    return readConceptAttemptEvidence(tx, basis, links, isFactUnavailable, {
+      purpose: use, concepts, ...(excludedIds && { held: excludedIds }),
+    });
+  };
   const evidence = (options.workbookEvidence || legacy) && allowed.some(fact => eligible(fact.type))
     ? typeof options.workbookEvidence === 'object' ? options.workbookEvidence
-      : await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap({ factsById: new Map(allowed.map(f => [f.id, f])) }),
-          isFactUnavailable, { purpose: use, ...(excludedIds && { held: excludedIds }) })
+      : await readEvidence()
     : undefined;
   const cutoff = options.learningAsOfMs ?? Date.now();
   const planning = options.workbookEvidence === 'practice';

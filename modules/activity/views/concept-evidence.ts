@@ -2,11 +2,12 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listRevisionProvenance, parseManifest,
-  revisionsOnlyChangeGrants, stableId,
-  type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
+  activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listLiveFactRows,
+  listRevisionProvenance, parseManifest, revisionsOnlyChangeGrants, stableId,
+  type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type ReadTransaction,
+  type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
@@ -41,6 +42,7 @@ import {
 } from './workbook-values.ts';
 import { workbookCorrection, workbookCorrectionType } from './workbook-correction-values.ts';
 import { sameWorkbookCorrectionAttempt } from './workbook-correction.ts';
+import { workspaceEntryType } from './workspace-entry-values.ts';
 
 export type ConceptEvidenceRow = {
   readonly conceptId: FactId;
@@ -154,7 +156,10 @@ function appendEvidence(
   row: Omit<ConceptEvidenceRow, 'conceptId' | 'questionId' | 'questionRev'>,
 ) {
   const attributed = eventAttributedKcIds(row);
+  const seen = new Set<FactId>();
   for (const { conceptId, questionId, questionRev, edgeRef } of links) {
+    if (seen.has(conceptId)) continue;
+    seen.add(conceptId);
     const outcome = attributed ? eventKcOutcome(row, conceptId) : row.outcome;
     if (attributed && outcome === 'unknown') continue;
     rows.push({ conceptId, questionId, questionRev, ...row, outcome, basisRefs: [...row.basisRefs, edgeRef] });
@@ -275,11 +280,37 @@ function intakeBasisOf(question: WorkbookQuestion) {
   return question.kind === 'bank' ? undefined : question.intakeBasis;
 }
 
+function workbookTargets(concepts: ReadonlySet<FactId>, links: readonly QuestionConceptLink[]) {
+  return { concepts: [...concepts], questions: [...new Set(links.map(link => link.questionId))] };
+}
+
+// 合并后的旧概念仍可能被冻结题面引用，证据候选选择需沿重定向找回这些别名。
+async function expandConceptScope(lookup: ReadTransaction, purpose: string, topics: ReadonlySet<FactId>) {
+  if (!topics.size) return topics;
+  const expanded = new Set(topics);
+  let frontier = [...topics];
+  for (let depth = 0; depth < 8 && frontier.length; depth++) {
+    const queries = ['merged_into', 'mergedInto'].map(field => listLiveFactRows(lookup, {
+      types: [assetType, workspaceEntryType], purpose, order: 'id',
+      jsonClauses: [{ field, op: 'in', values: frontier }],
+    }));
+    const next: FactId[] = [];
+    for (const row of (await Promise.all(queries)).flat()) {
+      if (expanded.has(row.id)) continue;
+      expanded.add(row.id);
+      next.push(row.id);
+    }
+    frontier = next;
+  }
+  return expanded;
+}
+
 // A denied submission has no authorized concept list. Use only its birth tick, never its body.
 // A question may have been answered before it acquired a concept link. Erasure removes even the answer's tick.
 async function guardNovelty(
   tx: ActivityEvidenceReadScope, links: readonly QuestionConceptLink[], readable: ReadonlySet<FactId>,
   attempts: ConceptEvidenceRow[], missing: ReadonlySet<string>, unresolved: ReadonlySet<FactId>,
+  scoped = false,
 ) {
   if (!attempts.length) return attempts;
   const scope = asReadTx(tx);
@@ -307,7 +338,7 @@ async function guardNovelty(
   let unresolvedFrom: bigint | undefined;
   const gaps = hidden.map(id => {
     const tick = birth.get(id)!;
-    if (unresolved.has(id) && (unresolvedFrom === undefined || tick < unresolvedFrom)) unresolvedFrom = tick;
+    if ((scoped || unresolved.has(id)) && (unresolvedFrom === undefined || tick < unresolvedFrom)) unresolvedFrom = tick;
     return tick;
   }).sort(compareTicks);
   const erasedThrough = BigInt(erasure?.generation ?? 0);
@@ -346,23 +377,45 @@ export async function readConceptAttemptEvidence(
 }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const match = matchConceptLinks(read, links, unavailable, window?.purpose === 'storage' ? tx : undefined);
+  const topics = window?.concepts;
+  const scoped = topics ? links.filter(link => topics.has(link.conceptId)) : links;
+  const match = matchConceptLinks(read, scoped, unavailable, window?.purpose === 'storage' ? tx : undefined);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
   const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
   const limit = window?.limit;
-  const recent = (types: string[], max = limit) => listFactIds(asReadTx(tx), {
-    types, order: 'created_desc', ...(max !== undefined && { limit: max }), ...(window && { purpose: window.purpose }),
-  });
-  const types = links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType];
-  const [rawSubmissionIds, correctionIds] = await Promise.all([
-    window?.appendedSubmissionIds ?? recent(types, limit === undefined ? undefined : limit + 1),
-    listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', ...(window && { purpose: window.purpose }) }),
-  ]);
-  const windowTruncated = limit !== undefined && rawSubmissionIds.length > limit;
-  const submissionIds = windowTruncated ? rawSubmissionIds.slice(0, limit) : rawSubmissionIds;
-  for (const batch of factIdBatches([...submissionIds, ...correctionIds])) await read.preloadFollowing?.(batch);
-  const correctionsByItem = await gradedCorrections(correctionIds, following);
-  const readItem = openMountedWorkbookItems(tx, read, unavailable, !!window?.appendedSubmissionIds);
+  const types = scoped.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType];
+  const scope = window && { purpose: window.purpose };
+  const lookup = asReadTx(tx);
+  let windowTruncated = false;
+  const appended = window?.appendedSubmissionIds;
+  async function* pages() {
+    if (appended) {
+      windowTruncated = limit !== undefined && appended.length > limit;
+      yield* factIdBatches(limit !== undefined ? appended.slice(0, limit) : appended);
+      return;
+    }
+    if (window && topics && limit === undefined) {
+      if (!topics.size) return;
+      const concepts = await expandConceptScope(lookup, window.purpose, topics);
+      yield* activeFactBatches(lookup, {
+        types, purpose: window.purpose, workbookTargets: workbookTargets(concepts, scoped),
+      });
+      return;
+    }
+    const ids = await listFactIds(lookup, {
+      types, order: 'created_desc', ...scope, ...(limit !== undefined && { limit: limit + 1 }),
+    });
+    windowTruncated = limit !== undefined && ids.length > limit;
+    yield* factIdBatches(ids.slice(0, limit));
+  }
+  type Corrections = Awaited<ReturnType<typeof gradedCorrections>>;
+  const unscoped = window ? undefined : await gradedCorrections(
+    await listFactIds(lookup, { types: [workbookCorrectionType], order: 'created_desc' }), following,
+  );
+  const hasCorrections = !!window?.checkStandalone && (await listFactIds(lookup, {
+    types: [workbookCorrectionType], order: 'created_desc', ...scope, limit: 1,
+  })).length > 0;
+  const readItem = openMountedWorkbookItems(tx, read, unavailable, !!appended);
   const attempts: ConceptEvidenceRow[] = [];
   // Prefix attempts were already accounted for when the standalone checkpoint was published.
   const readable = new Set<FactId>(window?.prefixSubmissionIds ?? []);
@@ -456,7 +509,9 @@ export async function readConceptAttemptEvidence(
       exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
     });
   };
-  const appendWorkbook = async ({ submission, attempt, questions, birth, resolved }: ConceptAttempt) => {
+  const appendWorkbook = async (
+    { submission, attempt, questions, birth, resolved }: ConceptAttempt, correctionsByItem: Corrections,
+  ) => {
     let complete = resolved;
     const markMissing = (items: typeof questions) => {
       complete = false;
@@ -499,7 +554,9 @@ export async function readConceptAttemptEvidence(
       if (appeal) {
         const matchedIds = new Set(matched.map(link => link.conceptId));
         const links = releaseCriteria?.flatMap(c => c.kcLinks ?? []) ?? [];
-        links.filter(link => !matchedIds.has(link.kcId)).forEach(link => incompleteConceptIds.add(link.kcId));
+        for (const { kcId } of links) {
+          if (!matchedIds.has(kcId) && (!topics || topics.has(kcId))) incompleteConceptIds.add(kcId);
+        }
         const scoreNorm = appeal.score && appeal.score.earned / appeal.score.maximum;
         return { outcome: appeal.verdict, scoreNorm, projected: undefined, appeal };
       }
@@ -561,29 +618,40 @@ export async function readConceptAttemptEvidence(
     if (complete) readable.add(submission.ref.id);
   };
   // A complete prefix of local, automatically scored items has no external or later grading dependencies.
-  let standalone = !!window?.checkStandalone && !correctionIds.length && !windowTruncated;
-  for (const id of submissionIds) {
-    const opened = await openAttempt(id);
-    if (!opened) {
-      standalone = false;
-      continue;
+  let standalone = !!window?.checkStandalone && !hasCorrections && !windowTruncated;
+  for await (const ids of pages()) {
+    await read.preloadFollowing?.(ids);
+    const corrections: FactId[] = [];
+    if (window) {
+      for await (const batch of activeFactBatches(lookup, {
+        types: [workbookCorrectionType], purpose: window.purpose, correctionAttempts: ids,
+      })) corrections.push(...batch);
     }
-    const offset = attempts.length;
-    if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
-    else await appendWorkbook(opened);
-    if (!standalone) continue;
-    const { paper } = opened.attempt;
-    const local = attempts.slice(offset);
-    standalone = opened.submission.type === workbookAttemptType && !paper.assessmentRelease &&
-      !paper.materialId && local.length > 0 &&
-      local.every(row => row.exposure === 'independent' && !row.assessment &&
-        row.basisRefs.length === 2 && row.basisRefs[1]?.id === row.conceptId) &&
-      paper.questions.every(q => (q.kind === 'exact' || q.kind === 'numeric') && !q.sourceQuestionRef &&
-        !q.intakeBasis && !q.sharedMaterials?.length && !!q.conceptIds?.length &&
-        q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
+    for (const batch of factIdBatches(corrections)) await read.preloadFollowing?.(batch);
+    const correctionsByItem = unscoped ?? await gradedCorrections(corrections, following);
+    for (const id of ids) {
+      const opened = await openAttempt(id);
+      if (!opened) {
+        standalone = false;
+        continue;
+      }
+      const offset = attempts.length;
+      if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
+      else await appendWorkbook(opened, correctionsByItem);
+      if (!standalone) continue;
+      const { paper } = opened.attempt;
+      const local = attempts.slice(offset);
+      standalone = opened.submission.type === workbookAttemptType && !paper.assessmentRelease &&
+        !paper.materialId && local.length > 0 &&
+        local.every(row => row.exposure === 'independent' && !row.assessment &&
+          row.basisRefs.length === 2 && row.basisRefs[1]?.id === row.conceptId) &&
+        paper.questions.every(q => (q.kind === 'exact' || q.kind === 'numeric') && !q.sourceQuestionRef &&
+          !q.intakeBasis && !q.sharedMaterials?.length && !!q.conceptIds?.length &&
+          q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
+    }
   }
   const guarded = limit === undefined
-    ? await guardNovelty(tx, links, readable, attempts, missing, unresolved) : attempts;
+    ? await guardNovelty(tx, links, readable, attempts, missing, unresolved, topics !== undefined) : attempts;
   return {
     attempts: guarded, incompleteConceptIds, windowTruncated, unassistedRetries,
     ...(standalone && { standalone }),
@@ -615,7 +683,9 @@ export async function readPaperConceptQuestions(
   const selected = new Map<FactId, PaperCandidate>();
   if (!concepts.size) return { byConcept, selected };
   const batches = candidates ? factIdBatches([...candidates.keys()])
-    : activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose });
+    : activeFactBatches(asReadTx(tx), {
+      types: [workbookPaperType], purpose, workbookTargets: workbookTargets(concepts, links),
+    });
   for await (const paperIds of batches) {
     await read.preloadFollowing?.(paperIds);
     const batch = new Map<FactId, PaperCandidate>();

@@ -52,6 +52,7 @@ import { teachingRecipient } from '../knowledge/context-focus.ts';
 import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import { openStudioRetrieval } from '../knowledge/studio-retrieval.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readLearningSdk } from './learning-sdk.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
@@ -169,6 +170,9 @@ export function openLearningTools(options: {
   const validateReadBasis = (facts: readonly WorkspaceWitness[], retention: readonly RetentionBasis[]) =>
     confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
       await authorize(tx);
+      // A hold can invalidate a recorded Python read without changing a witnessed revision or epoch.
+      const held = await listMemoryHolds(tx);
+      if (facts.some(fact => held.has(fact.id))) return false;
       const inputs = facts.map(workspaceInput);
       const manifest = parseManifest({ version: 1, learner: tx.learner, purpose, gatherTick: await readLearnerClock(tx), inputs });
       if ((await revalidateManifest(tx, manifest)).kind !== 'valid' || !(await questionReceiptsCurrent(tx, turn, 'dispatch'))) return false;
