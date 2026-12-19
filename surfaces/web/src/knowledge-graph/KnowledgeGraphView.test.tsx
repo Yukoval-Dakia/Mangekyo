@@ -44,7 +44,7 @@ function setupEnv(opts: { desktop?: boolean; reduced?: boolean; topBarBottom?: n
   const topBar = document.createElement('header');
   topBar.className = 'app-top-bar';
   const topBottom = opts.topBarBottom ?? 76;
-  topBar.getBoundingClientRect = () => mkRect({ top: 0, bottom: topBottom, height: topBottom });
+  topBar.getBoundingClientRect = bounds(0, topBottom);
   shell.appendChild(topBar);
   document.body.appendChild(shell);
   const flushFrames = async () => {
@@ -57,20 +57,20 @@ function setupEnv(opts: { desktop?: boolean; reduced?: boolean; topBarBottom?: n
   return { shell, winScroll, fetchSpy, flushFrames };
 }
 
-function mockPane(container: HTMLElement, rows: Record<string, MockRect>, paneScrollTop = 0) {
+const bounds = (top: number, height: number) => () => mkRect({ top, bottom: top + height, height });
+function mockPane(container: HTMLElement, rows: Record<string, number>, top = 88, height = 500, scrollHeight = 1200) {
   const pane = container.querySelector<HTMLElement>('.kg-list-pane')!;
   pane.style.overflowY = 'auto';
-  Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 1200 });
-  Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 500 });
-  Object.defineProperty(pane, 'scrollTop', { configurable: true, value: paneScrollTop, writable: true });
-  pane.getBoundingClientRect = () => mkRect({ top: 88, bottom: 588, height: 500 });
+  Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: scrollHeight });
+  Object.defineProperty(pane, 'clientHeight', { configurable: true, value: height });
+  Object.defineProperty(pane, 'scrollTop', { configurable: true, value: 0, writable: true });
+  pane.getBoundingClientRect = bounds(top, height);
   const paneScroll = vi.fn();
   pane.scrollTo = paneScroll;
-  const rowSpies = Object.entries(rows).map(([id, rect]) => {
+  const rowSpies = Object.entries(rows).map(([id, top]) => {
     const row = container.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
-    row.getBoundingClientRect = () => mkRect(rect);
-    const spy = vi.spyOn(row, 'scrollIntoView').mockImplementation(() => {});
-    return spy;
+    row.getBoundingClientRect = bounds(top, 46);
+    return vi.spyOn(row, 'scrollIntoView').mockImplementation(() => {});
   });
   return { pane, paneScroll, rowSpies };
 }
@@ -85,16 +85,12 @@ it('桌面端仅滚动左栏容器，且标题已被顶栏遮挡时按实际顶�
   const env = setupEnv({ topBarBottom: 76, scrollY: 300, reduced: true });
   await using view = scoped(await mountComponent(<KnowledgeGraphView data={makeData()} fetchOnMount={false} />));
   env.shell.appendChild(view.container);
-  const { paneScroll, rowSpies } = mockPane(view.container, {
-    n1: { top: 100, bottom: 146, height: 46 },
-    n2: { top: 150, bottom: 196, height: 46 },
-    n3: { top: 820, bottom: 866, height: 46 },
-  });
+  const { paneScroll, rowSpies } = mockPane(view.container, { n1: 100, n2: 150, n3: 820 });
   const btn = view.container.querySelector<HTMLButtonElement>('[data-node-id="n3"] .kg-tree-select')!;
   btn.focus();
   await clickElement(btn);
   const title = view.container.querySelector<HTMLElement>('.kg-detail-title')!;
-  title.getBoundingClientRect = () => mkRect({ top: 20, bottom: 48, height: 28 });
+  title.getBoundingClientRect = bounds(20, 28);
   await env.flushFrames();
   expect(document.activeElement).toBe(btn);
   expect(rowSpies.every(spy => spy.mock.calls.length === 0)).toBe(true);
@@ -103,9 +99,8 @@ it('桌面端仅滚动左栏容器，且标题已被顶栏遮挡时按实际顶�
   env.winScroll.mockClear();
   paneScroll.mockClear();
   Object.defineProperty(window, 'scrollY', { configurable: true, value: 232 });
-  title.getBoundingClientRect = () => mkRect({ top: 88, bottom: 116, height: 28 });
-  view.container.querySelector<HTMLElement>('[data-node-id="n3"]')!.getBoundingClientRect =
-    () => mkRect({ top: 315, bottom: 361, height: 46 });
+  title.getBoundingClientRect = bounds(88, 28);
+  view.container.querySelector<HTMLElement>('[data-node-id="n3"]')!.getBoundingClientRect = bounds(315, 46);
   await clickElement(btn);
   await env.flushFrames();
   expect(paneScroll).not.toHaveBeenCalled();
@@ -116,17 +111,13 @@ it('快速连续切换仅执行最后一次滚动，且保留移动底部面板�
   const env = setupEnv({ topBarBottom: 60, scrollY: 200, reduced: false });
   await using view = scoped(await mountComponent(<KnowledgeGraphView data={makeData()} fetchOnMount={false} />));
   env.shell.appendChild(view.container);
-  const { paneScroll } = mockPane(view.container, {
-    n1: { top: 100, bottom: 146, height: 46 },
-    n2: { top: 640, bottom: 686, height: 46 },
-    n3: { top: 920, bottom: 966, height: 46 },
-  });
-  await clickElement(view.container.querySelector('[data-node-id="n1"] .kg-tree-select')!);
-  await clickElement(view.container.querySelector('[data-node-id="n2"] .kg-tree-select')!);
-  await clickElement(view.container.querySelector('[data-node-id="n3"] .kg-tree-select')!);
+  const { paneScroll } = mockPane(view.container, { n1: 100, n2: 640, n3: 920 });
+  for (const id of ['n1', 'n2', 'n3']) {
+    await clickElement(view.container.querySelector(`[data-node-id="${id}"] .kg-tree-select`)!);
+  }
   const title = view.container.querySelector<HTMLElement>('.kg-detail-title')!;
   expect(title.textContent).toBe('概念 3');
-  title.getBoundingClientRect = () => mkRect({ top: 10, bottom: 38, height: 28 });
+  title.getBoundingClientRect = bounds(10, 28);
   await env.flushFrames();
   expect(paneScroll).toHaveBeenCalledTimes(1);
   expect(paneScroll).toHaveBeenCalledWith({ top: 605, behavior: 'smooth' });
@@ -140,18 +131,11 @@ it('短列表深链选中视口外行时滚入视口且不遮挡详情标题', a
     await mountComponent(<KnowledgeGraphView data={makeData()} fetchOnMount={false} focusNodeId="n3" />),
   );
   env.shell.appendChild(view.container);
-  const pane = view.container.querySelector<HTMLElement>('.kg-list-pane')!;
-  pane.style.overflowY = 'auto';
-  Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 400 });
-  Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 400 });
-  Object.defineProperty(pane, 'scrollTop', { configurable: true, value: 0, writable: true });
-  pane.getBoundingClientRect = () => mkRect({ top: 560, bottom: 960, height: 400 });
-  const paneScroll = vi.fn();
-  pane.scrollTo = paneScroll;
+  const { pane, paneScroll } = mockPane(view.container, {}, 560, 400, 400);
   const row = view.container.querySelector<HTMLElement>('[data-node-id="n3"]')!;
-  row.getBoundingClientRect = () => mkRect({ top: 910, bottom: 956, height: 46 });
+  row.getBoundingClientRect = bounds(910, 46);
   const title = view.container.querySelector<HTMLElement>('.kg-detail-title')!;
-  title.getBoundingClientRect = () => mkRect({ top: 560, bottom: 588, height: 28 });
+  title.getBoundingClientRect = bounds(560, 28);
   await env.flushFrames();
   expect(paneScroll).not.toHaveBeenCalled();
   expect(env.winScroll).toHaveBeenCalledTimes(1);
@@ -159,9 +143,9 @@ it('短列表深链选中视口外行时滚入视口且不遮挡详情标题', a
   expect(560 - 68).toBeGreaterThanOrEqual(76 + 12);
   env.winScroll.mockClear();
   Object.defineProperty(window, 'scrollY', { configurable: true, value: 68 });
-  pane.getBoundingClientRect = () => mkRect({ top: 492, bottom: 892, height: 400 });
-  row.getBoundingClientRect = () => mkRect({ top: 842, bottom: 888, height: 46 });
-  title.getBoundingClientRect = () => mkRect({ top: 492, bottom: 520, height: 28 });
+  pane.getBoundingClientRect = bounds(492, 400);
+  row.getBoundingClientRect = bounds(842, 46);
+  title.getBoundingClientRect = bounds(492, 28);
   await clickElement(row.querySelector<HTMLButtonElement>('.kg-tree-select')!);
   await env.flushFrames();
   expect(paneScroll).not.toHaveBeenCalled();

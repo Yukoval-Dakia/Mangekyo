@@ -82,6 +82,7 @@ export function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuesti
       draftId: question.draftId, index: question.index, number: question.questionNumber, kind: question.questionType,
       stem: question.stem, options: question.options, studentAnswer: question.studentAnswer, redPenMark: question.redInk,
       sharedMaterial: question.sharedMaterial, parts: question.parts,
+      corrections: question.corrections,
       diagramCropRef: question.diagramCropRef, diagramDescription: question.diagramDescription,
       isRedPenError: error, defaultSelected: error,
       bankIneligible: answerableDraft(question) ? undefined : true as const,

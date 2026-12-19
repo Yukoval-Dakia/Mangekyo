@@ -16,7 +16,9 @@ import {
   displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioBatch, seedStudioFact, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
-import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
+import { intakeIdFor, loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
+import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
+import { loadRecordFlowSnapshot } from '../../core/record-flow.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
@@ -40,6 +42,50 @@ import { extractMaintenanceInputFromFlow } from '@mangekyo/module-plan/views/mai
 import { readMaintenanceGraph } from '../../research/research-maintenance.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
 
+studioPgTest('MAN-675 题位暂缓只撤下对应作答，今天的后验信息增益随之重算', async db => {
+  const { savePaper, workbook, submit, question, activity, plan, timeZone, now } = await fixture(db);
+  const paper = id('pair'), attempt = id('pair-answer');
+  await savePaper('pair', paper, [question, { ...question, id: 'q2', prompt: 'x+1=3' }]);
+  await displayPaperItems(workbook, paper, 1, ['q1', 'q2']);
+  await submit('pair-answer', paper, { q1: '2', q2: '1' });
+  const ref = { id: attempt, rev: 1, accessEpoch: '0', direction: 'support' };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, id('subject'), 'companion.memoryAssertion', {
+      text: '复查', scope: { subject: '数学' }, links: [{ kind: 'source', id: attempt }],
+      evidence: [{ ...ref, itemId: 'q2' }],
+    }, ['storage']);
+    await seedStudioFact(tx, tick, id('general'), 'companion.memoryAssertion', {
+      version: 2, kind: 'observation', text: '作答', scope: { kind: 'general' }, ttl: null, sticky: false,
+      undo_token: id('undo'), evidence_refs: [{ ...ref, anchor: 'q1', excerpt: '2' }],
+      belief: { turn: id('turn'), supersedes: null, forgotten: false },
+    }, ['storage']);
+  }));
+  const { send } = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
+  const organizer = openOrganizer(db, activity, plan);
+  const scheduler = loadedDeriver<unknown, TodayInput, TodayPlan>(plan, `${planTodayDeriver}@1`, 'plan.today');
+  const key = `concept:${conceptId}@1`;
+  const check = async (total: number, winner: string) => {
+    using derive = vi.spyOn(scheduler, 'derive');
+    await organizer.today(new URLSearchParams({ timeZone }));
+    const { candidates, practice } = derive.mock.calls[0]![0];
+    const target = candidates.find(c => c.id === key);
+    if (!target || !practice) throw new Error('缺少概念排程输入');
+    expect(practice[key]).toEqual(total ? { total, correct: 1, lastAtMs: Date.parse(now) } : undefined);
+    // Beta(2,2) and Beta(2,1) straddle 0.18 bits. Hold all other ranking inputs constant.
+    const probe = { ...target, minutes: 5 };
+    const result = await scheduler.derive({
+      now, timeZone, practice, constraints: { budget_min: 5, locks: [], deadlines: [] },
+      candidates: [probe, { ...probe, id: 'control', information: 0.18 }], includeBuiltinPacks: false,
+    });
+    expect(result.kind === 'value' && result.value.items[0]?.candidate.id).toBe(winner);
+  };
+  await check(2, 'control');
+  await send('companion.setMemoryHold', 'hold-subject', { target: id('subject'), held: true });
+  await check(1, key);
+  await send('companion.setMemoryHold', 'hold-general', { target: id('general'), held: true });
+  await check(0, 'control');
+});
+
 studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可核验的独立终评', async db => {
   const base = await fixture(db);
   const { savePaper, workbook, submit } = base;
@@ -56,6 +102,10 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   await displayPaperItems(workbook, target, 1, ['essay', 'q1', 'edge']);
   const answers = { essay: '两边同减', q1: '2', edge: '1', unseen: '1' };
   await submit('answer', target, answers);
+  const practice = (held = new Set<string>()) => db.snapshot({ learner: studioLearner }, async tx =>
+    (await loadRecordFlowSnapshot(tx, held)).practice?.get(conceptId));
+  expect(await practice()).toMatchObject({ correct: 1, total: 2 });
+  expect(await practice(new Set([attemptId]))).toBeUndefined();
   const overview = openTransparency(db).memoryOverview;
   const profile = async () => (await overview()).conceptProfiles.find(c => c.conceptId === conceptId);
   expect(await profile()).toMatchObject({ independentCount: 2, evidenceRefs: [{ id: attemptId, rev: 1 }] });
@@ -67,7 +117,9 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   expect((await profile())?.independentCount).toBe(3);
   await mutateFactAccess(db, id('source'), { purpose: ['teaching'], bumpEpoch: true });
   expect((await profile())?.independentCount).toBe(1);
+  expect((await practice())?.total).toBe(1);
   await mutateFactAccess(db, materialId, { purpose: ['teaching'], bumpEpoch: true });
+  expect(await practice()).toBeUndefined();
   expect(await profile()).toMatchObject({ independentCount: 0, evidenceRefs: [] });
 });
 

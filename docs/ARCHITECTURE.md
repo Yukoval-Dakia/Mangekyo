@@ -225,6 +225,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | :--- | :--- | :--- | :--- |
 | **1. LLM 传输与云端语音** | `executors/llm-transport/`（`stream-watchdog.ts`, `provider.ts`, `provider-stream.ts`, `anthropic-provider.ts`, `provider-settings.ts`（`./settings` 导出目标）, `routing-policy.ts`, `speech-synthesis.ts`, `speech-transcription.ts`） | 每轮 TTFT(90s) + Idle(60s) 看门狗、默认最多 5 次退避（教材、出题和入门规划的付费调用以及练习册逐题批改禁用传输重试）、401/402/403 快失败、SSE 帧解析、MAN-30 五档路由、Prompt Cache 账本、统一云端语音（OpenAI + `mimo-v2.5-tts` 整段/PCM16 24kHz 真流式、`mimo-v2.5-asr` 60s 分段连续口述、明确提交的口述原件共用 ASR 与照护暂停边界、全端 `SpeechControls`/`classroom-voice` 合流、AudioWorklet 瞬时打断与通勤按模式共用 ≤8 MiB 离线预取预算） | 禁止硬墙钟超时；禁止手写 `fetch` 调 OpenAI/Anthropic/TTS/ASR；禁止浏览器 `speechSynthesis`/`SpeechRecognition` 或常开监听；禁止转写自动发送或把 `turn_only` 音频落盘/绕过 `carePause` |
 | **2. 通用 Agent 平台** | `packages/contracts/{skill-spec,agent-harness,json-repair}.ts`, `executors/agent-platform/`（`agent-runner.ts`, `suspension.ts`, `skill-registry.ts`, `prompt-composer.ts`, `structured-runner.ts`, `tool-registry.ts`, `completion-request.ts`, `context-manager.ts`, `subagent.ts`）、`kernel/src/agent-checkpoints.ts`、`executors/teaching/tool-result.ts`、`runtime/host/companion/{interactions,readable-answers,interaction-history}.ts`（MAN-362 按题面绑定向当前 Agent 回传原始作答与可读摘要，MAN-376 随作答仅另存可核实的已选文字，历史回执缺标签时显示项数）、`modules/activity/{views/interactive-check,commands/record-interactive-check}.ts`、`surfaces/web/src/presentation/mkx/Interaction.tsx`、`surfaces/web/src/use-abandon-interaction.ts` | MAN-566 按本轮授权与剩余次数投影工具声明，精确查名返回完整参数，执行仍校验原契约。工具、目标和参数路径共同限定一次纠错，拒绝、跳过或结果未确认均不重发。挂起时由 `RecoverySnapshot` 持久化字段纠错记录和 `AgentSpec.toolRecovery` 提供的挂载失败次数、禁用状态，恢复时按原额度继续。统一工具循环与 `tool_suspend` / `resumeAgent` 耐久交互、回合内 `steer`/`followUp` 双记账（检查点保存追加消息位置，恢复后按来源核验学习者原话）、标准 `SKILL.md` 三级渐进披露（L1 `<available_skills>` + `read_skill` / `read_skill_resource` + Playbook 投影）、原生 `json_schema`/`tool_choice` 结构化输出（技能可通过 `extractObject` 解包完整围栏后走同一解析器）、`defineToolSpec()` 单一 Schema 源与 `ToolRegistry.definitions()` 唯一 provider 工具目录、`ToolSurface` 统一控制内建工具、归档与按需发现（子集只收窄权限）、`AgentBudgets` 统一默认、单次、同伴简版与完整版预算、JSON Schema 入参校验与异常隔离、`AgentSpec.transformToolResult` 在遥测与模型回传前统一处理工具结果（含校验失败）、`ToolRegistry.unregister()` 按回合撤下工具、`assembleCompletionRequest()` / `runTextCompletion()` 统一 completion 装配（各车道保留重试策略）、签名级 Doom-Loop 熔断、提交式上下文压缩检查点、一等 `runSubagent`、`AgentHarnessHooks` 与逐轮 `AgentRoundTelemetry`、C5 静态/动态分层与混合 BM25/语义 `find_tools` | 禁止新建单体 Agent 循环或私有烟囱；禁止在 `ToolRegistry.definitions()` 之外另造 provider 工具 Schema；禁止把每轮变化的动态技能正文塞入 `cache: 'static'` 头部前缀；教学/教研技能统一写标准 `SKILL.md` |
+| ↳ 检查点与发现 | `executors/agent-platform/agent-runner.ts` | MAN-632 独立读最多四路并发，按序回写。发现后次轮声明，恢复时复验 | 写入和交互保持串行 |
+| ↳ 工具恢复 | `executors/agent-platform/tool-registry.ts` | 原生和代理共用校验与修复额度。呈递和讲义用七码引导 | 拒绝后不引导重发写入 |
+| ↳ 验算修复 | `executors/teaching/learning-tools.ts` | 轨迹含作答与订正。每个来源限修一次，无来源共用一次 | 修复后可继续计算，换投影、句柄或组合来源不重置额度 |
 | 后台教研 Agent | `executors/teaching/{skill-content,authoring-shared}.ts`、`executors/teaching/skills-md/{faculty-blind-rehearsal-skill,faculty-orchestrator-skill,faculty-representation-research-skill,living-mine-skill,maintenance-skill,question-author-skill,question-meta-garden-skill,question-verifier-skill,research-draft-skill,studio-critique-skill,textbook-author-skill}/SKILL.md` | `runAgent` 每阶段限读一次配方，有参考资料时可再读一次。有已授权回访页的巡航可再用至多四次工具调用完成发现、查验与登记，仍受原支出预留和逐轮授权约束。一次提交，按技能至多修复一次，模型请求硬顶含降级与协议重试，逐轮汇总用量。知识库维护（`executors/teaching/skills/maintenance-skill.ts`）仅在明确结束且空回、截断或结构无效时，以更小的获准快照和输出预算重做一次。严格模式拒绝缺失结束原因、拒答和按报错文字推断的截断，效果仅记录输出状态，成果以实际写入和待审提议计。盲解双路独立，仅复核阶段可接触私有答案 | 禁止将后台配方注入伴学目录，禁止给盲审注入人格或开放写工具 |
 | 结构化输出修复 | `executors/agent-platform/structured-runner.ts`、`executors/teaching/authoring-shared.ts`、`runtime/host/knowledge/classroom-prep.ts` | 空回复、截断与解析失败共用一次恢复机会，各次响应分别记用量；课堂按版展开原文与备课共用一次恢复额度，`claimRecovery` 由宿主领用，`onReceipt` 只记录阶段和用量。解析时区分初稿和修复稿，技能可在修复稿中保留安全正文 | 首轮仍提供精确诊断；不为每阶段重置恢复预算，回执不存原稿、提示或内部思考 |
 | **3. 耐久作业、实时流与自更新** | `kernel/src/durable-jobs.ts`, `kernel/src/work/{demand,effects,index,work-queries}.ts`, `kernel/src/sse-parser.ts`, `executors/temporal/`, `ops/release-updater/`, `surfaces/web/src/api.ts`, `surfaces/web/src/offline/client-store.ts` | `durable_jobs` 为状态表 + `durable_job_events` 事件流；dispatch/status 由 owner 模块内 4 条 UPDATE 推进（`kernel/src/durable-jobs.ts:197,205,222,230`），跨模块只读、禁止第二写路径。宿主通过 `readDurableJobRequest` 精确查询请求的作业与状态；PG `LISTEN/NOTIFY`、Temporal 三车道（共享预打包 `workflowBundle`，教材和出题通过实际读流刷新进度）、断流续传（`Disconnect ≠ Cancel`，回读已终止的作业即停止重连）、前端唯一 IndexedDB `mangekyo-client-v1` + 唯一 `EventSource(?includeMounts=1)`、零 `docker.sock` PID 1 监管器 + Ed25519 签名不可变发行包 | 禁止新建第二个 `indexedDB.open` 或全局 `EventSource`；禁止手写 SSE 解析器；禁止前端 `abort` 直接取消后台作业；禁止 `openStudio` 启动时动态注入全局 PG DDL trigger |
@@ -232,6 +235,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 错因检查点（P4-a） | `kernel/src/projections/checkpoint.ts` | 原槽位发布后按概念登记范围与生效水位 | 禁止影子或落后水位放行 |
 | ↳ 范围核验 | `runtime/host/core/{misconception-state,misconception-checkpoint}.ts` | 绑定完整模式与指针身份 | 缺失回到账本 |
 | ↳ 交互读取 | `runtime/host/knowledge/misconceptions.ts` | 按用途和接收方重开来源并折叠旧证据 | 禁止以存储水位代替授权 |
+| 认知检查点（P4-b） | `kernel/src/projections/cognition.ts` | 后台园艺按学习者全图发布 | 授权、擦除或版本变化即失效 |
+| ↳ 后缀重放 | `executors/python-deriver/cognition_v6.py` | 校验图谱、先验与有序因果前缀 | 重建当前时刻输出 |
 | ↳ 同用途授权读 | `kernel/src/declarations/types.ts`、`kernel/src/commands/{reads,purpose-witness}.ts`、`kernel/src/derivations/revalidate.ts`、`kernel/src/db/{learner,pg}.ts` | `openAuthorizedRead` 绑定用途、接收方策略和授权水位。槽位与范围成员的每条推导链都须追溯到事实并逐项通过接收方策略。钉住读取默认取指定版，显式延续时逐跳证明内容未变且权限只增，交付前复核水位与当前版。事务外发布须重新打开上下文 | 禁止只比较首尾用途或内容来推断授权连续 |
 | ↳ 推导清理 | `kernel/src/derivations/compact.ts`、`runtime/host/core/learner-host.ts` | MAN-677 显式分批回收 | 不删除被引用的推导 |
 | ↳ 分段读证 | `executors/agent-platform/evidence-window.ts`、`packages/contracts/agent-harness.ts` | 复用归档文本读取的 UTF-16 半开区间。显式提供版本、已读片段和未读区间，支持按位置或原文定位。题目分栏可另查同一行短区间内的全部检索词，标明非连续命中。宿主复核用途、接收方、版本和原文后才可在总额内展开 | 不把检索词、目录、命中条数或区间外的文字算作已核引文 |
@@ -253,6 +258,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | FIRe | `modules/plan/views/{fire-credit,fire-compression,knowledge-graph-motif}.ts` | 断档母题与记忆回执共用先修边，仅投影隐式信用。考日只读，见 ADR-0038 | |
 | 相似度 | `kernel/src/bus.ts` | 统一用 `cosineSimilarity`，业务层保留模型匹配、缺测和分值范围语义 | |
 | 记录流 | `modules/learner/views/{record-flow,record-flow-mastery,record-flow-mistakes,retention,authoring-basis,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影裁剪同伴视角、索引题目与题族首次接触、还原旧暂缓概念。旧认知引用逐题核对已授权的独立已评分作答 | |
+| 局部重做 | `modules/activity/views/workbook-values.ts`、`surfaces/web/src/workbook-submission.ts` | 卷版与选题一同冻结 | 无范围按整卷解释 |
+| 整卷配速 | `modules/activity/views/exam-pacing-slice.ts` | 先排除局部重做再截取可比记录 | 正式判分仍按完整发放 |
 | 交卷证据 | `runtime/host/knowledge/workbook-diagnosis-source.ts`、`runtime/host/classroom-workbook/workbook-diagnosis.ts`、`runtime/host/companion/metacognitive-evidence.ts`、`modules/activity/views/{workbook,concept-evidence}.ts` | 核验提交版本和来源，区分本人作答、提交时反馈、有效批改。题目诊断与教学决策复用同一独立性判定，后者限当前单题和一致的近期概念结果 | 只授权原答不带参考答案，不推断独立性。近期独立答对不证明迁移 |
 | 巡检证据 | `runtime/host/research/{research-maintenance,research-shared}.ts`、`modules/plan/views/maintenance-policy.ts`、`executors/teaching/skills/maintenance-skill.ts` | MAN-567 按授权、题位和答卷版本核验观测。无有效认知槽时复用同次读取的独立证据，保留来源供出题和写前复验 | 自动巡检逐项核对原件、交入凭据、采集来源及教材页的教研用途。暂缓、撤权或远端不可用时退出，证据不全保留未知 |
 | 题库概念关联 | `modules/content/views/knowledge-edge.ts`、`kernel/src/commands/fact-collection.ts`、`runtime/host/core/record-flow.ts`、`runtime/host/companion/workspace-access.ts`、`runtime/host/knowledge/{iqdb-read,iqdb,learner-context,organizer-relations,source-read}.ts` | 题库列表、工作区摘要和详情、命题与出卷候选按请求用途核验考查边、两端、来源及暂缓状态。仅题目端可凭连续的纯授权修订证明沿用原关联。待审关系先验工作区，再由本人按匹配的题目端点和固定题面锚点复核教学用途与题源 | 评分合同提示不能替代考查边。保留原始见证和独立出卷资格校验 |
@@ -264,6 +271,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 课堂概念 | `runtime/host/knowledge/classroom-concepts.ts` | 从授权图谱继承章节概念，开课和取证时复核概念及其依据 | 仅存储或暂缓的依据不参与绑定 |
 | 知识关系待审 | `modules/content/views/{knowledge-edge,knowledge-graph-overview}.ts`、`runtime/host/knowledge/{memory-holds,source-read,organizer-relations,graph-mastery-read,recent-fragments}.ts`、`runtime/host/research/transparency.ts` | 预览、采纳事务和图谱待审摘要各按当前快照复核用途、修订、授权代次与撤回状态。用 `listMemoryHolds` 读取暂缓集合，`hasHeldKnowledgeSource` 核对两端及全部附加来源 | 暂缓不得靠来源版本推断，不改变本人原始资料的读取权限 |
 | AI 活动待审 | `kernel/src/commands/fact-queries.ts`、`modules/content/views/{question-state,knowledge-graph-overview}.ts`、`runtime/host/research/ai-activity.ts`、`runtime/host/knowledge/{question-meta-review,organizer-relations}.ts`、`runtime/host/core/decisions.ts`、`surfaces/web/src/shell/AiActivityDrawer.tsx` | 按创建时钟与提议号翻页。题目补充与写命令共用合并预览，知识关联先取图谱可见项，再用审批预览重开端点与所有来源。统一逐项确认，决策后重读 | 不传解答、判据、提示正文或提议载荷，不以 HTTP 成功代替生效回执 |
+| 题卡结构 | `modules/capture/views/vision-paper-ocr.ts` | 选项保留标签与正文，题图绑定原件坐标 | 手改正文留在原件，题卡仅存版本锚点 |
+| 题库曝光 | `modules/activity/commands/workbook-presentation.ts` | 试卷和课堂按真实送达的题位去重 | 备课、许可、预留不计数 |
+| ↳ 曝光读取 | `runtime/host/knowledge/iqdb-read.ts` | 复核教学授权、修订和暂缓后按题统计并防重 | |
 | 拍卷所选微卷 | `modules/capture/views/intake-question-cards.ts`、`modules/content/views/intake-question-bank.ts`、`runtime/host/core/intake.ts`、`runtime/host/classroom-workbook/{intake-questions,routes}.ts`、`modules/activity/views/{captured-paper-grade,workbook-bank,concept-evidence}.ts`、`surfaces/web/src/workbook-v2/FocusedQuestionCard.tsx` | 发卷事务按原件、题卡、小题和入库版本核验题源，复用题库考查边并冻结依据。错答和订正按当前用途复核。单选、多选按明确题型和可区分的选项展示 | 未核验题保留练习，不从 OCR 标签认领概念。选项不提供判分依据，原答与批注不能代替确认答案，旧卷不追补 |
 | 保持预测 | `modules/activity/views/learner-radar-support.ts`、`runtime/host/knowledge/learner-radar.ts` | 装配预测与对账依据，外发前逐项复验 | |
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
@@ -290,6 +300,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 记忆分页 | `modules/companion/views/{memory-claims,understanding,recall-packet}.ts` | 替代关系、理解版本与分页 | 按相同见证与原文排除已入请求的完整偏好和当轮提问 |
 | 管理凭据 | `runtime/host/research/memory-overview.ts`、`runtime/host/companion/memory-management.ts` | 概览与撤回共用记忆出生命令清单，含本人呈递拒绝 | 仅撤回仍有效的目标记忆，不改变布局和业务事实 |
 | M1 一等错因（MAN-303 / MAN-644） | `modules/learner/{facts/misconception,facts/misconception-pattern,commands/append-misconception,commands/align-misconception-pattern-purpose,commands/define-misconception-pattern,commands/merge-misconception-pattern,commands/withdraw-misconception-pattern,slots/misconception-state,derivers/misconception-state,views/misconception,views/misconception-pattern,views/misconception-state}.ts`、`modules/content/views/{knowledge-edge,question-authoring}.ts`、`modules/content/views/misconception-source.ts`、`runtime/host/knowledge/{misconceptions,misconception-patterns}.ts`、`runtime/host/core/misconception-state.ts` | 在来源事务内按实质证据、概念和题位追加见证并记录稳定错因模式身份；纯授权变更不重写指针，只校准模式用途，重复同源见证零新增。整卷讨论不生成逐题指针，明确绑定作答版次和题位的追问仅作上下文。错因模式可同概念语义合并（沿 `mergedIntoId` 重定向、保留历史来源与防环）或撤回；可重算状态由唯一槽位 `learner.misconceptionState` 记录支持、反证、上下文、竞争与证据水位，并在事实/暂缓/竞争变化时同事务复验。教材块与变式题可经 `addresses_pitfall` 边指向错因并反查原题位、作答、批改与概念；端点核对概念归属、全部来源、用途与合并链，建边不授予来源用途。读取按当前用途复核作答、原卷、题源与完整授权链，旧指针暂缓覆盖同一题位与概念的副本。重开有效批改与竞争模型槽位后按概念和错误模式归并。出题、教材锚点、口袋卡和同伴共用投影 | 禁止新增旧结晶或错因断言，禁止各端自行推算概率、合并错因或重建检查语；禁止混淆模式身份与可重算状态或另写第二份状态，禁止靠文案猜模式身份 |
+| M1 错因竞争（MAN-673） | `modules/learner/derivers/model-competition/scoring.ts` | 按题目历史和负荷更新似然比 | 部分得分降权，重做与受助通过不消解 |
+| ↳ 题位准入 | `runtime/host/research/faculty-signals.ts` | 按题位复核终评与独立作答 | 待批不建错因，暂缓附件不得参与 |
 | 来源复核 | `runtime/host/knowledge/{claim-evidence,assertion-evidence}.ts` | 核对更正前驱、原话、作答及其授权。首轮和 C5 通过 M1 逐条复验来源 | |
 | 伴学 | `runtime/host/companion/teach.ts`、`runtime/host/knowledge/teaching-memory-basis.ts` | 发送与发布前复验见证、期限和暂停状态 | B6/B7 软化时间，隔离私人情绪和短期状态 |
 | 认知反驳 | `modules/learner/{views/model-competition,views/cognitive-rebuttal-values,facts/cognitive-rebuttal}.ts` | 被动竞争心智模型 | |
@@ -387,11 +399,13 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 盲审 | `executors/teaching/skills/faculty-blind-rehearsal-skill.ts` | presentation_clarity 视觉表达门控 | 禁止盲审异常直接丢弃可读草稿 |
 | 创作 | `runtime/host/knowledge/{authoring,curiosity}.ts`、`modules/companion/views/maintenance-history.ts` | 题目与教材草稿装配成有序命令，维护历史投影 | |
 | **9. 学科判分、纸面闭环与考前节律** | `runtime/host/core/intake-vision.ts` | 交入、拍回、PDF 共用耐久视觉管道 | 禁止绕过锚定快照或授权基线解析回传 PDF |
-| 视觉提取 | `executors/document-extraction/paper-process-vision.ts` | 整页定位和单题细读 | 发送结果不明不得重发 |
+| 视觉提取 | `executors/document-extraction/paper-{process-vision,extraction}.ts` | 整页定位与单题细读，按双向梯度充分的图块判清晰度 | 发送结果不明不得重发 |
+| 红笔识别 | `executors/document-extraction/paper-{ink,pixels}.ts` | 拍照与 PDF 共用局部纸色校正和笔迹核心连通判断 | 无可信纸色参考时不得确认扣分 |
 | 板书与课堂笔记 | `modules/capture/views/vision-paper-ocr.ts`、`runtime/host/core/capture-receipt.ts`、`runtime/host/knowledge/{board-basis,board-notes,source-read}.ts`、`runtime/host/companion/workspace-agent.ts` | 教学授权下黄灯提议。按交入版本核对原提议、板书与原件配对、方向及全部来源。列表、审批、反链和采纳后的局部裁图共用知识关系暂缓判定，回执重放时复核 | 暂缓不删除已采纳边，不改变本人原件权限。禁止判分、自动改写教材 |
 | 防雷卡拍回 | `surfaces/web/src/ui/{UnifiedCaptureSheet,CaptureInputs}.tsx`、`surfaces/web/src/{issued-paper-marker,today-v2/pocket-photo}.ts`、`executors/document-extraction/pdf-return-extractor-export.ts`、`modules/plan/views/offline-deliverables.ts`、`runtime/host/knowledge/organizer-offline.ts` | 复用交入选图和纸卷定位码读写。PK3 逐行绑定本人、学习日、整卡内容、来源授权与删除代次。照片仅在本机读格，冲突或模糊须手选。确认后同事务复核版次和所选条目，以个人笔记命令幂等保存 | 禁止发送或留存照片、按编号跨版套用、写入作答或掌握依据 |
 | PDF 回传 | `runtime/host/classroom-workbook/{capture-papers,pdf-roundtrip,classroom,classroom-start}.ts`、`modules/capture/views/{paper,pdf-diagnostic-target}.ts` | 锚定 PDF 往返与诊断作业查询。发卷、复读、诊断和笔迹避坑锚按本人事实类型读取来源，课堂沿用教学用途，打印时复核随课材料当前版本、授权见证与已学块。个人发行记录与冻结原版沿用存储用途 | 禁止在请求内等待模型或在来源失效、未确认时交付原版 |
-| 回传解析 | `executors/document-extraction/pdf-return-extractor*.ts` | 同页跨日黑红双层墨水四层回看（`clean/ink/red/overlay`） | |
+| 回传解析 | `executors/document-extraction/pdf-return-*.ts` | 同页跨日四层回看（`clean/ink/red/overlay`） | 跨题贴边不确认 |
+| 模板差分 | `modules/capture/views/template-subtraction.ts` | 对照原卷分离学生笔迹和批改 | 红笔掩码须复核模板色差和回传纸色 |
 | 纸面闭环 | `modules/capture/views/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts` | 笔迹热区、校外纸卷盲投 | |
 | 复盘投影 | `modules/capture/views/{paper,paper-answers,paper-process-assessment-view}.ts` | 原件与复盘投影 | |
 | 纸卷判分 | `modules/capture/views/paper-process-assessment.ts` | 以 `strokeTrace` 的停顿与擦除热区诊断过程 | |
@@ -412,6 +426,10 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 代码判分 | `modules/activity/views/{code-sandbox-assessment,workbook-assessment-values}.ts` | `code-test-suite` 与 `traceFrames[]` | |
 | 断句 | `modules/content/views/sentence-break-assessment.ts`、`modules/activity/views/sentence-break-publication.ts` | 断句判定与发布核验 | |
 | 考前减负 | `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 考前 72h 与 D06 瞬时杂念卸载笺 | 禁止倒计时、排名或分数焦虑 |
+| 效果超时回收 | `kernel/src/work/effects.ts` | 按巡检时刻在学习者锁内核验超时、活跃作业、槽位和发布屏障 | 保留未决费用和重放身份 |
+| 自研题去重 | `modules/content/views/question-authoring.ts` | 历史题在请求概念范围内比较公式骨架，草稿间还核对题型与作答结构 | 不跨概念合并 |
+| 排程证据 | `runtime/host/core/record-flow.ts`、`modules/plan/views/metacognitive-patterns.ts` | 独立作答计数排除暂缓概念与题位 | |
+| 练习收益 | `modules/plan/views/practice-value.ts` | 今天排程及明早预演共用独立作答信息增益、遗忘风险与练习间隔 | |
 | 今天排程 | `modules/plan/derivers/today/schedule.ts` | 今天排程及明早预演 | 禁止在 ExamTaperCard 重造独立口袋卡或私有播放器 |
 | 待订正推荐 | `runtime/host/knowledge/organizer-planning.ts`、`modules/plan/views/pending-corrections.ts`、`surfaces/web/src/today-v2/today-types.ts` | 逐题取最新作答，按本人可读的概念及学科来源排除拒绝项，再汇总计数、耗时与证据。今天和考前入口按同一作答与题号定位 | 拒绝仅约束推荐，不改订正状态、原卷权限或掌握证据 |
 | 评估回执 | `runtime/host/core/{command-hooks,workbook-assessment-read}.ts` | 卷面、作答或共享来源变更用途时，按原评定输入定位候选。共用命令钩子在失效传播后、同一事务内复核完整依据，只有全部满足教学用途才续用原判 | |
@@ -612,11 +630,19 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（15 项语义棘轮与单文件上限保持 Shrink-Only 单调只降不升、严格硬阻断；按 [ADR-0040](adr/0040-advisory-package-line-budgets.md)，包级总行数 `lineBudgets` 在 `lineBudgetsMode: "advisory"` 下处于软观测模式，仅输出提醒、`--release` 不再自动收紧）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调、新增或删除数值叶必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）：
+所有目录的行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**。
+18 项语义棘轮与单文件上限保持 Shrink-Only 单调只降不升，严格硬阻断。
+按 [ADR-0040](adr/0040-advisory-package-line-budgets.md)，包级总行数 `lineBudgets`
+在 `lineBudgetsMode: "advisory"` 下仅作提醒，`--release` 不再自动收紧。
+文档只规定架构硬顶与收口目标，§6.1.1 债务账本另记快照日期、目标与期限。
+任何 PR 不得夹带 `recalibrate baselines` 手改基线。上调、新增或删除数值叶时，
+本次新增或修改的 `docs/adr/*.md` 正文须显式提及相应桶或子键，由 `pnpm check:baseline-direction`
+校验，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)。
 
 - **单文件硬顶（硬阻断）与包级软观测（`advisory`）**：
   - `kernel/`、单个 `modules/*`、单个 `executors/*`：**单文件**硬顶 1,380 行（`lineBudgets.singleFileMax`，硬阻断，见 [ADR-0043](adr/0043-tighten-single-file-caps.md)，由 `scripts/check-structure.mjs` 的 `checkStructure` 在收集行数后逐文件判定）；包级总行数 `lineBudgets.{kernel,modules,executors}` 在 `lineBudgetsMode: "advisory"` 下仅作软观测。行号易漂移，以符号为准。
-  - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 软观测参考（消除拆子包绕过漏洞；硬阻断以单文件上限 `singleFileMax`、宿主内部分层与 15 项语义棘轮为准）。
+  - `runtime/*` 全部子包合并总计受 `lineBudgets.runtimeTotal` 软观测，防止通过拆包绕过。
+    单文件上限 `singleFileMax`、宿主内部分层与 18 项语义棘轮保持硬阻断。
   - `packages/contracts/`（零外部依赖）与 `packages/presentation-runtime/`（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）：包级基线 `lineBudgets.{packagesContracts,packagesPresentationRuntime}` 处于软观测模式，单文件受 `singleFileMax` 硬阻断约束。
   - `surfaces/shared/` 与 `surfaces/web/`（含 TS/JS 与 CSS）：`surfaces/web/` **单文件**硬顶 ≤ 1,100 行（`lineBudgets.surfacesWebFileMax`，硬阻断，见 [ADR-0043](adr/0043-tighten-single-file-caps.md)）；包级基线 `lineBudgets.{surfacesShared,surfacesWeb}` 处于软观测模式。
   - `pnpm check:test-budget` 按 [ADR-0045](adr/0045-lean-high-signal-test-ceiling.md) 统计 TS/JS 与 Python 非空测试占比。
@@ -625,7 +651,8 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
     `check:structure` 独立阻断新增或修改的测试代码行超过 120 字符，以及 `test/fixtures/` 下 H 类文件缺少两个静态测试调用方。存量例外见 ADR-0045。
 - **`lineTargets` 已删键**：`scripts/ratchet-baselines.json` 不包含无依据的绝对规模「长期目标」键，不参与 `check:structure`、`ratchet:down` 或 CI；文档、PR 说明与验收**不得**再把旧目标数字当成承诺或门禁。当前唯一硬阻断行数门禁是单文件上限（`singleFileMax` / `surfacesWebFileMax`），包级 `lineBudgets` 按 [ADR-0040](adr/0040-advisory-package-line-budgets.md) 处于 `advisory` 软观测。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序参考。
-- **15 项语义防作弊棘轮（`scripts/ratchet-baselines.json` 的 `semanticRatchets` 共 15 个子键，当前基线全为 `0`；数值以基线文件为唯一权威；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`runtimeHostLayerViolations` 与 `moduleRootFiles` 已清零（第 8、13 项），`dangerousHtml` 与 `htmlSinkWrites` 已清零（第 14、15 项））**：
+- **18 项语义防作弊棘轮**对应 `scripts/ratchet-baselines.json` 的 `semanticRatchets` 下 18 个子键。
+  第 16–18 项是 [ADR-0051 §1.3](adr/0051-unified-compute-storage-platform.md) 的 Kagami（镜心）门禁。
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -641,15 +668,29 @@ MAN-239 保留现有签名范围。`packages/contracts` 内的 `index`、`answer
   13. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物。聚合目标：**v0.18.0 前 ≤100**（`check:structure` 输出的 `rootFiles=` 之和，`MAN-174` P4，已提前达成 0），**发布后愿景 0**（`MAN-176`）；即时强制仍是逐模块 Shrink-Only，**禁止**写成「目标 6」，也不得把发布后愿景 `0` 当成 v0.18.0 门禁。
   14. `dangerousHtml`：全层生产 TS/TSX 中的 `dangerouslySetInnerHTML` JSX 属性、对象属性与属性读取；原始 HTML 注入必须改走 `MathText`（KaTeX）或 `ArtifactView` 单一真相路径，公式与教材块不得自行拼接 KaTeX HTML（`MAN-174` P3）。
   15. `htmlSinkWrites`：全层生产源码文本级的原始 HTML sink 写入，匹配 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write`、`createContextualFragment`，用于兜住 AST 看不到的字符串脚本；v0.19.0 前已清空至**零白名单**（全仓生产源码零豁免，含原 `micro-canvas-kit.ts` 与 `runtime/host/core/http-kit.ts`，`MAN-237` / `MAN-260`，见 [ADR-0037](adr/0037-dangerous-html-ratchet.md)）。
+  16. `kagamiSingleSchemaOwnership` 禁止在内核指定的权威入口外建表、临时表或物化视图，覆盖 `SELECT INTO`。
+  17. `noAdHocDataCaches` 禁止宿主与执行器私建模块级可变缓存，禁止宿主绕过平台写本地文件。
+  18. `noBypassKagamiFullScan` 统计宿主读取整份学习流快照、无界读取活事实及透传这些入口的行为，只准递减。
 
-**独立零容忍测试层门禁（不属于上述 15 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
+**独立零容忍测试层门禁**不计入上述 18 项 Shrink-Only 棘轮，也没有基线。
+`testLayerInversions` 审计测试和 fixture 的静态与字面量动态导入。
+允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），
+禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`。
+目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件属于测试脚手架白名单。
+违规直接失败，须通过测试归位或拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。
+`scripts/acceptance/**` 的 v0.15 journey/red-team 套件属于可选 nightly 车道，不进入普通 PR 门禁。
+`schema-migrations.pg.test.ts` 守卫内核迁移 v1→latest schema 等价与版本连续。
 
-#### 6.1.1 债务账本（当前无未清零项）
+#### 6.1.1 债务账本
 
-以下账本当前无未清零项：`hostDeepInternalImports` 基线已由 `094d3ec3`（PR #577）随实测收紧为 `modules` 0 / `executors` 0 / `kernel` 0（`614f93e5` 已把 `kernel` 4 条收口至 `@mangekyo/kernel/host-api`）；`runtimeHostLayerViolations` 已由 #523/#527 清零（见 6.1 第 8 项），`moduleRootFiles` 已零债务（六模块基线/实测均 `0`，见 6.1 第 13 项）。基线数值以 `scripts/ratchet-baselines.json` 为唯一权威；目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
+目前仅第 18 项 `noBypassKagamiFullScan` 尚未清零。
+`runtimeHostLayerViolations` 已由 #523/#527 清零，`moduleRootFiles` 六模块基线与实测均为零。
+基线数值以 `scripts/ratchet-baselines.json` 为唯一权威，目标与期限以实测值和 `MAN-*` 工单为准。
+任何缩减都必须附 `pnpm check:structure` 前后子计数。
 
-| 棘轮 | 棘轮基线 / 实测（2026-12-11） | 目标 | 期限 / 票 |
+| 棘轮 | 棘轮基线 / 实测（2026-12-19） | 目标 | 期限 / 票 |
 | :--- | :--- | :--- | :--- |
+| `noBypassKagamiFullScan` | 基线 87，实测 87 | 每次拆除旧路径同步下调，最终清零 | ADR-0051 P6，MAN-677 |
 | `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 0；实测 `0/0/0` | 维持 `0/0/0`（Shrink-Only，新增即失败） | 基线已由 `094d3ec3`（PR #577）收紧；`kernel` 4 条由 `614f93e5` 收口至 `@mangekyo/kernel/host-api`（原 `runtime/host/core/context.ts:20,21`、`runtime/host/core/routes.ts:6,7`）；`MAN-175`、`MAN-210`、`MAN-192` |
 
 **`moduleRootFiles` 愿景跟踪（不在本账本）**：六模块基线与实测均为 `0`（`pnpm check:structure` 输出 `rootFiles=0`），债务账已清，不再列为「未清零」；仅保留发布后愿景 `0` 的长期口径（`MAN-174`、`MAN-176`），任何新增根级生产文件都按第 13 项的 Shrink-Only 断言直接失败。

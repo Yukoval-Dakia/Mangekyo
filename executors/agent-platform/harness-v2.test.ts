@@ -1,9 +1,78 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRecoveryGuard, runStructuredSkill, runAgent, runSubagent, ToolRegistry, validateToolSpecArgs } from './index.ts';
+import {
+  createRecoveryGuard, resumeAgent, runStructuredSkill, runAgent, runSubagent, ToolRegistry, validateToolSpecArgs,
+  type AgentSpec, type SuspendableOptions, type ToolSpec,
+} from './index.ts';
 
 const provider = { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' };
 
 describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
+  it('resumes authorized resident examples and hints while discarding revoked discovery receipts', async () => {
+    const example = { id: 'one' };
+    const ask: ToolSpec = {
+      name: 'ask', description: 'ask', label: 'ask', parameters: {}, access: 'serial',
+      execute: async () => ({ kind: 'suspended', interaction: {} }),
+    };
+    const registry = new ToolRegistry({
+      toolSurface: { kind: 'progressive', archive: false }, residentHints: { show: ['suggestion'] },
+      specs: [
+        ask, { ...ask, name: 'show', maxCallsPerTurn: 1, examplesForDiscovery: { sample: example } },
+        { ...ask, name: 'removed' }, { ...ask, name: 'hidden', discoverable: true },
+      ],
+    });
+    const spec: AgentSpec<null, string> = {
+      id: 'resume-discovery', tools: () => registry, finalize: state => state.lastText,
+      buildInitialMessages: () => [{ role: 'user', content: 'test' }],
+    };
+    let pending: unknown;
+    const options: SuspendableOptions = {
+      provider, turnId: 'discovery',
+      checkpointStore: {
+        sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
+        async save(_, data) { pending = JSON.parse(JSON.stringify(data)); },
+        take: async () => ({ kind: 'resumed', pending }),
+      },
+      transport: async () => {
+        if (pending) return { model: provider.model, content: 'done' };
+        const find = (query: string, example?: string) => ({
+          id: query, type: 'function' as const,
+          function: { name: 'find_tools', arguments: JSON.stringify({ query, example }) },
+        });
+        return { model: provider.model, toolCalls: [
+          find('show', 'sample'), find('suggestion'), find('removed'), find('hidden'),
+          { id: 'pause', type: 'function', function: { name: 'ask', arguments: '{}' } },
+          { id: 'again', type: 'function', function: { name: 'ask', arguments: '{}' } },
+        ] };
+      },
+    };
+    const paused = await runAgent(spec, null, options);
+    if (paused.kind !== 'suspended') throw new Error('Expected pause');
+    registry.unregister('removed');
+    registry.unregister('hidden');
+    registry.unregister('ask');
+    const answer = { ok: true, answers: [4] };
+    const done = await resumeAgent(paused.checkpoint, answer, spec, null, options);
+    if (done.kind !== 'done') throw new Error('Expected completion');
+    const replies = done.result.state.messages.flatMap(m =>
+      m.role === 'tool' && m.name === 'ask' ? [[m.tool_call_id, JSON.parse(m.content)]] : []);
+    expect(replies).toMatchObject([['pause', answer], ['again', { ok: false, code: 'tool_unavailable' }]]);
+    const receipts = done.result.state.messages.flatMap(m =>
+      m.role === 'tool' && m.name === 'find_tools' ? [m.content] : []);
+    expect(receipts.map(content => JSON.parse(content))).toEqual([
+      { ok: true, data: { invoke: 'direct', tool: 'show', example: 'sample', args: example } },
+      { ok: true, data: { invoke: 'direct', tool: 'show', available: true } },
+      { items: [] }, expect.objectContaining({ items: [] }),
+    ]);
+    const recheck = (content: string, show = 0) =>
+      JSON.parse(registry.revalidateDiscovery(content, new Set(), { show }));
+    const hint = JSON.parse(receipts[1]!);
+    hint.data.parameters = { stale: true };
+    expect(recheck(JSON.stringify(hint))).toEqual({ items: [] });
+    expect(recheck(receipts[1]!, 1)).toEqual({ items: [] });
+    example.id = 'changed';
+    expect(recheck(receipts[0]!)).toEqual({ items: [] });
+  });
+
   it('projects variants without weakening validation, and grants a retry after the offered schema lookup', async () => {
     const variants = Array.from({ length: 32 }, (_, i) => ({
       type: 'object', required: ['kind', 'id'], additionalProperties: false,

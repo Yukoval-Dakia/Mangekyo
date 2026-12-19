@@ -8,13 +8,17 @@ import {
   readWorkbookAssessmentInputs,
   workbookTextEvaluator,
 } from '../views/workbook-assessment-values.ts';
+import { formalItemOutcome, workbookAttemptView } from '../views/workbook.ts';
 import { gradeWorkbookCorrectionAnswer } from '../views/workbook-correction.ts';
 import {
   gradeWorkbook,
+  workbookAssessmentConsent,
   workbookAttempt,
+  workbookAttemptRequest,
   workbookAttemptType,
   workbookPaper,
   workbookPaperType,
+  type WorkbookPaper,
 } from '../views/workbook-values.ts';
 import { scoreReleaseItem } from '../views/validation.ts';
 
@@ -37,6 +41,54 @@ const stored = {
   paperId: id, paper, requestId: 'request-1', submittedAt: savedAt, gradingVersion: 'workbook-v2',
   ...gradeWorkbook(paper, { a: 'Ａ   B', b: 'B', d: '1/5' }), assessmentConsent: ['a'],
 };
+
+it('MAN-475 选题不能带出未选题位，归档仍逐题完整且绑定卷版', () => {
+  const request = {
+    paperId: id, requestId: 'redo-request', paperRev: 1, submittedAt: savedAt, answers: { d: '0.3' },
+    focusIds: ['d'],
+  };
+  const timing = { questionId: 'a', skipped: false, returned: false, effectiveDurationMs: 100 };
+  const outside = { questionAttachments: { a: [{ originalId: id, rev: 1 }] } };
+  for (const change of [
+    { focusIds: [] }, { focusIds: ['d', 'd'] }, { paperRev: undefined }, { answers: { d: '0.3', a: null } },
+    outside, { effectiveDurationMs: 100, pacing: { version: 1, items: [timing] } }, { assessmentConsent: ['a'] },
+  ]) expect(() => workbookAttemptRequest({ ...request, ...change })).toThrow();
+  const consent = workbookAttemptRequest({ ...request, assessmentConsent: workbookAssessmentConsent });
+  expect(consent.assessmentConsent).toEqual(['d']);
+  const archive = { ...stored, ...consent, ...gradeWorkbook(paper, request.answers) };
+  expect(workbookAttempt(archive).answers).toEqual({ a: null, b: null, c: null, d: 0.3 });
+  for (const change of [
+    outside, { assessmentConsent: ['a'] }, { answers: { d: 0.3 } }, { feedback: archive.feedback.slice(1) },
+    { focusIds: ['absent', 'd'] }, { ...gradeWorkbook(paper, { ...request.answers, a: 'A B' }) },
+  ]) expect(() => workbookAttempt({ ...archive, ...change })).toThrow();
+});
+
+it('MAN-475 整卷和局部重做仅将有非沙箱满分的题库漏答计入分母，缺判分仍未知', () => {
+  for (const [evaluator, maximum, total] of [
+    ['frozen-value-match', 1, 2], [workbookTextEvaluator.id, null, 1], ['code-test-suite', 1, 1],
+  ] as const) {
+    const frozen: WorkbookPaper = {
+      ...paper,
+      questions: [paper.questions[0]!, paper.questions[1]!, {
+        id: 'bank', kind: 'bank', sourceQuestionRef: ref, sourceAccessEpoch: '0', prompt: 'B', explanation: null,
+        sourceBasis: [], sharedMaterials: [], verification: {},
+      }],
+      assessmentRelease: { releaseRef: ref, items: [{
+        itemId: 'bank', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
+        criteria: [{
+          criterionId: 'answer', evaluator: { id: evaluator, version: '1' }, maximum,
+          inputs: [{ slotId: 's', path: '' }], parameters: {},
+          missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref },
+        }],
+      }] },
+    };
+    const attempt = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { a: 'A B' }) };
+    expect(workbookAttemptView(id, attempt, []).total).toBe(total);
+    expect(workbookAttemptView(id, { ...attempt, paperRev: ref.rev, focusIds: ['a', 'bank'] }, []).total).toBe(total);
+    const result = { releaseRef: ref, submissionRef: ref, outcomes: [] };
+    expect(formalItemOutcome(frozen, 'bank', { state: 'incomplete', releaseRef: ref, result })?.result).toBe('unknown');
+  }
+});
 
 it('交卷、乱序归档与订正保持同一精确答案、容差边界、自检和未作答语义', () => {
   const attempt = workbookAttempt({ ...stored, feedback: [...stored.feedback].reverse() });

@@ -11,7 +11,7 @@ import {
   opt, optionalKey, pageId, record, revision, text, tick,
 } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
-import { intakeDiagramSourceType } from './question-public-capture.ts';
+import { intakeDiagramSourceType, intakeStructure } from './question-public-capture.ts';
 
 export { jsonDeepEqual as sameJsonValue } from './parse.ts';
 export * from './asset-display.ts';
@@ -106,6 +106,7 @@ export type ContentUnit = { readonly title: string; readonly basis?: readonly As
       readonly kind: 'question';
       readonly promptBlockId: string;
       readonly intakeConfirmed?: true;
+      readonly intakeStructure?: ReturnType<typeof intakeStructure>;
       readonly manualClarificationVerified?: true;
       readonly response_schema?: readonly JsonObject[];
       readonly assessment_contract?: readonly JsonObject[];
@@ -445,7 +446,8 @@ export function parseAsset(input: unknown): Asset {
   const common = ['kind', 'title', 'blocks', 'basis'];
   if (kind === 'question') {
     fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract',
-      'intakeConfirmed', 'manualClarificationVerified');
+      'intakeConfirmed', 'manualClarificationVerified', 'intakeStructure');
+    if (value.intakeStructure !== undefined && !value.intakeConfirmed) throw new Error('题卡未经确认。');
     if ((value.intakeConfirmed !== undefined && value.intakeConfirmed !== true) ||
         (value.manualClarificationVerified !== undefined &&
           (value.intakeConfirmed !== true || value.manualClarificationVerified !== true))) {
@@ -466,6 +468,7 @@ export function parseAsset(input: unknown): Asset {
       blocks,
       promptBlockId,
       ...(value.intakeConfirmed ? { intakeConfirmed: true } : {}),
+      ...compact({ intakeStructure: opt(value.intakeStructure, intakeStructure) }),
       ...(value.manualClarificationVerified ? { manualClarificationVerified: true } : {}),
       ...compact({ response_schema: opt(value.response_schema, contract), assessment_contract: opt(value.assessment_contract, contract) }),
     };

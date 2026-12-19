@@ -26,6 +26,9 @@ type RedPen = Readonly<{
 }>;
 export type IntakeQuestionCard = Readonly<{
   bankIneligible?: boolean;
+  corrections?: readonly {
+    before: string | null; after: string | null; partId?: string; learnerCorrected?: true;
+  }[];
   draftId: string; index: number; number: string; stem: string; isRedPenError: boolean;
   kind: 'single_choice' | 'multiple_choice' | 'fill_blank' | 'short_answer' | 'calculation' | 'proof' | 'code' | 'other';
   options: readonly Readonly<{ label: string; text: string }>[]; diagramCropRef?: { readonly page: number }; diagramDescription?: string;

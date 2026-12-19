@@ -1,4 +1,4 @@
-import type { BusWitness } from '@mangekyo/kernel';
+import type { BusWitness, CanonicalEvidenceSliceV2 } from '@mangekyo/kernel';
 import { busWitnessKey } from '@mangekyo/module-learner/views/memory-evidence';
 import { defaultRetentionMethod, readPythonRetentionMethod, type CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import type {
@@ -8,6 +8,10 @@ import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 
 export function masteryEvaluator(
   surface: 'textbook' | 'graph', python: Pick<PythonDeriverHost, 'derive'>, reopen: TextbookMasteryEvaluator['reopen'],
+  replay?: {
+    base: string;
+    prepare?: (state: string, slice: CanonicalEvidenceSliceV2, refs: readonly BusWitness[]) => void;
+  },
 ): TextbookMasteryEvaluator {
   const method = readPythonRetentionMethod(defaultRetentionMethod);
   const allCurrent = async (refs: readonly BusWitness[]) => {
@@ -30,7 +34,11 @@ export function masteryEvaluator(
       if (!await allCurrent(refs)) return { kind: 'revoked' };
       let result;
       try {
-        result = await python.derive(method.deriver, slice);
+        const options = replay && { replay: { base: replay.base, publish: !!replay.prepare } };
+        result = await python.derive(method.deriver, slice, options);
+        if (options && result.kind === 'failed' && await allCurrent(refs)) {
+          result = await python.derive(method.deriver, slice);
+        }
       } catch {
         return revokedOrFailed('python deriver invocation failed');
       }
@@ -38,6 +46,7 @@ export function masteryEvaluator(
       if (result.outcome.kind !== 'value') return revokedOrFailed(result.outcome.reason);
       // 两处投影都会逐概念重开见证，教材还要求整批计算依据在返回时仍可读。
       if (surface === 'textbook' && !await allCurrent(refs)) return { kind: 'revoked' };
+      if (result.replay?.state) replay?.prepare?.(result.replay.state, slice, refs);
       return { kind: 'value', output: result.outcome.value as CognitionOutput };
     },
   };

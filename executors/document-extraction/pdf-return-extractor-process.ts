@@ -1,5 +1,5 @@
 import type { PixelBox } from './paper-extraction.ts';
-import type { PaperRaster, PdfReturnProtocol, Sheet } from './pdf-return-extractor-contract.ts';
+import type { MarkedRaster, PaperRaster, PdfReturnProtocol, Sheet } from './pdf-return-extractor-contract.ts';
 import type { ExtractedPdfPage } from './pdf-return-extractor.ts';
 
 export function enclosePdfBoxes(a: PixelBox, b: PixelBox): PixelBox {
@@ -22,14 +22,6 @@ export function pdfPaperProcess(page: ExtractedPdfPage, sha256: string) {
     items: [...items.values()], questions: [] };
 }
 
-function contains(outer: PixelBox, inner: PixelBox) {
-  return inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3];
-}
-
-function intersects(a: PixelBox, b: PixelBox) {
-  return a[0] < b[2] && a[1] < b[3] && b[0] < a[2] && b[1] < a[3];
-}
-
 function numberRegions(sheet: Sheet, slot: Sheet['slots'][number], previous?: Sheet['slots'][number]): readonly PixelBox[] {
   const [left, top] = slot.bbox;
   const sameQuestion = previous?.itemId === slot.itemId;
@@ -48,7 +40,7 @@ function numberRegions(sheet: Sheet, slot: Sheet['slots'][number], previous?: Sh
 export function pdfDiagnosticRasters(input: {
   readonly sheet: Sheet;
   readonly clean: PaperRaster;
-  readonly returned: PaperRaster;
+  readonly returned: MarkedRaster;
   readonly photo: boolean;
   readonly protocol: PdfReturnProtocol;
 }) {
@@ -77,27 +69,3 @@ export function pdfDiagnosticRasters(input: {
 
 type DiagnosticRasters = ReturnType<typeof pdfDiagnosticRasters>;
 export type PdfDiagnosticSlot = DiagnosticRasters['slots'][number];
-
-export function pdfStepHasInk(slot: PdfDiagnosticSlot, box: PixelBox) {
-  if (!contains(slot.bbox, box)) return false;
-  for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) {
-    if ((slot.black[((y - slot.bbox[1]) * slot.width + x - slot.bbox[0]) * 4 + 1] ?? 255) < 255) return true;
-  }
-  return false;
-}
-
-export function pdfMarkOwner(page: DiagnosticRasters, box: PixelBox): number | undefined {
-  const crossing = page.slots.filter(slot => intersects(slot.bbox, box));
-  const owners = crossing.length
-    ? crossing.filter(slot => contains(slot.bbox, box))
-    : page.slots.filter(slot => slot.numberRegions.some(region => intersects(region, box)));
-  const [owner] = owners;
-  if (owners.length !== 1 || crossing.length > 1 || !owner ||
-      (!crossing.length && !owner.numberRegions.some(region => contains(region, box)))) return;
-  let threshold = 9;
-  const { data, width } = page.annotation;
-  for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) {
-    if ((data[(y * width + x) * 4 + 1] ?? 255) < 255 && --threshold === 0) return owner.position;
-  }
-  return undefined;
-}
