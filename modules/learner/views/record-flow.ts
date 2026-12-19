@@ -95,6 +95,7 @@ export type LearnerModelFlowSignal = AgentRecordFlow & Pick<RecordFlowIdentity, 
   readonly remediated?: boolean;
 };
 export type GraphConceptFlowSource = {
+  readonly lastAttemptAt?: string;
   readonly remediated?: boolean;
   readonly id: string; readonly rev: number; readonly title: string; readonly subject?: string; readonly semesterTag?: string;
   readonly masteryLevel: RecordFlowMasteryLevel; readonly retrievability: number | null; readonly errorStageCount: number;
@@ -876,7 +877,7 @@ function* relatedFacts(ids: ReadonlySet<string>, index: ReadonlyMap<string, read
   for (const id of ids) yield* index.get(id) ?? [];
 }
 
-function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot) {
+function collectAttemptItems(target: RawFlowFact, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot) {
   const conceptId = factKind(target) === 'concept' ? target.id : undefined;
   function itemResult(key: string, fb: Record<string, unknown>, question: Record<string, unknown> | undefined, direct: boolean) {
     const assessment = snap.assessmentsByKey.get(key);
@@ -902,7 +903,7 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
 
   const candidateAttempts = new Map<string, RawFlowFact>();
   for (const attempt of relatedFacts(relatedIds, snap.attemptsByFact)) candidateAttempts.set(attempt.id, attempt);
-  const items = new Map<string, AttemptItem>();
+  const items = new Map<string, AttemptItem & { currentQuestionId?: string }>();
   const hiddenPapers = new Set<string>();
   for (const attempt of candidateAttempts.values()) {
     const data = rec(attempt.data);
@@ -930,7 +931,8 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
         href: attemptHref(paperId, attempt.id, itemId),
       };
       const source = rec(question?.sourceQuestionRef);
-      const questionKey = str(source.id) && num(source.rev) !== null
+      const id = str(source.id);
+      const questionKey = id && num(source.rev) !== null
         ? JSON.stringify(['source', source.id, source.rev]) : JSON.stringify(['item', row.paperId, itemId]);
       const evidenceKey = `${attempt.id}:${attempt.rev}:${itemId}`;
       const rawHelp = feedback.helpLevel === undefined ? data.helpLevel : feedback.helpLevel;
@@ -938,12 +940,31 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
       const itemVerdict = snap.assessmentsByKey.get(sig)?.verdict ?? verdict;
       items.set(sig, {
         attempt: row, questionKey, time: Date.parse(occurredAt ?? '') || 0, unassisted,
+        ...(id && source.rev === snap.factsById.get(id)?.rev && { currentQuestionId: id }),
         fullyCorrect: verdict === 'correct' && itemVerdict === 'correct',
       });
     }
   }
   if (hiddenPapers.size) for (const { attempt } of items.values()) hiddenPapers.delete(attempt.paperId);
-  return { ...summarizeAttempts([...items.values()]), hiddenPapers };
+  return { items, hiddenPapers };
+}
+
+/** 在展示窗口截断前，按概念统计已评分且仍可练的当前题版。 */
+export function conceptQuestionInventory(snap: FlowGraphSnapshot, practiceReady: ReadonlySet<string>) {
+  const inventory = new Map<string, { linkedQuestionCount: number; consumedQuestionCount: number }>();
+  for (const fact of snap.factsById.values()) {
+    if (factKind(fact) !== 'concept') continue;
+    const questions = new Set((snap.neighborsById.get(fact.id) ?? [])
+      .map(edge => edge.targetId).filter(id => practiceReady.has(id)));
+    if (!questions.size) continue;
+    const consumed = new Set<string>();
+    const { items } = collectAttemptItems(fact, new Set([fact.id, ...questions]), snap);
+    for (const { currentQuestionId, attempt } of items.values()) {
+      if (currentQuestionId && questions.has(currentQuestionId) && attempt.verdict !== 'pending') consumed.add(currentQuestionId);
+    }
+    inventory.set(fact.id, { linkedQuestionCount: questions.size, consumedQuestionCount: consumed.size });
+  }
+  return inventory;
 }
 
 function collectDiscussions(relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowDiscussion[] {
@@ -1086,10 +1107,10 @@ function attemptContext(targetId: string, snap: FlowGraphSnapshot) {
     targetId, ...graphNeighbors.filter(n => !CONTEXTUAL_KINDS.has(n.kind)).map(n => n.id),
     ...(snap.paperIdsByMaterial.get(targetId) ?? []), ...(snap.paperIdsByQuestion.get(targetId) ?? []),
   ]);
-  const { hiddenPapers, ...results } = collectAttempts(target, relatedIds, snap);
+  const { hiddenPapers, items } = collectAttemptItems(target, relatedIds, snap);
   for (const id of hiddenPapers) relatedIds.delete(id);
   const visible = hiddenPapers.size ? graphNeighbors.filter(n => !hiddenPapers.has(n.id)) : graphNeighbors;
-  return { target, graphNeighbors: visible, relatedIds, ...results };
+  return { target, graphNeighbors: visible, relatedIds, ...summarizeAttempts([...items.values()]) };
 }
 
 export const recordFlowAttempts = (targetId: string, snap: FlowGraphSnapshot) =>
@@ -1248,6 +1269,7 @@ export function collectGraphConceptSources(snap: FlowGraphSnapshot, goalId?: str
       errorStageCount: activeErrorCount(flow.misconceptions),
       ...(flow.remediated && { remediated: true }),
       linkedQuestionCount: flow.graphNeighbors.filter(n => n.kind === 'question').length,
+      ...(flow.attempts[0]?.occurredAt && { lastAttemptAt: flow.attempts[0].occurredAt }),
       linkedAttemptCount: flow.attempts.length, ...(goalId ? { goalId } : {}),
     });
   }
