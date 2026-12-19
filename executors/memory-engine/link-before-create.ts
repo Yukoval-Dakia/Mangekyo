@@ -63,7 +63,8 @@ export function classifyLinkCandidate(input: {
   readonly explicitPolarityOpposite?: boolean;
   readonly judge?: Judge;
 }): LinkBeforeCreateDecision {
-  const sorted = input.candidates.filter(c => Number.isFinite(c.similarity) && c.similarity > 0 && c.similarity <= 1)
+  const sorted = input.candidates.filter(c => Number.isFinite(c.similarity) && c.similarity > 0)
+    .map(c => c.similarity > 1 ? { ...c, similarity: 1 } : c)
     .sort((a, b) => b.similarity - a.similarity || a.id.localeCompare(b.id));
   const links = sorted.flatMap(row => {
     if (row.similarity < MIN_SEMANTIC_SIMILARITY || !input.incomingText.trim() || !row.text.trim()) return [];
@@ -180,24 +181,17 @@ export async function readLinkCandidates(
     factTypes,
     model: embedding.model,
     vector,
+    incomingSources,
     limit: 5,
     fallbackLimit: 64,
   });
-  const targets = rows.flatMap(row => [row.id, ...(row.sourceIds ?? [])]);
-  if (!targets.length) return [];
-  const controls = await listLiveFactRows(asReadTx(tx), {
-    types: ['companion.memoryHold'], jsonField: ['held', 'true'],
-    jsonClauses: [{ field: 'target', op: 'in', values: [...targets, ...incomingSources] }],
-  });
-  const held = new Set(controls.map(row => isRecord(row.data) && row.data.target));
-  if (incomingSources.some(id => held.has(id))) return [];
-  const eligible = rows.filter(r => !held.has(r.id) && !r.sourceIds?.some(id => held.has(id)));
-  const candidates: LinkCandidateRow[] = eligible.map(r => ({
+  const candidates: LinkCandidateRow[] = rows.map(r => ({
     id: r.id,
     rev: r.rev,
     type: r.type,
     text: r.text,
-    similarity: hnswUsed ? Number(r.similarity) : Math.max(0, cosineSimilarity(embedding.vector, r.vec ?? [])),
+    similarity: hnswUsed ? Number(r.similarity)
+      : Math.min(1, Math.max(0, cosineSimilarity(embedding.vector, r.vec ?? []))),
     ...(r.conclusionTier ? { conclusionTier: r.conclusionTier } : {}),
     ...(r.sourceIds ? { sourceIds: r.sourceIds } : {}),
   }));

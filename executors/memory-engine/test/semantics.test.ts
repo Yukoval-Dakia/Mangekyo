@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { classifyLinkCandidate, type Proposition } from '../link-before-create.ts';
-import { rankRetrieval, utilizationPrior } from '../ranking.ts';
+import { cosineSimilarity, rankRetrieval, utilizationPrior } from '../ranking.ts';
 
 const incoming: Proposition = {
   subject: 'self', predicate: 'vocabulary', polarity: 'affirm', scope: 'morning', condition: 'weekday',
@@ -24,6 +24,21 @@ it('requires a pairwise semantic witness and preserves the exact linked revision
   });
   for (const incomingText of ['我不喜欢早晨背单词', '只有下雨才背单词', '只在晚上背单词']) {
     expect(classifyLinkCandidate({ ...query, incomingText }).decision).toBe('create');
+  }
+});
+
+it('clamps cosine roundoff against real[] without accepting invalid scores', () => {
+  const raw = Array.from({ length: 512 }, (_, i) => i + 3);
+  const norm = Math.hypot(...raw);
+  const vector = raw.map(x => x / norm);
+  const cosine = cosineSimilarity(vector, vector.map(Math.fround));
+  expect(cosine).toBeGreaterThan(1);
+  const classify = (similarity: number) => classifyLinkCandidate({
+    ...query, candidates: [{ ...candidate, similarity }], judge: () => ({ incoming, existing: incoming }),
+  });
+  expect(classify(cosine)).toMatchObject({ decision: 'merge', similarity: 1 });
+  for (const score of [NaN, Infinity, -1]) {
+    expect(classify(score)).toMatchObject({ decision: 'create', similarity: 0 });
   }
 });
 
