@@ -6,7 +6,7 @@ import {
 } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
-import MathText from '../math-text';
+import MathText, { MathLabel } from '../math-text';
 import { GreenLightInkBadge, useOvernightDigest } from '../today-v2/OvernightDigestNote';
 import { Banner, Button, ConnectedGroup, EmptyState, SideSheet } from '../ui';
 import { ReadState, useResource } from '../workspace';
@@ -91,11 +91,13 @@ function BookCard({ page }: { page: ShelfPage }) {
         {labs > 0 && <span className="m3-chip tb-lab-chip" data-tone="amber">互动实验 ×{labs}</span>}
         {unread(page) && <i className="tb-unread-dot" role="img" aria-label="未读更新" title="未读更新" />}
       </div>
-      <strong className="tb-book-title">{page.title}</strong>
+      <strong className="tb-book-title"><MathLabel text={page.title} /></strong>
       {excerpt ? <div className="tb-book-excerpt"><MathText text={excerpt} /></div> : <span aria-hidden="true" />}
       {concepts.length > 0 && (
         <div className="tb-book-concepts" aria-label="关联知识点">
-          {concepts.slice(0, 3).map(t => <span key={t} className="tb-book-concept-chip">{t}</span>)}
+          {concepts.slice(0, 3).map(t => (
+            <span key={t} className="tb-book-concept-chip"><MathLabel text={t} /></span>
+          ))}
           {extraConcepts > 0 && <span className="tb-book-concept-chip tb-book-concept-more">+{extraConcepts}</span>}
         </div>
       )}

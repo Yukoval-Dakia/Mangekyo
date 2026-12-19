@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import MathText from '../math-text.tsx';
+import MathText, { MathLabel } from '../math-text.tsx';
 import { useResource } from '../workspace';
 import { extractBlockThoughtPin } from './blocks.tsx';
 import type { Body, Page, PageMinefieldInput } from './contract.ts';
@@ -54,7 +54,10 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
   return (
     <section className="m3-card tb-minefield" aria-label="考前速览">
       <header className="tb-actions">
-        <div><strong>考前速览 · {page.title}</strong><p>一眼过核心结论与你的易错点，随时开启遮盖抽背。</p></div>
+        <div>
+          <strong>考前速览 · <MathLabel text={page.title} /></strong>
+          <p>一眼过核心结论与你的易错点，随时开启遮盖抽背。</p>
+        </div>
         <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm"
           onClick={() => { setCloze(v => !v); setRevealed(new Set()); }}>{cloze ? '退出遮盖抽背' : '开启遮盖抽背'}</button>
       </header>
