@@ -18,7 +18,8 @@ import {
   activityEvidenceTypes, bindLinkedCitationRead,
   questionOrigin, turnEvidenceType,
 } from '@mangekyo/module-companion/views/activity-evidence';
-import { ClaimInputError, claimType } from '@mangekyo/module-companion/views/claim';
+import { extractionGovernance } from './extraction-governance.ts';
+import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import {
@@ -236,7 +237,10 @@ export async function discoverUnderstandingTodos(
   return todos;
 }
 
-async function existingUnderstandings(tx: ReadTransaction, sourceId: string, recipient?: WorkspaceSourceRecipient) {
+async function existingUnderstandings(
+  tx: ReadTransaction, sourceId: string, governance: Awaited<ReturnType<typeof extractionGovernance>>,
+  recipient?: WorkspaceSourceRecipient,
+) {
   const [candidates, stickyRows] = await Promise.all([
     listLiveFactRows(tx, { types: [memoryAssertionType], purpose: researchPurpose, order: 'changed_desc' }),
     listLiveFactRows(tx, { types: [memoryAssertionType], stickyOnly: true }),
@@ -244,7 +248,7 @@ async function existingUnderstandings(tx: ReadTransaction, sourceId: string, rec
   const stickyIds = new Set(stickyRows.map(r => r.id));
   const rows = candidates
     .filter(row => {
-      if (stickyIds.has(row.id)) return false;
+      if (stickyIds.has(row.id) || governance.blocked.has(row.id)) return false;
       const d = row.data as { version?: unknown; sticky?: unknown; scope?: { kind?: unknown; object?: unknown } } | null;
       return d?.version === 2 && d?.sticky === false && (d.scope?.kind === 'general' || d.scope?.object === sourceId);
     })
@@ -257,27 +261,14 @@ async function existingUnderstandings(tx: ReadTransaction, sourceId: string, rec
     if (!fact) continue;
     const data = extractedUnderstanding(fact.value);
     if (data.ttl && data.ttl <= new Date().toISOString()) continue;
+    if (data.belief?.forgotten || !governance.allows(data.text, data.kind === 'preference')) continue;
     const sources = await openUnderstandingCitations(tx, data.evidence_refs, researchPurpose, recipient);
-    if (sources.length !== data.evidence_refs.length) continue;
+    if (sources.length !== data.evidence_refs.length ||
+        sources.some((item, i) => !governance.allowsCitation(item, data.evidence_refs[i]!.anchor))) continue;
     const review = reviewUnderstanding(fact.ref.id, data, sources);
     entries.push({ ref: claimWitness(fact), data, directions: review.kind === 'value' ? review.value.findings : null });
   }
   return entries;
-}
-
-async function learnerGovernedSince(tx: ReadTransaction, tick: string, sourceId: string) {
-  const rows = await readFactsWithRevs(tx, {
-    types: [claimType, memoryAssertionType, 'learner.preference'],
-    includeRetracted: true,
-    includeTombstoned: true,
-  });
-  const since = BigInt(tick);
-  return rows.some(row => {
-    if (row.author === 'learner' && BigInt(row.changedTick) > since) return true;
-    if (row.type !== claimType) return false;
-    const refs = (row.data as { evidence_refs?: unknown } | null)?.evidence_refs;
-    return Array.isArray(refs) && (refs[0] as { id?: unknown } | undefined)?.id === sourceId;
-  });
 }
 
 export function openUnderstandingExtraction(db: Db, companion: LoadedModule, transport: UnderstandingTransport | undefined) {
@@ -300,9 +291,12 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
       if (todo?.state !== 'dispatched' || !(await readReadyWork(tx, ref)) || !(await settingsCurrent(tx, todo.spec.settingsRevision))) {
         return null;
       }
-      const source = await eligibleExtraction(tx, todo.spec, maySend, 0, researchPurpose);
-      if (!source || (await learnerGovernedSince(tx, source.born, source.ref.id))) return null;
-      const prior = source.quoteOnly ? [] : await existingUnderstandings(tx, source.ref.id, maySend);
+      const activity = await eligibleExtraction(tx, todo.spec, maySend, 0, researchPurpose);
+      if (!activity) return null;
+      const governance = await extractionGovernance(tx, activity);
+      if (!governance.fragments.length) return null;
+      const source = { ...activity, fragments: governance.fragments };
+      const prior = source.quoteOnly ? [] : await existingUnderstandings(tx, source.ref.id, governance, maySend);
       const target = prior.map(e => ({
         id: e.ref.id,
         kind: e.data.kind,
@@ -378,12 +372,8 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
           })),
         }),
       );
-      if (!parsed.length) {
-        await cancelTodoWork(ref, todoId);
-        return;
-      }
       const command = commandId(stableId('publish-understanding-v1', todoId));
-      const entries = parsed.map(({ target, data }, idx) => {
+      const candidates = parsed.map(({ target, data, retention }, idx) => {
         const previous = target && prior.find(e => e.ref.id === target);
         const id = factId(
           target ??
@@ -397,6 +387,7 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
         );
         return {
           id,
+          preference: data.kind === 'preference' || retention === 'preference',
           prior: previous ? previous.ref : null,
           data: {
             ...data,
@@ -412,6 +403,18 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
           },
         };
       });
+      const permitted = (rules: Awaited<ReturnType<typeof extractionGovernance>>) =>
+        ({ id, data, preference }: typeof candidates[number]) => {
+          const anchor = data.evidence_refs.at(-1)!.anchor;
+          return !rules.blocked.has(id) && rules.fragments.some(f => f.anchor === anchor) &&
+            rules.allows(data.text, preference, anchor);
+        };
+      const allowed = candidates.filter(permitted(await host.snapshot(tx => extractionGovernance(tx, source))));
+      if (!allowed.length) {
+        await cancelTodoWork(ref, todoId);
+        return;
+      }
+      const entries = allowed.map(({ preference: _preference, ...entry }) => entry);
       await host.boundHandler(
         [companion],
         createStudioCommandHooks({
@@ -419,13 +422,15 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
             signal.throwIfAborted();
             const current = await readTodo(tx, todoId);
             const citations = entries.flatMap(e => e.data.evidence_refs);
+            const rules = await extractionGovernance(tx, source);
+            const reopened = await openUnderstandingCitations(tx, citations, researchPurpose, maySend);
             if (
               current?.revision !== todo.revision ||
               !(await readReadyWork(tx, ref)) ||
               !(await settingsCurrent(tx, todo.spec.settingsRevision)) ||
               !(await eligibleExtraction(tx, todo.spec, maySend, 0, researchPurpose)) ||
-              (await openUnderstandingCitations(tx, citations, researchPurpose, maySend)).length !== citations.length ||
-              (await learnerGovernedSince(tx, source.born, source.ref.id)) ||
+              reopened.length !== citations.length || !allowed.every(permitted(rules)) ||
+              reopened.some((item, i) => !rules.allowsCitation(item, citations[i]!.anchor)) ||
               !(await completeTodo(tx, tick, ref, current, entries[0]!.id))
             ) {
               throw new ClaimInputError('抽取工作已失效。');

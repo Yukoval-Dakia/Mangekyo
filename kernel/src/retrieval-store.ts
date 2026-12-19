@@ -210,7 +210,9 @@ export function queryRetrievalIndexText(
       `WITH s AS (
          SELECT i.fact_id, i.rev FROM retrieval_index i WHERE i.learner_id=$1 AND i.fact_id=ANY($4::text[]) AND i.tier<>'cold' AND ${active}
          UNION SELECT i.fact_id, i.rev FROM retrieval_index i WHERE i.learner_id=$1 AND i.concept_ids && $4::text[]
-           AND i.tier<>'cold' AND ${active} LIMIT 32)`,
+           AND i.tier<>'cold' AND ${active}
+         UNION SELECT i.fact_id, i.rev FROM retrieval_index i WHERE i.learner_id=$1
+           AND i.fact_type='companion.claim' AND i.basis_ids && $4::text[] AND i.tier<>'cold' AND ${active} LIMIT 32)`,
       '0::real', 'NULL::int', 'ORDER BY i.valid_at DESC, i.fact_id LIMIT $5', [[...opts.nodeIds], opts.limit ?? 32],
     ) : Promise.resolve([]);
   }

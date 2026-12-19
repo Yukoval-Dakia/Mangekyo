@@ -255,6 +255,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 召回 | `executors/memory-engine/` | 今天计划、伴学与 dialectic 统一走 `facade.ts` 的 `recallStudy`，单预算、单嵌入配置、`degraded[]` 回执 | |
 | 检索 | `executors/memory-engine/retrieve.ts` | PG18 pgvector halfvec(512) Filtered HNSW、15 步认知 PPR、Staleness-Aware | |
 | 工作区搜索 | `runtime/host/knowledge/workspace-read.ts`、`modules/activity/views/workspace-search.ts` | 仅融合预算内同模型、正余弦和直接事实见证匹配的向量命中 | |
+| 口诀召回 | `kernel/src/retrieval-store.ts` | 按已授权作答或概念查口诀，宿主复核版本与当前作用域 | 不扩大存储用途 |
 | C5 契约 | `packages/contracts/learner-context.ts` | `ContextBlockId`、`CONTEXT_BLOCK_CATALOG`、`SURFACE_BLOCK_MASKS` 统一定义块号、目录与表面掩码 | |
 | C5 窗口 | `modules/companion/views/learner-context-assembler.ts` | B0–B9 掩码、窗口、水位与回退策略 | `STATIC_BLOCKS` 仅映射 B1/B2/B3/B5/B8 |
 | 同伴复习 | `runtime/host/knowledge/companion-inventory.ts` | B3 复习索引上限 150 tokens，与分科检索、历史回顾共用逐题概念和题源授权复验。近 45 天仅保存的含错作答只报总份数，不入见证 | |
