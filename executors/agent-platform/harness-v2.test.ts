@@ -5,6 +5,16 @@ import {
 } from './index.ts';
 
 const provider = { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' };
+const text = (content: string) => [{ role: 'user' as const, content }];
+const reply = (content: string) => ({ model: provider.model, content });
+const fnCall = (id: string, name: string, args: unknown = {}) =>
+  ({ id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) } });
+const agentSpec = (id: string, tools: () => ToolRegistry, content = 'test',
+  extra: Partial<AgentSpec<null, string>> = {}): AgentSpec<null, string> => ({
+  id, tools, buildInitialMessages: () => text(content), finalize: s => s.lastText, ...extra,
+});
+const toolNames = (body: string) =>
+  (JSON.parse(body) as { tools: { function: { name: string } }[] }).tools.map(t => t.function.name);
 
 describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   it('resumes authorized resident examples and hints while discarding revoked discovery receipts', async () => {
@@ -20,36 +30,24 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
         { ...ask, name: 'removed' }, { ...ask, name: 'hidden', discoverable: true },
       ],
     });
-    const spec: AgentSpec<null, string> = {
-      id: 'resume-discovery', tools: () => registry, finalize: state => state.lastText,
-      buildInitialMessages: () => [{ role: 'user', content: 'test' }],
-    };
     let pending: unknown;
     const options: SuspendableOptions = {
       provider, turnId: 'discovery',
-      checkpointStore: {
-        sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
+      checkpointStore: { sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
         async save(_, data) { pending = JSON.parse(JSON.stringify(data)); },
-        take: async () => ({ kind: 'resumed', pending }),
-      },
+        take: async () => ({ kind: 'resumed', pending }) },
       transport: async () => {
-        if (pending) return { model: provider.model, content: 'done' };
-        const find = (query: string, example?: string) => ({
-          id: query, type: 'function' as const,
-          function: { name: 'find_tools', arguments: JSON.stringify({ query, example }) },
-        });
+        if (pending) return reply('done');
+        const find = (query: string, example?: string) => fnCall(query, 'find_tools', { query, example });
         return { model: provider.model, toolCalls: [
           find('show', 'sample'), find('suggestion'), find('removed'), find('hidden'),
-          { id: 'pause', type: 'function', function: { name: 'ask', arguments: '{}' } },
-          { id: 'again', type: 'function', function: { name: 'ask', arguments: '{}' } },
+          fnCall('pause', 'ask'), fnCall('again', 'ask'),
         ] };
       },
     };
-    const paused = await runAgent(spec, null, options);
+    const spec = agentSpec('resume-discovery', () => registry); const paused = await runAgent(spec, null, options);
     if (paused.kind !== 'suspended') throw new Error('Expected pause');
-    registry.unregister('removed');
-    registry.unregister('hidden');
-    registry.unregister('ask');
+    for (const name of ['removed', 'hidden', 'ask']) registry.unregister(name);
     const answer = { ok: true, answers: [4] };
     const done = await resumeAgent(paused.checkpoint, answer, spec, null, options);
     if (done.kind !== 'done') throw new Error('Expected completion');
@@ -65,19 +63,15 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     ]);
     const recheck = (content: string, show = 0) =>
       JSON.parse(registry.revalidateDiscovery(content, new Set(), { show }));
-    const hint = JSON.parse(receipts[1]!);
-    hint.data.parameters = { stale: true };
+    const hint = JSON.parse(receipts[1]!); hint.data.parameters = { stale: true };
     expect(recheck(JSON.stringify(hint))).toEqual({ items: [] });
-    expect(recheck(receipts[1]!, 1)).toEqual({ items: [] });
-    example.id = 'changed';
+    expect(recheck(receipts[1]!, 1)).toEqual({ items: [] }); example.id = 'changed';
     expect(recheck(receipts[0]!)).toEqual({ items: [] });
   });
 
   it('projects variants without weakening validation, and grants a retry after the offered schema lookup', async () => {
-    const variants = Array.from({ length: 32 }, (_, i) => ({
-      type: 'object', required: ['kind', 'id'], additionalProperties: false,
-      properties: { kind: { const: 'type' + i }, id: { type: 'string', minLength: 1 } },
-    }));
+    const variants = Array.from({ length: 32 }, (_, i) => ({ type: 'object', required: ['kind', 'id'],
+      additionalProperties: false, properties: { kind: { const: 'type' + i }, id: { type: 'string', minLength: 1 } } }));
     const parameters = { type: 'object', required: ['view'], properties: {
       view: { oneOf: variants }, caption: { type: 'string' }, zoom: { type: 'number', minimum: 1 },
     } };
@@ -104,48 +98,36 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     expect(await lookupExample('sample')).toMatchObject({ invoke: 'direct', args });
     expect(await lookupExample('sample', 2)).toBeUndefined();
     expect(await lookupExample('sample', 0, 'sho')).toBeUndefined();
-    expect(await lookupExample('broken')).toBeUndefined();
-    expect(await lookupExample('toString')).toBeUndefined();
-    const calls = [['show', args], ['find_tools', { query: 'show' }], ['show', args]] as const;
-    let round = 0;
-    await runAgent({
-      id: 'recover-schema', maxRounds: 6, toolCallBudget: 5, tools: () => registry,
-      buildInitialMessages: () => [{ role: 'user', content: '展示' }], finalize: s => s.lastText,
-    }, null, {
+    expect(await lookupExample('broken')).toBeUndefined(); expect(await lookupExample('toString')).toBeUndefined();
+    const calls = [['show', args], ['find_tools', { query: 'show' }], ['show', args]] as const; let round = 0;
+    await runAgent(agentSpec('recover-schema', () => registry, '展示', { maxRounds: 6, toolCallBudget: 5 }), null, {
       provider, useRecoveryGuard: true,
       transport: async (_ep, body) => {
-        const tools = JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
-        expect(tools.includes('show')).toBe(round < calls.length);
-        expect(tools).toContain('find_tools');
+        const tools = toolNames(body);
+        expect(tools.includes('show')).toBe(round < calls.length); expect(tools).toContain('find_tools');
         const next = calls[round++];
-        if (!next) return { model: provider.model, content: 'done' };
-        const call = { name: next[0], arguments: JSON.stringify(next[1]) };
-        return { model: provider.model, toolCalls: [{ id: String(round), type: 'function', function: call }] };
+        if (!next) return reply('done');
+        return { model: provider.model, toolCalls: [fnCall(String(round), next[0], next[1])] };
       },
     });
     expect(execute).toHaveBeenCalledTimes(2);
     const lookup = (calls?: Record<string, number>) => registry.findTools('show', calls).then(r => JSON.parse(r.content));
     expect((await lookup({ show: 2 })).data?.available).not.toBe(true);
-    expect((await lookup()).data.available).toBe(true);
-    registry.unregister('show');
+    expect((await lookup()).data.available).toBe(true); registry.unregister('show');
     expect(await lookupExample('sample')).toBeUndefined();
   });
   it('shares one repair across empty and malformed completions and records both charges', async () => {
-    const receipts: number[] = [];
-    const outputs = ['', 'invalid', '{}'];
+    const receipts: number[] = []; const outputs = ['', 'invalid', '{}'];
     await expect(runStructuredSkill({
       id: 'one-repair', retryOnEmpty: 1, autoRepairRounds: 1,
-      buildPrompt: () => [{ role: 'user', content: 'request' }],
-      parse: value => value,
+      buildPrompt: () => text('request'), parse: value => value,
     }, null, {
-      provider, stream: false,
-      onReceipt: receipt => receipts.push(receipt.usage.totalTokens!),
+      provider, stream: false, onReceipt: receipt => receipts.push(receipt.usage.totalTokens!),
       transport: async () => ({
         model: provider.model, content: outputs.shift()!, usage: { prompt_tokens: 8, completion_tokens: 2 },
       }),
     })).rejects.toThrow();
-    expect(receipts).toEqual([10, 10]);
-    expect(outputs).toEqual(['{}']);
+    expect(receipts).toEqual([10, 10]); expect(outputs).toEqual(['{}']);
   });
 
   it('keeps read tools after an exhausted ask and accounts for every model round', async () => {
@@ -153,28 +135,20 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     const read = vi.fn(async () => '{"ok":true}');
     const ask = vi.fn(async () => '{"ok":false,"code":"invalid_args","field":"slots"}');
     const registry = new ToolRegistry({ specs: [
-      { ...tool, name: 'ask_learner', maxCallsPerTurn: 2, execute: ask },
-      { ...tool, name: 'read', execute: read },
-    ] });
-    let round = 0;
-    const result = await runAgent({
-      id: 'ask-cap', maxRounds: 6, toolCallBudget: 5, tools: () => registry,
-      buildInitialMessages: () => [{ role: 'user', content: 'probe' }], finalize: s => s.lastText,
-    }, null, {
+      { ...tool, name: 'ask_learner', maxCallsPerTurn: 2, execute: ask }, { ...tool, name: 'read', execute: read },
+    ] }); let round = 0;
+    const result = await runAgent(agentSpec('ask-cap', () => registry, 'probe', { maxRounds: 6, toolCallBudget: 5 }), null, {
       provider,
       transport: async (_ep, body) => {
-        const names = JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
-        expect(names.includes('ask_learner')).toBe(round < 2);
-        expect(names).toContain('read');
+        const names = toolNames(body);
+        expect(names.includes('ask_learner')).toBe(round < 2); expect(names).toContain('read');
         const name = ['ask_learner', 'ask_learner', 'read'][round++];
         const usage = { prompt_tokens: 20, completion_tokens: 5, cache_total_input_tokens: 30 };
         if (!name) return { usage, content: 'done' };
-        const call = { name, arguments: '{}' };
-        return { usage, toolCalls: [{ id: String(round), type: 'function', function: call }] };
+        return { usage, toolCalls: [fnCall(String(round), name)] };
       },
     });
-    expect(ask).toHaveBeenCalledTimes(2);
-    expect(read).toHaveBeenCalledOnce();
+    expect(ask).toHaveBeenCalledTimes(2); expect(read).toHaveBeenCalledOnce();
     expect(result.state).toMatchObject({ inputTokens: 80, outputTokens: 20, normalizedTotalInputTokens: 120 });
   });
 
@@ -183,16 +157,12 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
       content: JSON.stringify({ ok: false, ...(tool && { next: { tool, args: {} } }) }),
     });
     for (const next of [undefined, 'open']) {
-      const guard = createRecoveryGuard();
-      await guard.run('open', { id: 'a' }, failure('search'));
+      const guard = createRecoveryGuard(); await guard.run('open', { id: 'a' }, failure('search'));
       await guard.run('search', { query: 'first' }, failure(next));
       const resumed = createRecoveryGuard(undefined, guard.snapshot());
-      const read = vi.fn(async () => ({ content: '{"ok":true}' }));
-      await resumed.run('open', { id: 'a' }, read);
-      expect(read).not.toHaveBeenCalled();
-      await resumed.run('search', { query: 'second' }, read);
-      await resumed.run('open', { id: 'b' }, read);
-      expect(read).toHaveBeenCalledTimes(2);
+      const read = vi.fn(async () => ({ content: '{"ok":true}' })); await resumed.run('open', { id: 'a' }, read);
+      expect(read).not.toHaveBeenCalled(); await resumed.run('search', { query: 'second' }, read);
+      await resumed.run('open', { id: 'b' }, read); expect(read).toHaveBeenCalledTimes(2);
     }
   });
   it('MAN-566 scopes a repair by target and field across suspension, never retries a refused write', async () => {
@@ -203,73 +173,38 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     await guard.run('save', { id: 'a' }, fail('view.parts[2].id', 'second'));
     const resumed = createRecoveryGuard(undefined, guard.snapshot());
     await resumed.run('save', { id: 'a', title: 'renamed' }, fail('view.parts[0].id', '另一种描述'));
-    const invoke = vi.fn(async () => ({ content: '{"ok":true}' }));
-    await resumed.run('save', { id: 'a' }, invoke);
+    const invoke = vi.fn(async () => ({ content: '{"ok":true}' })); await resumed.run('save', { id: 'a' }, invoke);
     for (const code of ['access_revoked', 'basis_stale', 'unavailable', 'unconfirmed', 'execution_failed']) {
       await resumed.run('save', { id: code }, fail('id', 'denied', code));
       await resumed.run('save', { id: code, notes: 'changed' }, invoke);
     }
-    expect(invoke).not.toHaveBeenCalled();
-    await resumed.run('read', { id: 'a' }, invoke);
+    expect(invoke).not.toHaveBeenCalled(); await resumed.run('read', { id: 'a' }, invoke);
     await resumed.run('save', { id: 'c' }, fail('id', 'invalid'));
-    const retry = () => resumed.run('save', { id: 'c' }, invoke);
-    await Promise.all([retry(), retry()]);
+    const retry = () => resumed.run('save', { id: 'c' }, invoke); await Promise.all([retry(), retry()]);
     expect(invoke).toHaveBeenCalledTimes(2);
   });
   it('validates tool args against JSON Schema, isolates tool exceptions, and trips Doom-Loop fuse', async () => {
     let execCount = 0;
     const tools = new ToolRegistry({
-      specs: [
-        {
-          name: 'lookup',
-          description: 'Lookup item',
-          parameters: {
-            type: 'object',
-            properties: { id: { type: 'string', minLength: 2 }, mode: { type: 'string', enum: ['fast', 'full'] } },
-            required: ['id'],
-            additionalProperties: false,
-          },
-          access: 'read',
-          label: '查询',
-          async execute(args) {
-            execCount += 1;
-            if (args.id === 'boom') throw new Error('upstream socket reset');
-            return JSON.stringify({ ok: true, id: args.id });
-          },
-        },
-      ],
+      specs: [{ name: 'lookup', description: 'Lookup item', access: 'read', label: '查询',
+        parameters: { type: 'object', required: ['id'], additionalProperties: false,
+          properties: { id: { type: 'string', minLength: 2 }, mode: { type: 'string', enum: ['fast', 'full'] } } },
+        async execute(args) {
+          execCount += 1; if (args.id === 'boom') throw new Error('upstream socket reset');
+          return JSON.stringify({ ok: true, id: args.id });
+        } }],
     });
-
-    const toolMsgs: Array<Record<string, unknown>> = [];
-    let round = 0;
-    await runAgent(
-      {
-        id: 'guard-test',
-        maxRounds: 8,
-        toolCallBudget: 10,
-        buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
-        tools: () => tools,
-        finalize: s => s.lastText,
+    const toolMsgs: Array<Record<string, unknown>> = []; let round = 0;
+    await runAgent(agentSpec('guard-test', () => tools, '查记录', { maxRounds: 8, toolCallBudget: 10 }), null, {
+      provider, doomLoop: { maxIdenticalCalls: 3 },
+      transport: async (_ep, body) => {
+        const lastTool = (JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages.at(-1);
+        if (lastTool?.role === 'tool') toolMsgs.push(JSON.parse(lastTool.content)); round += 1;
+        if (round > 5) return reply('已避开死循环并收口。');
+        const args = round === 1 ? { mode: 'bad' } : { id: round === 2 ? 'boom' : 'same' };
+        return { model: provider.model, toolCalls: [fnCall(String(round), 'lookup', args)] };
       },
-      null,
-      {
-        provider,
-        doomLoop: { maxIdenticalCalls: 3 },
-        transport: async (_ep, body) => {
-          const msgs = (JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages;
-          const lastTool = msgs.at(-1);
-          if (lastTool?.role === 'tool') toolMsgs.push(JSON.parse(lastTool.content));
-          round += 1;
-          if (round <= 5) {
-            const args = round === 1 ? { mode: 'bad' } : { id: round === 2 ? 'boom' : 'same' };
-            const call = { name: 'lookup', arguments: JSON.stringify(args) };
-            return { model: provider.model, toolCalls: [{ id: String(round), type: 'function', function: call }] };
-          }
-          return { model: provider.model, content: '已避开死循环并收口。' };
-        },
-      },
-    );
-
+    });
     expect(toolMsgs[0]).toMatchObject({ ok: false, code: 'invalid_args', field: 'id' });
     expect(toolMsgs[1]).toMatchObject({ ok: false, code: 'tool_error', message: expect.stringContaining('upstream socket reset') });
     expect(toolMsgs[4]).toMatchObject({ ok: false, code: 'limit_exceeded', message: expect.stringContaining('防死循环熔断') });
@@ -287,23 +222,20 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     expect((await onlyDetail.findTools('review')).matchedNames).toEqual(['detail']);
     const calls = [
       { name: 'find_tools', arguments: '{"query":"detail"}' },
-      { name: 'call_discovered_tool', arguments: '{"tool":"detail"}' },
-      { name: 'detail', arguments: '{}' },
-    ];
-    let round = 0;
+      { name: 'call_discovered_tool', arguments: '{"tool":"detail"}' }, { name: 'detail', arguments: '{}' },
+    ]; let round = 0;
     const result = await runSubagent({
-      id: 'subset', buildInitialMessages: () => [{ role: 'user', content: '查阅' }], finalize: s => s.lastText,
+      id: 'subset', buildInitialMessages: () => text('查阅'), finalize: s => s.lastText,
     }, null, {
       provider, parentTools, allowedTools: ['lookup', 'detail'],
       transport: async () => {
         const request = calls[round++];
         return request
           ? { model: provider.model, toolCalls: [{ id: String(round), type: 'function', function: request }] }
-          : { model: provider.model, content: '结束' };
+          : reply('结束');
       },
     });
-    expect(result.state.activeDiscoveredTools).toEqual([]);
-    expect(execute).not.toHaveBeenCalled();
+    expect(result.state.activeDiscoveredTools).toEqual([]); expect(execute).not.toHaveBeenCalled();
     expect(result.telemetry.flatMap(r => r.toolCalls.map(t => t.errorCode))).toEqual(Array(3).fill('tool_unavailable'));
   });
 });
