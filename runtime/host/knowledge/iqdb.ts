@@ -302,7 +302,14 @@ async function deriveSelectionInfoGain(
   const wireSlice = {
     schema_version: 'v2' as const, clock_watermark: slice.clock_watermark, as_of_at: slice.as_of_at,
     authorization: { purpose: [purpose], recipient_id: PROPOSAL_LABEL, inputs: [] },
-    concept_graph: cogInputs.conceptGraph, events: slice.events,
+    concept_graph: {
+      edges: cogInputs.conceptGraph.edges,
+      // v2 协议必填。仅在 Python 边界使用 cognition 的默认先验，领域图谱保留未分类状态。
+      nodes: cogInputs.conceptGraph.nodes.map(node => ({
+        ...node, kli_profile: node.kli_profile ?? 'procedural_fluency' as const,
+      })),
+    },
+    events: slice.events,
     ...(slice.omissions?.length ? { omissions: slice.omissions } : {}),
     constraints: { ...slice.constraints, ...(cogInputs.examHorizonDays !== null ? { exam_horizon_days: cogInputs.examHorizonDays } : {}) },
     candidate_pool: slice.candidate_pool,

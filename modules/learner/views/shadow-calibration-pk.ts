@@ -38,6 +38,8 @@ export type ShadowCalibrationPkReport = {
   readonly verdict: ShadowPkVerdict; readonly verdictReason: string;
   readonly thresholds: ResolvedShadowPromotionThresholds;
   readonly calibrationCurve: readonly CalibrationCurveBin[];
+  readonly missingPairedCount: number | null;
+  readonly brierGainSE: number | null;
   readonly brierDelta: number | null; readonly logLossDelta: number | null; readonly eceDelta: number | null;
   readonly coverageDelta: number | null; readonly intervalCoverageDelta: number | null; readonly baselineBeatMargin: number | null;
   readonly contaminatedCount: number; readonly missingIndependentCount: number; readonly nextEvidenceNeeded: number;
@@ -60,14 +62,16 @@ type AssertWire<T extends U, U> = T;
 type _ShadowCalibrationPkWireCheck = AssertWire<ShadowCalibrationPkReport, ShadowCalibrationPkWire>;
 
 const EPS = 1e-12;
+const MIN_PAIRS = 20;
+const BRIER_Z = 1.96;
 const clamp01 = (v: number, fb: number) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fb);
 const nonNeg = (v: number, fb: number) => (Number.isFinite(v) ? Math.max(0, v) : fb);
 const sub = (a: number | null, b: number | null) => (a !== null && b !== null ? a - b : null);
 
 function resolveThresholds(t?: ShadowPromotionThresholds): ResolvedShadowPromotionThresholds {
   return {
-    minEligibleSamples: Math.max(1, Math.floor(nonNeg(t?.minEligibleSamples ?? 20, 20))),
-    maxCoverageDrop: clamp01(t?.maxCoverageDrop ?? 0.05, 0.05),
+    minEligibleSamples: Math.max(MIN_PAIRS, Math.ceil(nonNeg(t?.minEligibleSamples ?? MIN_PAIRS, MIN_PAIRS))),
+    maxCoverageDrop: 0,
     minBrierImprovement: nonNeg(t?.minBrierImprovement ?? 0.005, 0.005),
     minCalibrationImprovement: nonNeg(t?.minCalibrationImprovement ?? 0.005, 0.005),
     minLogLossImprovement: nonNeg(t?.minLogLossImprovement ?? 0, 0),
@@ -157,10 +161,13 @@ export function evaluateShadowCalibrationPk(
   const baseline = scorecard(paired?.baselineCommon.baseline ?? replaySummary.baseline, replaySummary.baseline.probabilityCoverage);
   const baselineShadow = paired ? paired.baselineCommon.shadow : shadow;
   const minimum = resolved.minEligibleSamples;
-  const nextEvidenceNeeded = Math.max(0, minimum - (paired ? recorded.eligible : 0));
+  const nextEvidenceNeeded = Math.max(0, minimum - (paired ? recorded.scored : 0));
+  // 交集由同一条独立后测的两个有效概率组成。候选额外覆盖的题不能抵消缺测。
+  const missingPairedCount = paired ? replaySummary.recorded.scored - recorded.scored : null;
+  const brierGainSE = paired?.brierGainSE ?? null;
   const { contaminated: contaminatedCount, missingIndependent: missingIndependentCount } = replaySummary.recorded;
   const reportBase = {
-    thresholds: resolved,
+    thresholds: resolved, missingPairedCount, brierGainSE,
     calibrationCurve: calibrationCurve(replaySummary),
     brierDelta: sub(recorded.brier, shadow.brier),
     logLossDelta: sub(recorded.logLoss, shadow.logLoss),
@@ -177,18 +184,22 @@ export function evaluateShadowCalibrationPk(
     const verdictReason = `硬门禁未通过（${failures.join('，')}），禁止晋升，继续保持当前线上模型。`;
     return { ...reportBase, verdict: 'keep_active', verdictReason };
   }
-  if (!paired || recorded.eligible < minimum || !hasScores(recorded, minimum) || !hasScores(shadow, minimum)) {
+  if (!paired || recorded.eligible < minimum || !hasScores(recorded, minimum) || !hasScores(shadow, minimum) ||
+      brierGainSE === null || !Number.isFinite(brierGainSE) || brierGainSE < 0) {
     const reasons = [
       ...(!paired ? ['摘要未提供成对样本交集，无法进行公平 PK 对比'] : []),
       '独立有效样本不足或评测指标尚未齐备',
       ...(contaminatedCount > 0 ? [`受助或污染样本 ${contaminatedCount} 条不计入独立评测`] : []),
-      `还需 ${nextEvidenceNeeded} 条独立有效样本`,
+      nextEvidenceNeeded > 0 ? `还需 ${nextEvidenceNeeded} 条独立有效样本` : '需要用逐条预测重新计算配对统计量',
     ];
     return { ...reportBase, verdict: 'insufficient_sample', verdictReason: `${reasons.join('，')}。` };
   }
 
+  if (missingPairedCount !== 0 || shadow.scored !== recorded.scored) {
+    return { ...reportBase, verdict: 'keep_active', verdictReason: '候选模型未逐条覆盖线上模型已评分的独立后测。' };
+  }
   const baselineOk = baseline.brier === null || (baselineShadow.brier !== null && baselineShadow.brier <= baseline.brier + EPS);
-  return { ...reportBase, ...compareScores(recorded, shadow, baselineOk, resolved) };
+  return { ...reportBase, ...compareScores(recorded, shadow, baselineOk, resolved, brierGainSE) };
 }
 
 function compareLogLoss(recorded: number | null, shadow: number | null, minimum: number) {
@@ -201,17 +212,20 @@ function compareLogLoss(recorded: number | null, shadow: number | null, minimum:
 
 function compareScores(
   recorded: ScoredModel, shadow: ScoredModel, baselineOk: boolean, resolved: ResolvedShadowPromotionThresholds,
+  brierGainSE: number,
 ): Pick<ShadowCalibrationPkReport, 'verdict' | 'verdictReason'> {
   const coverageOk = shadow.probabilityCoverage >= recorded.probabilityCoverage - resolved.maxCoverageDrop - EPS;
   const intervalCoverageOk = resolved.minIntervalCoverage <= 0 ||
     (shadow.intervalCoverage !== null && shadow.intervalCoverage >= resolved.minIntervalCoverage - EPS);
   const brierWins = shadow.brier <= recorded.brier - resolved.minBrierImprovement + EPS;
+  // 配对均值差正态近似的双侧 95% 下界必须大于零，恒定正改善允许零方差。
+  const significant = recorded.brier - shadow.brier > BRIER_Z * brierGainSE + EPS;
   const logLoss = compareLogLoss(recorded.logLoss, shadow.logLoss, resolved.minLogLossImprovement);
   const eceWins = shadow.calibrationError <= recorded.calibrationError - resolved.minCalibrationImprovement + EPS;
-  if (coverageOk && intervalCoverageOk && brierWins && logLoss.wins && !logLoss.regressed && eceWins && baselineOk) {
+  if (coverageOk && intervalCoverageOk && brierWins && significant && logLoss.wins && !logLoss.regressed && eceWins && baselineOk) {
     return {
       verdict: 'shadow_wins_ready',
-      verdictReason: 'Shadow 模型的 Brier 评分与校准误差在同一样本交集上显著更优，LogLoss 未退化、覆盖率与硬门禁达标且不劣于基准模型，可以进入提议阶段。',
+      verdictReason: '配对 Brier 改善显著，校准误差改善达标，LogLoss 未退化，逐条覆盖、硬门禁和基准检查通过，可以进入提议阶段。',
     };
   }
   const regressions = [
@@ -225,6 +239,7 @@ function compareScores(
   if (regressions.length) return { verdict: 'keep_active', verdictReason: `${regressions.join('，')}，继续保持当前线上模型。` };
   const tiedReasons = [
     ...(!brierWins ? ['Brier 评分改善未达门槛'] : []),
+    ...(!significant ? ['配对 Brier 改善未通过显著性检验'] : []),
     ...(!logLoss.wins ? ['LogLoss 改善未达门槛'] : []),
     ...(!eceWins ? ['校准误差改善未达门槛'] : []),
   ];

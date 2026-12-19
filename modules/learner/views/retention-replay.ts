@@ -9,6 +9,7 @@ type ReconciliationStatus = ReturnType<typeof reconcileRetention>['status'];
 type Score = { probability: number | null; expected?: 'correct' | 'incorrect' };
 type ReplayCase = {
   forecastId: string;
+  observationId?: string;
   exposure: RetentionObservation['exposure']['kind'] | null;
   observed: RetentionObservation['result'] | null;
   recorded: { method: RetentionForecast['method']; estimate: RetentionEstimate; status: ReconciliationStatus };
@@ -52,7 +53,7 @@ export const independentOutcome = (status: string) =>
 
 const independentEligible = (row: ReplayCase, status: string = row.recorded.status) =>
   independentOutcome(status) && row.exposure === 'independent' &&
-  row.observed !== null && row.observed !== 'unknown';
+  (row.observed === 'correct' || row.observed === 'incorrect');
 
 // Published reports omit observation timestamps. In that case keep the first eligible row in report order.
 export function selectReplayCases<T extends ReplayCase>(cases: readonly T[], compare?: (a: T, b: T) => number) {
@@ -103,6 +104,7 @@ function summarize(cases: readonly ReplayCase[], method: 'recorded' | 'shadow' |
       continue;
     }
     eligible++;
+    if (method === 'shadow' && !independentOutcome(row.shadow.status)) continue;
     const score = method === 'baseline' ? row.baseline : forecastScore(row[method].estimate);
     if (score.expected !== undefined) {
       classified++;
@@ -163,10 +165,37 @@ function summarize(cases: readonly ReplayCase[], method: 'recorded' | 'shadow' |
   };
 }
 
-export function summarizeRetentionReplay(cases: readonly ReplayCase[]) {
+function pairedBrierGainSE(rows: readonly ReplayCase[]) {
+  if (rows.length < 2) return null;
+  // 对每个相同后测取损失差，保留配对协方差。只归档均值标准误，不复制逐题预测。
+  let mean = 0;
+  let sumSquares = 0;
+  for (const [index, row] of rows.entries()) {
+    const y = row.observed === 'correct' ? 1 : 0;
+    const recorded = forecastScore(row.recorded.estimate).probability!;
+    const shadow = forecastScore(row.shadow.estimate).probability!;
+    const gain = (recorded - y) ** 2 - (shadow - y) ** 2;
+    const delta = gain - mean;
+    mean += delta / (index + 1);
+    sumSquares += delta * (gain - mean);
+  }
+  return Math.sqrt(sumSquares / (rows.length - 1) / rows.length);
+}
+
+export function summarizeRetentionReplay(input: readonly ReplayCase[]) {
+  // 不同冻结预测也可能共用同一道后测。先按线上可评分性选一次，选择过程不读候选得分。
+  const outcomes = new Map<string, ReplayCase>();
+  for (const row of selectReplayCases(input)) {
+    const key = row.observationId && independentEligible(row) ? `outcome:${row.observationId}` : `forecast:${row.forecastId}`;
+    const prior = outcomes.get(key);
+    if (!prior || (prior.recorded.estimate.kind !== 'probabilistic' && row.recorded.estimate.kind === 'probabilistic')) {
+      outcomes.set(key, row);
+    }
+  }
+  const cases = [...outcomes.values()];
   const byMethod = Map.groupBy(cases, row => `${row.recorded.method.id}@${row.recorded.method.version}`);
   const recorded = summarize(cases, 'recorded');
-  const pairedCases = cases.filter(row => independentEligible(row) &&
+  const pairedCases = cases.filter(row => independentEligible(row) && independentOutcome(row.shadow.status) &&
     validProbability(forecastScore(row.recorded.estimate).probability) &&
     validProbability(forecastScore(row.shadow.estimate).probability));
   const commonCases = pairedCases.filter(row => validProbability(row.baseline.probability));
@@ -190,7 +219,10 @@ export function summarizeRetentionReplay(cases: readonly ReplayCase[]) {
       unobserved: cases.filter(r => r.exposure === null).length,
     },
     recorded, shadow: summarize(cases, 'shadow'), baseline: summarize(cases, 'baseline'),
-    paired: { ...summarizeSet(pairedCases), baselineCommon: summarizeSet(commonCases) },
+    paired: {
+      ...summarizeSet(pairedCases), baselineCommon: summarizeSet(commonCases),
+      brierGainSE: pairedBrierGainSE(pairedCases),
+    },
     recordedByMethod: [...byMethod.entries()].sort(([a], [b]) => a.localeCompare(b))
       .map(([, rows]) => ({ method: rows[0]!.recorded.method, ...summarize(rows, 'recorded') })),
   };
