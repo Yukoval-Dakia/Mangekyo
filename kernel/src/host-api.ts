@@ -30,6 +30,7 @@ export {
 } from './durable-jobs.ts';
 export { exportLearnerArchive } from './export-archive.ts';
 export {
+  type AuthorizedReadContext, type AuthorizedFactOptions, type ReadPurpose, openAuthorizedRead,
   type AssembledLearnerContext, type AssembleLearnerContextInput, type BusWitness, cancelPendingWork, type CanonicalEvidenceSliceV1,
   canonicalizeJson, type CanonicalJsonOptions, canonicalJsonString, classifyKernelError, type CommandHooks, commandId, type CommandId,
   type CommandReceipt, type CommandRequest, type ConclusionTier, type ContextBlockId, type ContextSurface, createAuthorizedFactReader,

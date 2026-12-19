@@ -1,4 +1,5 @@
 import { queryOne, scopedInsert } from './insert.ts';
+import type { ReadHead } from './types.ts';
 import { snapshotClock, type Db, type DbQuery, type DbTransaction, type LearnerId, type LearnerScope, type ReadTransaction, type Tick } from './types.ts';
 
 const learnerLocked = Symbol.for('@mangekyo.kernel.db.learnerLocked');
@@ -27,6 +28,15 @@ export async function nextTick(tx: DbQuery, learner: LearnerId): Promise<Tick> {
 }
 export const readManifestClock = async (tx: ReadTransaction) =>
   (await queryOne<{ clock: Tick }>(tx, 'SELECT clock::text FROM learners WHERE id=$1', [tx.learner]))?.clock;
+export async function readStillAuthorized(tx: DbQuery, learner: LearnerId, epoch: Tick, head?: ReadHead) {
+  const result = await tx.query(
+    `SELECT 1 FROM learners WHERE id=$1 AND auth_changed_tick=$2 AND ($3::text IS NULL OR EXISTS (
+       SELECT 1 FROM facts WHERE learner_id=$1 AND id=$3 AND current_rev=$4 AND retracted_rev IS NULL
+     ))`,
+    [learner, epoch, head?.id ?? null, head?.rev ?? null],
+  );
+  return result.rowCount === 1;
+}
 export function createSnapshotTx(scope: LearnerScope, query: DbQuery['query'], locked: boolean): ReadTransaction {
   const tx = { learner: scope.learner, query };
   if (locked) return tx;

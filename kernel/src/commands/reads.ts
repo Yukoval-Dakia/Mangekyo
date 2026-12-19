@@ -1,18 +1,21 @@
 import { queryOne, queryRows } from '../db/insert.ts';
-import type { ReadTransaction } from '../db/types.ts';
+import { liveReadCheck, type ReadHead, type ReadTransaction } from '../db/types.ts';
 import { isJson, slotTypePattern } from '../declarations/define.ts';
 import { derivationId, type FactId, type LearnerId, type Revision, type Tick } from '../declarations/ids.ts';
 import { FactNotFoundError, matchesMarkedError } from '../declarations/read-errors.ts';
+import { authorizedReadBrand, type AuthorizedFactOptions, type AuthorizedReadContext } from '../declarations/types.ts';
 import type {
-  DerivationSnapshot, FactReadOptions, FactSnapshot, Json, JsonObject, Outcome, RangeSnapshot, ReadContext, SlotRef,
+  DerivationSnapshot, FactReadOptions, FactSnapshot, Json, JsonObject, Outcome, RangeSnapshot, ReadContext,
+  ReadPurpose, SlotRef,
 } from '../declarations/types.ts';
 import { parseManifest } from '../derivations/manifest.ts';
 import { manifestFactInputs, revalidateManifest } from '../derivations/revalidate.ts';
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
 import { listTombstonedIds, readLearnerRow } from './fact-queries.ts';
-import { markLearnerLocked } from '../db/learner.ts';
-import { followingRevisionFloor } from './purpose-witness.ts';
+import { markLearnerLocked, readStillAuthorized } from '../db/learner.ts';
+import { readAuthChangedTick } from '../projections/barrier.ts';
+import { followingRevisionFloor, grantChainSql } from './purpose-witness.ts';
 
 const factIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const tickPattern = /^(?:0|[1-9][0-9]*)$/;
@@ -97,16 +100,26 @@ const factNotErased = "NOT EXISTS (SELECT 1 FROM tombstones WHERE learner_id=f.l
 const slotDerivationColumns = `s.slot_key, s.current_id, s.last_id, s.last_error, d.id AS derivation_id, d.lifecycle,
   d.is_shadow, d.gather_tick::text, d.effective_tick::text, d.selection_ended_tick::text, d.invalidated_tick::text, d.value, d.manifest`;
 
-async function readFact(tx: ReadTransaction, purpose: string, id: FactId, options: FactReadOptions): Promise<FactSnapshot> {
+async function readFact(
+  tx: ReadTransaction, purpose: string, id: FactId, options: FactReadOptions, continuePin = false,
+): Promise<FactSnapshot> {
   const checkedId = requireFactId(id), parsed = parseFactOptions(options);
-  const row = await queryOne<FactRow>(
+  // Select the head and prove the entire path to it in the same statement.
+  const target = continuePin ? 'f.current_rev' : 'COALESCE($3::integer, f.current_rev)';
+  const proof = continuePin
+    ? `($3::int=f.current_rev OR (${grantChainSql('f.learner_id', 'f.id', '$3::int', 'f.current_rev', true)}))
+       AS continuous,`
+    : '';
+  const row = await queryOne<FactRow & { continuous?: boolean }>(
     tx,
-    `SELECT ${factColumns('$4::text', '$5::text')},
-       CASE WHEN $3::integer IS NULL THEN ${followingRevisionFloor('f', '$4::text')} ELSE f.current_rev END AS equivalent_rev
-     FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,COALESCE($3::integer, f.current_rev))
+    `SELECT ${factColumns('$4::text', '$5::text')}, ${proof}
+       CASE WHEN $3::integer IS NULL THEN ${followingRevisionFloor('f', '$4::text')}
+         ELSE f.current_rev END AS equivalent_rev
+     FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,${target})
      WHERE f.learner_id=$1 AND f.id=$2 AND ${factNotErased}`,
     [tx.learner, checkedId, parsed.mode === 'pinned' ? parsed.rev : null, purpose, options.requirePurpose ?? purpose],
   );
+  if (continuePin && row && row.continuous !== true) failRead('changed', 'Pinned grant chain is not continuous');
   return projectFactRow(tx, purpose, checkedId, parsed, options, row);
 }
 function projectFactRow(
@@ -169,8 +182,10 @@ async function readLearnerWatermark(tx: ReadTransaction): Promise<Tick> {
   if (!row) throw new Error(`Learner ${tx.learner} does not exist`);
   return toTick(row.clock);
 }
+type VerifyInputs = (inputs: Awaited<ReturnType<typeof manifestFactInputs>>) => Promise<void>;
 async function validateSlotDerivation<Value>(
   tx: ReadTransaction, purpose: string, slotType: string, watermark: Tick, row: SlotDerivationRow,
+  verifyInputs?: VerifyInputs,
 ): Promise<DerivationSnapshot<Value>> {
   const fail = (reason: SlotReadFailure, msg: string): never => { throw new SlotReadError(reason, msg); };
   const label = `Slot ${slotType}:${row.slot_key}`;
@@ -204,13 +219,16 @@ async function validateSlotDerivation<Value>(
   if (purpose !== manifest!.purpose && (await revalidateManifest(tx, manifest!, purpose)).kind === 'invalid') {
     fail('denied', `${dLabel} does not allow read purpose ${purpose}`);
   }
+  await verifyInputs?.(factInputs);
   return {
     id: derivationId(row.derivation_id!),
     slot: { learner: tx.learner, type: slotType, key: row.slot_key },
     outcome: parseOutcome<Value>(row.value, row.derivation_id!),
   };
 }
-async function readSlot<Value>(tx: ReadTransaction, purpose: string, ref: SlotRef): Promise<DerivationSnapshot<Value>> {
+async function readSlot<Value>(
+  tx: ReadTransaction, purpose: string, ref: SlotRef, verifyInputs?: VerifyInputs,
+): Promise<DerivationSnapshot<Value>> {
   const checkedRef = requireSlotRef(ref);
   if (checkedRef.learner !== tx.learner) throw new SlotReadError('learner_mismatch', 'Slot learner does not match transaction');
   const row = await queryOne<SlotDerivationRow>(
@@ -231,9 +249,11 @@ async function readSlot<Value>(tx: ReadTransaction, purpose: string, ref: SlotRe
       `Slot ${checkedRef.type}:${checkedRef.key} ${erased ? 'has been erased' : 'does not exist for this learner'}`,
     );
   }
-  return validateSlotDerivation<Value>(tx, purpose, checkedRef.type, await readLearnerWatermark(tx), row);
+  return validateSlotDerivation<Value>(tx, purpose, checkedRef.type, await readLearnerWatermark(tx), row, verifyInputs);
 }
-async function readRange<Value>(tx: ReadTransaction, purpose: string, slotType: string, scope: JsonObject): Promise<RangeSnapshot<Value>> {
+async function readRange<Value>(
+  tx: ReadTransaction, purpose: string, slotType: string, scope: JsonObject, verifyInputs?: VerifyInputs,
+): Promise<RangeSnapshot<Value>> {
   const checkedType = requireSlotType(slotType), encodedScope = encodeRangeScope(scope), watermark = await readLearnerWatermark(tx);
   const rows = await queryRows<SlotDerivationRow>(
     tx,
@@ -248,11 +268,66 @@ async function readRange<Value>(tx: ReadTransaction, purpose: string, slotType: 
   );
   const members: DerivationSnapshot<Value>[] = [];
   for (const row of rows) {
-    try { members.push(await validateSlotDerivation<Value>(tx, purpose, checkedType, watermark, row)); } catch (error) {
+    try {
+      members.push(await validateSlotDerivation<Value>(tx, purpose, checkedType, watermark, row, verifyInputs));
+    } catch (error) {
       if (!(error instanceof SlotReadError)) throw error;
     }
   }
   return { watermark, members };
+}
+/**
+ * Bound to this transaction. Include holds in maySend and reopen for publication
+ * outside it. Unlocked PG snapshots need a spare connection to check live grants.
+ */
+export async function openAuthorizedRead<P extends ReadPurpose>(
+  tx: ReadTransaction,
+  {
+    purpose, recipient, maySend, allowPureGrantContinuation = false,
+  }: {
+    readonly purpose: P;
+    readonly recipient: AuthorizedReadContext['recipient'];
+    readonly maySend: ExternalSourceRecipient;
+    readonly allowPureGrantContinuation?: boolean;
+  },
+): Promise<AuthorizedReadContext<P>> {
+  requirePurpose(purpose);
+  if (!['learner', 'model', 'external'].includes(recipient) || typeof maySend !== 'function') {
+    failReq('An authorized read requires a recipient and its policy');
+  }
+  const authEpochTick = await readAuthChangedTick(tx);
+  const actor = { purpose, maySend };
+  const check = tx[liveReadCheck] ?? ((epoch, head) => readStillAuthorized(tx, tx.learner, epoch, head));
+  async function deliver<T>(snapshot: T, head?: ReadHead): Promise<T> {
+    if (!await check(authEpochTick, head)) failRead('changed', 'Read authority changed');
+    return snapshot;
+  }
+  const verifyInputs: VerifyInputs = async inputs => {
+    const reader = snapshotFactReaders(tx)(purpose, maySend);
+    await reader.preloadPinned(inputs);
+    for (const { id, rev } of inputs) await reader.fact(id, { mode: 'pinned', rev: rev as Revision });
+  };
+  return Object.freeze({
+    [authorizedReadBrand]: true as const,
+    purpose,
+    recipient,
+    authEpochTick,
+    async fact<Value = Json>(id: FactId, options: AuthorizedFactOptions) {
+      const ref = { ...options, id };
+      const continued = ref.mode === 'pinned' &&
+        (ref.allowPureGrantContinuation ?? allowPureGrantContinuation) === true;
+      const snapshot = await guardFactAccess(tx, ref, actor, readFact, undefined, continued);
+      const head = continued || ref.mode === 'following' ? snapshot.ref : undefined;
+      return deliver(snapshot as FactSnapshot<Value>, head);
+    },
+    async slot<Value = Json>(ref: SlotRef, options: { readonly mode: SlotReadMode }) {
+      requireSlotMode(options);
+      return deliver(await readSlot<Value>(tx, purpose, ref, verifyInputs));
+    },
+    async range<Value = Json>(type: string, scope: JsonObject) {
+      return deliver(await readRange<Value>(tx, purpose, type, scope, verifyInputs));
+    },
+  });
 }
 export function createCommandReadContext(tx: ReadTransaction, purpose: string, options?: CommandReadContextOptions): ReadContext {
   const checkedPurpose = requirePurpose(purpose), onRead = options?.onRead;
@@ -294,16 +369,18 @@ export const guardAccess = (tx: ReadTransaction, ref: FactAccessRef, actor: Fact
   guardFactAccess(tx, ref, actor, readFact, options);
 async function guardFactAccess(
   tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor, load: typeof readFact, readerOptions?: AuthorizedFactReaderOptions,
+  continuePin = false,
 ) {
   if (!ref || typeof ref !== 'object') throw new InvalidReadRequestError('Expected a fact reference');
   if (ref.learner !== undefined && ref.learner !== tx.learner) failRead('recipient', 'Fact is unavailable to the recipient');
   const options = ref.mode === 'pinned'
     ? { ...ref, rev: ref.rev as Revision }
     : { mode: ref.mode, ...(ref.requirePurpose === undefined ? {} : { requirePurpose: ref.requirePurpose }) };
-  const snapshot = await load(tx, requirePurpose(actor.purpose), ref.id, options);
+  const snapshot = await load(tx, requirePurpose(actor.purpose), ref.id, options, continuePin);
   if (actor.maySend(snapshot) !== true) failRead('recipient', 'Fact is unavailable to the recipient');
   if ((ref.accessEpoch !== undefined && snapshot.accessEpoch !== ref.accessEpoch) ||
-      (ref.rev !== undefined && snapshot.ref.rev !== ref.rev) || (ref.type !== undefined && snapshot.type !== ref.type)) {
+      (!continuePin && ref.rev !== undefined && snapshot.ref.rev !== ref.rev) ||
+      (ref.type !== undefined && snapshot.type !== ref.type)) {
     failRead('changed', 'Fact witness no longer matches');
   }
   const verified = readerOptions?.guard?.isExternalSource(snapshot)
