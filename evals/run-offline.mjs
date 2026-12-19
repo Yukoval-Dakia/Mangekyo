@@ -36,6 +36,7 @@ function cognitionMetrics() {
     interval: [Math.max(0, probability - 0.1), Math.min(1, probability + 0.1)],
   });
   const cases = rows.map(row => ({
+    observationId: row.observationId ?? row.id,
     forecastId: row.id, exposure: row.exposure, observed: row.observed,
     recorded: { method: { id: 'cognition', version: '6.1' }, estimate: estimated(row.p), status: row.status },
     shadow: { method: { id: 'shadow', version: '1' }, estimate: estimated(row.shadowP), status: row.status },
