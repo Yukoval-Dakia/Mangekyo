@@ -289,3 +289,37 @@ it('MAN-485 双页同机会先答锁定，旧页迟到成功只收敛不覆盖',
   expect(saved).toMatchObject({ done: true, reports: [{ id: post.mock.calls[0]![1] }] });
   expect(b.container.innerHTML).toContain('这一组完成了');
 });
+
+it('MAN-485 本机存储不可用或读取失败时，recall 在线作答仍正常提交', async ({ onTestFinished }) => {
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  const opportunity = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+  const card: api.SessionCard = {
+    head: 'beta', key: 'beta', gloss: '乙', lang: 'zh', origin: 'personal', mode: 'recall', opportunity };
+  vi.spyOn(api, 'fetchMemorizeSession').mockResolvedValue({
+    cards: [card], day: '2026-01-01', source: { kind: 'today', label: 'test' } });
+  const post = vi.spyOn(api, 'postVocabEncounter').mockResolvedValue({ key: 'beta', level: 0, dueDay: '2026-01-01' });
+  const key = memorizeSessionSnapshotKey();
+  const ready = () => act(() => withClientLock(key, async () => {}));
+  const cases: Array<[string, unknown]> = [
+    ['missing', undefined],
+    ['broken', { open: () => { throw new Error('idb blocked'); } }],
+  ];
+  for (const [label, idb] of cases) {
+    post.mockClear();
+    localStorage.clear();
+    history.replaceState({}, '');
+    vi.stubGlobal('indexedDB', idb);
+    const view = await mountComponent(<MemorizePage key={label} search="" />);
+    await ready();
+    await clickElement(view.container.querySelector('.recite-recall-flip')!);
+    await clickElement(view.container.querySelector('.recite-recall-actions .primary-button')!);
+    await ready();
+    await act(() => vi.waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(view.container.querySelector('[data-status]')?.getAttribute('data-status')).toBe('confirmed');
+    }));
+    expect(post.mock.calls[0]![0]).toMatchObject({ opportunity, signal: { outcome: 'correct', taskMode: 'recall' } });
+    expect(history.state?.memorizePage?.ids).toEqual([post.mock.calls[0]![1]]);
+    await view.unmount();
+  }
+});

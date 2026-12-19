@@ -390,25 +390,41 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         outcome: localFirst.outcome, latencyMs: localFirst.latencyMs, hintUsed: prior?.hintUsed ?? false,
         taskMode: prior?.pending?.taskMode ?? resolveTask(current).mode, requestId: prior?.pendingId ?? requestId(),
         opportunity: opportunityOf(current) };
+      const canReadIdb = typeof indexedDB !== 'undefined';
       let fastReport: EncounterReport | undefined;
       let initial = advanceAttempt(cur, localFirst);
-      if (localLock && prior?.pending) {
+      if (localLock && (prior?.pending || !canReadIdb)) {
         fastReport = enqueueEncounter(payloadFor(current, cur.day, localLock), localLock.requestId);
         initial = { ...initial, reports: [...(cur.reports ?? []), fastReport] };
       }
       shownAt.current = performance.now();
       rememberPage(snapshotKey, generation.current, initial);
       setState(initial);
+      if (!canReadIdb) return;
       const active = sessionId.current, watermark = generation.current;
-      void withIdb(() => withClientLock(snapshotKey, async () => {
+      let submitted = fastReport;
+      const finish = (next: DeserializedSession) => {
         if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
-        const saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark));
-        const existing = !prior?.requeued && saved ? savedLock(saved, current, cur.day) : undefined;
-        if (existing?.state === 'settled') {
-          if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
-          rememberPage(snapshotKey, watermark, existing.saved);
-          return setState(existing.saved);
-        }
+        rememberPage(snapshotKey, watermark, next);
+        setState(next);
+      };
+      const submitWithoutLock = () => {
+        if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
+        if (!localLock || submitted) return;
+        submitted = enqueueEncounter(payloadFor(current, cur.day, localLock), localLock.requestId);
+        finish({ ...initial, reports: [...(cur.reports ?? []), submitted] });
+      };
+      void withClientLock(snapshotKey, async () => {
+        if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
+        let saved: DeserializedSession | null = null;
+        let idbReadable = false;
+        try {
+          saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark));
+          idbReadable = true;
+        } catch { /* 本机存储不可读时跳过覆盖写，仍提交当前作答避免静默丢答。 */ }
+        if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
+        const existing = idbReadable && !prior?.requeued && saved ? savedLock(saved, current, cur.day) : undefined;
+        if (existing?.state === 'settled') return finish(existing.saved);
         const pendingLock = existing?.state === 'pending' ? existing : undefined;
         const pending = pendingLock?.first;
         const lock: FirstAnswer | undefined = prior?.requeued ? undefined
@@ -420,16 +436,15 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         if (lock) {
           const reports = updated.reports ?? [];
           if (!reports.some(report => report.id === lock.requestId)) {
-            const report = fastReport?.id === lock.requestId ? fastReport
+            const report = submitted?.id === lock.requestId ? submitted
               : enqueueEncounter(payloadFor(current, base.day, lock), lock.requestId);
+            submitted = report;
             updated = { ...updated, reports: [...reports, report] };
           }
         }
-        await writeSnapshot(updated, watermark, saved);
-        if (active !== sessionId.current || watermark !== observedDeletionWatermark()) return;
-        rememberPage(snapshotKey, watermark, updated);
-        setState(updated);
-      }), undefined);
+        if (idbReadable) await writeSnapshot(updated, watermark, saved).catch(() => {});
+        finish(updated);
+      }).catch(submitWithoutLock);
     },
     [currentTurn, enqueueEncounter, setState, snapshotKey, writeSnapshot],
   );
