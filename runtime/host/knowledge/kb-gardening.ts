@@ -5,7 +5,7 @@ import {
 import {
   derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed, isFactUnavailable,
   listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
-  reclassifyRetrievalTiers, stableId,
+  publishCognitionCheckpoint, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -32,7 +32,7 @@ import { createExternalSourceReader, externalSourceReadScope } from '../core/ext
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 import { listGardeningContent, listGardeningDependencies } from '@mangekyo/module-companion/views/gardening-inputs';
-import type { readMasterySnapshot } from './graph-mastery-read.ts';
+import { readMasterySnapshot } from './graph-mastery-read.ts';
 
 export const gardeningOwnerId = stableId('studio-kb-gardening');
 export const GARDENING_ACTION_LABEL = 'kb-gardening-action';
@@ -877,7 +877,7 @@ export function gardeningRoutePack(db: Db, deps: GardeningHostDeps): RoutePack {
 type GardeningMastery = Pick<Awaited<ReturnType<typeof readMasterySnapshot>>, 'mastery' | 'attempts' | 'forecasts'>;
 type SilentGardeningDeps = GardeningHostDeps & {
   readonly companion: LoadedModule;
-  readonly masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) => Promise<GardeningMastery>;
+  readonly python: NonNullable<Parameters<typeof readMasterySnapshot>[5]>;
   readonly onMasterySignals: (tx: DbTransaction, snapshot: GardeningMastery, now: number) => Promise<void>;
 };
 export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
@@ -888,9 +888,12 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
     if (paused) return { skipped: 'care_paused' as const };
     const scope = () => externalSourceReadScope(db, studioLearner, signal ? { signal } : {});
     const tiers = await scope().publishAfterChecks(
-      (tx, check) => deps.masterySnapshot(tx, check, at.toISOString()),
+      (tx, check) => readMasterySnapshot(tx, 'storage', check, at.toISOString(), 'storage', deps.python, {
+        prepareCheckpoint: true,
+      }),
       async (tx, snapshot) => {
         signal?.throwIfAborted();
+        if (snapshot.checkpoint) await publishCognitionCheckpoint(tx, snapshot.checkpoint);
         await deps.onMasterySignals(tx, snapshot, at.getTime());
         return reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
       },
