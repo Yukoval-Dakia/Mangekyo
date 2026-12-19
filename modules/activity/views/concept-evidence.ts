@@ -2,11 +2,12 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listRevisionProvenance, parseManifest,
-  revisionsOnlyChangeGrants, stableId,
-  type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
+  activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listLiveFactRows,
+  listRevisionProvenance, parseManifest, revisionsOnlyChangeGrants, stableId,
+  type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type ReadTransaction,
+  type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
@@ -41,6 +42,7 @@ import {
 } from './workbook-values.ts';
 import { workbookCorrection, workbookCorrectionType } from './workbook-correction-values.ts';
 import { sameWorkbookCorrectionAttempt } from './workbook-correction.ts';
+import { workspaceEntryType } from './workspace-entry-values.ts';
 
 export type ConceptEvidenceRow = {
   readonly conceptId: FactId;
@@ -282,6 +284,27 @@ function workbookTargets(concepts: ReadonlySet<FactId>, links: readonly Question
   return { concepts: [...concepts], questions: [...new Set(links.map(link => link.questionId))] };
 }
 
+// 合并后的旧概念仍可能被冻结题面引用，证据候选选择需沿重定向找回这些别名。
+async function expandConceptScope(lookup: ReadTransaction, purpose: string, topics: ReadonlySet<FactId>) {
+  if (!topics.size) return topics;
+  const expanded = new Set(topics);
+  let frontier = [...topics];
+  for (let depth = 0; depth < 8 && frontier.length; depth++) {
+    const queries = ['merged_into', 'mergedInto'].map(field => listLiveFactRows(lookup, {
+      types: [assetType, workspaceEntryType], purpose, order: 'id',
+      jsonClauses: [{ field, op: 'in', values: frontier }],
+    }));
+    const next: FactId[] = [];
+    for (const row of (await Promise.all(queries)).flat()) {
+      if (expanded.has(row.id)) continue;
+      expanded.add(row.id);
+      next.push(row.id);
+    }
+    frontier = next;
+  }
+  return expanded;
+}
+
 // A denied submission has no authorized concept list. Use only its birth tick, never its body.
 // A question may have been answered before it acquired a concept link. Erasure removes even the answer's tick.
 async function guardNovelty(
@@ -373,8 +396,9 @@ export async function readConceptAttemptEvidence(
     }
     if (window && topics && limit === undefined) {
       if (!topics.size) return;
+      const concepts = await expandConceptScope(lookup, window.purpose, topics);
       yield* activeFactBatches(lookup, {
-        types, purpose: window.purpose, workbookTargets: workbookTargets(topics, scoped),
+        types, purpose: window.purpose, workbookTargets: workbookTargets(concepts, scoped),
       });
       return;
     }
