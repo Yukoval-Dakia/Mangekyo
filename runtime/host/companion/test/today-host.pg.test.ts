@@ -1,7 +1,8 @@
 import { expect, vi } from 'vitest';
 import { commandId, eraseOriginal, learnerId, listFactsStatus } from '@mangekyo/kernel/host-api';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
-import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
+import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
+import * as todayExtras from '@mangekyo/module-plan/views/today-extras';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { materialType } from '@mangekyo/module-content/views/text-material';
@@ -444,6 +445,74 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect((await save(exam.bookmarks[mistake.segmentId])).status).toBe(410);
     expect(await facts()).toHaveLength(4);
   } finally { await close(); }
+});
+
+studioPgTest('MAN-675 明日预演独立取练习证据，今日过滤与排程不变', async db => {
+  const [activity, content, plan] = await loadStudioTestModules('activity', 'content', 'plan');
+  const { send } = studioTestCommands(db, [activity, content, plan], 'man675-tomorrow', 'storage');
+  const now = new Date().toISOString();
+  const timeZone = new Date(now).getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo';
+  const idOf = (key: string) => factId(stableId('man675-tomorrow', key));
+  const noteId = idOf('note');
+  await send('activity.saveWorkspaceEntry', 'note', {
+    id: noteId, entry: { kind: 'page', title: '轮转笔记', body: '概念轮转', tags: [], links: [] }, basis: [],
+  }, 'teaching');
+  const concepts = Array.from({ length: 8 }, (_, i) => idOf(`concept-${i}`));
+  for (const [i, conceptId] of concepts.entries()) {
+    await send('content.createKnowledgeEntity', `concept-${i}`, {
+      id: conceptId, purpose: 'teaching',
+      entity: { kind: 'concept', canonicalName: `轮转概念${i}`, aliases: [], merged_into: null },
+      resolution: {
+        decision: 'no-match', reason: '新概念', candidates: [],
+        sourceUses: [{ id: noteId, rev: 1, accessEpoch: '0' }],
+      },
+    }, 'teaching');
+  }
+  const paperId = idOf('paper'), attemptId = idOf('attempt');
+  const questions = concepts.map((conceptId, i) => ({
+    id: `q${i}`, kind: 'exact', prompt: `解方程 x+4=${i + 6}`, answers: ['2'], selfCheck: false, conceptIds: [conceptId],
+  }));
+  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
+    title: '轮转卷', materialId: null, savedAt: new Date(Date.parse(now) - 60_000).toISOString(), questions,
+  } });
+  await displayPaperItems(openWorkbook(db, activity), paperId, 1, questions.map(q => q.id));
+  await send('activity.submitWorkbookAttempt', 'attempt', { id: attemptId, data: {
+    paperId, requestId: attemptId, submittedAt: now, answers: Object.fromEntries(questions.map(q => [q.id, '2'])),
+  } });
+  const organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => now);
+  const deriver = loadedDeriver<unknown, TodayInput, TodayPlan>(plan, `${planTodayDeriver}@1`, 'plan.today');
+  const derive = vi.spyOn(deriver, 'derive');
+  const preview = vi.spyOn(todayExtras, 'resolveTomorrowWarmupPreview');
+  const stats = { correct: 1, total: 1, lastAtMs: Date.parse(now) };
+  const conceptKeys = (list: readonly { id: string }[]) =>
+    list.filter(candidate => candidate.id.startsWith('concept:')).map(candidate => candidate.id);
+  const readInputs = async (params: URLSearchParams) => {
+    derive.mockClear();
+    preview.mockClear();
+    await organizer.today(params);
+    const todayInput = derive.mock.calls[0]![0] as TodayInput;
+    return { todayInput, tomorrowInput: preview.mock.calls[0]![3] as TodayInput };
+  };
+  try {
+    const normal = await readInputs(new URLSearchParams({ timeZone }));
+    const todayKeys = conceptKeys(normal.todayInput.candidates);
+    const tomorrowKeys = conceptKeys(normal.tomorrowInput.candidates ?? []);
+    expect(todayKeys).toHaveLength(6);
+    expect(tomorrowKeys).toHaveLength(6);
+    const rotated = tomorrowKeys.filter(id => !todayKeys.includes(id));
+    expect(rotated.length).toBeGreaterThan(0);
+    expect(normal.todayInput.practice).toEqual(Object.fromEntries(todayKeys.map(id => [id, stats])));
+    expect(normal.tomorrowInput.practice).toEqual(Object.fromEntries(tomorrowKeys.map(id => [id, stats])));
+
+    const fragment = await readInputs(new URLSearchParams({ timeZone, duration: '3min' }));
+    expect(conceptKeys(fragment.todayInput.candidates)).toEqual([]);
+    expect(fragment.todayInput.practice).toEqual({});
+    expect(conceptKeys(fragment.tomorrowInput.candidates ?? [])).toEqual(tomorrowKeys);
+    expect(fragment.tomorrowInput.practice).toEqual(Object.fromEntries(tomorrowKeys.map(id => [id, stats])));
+  } finally {
+    derive.mockRestore();
+    preview.mockRestore();
+  }
 });
 
 studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立计入', async db => {

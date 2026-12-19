@@ -264,6 +264,14 @@ export function openOrganizer(
       day, paused, offline: Boolean(offline), tomorrowTarget,
     }, access.maySend);
     const { rules, completed, lastCompletedByTrack } = planning;
+    // Only concept activities carry independent-answer practice evidence. Scope it to the
+    // candidate list each plan sees so today's filters never erase the tomorrow preview's evidence.
+    const conceptPractice = (list: readonly PlanCandidate[], nowMs: number) =>
+      Object.fromEntries(list.flatMap(({ id, open }) => {
+        if (open?.kind !== 'activity' || id !== `concept:${open.id}@${open.rev}`) return [];
+        const stats = flowSnap.practice?.get(open.id);
+        return stats && stats.lastAtMs <= nowMs ? [[id, stats] as const] : [];
+      }));
 
     async function planInput({ read, snapshotTick }: GatherContext) {
       const current = await readGoal(tx, access, read);
@@ -391,11 +399,7 @@ export function openOrganizer(
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
-        practice: Object.fromEntries(candidates.flatMap(({ id, open }) => {
-          if (open?.kind !== 'activity' || id !== `concept:${open.id}@${open.rev}`) return [];
-          const stats = flowSnap.practice?.get(open.id);
-          return stats && stats.lastAtMs <= Date.parse(restSettings.now) ? [[id, stats] as const] : [];
-        })),
+        practice: conceptPractice(candidates, Date.parse(restSettings.now)),
         ...(examPocketTopics ? { examPocketTopics } : {}),
         ...(rollingLoad ? { rollingLoad } : {}),
         // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.
@@ -412,10 +416,12 @@ export function openOrganizer(
     );
     if (gathered.plan.kind !== 'input') throw new Error('今天的输入未就绪。');
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
+    const planningResults = planning.results();
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
       reviewConcepts, reviewSourceIds,
-      tomorrowTarget, examDates, ...planning.results(),
+      tomorrowTarget, examDates, ...planningResults,
+      tomorrowPractice: conceptPractice(planningResults.tomorrowCandidates, Date.parse(restSettings.now)),
       assembled, recallMeta,
     };
   }
@@ -454,7 +460,7 @@ export function openOrganizer(
         const restSettings = calendar(params);
         const {
           input, stableExamTopics, reviewConcepts, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
-          tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
+          tomorrowTarget, tomorrowCandidates, tomorrowPractice, faultMicrocardDrips,
           previousCompletions, returnReceipts, examLosses, examDates, assembled, recallMeta,
         } = await gatherToday(tx, params, restSettings, check);
         const outcome = await planTodayDeriver.derive(input);
@@ -512,7 +518,7 @@ export function openOrganizer(
           firstLessonReview: paused || taper || today.resting || input.reducedPressure || input.roamMode
             ? null : await readFirstLessonReview(tx, check, day, restSettings.timeZone),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
-            ...input, rollingLoad: null, candidates: tomorrowCandidates,
+            ...input, rollingLoad: null, candidates: tomorrowCandidates, practice: tomorrowPractice,
           }, tomorrowTarget),
           faultMicrocardDrips: taper ? [] : faultMicrocardDrips,
           continuity: buildTodayContinuity(hostView.inactiveDays, previousCompletions, items[0]?.candidate.title),
