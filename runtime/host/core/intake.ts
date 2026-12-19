@@ -525,7 +525,7 @@ export function openIntake(
       const parsed = parseRequest(() => parseBankConfirmRequest(materialId, value), '拍卷题目确认无效。');
       const id = commandId(stableId('intake-question-confirmation', clientRequest(value.requestId)));
       return host.lockedTx(async tx => {
-        const { data, matches: conceptMatches } = await alignIntakeConcepts(tx, parsed);
+        const { data, matches: conceptMatches } = await alignIntakeConcepts(tx, parsed, id);
         const confirm = host.boundHandler(runtime.modules, hooks, tx, {
           ...runtime, bindCommandRead: (_tx, _request, base) => ({ ...base, conceptMatches }),
         });

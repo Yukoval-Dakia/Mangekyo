@@ -14,7 +14,7 @@ export const normalizeKnowledgeName = (name: string) => name.normalize('NFKC').t
 
 // 与持久化名称索引分离，保留算符、小数点和其他可能改变含义的标点。
 export const conceptNameKey = (name: string) =>
-  normalizeKnowledgeName(name).replace(/[\s·•,、:;「」【】]+/gu, '') || normalizeKnowledgeName(name);
+  normalizeKnowledgeName(name).replace(/[\s•,、:;「」【】]+/gu, '') || normalizeKnowledgeName(name);
 
 export function knowledgeName(value: unknown) {
   const name = text(value, '实体名称').trim();
@@ -96,13 +96,9 @@ export async function openKnowledgeEntity(read: AssetReadContext['read'], id: Fa
   }
 }
 
-export type ConceptNameMatches = { readonly conceptMatches?: ReadonlyMap<string, FactId> };
-
 export async function openKnowledgeName(
-  read: AssetReadContext['read'] & ConceptNameMatches, kind: KnowledgeEntityKind, name: string,
+  read: AssetReadContext['read'], kind: KnowledgeEntityKind, name: string,
 ) {
-  const match = kind === 'concept' && read.conceptMatches?.get(conceptNameKey(name));
-  if (match) return openKnowledgeEntity(read, match);
   const fact = await findFact(read, await knowledgeNameId(kind, name));
   if (!fact) return undefined;
   if (fact.type !== knowledgeNameType) throw new Error('规范名称索引类型不符。');

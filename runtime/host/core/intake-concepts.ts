@@ -1,5 +1,6 @@
 import {
-  createAuthorizedFactReader, isFactUnavailable, listLiveFactRows, type FactId, type ReadTransaction,
+  createAuthorizedFactReader, isFactUnavailable, listFactsStatus, listLiveFactRows, listTombstonedIds,
+  type CommandId, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
@@ -7,9 +8,10 @@ import {
   resolveKnowledgeEntity, sameDiscipline, type ResolvableEntityInput,
 } from '@mangekyo/module-content/views/entity-resolver';
 import {
-  assetType, IntakeQuestionConfirmConflict, materialType, resolveIntakeConceptEntity, type ConfirmIntakeQuestionsInput,
+  assetType, IntakeQuestionConfirmConflict, materialType, resolveIntakeConceptEntity,
+  type ConfirmIntakeQuestionsInput, type IntakeConceptMatch,
 } from '@mangekyo/module-content/views/intake-question-bank';
-import { conceptNameKey, openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
+import { conceptNameKey, knowledgeNameId, openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { compact, findFact, isPlainObject } from '@mangekyo/module-content/views/parse';
 import { createExternalSourceReader } from './external-source-host.ts';
@@ -43,9 +45,11 @@ export async function conceptScopes(
   return scopes;
 }
 
-// 与入库共用学习者写锁。只把 ID 交给命令，既不改写历史名称索引，也不信任客户端指定的实体。
-export async function alignIntakeConcepts(tx: ReadTransaction, input: ConfirmIntakeQuestionsInput) {
-  const matches = new Map<string, FactId>();
+// 与入库共用学习者写锁，不接受客户端指定的实体。
+export async function alignIntakeConcepts(
+  tx: ReadTransaction, input: ConfirmIntakeQuestionsInput, confirmationId: CommandId,
+) {
+  const matches = new Map<string, IntakeConceptMatch>();
   if (!input.linkConcepts) return { data: input, matches };
   const names = new Map<string, string>();
   const items = input.items.map(item => {
@@ -90,11 +94,25 @@ export async function alignIntakeConcepts(tx: ReadTransaction, input: ConfirmInt
     }
   }
   const catalog = [...candidates.values()];
+  const claims = new Map<string, FactId>();
   for (const [key, name] of names) {
     const result = resolveKnowledgeEntity({ kind: 'concept', name, ...compact({ discipline }) }, catalog);
     if (result.decision === 'needs_agent_disambiguation') throw conflict();
     if (result.decision === 'exact_link' && result.targetId) matches.set(key, result.targetId);
-    else if ((await resolveIntakeConceptEntity(read, name)).opened) throw conflict();
+    else {
+      try {
+        if ((await resolveIntakeConceptEntity(read, name)).opened) throw conflict();
+      } catch (error) {
+        if (!isFactUnavailable(error) && !(error instanceof AssetBasisError)) throw error;
+      }
+      claims.set(key, await knowledgeNameId('concept', name));
+    }
   }
+  // 新概念统一按本次确认生成。旧键只判断占用，命令和回执不再以存储权限读回隐藏实体。
+  const ids = [...claims.values()];
+  const reserved = new Set([
+    ...(await listFactsStatus(tx, ids)).map(row => row.id), ...await listTombstonedIds(tx, 'fact', ids),
+  ]);
+  for (const [key, id] of claims) matches.set(key, { confirmationId, claimName: !reserved.has(id) });
   return { data: { ...input, items }, matches };
 }

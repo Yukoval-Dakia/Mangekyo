@@ -1,6 +1,7 @@
 import { isRevisionCommand, propose_revision } from '../core/propose-revision.ts';
 import {
-  decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
+  decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS,
+  pendingGardeningProposal, requireMergeConfirmation,
 } from '../core/decisions.ts';
 import {
   derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed, isFactUnavailable,
@@ -22,6 +23,7 @@ import {
   type GardeningDecisionRow, type GardeningGreenRow, type HostContentRow, type HostSourceUse,
 } from '@mangekyo/module-companion/views/kb-gardening-view';
 import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
+import { KnowledgeMergeConflict } from '@mangekyo/module-content/views/graph-evolution';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { arr, rec } from '@mangekyo/module-learner/views/mastery';
@@ -79,6 +81,8 @@ const isOriginalPage = (row: Pick<HostContentRow, 'anyLearnerRev' | 'data'>) =>
   row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
 function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
+  if (error instanceof KnowledgeMergeConflict)
+    return { status: 409, message: error.message, code: 'proposal_conflict' };
   if (isExternalSourceUnconfirmed(error))
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
   if (error instanceof ExternalSourceUncheckedError)
@@ -444,8 +448,7 @@ async function planAcceptCommands(
     assertNotRed(plan, [mergeId as string], proposal.proposalKind);
     const merge = needLive(mergeId, '合并目标已变化，请刷新后重试。');
     const keep = needLive(keepId, '合并目标已变化，请刷新后重试。');
-    if ((merge.anyLearnerRev || keep.anyLearnerRev) && (!request.targetRevisions || !request.targetIds))
-      mismatch('请核对两个原创概念的身份与当前版本后再合并。');
+    requireMergeConfirmation(request, merge, keep);
     guardSticky(merge, '合出侧已设置 sticky 保护，严禁合并。');
     if (typeof merge.data.merged_into === 'string') mismatch('合出侧已是重定向实体。');
     const mergeIn = { action: 'merge', ...revOf(merge), into: keepId, targetRev: keep.rev };

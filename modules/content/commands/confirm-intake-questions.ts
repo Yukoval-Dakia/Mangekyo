@@ -1,15 +1,15 @@
-import { defineCommand, factId, stableId, type FactId, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { defineCommand, type FactId, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../views/asset-contract.ts';
 import materialFact from '../facts/material.ts';
 import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../views/intake-answer-reference.ts';
 import {
   assetType, confirmIntakeQuestionsCommand, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions,
-  intakePartEdgeId, intakeSharedId, resolveIntakeConceptEntity,
+  intakePartEdgeId, intakeSharedId, readIntakeDocument, resolveIntakeConceptEntity,
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import { knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
-import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
+import { compact, findFact, hasPurpose, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
 import { createQuestionWrites, writeQuestion } from './question/writes.ts';
 
@@ -29,10 +29,10 @@ export default defineCommand({
     const basis = [{ id: material.ref.id, rev: material.ref.rev, epoch: material.accessEpoch, type: materialType }];
     const citesMaterial = (question: QuestionAsset) => question.basis?.some(source => source.id === material.ref.id);
     const find = (id: FactId) => findFact(ctx.read, id);
-    const intake = await find(factId(stableId('intake-document', input.materialId)));
+    const { intake, document, discipline } = await readIntakeDocument(ctx.read, input.materialId);
     if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev) throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
-    const diagramPaths = new Map(intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
-      intake.value.materialId === input.materialId ? intakeDiagramAnchors(intake.value).map(({ draftId, path }) => [draftId, path]) : []);
+    const diagramPaths = new Map(document
+      ? intakeDiagramAnchors(document).map(({ draftId, path }) => [draftId, path]) : []);
     const withDiagram = (asset: QuestionAsset, draftId: string): QuestionAsset => {
       const path = diagramPaths.get(draftId);
       if (!intake || !path) return asset;
@@ -48,14 +48,22 @@ export default defineCommand({
       const normalized = normalizeKnowledgeName(name);
       const cached = knownConcepts.get(normalized);
       if (cached) return cached;
-      const { id, opened } = await resolveIntakeConceptEntity(ctx.read, name);
+      const { id, opened, claimName, confirmationId } = await resolveIntakeConceptEntity(ctx.read, name);
       if (opened) {
         if (opened.entity.kind !== 'concept') throw new IntakeQuestionConfirmConflict('概念标识已被其他记录占用。');
         requirePurpose(opened.snapshot.purpose, '已有概念节点');
-      } else writes.push(
-        { kind: 'create', id, factType: assetType, data: parseAsset({ kind: 'concept', title: name, aliases: [], merged_into: null, blocks: [], basis }), purpose },
-        { kind: 'create', id: await knowledgeNameId('concept', name), factType: knowledgeNameType, data: { kind: 'concept', normalized, entityId: id }, purpose },
-      );
+      } else {
+        if (discipline && intake) requirePurpose(intake.purpose, '原件');
+        const data = parseAsset({
+          kind: 'concept', title: name, aliases: [], merged_into: null, blocks: [], basis,
+          ...compact({ discipline, intakeConfirmationId: confirmationId }),
+        });
+        writes.push({ kind: 'create', id, factType: assetType, data, purpose });
+        if (claimName) writes.push({
+          kind: 'create', id: await knowledgeNameId('concept', name), factType: knowledgeNameType,
+          data: { kind: 'concept', normalized, entityId: id }, purpose,
+        });
+      }
       const use = opened ? sourceUseOf(opened.snapshot) : freshUse(id);
       knownConcepts.set(normalized, use);
       return use;

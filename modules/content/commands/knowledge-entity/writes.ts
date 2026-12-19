@@ -3,13 +3,15 @@ import type { parseKnowledgeAliasInput, parseKnowledgeRestoreInput } from './inp
 import { assetType, parseAsset } from '../../views/asset-contract.ts';
 import type { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../../facts/knowledge-entity/proposal.ts';
 import { sameDiscipline } from '../../views/entity-resolver.ts';
+import { materialType, readIntakeDocument } from '../../views/intake-question-bank.ts';
 import { extractDiscipline } from '../../views/knowledge-graph-overview.ts';
 import { readKnowledgeUse } from '../../views/knowledge-edge.ts';
 import {
   conceptNameKey, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
   type KnowledgeEntityKind,
 } from '../../views/knowledge-entity.ts';
-import { hasPurpose, record, text } from '../../views/parse.ts';
+import { checkMergePurposes, KnowledgeMergeConflict } from '../../views/graph-evolution.ts';
+import { record, text } from '../../views/parse.ts';
 import { edgePurposes } from '../knowledge-edge/purposes.ts';
 
 export async function createKnowledgeEntity(
@@ -53,21 +55,35 @@ export async function createKnowledgeEntity(
   return [...(restore && assetExists ? [] : [asset]), ...claims];
 }
 
+// 早期拍卷概念只冻结了材料见证，合并时仍需核对原件的结构化学科。
+async function mergeDiscipline(read: ReadContext, value: unknown) {
+  const direct = extractDiscipline(value);
+  if (direct) return direct;
+  const asset = parseAsset(value);
+  const material = asset.kind === 'concept' && asset.basis?.find(source => source.type === materialType);
+  if (!material) return;
+  const { intake, discipline } = await readIntakeDocument(read, material.id);
+  if (intake && await isFactMemoryHeld(read, intake.ref.id)) throw new KnowledgeMergeConflict('拍卷来源已暂缓。');
+  return discipline;
+}
+
 export async function mergeKnowledgeEntity(
   ctx: CommandContext, { id, expectedRev, into, targetRev }: ReturnType<typeof parseMergeKnowledgeEntity>, kind: 'correct' | 'revise' = 'correct',
 ): Promise<readonly FactWrite[]> {
-  if (await isFactMemoryHeld(ctx.read, id) || await isFactMemoryHeld(ctx.read, into)) throw new Error('暂缓概念不能合并。');
+  if (await isFactMemoryHeld(ctx.read, id) || await isFactMemoryHeld(ctx.read, into))
+    throw new KnowledgeMergeConflict('暂缓概念不能合并。');
   const source = await ctx.read.fact(id, { mode: 'following' });
   const target = await openKnowledgeEntity(ctx.read, into);
   if (source.type !== assetType || source.ref.rev !== expectedRev || target.snapshot.ref.rev !== targetRev || target.redirects.length) {
-    throw new Error('合并需要两个当前的规范实体修订。');
+    throw new KnowledgeMergeConflict('合并需要两个当前的规范实体修订。');
   }
   const { entity } = await openKnowledgeEntity(ctx.read, id, expectedRev);
   if (entity.merged_into !== null || entity.kind !== target.entity.kind) throw new Error('仅能合并尚未重定向且类别相同的实体。');
-  if (!source.purpose.every(p => hasPurpose(target.snapshot.purpose, p)) ||
-      !target.snapshot.purpose.every(p => hasPurpose(source.purpose, p))) throw new Error('请先核对两个概念的允许用途。');
-  if (!sameDiscipline({ discipline: extractDiscipline(source.value) },
-      { discipline: extractDiscipline(target.snapshot.value) })) throw new Error('两个概念的学科不一致。');
+  checkMergePurposes(source.purpose, target.snapshot.purpose);
+  const left = await mergeDiscipline(ctx.read, source.value);
+  const right = await mergeDiscipline(ctx.read, target.snapshot.value);
+  if (!sameDiscipline({ discipline: left }, { discipline: right }))
+    throw new KnowledgeMergeConflict('两个概念的学科不一致。');
   return [{ kind, id, expectedRev, data: { ...parseAsset(source.value), merged_into: into } }];
 }
 

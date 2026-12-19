@@ -117,7 +117,8 @@ export async function readMasterySnapshot(
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check, causes);
   const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
-    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose: use, held },
+    // 保留同题暂缓标记直到 selectAttempts 和 visibleConceptEvidence 完成题位裁剪。
+    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose: use },
   );
   const conceptIds = graph.nodes.map(n => n.id);
   const conceptSet = new Set<string>(conceptIds);

@@ -171,8 +171,8 @@ function normalizedNgramDice(leftNorm: string, rightNorm: string) {
   if (!leftNorm || !rightNorm) return 0;
   if (leftNorm === rightNorm) return 1;
   const [leftChars, rightChars] = [
-    Array.from(leftNorm.replace(/[^\p{L}\p{N}]+/gu, '')),
-    Array.from(rightNorm.replace(/[^\p{L}\p{N}]+/gu, '')),
+    Array.from(leftNorm.replace(/[^\p{L}\p{N}·]+/gu, '')),
+    Array.from(rightNorm.replace(/[^\p{L}\p{N}·]+/gu, '')),
   ];
   if (!leftChars.length || !rightChars.length) return 0;
   const unigramOnly = leftChars.length === 1 || rightChars.length === 1;

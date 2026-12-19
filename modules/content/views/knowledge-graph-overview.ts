@@ -76,6 +76,7 @@ export type EvolutionLink = {
   fact: FactSnapshot; resource: GraphResource; blockId?: string; explains: boolean;
 };
 export type AuthorizedKnowledgeGraph = {
+  readonly redirects: ReadonlyMap<FactId, FactId>;
   readonly visibleEdgeIds: ReadonlySet<FactId>;
   readonly targetEdgeIds: ReadonlySet<FactId>;
   readonly contrastTargets: ReadonlyMap<string, FactId>;
@@ -220,13 +221,15 @@ export async function openPendingGraphProposal(
 export async function readAuthorizedKnowledgeGraph(
   tx: ContentReadScope, scope: KnowledgeGraphOverviewAccess,
 ): Promise<AuthorizedKnowledgeGraph> {
+  const aliasToCanonical = new Map<FactId, FactId>();
   const visibleEdgeIds = new Set<FactId>();
   const targetEdgeIds = new Set<FactId>();
   const contrastTargets = new Map<string, FactId>();
   const contrastFacts = new Map<string, FactSnapshot>();
   if (!scope.purpose.trim() || !scope.recipient.trim()) {
     return {
-      visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [],
+      visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, redirects: aliasToCanonical,
+      nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [],
     };
   }
   const held = await scope.readHolds();
@@ -269,7 +272,6 @@ export async function readAuthorizedKnowledgeGraph(
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const entityBasis = new Map<FactId, readonly AssetBasis[]>();
   const redirectedNames = new Map<FactId, Set<string>>();
-  const aliasToCanonical = new Map<FactId, FactId>();
   const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
     ...node, resources: { questions: new Map(), textbooks: new Map(), notes: new Map(), externalBlocks: new Map() },
   }));
@@ -532,7 +534,7 @@ export async function readAuthorizedKnowledgeGraph(
   const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));
   return {
     visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes, edges, pendingProposals, questionConceptLinks,
-    ...compact({ evolutionLinks }),
+    redirects: aliasToCanonical, ...compact({ evolutionLinks }),
   };
 }
 

@@ -3,10 +3,10 @@ import {
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   activeFactBatches, derivationId, factId, isFactMemoryHeld, listFactIds, listRevisionProvenance, parseManifest,
-  readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
+  revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { AssetBasisError, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
@@ -176,9 +176,33 @@ async function verifiedFormalItems(
   return undefined;
 }
 
-async function authorizeConceptTargets(
+function conceptReader(
   read: ActivityFactReader, held: ReadonlySet<string> | undefined, unavailable: (error: unknown) => boolean,
-  following: (id: string) => Promise<FactSnapshot | undefined>, matched: QuestionConceptLink[], question: WorkbookQuestion,
+) {
+  return memoAsync(async (id: string) => {
+    const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
+    if (!fact || fact.ref.id !== id || held?.has(id)) return;
+    const value = optionalRecord(fact.value);
+    if (fact.type !== 'content.asset' || !(value?.merged_into || value?.mergedInto)) {
+      return { snapshot: fact, redirects: [] };
+    }
+    try {
+      const opened = await openKnowledgeEntity({
+        async fact(target, options) {
+          if (held?.has(target) ?? await isFactMemoryHeld(read, target)) throw new AssetBasisError();
+          return read.fact(target, options);
+        },
+      }, fact.ref.id);
+      if (opened.entity.kind === 'concept') return opened;
+    } catch (error) {
+      if (!(error instanceof AssetBasisError) && !unavailable(error)) throw error;
+    }
+    return undefined;
+  });
+}
+
+async function authorizeConceptTargets(
+  open: ReturnType<typeof conceptReader>, matched: QuestionConceptLink[], question: WorkbookQuestion,
   paper: FactSnapshot['ref'], outcome: ConceptEvidenceRow['outcome'], criteria: ConceptEvidenceRow['criteria'],
 ) {
   const attributed = eventAttributedKcIds({ criteria });
@@ -190,33 +214,17 @@ async function authorizeConceptTargets(
   const ref = question.sourceQuestionRef ?? paper;
   for (const kcId of new Set([...(attributed ?? []), ...(question.conceptIds ?? [])])) {
     if (authorizedKcIds.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
-    const fact = await following(kcId);
-    if (!fact || fact.ref.id !== kcId || held?.has(kcId)) continue;
-    const value = optionalRecord(fact.value);
-    if (fact.type === 'content.asset' && (value?.merged_into || value?.mergedInto)) {
-      try {
-        const opened = await openKnowledgeEntity({
-          async fact(id, options) {
-            if (held?.has(id) ?? await isFactMemoryHeld(read, id)) throw new AssetBasisError();
-            return read.fact(id, options);
-          },
-        }, fact.ref.id);
-        if (opened.entity.kind !== 'concept') continue;
-        const id = opened.snapshot.ref.id;
-        redirects.set(kcId, id);
-        for (const ref of opened.redirects) witnesses.push({ id: ref.id, rev: ref.rev, type: fact.type });
-        if (authorizedKcIds.has(id)) continue;
-        authorizedKcIds.add(id);
-        targets.push({
-          conceptId: id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(opened.snapshot),
-        });
-      } catch (error) {
-        if (!(error instanceof AssetBasisError) && !unavailable(error)) throw error;
-      }
-      continue;
-    }
-    authorizedKcIds.add(fact.ref.id);
-    targets.push({ conceptId: fact.ref.id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(fact) });
+    const opened = await open(kcId);
+    if (!opened) continue;
+    const { snapshot } = opened;
+    const id = snapshot.ref.id;
+    if (id !== kcId) redirects.set(kcId, id);
+    for (const hop of opened.redirects) witnesses.push({ id: hop.id, rev: hop.rev, type: snapshot.type });
+    if (authorizedKcIds.has(id)) continue;
+    authorizedKcIds.add(id);
+    targets.push({
+      conceptId: id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(snapshot),
+    });
   }
   const authorizedCriteria = criteria?.flatMap(c => {
     if (!c.kc_links.length) return [c];
@@ -242,46 +250,6 @@ async function gradedCorrections(ids: readonly FactId[], following: (id: string)
 
 function intakeBasisOf(question: WorkbookQuestion) {
   return question.kind === 'bank' ? undefined : question.intakeBasis;
-}
-
-async function intakeAttribution(
-  read: ActivityFactReader, basis: ReturnType<typeof intakeBasisOf>, held: ReadonlySet<string>,
-) {
-  if (!basis) return true;
-  if (basis.some(ref => held.has(ref.id))) return false;
-  if (await currentIntakeBasis(read, basis)) return true;
-  // 只延续紧邻、同代次且唯一变化为新增合并指针的概念。所有见证仍走原有整组校验。
-  const unavailable = (error: unknown) => error instanceof AssetBasisError || isFactUnavailableOrDenied(error);
-  const updated = [...basis];
-  for (const [i, ref] of basis.entries()) {
-    if (ref.type !== 'content.asset') continue;
-    const current = await openFactOrNull(read, ref.id, { mode: 'following' }, unavailable);
-    if (!current || current.ref.rev !== ref.rev + 1 || current.accessEpoch !== ref.epoch) continue;
-    const asset = tryOr(() => parseAsset(current.value));
-    if (asset?.kind !== 'concept' || !asset.merged_into) continue;
-    const prev = await openFactOrNull(read, ref.id, { mode: 'pinned', rev: ref.rev }, unavailable);
-    if (!prev || !sameWorkbookJson(tryOr(() => parseAsset(prev.value)), { ...asset, merged_into: null })) return false;
-    updated[i] = { ...ref, rev: current.ref.rev };
-  }
-  return updated.some((ref, i) => ref !== basis[i]) && currentIntakeBasis(read, updated);
-}
-
-function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<string>) {
-  const checked = new Set<FactId>();
-  const blocked = new Set<FactId>();
-  return async (questions: readonly WorkbookQuestion[]) => {
-    if (held) return held;
-    const missing = new Map<FactId, FactId>();
-    for (const { id } of questions.flatMap(q => intakeBasisOf(q) ?? [])) {
-      if (checked.has(id)) continue;
-      checked.add(id);
-      missing.set(factId(stableId('memory-hold', id)), id);
-    }
-    for (const row of await readCurrentFactValues(asReadTx(tx), [...missing.keys()])) {
-      if (optionalRecord(row.value)?.held) blocked.add(missing.get(row.id)!);
-    }
-    return blocked;
-  };
 }
 
 export async function readConceptAttemptEvidence(
@@ -318,26 +286,34 @@ export async function readConceptAttemptEvidence(
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
   const unassistedRetries = new Set<string>();
-  const intakeHolds = attemptIntakeHolds(tx, window?.held);
+  const openConcept = conceptReader(read, window?.held, unavailable);
+  const matchesTopic = async (ids: readonly FactId[], topics: ReadonlySet<FactId>) => {
+    for (const id of ids) {
+      const target = await openConcept(id);
+      if (target && topics.has(target.snapshot.ref.id)) return true;
+    }
+    return false;
+  };
   const openAttempt = async (id: FactId) => {
     const submission = await following(id);
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) return;
     const attempt = tryOr(() => workbookAttempt(submission.value));
     if (!attempt) return;
     const { paper } = attempt;
-    const held = await intakeHolds(paper.questions);
     const releases = Map.groupBy(paper.assessmentRelease?.items ?? [], item => item.itemId);
     const questions = [];
     for (const question of paper.questions) {
       const basis = intakeBasisOf(question);
-      if (basis && (!question.conceptIds?.length || !await intakeAttribution(read, basis, held))) continue;
+      if (basis && (!question.conceptIds?.length || !await currentIntakeBasis(read, basis, window?.held))) continue;
       const matched = basis ? [] : await match(question.sourceQuestionRef);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
       const topics = window?.concepts;
-      if (topics && !matched.some(c => topics.has(c.conceptId)) && !question.conceptIds?.some(id => topics.has(id)) &&
-          !masteryCriteria?.some(c => c.kcLinks?.some(link => topics.has(link.kcId)))) continue;
+      if (topics && !matched.some(link => topics.has(link.conceptId)) && !await matchesTopic([
+        ...(question.conceptIds ?? []),
+        ...(masteryCriteria?.flatMap(c => c.kcLinks?.map(link => link.kcId) ?? []) ?? []),
+      ], topics)) continue;
       if (matched.length || question.conceptIds?.length || masteryCriteria?.some(c => c.kcLinks?.length)) {
         const excluded = releaseCriteria?.length !== masteryCriteria?.length;
         questions.push({ question, matched, releaseCriteria: masteryCriteria, excluded });
@@ -440,7 +416,7 @@ export async function readConceptAttemptEvidence(
       if (process.exposure.kind === 'unknown') continue;
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
       const authorized = await authorizeConceptTargets(
-        read, window?.held, unavailable, following, matched, question, paperFact.ref, outcome, projected?.criteria,
+        openConcept, matched, question, paperFact.ref, outcome, projected?.criteria,
       );
       if (!authorized) continue;
       const { targets, authorizedCriteria } = authorized;
@@ -493,10 +469,12 @@ function* factIdBatches(ids: readonly FactId[]) {
 
 export async function readPaperConceptQuestions(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
-  purpose: string, graph: Pick<AuthorizedKnowledgeGraph, 'nodes' | 'questionConceptLinks'>, held: ReadonlySet<string>,
+  purpose: string, graph: Pick<AuthorizedKnowledgeGraph, 'nodes' | 'questionConceptLinks' | 'redirects'>,
+  held: ReadonlySet<string>,
   candidates?: PaperCandidates,
 ) {
   const concepts = new Set(graph.nodes.map(node => node.id));
+  const canonicalId = (id: FactId) => graph.redirects.get(id) ?? id;
   const links = graph.questionConceptLinks;
   const match = matchConceptLinks(read, links, unavailable, purpose === 'storage' ? tx : undefined);
   const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
@@ -521,9 +499,11 @@ export async function readPaperConceptQuestions(
         ? [{ index, id: q.id, conceptIds: q.conceptIds, source: q.sourceQuestionRef, basis: intakeBasisOf(q) }] : []);
       const slots: PaperSlot[] = [];
       for (const item of items) {
-        if (!item.conceptIds.some(cid => concepts.has(cid))) continue;
+        const visible = item.conceptIds.filter(id => !held.has(id) && concepts.has(canonicalId(id)));
+        if (!visible.length) continue;
         const authorized = item.source && new Set((await match(item.source)).map(link => link.conceptId));
-        const conceptIds = item.conceptIds.filter(cid => concepts.has(cid) && (!authorized || authorized.has(cid)));
+        // 缓存原始 ID，切换用途后必须经新图谱重新授权。
+        const conceptIds = visible.filter(id => !authorized || authorized.has(canonicalId(id)));
         if (!conceptIds.length || item.basis?.some(ref => held.has(ref.id))) continue;
         for (const ref of item.basis ?? []) sources.add(ref.id);
         slots.push({ ...item, conceptIds });
@@ -537,11 +517,12 @@ export async function readPaperConceptQuestions(
       if (!await paperMaterialReadable(read, held, paper.materialId, unavailable)) continue;
       const accepted: PaperSlot[] = [];
       for (const slot of paper.slots) {
-        if (!await intakeAttribution(read, slot.basis, held)) continue;
+        if (slot.basis && !await currentIntakeBasis(read, slot.basis, held)) continue;
         const item = {
           id: slot.source?.id ?? `${id}#${slot.id}`, paperId: id, title: `${paper.title} · 第 ${slot.index + 1} 题`,
         };
-        for (const cid of slot.conceptIds) pushToMap(byConcept, cid, item);
+        const canonical = new Set(slot.conceptIds.map(canonicalId));
+        for (const cid of canonical) pushToMap(byConcept, cid, item);
         if (!candidates) accepted.push(slot);
       }
       if (accepted.length) selected.set(id, { ...paper, slots: accepted });
