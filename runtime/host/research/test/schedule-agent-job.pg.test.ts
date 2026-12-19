@@ -14,6 +14,7 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
 import { acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook } from '../event-hooks.ts';
+import { FACULTY_CRUISE_EFFECT_LABEL, openFacultyOrchestrator } from '../faculty-orchestrator.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL, openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
 import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
@@ -315,6 +316,12 @@ studioPgTest('MAN-300 再解读共用提议命令，重放保留原提议且不�
   expect(attempt).toMatchObject({ ref: { rev: 1 }, value: { answers: { q: '3' } } });
 });
 
+function gardenQuestion(title: string) {
+  const asset = simpleQuestionAsset(title, '1+1');
+  asset.blocks.push({ id: 'answer', parentId: null, body: { kind: 'text', text: '2' } });
+  return asset;
+}
+
 studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨报', async db => {
   const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
   const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort();
@@ -324,9 +331,10 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, c, 'content.asset',
       { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, q1, 'content.asset', simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, q2, 'content.asset', simpleQuestionAsset('题二', '2+2'), ['storage', 'teaching']);
-    for (const q of [q1, q2]) {
+    const draft = factId(stableId('man675-draft'));
+    for (const q of [q1, q2, draft]) {
+      const asset = q === draft ? simpleQuestionAsset('待完善') : gardenQuestion(q === q1 ? '题一' : '题二');
+      await seedStudioFact(tx, tick, q, 'content.asset', asset, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
         { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }),
@@ -353,7 +361,61 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   expect(effects).toMatchObject([{ result: { inputTokens: 30, outputTokens: 15, zeroOutputStreak: 0 } }]);
   expect(JSON.stringify([pending.rows, effects])).not.toContain(badId);
   const metaRows = await host.snapshot(tx => tx.query("SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
-  expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([2, false]);
+  expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([3, false]);
+});
+
+studioPgTest('MAN-675 无待办跳过巡航，不发请求也不创建模型效果', async db => {
+  const loadProvider = vi.fn(async () => mockProviderSettings());
+  const faculty = openFacultyOrchestrator({
+    db, modules: [], cruiseBudgetUsd: 1, loadProvider, isResearchEnabled: async () => true,
+  });
+  const result = await faculty.advance({ orchestratorRef: stableId('man675') }, step.signal);
+  expect(result).toMatchObject({ status: 'skipped', recheckAtMs: expect.any(Number) });
+  expect(loadProvider).not.toHaveBeenCalled();
+  const effects = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: FACULTY_CRUISE_EFFECT_LABEL }));
+  expect(effects).toEqual([]);
+});
+
+studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调用前熔断', async db => {
+  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+  const host = studioHost(db);
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    for (const title of ['单位', '量纲']) {
+      const id = factId(stableId('man675', title));
+      await seedStudioFact(tx, tick, id, 'content.asset', { kind: 'concept', title, blocks: [] });
+    }
+  }));
+  const empty = { shouldAct: false, rationale: '', suggestedEdges: [], suggestedSummaryUpdates: [] };
+  const usage = { model: 'fixture-model', durationMs: 1 };
+  const agent = vi.fn(async () => ({ proposal: empty, usage }));
+  const { run } = openKnowledgeMaintenance(db, {
+    activity, content, agent, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
+  });
+  const start = Date.now();
+  const cruise = (i: number) => run({ now: () => new Date(start + i * 7_200_000) });
+  for (const i of [1, 2, 3]) {
+    expect(await cruise(i)).toMatchObject({ ran: true, zeroOutputStreak: i, failureCodes: [] });
+  }
+  expect(await cruise(4)).toMatchObject({ ran: false, reason: 'circuit_breaker_open' });
+  expect(agent).toHaveBeenCalledTimes(3);
+
+  const conceptId = factId(stableId('man675-new'));
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, conceptId,
+    'content.asset', { kind: 'concept', title: '速度', blocks: [] }, ['storage', 'teaching'])));
+  const question = { conceptId, prompt: '2+2 等于多少？', answer: '4', explanation: '相加', rationale: '检查' };
+  const verifyQuestion = vi.fn(async () => ({
+    status: 'verified' as const, method: 'dual_solve' as const, solverAnswers: ['4', '4'], pythonChecked: false,
+  }));
+  const next = openKnowledgeMaintenance(db, {
+    activity, content, verifyQuestion, carePause: openCarePause(db, companion),
+    loadProvider: async () => mockProviderSettings(),
+    agent: async () => ({ proposal: { ...empty, shouldAct: true, suggestedQuestions: [question] }, usage }),
+  });
+  const retry = (days: number) => next.run({ now: () => new Date(start + days * 86_400_000) });
+  expect(await retry(1)).toMatchObject({ authoredQuestions: 1, zeroOutputStreak: 0 });
+  expect(await retry(5)).toMatchObject({ ran: true, authoredQuestions: 0 });
+  expect(verifyQuestion).toHaveBeenCalledTimes(1);
+  expect((await host.snapshot(tx => listPendingProposals(tx))).rows).toEqual([]);
 });
 
 
@@ -386,7 +448,7 @@ for (const mode of ['ocr', 'retract', 'hold', 'erase'] as const) {
       await seedStudioFact(tx, tick, c, 'content.asset',
         { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, q, 'content.asset',
-        simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
+        gardenQuestion('题一'), ['storage', 'teaching']);
       await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
         { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, metaId, 'content.questionMetaDraft',
@@ -502,7 +564,7 @@ for (const mode of ['hold', 'epoch'] as const) {
       await seedStudioFact(tx, tick, m, 'content.asset',
         { kind: 'concept', title: '上游材料', blocks: [] }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, q, 'content.asset', {
-        ...simpleQuestionAsset('依赖上游的题目', '1+1'),
+        ...gardenQuestion('依赖上游的题目'),
         basis: [{ id: m, rev: 1, epoch: '0', type: 'content.asset' }],
       }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
@@ -569,7 +631,7 @@ studioPgTest('MAN-662 多题园艺撞 basis_stale 后立即早退，不再调用
       { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
     for (const q of [first, second]) {
       await seedStudioFact(tx, tick, q, 'content.asset',
-        simpleQuestionAsset('题-' + q.slice(-4), '1+1'), ['storage', 'teaching']);
+        gardenQuestion('题-' + q.slice(-4)), ['storage', 'teaching']);
       await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
         { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }),

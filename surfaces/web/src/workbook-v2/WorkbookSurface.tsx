@@ -28,9 +28,10 @@ import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
 import { ReadingWorkspace, readingGroupOf, type MaterialFocus } from './ReadingWorkspace.tsx';
 import {
   dispatchFrozenAttempt, draftRaw, draftStorageKey, emptyItem, findIncompleteNumericIndex,
-  priorScratch, readDraft, recoverPaperDraft, retireDraft, sameGeneration, writeDraft,
-  type ItemState, type ItemTiming, type SittingDraft,
+  priorScratch, readDraft, recoverPaperDraft, resolveTimingDraftUpdate, retireDraft, sameGeneration, writeDraft,
+  type ItemState, type SittingDraft,
 } from './sitting-draft.ts';
+import { useSittingTiming } from './sitting-timing.ts';
 import type {
   CompanionCitation, L0Source, OpenedHintState, PreSubmitPitfall, SavedTakeawayState,
   WorkbookMaterialAnchor, WorkbookReviewActions, WorkbookV2Assessment, WorkbookV2Attempt, WorkbookV2Detail,
@@ -131,8 +132,7 @@ function WorkbookSession({
   const justSubmitted = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const refreshAbortRef = useRef<AbortController | null>(null);
-  const timingRef = useRef<Record<string, ItemTiming>>({});
-  const activeTimerRef = useRef<{ itemId: string; startedAt: number } | null>(null);
+  const sittingRef = useRef<SittingDraft | null>(null);
 
   const watermark = useDraftWatermark();
   const deletionGeneration = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
@@ -157,7 +157,6 @@ function WorkbookSession({
   const items = sitting?.items ?? {};
   const { busy, error, queued: queuedOffline } = submitState;
   const setSubmitError = (msg: string) => setSubmitState(s => ({ ...s, error: msg }));
-  const resetTiming = () => { timingRef.current = {}; activeTimerRef.current = null; };
 
   const reviewKey = `${paperId}:${submittedAttempt?.id ?? ''}:${submittedAttempt?.rev ?? ''}`;
   useEffect(() => (
@@ -234,22 +233,41 @@ function WorkbookSession({
       return false;
     }
   }, [paperId]);
-  const flushDraft = useCallback(() => {
-    const pending = pendingDraftRef.current;
+  const timingPaused = checkingDraft || Boolean(submittedAttempt) || Boolean(sitting?.frozen) || preSubmit.open;
+  const timer = useSittingTiming(current?.id, timingPaused, () => persistTiming());
+  const persistTiming = useCallback(() => {
+    const plan = resolveTimingDraftUpdate(
+      paperId, pendingDraftRef.current, sittingRef.current, savedRaw.current,
+      timer.timingRef.current, submitLock.current,
+    );
+    if (plan.action === 'noop') { if (pendingDraftRef.current) clearPendingDraft(); return true; }
+    if (plan.action === 'conflict') {
+      clearPendingDraft();
+      setDraftError('另一窗口已更新草稿。请重新打开试卷继续。');
+      return false;
+    }
     clearPendingDraft();
-    return pending ? commitDraft(pending) : true;
-  }, [clearPendingDraft, commitDraft]);
+    if (!commitDraft(plan.next)) {
+      if (draftRaw(paperId) === savedRaw.current) pendingDraftRef.current = plan.next;
+      return false;
+    }
+    sittingRef.current = plan.next;
+    setSitting(plan.next);
+    return true;
+  }, [paperId, clearPendingDraft, commitDraft, timer.timingRef]);
+  const flushDraft = useCallback(() => { timer.flush(true); return persistTiming(); }, [timer.flush, persistTiming]);
   const resetLocalSitting = useCallback((retireRaw: string | null, knownRequestId?: string) => {
     clearPendingDraft();
     if (retireRaw) retireDraft(paperId, retireRaw, knownRequestId);
     savedRaw.current = draftRaw(paperId);
-    resetTiming();
+    timer.reset();
+    sittingRef.current = null;
     setSitting(null);
     setAttachmentWarning(false);
     setConfirmingDiscard(false);
     setPreSubmit(CLOSED_PRESUBMIT);
     attachments.resetAll();
-  }, [paperId, clearPendingDraft, attachments.resetAll]);
+  }, [paperId, clearPendingDraft, timer.reset, attachments.resetAll]);
 
   useEffect(() => {
     if (initialPaper?.id === paperId) { setPaper(initialPaper); return; }
@@ -284,7 +302,8 @@ function WorkbookSession({
       }
       if (recovered.recoverable) {
         const rec = recovered.recoverable;
-        timingRef.current = { ...(rec.timing ?? {}) };
+        timer.seed(rec.timing);
+        sittingRef.current = rec;
         setSitting(rec);
         setAttachmentWarning(rec.hadAttachments === true && !rec.frozen);
         setIndex(Math.max(0, filterFocused(paper.questions, rec.focusIds).findIndex(q => q.id === rec.currentId)));
@@ -300,9 +319,9 @@ function WorkbookSession({
   }, [paper, paperId, checkingDraft, watermark.ready, deletionGeneration]);
 
   useEffect(() => {
-    const off = listen(window, 'pagehide', () => { flushDraft(); });
-    return () => { off(); flushDraft(); };
-  }, [flushDraft]);
+    const off = listen(window, 'pagehide', () => { timer.pause(); });
+    return () => { off(); timer.pause(); };
+  }, [timer.pause]);
   useEffect(() => {
     if (!sitting || sameGeneration(sitting.requestId)) return;
     resetLocalSitting(savedRaw.current, sitting.requestId);
@@ -321,9 +340,11 @@ function WorkbookSession({
     if (immediate) {
       clearPendingDraft();
       if (!commitDraft(next)) return false;
+      sittingRef.current = next;
       setSitting(next);
       return true;
     }
+    sittingRef.current = next;
     setSitting(next);
     pendingDraftRef.current = next;
     if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
@@ -340,10 +361,10 @@ function WorkbookSession({
     } catch { setDraftError('暂时无法在此浏览器建立新草稿。'); return null; }
   }, [paper, watermark.ready]);
   const mutateSitting = useCallback((transform: (draft: SittingDraft) => SittingDraft) => {
-    const currentSitting = sitting ?? newSitting();
+    const currentSitting = pendingDraftRef.current ?? sittingRef.current ?? newSitting();
     if (!currentSitting || currentSitting.frozen || submitLock.current) return;
     saveSitting(transform(currentSitting));
-  }, [sitting, newSitting, saveSitting]);
+  }, [newSitting, saveSitting]);
 
   const hasAttachments = Object.values(attachments.itemsByQuestion).some(entries => entries.length > 0);
   useEffect(() => {
@@ -384,31 +405,6 @@ function WorkbookSession({
     return { ...draft, assessmentExcludedIds: [...ids] };
   });
 
-  const flushActiveTiming = useCallback((restart = false) => {
-    const running = activeTimerRef.current;
-    if (!running) return;
-    const now = Date.now();
-    const prev = timingRef.current[running.itemId] ?? { ms: 0 };
-    timingRef.current[running.itemId] = { ...prev, ms: prev.ms + Math.max(0, now - running.startedAt) };
-    activeTimerRef.current = restart ? { itemId: running.itemId, startedAt: now } : null;
-  }, []);
-  useEffect(() => {
-    if (checkingDraft || submittedAttempt || sitting?.frozen || !current) { flushActiveTiming(false); return; }
-    const itemId = current.id;
-    const start = () => {
-      if (document.visibilityState === 'visible' && !activeTimerRef.current) {
-        activeTimerRef.current = { itemId, startedAt: Date.now() };
-      }
-    };
-    const pause = () => { flushActiveTiming(false); };
-    const onVisibility = () => (document.visibilityState === 'visible' ? start() : pause());
-    start();
-    const offs = [
-      listen(document, 'visibilitychange', onVisibility), listen(window, 'blur', pause),
-      listen(window, 'focus', start), listen(window, 'pagehide', pause),
-    ];
-    return () => { flushActiveTiming(false); offs.forEach(off => off()); };
-  }, [checkingDraft, submittedAttempt, sitting?.frozen, current?.id, flushActiveTiming]);
   useEffect(() => {
     if (!paper || silent || submittedAttempt || checkingDraft) {
       setCachedPitfalls(null);
@@ -418,6 +414,7 @@ function WorkbookSession({
     const refresh = () => {
       cancel();
       pendingCheck.current?.abort();
+      timer.releaseSubmitHold();
       setPreSubmit(CLOSED_PRESUBMIT);
       setCachedPitfalls(null);
       cancel = runAbortable(s => loadPreSubmitPitfalls(paperId, s), setCachedPitfalls);
@@ -427,24 +424,21 @@ function WorkbookSession({
       cancel();
       unsubscribe();
     };
-  }, [paperId, paper?.id, paper?.revision, silent, submittedAttempt, checkingDraft]);
+  }, [paperId, paper?.id, paper?.revision, silent, submittedAttempt, checkingDraft, timer.releaseSubmitHold]);
 
   const go = useCallback((next: number, focus = false) => {
     const target = questions[next];
     if (!target) return;
-    if (!submittedAttempt && current && current.id !== target.id && !sitting?.frozen) {
-      flushActiveTiming(false);
-      const prevEntry = timingRef.current[current.id] ?? { ms: 0 };
-      if (!answered.has(current.id)) timingRef.current[current.id] = { ...prevEntry, skipped: true };
-      const targetEntry = timingRef.current[target.id] ?? { ms: 0 };
-      if (targetEntry.skipped) timingRef.current[target.id] = { ...targetEntry, returned: true };
-    }
+    const latest = pendingDraftRef.current ?? sittingRef.current;
+    const nextTiming = !submittedAttempt && current && current.id !== target.id && !latest?.frozen
+      ? timer.switchItem(current.id, target.id, answered.has(current.id))
+      : undefined;
     setIndex(next);
     setFocusItemId(focus ? target.id : null);
-    if (!submittedAttempt && sitting && !sitting.frozen && !submitLock.current) {
-      saveSitting({ ...sitting, currentId: target.id, timing: { ...timingRef.current } });
+    if (!submittedAttempt && latest && !latest.frozen && !submitLock.current && sameGeneration(latest.requestId)) {
+      saveSitting({ ...latest, currentId: target.id, timing: nextTiming ?? timer.snapshot() }, true);
     }
-  }, [questions, current, answered, submittedAttempt, sitting, saveSitting, flushActiveTiming]);
+  }, [questions, current, answered, submittedAttempt, saveSitting, timer.switchItem, timer.snapshot]);
   useEffect(() => total <= 1 ? undefined : listen(window, 'keydown', ev => {
     const event = ev as KeyboardEvent;
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented || isImeComposing(event)) return;
@@ -469,8 +463,8 @@ function WorkbookSession({
         return;
       }
     }
-    flushActiveTiming(false);
-    const timingSnapshot = { ...timingRef.current };
+    timer.flush(false);
+    const timingSnapshot = timer.snapshot();
     const consentedIds = gradeWithModel ? modelGradingIds : [];
     const assessmentDestination = gradeWithModel && !automaticGrading && assessmentSettings?.accountRevision
       ? {
@@ -529,10 +523,11 @@ function WorkbookSession({
   }
 
   useEffect(() => {
+    timer.releaseSubmitHold();
     setPreSubmit(CLOSED_PRESUBMIT);
     checkSnapshot.current = null;
     return () => { pendingCheck.current?.abort(); };
-  }, [paperId, sitting?.requestId, submittedAttempt?.id]);
+  }, [paperId, sitting?.requestId, submittedAttempt?.id, timer.releaseSubmitHold]);
 
   useEffect(() => {
     if (!submitState.queued || !sitting) return;
@@ -555,6 +550,7 @@ function WorkbookSession({
   }, [submitState.queued, sitting, paperId]);
   const snapshotAnswers = () => new Map(questions.map(q => [q.id, items[q.id]?.answer ?? '']));
   const closeSubmitCard = () => {
+    timer.releaseSubmitHold();
     pendingCheck.current?.abort();
     pendingCheck.current = null;
     setPreSubmit(prev => ({ ...prev, open: false, loading: false }));
@@ -562,7 +558,7 @@ function WorkbookSession({
   function beginSubmit() {
     if (sitting?.frozen) { void submit(); return; }
     if (!sitting || !answered.size || busy || preSubmit.open) return;
-    flushActiveTiming(true);
+    timer.holdForSubmit();
     const initialAnswers = snapshotAnswers();
     const openWith = (pitfalls: readonly PreSubmitPitfall[], unavailable = false) => {
       if (pitfalls.length) checkSnapshot.current ??= initialAnswers;
@@ -595,7 +591,7 @@ function WorkbookSession({
     setGraduation(undefined);
     const next = newSitting(focusIds);
     if (!next || !saveSitting(next, true)) return;
-    resetTiming();
+    timer.reset();
     setIndex(0);
     setSubmitState(IDLE_SUBMIT);
     setActionError('');

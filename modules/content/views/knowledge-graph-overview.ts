@@ -218,6 +218,27 @@ export async function openPendingGraphProposal(
   }
 }
 
+export async function knowledgeGraphReader(
+  scope: KnowledgeGraphOverviewAccess,
+): Promise<KnowledgeGraphOverviewAccess['read']> {
+  const held = await scope.readHolds();
+  return {
+    ...scope.read,
+    async fact(id, options) {
+      if (held.has(id)) throw new AssetBasisError('来源已暂缓。');
+      const fact = await scope.read.fact(id, options);
+      // 节点、边及其嵌套依据都经过同一个材料门禁。
+      if (fact.type === 'activity.intakeDocument' || fact.type === 'activity.workbookPaper') {
+        if (!isPlainObject(fact.value) ||
+          !await paperMaterialReadable(scope.read, held, fact.value.materialId, scope.isUnavailable)) {
+          throw new AssetBasisError('原卷材料不可用。');
+        }
+      }
+      return fact;
+    },
+  };
+}
+
 export async function readAuthorizedKnowledgeGraph(
   tx: ContentReadScope, scope: KnowledgeGraphOverviewAccess,
 ): Promise<AuthorizedKnowledgeGraph> {
@@ -230,24 +251,7 @@ export async function readAuthorizedKnowledgeGraph(
       visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [],
     };
   }
-  const held = await scope.readHolds();
-  const access: KnowledgeGraphOverviewAccess = {
-    ...scope,
-    read: {
-      ...scope.read,
-      async fact(id, options) {
-        if (held.has(id)) throw new AssetBasisError('来源已暂缓。');
-        const fact = await scope.read.fact(id, options);
-        // 边依据、题目嵌套依据和对照标题都经过同一个材料门禁。
-        if (fact.type === 'activity.intakeDocument' || fact.type === 'activity.workbookPaper') {
-          if (!isPlainObject(fact.value) || !await paperMaterialReadable(scope.read, held, fact.value.materialId, scope.isUnavailable)) {
-            throw new AssetBasisError('原卷材料不可用。');
-          }
-        }
-        return fact;
-      },
-    },
-  };
+  const access: KnowledgeGraphOverviewAccess = { ...scope, read: await knowledgeGraphReader(scope) };
   const openEach = async <T>(
     rows: Iterable<T> | AsyncIterable<T>, open: (row: T) => Promise<void>, ignore?: (error: unknown) => boolean,
   ) => {

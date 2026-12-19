@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { estimateTokenCount } from '@mangekyo/contracts';
 import {
   RECALL_CONTRACT_VERSION, parseRecallRequest,
   type RecallCandidate, type RecallCandidatePoint, type RecallChannel, type RecallDegradation, type RecallEmbeddingTrace,
@@ -79,7 +80,7 @@ async function recallLanes(tx: RetrievalTransaction, input: RecallRequest, ports
     const bytes = Buffer.byteLength(rendered);
     const hardBytes = keypoints.filter(item => item.lane === 'hard').reduce((sum, item) => sum + Buffer.byteLength(item.text), 0);
     if (counts[point.lane] >= (hardLane ? 4 : 6) || (!hardLane && buckets[bucket] >= 2) ||
-        bytes > budget.bytes || estimatedTokens(rendered) > budget.tokens || (hardLane && hardBytes > budget.bytes * 0.3)) {
+        bytes > budget.bytes || estimateTokenCount(rendered) > budget.tokens || (hardLane && hardBytes > budget.bytes * 0.3)) {
       omit('budget');
       continue;
     }
@@ -123,12 +124,6 @@ function collapseCrystals(items: readonly Entry[], omit: () => void): Entry[] {
     const witnesses = [...item.witnesses, ...assertions.flatMap(assertion => assertion.witnesses)];
     return { ...item, witnesses: [...new Map(witnesses.map(w => [witnessKey(w), w])).values()] };
   });
-}
-
-function estimatedTokens(text: string): number {
-  let tenths = 0;
-  for (const char of text) tenths += char.codePointAt(0)! > 127 ? 15 : 4;
-  return Math.ceil(tenths / 10);
 }
 
 function studyPoint({ point: { priority: _priority, ...point }, channels }: Entry) {

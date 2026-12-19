@@ -134,6 +134,36 @@ export function findIncompleteNumericIndex(questions: readonly FocusedQuestion[]
       /(?:[eE]|\^)\s*\{?\s*[+\-−]?\s*$/.test(value.value.normalize('NFKC'))));
 }
 
+export function cloneTiming(timing: Readonly<Record<string, ItemTiming>>): Record<string, ItemTiming> {
+  return Object.fromEntries(Object.entries(timing).map(([id, entry]) => [id, { ...entry }]));
+}
+
+export function sameTiming(
+  a: Readonly<Record<string, ItemTiming>> | undefined, b: Readonly<Record<string, ItemTiming>>,
+): boolean {
+  const bKeys = Object.keys(b);
+  if ((a ? Object.keys(a).length : 0) !== bKeys.length) return false;
+  return bKeys.every(id => {
+    const left = a?.[id];
+    const right = b[id];
+    return Boolean(left && right && left.ms === right.ms &&
+      Boolean(left.skipped) === Boolean(right.skipped) && Boolean(left.returned) === Boolean(right.returned));
+  });
+}
+
+export function resolveTimingDraftUpdate(
+  paperId: string, pending: SittingDraft | null, current: SittingDraft | null, expectedRaw: string | null,
+  timing: Readonly<Record<string, ItemTiming>>, locked: boolean,
+): { action: 'noop' } | { action: 'conflict' } | { action: 'write'; next: SittingDraft } {
+  const base = pending ?? current;
+  if (!base || base.frozen || locked || !sameGeneration(base.requestId)) return { action: 'noop' };
+  const snapshot = cloneTiming(timing);
+  const hasTiming = Object.keys(snapshot).length > 0;
+  if (!pending && !(hasTiming && !sameTiming(base.timing, snapshot))) return { action: 'noop' };
+  if (draftRaw(paperId) !== expectedRaw) return { action: 'conflict' };
+  return { action: 'write', next: hasTiming ? { ...base, timing: snapshot } : base };
+}
+
 export function buildAttemptTiming(
   paper: WorkbookV2Detail, active: SittingDraft, liveTiming?: Readonly<Record<string, ItemTiming>>,
 ): { effectiveDurationMs?: number; pacing?: ItemPacing } {
@@ -147,18 +177,10 @@ export function buildAttemptTiming(
       effectiveDurationMs: Math.min(MAX_DURATION_MS, Math.max(0, Math.round(entry?.ms ?? 0))),
     };
   });
-  let total = items.reduce((sum, item) => sum + item.effectiveDurationMs, 0);
-  if (canPace && total === 0) {
-    const anchor = items.find(i => i.questionId === active.currentId)
-      ?? items.find(i => (active.items[i.questionId]?.answer ?? '').trim() !== '')
-      ?? items[0];
-    if (anchor) {
-      anchor.effectiveDurationMs = 1;
-      total = 1;
-    }
-  }
+  const total = items.reduce((sum, item) => sum + item.effectiveDurationMs, 0);
+  const hasSkipped = items.some(item => item.skipped);
   const cappedTotal = Math.min(MAX_DURATION_MS, total);
-  if (canPace && cappedTotal > 0) {
+  if (canPace && (cappedTotal > 0 || hasSkipped)) {
     if (total > MAX_DURATION_MS) {
       const scale = MAX_DURATION_MS / total;
       for (const item of items) item.effectiveDurationMs = Math.floor(item.effectiveDurationMs * scale);

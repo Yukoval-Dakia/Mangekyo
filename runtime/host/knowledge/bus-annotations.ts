@@ -74,7 +74,7 @@ async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
     const prior = await lookup(legacy.annotationId);
     const record = tryOr(() => annotationFact.schema.parse({
       ...legacy, sourceId, rev: payload.rev,
-      anchor: anchorFromPayload(payload, anchor.projection),
+      anchor: { ...anchorFromPayload(payload, anchor.projection), quote: anchor.projection.quote },
       basis: basisFor(anchor.sources),
     }));
     if (!record) continue;
@@ -142,7 +142,7 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
       {
         annotationId: (annotationId ?? stableId('bus-annotation', sourceId, ref, requestId)) as FactId,
         requestId, sourceId: payload.id, ref, rev: payload.rev,
-        anchor: citationInputObject({ ...anchorFromPayload(payload, anchor.projection) }),
+        anchor: citationInputObject({ ...anchorFromPayload(payload, anchor.projection), quote: anchor.projection.quote }),
         kind, ...(note ? { note } : {}), ...(deleted ? { deleted: true } : {}),
         createdAt: prior ? prior.data.createdAt : now, updatedAt: now, basis: ann.basisFor(anchor.sources),
       },

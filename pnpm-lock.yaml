@@ -104,6 +104,9 @@ importers:
 
   executors/llm-transport:
     dependencies:
+      '@mangekyo/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@mangekyo/executor-connectors':
         specifier: workspace:*
         version: link:../connectors
@@ -218,6 +221,9 @@ importers:
 
   modules/companion:
     dependencies:
+      '@mangekyo/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel

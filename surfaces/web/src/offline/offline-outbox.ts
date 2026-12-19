@@ -18,7 +18,8 @@ export const FAILED_OUTBOX_KEY = 'outbox-failed-v1';
 const MAX_FAILED_OUTBOX_ITEMS = 50;
 
 export type VocabEncounterPayload = {
-  readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string; readonly day: string;
+  readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string; readonly opportunity?: string;
+  readonly day: string;
   readonly signal: {
     readonly outcome: 'correct' | 'incorrect' | 'revealed'; readonly hintUsed: boolean; readonly latencyMs: number;
     readonly taskMode: 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall'; readonly sourceOrigin: 'personal' | 'imported';

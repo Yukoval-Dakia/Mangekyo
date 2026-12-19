@@ -12,7 +12,9 @@ import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
 import { forecastType } from '@mangekyo/module-learner/views/retention';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioBatch, seedStudioFact, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
 import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
@@ -1183,12 +1185,13 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
   const conceptIds = Array.from({ length: total }, (_, i) => factId(stableId('man666-concept', String(i))));
   const learned = conceptIds.slice(0, 269);
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    for (const [i, cid] of conceptIds.entries()) {
+    const concepts = conceptIds.map((cid, i) => {
       const title = i === 0 ? '机密概念标题' : `概念 ${i}`;
-      await seedStudioFact(tx, tick, cid, 'content.asset', {
+      return { id: cid, data: {
         kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }],
-      }, ['storage', 'teaching']);
-    }
+      } };
+    });
+    await seedStudioBatch(tx, tick, 'content.asset', concepts, ['storage', 'teaching']);
   }));
   const groups = [learned.slice(0, 90), learned.slice(90, 180), learned.slice(180)];
   for (const [index, group] of groups.entries()) {
