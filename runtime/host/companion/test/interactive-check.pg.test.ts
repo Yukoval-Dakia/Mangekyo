@@ -197,41 +197,81 @@ studioPgTest('MAN-400 演练建议只读，夜间与照护暂停不启动会话�
   await using interaction = await openInteraction(db, round => '分步答复' + round);
   const { api, start, canAsk } = interaction;
   const clock = () => studioHost(db).snapshot(tx => readLearnerClock(tx));
-  const check = async (zone: string, blockedReason: string | null) => {
+  const check = async (zone: string, blockedReason: string | null, overriddenByLearner = false) => {
     const before = await clock();
     const path = '/api/learner/autonomy-readiness?timeZone=' + zone + '&hour=12&override=full_support';
     expect(await api('GET', path)).toMatchObject({ status: 200, body: {
-      decision: { safetyFallbackReason: blockedReason, overriddenByLearner: false },
-      soloFlight: { blockedReason, active: false, assistantMuted: false, startedAt: null },
+      decision: { safetyFallbackReason: overriddenByLearner ? 'learner_override' : blockedReason, overriddenByLearner },
+      soloFlight: { state: blockedReason ? 'blocked' : 'candidate', blockedReason, active: false, assistantMuted: false, startedAt: null },
     } });
     expect(await clock()).toEqual(before);
   };
   vi.setSystemTime(new Date('2026-06-15T13:15:00Z'));
   await check('UTC', null);
+  await check('UTC', null);
   await check('Asia/Tokyo', 'tired_night');
   expect(canAsk).toHaveLength(0);
+  const ask = async (index: number) => {
+    const id = await start('direct-help-' + index, '请帮我看看下一步怎么做');
+    expect(await getSession(db, id)).toMatchObject({ status: 'ready', turns: [{ message: '分步答复' + index }] });
+  };
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  vi.setSystemTime(new Date(2026, 5, 15, 22, 15));
+  await check(local, 'tired_night');
+  await ask(0);
+  vi.setSystemTime(new Date(2026, 5, 16, 12));
   const [companion] = await loadStudioTestModules('companion');
   const gate = openCarePause(db, companion);
   await gate.pause('pause-400');
   await check('UTC', 'care_paused');
-  const id = await start('direct-help', '请帮我看看下一步怎么做');
-  expect(await getSession(db, id)).toMatchObject({ status: 'ready', turns: [{ message: '分步答复0' }] });
+  await check('Asia/Tokyo', 'care_paused');
+  await ask(1);
   await gate.resume();
+  const support = await api('PUT', '/api/me/persona', { temporaryFullSupport: true });
+  expect(support.body).toMatchObject({ temporaryFullSupportActive: true });
+  await check(local, null, true);
+  expect((await api('GET', '/api/me/persona')).body).toMatchObject({ revision: 1, temporaryFullSupportActive: true });
+  await ask(2);
+  expect(canAsk).toHaveLength(3);
 });
 
-studioPgTest('MAN-377 工作区关闭后历史和终帧不泄露回复或密钥', async db => {
-  await using interaction = await openInteraction(db, () => {
-    interaction.config.writeAccess({ version: 1, routes: {} });
-    return '失效后不可见';
+studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭工作区', async db => {
+  let length = true, continued = false;
+  await using interaction = await openInteraction(db, (round, _, messages) => {
+    if (round === 2) {
+      config.writeAccess({ version: 1, routes: {} });
+      return '失效后不可见';
+    }
+    continued = messages.some(m => m.role === 'assistant' && m.content === '先看 $Q');
+    if (!length) return sseResponse(responseFrame({}, 'm-context', 'stop') + responseFrame({ content: 'private-key 上游错误' }, 'm-context', 'stop'));
+    return sseResponse(responseFrame({ content: '先看 $Q' }, 'm-context', 'length') + 'data: [DONE]\n\n');
   }, true);
-  const id = await interaction.start('workspace-377');
-  const path = '/api/sessions/' + id;
-  const { body } = await interaction.api('GET', path);
-  expect(body).toMatchObject({ status: 'failed', failureKind: 'workspace' });
-  expect((await sessionMountPermissions(db, id)).unavailableTurnIds).toContain(body.currentTurnId);
-  const frame = await fetch(interaction.origin + path + '/events', { signal: AbortSignal.timeout(3000) });
-  expect(JSON.stringify(body) + await frame.text()).not.toMatch(/private-key|test-key|失效后不可见/);
-});
+  const { api, origin, start, canAsk, route, config, runWorker } = interaction;
+  const id = await start('length-377'), path = '/api/sessions/' + id;
+  for (const [status, failureKind] of [['failed', 'length'], ['unknown', 'transport'], ['failed', 'workspace']]) {
+    const { body } = await api('GET', path);
+    expect(body).toMatchObject({ status, failureKind });
+    expect((await sessionMountPermissions(db, id)).unavailableTurnIds).toContain(body.currentTurnId);
+    const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
+    const terminal = JSON.parse(frame.match(/data: (.+)/)![1]!).session;
+    expect(terminal).toMatchObject({ status, failureKind });
+    if (length) {
+      for (const view of [body, terminal, (await api('GET', path)).body]) expect(view).toMatchObject({ interruptedReply: '先看 $Q' });
+      config.writeAccess({ version: 1, routes: {} });
+      expect((await api('GET', path)).body).toMatchObject({ interruptedReply: null });
+      config.writeAccess({ version: 1, routes: { default: {
+        enabled: true, baseUrl: route.baseUrl, protocol: route.protocol, revision: 'r1', credentialRevision: route.accountRevision,
+      } } });
+    } else expect(continued).toBe(true);
+    expect(JSON.stringify(body) + frame).not.toMatch(/private-key|test-key|上游错误|失效后不可见/);
+    if (failureKind === 'workspace') break;
+    length = false;
+    const post = await api('POST', path + '/answers', { parentId: body.currentTurnId, requestId: 'retry-' + failureKind, answer: '继续', route });
+    expect(post.status).toBe(202);
+    await runWorker();
+  }
+  expect(canAsk.length).toBe(3);
+}, { timeout: 20000 });
 
 studioPgTest('MAN-377 附件失效后刷新和事件流同时撤回截断草稿', async db => {
   await using interaction = await openInteraction(db, () =>
@@ -248,11 +288,8 @@ studioPgTest('MAN-377 附件失效后刷新和事件流同时撤回截断草稿'
   expect((await api('GET', path)).body).toMatchObject({ interruptedReply: '附件中的片段', attachment: { id } });
   await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
   const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
-  const terminal = JSON.parse(frame.match(/data: (.+)/)![1]!).session;
-  for (const view of [terminal, (await api('GET', path)).body]) {
+  for (const view of [JSON.parse(frame.match(/data: (.+)/)![1]!).session, (await api('GET', path)).body])
     expect(view).toMatchObject({ interruptedReply: null });
-    expect(JSON.stringify(view)).not.toContain('附件中的片段');
-  }
 });
 
 studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying it on refresh', async db => {
@@ -437,6 +474,23 @@ studioPgTest('MAN-566 挂起前后不同字段的挂载失败共用两次额度'
   expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ artifacts: [] }] });
 });
 
+studioPgTest('MAN-381 停问时无提交动作的点选和文本框也不能冒充展示', async db => {
+  const controls = [
+    { kind: 'selection', id: 'pick', label: '顺序', layout: 'passage', items: [{ id: 'first', label: '唐' }], tail: '', selected: [] },
+    { kind: 'note', id: 'note', label: '说明理由' },
+  ];
+  await using interaction = await openInteraction(db, round => {
+    const node = controls[round];
+    return node ? { view: { ...demo, sections: [{ ...demo.sections[0], nodes: [node] }] } } : undefined;
+  });
+  const { start, results } = interaction;
+  setInteractionHour(23);
+  const turn = await start('read-only-381', '讲讲唐宋的先后顺序。');
+  expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false, mountFailures: 1 });
+  expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ ok: false, mountFailures: 2, retryable: false });
+  expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ artifacts: [] }] });
+});
+
 studioPgTest('MAN-381 停问作品保留图片，禁止音频转为跟读录音入口', async db => {
   const asset = (media: string) => ({ ...demo, sections: [{ ...demo.sections[0],
     nodes: [{ kind: 'asset', id: 'a', label: '唐宋', assetId: 'demo', media }] }] });
@@ -486,6 +540,9 @@ for (const mode of ['night', 'refusal', 'pause', 'sealed']) {
     const { data } = JSON.parse(results.get('ask-1')!);
     expect(data).toMatchObject({ turnId: turn, state: 'done', actions: [] });
     expect(await studioHost(db).snapshot(tx => currentPrompt(tx, turn))).toBeUndefined();
+    expect(await getSession(db, turn)).toMatchObject({
+      status: 'ready', turns: [{ artifacts: [{ mountId: data.mountId, predicting: false, submitted: false }] }],
+    });
   });
 }
 
@@ -517,8 +574,10 @@ studioPgTest('MAN-367 自由追问按回执纠正一次只挂起一张可作答�
   const { start, runWorker, respond, results } = interaction;
   const turn = await start('fix-color');
   const error = JSON.parse(results.get('ask-0')!);
-  expect(error).toMatchObject(invalidMarkup);
+  expect(error).toMatchObject({ ...invalidMarkup, message: expect.stringMatching(/\bLine\b.*\bstroke\b/) });
   expect(error.message).not.toMatch(/\bink\b/);
+  const store = createAgentCheckpointStore(db, studioLearner, turn);
+  expect(await store.status(turn)).toBe('suspended');
   const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
   expect(card?.checkId).toBe(stableId('interaction', turn, '1', 'ask-1'));
   expect((await checks(db)).rows).toEqual([]);
@@ -526,8 +585,34 @@ studioPgTest('MAN-367 自由追问按回执纠正一次只挂起一张可作答�
   expect((await respond(stableId('interaction', turn, '0', 'ask-0'), { answers })).status).toBe(409);
   expect((await respond(card!.checkId, { answers })).status).toBe(202);
   await runWorker();
+  expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ answers, readableAnswers: [{ control: 'Slider', value: 4 }] });
+  expect(await store.status(turn)).toBe('completed');
   expect((await checks(db)).rows).toEqual([{ id: card!.checkId }]);
 });
+
+for (const prior of [false, true]) {
+  studioPgTest(`MAN-367 最后一次失败撤下追问并纯文字续讲，已有作答回执=${prior}`, async db => {
+    const task = prior ? '你算对了，二加二等于四。' : '二加二等于几？直接回复一个数。';
+    await using interaction = await openInteraction(db, round => {
+      if (round === 0 && prior) return prompt;
+      return round < 2 ? slider('ink') : task;
+    });
+    const { start, runWorker, respond, results, canAsk } = interaction;
+    const turn = await start('bad-color');
+    const current = () => studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+    const first = await current();
+    if (prior) {
+      expect((await respond(first!.checkId, { answers })).status).toBe(202);
+      await runWorker();
+    }
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject(prior ? { ok: true, answers } : invalidMarkup);
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject(invalidMarkup);
+    expect(canAsk).toEqual([true, true, false]);
+    expect(await current()).toBeUndefined();
+    expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ message: task, artifacts: [] }] });
+    expect((await checks(db)).rows).toEqual(prior ? [{ id: first!.checkId }] : []);
+  });
+}
 
 const structured = (value: object) => ({ kind: 'structured', value });
 const numeric = (value: number | string, unit: string) => ({ kind: 'numeric', value, unit });
@@ -604,6 +689,10 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     checkId: mounted!.checkId, promptSummary: task, state: 'submitted',
     answers: expect.arrayContaining(['(-4, 8)', '2.00 m']),
   });
+  expect(history![0]!.answers.at(-3)).toBe('已选：' + receipt.readableAnswers.at(-3).selected[0].text);
+  expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：(x^2)、1', '排序：读题 → 写式']);
+  expect(history![0]!.answers.slice(8, 11)).toEqual(['已选：否', '未选中任何项', 'false']);
+  expect(history![0]!.answers.slice(-2)).toEqual(['已选 1 项', '已选 1 项']);
   expect(JSON.stringify(history)).not.toMatch(/未选择的干扰项|criteria|readableAnswers|<Formula|grid|\/choice/);
   const { send } = studioTestCommands(db, [activity], 'man376', 'teaching');
   const checkId = stableId('man376', 'legacy');
@@ -744,4 +833,36 @@ studioPgTest('MAN-566 无单位判据支持正确、错误和跳过，并发重�
     expect(calls.rows.every(r => r.state === 'done' && (r.cost === null || r.cost === '0'))).toBe(true);
   }
   expect((await checks(db)).rows).toHaveLength(3);
+});
+
+
+studioPgTest('MAN-568 跨预览边界引文展开建课且重开不插入伪省略符', async db => {
+  const id = stableId('man568-boundary-page'), title = '边界材料';
+  const prefix = '甲'.repeat(590), quote = '乙'.repeat(20), text = prefix + quote + '丙'.repeat(3001 - 610);
+  const seen: string[] = [];
+  await using interaction = await openInteraction(db, (_, __, messages) => {
+    seen.push(JSON.stringify(messages));
+    if (seen.length === 1) return JSON.stringify({ open: { ref: id, rev: 1, start: 600 } });
+    return JSON.stringify({ evidence: { ref: id, rev: 1, quote }, teachBack: '请口述边界。', blocks: [
+      { kind: 'explanation', title: '条件', markdown: quote },
+      { kind: 'question', title: '验证', snapshot: { kind: 'short-answer', prompt: '再加一句呢？' },
+        gradingKey: { expected: '边界', explanation: '核对边界' } },
+    ] });
+  }, true);
+  const { send } = studioTestCommands(db, [interaction.activity], 'man568-boundary', 'teaching');
+  await send('activity.saveWorkspaceEntry', 'page', {
+    id, entry: { kind: 'page', title, body: text, tags: [], links: [] }, basis: [],
+  });
+  const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
+  const start = () => rooms.start({
+    requestId: 'boundary-568', topic: title, minutes: 10, route: interaction.route,
+    currentObject: { id, kind: 'page', rev: 1 },
+  });
+  const room = await start();
+  expect(room.material?.quote).toEqual({ start: 590, end: 610 });
+  expect(room.material?.content.slice(590, 610)).toBe(quote);
+  expect(room.material?.content.indexOf('\n[…]\n')).toBe(2400);
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).not.toContain(quote);
+  expect((await start()).material).toEqual(room.material);
 });

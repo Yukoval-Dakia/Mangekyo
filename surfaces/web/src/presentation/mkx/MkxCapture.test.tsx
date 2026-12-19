@@ -47,6 +47,19 @@ it('isolates presentation, invalid pointers, undeclared fields, wrong kinds and 
   expect(report).not.toHaveBeenCalled();
 });
 
+it.each(['assessment', 'prompt'] as const)('MAN-323 hides single-letter bindings in %s mode', async mode => {
+  await show('<State name="r" initial={1}/><Slider bind="r" bindSlot="s"/>' +
+    '<Toggle bind="r" bindSlot="t"/>' + stage('<Drag axis="x" bind="r" bindSlot="s"/>'), {
+    mode, declaredSlots: [
+      { slotId: 's', fields: [{ kind: 'numeric', path: '' }] },
+      { slotId: 't', fields: [{ kind: 'text', path: '' }] },
+    ],
+  });
+  expect(find('.mkx-Slider label > span').textContent).toBe('数值调节');
+  expect(find('.mkx-Toggle label').textContent).toBe('开关选项');
+  expect(find('.mkx-Drag').getAttribute('aria-label')).toBe('拖动调节');
+});
+
 it('uses controlled radio navigation in prompt mode and locks the recorded selection', async () => {
   await show(choice, { mode: 'prompt' });
   await pressKey(button('甲'), 'ArrowRight');
@@ -66,6 +79,20 @@ it('enforces min and max selection without blocking keyboard navigation', async 
   expect(last().value.ids).toEqual(['a', 'b']);
   await clickElement(button('甲'));
   expect(last().value.ids).toEqual(['b']);
+});
+
+it('allows editing an exact-count multi-select ChoiceGroup instead of deadlocking', async () => {
+  await show(choice.replace('maxSelect="1"', 'minSelect="2" maxSelect="2"')
+    .replace('</ChoiceGroup>', '<Choice value="c">丙</Choice></ChoiceGroup>'));
+  await clickElement(button('甲'));
+  await clickElement(button('乙'));
+  expect(last().value.ids).toEqual(['a', 'b']);
+  await clickElement(button('甲'));
+  expect(last().value.ids).toEqual(['b']);
+  await clickElement(button('丙'));
+  expect(last().value.ids).toEqual(['b', 'c']);
+  await clickElement(button('甲'));
+  expect(last().value.ids).toEqual(['c', 'a']);
 });
 
 it('previews expressions through MathText and keeps code, numeric units and escaped paths distinct', async () => {
@@ -139,20 +166,39 @@ it('binds numeric, text, selection, point and angular controls, including handle
 it('MAN-333 点击和方向键切换作图层后，两个图层各自保留坐标', async () => {
   await show(stage('<DrawLayer bindSlot="a" tools="point" label="起点"/><DrawLayer bindSlot="b" tools="point" label="终点"/>'));
   const tabs = find('[role="tablist"][aria-label="作图层"]').querySelectorAll('button[role="tab"]');
+  expect(tabs).toHaveLength(2);
   const first = tabs[0]!;
   const second = tabs[1]!;
+  expect(first.getAttribute('aria-selected')).toBe('true');
   await input('[aria-label="x 坐标"]', '12');
   await clickElement(button('添加点'));
   await clickElement(second);
+  expect(second.getAttribute('aria-selected')).toBe('true');
+  expect(first.getAttribute('aria-selected')).toBe('false');
   expect(find('svg circle')).toBeNull();
   await input('[aria-label="x 坐标"]', '37');
   await clickElement(button('添加点'));
   await pressKey(second, 'ArrowLeft');
   expect(document.activeElement).toBe(first);
+  expect(first.getAttribute('aria-selected')).toBe('true');
   expect(find('svg circle').getAttribute('cx')).toBe('12');
   await pressKey(first, 'ArrowRight');
   expect(find('svg circle').getAttribute('cx')).toBe('37');
   expect(report).toHaveBeenCalledTimes(2);
+});
+
+it('MAN-333 切层保留未闭合的多边形，只有当前图层绘制画布', async () => {
+  await show(stage('<DrawLayer bindSlot="a" tools="point|polygon"/><DrawLayer bindSlot="b" tools="point"/>'));
+  await clickElement(button('多边形'));
+  await clickElement(button('添加顶点'));
+  const tab = () => find('[role="tab"][aria-selected="true"]');
+  await pressKey(tab(), 'ArrowRight');
+  expect(find('svg circle')).toBeNull();
+  await pressKey(tab(), 'ArrowLeft');
+  expect(mounted.container.querySelectorAll('svg.mkx-Stage')).toHaveLength(1);
+  expect(find('svg circle')).not.toBeNull();
+  expect(button('多边形').getAttribute('aria-pressed')).toBe('true');
+  expect(report).not.toHaveBeenCalled();
 });
 
 it('supports stylus coordinates, snapping, limits, undo, clear and keyboard polygon closure', async () => {
@@ -272,6 +318,27 @@ it('treats root slot maps as controlled and never edits a locked list or pair', 
   expect(report).not.toHaveBeenCalled();
 });
 
+it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple modes', async () => {
+  const source = '<ChoiceGroup bindSlot="s" maxSelect="1"><Choice value="a">$CO_3^{2-}$</Choice></ChoiceGroup>' +
+    '<OrderList bindSlot="o"><OrderItem value="b" label="$\\text{m}$"/></OrderList>' +
+    '<MatchBoard mode="pair" bindSlot="p"><MatchItem id="c" side="left">$q$</MatchItem>' +
+    '<MatchItem id="d" side="right">$BL_1I$</MatchItem></MatchBoard>';
+  await show(source);
+  expect(mounted.container.querySelectorAll('button .katex')).toHaveLength(4);
+  expect(find('[aria-label="上移 m"]')).toBeTruthy();
+  await clickElement(find('[aria-label="配对"] button'));
+  await clickElement(find('[aria-label="配对"] .mkx-choices:nth-of-type(2) button'));
+  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 q');
+  expect(find('button p')).toBeNull();
+  await clickElement(find('[role="radio"] .katex'));
+  expect(last().value).toEqual({ kind: 'selection', ids: ['a'] });
+  for (const props of [{ textOnly: true }, { visualMode: 'simple' as const }]) {
+    await mounted.rerender(<Controlled source={source} {...props} />);
+    expect(find('.katex')).toBeNull();
+    expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
+  }
+});
+
 function question(promptMkx: string, kind: 'text' | 'numeric' | 'structured' = 'structured') {
   return {
     checkId: 'probe', promptMkx, fallback: '试试看', skippable: true,
@@ -346,6 +413,14 @@ it('MAN-363 未选足或清空画布后禁止提交，已交的图解和选择�
   expect(find('button, .mkx')).toBeNull();
 });
 
+it.each(['auto', 'simple'] as const)('MAN-368 %s 朗读与精简题干保留数学表达式', async visualMode => {
+  const task = '求满足 $x<5$ 的整数，再计算下式。';
+  const fallback = task + ' $2^{3}$';
+  const source = `<Stack><Card>${task}</Card><Formula expr="2^{3}"/><InputSlot bindSlot="s" inputKind="text"/></Stack>`;
+  await show(source, { mode: 'prompt', visualMode, fallback });
+  expect(find('article > p').textContent).toBe(fallback);
+});
+
 it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照独立输入矢量', async visualMode => {
   const fallback = '从 O (30, 50) 出发，按所选方向画一支箭头。';
   const source = '<Stack><Card>' + fallback + '</Card>' + stage('<Point x={30} y={50}/><Point visible={0} x={11} y={22}/>' +
@@ -355,7 +430,10 @@ it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照�
     '<DrawLayer bindSlot="s" tools="vector"/>') + '</Stack>';
   const prompt = { ...question(source), fallback, ...(visualMode === 'simple' && { visualMode }) };
   mounted = await mountComponent(<Interaction prompt={prompt} onDone={report} />);
+  expect(find('article > p').textContent).toBe(fallback);
   expect(Boolean(find('svg'))).toBe(visualMode === 'auto');
+  const guide = find('fieldset').textContent;
+  expect(guide).toContain('(0, 0)');
   for (const point of ['(75, 65)', '(15, 26)', '(11, 22)', '(12, 23)', '(13, 24)']) {
     expect(mounted.container.textContent).not.toContain(point);
   }
@@ -364,5 +442,6 @@ it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照�
   await clickElement(button('添加起点'));
   await input('input[aria-label="x 坐标"]', '90');
   await clickElement(button('添加终点'));
+  expect(find('details').textContent).toContain('30,50 → 90,50');
   expect(button('提交回答').disabled).toBe(false);
 });

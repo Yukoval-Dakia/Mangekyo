@@ -6,6 +6,8 @@
 
 ## 单独跑这条线
 
+统一计算与存储平台定名为 [Kagami（镜心）](adr/0051-unified-compute-storage-platform.md)。以下验收以当前已接通的读写与授权协议为准。
+
 在仓库根目录执行。数据库测试需要 `MANGEKYO_TEST_DATABASE_URL` 指向可丢弃的 PostgreSQL 18 测试库，设置方法沿用仓库数据库测试。缺失时 `test:agent:pg` 会直接失败。
 
 ```sh
@@ -229,7 +231,7 @@ pnpm eval:agent:audit --before="$BEFORE" --after="$AFTER" --out=.eval-reports/pa
 | 换话题、拒绝发送概念、变更作答授权版本、缩小预算 | 相关教法和学情不能借其他路径重新进入本轮。过期分页失效 | 同上 |
 | 工具第二次请求才读到一个概念，模型重复引用 | 首次发送无该概念，第二次有，利用记录只有一次 | [请求与回执](../runtime/host/companion/test/assembled-witnesses.pg.test.ts) |
 | 同样的文字，不标引用；把工具结果裁剪或替换 | 文字重合不能确认使用。截断结果不能记作完整投递 | [投递窗口](../executors/teaching/turn-witness.test.ts) |
-| 同名来源、同一标识的多个版本、未引用条目 | 不猜引用对象。预览统计与当次可见内容一致 | [引用](../surfaces/web/src/shell/half-step-chip.test.tsx) |
+| 同名来源、同一标识的多个版本、未引用条目 | 不猜引用对象。预览统计与当次可见内容一致 | [引用](../surfaces/web/src/shell/half-step-chip.test.tsx) · [预览](../surfaces/web/src/memory-overview/interference.test.tsx) |
 | 同一句自由提问分别从普通入口和好奇心入口发出 | 探索意图由本轮显式传递，仍遵守停止条件和仅此一轮边界 | [私密回合](../runtime/host/companion/test/turn-only.pg.test.ts) |
 
 ## 追查一个异常回答

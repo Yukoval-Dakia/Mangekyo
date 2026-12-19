@@ -1,15 +1,24 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, setInputValue, scoped } from './__tests__/dom-harness.ts';
-import { notifyAccessChange } from './deletion-watermark';
+import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
+import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
 import { ClassroomPrint } from './classroom-print';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
+import { Organizer } from './organizer';
+import { useClassroomPreparations } from './classroom-preparations';
+import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
+import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
-import { CompanionCorePane } from './shell/DeskLens.tsx';
+import { CompanionCorePane, CompanionLensSlot } from './shell/DeskLens.tsx';
+import { useCuriosityHandoff } from './shell/curiosity-handoff';
+import { exploreCuriosity, SaveCuriosity } from './CuriosityEcho';
+import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
+
+const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
 const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
 const json = (body: unknown, status = 200, headers: Record<string, string> = { 'Content-Type': 'application/json' }) =>
@@ -39,32 +48,37 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-it.each(['active', 'archived'])('MAN-479 %s 撤权后迟到的读取和 PDF 均失效', async status => {
+it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读取和 PDF 均失效', async status => {
   const session = { id: 's', turns: [] };
-  const classroom = {
-    id: MATERIAL, topic: 'private479', status, sessionId: session.id,
-    steps: [{ id: 'a', status: 'presented', title: 'alpha' }],
-  };
+  const classroom = { id: MATERIAL, topic: 'private479', status, sessionId: session.id, steps: [{ id: 'a', status: 'presented', title: 'alpha' }] };
   const pdf = Promise.withResolvers<Response>();
   const late = Promise.withResolvers<Response>();
   const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   const ok = () => json({ classroom, session });
   reply = url => url.endsWith('/export-pdf') ? pdf.promise : ok();
-  await using view = scoped(await mountComponent(<ClassroomPrint id={MATERIAL} />));
-  expect(view.container.textContent).toContain(classroom.topic);
-  await clickElement(view.container.querySelector('.classroom-print-actions button:not(:disabled)')!);
-  reply = () => late.promise;
-  await act(() => { window.dispatchEvent(new Event('focus')); });
-  expect(view.container.querySelector('.print-paper')).toBeNull();
-  reply = () => json({}, 403);
-  await act(notifyAccessChange);
-  await act(async () => {
-    late.resolve(ok());
-    pdf.resolve(new Response('pdf'));
-  });
-  expect(download).not.toHaveBeenCalled();
-  expect(view.container.textContent).not.toContain(classroom.topic);
-  expect(view.container.querySelector('.classroom-print-actions button:not(:disabled)')).toBeNull();
+  const view = await mountComponent(<ClassroomPrint id={MATERIAL} />);
+  const paper = () => view.container.querySelector('.print-paper');
+  const actions = () => view.container.querySelectorAll('.classroom-print-actions button:not(:disabled)');
+  try {
+    expect(paper()?.textContent).toContain(classroom.topic);
+    await clickElement(actions()[0]!);
+    reply = () => late.promise;
+    await act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(paper()).toBeNull();
+    expect(actions()).toHaveLength(0);
+    for (const code of [404, 403, 503]) {
+      reply = () => json({}, code);
+      await act(notifyAccessChange);
+      expect(view.container.textContent).not.toContain(classroom.topic);
+      expect(actions()).toHaveLength(0);
+    }
+    await act(async () => { late.resolve(ok()); pdf.resolve(new Response('pdf')); });
+    expect(download).not.toHaveBeenCalled();
+    expect(paper()).toBeNull();
+    reply = ok;
+    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+    expect(actions()).toHaveLength(2);
+  } finally { await view.unmount(); }
 });
 
 it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不复用旧结果', async () => {
@@ -84,7 +98,12 @@ it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不�
   await using view = scoped(await mountComponent(pane(MATERIAL)));
   const card = () => view.container.querySelector('.classroom-block-anchor');
   expect(card()).toBeNull();
+  expect(fetchLog.some(call => call.url.includes('/fault-patterns'))).toBe(false);
   await view.rerender(pane(MATERIAL, MATERIAL));
+  expect(fetchLog.some(call => call.url.endsWith(`/fault-patterns?conceptId=${MATERIAL}`))).toBe(true);
+  expect(card()?.querySelector('.wbv2-inhibition-text')?.textContent).toBe(hit.anchor.formatted);
+  patterns.reverse();
+  await act(notifyAccessChange);
   expect(card()?.textContent).toContain(hit.anchor.formatted);
   const late = Promise.withResolvers<Response>();
   reply = () => late.promise;
@@ -97,15 +116,126 @@ it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不�
   expect(card()).toBeNull();
 });
 
+function Route({ rev }: { rev: number }) {
+  const preparations = useClassroomPreparations();
+  const submission = useState<ClassroomSubmission>();
+  const search = rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '';
+  return rev < 0 ? null : <ClassroomStart preparations={preparations} settings={settings} search={search} submission={submission} />;
+}
+const start = (rev = 0) => <Route rev={rev} />;
+const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
+const click = (selector: string) => clickElement(document.querySelector(selector)!);
+
+it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完成只更新所属课堂', async () => {
+  const events = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+  const rooms = [MATERIAL, MATERIAL.slice(0, -1) + 'X'].map((id, i) => ({
+    id, topic: 'alpha', minutes: i ? 35 : 20, handoutReady: !!i, handoutDegraded: !i,
+  }));
+  const active: typeof rooms = [];
+  const jobs: { id: string; requestId: string; input: unknown; kind: string; status: string }[] = [];
+  reply = (url, init) => {
+    if (url.endsWith('/classrooms/prep')) {
+      const input = JSON.parse(String(init?.body));
+      jobs.push({ input, requestId: input.requestId, kind: 'classroom_prep', id: 'job_' + crypto.randomUUID(), status: 'running' });
+      return jobs.length === 1 ? events[0]!.promise.then(() => json({}, 503)) : json({ mode: 'queued', job: jobs[1] }, 202);
+    }
+    if (url.endsWith('/classrooms/prep/' + jobs[0]?.requestId)) return json({ jobId: jobs[0]?.id });
+    if (url.includes('/events?')) return events[jobs.findIndex(job => url.includes(job.id))]!.promise;
+    if (url.endsWith('/jobs/' + jobs[0]?.id)) return json({ job: active.length === 2 ? { status: 'done', result: rooms[0] } : jobs[0] });
+    if (url.endsWith('/classrooms?status=active')) return json({ items: active });
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
+  };
+  await using view = scoped(await mountComponent(start(1)));
+  const prepare = () => click('.classroom-modal-foot button[type=button]');
+  const link = () => document.querySelector('.classroom-modal-form .classroom-prep-receipt a')?.getAttribute('href');
+  await setInputValue(input(), 'alpha');
+  await prepare();
+  expect(document.querySelector('.classroom-prep-receipt button:not(:disabled)')).not.toBeNull();
+  await click('.classroom-prep-receipt button');
+  await click('.classroom-modal-presets [role=radiogroup]:last-child button:last-child');
+  expect(document.querySelector('.classroom-modal-form .classroom-prep-receipt')).toBeNull();
+  await prepare();
+  active.push(rooms[1]!);
+  await act(async () => events[1]!.resolve(new Response('event: done\ndata: ' + JSON.stringify(rooms[1]) + '\n\n')));
+  expect(link()).toBe('/classroom/' + rooms[1]!.id);
+  expect(fetchLog.filter(r => r.url.endsWith('/classrooms?status=active'))).toHaveLength(2);
+  await view.rerender(<></>);
+  await view.rerender(start());
+  await click('.classroom-prep-receipt button:not(:disabled)');
+  await view.rerender(start(1));
+  expect(document.querySelector('.classroom-modal-foot button:not(:disabled)')).toBeNull();
+  await view.rerender(start(2));
+  expect(link()).toBeUndefined();
+  active.push(rooms[0]!);
+  await act(async () => events[0]!.resolve(json({}, 503)));
+  expect(view.container.querySelectorAll('.classroom-ready-card')).toHaveLength(2);
+  expect(link()).toBeUndefined();
+  await view.rerender(start(1));
+  expect(link()).toBe('/classroom/' + MATERIAL);
+  expect(fetchLog.filter(r => r.url.includes('/events?after='))).toHaveLength(2);
+  expect(jobs).toHaveLength(2);
+  expect(jobs[0]?.input).toMatchObject({
+    currentObject: { kind: 'page', id: MATERIAL, rev: 1 }, route: { accountRevision: settings.accountRevision },
+    studyMethodTemplateId: 'predict_counterexample_check', studyMethodTemplateVersion: 2,
+  });
+});
+
+it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
+  const writes: Record<string, unknown>[] = [];
+  const late = Promise.withResolvers<Response>();
+  reply = (url, init) => {
+    if (url.endsWith('/api/classrooms') && init?.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)));
+      return writes.length === 5 ? late.promise : json({}, writes.length === 4 ? 503 : 404);
+    }
+    if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
+  };
+  await using view = scoped(await mountComponent(start(1)));
+  const submit = () => act(async () => { input().form!.requestSubmit(); });
+  await setInputValue(input(), 'alpha');
+  await submit();
+  expect(writes[0]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 1 });
+  await setInputValue(input(), 'beta');
+  await view.rerender(start(2));
+  await submit();
+  expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
+  await view.rerender(start());
+  await submit();
+  expect(writes[2]?.topic).toBe('beta');
+  expect(writes[2]).not.toHaveProperty('currentObject');
+  expect(writes[2]?.requestId).not.toBe(writes[1]?.requestId);
+  await click('.sop-trigger');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  await click('.sop-row');
+  await click('.sop-footer-actions button:last-child');
+  await submit();
+  expect(writes[3]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 3 });
+  await view.rerender(start(-1));
+  await view.rerender(start(1));
+  await submit();
+  expect(writes).toHaveLength(4);
+  await view.rerender(start());
+  expect(document.querySelector('.sop-chip-title')?.textContent).toBe('gamma');
+  await submit();
+  expect(writes[4]).toEqual(writes[3]);
+  await view.rerender(start(2));
+  await act(async () => late.resolve(json({ id: MATERIAL }, 202)));
+  await click('.classroom-modal-form .m3-banner-actions button');
+  await submit();
+  expect(writes).toHaveLength(5);
+  await setInputValue(input(), 'delta');
+  await submit();
+  expect(writes[5]).toMatchObject({ topic: 'delta', currentObject: { rev: 2 } });
+});
+
 it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾选', async () => {
   const onConfirm = vi.fn();
   const material = { title: '【考后封存】卷', materialRev: 2,
     original: { name: 'scan.png', mediaType: 'image/png', size: 45, sha256: 'a'.repeat(64) } };
   let token = 'A'.repeat(26);
   reply = () => json({ visionOcr: true, visionRecipient: 'test', visionConsent: token });
-  await using view = scoped(await mountComponent(
-    <IntakeLearningConsent material={material} busy={false} retry page={1} onConfirm={onConfirm} />,
-  ));
+  await using view = scoped(await mountComponent(createElement(IntakeLearningConsent, { material, busy: false, retry: true, page: 1, onConfirm })));
   const open = async () => {
     await clickElement(view.container.querySelector('button')!);
     await flushMicrotasks(8);
@@ -138,6 +268,119 @@ const intakeReplies = (): void => {
   };
 };
 
+it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读不能恢复追加操作', async () => {
+  const changed = vi.fn();
+  const original = { id: MATERIAL, title: '【考后封存】fixture', revision: 1, materialRev: 1, teaching: false,
+    needsVision: false, purposePreset: 'save_only', original: { mediaType: 'image/png', size: 23, name: 'test.png' },
+    text: 'abc', extraction: { status: 'ok', method: 'utf8', warnings: [] } };
+  const enabled = { ...original, revision: 3, materialRev: 2, teaching: true, purposePreset: 'learning', backgroundResearch: 'allowed' };
+  let current = original;
+  reply = url => json(url.endsWith(MATERIAL) ? current : {}, url.endsWith('/enable-learning') ? 409 : 200);
+  await using view = scoped(await mountComponent(<MaterialOriginal id={MATERIAL} changed={changed} previewText="abc" />));
+  const append = () => view.container.querySelector<HTMLButtonElement>('.intake-page-meta button');
+  await clickElement(view.container.querySelector('.intake-retry-vision button')!);
+  current = enabled;
+  await clickElement(document.querySelector('.intake-consent .primary-button')!);
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect(document.querySelector('.intake-consent')).toBeNull();
+  expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+  expect(view.container.querySelector<HTMLInputElement>('.intake-research input')?.checked).toBe(true);
+  for (current of [{ ...enabled, id: 'other' }, { ...enabled, materialRev: 1 }, original, enabled]) {
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'mangekyo:access-changed' })); });
+    expect(append()?.disabled).toBe(current !== enabled);
+  }
+  expect(fetchLog.filter(r => r.url.endsWith('/enable-learning'))).toHaveLength(1);
+  await clickElement(view.container.querySelector('.intake-correction-toggle')!);
+  const draft = view.container.querySelector('textarea')!;
+  await setInputValue(draft, 'local-draft');
+  current = { ...enabled, revision: 4, text: 'other-edit' };
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  const save = view.container.querySelector<HTMLButtonElement>('.intake-correction .primary-button')!;
+  expect(save.disabled).toBe(true);
+  await clickElement(view.container.querySelector('.intake-correction [role="alert"] button')!);
+  expect(fetchLog.some(r => r.url.endsWith('/correction'))).toBe(false);
+  await clickElement(save);
+  const posts = fetchLog.filter(r => r.url.endsWith('/correction'));
+  expect(posts.map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ expectedRev: 4, text: 'local-draft' }]);
+  const picker = view.container.querySelector<HTMLInputElement>('.intake-page-meta input')!;
+  Object.defineProperty(picker, 'files', { value: [new File(['a'], 'x.png')] });
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(fetchLog.some(r => r.url.endsWith('/pages'))).toBe(false);
+  expect(view.container.querySelector('.intake-page-meta [role="status"]')).toBeTruthy();
+  reply = () => json({}, 404);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(view.container.querySelector('a[download]')).toBeNull();
+  expect(view.container.querySelector('[role="status"] button')).toBeTruthy();
+});
+
+it('MAN-406/464 批注冲突核对独立版本，成功才通知授权订阅者，不触发删除水位', async () => {
+  let item = { sourceId: MATERIAL, annotationId: 'private-note', ref: 'source', kind: 'note', quote: 'fixture', factRev: 1, teaching: true };
+  let status = 409;
+  const late = Promise.withResolvers<Response>();
+  let read = () => Promise.resolve(json({ sourceId: MATERIAL, items: [item] }));
+  reply = (url, init) => {
+    if (url.endsWith('/materials/' + MATERIAL)) return json({ id: MATERIAL, title: 'sample', revision: 1, teaching: true, text: 'abc',
+      fullText: 'abc', original: { mediaType: 'text/plain' }, extraction: { status: 'ok', method: 'utf8', warnings: [] } });
+    if (url.includes('/bus/annotations?')) return read();
+    return json({ rev: item.factRev }, init?.method === 'PUT' || init?.method === 'POST' ? status : 200);
+  };
+  const view = await mountComponent(<MaterialOriginal id={MATERIAL} />);
+  const access = vi.fn(), deletion = vi.fn();
+  const off = subscribeDeletionWatermark(access, true), offDeletion = subscribeDeletionWatermark(deletion);
+  try {
+    const list = () => view.container.querySelector('.intake-annotation-list');
+    if (!list()) await clickElement([...view.container.querySelectorAll('.intake-details button')].at(-1)!);
+    const toggle = () => clickElement(list()!.querySelector('.text-button')!);
+    const alert = () => view.container.querySelector('.intake-annotations [role="alert"]');
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    await act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(list()).toBeNull();
+    hidden.mockReturnValue(false);
+    item = { ...item, factRev: 2, teaching: false };
+    await act(() => { window.dispatchEvent(new Event('focus')); });
+    item = { ...item, factRev: 3, teaching: true };
+    await toggle();
+    expect(alert()).toBeTruthy();
+    expect(access).not.toHaveBeenCalled();
+    status = 200;
+    item = { ...item, factRev: 4, teaching: false };
+    await toggle();
+    expect(fetchLog.filter(r => r.init?.method === 'PUT').map(r => JSON.parse(String(r.init?.body)))).toEqual([
+      { expectedRev: 2, enabled: true }, { expectedRev: 3, enabled: false },
+    ]);
+    expect(access).toHaveBeenCalledTimes(1);
+    const token = localStorage.getItem('mangekyo:access-changed');
+    expect(token).toBeTruthy();
+    expect(token).not.toContain(item.annotationId);
+    expect(alert()).toBeNull();
+    status = 503;
+    await clickElement(list()!.querySelector('.intake-annotation-delete')!);
+    expect(alert()).toBeTruthy();
+    expect(access).toHaveBeenCalledTimes(1);
+    const old = await read();
+    read = () => late.promise;
+    await act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'mangekyo:access-changed' })); });
+    expect(access).toHaveBeenCalledTimes(2);
+    expect(list()).toBeNull();
+    read = () => Promise.resolve(json({ hidden: true }));
+    await act(() => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => late.resolve(old));
+    expect(list()).toBeNull();
+    read = () => Promise.resolve(json({ sourceId: MATERIAL, items: [item] }));
+    await clickElement(view.container.querySelector('.intake-annotations button')!);
+    status = 200;
+    read = () => Promise.resolve(json({ sourceId: MATERIAL, items: [] }));
+    await clickElement(list()!.querySelector('.intake-annotation-delete')!);
+    expect(list()).toBeNull();
+    expect(access).toHaveBeenCalledTimes(3);
+    expect(localStorage.getItem('mangekyo:access-changed')).not.toBe(token);
+    expect(deletion).not.toHaveBeenCalled();
+  } finally { off(); offDeletion(); await view.unmount(); }
+});
+
 async function mountCapture() {
   intakeReplies();
   const saved: UnifiedCaptureResult[] = [];
@@ -146,6 +389,22 @@ async function mountCapture() {
   return { ...scoped(view), saved };
 }
 
+it('MAN-407 封存只为明确选中的这一份登记返卷', async () => {
+  await using view = await mountCapture();
+  const root = view.container;
+  await clickElement(root.querySelector('.m3-capture-slot1 button.m3-chip[aria-pressed]')!);
+  for (const paper of [false, true, false]) {
+    await setInputValue(root.querySelector('textarea')!, '同一个标题');
+    if (paper) await clickElement(root.querySelector('input[name="examReturn"]')!);
+    await clickElement(root.querySelector('button[type="submit"]')!);
+    await flushMicrotasks(12);
+  }
+  expect(view.saved.map(s => [s.metadata?.purposePreset, s.metadata?.examReturn])).toEqual([
+    ['save_only', undefined], ['save_only', true], ['save_only', undefined],
+  ]);
+});
+
+const capsule = (root: ParentNode) => root.querySelector<HTMLElement>('.purpose-capsule');
 const trigger = (root: ParentNode) => root.querySelector<HTMLButtonElement>('.purpose-capsule-trigger');
 const menuItems = (root: ParentNode) => [...root.querySelectorAll<HTMLButtonElement>('.purpose-capsule-menu [role="menuitemradio"]')];
 async function choose(root: ParentNode, label: string): Promise<void> {
@@ -155,20 +414,17 @@ async function choose(root: ParentNode, label: string): Promise<void> {
   await clickElement(item!);
 }
 
-describe('MAN-116 四档用途', () => {
+describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   it.each([
     ['只我自己存着', 'save_only'], ['交给教研团一起学', 'learning'],
-    ['只聊这一轮', 'turn_only'], ['阅后即焚（≤24h）', 'ephemeral_24h'],
-  ])('交入：%s 按实际用途提交并核验回执', async (label, purpose) => {
+  ])('交入：%s 以实际用途提交，不显示临时标记', async (label, purpose) => {
     await using view = await mountCapture();
-    await setInputValue(view.container.querySelector('textarea')!, '速记');
     if (purpose !== 'save_only') await choose(view.container, label);
+    await setInputValue(view.container.querySelector('textarea')!, '速记');
     await clickElement(view.container.querySelector('button[type="submit"]')!);
     await flushMicrotasks(12);
-    const posted = fetchLog.find(call => call.url.endsWith('/api/intake'));
-    expect((posted?.init?.body as FormData).get('purposePreset')).toBe(purpose);
-    expect(view.saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h'
-      ? { temporary: { purposePreset: purpose, shredded: true } } : { metadata: { purposePreset: purpose } });
+    expect(view.saved.at(-1)?.metadata?.purposePreset).toBe(purpose);
+    expect(view.container.querySelector('[data-purpose-mode]')).toBeNull();
   });
 
   it('交入：切至阅后即焚清除本机草稿，后续编辑只存在内存中', async () => {
@@ -183,7 +439,27 @@ describe('MAN-116 四档用途', () => {
     expect(localStorage.getItem('mangekyo:test:man116')).toBeNull();
   });
 
-  it('同伴：默认仅存储，只聊这一轮不授予工具权限', async () => {
+  it.each([
+    ['只聊这一轮', 'turn_only', '「仅本轮 · 不入记忆」'],
+    ['阅后即焚（≤24h）', 'ephemeral_24h', '「临时便笺 · 用完即焚」'],
+  ])('交入：切到 %s 激活虚线纸笺态与轻标，并按 %s 真实提交', async (label, purpose, ribbon) => {
+    await using view = await mountCapture();
+    await setInputValue(view.container.querySelector('textarea')!, '这是课后速记');
+    await choose(view.container, label);
+    expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe(purpose);
+    expect(capsule(view.container)!.textContent).toContain(ribbon);
+    const submit = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    await clickElement(submit);
+    await flushMicrotasks(12);
+    const posted = fetchLog.find(call => call.url.endsWith('/api/intake'));
+    expect(posted).toBeTruthy();
+    expect(String((posted!.init!.body as FormData).get('purposePreset'))).toBe(purpose);
+    expect(view.saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h'
+      ? { temporary: { purposePreset: 'ephemeral_24h', shredded: true } } : { metadata: { purposePreset: 'turn_only' } });
+  });
+
+  const fire = (type: 'scroll' | 'resize') => act(async () => { window.dispatchEvent(new Event(type)); });
+  it('同伴：默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
     intakeReplies();
     const intake = reply;
     const posted: Record<string, unknown>[] = [];
@@ -197,15 +473,25 @@ describe('MAN-116 四档用途', () => {
       return intake(url, init);
     };
     await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings })));
+    const form = () => view.container.querySelector('form')!;
+    expect(trigger(view.container)!.textContent).toContain('只我自己存着');
+    expect(form().getAttribute('data-purpose-mode')).toBeNull();
+
     await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？');
+    await fire('scroll');
+    expect(form().querySelector('.m3-jump-latest')).toBeNull();
     expect(posted).toHaveLength(0);
     await clickElement(trigger(view.container)!);
     const ephemeral = menuItems(view.container).find(b => b.textContent?.includes('阅后即焚'))!;
     expect(ephemeral.getAttribute('aria-disabled')).toBe('true');
+    expect(ephemeral.textContent).toContain('同伴对话暂不支持阅后即焚');
     await clickElement(ephemeral);
     expect(trigger(view.container)!.textContent).toContain('只我自己存着');
 
-    await choose(view.container, '只聊这一轮');
+    await clickElement(trigger(view.container)!);
+    await clickElement(menuItems(view.container).find(b => b.textContent?.includes('只聊这一轮'))!);
+    expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
+    expect(capsule(view.container)!.textContent).toContain('「仅本轮 · 不入记忆」');
     expect(view.container.querySelector('[aria-label="选要带给同伴的学习项"]')).toBeNull();
 
     await clickElement(view.container.querySelector('button[type="submit"]')!);
@@ -219,6 +505,137 @@ describe('MAN-116 四档用途', () => {
       attachment: { id: MATERIAL, mode: 'ask', text: '这道题我卡在哪一步？' },
     });
     expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined();
+    expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
+  });
+
+  it('MAN-493 超限核对两栏，取消不写，失败保留末行，边界内直接收藏', async () => {
+    const notes = '记录\n'.repeat(399) + '甲😀';
+    const question = '问'.repeat(238) + '😀';
+    const review = vi.fn();
+    await using view = scoped(await mountComponent(<SaveCuriosity text={notes + '乙\n' + question} onReviewChange={review} />));
+    const open = () => clickElement(view.container.querySelector('button')!);
+    const confirm = () => view.container.querySelector<HTMLButtonElement>('footer .m3-btn--filled')!;
+    const fields = () => [...view.container.querySelectorAll('textarea')];
+    const posted = () => fetchLog.map(c => JSON.parse(String(c.init?.body)));
+    await open();
+    expect(fields().map(e => e.value)).toEqual([question, notes + '乙']);
+    expect(confirm().disabled).toBe(true);
+    await clickElement(view.container.querySelector('footer .m3-btn--text')!);
+    expect(posted()).toEqual([]);
+    await open();
+    await setInputValue(fields()[1]!, notes);
+    await setInputValue(fields()[0]!, question + '？');
+    expect(confirm().disabled).toBe(true);
+    await setInputValue(fields()[0]!, question);
+    await clickElement(confirm());
+    expect(fields().map(e => e.value)).toEqual([question, notes]);
+    reply = () => json({}, 201);
+    await clickElement(confirm());
+    expect(fields()).toHaveLength(0);
+    const expected = { action: 'add', question, notes, purpose: 'curiosity' };
+    expect(posted()).toEqual([expected, expected]);
+    expect(review.mock.calls).toEqual([[true], [false], [true], [false]]);
+    await view.rerender(<SaveCuriosity text={question + notes} />);
+    await open();
+    expect(posted().at(-1)).toEqual(expected);
+    await view.rerender(<SaveCuriosity text={'甲'.repeat(239) + '😀' + '乙'.repeat(1199)} />);
+    await open();
+    expect(fields().map(e => e.value.length)).toEqual([239, 1201]);
+    expect(posted()).toHaveLength(3);
+  });
+
+  it('MAN-494 交接失败保留原稿，接收后仅本轮发送并保留普通草稿', async () => {
+    const chats = { data: [], error: false, reload: vi.fn() };
+    const go = vi.fn().mockReturnValue(1).mockImplementationOnce(() => { throw new Error(); });
+    function Route() {
+      const [seq, move] = useState(0);
+      const route = seq ? '/companion' : '/studio-critique';
+      const handoff = useCuriosityHandoff(route, seq, href => move(go(href)), settings, chats);
+      return <>{handoff.render(null)}<CompanionLensSlot open={!seq} route={route} pageLabel="A" settings={settings}
+        chats={chats} onOpenCompanion={go} onOpenSettings={vi.fn()} onOpenExploration={handoff.open} /></>;
+    }
+    localStorage.setItem('mangekyo:free-chat:companion', 'other');
+    intakeReplies();
+    await using view = scoped(await mountComponent(<Route />));
+    await act(() => exploreCuriosity({ topic: 'metro' }, 'Zine'));
+    const input = () => view.container.querySelector<HTMLTextAreaElement>('form[data-purpose-mode=turn_only] textarea')!;
+    const open = () => clickElement(view.container.querySelector('.desk-lens-toolbar-actions button')!);
+    await setInputValue(input(), 'elevator');
+    await open();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(input().value).toBe('elevator');
+    await open();
+    expect(go.mock.calls).toEqual([['/companion'], ['/companion']]);
+    expect(view.container.querySelector('.chat-composer .companion-quote-chip')?.textContent).toContain('Zine');
+    expect(input().value).toBe('elevator');
+    expect(fetchLog.some(c => c.init?.method === 'POST')).toBe(false);
+    await setInputValue(input(), 'lift');
+    await clickElement(input().form!.querySelector('button[type=submit]')!);
+    const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
+    expect(upload.get('purposePreset')).toBe('turn_only');
+    expect(await (upload.get('file') as File).text()).toMatch(/Zine.*metro.*lift/s);
+    expect(localStorage.getItem('mangekyo:free-chat:companion')).toBe('other');
+  });
+
+  it('MAN-439 跨作品探索只发所选灵感和补充，回声题名可选且不沿用', async () => {
+    const note = { id: 'metro', topic: '环线', excerpt: '首班车' };
+    const projects = ['Zine-A', 'Script-B'].map(title => ({
+      id: title, title, stage: 'brief', brief: { goal: 'private-goal' }, summaryMarkdown: 'private-body', drafts: [],
+    }));
+    intakeReplies();
+    const intake = reply;
+    reply = (url, init) => {
+      if (url.endsWith('/studio-critique/projects')) return json({ projects });
+      if (url.includes('/curiosity/wilderness?')) return json({ notes: [note],
+        echo: { ...note, noteId: note.id, purpose: ['curiosity'], prompt: note.topic, sourceKind: 'open_question' } });
+      if (url.endsWith('/api/sessions')) return json({ id: MATERIAL, caseId: 'companion', status: 'ready',
+        currentTurnId: 't', turns: [], privacyProfile: 'turn_only' }, 202);
+      return intake(url, init);
+    };
+    await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+    const tab = (i: number) => clickElement(view.container.querySelectorAll('.sc-tabs [role=tab]')[i]!);
+    const explore = () => clickElement(view.container.querySelector('.sc-note button')!);
+    const preview = () => document.querySelector('.companion-quote-chip > span')?.textContent;
+    await tab(1);
+    await explore();
+    await view.rerender(<><StudioCritiqueSurface /><CompanionLensSlot open route="/studio-critique" pageLabel="工坊"
+      settings={settings} chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()} onOpenSettings={vi.fn()} /></>);
+    expect(preview()).toBe('环线\n首班车');
+    await tab(0);
+    await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[1]!);
+    await tab(1);
+    await explore();
+    expect(preview()).toBe('环线\n首班车');
+    await setInputValue(view.container.querySelector('.companion-drawer-composer textarea')!, '刻度');
+    await clickElement(view.container.querySelector('.companion-drawer-composer button[type=submit]')!);
+    const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
+    expect(upload.get('purposePreset')).toBe('turn_only');
+    expect(await (upload.get('file') as File).text()).toBe('环线\n首班车\n\n刻度');
+    const post = fetchLog.find(c => c.url.endsWith('/api/sessions'))!.init!.body as string;
+    expect(JSON.parse(post).question).toBe('环线\n首班车\n\n刻度');
+    expect(post).not.toMatch(/Zine-A|Script-B|private-|currentObject/);
+    const echo = () => clickElement(view.container.querySelector('.curiosity-echo button')!);
+    await clickElement(view.container.querySelector('.curiosity-echo input')!);
+    await echo();
+    expect(preview()).toContain('Script-B');
+    await echo();
+    expect(preview()).toBe('环线\n首班车');
+  });
+
+  it('MAN-399 探索首轮发出引用，后续独立提问不再带入', async () => {
+    intakeReplies();
+    const intake = reply;
+    reply = (url, init) => url.endsWith('/api/sessions')
+      ? json({ id: MATERIAL, caseId: 'companion', status: 'ready', currentTurnId: 't', turns: [], privacyProfile: 'turn_only' }, 202)
+      : intake(url, init);
+    await using view = scoped(await mountComponent(<CompanionCorePane mode="lens" settings={settings} curiosity quote="alpha" />));
+    const submit = () => clickElement(view.container.querySelector('button[type=submit]')!);
+    await submit();
+    await setInputValue(view.container.querySelector('textarea')!, 'beta');
+    expect(localStorage.getItem(`mangekyo:draft:session:${MATERIAL}`)).toBeNull();
+    await submit();
+    const posts = fetchLog.filter(c => c.url.endsWith('/api/sessions'));
+    expect(posts.map(c => JSON.parse(String(c.init!.body)).question)).toEqual(['alpha', 'beta']);
   });
 
   it('同伴：仅本轮材料回执用途不符时不启动会话，重试沿用原交入标识', async () => {
@@ -235,6 +652,7 @@ describe('MAN-116 四档用途', () => {
     await clickElement(submit);
     await flushMicrotasks(12);
     expect(field.value).toBe('只讨论这一步');
+    expect(view.container.textContent).toContain('还不能确认这次交入是否成功');
     await clickElement(submit);
     await flushMicrotasks(12);
     const uploads = fetchLog.filter(call => call.url.endsWith('/api/intake'));
@@ -248,6 +666,8 @@ describe('MAN-116 四档用途', () => {
       mode: 'ask', selection: { materialRev: 1, intakeRev: 1, once: true } };
     await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, attachment, onClearQuote() {} })));
     expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe('turn_only');
+    expect(trigger(view.container)!.textContent).toContain('只聊这一轮');
+    expect(view.container.textContent).toContain('仅本轮隐私模式');
     expect(trigger(view.container)!.disabled).toBe(true);
   });
 });
@@ -257,13 +677,30 @@ async function openConfirmation(revision: number) {
   const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision, onConfirmed: confirmed }));
   await clickElement(view.container.querySelector('.erasure-trigger')!);
   const dialog = view.container.querySelector('dialog')!;
-  return { view, confirmed, btn: dialog.querySelector<HTMLButtonElement>('.erasure-hold-button')! };
+  return { view, confirmed, dialog, btn: dialog.querySelector<HTMLButtonElement>('.erasure-hold-button')! };
 }
 const pointer = (el: Element, type: string) => act(async () => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 })); });
 const key = (el: Element, type: 'keydown' | 'keyup', k: string) =>
   act(async () => { el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true })); });
 
 describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () => {
+  it('确认卡：零 "DELETE" 输入框、零 <input>，仅 3 行直白后果；轻点不删除', async () => {
+    const { view, confirmed, dialog, btn } = await openConfirmation(3);
+    const lines = [...dialog.querySelectorAll('.erasure-consequences li')].map(li => li.textContent);
+    expect(lines).toEqual([
+      '删除原件、历史版本和相关错因，从搜索结果中移除，并防止从备份恢复。',
+      '不影响无关记录。已发给外部模型的请求无法撤回。',
+      '确认后不可撤销。',
+    ]);
+    expect(dialog.querySelector('input')).toBeNull();
+    expect(dialog.textContent).not.toMatch(/DELETE|输入.*删除/);
+    expect(confirmed).not.toHaveBeenCalled();
+    await clickElement(btn);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)).toBeNull();
+    await view.unmount();
+  });
+
   function holdClock() {
     vi.useFakeTimers();
     return { [Symbol.dispose]: () => vi.useRealTimers() };
@@ -271,10 +708,9 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   it('长按满 1.5s 才落删除意图并切换到回执；提前松手一律取消', async () => {
     using clock = holdClock();
     const { view, confirmed, btn } = await openConfirmation(2);
-    await clickElement(btn);
-    expect(confirmed).not.toHaveBeenCalled();
     await pointer(btn, 'pointerdown');
     expect(btn.hasAttribute('data-armed')).toBe(true);
+    expect(btn.textContent).toContain('继续按住');
     vi.advanceTimersByTime(1000);
     await pointer(btn, 'pointerup');
     vi.advanceTimersByTime(2000);
@@ -330,8 +766,8 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     stage: 'offline_backup_notice', stages: { accessBlocked: true, onlinePurged: true, offlineBackupsUnverified: true } };
   const receiptPending = { ...receiptDone, original: 'pending', stage: 'blocked',
     stages: { accessBlocked: true, onlinePurged: false, offlineBackupsUnverified: true } };
-  const steps = (root: ParentNode) =>
-    [...root.querySelectorAll('.erasure-receipt li')].map(li => li.getAttribute('data-state'));
+  const steps = (root: ParentNode) => [...root.querySelectorAll('.erasure-receipt li')].map(li =>
+    [li.getAttribute('data-state'), li.textContent?.replace(/^[✓…○]\s*/, '')]);
   const intent = { requestId: 'erase-1', expectedRev: 1 };
   const mountReceipt = () => mountComponent(createElement(ErasureProgress, {
     id: MATERIAL, initial: intent, start: true, onReset() {},
@@ -340,7 +776,9 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   it('回执：确认后先如实显示等待，绝不伪造完成', async () => {
     reply = () => new Promise<Response>(() => {});
     await using view = scoped(await mountReceipt());
-    expect(steps(view.container)).toEqual(['waiting', 'waiting', 'waiting']);
+    expect(steps(view.container)).toEqual([
+      ['waiting', '等待确认：停止访问原件'], ['waiting', '等待确认：清理原件和相关记录'], ['waiting', '等待确认：防止原件从备份恢复'],
+    ]);
     expect(view.container.textContent).not.toContain('✓');
   });
 
@@ -348,7 +786,9 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     reply = () => json(receiptPending);
     await using view = scoped(await mountReceipt());
     await flushMicrotasks(12);
-    expect(steps(view.container)).toEqual(['done', 'pending', 'done']);
+    expect(steps(view.container)).toEqual([
+      ['done', '已停止访问原件'], ['pending', '待重试：清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
+    ]);
     expect(view.container.textContent).toContain('继续核对删除进度');
   });
 
@@ -377,10 +817,51 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     };
     await using view = scoped(await mountReceipt());
     await flushMicrotasks(12);
-    expect(steps(view.container)).toEqual(['done', 'done', 'done']);
+    expect(steps(view.container)).toEqual([
+      ['done', '已停止访问原件'], ['done', '已清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
+    ]);
     expect(view.container.textContent).not.toContain('继续核对删除进度');
     expect(view.container.textContent).toContain('离线备份、其他设备与外部副本无法远端核实');
     const saved = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { receipt: typeof receiptDone };
     expect(saved.receipt).toMatchObject({ generation: '7', original: 'removed' });
   });
+});
+
+it('MAN-455 只读预览，确认一次，重开后可找回阅读态隐藏的草稿', async ({ onTestFinished }) => {
+  const old = { rev: 1, title: 'a', markdown: '<img src="/a">', source: { id: 'm', title: 'ref' } };
+  const versions = [old, { rev: 2, title: 'b', markdown: 'body', source: null }];
+  const posts = () => fetchLog.filter(r => r.init?.method === 'POST');
+  reply = (_, init) => {
+    if (init?.method !== 'POST') return json({ notes: [{ id: MATERIAL, ...versions.at(-1), versions }] });
+    versions.push({ ...old, rev: 3 });
+    return json({ id: MATERIAL, rev: 3 });
+  };
+  onTestFinished(() => history.replaceState(null, '', '/'));
+  onTestFinished(() => sessionStorage.removeItem('mangekyo:note-draft:' + MATERIAL));
+  history.replaceState(null, '', '/notes?material=m');
+  const view = await mountComponent(<Organizer materials={[]} />);
+  const field = () => document.querySelector('.organizer-editor textarea') as HTMLTextAreaElement;
+  onTestFinished(view.unmount);
+  expect(field()).toBeNull();
+  await view.rerender(<Organizer materials={[{ id: 'm', title: 'ref', text: '' }]} />);
+  expect(field().disabled).toBe(false);
+  await click('.organizer-note-list a');
+  await click('.organizer-note-reading .text-button');
+  await setInputValue(field(), 'local');
+  await click('.organizer-editor-heading button');
+  await click('.settings-disclosure-button');
+  await click('.organizer-version-list button');
+  expect(document.querySelector('dialog .organizer-plain')?.textContent).toBe(old.markdown);
+  await click('dialog footer .text-button');
+  await click('.organizer-version-list button');
+  expect(posts()).toHaveLength(0);
+  const confirm = document.querySelector<HTMLButtonElement>('dialog footer .primary-button')!;
+  await act(async () => {
+    confirm.click();
+    confirm.click();
+  });
+  await view.rerender(<Organizer key="reopen" materials={[]} />);
+  await click('.organizer-kept button');
+  expect(field().value).toBe('local');
+  expect(posts().map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ id: MATERIAL, expectedRev: 2, restoreRev: 1 }]);
 });

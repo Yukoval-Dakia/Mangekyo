@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { tempRepoFixture } from './fixtures/temp-repo.mjs';
-import { analyzeTestHealth, evaluateTestBudget, MAX_TEST_RATIO, TEST_RATIO_FLOORS } from './check-test-budget.mjs';
+import { analyzeTestHealth, evaluateTestBudget, TEST_RATIO_FLOORS } from './check-test-budget.mjs';
 
 const run = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL('./check-test-budget.mjs', import.meta.url));
@@ -17,18 +17,17 @@ const withTempRepo = tempRepoFixture('mangekyo-test-budget-');
 async function exitCodeOf(files) {
   return withTempRepo(files, async root => {
     try {
-      const { stdout } = await run(process.execPath, [SCRIPT, root]);
-      return { code: 0, report: JSON.parse(stdout) };
+      const { stdout, stderr } = await run(process.execPath, [SCRIPT, root]);
+      return { code: 0, report: JSON.parse(stdout), stderr };
     } catch (error) {
       return { code: error.code, report: JSON.parse(error.stdout) };
     }
   });
 }
 
-describe('check-test-budget (ADR-0045 Step 2)', () => {
-  it('locks MAX_TEST_RATIO = 0.10 and keeps legacy per-layer floors cleared', () => {
+describe('check-test-budget (ADR-0045)', () => {
+  it('keeps legacy per-layer floors cleared', () => {
     expect(TEST_RATIO_FLOORS).toEqual({});
-    expect(MAX_TEST_RATIO).toBe(0.10);
   });
 
   it('MAN-205 excludes data, helpers, comments and quoted tests from the numerator', async () => {
@@ -57,22 +56,19 @@ describe('check-test-budget (ADR-0045 Step 2)', () => {
     expect(report.layers['surfaces/web']).toMatchObject({ prodNonEmptyLines: 4, testNonEmptyLines: 0, testRatio: 0 });
   });
 
-  it('enforces the <10% ceiling using unrounded counts, plus explicit floors and warnings', () => {
-    const evaluateAtTenPercent = (prodNonEmptyLines, testNonEmptyLines) => evaluateTestBudget({
-      prodNonEmptyLines,
+  it('uses unrounded counts including helpers at both thresholds', () => {
+    const at = testNonEmptyLines => evaluateTestBudget({
+      prodNonEmptyLines: 170000,
       testNonEmptyLines,
-      helperNonEmptyLines: 0,
-      testRatio: 0.10,
-      warnings: [],
-      layers: {},
+      helperNonEmptyLines: 30000 - testNonEmptyLines,
+      testRatio: Number((testNonEmptyLines / 200000).toFixed(4)),
     });
-    expect(evaluateAtTenPercent(180001, 19999)).toEqual({ ok: true, violations: [] });
-    const atCeiling = evaluateAtTenPercent(90, 10);
-    expect(atCeiling.ok).toBe(false);
-    expect(atCeiling.violations).toEqual([
-      'repo test ratio 0.1 meets or exceeds hard ceiling 0.1 (test=10, prod=90, helper=0)',
-    ]);
+    expect(at(19999)).toEqual({ ok: true, violations: [], advisories: [] });
+    expect(at(23999)).toEqual({ ok: true, violations: [], advisories: [expect.any(String)] });
+    expect(at(24001)).toEqual({ ok: false, violations: [expect.any(String)], advisories: [] });
+  });
 
+  it('combines explicit floors and warnings', () => {
     const combined = evaluateTestBudget(
       {
         testRatio: 0.08,
@@ -96,13 +92,23 @@ describe('check-test-budget (ADR-0045 Step 2)', () => {
       'surfaces/web/src/app.test.tsx': "import 'happy-dom';\nit('renders', () => expect(true).toBe(true));\n",
     });
     expect(lean.code).toBe(0);
-    expect(lean.report.maxTestRatio).toBe(0.10);
+    expect(lean.report.advisories).toEqual([]);
     expect(lean.report.violations).toEqual([]);
 
-    const overCeiling = await exitCodeOf({
+    const soft = await exitCodeOf({
       'surfaces/web/src/app.ts': lines('export const web', 18),
       'surfaces/web/src/app.test.tsx': "import 'happy-dom';\nit('renders', () => expect(true).toBe(true));\n",
     });
+    expect(soft.code).toBe(0);
+    expect(soft.report.violations).toEqual([]);
+    expect(soft.report.advisories).toHaveLength(1);
+    expect(soft.stderr).toContain(`\x1b[33mtest-budget advisory: ${soft.report.advisories[0]}`);
+
+    const overCeiling = await exitCodeOf({
+      'surfaces/web/src/app.ts': lines('export const web', 22),
+      'surfaces/web/src/app.test.tsx': "import 'happy-dom';\nit('renders', () => {\n});\n",
+    });
+    expect(overCeiling.report.exactRepoTestRatio).toBe(0.12);
     expect(overCeiling.code).toBe(1);
     expect(overCeiling.report.violations.some(v => v.includes('meets or exceeds hard ceiling'))).toBe(true);
 

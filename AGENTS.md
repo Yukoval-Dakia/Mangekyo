@@ -23,11 +23,16 @@
 - **严禁 Prompt 变更检测测试（Change-Detector Tests，ADR-0045）**：严禁编写断言系统提示词、`SKILL.md`、工具 `description` 或内置包文案中自然语言关键词/措辞不变的测试（如 `toContain('...')` / `assert.match(..., /中文措辞/)`）。测试只验证真实行为与状态决策、协议/解析器校验、隐私/安全/防泄密边界、动态数据注入（用户/学科包自定义字段是否带入）与示例可执行性（如 `SKILL.md` 内 MKX 或工具 JSON 示例能通过真实 validator/schema）。
 - **严禁生产代码中使用启发式 NLP / 中文关键词正则提取信息（ADR-0048）**：生产代码（`modules/`、`executors/`、`runtime/`、`surfaces/web/src/`）严禁用自然语言/中文关键词/学科词/情绪词正则或字面截取来推断学习者理解程度、学科归属、元认知意图、情绪状态或错误语义；凡需要语义提取一律交给 LLM（或由结构化交互动作、显式授权状态、协议字段与事实引用表达）。协议/格式解析（如 MKX 围栏、LaTeX 定界、ID/URL 校验、工具搜索别名）不属启发式 NLP 正则；清理存量启发式正则时，严禁在未以显式授权/结构化意图/保守拒绝等价替换前直接拆除隐私、照护或拒答兜底。
 
+- 同一前提下补丁或评审连续失败 2 次，必须执行 **Attack the Premise**，用证据重新检验前提后再动手。
+- 高风险 PR（`> 500 LOC` 或涉及权限、锁、认知算法）合入前必须跑本地跨模型实证 `/interrogate`，每条 finding 附可复现命令和真实失败输出。
+
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
 - `pnpm check:structure`：运行时全局禁令、全层反压行（含 `surfaces/web`）、15 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输、`hostDeepInternalImports` 宿主深引边界与 `dangerousHtml` 原始 HTML 注入归零）、视图只读边界、单文件行数上限、独立零容忍 `testLayerInversions`（测试禁止 `kernel -> modules/runtime`、`modules -> runtime`、`shared -> modules`，fixture 辅助文件白名单，见 ADR-0029）与 AST `no-orphan-wiring` 可达性审计均保持硬阻断；包级 `lineBudgets`（唯一基线在 `scripts/ratchet-baselines.json`）按 ADR-0040 处于 `advisory` 软观测模式（仅输出提醒、`--release` 不再收紧）
 - `pnpm check:architecture-map`：机检 `docs/ARCHITECTURE.md §5` 九原语地图「唯一权威入口」列的全部仓库路径（展开 `{a,b}` 与通配符后逐个断言存在），缺失即非零退出；紧随 `check:structure` 之后运行。
 - `pnpm check:baseline-direction`：基线变更须由本次新增或修改的 `docs/adr/*.md` 正文覆盖对应桶或子键。发版流程可为该检查设置 `MANGEKYO_RATCHET_RELEASE=1`，仅豁免全部变更叶子均为数值下调的 diff；release 合并后的 main push 以 `MANGEKYO_RATCHET_POST_MERGE=1` 复核，同样只豁免纯数值下调。只收紧语义项可显式运行 `node scripts/check-structure.mjs --update-ratchet --semantic-only`。本地无 base 时跳过方向检查并提示。
-- `pnpm check:test-budget`：跨语言测试健康度与精简门禁（`test-health-report`，按 ADR-0045 Step 2 已正式锁定全仓 `< 10%` 硬上限 `MAX_TEST_RATIO = 0.10`，保留 `webInteractiveTestFiles > 0` 防盲，warning 或越界即非零失败）
+- `pnpm check:test-budget` 按 ADR-0045 执行双水位。13 轮精简后贴近 10% 硬线，Goodhart 反噬导致 12/12 CI 阻塞。
+  全仓占比达到 10% 预警并显示余量，达到 12% 或 `webInteractiveTestFiles === 0` 硬阻断。保留有效安全与并发测试。
+  `check:structure` 硬阻断新增或修改的测试代码行超过 120 字符、`test/fixtures/` 下 H 类文件的静态测试调用方不足 2 个（存量例外见 ADR-0045）。
 - `pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）。`pnpm test:boundary` 通过 `kernel/test/package-boundary/check.mjs` 校验内核包公开导入边界。`pnpm verify:acceptance` 为可选/nightly v0.15 acceptance 车道，不阻塞普通 PR

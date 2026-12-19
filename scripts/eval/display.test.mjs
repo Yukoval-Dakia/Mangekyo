@@ -5,6 +5,8 @@ import { expect, it } from 'vitest';
 import { mountComponent, setInputValue } from '../../surfaces/web/src/__tests__/dom-harness.ts';
 import { MkxBlock } from '../../surfaces/web/src/presentation/mkx/MkxBlock.tsx';
 import { TurnArtifacts } from '../../surfaces/web/src/presentation/TurnArtifact.tsx';
+import MathText from '../../surfaces/web/src/math-text.tsx';
+import { mkxSummary } from '../../packages/presentation-runtime/mkx/index.ts';
 
 const { createElement } = createRequire(resolve('surfaces/web/package.json'))('react');
 const sample = process.env.MANGEKYO_EVAL_DISPLAY ? JSON.parse(process.env.MANGEKYO_EVAL_DISPLAY) : {
@@ -19,27 +21,33 @@ function figure(article) {
   return [copy.textContent.trim(), ...Array.from(copy.querySelectorAll('svg'), el => el.outerHTML)].join('');
 }
 
-it('MAN-569 笔迹按挂载标识还原，拖动后图或读数真正改变', async () => {
+it('MAN-569 展示块可读，图解能精简回退，拖动后图或读数真正改变', async () => {
   let changed = false;
   for (const b of sample.blocks) {
     if (b.kind === 'drawing') {
       const view = await mountComponent(createElement(TurnArtifacts, { mounts: b.mounts }));
       try {
         const lines = Array.from(view.container.querySelectorAll('svg polyline'));
+        expect(view.container.querySelectorAll('figure')).toHaveLength(1);
         expect(lines.map(line => line.dataset.stroke)).toEqual(b.mounts.map(m => m.mountId));
         expect(lines.map(line => line.getAttribute('points'))).toEqual(b.points.map(ps => ps.map(p => p.x + ',' + p.y).join(' ')));
       } finally { await view.unmount(); }
       continue;
     }
-    if (b.kind !== 'mkx') continue;
-    const view = await mountComponent(createElement(MkxBlock, b));
+    const diagram = b.kind === 'mkx';
+    const view = await mountComponent(diagram ? createElement(MkxBlock, b) : createElement(MathText, { text: b.markdown }));
     try {
+      if (!diagram) { expect(view.container.textContent.trim()).toBeTruthy(); continue; }
       const article = view.container.querySelector('article.mkx');
       expect(figure(article)).toBeTruthy();
       if (sample.slider) for (const input of article.querySelectorAll('label input[type=range]:not(:disabled)')) {
         const before = figure(article);
         await setInputValue(input, input.value === input.max ? input.min : input.max);
         changed ||= figure(article) !== before;
+      }
+      if (b.fallback) {
+        await view.rerender(createElement(MkxBlock, { ...b, visualMode: 'simple' }));
+        expect(view.container.querySelector('.mkx-fallback')?.textContent).toBe(mkxSummary(b.fallback));
       }
     } finally { await view.unmount(); }
   }

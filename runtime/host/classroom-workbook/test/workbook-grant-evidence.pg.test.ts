@@ -4,8 +4,11 @@ import {
   type Db, type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
+import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
+import { WorkbookEvidenceError } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import type { CrystalSourceRef } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
@@ -15,6 +18,7 @@ import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
 import * as workspace from '../../knowledge/workspace-read.ts';
+import { openStrategicAlignment } from '../../knowledge/strategic-alignment.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
@@ -135,6 +139,48 @@ studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、�
       }
     }
   }
+});
+
+studioPgTest('MAN-364 无关概念自检题只记遗漏，保留正式判分证据并传递意外错误', async db => {
+  const base = await fixture(db);
+  const { send, content, question, savePaper, submit, workbook } = base;
+  const page = await createPage(send);
+  const formal = await linkedQuestion(base);
+  const items = {
+    self: { ...question, prompt: '无关题', selfCheck: true, conceptIds: [id('other')] },
+    formal,
+  };
+  for (const [key, item] of Object.entries(items)) {
+    const target = id(key + '-paper');
+    await savePaper(key + '-paper', target, [item]);
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    await submit(key, target, '2');
+    await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  await using python = scopedPython();
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
+  using projection = vi.spyOn(mastery, 'projectTextbookMastery');
+  using open = vi.spyOn(reader, 'openRetentionTarget');
+  using evidence = vi.spyOn(reader, 'readWorkbookEvidence');
+  await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+  await textbook.get(page);
+  const batch = projection.mock.lastCall?.[1];
+  expect(batch?.slice.omissions).toContainEqual(expect.objectContaining({
+    ref: expect.objectContaining({ id: id('self') }), reason: 'ineligible',
+  }));
+  expect(batch?.slice.events.some(event => event.ref === id('self'))).toBe(false);
+  expect(batch?.completeConceptIds).toBeUndefined();
+  expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: formal.sourceQuestionRef.id } }]);
+  await expect(evidence.mock.results.at(-1)?.value).resolves.toMatchObject({
+    observation: { submission: { id: id('formal') }, result: 'correct' },
+  });
+  for (const error of [Object.assign(new Error(), { reason: 'ineligible' }), new WorkbookEvidenceError('missing', '')]) {
+    open.mockRejectedValueOnce(error);
+    await expect(textbook.get(page)).rejects.toBe(error);
+  }
+  const mismatch = new WorkbookEvidenceError('ineligible', '');
+  evidence.mockRejectedValueOnce(mismatch);
+  await expect(textbook.get(page)).rejects.toBe(mismatch);
 });
 
 studioPgTest('MAN-350 / MAN-360 练习册无概念参数时新旧口诀只回流至本人，暂缓或撤回后三处同步消失', async db => {
@@ -258,9 +304,12 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
   const correct = (attemptRev: number, note: string, answer?: unknown) =>
     workbook.correct(paperId, attempt, { attemptRev, itemId: 'q1', note, answer }, watermark);
   const organizer = openOrganizer(db, activity, plan);
+  await using server = await startStudioHttp(db, { organizer, workbook });
+  const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
   const pending = async () => {
-    const today = await organizer.today(new URLSearchParams({ timeZone }));
-    return today.items.some(({ candidate }) => candidate.pendingCorrection?.attemptId === attempt);
+    const today = await api('GET', `/api/today?timeZone=${timeZone}`);
+    expect(today.status).toBe(200);
+    return today.body.items.some(({ candidate }) => candidate.pendingCorrection?.attemptId === attempt);
   };
   const wrong = await correct(1, '再试', '3');
   expect(wrong.verdict).toBe('incorrect');
@@ -276,6 +325,7 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
     const view = { rev: rev + 1, correctedItemIds: ['q1'], corrections: { q1: saved } };
     expect(updated.attempts).toMatchObject([view]);
     expect(await pending()).toBe(false);
+    expect(await api('GET', `/api/papers/${paperId}`)).toMatchObject({ status: 200, body: { attempts: [view] } });
     expect(await correct(rev + 1, saved.note!, saved.correctedAnswer)).toEqual(saved);
     expect((await evidence('teaching')).attempts).toMatchObject(enabled ? [{ outcome: 'incorrect', exposure: 'independent' }] : []);
     if (rev === 3) saved = await correct(4, '两边同时减四', '2');
@@ -298,16 +348,22 @@ studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总�
   const organizer = openOrganizer(db, activity, plan);
   await using python = scopedPython();
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  await using server = await startStudioHttp(db, { organizer, workbook, transparency });
+  const overview = studioJsonApi<Awaited<ReturnType<typeof transparency.memoryOverview>>>(server.origin);
+  const today = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
   for (const rev of [1, 2, 3]) {
     if (rev > 1) await workbook.setTeaching(target, attempt, { paperRev: rev - 1, attemptRev: rev - 1, enabled: rev === 2 });
-    expect((await workbook.get(target)).attempts).toMatchObject([{
+    const sheet = await studioJsonApi(server.origin)('GET', `/api/papers/${target}`);
+    expect(sheet).toMatchObject({ status: 200, body: { attempts: [{
       rev, correctedItemIds: ['b1', 'b2'], corrections: { b1: { note }, b2: saved },
-    }]);
-    const day = await organizer.today(new URLSearchParams({ timeZone }));
-    expect(day.items.some(({ candidate }) => candidate.pendingCorrection)).toBe(false);
-    const result = await transparency.memoryOverview();
-    expect(JSON.stringify([result, day])).not.toContain(note);
-    const { sampleCount, priorityConcepts } = result.weaknessSummary;
+    }] } });
+    const day = await today('GET', `/api/today?timeZone=${timeZone}`);
+    expect(day.status).toBe(200);
+    expect(day.body.items.some(({ candidate }) => candidate.pendingCorrection)).toBe(false);
+    const result = await overview('GET', '/api/memory/overview');
+    expect(result.status).toBe(200);
+    expect(JSON.stringify([result.body, day.body])).not.toContain(note);
+    const { sampleCount, priorityConcepts } = result.body.weaknessSummary;
     expect(sampleCount).toBe(2);
     expect(priorityConcepts).toMatchObject([{
       conceptId, status: rev === 1 ? 'fading' : 'weak', uncorrectedErrorCount: 0, nextAction: 'quick_paper',
@@ -373,7 +429,7 @@ studioPgTest('MAN-510 同卷错因共享评分，题源与接收限制逐项生�
 });
 
 studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修补仍待完成，题源失效即移除引用', async db => {
-  const { workbook, question, savePaper, submit, send, watermark } = await weaknessFixture(db);
+  const { activity, plan, workbook, question, savePaper, submit, send, watermark, timeZone } = await weaknessFixture(db);
   const target = id('mixed'), attempt = id('mixed-attempt');
   const source = await saveSource(send, question.prompt);
   const step = {
@@ -392,6 +448,10 @@ studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修�
   }, watermark);
   expect(repair).toMatchObject({ correctionVerdict: 'pending', independentStrongEvidence: false });
   expect((await workbook.get(target)).attempts[0]).toMatchObject({ correctedItemIds: ['q1'] });
+  const today = await openOrganizer(db, activity, plan).today(new URLSearchParams({ timeZone }));
+  expect(today.items.map(i => i.candidate.pendingCorrection).filter(Boolean)).toMatchObject([
+    { attemptId: attempt, itemIds: ['q2', 'step'], incorrectCount: 1, partialCount: 1 },
+  ]);
   const pending = checkPending(db, target, attempt);
   await pending(1, 'q2', 'step');
   await mutateFactAccess(db, source.id, { purpose: ['teaching'] });
@@ -446,12 +506,6 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   await pending(4, 'q1');
 });
 
-async function refuseTopic(db: Db, subject: string) {
-  const modules = await loadStudioTestModules('activity', 'companion');
-  const { sendAs } = studioTestCommands(db, modules, 'refuse-388', 'teaching');
-  await saveTurnDirective(sendAs, id('refusal'), '不要推' + subject, { kind: 'learner_request' });
-}
-
 studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本人可读的学科别名排除', async db => {
   const { activity, plan, saveExam, savePaper, question, submit, now } = await fixture(db);
   const target = id('pending'), title = '数学练习';
@@ -466,7 +520,9 @@ studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本�
   expect(today.examTaper?.pocketTopics).toContain(title);
   const segment = (await organizer.commuteAudio(params)).segments.find(s => s.spokenText.includes(title))!;
   await checkBookmarkEpochs(db, organizer, params, segment.segmentId, [target, id('pending-answer')]);
-  await refuseTopic(db, '数A');
+  const [companion] = await loadStudioTestModules('companion');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'alias-388', 'teaching');
+  await saveTurnDirective(sendAs, id('refusal'), '不要推数A', { kind: 'learner_request' });
   const filtered = await organizer.today(params);
   expect(filtered.items.some(i => i.candidate.open?.id === target)).toBe(false);
   expect(filtered.examTaper?.pocketTopics).not.toContain(title);
@@ -503,6 +559,7 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   const compare = async (visible: boolean) => {
     const today = await organizer.today(params);
     expect(today.examTaper?.stableTopics).toEqual(visible ? ['合并同类项'] : []);
+    expect(Boolean(today.steadyStateNote?.lines[0].includes('合并同类项'))).toBe(visible);
     expect(await items()).toEqual(visible ? [[peer, '已稳要点']] : []);
     expect((await organizer.commuteAudio(params)).segments.some(s => s.conceptId === peer)).toBe(visible);
   };
@@ -523,11 +580,13 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   const checkReentry = async (visible: boolean) => {
     const today = await resumed.today(new URLSearchParams({ timeZone: 'UTC', lastOpenedAt }));
     expect(today.reentryPlan?.triggered).toBe(true);
+    expect(Boolean(today.steadyStateNote?.lines[0].includes('合并同类项'))).toBe(visible);
     expect(JSON.stringify(today.reentryPlan).includes(peer)).toBe(visible);
   };
   await linkSubject(db, peer, id('physics'), id('other-edge'), '物理');
   await checkReentry(true);
-  await refuseTopic(db, '数学');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'refuse-388', 'teaching');
+  await saveTurnDirective(sendAs, id('refusal'), '不要推数学', { kind: 'learner_request' });
   await checkReentry(false);
   await compare(false);
   await mutateFactAccess(db, discipline, { purpose: ['storage'] });
@@ -590,13 +649,17 @@ studioPgTest('MAN-388 直接学科不遮蔽仅本人可读的上游学科拒绝'
   const params = new URLSearchParams({ timeZone: 'UTC', format: 'html', lastOpenedAt });
   const check = async (visible: boolean) => {
     const today = await organizer.today(params);
+    expect(Boolean(today.steadyStateNote?.lines[0].includes(title))).toBe(visible);
     expect(JSON.stringify(today.reentryPlan).includes(concept)).toBe(visible);
     const sheet = await organizer.pocketCheatsheet(params);
     expect(sheet.data.panels[1].items.some(i => i.id === concept)).toBe(visible);
+    expect(sheet.html?.includes(title)).toBe(visible);
     expect((await organizer.commuteAudio(params)).segments.some(s => s.conceptId === concept)).toBe(visible);
   };
   await check(true);
-  await refuseTopic(db, '物理');
+  const [companion] = await loadStudioTestModules('companion');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'tagged-388', 'teaching');
+  await saveTurnDirective(sendAs, id('refusal'), '不要推物理', { kind: 'learner_request' });
   await check(false);
 });
 
@@ -646,7 +709,9 @@ studioPgTest('MAN-388 考试日只有错因时仍向本人揭晓自留口诀，�
   await check(false);
   await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });
   await check(true);
-  await refuseTopic(db, topic);
+  const [companion] = await loadStudioTestModules('companion');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'omit-388', 'teaching');
+  await saveTurnDirective(sendAs, id('omit'), '不要推' + topic, { kind: 'learner_request' });
   await check(false);
 });
 
@@ -685,6 +750,40 @@ studioPgTest('MAN-392 整卡按日、版次与授权核对，选项重试不重�
   }, async () => ({ ids: [root], commandTypes: ['activity.organizerCreateNote'], hasObject: false }), async () => {});
   await expect(save()).rejects.toMatchObject({ code: 'deletion_watermark_stale' });
   expect((await organizer.snapshot()).notes).toHaveLength(1);
+});
+
+studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的材料、今天、纸卡和串讲一致', async db => {
+  const { activity, plan, saveExam, now, firstAnswer, timeZone } = await fixture(db);
+  await using python = scopedPython();
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const params = new URLSearchParams({ timeZone, format: 'html' });
+  const compare = async (tested: boolean, exam: boolean) => {
+    const graph = await transparency.knowledgeGraph();
+    expect(graph.nodes.find(n => n.id === conceptId)?.mastery.independentCount).toBe(tested ? 1 : 0);
+    const today = await organizer.today(params);
+    if (exam) {
+      expect(today.examTaper?.pocketTopics).toEqual(tested ? [topic] : []);
+      expect(today.examTaper?.stableTopics).not.toContain(topic);
+    }
+    const { data, html } = await organizer.pocketCheatsheet(params);
+    expect(data.panels[1].items.map(i => [i.id, i.tag])).toEqual(tested ? [[conceptId, '薄弱概念']] : []);
+    expect(html?.includes(topic)).toBe(tested);
+    const audio = await organizer.commuteAudio(params);
+    expect(audio.segments.some(s => s.conceptId === conceptId && s.spokenText.includes(topic))).toBe(tested);
+  };
+  await compare(false, false);
+  const proposed = async () => (await organizer.today(params)).items.some(i => i.candidate.open?.id === conceptId);
+  expect(await proposed()).toBe(true);
+  await mutateFactAccess(db, conceptId, { purpose: ['storage'] });
+  expect(await proposed()).toBe(false);
+  await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });
+  await saveExam(1);
+  await compare(false, true);
+  await firstAnswer();
+  await compare(true, true);
+  await saveExam(7, [topic], 'later', 1);
+  await compare(true, false);
 });
 
 studioPgTest('MAN-567 仅撤回交入凭据的后台用途时，原件同步退出巡检与出题', async db => {
@@ -779,22 +878,13 @@ studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据�
   expect(await inspect(false)).toMatchObject(unknown);
 });
 
-studioPgTest('MAN-388 / MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {
+studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {
   const { activity, plan, send, saveExam, workbook, now, firstAnswer, submit, evidence } = await fixture(db);
+  await saveExam(1);
+  const attemptId = await firstAnswer();
   await using python = scopedPython();
   const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-  const params = new URLSearchParams({ timeZone: 'UTC' });
-  const proposed = async () => (await organizer.today(params)).items.some(i => i.candidate.open?.id === conceptId);
-  expect(await proposed()).toBe(true);
-  await mutateFactAccess(db, conceptId, { purpose: ['storage'] });
-  expect(await proposed()).toBe(false);
-  await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });
-  await saveExam(1);
-  const topics = async () => (await organizer.pocketCheatsheet(params)).data.panels[1].items.map(i => i.id);
-  expect(await topics()).toEqual([]);
-  const attemptId = await firstAnswer();
-  expect(await topics()).toEqual([conceptId]);
   const assertPreserved = async (paperRev: number, attemptRev: number) => {
     expect((await evidence()).attempts).toMatchObject([{
       submission: { id: attemptId, rev: attemptRev }, conceptId, itemId: 'q1', exposure: 'independent', outcome: 'incorrect',
@@ -802,12 +892,17 @@ studioPgTest('MAN-388 / MAN-337 同伴授权开关和研究用途变更保留首
     }]);
     const graph = await transparency.knowledgeGraph();
     expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 1 });
-    const { weaknessSummary, conceptProfiles } = await transparency.memoryOverview();
+    const { memoryNetwork, weaknessSummary, conceptProfiles } = await transparency.memoryOverview();
     expect(conceptProfiles.find(c => c.conceptId === conceptId)).toMatchObject({
       independentCount: 1, evidenceRefs: [{ id: attemptId, rev: attemptRev }],
     });
+    expect(memoryNetwork.threads.find(thread => thread.conceptId === conceptId)).toMatchObject({
+      status: 'fragile', attempts: [{ verdict: 'incorrect', occurredAt: now }],
+      companionHref: `/companion?record=attempt&id=${attemptId}&rev=${attemptRev}`,
+    });
     expect(weaknessSummary.sampleCount).toBe(1);
     const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(today.steadyStateNote?.lines[1]).toContain(`留神盘：${topic}`);
     expect(today.examTaper?.pocketTopics).toContain(topic);
   };
   await assertPreserved(1, 1);
@@ -827,6 +922,27 @@ studioPgTest('MAN-388 / MAN-337 同伴授权开关和研究用途变更保留首
   expect(afterRetry.attempts).toMatchObject([{ submission: { id: attemptId }, exposure: 'independent' }]);
   expect(afterRetry.unassistedRetries?.has(`${id('retry')}:1:q1`)).toBe(true);
 }, { timeout: 30_000 });
+
+studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集中突击风险', async db => {
+  const { workbook, question, savePaper, firstAnswer, submit, now } = await fixture(db);
+  const at = (index: number) => new Date(Date.parse(now) - (3 - index) * 60_000).toISOString();
+  await firstAnswer('1', at(0));
+  for (const i of [1, 2, 3]) {
+    const target = id(`paper-${i}`);
+    await savePaper(`paper-${i}`, target, [{ ...question, prompt: `解方程 x-${i}=${2 - i}` }]);
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    await submit(`correct-${i}`, target, '2', at(i));
+  }
+  await using python = scopedPython();
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const assertRisk = async () => {
+    const graph = await transparency.knowledgeGraph();
+    expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 4, crammingRisk: true });
+  };
+  await assertRisk();
+  await workbook.setTeaching(paperId, id('first'), { paperRev: 1, attemptRev: 1, enabled: true });
+  await assertRisk();
+});
 
 studioPgTest('MAN-337 第二版的提示在第三版收权后仍阻断独立掌握度', async db => {
   const { send, workbook, submit, evidence } = await fixture(db);
@@ -862,6 +978,30 @@ studioPgTest('MAN-337 展示后改题再交卷，不能用旧版见证证明新�
   });
   expect((await evidence()).attempts).toEqual([]);
 });
+
+studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱和我的干扰解释', async db => {
+  const { send, workbook, createConcept, savePaper, question, firstAnswer, submit } = await fixture(db);
+  const peerId = id('peer-concept'), peerPaperId = id('peer-paper');
+  await createConcept('peer-concept', peerId, '方程合并同类项');
+  await linkConfusable(send, 'confusable', id('confusable-edge'), peerId);
+  await savePaper('peer-paper', peerPaperId, [{ ...question, prompt: '解 2x+x=6', conceptIds: [peerId] }]);
+  await firstAnswer('2');
+  await displayPaperItems(workbook, peerPaperId, 1, ['q1']);
+  await submit('peer', peerPaperId, '2');
+  await using python = scopedPython();
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const before = await transparency.knowledgeGraph();
+  expect(before.calmShieldActive).toBe(false);
+  expect(before.nodes.find(n => n.id === conceptId)?.mastery.interferenceKind).toBe('retrieval');
+  await openStrategicAlignment(db).saveCampaign({ phase: 'shield' });
+  const shieldedGraph = await transparency.knowledgeGraph();
+  expect(shieldedGraph.calmShieldActive).toBe(true);
+  expect(shieldedGraph.examDecay.calmShieldActive).toBe(true);
+  expect(shieldedGraph.nodes.find(n => n.id === conceptId)?.mastery).not.toHaveProperty('interferenceKind');
+  const shieldedOverview = await transparency.memoryOverview();
+  expect(shieldedOverview.calmShieldActive).toBe(true);
+  expect(shieldedOverview.conceptProfiles.find(c => c.conceptId === conceptId)).not.toHaveProperty('interferenceKind');
+}, { timeout: 30_000 });
 
 for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '单科'}作答按会话关联，切换用途保留原答，暂缓和撤权过滤样本`, async db => {
   const { send, workbook, createConcept, savePaper, submit } = await fixture(db);

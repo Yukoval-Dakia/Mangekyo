@@ -31,6 +31,7 @@ async function rejects(files, file, reason) {
 
 describe('MAN-218 runtime composition', () => {
   it.each([
+    "import save from '@mangekyo/module-content/commands/save-packet-triage';",
     "export type Alias = typeof import('@mangekyo/module-x/commands/x');",
     "import alias = require('@mangekyo/module-content/derivers');",
     "const alias = require('@mangekyo/module-x/views/../commands/x');",
@@ -41,12 +42,27 @@ describe('MAN-218 runtime composition', () => {
   });
 
   it.each([
+    "const packetHostModule: LoadedModule = { definition, facts, commands: new Map(), slots, derivers };",
     "export const renamed = { definition: d, facts: f, 'commands': c, slots: s, ['derivers']: v };",
     "export const clone = { ...content, commands: selected };",
     "export const clone = Object.assign({}, content, { derivers: new Map() });",
     "import type { LoadedModule as Part } from '@mangekyo/kernel/host-api';\nexport const fake = {} as Part;",
   ])('rejects home-made LoadedModule values %s', async source => {
     await rejects({ [host]: source }, host, 'LoadedModule');
+  });
+
+  it('allows actual loaders and reads on injected modules', async () => {
+    const result = await check({
+      [host]: `import { loadModuleDirectory as load, type LoadedModule } from '@mangekyo/kernel/host-api';
+import { read } from '@mangekyo/module-content/views/commands-list';
+export const open = (m: LoadedModule) => read(m.commands, { derivers: ['name'] });
+export const plan = { decision, commands: [] };
+export const loaded = load(directory);`,
+      'runtime/host/server.ts': 'const loadHostModule = async (file: string) => import(pathToFileURL(file).href);',
+      'modules/content/views/commands-list.ts': 'export const read = () => [];',
+      [manifest]: pkg({ './views/commands-list': './views/commands-list.ts' }),
+    });
+    expect(result.violations).toEqual([]);
   });
 });
 
@@ -57,13 +73,19 @@ describe('MAN-218 module exports', () => {
     { '.': { default: './views/../derivers/details.ts' } },
     { './*': './*.ts' },
   ])('checks both keys and all conditional export targets %j', async exports => {
-    await rejects({ [manifest]: pkg(exports) }, manifest, 'private construct');
+    await rejects({
+      [manifest]: pkg(exports),
+      'modules/content/commands/details.ts': 'export const a = 1;',
+      'modules/content/derivers/details.ts': 'export const b = 2;',
+      'modules/content/views/details.ts': 'export const c = 3;',
+    }, manifest, 'private construct');
   });
 });
 
 describe('MAN-218 loader boundaries', () => {
   it.each([
     'modules/content/commands/question/more/extra.ts',
+    'modules/content/derivers/question-meta/effects_v2.ts',
     'modules/content/slots/more/hidden/extra.ts',
     'modules/content/views/private/run.ts',
     'modules/content/blocks/private/run.ts',
@@ -73,6 +95,8 @@ describe('MAN-218 loader boundaries', () => {
 
   it.each([
     "import { defineCommand as make } from '@mangekyo/kernel';\nexport const extra = make({});",
+    "export const extra = defineFact({});",
+    "export default defineSlot({});",
     "import * as k from '@mangekyo/kernel';\nexport const extra = k['define' + 'Command']({});",
   ])('a consumed helper cannot declare another construct %s', async extra => {
     await rejects({ [helper]: write + '\n' + extra, ...shared }, helper, 'declaration');
@@ -140,6 +164,7 @@ describe('MAN-91 / MAN-212 private construct implementations', () => {
   });
 
   it.each([
+    'export const score = (ctx: GatherContext) => ctx.read();',
     "import type { GatherContext as Env } from '@mangekyo/kernel';\nexport const score = (ctx: Env) => ctx.read();",
     "import type { GatherContext as G } from '@mangekyo/kernel';\ntype Env = Pick<G, 'read'>;\n"
       + 'function read(input: Env) { return input.read(); }\nexport const score = value => read(value);',

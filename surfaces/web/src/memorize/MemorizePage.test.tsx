@@ -1,0 +1,153 @@
+// @vitest-environment happy-dom
+import { IDBFactory } from 'fake-indexeddb';
+import { act } from 'react';
+import { expect, it, vi } from 'vitest';
+import { clickElement, mountComponent } from '../__tests__/dom-harness';
+import { ApiError } from '../api';
+import { latestKey } from '../deletion-watermark';
+import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
+import { reportEncounter } from '../offline/encounter-receipts';
+import { clozeChunks, clozeHint, clozeMatches, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
+import * as api from './api';
+import { MemorizePage } from './MemorizePage';
+
+vi.mock(import('../offline/offline-outbox'), async original => ({
+  ...await original(), synchronizeQueue: async () => ({ sent: 1, removed: 0 }),
+}));
+it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词形', () => {
+  const card: api.SessionCard = { head: 'take', key: 'take', gloss: 'v. (past participle taken)', lang: 'en', origin: 'imported', mode: 'recognize' };
+  const pending = { outcome: 'correct' as const, latencyMs: 125 };
+  const progress = new Map([[card.key, { pending, hintUsed: false, requeued: true }]]);
+  const session = { progress, index: 0, day: '2026-01-01', done: false, recentAttempts: [] };
+  for (const [head, example, masked] of [
+    ['ion', 'Diffusion of an ION.', 'Diffusion of an _.'],
+    ['energy', 'Energy, often energy from ATP.', '_, often _ from ATP.'],
+    ['take up', 'We take  up, not retake up.', 'We _, not retake up.'],
+    ['能量', '吸收能量，释放能量。', '吸收_，释放_。'],
+  ] as const) {
+    const current = { ...card, head, example };
+    const { cloze } = resolveTask(current);
+    expect(reconcilePendingTask({ ...session, cards: [current] }).progress.get(card.key)?.pending).toBeUndefined();
+    expect(cloze?.segments.map(s => s.blank ? '_' : s.text).join('')).toBe(masked);
+    expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
+  }
+  for (const [head, form] of Object.entries({ use: 'used', create: 'CREATES', run: 'running', see: 'seeing', one: 'ONE', on: 'on', go: 'goes' })) {
+    const gloss = `v. past part. — Past tense. He ran; she walked.\npp.\ncombining form.\nn., pl. -ies\nart.\nv. tr\nv.\nto have ${form}, ${head}.\nn. (pl. histories — past events)\nOnly runes, Diffusion. — I ran.`;
+    const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
+    expect(choice).toMatchObject({ mode: 'recognize', gloss: 'to have ____, ____.\nn. (past events)\nOnly runes, Diffusion.', example: [] });
+  }
+  const gloss = 'n. 缺乏 vitamin C 引起的疾病：it affects the gums.\nn. A deficiency is the cause.\nFeeling very tired.\nNot often found.\nWhat a person lacking vitamin C may develop.';
+  expect(resolveTask({ ...card, head: 'scurvy', gloss: `The body took in vitamin C.；${gloss} “He ran; she walked.”`, distractors: ['a'] })).toMatchObject({ mode: 'recognize', gloss });
+  const explicit = { ...card, example: 'It took up glucose.', cloze: { target: 'took' } };
+  const task = resolveTask({ ...explicit, distractors: ['go', 'eat', 'see'] });
+  expect(task.mode).toBe('cloze');
+  expect(clozeChunks(explicit, task.cloze!)).toContain('took');
+  expect(['TOOK', 'take'].map(input => clozeMatches(task.cloze!.target, input))).toEqual([true, false]);
+  for (const invalid of [{ ...card, example: explicit.example }, { ...card, example: 'take, TAKE!' }, { ...card, cloze: explicit.cloze }, { ...card, distractors: ['go', 'eat', 'see'] }]) {
+    expect(resolveTask(invalid).mode).toBe('recall');
+    expect(reconcilePendingTask({ ...session, cards: [invalid] }).progress.get(card.key)).toEqual({ hintUsed: false, requeued: true });
+  }
+  expect(reconcilePendingTask({ ...session, cards: [explicit] }).progress.get(card.key)?.pending).toEqual(pending);
+});
+
+it('MAN-486 按实际挖空目标挑选线索，显式提示与释义都不能给出答案', () => {
+  const target = 'take up';
+  const gloss = '吸收';
+  expect(clozeHint({ gloss }, target)).toBe(gloss);
+  for (const hint of [
+    ' TAKE-UP! ', 'ＴＡＫＥ UP', 'Plants take  up water.', 'Use take-up here.', 'Use takeup here.', 'Use take™up here.',
+    'Use _take-up_ here.', 'Use __take-up here.', 'Use take-up__ here.', '提示_take-up_用法',
+  ]) {
+    const cloze = { target, hint };
+    expect(clozeHint({ cloze, gloss }, target)).toBe(gloss);
+    expect(clozeHint({ cloze, gloss: hint }, target)).toBeFalsy();
+  }
+  expect(clozeHint({ gloss: '释放能量' }, '能量')).toBeFalsy();
+  expect(clozeHint({ gloss: '释放能·量' }, '能量')).toBeFalsy();
+  expect(clozeHint({ gloss: 'Try take up.' }, 'take-up')).toBeFalsy();
+  expect(clozeHint({ gloss: 'Use İstanbul here.' }, 'İstanbul')).toBeFalsy();
+  for (const safe of ['retake-up', 'take-ups', 'take-up2', 'take-up_next', 'prev__take-up']) {
+    expect(clozeHint({ gloss: safe }, target)).toBe(safe);
+  }
+  expect(clozeHint({ gloss: 'Diffusion' }, 'ion')).toBe('Diffusion');
+});
+
+it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝按各自请求结算', async ({ onTestFinished }) => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers().restoreAllMocks().unstubAllGlobals(); });
+  const cards = ['alpha', 'beta'].map((head): api.SessionCard => ({
+    head, key: head, gloss: head, example: `pick ${head}`, lang: 'en', origin: 'personal', mode: 'cloze',
+    cloze: { target: head, hint: `clue-${head.length}` },
+  }));
+  vi.spyOn(api, 'fetchMemorizeSession').mockResolvedValue({
+    cards, day: '2026-01-01', source: { kind: 'today', label: 'test' },
+  });
+  const last = Promise.withResolvers<Awaited<ReturnType<typeof api.postVocabEncounter>>>();
+  const post = vi.spyOn(api, 'postVocabEncounter').mockRejectedValueOnce(new ApiError(429)).mockReturnValueOnce(last.promise);
+  const view = await mountComponent(<MemorizePage search="" />);
+  onTestFinished(() => view.unmount());
+  const click = (selector: string) => clickElement(view.container.querySelector(selector)!);
+  const pick = (word: string) => clickElement(Array.from(view.container.querySelectorAll('.recite-chunk'))
+    .find(el => el.textContent === word)!);
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const key = memorizeSessionSnapshotKey();
+  const ready = () => act(() => withClientLock(key, async () => {}));
+  const hint = () => view.container.querySelector('.recite-hint-text')?.textContent;
+  await ready();
+  expect(view.container.innerHTML).not.toContain('clue-5');
+  await tick(180);
+  await pick('pick');
+  const judged = await withClientLock(key, () => readGuardedValue(key));
+  await view.rerender(<MemorizePage key="resume" search="" />);
+  await ready();
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h' })); });
+  expect(hint()).toContain('clue-5');
+  await click('.recite-reveal .text-button');
+  for (let i = 0; i < 2; i++) await click('.recite-main > .text-button');
+  await pick('alpha');
+  expect(post).not.toHaveBeenCalled();
+  const changed = vi.fn();
+  onTestFinished(subscribeQueueChanged(changed));
+  await tick(600);
+  await act(() => vi.waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }))));
+  await writeGuardedValue(key, judged);
+  await view.rerender(<MemorizePage key="lagging-progress" search="" />);
+  await ready();
+  expect(view.container.innerHTML).not.toContain('clue-4');
+  await click('.recite-hint');
+  expect(hint()).toContain('clue-4');
+  await view.rerender(<MemorizePage key="hinted" search="" />);
+  await ready();
+  expect(hint()).toBeUndefined();
+  await pick('beta');
+  await tick(600);
+  expect(hint()).toBeUndefined();
+  await pick('alpha');
+  await tick(600);
+  expect(post.mock.calls.map(([p]) => p.signal)).toMatchObject([
+    { taskMode: 'cloze', outcome: 'incorrect', hintUsed: false, latencyMs: 180 },
+    { taskMode: 'cloze', outcome: 'correct', hintUsed: true, latencyMs: 0 },
+  ]);
+  const statuses = () => Array.from(view.container.querySelectorAll('[data-status]'), el => el.getAttribute('data-status'));
+  expect(statuses()).toEqual(['sending', 'queued']);
+  const requestId = post.mock.calls[0]![1]!;
+  const rows = await transactStore('outbox', 'readonly', store => store.getAll());
+  expect(rows).toMatchObject([{ id: requestId, deletionWatermark: '0', payload: post.mock.calls[0]![0] }]);
+  await click('.recite-done .text-button');
+  const receipt = { kind: 'replayed', commandKind: 'memorize-encounter', status: 'confirmed', deletionWatermark: '0' };
+  await act(async () => notifyQueueChanged({ ...receipt, requestId: 'other-session' }));
+  expect(statuses()).toEqual(['sending', 'queued']);
+  await act(async () => {
+    await reportEncounter(rows[0], 'confirmed', 'replayed', rows[0].position);
+    notifyQueueChanged({ ...receipt, requestId, kind: 'reported', status: 'queued' });
+    last.reject(new ApiError(422));
+  });
+  await ready();
+  expect(statuses()).toEqual(['confirmed', 'failed']);
+  expect(view.container.querySelectorAll('.recite-done button')).toHaveLength(1);
+  onTestFinished(() => localStorage.removeItem(latestKey));
+  localStorage.setItem(latestKey, '1');
+  await act(async () => { window.dispatchEvent(new Event(latestKey)); });
+  expect(statuses()).toEqual(['confirmed', 'failed']);
+});
