@@ -125,15 +125,19 @@ export async function readMasterySnapshot(
   const local = python && use === 'storage' && !permits && !held.size && !suppressedConcepts?.size;
   const checkpoint = local ? await readCognitionCheckpoint(tx, defaultRetentionMethod) : undefined;
   const prefix = checkpoint?.prefix;
+  const prefixRows = prefix ? prefix.attempts as ConceptEvidenceRow[] : [];
   const evidence = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
     purpose: use, held, ...(prepareCheckpoint && { checkStandalone: true }),
-    ...(prefix && { appendedSubmissionIds: prefix.appended }),
+    ...(prefix && {
+      appendedSubmissionIds: prefix.appended,
+      prefixSubmissionIds: [...new Set(prefixRows.map(row => row.submission.id))],
+    }),
   });
   const { incompleteConceptIds, windowTruncated, unassistedRetries } = evidence;
-  const rows = prefix ? [...evidence.attempts, ...prefix.attempts as ConceptEvidenceRow[]] : evidence.attempts;
+  const rows = prefix ? [...evidence.attempts, ...prefixRows] : evidence.attempts;
   const conceptIds = graph.nodes.map(n => n.id);
   const conceptSet = new Set<string>(conceptIds);
-  const visible = visibleConceptEvidence(selectAttempts ? selectAttempts(rows) : rows, held, suppressedConcepts);
+  const visible = visibleConceptEvidence(rows, held, suppressedConcepts, selectAttempts?.(rows));
   const attempts = visible.filter(row => conceptSet.has(row.conceptId)).map(row => {
     if (!row.criteria) return row;
     const criteria = row.criteria.flatMap(c => {

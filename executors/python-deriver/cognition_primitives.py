@@ -12,6 +12,11 @@ from pathlib import Path
 BUILTIN_SAFE_PRIOR_VERSION = "kli-population-v1-builtin"
 SHIPPED_PRIOR_BUNDLE_VERSION = "kli-population-v1"
 APPROVED_PRIOR_BUNDLE_PATH = Path(__file__).resolve().parent / "priors" / "kli-population-v1.json"
+EKF_PATH = APPROVED_PRIOR_BUNDLE_PATH.with_name("ekf-v7.json")
+EKF_DEFAULTS = {
+    "q_step": 0.055, "q_time": 0.020, "var_min": 0.08, "var_max": 2.40,
+    "learn_pass": 0.16, "stu_prior_var": 0.85, "stu_q_step": 0.008,
+}
 KLI_PROFILES = ("memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction")
 _CALIBRATION_STATUSES = ("review_required", "calibrated", "approved")
 DEFAULT_KLI_PROFILES = {
@@ -848,6 +853,22 @@ def _canonical_prior_hash(bundle):
         prov.pop("review_status", None)
     raw = json.dumps(cleaned, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def load_ekf_parameters(path=EKF_PATH):
+    """Reject the entire set on corruption. Never mix versions or modify the calibrated KLI bundle."""
+    try:
+        bundle = json.loads(Path(path).read_text(encoding="utf-8"))
+        params = bundle["parameters"]
+        if (bundle["version"] == "ekf-v7" and isinstance(params, dict) and params.keys() == EKF_DEFAULTS.keys()
+                and all(_is_finite_num(v) and 0 < v <= 3 for v in params.values())
+                and 0.01 <= params["q_step"] <= 0.25 and params["q_time"] <= 1
+                and params["var_min"] < 1 <= params["var_max"] and params["learn_pass"] <= 1
+                and _canonical_prior_hash(bundle) == bundle["provenance"]["content_hash"]):
+            return params
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        pass
+    return EKF_DEFAULTS.copy()
 
 
 def _validate_kli_profiles(raw):
