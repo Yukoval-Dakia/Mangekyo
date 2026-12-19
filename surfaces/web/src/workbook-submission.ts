@@ -1,14 +1,18 @@
 import { withFrozenSubmissionsStore } from './offline/client-store';
 import type { PaperTiming } from './workbook-pacing';
 
-export type PaperSubmission = PaperTiming & {
-  requestId: string;
+export type PaperReceipt = PaperTiming & { requestId: string; paperRev?: number; focusIds?: string[] };
+
+export type PaperSubmission = PaperReceipt & {
   answers: Record<string, string | null>;
-  paperRev?: number;
   deletionWatermark: string;
 };
 
-export type PaperReceipt = PaperTiming & { requestId: string; paperRev?: number };
+export function samePaperFocus(a?: readonly string[], b?: readonly string[]) {
+  if (a === undefined || b === undefined) return a === b;
+  return Array.isArray(a) && Array.isArray(b) && a.length > 0 && a.length === b.length &&
+    new Set(a).size === a.length && a.every(id => b.includes(id));
+}
 
 // The first read/write transaction owns the immutable input for this sitting. Another tab,
 // a reload, and the offline sender all use the same body after an ambiguous network result.
@@ -53,7 +57,7 @@ export function readFrozenSubmission(paperId: string, requestId: string, current
 }
 
 export function confirmsPaperSubmission(receipt: PaperReceipt | undefined, sent: PaperSubmission): boolean {
-  if (receipt?.requestId !== sent.requestId) return false;
+  if (receipt?.requestId !== sent.requestId || !samePaperFocus(sent.focusIds, receipt.focusIds)) return false;
   if (sent.paperRev === undefined) return true;
   if (receipt.paperRev !== sent.paperRev || receipt.effectiveDurationMs !== sent.effectiveDurationMs) return false;
   if (!sent.pacing) return receipt.pacing === undefined;

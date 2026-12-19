@@ -73,6 +73,7 @@ export async function uploadAttachment(
 
 export type SubmitAttemptBody = {
   requestId: string;
+  focusIds?: string[];
   answers: Record<string, string | null>;
   questionAttachments?: QuestionAttachmentsPayload;
   confidence?: Record<string, number>;

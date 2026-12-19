@@ -255,6 +255,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | FIRe | `modules/plan/views/{fire-credit,fire-compression,knowledge-graph-motif}.ts` | 断档母题与记忆回执共用先修边，仅投影隐式信用。考日只读，见 ADR-0038 | |
 | 相似度 | `kernel/src/bus.ts` | 统一用 `cosineSimilarity`，业务层保留模型匹配、缺测和分值范围语义 | |
 | 记录流 | `modules/learner/views/{record-flow,record-flow-mastery,record-flow-mistakes,retention,authoring-basis,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影裁剪同伴视角、索引题目与题族首次接触、还原旧暂缓概念。旧认知引用逐题核对已授权的独立已评分作答 | |
+| 局部重做 | `modules/activity/views/workbook-values.ts`、`surfaces/web/src/workbook-submission.ts` | 卷版与选题一同冻结 | 无范围按整卷解释 |
+| 整卷配速 | `modules/activity/views/exam-pacing-slice.ts` | 先排除局部重做再截取可比记录 | 正式判分仍按完整发放 |
 | 交卷证据 | `runtime/host/knowledge/workbook-diagnosis-source.ts`、`runtime/host/classroom-workbook/workbook-diagnosis.ts`、`runtime/host/companion/metacognitive-evidence.ts`、`modules/activity/views/{workbook,concept-evidence}.ts` | 核验提交版本和来源，区分本人作答、提交时反馈、有效批改。题目诊断与教学决策复用同一独立性判定，后者限当前单题和一致的近期概念结果 | 只授权原答不带参考答案，不推断独立性。近期独立答对不证明迁移 |
 | 巡检证据 | `runtime/host/research/{research-maintenance,research-shared}.ts`、`modules/plan/views/maintenance-policy.ts`、`executors/teaching/skills/maintenance-skill.ts` | MAN-567 按授权、题位和答卷版本核验观测。无有效认知槽时复用同次读取的独立证据，保留来源供出题和写前复验 | 自动巡检逐项核对原件、交入凭据、采集来源及教材页的教研用途。暂缓、撤权或远端不可用时退出，证据不全保留未知 |
 | 题库概念关联 | `modules/content/views/knowledge-edge.ts`、`kernel/src/commands/fact-collection.ts`、`runtime/host/core/record-flow.ts`、`runtime/host/companion/workspace-access.ts`、`runtime/host/knowledge/{iqdb-read,iqdb,learner-context,organizer-relations,source-read}.ts` | 题库列表、工作区摘要和详情、命题与出卷候选按请求用途核验考查边、两端、来源及暂缓状态。仅题目端可凭连续的纯授权修订证明沿用原关联。待审关系先验工作区，再由本人按匹配的题目端点和固定题面锚点复核教学用途与题源 | 评分合同提示不能替代考查边。保留原始见证和独立出卷资格校验 |

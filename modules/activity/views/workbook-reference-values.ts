@@ -51,10 +51,13 @@ export const independentlyAuthoredPaper = (paper: WorkbookPaper): boolean =>
 export const normalizeExactWorkbookAnswer = (value: string): string => value.normalize('NFKC').trim().replace(/\s+/g, ' ');
 export const workbookRequestId = patternParser(REQUEST_ID_PATTERN, () => new Error('这次操作无效，请重试。'));
 
-export function checkWorkbookPacingItems(paper: WorkbookPaper, pacing: WorkbookAttempt['pacing']) {
-  if (!pacing) return;
+export function checkWorkbookPacingItems(
+  paper: WorkbookPaper, pacing: WorkbookAttempt['pacing'], focusIds?: readonly string[],
+) {
+  if (!pacing && !focusIds) return;
   const positions = new Set(paper.questions.map(q => q.id));
-  if (pacing.items.some(item => !positions.has(item.questionId))) throw new Error('逐题过程包含当前卷版没有的题位。');
+  if (focusIds?.some(id => !positions.has(id)) || pacing?.items.some(item => !positions.has(item.questionId)))
+    throw new Error('逐题过程包含当前卷版没有的题位。');
 }
 
 export const mayAssessItem = (consent: boolean | string[] | typeof workbookAssessmentConsent | undefined, itemId: string) =>
