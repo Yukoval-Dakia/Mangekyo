@@ -942,6 +942,11 @@ async function oldMistake(
 
 const textLimits = { misconception: 36, refusal: 24, claimRule: 28, prefRule: 28 };
 
+function jitExcerpt(ref: string, rev: number, raw: string, limit: number): JitEvidence {
+  const { content, nextOffset } = textSlice(raw, 0, limit);
+  return { ref, rev, text: content, ...(nextOffset !== null && { truncated: true }) };
+}
+
 async function firstTurnSlots(
   { tx, readers, held }: ContextRead, { turn, submission, settings, counter, maySend, assembled, carePaused }: FirstTurnRequest,
 ) {
@@ -1005,7 +1010,7 @@ async function firstTurnSlots(
     ) : [];
     if (!support) continue;
     extraBasis.push(...support, toWitness(fact, 'following'));
-    captured[slot] = { ref: row.id, rev: fact.ref.rev, text: textSlice(raw, 0, textLimits[slot]).content };
+    captured[slot] = jitExcerpt(row.id, fact.ref.rev, raw, textLimits[slot]);
   }
   if (!assembled && !carePaused && concepts.size && turnTick !== undefined) {
     const { items } = await readMisconceptions(tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick });
@@ -1013,8 +1018,9 @@ async function firstTurnSlots(
     const [root, ...sources] = hit ? misconceptionWitnesses(hit) : [];
     if (hit && root) {
       extraBasis.push(...sources.map(s => toWitness(s, 'pinned')), toWitness(root, 'following'));
-      const text = textSlice(cleanRecallExcerpt(hit.value.rule), 0, textLimits.misconception).content;
-      captured.misconception = { ref: root.ref.id, rev: root.ref.rev, text };
+      captured.misconception = jitExcerpt(
+        root.ref.id, root.ref.rev, cleanRecallExcerpt(hit.value.rule), textLimits.misconception,
+      );
     }
   }
   const { misconception, refusal, prefRule, claimRule } = captured;
@@ -1027,14 +1033,15 @@ async function firstTurnSlots(
       antiPattern && '避免', title !== root.id && !ulidExact.test(title) && title,
       ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
     ].filter(Boolean).join('：');
-    const evidence = { ref: root.id, rev: root.rev, text: textSlice(text, 0, 28).content };
-    if (!antiPattern) exposedPlaybooks.push(evidence);
+    const evidence = jitExcerpt(root.id, root.rev, text, 28);
+    if (!antiPattern && !evidence.truncated) exposedPlaybooks.push(evidence);
     return evidence;
   });
   const rules = [prefRule, claimRule].filter(item => item !== undefined);
   const joined = textSlice(rules.map(item => item.text).join('；'), 0, 48);
-  const rule = rules[0] && { ...rules[0], text: joined.content };
+  const rule = rules[0] && { ref: rules[0].ref, rev: rules[0].rev, text: joined.content };
   const sentPreferences = (joined.nextOffset === null ? rules : rules.slice(0, 1)).flatMap(item => {
+    if (item.truncated) return [];
     const source = extraBasis.find(w => w.id === item.ref && w.rev === item.rev);
     return source ? [{ ...source, text: item.text }] : [];
   });

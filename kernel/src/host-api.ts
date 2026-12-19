@@ -91,3 +91,7 @@ export {
 } from './work/todos.ts';
 export { indexLearningCheck } from './retrieval-store.ts';
 export { evaluateEventHook, type EventHook, type LearningEvent } from './event-hooks.ts';
+export {
+  attachPracticeOutcome, bindExposureSources, clearHeldUtilization, pendingPracticeCitations,
+  readExposureBindings, readUtilizationSummary,
+} from './retrieval-feedback.ts';

@@ -1,4 +1,5 @@
 import { isRevisionCommand, propose_revision } from '../core/propose-revision.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import {
   decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
 } from '../core/decisions.ts';
@@ -6,7 +7,7 @@ import {
   derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed,
   isFactUnavailable, isFactWitnessMismatch,
   listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
-  publishCognitionCheckpoint, reclassifyRetrievalTiers, stableId,
+  publishCognitionCheckpoint, readUtilizationSummary, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -936,7 +937,8 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
         recordedAt: r.recordedAt!, undone: r.undone, canUndo: !r.undone && rec(r.result.undo).kind !== 'retired_crystal',
       }));
       const weeklyCount = recent.filter(i => !i.undone).length;
-      return { hotCount, warmCount, coldCount, weeklyCount, pendingConflicts: plan.yellow.length, recent };
+      const utilization = await readUtilizationSummary(tx, [...await listMemoryHolds(tx)]);
+      return { hotCount, warmCount, coldCount, weeklyCount, pendingConflicts: plan.yellow.length, recent, utilization };
     },
   });
 }

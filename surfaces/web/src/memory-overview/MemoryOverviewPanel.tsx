@@ -48,6 +48,7 @@ function removeMemoryFromState(prev: MemoryOverviewState, id: string): MemoryOve
 function GardeningHealthBar({ health, onOpenLog }: { health: GardeningHealth | undefined; onOpenLog: () => void }) {
   const [showSuggestions, setShowSuggestions] = useState(false);
   if (!health) return null;
+  const usage = health.utilization;
   const summary = health.pendingConflicts > 0
     ? `有 ${health.pendingConflicts} 处整理建议等你确认 · ${health.hotCount} 条常用要点`
     : health.weeklyCount > 0
@@ -64,6 +65,16 @@ function GardeningHealthBar({ health, onOpenLog }: { health: GardeningHealth | u
           {health.recent.length > 0 && <Button variant="text" size="sm" onClick={onOpenLog}>查看整理记录 ›</Button>}
         </span>
       </div>
+      {usage && usage.exposed > 0 && (
+        <p>记忆带入 {usage.exposed} 次，其中原文引用 {usage.cited} 次。
+          {usage.correct + usage.incorrect > 0 && (
+            <>
+              引用后关联的独立练习答对 {usage.correct} 次，答错 {usage.incorrect} 次。
+              每条引用分别统计。
+            </>
+          )}
+        </p>
+      )}
       {showSuggestions && <CalmGardeningPanel />}
     </div>
   );

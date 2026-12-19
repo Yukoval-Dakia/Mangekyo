@@ -5,7 +5,7 @@ import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
-import { recordMemoryUtilization, teachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
+import { publishRecallUsage } from '../knowledge/memory-utilization.ts';
 import { learnerInteraction } from './interactions.ts';
 import { executeCompanionTurn, InteractionSuspended } from '@mangekyo/teaching/skills/companion-skill';
 import { runIntroTeachingTurn } from '@mangekyo/teaching/intro-diagnostic';
@@ -259,7 +259,7 @@ export async function teach(
   let currentObject: OpenedCurrentLearningObject | undefined;
   let jit: Awaited<ReturnType<typeof prepareFirstTurnJit>>;
   let learningMemory: MemoryPacket | undefined;
-  let exposures: Parameters<typeof teachingMemoryUse>[0] = [];
+  let exposures: Parameters<typeof publishRecallUsage>[3] = [];
   // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let checkpointInputs: Manifest['inputs'] = [];
@@ -378,9 +378,9 @@ export async function teach(
       );
       await completeTurnStream(tx, slotKey);
       if (turnPurpose === purpose && exposures.length && !feedback.carePause && !feedback.completion &&
-          typeof feedback.message === 'string' && feedback.message.trim()) {
-        const items = teachingMemoryUse(exposures, feedback.message);
-        await recordMemoryUtilization(tx, memoryScene, slotKey, items);
+          typeof feedback.message === 'string' && feedback.message.trim() &&
+          !await readPaused(tx, stableId('care-pause', learner), carePause)) {
+        await publishRecallUsage(tx, memoryScene, slotKey, exposures, feedback.message);
       }
       if (optedIn) await onTurnCompleted?.(tx, tick, slotKey);
     });

@@ -1,4 +1,5 @@
 import type { Db, DbQuery } from './db/types.ts';
+import { ensureRetrievalFeedback } from './retrieval-feedback.ts';
 
 // Content contracts are owned by the modules. Only project the searchable fields of each shape.
 const learningTypes = "('activity.textMaterial','activity.intakeDocument','content.textbookPage')";
@@ -192,6 +193,7 @@ export async function ensureLearningRetrieval(db: Db) {
     await tx.query('ALTER FUNCTION rebuild_retrieval_fact(text, text) SET jit = off');
     await defineLearningProjector(tx);
     await defineLearningRefresh(tx);
+    await ensureRetrievalFeedback(tx);
     await tx.query(`SELECT rebuild_retrieval_fact(f.learner_id,f.id,f.current_rev) FROM facts f
       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
       WHERE f.retracted_rev IS NULL AND f.purpose&&ARRAY['teaching','all'] AND ${learningKind('f.type', 'r.data')}
