@@ -19,7 +19,7 @@ import { currentWorkDelivery, workCancellationSignal, type WorkFailureCause } fr
 import { createPgDb } from '@mangekyo/kernel/host-api';
 import {
   attachPgNotificationListener, ensureDatabaseSchema, ExternalSourceTemporaryError,
-  getDbNotificationBus, openDurableJobs, type DurableJobManager, WORK_OUTBOX_CHANNEL,
+  getDbNotificationBus, type DurableJobManager, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { refreshCatalog } from './core/catalog-recovery.ts';
@@ -71,7 +71,7 @@ import {
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
 import type { StudioJitCounter } from './knowledge/learner-context.ts';
-import { classroomJobHandlers } from './companion/classroom-jobs.ts';
+import { classroomJobHandlers, openStudioJobs } from './companion/classroom-jobs.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
 import { openStudio } from './companion/sessions.ts';
@@ -255,7 +255,7 @@ const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studio
 const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: studioHooks });
 const preemption = createLanePreemptionController();
 const classroom = openClassrooms(db, activity, studioHooks);
-const durableJobs: DurableJobManager = openDurableJobs(db, {
+const durableJobs: DurableJobManager = openStudioJobs(db, {
   learner: studioLearner,
   handlers: {
     onboarding: { ...onboarding.durableHandler(), lane: 'user-async' },

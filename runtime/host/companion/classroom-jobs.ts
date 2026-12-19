@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-  readDurableJobRequest, type Db, type DurableJobHandler, type DurableJobManager,
+  openDurableJobs, readDurableJobRequest, type Db, type DbTransaction, type DurableJobHandler,
+  type DurableJobManager, type LearnerId,
 } from '@mangekyo/kernel/host-api';
 import { type createLanePreemptionController, withActivityProgressPulse } from '@mangekyo/temporal';
 import type { openClassrooms } from '../classroom-workbook/classroom.ts';
@@ -11,24 +13,52 @@ import {
   quietReason, readScheduledPrep, schedule_agent_job,
 } from '../research/schedule-agent-job.ts';
 
+export function openStudioJobs(
+  db: Db, { learner, handlers }: {
+    learner: LearnerId;
+    handlers: ReturnType<typeof classroomJobHandlers> & Record<string, DurableJobHandler>;
+  },
+): DurableJobManager {
+  const host = studioHost(db, { learner });
+  const jobs = openDurableJobs(db, { learner, handlers });
+  const { prepare: prepareUser, ...user } = handlers.classroom_prep;
+  const { prepare: prepareFaculty, ...faculty } = handlers[FACULTY_PREP_JOB_KIND];
+  // Reuse the kernel's schema cache. Only this private start runs on the claiming transaction.
+  const claim = new AsyncLocalStorage<DbTransaction>();
+  const { start: startPrepared } = openDurableJobs({
+    ...db,
+    get query() {
+      const tx = claim.getStore();
+      if (!tx) throw new Error('Missing classroom job transaction');
+      return tx.query;
+    },
+  }, { learner, handlers: { classroom_prep: user, [FACULTY_PREP_JOB_KIND]: faculty } });
+  return {
+    ...jobs,
+    async start(kind, raw) {
+      if (kind !== 'classroom_prep' && kind !== FACULTY_PREP_JOB_KIND) return jobs.start(kind, raw);
+      // Binding a route can take the learner lock itself. Validate before entering the claim transaction.
+      const prepare = kind === 'classroom_prep' ? prepareUser : prepareFaculty;
+      const { input } = await prepare(raw);
+      const other = kind === 'classroom_prep' ? FACULTY_PREP_JOB_KIND : 'classroom_prep';
+      return host.lockedTx(async tx => {
+        if (await readDurableJobRequest(tx, other, input.prepRequestId)) {
+          throw new RequestError(409, '备课请求不一致。');
+        }
+        return claim.run(tx, () => startPrepared(kind, input));
+      });
+    },
+  };
+}
+
 export function classroomJobHandlers(
   db: Db, classroom: ReturnType<typeof openClassrooms>, jobs: () => DurableJobManager,
   preemption: ReturnType<typeof createLanePreemptionController>, reserve: FacultySpendReservation,
 ) {
-  // Both kinds commit the same classroom command. Check beyond the scheduler's recent-job window.
-  const rejectOtherKind = async (kind: string, requestId: string) => {
-    if (await studioHost(db).snapshot(tx => readDurableJobRequest(tx, kind, requestId))) {
-      throw new RequestError(409, '备课请求不一致。');
-    }
-  };
   return {
     classroom_prep: {
       lane: 'user-async',
-      prepare: async input => {
-        const prep = await classroom.prepareJob(input, jobs());
-        await rejectOtherKind(FACULTY_PREP_JOB_KIND, prep.input.prepRequestId);
-        return prep;
-      },
+      prepare: input => classroom.prepareJob(input, jobs()),
       run: ctx => withActivityProgressPulse(() => classroom.runPreparation(ctx), { signal: ctx.signal }),
     },
     [FACULTY_PREP_JOB_KIND]: {
@@ -36,7 +66,6 @@ export function classroomJobHandlers(
       prepare: async raw => {
         const { requestId, topic, minutes, conceptId, rationale, budgetUsd, sources } = readScheduledPrep(raw);
         const prep = await classroom.prepareJob({ requestId, topic, minutes, conceptId, rationale });
-        await rejectOtherKind('classroom_prep', prep.requestId);
         return { requestId: prep.requestId, input: { ...prep.input, budgetUsd, sources } };
       },
       run: ctx => withActivityProgressPulse(async () => {

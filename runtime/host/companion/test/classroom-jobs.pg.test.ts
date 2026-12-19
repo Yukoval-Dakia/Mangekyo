@@ -10,8 +10,8 @@ import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openFacultyBudget } from '../../research/faculty-budget.ts';
 import { dispatchFacultySignals } from '../../research/faculty-signals.ts';
 import { openResearch } from '../../research/research.ts';
-import { FACULTY_PREP_JOB_KIND } from '../../research/schedule-agent-job.ts';
-import { classroomJobHandlers } from '../classroom-jobs.ts';
+import { FACULTY_PREP_JOB_KIND, schedule_agent_job } from '../../research/schedule-agent-job.ts';
+import { classroomJobHandlers, openStudioJobs } from '../classroom-jobs.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { localTeachingModel, studioPgTest } from './fixtures/studio-pg.ts';
@@ -35,9 +35,13 @@ async function setup(db: Db, maximum = 50_000) {
   const budget = openFacultyBudget(db, 0);
   const reserve = vi.fn(budget.reserve);
   const lanes = createLanePreemptionController();
-  const jobs: DurableJobManager = openDurableJobs(db, {
-    learner: studioLearner, handlers: classroomJobHandlers(db, rooms, () => jobs, lanes, reserve),
-  });
+  const openJobs = () => {
+    const manager: DurableJobManager = openStudioJobs(db, {
+      learner: studioLearner, handlers: classroomJobHandlers(db, rooms, () => manager, lanes, reserve),
+    });
+    return manager;
+  };
+  const jobs = openJobs();
   const { route, configure } = localTeachingModel('m-context', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
   const rates = { default: { model: route.model, inputPerMillion: 0, outputPerMillion: maximum / 8192 } };
   const config = openStudioTestConfig('man472-', { MANGEKYO_FACULTY_MODEL_RATES: JSON.stringify(rates) });
@@ -53,7 +57,7 @@ async function setup(db: Db, maximum = 50_000) {
     dismissedKeys: [], signal: new AbortController().signal, emit: async () => {},
     inquiryBacklog: [{ kind: 'investigate_repeatedly_failing_concept', dedupKey: 'math', rationale: '加法' }],
   });
-  return { jobs, rooms, route, model, ledger, budget, reserve, lanes, dispatch, [Symbol.dispose]() {
+  return { jobs, openJobs, rooms, route, model, ledger, budget, reserve, lanes, dispatch, [Symbol.dispose]() {
     mock.mockRestore();
     jobs.stop();
     config.close();
@@ -102,6 +106,31 @@ studioPgTest('MAN-472 通用创建、专用备课、重试和旧任务恢复均�
   }
   expect(f.model).toHaveBeenCalledTimes(2);
   expect(f.reserve).not.toHaveBeenCalled();
+});
+
+studioPgTest('MAN-472 用户与巡航并发争用同一备课请求，只建单、调用和计费一次', async db => {
+  using f = await setup(db);
+  const { jobs } = f;
+  const request = { requestId: 'race-472', topic: '加法', minutes: 20 };
+  const scheduler = f.openJobs();
+  const conflict = (error: unknown) => {
+    expect(error).toMatchObject({ status: 409 });
+    return null;
+  };
+  const scheduled = { ...request, sources: [], budgetUsd: 0.1 };
+  const results = await Promise.all([
+    jobs.start('classroom_prep', request).catch(conflict),
+    schedule_agent_job.enqueue(scheduler, FACULTY_PREP_JOB_KIND, scheduled).catch(conflict),
+  ]).finally(() => scheduler.stop());
+  const rows = await jobs.list();
+  expect(rows).toHaveLength(1);
+  const winner = rows[0]!;
+  const faculty = winner.kind === FACULTY_PREP_JOB_KIND;
+  expect(results.map(job => job?.id ?? null)).toEqual(faculty ? [null, winner.id] : [winner.id, null]);
+  expect(await jobs.executeJob(winner.id)).toMatchObject({ status: 'done', result: { handoutReady: true } });
+  expect(f.model).toHaveBeenCalledTimes(1);
+  expect(f.reserve.mock.calls).toEqual(faculty ? [[50_000, false]] : []);
+  expect(await f.ledger()).toEqual(faculty ? [{ reserved: 50_000 }] : []);
 });
 
 for (const [name, parent, zero, cap, maximum, spent, calls] of [

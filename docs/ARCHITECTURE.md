@@ -346,7 +346,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance}.ts` | 静默回执、干预与教研触发 | |
 | 活教材编书 | `runtime/host/knowledge/{textbook-publishing,textbook-job}.ts` | 交互、巡航和自动维护共用生成、引用组装与发布命令，手动页保留独立撤销回执 | |
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
-| 巡航备课 | `runtime/host/companion/classroom-jobs.ts` | 内部调度独占巡航身份、来源与额度，复用教研每日预留 | 旧备课任务不得恢复为巡航 |
+| 巡航备课 | `runtime/host/companion/classroom-jobs.ts` | 内部调度独占巡航身份、来源与额度，复用每日预留。用户与巡航按原请求互斥，在学习者锁事务内查重并建单 | 旧备课任务不得恢复为巡航 |
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
 | 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts`、`runtime/host/classroom-workbook/{classroom-start,classroom,routes}.ts`、`runtime/host/core/endpoint-kit.ts`、`surfaces/web/src/{classroom-start.tsx,classroom-preparations.ts,ClassroomHandoutPane.tsx}` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态。临时约课按 SHA-256 草稿指纹匹配，课程架可独立恢复跟踪。暂停、失败和取消保留原请求，重试核对建课命令并共用课堂 ID，完成后按结果直达 | 临时约课禁止按同名主题认领备课结果 |
