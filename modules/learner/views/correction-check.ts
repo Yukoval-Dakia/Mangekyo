@@ -1,4 +1,4 @@
-import type { BusWitness, FactSnapshot, Tick } from '@mangekyo/kernel';
+import { isFactWitnessMismatch, type BusWitness, type FactSnapshot, type Tick } from '@mangekyo/kernel';
 import { sameWitness } from './belief-primitives.ts';
 import { allows, instant, type Witness } from './memory-evidence.ts';
 
@@ -51,7 +51,10 @@ export type CorrectionReopen = (ref: BusWitness, purpose: typeof teaching | type
 async function matchesCurrent(reopen: CorrectionReopen, learner: BusWitness['learner'], ref: BusWitness,
   purpose: typeof teaching | typeof research | typeof storage) {
   if (ref.learner !== learner) return false;
-  const opened = await reopen(ref, purpose);
+  const opened = await reopen(ref, purpose).catch(error => {
+    if (!isFactWitnessMismatch(error)) throw error;
+    return undefined;
+  });
   return opened?.ref.learner === learner && opened.type === ref.type && allows(opened.purpose, purpose) &&
     sameWitness({ ...opened.ref, accessEpoch: opened.accessEpoch }, ref);
 }

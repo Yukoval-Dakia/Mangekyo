@@ -180,7 +180,7 @@ async function validateProposalBasis(tx: ReadTransaction, request: CommandReques
     if (status.retractedRev !== null) throw new FactReadDeniedError('retracted', `Fact ${ref.id} is retracted`);
     if (ref.rev !== undefined && ref.rev > status.currentRev) throw new FactNotFoundError(`Fact ${ref.id} has no revision ${ref.rev}`);
     if (ref.accessEpoch !== undefined && status.accessEpoch !== ref.accessEpoch) {
-      throw new FactReadDeniedError('changed', `Fact ${ref.id} witness no longer matches`);
+      throw new FactReadDeniedError('changed', `Fact ${ref.id} witness no longer matches`, 'witness_mismatch');
     }
   }
 }

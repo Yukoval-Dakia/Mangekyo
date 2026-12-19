@@ -8,7 +8,8 @@ import { textbookPageFrom, type TextbookReadContext } from '@mangekyo/module-con
 
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  commandId, isFactUnavailable, isJson, isRecord, mapKernelError, patchEffectResult, readEffectReceipt, readFactsWithRevs,
+  commandId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, mapKernelError, patchEffectResult,
+  readEffectReceipt, readFactsWithRevs,
   readProposalById, readRecordedCommand, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
@@ -190,7 +191,8 @@ const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content',
 const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
 function translateProposalError(error: unknown): never {
   if (error instanceof RequestError) throw error;
-  if (isFactUnavailable(error)) throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
+  if (isFactUnavailable(error) || isFactWitnessMismatch(error))
+    throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
   throw mapKernelError(error, {
     proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
     proposal_decided: () => requestError(409, '提议已被处理。', 'proposal_decided'),

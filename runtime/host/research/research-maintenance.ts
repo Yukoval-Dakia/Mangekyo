@@ -19,7 +19,7 @@ import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-auth
 import { PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId,
-  isFactNotFound, isFactUnavailable,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, readAvailable,
   isUneditedCompanionDraft, LifecycleError, listEffectRows, listFactIds, listLiveFactRows, patchEffectResult, readActiveEffectStatus,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
   type DurableJobHandler, type ExternalSourceRecipient, type FactSnapshot, type Json, type JsonObject, type LearnerId,
@@ -298,7 +298,8 @@ async function inspectMaintenanceQuestions(
         ...(metadata ? { metaDraft: parseQuestionMetaDraft(metadata.value), metaRev: metadata.ref.rev } : {}),
         ...(samples ? { attemptDurationsMs: samples } : {}),
       });
-    } catch {
+    } catch (error) {
+      if (isFactReadDenied(error) && error.reason === 'changed') throw error;
       /* skip unreadable question */
     }
   }
@@ -321,7 +322,9 @@ type MaintenanceDeps = {
   runLift?: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 };
 
-async function verifyTeachingFact(read: ReturnType<typeof createAuthorizedFactReader>, learner: LearnerId, fact: FactSnapshot) {
+async function verifyTeachingFact(
+  read: Pick<ReturnType<typeof createAuthorizedFactReader>, 'fact'>, learner: LearnerId, fact: FactSnapshot,
+) {
   try {
     // A submission-only read never authorizes a maintenance signal. Reopen the
     // parent even when the frozen questions have no separate material witnesses.
@@ -406,7 +409,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   const currentGoal = async (tx: ReadTransaction) => {
     const [id] = await listFactIds(tx, { types: [goal.type], order: 'created_desc', limit: 1, includeRetracted: true });
-    const fact = id && (await storageRead(tx).fact(id, { mode: 'following' }).catch(() => undefined));
+    const fact = id && await readAvailable(() => storageRead(tx).fact(id, { mode: 'following' }));
     const parsed = fact && goal.schema.parse(fact.value);
     if (!fact || parsed?.status !== 'active' || !parsed.text) return;
     return { id: fact.ref.id, rev: fact.ref.rev, text: parsed.text, epoch: fact.accessEpoch };
