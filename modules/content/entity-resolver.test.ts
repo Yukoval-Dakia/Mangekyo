@@ -87,3 +87,15 @@ it('MAN-346 · 仅共享泛词或单个三字片段不挂接', () => {
   expect(resolveBoardTopic(['运动分析与综合应用', '课堂板书'], catalog)).toBeUndefined();
   expect(resolveBoardTopic(['磁场中的安培力'], [rods])).toBeUndefined();
 });
+
+it('MAN-672 结构化学科消歧，名称归一不吃掉数学运算符，重定向不得跨科', () => {
+  const math = { ...entity('41', 'A+B'), discipline: 'math', aliases: ['Ｖ · Ａ'] };
+  const art = { ...entity('42', 'VA'), discipline: 'art' };
+  const query = { kind: 'concept', name: 'v a', discipline: 'Math' } as const;
+  expect(resolveKnowledgeEntity(query, [art, math])).toMatchObject({ decision: 'exact_link', targetId: math.id });
+  expect(resolveKnowledgeEntity({ ...query, name: 'AB' }, [math]).decision).not.toBe('exact_link');
+  const redirect = { ...math, merged_into: art.id };
+  expect(resolveKnowledgeEntity(query, [redirect, art]).candidates).toHaveLength(0);
+  expect(findDuplicateEntityCandidates([math, art])).toEqual([]);
+  expect(findDuplicateEntityCandidates([math, { ...art, discipline: 'math' }])).toHaveLength(1);
+});

@@ -2,10 +2,12 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, derivationId, factId, listFactIds, listRevisionProvenance, parseManifest,
+  activeFactBatches, derivationId, factId, isFactMemoryHeld, listFactIds, listRevisionProvenance, parseManifest,
   readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
+import { AssetBasisError, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { independentObservation, indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
@@ -175,28 +177,55 @@ async function verifiedFormalItems(
 }
 
 async function authorizeConceptTargets(
+  read: ActivityFactReader, held: ReadonlySet<string> | undefined, unavailable: (error: unknown) => boolean,
   following: (id: string) => Promise<FactSnapshot | undefined>, matched: QuestionConceptLink[], question: WorkbookQuestion,
   paper: FactSnapshot['ref'], outcome: ConceptEvidenceRow['outcome'], criteria: ConceptEvidenceRow['criteria'],
 ) {
   const attributed = eventAttributedKcIds({ criteria });
   if (outcome === 'unknown' && !attributed) return;
   const targets = [...matched];
+  const redirects = new Map<string, FactId>();
+  const witnesses: ConceptEvidenceRow['basisRefs'][number][] = [];
   const authorizedKcIds = new Set<string>(matched.map(link => link.conceptId));
   const ref = question.sourceQuestionRef ?? paper;
   for (const kcId of new Set([...(attributed ?? []), ...(question.conceptIds ?? [])])) {
     if (authorizedKcIds.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
     const fact = await following(kcId);
-    if (!fact || fact.ref.id !== kcId) continue;
+    if (!fact || fact.ref.id !== kcId || held?.has(kcId)) continue;
+    const value = optionalRecord(fact.value);
+    if (fact.type === 'content.asset' && (value?.merged_into || value?.mergedInto)) {
+      try {
+        const opened = await openKnowledgeEntity({
+          async fact(id, options) {
+            if (held?.has(id) ?? await isFactMemoryHeld(read, id)) throw new AssetBasisError();
+            return read.fact(id, options);
+          },
+        }, fact.ref.id);
+        if (opened.entity.kind !== 'concept') continue;
+        const id = opened.snapshot.ref.id;
+        redirects.set(kcId, id);
+        for (const ref of opened.redirects) witnesses.push({ id: ref.id, rev: ref.rev, type: fact.type });
+        if (authorizedKcIds.has(id)) continue;
+        authorizedKcIds.add(id);
+        targets.push({
+          conceptId: id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(opened.snapshot),
+        });
+      } catch (error) {
+        if (!(error instanceof AssetBasisError) && !unavailable(error)) throw error;
+      }
+      continue;
+    }
     authorizedKcIds.add(fact.ref.id);
     targets.push({ conceptId: fact.ref.id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(fact) });
   }
   const authorizedCriteria = criteria?.flatMap(c => {
     if (!c.kc_links.length) return [c];
-    const kept = c.kc_links.filter(link => authorizedKcIds.has(link.kc_id));
+    const kept = c.kc_links.map(link => ({ ...link, kc_id: redirects.get(link.kc_id) ?? link.kc_id }))
+      .filter(link => authorizedKcIds.has(link.kc_id));
     return kept.length ? [{ ...c, kc_links: kept }] : [];
   });
   if (attributed && !eventAttributedKcIds({ criteria: authorizedCriteria })) return;
-  return { targets, authorizedCriteria };
+  return { targets, authorizedCriteria, witnesses };
 }
 
 async function gradedCorrections(ids: readonly FactId[], following: (id: string) => Promise<FactSnapshot | undefined>) {
@@ -219,7 +248,22 @@ async function intakeAttribution(
   read: ActivityFactReader, basis: ReturnType<typeof intakeBasisOf>, held: ReadonlySet<string>,
 ) {
   if (!basis) return true;
-  return !basis.some(ref => held.has(ref.id)) && currentIntakeBasis(read, basis);
+  if (basis.some(ref => held.has(ref.id))) return false;
+  if (await currentIntakeBasis(read, basis)) return true;
+  // 只延续紧邻、同代次且唯一变化为新增合并指针的概念。所有见证仍走原有整组校验。
+  const unavailable = (error: unknown) => error instanceof AssetBasisError || isFactUnavailableOrDenied(error);
+  const updated = [...basis];
+  for (const [i, ref] of basis.entries()) {
+    if (ref.type !== 'content.asset') continue;
+    const current = await openFactOrNull(read, ref.id, { mode: 'following' }, unavailable);
+    if (!current || current.ref.rev !== ref.rev + 1 || current.accessEpoch !== ref.epoch) continue;
+    const asset = tryOr(() => parseAsset(current.value));
+    if (asset?.kind !== 'concept' || !asset.merged_into) continue;
+    const prev = await openFactOrNull(read, ref.id, { mode: 'pinned', rev: ref.rev }, unavailable);
+    if (!prev || !sameWorkbookJson(tryOr(() => parseAsset(prev.value)), { ...asset, merged_into: null })) return false;
+    updated[i] = { ...ref, rev: current.ref.rev };
+  }
+  return updated.some((ref, i) => ref !== basis[i]) && currentIntakeBasis(read, updated);
 }
 
 function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<string>) {
@@ -395,10 +439,12 @@ export async function readConceptAttemptEvidence(
       if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
       if (process.exposure.kind === 'unknown') continue;
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
-      const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
+      const authorized = await authorizeConceptTargets(
+        read, window?.held, unavailable, following, matched, question, paperFact.ref, outcome, projected?.criteria,
+      );
       if (!authorized) continue;
       const { targets, authorizedCriteria } = authorized;
-      const sources = [factRefMeta(paperFact)];
+      const sources = [factRefMeta(paperFact), ...authorized.witnesses];
       if (question.kind !== 'bank' && question.intakeBasis) {
         for (const { id, rev, type } of question.intakeBasis) {
           if (!question.conceptIds?.includes(id)) sources.push({ id, rev, type });

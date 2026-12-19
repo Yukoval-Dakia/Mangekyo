@@ -1,4 +1,4 @@
-import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
+import { conceptNameKey } from '@mangekyo/module-content/views/knowledge-entity';
 import type { IntakeDocument } from './intake-document.ts';
 
 const labels = {
@@ -13,7 +13,7 @@ type CaptureReceiptAction =
   | { kind: 'practice_focus' | 'link_concept_bundle' | 'companion_decompose'; label: string }
   | { kind: 'merge_textbook'; label: string; autonomy: 'green_l1' | 'yellow_l2'; pageId: string | null; pageRev: number | null };
 type ReceiptDocument = Pick<IntakeDocument, 'purposePreset' | 'title' | 'learnerNote' | 'original' | 'extraction'>;
-const normalized = (name: string) => normalizeKnowledgeName(name).replace(/\s+/gu, '');
+const normalized = conceptNameKey;
 
 export function classifyCaptureFragment(input: {
   text: string; learnerNote: string; title: string; mediaType: string;

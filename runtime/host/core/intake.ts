@@ -45,6 +45,7 @@ import { linkReceiptConcept, projectReceipt, proposeBoardLink } from './capture-
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { recordSilentCompletion, silentFactRef } from './silent-action-effects.ts';
 import type { IntakePaperIngestor } from './context.ts';
+import { alignIntakeConcepts } from './intake-concepts.ts';
 import { sendHttpJson } from './http-kit.ts';
 import {
   clientRequest, loadedDeriver, parseRequest, RequestError, stableId, studioHost,
@@ -521,19 +522,19 @@ export function openIntake(
         };
       }
       if (value.mode !== 'bank') throw new RequestError(400, '拍卷确认方式无效。');
-      const data = parseRequest(() => parseBankConfirmRequest(materialId, value), '拍卷题目确认无效。');
-      const receipt = await exec({
-        purpose: intakePurpose,
-        type: confirmIntakeQuestionsCommand,
-        id: commandId(stableId('intake-question-confirmation', clientRequest(value.requestId))),
-        input: data,
+      const parsed = parseRequest(() => parseBankConfirmRequest(materialId, value), '拍卷题目确认无效。');
+      const id = commandId(stableId('intake-question-confirmation', clientRequest(value.requestId)));
+      return host.lockedTx(async tx => {
+        const { data, matches: conceptMatches } = await alignIntakeConcepts(tx, parsed);
+        const confirm = host.boundHandler(runtime.modules, hooks, tx, {
+          ...runtime, bindCommandRead: (_tx, _request, base) => ({ ...base, conceptMatches }),
+        });
+        const receipt = await confirm({ purpose: intakePurpose, type: confirmIntakeQuestionsCommand, id, input: data });
+        const read = { ...host.read(tx, intakePurpose), conceptMatches };
+        return { kind: 'bank' as const, ...await summarizeIntakeQuestionConfirmation(read, data, receipt.wrote) };
       }).catch(error => {
         throw classifyConfirmIntakeError(error);
       });
-      return {
-        kind: 'bank' as const,
-        ...(await host.snapshot(tx => summarizeIntakeQuestionConfirmation(host.read(tx, intakePurpose), data, receipt.wrote))),
-      };
     },
     paperReturn: <R>(input: IntakeUpload & Parameters<typeof paperReturnSelection>[0], papers: IntakePaperIngestor<R>) => {
       const { requestId, materialId, detected, title, original } = prepareCapture(input);

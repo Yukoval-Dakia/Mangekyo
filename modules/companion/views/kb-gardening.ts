@@ -360,13 +360,17 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
   radar.duplicateConcepts.forEach(function planMerge(dup) {
     const keepEntity = ctx.entityById.get(dup.recommendedKeepId)!;
     const mergeEntity = ctx.entityById.get(dup.recommendedMergeId)!;
+    if (mergeEntity.purpose && keepEntity.purpose &&
+        (mergeEntity.purpose.some(p => !purposeAllowed(keepEntity.purpose, p)) ||
+         keepEntity.purpose.some(p => !purposeAllowed(mergeEntity.purpose, p)))) return;
     const [mergeName, keepName] = [mergeEntity.canonicalName, keepEntity.canonicalName];
     if (mergeEntity.sticky === true) {
       addRed(`red:sticky_merge:${dup.pairKey}`, 'sticky_protected', 'entity', dup.recommendedMergeId, mergeName,
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
       return;
     }
-    if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity.learnerAuthored === false) {
+    if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity.learnerAuthored === false &&
+        keepEntity.learnerAuthored !== true) {
       const addAlias = keepEntity.sticky !== true && keepEntity.learnerAuthored === false;
       addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
         addAlias ? '归并等价名称并补入别名' : '归并等价名称',

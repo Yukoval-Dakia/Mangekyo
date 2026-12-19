@@ -1,10 +1,12 @@
-import type { CommandContext, FactWrite, ReadContext } from '@mangekyo/kernel';
+import { isFactMemoryHeld, type CommandContext, type FactWrite, type ReadContext } from '@mangekyo/kernel';
 import type { parseKnowledgeAliasInput, parseKnowledgeRestoreInput } from './input.ts';
 import { assetType, parseAsset } from '../../views/asset-contract.ts';
 import type { parseCreateKnowledgeEntity, parseMergeKnowledgeEntity } from '../../facts/knowledge-entity/proposal.ts';
+import { sameDiscipline } from '../../views/entity-resolver.ts';
+import { extractDiscipline } from '../../views/knowledge-graph-overview.ts';
 import { readKnowledgeUse } from '../../views/knowledge-edge.ts';
 import {
-  knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
+  conceptNameKey, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
   type KnowledgeEntityKind,
 } from '../../views/knowledge-entity.ts';
 import { hasPurpose, record, text } from '../../views/parse.ts';
@@ -16,6 +18,7 @@ export async function createKnowledgeEntity(
 ): Promise<readonly FactWrite[]> {
   const uses = await Promise.all(sources.map(use => readKnowledgeUse(ctx, use)));
   const names = [entity.canonicalName, ...entity.aliases].map(normalizeKnowledgeName);
+  const keys = new Set(names.map(conceptNameKey));
   if (!restore) for (const name of names) {
     if (await openKnowledgeName(ctx.read, entity.kind, name)) throw new Error('已有同名实体，请使用现有身份。');
   }
@@ -23,14 +26,15 @@ export async function createKnowledgeEntity(
     const opened = await readKnowledgeUse(ctx, candidate);
     if (opened.type === 'activity.workspaceEntry') {
       const legacy = record(opened.value);
-      if (entity.kind === 'concept' && legacy.kind === 'concept' && names.includes(normalizeKnowledgeName(text(legacy.title, '旧概念名称')))) {
+      if (entity.kind === 'concept' && legacy.kind === 'concept' &&
+          keys.has(conceptNameKey(text(legacy.title, '旧概念名称')))) {
         throw new Error('已有同名概念，请使用现有身份。');
       }
       continue;
     }
     const canonical = await openKnowledgeEntity(ctx.read, opened.ref.id);
     if (canonical.entity.kind === entity.kind &&
-        [canonical.entity.canonicalName, ...canonical.entity.aliases].some(name => names.includes(normalizeKnowledgeName(name)))) {
+        [canonical.entity.canonicalName, ...canonical.entity.aliases].some(name => keys.has(conceptNameKey(name)))) {
       throw new Error('已有同名实体，请使用现有身份。');
     }
   }
@@ -52,6 +56,7 @@ export async function createKnowledgeEntity(
 export async function mergeKnowledgeEntity(
   ctx: CommandContext, { id, expectedRev, into, targetRev }: ReturnType<typeof parseMergeKnowledgeEntity>, kind: 'correct' | 'revise' = 'correct',
 ): Promise<readonly FactWrite[]> {
+  if (await isFactMemoryHeld(ctx.read, id) || await isFactMemoryHeld(ctx.read, into)) throw new Error('暂缓概念不能合并。');
   const source = await ctx.read.fact(id, { mode: 'following' });
   const target = await openKnowledgeEntity(ctx.read, into);
   if (source.type !== assetType || source.ref.rev !== expectedRev || target.snapshot.ref.rev !== targetRev || target.redirects.length) {
@@ -59,7 +64,10 @@ export async function mergeKnowledgeEntity(
   }
   const { entity } = await openKnowledgeEntity(ctx.read, id, expectedRev);
   if (entity.merged_into !== null || entity.kind !== target.entity.kind) throw new Error('仅能合并尚未重定向且类别相同的实体。');
-  if (!source.purpose.every(p => hasPurpose(target.snapshot.purpose, p))) throw new Error('合并目标没有覆盖来源实体的允许用途。');
+  if (!source.purpose.every(p => hasPurpose(target.snapshot.purpose, p)) ||
+      !target.snapshot.purpose.every(p => hasPurpose(source.purpose, p))) throw new Error('请先核对两个概念的允许用途。');
+  if (!sameDiscipline({ discipline: extractDiscipline(source.value) },
+      { discipline: extractDiscipline(target.snapshot.value) })) throw new Error('两个概念的学科不一致。');
   return [{ kind, id, expectedRev, data: { ...parseAsset(source.value), merged_into: into } }];
 }
 

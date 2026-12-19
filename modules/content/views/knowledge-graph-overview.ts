@@ -268,6 +268,7 @@ export async function readAuthorizedKnowledgeGraph(
   const chapters = new Map<FactId, Map<FactId, string>>();
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const entityBasis = new Map<FactId, readonly AssetBasis[]>();
+  const redirectedNames = new Map<FactId, Set<string>>();
   const aliasToCanonical = new Map<FactId, FactId>();
   const registerNode = (node: Hub) => getOrInit(nodeMap, node.id, (): Hub & { resources: Resources } => ({
     ...node, resources: { questions: new Map(), textbooks: new Map(), notes: new Map(), externalBlocks: new Map() },
@@ -278,6 +279,13 @@ export async function readAuthorizedKnowledgeGraph(
       const asset = parseAsset(snapshot.value);
       if (asset.basis?.length && !access.motifEvidence) entityBasis.set(snapshot.ref.id, asset.basis);
       for (const ref of redirects) aliasToCanonical.set(ref.id, snapshot.ref.id);
+      if (redirects.length) {
+        const old = parseAsset((await access.read.fact(id, { mode: 'following' })).value);
+        if (old.kind === 'concept') {
+          const names = getOrInit(redirectedNames, snapshot.ref.id, () => new Set<string>());
+          for (const name of [old.title, ...old.aliases]) if (name !== entity.canonicalName) names.add(name);
+        }
+      }
       registerNode({
         id: snapshot.ref.id, rev: snapshot.ref.rev, factType: assetType, entityKind: entity.kind,
         title: entity.canonicalName, aliases: [...entity.aliases], summary: assetSummary(asset),
@@ -514,7 +522,8 @@ export async function readAuthorizedKnowledgeGraph(
     const counts = { questions: questions.size, textbooks: textbooks.size, notes: notes.size, externalBlocks: externalBlocks.size };
     const linked = chapters.get(node.id);
     return {
-      ...node, counts, questions: [...questions.values()], textbooks: [...textbooks.values()],
+      ...node, aliases: [...new Set([...node.aliases, ...redirectedNames.get(node.id) ?? []])],
+      counts, questions: [...questions.values()], textbooks: [...textbooks.values()],
       sources: [...notes.values(), ...externalBlocks.values()],
       ...(linked ? { chapters: [...linked].map(([id, title]) => ({ id, title })) } : {}),
     };
