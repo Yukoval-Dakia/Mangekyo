@@ -306,10 +306,11 @@ export function WorkbookSubmitConfirm({
 }
 
 export function WorkbookBottomDock({
-  questions, currentId, index, total, lock, queuedOffline, error, frozen, busy,
+  questions, currentId, index, total, paperIndex, paperTotal, lock, queuedOffline, error, frozen, busy,
   watermarkNotice, flagged, submissionBlocked, preSubmitOpen, cueMount, onGo, onToggleFlag, onBeginSubmit,
 }: {
   questions: readonly FocusedQuestion[]; currentId?: string | undefined; index: number; total: number;
+  paperIndex: (position: number) => number; paperTotal: number;
   lock: PaperUploadLock; queuedOffline: boolean; error: string; frozen: boolean; busy: boolean;
   cueMount?: (element: HTMLDivElement | null) => void;
   watermarkNotice: ReactNode; flagged: boolean; submissionBlocked: boolean; preSubmitOpen: boolean;
@@ -318,8 +319,11 @@ export function WorkbookBottomDock({
   const otherBlockedIndex = currentId && lock.locked
     ? questions.findIndex(q => q.id !== currentId && lock.blockedItemIds.includes(q.id))
     : -1;
+  const number = paperIndex(index) + 1;
   const blockedAction = otherBlockedIndex >= 0
-    ? <Button variant="text" size="sm" onClick={() => onGo(otherBlockedIndex)}>前往第 {otherBlockedIndex + 1} 题</Button>
+    ? <Button variant="text" size="sm" onClick={() => onGo(otherBlockedIndex)}>
+        前往第 {paperIndex(otherBlockedIndex) + 1} 题
+      </Button>
     : undefined;
 
   return (
@@ -338,7 +342,9 @@ export function WorkbookBottomDock({
           <Button variant="text" size="sm" disabled={index <= 0} onClick={() => onGo(index - 1, true)} aria-label="上一题">‹ 上一题</Button>
         )}
         {total > 1 && (
-          <span className="wbv2-dock-pos tnum" aria-label={`第 ${index + 1} 题，共 ${total} 题`}>{index + 1} / {total}</span>
+          <span className="wbv2-dock-pos tnum" aria-label={`第 ${number} 题，共 ${paperTotal} 题`}>
+            {number} / {paperTotal}
+          </span>
         )}
         {index < total - 1 && <Button variant="tonal" size="sm" onClick={() => onGo(index + 1, true)}>下一题 ›</Button>}
         {currentId && !frozen && (

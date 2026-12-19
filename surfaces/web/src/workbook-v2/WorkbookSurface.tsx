@@ -1084,7 +1084,8 @@ function WorkbookSession({
     <div className="wbv2">
       {content}
       {!submittedAttempt && (
-        <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id} index={index} total={total}
+        <WorkbookBottomDock cueMount={setCueMount} questions={questions} currentId={current?.id}
+          index={index} total={total} paperIndex={paperIndex} paperTotal={allQuestions.length}
           lock={attachments.lock} queuedOffline={queuedOffline} error={error} frozen={sitting?.frozen === true} busy={busy}
           watermarkNotice={watermark.notice} flagged={Boolean(current && flaggedItems.has(current.id))}
           submissionBlocked={submissionBlocked} preSubmitOpen={preSubmit.open}

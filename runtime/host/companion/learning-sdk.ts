@@ -234,7 +234,9 @@ export async function readLearningSdk(
     }
     const paperId = controlled?.source.ref.id ?? factId(attempt.paperId);
     const issuedItemId = controlled?.issued?.issuance?.itemId;
-    const items = issuedItemId ? questions.filter(q => q.id === issuedItemId) : questions;
+    const items = questions.filter(q =>
+      issuedItemId ? q.id === issuedItemId : !attempt.focusIds || attempt.focusIds.includes(q.id),
+    );
     if (!items.length) return omit(ref, 'unresolved-item-identity');
     const pacing = new Map(attempt.pacing?.items.map(e => [e.questionId, e.effectiveDurationMs]));
     async function collectItem(item: WorkbookQuestion) {
@@ -246,7 +248,7 @@ export async function readLearningSdk(
         if (BigInt(recordedAt) > BigInt(watermark) || observation.submittedAt > asOf)
           return omit(ref, 'outside-evidence-window', item.id);
         const concepts = await evidence.readItemDimensions(tx, tracked, item.sourceQuestionRef, tick);
-        const itemDuration = pacing.get(item.id) ?? (questions.length === 1 ? duration : undefined);
+        const itemDuration = pacing.get(item.id) ?? (items.length === 1 ? duration : undefined);
         rawItems.push({
           submission: ref,
           itemId: item.id,

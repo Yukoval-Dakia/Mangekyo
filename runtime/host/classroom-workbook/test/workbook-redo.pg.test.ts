@@ -1,8 +1,11 @@
 import { expect, vi } from 'vitest';
-import { factId, stableId, type FactId, type Revision } from '@mangekyo/kernel/host-api';
+import { factId, readLearnerClock, stableId, type FactId, type Revision } from '@mangekyo/kernel/host-api';
 import { relayPending } from '../../../../kernel/src/work/index.ts';
 import { gatherExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
-import { storageRead, studioHost, studioLearner } from '../../core/identity.ts';
+import { storageRead, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
+import { readLearningSdk } from '../../companion/learning-sdk.ts';
+import { studioWorkbookEvidence } from '../../knowledge/posttest-reads.ts';
+import { openTakeaway } from '../takeaway.ts';
 import { readWorkbookAssessment } from '../../core/workbook-assessment-read.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import {
@@ -80,7 +83,7 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   const assessment = openWorkbookAssessment(db);
   const book = openWorkbook(db, activity, { assessment });
   const questionRefs: { id: FactId; rev: Revision }[] = [];
-  for (const name of ['first', 'second']) {
+  for (const name of ['first', 'second', 'third']) {
     const id = factId(stableId('redo', name)), rev = 1 as Revision;
     await send('content.saveQuestion', id, {
       id, purpose: 'teaching', asset: { ...simpleQuestionAsset(name), ...questionAssessmentContract('1') },
@@ -94,6 +97,12 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   const { id } = await host.lockedTx(tx => book.issueBank(tx, { requestId: 'redo-bank', questionRefs }));
   const items = (await book.get(id)).questions.map(q => q.id);
   const second = items[1]!;
+  const hint = await openTakeaway(db, activity).recordHintExposure(id, {
+    paperRev: 1, itemId: second, level: 'hint_l1', companionPrompt: true,
+  });
+  await send('activity.setWorkspaceTeaching', 'hint-authorized', {
+    id: hint.id, expectedRev: 1, enabled: true,
+  }, 'storage');
   for (const requestId of ['full-first', 'redo-only', 'full-last']) {
     const selected = requestId === 'redo-only' ? [second] : items;
     await book.submit(id, {
@@ -104,7 +113,7 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   }
   const attempts = (await book.get(id)).attempts;
   const full = attempts.filter(a => !a.focusIds);
-  expect(full.map(a => a.formalAssessment?.score)).toEqual(Array(2).fill({ earned: 2, maximum: 2 }));
+  expect(full.map(a => a.formalAssessment?.score)).toEqual(Array(2).fill({ earned: 3, maximum: 3 }));
   const partial = attempts.find(a => a.focusIds)!;
   expect(partial.formalAssessment).toMatchObject({ state: 'incomplete', score: null });
   expect(partial.feedback).toMatchObject([{ questionId: second, result: 'correct' }]);
@@ -116,6 +125,45 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   expect(checked.map(a => a.attemptId)).toEqual(full.map(a => a.id));
   expect(slice.events.filter(e => e.exam_pacing?.score)).toHaveLength(2);
   expect(JSON.stringify(slice.events)).not.toContain(partial.id);
+  for (const [requestId, focusIds] of [
+    ['redo-wrong', [second]], ['sparse-full', undefined], ['sparse-pair', items.slice(1)],
+  ] as const) {
+    await book.submit(id, {
+      paperRev: 1, requestId, focusIds, answers: { [second]: requestId === 'redo-wrong' ? '0' : '1' },
+      effectiveDurationMs: 4600,
+    });
+    await relayPending(db, ref => assessment.execute(ref));
+  }
+  const latest = (await book.get(id)).attempts;
+  const wrong = latest.find(a => a.requestId === 'redo-wrong')!;
+  expect(latest.find(a => a.requestId === 'sparse-full')).toMatchObject({ correctCount: 1, total: 3 });
+  expect(latest.find(a => a.requestId === 'sparse-pair')).toMatchObject({ correctCount: 1, total: 2 });
+  await book.setTeaching(id, partial.id, { paperRev: 1, attemptRev: 1, enabled: true });
+  await book.setTeaching(id, wrong.id, { paperRev: 2, attemptRev: 1, enabled: true });
+  await host.snapshot(async tx => {
+    const read = teachingRead(tx);
+    const evidence = studioWorkbookEvidence('teaching', () => true);
+    const target = await evidence.openRetentionTarget(tx, read, id, items[0]!);
+    await expect(evidence.readWorkbookEvidence(tx, read, target, factId(partial.id)))
+      .rejects.toMatchObject({ status: 422 });
+    const sdk = await readLearningSdk(tx, { method: 'evidence_slice', args: { paper_ids: [id] } }, {
+      maySend: () => true, known: () => false, turn: 'redo', track() {}, trackNegative() {}, trackRetention() {},
+    }, new Date().toISOString(), await readLearnerClock(tx));
+    expect(sdk).toMatchObject({ value: {
+      omissions: [],
+      events: [
+        {
+          item_id: second, outcome: 'correct', score_norm: 1, effective_duration_ms: 1000,
+          fact_ref: { id: partial.id, rev: 2 },
+        },
+        {
+          item_id: second, outcome: 'incorrect', score_norm: 0, effective_duration_ms: 4600,
+          fact_ref: { id: wrong.id, rev: 2 }, item_novelty: 'same',
+        },
+      ],
+    } });
+  });
+  expect((await gather()).slice.events.length).toBeGreaterThan(0);
   await mutateFactAccess(db, questionRefs[0]!.id, { retract: true });
   expect((await gather()).slice.events).toEqual([]);
 });

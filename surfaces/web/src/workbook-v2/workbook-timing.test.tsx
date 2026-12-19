@@ -64,6 +64,44 @@ afterEach(() => {
   setVisibility('visible');
 });
 
+function redoPaper(wrongIds: string[]) {
+  const questions = [...QUESTIONS, { ...QUESTIONS[0]!, id: 'q3', prompt: 'Q3' }];
+  const original = {
+    id: 'original', requestId: 'original-1', rev: 1, paperRev: 1, questions,
+    submittedAt: new Date().toISOString(), correctCount: questions.length - wrongIds.length, total: questions.length,
+    feedback: questions.map(q => ({ questionId: q.id, result: wrongIds.includes(q.id) ? 'incorrect' : 'correct' })),
+  };
+  return { ...PAPER, questions, attempts: [original] };
+}
+
+it('MAN-475 重做第二、三题时，上传阻塞跳转和底栏位置使用原题号', async ({ onTestFinished }) => {
+  const url = location.href;
+  onTestFinished(() => window.history.replaceState(null, '', url));
+  mockBase();
+  vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
+  vi.spyOn(api, 'uploadAttachment').mockRejectedValue(new Error('offline'));
+  const paper = redoPaper(['q2', 'q3']);
+  const session = await mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={paper} />);
+  onTestFinished(() => session.unmount());
+  const root = session.container;
+  const position = () => root.querySelector('.wbv2-dock-pos')?.textContent;
+  await clickElement(findButton(root, '重做错题（2）')!);
+  expect(position()).toBe('2 / 3');
+  const file = new File(['answer'], 'work.png', { type: 'image/png' });
+  const picker = root.querySelector<HTMLInputElement>('input[type=file]')!;
+  Object.defineProperty(picker, 'files', { value: [file] });
+  await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+  await clickElement(findButton(root, '下一题 ›')!);
+  expect(position()).toBe('3 / 3');
+  const label = root.querySelector('.wbv2-dock-pos')?.getAttribute('aria-label');
+  expect(label?.match(/\d+/g)).toEqual(['3', '3']);
+  const action = findButton(root, '前往第 2 题')!;
+  expect(action).toBeDefined();
+  await clickElement(action);
+  expect(position()).toBe('2 / 3');
+  expect(root.querySelector('[data-wbv2-question-id="q2"]')).not.toBeNull();
+});
+
 it('MAN-475 保留重做题号和范围，离线交卷刷新后回到同一次练习', async ({ onTestFinished }) => {
   const url = location.href;
   onTestFinished(() => window.history.replaceState(null, '', url));
@@ -72,13 +110,8 @@ it('MAN-475 保留重做题号和范围，离线交卷刷新后回到同一次�
     { text: 'a', anchors: [{ itemId: 'q1', number: 1 }] },
     { text: 'b', anchors: [{ itemId: 'q2', number: 2 }, { itemId: 'q3', number: 3 }] },
   ]);
-  const questions = [...QUESTIONS, { ...QUESTIONS[0]!, id: 'q3', prompt: 'Q3' }];
-  const original = {
-    id: 'original', requestId: 'original-1', rev: 1, paperRev: 1, questions,
-    submittedAt: new Date().toISOString(), correctCount: 2, total: 3,
-    feedback: questions.map(q => ({ questionId: q.id, result: q.id === 'q2' ? 'incorrect' : 'correct' })),
-  };
-  const paper = { ...PAPER, questions, attempts: [original] };
+  const paper = redoPaper(['q2']);
+  const original = paper.attempts[0]!;
   const render = (initialPaper: WorkbookV2Detail) =>
     mountComponent(<WorkbookSurface paperId={PAPER_ID} initialPaper={initialPaper} />);
   const submit = vi.spyOn(api, 'submitAttempt').mockRejectedValue(new TypeError('offline'));

@@ -132,8 +132,9 @@ export function formalItemOutcome(
 ): { readonly result: 'correct' | 'incorrect' | 'partial' | 'unknown'; readonly scoreNorm?: number; readonly errorStage?: AssessmentErrorStage } | undefined {
   const release = paper.assessmentRelease;
   const item = releaseItemOf(paper, itemId);
-  if (!release || !formal || formal.state !== 'complete' || !formal.result || !item ||
-    !sameRevisionRef(release.releaseRef, formal.releaseRef)) return;
+  if (!release || !item || !formal?.result || !sameRevisionRef(release.releaseRef, formal.releaseRef)) return;
+  // 整卷未齐时，仍按本题冻结的各项标准独立核验。
+  if (formal.state !== 'complete' && formal.state !== 'incomplete') return;
   const criteria = item.criteria.filter(countsTowardWorkbookMastery);
   const projected = formalItemCriteriaV2(formal.result.outcomes.filter(o =>
     o.itemId === itemId && criteria.some(c => c.criterionId === o.criterionId)), criteria);
@@ -180,7 +181,10 @@ export function workbookAttemptView(
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });
   const counted = new Set(feedback.filter(f =>
-    ['correct', 'partial', 'incorrect'].includes(f.result) || (attempt.focusIds && f.result === 'unanswered')
+    ['correct', 'partial', 'incorrect'].includes(f.result) ||
+    (f.result === 'unanswered' && releaseItemOf(attempt.paper, f.questionId)?.criteria.some(
+      c => (c.maximum ?? 0) > 0 && c.evaluator.id !== 'code-test-suite',
+    ))
   ).map(f => f.questionId));
   return {
     id, requestId: attempt.requestId, submittedAt: attempt.submittedAt, gradingVersion: attempt.gradingVersion,
