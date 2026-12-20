@@ -1,14 +1,17 @@
 import { readBoundedText } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
-import { LlmTransportError, postWatchedCompletion } from './provider.ts';
+import { LlmTransportError, postWatchedCompletion, type ProviderRejection } from './provider.ts';
 import {
   type Completion,
   type CompletionUsage,
   type FunctionCall,
   maximumStream,
+  ProviderPayloadError,
+  ProviderProtocolError,
   type ProviderHooks,
   readSseData,
 } from './provider-stream.ts';
+import { extractStructuredProviderError } from './stream-watchdog.ts';
 
 const maximumContent = 64_000;
 const maximumArguments = 64_000;
@@ -20,7 +23,7 @@ const dataImageRe = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9
 const callIdRe = /^[A-Za-z0-9_.:-]{1,200}$/;
 const toolNameRe = /^[A-Za-z0-9_-]{1,80}$/;
 
-type AnthropicResult = Completion | { rejectedHttpStatus: number; rejectedReason?: string };
+type AnthropicResult = Completion | ProviderRejection;
 type AnthropicBlock = Record<string, unknown>;
 type MessageBlock = { role: 'user' | 'assistant'; content: AnthropicBlock[] };
 type StreamBlock =
@@ -33,13 +36,15 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined => (isRec
 const cfgError = (message: string) => new LlmTransportError('provider_configuration', message);
 
 function toolArguments(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'string') throw new Error('Invalid tool arguments');
+  if (typeof value !== 'string') {
+    throw new ProviderProtocolError('invalid_tool_argument', 'Invalid tool arguments', false);
+  }
   if (!value.trim()) return {};
   try {
     const parsed: unknown = JSON.parse(value);
     if (isRecord(parsed)) return parsed;
   } catch { /* throw below */ }
-  throw new Error('Invalid tool arguments');
+  throw new ProviderProtocolError('invalid_tool_argument', 'Invalid tool arguments', false);
 }
 
 function userImageBlock(part: Record<string, unknown>): AnthropicBlock {
@@ -226,11 +231,13 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
 }
 
 function validateToolUseHeader(block: Record<string, unknown>, allowTools: boolean | undefined, allowUndefinedInput: boolean) {
-  if (!allowTools) throw new Error('Unexpected completion channel');
+  if (!allowTools) throw new ProviderProtocolError('unexpected_channel', 'Unexpected completion channel', false);
   const input = allowUndefinedInput && block.input === undefined ? {} : asRecord(block.input);
-  if (!input || JSON.stringify(input).length > maximumArguments) throw new Error('Invalid tool input');
+  if (!input || JSON.stringify(input).length > maximumArguments) {
+    throw new ProviderProtocolError('invalid_tool_input', 'Invalid tool input', false);
+  }
   if (typeof block.id !== 'string' || !callIdRe.test(block.id) || typeof block.name !== 'string' || !toolNameRe.test(block.name)) {
-    throw new Error('Incomplete tool call');
+    throw new ProviderProtocolError('incomplete_tool_call', 'Incomplete tool call', true);
   }
   return { id: block.id, name: block.name, input };
 }
@@ -248,32 +255,46 @@ function finalizeAnthropicCompletion(params: {
   const { id, model, stopReason, content, calls, providerContent, usage, allowTools } = params;
   const providerTurn = { protocol: 'anthropic' as const, content: providerContent };
   if (stopReason === 'tool_use') {
-    if (!allowTools || !calls.length) throw new Error('Incomplete tool call');
-    if (new Set(calls.map(call => call.id)).size !== calls.length) throw new Error('Incomplete tool calls');
+    if (!allowTools || !calls.length) {
+      throw new ProviderProtocolError('incomplete_tool_call', 'Incomplete tool call', true);
+    }
+    if (new Set(calls.map(call => call.id)).size !== calls.length) {
+      throw new ProviderProtocolError('incomplete_tool_calls', 'Incomplete tool calls', true);
+    }
     return { id, model, toolCalls: calls, providerTurn, ...(usage ? { usage } : {}) };
   }
-  if (calls.length) throw new Error('Incomplete tool call');
+  if (calls.length) throw new ProviderProtocolError('incomplete_tool_call', 'Incomplete tool call', true);
   if (stopReason === 'end_turn' || stopReason === 'stop_sequence' || stopReason === 'refusal') {
     return { id, model, content, providerTurn, ...(usage ? { usage } : {}) };
   }
-  throw new Error('Unusable completion');
+  throw new ProviderProtocolError('unusable_completion', 'Unusable completion', false);
 }
 
 function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion {
   const message = asRecord(value);
   if (!message || (message.type !== undefined && message.type !== 'message')) {
     const failure = asRecord(message?.error);
-    throw new Error(typeof failure?.message === 'string' ? failure.message : 'Invalid completion');
+    if (failure) {
+      throw new ProviderPayloadError(
+        extractStructuredProviderError(message),
+        typeof failure.message === 'string' ? failure.message : 'Provider response failed',
+      );
+    }
+    throw new ProviderProtocolError('invalid_completion', 'Invalid completion', true);
   }
   const model = message.model;
   if (model !== undefined && model !== null) hooks.model?.(model);
-  if (!Array.isArray(message.content) || message.content.length > maximumBlocks) throw new Error('Invalid completion');
+  if (!Array.isArray(message.content) || message.content.length > maximumBlocks) {
+    throw new ProviderProtocolError('invalid_completion', 'Invalid completion', true);
+  }
   const rawUsage = asRecord(message.usage);
   const usage = anthropicUsage(
     rawUsage?.input_tokens, rawUsage?.output_tokens, rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens,
   );
   const stop = message.stop_reason;
-  if (hooks.strictCompletion && stop === 'refusal') throw new Error('Unusable completion');
+  if (hooks.strictCompletion && stop === 'refusal') {
+    throw new ProviderProtocolError('unusable_completion', 'Unusable completion', false);
+  }
   if (stop === 'max_tokens') {
     let partial = '';
     for (const item of message.content) {
@@ -289,13 +310,17 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
     const block = asRecord(item);
     if (block?.type === 'text' && typeof block.text === 'string') {
       content += block.text;
-      if (content.length > maximumContent) throw new Error('Completion content too large');
+      if (content.length > maximumContent) {
+        throw new ProviderProtocolError('content_too_large', 'Completion content too large', false);
+      }
     } else if (block?.type === 'tool_use') {
       const { id, name, input } = validateToolUseHeader(block, hooks.allowTools, false);
       calls.push({ id, type: 'function', function: { name, arguments: JSON.stringify(input) } });
-      if (calls.length > maximumToolCalls) throw new Error('Too many tool calls');
+      if (calls.length > maximumToolCalls) {
+        throw new ProviderProtocolError('too_many_tool_calls', 'Too many tool calls', false);
+      }
     } else if (block?.type !== 'thinking' && block?.type !== 'redacted_thinking') {
-      throw new Error('Unexpected completion channel');
+      throw new ProviderProtocolError('unexpected_channel', 'Unexpected completion channel', false);
     }
   }
   return finalizeAnthropicCompletion({
@@ -306,7 +331,7 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
 function tokenCount(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'number' || !Number.isInteger(value) || !Number.isFinite(value) || value < 0) {
-    throw new Error('Invalid completion usage');
+    throw new ProviderProtocolError('invalid_usage', 'Invalid completion usage', false);
   }
   return value;
 }
@@ -333,7 +358,7 @@ function anthropicUsage(input: unknown, output: unknown, cacheCreation?: unknown
 
 function blockIndex(value: unknown): number {
   if (!Number.isInteger(value) || (value as number) < 0 || (value as number) >= maximumBlocks) {
-    throw new Error('Invalid content block');
+    throw new ProviderProtocolError('invalid_content_block', 'Invalid content block', false);
   }
   return value as number;
 }
@@ -346,7 +371,7 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
     try {
       value = JSON.parse(text);
     } catch {
-      throw new Error('Invalid completion');
+      throw new ProviderProtocolError('invalid_completion', 'Invalid completion', true);
     }
     return readAnthropicMessage(value, hooks);
   }
@@ -366,24 +391,30 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
   const appendText = async (text: string) => {
     if (!text) return;
     content += text;
-    if (content.length > maximumContent) throw new Error('Completion content too large');
+    if (content.length > maximumContent) {
+      throw new ProviderProtocolError('content_too_large', 'Completion content too large', false);
+    }
     if (!sawToolBlock) await hooks.content?.(content);
   };
 
   let received = 0;
   await readSseData(response, async payload => {
     received += payload.length;
-    if (received > maximumStream) throw new Error('Completion stream too large');
+    if (received > maximumStream) {
+      throw new ProviderProtocolError('stream_too_large', 'Completion stream too large', false);
+    }
     if (payload === '[DONE]') {
       finished = true;
       return true;
     }
     const event = asRecord(JSON.parse(payload));
-    if (!event || typeof event.type !== 'string') throw new Error('Invalid completion event');
+    if (!event || typeof event.type !== 'string') {
+      throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
+    }
     switch (event.type) {
       case 'message_start': {
         const message = asRecord(event.message);
-        if (!message) throw new Error('Invalid completion event');
+        if (!message) throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
         if (message.model !== undefined && message.model !== null) {
           hooks.model?.(message.model);
           model = message.model;
@@ -396,7 +427,9 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
       case 'content_block_start': {
         const index = blockIndex(event.index);
         const block = asRecord(event.content_block);
-        if (!block || blocks[index]) throw new Error('Invalid content block');
+        if (!block || blocks[index]) {
+          throw new ProviderProtocolError('invalid_content_block', 'Invalid content block', false);
+        }
         if (block.type === 'text') {
           const text = typeof block.text === 'string' ? block.text : '';
           blocks[index] = { type: 'text', text };
@@ -417,7 +450,7 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
           blocks[index] = { type: 'raw', block };
           rawContent[index] = block;
         } else {
-          throw new Error('Unsupported completion block');
+          throw new ProviderProtocolError('unsupported_block', 'Unsupported completion block', false);
         }
         return false;
       }
@@ -425,47 +458,59 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
         const index = blockIndex(event.index);
         const block = blocks[index];
         const delta = asRecord(event.delta);
-        if (!block || !delta || typeof delta.type !== 'string') throw new Error('Invalid completion event');
+        if (!block || !delta || typeof delta.type !== 'string') {
+          throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
+        }
         if (delta.type === 'text_delta') {
-          if (block.type !== 'text' || typeof delta.text !== 'string') throw new Error('Invalid completion event');
+          if (block.type !== 'text' || typeof delta.text !== 'string') {
+            throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
+          }
           block.text += delta.text;
           rawContent[index] = { ...rawContent[index]!, text: block.text };
           await appendText(delta.text);
         } else if (delta.type === 'input_json_delta') {
           if (block.type !== 'tool_use' || block.complete || typeof delta.partial_json !== 'string') {
-            throw new Error('Invalid completion event');
+            throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
           }
           block.json += delta.partial_json;
-          if (block.json.length > maximumArguments) throw new Error('Tool call too large');
+          if (block.json.length > maximumArguments) {
+            throw new ProviderProtocolError('tool_call_too_large', 'Tool call too large', false);
+          }
           if (delta.partial_json.length > 0) await hooks.toolCallDelta?.({ id: block.id, name: block.name, arguments: block.json });
         } else if (delta.type === 'thinking_delta') {
-          if (block.type !== 'thinking' || typeof delta.thinking !== 'string') throw new Error('Invalid completion event');
+          if (block.type !== 'thinking' || typeof delta.thinking !== 'string') {
+            throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
+          }
           block.thinking += delta.thinking;
           rawContent[index] = { ...rawContent[index]!, thinking: block.thinking };
           if (delta.thinking) await hooks.thinking?.(delta.thinking);
         } else if (delta.type === 'signature_delta') {
-          if (block.type !== 'thinking' || typeof delta.signature !== 'string') throw new Error('Invalid completion event');
+          if (block.type !== 'thinking' || typeof delta.signature !== 'string') {
+            throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
+          }
           block.signature += delta.signature;
           rawContent[index] = { ...rawContent[index]!, signature: block.signature };
         } else if (delta.type === 'citations_delta') {
-          if (block.type !== 'text') throw new Error('Invalid completion event');
+          if (block.type !== 'text') throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
           const raw = rawContent[index]!;
           rawContent[index] = { ...raw, citations: [...(Array.isArray(raw.citations) ? raw.citations : []), delta.citation] };
         } else {
-          throw new Error('Unsupported completion delta');
+          throw new ProviderProtocolError('unsupported_delta', 'Unsupported completion delta', false);
         }
         return false;
       }
       case 'content_block_stop': {
         const index = blockIndex(event.index);
         const block = blocks[index];
-        if (!block) throw new Error('Invalid completion event');
+        if (!block) throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
         if (block.type === 'tool_use') {
-          if (block.complete) throw new Error('Invalid completion event');
+          if (block.complete) throw new ProviderProtocolError('invalid_event', 'Invalid completion event', true);
           block.complete = true;
           const input = block.json.trim() ? toolArguments(block.json) : block.initial;
           rawContent[index] = { ...rawContent[index]!, input };
-          if (calls.length >= maximumToolCalls) throw new Error('Too many tool calls');
+          if (calls.length >= maximumToolCalls) {
+            throw new ProviderProtocolError('too_many_tool_calls', 'Too many tool calls', false);
+          }
           calls.push({ id: block.id, type: 'function', function: { name: block.name, arguments: JSON.stringify(input) } });
         }
         return false;
@@ -489,18 +534,25 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
         return true;
       case 'error': {
         const failure = asRecord(event.error);
-        throw new Error(typeof failure?.message === 'string' ? failure.message : 'Provider stream failed');
+        throw new ProviderPayloadError(
+          extractStructuredProviderError(event),
+          typeof failure?.message === 'string' ? failure.message : 'Provider stream failed',
+        );
       }
       default:
         return false;
     }
   }, undefined, hooks.onActivity);
 
-  if (!finished) throw new Error('Incomplete completion stream');
-  if (hooks.strictCompletion && stopReason === 'refusal') throw new Error('Unusable completion');
+  if (!finished) throw new ProviderProtocolError('incomplete_stream', 'Incomplete completion stream', true);
+  if (hooks.strictCompletion && stopReason === 'refusal') {
+    throw new ProviderProtocolError('unusable_completion', 'Unusable completion', false);
+  }
   if (truncated) return { id, model, truncated: true, ...(content ? { content } : {}), ...(usage ? { usage } : {}) };
-  if (!stopReason) throw new Error('Incomplete completion stream');
-  if (blocks.some(block => block?.type === 'tool_use' && !block.complete)) throw new Error('Incomplete tool call');
+  if (!stopReason) throw new ProviderProtocolError('incomplete_stream', 'Incomplete completion stream', true);
+  if (blocks.some(block => block?.type === 'tool_use' && !block.complete)) {
+    throw new ProviderProtocolError('incomplete_tool_call', 'Incomplete tool call', true);
+  }
   return finalizeAnthropicCompletion({
     id, model, stopReason, content, calls,
     providerContent: rawContent.filter((block): block is AnthropicBlock => block !== undefined),

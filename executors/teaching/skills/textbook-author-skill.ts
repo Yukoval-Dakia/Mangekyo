@@ -341,9 +341,9 @@ export function textbookFailureMessage(action: 'generate' | 'assist', code?: str
 }
 
 function textbookFailure(action: 'generate' | 'assist', cause: unknown): never {
-  const code = cause instanceof AuthoringError ? cause.code : 'model_failed';
   const timeout = cause instanceof Error && cause.cause instanceof AgentError && cause.cause.code === 'timeout';
-  const message = textbookFailureMessage(action, timeout ? 'timeout' : code);
+  const code = timeout ? 'timeout' : cause instanceof AuthoringError ? cause.code : 'model_failed';
+  const message = textbookFailureMessage(action, code);
   if (cause instanceof AuthoringError && (!cause.cause || (cause.cause instanceof AgentError && !cause.cause.cause))) {
     console.warn('[textbook]', action, cause.message);
   }

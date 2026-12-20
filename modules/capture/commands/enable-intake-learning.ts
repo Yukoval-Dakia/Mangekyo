@@ -34,10 +34,10 @@ export default defineCommand({
     const activate = input.phase === 'activate';
     if (sealed && (!input.unsealConfirmed || !input.teachingConfirmed || input.backgroundResearch === undefined ||
         input.expectedMaterialRev === undefined || (queue && !input.visionConsent))) {
-      throw new IntakeLearningConflict('请先核对原件、教学和后台教研用途，再确认解封。');
+      throw new IntakeLearningConflict('请先核对原件、教学和后台教研用途，再确认解封。', 'sealed_source_requires_unseal');
     }
     if (input.expectedMaterialRev !== undefined && material.ref.rev !== input.expectedMaterialRev + Number(activate)) {
-      throw new IntakeLearningConflict('材料版本已变化，请刷新后重新确认。');
+      throw new IntakeLearningConflict('材料版本已变化，请刷新后重新确认。', 'intake_version_conflict');
     }
     const research = input.backgroundResearch ?? !sealed;
     if (activate) {

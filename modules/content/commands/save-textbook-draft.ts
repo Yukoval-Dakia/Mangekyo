@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { findFact, hasPurpose } from '../views/parse.ts';
+import { contentConflict, contentInvalid, findFact, hasPurpose } from '../views/parse.ts';
 import { applyTextbookRevision, rebuildTextbookDraft } from '../facts/textbook/revision.ts';
 import { parseTextbookConflict, textbookConflictType } from '../views/textbook-edits.ts';
 import { textbookPageFrom } from '../views/textbook-page.ts';
@@ -18,15 +18,15 @@ export default defineCommand({
       const data = await applyTextbookRevision(ctx, currentPage, draft, false);
       return [{ kind: 'correct', id: draft.id, expectedRev: draft.expectedRev, data }];
     }
-    if (!hasPurpose(current.purpose, 'storage')) throw new Error('教材冲突稿要求当前页允许私人存储用途。');
+    if (!hasPurpose(current.purpose, 'storage')) throw contentInvalid('教材冲突稿要求当前页允许私人存储用途。');
     let headRev = current.ref.rev;
     if (existing) {
-      if (existing.type !== textbookConflictType) throw new Error('教材草稿标识已被使用。');
+      if (existing.type !== textbookConflictType) throw contentConflict('教材草稿标识已被使用。', 'draft_id_conflict');
       const saved = parseTextbookConflict(existing.value);
       if (saved.draft.id !== draft.id || saved.draft.expectedRev !== draft.expectedRev) {
-        throw new Error('教材草稿所属页或基版本不符。');
+        throw contentConflict('教材草稿所属页或基版本不符。', 'draft_base_mismatch');
       }
-      if (draft.clientEditSeq <= saved.draft.clientEditSeq) throw new Error('教材草稿编辑序号已过时。');
+      if (draft.clientEditSeq <= saved.draft.clientEditSeq) throw contentConflict('教材草稿编辑序号已过时。', 'draft_seq_stale');
       headRev = saved.headRev;
     }
     await rebuildTextbookDraft(ctx, await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev }), draft);

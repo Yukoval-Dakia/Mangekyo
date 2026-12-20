@@ -15,7 +15,7 @@ import {
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import { knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
-import { compact, findFact, hasPurpose, jsonDeepEqual, revision, sourceUseOf } from '../views/parse.ts';
+import { compact, contentInvalid, findFact, hasPurpose, jsonDeepEqual, revision, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
 import {
   createQuestionWrites, supersedePendingMetaDraft, writeQuestion, writeQuestionRevision,
@@ -39,8 +39,10 @@ export default defineCommand({
   type: confirmIntakeQuestionsCommand, destructive: true, schema: { parse: parseConfirmIntakeQuestions },
   async write(ctx, input): Promise<readonly FactWrite[]> {
     const material = await ctx.read.fact(input.materialId, { mode: 'following' });
-    if (material.type !== materialType) throw new Error('来源不是拍卷材料。');
-    if (material.ref.rev !== input.expectedMaterialRev) throw new Error('材料版本已变化，请重新核对拍卷题目。');
+    if (material.type !== materialType) throw contentInvalid('来源不是拍卷材料。');
+    if (material.ref.rev !== input.expectedMaterialRev) {
+      throw new IntakeQuestionConfirmConflict('材料版本已变化，请重新核对拍卷题目。');
+    }
     materialFact.schema.parse(material.value);
     const teaching = input.purpose === 'teaching';
     const purpose = teaching ? ['storage', 'teaching'] : ['storage'];

@@ -45,13 +45,9 @@ export function suggestedCaptureTitle(text: string, file?: File): string {
 
 function previewKind(text: string, file?: File) {
   if (!file && isLinkText(text)) return '公开链接';
-  const sample = file?.name ?? text.slice(0, 120);
-  const topic = /错题|错因|订正/.test(sample) ? '错题'
-    : /试卷|试题|考试|测试卷|模拟卷/.test(sample) ? '试卷'
-      : /讲义|课件/.test(sample) ? '讲义' : /笔记|速记/.test(sample) ? '笔记' : '';
-  const format = !file ? '' : isPhoto(file) ? '照片'
-    : file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'PDF' : '文档';
-  return [topic, format].filter(Boolean).join(' · ') || '笔记';
+  if (!file) return '文字';
+  if (isPhoto(file)) return '照片';
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'PDF' : '文档';
 }
 
 const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown';

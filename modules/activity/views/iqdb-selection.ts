@@ -3,7 +3,7 @@ import {
   type FactId, type FactSnapshot, type ReadContext,
 } from '@mangekyo/kernel';
 import {
-  assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, questionPrompt,
+  AssetBasisError, assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, questionPrompt,
   refreshPurposeOnlyTeachingSources, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification } from '@mangekyo/module-content/views/question-release';
@@ -180,7 +180,7 @@ export async function inspectPurposeGrantedBankQuestion(storage: Pick<ReadContex
 const isUnavailableFact = (error: unknown) =>
   isFactUnavailableOrDenied(error) || (error instanceof Error &&
     (error.message.includes(' does not allow read purpose ') || error.message.endsWith(' does not exist for this learner')));
-const basisChanged = (error: unknown) => error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。';
+const basisChanged = (error: unknown) => error instanceof AssetBasisError;
 const isGrantUnavailable = (error: unknown) => isFactUnavailable(error) || basisChanged(error);
 
 export async function inspectTeachingBankQuestion(

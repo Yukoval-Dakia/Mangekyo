@@ -3,19 +3,21 @@ import { readBoundedText } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
 import { requestAnthropicCompletion } from './anthropic-provider.ts';
 import type { ModelCapabilities } from './model-discovery.ts';
-import { readProviderCompletion, type Completion, type ProviderHooks, type ReasoningDroppedReason } from './provider-stream.ts';
+import {
+  ProviderPayloadError, ProviderProtocolError, readProviderCompletion,
+  type Completion, type ProviderHooks, type ReasoningDroppedReason,
+} from './provider-stream.ts';
 import { checkCompletionRequest } from './routing-policy.ts';
 import {
-  classifyFatalProviderError, createStreamWatchdog, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
-  retryBackoffMs, runWithWatchdog, sleepWithAbort, type StreamWatchdog,
+  classifyFatalProviderErrorKind, createStreamWatchdog, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
+  formatFatalProviderError, isStructuredReasoningParamError, parseStructuredProviderError, retryBackoffMs,
+  runWithWatchdog, sleepWithAbort, type FatalProviderErrorKind, type StreamWatchdog, type StructuredProviderError,
 } from './stream-watchdog.ts';
 
 const reasoningEffortPattern = /^[a-z][a-z0-9._-]{0,31}$/i;
-const reasoningParamErrorRe = /reasoning[_ ]?effort|reasoning.*(?:not supported|unsupported|invalid|unknown|unrecognized)|(?:unsupported|unknown|unrecognized|invalid).*(?:parameter|field|argument).*reasoning|thinking.*(?:not supported|unsupported|invalid|unknown)/i;
 const versionSuffix = /^(?:[-@:.](?:latest|\d{4}-?\d{2}-?\d{2}|\d{8}|v\d+(?:\.\d+)*))$/i;
-const nonRetryableClientStatuses = new Set([400, 404, 405, 413, 415, 422]);
-const nonRetryableProtocolError =
-  /Unexpected completion channel|Completion (content|event|line|stream) too large|Tool call too large|Invalid (completion usage|tool call|tool argument|tool input|content block)|Tool call after completion|Content after completion|Unusable completion/i;
+const isNonRetryableClientStatus = (status: number) =>
+  status >= 400 && status < 500 && status !== 408 && status !== 429;
 
 export type ChatContentPart =
   | { readonly type: 'text'; readonly text: string }
@@ -34,10 +36,17 @@ export type TeachingProvider = {
 export type TeachingProfile = { model: string; reasoningEffort: string; reasoningDroppedReason?: ReasoningDroppedReason };
 export type ModelAliasMap = ReadonlyMap<string, ReadonlySet<string>>;
 
+export type ProviderRejection = {
+  rejectedHttpStatus: number;
+  rejectedReason?: string;
+  fatalKind?: FatalProviderErrorKind;
+  providerError?: StructuredProviderError;
+};
+
 export type CompletionTransport = ((
   endpoint: string, body: string, apiKey: string | undefined, clientRequestId: string,
   hooks: ProviderHooks, provider: TeachingProvider, signal?: AbortSignal,
-) => Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }>) & { readonly ownsWatchdog?: boolean };
+) => Promise<Completion | ProviderRejection>) & { readonly ownsWatchdog?: boolean };
 
 export type LlmTransportErrorCode =
   | 'provider_configuration' | 'provider_unavailable' | 'provider_timeout' | 'provider_response' | 'provider_incomplete'
@@ -57,7 +66,13 @@ export class LlmTransportError extends Error {
 export { LlmTransportError as TeachingError };
 
 export class ProviderTransportFailure extends LlmTransportError {
-  constructor(code: 'provider_unavailable' | 'provider_timeout', message: string, readonly httpStatus?: number) {
+  constructor(
+    code: 'provider_unavailable' | 'provider_timeout',
+    message: string,
+    readonly httpStatus?: number,
+    readonly fatalKind?: FatalProviderErrorKind,
+    readonly providerError?: StructuredProviderError,
+  ) {
     super(code, message);
   }
 }
@@ -149,7 +164,13 @@ export function checkProviderOutcome(result: object): void {
     const reason = 'rejectedReason' in result && typeof result.rejectedReason === 'string' && result.rejectedReason.trim()
       ? result.rejectedReason.trim()
       : `模型服务拒绝请求（HTTP ${result.rejectedHttpStatus}），请检查端点、模型或额度。`;
-    throw new ProviderTransportFailure('provider_unavailable', reason, result.rejectedHttpStatus);
+    const fatalKind = 'fatalKind' in result && (result.fatalKind === 'quota' || result.fatalKind === 'auth')
+      ? result.fatalKind : undefined;
+    const providerError = 'providerError' in result && isRecord(result.providerError)
+      ? (result.providerError as StructuredProviderError) : undefined;
+    throw new ProviderTransportFailure(
+      'provider_unavailable', reason, result.rejectedHttpStatus, fatalKind, providerError,
+    );
   }
   if ('truncated' in result && result.truncated === true) {
     throw new LlmTransportError('provider_incomplete', '模型达到生成上限，本轮回复未完成。');
@@ -249,7 +270,7 @@ export async function postWatchedCompletion<T>(
   externalSignal: AbortSignal | undefined,
   read: (response: Response, trackedHooks: ProviderHooks) => Promise<T>,
   logTag = 'invalid response',
-): Promise<T | { rejectedHttpStatus: number; rejectedReason?: string }> {
+): Promise<T | ProviderRejection> {
   const maxRetries = typeof hooks.maxRetries === 'number' && Number.isFinite(hooks.maxRetries)
     ? Math.max(0, Math.min(10, Math.trunc(hooks.maxRetries)))
     : DEFAULT_MAX_RETRIES;
@@ -264,7 +285,10 @@ export async function postWatchedCompletion<T>(
     const trackedHooks = buildTrackedHooks(hooks, watchdog, true);
     let retryReason: string | undefined;
     let retryAfter: string | null = null;
-    let finalOutcome: { kind: 'throw'; error: LlmTransportError } | { kind: 'reject'; status: number } | undefined;
+    let finalOutcome:
+      | { kind: 'throw'; error: LlmTransportError }
+      | { kind: 'reject'; rejection: ProviderRejection }
+      | undefined;
 
     try {
       const send = async () => {
@@ -285,7 +309,18 @@ export async function postWatchedCompletion<T>(
         finalOutcome = { kind: 'throw', error: err };
       } else if (!response.ok) {
         const snippet = await readBoundedText(response, 4096).catch(() => '');
-        if (response.status === 400 && !hooks.strictCompletion && !strippedReasoning && reasoningParamErrorRe.test(snippet)) {
+        const structured = parseStructuredProviderError(snippet);
+        const fatalKind = classifyFatalProviderErrorKind(response.status, structured);
+        if (fatalKind) {
+          return {
+            rejectedHttpStatus: response.status,
+            rejectedReason: formatFatalProviderError(fatalKind, response.status),
+            fatalKind,
+            ...(structured ? { providerError: structured } : {}),
+          };
+        }
+        if (response.status === 400 && !hooks.strictCompletion && !strippedReasoning &&
+            isStructuredReasoningParamError(structured)) {
           const stripped = stripReasoningFields(activeBody);
           if (stripped) {
             activeBody = stripped;
@@ -294,16 +329,21 @@ export async function postWatchedCompletion<T>(
             continue;
           }
         }
-        const fatal = classifyFatalProviderError(response.status, snippet);
-        if (fatal) return { rejectedHttpStatus: response.status, rejectedReason: fatal };
-        if (nonRetryableClientStatuses.has(response.status)) return { rejectedHttpStatus: response.status };
+        if (isNonRetryableClientStatus(response.status)) {
+          return { rejectedHttpStatus: response.status, ...(structured ? { providerError: structured } : {}) };
+        }
         retryAfter = response.headers.get('retry-after');
         retryReason = `HTTP ${response.status}`;
         finalOutcome = response.status === 429
-          ? { kind: 'reject', status: 429 }
+          ? {
+              kind: 'reject',
+              rejection: { rejectedHttpStatus: 429, ...(structured ? { providerError: structured } : {}) },
+            }
           : {
               kind: 'throw',
-              error: new ProviderTransportFailure('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`, response.status),
+              error: new ProviderTransportFailure(
+                'provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`, response.status, undefined, structured,
+              ),
             };
       } else {
         try {
@@ -324,9 +364,19 @@ export async function postWatchedCompletion<T>(
           }
           const rawMsg = error instanceof Error ? error.message : String(error);
           const diagnostic = hooks.strictCompletion ? 'Invalid completion' : rawMsg;
-          const fatal = classifyFatalProviderError(undefined, rawMsg);
-          if (fatal) throw new ProviderTransportFailure('provider_unavailable', fatal);
-          if (nonRetryableProtocolError.test(rawMsg)) {
+          if (error instanceof ProviderPayloadError) {
+            const fatalKind = classifyFatalProviderErrorKind(undefined, error.structured);
+            if (fatalKind) {
+              throw new ProviderTransportFailure(
+                'provider_unavailable',
+                formatFatalProviderError(fatalKind, undefined),
+                undefined,
+                fatalKind,
+                error.structured,
+              );
+            }
+          }
+          if (error instanceof ProviderProtocolError && !error.retryable) {
             console.error(`[llm-transport] ${logTag}:`, diagnostic);
             throw new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。');
           }
@@ -353,7 +403,7 @@ export async function postWatchedCompletion<T>(
       }
       continue;
     }
-    if (finalOutcome?.kind === 'reject') return { rejectedHttpStatus: finalOutcome.status };
+    if (finalOutcome?.kind === 'reject') return finalOutcome.rejection;
     throw finalOutcome?.error ?? new ProviderTransportFailure('provider_unavailable', '暂时无法连接教学模型。');
   }
 }
@@ -429,7 +479,7 @@ export function prepareOpenAiCacheTopology(body: string, provider?: TeachingProv
 export async function invokeWatchedCompletion(
   endpoint: string, body: string, provider: TeachingProvider, clientRequestId: string,
   hooks: ProviderHooks = {}, transport?: CompletionTransport, externalSignal?: AbortSignal, subject = '模型',
-): Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }> {
+): Promise<Completion | ProviderRejection> {
   if (!transport) return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   checkCompletionRequest(provider, body);
   // Own-watchdog transports bound every attempt already; an outer idle timer would abort retry backoff.

@@ -79,7 +79,7 @@ it('本地图片识别失败时提醒补字，保留查看材料入口', async (
     input().dispatchEvent(e);
   });
   expect(view.container.querySelectorAll('.m3-capture-pill img')).toHaveLength(2);
-  expect(view.container.textContent).toContain('试卷 · 照片');
+  expect(view.container.querySelector('.m3-capture-preview .m3-chip')?.textContent).toBe('照片');
   await clickElement(view.container.querySelector('[aria-label="上移第 2 页"]')!);
   expect(view.container.querySelector('.m3-capture-pill')?.textContent).toContain('试卷2.png');
   await clickElement(view.container.querySelector('[aria-label="移除文件"]')!);
@@ -97,7 +97,7 @@ it('明确切换学习用途，显示题卡与原件的独立入口', async () =
   post.mockReturnValue(json({ ...saved, purposePreset: 'learning', questionCards: [{ id: 'one' }] }));
   await clickElement(button('交给教研团一起学'));
   await setInputValue(input(), '错题笔记：求导');
-  expect(view.container.querySelector('.m3-capture-preview')?.textContent).toContain('错题');
+  expect(view.container.querySelector('.m3-capture-preview .m3-chip')?.textContent).toBe('文字');
   await send();
   expect(post.mock.calls[0]![0].get('purposePreset')).toBe('learning');
   expect([...view.container.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([
@@ -165,7 +165,7 @@ it('全局交入使用响应式弹层，拖入讲义直接预览文件信息', a
     Object.defineProperty(drop, 'dataTransfer', { value: { files } });
     dialog.querySelector('form')!.dispatchEvent(drop);
   });
-  expect(dialog.querySelector('.m3-capture-preview')?.textContent).toContain('讲义 · PDF');
+  expect(dialog.querySelector('.m3-capture-preview .m3-chip')?.textContent).toBe('PDF');
   expect(dialog.querySelector('.m3-capture-pill')?.textContent).toContain('力学讲义.pdf');
   expect(post).not.toHaveBeenCalled();
 });

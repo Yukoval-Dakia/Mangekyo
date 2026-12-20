@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { completeMultiPageVisionExtraction, completeVisionExtraction, intakeDocument } from './views/intake-document.ts';
 import { projectIntakeMetadata } from './views/intake-view.ts';
 import {
-  boardText, parseStructuredPaperOcr, renderStructuredPaperMarkdown,
-  structuredPaperToDrafts, validateStructuredPaperDrafts,
+  buildCaptureLearnabilityReceipt, classifyCaptureFragment,
+} from './views/capture-receipt.ts';
+import {
+  boardText, inferSchoolPulseMetadataFromText, localBoardArtifact, parseStructuredPaperOcr,
+  renderStructuredPaperMarkdown, structuredPaperToDrafts, validateStructuredPaperDrafts,
 } from './views/vision-paper-ocr.ts';
 
 const original = { name: '课堂.jpg', mediaType: 'image/jpeg', sha256: 'b'.repeat(64), size: 1024 };
@@ -126,5 +129,26 @@ describe('MAN-346 · 板书不展示模型的字段解释', () => {
         ...valid, questions: [{ ...valid.questions[0], corrections }],
       })).toThrow();
     }
+  });
+
+  it.each([
+    ['错题卷.txt', '我不懂为什么，见目录', 'text/plain', 'general_material'],
+    ['报错日志.txt', 'Traceback Error 堆栈', 'text/plain', 'general_material'],
+    ['link.url', 'https://example.org/a', 'text/uri-list', 'public_longform'],
+  ] as const)('MAN-622 · 交入回执与校内场景不从文件名或散文推断 (%s)', (name, text, mediaType, expected) => {
+    const ext = {
+      status: 'ok' as const, method: 'utf8' as const, text,
+      error: null, warnings: [], pages: 1, truncated: false, characterCount: text.length,
+    };
+    const orig = { ...original, name, mediaType: 'text/plain' as const };
+    const base = { title: name, learnerNote: '我不懂', original: orig, extraction: ext };
+    expect(classifyCaptureFragment({ text, learnerNote: '我不懂', title: name, mediaType })).toBe(expected);
+    const rec = (learningUse: boolean, purposePreset: 'save_only' | 'learning') =>
+      buildCaptureLearnabilityReceipt({ learningUse, document: { ...base, purposePreset } });
+    expect([rec(false, 'save_only').state, rec(false, 'save_only').fragmentKind, rec(true, 'learning').fragmentKind])
+      .toEqual(['saved_only', null, expected]);
+    expect(localBoardArtifact('高一数学黑板板书', '★重要推导 A⇒B')).toEqual({});
+    expect(inferSchoolPulseMetadataFromText('目录与黑板作业单', '见目录，P32: 第2-4题'))
+      .toEqual({ paperPageRoute: [{ pageNumber: 32, items: ['2', '3', '4'] }] });
   });
 });

@@ -28,12 +28,14 @@ import {
 } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
 import { readMisconceptions } from './misconceptions.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
-import { compact, editSequence, hasPurpose, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
+import {
+  compact, ContentDomainError, editSequence, hasPurpose, key, pageId, revision, sourceUseOf,
+} from '@mangekyo/module-content/views/parse';
 import { checkTextbookCreation, textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
 import { listMemoryHolds } from './memory-holds.ts';
 import { createTextbookCommand, reviseTextbookCommand } from './workspace-textbook.ts';
@@ -113,29 +115,45 @@ export class TextbookConflictError extends Error {
   }
 }
 
-type TextbookWriteHttpError = { readonly status: 400 | 403 | 404 | 409; readonly message: string };
-const CONFLICT_MSG_RE = /^(教材差异的目标已变更|教材差异的位置已变更|教材块自采纳后已变更|教材块位置自采纳后已变更)/;
-const staleConflict = (): TextbookWriteHttpError => ({ status: 409, message: '教材或提议已变更，请刷新。' });
+type TextbookWriteHttpError = {
+  readonly status: 400 | 403 | 404 | 409;
+  readonly message: string;
+  readonly code: string;
+};
+const staleConflict = (): TextbookWriteHttpError => ({
+  status: 409, message: '教材或提议已变更，请刷新。', code: 'revision_conflict',
+});
 
-function classifyTextbookWriteError(error: unknown): TextbookWriteHttpError | null {
+export function classifyTextbookWriteError(error: unknown): TextbookWriteHttpError | null {
   return matchKernelError<TextbookWriteHttpError | null>(error, {
-    duplicate_command: () => ({ status: 409, message: '编辑内容和上次不同，请刷新后重试。' }),
-    already_exists: () => ({ status: 409, message: '教材标识已经存在。' }),
-    not_found: () => ({ status: 404, message: '找不到要编辑的教材或引用。' }),
-    denied: () => ({ status: 403, message: '当前用途不能读取或引用这份内容。' }),
-    retracted: () => ({ status: 409, message: '这份教材已经撤回。' }),
-    purpose_write_denied: () => ({ status: 403, message: '当前用途不能编辑这份教材。' }),
-    proposal_not_found: () => ({ status: 404, message: '找不到教材提议。' }),
+    duplicate_command: () => ({ status: 409, message: '编辑内容和上次不同，请刷新后重试。', code: 'duplicate_command' }),
+    already_exists: () => ({ status: 409, message: '教材标识已经存在。', code: 'already_exists' }),
+    not_found: () => ({ status: 404, message: '找不到要编辑的教材或引用。', code: 'not_found' }),
+    denied: () => ({ status: 403, message: '当前用途不能读取或引用这份内容。', code: 'access_denied' }),
+    retracted: () => ({ status: 409, message: '这份教材已经撤回。', code: 'retracted' }),
+    purpose_write_denied: () => ({ status: 403, message: '当前用途不能编辑这份教材。', code: 'purpose_write_denied' }),
+    protected_draft: staleConflict,
+    proposal_not_found: () => ({ status: 404, message: '找不到教材提议。', code: 'proposal_not_found' }),
     proposal_decided: staleConflict,
     revision_conflict: staleConflict,
     otherwise: ({ cause }) => {
-      if (!(cause instanceof Error)) return null;
-      if (cause.message === '教材依据已变更。') return { status: 403, message: '教材来源已变更。' };
-      if (cause.message === '找不到可撤回的教材变更。') return { status: 404, message: cause.message };
-      if (cause.message === 'Only an unedited companion draft can be revised') return staleConflict();
-      if (CONFLICT_MSG_RE.test(cause.message) || cause.message === '教材差异的依据已合入后续版本。')
-        return { status: 409, message: cause.message };
-      return /^(教材|请一并选择|引用|插入位置|来源)/.test(cause.message) ? { status: 400, message: cause.message } : null;
+      if (cause instanceof AssetBasisError) return { status: 403, message: '教材来源已变更。', code: cause.toolCode };
+      if (cause instanceof TextbookReferenceScopeError) {
+        return { status: 403, message: cause.message, code: 'reference_scope_denied' };
+      }
+      if (cause instanceof ContentDomainError) {
+        if (cause.reason === 'not_found') {
+          return { status: 404, message: cause.message, code: cause.code ?? 'not_found' };
+        }
+        if (cause.reason === 'access_denied') {
+          return { status: 403, message: cause.message, code: cause.code ?? 'access_denied' };
+        }
+        if (cause.reason === 'revision_conflict' || cause.reason === 'state_conflict') {
+          return { status: 409, message: cause.message, code: cause.code ?? cause.reason };
+        }
+        return { status: 400, message: cause.message, code: cause.code ?? 'invalid_input' };
+      }
+      return null;
     },
   });
 }
@@ -403,8 +421,7 @@ function protectTextbookOutput<Input, Rest extends unknown[], Result>(
       const request = isRequestError(error) ? error : undefined;
       const code = request?.responseCode;
       if (request && request.status < 500 && code !== 'invalid_draft' && code !== 'invalid_input') throw request;
-      const timeout = request?.message === textbookFailureMessage(action, 'timeout');
-      const message = textbookFailureMessage(action, timeout ? 'timeout' : code);
+      const message = textbookFailureMessage(action, code);
       if (request?.message !== message) console.warn('[textbook]', action, error instanceof Error ? error.message : 'unknown');
       throw requestError(request?.status ?? 502, message, code ?? 'model_failed');
     }
@@ -504,7 +521,7 @@ export function openTextbook(
   const translateWrite = (error: unknown): never => {
     if (isRequestError(error)) throw error;
     const mapped = classifyTextbookWriteError(error);
-    throw mapped ? requestError(mapped.status, mapped.message) : error;
+    throw mapped ? requestError(mapped.status, mapped.message, mapped.code) : error;
   };
   async function readFact(
     tx: ReadTransaction, check: ExternalSourceCheck, use: string, id: string, rev?: unknown, reader = busFactReader(tx, use),
@@ -733,7 +750,7 @@ export function openTextbook(
             const { proposalId, status, base } = await proposalView(tx, check, proposal);
             proposals.push({ proposalId, status, base });
           } catch (error) {
-            if (!(isFactUnavailable(error) || (error instanceof Error && error.message === '教材依据已变更。'))) throw error;
+            if (!(isFactUnavailable(error) || error instanceof AssetBasisError)) throw error;
           }
         }
         if (!calmShield) return { proposals };
@@ -1018,14 +1035,13 @@ export function openTextbook(
           ? conflict('CLIENT_EDIT_SEQ_CONFLICT', input, originalEdit, requestId, outcome.receipt)
           : writeReceipt(outcome.receipt, requestId, originalEdit);
       } catch (error) {
-        if (
-          error instanceof Error &&
-          (error.message === '目标事实不是教材页。' || error.message === `Fact type is not registry-owned: ${originalEdit.id}`) &&
-          (await get({ learner, id: originalEdit.id, purpose: input.purpose })).kind === 'legacyNote'
-        ) throw requestError(409, '旧笔记保留原所有者，只能读取，不能作为教材修订。');
         const { kind } = classifyKernelError(error);
-        if (kind === 'revision_conflict' || (error instanceof Error && error.message === 'Fact update conflict'))
-          return conflict('REVISION_CONFLICT', input, originalEdit, requestId);
+        const notPage = (error instanceof ContentDomainError && error.code === 'not_textbook_page')
+          || kind === 'unowned_fact_type';
+        if (notPage && (await get({ learner, id: originalEdit.id, purpose: input.purpose })).kind === 'legacyNote') {
+          throw requestError(409, '旧笔记保留原所有者，只能读取，不能作为教材修订。', 'legacy_note_readonly');
+        }
+        if (kind === 'revision_conflict') return conflict('REVISION_CONFLICT', input, originalEdit, requestId);
         if (kind === 'duplicate_command') return conflict('REQUEST_ID_CONFLICT', input, originalEdit, requestId);
         return translateWrite(error);
       }

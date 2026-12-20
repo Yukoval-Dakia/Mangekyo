@@ -54,52 +54,46 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(retryBackoffMs(1, 1000, '3')).toBe(3000);
   });
 
-  it('fast-fails 401/402/403 and billing/auth error patterns without retrying', async () => {
-    expect(classifyFatalProviderError(401, 'bad key')).toContain('HTTP 401');
-    expect(classifyFatalProviderError(402, '')).toContain('HTTP 402');
-    expect(classifyFatalProviderError(403, '')).toContain('HTTP 403');
-    expect(classifyFatalProviderError(500, 'insufficient_quota on account')).toContain('余额或额度不足');
-    expect(classifyFatalProviderError(500, 'invalid_api_key provided')).toContain('鉴权或权限不足');
-
+  it('fast-fails 401/402/403 and structured billing/auth codes without prose inference', async () => {
+    const jsonErr = (error: object) => JSON.stringify({ error });
+    for (const message of ['insufficient balance', '中文不同提示', '']) {
+      expect(classifyFatalProviderError(401, jsonErr({ message }))).toContain('HTTP 401');
+      expect(classifyFatalProviderError(402, jsonErr({ message }))).toContain('HTTP 402');
+      expect(classifyFatalProviderError(403, '')).toContain('HTTP 403');
+      expect(classifyFatalProviderError(500, jsonErr({ code: 'insufficient_quota', message }))).toContain('500');
+      expect(classifyFatalProviderError(500, jsonErr({ type: 'authentication_error', message }))).toContain('500');
+    }
+    expect(classifyFatalProviderError(500, 'insufficient_quota on account')).toBeUndefined();
+    const fakeBody = jsonErr({ type: 'server_error', message: '余额不足 invalid_api_key HTTP 401' });
+    expect(classifyFatalProviderError(500, fakeBody)).toBeUndefined();
     {
-      using fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(new Response(JSON.stringify({ error: { message: 'insufficient_quota' } }), { status: 402 }));
+      using fetchSpy = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(jsonErr({ message: '任意文案' }), { status: 402 }));
       const outcome = await postWatchedCompletion(
-        'https://example.com/v1/chat/completions',
-        new Headers({ 'content-type': 'application/json' }),
-        '{}',
-        { maxRetries: 5 },
-        undefined,
-        async () => ({ content: 'ok' }),
+        'https://example.com/v1/chat/completions', new Headers({ 'content-type': 'application/json' }), '{}',
+        { maxRetries: 5 }, undefined, async () => ({ content: 'ok' }),
       );
       expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(outcome).toMatchObject({ rejectedHttpStatus: 402 });
+      expect(outcome).toMatchObject({ rejectedHttpStatus: 402, fatalKind: 'quota' });
     }
     expect(TeachingError).toBe(LlmTransportError);
   });
 
-  it('preserves upstream SSE error details and converts reasoning-length exhaustion to truncated completion', async () => {
+  it('converts only structured truncation codes to truncated and preserves structured SSE errors', async () => {
     const { readProviderCompletion } = await import('./provider-stream.ts');
-    const reasoningCutSse = new Response(
-      [
-        'data: {"id":"c1","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"reasoning_content":"thinking"}}]}',
-        'data: {"error":{"message":"cut at its length, the whole output spent on reasoning (limit was 1200 tokens)","type":"api_error"}}',
-        'data: [DONE]',
-      ].join('\n\n') + '\n\n',
-      { headers: { 'content-type': 'text/event-stream' } },
-    );
-    await expect(readProviderCompletion(reasoningCutSse, {})).resolves.toMatchObject({
-      id: 'c1',
-      model: 'deepseek-v4.1-flash',
-      truncated: true,
+    const hdr = { headers: { 'content-type': 'text/event-stream' } };
+    const sse = (error: object) => new Response([
+      'data: {"id":"c1","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"reasoning_content":"t"}}]}',
+      `data: ${JSON.stringify({ error })}`, 'data: [DONE]',
+    ].join('\n\n') + '\n\n', hdr);
+    await expect(readProviderCompletion(sse({ code: 'reasoning_max_tokens', message: '中文改写' }), {}))
+      .resolves.toMatchObject({ id: 'c1', model: 'deepseek-v4.1-flash', truncated: true });
+    const proseErr = sse({ type: 'api_error', message: 'cut at its length, spent on reasoning' });
+    await expect(readProviderCompletion(proseErr, {})).rejects.toThrow();
+    const quotaSse = new Response('data: {"error":{"code":"insufficient_quota","message":"changed"}}\n\n', hdr);
+    await expect(readProviderCompletion(quotaSse, {})).rejects.toMatchObject({
+      structured: { code: 'insufficient_quota' },
     });
-
-    const quotaSse = new Response(
-      'data: {"error":{"message":"insufficient_quota on upstream account","type":"api_error"}}\n\n',
-      { headers: { 'content-type': 'text/event-stream' } },
-    );
-    await expect(readProviderCompletion(quotaSse, {})).rejects.toThrow(/insufficient_quota/);
   });
 
   it('preserves OpenAI reasoning_content and translates Anthropic tool_choice & tool_result.is_error', async () => {
@@ -142,42 +136,35 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(toolUserMsg?.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu_1', is_error: true });
   });
 
-  it('retries once without reasoning_effort on HTTP 400 reasoning rejection and records fallback_after_400 (MAN-88)', async () => {
+  it.each([
+    [{ type: 'invalid_request_error', code: 'unsupported_parameter', param: 'reasoning_effort', message: '中文提示' }, 2],
+    [{ type: 'invalid_request_error', code: 'unsupported_parameter', param: 'reasoning_effort', message: '' }, 2],
+    [{ type: 'invalid_request_error', message: 'Unsupported parameter: reasoning_effort' }, 1],
+  ])('retries once without reasoning_effort only on structured param error (MAN-88/622)', async (err, expected) => {
     const sentBodies: Record<string, unknown>[] = [];
     const fallbacks: string[] = [];
+    const ok = JSON.stringify({
+      id: 'c-fb', model: 'group/flash',
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+    });
     using fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      sentBodies.push(parsed);
-      if (sentBodies.length === 1) {
-        return new Response(
-          JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort is not supported by this model' } }),
-          { status: 400 },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          id: 'c-fb',
-          model: 'group/flash',
-          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
-        }),
-        {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        },
-      );
+      sentBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return sentBodies.length === 1
+        ? new Response(JSON.stringify({ error: err }), { status: 400 })
+        : new Response(ok, { status: 200, headers: { 'content-type': 'application/json' } });
     });
     const res = await requestCompletion(
       'https://example.com/v1/chat/completions',
       JSON.stringify({ model: 'group/flash', reasoning_effort: 'low', messages: [{ role: 'user', content: '你好' }] }),
-      'sk-test',
-      'req-man88-400',
-      { onReasoningFallback: r => fallbacks.push(r) },
+      'sk-test', 'req-man88-400', { onReasoningFallback: r => fallbacks.push(r) },
     );
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(sentBodies[0]).toHaveProperty('reasoning_effort', 'low');
-    expect(sentBodies[1]).not.toHaveProperty('reasoning_effort');
-    expect(fallbacks).toEqual(['fallback_after_400']);
-    expect(res).toMatchObject({ content: 'ok', reasoningDroppedReason: 'fallback_after_400' });
+    expect(fetchSpy).toHaveBeenCalledTimes(expected);
+    expect(res).toMatchObject(expected === 2
+      ? { content: 'ok', reasoningDroppedReason: 'fallback_after_400' } : { rejectedHttpStatus: 400 });
+    if (expected === 2) {
+      expect(sentBodies[1]).not.toHaveProperty('reasoning_effort');
+      expect(fallbacks).toEqual(['fallback_after_400']);
+    }
   });
 
   it('bounds a response body that stalls after headers arrive (MAN-234)', async () => {

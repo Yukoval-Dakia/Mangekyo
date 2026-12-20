@@ -14,7 +14,7 @@ import {
   type KnowledgeEntityKind,
 } from '../../views/knowledge-entity.ts';
 import { checkMergePurposes, KnowledgeMergeConflict } from '../../views/graph-evolution.ts';
-import { compact, record, text } from '../../views/parse.ts';
+import { compact, contentConflict, record, text } from '../../views/parse.ts';
 import { edgePurposes } from '../knowledge-edge/purposes.ts';
 
 export async function createKnowledgeEntity(
@@ -28,7 +28,9 @@ export async function createKnowledgeEntity(
     : [entity.canonicalName, ...entity.aliases].map(normalizeKnowledgeName);
   const keys = new Set(names.map(conceptNameKey));
   if (!restore) for (const name of names) {
-    if (await openKnowledgeName(ctx.read, entity.kind, name)) throw new Error('已有同名实体，请使用现有身份。');
+    if (await openKnowledgeName(ctx.read, entity.kind, name)) {
+      throw contentConflict('已有同名实体，请使用现有身份。', 'duplicate_entity_name');
+    }
   }
   for (const candidate of candidates) {
     const opened = await readKnowledgeUse(ctx, candidate);
@@ -36,14 +38,14 @@ export async function createKnowledgeEntity(
       const legacy = record(opened.value);
       if (entity.kind === 'concept' && legacy.kind === 'concept' &&
           keys.has(conceptNameKey(text(legacy.title, '旧概念名称')))) {
-        throw new Error('已有同名概念，请使用现有身份。');
+        throw contentConflict('已有同名概念，请使用现有身份。', 'duplicate_entity_name');
       }
       continue;
     }
     const canonical = await openKnowledgeEntity(ctx.read, opened.ref.id);
     if (canonical.entity.kind === entity.kind &&
         [canonical.entity.canonicalName, ...canonical.entity.aliases].some(name => keys.has(conceptNameKey(name)))) {
-      throw new Error('已有同名实体，请使用现有身份。');
+      throw contentConflict('已有同名实体，请使用现有身份。', 'duplicate_entity_name');
     }
   }
   const currentSources = purpose === 'teaching' ? await Promise.all(sources.map(s => ctx.read.fact(s.id, { mode: 'following' }))) : [];
@@ -96,7 +98,9 @@ export async function mergeKnowledgeEntity(
     throw new KnowledgeMergeConflict('合并需要两个当前的规范实体修订。');
   }
   const { entity } = await openKnowledgeEntity(ctx.read, id, expectedRev).catch(mergeSourceError);
-  if (entity.merged_into !== null || entity.kind !== target.entity.kind) throw new Error('仅能合并尚未重定向且类别相同的实体。');
+  if (entity.merged_into !== null || entity.kind !== target.entity.kind) {
+    throw contentConflict('仅能合并尚未重定向且类别相同的实体。', 'entity_state_conflict');
+  }
   checkMergePurposes(source.purpose, target.snapshot.purpose);
   const left = await mergeDiscipline(ctx.read, source);
   const right = await mergeDiscipline(ctx.read, target.snapshot);
@@ -112,13 +116,15 @@ export async function writeKnowledgeAliases(
   const current = await read.fact(id, { mode: 'following' });
   const asset = parseAsset(current.value);
   if (current.ref.rev !== expectedRev || !('aliases' in asset) || !('merged_into' in asset) || asset.merged_into !== null) {
-    throw new Error('别名目标须是当前的规范实体。');
+    throw contentConflict('别名目标须是当前的规范实体。', 'entity_state_conflict');
   }
   const normalized = normalizeKnowledgeName(alias);
   if (adding) {
     if ([asset.title, ...asset.aliases].map(normalizeKnowledgeName).includes(normalized)) return [];
     const claimed = await openKnowledgeName(read, asset.kind as KnowledgeEntityKind, alias);
-    if (claimed && claimed.snapshot.ref.id !== id) throw new Error('已有同名实体，请使用现有身份。');
+    if (claimed && claimed.snapshot.ref.id !== id) {
+      throw contentConflict('已有同名实体，请使用现有身份。', 'duplicate_entity_name');
+    }
     return [{ kind: 'revise', id, expectedRev, data: { ...asset, aliases: [...asset.aliases, alias] } }];
   }
   const aliases = asset.aliases.filter(entry => normalizeKnowledgeName(entry) !== normalized);
@@ -132,6 +138,8 @@ export async function writeKnowledgeRestore(
 ): Promise<readonly FactWrite[]> {
   const current = await read.fact(id, { mode: 'following' });
   const asset = parseAsset(current.value);
-  if (current.ref.rev !== expectedRev || !('merged_into' in asset) || asset.merged_into === null) throw new Error('该实体当前不是重定向实体。');
+  if (current.ref.rev !== expectedRev || !('merged_into' in asset) || asset.merged_into === null) {
+    throw contentConflict('该实体当前不是重定向实体。', 'entity_state_conflict');
+  }
   return [{ kind, id, expectedRev, data: { ...asset, merged_into: null } }];
 }

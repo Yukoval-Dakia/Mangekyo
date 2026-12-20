@@ -5,7 +5,9 @@ import {
 import { type AssetBasis, AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
 import { addSetValue, getOrInit } from './content-guard.ts';
 import { parseCreateKnowledgeEntity } from '../facts/knowledge-entity/proposal.ts';
-import { evolveGraphCommand, mergeEntityCommand, projectGraphEvolution } from './graph-evolution.ts';
+import {
+  evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand, projectGraphEvolution,
+} from './graph-evolution.ts';
 import {
   createKnowledgeEdgeCommand, hasHeldKnowledgeSource, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
   openOverviewEdge, parseEdgeEvidence, parseKnowledgeEdge, parseEdgeWrite,
@@ -14,7 +16,7 @@ import {
 } from './knowledge-edge.ts';
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
-import { compact, isPlainObject, record, ulidPattern } from './parse.ts';
+import { compact, ContentDomainError, isPlainObject, record, ulidPattern } from './parse.ts';
 import { materialType } from './text-material.ts';
 import { isTextbookLinkKind } from './textbook-mastery-pulse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
@@ -526,7 +528,11 @@ export async function readAuthorizedKnowledgeGraph(
     const { edgeKind, fromId, toId } = proposal;
     pendingProposals.push(edgeKind && fromId && toId
       ? { ...proposal, fromId: canonicalId(fromId), toId: canonicalId(toId) } : proposal);
-  }, error => error instanceof Error && /无效|缺少|冲突|合并|拆分/.test(error.message));
+  }, error => (
+    error instanceof ContentDomainError
+    || error instanceof KnowledgeMergeConflict
+    || error instanceof AssetBasisError
+  ));
 
   const nodes = Array.from(nodeMap.values(), ({ resources, ...node }) => {
     const { questions, textbooks, notes, externalBlocks } = resources;
@@ -571,8 +577,8 @@ export async function openPendingTextbookProposal(
     await checkTextbookBasis(read, page.basis ?? []);
     return { pageId: pageFact.ref.id, title: page.title, blockCount: edit.edits.length, ...compact({ updateSource: edit.updateSource }) };
   } catch (error) {
-    if (error instanceof FactNotFoundError || error instanceof AssetBasisError || isUnavailableError(error) ||
-        (error instanceof Error && /无效|缺少|冲突|版本/.test(error.message))) return undefined;
+    if (error instanceof FactNotFoundError || error instanceof AssetBasisError ||
+        error instanceof ContentDomainError || isUnavailableError(error)) return undefined;
     throw error;
   }
 }

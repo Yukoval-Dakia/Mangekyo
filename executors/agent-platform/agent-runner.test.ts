@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
+import { ProviderTransportFailure, type CompletionTransport } from '@mangekyo/executor-llm-transport';
 import { runAgent, ToolRegistry, type AgentSpec, type EffectLedgerPort } from './index.ts';
 
 function createMemoryLedger(): EffectLedgerPort {
@@ -110,5 +110,39 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     expect(res.state.toolsEnabled).toBe(false);
     expect(payloads).toHaveLength(3);
     expect(payloads[2]!.tools).toBeUndefined();
+  });
+
+  const failErr = (msg: string, s?: number) => () => {
+    throw s ? new ProviderTransportFailure('provider_unavailable', msg, s) : new Error(msg);
+  };
+  it.each([
+    ['400-en', false, () => ({ rejectedHttpStatus: 400, rejectedReason: 'bad tools' }), 2, true],
+    ['400-empty', false, () => ({ rejectedHttpStatus: 400, rejectedReason: '' }), 2, true],
+    ['400-auth', false, () => ({ rejectedHttpStatus: 400, fatalKind: 'auth' as const }), 1, false],
+    ['500-fake-400', false, failErr('HTTP 400', 500), 1, false],
+    ['raw-fake-400', false, failErr('HTTP 400 fake'), 1, false],
+    ['mid-503-fake-400', true, failErr('HTTP 400', 503), 3, true],
+    ['mid-raw-fake-503', true, failErr('HTTP 503 fake'), 2, false],
+  ])('MAN-622 · 工具降级与重试按可信状态码一致 (%s)', async (_l, withTool, fail, callsExpected, ok) => {
+    let calls = 0;
+    const tools = new ToolRegistry({ specs: [{
+      name: 't', description: 'd', access: 'serial', label: 't',
+      parameters: { type: 'object' }, execute: async () => '{}',
+    }] });
+    const run = runAgent({
+      id: 'man622', maxRounds: 4, toolCallBudget: 2, tools: () => tools, finalize: s => s.lastText,
+      buildInitialMessages: () => [{ role: 'user', content: 'q' }],
+    }, null, {
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'm' },
+      transport: async () => {
+        calls += 1;
+        if (withTool && calls === 1) return {
+          model: 'm', toolCalls: [{ id: 'c1', type: 'function', function: { name: 't', arguments: '{}' } }],
+        };
+        return calls === (withTool ? 2 : 1) ? fail() : { model: 'm', content: 'ok' };
+      },
+    });
+    if (ok) expect((await run).output).toBe('ok'); else await expect(run).rejects.toThrow();
+    expect(calls).toBe(callsExpected);
   });
 });

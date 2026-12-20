@@ -7,11 +7,11 @@ import {
 } from '@mangekyo/contracts/agent-harness';
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
-  classifyFatalProviderError, checkProviderOutcome, invokeWatchedCompletion, LlmTransportError,
-  profileFor, providerEndpoint, providerIdentifier,
-  providerProtocol, resolveModelCapabilities, sanitizeProtocolMarkup, verifyTeachingModel,
+  classifyFatalProviderErrorKind, checkProviderOutcome, extractStructuredProviderError, invokeWatchedCompletion,
+  LlmTransportError, profileFor, providerEndpoint, providerIdentifier, providerProtocol, ProviderTransportFailure,
+  resolveModelCapabilities, sanitizeProtocolMarkup, verifyTeachingModel,
   type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
-  type ProviderTurn, type TeachingProvider,
+  type ProviderTurn, type StructuredProviderError, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { manageCommittedContextWindow, type ContextCompactor } from './context-manager.ts';
 import { assembleCompletionRequest } from './completion-request.ts';
@@ -281,9 +281,14 @@ function parseToolOutcomeMeta(content: string, explicitError?: boolean): { reado
   return explicitError ? { status: 'error', errorCode: 'tool_error' } : { status: 'done' };
 }
 
+const hasFatalToolCode = (error: unknown): boolean => {
+  const code = isRecord(error) ? error.code : undefined;
+  return code === 'evidence_scope' || code === 'access_revoked';
+};
 const isFatalToolError = (error: unknown, signal?: AbortSignal): boolean =>
   Boolean(signal?.aborted) || error instanceof LlmTransportError || error instanceof AgentError
-  || (error instanceof Error && (error.name === 'AbortError' || error.name === 'ChangedEvidence' || /evidence_scope|access_revoked/i.test(error.message)));
+  || hasFatalToolCode(error)
+  || (error instanceof Error && (error.name === 'AbortError' || error.name === 'ChangedEvidence'));
 
 const cloneState = (state: AgentTurnState): AgentTurnState => ({
   ...state,
@@ -673,12 +678,28 @@ async function runLoop<TInput, TOutput>(
           : await invokeModelRound(roundBase, allowTools, definitions, round === 0 ? 'init' : `step-${round}`);
       } catch (rawError) {
         const err = mapTransportErrorToAgentError(rawError);
-        const httpStatus = typeof (rawError as { httpStatus?: unknown })?.httpStatus === 'number'
-          ? (rawError as { httpStatus: number }).httpStatus : undefined;
-        const detail = isRecord(rawError) ? [rawError.code, rawError.type, err.message].join(' ') : err.message;
-        if (classifyFatalProviderError(httpStatus, detail)) throw err;
+        const transport = rawError instanceof ProviderTransportFailure
+          ? rawError
+          : rawError instanceof AgentError && rawError.cause instanceof ProviderTransportFailure
+            ? rawError.cause
+            : undefined;
+        const httpStatus = transport?.httpStatus
+          ?? (typeof (rawError as { httpStatus?: unknown })?.httpStatus === 'number'
+            ? (rawError as { httpStatus: number }).httpStatus : undefined);
+        const providerError: StructuredProviderError | undefined = transport?.providerError
+          ?? (isRecord(rawError) && isRecord(rawError.providerError)
+            ? extractStructuredProviderError(rawError.providerError) : undefined);
+        if (transport?.fatalKind || classifyFatalProviderErrorKind(httpStatus, providerError)) throw err;
+        const isConfigErr = rawError instanceof LlmTransportError && rawError.code === 'provider_configuration';
+        const isTrustedTransientUnavailable = err.code === 'model_unavailable' && !isConfigErr &&
+          (httpStatus !== undefined
+            ? httpStatus === 408 || httpStatus === 429 || httpStatus >= 500
+            : transport !== undefined);
+        const isTrustedTransientFailure =
+          (err.code === 'timeout' || err.code === 'model_failed') &&
+          (rawError instanceof LlmTransportError || rawError instanceof AgentError);
         if (round === 0 && allowTools && spec.fallbackToJsonOnTool400 !== false &&
-            err.code === 'model_unavailable' && (httpStatus === 400 || /HTTP 400\b/.test(err.message))) {
+            err.code === 'model_unavailable' && !isConfigErr && httpStatus === 400) {
           state.toolsEnabled = false;
           if (spec.toollessSystemAppend && state.messages[0]?.role === 'system') {
             state.messages[0] = { ...state.messages[0], content: `${state.messages[0].content}\n\n${spec.toollessSystemAppend}` };
@@ -687,8 +708,7 @@ async function runLoop<TInput, TOutput>(
           state.effectBase = roundBase;
           turn = await invokeModelRound(roundBase, false, [], 'init-notools');
         } else if (state.usedTools && state.midFlowRetries < maxMidFlowRetries && !options.signal?.aborted &&
-            (err.code === 'model_failed' || err.code === 'timeout' ||
-             (err.code === 'model_unavailable' && !/HTTP 40[01234]\b/.test(err.message) && ![400, 404].includes(httpStatus ?? 0)))) {
+            (isTrustedTransientUnavailable || isTrustedTransientFailure)) {
           state.midFlowRetries += 1;
           state.messages.push({ role: 'user', content: 'Response interrupted. Continue from the saved tool results.' });
           advance(0);

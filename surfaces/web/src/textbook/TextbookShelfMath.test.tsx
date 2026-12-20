@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
+import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel';
+import { QuestionBankTab } from '../materials-v2/QuestionBankTab';
 import StudioTextbooks from './StudioTextbooks';
 import type { Page } from './contract';
 
@@ -77,4 +78,47 @@ it('MAN-588 纯文本、金额、未闭合公式与长标题在书架与考前�
   const plainHeading = plain.container.querySelector('header strong')!;
   expect(visibleMath(plainHeading)).toEqual([]);
   expect(plainHeading.textContent).toBe(`考前速览 · ${longTitle}`);
+
+  await using minefield = scoped(await mountComponent(<ExamMinefieldPanel page={{
+    id: 'p2', rev: 1, title: '函数', minefield: {}, blocks: [
+      { id: 'b1', parentId: null, body: { kind: 'text', text: '这里不是易错点，请注意观察定义域' } },
+      { id: 'b2', parentId: null, body: { kind: 'text', text: '> [!pitfall] 分母不能为零' } },
+    ],
+  }} />));
+  const lists = [...minefield.container.querySelectorAll('ul')].map(ul => ul.textContent);
+  expect(lists).toEqual([expect.stringContaining('这里不是易错点'), expect.stringContaining('分母不能为零')]);
+});
+
+it.each([
+  ['same-code-diff-text', 409, { code: 'source_teaching_required', error: '任意不同提示' }, true],
+  ['same-text-diff-code', 409, { code: 'question_revision_conflict', error: '题目来源未授权教学用途' }, false],
+  ['unknown-no-code', 409, { error: '题目来源未授权教学用途' }, false],
+] as const)('MAN-622 · 题库授权确认入口只认稳定错误码 (%s)', async (_name, status, payload, expectsConfirm) => {
+  const puts: Array<Record<string, unknown>> = [];
+  const q = {
+    id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 2, title: '例题1',
+    prompt: '求x', status: 'draft', teachingAuthorized: false,
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      puts.push(body);
+      return body.includeSourceMaterial ? Response.json({ id: q.id, rev: 3 }) : Response.json(payload, { status });
+    }
+    if (url.includes('/iqdb/questions')) {
+      return Response.json({ questions: [q], archetypeFolding: { clusters: [], unclusteredQuestionIds: [q.id] } });
+    }
+    return Response.json(url.includes('/review') ? [] : { materials: [], watermark: '0', tombstones: [] });
+  }));
+  await using view = scoped(await mountComponent(<QuestionBankTab />));
+  await flushMicrotasks();
+  const byText = (t: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(t));
+  await clickElement(byText('允许用于出题与练习')!);
+  await flushMicrotasks();
+  const confirm = byText('确认同时开放来源原件');
+  expect(Boolean(confirm)).toBe(expectsConfirm);
+  if (confirm) await clickElement(confirm);
+  await flushMicrotasks();
+  expect(puts).toHaveLength(expectsConfirm ? 2 : 1);
+  if (expectsConfirm) expect(puts[1]).toMatchObject({ includeSourceMaterial: true });
 });

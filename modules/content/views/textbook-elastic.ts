@@ -66,8 +66,17 @@ export type ElasticTextbookProjection = {
   readonly blocks: readonly ElasticBlockProjectionWithSediments[]; readonly policy: typeof ELASTIC_INTERACTION_POLICY;
 };
 
-const THOUGHT_NOTE_CUE = /(?:札记|灵感|顿悟|生活观察|野生灵感|跨域|随想|#thought_note|【札记】|【灵感】)/u;
-const CANONICAL_ROOT_CUE = /(?:定理|定义|公理|定律|守恒|不变量|母源|本质|核心原则)/u;
+const EXPLICIT_THOUGHT_NOTE_TAG = new RegExp(
+  '(?:^|\\s)#thought_note(?=$|\\s)|\\[layer:thought_note\\]|^>\\s*\\[!thought_note\\](?:\\s|$)',
+  'imu',
+);
+const EXPLICIT_ORIGIN_TAG = /\[origin:(canonical_root|derived_on_fly)\]/u;
+const KNOWLEDGE_FORM_ORIGINS: Readonly<Record<string, DerivationOrigin>> = {
+  canonical: 'canonical_root', canonical_root: 'canonical_root', principle: 'canonical_root',
+  invariant: 'canonical_root', plain_intuition_with_live_diagram: 'canonical_root',
+  derived: 'derived_on_fly', derived_on_fly: 'derived_on_fly', procedure: 'derived_on_fly',
+  corollary: 'derived_on_fly', faded_micro_drill: 'derived_on_fly',
+};
 const truncateChars = (value: string, maxChars: number): string => safeSlice(value.trim().replace(/\s+/g, ' '), maxChars);
 
 export function extractBlockSummaryText(body: TextbookBlockBody): string {
@@ -85,9 +94,11 @@ export function extractBlockSummaryText(body: TextbookBlockBody): string {
   }
 }
 
-export const classifyBlockLayer = (block: TextbookBlock, explicit?: ElasticBlockLayer): ElasticBlockLayer =>
-  explicit === 'thought_note' || explicit === 'skill_scaffold' ? explicit
-    : THOUGHT_NOTE_CUE.test(extractBlockSummaryText(block.body)) ? 'thought_note' : 'skill_scaffold';
+export const classifyBlockLayer = (block: TextbookBlock, explicit?: ElasticBlockLayer): ElasticBlockLayer => {
+  if (explicit === 'thought_note' || explicit === 'skill_scaffold') return explicit;
+  const raw = block.body.kind === 'text' ? stripMkxToFallback(block.body.text) : '';
+  return EXPLICIT_THOUGHT_NOTE_TAG.test(raw) ? 'thought_note' : 'skill_scaffold';
+};
 
 export function stickyTextbookBlocks(page: TextbookPage) {
   const ids = new Set<string>();
@@ -105,15 +116,18 @@ export function stickyTextbookBlocks(page: TextbookPage) {
 
 export function resolveDerivationOrigin(
   block: TextbookBlock, concepts: readonly ElasticMasteryConceptInput[], explicit?: DerivationOrigin,
-): DerivationOrigin {
-  if (explicit) return explicit;
+): DerivationOrigin | undefined {
+  if (explicit === 'canonical_root' || explicit === 'derived_on_fly') return explicit;
+  const raw = block.body.kind === 'text' ? stripMkxToFallback(block.body.text) : '';
+  const tag = EXPLICIT_ORIGIN_TAG.exec(raw)?.[1];
+  if (tag === 'canonical_root' || tag === 'derived_on_fly') return tag;
   for (const concept of concepts) {
     if (concept.canonicalOrigin) return concept.canonicalOrigin;
-    const form = concept.envPolicy?.knowledge_form.toLowerCase() ?? '';
-    if (/derived|procedure|corollary/.test(form)) return 'derived_on_fly';
-    if (/canonical|principle|invariant/.test(form)) return 'canonical_root';
+    const form = concept.envPolicy?.knowledge_form.trim().toLowerCase() ?? '';
+    const mapped = Object.hasOwn(KNOWLEDGE_FORM_ORIGINS, form) ? KNOWLEDGE_FORM_ORIGINS[form] : undefined;
+    if (mapped) return mapped;
   }
-  return block.body.kind === 'formula' || CANONICAL_ROOT_CUE.test(extractBlockSummaryText(block.body)) ? 'canonical_root' : 'derived_on_fly';
+  return undefined;
 }
 
 export const formatPhysicalPageRef = (bookTitle: string, pageLabel: string): PhysicalPageRef => {
@@ -159,7 +173,10 @@ export function isApproachingOrPastCrossing(crossingAt: string | undefined, asOf
 
 function buildCollapsedInvariantLine(block: TextbookBlock, meta: BlockInlineMetadata): string {
   if (meta.thoughtPin) return meta.thoughtPin;
-  const raw = extractBlockSummaryText(block.body).replace(/\[(?:pin|book|anchor|margin):[^\]]+\]/gu, '').trim();
+  const raw = extractBlockSummaryText(block.body)
+    .replace(/\[(?:pin|book|anchor|margin|layer|origin|def|scope):[^\]]+\]/gu, '')
+    .replace(/(?:^|\s)#thought_note(?=$|\s)/gu, ' ')
+    .trim();
   return truncateChars((raw.split(/\r?\n/)[0] ?? raw) || '本节核心要点', 64);
 }
 
@@ -280,7 +297,9 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
       blockId: item.block.id, parentId: item.block.parentId, outlineIndex: item.index, layer: item.layer, depth,
       collapsedInvariantLine: depth === 'collapsed'
         ? item.shadowLine ?? buildCollapsedInvariantLine(item.block, item.inlineMeta) : undefined,
-      derivationOrigin: item.origin, derivationBadgeLabel: item.origin === 'canonical_root' ? ('母源' as const) : ('现场推' as const),
+      derivationOrigin: item.origin,
+      derivationBadgeLabel: item.origin === 'canonical_root' ? ('母源' as const)
+        : item.origin === 'derived_on_fly' ? ('现场推' as const) : undefined,
       rethickenedByClock, crossingAt: item.crossing, inlineMeta: item.inlineMeta, tripwireMaskCount: 0 as const,
       personalSediments, dogEared: item.dogEared || undefined,
     });

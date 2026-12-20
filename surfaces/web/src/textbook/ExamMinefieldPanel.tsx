@@ -8,7 +8,7 @@ import { blockTitle } from './outline.ts';
 const KIND_LABEL: Partial<Record<Body['kind'], string>> = {
   formula: '核心公式', table: '对照表', text: '要点', reference: '关联旧作', mkx: '图解要点',
 };
-const PITFALL_CUE = /易错|陷阱|错因|注意|易混|误区/;
+const PITFALL_CALLOUT_RE = /^>\s*\[!pitfall\](?:\s|$)/imu;
 const CLEAN_TEXT_RE = /\[pin:[^\]]+\]\s*|^>\s*\[!(?:intuition|example|pitfall|check)\]\s*|^#+\s*/gimu;
 
 export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Page; readonly pinned?: boolean }) {
@@ -19,6 +19,7 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
   const remote = useResource<{ minefield?: PageMinefieldInput }>(path);
   const active = page.minefield ?? remote.data?.minefield;
   const loading = path !== null && !remote.data && !remote.error;
+  const elasticByBlock = new Map((page.elastic?.blocks ?? []).map(item => [item.blockId, item]));
   const invariants: { id: string; cue: string; text: string }[] = [];
   const blockPitfalls: { id: string; cue: string; text: string }[] = [];
   const inlinePins: { id: string; note: string }[] = [];
@@ -29,7 +30,9 @@ export function ExamMinefieldPanel({ page, pinned = false }: { readonly page: Pa
     if (!raw || b.body.kind === 'table' || (b.body.kind === 'text' && /^#{1,4}\s/.test(b.body.text.trim()))) continue;
     const text = b.body.kind === 'formula' ? `$$${raw}$$` : raw;
     const label = KIND_LABEL[b.body.kind] ?? '页面要点';
-    if (PITFALL_CUE.test(raw) || (b.body.kind === 'reference' && b.body.role === 'work')) {
+    const hasPitfallCallout = b.body.kind === 'text' && PITFALL_CALLOUT_RE.test(b.body.text.trim());
+    const hasFaultAnchor = Boolean(elasticByBlock.get(b.id)?.inlineMeta?.faultInhibitionAnchor);
+    if (hasPitfallCallout || hasFaultAnchor || (b.body.kind === 'reference' && b.body.role === 'work')) {
       blockPitfalls.push({ id: b.id, cue: `${label} #${blockPitfalls.length + 1}`, text });
     } else if (b.body.kind === 'formula' || b.body.kind === 'text' || b.body.kind === 'mkx') {
       invariants.push({ id: b.id, cue: `${label} #${invariants.length + 1}`, text });

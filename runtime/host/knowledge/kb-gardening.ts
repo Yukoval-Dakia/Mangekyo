@@ -5,8 +5,8 @@ import {
   pendingGardeningProposal, requireMergeConfirmation,
 } from '../core/decisions.ts';
 import {
-  derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed,
-  isFactUnavailable, isFactWitnessMismatch,
+  classifyKernelError, derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId,
+  isExternalSourceUnconfirmed, isFactUnavailable, isFactWitnessMismatch,
   listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
   publishCognitionCheckpoint, readUtilizationSummary, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
@@ -24,6 +24,7 @@ import {
   collectSourceUses, liveEntry, mergeGardeningInbox,
   type GardeningDecisionRow, type GardeningGreenRow, type HostContentRow, type HostSourceUse,
 } from '@mangekyo/module-companion/views/kb-gardening-view';
+import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
 import { KnowledgeMergeConflict } from '@mangekyo/module-content/views/graph-evolution';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
@@ -33,7 +34,7 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
-import { compact } from '@mangekyo/module-content/views/parse';
+import { compact, ContentDomainError } from '@mangekyo/module-content/views/parse';
 import { conceptScopes } from '../core/intake-concepts.ts';
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
@@ -80,7 +81,7 @@ const edgeEndpointId = (raw: unknown): FactId | undefined =>
   ((raw as Record<string, unknown> | undefined)?.sourceUse as HostSourceUse | undefined)?.id as FactId | undefined;
 const isOriginalPage = (row: Pick<HostContentRow, 'anyLearnerRev' | 'data'>) =>
   row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
-function classifyGardeningError(error: unknown) {
+export function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
   if (error instanceof KnowledgeMergeConflict)
     return { status: 409, message: error.message, code: 'proposal_conflict' };
@@ -88,12 +89,33 @@ function classifyGardeningError(error: unknown) {
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
   if (error instanceof ExternalSourceUncheckedError)
     return { status: 503, message: '外部来源已变化，请刷新后重试。', code: 'external_source_unchecked' };
-  if (isFactUnavailable(error)) return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
-  if (error instanceof Error) {
-    if (/Fact revision conflict|Fact already exists|冲突|已变化|已归档|已有同名/.test(error.message))
-      return { status: 409, message: error.message, code: 'command_conflict' };
-    if (/无效|缺少|不能|需要|仅能|不可|重复|超过|须与|重挂/.test(error.message))
-      return { status: 400, message: error.message, code: 'command_invalid' };
+  if (isFactWitnessMismatch(error))
+    return { status: 409, message: '引用或访问状态已变化，请刷新后重试。', code: 'witness_changed' };
+  if (isFactUnavailable(error) || error instanceof AssetBasisError)
+    return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
+  if (error instanceof ContentDomainError) {
+    if (error.reason === 'revision_conflict' || error.reason === 'state_conflict') {
+      return { status: 409, message: error.message, code: error.code ?? 'command_conflict' };
+    }
+    if (error.reason === 'invalid_input') {
+      return { status: 400, message: error.message, code: error.code ?? 'command_invalid' };
+    }
+    if (error.reason === 'access_denied') {
+      return { status: 403, message: error.message, code: error.code ?? 'access_denied' };
+    }
+    return { status: 404, message: error.message, code: error.code ?? 'not_found' };
+  }
+  const { kind } = classifyKernelError(error);
+  if (kind === 'revision_conflict' || kind === 'already_exists' || kind === 'retracted' ||
+      kind === 'duplicate_command' || kind === 'protected_draft' || kind === 'proposal_decided' ||
+      kind === 'command_already_undone' || kind === 'command_not_undoable') {
+    return { status: 409, message: error instanceof Error ? error.message : '操作冲突，请刷新后重试。', code: 'command_conflict' };
+  }
+  if (kind === 'purpose_write_denied' || kind === 'denied') {
+    return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
+  }
+  if (kind === 'not_found' || kind === 'proposal_not_found' || kind === 'command_not_found') {
+    return { status: 404, message: '目标不存在。', code: 'not_found' };
   }
   return null;
 }
