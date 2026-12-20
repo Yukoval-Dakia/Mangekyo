@@ -31,7 +31,8 @@ export function allowsFolioSource({ purpose, value }: Source, use: 'teaching' | 
 // 以免改写原意或截断后留下指纹。
 const technical = /蜕皮|胶囊|水位|sha[- ]?256|[a-z0-9]{26}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/iu;
 const fields = /[a-z]+(?:Id|Ref|Epoch|Tick|Hash|Rev)s?\b|\b(?:ULID|UUID|purposePreset|muHat|probPositive)\b/u;
-const snakeFields = /[a-zA-Z]{2,}_[a-zA-Z\d_]+/;
+// 内部字段是词段相连的 snake_case；数字与单字母下标属于科学记号。
+const snakeFields = /[a-z]{2,}(?:_[a-z]{2,}[a-z0-9]*)+|[A-Z]{2,}(?:_[A-Z]{2,}[A-Z0-9]*)+|__[A-Za-z0-9_]+/;
 const links = /(?:[a-z][a-z\d+.-]{0,30}:\/|\/\/|(?:javascript|vbscript|data|mailto):|[\p{L}\d-]\.[a-z]{2,}\b|\]\s*\()/iu;
 const identifiers =
   /\b(?:[a-z]{2,}-\d+|(?:fact|ref|strategy|playbook|item|block|paper|concept|attempt|anthology|cmd|entry|note)[-:#][\w-]+)/iu;
@@ -74,8 +75,11 @@ function checkMath(span: string): 'ok' | 'unsafe' | 'malformed' {
   const tex = span.slice(width, -width);
   if (!tex.trim()) return 'malformed';
   const check = span.normalize('NFKC');
+  // 忽略 LaTeX 命令名，并还原转义下划线后再查内部字段。
+  const fieldCheck = check.replace(/\\[a-zA-Z]+/g, ' ').replace(/\\_/g, '_');
   if (/[$#]/.test(tex) || technical.test(check) || links.test(check) || identifiers.test(check) ||
-      fields.test(check) || htmlOrScript.test(check) || entity.test(check)) return 'unsafe';
+      fields.test(check) || snakeFields.test(fieldCheck) || htmlOrScript.test(check) ||
+      entity.test(check)) return 'unsafe';
   let depth = 0;
   let env: string[] = [];
   for (let i = 0; i < tex.length; i++) {
