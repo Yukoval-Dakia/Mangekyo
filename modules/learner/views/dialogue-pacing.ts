@@ -1,7 +1,6 @@
 import { DIALOGUE_PACING, isDialogueWritingActive, type DialogueWritingSignals } from '@mangekyo/contracts';
 import type { AutonomyFadingDecision } from './autonomy-fading.ts';
 
-const FRUSTRATION_PHRASES = ['算了', '好烦', '看不懂', '不想猜了', '脑子转不动了'] as const;
 const PACING_SUMMARIES = {
   leave_space: '你正在写，我先不出声。',
   stop_grilling_anchor: '先不追问了，给你一个直观的锚点。',
@@ -18,9 +17,15 @@ const PACING_LABELS = {
   leave_space: '留白', stop_grilling_anchor: '停追问给锚点', gentle_probe: '微问', free_coexplore: '自由共探',
 } as const;
 
+export type DialogueExplorationEntry = 'standard' | 'curiosity_drawer';
+export type DialogueQuestionType = 'standard' | 'hypothesis_boundary' | 'not_understood';
+export type DialogueFrustrationSignal = 'none' | 'explicit';
+
 export type DialogueMicroSignals = Partial<DialogueWritingSignals> & Readonly<{
   readonly sameProblemStuckRounds?: number;
-  readonly frustrationCue?: string;
+  readonly explorationEntry?: DialogueExplorationEntry;
+  readonly questionType?: DialogueQuestionType;
+  readonly frustrationSignal?: DialogueFrustrationSignal;
 }>;
 export type DialoguePacingMode = keyof typeof PACING_SUMMARIES;
 export type DialoguePacingDecision = Readonly<{
@@ -30,24 +35,21 @@ export type DialoguePacingDecision = Readonly<{
   readonly pacingDirective: string;
 }>;
 
-const hasFrustrationCue = (text: string): boolean => {
-  const clean = text.replace(/\p{Cf}/gu, '').trim();
-  return clean.length <= 40 && FRUSTRATION_PHRASES.some(phrase => clean.includes(phrase));
-};
-
 export const dialoguePacingLabel = (mode: DialoguePacingMode): string => PACING_LABELS[mode];
 
-/** Pure four-state pacing. Only scalar signals are accepted, so draft text cannot enter the result. */
+/** Pure four-state pacing from structured signals only. Free-text question content never enters pacing. */
 export function deriveDialoguePacingMode(
   autonomyDecision: Pick<AutonomyFadingDecision, 'safetyFallbackReason' | 'overriddenByLearner'>,
   microSignals: DialogueMicroSignals = {},
-  isCuriosityBoundary = false,
 ): DialoguePacingDecision {
-  const frustrated = typeof microSignals.frustrationCue === 'string' && hasFrustrationCue(microSignals.frustrationCue);
+  const frustrated = microSignals.frustrationSignal === 'explicit';
+  const notUnderstood = microSignals.questionType === 'not_understood';
   const stuck = (microSignals.sameProblemStuckRounds ?? 0) >= DIALOGUE_PACING.stuckRounds;
   const guarded = autonomyDecision.safetyFallbackReason !== null || autonomyDecision.overriddenByLearner;
-  const mode: DialoguePacingMode = frustrated || stuck || guarded ? 'stop_grilling_anchor'
-    : isCuriosityBoundary ? 'free_coexplore' : isDialogueWritingActive(microSignals) ? 'leave_space' : 'gentle_probe';
+  const coexplore = microSignals.explorationEntry === 'curiosity_drawer' ||
+    microSignals.questionType === 'hypothesis_boundary';
+  const mode: DialoguePacingMode = frustrated || notUnderstood || stuck || guarded ? 'stop_grilling_anchor'
+    : coexplore ? 'free_coexplore' : isDialogueWritingActive(microSignals) ? 'leave_space' : 'gentle_probe';
   return {
     mode,
     readonlySummary: PACING_SUMMARIES[mode],

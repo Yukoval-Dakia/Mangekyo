@@ -624,11 +624,20 @@ export async function teach(
               if (typeof previous.result !== 'string') return stale();
               const receipt = JSON.parse(previous.result) as TurnContextReceipt;
               bindContext(receipt);
-              const pacing = await host.snapshot(async tx => resolveTurnPacing({
-                nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-                sameProblemStuckRounds: (await readTurnHints(tx, slotKey, submission.parentId)).rounds,
-                carePaused: await pausedForTurn(tx), consecutiveFailures: 0, hoursToExam: null, overriddenByLearner: false,
-              }, submission.answer ?? ''));
+              const pacing = await host.snapshot(async tx => {
+                const hints = await readTurnHints(tx, slotKey, submission.parentId);
+                return resolveTurnPacing({
+                  nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+                  sameProblemStuckRounds: hints.rounds,
+                  ...(submission.turnOnly && submission.attachment?.exploration && {
+                    explorationEntry: 'curiosity_drawer' as const,
+                  }),
+                  ...(hints.questionType && { questionType: hints.questionType }),
+                  ...(hints.frustrationSignal && { frustrationSignal: hints.frustrationSignal }),
+                  carePaused: await pausedForTurn(tx),
+                  consecutiveFailures: 0, hoursToExam: null, overriddenByLearner: false,
+                });
+              });
               if (receipt.stopQuestions) return { restored: true as const, dialoguePacing: 'stop_grilling_anchor' as const };
               return { restored: true as const, ...(pacing.mode !== 'leave_space' && { dialoguePacing: pacing.mode }) };
             }
@@ -640,7 +649,11 @@ export async function teach(
               const candidates = scratchCandidates(classroom ? undefined : hints.scratch);
               const pacing = !classroom || classroom.mode === 'chat' ? {
                 sameProblemStuckRounds: hints.rounds,
-                ...(submission.turnOnly && submission.attachment?.exploration && { exploration: true }),
+                ...(submission.turnOnly && submission.attachment?.exploration && {
+                  explorationEntry: 'curiosity_drawer' as const,
+                }),
+                ...(hints.questionType && { questionType: hints.questionType }),
+                ...(hints.frustrationSignal && { frustrationSignal: hints.frustrationSignal }),
                 carePaused,
               } : undefined;
               return createLearnerContextAssembler(tx, {

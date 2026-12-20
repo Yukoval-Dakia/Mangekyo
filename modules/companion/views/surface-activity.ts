@@ -4,7 +4,7 @@ import type { Offering } from './offering.ts';
 import offering from '../facts/offering.ts';
 import activity from '../facts/surface-activity.ts';
 import { offeringIdentity } from '../facts/offering/contract.ts';
-import { claimType, claimValue } from './claim.ts';
+import { claimType, parseRefusalClaim } from './claim.ts';
 import { collectSupersededClaimIds } from './memory-claims.ts';
 
 export async function offeringHead(tx: ReadTransaction, goal: FactId, target: FactId, intent: Offering['intent']) {
@@ -44,11 +44,14 @@ export async function surfaceRefusals(tx: ReadTransaction, now: number) {
   const rows = await listLiveFactRows(tx, { types: [claimType] });
   const superseded = collectSupersededClaimIds(rows).get(claimType);
   return rows.flatMap(row => {
-    if (superseded?.has(row.id) || (row.data as { category?: string })?.category !== 'refusal') return [];
-    const claim = claimValue(row.data);
-    if (claim.version !== 1 || claim.action === 'forget' || !claim.refusal) return [];
-    const { goal, intent_key, reopen_condition } = claim.refusal;
-    if (reopen_condition.kind === 'at' && Date.parse(reopen_condition.at) <= now) return [];
-    return [{ goal, intentKey: intent_key, id: row.id, rev: row.currentRev, accessEpoch: row.accessEpoch }];
+    const raw = row.data && typeof row.data === 'object' && !Array.isArray(row.data)
+      ? row.data as Record<string, unknown> : undefined;
+    if (superseded?.has(row.id) || raw?.category !== 'refusal') return [];
+    const parsed = parseRefusalClaim(row.data, now);
+    if (!parsed.active) return [];
+    return [{
+      goal: parsed.goal, intentKey: parsed.intentKey, id: row.id, rev: row.currentRev, accessEpoch: row.accessEpoch,
+      targetIds: parsed.targetIds, ...(parsed.offering ? { offering: parsed.offering } : {}), unscoped: parsed.unscoped,
+    }];
   });
 }

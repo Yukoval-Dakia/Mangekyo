@@ -5,5 +5,5 @@ import { learnerPreferenceType } from '../views/understanding.ts';
 export default defineFact({
   type: learnerPreferenceType,
   schema: { parse: learnerPreference },
-  correctableFields: () => ['/text', '/tags', '/scope'],
+  correctableFields: () => ['/text', '/tags', '/scope', '/signals'],
 });

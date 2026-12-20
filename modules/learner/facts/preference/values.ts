@@ -1,3 +1,5 @@
+import { parsePlanningPreferenceSignals, type PlanningPreferenceSignals } from '../../views/understanding.ts';
+
 const textLimit = 4000;
 const tagLimit = 40;
 const scopeLimit = 240;
@@ -13,6 +15,7 @@ export type LearnerPreference = {
   readonly text: string;
   readonly tags: readonly string[];
   readonly scope: PreferenceScope;
+  readonly signals?: PlanningPreferenceSignals;
 };
 
 export function preferenceRecord(input: unknown): Record<string, unknown> {
@@ -55,8 +58,11 @@ export function learnerPreference(input: unknown): LearnerPreference {
   if (typeof text !== 'string' || !text.trim() || text.length > textLimit || !storable(text)) {
     throw new Error('偏好内容无效。');
   }
+  const signals = parsePlanningPreferenceSignals(value.signals);
   const rawTags = value.tags;
-  if (rawTags === undefined) return { text: text.trim(), tags: [], scope: preferenceScope(value.scope) };
+  if (rawTags === undefined) {
+    return { text: text.trim(), tags: [], scope: preferenceScope(value.scope), ...(signals ? { signals } : {}) };
+  }
   if (!Array.isArray(rawTags) || rawTags.length > 20) throw new Error('偏好标签无效。');
   const tags = rawTags.map((tag) => {
     if (typeof tag !== 'string' || !tag.trim() || tag.length > tagLimit || !storable(tag)) {
@@ -65,5 +71,5 @@ export function learnerPreference(input: unknown): LearnerPreference {
     return tag.trim();
   });
   if (new Set(tags).size !== tags.length) throw new Error('偏好标签不能重复。');
-  return { text: text.trim(), tags, scope: preferenceScope(value.scope) };
+  return { text: text.trim(), tags, scope: preferenceScope(value.scope), ...(signals ? { signals } : {}) };
 }

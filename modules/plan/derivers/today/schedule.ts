@@ -424,7 +424,9 @@ function isRankable(candidate: PlanCandidate, filters: CandidateFilters) {
   if (locked.has(candidate.id) || otherDayLocks.has(candidate.id) || isDeferred(candidate.id)) return false;
   if (candidate.goalId && candidate.goalId !== activeGoal) return false;
   if (!matchesSessionMode(candidate, filters)) return false;
-  if (input.c5Signals && matchesC5Refusal(candidate, input.c5Signals.refusedTopics)) return false;
+  if (input.c5Signals && matchesC5Refusal(candidate, input.c5Signals.refusalScope ?? input.c5Signals.refusedTopics)) {
+    return false;
+  }
   if (recipeScope && !recipeScope.has(candidate.topic)) return false;
   if (trackBudgets && trackBudgets.caps[candidateTrackFor(candidate)] < candidate.minutes) return false;
   return true;

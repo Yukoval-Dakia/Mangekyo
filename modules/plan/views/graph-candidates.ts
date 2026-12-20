@@ -8,6 +8,7 @@ export type GraphConceptCandidateSource = {
   readonly rev: number;
   readonly title: string;
   readonly subject?: string;
+  readonly disciplineIds?: readonly string[];
   readonly semesterTag?: string;
   readonly masteryLevel: 'unknown' | 'fragile' | 'developing' | 'solid';
   readonly retrievability: number | null;
@@ -148,6 +149,8 @@ export function projectGraphAndBankCandidates(
         ? '推迟后该薄弱概念的错因会继续影响后续关联题型与综合卷表现。'
         : '推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。',
       ...(source.goalId ? { goalId: source.goalId } : {}),
+      conceptIds: [source.id],
+      ...(source.disciplineIds?.length ? { disciplineIds: source.disciplineIds } : {}),
       ...(source.retrievability !== null ? { retention: source.retrievability } : {}),
       ...(source.masteryLevel === 'unknown' && {
         uncertainty: { kind: 'unknown' as const, reason: '掌握情况尚不明确', needed: '一次独立作答' },

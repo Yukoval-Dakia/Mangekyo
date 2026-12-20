@@ -691,12 +691,12 @@ studioPgTest('MAN-433 中性卷名逐题核对本人拒绝的上游别名和直�
   const pending = async () => (await api('GET', `/api/today?timeZone=${timeZone}`)).body.items
     .find(i => i.candidate.id === `correction:${target}@1`)?.candidate;
   expect(await pending()).toMatchObject({ minutes: 6, pendingCorrection: { itemIds: ['q1', 'q2'], incorrectCount: 1, partialCount: 1 } });
-  await saveTurnDirective(sendAs, id('omit'), '不要推物A', { kind: 'learner_request' });
+  await saveTurnDirective(sendAs, id('omit'), '不要推物A', { kind: 'learner_request' }, [subject]);
   expect(await pending()).toMatchObject({
     minutes: 3, reason: expect.stringContaining('1 道部分正确'), evidence: [attempt + '@1', grade + '@1'],
     pendingCorrection: { itemIds: ['q2'], incorrectCount: 0, partialCount: 1, itemAttempts: [{ itemId: 'q2', attemptId: attempt, attemptRev: 1 }] },
   });
-  await saveTurnDirective(sendAs, id('omit2'), '不要推化学', { kind: 'learner_request' });
+  await saveTurnDirective(sendAs, id('omit2'), '不要推化学', { kind: 'learner_request' }, [chemistry]);
   expect(await pending()).toBeUndefined();
   await send('activity.recordWorkbookCorrection', 'correct', {
     id: id('fix'), data: { paperId: target, attempt: { id: attempt, rev: 1 }, itemId: 'q1' },

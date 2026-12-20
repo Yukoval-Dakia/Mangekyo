@@ -9,12 +9,12 @@ import { previewBaseChange, type SurfaceInput } from '@mangekyo/module-companion
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
-import { extractTodaySignalsFromC5, matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
+import { matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
 import { asRecord, localDay, trimmedStr } from '@mangekyo/module-plan/views/validation';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { examDisciplines } from '../knowledge/exam-disciplines.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { assembleTodayC5, planningFlow } from '../knowledge/organizer-planning.ts';
+import { planningFlow, readTodayC5Signals } from '../knowledge/organizer-planning.ts';
 import { examTaper } from './faculty-budget.ts';
 
 const defaults: SurfaceInput['base'] = [
@@ -52,11 +52,20 @@ export async function currentSurfaceGoal(tx: ReadTransaction) {
 export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone: string) {
   const [current, refusals, held] = await Promise.all([currentSurfaceGoal(tx), surfaceRefusals(tx, now), listMemoryHolds(tx)]);
   if (!current) return;
-  const signals = extractTodaySignalsFromC5(await assembleTodayC5(tx, new Date(now).toISOString(), timeZone));
-  const graph = held.size || signals.refusedTopics.length ? await planningFlow(tx) : undefined;
+  const { signals } = await readTodayC5Signals(tx, new Date(now).toISOString(), timeZone);
+  const baseScope = signals.refusalScope ?? { targetIds: signals.refusedTopics, offerings: [], unscoped: false };
+  const targetIds = new Set(baseScope.targetIds);
+  let unscoped = baseScope.unscoped;
+  for (const row of refusals) {
+    if (row.unscoped) unscoped = true;
+    for (const id of row.targetIds) targetIds.add(id);
+  }
+  const refusalScope = { targetIds: [...targetIds], offerings: baseScope.offerings, unscoped };
+  const hasRefusal = refusalScope.unscoped || refusalScope.targetIds.length > 0;
+  const graph = held.size || hasRefusal ? await planningFlow(tx) : undefined;
   const local = graph && examDisciplines(graph.flowSnap);
-  const topics = local?.refused(signals.refusedTopics) ?? [];
   function excluded(id: string, value: unknown) {
+    if (signals.carePaused || refusalScope.unscoped) return true;
     const linked = new Set<string>();
     const concepts = asRecord(value).conceptIds;
     if (Array.isArray(concepts)) for (const key of concepts) if (typeof key === 'string') linked.add(key);
@@ -68,14 +77,15 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
   function denied(id: string, value: unknown) {
     if (held.has(id) || graph?.held.has(id)) return true;
     const data = asRecord(value);
-    const title = trimmedStr(data.title) || trimmedStr(data.name);
     const subject = trimmedStr(data.subject) || trimmedStr(data.topic);
-    const names = [subject, ...local?.refusalSubjects(id, subject) ?? []];
-    return names.some(topic => matchesC5Refusal({ title, topic }, topics));
+    const disciplineIds = local ? [...local.refusalDisciplineIds(id, subject)] : [];
+    return matchesC5Refusal({ id, disciplineIds }, refusalScope);
   }
   return {
-    goal: current.id, tick: current.changedTick, excluded,
-    refused: (key: string) => refusals.some(row => row.goal === current.id && row.intentKey === key),
+    goal: current.id, tick: current.changedTick, carePaused: signals.carePaused, excluded,
+    refused: (key: string) => signals.carePaused || refusalScope.unscoped ||
+      refusals.some(row => row.goal === current.id && row.intentKey === key) ||
+      refusalScope.offerings.some(row => row.goal === current.id && row.intentKey === key),
   };
 }
 
@@ -113,8 +123,8 @@ export async function observedSlot(
 export async function permitsOffering(
   tx: ReadTransaction, value: Offering, boundary: Awaited<ReturnType<typeof surfaceBoundary>>,
 ) {
-  if (!boundary || value.goal !== boundary.goal || BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) ||
-      boundary.refused(value.intentKey)) return false;
+  if (!boundary || boundary.carePaused || value.goal !== boundary.goal ||
+      BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) || boundary.refused(value.intentKey)) return false;
   const { facts, slots } = offeringSources(value.manifest);
   const rows = await listLiveFactRows(tx, { ids: facts.map(f => f.id), purpose: 'teaching' });
   if (rows.length !== facts.length || rows.some(row => boundary.excluded(row.id, row.data))) return false;

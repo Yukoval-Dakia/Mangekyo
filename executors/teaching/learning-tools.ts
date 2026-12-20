@@ -286,6 +286,25 @@ export const saveBeliefDefinition: ToolDefinition = {
             valid_until: { type: ['string', 'null'], format: 'date-time', description: '短期状态的明确有效期，UTC 含毫秒。' },
             goal: { ...text, maxLength: 200 },
             intent_key: { ...text, maxLength: 160 },
+            target_ids: {
+              type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: supersedes,
+              description: '可选：refusal 对应的稳定实体 ID（概念/学科/材料/试卷）。',
+            },
+            signals: {
+              type: 'object',
+              additionalProperties: false,
+              description: '可选：preference 对应的显式结构化计划偏好信号。',
+              properties: {
+                preferredFormat: { type: 'string', enum: ['audio', 'reading', 'practice'] },
+                preferRoam: { type: 'boolean' },
+                eveningCutoffHour: { type: 'integer', minimum: 18, maximum: 23 },
+                optimalStopMinutes: { type: 'integer', minimum: 15, maximum: 120 },
+                restWeekdays: {
+                  type: 'array', maxItems: 7, uniqueItems: true,
+                  items: { type: 'integer', minimum: 0, maximum: 6 },
+                },
+              },
+            },
             reopen_condition: {
               oneOf: [
                 { type: 'object', required: ['kind'], additionalProperties: false, properties: { kind: { const: 'learner_request' } } },
@@ -607,8 +626,8 @@ export function learningHostDefinitions(
     manage_activity: toolDef(
       'manage_activity',
       '管理学习活动与校园共驾安排。action="reconcile_schoolwork" 记录今日校内作业（传 topic，可选 minutes、stuckPrompt），' +
-        '自动免除同主题课外重复刷题并返回防剧透 1 句启动思路；action="report_overload" 登记作业过载或发烧/请假缺课突发保护' +
-        '（传 sentence），清零课外加餐预算。',
+        '自动免除同主题课外重复刷题并返回防剧透 1 句启动思路；action="report_overload" 仅在学习者本人明确确认过载或' +
+        '缺课及起止日期后调用（必填 appliesToLearner=true、severity、date、until、sentence），未发生或转述他人情况不得调用。',
       {
         action: {
           type: 'string',
@@ -617,8 +636,24 @@ export function learningHostDefinitions(
         topic: { ...textSchema, maxLength: 160, description: '校内作业主题（reconcile_schoolwork 必填）。' },
         minutes: { type: 'integer', minimum: 5, maximum: 240, description: '校内作业预计分钟数，默认 30。' },
         stuckPrompt: { ...textSchema, maxLength: 240, description: '可选：卡在哪一步，返回防剧透 1 句启动思路。' },
-        sentence: { ...textSchema, maxLength: 240, description: '作业过载或发烧缺课说明（report_overload 必填）。' },
-        date: { ...textSchema, maxLength: 10, description: '可选：生效日期 YYYY-MM-DD。' },
+        appliesToLearner: {
+          type: 'boolean', const: true,
+          description: 'report_overload 必填，须为 true（仅限学习者本人情况，转述他人请假不得调用）。',
+        },
+        severity: {
+          type: 'string', enum: ['overload', 'missed_class'],
+          description: 'report_overload 必填：overload（作业过载）或 missed_class（本人缺课补位）。',
+        },
+        sentence: { ...textSchema, maxLength: 240, description: '过载或缺课简短说明（report_overload 必填，仅作展示备注）。' },
+        note: { ...textSchema, maxLength: 240, description: '可选：与 sentence 等价的简短说明。' },
+        date: {
+          type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', maxLength: 10,
+          description: '生效开始日期 YYYY-MM-DD（report_overload 必填；reconcile_schoolwork 可选）。',
+        },
+        until: {
+          type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', maxLength: 10,
+          description: '生效结束日期 YYYY-MM-DD，含当日（report_overload 必填且不得早于 date；仅当天过载时等于 date）。',
+        },
         timeZone: { ...textSchema, maxLength: 64, description: '可选：IANA 时区。' },
       },
       ['action'],
@@ -714,7 +749,9 @@ export function toolCallSummary(name: string, args: ToolArgs | undefined): strin
   const clip = (v: unknown) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 60) : undefined);
   if (name === 'run_sandbox') return '数值与符号验算';
   if (name === 'manage_activity' && args.action === 'reconcile_schoolwork') return clip(args.topic) ?? '记录校内作业';
-  if (name === 'manage_activity' && args.action === 'report_overload') return clip(args.sentence) ?? '开启过载/缺课保护';
+  if (name === 'manage_activity' && args.action === 'report_overload') {
+    return clip(args.sentence ?? args.note) ?? '开启过载/缺课保护';
+  }
   if ((name === 'mount_artifact' || name === 'manage_activity') && isRecord(args.view)) return clip(args.view.title);
   const field = SUMMARY_ARG_FIELD[name];
   return field ? clip(args[field]) : undefined;
