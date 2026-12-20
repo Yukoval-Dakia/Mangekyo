@@ -366,17 +366,21 @@ studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止�
       revision: 1, planRevision: stableId('plan-rev'), directiveId: stableId('dir-fut'), reopenAt: null,
     }, ['storage']);
     // S5: superseded refusal claim on `reopened` must NOT suppress `reopened`.
+    const reopenRef = { id: reopened, rev: 1, accessEpoch: String(tick) };
+    const reopenRefusal = {
+      goal: 'g', intent_key: 'practice:ok-s-reopen',
+      reopen_condition: { kind: 'learner_request' }, target_ids: [reopened],
+    };
     await seedStudioFact(tx, tick, supersededClaimId, 'companion.claim', {
-      version: 1, category: 'refusal', action: 'record', origin: 'learner', authority: 'directive',
-      sticky: false, scope: { kind: 'object', object: reopened, basis: [] },
-      refusal: {
-        goal: 'g', intent_key: 'practice:ok-s-reopen', reopen_condition: { kind: 'manual' }, target_ids: [reopened],
-      },
+      version: 1, category: 'refusal', action: 'remember', origin: 'learner', authority: 'directive',
+      sticky: false, scope: { kind: 'object', object: reopened, basis: [reopenRef] },
+      evidence_refs: [], supersedes: null, text: '先不练复开概念', valid_until: null, refusal: reopenRefusal,
     }, ['storage']);
     await seedStudioFact(tx, tick, factId(stableId('d2-claim-new')), 'companion.claim', {
       version: 1, category: 'refusal', action: 'forget', origin: 'learner', authority: 'directive',
-      sticky: false, scope: { kind: 'object', object: reopened, basis: [] },
-      supersedes: { id: supersededClaimId },
+      sticky: false, scope: { kind: 'object', object: reopened, basis: [reopenRef] },
+      evidence_refs: [], supersedes: { id: supersededClaimId, rev: 1, accessEpoch: String(tick) },
+      managed_at: '2026-05-09T12:00:00.000Z', refusal: reopenRefusal,
     }, ['storage']);
     // C7: colon-containing intentKey in alignmentDecision tombstoneKey preserved intact.
     await seedStudioFact(tx, tick, factId(stableId('d2-colon-dec')), 'plan.alignmentDecision', {
@@ -543,4 +547,181 @@ studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降�
       briefId: resumed.alignmentBrief!.briefId, optionId: 'triage_peripheral', confirmed: true,
     })).rejects.toMatchObject({ status: 409, responseCode: 'safety_history_truncated' });
   }, '2026-05-11T12:00:00.000Z');
+});
+
+studioPgTest('MAN-681 R2回归：C1退场offering墓碑、C2三跳BFS污点与S3未来forget隔离', async db => {
+  const c1Target = factId(stableId('d2-r2-c1'));
+  const s3Target = factId(stableId('d2-r2-s3'));
+  const c1OldOff = factId(stableId('d2-r2-c1-old'));
+  const c1NewOff = factId(stableId('d2-r2-c1-new'));
+  const s3RefusalId = factId(stableId('d2-r2-s3-ref'));
+  const erasedSrc = factId(stableId('d2-r2-src3'));
+  const extMat = factId(stableId('d2-r2-mat3'));
+  const extPaper = factId(stableId('d2-r2-pap3'));
+
+  await write(db, async (tx, tick) => {
+    await seedConcept(tx, tick, c1Target, '退场拒绝概念', { scopeId: 'r2-c1', examWeight: 2.0 });
+    await seedConcept(tx, tick, s3Target, '未来遗忘概念', { scopeId: 'r2-s3', examWeight: 1.8 });
+    // C1: withdrawn offering keeps reject tombstone/observation so new active offering cannot re-push.
+    await seedStudioFact(tx, tick, c1OldOff, 'companion.offering', {
+      target: c1Target, intentKey: 'practice:r2-c1', actionKind: 'micro_practice', status: 'withdrawn',
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, c1NewOff, 'companion.offering', {
+      target: c1Target, intentKey: 'practice:r2-c1', actionKind: 'micro_practice', status: 'active',
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, factId(stableId('d2-r2-c1-rej')), 'companion.surfaceActivity', {
+      action: 'reject', at: Date.parse('2026-05-09T12:00:00.000Z'),
+      digest: stableId('dig-r2-c1'), watermark: '0', surface: 'today', id: c1OldOff,
+      revision: 1, planRevision: stableId('plan-r2'), directiveId: stableId('dir-r2-c1'), reopenAt: null,
+    }, ['storage']);
+    // S3: future forget with managed_at > NOW must not lift historical refusal prematurely.
+    const s3Ref = { id: s3Target, rev: 1, accessEpoch: String(tick) };
+    const s3Refusal = {
+      goal: 'g', intent_key: 'practice:r2-s3',
+      reopen_condition: { kind: 'learner_request' }, target_ids: [s3Target],
+    };
+    await seedStudioFact(tx, tick, s3RefusalId, 'companion.claim', {
+      version: 1, category: 'refusal', action: 'remember', origin: 'learner', authority: 'directive',
+      sticky: false, scope: { kind: 'object', object: s3Target, basis: [s3Ref] },
+      evidence_refs: [], supersedes: null, text: '暂不推荐未来遗忘概念', valid_until: null, refusal: s3Refusal,
+    }, ['storage']);
+    await seedStudioFact(tx, tick, factId(stableId('d2-r2-s3-fgt')), 'companion.claim', {
+      version: 1, category: 'refusal', action: 'forget', origin: 'learner', authority: 'directive',
+      sticky: false, scope: { kind: 'object', object: s3Target, basis: [s3Ref] },
+      evidence_refs: [], supersedes: { id: s3RefusalId, rev: 1, accessEpoch: String(tick) },
+      managed_at: '2026-05-15T00:00:00.000Z', refusal: s3Refusal,
+    }, ['storage']);
+    // C2: 3-hop external chain attempt -> paper -> intakeDocument -> erased capture.source.
+    await seedStudioFact(tx, tick, erasedSrc, 'capture.source', { title: '三跳来源' }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, extMat, 'capture.intakeDocument', {
+      sourceId: erasedSrc,
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, extPaper, 'activity.workbookPaper', {
+      title: '三跳试卷', materialId: extMat, savedAt: '2026-05-01T00:00:00.000Z', questions: [],
+    }, ['storage', 'teaching']);
+    await seedAttempt(tx, tick, factId(stableId('d2-r2-att3')), '2026-05-08T10:00:00.000Z', 55,
+      ['storage', 'teaching'], { paperId: extPaper });
+  });
+  await eraseOriginal(db, { learner: studioLearner }, {
+    actor: 'learner', confirmed: true, requestId: commandId(stableId('d2-r2-erase-src3')),
+    root: erasedSrc, expectedRev: 1,
+  }, async () => ({ ids: [erasedSrc], commandTypes: [], hasObject: false }), async () => {});
+
+  const snap = await withSandbox(db, sb => sb.evaluate({ seed: 77 }));
+  expect(snap.mpc.capacity.observed_active_days).toBe(0);
+  expect(JSON.stringify(snap)).not.toContain(erasedSrc);
+  for (const tid of [c1Target, s3Target]) {
+    const arms = snap.mpc.bandit.arms.filter(a => a.target_id === tid && a.action_kind !== 'wait');
+    expect(arms.length).toBeGreaterThanOrEqual(1);
+    expect(arms.every(a => a.suppressed_by_tombstone && a.cooled)).toBe(true);
+  }
+  const c1Micro = snap.mpc.bandit.arms.find(a => a.target_id === c1Target && a.action_kind === 'micro_practice');
+  expect(c1Micro!.posterior_lift_mean).toBeLessThan(0);
+  expect(snap.horizon.nextSteps.filter(s => s.actionKind !== 'wait')).toEqual([]);
+
+  const afterForget = await withSandbox(db, sb => sb.evaluate({ seed: 77 }), '2026-05-16T12:00:00.000Z');
+  const s3Later = afterForget.mpc.bandit.arms.filter(a => a.target_id === s3Target && a.action_kind !== 'wait');
+  expect(s3Later.length).toBeGreaterThanOrEqual(1);
+  expect(s3Later.every(a => !a.suppressed_by_tombstone)).toBe(true);
+});
+
+studioPgTest('MAN-681 R2回归：S1未界定拒绝fail-closed与S2重放态/暂缓/擦除/目标校验', async db => {
+  const { child1, child2 } = await seedDriftScenario(db, 'd2-r2-s');
+  const initial = await withSandbox(db, sb => sb.evaluate({ seed: 101 }));
+  const brief = initial.alignmentBrief!;
+  const badRefusalId = factId(stableId('d2-r2-bad-ref'));
+
+  // S1: damaged / unscoped active refusal fails closed across evaluate & confirmAlignment.
+  await write(db, async (tx, tick) => {
+    await seedStudioFact(tx, tick, badRefusalId, 'companion.claim', {
+      version: 1, category: 'refusal', broken: true,
+    }, ['storage']);
+  });
+  await withSandbox(db, async sb => {
+    const blocked = await sb.evaluate({ seed: 101 });
+    expect(blocked.alignmentBrief).toBeNull();
+    expect(blocked.horizon.nextSteps).toEqual([]);
+    expect(blocked.greenLightPrep.preparedCandidates).toEqual([]);
+    expect(blocked.greenLightPrep.waitTransferInquiries).toEqual([]);
+    expect(blocked.mpc.bandit.arms).toEqual([]);
+    await expect(sb.confirmAlignment({
+      briefId: brief.briefId, optionId: 'triage_peripheral', confirmed: true,
+    }, { evalOptions: { seed: 101 } })).rejects.toMatchObject({
+      status: 409, responseCode: 'unscoped_refusal_active',
+    });
+  });
+  await eraseOriginal(db, { learner: studioLearner }, {
+    actor: 'learner', confirmed: true, requestId: commandId(stableId('d2-r2-erase-badref')),
+    root: badRefusalId, expectedRev: 1,
+  }, async () => ({ ids: [badRefusalId], commandTypes: [], hasObject: false }), async () => {});
+
+  // S2a: undone command replay with same requestId rejects 409 instead of reporting committed: true.
+  await withSandbox(db, async sb => {
+    const res = await sb.confirmAlignmentFromHttp({
+      briefId: brief.briefId, optionId: 'triage_peripheral', confirmed: true, requestId: 'req-r2-undo',
+    });
+    expect(res).toMatchObject({ committed: true, wroteCount: 2 });
+    const cmdToUndo = commandId(stableId('plan.confirmAlignmentDecision', 'req-r2-undo'));
+    await undoCommand(db, {
+      learner: studioLearner, commandId: cmdToUndo, requestId: 'undo-r2-s2', actor: 'learner',
+    });
+    await expect(sb.confirmAlignmentFromHttp({
+      briefId: brief.briefId, optionId: 'triage_peripheral', confirmed: true, requestId: 'req-r2-undo',
+    })).rejects.toMatchObject({ status: 409, responseCode: 'command_already_undone' });
+  });
+
+  // S2b: memoryHold / tombstone on decisionId blocks idempotent replay with 409 / 410.
+  const nextNow = '2026-05-11T12:00:00.000Z';
+  const nextSnap = await withSandbox(db, sb => sb.evaluate({ seed: 101 }), nextNow);
+  const brief2 = nextSnap.alignmentBrief!;
+  const decId2 = factId(stableId('decision', studioLearner, brief2.briefId));
+  const holdDecId = factId(stableId('d2-r2-hold-dec'));
+  await withSandbox(db, async sb => {
+    expect(await sb.confirmAlignmentFromHttp({
+      briefId: brief2.briefId, optionId: 'rebalance_weekly_cap', confirmed: true, requestId: 'req-r2-hold',
+    })).toMatchObject({ committed: true, wroteCount: 2 });
+    await write(db, async (tx, tick) => {
+      await seedStudioFact(tx, tick, holdDecId, 'companion.memoryHold', {
+        target: decId2, held: true,
+      }, ['storage']);
+    });
+    await expect(sb.confirmAlignmentFromHttp({
+      briefId: brief2.briefId, optionId: 'rebalance_weekly_cap', confirmed: true, requestId: 'req-r2-hold',
+    })).rejects.toMatchObject({ status: 409, responseCode: 'memory_held' });
+    await eraseOriginal(db, { learner: studioLearner }, {
+      actor: 'learner', confirmed: true, requestId: commandId(stableId('d2-r2-erase-holddec')),
+      root: holdDecId, expectedRev: 1,
+    }, async () => ({ ids: [holdDecId], commandTypes: [], hasObject: false }), async () => {});
+    await eraseOriginal(db, { learner: studioLearner }, {
+      actor: 'learner', confirmed: true, requestId: commandId(stableId('d2-r2-erase-dec2')),
+      root: decId2, expectedRev: 1,
+    }, async () => ({ ids: [decId2], commandTypes: [], hasObject: false }), async () => {});
+    await expect(sb.confirmAlignmentFromHttp({
+      briefId: brief2.briefId, optionId: 'rebalance_weekly_cap', confirmed: true, requestId: 'req-r2-hold',
+    })).rejects.toMatchObject({ status: 410, responseCode: 'fact_tombstoned' });
+  }, nextNow);
+
+  // S2c: direct command checks ULID tombstoneTargetId for memoryHold and tombstone.
+  await write(db, async (tx, tick) => {
+    await seedStudioFact(tx, tick, factId(stableId('d2-r2-hold-c1')), 'companion.memoryHold', {
+      target: child1, held: true,
+    }, ['storage']);
+  });
+  await eraseOriginal(db, { learner: studioLearner }, {
+    actor: 'learner', confirmed: true, requestId: commandId(stableId('d2-r2-erase-c2')),
+    root: child2, expectedRev: 1,
+  }, async () => ({ ids: [child2], commandTypes: [], hasObject: false }), async () => {});
+  const planMod = await studioModule('plan');
+  const runDirect = (idSuffix: string, target: FactId) =>
+    studioHost(db).boundHandler([planMod], createStudioCommandHooks())({
+      id: commandId(stableId('d2-r2-direct', idSuffix)), actor: 'learner', purpose: 'storage',
+      type: 'plan.confirmAlignmentDecision',
+      input: {
+        id: factId(stableId('d2-r2-direct-dec', idSuffix)), expectedRev: null, expectedAccessEpoch: null,
+        briefId: `drift:${idSuffix}:2026-05-10`, optionId: 'dismiss', confirmed: true, now: NOW,
+        tombstoneTargetId: target,
+      },
+    });
+  await expect(runDirect('held', child1)).rejects.toMatchObject({ kind: 'purpose_write_denied' });
+  await expect(runDirect('tomb', child2)).rejects.toThrow(/does not exist/);
 });

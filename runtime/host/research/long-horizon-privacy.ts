@@ -87,6 +87,17 @@ export function isInactiveFactData(row: LiveFactRow): boolean {
   return false;
 }
 
+export function isRevokedOfferingData(row: LiveFactRow): boolean {
+  const d = asRecord(row.data);
+  if (Object.keys(d).length === 0) return true;
+  if (d.deleted === true || d.revoked === true || d.retracted === true) return true;
+  for (const field of [d.status, d.state, d.lifecycle]) {
+    const val = trimmedStr(field).toLowerCase();
+    if (val === 'deleted' || val === 'revoked' || val === 'retracted') return true;
+  }
+  return false;
+}
+
 export function parseTimestampMs(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
   if (typeof value === 'string' && value.trim()) {
@@ -117,8 +128,9 @@ export function isRowAfterAsOf(row: LiveFactRow, asOfMs: number): boolean {
   if (row.type === claimType) {
     const belief = asRecord(d.belief);
     const ms = firstTimestampMs(d, [
-      'createdAt', 'recordedAt', 'occurredAt', 'at', 'decidedAt', 'valid_from', 'validFrom', 'updatedAt',
-    ]) ?? firstTimestampMs(belief, ['createdAt', 'recordedAt', 'occurredAt', 'at']);
+      'managed_at', 'savedAt', 'createdAt', 'recordedAt', 'occurredAt',
+      'at', 'decidedAt', 'valid_from', 'validFrom', 'updatedAt',
+    ]) ?? firstTimestampMs(belief, ['managed_at', 'savedAt', 'createdAt', 'recordedAt', 'occurredAt', 'at']);
     return ms !== null && ms > asOfMs;
   }
   if (row.type === workbookAttemptType) {

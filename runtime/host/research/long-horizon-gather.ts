@@ -33,7 +33,7 @@ import {
   actionKindFromString, allowFact, batchLoadLiveFacts, batchLoadRetractedIds,
   CAPTURE_SOURCE_TYPE, derivationValueTimestampMs, emptyPrivacyAudit, extractBriefGoalId,
   extractFeedbackAndPlanTargetIds, extractUndoCommandMeta, extractUndoCommandTargets,
-  extractUpstreamIds, isInactiveFactData, isRowAfterAsOf, isTurnOnlyRow,
+  extractUpstreamIds, isInactiveFactData, isRevokedOfferingData, isRowAfterAsOf, isTurnOnlyRow,
   isUndoCommandAfterAsOf, OFFERING_FACT_TYPE, parseAlignmentTombstoneParts,
   parseTimestampMs, refIdOf, TEXT_MATERIAL_TYPE, verifyDerivations,
   type LongHorizonPrivacyAudit, type PrivacyCounters,
@@ -55,6 +55,7 @@ const COGNITION_LIMIT = 8;
 const LIFT_LIMIT = 32;
 const UNDO_LIMIT = 32;
 const EDGES_LIMIT = 512;
+const MAX_EXTERNAL_HOPS = 5;
 
 const EDGE_KINDS = new Set<MpcEdgeKind>([
   'prereq_of', 'encompasses', 'confusable', 'related_to', 'targets_concept',
@@ -88,6 +89,7 @@ export type GatheredSandboxResult =
       readonly truncated: boolean;
       readonly truncationReasons: readonly string[];
       readonly safetyTruncated: boolean;
+      readonly unscopedRefusalBlocked: boolean;
       readonly factWitnesses: ReadonlyMap<string, FactGuardWitness>;
     }>;
 
@@ -414,35 +416,53 @@ export async function gatherSandboxInput(
     }
   }
 
-  const [tombstonedHop1, retractedHop1, externalHop1, feedbackExternal] = await Promise.all([
-    listTombstonedIds(tx, 'fact', [...allIdsToVerify]),
-    batchLoadRetractedIds(tx, [...allIdsToVerify]),
-    batchLoadLiveFacts(tx, [...teachingExternalRefIds]),
+  const verifiedIds = new Set<string>(allIdsToVerify);
+  const seenExternal = new Set<string>(loadedById.keys());
+  const externalTeachingRows = new Map<string, LiveFactRow>();
+
+  const [tombstonedInit, retractedInit, feedbackExternal] = await Promise.all([
+    listTombstonedIds(tx, 'fact', [...verifiedIds]),
+    batchLoadRetractedIds(tx, [...verifiedIds]),
     batchLoadLiveFacts(tx, [...feedbackCheckIds].filter(id => !teachingExternalRefIds.has(id))),
   ]);
+  const tombstoned = new Set<string>(tombstonedInit);
+  const retractedIds = new Set<string>(retractedInit);
 
-  const hop2RefIds = new Set<string>();
-  for (const extRow of externalHop1.values()) {
-    loadedById.set(extRow.id, extRow);
-    const deps = extractUpstreamIds(extRow);
-    upstreamById.set(extRow.id, deps);
-    for (const dep of deps) {
-      if (!allIdsToVerify.has(dep)) hop2RefIds.add(dep);
+  let frontier = new Set<string>([...teachingExternalRefIds].filter(id => !seenExternal.has(id)));
+  for (let hop = 0; hop < MAX_EXTERNAL_HOPS && frontier.size > 0; hop += 1) {
+    const batchIds = [...frontier];
+    for (const id of batchIds) seenExternal.add(id);
+    const unverifiedBatch = batchIds.filter(id => !verifiedIds.has(id));
+    for (const id of unverifiedBatch) verifiedIds.add(id);
+
+    const [extRows, hopTomb, hopRet] = await Promise.all([
+      batchLoadLiveFacts(tx, batchIds),
+      unverifiedBatch.length ? listTombstonedIds(tx, 'fact', unverifiedBatch) : Promise.resolve(new Set<string>()),
+      unverifiedBatch.length ? batchLoadRetractedIds(tx, unverifiedBatch) : Promise.resolve(new Set<string>()),
+    ]);
+    for (const id of hopTomb) tombstoned.add(id);
+    for (const id of hopRet) retractedIds.add(id);
+
+    const nextFrontier = new Set<string>();
+    for (const extRow of extRows.values()) {
+      loadedById.set(extRow.id, extRow);
+      externalTeachingRows.set(extRow.id, extRow);
+      const deps = extractUpstreamIds(extRow);
+      upstreamById.set(extRow.id, deps);
+      for (const dep of deps) {
+        if (!seenExternal.has(dep)) nextFrontier.add(dep);
+      }
     }
+    frontier = nextFrontier;
   }
-  const [tombstonedHop2, retractedHop2, externalHop2] = hop2RefIds.size
-    ? await Promise.all([
-        listTombstonedIds(tx, 'fact', [...hop2RefIds]),
-        batchLoadRetractedIds(tx, [...hop2RefIds]),
-        batchLoadLiveFacts(tx, [...hop2RefIds]),
-      ])
-    : [new Set<string>(), new Set<string>(), new Map<string, LiveFactRow>()];
-
-  const tombstoned = new Set<string>([...tombstonedHop1, ...tombstonedHop2]);
-  const retractedIds = new Set<string>([...retractedHop1, ...retractedHop2]);
-  for (const extRow of externalHop2.values()) {
-    loadedById.set(extRow.id, extRow);
-    upstreamById.set(extRow.id, extractUpstreamIds(extRow));
+  const trailingUnverified = [...frontier].filter(id => !verifiedIds.has(id));
+  if (trailingUnverified.length) {
+    const [tailTomb, tailRet] = await Promise.all([
+      listTombstonedIds(tx, 'fact', trailingUnverified),
+      batchLoadRetractedIds(tx, trailingUnverified),
+    ]);
+    for (const id of tailTomb) tombstoned.add(id);
+    for (const id of tailRet) retractedIds.add(id);
   }
   for (const extRow of feedbackExternal.values()) {
     if (!loadedById.has(extRow.id)) loadedById.set(extRow.id, extRow);
@@ -455,24 +475,34 @@ export async function gatherSandboxInput(
   for (const row of loadedById.values()) {
     if (isTurnOnlyRow(row) || isCuriosityIsolated({ type: row.type, purpose: row.purpose, value: row.data })) {
       privacyBlockedIds.add(row.id);
+      taintedIds.add(row.id);
     }
   }
   for (const row of primaryTeachingRows) {
     const okPrivacy = allowFact(row, held, tombstoned, true, counters);
-    const inactive = isInactiveFactData(row);
-    const badOffering = row.type === OFFERING_FACT_TYPE && trimmedStr(asRecord(row.data).status) !== 'active';
-    if (!okPrivacy || inactive || badOffering) taintedIds.add(row.id);
+    const badState = row.type === OFFERING_FACT_TYPE ? isRevokedOfferingData(row) : isInactiveFactData(row);
+    if (!okPrivacy || badState) taintedIds.add(row.id);
     if (isRowAfterAsOf(row, asOfMs)) futureIds.add(row.id);
   }
-  for (const extRow of [...externalHop1.values(), ...externalHop2.values()]) {
-    if (!allowFact(extRow, held, tombstoned, true) || isInactiveFactData(extRow)) {
+  for (const extRow of externalTeachingRows.values()) {
+    const requireTeaching = extRow.type !== GOAL_FACT_TYPE;
+    const okPrivacy = allowFact(extRow, held, tombstoned, requireTeaching);
+    const badState = extRow.type === OFFERING_FACT_TYPE
+      ? isRevokedOfferingData(extRow)
+      : isInactiveFactData(extRow);
+    if (!okPrivacy || badState) taintedIds.add(extRow.id);
+    if (isRowAfterAsOf(extRow, asOfMs)) futureIds.add(extRow.id);
+  }
+  for (const extRow of feedbackExternal.values()) {
+    if (externalTeachingRows.has(extRow.id) || extRow.type !== OFFERING_FACT_TYPE) continue;
+    if (!allowFact(extRow, held, tombstoned, true) || isRevokedOfferingData(extRow)) {
       taintedIds.add(extRow.id);
     }
     if (isRowAfterAsOf(extRow, asOfMs)) futureIds.add(extRow.id);
   }
 
   // Fixed-point transitive taint and future-event propagation over upstream dependencies.
-  for (let pass = 0; pass < 4; pass += 1) {
+  for (let pass = 0; pass < MAX_EXTERNAL_HOPS + 3; pass += 1) {
     let changed = false;
     for (const [id, deps] of upstreamById) {
       if (!taintedIds.has(id) && deps.some(dep => taintedIds.has(dep))) {
@@ -693,14 +723,22 @@ export async function gatherSandboxInput(
     : null;
   const rolling = buildRollingFromAttempts(safeAttempts, asOfIso, timeZone, declaredHours);
 
-  const offeringsById = new Map<string, { targetId: string; intentKey: string; actionKind: BanditActionKind }>();
+  type OfferingMeta = Readonly<{
+    readonly targetId: string;
+    readonly intentKey: string;
+    readonly actionKind: BanditActionKind;
+    readonly active: boolean;
+  }>;
+  const offeringsById = new Map<string, OfferingMeta>();
   for (const off of safeOfferings) {
     const d = asRecord(off.data);
     const targetId = trimmedStr(d.target);
-    if (!targetId || held.has(targetId) || tombstoned.has(targetId) || taintedIds.has(targetId)) continue;
+    if (!targetId || held.has(targetId) || tombstoned.has(targetId)
+      || taintedIds.has(targetId) || futureIds.has(targetId)) continue;
     const intentKey = trimmedStr(d.intentKey) || trimmedStr(d.intent) || off.id;
     const actionKind: BanditActionKind = actionKindFromString(d.actionKind) ?? 'micro_practice';
-    offeringsById.set(off.id, { targetId, intentKey, actionKind });
+    const active = trimmedStr(d.status) === 'active' && !isInactiveFactData(off);
+    offeringsById.set(off.id, { targetId, intentKey, actionKind, active });
   }
 
   const claimRows = safeFeedbackRows.filter(r => r.type === claimType);
@@ -717,12 +755,6 @@ export async function gatherSandboxInput(
     }
   }
   const conceptScopeById = new Map(mpcConcepts.map(c => [c.concept_id, c.scope_id]));
-  const resolveIntentKey = (tid: string, explicit?: string): string => {
-    if (explicit) return explicit;
-    const off = [...offeringsById.values()].find(o => o.targetId === tid);
-    if (off) return off.intentKey;
-    return refusalIntentByTarget.get(tid) ?? `practice:${conceptScopeById.get(tid) ?? tid}`;
-  };
 
   const banditObservations: BanditObservationInput[] = [];
   const tombstones: BanditTombstoneInput[] = [];
@@ -758,12 +790,19 @@ export async function gatherSandboxInput(
     });
   }
 
+  let unscopedRefusalBlocked = false;
   for (const row of activeClaimRows) {
     const d = asRecord(row.data);
-    if (d.category !== 'refusal') continue;
+    if (d.category !== 'refusal' && d.refusal === undefined) continue;
     const parsed = parseRefusalClaim(row.data, asOfMs);
     if (!parsed.active) continue;
-    const targets = parsed.targetIds.length ? parsed.targetIds : (parsed.goal ? [parsed.goal] : []);
+    const targets = parsed.targetIds.length
+      ? parsed.targetIds
+      : (parsed.offering ? [parsed.offering.goal] : (ulidExact.test(parsed.goal) ? [parsed.goal] : []));
+    if (parsed.unscoped || targets.length === 0) {
+      unscopedRefusalBlocked = true;
+      continue;
+    }
     for (const tid of targets) {
       if (held.has(tid) || tombstoned.has(tid) || taintedIds.has(tid)) continue;
       const ik = parsed.intentKey || 'refusal';
@@ -824,10 +863,11 @@ export async function gatherSandboxInput(
       continue;
     }
     if (!('id' in act)) continue;
-    if (held.has(act.id) || tombstoned.has(act.id) || taintedIds.has(act.id)) continue;
+    if (held.has(act.id) || tombstoned.has(act.id) || taintedIds.has(act.id) || futureIds.has(act.id)) continue;
     const meta = offeringsById.get(act.id);
     const targetId = meta?.targetId ?? act.id;
-    if (held.has(targetId) || tombstoned.has(targetId) || taintedIds.has(targetId)) continue;
+    if (held.has(targetId) || tombstoned.has(targetId)
+      || taintedIds.has(targetId) || futureIds.has(targetId)) continue;
     const intentKey = meta?.intentKey ?? 'surface-offering';
     const actionKind = meta?.actionKind ?? 'micro_practice';
     if (act.action === 'reject' || act.action === 'later') {
@@ -847,9 +887,13 @@ export async function gatherSandboxInput(
     }
   }
 
+  const dismissedIntentByTarget = new Map<string, string>();
   for (const entry of activeDirectives.values()) {
     if (entry.kind === 'later') {
       if (entry.reopenAt === null || entry.reopenAt <= asOfMs) continue;
+      if (!dismissedIntentByTarget.has(entry.targetId)) {
+        dismissedIntentByTarget.set(entry.targetId, entry.intentKey);
+      }
       tombstones.push({
         tombstone_key: `later:${entry.targetId}:${entry.intentKey}`,
         action_kind: '*',
@@ -858,6 +902,9 @@ export async function gatherSandboxInput(
         reason: 'dismiss',
       });
       continue;
+    }
+    if (!dismissedIntentByTarget.has(entry.targetId)) {
+      dismissedIntentByTarget.set(entry.targetId, entry.intentKey);
     }
     const ageDays = Math.max(0, Math.min(3650, (asOfMs - entry.at) / DAY_MS));
     tombstones.push({
@@ -879,6 +926,9 @@ export async function gatherSandboxInput(
     });
   }
   for (const entry of surfaceHides) {
+    if (!dismissedIntentByTarget.has(entry.targetId)) {
+      dismissedIntentByTarget.set(entry.targetId, entry.intentKey);
+    }
     const ageDays = Math.max(0, Math.min(3650, (asOfMs - entry.at) / DAY_MS));
     tombstones.push({
       tombstone_key: `dismiss:${entry.targetId}:${entry.intentKey}`,
@@ -930,6 +980,15 @@ export async function gatherSandboxInput(
     });
   }
 
+  const resolveIntentKey = (tid: string, explicit?: string): string => {
+    if (explicit) return explicit;
+    const activeOff = [...offeringsById.values()].find(o => o.active && o.targetId === tid);
+    if (activeOff) return activeOff.intentKey;
+    return refusalIntentByTarget.get(tid)
+      ?? dismissedIntentByTarget.get(tid)
+      ?? `practice:${conceptScopeById.get(tid) ?? tid}`;
+  };
+
   for (const cmd of undoCommands) {
     if (isUndoCommandAfterAsOf(cmd, asOfMs)) continue;
     const origMeta = extractUndoCommandMeta(cmd, undoneOriginals);
@@ -972,10 +1031,11 @@ export async function gatherSandboxInput(
   if (tombstones.length > 256) truncationReasons.push('tombstones_truncated');
 
   const safetyTruncated = truncationReasons.some(r => SAFETY_TRUNCATION_REASONS.has(r));
+  const safetyBlocked = safetyTruncated || unscopedRefusalBlocked;
 
   const banditCandidates: BanditCandidateInput[] = [];
   const activeConcepts = mpcConcepts.filter(c => c.triage_tier !== 'parked' && c.triage_tier !== 'capped');
-  if (!safetyTruncated) {
+  if (!safetyBlocked) {
     for (const concept of activeConcepts.slice(0, 5)) {
       const cid = concept.concept_id;
       const ctxBucket = rolling.inactiveDays >= 4 ? 'reentry:gap' : 'default';
@@ -1041,6 +1101,7 @@ export async function gatherSandboxInput(
     truncated: truncationReasons.length > 0,
     truncationReasons,
     safetyTruncated,
+    unscopedRefusalBlocked,
     factWitnesses,
   };
 }

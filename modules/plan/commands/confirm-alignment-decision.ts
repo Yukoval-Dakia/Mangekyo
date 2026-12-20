@@ -239,6 +239,11 @@ export default defineCommand({
       }
     }
     checkRevAndEpoch(input.id, input.expectedRev, input.expectedAccessEpoch, currentDecision);
+    if (input.tombstoneTargetId && ULID_PATTERN.test(input.tombstoneTargetId)) {
+      const targetId = factId(input.tombstoneTargetId);
+      await assertNotHeld(targetId);
+      await ctx.read.fact(targetId, { mode: 'following' });
+    }
 
     const writes: FactWrite[] = [];
     const appliedTargets: { factId: string; factType: string; change: string }[] = [];

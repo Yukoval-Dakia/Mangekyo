@@ -288,6 +288,18 @@ function receiptToConfirmResult(
   };
 }
 
+function collectReplayFactIds(decisionId: FactId, receipt: unknown): readonly string[] {
+  const ids = new Set<string>([decisionId]);
+  const wrote = asRecord(receipt).wrote;
+  if (Array.isArray(wrote)) {
+    for (const ref of wrote) {
+      const id = trimmedStr(asRecord(ref).id);
+      if (id && ulidExact.test(id)) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
 function checkRecordedReplay(
   recorded: { readonly type: string; readonly input: unknown; readonly state: string; readonly receipt: unknown },
   expected: { readonly actor: 'learner' | 'companion'; readonly briefId: string; readonly optionId: string },
@@ -299,6 +311,10 @@ function checkRecordedReplay(
     || inp.briefId !== expected.briefId
     || inp.optionId !== expected.optionId) {
     throw new RequestError(409, '请求标识已被其他确认操作占用。', 'duplicate_command');
+  }
+  if (recorded.state !== 'done' && recorded.state !== 'proposed') {
+    const code = recorded.state === 'undone' ? 'command_already_undone' : 'command_not_active';
+    throw new RequestError(409, '该确认请求已撤回或失效，请使用新的请求标识重新确认。', code);
   }
   return receiptToConfirmResult(expected.briefId, expected.optionId, recorded.receipt as CommandReceipt);
 }
@@ -423,14 +439,17 @@ export function openLongHorizonSandbox(db: Db, options: LongHorizonSandboxOption
       conceptTitles: gathered.conceptTitles,
       earlyMasteryCompleted: gathered.earlyMasteryCompleted,
     });
-    const horizon: ZeroGuiltHorizonProjection = gathered.safetyTruncated
+    const safetyBlocked = gathered.safetyTruncated || gathered.unscopedRefusalBlocked;
+    const horizon: ZeroGuiltHorizonProjection = safetyBlocked
       ? {
           ...rawHorizon,
-          quietReweightSummary: '部分拒绝或决策历史已截断，已保守暂停前台推荐。',
+          quietReweightSummary: gathered.unscopedRefusalBlocked
+            ? '检测到未界定范围的活跃拒绝声明，已保守暂停前台推荐。'
+            : '部分拒绝或决策历史已截断，已保守暂停前台推荐。',
           nextSteps: [],
         }
       : rawHorizon;
-    const alignmentBrief = gathered.safetyTruncated
+    const alignmentBrief = safetyBlocked
       ? null
       : buildDriftAlignmentBrief({
           asOf: asOfIso,
@@ -441,7 +460,7 @@ export function openLongHorizonSandbox(db: Db, options: LongHorizonSandboxOption
           scopeLabels: gathered.scopeLabels,
           decidedBriefIds: gathered.decidedBriefIds,
         });
-    const greenLightPrep = gathered.safetyTruncated
+    const greenLightPrep = safetyBlocked
       ? {
           autonomyColor: 'green' as const,
           autonomyLevel: 1 as const,
@@ -552,12 +571,16 @@ export function openLongHorizonSandbox(db: Db, options: LongHorizonSandboxOption
       if (input.requestId) {
         const recorded = await readRecordedCommand(tx, cmdId);
         if (recorded) {
-          const [held, tombstoned] = await Promise.all([
+          const checkIds = collectReplayFactIds(decisionId, recorded.receipt);
+          const [held, tombstoned, burnedCmd] = await Promise.all([
             listMemoryHolds(tx),
-            listTombstonedIds(tx, 'fact', [decisionId]),
+            listTombstonedIds(tx, 'fact', checkIds),
+            listTombstonedIds(tx, 'command', [cmdId]),
           ]);
-          if (held.has(decisionId)) return { kind: 'held' as const };
-          if (tombstoned.has(decisionId)) return { kind: 'tombstoned' as const };
+          if (checkIds.some(id => held.has(id))) return { kind: 'held' as const };
+          if (checkIds.some(id => tombstoned.has(id)) || burnedCmd.has(cmdId)) {
+            return { kind: 'tombstoned' as const };
+          }
           return { kind: 'replay' as const, recorded };
         }
       }
@@ -589,6 +612,9 @@ export function openLongHorizonSandbox(db: Db, options: LongHorizonSandboxOption
     }
     if (preCheck.gathered.safetyTruncated) {
       throw new RequestError(409, '关键拒绝或决策历史已截断，已保守暂停确认写入。', 'safety_history_truncated');
+    }
+    if (preCheck.gathered.unscopedRefusalBlocked) {
+      throw new RequestError(409, '存在未界定范围的活跃拒绝声明，已保守暂停确认写入。', 'unscoped_refusal_active');
     }
 
     const mpc = await runMpc(preCheck.gathered.mpcInput);
@@ -637,6 +663,18 @@ export function openLongHorizonSandbox(db: Db, options: LongHorizonSandboxOption
         if (input.requestId) {
           const recorded = await readRecordedCommand(tx, cmdId);
           if (recorded) {
+            const checkIds = collectReplayFactIds(decisionId, recorded.receipt);
+            const [held, tombstoned, burnedCmd] = await Promise.all([
+              listMemoryHolds(tx),
+              listTombstonedIds(tx, 'fact', checkIds),
+              listTombstonedIds(tx, 'command', [cmdId]),
+            ]);
+            if (checkIds.some(id => held.has(id))) {
+              throw new RequestError(409, '目标对象处于记忆暂缓状态，拒绝写入。', 'memory_held');
+            }
+            if (checkIds.some(id => tombstoned.has(id)) || burnedCmd.has(cmdId)) {
+              throw new RequestError(410, '目标对象已擦除入墓碑，拒绝写入。', 'fact_tombstoned');
+            }
             return checkRecordedReplay(recorded, {
               actor, briefId: input.briefId, optionId: input.optionId,
             });
