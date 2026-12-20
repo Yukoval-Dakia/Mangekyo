@@ -11,12 +11,14 @@ import {
 import {
   createKnowledgeEdgeCommand, hasHeldKnowledgeSource, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
   openOverviewEdge, parseEdgeEvidence, parseKnowledgeEdge, parseEdgeWrite,
-  readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
+  readKnowledgeUse, verifyKnowledgeEdgeProposal, withdrawKnowledgeEdgeCommand, workspaceEntryType,
   type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
-import { compact, ContentDomainError, isPlainObject, record, ulidPattern } from './parse.ts';
+import {
+  compact, ContentDomainError, isPlainObject, opt, pageId, record, revision, tick, ulidPattern,
+} from './parse.ts';
 import { materialType } from './text-material.ts';
 import { isTextbookLinkKind } from './textbook-mastery-pulse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
@@ -94,7 +96,9 @@ export type KnowledgeGraphResponse = {
 };
 
 const createEntityCommand = 'content.createKnowledgeEntity';
-export const graphProposalCommands = [createKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand] as const;
+export const graphProposalCommands = [
+  createKnowledgeEdgeCommand, withdrawKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand,
+] as const;
 
 const defaultUnknownMastery: KnowledgeGraphMastery = { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [], reason: 'no-independent-evidence' };
 const hubKindSet: ReadonlySet<string> = new Set(knowledgeEntityKinds);
@@ -210,6 +214,29 @@ export async function openPendingGraphProposal(
         ...base, edgeKind: edge.kind, scope: edge.scope,
         fromId: fromFact.ref.id, fromTitle, toId: toFact.ref.id, toTitle,
         summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
+      };
+    }
+    if (commandType === withdrawKnowledgeEdgeCommand) {
+      const rec = record(input);
+      const id = pageId(rec.id);
+      const expectedRev = revision(rec.expectedRev);
+      const expectedEpoch = opt(rec.expectedAccessEpoch, tick);
+      const held = await access.readHolds();
+      if (held.has(id)) return;
+      const current = await access.read.fact(id, { mode: 'following' });
+      if (
+        current.type !== knowledgeEdgeType ||
+        current.ref.rev !== expectedRev ||
+        (expectedEpoch !== undefined && current.accessEpoch !== expectedEpoch)
+      ) return;
+      const edge = parseKnowledgeEdge(current.value);
+      if (hasHeldKnowledgeSource(edge, held)) return;
+      return {
+        ...base,
+        edgeKind: edge.kind,
+        scope: edge.scope,
+        targetId: id,
+        summary: `撤回图谱关系（${knowledgeEdgeLabels[edge.kind]}）`,
       };
     }
     if (commandType === createEntityCommand) {

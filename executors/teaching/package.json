@@ -12,6 +12,7 @@
     "./examples": "./examples.ts",
     "./external-source-read-tool": "./external-source-read-tool.ts",
     "./first-turn-jit": "./first-turn-jit.ts",
+    "./graph-tools": "./graph-tools.ts",
     "./iqdb-local-effect": "./iqdb-local-effect.ts",
     "./learning-tools": "./learning-tools.ts",
     "./mcp-client": "./mcp-client.ts",

@@ -12,15 +12,21 @@ import {
   checkMergePurposes, evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand,
 } from '@mangekyo/module-content/views/graph-evolution';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
-import { KnowledgeEdgeBasisError } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  KnowledgeEdgeBasisError, knowledgeEdgeType, parseEdgeWrite, parseKnowledgeEdge, withdrawKnowledgeEdgeCommand,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { QuestionMetaConflict } from '@mangekyo/module-content/views/question-state';
-import { ClaimConfirmationRequired, ClaimInputError } from '@mangekyo/module-companion/views/claim';
+import {
+  ClaimConfirmationRequired, ClaimInputError, claimType, parseRefusalClaim,
+} from '@mangekyo/module-companion/views/claim';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { listMemoryHolds } from './memory-holds.ts';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
   classifyTypedKernelError, commandId, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
   isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, LifecycleError, patchEffectResult,
-  readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand, stableId, undoCommand,
-  workerStorage,
+  readEffectReceipt, readFactsWithRevs, readObjectCatalog, readProposalById, readRecordedCommand, stableId,
+  undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -213,6 +219,124 @@ export function requireMergeConfirmation(
       (!jsonDeepEqual(request.targetIds, [source.id, target.id]) ||
        !jsonDeepEqual(request.targetRevisions, [source.rev, target.rev]))) {
     throw requestError(409, '请核对两个原创概念的身份与当前版本后再合并。', 'proposal_mismatch');
+  }
+}
+
+const GRAPH_REFUSAL_INTENTS = new Set([
+  'evolve_graph', 'save_edge', 'graph_evolution', 'knowledge_graph', 'withdraw_edge', 'merge_concept', 'split_concept',
+]);
+
+export async function isGraphTargetsRefused(tx: ReadTransaction, targetIds: readonly string[], nowMs = Date.now()) {
+  const targets = new Set(targetIds);
+  const claims = await readObjectCatalog(tx, { types: [claimType] });
+  const replaced = new Set<string>();
+  for (const row of claims) {
+    const data = isRecord(row.data) ? row.data : undefined;
+    const prev = isRecord(data?.supersedes) ? data.supersedes.id : undefined;
+    if (typeof prev === 'string' && prev !== row.id) replaced.add(prev);
+  }
+  for (const row of claims) {
+    if (replaced.has(row.id) || !isRecord(row.data) || row.data.category !== 'refusal') continue;
+    if (row.data.authority !== 'directive') continue;
+    const parsed = parseRefusalClaim(row.data, nowMs);
+    if (!parsed.active) continue;
+    if (parsed.targetIds.some(id => targets.has(id))) return true;
+    if (!parsed.targetIds.length && GRAPH_REFUSAL_INTENTS.has(parsed.intentKey)) return true;
+    if (parsed.unscoped && (parsed.goal === 'knowledge_graph' || parsed.goal === 'graph_evolution')) return true;
+  }
+  return false;
+}
+
+function isTurnOnlyRow(row: { readonly data: unknown; readonly purpose: readonly string[] }) {
+  return (isRecord(row.data) && row.data.turnOnly === true) ||
+    row.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
+}
+
+function collectGraphProposalIds(type: string, input: Record<string, unknown>): string[] {
+  const ids = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && ulidExact.test(value)) ids.add(value);
+  };
+  add(input.id);
+  add(input.into);
+  const edge = isRecord(input.edge) ? input.edge : undefined;
+  if (edge) {
+    const from = isRecord(edge.from) && isRecord(edge.from.sourceUse) ? edge.from.sourceUse.id : undefined;
+    const to = isRecord(edge.to) && isRecord(edge.to.sourceUse) ? edge.to.sourceUse.id : undefined;
+    add(from);
+    add(to);
+    if (Array.isArray(edge.sourceUses)) {
+      for (const use of edge.sourceUses) if (isRecord(use)) add(use.id);
+    }
+  }
+  if (type === evolveGraphCommand && Array.isArray(input.children)) {
+    for (const child of input.children) {
+      if (!isRecord(child)) continue;
+      add(child.id);
+      const res = isRecord(child.resolution) ? child.resolution : undefined;
+      if (res && Array.isArray(res.sourceUses)) {
+        for (const use of res.sourceUses) if (isRecord(use)) add(use.id);
+      }
+    }
+  }
+  if (type === evolveGraphCommand && Array.isArray(input.reattachments)) {
+    for (const item of input.reattachments) {
+      if (!isRecord(item)) continue;
+      if (isRecord(item.edge)) add(item.edge.id);
+      if (Array.isArray(item.evidence)) {
+        for (const use of item.evidence) if (isRecord(use)) add(use.id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+export async function verifyGraphProposalAdmission(
+  tx: ReadTransaction, type: string, input: Record<string, unknown>, purpose: string,
+) {
+  const ids = collectGraphProposalIds(type, input);
+  const held = await listMemoryHolds(tx);
+  if (ids.some(id => held.has(id))) {
+    throw requestError(409, '提议涉及的目标或来源已被暂缓，无法采纳。', 'proposal_unavailable');
+  }
+  if (await isGraphTargetsRefused(tx, ids)) {
+    throw requestError(409, '学习者已拒绝该图谱范围的变更，无法采纳。', 'proposal_refused');
+  }
+  const existingIds = ids.filter(id => !(type === evolveGraphCommand && input.action === 'split' &&
+    Array.isArray(input.children) && input.children.some(c => isRecord(c) && c.id === id)));
+  const rows = existingIds.length ? await readFactsWithRevs(tx, { ids: existingIds, purpose }) : [];
+  const byId = new Map(rows.map(r => [r.id as string, r]));
+  for (const row of rows) {
+    if (isTurnOnlyRow(row) || isCuriosityIsolated({ ...row, value: row.data })) {
+      throw requestError(409, '提议涉及受隔离内容，无法采纳。', 'proposal_unavailable');
+    }
+  }
+  if (type === withdrawKnowledgeEdgeCommand ||
+      (type === evolveGraphCommand && (input.action === 'withdraw_edge' || input.action === 'update_edge'))) {
+    const edgeRow = typeof input.id === 'string' ? byId.get(input.id) : undefined;
+    if (!edgeRow || edgeRow.type !== knowledgeEdgeType || edgeRow.currentRev !== input.expectedRev ||
+        (input.expectedAccessEpoch !== undefined && edgeRow.accessEpoch !== input.expectedAccessEpoch)) {
+      throw requestError(409, '知识边版本或授权代次已变化，请刷新后重试。', 'revision_conflict');
+    }
+    const existingEdge = parseKnowledgeEdge(edgeRow.data);
+    const epIds = existingEdge.sourceUses.map(u => u.id);
+    if (epIds.some(id => held.has(id)) || await isGraphTargetsRefused(tx, epIds)) {
+      throw requestError(409, '知识边端点或来源已暂缓或被拒绝，无法采纳。', 'proposal_unavailable');
+    }
+    const epRows = await readFactsWithRevs(tx, { ids: epIds, purpose });
+    if (epRows.length !== new Set(epIds).size ||
+        epRows.some(r => isTurnOnlyRow(r) || isCuriosityIsolated({ ...r, value: r.data }))) {
+      throw requestError(409, '知识边端点或来源已失效、撤权或受隔离。', 'proposal_unavailable');
+    }
+  }
+  if (type === 'content.createKnowledgeEdge') {
+    const { edge } = parseEdgeWrite(input);
+    for (const use of edge.sourceUses) {
+      const row = byId.get(use.id);
+      if (!row || row.currentRev !== use.rev || row.accessEpoch !== use.accessEpoch) {
+        throw requestError(409, '知识边来源版本或授权代次已变化。', 'revision_conflict');
+      }
+    }
   }
 }
 
@@ -417,6 +541,10 @@ export async function handleUnifiedProposalDecision(
         proposal.type === 'content.normalizeEquivalentEntity' ||
         (proposal.type === evolveGraphCommand && proposedInput.action === 'merge'))) {
       await checkMergeProposal(tx, proposedInput, body, purpose);
+    }
+    if (isRecord(proposedInput) && (proposal.type === evolveGraphCommand ||
+        proposal.type === withdrawKnowledgeEdgeCommand || proposal.type === mergeEntityCommand)) {
+      await verifyGraphProposalAdmission(tx, proposal.type, proposedInput, purpose);
     }
     if ((proposal.type === 'content.proposeQuestionMeta' || proposal.type === 'content.correctQuestion') &&
         !await handlers.canAcceptQuestionChange(tx, proposal.type, proposedInput, purpose)) {

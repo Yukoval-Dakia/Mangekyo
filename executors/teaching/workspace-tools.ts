@@ -1,3 +1,4 @@
+import { createSaveEdgeDefinition } from './graph-tools.ts';
 import { teachingToolResult } from './tool-result.ts';
 import { isRecord } from '@mangekyo/kernel';
 import type { Artifact } from '@mangekyo/contracts/presentation';
@@ -270,6 +271,35 @@ export const diagramSavePageTool = savePageTool({
     },
   }],
 });
+const legacySaveRelationDefinition = toolDef(
+  'save_relation',
+  '保存知识图谱有向边，from 指向 to。先用 open_learning 打开两个端点（概念或题目）及补充来源的整份记录，传本轮打开的 id 或 sourceRef JSON。' +
+    '普通推断返回待本人采纳的 proposed。只有本轮打开且与此边一致的既存核验证明才可传入 verification 并直接保存。',
+  {
+    kind: {
+      ...text,
+      description:
+        '图谱边类型。例：prereq_of（先修到后继）、contrasts_with（易混对照）、targets_concept（题到考查概念）、variant_of（变式）。',
+    },
+    from: text,
+    to: text,
+    scope: { ...text, maxLength: 1000 },
+    sources: { ...strings, maxItems: openLearningLimit - 2 },
+    verification: text,
+    variant: {
+      type: 'object',
+      required: ['familyId', 'preserved', 'changed', 'spoilsNext'],
+      additionalProperties: false,
+      properties: {
+        familyId: text,
+        preserved: strings,
+        changed: strings,
+        spoilsNext: { type: 'string', enum: ['unknown', 'none', 'former', 'latter'] },
+      },
+    },
+  },
+  ['kind', 'from', 'to', 'scope'],
+);
 export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('read_learner_radar', '读取当前获准的冻结保持预测和对账、目标、未完成任务、先修查询入口及可用卷面。缺证时保留未知。', {
     scope: { type: 'object', additionalProperties: false, properties: { subject_id: text, kc_ids: { ...strings, maxItems: 8 } } },
@@ -344,19 +374,7 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     title: text, text, evidence_refs: { ...strings, minItems: 1, maxItems: openLearningLimit },
   }, ['title', 'text', 'evidence_refs']),
   savePageTool(textbookBlockBody),
-  toolDef('save_relation', '保存知识图谱有向边，from 指向 to。先用 open_learning 打开两个端点（概念或题目）及补充来源的整份记录，传本轮打开的 id 或 sourceRef JSON。' +
-    '普通推断返回待本人采纳的 proposed。只有本轮打开且与此边一致的既存核验证明才可传入 verification 并直接保存。', {
-    kind: { ...text, description: '图谱边类型。例：prereq_of（先修到后继）、contrasts_with（易混对照）、targets_concept（题到考查概念）、variant_of（变式）。' },
-    from: text, to: text, scope: { ...text, maxLength: 1000 }, sources: { ...strings, maxItems: openLearningLimit - 2 },
-    verification: text,
-    variant: {
-      type: 'object', required: ['familyId', 'preserved', 'changed', 'spoilsNext'], additionalProperties: false,
-      properties: {
-        familyId: text, preserved: strings, changed: strings,
-        spoilsNext: { type: 'string', enum: ['unknown', 'none', 'former', 'latter'] },
-      },
-    },
-  }, ['kind', 'from', 'to', 'scope']),
+  createSaveEdgeDefinition('save_relation'),
   // Retired six-in-one entry kept only for versioned agentVersion 1 replay. New turns use
   // narrowWorkspaceDefinitions (save_page / save_question / save_edge), never this name.
   toolDef('save_workspace', '兼容旧工作区条目。个人教材使用 save_page，有向图谱使用 save_relation。新建旧条目给 kind、title、body；修改给 id 和变动字段。' +
@@ -367,7 +385,11 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
 ];
 // The exact wire schema is part of the provider request digest for agentVersion 1 replay.
 export const legacyWorkspaceDefinitions = workspaceDefinitions.map(def =>
-  def.function.name === 'save_page' ? savePageTool(textbookBlockBody, true) : def,
+  def.function.name === 'save_page'
+    ? savePageTool(textbookBlockBody, true)
+    : def.function.name === 'save_relation'
+      ? legacySaveRelationDefinition
+      : def,
 );
 
 export const retrieveMemoryDefinition = toolDef('retrieve_memory',

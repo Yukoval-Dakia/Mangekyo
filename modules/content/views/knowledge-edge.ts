@@ -5,7 +5,8 @@ import {
 } from '@mangekyo/kernel';
 import {
   AssetBasisError, assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, checkTextbookBasis,
-  isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext,
+  isPurposeWidenedContinuation, openAssetReference, parseAsset, textbookPageFrom, textbookPageType,
+  type AssetReadContext,
 } from './asset-contract.ts';
 import { getOrInit, pushMapValue } from './content-guard.ts';
 import {
@@ -81,7 +82,11 @@ export type PrerequisiteDagEdgeInput =
 export const knowledgeUseKey = (use: KnowledgeSourceUse): string => `${use.id}:${use.rev}:${use.accessEpoch}`;
 export const hasHeldKnowledgeSource = (edge: KnowledgeEdge, held: ReadonlySet<string>) =>
   edge.sourceUses.some(use => held.has(use.id));
-export const isEntityEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'method' || kind === 'archetype';
+export const isEntityEndpoint = (kind: KnowledgeEndpointKind) =>
+  kind === 'concept' || kind === 'method' || kind === 'archetype';
+export const isMotifEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'archetype';
+export const isExplainsSourceEndpoint = (kind: KnowledgeEndpointKind) =>
+  kind === 'chapter' || kind === 'note' || kind === 'source';
 
 export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind | undefined {
   if (fact.type === workspaceEntryType || fact.type === assetType) {
@@ -122,10 +127,17 @@ function variant(input: unknown): KnowledgeVariant {
 export function parseMotifBridge(input: unknown): KnowledgeMotifBridge {
   const value = record(input);
   fields(value, 'sharedSkeleton', 'analogyBreakdown', 'disciplines');
-  const [sharedSkeleton, analogyBreakdown] = [text(value.sharedSkeleton, '共享骨架').trim(), text(value.analogyBreakdown, '类比失效断裂点').trim()];
-  const distinct = dedupeStrings(list(value.disciplines).map(item => text(item, '学科标签')));
+  const sharedSkeleton = text(value.sharedSkeleton, '共享骨架').trim();
+  const analogyBreakdown = text(value.analogyBreakdown, '类比失效断裂点').trim();
+  const rawDisciplines = list(value.disciplines).map(item => text(item, '学科标签').normalize('NFKC').trim());
+  if (rawDisciplines.some(item => item.length > 80)) {
+    throw contentInvalid('跨域母题边的学科标签不能超过 80 字。');
+  }
+  const distinct = dedupeStrings(rawDisciplines, true);
   if (!sharedSkeleton || sharedSkeleton.length > 1000) throw contentInvalid('跨域母题边必须提供有效的共享骨架说明。');
-  if (!analogyBreakdown || analogyBreakdown.length > 1000) throw contentInvalid('跨域母题边必须提供非空的类比失效断裂点。');
+  if (!analogyBreakdown || analogyBreakdown.length > 1000) {
+    throw contentInvalid('跨域母题边必须提供非空的类比失效断裂点。');
+  }
   if (distinct.length < 2 || distinct.length > 16) throw contentInvalid('跨域母题边至少跨越两个不同学科。');
   return { sharedSkeleton, analogyBreakdown, disciplines: distinct as [string, string, ...string[]] };
 }
@@ -157,7 +169,27 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
   }
   if ((kind === 'shares_motif') !== (value.motifBridge !== undefined)) {
     throw contentInvalid(kind === 'shares_motif'
-      ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。' : '只有跨域母题边可以保存母题桥接信息。');
+      ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。'
+      : '只有跨域母题边可以保存母题桥接信息。');
+  }
+  if (kind === 'shares_motif') {
+    if (from.sourceUse.id === to.sourceUse.id) {
+      throw new KnowledgeEdgeCycleError('跨域母题边不能指向自身。');
+    }
+    if (!isMotifEndpoint(from.kind) || !isMotifEndpoint(to.kind)) {
+      throw contentInvalid('跨域母题边两端必须是合法的概念或母题端点。');
+    }
+    if (from.blockId !== undefined || to.blockId !== undefined) {
+      throw contentInvalid('跨域母题边不能绑定块级锚点。');
+    }
+  }
+  if (kind === 'explains') {
+    if (!isExplainsSourceEndpoint(from.kind) || !isEntityEndpoint(to.kind)) {
+      throw contentInvalid('讲解关系须由教材、笔记或来源指向概念、方法或母题。');
+    }
+    if (to.blockId !== undefined) {
+      throw contentInvalid('讲解关系的目标实体不能带块级锚点。');
+    }
   }
   const epRule = ENDPOINT_RULES[kind];
   if (epRule && ((epRule[0] !== null && from.kind !== epRule[0]) || to.kind !== epRule[1])) {
@@ -361,11 +393,27 @@ async function verifyMisconceptionEndpoint(
   }
 }
 
-async function verifyEndpointFact(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot | undefined, errorMsg: string) {
+async function verifyEndpointFact(
+  ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot | undefined, errorMsg: string,
+) {
   if (!fact || knowledgeEndpointKind(fact) !== endpoint.kind) throw new KnowledgeEdgeBasisError(errorMsg);
   if (endpoint.kind === 'misconception') { await verifyMisconceptionEndpoint(ctx, endpoint, fact); return; }
   if (fact.type === assetType) await checkTextbookBasis(ctx.read, parseAsset(fact.value).basis ?? []);
-  if (endpoint.blockId !== undefined) await openAssetReference(ctx.read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId } });
+  if (fact.type === textbookPageType) {
+    const page = textbookPageFrom(fact);
+    if (page.archived) throw new KnowledgeEdgeBasisError('教材页已归档。');
+    await checkTextbookBasis(ctx.read, page.basis ?? []);
+  }
+  if (endpoint.blockId !== undefined) {
+    try {
+      await openAssetReference(ctx.read, {
+        fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId },
+      });
+    } catch (error) {
+      if (error instanceof AssetBasisError) throw new KnowledgeEdgeBasisError(error.message);
+      throw error;
+    }
+  }
 }
 
 export async function readEdgeSources(ctx: AssetReadContext, edge: KnowledgeEdge, purpose?: string) {

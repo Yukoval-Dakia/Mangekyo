@@ -633,8 +633,10 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
   const rememberPageSource = (w: WorkspaceWitness) => pageSources.set(revKey(w), w);
   const rememberPageOpen = (w: WorkspaceWitness) => pageOpened.set(revKey(w), w);
   const rememberRelationOpen = (ref: SourceRefV1, witness: WorkspaceWitness) => {
-    if (ref.anchor.kind !== 'whole') return;
+    if (ref.anchor.kind !== 'whole' && ref.anchor.kind !== 'block') return;
     const key = revKey(witness);
+    const existing = relationOpened.get(key);
+    if (existing?.ref.anchor.kind === 'whole' && ref.anchor.kind === 'block') return;
     relationOpened.delete(key);
     relationOpened.set(key, { ref, witness });
   };
