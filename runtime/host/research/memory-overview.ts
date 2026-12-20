@@ -4,8 +4,9 @@ import {
   openPersonalTakeawayScope, parseStoredClaim, readMemoryClaimOrigin, type PersonalTakeawayOptions,
 } from '../knowledge/claim-evidence.ts';
 import {
-  createCommandReadContext, factId, isFactUnavailable, listLiveFactRows, parseManifest, readable,
-  readCommandsLog, readCurrentValueDerivations, readFactRevHistory, readFactsWithRevs, type LiveFactRow,
+  createCommandReadContext, factId, isFactUnavailable, iterateObjectCatalog, parseManifest, readable,
+  readCommandsLog, readCurrentValueDerivations, readFactRevHistory, readFactsWithRevs, readObjectCatalog,
+  readSupersedingFacts, type LiveFactRow,
   revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -159,8 +160,9 @@ type OverviewOptions = {
 
 async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, { graph, readStorage }: OverviewOptions) {
   const [rows, derivations] = await Promise.all([
-    listLiveFactRows(tx, {
+    readObjectCatalog(tx, {
       types: [rule.type],
+      jsonField: ['kind', 'exam'],
       order: 'changed_desc',
     }),
     readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
@@ -553,8 +555,12 @@ async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveF
   const verify = overviewSourceCheck(check);
   const hypotheses: MemoryHypothesisItem[] = [];
   // A successor outside the display window still supersedes an entry in it.
-  const superseded = collectSupersededClaimIds(assertionRows).get(memoryAssertionType);
-  for await (const { row, fact } of openOverviewFacts(readStorage, assertionRows.slice(0, 64))) {
+  const page = assertionRows.slice(0, 64);
+  const superseding = page.length
+    ? await readSupersedingFacts(tx, { types: [memoryAssertionType], targets: page.map(r => r.id) })
+    : [];
+  const superseded = collectSupersededClaimIds(superseding).get(memoryAssertionType);
+  for await (const { row, fact } of openOverviewFacts(readStorage, page)) {
     if (fact.type !== memoryAssertionType) continue;
     const head = { ...claimWitness(fact), factType: memoryAssertionType, recordedTick: row.changedTick } as const;
     const actions = claimBaseActions(head);
@@ -606,11 +612,16 @@ async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveF
 async function readPlaybooks(tx: ReadTransaction, heldTargets: ReadonlySet<string>) {
   const labels = { verified: 'AI 实证推断', anti_pattern: '反面教训', candidate: '候选讲法' };
   const strings = (v: unknown) => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
-  const rows = await listLiveFactRows(tx, { types: [playbookType], order: 'changed_desc' });
-  return rows.filter(r => {
+  const rows: LiveFactRow[] = [];
+  for await (const r of iterateObjectCatalog(tx, {
+    types: [playbookType], order: 'changed_desc', pageSize: 32,
+  })) {
     const withdrawn = asRecord(r.data)?.withdrawn;
-    return withdrawn !== true && withdrawn !== 'true';
-  }).slice(0, 32).map(r => {
+    if (withdrawn === true || withdrawn === 'true') continue;
+    rows.push(r);
+    if (rows.length === 32) break;
+  }
+  return rows.map(r => {
     const d = asRecord(r.data) ?? {};
     const counterexamples = strings(d.counterexamples);
     const status: 'verified' | 'anti_pattern' | 'candidate' =
@@ -658,15 +669,24 @@ export async function resolveThreadHoldTarget(
 
 export async function readMemoryOverview(tx: ReadTransaction, asOf: string, options: OverviewOptions) {
   const now = Date.parse(asOf);
-  const [claims, preferences, assertions] = await Promise.all([
+  const readVisiblePreferences = async () => {
+    const picked: LiveFactRow[] = [];
+    for await (const row of iterateObjectCatalog(tx, {
+      types: [learnerPreferenceType], order: 'created_desc', pageSize: 64,
+    })) {
+      if (asRecord(asRecord(row.data)?.scope)?.activity === textbookDogEarActivity) continue;
+      picked.push(row);
+      if (picked.length === 50) break;
+    }
+    return picked;
+  };
+  const [claims, visible, assertions] = await Promise.all([
     queryCurrentMemoryClaims(tx, { learner: true }),
-    listLiveFactRows(tx, { types: [learnerPreferenceType], order: 'created_desc' }),
-    listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' }),
+    readVisiblePreferences(),
+    readObjectCatalog(tx, { types: [memoryAssertionType], order: 'changed_desc', limit: 64 }),
   ]);
   const held = options.held ?? await listMemoryHolds(tx);
-  // 先排除阅读偏好，避免密集折角占满最近 50 条记忆的名额。
-  const visible = preferences.filter(row => asRecord(asRecord(row.data)?.scope)?.activity !== textbookDogEarActivity);
-  const categories = await readRuleItems(tx, claims.slice(0, 50), visible.slice(0, 50), asOf, now, options, held);
+  const categories = await readRuleItems(tx, claims.slice(0, 50), visible, asOf, now, options, held);
   const hypotheses = await readHypotheses(tx, assertions, options);
   const stickyDirectives = Object.values(categories).flat()
     .filter(item => !item.expired && (item.sticky || item.authority === 'directive'));

@@ -14,7 +14,7 @@ import {
   externalSourceResourceKey, ExternalSourceTemporaryError, ExternalSourceUncheckedError, ExternalSourceUnconfirmedError,
   factId, FactNotFoundError, FactReadDeniedError, invalidateDerivationTree, isExternalSourceUnconfirmed, isFactUnavailable,
   LifecycleError, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listWorkRows,
-  readFactRevHistory, readFactsWithRevs, readSlotDerivations,
+  readFactRevHistory, readFactsWithRevs, readObjectCatalog, readSlotDerivations,
   type CommandHooks, type Db, type DbTransaction, type DerivationId, type ExternalSourceAuthority,
   type ExternalSourceBasis, type ExternalSourceCheck, type ExternalSourceGuard, type ExternalSourcePlannedResource,
   type ExternalSourceRecipient, type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions, type FactChange,
@@ -749,7 +749,9 @@ export function openStudioExternalSourceHost(
   }
 
   async function indexExternalSources(tx: ReadTransaction) {
-    const rows = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
+    const rows = await readObjectCatalog(tx, {
+      types: [captureSourceType, externalResourceObservationType], order: 'id',
+    });
     const observed = new Map<string, string>();
     const sources = new Map<string, { id: FactId; pageId: string; occurredAt: string }[]>();
     for (const { type, id, data } of rows) {

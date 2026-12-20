@@ -61,7 +61,8 @@ import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competiti
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { competitionInputsAvailable, syncMisconceptionStates } from '../core/misconception-state.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import {
   competitionPassReader, workbookCompetitionLoad,
@@ -145,8 +146,10 @@ export async function dispatchFacultySignals(input: {
       listLiveFacts(tx, { types: ['activity.classroom'], purpose: researchPurpose, jsonField: ['status', 'active'], limit: 24 }),
       listLiveFacts(tx, { types: [blackboardEntryType], purpose: researchPurpose, jsonField: ['kind', 'finding'], limit: 60 }),
       scanStickyFactIds(tx, researchPurpose),
-      loadAuthorizedRecordFlowSnapshot(tx, {
-        purpose: researchPurpose, excludedIds: held, questionLinkHolds: held, workbookEvidence: true,
+      loadFlowDirectorySnapshot(tx, {
+        purpose: researchPurpose, directory: 'catalog',
+        includeDerivations: FLOW_DERIVATION_SLOT_TYPES, propagateHolds: true,
+        excludedIds: held, questionLinkHolds: held, workbookEvidence: true,
       }),
     ]);
     const activeTopics = new Set<string>();

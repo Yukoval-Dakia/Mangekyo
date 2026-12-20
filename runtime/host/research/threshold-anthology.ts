@@ -19,8 +19,9 @@ import { playbook, playbookType, playbookValidUntil } from '@mangekyo/module-lea
 import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
 import { allowsFolioSource } from '@mangekyo/module-learner/views/readable-study-folio';
 import { suppressedAttemptItems } from '@mangekyo/module-plan/views/metacognitive-patterns';
+import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { trySync, type FactReader } from '../core/read-support.ts';
 import { matchesRef, openFactWith } from '../knowledge/claim-evidence.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -30,8 +31,10 @@ export async function readGrowthHolds(tx: ReadTransaction, check: ExternalSource
   const held = await listMemoryHolds(tx);
   const include = async (scope: ReadTransaction, fact: FactSnapshot) =>
     Boolean(await readable(() => verifyExternalSourceFact(scope, fact, 'storage', check, true)));
-  const growth = held.size ? (await loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose: 'storage', include, excludedIds: held,
+  const growth = held.size ? (await loadFlowDirectorySnapshot(tx, {
+    purpose: 'storage', directory: 'planning',
+    includeDerivations: FLOW_DERIVATION_SLOT_TYPES, propagateHolds: true,
+    include, excludedIds: held,
   })).snap : undefined;
   const excluded = new Set([...held, ...(growth?.suppressedConceptIds ?? [])]);
   const suppressedItems = growth ? suppressedAttemptItems(growth) : new Set<string>();

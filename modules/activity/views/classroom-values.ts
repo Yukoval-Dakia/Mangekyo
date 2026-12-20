@@ -3,7 +3,7 @@ import { parseStudyMethodPlanInstance, type StudyMethodPlanInstance } from '@man
 import { classroomConceptIds, parseHandoutDocument, type HandoutDocument } from './classroom-handout.ts';
 import { factIdParser, int32Revision, isPositiveRevision, parseEnum, textValue } from './validation.ts';
 import { object } from './study-values.ts';
-import { studyCurrentObjectSelection } from './turn-values.ts';
+import { studyCurrentObjectSelection, type StudyCurrentObjectSelection } from './turn-values.ts';
 
 export const classroomType = 'activity.classroom';
 export const classroomCommand = 'activity.writeClassroom';
@@ -15,6 +15,7 @@ export type Classroom = {
   version?: 2; topic: string; minutes: number; sessionId: FactId; status: 'active' | 'finished' | 'archived';
   finishedAt?: string;
   prepRationale?: string;
+  currentObject?: StudyCurrentObjectSelection;
   steps: Step[]; plans: { turnId: FactId; derivationId: DerivationId }[]; lastTurnId: FactId;
   studyMethodPlan?: StudyMethodPlanInstance; handout?: HandoutDocument;
   pending?: { turnId: FactId; kind: 'start' | 'adjust' };
@@ -89,11 +90,12 @@ export function classroomFact(input: unknown): Classroom {
     return { turnId: idField(plan.turnId), derivationId: derivationId(plan.derivationId) };
   });
   const pending = raw.pending === undefined ? undefined : object(raw.pending);
-  const { topic, minutes } = classroomStart(raw);
+  const { topic, minutes, currentObject } = classroomStart(raw);
   const state: Classroom = {
     ...classroomConceptIds(raw),
     ...(raw.version === 2 ? { version: 2 as const } : {}), topic, minutes, status, steps, plans,
     ...(raw.prepRationale === undefined ? {} : { prepRationale: boundedText(raw.prepRationale, 320) }),
+    ...(currentObject === undefined ? {} : { currentObject }),
     ...(typeof raw.finishedAt === 'string' && Number.isFinite(Date.parse(raw.finishedAt)) ? { finishedAt: raw.finishedAt } : {}),
     sessionId: idField(raw.sessionId), lastTurnId: idField(raw.lastTurnId),
     ...(raw.studyMethodPlan === undefined ? {} : { studyMethodPlan: parseStudyMethodPlanInstance(raw.studyMethodPlan) }),

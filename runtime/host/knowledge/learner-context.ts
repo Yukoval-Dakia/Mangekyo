@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { estimateTokenCount } from '@mangekyo/contracts';
 import {
   factId, isFactUnavailable, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead,
-  listLiveFactRows, readAvailable, snapshotFactReaders,
+  listLiveFactRows, readAvailable, readObjectCatalog, readSupersedingFacts, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
   type ContextSurface, type Db, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
@@ -217,16 +217,27 @@ function contextExclusions(allLive: readonly LiveFactRow[], authorized: Readonly
   return { preOmissions, claimTurns };
 }
 
-async function contextRows(tx: ReadTransaction, purposes: readonly string[], types: readonly string[], before?: bigint) {
+async function contextRows(
+  tx: ReadTransaction, purposes: readonly string[], types: readonly string[], before?: bigint,
+) {
+  const scopePurposes = purposes.length ? purposes : [teachingPurpose];
   const [authorized, allLive] = await Promise.all([
-    listLiveFactRows(tx, {
-      types,
-      purposes: purposes.length ? purposes : [teachingPurpose], order: 'changed_desc',
+    readObjectCatalog(tx, {
+      types, purposes: scopePurposes, order: 'changed_desc',
+      ...(before !== undefined && { beforeChangedTick: String(before) as Tick }),
     }),
-    listLiveFactRows(tx, { types: before === undefined ? [...CONTEXT_FACT_TYPES] : ['companion.claim'] }),
+    before === undefined
+      ? readObjectCatalog(tx, { types: [...CONTEXT_FACT_TYPES], order: 'changed_desc' })
+      : Promise.resolve([] as readonly LiveFactRow[]),
   ]);
   // A private correction must still suppress its predecessor. Use the current revision's tick, not its birth.
-  const replaced = collectSupersededClaimIds(allLive);
+  const superseding = before === undefined
+    ? allLive
+    : await (async () => {
+      const claimIds = authorized.filter(row => row.type === 'companion.claim').map(row => row.id);
+      return claimIds.length ? readSupersedingFacts(tx, { types: ['companion.claim'], targets: claimIds }) : [];
+    })();
+  const replaced = collectSupersededClaimIds(superseding);
   const rows = authorized.filter(row => (before === undefined || BigInt(row.changedTick) < before) &&
     CONTEXT_FACT_TYPES.has(row.type) && !replaced.get(row.type)?.has(row.id));
   // Keep the original recency ordering within each class. A backlog cannot evict an active refusal.

@@ -75,7 +75,8 @@ import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type En
 import { createStudioExternalSourceGuard, externalSourceRecipient } from '../core/external-source-host.ts';
 import { dispatchLockedEffect } from '../core/http-kit.ts';
 import { storageRead, studioHost, studioModule } from '../core/identity.ts';
-import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
+import { authoringWitnesses, loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { inspectQuestion } from '../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
@@ -373,8 +374,10 @@ export async function readMaintenanceGraph(
     if (!manual && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
     return recipient(fact);
   });
-  const graph = await loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose: 'teaching', maySend: eligible, learningAsOfMs: at, excludedIds: excluded, questionLinkHolds: held, workbookEvidence: 'mastery',
+  const graph = await loadFlowDirectorySnapshot(tx, {
+    purpose: 'teaching', directory: 'catalog',
+    includeDerivations: FLOW_DERIVATION_SLOT_TYPES, propagateHolds: true,
+    maySend: eligible, learningAsOfMs: at, excludedIds: excluded, questionLinkHolds: held, workbookEvidence: 'mastery',
     include: async (_, fact, reader) => {
       await verifyTeachingFact(reader, tx.learner, fact);
       return true;
@@ -1224,7 +1227,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     shelf: (empty: boolean) =>
       host.snapshot(async tx => {
         const enabled = (await currentResearchSettings(tx))?.enabled ?? true;
-        const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching' });
+        const { snap, snapshots } = await loadFlowDirectorySnapshot(tx, {
+          purpose: 'teaching', directory: 'catalog', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+        });
         const flow = extractMaintenanceInputFromFlow(snap, { nowMs: now().getTime(), currentDate: '' });
         const goal = await currentGoal(tx);
         const concepts = textbookMaintenanceTopics(flow, goal);

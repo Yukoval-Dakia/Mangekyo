@@ -55,8 +55,10 @@ export function withdrawOwnWordsTakeawayInput(input: unknown) {
 
 export function ownWordsClaim(
   binding: OwnWordsTakeawayBinding, concept: OwnWordsConceptWitness | undefined, attemptAccessEpoch: Tick,
+  options?: { readonly sticky?: boolean },
 ) {
   const attemptBasis = { id: binding.attempt.id, rev: binding.attempt.rev, accessEpoch: attemptAccessEpoch };
+  const sticky = options?.sticky ?? true;
   return {
     version: 1 as const, authority: 'directive' as const, category: 'claim' as const,
     origin: 'learner' as const, action: 'remember' as const,
@@ -65,7 +67,7 @@ export function ownWordsClaim(
       anchor: { paperId: binding.paperId, itemId: binding.itemId },
       basis: concept ? [{ id: concept.id, rev: concept.rev, accessEpoch: concept.accessEpoch }, attemptBasis] : [attemptBasis],
     },
-    evidence_refs: [], supersedes: null, sticky: true as const, text: binding.text, valid_until: null,
+    evidence_refs: [], supersedes: null, sticky, text: binding.text, valid_until: null,
     ...(binding.savedAt ? { savedAt: binding.savedAt } : {}),
   };
 }
@@ -83,7 +85,7 @@ export function isOwnWordsClaim(
     if (row.savedAt !== undefined) utcTimestamp(row.savedAt, () => new Error('口诀保存时间无效。'), true);
     if (typeof anchor?.paperId !== 'string' || typeof anchor.itemId !== 'string' || !basis.length) return false;
     return row.version === 1 && row.authority === 'directive' && row.category === 'claim' &&
-      row.origin === 'learner' && row.action === 'remember' && row.sticky === true &&
+      row.origin === 'learner' && row.action === 'remember' && typeof row.sticky === 'boolean' &&
       row.valid_until === null && isNonEmptyString(row.text) && row.text.length <= takeawayTextLimit && Array.isArray(row.evidence_refs) &&
       row.evidence_refs.length === 0 && row.supersedes === null && scope.kind === 'object' &&
       (!conceptId || objectId === conceptId) &&

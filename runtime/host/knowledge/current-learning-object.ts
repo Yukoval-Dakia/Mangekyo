@@ -2,7 +2,10 @@ import { createAuthorizedFactReader, factId, readable, type ExternalSourceCheck,
 import { studyTurn, type StudyCurrentObjectSelection } from '@mangekyo/module-activity/views/turn-values';
 import { allowsPurpose } from '@mangekyo/module-activity/views/validation';
 import { studyObjectBasisDigest, type StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
+import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
@@ -48,7 +51,9 @@ export async function openHypothesisObject(
 }
 
 export function currentObjectAlias(kind: StudyCurrentObjectSelection['kind']) {
-  return kind === 'attempt' ? 'current_attempt' : 'current_page';
+  if (kind === 'attempt') return 'current_attempt';
+  if (kind === 'material') return 'current_material';
+  return 'current_page';
 }
 
 // Reopen in the submission transaction. The client cannot supply the accepted purposes.
@@ -115,6 +120,13 @@ export function readCurrentLearningObject(
       if (typeof note?.content !== 'string' || typeof note.title !== 'string') return;
       title = note.title;
       original = note.content;
+    } else if (kind === 'material') {
+      if (fact.type !== materialType && fact.type !== intakeFactType && fact.type !== captureSourceType) return;
+      if ((held ?? await listMemoryHolds(tx)).has(id)) return;
+      const mat = await resolveSource(tx, sourceRef, { recipient: 'workspace', ...access });
+      if (!mat || typeof mat.content !== 'string') return;
+      title = mat.title;
+      original = mat.content;
     } else {
       if (fact.type !== textbookPageType && (fact.type !== workspaceEntryType || workspaceEntry(fact.value).kind !== 'page')) return;
       const page = await resolveSource(tx, sourceRef, { recipient: 'workspace', ...access });

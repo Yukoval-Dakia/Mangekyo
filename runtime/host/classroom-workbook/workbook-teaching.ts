@@ -1,4 +1,6 @@
-import { commandId, listFactIds, listLiveFactRows, type DbTransaction, type FactId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
+import {
+  commandId, listFactIds, readObjectCatalog, type DbTransaction, type FactId, type FactSnapshot, type Revision,
+} from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
 import { sameWorkbookJson, workbookAttemptType, workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
@@ -53,7 +55,10 @@ export function openWorkbookTeaching<T>(
       await change(submitted);
       if (enabled) {
         const groups = new Map<string, { owner: { readonly id: FactId; readonly rev: Revision }; items: Set<string> }>();
-        for (const row of await listLiveFactRows(tx, { types: [workbookPresentationType], purpose: storagePurpose })) {
+        const rows = await readObjectCatalog(tx, {
+          types: [workbookPresentationType], purpose: storagePurpose, jsonField: [['paper', 'id'], paperId],
+        });
+        for (const row of rows) {
           let data: ReturnType<typeof workbookPresentation>;
           try { data = workbookPresentation(row.data); } catch { continue; }
           if (data.kind !== 'question' || data.phase !== 'displayed' || data.paper.id !== paperId) continue;

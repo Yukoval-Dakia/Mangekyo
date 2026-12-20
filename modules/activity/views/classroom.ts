@@ -33,6 +33,8 @@ export const seedClassroom = (
     ...(start.conceptIds && { conceptIds: start.conceptIds }),
     version: 2, topic: start.topic, minutes: start.minutes, sessionId, status: 'active', plans: [], lastTurnId: sessionId,
     steps: [], ...(plan && { studyMethodPlan: plan }),
+    ...(start.rationale ? { prepRationale: start.rationale } : {}),
+    ...(start.currentObject ? { currentObject: start.currentObject } : {}),
   };
   return handout ? withHandout(state, handout) : { ...state, pending: { turnId: sessionId, kind: 'start' } };
 };

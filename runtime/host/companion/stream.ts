@@ -115,9 +115,12 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
   });
 }
 
-export async function authorizeInteraction(db: Db, session: string, turn: string) {
+export async function authorizeInteraction(
+  db: Db, session: string, turn: string, options?: { readonly replay?: boolean },
+) {
   const event = await readSessionEvent(externalSourceReadScope(db, studioLearner), session);
-  return event.session.currentTurnId === turn && !!event.prompt;
+  return event.session.currentTurnId === turn &&
+    (options?.replay ? event.authority === 'authorized' : Boolean(event.prompt));
 }
 
 export function serveSessionEvents(

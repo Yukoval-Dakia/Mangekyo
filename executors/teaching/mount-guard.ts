@@ -86,7 +86,8 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
   const transformToolResult: NonNullable<AgentSpec<unknown, unknown>['transformToolResult']> = (name, args, result) => {
     if (name === 'ask_learner' && latestAsk !== 'skipped') {
       const response = receipt(result.content);
-      const skipped = response.skipped === true || response.outcome === 'skipped';
+      const skipped = response.skipped === true || response.stopped === true ||
+        response.stopQuestions === true || response.outcome === 'skipped';
       latestAsk = result.isError || response.ok !== true ? 'failed' : skipped ? 'skipped' : 'answered';
       // A failed call never suspended. After a real pause the page may have changed
       // and a resumed run need not hold the preceding mount receipt.

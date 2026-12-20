@@ -30,7 +30,9 @@ import * as memRead from '@mangekyo/module-learner/views/memorize-read';
 import { markStudyText, readCurrentStudyMark, studyMarkId, withdrawStudyMark } from '@mangekyo/module-learner/views/study-mark-values';
 import { StudyMarkUnavailable } from '@mangekyo/module-learner/views/study-mark';
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
-import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import {
+  collectSingleConceptFaultWitnesses, FLOW_DERIVATION_SLOT_TYPES, type FlowGraphSnapshot,
+} from '@mangekyo/module-learner/views/record-flow';
 import {
   recordVocabEncounterCommand, vocabEncounterId, vocabEncounterType, type VocabEncounter,
 } from '@mangekyo/module-learner/views/vocab-encounter';
@@ -138,7 +140,9 @@ function reviewCompression(snap: FlowGraphSnapshot, now: string) {
 
 async function loadEncounterCompression(tx: ReadTransaction, { conceptId, createdAt }: VocabEncounter) {
   if (!conceptId) return null;
-  const { snap } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose });
+  const { snap } = await hc.loadFlowDirectorySnapshot(tx, {
+    purpose: hc.purpose, directory: 'planning', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+  });
   if (!snap.factsById.has(conceptId)) return null;
   const compression = reviewCompression(snap, createdAt);
   return compression?.selection.motifConceptId === conceptId ? compression : null;
@@ -259,7 +263,11 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         .filter(Boolean);
       const asOf = new Date().toISOString();
       const reviewSnapshot = !deckId || deckId === 'personal'
-        ? (await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose })).snap : undefined;
+        ? (await hc.loadFlowDirectorySnapshot(tx, {
+          purpose: hc.purpose,
+          directory: 'planning',
+          includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+        })).snap : undefined;
       const permitted = reviewSnapshot && await permittedMaterialIds(
         tx, reviewSnapshot.factsById.values(), Date.parse(asOf), await listMemoryHolds(tx),
       );
