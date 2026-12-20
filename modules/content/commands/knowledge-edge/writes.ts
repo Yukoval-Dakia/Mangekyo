@@ -29,7 +29,9 @@ export async function writeKnowledgeEdge(
   if (sources.some(isIsolatedGraphFact)) {
     throw new KnowledgeEdgeBasisError('知识边端点或来源受隔离保护。');
   }
-  await verifyPrerequisiteDagBounded(ctx, input.edge, input.existingPrerequisiteEdgeIds);
+  await verifyPrerequisiteDagBounded(ctx, input.edge, input.existingPrerequisiteEdgeIds, {
+    useCommandStorageScope: true,
+  });
   return [{
     kind: 'create' as const, id: input.id, factType: knowledgeEdgeType,
     data: input.verification ? { ...input.edge, verification: input.verification } : input.edge,

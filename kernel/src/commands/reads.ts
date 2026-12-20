@@ -476,12 +476,48 @@ export async function openAuthorizedRead<P extends ReadPurpose>(
   });
 }
 const commandStorageReadSymbol = Symbol.for('@mangekyo/kernel.command-storage-read.v1');
-type CommandStorageReader = { readonly [commandStorageReadSymbol]?: () => ReadContext };
+type CommandStorageBinding = { readonly owner: ReadContext; readonly open: () => ReadContext };
+const commandStorageReaders = new WeakMap<ReadContext, () => ReadContext>();
 /** Storage-purpose read context for command-time structural invariants; never bound on authorized readers. */
 export function commandStorageRead(read: unknown): ReadContext | undefined {
-  const open = typeof read === 'object' && read !== null
-    ? (read as CommandStorageReader)[commandStorageReadSymbol] : undefined;
-  return typeof open === 'function' ? open() : undefined;
+  if (typeof read !== 'object' || read === null) return undefined;
+  const local = commandStorageReaders.get(read as ReadContext);
+  if (local) return local();
+  if (!Object.hasOwn(read, commandStorageReadSymbol)) return undefined;
+  const binding = (read as Record<symbol, CommandStorageBinding | undefined>)[commandStorageReadSymbol];
+  return binding?.owner === read && typeof binding.open === 'function' ? binding.open() : undefined;
+}
+export async function withCommandStorageRead<T>(
+  read: ReadContext, tx: ReadTransaction, run: () => Promise<T> | T,
+): Promise<T> {
+  if (typeof read !== 'object' || read === null || authorizedReadBrand in (read as object)) {
+    return await run();
+  }
+  const open = () => createCommandReadContext(tx, 'storage');
+  const previousLocal = commandStorageReaders.get(read);
+  const extensible = Object.isExtensible(read);
+  const previousOwn = Object.getOwnPropertyDescriptor(read, commandStorageReadSymbol);
+  commandStorageReaders.set(read, open);
+  // Non-enumerable own-symbol bridge with owner identity survives src/dist dual-loading
+  // without leaking through `{ ...read }` spreads or prototype delegation.
+  if (extensible) {
+    Object.defineProperty(read, commandStorageReadSymbol, {
+      value: { owner: read, open } satisfies CommandStorageBinding,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    });
+  }
+  try {
+    return await run();
+  } finally {
+    if (previousLocal) commandStorageReaders.set(read, previousLocal);
+    else commandStorageReaders.delete(read);
+    if (extensible) {
+      if (previousOwn) Object.defineProperty(read, commandStorageReadSymbol, previousOwn);
+      else delete (read as Record<symbol, unknown>)[commandStorageReadSymbol];
+    }
+  }
 }
 export function createCommandReadContext(tx: ReadTransaction, purpose: string, options?: CommandReadContextOptions): ReadContext {
   const checkedPurpose = requirePurpose(purpose), onRead = options?.onRead;
@@ -502,9 +538,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
       return snapshot;
     },
   }, tx), tx), tx, checkedPurpose), tx, checkedPurpose);
-  return Object.assign(context, {
-    [commandStorageReadSymbol]: () => (checkedPurpose === 'storage' ? context : createCommandReadContext(tx, 'storage')),
-  });
+  return context;
 }
 type FactWitness = {
   readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode'];

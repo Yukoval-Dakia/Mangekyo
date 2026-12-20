@@ -643,17 +643,23 @@ export function extractPrerequisiteEdgeEndpoints(
   }
 }
 
+export type VerifyPrerequisiteDagOptions = Readonly<{
+  readonly excludeEdgeId?: FactId;
+  readonly limits?: typeof PREREQ_DAG_BFS_LIMITS;
+  readonly useCommandStorageScope?: boolean;
+}>;
+
 /** Bounded BFS over canonical prerequisite DAG edges; fails closed on cycle or limit truncation. */
 export async function verifyPrerequisiteDagBounded(
   ctx: AssetReadContext,
   candidate: KnowledgeEdge,
   existingEdgeIds: readonly FactId[] = [],
-  excludeEdgeId?: FactId,
-  limits: typeof PREREQ_DAG_BFS_LIMITS = PREREQ_DAG_BFS_LIMITS,
+  options?: VerifyPrerequisiteDagOptions,
 ): Promise<void> {
   await assertNoCanonicalSelfLoop(ctx, candidate);
   if (!isPrerequisiteDagEdgeKind(candidate.kind)) return;
-  const dagRead = commandStorageRead(ctx.read) ?? ctx.read;
+  const limits = options?.limits ?? PREREQ_DAG_BFS_LIMITS;
+  const dagRead = options?.useCommandStorageScope ? (commandStorageRead(ctx.read) ?? ctx.read) : ctx.read;
   const canonCache = new Map<FactId, FactId>();
   const [fromId, toId] = await Promise.all([
     resolveCanonicalEntityId(dagRead, candidate.from.sourceUse.id, canonCache),
@@ -678,7 +684,7 @@ export async function verifyPrerequisiteDagBounded(
     throw new KnowledgeEdgeCycleError('先修子图边数超出有界校验上限，已保守拒绝写入。');
   }
   for (const ref of indexed) edgeIds.add(ref.id);
-  if (excludeEdgeId !== undefined) edgeIds.delete(excludeEdgeId);
+  if (options?.excludeEdgeId !== undefined) edgeIds.delete(options.excludeEdgeId);
 
   const adjacency = new Map<FactId, FactId[]>();
   for (const edgeId of edgeIds) {

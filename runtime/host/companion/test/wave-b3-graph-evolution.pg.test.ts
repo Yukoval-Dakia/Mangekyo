@@ -1,7 +1,8 @@
 import { describe, expect } from 'vitest';
 import { findToolsSpec, ToolRegistry } from '@mangekyo/executor-agent-platform';
+import { commandStorageRead } from '@mangekyo/kernel';
 import {
-  commandId, eraseOriginal, factId, readFactRevHistory, readFactsWithRevs, readProposalById,
+  commandId, createCommandReadContext, eraseOriginal, factId, readFactRevHistory, readFactsWithRevs, readProposalById,
   type Db, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { KnowledgeEdgeCycleError } from '@mangekyo/module-content/views/knowledge-edge';
@@ -14,10 +15,12 @@ import {
   decideGraphEvolutionProposal, executeEvolveGraph, executeRefreshLivingSlots, executeSaveEdge,
   openGraphEvolutionTools, readGraphAdjacency, readLivingSlot, undoEdgeWrite, type GraphEvolutionScope,
 } from '../graph-evolution.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import {
   checkHostPrerequisiteDag, classifyDecisionError, collectGraphProposalIds, loadGraphRefusalState,
   verifyGraphProposalAdmission,
 } from '../../core/decisions.ts';
+import { createExternalSourceReader } from '../../core/external-source-host.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openRelationReview } from '../../knowledge/organizer-relations.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
@@ -816,13 +819,21 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     await cmds.send('companion.setMemoryHold', 'noop-check', { target: cE, held: false });
   });
 
-  studioPgTest('C1-a 命令层直接写入 teaching 先修边时扫描 storage-only 存量先修边并拒环', async db => {
+  studioPgTest('C1-a/S-1 预览不泄露 storage-only 先修边，展开 reader 无权提权，命令写入仍拒环', async db => {
     const [content] = await loadStudioTestModules('content');
+    const host = studioHost(db);
     const cmds = studioTestCommands(db, [content], 'c1a-direct', 'teaching');
     const cX = factId(stableId('c1a-X'));
     const cY = factId(stableId('c1a-Y'));
     const storagePrereqId = factId(stableId('c1a-storage-yx'));
     const reverseEdgeId = factId(stableId('c1a-teaching-xy'));
+    const reverseEdge = {
+      kind: 'prereq_of' as const,
+      from: { kind: 'concept' as const, sourceUse: { id: cX, rev: 1, accessEpoch: '0' } },
+      to: { kind: 'concept' as const, sourceUse: { id: cY, rev: 1, accessEpoch: '0' } },
+      sourceUses: [{ id: cX, rev: 1, accessEpoch: '0' }, { id: cY, rev: 1, accessEpoch: '0' }],
+      scope: '反向 teaching 先修边 X->Y',
+    };
     await write(db, async (tx, tick) => {
       for (const [id, title] of [[cX, '概念X'], [cY, '概念Y']] as const) {
         await seedStudioFact(tx, tick, id, 'content.asset', {
@@ -837,18 +848,36 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
         scope: '仅存储先修边 Y->X',
       }, storage);
     });
+    await host.snapshot(async tx => {
+      const base = createCommandReadContext(tx, 'teaching');
+      const spread = { ...base };
+      const extReader = createExternalSourceReader(tx, { purpose: 'teaching' });
+      expect(commandStorageRead(base)).toBeUndefined();
+      expect(commandStorageRead(spread)).toBeUndefined();
+      expect(commandStorageRead(extReader)).toBeUndefined();
+      for (const reader of [extReader, base]) {
+        const access = createKnowledgeGraphAccess(tx, reader, 'teaching');
+        const preview = await openPendingGraphProposal(access, {
+          id: stableId('s1-preview-xy'),
+          type: 'content.createKnowledgeEdge',
+          created_tick: '1' as never,
+          input: { id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge },
+        });
+        expect(preview).toMatchObject({ edgeKind: 'prereq_of', fromId: cX, toId: cY });
+      }
+    });
     await expect(cmds.send('content.createKnowledgeEdge', 'xy-cycle', {
-      id: reverseEdgeId,
-      purpose: 'teaching',
-      edge: {
-        kind: 'prereq_of',
-        from: { kind: 'concept', sourceUse: { id: cX, rev: 1, accessEpoch: '0' } },
-        to: { kind: 'concept', sourceUse: { id: cY, rev: 1, accessEpoch: '0' } },
-        sourceUses: [{ id: cX, rev: 1, accessEpoch: '0' }, { id: cY, rev: 1, accessEpoch: '0' }],
-        scope: '反向 teaching 先修边 X->Y',
-      },
+      id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge,
     })).rejects.toBeInstanceOf(KnowledgeEdgeCycleError);
-    const created = await studioHost(db).snapshot(tx => readFactsWithRevs(tx, { ids: [reverseEdgeId] }));
+    const wrappedHandle = host.boundHandler([content], createStudioCommandHooks(), undefined, {
+      bindCommandRead: (_tx, _req, base) => ({ ...base }),
+    });
+    await expect(wrappedHandle({
+      purpose: 'teaching', type: 'content.createKnowledgeEdge',
+      id: commandId(stableId('c1a-wrapped-xy')),
+      input: { id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge },
+    })).rejects.toBeInstanceOf(KnowledgeEdgeCycleError);
+    const created = await host.snapshot(tx => readFactsWithRevs(tx, { ids: [reverseEdgeId] }));
     expect(created).toHaveLength(0);
   });
 

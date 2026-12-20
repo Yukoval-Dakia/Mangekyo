@@ -152,7 +152,10 @@ async function updateKnowledgeEdge(ctx: CommandContext, input: Extract<GraphEvol
   if (verifiedNew.some(isIsolatedGraphFact)) {
     throw new KnowledgeEdgeBasisError('新知识边端点或来源受隔离保护。');
   }
-  await verifyPrerequisiteDagBounded(ctx, edge, existingPrerequisiteEdgeIds, id);
+  await verifyPrerequisiteDagBounded(ctx, edge, existingPrerequisiteEdgeIds, {
+    excludeEdgeId: id,
+    useCommandStorageScope: true,
+  });
   return [{ kind: 'correct' as const, id, expectedRev, data: edge }];
 }
 

@@ -205,7 +205,9 @@ export async function openPendingGraphProposal(
       if (isGraphRefusalBlocked(access.refused, allIds)) return;
       const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
       if (opened.some(isIsolatedGraphFact) || !await sourcesAvailable(access, opened)) return;
-      await verifyPrerequisiteDagBounded(access, edge, existingPrerequisiteEdgeIds);
+      await verifyPrerequisiteDagBounded(access, edge, existingPrerequisiteEdgeIds, {
+        useCommandStorageScope: false,
+      });
       const canonicalIds: string[] = [];
       for (const source of opened) {
         if (source.type === assetType && isHubKind(knowledgeEndpointKind(source))) {

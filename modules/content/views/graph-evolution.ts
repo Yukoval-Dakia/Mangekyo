@@ -239,7 +239,10 @@ export async function projectGraphEvolution(
       let opened;
       try {
         opened = await verifyKnowledgeEdgeProposal(access, change.edge, change.purpose);
-        await verifyPrerequisiteDagBounded(access, change.edge, change.existingPrerequisiteEdgeIds, change.id);
+        await verifyPrerequisiteDagBounded(access, change.edge, change.existingPrerequisiteEdgeIds, {
+          excludeEdgeId: change.id,
+          useCommandStorageScope: false,
+        });
       } catch (error) {
         if (error instanceof KnowledgeEdgeCycleError) return;
         throw error;
