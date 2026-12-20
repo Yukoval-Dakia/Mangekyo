@@ -180,7 +180,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       .rejects.toMatchObject({ code: '55000' });
     expect(send).toHaveBeenCalledTimes(1);
 
-    await ensureErasureFence(db);
+    await Promise.all([ensureErasureFence(db), ensureErasureFence(db)]);
     const wb = factId(newUlid());
     await write(async (tx, tick) => {
       await tx.insert('facts', { learner_id: learner, id: wb, type: 'test.answer',
@@ -192,32 +192,52 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       await read.fact(wb, { mode: 'following' }), { kind: 'input', data: null, effects: [] }
     ));
     const base = { learner, ownerKind: 'session' as const, ownerId: wb, label: 'wb', input: { provider: 'http://m' } };
-    const bump = () => db.query('UPDATE facts SET access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2', [learner, wb]);
+    const bump = () =>
+      db.query('UPDATE facts SET access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2', [learner, wb]);
     const stale = Object.assign(new Error('stale'), { status: 409, responseCode: 'basis_stale' });
-    const guard = (exp: string) => async () => {
+    const guard = (exp: string, err: unknown = stale) => async () => {
       const cur = await db.query<{ e: string }>('SELECT access_epoch::text AS e FROM facts WHERE id=$1', [wb]);
-      if (cur.rows[0]!.e !== exp) throw stale;
+      if (cur.rows[0]!.e !== exp) throw err;
     };
     const at = (e: string) => ({ manifest: { ...wbM, inputs: [{ ...wbM.inputs[0]!, accessEpoch: e as Tick }] } });
     await expect(runEffect(db, { ...base, stepKey: 'r:0' }, async () => (await bump(), 'SECRET_BODY'), guard('0'),
       { manifest: wbM })).rejects.toBe(stale);
-    await expect(runEffect(db, { ...base, stepKey: 'r:drop' }, async () => (await bump(), Promise.reject(new Error('x'))),
-      guard('1'), at('1'))).rejects.toBe(stale);
-    const steps = await db.snapshot({ learner }, tx => listSessionEffectSteps(tx, wb, 'wb', 'r:'));
-    expect([steps.find(s => s.stepKey === 'r:0'), steps.find(s => s.stepKey === 'r:drop')]).toMatchObject([
-      { result: null, closed: { digest: null, rejection: { code: 'basis_stale', status: 409 } } },
-      { result: null, closed: null },
-    ]);
-    expect(JSON.stringify((await db.query('SELECT result FROM effects WHERE owner_id=$1', [wb])).rows))
-      .not.toContain('SECRET_BODY');
-    await expect(db.query(
-      "UPDATE effects SET state='unknown', result='{\"leak\":true}'::jsonb WHERE learner_id=$1 AND step_key='r:0'",
-      [learner],
-    )).rejects.toMatchObject({ code: '55000' });
+    await expect(runEffect(db, { ...base, stepKey: 'r:drop' },
+      async () => (await bump(), Promise.reject(new Error('x'))), guard('1'), at('1'))).rejects.toBe(stale);
     await expect(runEffect(db, { ...base, stepKey: 'r:unsent', cancelUnsent: () => true }, async (_, check) => (
       await bump(), await db.tx({ learner }, check), 'never'
     ), undefined, at('2'))).rejects.toMatchObject({ code: 'auth_barrier_stale' });
-    expect((await db.query("SELECT 1 FROM effects WHERE owner_id=$1 AND step_key='r:unsent'", [wb])).rowCount).toBe(0);
+    await write((tx, tick) => tx.insert('effects', ([
+      ['r:bad', 'started', null], ['r:txt', 'done', 'not-json'],
+      ['r:oops', 'done', '{"rejectedHttpStatus":"oops"}'], ['r:503', 'done', '{"rejectedHttpStatus":503}'],
+    ] as const).map(([step_key, state, raw]) => ({ learner_id: learner, owner_kind: 'session', owner_id: wb,
+      label: 'wb', input_digest: 'x', provider_effect_id: newUlid(), started_tick: tick, step_key, state,
+      input_basis: JSON.stringify(at('3')), result: raw && JSON.stringify(raw), ended_tick: raw && tick }))));
+    for (const [stepKey, status, ep] of [['r:nan', Number.NaN, '3'], ['r:oob', 999, '4']] as const) {
+      const err = Object.assign(new Error('bad'), { code: '55000', responseCode: 'bad_status', status });
+      await expect(runEffect(db, { ...base, stepKey }, async () => (await bump(), 'x'),
+        guard(ep, err), at(ep))).rejects.toBe(err);
+    }
+    const byKey = Object.fromEntries((await db.snapshot({ learner },
+      tx => listSessionEffectSteps(tx, wb, 'wb', 'r:'))).map(s => [s.stepKey, s]));
+    expect([byKey['r:0'], byKey['r:drop'], byKey['r:unsent'], byKey['r:503']?.closed]).toMatchObject([
+      { result: null, closed: { digest: null, rejection: { code: 'basis_stale', status: 409 } } },
+      { result: null, closed: null }, undefined, null,
+    ]);
+    expect([byKey['r:txt']?.closed?.digest, byKey['r:oops']?.closed?.digest, byKey['r:nan']?.closed?.rejection,
+      byKey['r:oob']?.closed?.rejection]).toEqual([expect.any(String), expect.any(String),
+      { code: 'bad_status' }, { code: 'bad_status' }]);
+    expect(JSON.stringify((await db.query('SELECT result FROM effects WHERE owner_id=$1', [wb])).rows))
+      .not.toContain('SECRET_BODY');
+    for (const [k, body] of [['r:0', { leak: true }], ...[
+      { code: '中文' }, { code: 'a'.repeat(65) }, { code: 'ok', status: 409.5 },
+      { code: 'ok', status: 99 }, { code: 'ok', status: 600 }, { code: 'ok', status: '409' },
+    ].map(b => ['r:bad', { rejected: true, returned: true, ...b }] as const)] as const) {
+      await expect(write((tx, tick) => tx.query(
+        "UPDATE effects SET state='unknown', result=$2::jsonb, ended_tick=$3 WHERE learner_id=$1 AND step_key=$4",
+        [learner, JSON.stringify(body), tick, k],
+      ))).rejects.toMatchObject({ code: '55000' });
+    }
   });
 });
 

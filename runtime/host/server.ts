@@ -132,11 +132,11 @@ if (mode !== 'worker') {
   await applyKernelSchema(db);
   await ensureLearningRetrieval(db);
   await ensureRoutedTodoTrigger(db);
-  await ensureErasureFence(db);
   await prepareSessionEvents(db);
   await syncEnvModelWorkspaceAuthorization().catch(() => {});
 }
 const storeId = await workerStorage(db);
+await ensureErasureFence(db);
 const stopNotifications = await attachPgNotificationListener(db, () => new pg.Client(dbConfig), storeId);
 const stopEvents = mode !== 'worker' ? await listenForSessionEvents(db) : undefined;
 

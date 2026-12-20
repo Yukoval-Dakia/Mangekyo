@@ -373,9 +373,9 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
     }
     // 2. 旧 started 无终态证据（不按年龄/换 requestId 强行重发）
     const crashed = await submit('legacy-started'), beforeCrash = calls;
-    await db.query(`INSERT INTO effects (learner_id,owner_kind,owner_id,step_key,label,input_digest,provider_effect_id,
-      state,started_tick) VALUES ($1,'session',$2,'rubric:q3:legacy:0','workbook-rubric','x','00000000000000000000000000',
-      'started',1)`, [studioLearner, crashed.id]);
+    await db.query(`INSERT INTO effects (learner_id,owner_kind,owner_id,step_key,label,input_digest,
+      provider_effect_id,state,started_tick) VALUES ($1,'session',$2,'rubric:q3:legacy:0','workbook-rubric',
+      'x','00000000000000000000000000','started',1)`, [studioLearner, crashed.id]);
     await expect(grade(crashed.id, 'q3', 'fresh-req')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
     expect(calls).toBe(beforeCrash);
     // 3. 在途增授教学（整卷首步 q2/q3 + 后续步 q3）、后台用途、改答、同接收端换模型与全量保守拒绝

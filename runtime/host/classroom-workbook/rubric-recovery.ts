@@ -160,7 +160,9 @@ const samePurposes = (prev: readonly string[], next: readonly string[]) =>
   prev.length === next.length && prev.every(p => next.includes(p));
 
 async function nonRevokingEdit(
-  tx: k.ReadTransaction, old: Extract<k.ManifestInput, { kind: 'fact' }>, next: Extract<k.ManifestInput, { kind: 'fact' }>,
+  tx: k.ReadTransaction,
+  old: Extract<k.ManifestInput, { kind: 'fact' }>,
+  next: Extract<k.ManifestInput, { kind: 'fact' }>,
 ) {
   const steps = next.rev - old.rev;
   if (steps <= 0 || steps > 16) return false;

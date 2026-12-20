@@ -66,15 +66,15 @@ const rejectionAudit = (error: unknown, returned: boolean) => {
     : typeof value?.code === 'string' ? value.code
       : typeof value?.name === 'string' ? value.name : 'rejected';
   const code = raw.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64) || 'rejected';
-  return JSON.stringify({
-    rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code, returned,
-  });
+  const status = value?.status;
+  const validStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599;
+  return JSON.stringify({ rejected: true, ...(validStatus ? { status } : {}), code, returned });
 };
 const isSettlementRejection = (error: unknown) => {
   if (error instanceof LifecycleError || isFactNotFound(error) || isFactReadDenied(error)) return true;
   if (!error || typeof error !== 'object') return false;
   const status = (error as { status?: unknown }).status;
-  return (typeof status === 'number' && status >= 400 && status < 500)
+  return (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500)
     || (error as { code?: unknown }).code === '55000';
 };
 const hashJson = (value: unknown) => createHash('sha256').update(canonicalJsonString(value)).digest('hex');
@@ -467,7 +467,15 @@ export async function runEffect(
             owner_kind: ownerKind, step_key: stepKey, label,
           });
           return 1;
-        })).catch(() => {});
+        })).catch((cleanupError: unknown) => {
+          const pgCode = cleanupError && typeof cleanupError === 'object'
+            ? (cleanupError as { code?: unknown }).code : undefined;
+          if (pgCode === '40001' || pgCode === '40P01' || pgCode === '23505') return;
+          console.warn('[kernel/effects] failed to close rejected reservation', {
+            ownerKind, label, stepKey, pgCode: typeof pgCode === 'string' ? pgCode : undefined,
+            message: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          });
+        });
       }
       throw error;
     }

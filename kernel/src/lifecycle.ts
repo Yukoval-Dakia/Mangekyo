@@ -69,12 +69,18 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
             AND (to_jsonb(NEW)->'input' IS NOT DISTINCT FROM to_jsonb(OLD)->'input'
               OR (jsonb_typeof(to_jsonb(OLD)->'input')='object' AND (to_jsonb(OLD)->'input') ? 'status'
                 AND to_jsonb(NEW)->'input'=(to_jsonb(OLD)->'input')-'status'))
-            AND jsonb_typeof(NEW.result)='object' AND (NEW.result->'rejected')='true'::jsonb
-            AND (NEW.result-ARRAY['rejected','status','code','returned'])='{}'::jsonb
-            AND jsonb_typeof(NEW.result->'code')='string' AND length(NEW.result->>'code') BETWEEN 1 AND 64
-            AND (NOT (NEW.result ? 'status') OR jsonb_typeof(NEW.result->'status')='number')
-            AND (NOT (NEW.result ? 'returned') OR NEW.result->'returned' IN ('true'::jsonb,'false'::jsonb))
-            AND NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=NEW.learner_id AND generation>OLD.started_tick)
+            AND (CASE WHEN jsonb_typeof(NEW.result)='object' THEN
+              (NEW.result->'rejected')='true'::jsonb
+              AND (NEW.result-ARRAY['rejected','status','code','returned'])='{}'::jsonb
+              AND jsonb_typeof(NEW.result->'code')='string'
+              AND NEW.result->>'code' ~ '^[A-Za-z0-9_.:-]{1,64}$'
+              AND (NOT (NEW.result ? 'status') OR (CASE WHEN jsonb_typeof(NEW.result->'status')='number'
+                THEN (NEW.result->>'status')::numeric BETWEEN 100 AND 599
+                  AND mod((NEW.result->>'status')::numeric, 1)=0 ELSE false END))
+              AND (NOT (NEW.result ? 'returned') OR NEW.result->'returned' IN ('true'::jsonb,'false'::jsonb))
+            ELSE false END)
+            AND NOT EXISTS (
+              SELECT FROM erasure_requests WHERE learner_id=NEW.learner_id AND generation>OLD.started_tick)
             AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=NEW.learner_id AND kind='fact'
               AND (id=target OR (OLD.input_basis ? 'manifest' AND EXISTS (
                 SELECT FROM jsonb_array_elements(OLD.input_basis->'manifest'->'inputs') i
@@ -94,9 +100,15 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
     END $$`);
 }
 
-/** Idempotently upgrades reject_erased_identity() on fresh and existing PG databases without touching frozen schema.ts. */
-export async function ensureErasureFence(db: DbQuery): Promise<void> {
-  await installErasureFence(db, true, true);
+/**
+ * Idempotently upgrades reject_erased_identity() on fresh and existing PG databases
+ * without touching frozen schema.ts.
+ */
+export async function ensureErasureFence(db: Db): Promise<void> {
+  await db.schemaTransaction(async tx => {
+    await tx.query('SELECT pg_advisory_xact_lock(7264040, hashtext(current_schema()::text))');
+    await installErasureFence(tx, true, true);
+  });
 }
 
 const lifecycleError = Symbol.for('@mangekyo/kernel.error.lifecycle.v1');
