@@ -8,32 +8,33 @@ import { runSandbox } from '@mangekyo/teaching/agent-tools';
 import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receipts';
 import { studioLearner } from '../../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../../core/record-flow.ts';
-import { openLearningTools } from '../../companion/learning-tools.ts';
-import { openWorkspaceTools } from '../../companion/workspace-agent.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
+import { openLearningTestTools } from '../../companion/test/companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import {
-  displayPaperItems, mutateFactAccess, seedStudioFact, studioPgTest,
+  displayPaperItems, expectNoLeaks, lockedWrite, mutateFactAccess, seedStudioFact, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import {
-  conceptId, fixture, id, linkedQuestion, paperId, linkSource, saveSource, scopedPython,
+  companionHolder, conceptId, fixture, id, linkedQuestion, paperId, linkSource, saveSource, scopedPython,
+  seedPaperAttempt,
 } from './workbook-evidence.ts';
 
 const purpose = 'teaching';
 
 studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读取模式', async db => {
-  const { host, send, workbook, question, savePaper, submit, createConcept } = await fixture(db);
-  const modern = id('modern'), legacy = id('legacy'), paper = id('legacy-paper'), attempt = id('answer');
+  const base = await fixture(db);
+  const { host, send, question, createConcept } = base;
+  const modern = id('modern'), legacy = id('legacy');
   await createConcept('modern', modern, '方程变形', conceptId);
   await send('activity.saveWorkspaceEntry', 'legacy', {
     id: legacy, entry: { kind: 'concept', title: '旧知识点', body: '代数', tags: [], links: [] },
     basis: [{ id: conceptId, rev: 1, epoch: '0' }],
   }, purpose);
-  await savePaper('legacy-paper', paper, [{ ...question, conceptIds: [legacy] }]);
-  await displayPaperItems(workbook, paper, 1, [question.id]);
-  await submit('answer', paper);
-  await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  const { attempt } = await seedPaperAttempt(base, {
+    paperKey: 'legacy-paper', attemptKey: 'answer', questions: [{ ...question, conceptIds: [legacy] }],
+    display: [question.id], grant: true,
+  });
   const inspect = (deny = false) => host.snapshot(async tx => {
     const modes = [];
     for (const focusId of [modern, attempt]) {
@@ -45,11 +46,10 @@ studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读�
     return modes;
   });
   const allowed = [['pinned'], ['following']], blocked = [undefined, undefined];
-  expect(await inspect()).toEqual(allowed);
-  expect(await inspect(true)).toEqual(blocked);
-  const commands = studioTestCommands(db, await loadStudioTestModules('companion'), 'holds', 'storage');
+  expect([await inspect(), await inspect(true)]).toEqual([allowed, blocked]);
+  const hold = await companionHolder(db);
   for (const held of [true, false]) {
-    await commands.send('companion.setMemoryHold', 'hold-' + held, { target: conceptId, held });
+    await hold('hold-' + held, conceptId, held);
     expect(await inspect()).toEqual(held ? blocked : allowed);
   }
   await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
@@ -144,18 +144,15 @@ studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍�
 
 studioPgTest('MAN-631 同卷题位直绑及多条目标边只算一次，撤权后不得沿边恢复', async db => {
   const context = await fixture(db);
-  const { send, savePaper, submit, host, now, workbook } = context;
+  const { send, host, now } = context;
   const question = await linkedQuestion(context);
   await linkSource(send, { id: id('source'), rev: 1, accessEpoch: '0' }, 'second-edge');
-  const paper = id('linked');
-  await savePaper('linked', paper, [question]);
-  await displayPaperItems(workbook, paper, 1, ['q1']);
-  await submit('test', paper);
-  await workbook.setTeaching(paper, id('test'), { paperRev: 1, attemptRev: 1, enabled: true });
-  // The first page contains structurally matching but recipient-denied submissions and papers.
+  const { paper } = await seedPaperAttempt(context, {
+    paperKey: 'linked', attemptKey: 'test', questions: [question], display: ['q1'], grant: true,
+  });
   const denied = new Set<string>();
   const original = await host.snapshot(tx => host.read(tx, purpose).fact(id('test'), { mode: 'following' }));
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+  await lockedWrite(db, async (tx, tick) => {
     for (let i = 0; i < 256; i++) {
       const prefix = String(i).padStart(25, '0');
       const p = factId(prefix + '0'), a = factId(prefix + '1');
@@ -164,7 +161,7 @@ studioPgTest('MAN-631 同卷题位直绑及多条目标边只算一次，撤权�
       await seedStudioFact(tx, tick, p, 'activity.workbookPaper', { ...context.paper, questions: [question] });
       await seedStudioFact(tx, tick, a, original.type, { ...original.value as object, paperId: p, requestId: a });
     }
-  }));
+  });
   const permits = (f: { ref: { id: string } }) => !denied.has(f.ref.id);
   const agent = await host.snapshot(tx => collectCalibration(tx, {
     focusId: id('test'), maySend: permits, guard: { localHour: 12 }, submittedAtMs: Date.parse(now),
@@ -198,12 +195,12 @@ studioPgTest('MAN-631 受控后测按已发放的冻结来源归属，失去凭�
   await retention.execute({ learner: studioLearner, workId: work!.id, generation: work!.generation }, false);
   const issue = await retention.startPosttest(key, {});
   const { attemptId } = await retention.submitPosttest(key, issue.id, { answer: '2' });
-  const other = id('other'), plain = id('plain');
+  const other = id('other');
   await createConcept('other', other, '另一概念');
-  await savePaper('plain', plain, [{ ...ctx.question, conceptIds: [other] }]);
-  await displayPaperItems(workbook, plain, 1, ['q1']);
-  await submit('plain-answer', plain);
-  await workbook.setTeaching(plain, id('plain-answer'), { paperRev: 1, attemptRev: 1, enabled: true });
+  await seedPaperAttempt(ctx, {
+    paperKey: 'plain', attemptKey: 'plain-answer', questions: [{ ...ctx.question, conceptIds: [other] }],
+    display: ['q1'], grant: true,
+  });
   const inspect = () => host.snapshot(tx => readMasterySnapshot(tx, purpose, async () => {}, new Date().toISOString()));
   const before = await inspect();
   expect(before.attempts.map(a => a.submission.id)).toContain(attemptId);
@@ -236,20 +233,15 @@ studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，
     from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: to },
   } }, purpose);
   const seen = new Set<string>();
-  const authorize = async () => {}, track = (w: { id: string }) => { seen.add(w.id); };
   let blocked: string | undefined;
-  const maySend = (f: { ref: { id: string } }) => f.ref.id !== blocked;
-  const workspace = openWorkspaceTools({ db, turn, prior: [], authorize, track, maySend });
-  const tools = openLearningTools({
-    db, turn, workspace, authorize, track, maySend, manageBeliefs: false, trackRetention: () => {},
-    authorizeRemote: async () => true, readContext: async () => undefined,
-    saveBelief: async () => '', onDelivered: () => {},
+  const tools = openLearningTestTools(db, turn, {
+    track: w => { seen.add(w.id); }, maySend: f => f.ref.id !== blocked, saveBelief: async () => '', onDelivered() {},
   });
   const query = (kc: string) => ({ method: 'questions' as const, args: { kc_ids: [kc] } });
   const reads = [query(legacy), query(conceptId)];
   const result = await tools.preparePython(reads, 1);
   if (!result.ok) throw new Error(JSON.stringify(result));
-  expect(JSON.stringify(result.values)).not.toContain(secret);
+  expectNoLeaks(result.values, [secret]);
   for (const [i, request] of reads.entries()) {
     expect(result.values[i]).toMatchObject({ coverage: 'unknown', truncated: false, items: [{
       id: source.id, rev: 1, prompt: '2 + 3 = ?', answer_exposed: null, kc_ids: request.args.kc_ids,
@@ -304,14 +296,14 @@ studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，
 });
 
 studioPgTest('MAN-631 暂缓整卷错题时保留同卷独立答对项', async db => {
-  const { host, workbook, createConcept, savePaper, submit, question, now } = await fixture(db);
-  const peer = id('peer'), paper = id('mixed'), attempt = id('mixed-answer');
+  const base = await fixture(db);
+  const { host, createConcept, question, now } = base;
+  const peer = id('peer');
   await createConcept('peer', peer, '合并同类项');
-  await savePaper('mixed', paper, [
-    question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] },
-  ]);
-  await displayPaperItems(workbook, paper, 1, ['q1', 'q2']);
-  await submit('mixed-answer', paper, { q1: '1', q2: '2' });
+  const { attempt } = await seedPaperAttempt(base, {
+    paperKey: 'mixed', attemptKey: 'mixed-answer', display: ['q1', 'q2'], answer: { q1: '1', q2: '2' },
+    questions: [question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] }],
+  });
   const snapshot = await host.snapshot(tx => readMasterySnapshot(tx, 'storage', async () => {}, now, purpose, undefined, {
     held: new Set([attempt, conceptId]), suppressedConcepts: new Set([conceptId]),
   }));

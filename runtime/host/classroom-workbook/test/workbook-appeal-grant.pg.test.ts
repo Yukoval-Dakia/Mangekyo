@@ -13,10 +13,10 @@ import { frozenWorkbookSubmission } from '@mangekyo/module-activity/views/questi
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { selectedSource } from '../../companion/test/fixtures/selected-source.ts';
-import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
+import { openStudioTestConfig, writeAuthorizedRoute } from '../../companion/test/fixtures/studio-config.ts';
 import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  lockedWrite, mutateFactAccess, seedRubricAssessment, seedStudioFacts, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { externalTeachingRecipients } from '../../core/settings.ts';
@@ -49,10 +49,8 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
   const workbook = openWorkbook(db, activity);
   const holds = studioTestCommands(db, [companion], 'man661-hold', 'storage');
   const writes = factWriter(db, { learner: studioLearner, purpose: 'storage' });
-  let writeSeq = 100;
-  let replyCorrect = false;
+  let writeSeq = 100, replyCorrect = false, calls = 0, seq = 0;
   let beforeReply: (() => Promise<void>) | undefined;
-  let calls = 0;
   const provider = await startMockServer(async (_req, res) => {
     calls++;
     const hook = beforeReply;
@@ -62,22 +60,19 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
   });
   const config = openStudioTestConfig('man661-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
   try {
-    const settings = mockProviderSettings({ baseUrl: provider.origin + '/v1', model: 'assessment-fixture' });
-    config.writeSettings(settings);
-    const providerRoute = settings.providers[0]!;
-    config.writeAccess({ version: 1, routes: { [providerRoute.id]: {
-      enabled: true, baseUrl: providerRoute.baseUrl, protocol: providerRoute.protocol,
-      credentialRevision: providerRoute.credentialRevision, revision: 'man661-grant',
-    } } });
+    const settings = writeAuthorizedRoute(
+      config, { baseUrl: provider.origin + '/v1', model: 'assessment-fixture' }, 'man661-grant',
+    );
     await using server = await startStudioHttp(db, { workbook, routePacks: [w5RoutePack(db)] });
     const api = studioJsonApi<Record<string, unknown>>(server.origin, { strict: true });
-    let seq = 0;
     const fresh = (prefix: string) => `${prefix}-${++seq}`;
-    const createPaper = async (requestId: string, questions = [rubricItem('q1', '说明推理过程')]) => {
-      const res = await api('POST', '/api/papers', { requestId, title: '主观题卷', questions });
-      expect(res.status).toBe(201);
-      return res.body.id as string;
+    const postOk = async (path: string, body: Record<string, unknown>, status = 200) => {
+      const res = await api('POST', path, body);
+      expect(res.status).toBe(status);
+      return res.body;
     };
+    const createPaper = async (requestId: string, questions = [rubricItem('q1', '说明推理过程')]) =>
+      (await postOk('/api/papers', { requestId, title: '主观题卷', questions }, 201)).id as string;
     const submitAttempt = async (
       paperId: string, requestId: string,
       extra: {
@@ -85,23 +80,19 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
         questionAttachments?: Record<string, { originalId: string; rev: number }[]>;
       } = {},
     ) => {
-      const res = await api('POST', `/api/papers/${paperId}/attempts`, {
+      const body = await postOk(`/api/papers/${paperId}/attempts`, {
         requestId, paperRev: 1, answers: { q1: '我的推理过程如下', ...(extra.answers ?? {}) },
         ...(extra.questionAttachments ? { questionAttachments: extra.questionAttachments } : {}),
       });
-      expect(res.status).toBe(200);
-      return (res.body.attempts as { id: string; requestId: string }[])
-        .find(entry => entry.requestId === requestId)!.id;
+      return (body.attempts as { id: string; requestId: string }[]).find(e => e.requestId === requestId)!.id;
     };
-    const setTeaching = async (paperId: string, attemptId: string, rev: number, enabled: boolean) => {
-      const res = await api('POST', `${appealsPath(paperId, attemptId)}/teaching`, {
-        paperRev: rev, attemptRev: rev, enabled,
-      });
-      expect(res.status).toBe(200);
-    };
+    const setTeaching = (paperId: string, attemptId: string, rev: number, enabled: boolean) =>
+      postOk(`${appealsPath(paperId, attemptId)}/teaching`, { paperRev: rev, attemptRev: rev, enabled });
+    const setPurpose = (id: ReturnType<typeof factId>, expectedRev: number, purpose: string[]) =>
+      writes([{ kind: 'set_purpose', id, expectedRev: expectedRev as Revision, purpose }], ++writeSeq);
     const grade = async (paperId: string, attemptId: string, tag: string) => {
       replyCorrect = false;
-      const res = await api('POST', `${appealsPath(paperId, attemptId)}/assessments`, {
+      const body = await postOk(`${appealsPath(paperId, attemptId)}/assessments`, {
         requestId: fresh(`grade-${tag}`), questionId: 'q1', consent: 'send-question-answer-rubric',
         providerBaseUrl: settings.baseUrl,
         route: {
@@ -109,24 +100,20 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
           baseUrl: settings.baseUrl, reasoningEffort: settings.reasoningEffort,
         },
       });
-      expect(res.status).toBe(200);
-      expect((res.body.attempts as { id: string; assessments: { questionId: string; verdict: string }[] }[])
-        .find(entry => entry.id === attemptId)?.assessments)
-        .toMatchObject([{ questionId: 'q1', verdict: 'incorrect' }]);
+      expect((body.attempts as { id: string; assessments: { questionId: string; verdict: string }[] }[])
+        .find(e => e.id === attemptId)?.assessments).toMatchObject([{ questionId: 'q1', verdict: 'incorrect' }]);
     };
-    const appeal = async (paperId: string, attemptId: string, tag: string, evaluateNow?: boolean) => {
-      replyCorrect = true;
-      return await api('POST', `${appealsPath(paperId, attemptId)}/appeals`, {
+    const appeal = (paperId: string, attemptId: string, tag: string, evaluateNow?: boolean) => (
+      replyCorrect = true,
+      api('POST', `${appealsPath(paperId, attemptId)}/appeals`, {
         requestId: fresh(`appeal-${tag}`), itemId: 'q1', reason: '这一步应得分',
         ...(evaluateNow === undefined ? {} : { evaluateNow }),
-      });
-    };
-    const retry = async (paperId: string, attemptId: string, tag: string) => {
-      replyCorrect = true;
-      return await api('POST', `${appealsPath(paperId, attemptId)}/appeals/q1/reevaluate`, {
-        requestId: fresh(`retry-${tag}`),
-      });
-    };
+      })
+    );
+    const retry = (paperId: string, attemptId: string, tag: string) => (
+      replyCorrect = true,
+      api('POST', `${appealsPath(paperId, attemptId)}/appeals/q1/reevaluate`, { requestId: fresh(`retry-${tag}`) })
+    );
     const freshGraded = async (tag: string, questions?: Record<string, unknown>[]) => {
       const paperId = await createPaper(fresh(`paper-${tag}`), questions);
       const attemptId = await submitAttempt(paperId, fresh(`attempt-${tag}`));
@@ -140,21 +127,17 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       ]);
       const attachmentId = factId(stableId('man661-attachment', tag));
       const attachment = attachmentData(paperId, attachmentId);
-      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, attachmentId, 'capture.source', attachment, ['storage'])));
+      await seedStudioFacts(db, [[attachmentId, 'capture.source', attachment, ['storage']]]);
       const attemptId = await submitAttempt(paperId, fresh(`attempt-${tag}`), {
         answers: { q2: null }, questionAttachments: { q2: [{ originalId: attachmentId, rev: 1 }] },
       });
       await setTeaching(paperId, attemptId, 1, true);
-      await writes([
-        { kind: 'set_purpose', id: attachmentId, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'] },
-      ], ++writeSeq);
+      await setPurpose(attachmentId, 1, ['storage', 'teaching']);
       await grade(paperId, attemptId, tag);
       return { paperId, attemptId, attachmentId, attachment };
     };
     const expectPending = (res: { status: number; body: Record<string, unknown> }) => {
-      expect(res.status).toBe(200);
-      expect(res.body).toMatchObject({ status: 'pending', stale: false });
+      expect([res.status, res.body.status, res.body.stale]).toEqual([200, 'pending', false]);
       expect(res.body).not.toHaveProperty('resolution');
     };
     const expectResolved = (res: { status: number; body: Record<string, unknown> }) => {
@@ -166,8 +149,7 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     };
     type Submission = Awaited<ReturnType<typeof freshGraded>>;
     const expectBlocked = async ({ paperId, attemptId }: Submission, tag: string, send = appeal) => {
-      const before = calls;
-      const res = await send(paperId, attemptId, tag);
+      const before = calls, res = await send(paperId, attemptId, tag);
       expectPending(res);
       expect(calls).toBe(before);
       return res.body;
@@ -176,8 +158,7 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       const id = factId(paperId);
       const fact = await studioHost(db).snapshot(tx => storageRead(tx).fact(id, { mode: 'following' }));
       await writes([{
-        kind: 'correct', id, expectedRev: 2 as Revision,
-        data: { ...(fact.value as Record<string, unknown>), title },
+        kind: 'correct', id, expectedRev: 2 as Revision, data: { ...(fact.value as Record<string, unknown>), title },
       }], ++writeSeq);
     };
 
@@ -224,8 +205,7 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       };
       const before = calls;
       expectPending(await appeal(raced.paperId, raced.attemptId, `race-${mode}`));
-      expect(calls).toBe(before + 1);
-      expect(beforeReply).toBeUndefined();
+      expect([calls, beforeReply]).toEqual([before + 1, undefined]);
     }
 
     const gradeWithMaterial = (id: string, tag: string) => freshGraded(tag, [{
@@ -235,28 +215,23 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       }],
     }]);
     for (const tag of ['late-grant', 'regrant'] as const) {
-      const id = factId(stableId('man661-material', tag));
-      const teaching = ['storage', 'teaching'];
-      const initial = tag === 'late-grant' ? ['storage'] : teaching;
-      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, id, 'capture.source', { kind: 'text' }, initial)));
+      const id = factId(stableId('man661-material', tag)), teaching = ['storage', 'teaching'];
+      const init = tag === 'late-grant' ? ['storage'] : teaching;
+      await seedStudioFacts(db, [[id, 'capture.source', { kind: 'text' }, init]]);
       const { paperId, attemptId } = await gradeWithMaterial(id, tag);
-      const change = (rev: number, purpose: string[]) => writes([
-        { kind: 'set_purpose', id, expectedRev: rev as Revision, purpose },
-      ], ++writeSeq);
       const before = calls;
       if (tag === 'late-grant') {
         const saved = await appeal(paperId, attemptId, tag, false);
         expectPending(saved);
         expect(saved.body.priorAssessmentSnapshot).toMatchObject({ source: 'rubric', verdict: 'incorrect' });
-        await change(1, teaching);
+        await setPurpose(id, 1, teaching);
         const reviewed = await retry(paperId, attemptId, tag);
         expectResolved(reviewed);
         expect(reviewed.body.priorAssessmentSnapshot).toEqual(saved.body.priorAssessmentSnapshot);
         expect(calls).toBe(before + 1);
       } else {
-        await change(1, ['storage']);
-        await change(2, teaching);
+        await setPurpose(id, 1, ['storage']);
+        await setPurpose(id, 2, teaching);
         expectPending(await appeal(paperId, attemptId, tag));
         expect(calls).toBe(before);
       }
@@ -272,23 +247,17 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     const pinned = await appeal(pinnedPaper, pinnedAttempt, 'pinned', false);
     expectPending(pinned);
     expect(pinned.body.priorAssessmentSnapshot).toMatchObject({ source: 'rubric', assessmentId });
-    await writes([{
-      kind: 'set_purpose', id: factId(pinnedPaper), expectedRev: 2 as Revision,
-      purpose: ['storage', 'teaching', 'background-research'],
-    }], ++writeSeq);
+    await setPurpose(factId(pinnedPaper), 2, ['storage', 'teaching', 'background-research']);
     const before = calls;
     expectResolved(await retry(pinnedPaper, pinnedAttempt, 'pinned'));
     expect(calls).toBe(before + 1);
 
     const externalId = factId(stableId('man661-external', 'source'));
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-      seedStudioFact(tx, tick, externalId, 'capture.source', {
-        kind: 'external', connectorId: 'notion', externalId: 'missing', sourceSelectionId: 'missing',
-      }, ['storage'])));
+    await seedStudioFacts(db, [[externalId, 'capture.source', {
+      kind: 'external', connectorId: 'notion', externalId: 'missing', sourceSelectionId: 'missing',
+    }, ['storage']]]);
     const external = await gradeWithMaterial(externalId, 'external');
-    await writes([
-      { kind: 'set_purpose', id: externalId, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'] },
-    ], ++writeSeq);
+    await setPurpose(externalId, 1, ['storage', 'teaching']);
     await expectBlocked(external, 'external');
 
     const { connector, ingest, pageId } = await selectedSource(db, (await externalTeachingRecipients())[0]!.id);
@@ -300,17 +269,13 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     const denied = await expectBlocked(selected, 'withdrawn');
     expect(denied.priorAssessmentSnapshot).toMatchObject({ source: 'rubric' });
     expect(access).toHaveBeenCalledWith(expect.objectContaining({ resourceId: pageId }));
-  } finally {
-    config.close();
-    await provider.close();
-  }
+  } finally { config.close(); await provider.close(); }
 });
 
 studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读取并结算', async db => {
   const [activity] = await loadStudioTestModules('activity');
   const workbook = openWorkbook(db, activity);
-  const sourceId = factId(stableId('man661-bank-source'));
-  const paperId = factId(stableId('man661-bank-paper'));
+  const sourceId = factId(stableId('man661-bank-source')), paperId = factId(stableId('man661-bank-paper'));
   const releaseRef = { id: paperId, rev: 1 as Revision };
   const release = assessmentRelease({ releaseRef, items: [{
     itemId: 'q1', promptRef: releaseRef,
@@ -322,19 +287,16 @@ studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读�
       source: { kind: 'product-rubric', ref: releaseRef, path: '/questions/0/rubric' },
     }],
   }] });
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(
-      tx, tick, sourceId, 'content.asset', simpleQuestionAsset('题库题', '计算'), ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, paperId, workbookPaperType, {
-      title: '题库卷', materialId: null, savedAt: new Date().toISOString(),
+  await seedStudioFacts(db, [
+    [sourceId, 'content.asset', simpleQuestionAsset('题库题', '计算'), ['storage', 'teaching']],
+    [paperId, workbookPaperType, {
+      title: '题库卷', materialId: null, savedAt: new Date().toISOString(), assessmentRelease: release,
       questions: [{
-        id: 'q1', kind: 'bank', prompt: '计算', explanation: null,
-        sourceQuestionRef: { id: sourceId, rev: 1 }, sourceAccessEpoch: '0', sourceBasis: [],
-        verification: {}, sharedMaterials: [],
+        id: 'q1', kind: 'bank', prompt: '计算', explanation: null, sourceQuestionRef: { id: sourceId, rev: 1 },
+        sourceAccessEpoch: '0', sourceBasis: [], verification: {}, sharedMaterials: [],
       }],
-      assessmentRelease: release,
-    }, ['storage', workbookAssessmentPurpose]);
-  }));
+    }, ['storage', workbookAssessmentPurpose]],
+  ]);
   await using server = await startStudioHttp(db, { workbook, routePacks: [w5RoutePack(db)] });
   const api = studioJsonApi<Record<string, unknown>>(server.origin, { strict: true });
   const submitted = await api('POST', `/api/papers/${paperId}/attempts`, {
@@ -342,24 +304,21 @@ studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读�
   });
   expect(submitted.status).toBe(200);
   const attemptId = (submitted.body.attempts as { id: string; requestId: string }[])
-    .find(entry => entry.requestId === 'man661-bank-attempt')!.id;
-  const taught = await api('POST', `${appealsPath(paperId, attemptId)}/teaching`, {
+    .find(e => e.requestId === 'man661-bank-attempt')!.id;
+  expect((await api('POST', `${appealsPath(paperId, attemptId)}/teaching`, {
     paperRev: 1, attemptRev: 1, enabled: true,
-  });
-  expect(taught.status).toBe(200);
+  })).status).toBe(200);
   const attemptFact = await studioHost(db).snapshot(tx =>
     storageRead(tx).fact(factId(attemptId), { mode: 'following' }));
-  const attempt = workbookAttempt(attemptFact.value);
   const submissionRef = { id: factId(attemptId), rev: 2 as Revision };
-  const submission = frozenWorkbookSubmission(release, submissionRef, attempt.answers, undefined);
+  const answers = workbookAttempt(attemptFact.value).answers;
+  const submission = frozenWorkbookSubmission(release, submissionRef, answers, undefined);
   const gradeValue = workbookAssessmentValue(release, submission, [{
     outcome: {
-      itemId: 'q1', criterionId: 'result', state: 'scored', earned: 0,
-      evidence: [{ slotId: 'answer', path: '' }],
+      itemId: 'q1', criterionId: 'result', state: 'scored', earned: 0, evidence: [{ slotId: 'answer', path: '' }],
     },
   }]);
-  const gradeId = factId(stableId('man661-bank-grade'));
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+  await lockedWrite(db, async (tx, tick) => {
     const manifest = parseManifest({
       version: 1, learner: studioLearner, purpose: workbookAssessmentPurpose, gatherTick: tick,
       inputs: [
@@ -368,13 +327,13 @@ studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读�
       ],
     });
     await storeSettledValue(tx, tick, {
-      kind: 'publish', id: derivationId(gradeId), slotType: workbookFormalAssessmentType,
+      kind: 'publish', id: derivationId(factId(stableId('man661-bank-grade'))), slotType: workbookFormalAssessmentType,
       key: formalAssessmentSlotKey(workbookFormalAssessmentType, releaseRef, submissionRef),
       deriver: workbookBankAssessmentPolicy.deriver,
       scope: { releaseRef, submissionRef, releaseEpoch: '1', submissionEpoch: '1' },
       value: gradeValue, previous: null, manifest,
     }, { onSlotChanged: async () => {} });
-  }));
+  });
   const appeal = await api('POST', `${appealsPath(paperId, attemptId)}/appeals`, {
     requestId: 'man661-bank-appeal', itemId: 'q1', reason: '应得分',
   });
