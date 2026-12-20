@@ -42,7 +42,9 @@ function projectPatch(action: Record<string, unknown>, id: string) {
   const fields: Record<string, string[]> = {
     create: ['title', 'kind', 'goal', 'constraints', 'audience'],
     lock_spine: ['thesisOrGoal', 'structureNodes', 'counterTensions'],
-    draft: ['body'], critique: ['layer', 'annotations'], specimen: ['specimen'], lens: ['lens'], portfolio: [],
+    draft: ['body'],
+    critique: ['layer', 'annotations', 'critiqueSource'],
+    specimen: ['specimen'], lens: ['lens'], portfolio: [],
   };
   const op = String(action.op);
   if (!Object.hasOwn(fields, op)) throw new RequestError(400, '请选择有效的作品操作。');

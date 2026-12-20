@@ -30,6 +30,24 @@
   .sc-note { display: grid; gap: 0.4rem; justify-items: start; min-width: 0; padding: 0.75rem; border-radius: var(--shape-md);
     background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); }
   .sc-note blockquote { margin: 0.2rem 0; padding: 0.65rem; background: var(--surface-container-low); color: var(--on-surface-variant); }
+  .sc-create-form {
+    display: grid; gap: 0.6rem; min-width: 0; max-width: 100%; padding: 0.75rem;
+    border-radius: var(--shape-md); background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+  }
+  .sc-create-field {
+    display: grid; gap: 0.25rem; min-width: 0; font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+  }
+  .sc-kind-group { max-width: 100%; flex-wrap: wrap; }
+  .sc-read-state {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 0.5rem; padding: 0.7rem 0.85rem; border-radius: var(--shape-md);
+    background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
+    font-size: var(--type-body-sm);
+  }
+  .sc-lens-note,
+  .sc-source-note { width: 100%; box-sizing: border-box; }
   .sc-list { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.4rem; }
   .sc-markdown { min-width: 0; max-width: 100%; overflow-wrap: break-word; font-size: var(--type-body); line-height: 1.6; }
 
@@ -39,6 +57,7 @@
   @media (max-width: 767px) {
     .sc-root { padding: 1rem 0.75rem; }
     .sc-field { font-size: 16px; min-height: 44px; }
+    .sc-kind-group .m3-connected-item { flex: 1 1 45%; min-height: 40px; }
   }
 }
 

@@ -1,9 +1,12 @@
 import { expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   commandId, eraseOriginal, factId, learnerId, listLiveFactRows, readFactRevHistory, readRecordedCommand,
 } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
+import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
+import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { mutateFactAccess } from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { propose_revision } from '../../core/propose-revision.ts';
@@ -267,5 +270,142 @@ it.runIf(testDatabaseUrl)('MAN-496 & MAN-497 open-question archive conflicts & r
       await tx.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [otherLearner]);
       expect(await listLiveFactRows(tx, { types: ['learner.openQuestion'], purpose: 'curiosity' })).toEqual([]);
     });
+  });
+}, 30_000);
+
+it.runIf(testDatabaseUrl)('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critique', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const config = openStudioTestConfig('man440-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+    let providerCalls = 0;
+    let mode: 'fail' | 'ok' = 'fail';
+    const leakedSecret = 'sk-secret-upstream-502-trace';
+    const mockProvider = await startMockServer((_req, res, raw) => {
+      providerCalls++;
+      if (mode === 'fail') {
+        res.writeHead(502, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ error: { message: `Upstream 502: ${leakedSecret}` } }));
+        return;
+      }
+      const isLens = raw.includes('reader_lens');
+      const content = isLens
+        ? JSON.stringify({ readerLensNote: '模型追问：输入为空数组时模块如何保证边界？' })
+        : JSON.stringify({
+            layer: 'macro',
+            annotations: [{
+              id: 'llm-m1', quote: 'return items', observation: '入口职责清晰。',
+              promptQuestion: '边界输入是否已显式约束？',
+            }],
+          });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        model: 'fixture-model',
+        choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      }));
+    });
+    try {
+      await using server = await startStudioHttp(db, {});
+      const api = studioJsonApi<{
+        project: {
+          id: string; rev: number; kind: string; brief: { goal: string; audience: string };
+          activeLens: string | null;
+          drafts: { version: number; critiqueSource?: string; annotations: { id: string }[] }[];
+        };
+        projects: { id: string; kind: string; brief: { goal: string } }[];
+        skillSource?: string; degraded?: boolean; degradedCode?: string; degradedReason?: string;
+        readerLensNote?: string; readerLensDraftVersion?: number; readerLens?: string;
+      }>(server.origin);
+
+      // MAN-441: all 4 kinds persist kind/goal/audience, same title essay & code stay distinct.
+      const kinds = [
+        { id: factId(stableId('m441-e')), title: '快速排序', kind: 'essay', goal: '阐明分治思想' },
+        { id: factId(stableId('m441-c')), title: '快速排序', kind: 'code', goal: '厘清边界与复杂度' },
+        { id: factId(stableId('m441-r')), title: '实验报告', kind: 'research', goal: '验证对照变量' },
+        { id: factId(stableId('m441-p')), title: '脚手架', kind: 'project', goal: '交付可用命令' },
+      ] as const;
+      for (const item of kinds) {
+        const res = await api('POST', path, { op: 'create', ...item, audience: '评审者' });
+        expect(res.status).toBe(201);
+        expect(res.body.project).toMatchObject({ kind: item.kind, brief: { goal: item.goal, audience: '评审者' } });
+      }
+      const listed = (await api('GET', path)).body.projects;
+      expect(listed.map(p => [p.kind, p.brief.goal]).sort())
+        .toEqual(kinds.map(k => [k.kind, k.goal]).sort());
+
+      const codeId = kinds[1].id;
+      // MAN-440: no-draft lens switch does not fabricate note or call provider.
+      const noDraftLens = await api('POST', path, {
+        id: codeId, op: 'lens', lens: 'future_maintainer', expectedRev: 1,
+      });
+      expect(noDraftLens.status).toBe(201);
+      expect(noDraftLens.body.readerLensNote).toBeUndefined();
+      expect(providerCalls).toBe(0);
+
+      await api('POST', path, {
+        id: codeId, op: 'lock_spine', thesis: '原地分区排序', structureNodes: ['基准选择', '空数组边界'],
+        expectedRev: 2,
+      });
+      await api('POST', path, {
+        id: codeId, op: 'draft', body: 'function sort(items) {\n  return items;\n}', expectedRev: 3,
+      });
+
+      // Unconfigured provider -> not_configured, zero sends.
+      config.writeSettings({ version: 2, activeProviderId: '', providers: [], mcpServers: [] });
+      const uncfgLens = await api('POST', path, { id: codeId, op: 'lens', lens: 'layperson', expectedRev: 4 });
+      expect(uncfgLens.body).toMatchObject({
+        skillSource: 'fallback', degraded: true, degradedCode: 'not_configured',
+        readerLensDraftVersion: 0, readerLens: 'layperson',
+      });
+      expect(uncfgLens.body.readerLensNote).toBeTruthy();
+      expect(providerCalls).toBe(0);
+
+      // Configured but unauthorized -> not_authorized, zero sends, access file untouched.
+      const settings = mockProviderSettings({ baseUrl: `${mockProvider.origin}/v1`, model: 'fixture-model' });
+      config.writeSettings(settings);
+      config.writeAccess({ version: 1, routes: {} });
+      const accessBefore = readFileSync(join(config.directory, 'access.json'), 'utf8');
+      const unauthCrit = await api('POST', path, {
+        id: codeId, op: 'critique', layer: 'macro', expectedRev: 5, critiqueSource: 'llm',
+      });
+      expect(unauthCrit.body).toMatchObject({
+        skillSource: 'fallback', degraded: true, degradedCode: 'not_authorized',
+      });
+      expect(unauthCrit.body.project.drafts).toHaveLength(1);
+      expect(unauthCrit.body.project.drafts[0]!.critiqueSource).toBe('fallback');
+      expect(providerCalls).toBe(0);
+      expect(readFileSync(join(config.directory, 'access.json'), 'utf8')).toBe(accessBefore);
+
+      // Authorized + runtime failure -> temporarily_unavailable, no raw provider error leaked.
+      const route = settings.providers[0]!;
+      config.writeAccess({
+        version: 1,
+        routes: {
+          [route.id]: {
+            enabled: true, baseUrl: route.baseUrl, protocol: route.protocol,
+            credentialRevision: route.credentialRevision, revision: 'man440-grant',
+          },
+        },
+      });
+      const failLens = await api('POST', path, { id: codeId, op: 'lens', lens: 'reviewer', expectedRev: 6 });
+      expect(failLens.body).toMatchObject({
+        skillSource: 'fallback', degraded: true, degradedCode: 'temporarily_unavailable',
+      });
+      expect(JSON.stringify(failLens.body)).not.toContain(leakedSecret);
+      expect(providerCalls).toBe(1);
+
+      // Model recovers -> explicit re-evaluate updates same draft without creating duplicate draft version.
+      mode = 'ok';
+      const okLens = await api('POST', path, { id: codeId, op: 'lens', lens: 'reviewer', expectedRev: 7 });
+      expect(okLens.body).toMatchObject({
+        skillSource: 'llm', degraded: false, readerLensDraftVersion: 0, readerLens: 'reviewer',
+        readerLensNote: '模型追问：输入为空数组时模块如何保证边界？',
+      });
+      const okCrit = await api('POST', path, { id: codeId, op: 'critique', layer: 'macro', expectedRev: 8 });
+      expect(okCrit.body).toMatchObject({ skillSource: 'llm', degraded: false });
+      expect(okCrit.body.project.drafts).toHaveLength(1);
+      expect(okCrit.body.project.drafts[0]!.critiqueSource).toBe('llm');
+      expect(okCrit.body.project.drafts[0]!.annotations.length).toBeLessThanOrEqual(3);
+    } finally {
+      await mockProvider.close();
+      config.close();
+    }
   });
 }, 30_000);

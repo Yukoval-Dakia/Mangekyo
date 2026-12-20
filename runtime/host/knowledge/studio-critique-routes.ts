@@ -1,7 +1,9 @@
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
+import { AgentError } from '@mangekyo/executor-agent-platform';
+import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
 import {
-  anchoredSpan, readerLensName, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
+  anchoredSpan, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import {
   canonicalJsonString, classifyTypedKernelError, commandId, factId, isFactUnavailable, isRecord, LifecycleError,
@@ -14,7 +16,8 @@ import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/
 import {
   allowedNextCritiqueLayers, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
   critiqueOrderMessage, noFullRewriteGuard,
-  type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject,
+  type CritiqueLayer, type CritiqueSource, type ReaderLens, type StudioAnchorAnnotation, type StudioProject,
+  type StudioProjectKind,
 } from '@mangekyo/module-content/views/critique-project';
 import {
   buildCraftFirstHelpSlice, deriveAutonomyReadiness, selectSelfCheckLensItems, soloFlightAvailability,
@@ -33,7 +36,9 @@ import { readAutonomyEvidence } from './autonomy-evidence.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { undoProjectRevision } from '../core/decisions.ts';
-import { RequestError, resolveAuthorizedProvider, submittedWatermark } from '../core/endpoint-kit.ts';
+import {
+  RequestError, resolveAuthorizedProvider, rethrowEndpointError, submittedWatermark,
+} from '../core/endpoint-kit.ts';
 import {
   companionPersonaId, loadedCommandSchema, parseRequest, stableId, studioHost, studioModule, ulidExact,
 } from '../core/identity.ts';
@@ -59,27 +64,119 @@ const enrichProject = (project: StudioProject) => ({
   allowedNextLayers: allowedNextCritiqueLayers(project),
 });
 
+export type StudioDegradedCode =
+  | 'not_configured'
+  | 'not_authorized'
+  | 'temporarily_unavailable'
+  | 'rewrite_guard'
+  | 'unknown';
+
+type SkillMeta = {
+  readonly skillSource: CritiqueSource;
+  readonly degraded: boolean;
+  readonly degradedCode?: StudioDegradedCode;
+  readonly degradedReason?: string;
+  readonly rewriteGuardDegraded?: true;
+};
+
+const DEGRADED_MESSAGES: Readonly<Record<StudioDegradedCode, string>> = {
+  not_configured: '尚未配置可用的教学模型，本次先提供本地基础检查（仅作通用结构提示）。',
+  not_authorized: '当前模型尚未获准访问学习记录，未发送原稿；本次先提供本地基础检查。',
+  temporarily_unavailable: '模型精评暂时不可用，本次先提供本地基础检查（仅作通用结构提示）。',
+  rewrite_guard: '模型输出触发了防代写与原稿核对保护，本次先提供本地基础检查。',
+  unknown: '暂时未能完成模型精评，本次先提供本地基础检查（仅作通用结构提示）。',
+};
+
+const TRANSIENT_SKILL_CODES = new Set([
+  'model_unavailable', 'provider_unavailable', 'provider_configuration',
+  'provider_timeout', 'provider_response', 'timeout', 'model_failed',
+]);
+
 const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
   macro: { obs: '开头和主线的联系还可以更清楚。', q: '读到这里，你希望读者先明白什么？' },
   meso: { obs: '前后两部分的衔接有点快。', q: '要读懂下一部分，读者还需要先知道什么？' },
   micro: { obs: '这里的用词还可以更具体。', q: '怎样说既准确，又像你自己的话？' },
 };
 
+const CODE_CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
+  macro: { obs: '入口和模块目标的对应关系还可以更直接。', q: '读到这一段时，维护者能一眼看出核心输入与边界吗？' },
+  meso: { obs: '相邻步骤或模块之间的状态衔接偏快。', q: '在进入下一步前，调用方还需要明确哪些前置条件？' },
+  micro: { obs: '这里的命名或局部表达还可以更清晰。', q: '怎样命名或拆行既准确，又便于半年后自己读懂？' },
+};
+
+const FALLBACK_LENS_LABELS: Record<StudioProjectKind, Record<ReaderLens, string>> = {
+  essay: { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后的自己' },
+  code: { reviewer: '代码评审者', layperson: '初次接手者', future_maintainer: '半年后维护者' },
+  research: { reviewer: '同行评审', layperson: '跨领域读者', future_maintainer: '半年后的自己' },
+  project: { reviewer: '评审者', layperson: '初次使用者', future_maintainer: '半年后的自己' },
+};
+
+function degradedMeta(code: StudioDegradedCode, rewriteGuardDegraded?: true): SkillMeta {
+  return {
+    skillSource: 'fallback',
+    degraded: true,
+    degradedCode: code,
+    degradedReason: DEGRADED_MESSAGES[code],
+    ...(rewriteGuardDegraded ? { rewriteGuardDegraded } : {}),
+  };
+}
+
+function classifyProviderRouteError(error: unknown): StudioDegradedCode {
+  if (error instanceof RequestError) {
+    if (error.responseCode === 'model_unavailable') return 'not_configured';
+    if (error.responseCode === 'provider_not_authorized') return 'not_authorized';
+  }
+  return 'unknown';
+}
+
+function classifySkillRunError(error: unknown): StudioDegradedCode {
+  if (error instanceof AgentError) {
+    if (error.cause instanceof RequestError && error.cause.responseCode === 'provider_not_authorized') {
+      return 'not_authorized';
+    }
+    if (error.code === 'invalid_input') return 'unknown';
+  }
+  const normalized = error instanceof AgentError ? mapAgentErrorToTeachingError(error) : error;
+  let mapped: unknown = normalized;
+  try {
+    rethrowEndpointError(normalized);
+  } catch (err) {
+    mapped = err;
+  }
+  if (mapped instanceof RequestError) {
+    if (mapped.responseCode === 'provider_not_authorized') return 'not_authorized';
+    if (
+      [408, 429, 502, 503, 504].includes(mapped.status) ||
+      (mapped.responseCode !== undefined && TRANSIENT_SKILL_CODES.has(mapped.responseCode))
+    ) {
+      return 'temporarily_unavailable';
+    }
+  }
+  return 'unknown';
+}
+
 function buildSafeAnchor(
-  layer: CritiqueLayer, draftBody: string, title: string, id: string, preferredQuote?: string,
+  layer: CritiqueLayer, draftBody: string, title: string, id: string,
+  preferredQuote?: string, projectKind: StudioProjectKind = 'essay',
 ): StudioAnchorAnnotation {
-  const { obs, q } = CRITIQUE_FALLBACK[layer];
-  const quote = preferredQuote?.trim().slice(0, 60) || draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || title;
+  const { obs, q } = (projectKind === 'code' ? CODE_CRITIQUE_FALLBACK : CRITIQUE_FALLBACK)[layer];
+  const line = draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60);
+  const quote = preferredQuote?.trim().slice(0, 60) || line || title;
   return { id, layer, quote, observation: obs, promptQuestion: q };
 }
 
 function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiqueSkillOutput {
   if (input.action === 'pressure_test') {
-    return { action: input.action, counterexampleQuestion: '如果删去一个你默认成立的条件，哪种情况会最先让这句话失效？' };
+    return {
+      action: input.action,
+      counterexampleQuestion: '如果删去一个你默认成立的条件，哪种情况会最先让这句话失效？',
+    };
   }
   if (input.action === 'layered_critique') {
     const layer = input.critiqueLayer ?? 'macro';
-    const anchor = buildSafeAnchor(layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`);
+    const anchor = buildSafeAnchor(
+      layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`, undefined, input.projectKind,
+    );
     return { action: 'layered_critique', layer, annotations: [anchor] };
   }
   if (input.action === 'specimen_dissection') {
@@ -89,30 +186,44 @@ function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiq
       counterfactualPrompt: '若保留你自己的语气，只调整这一处起手顺序，节奏会怎么变？',
     };
   }
-  const lens = readerLensName(input);
+  const lens = FALLBACK_LENS_LABELS[input.projectKind][input.readerLens ?? 'reviewer'];
   const spine = input.spineSummary ?? input.briefGoal;
-  return { action: 'reader_lens', readerLensNote: `从「${lens}」的角度再读一遍，开头和结尾都能看出「${spine}」这条主线吗？` };
+  const note = input.projectKind === 'code'
+    ? `从「${lens}」的角度再读一遍，入口和关键实现都能清楚反映「${spine}」这个模块目标吗？`
+    : input.projectKind === 'research'
+      ? `从「${lens}」的角度再读一遍，研究问题、依据和结论都紧扣「${spine}」吗？`
+      : input.projectKind === 'project'
+        ? `从「${lens}」的角度再读一遍，核心环节和交付方式都能对齐「${spine}」吗？`
+        : `从「${lens}」的角度再读一遍，开头和结尾都能看出「${spine}」这条主线吗？`;
+  return { action: 'reader_lens', readerLensNote: note };
 }
 
 const wrapProjectOp = <T>(fn: () => Promise<T>): Promise<T> =>
   fn().catch(error => {
-    throw error instanceof RequestError ? error : new RequestError(400, error instanceof Error ? error.message : '作品操作无效。');
+    throw error instanceof RequestError
+      ? error
+      : new RequestError(400, error instanceof Error ? error.message : '作品操作无效。');
   });
 
 async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCritiqueSkillInput) {
-  const fallback = (degradedReason: string) => ({
-    output: buildFallbackSkillOutput(input), skillSource: 'fallback', degraded: true, degradedReason,
+  const fallback = (code: StudioDegradedCode) => ({
+    output: buildFallbackSkillOutput(input),
+    ...degradedMeta(code),
   });
-  const route = await resolveAuthorizedProvider({ task: 'companion', loadProvider: deps.loadProvider }).catch(() => null);
-  if (!route) return fallback('未配置可用的教学模型，这次先在本地检查文章结构。');
+  let route: Awaited<ReturnType<typeof resolveAuthorizedProvider>>;
+  try {
+    route = await resolveAuthorizedProvider({ task: 'companion', loadProvider: deps.loadProvider });
+  } catch (error) {
+    return fallback(classifyProviderRouteError(error));
+  }
+  if (!route) return fallback('not_configured');
   try {
     const output = await runStudioCritiqueSkill(input, {
       provider: route.provider, ...(deps.transport ? { transport: deps.transport } : {}),
     });
-    return { output, skillSource: 'llm', degraded: false };
+    return { output, skillSource: 'llm' as const, degraded: false as const };
   } catch (error) {
-    const detail = error instanceof Error ? `（${error.message}）` : '';
-    return fallback(`模型精评暂不可用${detail}，这次先在本地检查文章结构。`);
+    return fallback(classifySkillRunError(error));
   }
 }
 
@@ -139,16 +250,22 @@ function requiresStudioSkill(op: string, input: Record<string, unknown>, specime
   }
 }
 
-function safeAnnotations(output: StudioCritiqueSkillOutput, layer: CritiqueLayer, body: string, title: string) {
+function safeAnnotations(
+  output: StudioCritiqueSkillOutput, layer: CritiqueLayer, body: string, title: string,
+  projectKind: StudioProjectKind,
+) {
   const annotations = output.annotations ?? [];
   const feedback = annotations.map(a => `${a.observation} ${a.promptQuestion}`);
   const safe = (text: string) => noFullRewriteGuard(body, text).allowed;
-  if (feedback.length && annotations.every(a => body.includes(a.quote)) && safe(feedback.join('\n')) && feedback.every(safe)) {
+  if (
+    feedback.length && annotations.every(a => body.includes(a.quote)) &&
+    safe(feedback.join('\n')) && feedback.every(safe)
+  ) {
     return { items: annotations.map(a => ({ ...a, layer })), degraded: false };
   }
   const first = annotations[0];
   const quote = first?.quote && body.includes(first.quote) ? first.quote : undefined;
-  const anchor = buildSafeAnchor(layer, body, title, first?.id || `anchor-${layer}-1`, quote);
+  const anchor = buildSafeAnchor(layer, body, title, first?.id || `anchor-${layer}-1`, quote, projectKind);
   return { items: [anchor], degraded: true };
 }
 
@@ -182,10 +299,21 @@ async function assistProject(
   }
   const spine = project.spine?.thesisOrGoal ? { spineSummary: project.spine.thesisOrGoal } : {};
   if (op === 'lens') {
-    const { output, ...meta } = await invokeStudioSkill(deps, {
-      ...base, action: 'reader_lens', draftBody: draft.body, readerLens: String(input.lens) as ReaderLens, ...spine,
-    });
-    return { ...meta, readerLensNote: output.readerLensNote };
+    if (input.lens !== 'reviewer' && input.lens !== 'layperson' && input.lens !== 'future_maintainer') {
+      throw new RequestError(400, '请选择有效的读者视角。');
+    }
+    const lens: ReaderLens = input.lens;
+    const skillInput: StudioCritiqueSkillInput = {
+      ...base, action: 'reader_lens', draftBody: draft.body, readerLens: lens, ...spine,
+    };
+    const { output, ...meta } = await invokeStudioSkill(deps, skillInput);
+    const rawNote = output.readerLensNote?.trim() ?? '';
+    const allowedNote = Boolean(rawNote) && noFullRewriteGuard(draft.body, rawNote).allowed;
+    const readerLensNote = allowedNote ? rawNote : buildFallbackSkillOutput(skillInput).readerLensNote;
+    const finalMeta: SkillMeta = !allowedNote && meta.skillSource === 'llm'
+      ? degradedMeta('rewrite_guard', true)
+      : meta;
+    return { ...finalMeta, readerLensNote, readerLensDraftVersion: draft.version, readerLens: lens };
   }
   const allowed = project.allowedNextLayers;
   const layer = (typeof input.layer === 'string' ? input.layer : allowed[0] ?? 'macro') as CritiqueLayer;
@@ -196,11 +324,15 @@ async function assistProject(
     ...base, action: 'layered_critique', draftBody: draft.body, critiqueLayer: layer, ...spine,
     ...(draft.codeSandbox ? { codeSandboxReport: draft.codeSandbox } : {}),
   });
-  const { items, degraded } = safeAnnotations(output, layer, draft.body, project.title);
+  const { items, degraded } = safeAnnotations(output, layer, draft.body, project.title, project.kind);
+  const finalMeta: SkillMeta = degraded && meta.skillSource === 'llm'
+    ? degradedMeta('rewrite_guard', true)
+    : meta;
   input.layer = layer;
   input.annotations = items;
+  input.critiqueSource = finalMeta.skillSource;
   return {
-    ...meta, ...(degraded ? { rewriteGuardDegraded: true } : {}),
+    ...finalMeta, ...(degraded ? { rewriteGuardDegraded: true } : {}),
     ...(output.codeSandboxSummary ? { codeSandboxSummary: output.codeSandboxSummary } : {}),
     ...(output.readabilityNotes ? { readabilityNotes: output.readabilityNotes } : {}),
   };
@@ -313,6 +445,7 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
         return project && enrichProject(project);
       };
       const normalizedInput: Record<string, unknown> = { ...input, op };
+      delete normalizedInput.critiqueSource;
       if (op === 'voice_habit') normalizedInput.evidenceProjectIds = toStringList(input.evidenceProjectIds);
       if (op === 'lock_spine') {
         normalizedInput.thesisOrGoal = String(input.thesisOrGoal ?? input.thesis ?? '');
@@ -325,9 +458,15 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
       return host.lockedTx(tx => wrapProjectOp(async () => {
         const saved = await saveStudioAction(host, tx, input, normalizedInput, nowIso, reviewedRev);
         if (!('project' in saved) || !saved.project) return saved;
+        const staleLensMeta = op === 'lens' &&
+          'readerLensDraftVersion' in skillMeta && 'readerLens' in skillMeta && (
+            saved.project.drafts.at(-1)?.version !== skillMeta.readerLensDraftVersion ||
+            saved.project.activeLens !== skillMeta.readerLens
+          );
         return {
           ...saved, project: enrichProject(saved.project),
-          ...(op === 'lock_spine' ? { spine: saved.project.spine } : {}), ...skillMeta,
+          ...(op === 'lock_spine' ? { spine: saved.project.spine } : {}),
+          ...(staleLensMeta ? {} : skillMeta),
         };
       }));
     }, result => (result as { unchanged?: boolean })?.unchanged ? 200 : 201);
