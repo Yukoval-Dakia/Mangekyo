@@ -1,6 +1,6 @@
 import {
-  deletionWatermark, isRecord, listFactsStatus, stableId, readFactCollection, type ExternalSourceCheck,
-  type DbTransaction, type FactId, type ReadTransaction, type Revision,
+  commandId, deletionWatermark, factId, isRecord, listFactsStatus, readFactCollection, readRecordedCommand,
+  stableId, type DbTransaction, type ExternalSourceCheck, type FactId, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
@@ -14,7 +14,7 @@ import { projectOfflineTopics } from '@mangekyo/module-plan/views/organizer-slic
 import ruleFact from '@mangekyo/module-plan/facts/rule';
 import { planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import type { TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
-import { integer } from '@mangekyo/module-plan/views/validation';
+import { integer, safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { todaySettings } from '../core/activity-requests.ts';
 import { endpointRequestId, type openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
 import { parseRequest } from '../core/identity.ts';
@@ -44,6 +44,17 @@ type GatherOfflinePlan = (
   assembled: { witnesses: readonly { id: string }[] };
 }>;
 
+const defaultTimeZone = () => safeTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone, 'Asia/Shanghai');
+
+function normalizeCalendarParams(params: URLSearchParams) {
+  const next = new URLSearchParams(params);
+  if (next.get('mode') === 'roam') next.set('mode', 'any');
+  next.set('timeZone', safeTimeZone(next.get('timeZone') ?? undefined, defaultTimeZone()));
+  return next;
+}
+
+const POCKET_SCAN_CODES = ['PK-01', 'PK-02', 'PK-03', 'PK-04', 'PK-05', 'PK-06', 'PK-07', 'PK-08', 'PK-09'] as const;
+
 export function openOrganizerReview(
   host: ReturnType<typeof openStudioEndpointHost>, now: () => string,
   gatherToday: GatherOfflinePlan, saveNote: (
@@ -52,7 +63,7 @@ export function openOrganizerReview(
 ) {
   const calendar = (params: URLSearchParams, at = now()) => validate(
     p => todaySettings(p, at),
-    params.get('mode') === 'roam' ? new URLSearchParams([...params].filter(([k]) => k !== 'mode').concat([['mode', 'any']])) : params,
+    normalizeCalendarParams(params),
   );
 
   const readPlanRules = async (tx: ReadTransaction) => {
@@ -169,18 +180,80 @@ export function openOrganizerReview(
       return { html: renderPocketCheatSheetHtml(data, { version: data.version, markers }), data };
     },
     reconcilePocketCheatsheet: async (input: Record<string, unknown>, wm?: string) => {
-      if (wm === undefined || wm !== input.deletionWatermark || typeof input.timeZone !== 'string')
+      if (wm === undefined || wm !== input.deletionWatermark ||
+          (input.timeZone !== undefined && typeof input.timeZone !== 'string'))
         throw new RequestError(400, '请重新打开纸卡。');
       const reqId = endpointRequestId(input);
       const marks = validate(parsePocketCardMarks, input.marks);
-      const params = new URLSearchParams({ timeZone: input.timeZone });
+      const zone = safeTimeZone(typeof input.timeZone === 'string' ? input.timeZone : undefined, defaultTimeZone());
+      const params = new URLSearchParams({ timeZone: zone });
       const res = reconcilePocketCardMarks(marks);
+      const pocketNoteKey = (suffix: string) => {
+        const noteReqId = stableId('pocket-note', reqId, suffix);
+        return {
+          noteId: factId(stableId('organizer-note', noteReqId)),
+          cmdKey: commandId(stableId('organizer-command', 'activity.organizerCreateNote', noteReqId)),
+        };
+      };
+      const expectedReceipt = async (tx: DbTransaction) => {
+        const date = typeof input.generatedDate === 'string' ? input.generatedDate : '';
+        const ver = typeof input.version === 'string' ? input.version : '';
+        const prefix = `${date} · 版次 ${ver.slice(0, 10)}\n\n`;
+        const ops = new Map<string, {
+          title: string; markdown: string; item?: (typeof res.flaggedFollowUps)[number];
+        }>();
+        for (const item of res.flaggedFollowUps) {
+          ops.set(item.code, { title: item.noteTitle.trim(), markdown: prefix + item.noteMarkdown, item });
+        }
+        if (res.ackMarkdown) {
+          ops.set('ack', { title: `口袋卡已看完 · ${date}`.trim(), markdown: prefix + res.ackMarkdown });
+        }
+        const scan = new Set<string>(['ack', ...POCKET_SCAN_CODES, ...ops.keys()]);
+        const recorded = new Map<string, Awaited<ReturnType<typeof readRecordedCommand>>>();
+        for (const suffix of scan) {
+          const prior = await readRecordedCommand(tx, pocketNoteKey(suffix).cmdKey);
+          if (prior) recorded.set(suffix, prior);
+        }
+        if (!recorded.size) return null;
+        if (recorded.size !== ops.size) {
+          throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
+        }
+        const notesCreated = [];
+        let acknowledgment: { id: FactId; rev: Revision } | undefined;
+        for (const [suffix, op] of ops) {
+          const prior = recorded.get(suffix);
+          const { noteId } = pocketNoteKey(suffix);
+          const stored = isRecord(prior?.input) && isRecord(prior.input.input) ? prior.input.input : null;
+          const wrote = isRecord(prior?.receipt) && Array.isArray(prior.receipt.wrote)
+            ? prior.receipt.wrote[0] as { id?: unknown; rev?: unknown } | undefined : undefined;
+          const live = prior?.state === 'done'
+            ? await host.readOrNull(tx, storagePurpose, noteId, { mode: 'following' }) : undefined;
+          if (!prior || prior.type !== 'activity.organizerCreateNote' || prior.state !== 'done' || !live ||
+              !stored || stored.id !== noteId || stored.title !== op.title || stored.markdown !== op.markdown ||
+              wrote?.id !== noteId || typeof wrote.rev !== 'number') {
+            throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
+          }
+          const saved = { id: noteId, rev: wrote.rev as Revision };
+          if (op.item) {
+            notesCreated.push({ ...saved, code: op.item.code, topic: op.item.topic, title: op.item.noteTitle });
+          } else {
+            acknowledgment = saved;
+          }
+        }
+        return {
+          stabilizedCount: res.stabilizedTopics.length, flaggedCount: res.flaggedFollowUps.length,
+          notesCreated, ...(acknowledgment ? { acknowledgment } : {}), summary: res.summary,
+        };
+      };
       return host.preparedWrite(wm, pocket(params), async (tx, sheet) => {
+        if (new Set(marks.map(m => m.code)).size !== marks.length)
+          throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
+        const replayed = await expectedReceipt(tx);
+        if (replayed) return replayed;
         const current = calendar(params);
         const titles = new Map(sheet.panels.flatMap(panel => panel.items.map(row => [row.code, row.title] as const)));
         if (current.dayOf(current.now) !== sheet.generatedDate || sheet.version !== input.version ||
-            sheet.generatedDate !== input.generatedDate ||
-            new Set(marks.map(m => m.code)).size !== marks.length || marks.some(m => titles.get(m.code) !== m.topic))
+            sheet.generatedDate !== input.generatedDate || marks.some(m => titles.get(m.code) !== m.topic))
           throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
         const save = (suffix: string, title: string, markdown: string) =>
           saveNote(tx, stableId('pocket-note', reqId, suffix), {
