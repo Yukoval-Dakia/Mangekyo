@@ -70,6 +70,7 @@ export type MlSensoriumConfig = Readonly<{
   z_threshold?: number;
   conflict_cosine_ceiling?: number;
   merge_cosine_floor?: number;
+  graph_edges_truncated?: boolean;
 }>;
 export type MlSensoriumInput = Readonly<{
   as_of: string;
@@ -119,6 +120,7 @@ export type S2CoerrorCluster = Readonly<{
 export type S2Result = Readonly<{
   status: 'observed' | 'insufficient_data';
   reason?: string;
+  truncated?: boolean;
   basket_count: number;
   clusters: readonly S2CoerrorCluster[];
 }>;
@@ -149,6 +151,7 @@ export type S3MergeCandidate = Readonly<{
 export type S3Result = Readonly<{
   status: 'observed' | 'unknown';
   reason?: string;
+  truncated?: boolean;
   orphan_gravity: readonly S3OrphanGravityHit[];
   conflict_pairs: readonly S3ConflictPair[];
   merge_candidates: readonly S3MergeCandidate[];
@@ -162,11 +165,21 @@ export type MlSensoriumResult = Readonly<{
   s3_vector_radar: S3Result;
 }>;
 
+const MAX_S1_CHANGEPOINTS = 24;
+const MAX_S2_CLUSTERS = 16;
+const MAX_S3_CONFLICTS = 12;
+const MAX_S3_MERGES = 12;
+const MIN_Z_THRESHOLD = 3;
+
 const isChoice = <T extends string>(value: unknown, allowed: readonly T[]): value is T =>
   typeof value === 'string' && (allowed as readonly string[]).includes(value);
 
 function isStringArray(value: unknown, maxLen: number): value is readonly string[] {
   return Array.isArray(value) && value.length <= maxLen && value.every(isNonEmptyString);
+}
+
+function isUniqueStringArray(value: unknown, maxLen: number): value is readonly string[] {
+  return isStringArray(value, maxLen) && new Set(value).size === value.length;
 }
 
 function isVector(value: unknown): value is readonly number[] {
@@ -222,13 +235,18 @@ function isEntity(value: unknown): value is MlSensoriumEntityMeta {
 }
 
 function isConfig(value: unknown): value is MlSensoriumConfig {
-  if (!hasKeys(value, [], ['top_k_orphans', 'z_threshold', 'conflict_cosine_ceiling', 'merge_cosine_floor'])) {
+  if (!hasKeys(
+    value,
+    [],
+    ['top_k_orphans', 'z_threshold', 'conflict_cosine_ceiling', 'merge_cosine_floor', 'graph_edges_truncated'],
+  )) {
     return false;
   }
   return (value.top_k_orphans === undefined || isSafeInt(value.top_k_orphans, 1, 32))
-    && (value.z_threshold === undefined || isBoundedNumber(value.z_threshold, 2, 10))
+    && (value.z_threshold === undefined || isBoundedNumber(value.z_threshold, MIN_Z_THRESHOLD, 10))
     && (value.conflict_cosine_ceiling === undefined || isBoundedNumber(value.conflict_cosine_ceiling, 0.1, 0.9))
-    && (value.merge_cosine_floor === undefined || isBoundedNumber(value.merge_cosine_floor, 0.7, 0.99));
+    && (value.merge_cosine_floor === undefined || isBoundedNumber(value.merge_cosine_floor, 0.7, 0.99))
+    && (value.graph_edges_truncated === undefined || typeof value.graph_edges_truncated === 'boolean');
 }
 
 export function isMlSensoriumInput(value: unknown): value is MlSensoriumInput {
@@ -267,14 +285,23 @@ export function isMlSensoriumInput(value: unknown): value is MlSensoriumInput {
   return value.config === undefined || isConfig(value.config);
 }
 
-function isS1Changepoint(value: unknown, eventIds: ReadonlySet<string>): value is S1Changepoint {
+function isS1Changepoint(
+  value: unknown,
+  eventIds: ReadonlySet<string>,
+  conceptIds: ReadonlySet<string>,
+  itemTypes: ReadonlySet<string>,
+): value is S1Changepoint {
   if (!hasExactKeys(value, [
     'target_kind', 'target_id', 'kind', 'changepoint_prob', 'uncertainty_interval',
     'cusum_stat', 'pre_correctness', 'post_correctness', 'pre_independence',
     'post_independence', 'pre_latency_residual', 'post_latency_residual',
     'sample_count', 'evidence_event_ids',
   ])) return false;
-  return isChoice(value.target_kind, S1_TARGET_KINDS) && isNonEmptyString(value.target_id)
+  if (!isChoice(value.target_kind, S1_TARGET_KINDS) || !isNonEmptyString(value.target_id)) return false;
+  const targetOk = value.target_kind === 'concept'
+    ? conceptIds.has(value.target_id)
+    : itemTypes.has(value.target_id);
+  return targetOk
     && isChoice(value.kind, S1_KINDS)
     && isBoundedNumber(value.changepoint_prob, 0, 1) && isInterval(value.uncertainty_interval)
     && isBoundedNumber(value.cusum_stat, 0, 1000)
@@ -283,27 +310,31 @@ function isS1Changepoint(value: unknown, eventIds: ReadonlySet<string>): value i
     && isBoundedNumber(value.pre_latency_residual, -10, 10)
     && isBoundedNumber(value.post_latency_residual, -10, 10)
     && isSafeInt(value.sample_count, 1)
-    && isStringArray(value.evidence_event_ids, 16) && value.evidence_event_ids.length > 0
+    && isUniqueStringArray(value.evidence_event_ids, 16) && value.evidence_event_ids.length > 0
     && value.evidence_event_ids.every(id => eventIds.has(id));
 }
 
 function isS2Cluster(
   value: unknown,
   eventIds: ReadonlySet<string>,
-  knownEntities: ReadonlySet<string>,
+  conceptIds: ReadonlySet<string>,
+  minZThreshold: number,
 ): value is S2CoerrorCluster {
   if (!hasExactKeys(value, [
     'cluster_id', 'entity_ids', 'pmi_score', 'z_score', 'nmf_cohesion',
     'cross_chapter', 'cross_subject', 'basket_count', 'evidence_event_ids',
   ])) return false;
-  return isNonEmptyString(value.cluster_id)
-    && isStringArray(value.entity_ids, 32) && value.entity_ids.length >= 2
-    && value.entity_ids.every(id => knownEntities.has(id))
-    && isBoundedNumber(value.pmi_score, 0, 100) && isBoundedNumber(value.z_score, 0, 10_000)
+  if (!isNonEmptyString(value.cluster_id)) return false;
+  if (!isUniqueStringArray(value.entity_ids, 32) || value.entity_ids.length < 2) return false;
+  if (!value.entity_ids.every(id => conceptIds.has(id))) return false;
+  const expectedId = `coerr:${value.entity_ids[0]}:${value.entity_ids[value.entity_ids.length - 1]}`;
+  if (value.cluster_id !== expectedId) return false;
+  return isBoundedNumber(value.pmi_score, 0, 100)
+    && isBoundedNumber(value.z_score, minZThreshold, 10_000)
     && isBoundedNumber(value.nmf_cohesion, 0, 1)
     && typeof value.cross_chapter === 'boolean' && typeof value.cross_subject === 'boolean'
     && isSafeInt(value.basket_count, 2)
-    && isStringArray(value.evidence_event_ids, 16) && value.evidence_event_ids.length > 0
+    && isUniqueStringArray(value.evidence_event_ids, 16) && value.evidence_event_ids.length > 0
     && value.evidence_event_ids.every(id => eventIds.has(id));
 }
 
@@ -315,15 +346,43 @@ export function isMlSensoriumResult(
     'method_version', 'as_of', 'event_count', 's1_changepoint', 's2_coerror', 's3_vector_radar',
   ])) return false;
   if (value.method_version !== mlSensoriumMethod || value.as_of !== input.as_of) return false;
-  if (value.event_count !== input.events.length) return false;
+  const asOfMs = Date.parse(input.as_of);
+  if (!Number.isFinite(asOfMs)) return false;
 
-  const eventIds = new Set(input.events.map(ev => ev.event_id));
-  const knownEntities = new Set<string>(input.entities.map(ent => ent.entity_id));
-  for (const ev of input.events) for (const cid of ev.concept_ids) knownEntities.add(cid);
-  const pageIds = new Set(input.orphan_pages.map(p => p.page_id));
-  const mistakeIds = new Set(input.recent_mistakes.map(m => m.event_id));
-  const fragmentSources = new Map(input.source_fragments.map(f => [f.item_id, f.source_id]));
-  const entityIds = new Set(input.entities.map(ent => ent.entity_id));
+  const eventIds = new Set<string>();
+  const conceptIds = new Set<string>();
+  const itemTypes = new Set<string>();
+  let eligibleEventCount = 0;
+  for (const ev of input.events) {
+    const evMs = Date.parse(ev.occurred_at);
+    if (!Number.isFinite(evMs) || evMs > asOfMs) continue;
+    eligibleEventCount += 1;
+    eventIds.add(ev.event_id);
+    for (const cid of ev.concept_ids) conceptIds.add(cid);
+    if (typeof ev.item_type === 'string' && ev.item_type.trim()) itemTypes.add(ev.item_type);
+  }
+  if (value.event_count !== eligibleEventCount) return false;
+
+  const pageIds = new Set<string>();
+  for (const p of input.orphan_pages) {
+    const pMs = Date.parse(p.updated_at);
+    if (Number.isFinite(pMs) && pMs <= asOfMs) pageIds.add(p.page_id);
+  }
+  const mistakeIds = new Set<string>();
+  for (const m of input.recent_mistakes) {
+    const mMs = Date.parse(m.occurred_at);
+    if (Number.isFinite(mMs) && mMs <= asOfMs) mistakeIds.add(m.event_id);
+  }
+  const fragmentById = new Map(
+    input.source_fragments.map(f => [
+      f.item_id,
+      { sourceId: f.source_id, conceptIds: new Set(f.concept_ids) },
+    ] as const),
+  );
+  const entityKindById = new Map(input.entities.map(ent => [ent.entity_id, ent.kind] as const));
+  const minZThreshold = Math.max(MIN_Z_THRESHOLD, input.config?.z_threshold ?? MIN_Z_THRESHOLD);
+  const maxOrphans = Math.min(32, input.config?.top_k_orphans ?? 5);
+  const edgesTruncated = input.config?.graph_edges_truncated === true;
 
   const s1 = value.s1_changepoint;
   if (!hasKeys(s1, ['status', 'uncertainty_interval', 'analyzed_series', 'changepoints'], ['reason'])) {
@@ -331,26 +390,33 @@ export function isMlSensoriumResult(
   }
   if (!isChoice(s1.status, ['observed', 'unknown'] as const) || !isInterval(s1.uncertainty_interval)) return false;
   if (!isSafeInt(s1.analyzed_series, 0) || !Array.isArray(s1.changepoints)) return false;
+  if (s1.changepoints.length > MAX_S1_CHANGEPOINTS) return false;
   if (s1.reason !== undefined && !isNonEmptyString(s1.reason)) return false;
   if (s1.status === 'unknown' && s1.changepoints.length > 0) return false;
-  if (!s1.changepoints.every(cp => isS1Changepoint(cp, eventIds))) return false;
+  if (!s1.changepoints.every(cp => isS1Changepoint(cp, eventIds, conceptIds, itemTypes))) return false;
 
   const s2 = value.s2_coerror;
-  if (!hasKeys(s2, ['status', 'basket_count', 'clusters'], ['reason'])) return false;
+  if (!hasKeys(s2, ['status', 'basket_count', 'clusters'], ['reason', 'truncated'])) return false;
   if (!isChoice(s2.status, ['observed', 'insufficient_data'] as const)) return false;
   if (!isSafeInt(s2.basket_count, 0) || !Array.isArray(s2.clusters)) return false;
+  if (s2.clusters.length > MAX_S2_CLUSTERS) return false;
   if (s2.reason !== undefined && !isNonEmptyString(s2.reason)) return false;
+  if (s2.truncated !== undefined && typeof s2.truncated !== 'boolean') return false;
   if (s2.status === 'insufficient_data' && s2.clusters.length > 0) return false;
-  if (!s2.clusters.every(cl => isS2Cluster(cl, eventIds, knownEntities))) return false;
+  if (edgesTruncated && (s2.clusters.length > 0 || s2.truncated !== true)) return false;
+  if (!s2.clusters.every(cl => isS2Cluster(cl, eventIds, conceptIds, minZThreshold))) return false;
 
   const s3 = value.s3_vector_radar;
-  if (!hasKeys(s3, ['status', 'orphan_gravity', 'conflict_pairs', 'merge_candidates'], ['reason'])) {
+  if (!hasKeys(s3, ['status', 'orphan_gravity', 'conflict_pairs', 'merge_candidates'], ['reason', 'truncated'])) {
     return false;
   }
   if (!isChoice(s3.status, ['observed', 'unknown'] as const)) return false;
   if (s3.reason !== undefined && !isNonEmptyString(s3.reason)) return false;
+  if (s3.truncated !== undefined && typeof s3.truncated !== 'boolean') return false;
   if (!Array.isArray(s3.orphan_gravity) || !Array.isArray(s3.conflict_pairs)
     || !Array.isArray(s3.merge_candidates)) return false;
+  if (s3.orphan_gravity.length > maxOrphans || s3.conflict_pairs.length > MAX_S3_CONFLICTS
+    || s3.merge_candidates.length > MAX_S3_MERGES) return false;
   if (s3.status === 'unknown' && (s3.orphan_gravity.length || s3.conflict_pairs.length || s3.merge_candidates.length)) {
     return false;
   }
@@ -358,26 +424,34 @@ export function isMlSensoriumResult(
     hasExactKeys(h, ['page_id', 'gravity_score', 'max_cosine', 'matched_mistake_ids', 'updated_at'])
     && typeof h.page_id === 'string' && pageIds.has(h.page_id)
     && isBoundedNumber(h.gravity_score, 0, 1) && isBoundedNumber(h.max_cosine, 0, 1)
-    && isStringArray(h.matched_mistake_ids, 16) && h.matched_mistake_ids.length > 0
+    && isUniqueStringArray(h.matched_mistake_ids, 16) && h.matched_mistake_ids.length > 0
     && h.matched_mistake_ids.every(id => mistakeIds.has(id))
     && isUtcTimestamp(h.updated_at));
-  const okConflicts = s3.conflict_pairs.every(c =>
-    hasExactKeys(c, [
+  const okConflicts = s3.conflict_pairs.every(c => {
+    if (!hasExactKeys(c, [
       'left_id', 'right_id', 'left_source_id', 'right_source_id',
       'shared_concept_ids', 'cosine', 'tension_score', 'tension_kind',
-    ])
-    && typeof c.left_id === 'string' && typeof c.right_id === 'string' && c.left_id !== c.right_id
-    && fragmentSources.get(c.left_id) === c.left_source_id
-    && fragmentSources.get(c.right_id) === c.right_source_id
-    && c.left_source_id !== c.right_source_id
-    && isStringArray(c.shared_concept_ids, 64) && c.shared_concept_ids.length > 0
-    && isBoundedNumber(c.cosine, -1, 1) && isBoundedNumber(c.tension_score, 0, 1)
-    && isChoice(c.tension_kind, S3_TENSION_KINDS));
+    ])) return false;
+    if (typeof c.left_id !== 'string' || typeof c.right_id !== 'string' || c.left_id === c.right_id) return false;
+    const leftFrag = fragmentById.get(c.left_id);
+    const rightFrag = fragmentById.get(c.right_id);
+    if (!leftFrag || !rightFrag) return false;
+    if (leftFrag.sourceId !== c.left_source_id || rightFrag.sourceId !== c.right_source_id) return false;
+    if (c.left_source_id === c.right_source_id) return false;
+    if (!isUniqueStringArray(c.shared_concept_ids, 64) || c.shared_concept_ids.length === 0) return false;
+    if (!c.shared_concept_ids.every(cid => leftFrag.conceptIds.has(cid) && rightFrag.conceptIds.has(cid))) {
+      return false;
+    }
+    return isBoundedNumber(c.cosine, -1, 1) && isBoundedNumber(c.tension_score, 0, 1)
+      && isChoice(c.tension_kind, S3_TENSION_KINDS);
+  });
   const okMerges = s3.merge_candidates.every(m =>
     hasExactKeys(m, ['left_id', 'right_id', 'kind', 'cosine', 'already_linked'])
     && typeof m.left_id === 'string' && typeof m.right_id === 'string' && m.left_id !== m.right_id
-    && entityIds.has(m.left_id) && entityIds.has(m.right_id)
-    && isChoice(m.kind, ENTITY_KINDS) && isBoundedNumber(m.cosine, -1, 1)
-    && typeof m.already_linked === 'boolean');
+    && isChoice(m.kind, ENTITY_KINDS)
+    && entityKindById.get(m.left_id) === m.kind && entityKindById.get(m.right_id) === m.kind
+    && isBoundedNumber(m.cosine, -1, 1)
+    && typeof m.already_linked === 'boolean'
+    && (!edgesTruncated || m.already_linked === true));
   return okOrphans && okConflicts && okMerges;
 }
