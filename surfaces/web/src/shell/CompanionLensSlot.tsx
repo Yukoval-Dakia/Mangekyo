@@ -207,10 +207,18 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   }, [cancelMove, open, cite.seq, historyUi.show, route]);
   function fullPage() {
     if (transfer.current) return;
-    const id = snapshot.current?.sessionId ?? activeSession?.id;
+    const snap = snapshot.current;
+    const id = snap?.sessionId ?? activeSession?.id;
     if (id) {
-      const current = readPaperHintTarget(cite.hintItem);
-      if (current) ensureSessionHintTarget(id, current);
+      const current = readPaperHintTarget();
+      const turnId = snap?.sessionId === id ? snap.currentTurnId : activeSession?.currentTurnId;
+      const status = snap?.sessionId === id ? snap.status : activeSession?.status;
+      if (current) {
+        ensureSessionHintTarget(id, current, {
+          priorTurnId: status === 'pending' ? null : (turnId ?? null),
+          pending: status === 'pending',
+        });
+      }
       return onOpenCompanion(`/companion?session=${encodeURIComponent(id)}`);
     }
     if (!cite.curiosity) return onOpenCompanion('/companion');

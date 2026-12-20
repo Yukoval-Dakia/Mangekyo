@@ -49,7 +49,12 @@ export type DrawerFocus = {
   teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
 };
 
-export type PaneSnapshot = { sessionId: string | null; supplement: string | undefined };
+export type PaneSnapshot = {
+  sessionId: string | null;
+  currentTurnId?: string | null | undefined;
+  status?: Session['status'] | undefined;
+  supplement: string | undefined;
+};
 export interface CompanionCorePaneProps {
   snapshot?: Ref<PaneSnapshot>;
   onDraftChange?: () => void;
@@ -346,6 +351,13 @@ export function CompanionCorePane({
   const { byTurn, waiting, finish } = chat.interactions;
   const hasThread = Boolean(turns.length || pending || prompt || waiting.length || session?.pendingAnswer || interruptedReply);
   const paperHint = usePaperHintExposure(session, active, isTurnOnly, streamingReply, interruptedReply, curiosity);
+  const runTracked = async (send: () => Promise<boolean>) => {
+    const track = !turnScoped && !isolated;
+    if (track) paperHint.track(resolveSubmitPaperHintTarget(sessionId));
+    const ok = await send();
+    if (track && !ok) paperHint.clearUnbound();
+    return ok;
+  };
   const currentGate = paperHint.gateForTurn(session?.currentTurnId ?? undefined);
   const latest = turns.at(-1);
   useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
@@ -365,7 +377,7 @@ export function CompanionCorePane({
       anchor={teachingSource?.prompt && invitation?.answer?.includes(teachingSource.prompt) ? teachingSource.teachingAnchor : undefined}
       onCheck={prompt => {
         pinToBottom();
-        void chat.send(permitted, route, undefined, undefined, prompt);
+        void runTracked(() => chat.send(permitted, route, undefined, undefined, prompt));
       }} />
   );
   const pendingMounts = session?.status === 'pending' && session.currentTurnId
@@ -375,8 +387,11 @@ export function CompanionCorePane({
     if (exploring) onDraftChange?.();
   }, [opening, exploring, toolbarLocked, onDraftChange]);
   useImperativeHandle(snapshot, () => ({
-    sessionId, supplement: exploring && !toolbarLocked ? opening : undefined,
-  }), [sessionId, exploring, toolbarLocked, opening]);
+    sessionId,
+    currentTurnId: session?.currentTurnId ?? null,
+    status: session?.status,
+    supplement: exploring && !toolbarLocked ? opening : undefined,
+  }), [sessionId, session?.currentTurnId, session?.status, exploring, toolbarLocked, opening]);
   useLayoutEffect(() => {
     if (isPage && exploring && quote && opening === supplement) onReceived?.();
   }, [isPage, exploring, quote, opening, supplement, onReceived]);
@@ -427,7 +442,7 @@ export function CompanionCorePane({
   const threadContent = <>
     {sourceAsk && <SourceInquiry key={JSON.stringify([sourceAsk, route, inquiryRecipient])}
       source={sourceAsk} busy={toolbarLocked} ask={askSelection} recipient={inquiryRecipient}
-      onAsk={(prompt, selected) => chat.start(prompt, selected, [], route, undefined, false)} />}
+      onAsk={(prompt, selected) => runTracked(() => chat.start(prompt, selected, [], route, undefined, false))} />}
     {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
     {isPage && source && !sessionId && (
       <CompanionMaterialFocus source={source} prepare={prepare} sections={sections} activeExcerptIndex={activeExcerptIndex}
@@ -501,7 +516,9 @@ export function CompanionCorePane({
           if (!session.pendingAnswer) return;
           pinToBottom();
           if (turnScoped) void startPrivateTurn(session.pendingAnswer, canBindQuestion, route);
-          else void chat.send(permitted, route, activeFocus?.currentObject ?? selectedRecord, allowBg, session.pendingAnswer);
+          else void runTracked(() => chat.send(
+            permitted, route, activeFocus?.currentObject ?? selectedRecord, allowBg, session.pendingAnswer,
+          ));
         }} />}
       {proposal && (
         <section className="m3-card" aria-label="核对原答">

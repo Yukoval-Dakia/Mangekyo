@@ -39,6 +39,7 @@ type PendingSessionTarget = {
   readonly target: PaperHintTarget;
   readonly priorTurnId?: string | null | undefined;
   readonly boundTurnId?: string | null | undefined;
+  readonly nextTarget?: PaperHintTarget | undefined;
 };
 
 type TrackedHintTarget = {
@@ -123,9 +124,24 @@ function sameTarget(a: PaperHintTarget, b: PaperHintTarget) {
   return a.paperId === b.paperId && a.paperRev === b.paperRev && a.itemId === b.itemId;
 }
 
+function promotedSessionTarget(persisted: PendingSessionTarget, wm: string): PaperHintTarget {
+  return persisted.nextTarget && isFreshTarget(persisted.nextTarget, wm)
+    ? persisted.nextTarget : persisted.target;
+}
+
 function clearMatchingSessionTarget(sessionId: string, target: PaperHintTarget) {
   const existing = pendingSessionTargets.get(sessionId);
-  if (existing && sameTarget(existing.target, target)) pendingSessionTargets.delete(sessionId);
+  if (!existing || !sameTarget(existing.target, target)) return;
+  const wm = observedDeletionWatermark();
+  if (existing.nextTarget && isFreshTarget(existing.nextTarget, wm) && !sameTarget(existing.nextTarget, target)) {
+    pendingSessionTargets.set(sessionId, {
+      target: existing.nextTarget,
+      priorTurnId: existing.boundTurnId ?? existing.priorTurnId ?? null,
+      boundTurnId: null,
+    });
+    return;
+  }
+  pendingSessionTargets.delete(sessionId);
 }
 
 function persistStore() {
@@ -144,7 +160,14 @@ function persistStore() {
         ...(entry.shown ? { shown: true } : {}),
       });
     }
-    const sessions = [...pendingSessionTargets.entries()].filter(([, item]) => isFreshTarget(item.target, wm));
+    const sessions = [...pendingSessionTargets.entries()]
+      .filter(([, item]) => isFreshTarget(item.target, wm))
+      .map(([sid, item]): [string, PendingSessionTarget] => [sid, {
+        target: item.target,
+        priorTurnId: item.priorTurnId ?? null,
+        boundTurnId: item.boundTurnId ?? null,
+        ...(item.nextTarget && isFreshTarget(item.nextTarget, wm) ? { nextTarget: item.nextTarget } : {}),
+      }]);
     if (!pendingWitnesses.length && !sessions.length) {
       sessionStorage.removeItem(STORAGE_KEY);
       return;
@@ -202,10 +225,13 @@ function ensureHydrated() {
         }
         const rawItem = pair[1] as Partial<PendingSessionTarget>;
         if (!validTarget(rawItem.target) || !isFreshTarget(rawItem.target, wm)) continue;
+        const nextTarget = validTarget(rawItem.nextTarget) && isFreshTarget(rawItem.nextTarget, wm)
+          ? { ...rawItem.nextTarget, deletionWatermark: wm } : undefined;
         pendingSessionTargets.set(pair[0], {
           target: { ...rawItem.target, deletionWatermark: wm },
           priorTurnId: optTurnId(rawItem.priorTurnId),
           boundTurnId: optTurnId(rawItem.boundTurnId),
+          ...(nextTarget ? { nextTarget } : {}),
         });
       }
     }
@@ -281,15 +307,23 @@ export function readPaperHintTarget(preferred?: PaperHintRef | null): PaperHintT
 export function rememberSessionHintTarget(
   sessionId: string,
   target: PaperHintTarget,
-  options?: { readonly priorTurnId?: string | null; readonly boundTurnId?: string | null },
+  options?: {
+    readonly priorTurnId?: string | null;
+    readonly boundTurnId?: string | null;
+    readonly nextTarget?: PaperHintTarget | undefined;
+  },
 ) {
   ensureHydrated();
   const wm = observedDeletionWatermark();
   if (target.deletionWatermark && target.deletionWatermark !== wm) return;
+  const nextTarget = options?.nextTarget && isFreshTarget(options.nextTarget, wm) &&
+    !sameTarget(options.nextTarget, target)
+    ? { ...options.nextTarget, deletionWatermark: wm } : undefined;
   pendingSessionTargets.set(sessionId, {
     target: { ...target, deletionWatermark: wm },
     priorTurnId: options?.priorTurnId ?? null,
     boundTurnId: options?.boundTurnId ?? null,
+    ...(nextTarget ? { nextTarget } : {}),
   });
   persistStore();
   emit();
@@ -301,21 +335,68 @@ export function rememberScratchHintTarget(
   rememberSessionHintTarget(sessionId, target, { priorTurnId: null, boundTurnId: boundTurnId ?? null });
 }
 
+function hasActiveTurnBinding(
+  sessionId: string,
+  existing: PendingSessionTarget,
+  wm: string,
+  sessionPending?: boolean,
+): boolean {
+  if (!existing.boundTurnId) return false;
+  let sawBoundWitness = false;
+  for (const entry of witnesses.values()) {
+    if (entry.sessionId !== sessionId || entry.turnId !== existing.boundTurnId) continue;
+    if (!isFreshTarget(entry.target, wm) || entry.terminal) continue;
+    sawBoundWitness = true;
+    if (entry.phase !== 'displayed') return true;
+  }
+  return !sawBoundWitness || Boolean(sessionPending);
+}
+
 export function ensureSessionHintTarget(
-  sessionId: string, target: PaperHintTarget, priorTurnId?: string | null,
+  sessionId: string,
+  target: PaperHintTarget,
+  options?: { readonly priorTurnId?: string | null; readonly pending?: boolean },
 ) {
   ensureHydrated();
   const wm = observedDeletionWatermark();
+  if (target.deletionWatermark && target.deletionWatermark !== wm) return;
+  const freshTarget: PaperHintTarget = { ...target, deletionWatermark: wm };
+  const priorTurnId = options?.priorTurnId ?? null;
   const existing = pendingSessionTargets.get(sessionId);
-  if (existing && isFreshTarget(existing.target, wm)) return;
-  rememberSessionHintTarget(sessionId, target, { priorTurnId: priorTurnId ?? null });
+  if (!existing || !isFreshTarget(existing.target, wm)) {
+    rememberSessionHintTarget(sessionId, freshTarget, { priorTurnId });
+    return;
+  }
+  if (sameTarget(existing.target, freshTarget)) {
+    if (existing.nextTarget) {
+      rememberSessionHintTarget(sessionId, existing.target, {
+        priorTurnId: existing.priorTurnId ?? priorTurnId,
+        boundTurnId: existing.boundTurnId ?? null,
+      });
+    }
+    return;
+  }
+  if (hasActiveTurnBinding(sessionId, existing, wm, options?.pending)) {
+    rememberSessionHintTarget(sessionId, existing.target, {
+      priorTurnId: existing.priorTurnId ?? null,
+      boundTurnId: existing.boundTurnId ?? null,
+      nextTarget: freshTarget,
+    });
+    return;
+  }
+  rememberSessionHintTarget(sessionId, freshTarget, {
+    priorTurnId: priorTurnId ?? existing.boundTurnId ?? existing.priorTurnId ?? null,
+    boundTurnId: null,
+  });
 }
 
 export function readSessionHintTarget(sessionId: string): PaperHintTarget | null {
   ensureHydrated();
   const wm = observedDeletionWatermark();
   const existing = pendingSessionTargets.get(sessionId);
-  if (existing && isFreshTarget(existing.target, wm)) return existing.target;
+  if (existing && isFreshTarget(existing.target, wm)) {
+    return promotedSessionTarget(existing, wm);
+  }
   for (const entry of witnesses.values()) {
     if (entry.sessionId === sessionId && isFreshTarget(entry.target, wm)) return entry.target;
   }
@@ -462,9 +543,12 @@ function confirmDisplayWitness(key: string): Promise<void> {
     current.syncFailed = false;
     if (current.ready) {
       const persisted = pendingSessionTargets.get(current.sessionId);
-      if (persisted && sameTarget(persisted.target, current.target)) {
+      if (
+        persisted && sameTarget(persisted.target, current.target) &&
+        (!persisted.boundTurnId || persisted.boundTurnId === current.turnId)
+      ) {
         pendingSessionTargets.set(current.sessionId, {
-          target: persisted.target, priorTurnId: current.turnId, boundTurnId: null,
+          target: promotedSessionTarget(persisted, wm), priorTurnId: current.turnId, boundTurnId: null,
         });
       }
     }
@@ -622,6 +706,10 @@ export function usePaperHintExposure(
       if (!persisted.boundTurnId || persisted.boundTurnId === candidate.turnId) {
         return persisted.target;
       }
+      if (session?.currentTurnId === candidate.turnId) {
+        return (PAPER_ROUTE.test(location.pathname) ? readPaperHintTarget() : null) ??
+          promotedSessionTarget(persisted, currentWm);
+      }
     }
     const pending = hintTargetRef.current;
     if (
@@ -638,7 +726,7 @@ export function usePaperHintExposure(
       return readPaperHintTarget();
     }
     return null;
-  }, [candidate, version, currentWm]);
+  }, [candidate, session?.currentTurnId, version, currentWm]);
 
   const entryKey = candidate && resolvedTarget ? witnessKey(candidate.turnId, candidate.level) : null;
   const entry = entryKey ? witnesses.get(entryKey) : undefined;
@@ -704,6 +792,28 @@ export function usePaperHintExposure(
         priorTurnId: pending.priorTurnId, boundTurnId: session.currentTurnId,
       });
     }
+    const persistedTarget = pendingSessionTargets.get(sessionId);
+    if (
+      persistedTarget && isFreshTarget(persistedTarget.target, currentWm) &&
+      persistedTarget.boundTurnId && session?.currentTurnId &&
+      session.currentTurnId !== persistedTarget.boundTurnId &&
+      session.currentTurnId !== persistedTarget.priorTurnId
+    ) {
+      const turnWitness = findWitnessForTurn(session.currentTurnId);
+      const nextTarget =
+        (turnWitness && isFreshTarget(turnWitness.target, currentWm) ? turnWitness.target : null) ??
+        (PAPER_ROUTE.test(location.pathname) ? readPaperHintTarget() : null) ??
+        promotedSessionTarget(persistedTarget, currentWm);
+      if (pending && pending.sessionId === sessionId && pending.boundTurnId === persistedTarget.boundTurnId) {
+        pending.priorTurnId = persistedTarget.boundTurnId;
+        pending.boundTurnId = session.currentTurnId;
+        pending.target = nextTarget;
+      }
+      rememberSessionHintTarget(sessionId, nextTarget, {
+        priorTurnId: persistedTarget.boundTurnId,
+        boundTurnId: session.currentTurnId,
+      });
+    }
     if (session?.status === 'ready' && last?.turnId) {
       const displayable = last.action === 'companion_reply' && !isCarePauseTurn(last) &&
         Boolean(last.message?.trim() || last.recall);
@@ -716,7 +826,7 @@ export function usePaperHintExposure(
             pendingSessionTargets.delete(sessionId);
           } else {
             pendingSessionTargets.set(sessionId, {
-              target: persisted.target, priorTurnId: last.turnId, boundTurnId: null,
+              target: promotedSessionTarget(persisted, currentWm), priorTurnId: last.turnId, boundTurnId: null,
             });
           }
           persistStore();
@@ -736,7 +846,7 @@ export function usePaperHintExposure(
             pendingSessionTargets.delete(sessionId);
           } else {
             pendingSessionTargets.set(sessionId, {
-              target: persisted.target, priorTurnId: turnId, boundTurnId: null,
+              target: promotedSessionTarget(persisted, currentWm), priorTurnId: turnId, boundTurnId: null,
             });
           }
           persistStore();
@@ -762,9 +872,13 @@ export function usePaperHintExposure(
         existingPersisted.boundTurnId !== candidate.turnId
       )
     ) {
+      const keepNext = existingPersisted && sameTarget(existingPersisted.target, resolvedTarget) &&
+        existingPersisted.nextTarget && isFreshTarget(existingPersisted.nextTarget, currentWm)
+        ? existingPersisted.nextTarget : undefined;
       rememberSessionHintTarget(candidate.sessionId, resolvedTarget, {
         priorTurnId: existingPersisted?.priorTurnId ?? livePending?.priorTurnId ?? null,
         boundTurnId: candidate.turnId,
+        nextTarget: keepNext,
       });
     }
     const key = witnessKey(candidate.turnId, candidate.level);
@@ -801,9 +915,13 @@ export function usePaperHintExposure(
     if (current.phase === 'displayed' && candidate.kind === 'ready') {
       if (livePending && livePending.boundTurnId === candidate.turnId) hintTargetRef.current = null;
       const persisted = pendingSessionTargets.get(candidate.sessionId);
-      if (persisted && sameTarget(persisted.target, resolvedTarget) && persisted.priorTurnId !== candidate.turnId) {
+      if (
+        persisted && sameTarget(persisted.target, resolvedTarget) &&
+        persisted.priorTurnId !== candidate.turnId &&
+        (!persisted.boundTurnId || persisted.boundTurnId === candidate.turnId)
+      ) {
         pendingSessionTargets.set(candidate.sessionId, {
-          target: persisted.target, priorTurnId: candidate.turnId, boundTurnId: null,
+          target: promotedSessionTarget(persisted, currentWm), priorTurnId: candidate.turnId, boundTurnId: null,
         });
         persistStore();
         emit();
