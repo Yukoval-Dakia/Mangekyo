@@ -1,7 +1,8 @@
 import {
   bindFactGrantHistory, bindFactMemoryHolds, factId, FactNotFoundError, isFactUnavailable, listLiveFactRows,
   readAvailable, readFactOrigin, readFactRevHistory,
-  type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext, type ReadTransaction, type Revision,
+  type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
+  type Revision,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { isOwnWordsClaim, itemId as takeawayItemId } from '@mangekyo/module-activity/views/takeaway-values';
@@ -151,11 +152,13 @@ async function verifyClaimLineage(
   const revsByFact = Map.groupBy(revRows, row => row.factId);
   for (const id of chainIds) {
     const revs = revsByFact.get(id);
-    const rev1 = revs?.find(r => r.rev === 1);
-    if (!revs?.length || !rev1 || revs.some(r => r.author !== 'learner')) return false;
-    const rev1Claim = parseStoredClaim(rev1.data);
-    if (!isOwnWordsLineageClaim(rev1Claim, scope)) return false;
-    if (id === originId && !isOwnWordsClaim(rev1Claim)) return false;
+    if (!revs?.length || !revs.some(r => r.rev === 1)) return false;
+    for (const r of revs) {
+      if (r.kind !== 'value' || r.author !== 'learner') return false;
+      const parsedRev = parseStoredClaim(r.data);
+      if (!isOwnWordsLineageClaim(parsedRev, scope)) return false;
+      if (id === originId && !isOwnWordsClaim(parsedRev)) return false;
+    }
   }
   return true;
 }

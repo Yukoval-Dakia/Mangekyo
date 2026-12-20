@@ -1543,12 +1543,15 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
   const turnClaim = id('m606-turn-claim'), turnId = await saveTurnDirective(sendAs, turnClaim, '一般对话主张');
   await sendAs('activity.setWorkspaceTeaching', 'm606-t-off',
     { id: turnId, expectedRev: 1, enabled: false }, 'learner', 'storage');
-  const forged = [id('m606-bad-p'), id('m606-bad-a'), id('m606-head-c'), id('m606-head-s')] as const;
+  const forged = [
+    id('m606-bad-p'), id('m606-bad-a'), id('m606-head-c'), id('m606-head-s'), id('m606-mid-drift'),
+  ] as const;
   const baseVal = (await readOwn(cases.onlyPriv!.claimId)).value as JsonObject;
   const drifted = { ...(baseVal.scope as JsonObject), anchor: { paperId: cases.base!.paper, itemId: 'q1' } };
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, forged[0], 'companion.claim', { ...baseVal, scope: drifted }, ['storage']);
     await seedStudioFact(tx, tick, forged[1], 'companion.claim', baseVal, ['storage'], { author: 'companion' });
+    await seedStudioFact(tx, tick, forged[4], 'companion.claim', baseVal, ['storage']);
     for (const [k, scope, author, head] of [
       ['c', baseVal.scope, 'companion', forged[2]], ['s', drifted, 'learner', forged[3]],
     ] as const) {
@@ -1562,6 +1565,9 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
       }, ['storage']);
     }
   }));
+  await write([{ kind: 'correct', id: forged[4], expectedRev: 1 as Revision,
+    data: { ...baseVal, scope: drifted } }], 614);
+  await write([{ kind: 'correct', id: forged[4], expectedRev: 2 as Revision, data: baseVal }], 615);
   await using server = await startStudioHttp(db, { memoryManagement, transparency });
   const api = studioJsonApi<Record<string, unknown>>(server.origin);
   type Row = { ref: { id: string }; state: string; evidenceState: string; claim: JsonObject | null };
@@ -1600,7 +1606,10 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
   }
   const { claims, over } = await readAll();
   expect(claims.find(i => i.ref.id === turnClaim)).toMatchObject({ claim: null, evidenceState: 'unavailable' });
-  expect(forged.every(f => claims.find(i => i.ref.id === f)?.claim === null)).toBe(true);
+  expect(forged.every(f => {
+    const row = claims.find(i => i.ref.id === f);
+    return row?.claim === null && row.evidenceState === 'unavailable';
+  })).toBe(true);
   expect(over.categories.claim.some(i => [turnClaim, ...forged].includes(i.id as FactId))).toBe(false);
   expect(JSON.stringify([over.memoryNetwork.directives.items, over.memoryNetwork.keypoints,
     over.thresholdAnthology, await previewLearnerContext(db, 'copilot')])).not.toContain('口诀-');
@@ -1643,7 +1652,8 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
   await takeaways.mutate(cases.onlyPriv!.paper, undefined, 'undo', { undo_token: cases.onlyPriv!.undo });
   await check(cases.onlyPriv!, false, true);
   await eraseOriginal(db, host.scope, {
-    actor: 'learner', confirmed: true, requestId: commandId(id('m606-erase')), root: cases.base!.claimId, expectedRev: 1,
+    actor: 'learner', confirmed: true, requestId: commandId(id('m606-erase')),
+    root: cases.base!.claimId, expectedRev: 1,
   }, async () => ({ ids: [cases.base!.claimId], commandTypes: ['activity.saveOwnWordsTakeaway'], hasObject: false }),
   async () => {});
   await check(cases.base!, false, true);
