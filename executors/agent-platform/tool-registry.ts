@@ -293,7 +293,7 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
 export const openToolResultSpec: ToolSpec = {
   name: 'open_tool_result',
   description: 'Read a result by handle with start and length (up to 8000), or a query.',
-  access: 'read', label: 'Open result',
+  access: 'read', label: '查阅具体材料',
   parameters: {
     type: 'object', required: ['handle'], additionalProperties: false,
     properties: {
@@ -316,7 +316,7 @@ export const findToolsSpec: ToolSpec = {
     type: 'object', required: ['query'], additionalProperties: false,
     properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
   },
-  access: 'read', journaled: false, label: 'Find tools',
+  access: 'read', journaled: false, label: '准备所需资料',
   execute: async () => '',
 };
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
@@ -407,7 +407,7 @@ const callDiscoveredToolSpec: ToolSpec = {
       arguments: { type: 'object', description: 'Arguments matching the discovered schema' },
     },
   },
-  access: 'serial', journaled: false, label: 'Call discovered tool',
+  access: 'serial', journaled: false, label: '调用扩展资料工具',
   async execute() { throw new Error('Discovery requires agent dispatch.'); },
 };
 
@@ -559,7 +559,7 @@ export class ToolRegistry {
       matchedNames, content: JSON.stringify(payload), summary,
     });
     if (typeof query !== 'string' || query.length > maximumQuery || !query.trim()) {
-      return reply(createToolError('invalid_args', 'Expected 1 to 500 characters.', { field: 'query' }), 'Invalid query');
+      return reply(createToolError('invalid_args', 'Expected 1 to 500 characters.', { field: 'query' }), '查询条件无效');
     }
     const trimmed = query.trim();
     const resident = [...this.specs.values()].filter(s => !s.discoverable && available(s, calls));
@@ -568,11 +568,11 @@ export class ToolRegistry {
       const args = exactResident && discoveryExample(exactResident, example);
       if (args) {
         this.emptyFindToolsCount = 0;
-        return reply({ ok: true, data: { invoke: 'direct', tool: trimmed, example, args } }, 'Find example');
+        return reply({ ok: true, data: { invoke: 'direct', tool: trimmed, example, args } }, '查阅调用示例');
       }
       // Unknown and unavailable names have the same response. No fuzzy search,
       // embedding call or accidental activation of a similarly named tool.
-      return reply(createToolError('not_found', 'No matching example.', { field: 'example' }), 'No example');
+      return reply(createToolError('not_found', 'No matching example.', { field: 'example' }), '未找到匹配示例');
     }
     if (exactResident) {
       this.emptyFindToolsCount = 0;
@@ -580,7 +580,7 @@ export class ToolRegistry {
         invoke: 'direct',
         tool: exactResident.name, available: true, description: exactResident.description,
         parameters: exactResident.parameters,
-      } }, 'Find tools');
+      } }, '准备所需资料');
     }
     const lowerQuery = trimmed.toLowerCase();
     const { residentHints, embedTexts, maxEmptyFindTools } = this.options;
@@ -676,11 +676,11 @@ export class ToolRegistry {
     if (picked.length === 0) {
       if (looseResident && this.get(looseResident.name) === looseResident && available(looseResident, calls)) {
         this.emptyFindToolsCount = 0;
-        return reply({ ok: true, data: { tool: looseResident.name, available: true, invoke: 'direct' } }, 'Find tools');
+        return reply({ ok: true, data: { tool: looseResident.name, available: true, invoke: 'direct' } }, '准备所需资料');
       }
       this.emptyFindToolsCount += 1;
       if (maxEmptyFindTools !== undefined && this.emptyFindToolsCount >= maxEmptyFindTools) {
-        return reply(createToolError('limit_exceeded', 'Discovery limit reached. Use the available tools.'), 'Discovery limit');
+        return reply(createToolError('limit_exceeded', 'Discovery limit reached. Use the available tools.'), '达到查找上限');
       }
     } else this.emptyFindToolsCount = 0;
 
@@ -695,7 +695,11 @@ export class ToolRegistry {
     const message = items.length
       ? 'Use the declared function directly next round or call_discovered_tool with its name and arguments.'
       : 'No matches. Try an exact name or use available tools.';
-    return reply({ items, message }, `Found ${items.length} tools`, picked.map(p => p.entry.spec.name));
+    return reply(
+      { items, message },
+      items.length ? '已准备所需资料' : '未匹配到扩展资料',
+      picked.map(p => p.entry.spec.name),
+    );
   }
 }
 

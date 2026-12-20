@@ -1,5 +1,5 @@
 import { companionMarkdown } from '@mangekyo/presentation-runtime';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, isCarePauseTurn, requestId, sessionPath, type Session } from './api';
 import {
   CLASSROOM_STATUS_LABEL, CLASSROOM_STEP_STATUS, handoutDraftKey, rejected, rememberRoom, roomApi, roomPath, sameJson,
@@ -16,7 +16,7 @@ import { navigateSpa } from './shared/safe-navigation';
 import { useAiActivity } from './shell/aiActivity';
 import { useCheckCarePause } from './shell/care-pause';
 import { InterleavedTurnBody } from './shell/CompanionThreadParts';
-import { setDeskLensSpoilerShield } from './shell/desk-lens-events';
+import { setClassroomCuriosityAllowed, setDeskLensSpoilerShield } from './shell/desk-lens-events';
 import { Banner, Button, Chip, LoadingIndicator, SurfaceCard, useLiveResource } from './ui';
 import { PageTitle } from './workspace';
 import './classroom.css';
@@ -321,10 +321,16 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
   }, [executeWrite, id, io.pending]);
 
   const handleHandoutUpdated = useCallback(() => reloadRoom(), [reloadRoom]);
-  const handleFocusBlock = useCallback((block: HandoutBlock, prefill?: string) => {
-    setFocus({ blockId: block.id, prefill: prefill ? { key: handoutDraftKey(block, room?.handout), prompt: prefill } : undefined });
-    void markReadingBlockPresented(block.id);
-  }, [markReadingBlockPresented, room?.handout]);
+  const handleFocusBlock = useCallback(
+    (block: HandoutBlock, prefill?: string, options?: { readonly skipPresent?: boolean }) => {
+      setFocus({
+        blockId: block.id,
+        prefill: prefill ? { key: handoutDraftKey(block, room?.handout), prompt: prefill } : undefined,
+      });
+      if (!options?.skipPresent) void markReadingBlockPresented(block.id);
+    },
+    [markReadingBlockPresented, room?.handout],
+  );
 
   const focusedBlock = useMemo(
     () => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]
@@ -338,6 +344,17 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
     room && room.status !== 'archived' && !room.handout?.archivedSnapshot &&
     room.handout?.blocks.some(b => b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped'),
   );
+
+  const allowCuriosityEcho = Boolean(
+    room && room.status !== 'active' && !room.carePause && room.curiosityEcho,
+  );
+  useLayoutEffect(() => {
+    if (typeof window === 'undefined') return;
+    setClassroomCuriosityAllowed(id, allowCuriosityEcho);
+    return () => {
+      setClassroomCuriosityAllowed(id, null);
+    };
+  }, [id, allowCuriosityEcho]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

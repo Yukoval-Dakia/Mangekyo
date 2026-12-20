@@ -1,8 +1,11 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { mapDollarMath, splitMathExcerpt } from '@mangekyo/presentation-runtime/mkx';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import '../companion.css';
 import { ApiError, apiPost, runResearchMaintenance } from '../api';
-import { proposalChanged, subscribeProposals } from '../proposal-events';
 import { Icon } from '../icons';
+import { foldTexEscapes, normalizeMathDelimiters } from '../math-blocks';
+import { MathLabel } from '../math-text';
+import { proposalChanged, subscribeProposals } from '../proposal-events';
 import { formatUsdMicros } from '../shared/format-time';
 import { isSafeInternalHref } from '../shared/safe-navigation';
 import {
@@ -25,6 +28,7 @@ import {
   summarizeUsageTokens,
   useAiActivity,
   type AiActivity,
+  type AiHandoffItem,
   type AiPendingProposalItem,
   type AiRecentToolItem,
   type AiRunningItem,
@@ -109,23 +113,103 @@ const runningTitle = (item: AiRunningItem) => {
 type DrawerRowItem = {
   key: string;
   title: string;
+  titleNode?: ReactNode;
+  accessibleLabel?: string;
   href?: string | null | undefined;
   chip?: ReactNode;
   meta?: ReactNode;
   extra?: ReactNode;
 };
 
+type HandoffGroup = {
+  readonly key: string;
+  readonly label: string;
+  readonly items: readonly DrawerRowItem[];
+};
+
+function splitMathChunks(text: string, splitArrow: boolean, splitMeta: boolean): string[] {
+  const parts = splitArrow ? text.split(/( → )/) : splitMeta ? text.split(/( · )/) : [text];
+  return parts.flatMap(part =>
+    (splitArrow && part === ' → ') || (splitMeta && part === ' · ') ? [part] : splitMathExcerpt(part),
+  );
+}
+
+function InlineMathText({
+  text,
+  splitArrow = false,
+  splitMeta = false,
+}: {
+  text: string;
+  splitArrow?: boolean;
+  splitMeta?: boolean;
+}) {
+  const runs = splitMathChunks(text, splitArrow, splitMeta);
+  return <>{runs.map((part, i) => <MathLabel key={i} text={part} />)}</>;
+}
+
+function accessibleMathLabel(text: string, splitArrow = false): string {
+  const runs = splitMathChunks(text, splitArrow, false);
+  return runs
+    .map(part => {
+      const normalized = part.includes('\\') ? normalizeMathDelimiters(foldTexEscapes(part)) : part;
+      return mapDollarMath(
+        normalized,
+        plain => plain.replace(/\\\$/g, '$'),
+        span => {
+          const width = span.startsWith('$$') ? 2 : 1;
+          return span.slice(width, -width).trim();
+        },
+      ).join('');
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function DrawerRow({ row, onNavigate }: { row: DrawerRowItem; onNavigate: (href: string) => void }) {
+  const ariaLabel = row.accessibleLabel && row.accessibleLabel !== row.title ? row.accessibleLabel : undefined;
+  return (
+    <SegmentedItem>
+      <div className="ai-drawer-row">
+        <div className="ai-drawer-row-head">
+          {isSpaHref(row.href) ? (
+            <a
+              href={row.href}
+              aria-label={ariaLabel}
+              onClick={e => {
+                e.preventDefault();
+                onNavigate(row.href!);
+              }}
+            >
+              {row.titleNode ?? row.title}
+            </a>
+          ) : (
+            <strong>{row.titleNode ?? row.title}</strong>
+          )}
+          {row.chip}
+        </div>
+        {row.meta && <span className="ai-drawer-meta">{row.meta}</span>}
+        {row.extra}
+      </div>
+    </SegmentedItem>
+  );
+}
+
 function DrawerListSection({
   title,
   count,
   label,
   items,
+  notice,
+  footer,
   onNavigate,
 }: {
   title: string;
   count?: number;
   label?: string;
   items: readonly DrawerRowItem[];
+  notice?: ReactNode;
+  footer?: ReactNode;
   onNavigate: (href: string) => void;
 }) {
   if (!items.length) return null;
@@ -135,32 +219,92 @@ function DrawerListSection({
         <h3>{title}</h3>
         {count !== undefined && <span className="ai-drawer-meta tnum">{count} 项</span>}
       </div>
+      {notice}
       <SegmentedList ariaLabel={label ?? title}>
         {items.map(row => (
-          <SegmentedItem key={row.key}>
-            <div className="ai-drawer-row">
-              <div className="ai-drawer-row-head">
-                {isSpaHref(row.href) ? (
-                  <a
-                    href={row.href}
-                    onClick={e => {
-                      e.preventDefault();
-                      onNavigate(row.href!);
-                    }}
-                  >
-                    {row.title}
-                  </a>
-                ) : (
-                  <strong>{row.title}</strong>
-                )}
-                {row.chip}
-              </div>
-              {row.meta && <span className="ai-drawer-meta">{row.meta}</span>}
-              {row.extra}
-            </div>
-          </SegmentedItem>
+          <DrawerRow key={row.key} row={row} onNavigate={onNavigate} />
         ))}
       </SegmentedList>
+      {footer}
+    </section>
+  );
+}
+
+function handoffGroupOf(item: AiHandoffItem): { key: string; label: string } {
+  const title = cleanTitle(item.title || '');
+  if (title === '前台学习交班') return { key: 'foreground', label: '前台学习交班' };
+  const channel = item.channel ?? item.kind ?? '';
+  if (channel === 'retention') return { key: 'retention', label: '记忆保持' };
+  if (channel === 'external_source' || channel === 'notion') {
+    return { key: 'external_source', label: '外部来源同步' };
+  }
+  return { key: 'research', label: '后台学习整理' };
+}
+
+function groupHandoffs(items: readonly AiHandoffItem[]): HandoffGroup[] {
+  const map = new Map<string, { key: string; label: string; items: DrawerRowItem[] }>();
+  for (const item of items) {
+    const group = handoffGroupOf(item);
+    const title = cleanTitle(item.title || item.summary);
+    const metaText = [
+      item.title && item.summary && item.summary !== item.title ? item.summary : null,
+      HANDOFF_CHANNELS[item.channel ?? item.kind ?? ''] ?? '后台整理',
+      HANDOFF_STATUS[item.status] ?? '已记录',
+      typeof item.basisCount === 'number' && item.basisCount > 0 ? `依据 ${item.basisCount} 条` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const row: DrawerRowItem = {
+      key: item.id,
+      title,
+      titleNode: <InlineMathText text={title} />,
+      accessibleLabel: accessibleMathLabel(title),
+      href: item.href,
+      meta: metaText ? <InlineMathText text={metaText} splitMeta /> : undefined,
+    };
+    const prev = map.get(group.key);
+    if (prev) prev.items.push(row);
+    else map.set(group.key, { key: group.key, label: group.label, items: [row] });
+  }
+  return Array.from(map.values());
+}
+
+function HandoffSection({
+  total,
+  groups,
+  onNavigate,
+}: {
+  total: number;
+  groups: readonly HandoffGroup[];
+  onNavigate: (href: string) => void;
+}) {
+  if (!total) return null;
+  return (
+    <section className="ai-drawer-section">
+      <div className="ai-drawer-section-head">
+        <h3>后台学习整理</h3>
+        <span className="ai-drawer-meta tnum">{total} 项</span>
+      </div>
+      <div className="ai-drawer-group-list">
+        {groups.map(group => (
+          <Disclosure
+            key={group.key}
+            variant="card"
+            summary={
+              <span className="ai-drawer-group-summary">
+                <span>{group.label}</span>
+                <span className="ai-drawer-meta tnum">{group.items.length} 项</span>
+              </span>
+            }
+          >
+            <SegmentedList ariaLabel={`${group.label}明细`}>
+              {group.items.map(row => (
+                <DrawerRow key={row.key} row={row} onNavigate={onNavigate} />
+              ))}
+            </SegmentedList>
+          </Disclosure>
+        ))}
+      </div>
     </section>
   );
 }
@@ -228,16 +372,69 @@ function resolveProposalHref(item: AiPendingProposalItem) {
 
 type Decision = 'accept' | 'reject';
 
-function ProposalActions({ disabled, onDecision }: { disabled: boolean; onDecision: (choice: Decision) => void }) {
-  const [choice, choose] = useState<Decision>();
+function canDecideProposal(item: AiPendingProposalItem): boolean {
+  if (item.kind !== 'knowledge_edge' && item.kind !== 'question_meta') return false;
+  const encoded = encodeURIComponent(item.id);
   return (
-    <div>
+    item.actions?.accept?.method === 'POST' &&
+    item.actions.accept.path === `/api/proposals/${encoded}/accept` &&
+    item.actions?.reject?.method === 'POST' &&
+    item.actions.reject.path === `/api/proposals/${encoded}/reject`
+  );
+}
+
+function ProposalActions({
+  disabled,
+  itemLabel,
+  onDecision,
+}: {
+  disabled: boolean;
+  itemLabel: string;
+  onDecision: (choice: Decision) => void;
+}) {
+  const [choice, choose] = useState<Decision>();
+  const groupRef = useRef<HTMLDivElement>(null);
+  const prevChoice = useRef<Decision | undefined>(undefined);
+  const focusOnCancel = useRef(false);
+
+  useEffect(() => {
+    if (choice && !prevChoice.current) {
+      groupRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    } else if (!choice && focusOnCancel.current) {
+      focusOnCancel.current = false;
+      groupRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    }
+    prevChoice.current = choice;
+  }, [choice]);
+
+  return (
+    <div ref={groupRef} className="ai-drawer-actions" role="group" aria-label={`处理建议：${itemLabel}`}>
       {choice ? (
         <>
-          <Button size="sm" variant="filled" disabled={disabled} onClick={() => onDecision(choice)}>
+          <Button
+            size="sm"
+            variant="filled"
+            disabled={disabled}
+            onClick={() => {
+              const selected = choice;
+              focusOnCancel.current = false;
+              choose(undefined);
+              onDecision(selected);
+            }}
+          >
             {choice === 'accept' ? '确认采纳' : '确认拒绝'}
           </Button>
-          <Button size="sm" variant="text" disabled={disabled} onClick={() => choose(undefined)}>取消</Button>
+          <Button
+            size="sm"
+            variant="text"
+            disabled={disabled}
+            onClick={() => {
+              focusOnCancel.current = true;
+              choose(undefined);
+            }}
+          >
+            取消
+          </Button>
         </>
       ) : (
         <>
@@ -260,27 +457,55 @@ export function AiActivityDrawer({
 }) {
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const [maintenanceNote, setMaintenanceNote] = useState('');
-  const resource = useAiActivity({ enabled: open, pollIntervalMs: 30_000, requireFreshAccess: true, subscribe: subscribeProposals });
+  const resource = useAiActivity({
+    enabled: open,
+    pollIntervalMs: 30_000,
+    requireFreshAccess: true,
+    subscribe: subscribeProposals,
+  });
   const [visibleCount, setVisibleCount] = useState(8);
   const [reviewNote, setReviewNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [settledIds, setSettledIds] = useState<ReadonlySet<string>>(() => new Set());
   const sending = useRef(false);
+  const settledRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    const liveIds = new Set((resource.activity?.pendingProposals ?? []).map(item => item.id));
+    let changed = false;
+    for (const id of settledRef.current) {
+      if (!liveIds.has(id)) {
+        settledRef.current.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) setSettledIds(new Set(settledRef.current));
+  }, [resource.activity]);
 
   async function decide(item: AiPendingProposalItem, decision: Decision) {
-    const action = item.actions?.[decision];
     const path = `/proposals/${encodeURIComponent(item.id)}/${decision}`;
-    if (sending.current || action?.method !== 'POST' || action.path !== '/api' + path) return;
+    if (sending.current || settledRef.current.has(item.id) || !canDecideProposal(item)) return;
     sending.current = true;
     setBusy(true);
     setReviewNote('');
     try {
       const result = await apiPost<{ status: string }>(path, {});
       const expected = decision === 'reject' ? 'rejected' : item.kind === 'knowledge_edge' ? 'saved' : 'confirmed';
-      setReviewNote(result.status !== expected ? '建议已失效，请查看最新列表。'
-        : decision === 'accept' ? '已采纳这条建议。' : '已拒绝这条建议。');
+      settledRef.current.add(item.id);
+      setSettledIds(new Set(settledRef.current));
+      setReviewNote(
+        result.status !== expected
+          ? '建议已失效，请查看最新列表。'
+          : decision === 'accept'
+            ? '已采纳这条建议。'
+            : '已拒绝这条建议。',
+      );
     } catch (error) {
-      setReviewNote(error instanceof ApiError && error.status === 409
-        ? '建议或来源已变化，请重新核对。' : '暂时无法确认处理结果，请核对最新列表。');
+      setReviewNote(
+        error instanceof ApiError && error.status === 409
+          ? '建议或来源已变化，请重新核对。'
+          : '暂时无法确认处理结果，请核对最新列表。',
+      );
     } finally {
       sending.current = false;
       setBusy(false);
@@ -368,30 +593,30 @@ export function AiActivityDrawer({
     },
   );
 
-  const handoffRows: DrawerRowItem[] = (activity?.handoffs ?? []).map(item => ({
-    key: item.id,
-    title: cleanTitle(item.title || item.summary),
-    href: item.href,
-    meta: [
-      item.title && item.summary && item.summary !== item.title ? item.summary : null,
-      HANDOFF_CHANNELS[item.channel ?? item.kind ?? ''] ?? '后台整理',
-      HANDOFF_STATUS[item.status] ?? '已记录',
-      typeof item.basisCount === 'number' && item.basisCount > 0 ? `依据 ${item.basisCount} 条` : null,
-    ]
-      .filter(Boolean)
-      .join(' · '),
-  }));
+  const handoffGroups = groupHandoffs(activity?.handoffs ?? []);
 
   const proposals = activity?.pendingProposals ?? [];
-  const proposalRows: DrawerRowItem[] = proposals.slice(0, visibleCount).map(item => ({
-    key: item.id,
-    title: cleanTitle(item.title),
-    href: resolveProposalHref(item),
-    chip: <Chip tone="info">{PROPOSAL_KINDS[item.kind] ?? '待确认'}</Chip>,
-    meta: item.summary,
-    extra: (item.kind === 'knowledge_edge' || item.kind === 'question_meta') && item.actions?.accept && item.actions.reject
-      ? <ProposalActions disabled={busy} onDecision={choice => void decide(item, choice)} /> : null,
-  }));
+  const proposalRows: DrawerRowItem[] = proposals.slice(0, visibleCount).map(item => {
+    const titleText = cleanTitle(item.title);
+    const isEdge = item.kind === 'knowledge_edge';
+    const accessibleLabel = accessibleMathLabel(titleText, isEdge);
+    return {
+      key: item.id,
+      title: titleText,
+      titleNode: <InlineMathText text={titleText} splitArrow={isEdge} />,
+      accessibleLabel,
+      href: resolveProposalHref(item),
+      chip: <Chip tone="info">{PROPOSAL_KINDS[item.kind] ?? '待确认'}</Chip>,
+      meta: item.summary ? <InlineMathText text={item.summary} splitMeta /> : undefined,
+      extra: canDecideProposal(item) ? (
+        <ProposalActions
+          disabled={busy || settledIds.has(item.id)}
+          itemLabel={accessibleLabel}
+          onDecision={choice => void decide(item, choice)}
+        />
+      ) : null,
+    };
+  });
 
   const toolRows: DrawerRowItem[] = (activity?.recentTools ?? []).map((item, i) => {
     const src =
@@ -466,7 +691,16 @@ export function AiActivityDrawer({
       ariaLabel="AI 运作"
       subtitle={resource.refreshing ? '正在更新进度…' : '后台整理、工具记录与模型用量'}
       headerActions={
-        <IconButton label="刷新状态" onClick={() => resource.reload(true, true)} disabled={resource.refreshing}>
+        <IconButton
+          label="刷新状态"
+          onClick={() => {
+            setReviewNote('');
+            settledRef.current.clear();
+            setSettledIds(new Set());
+            resource.reload(true, true);
+          }}
+          disabled={resource.refreshing}
+        >
           <Icon name="history" />
         </IconButton>
       }
@@ -508,6 +742,23 @@ export function AiActivityDrawer({
             items={activeRows}
             onNavigate={onNavigate}
           />
+          {proposals.length === 0 && reviewNote && (
+            <div role="status" className="ai-drawer-meta">{reviewNote}</div>
+          )}
+          <DrawerListSection
+            title="待确认建议"
+            count={proposals.length}
+            items={proposalRows}
+            onNavigate={onNavigate}
+            notice={reviewNote ? <div role="status" className="ai-drawer-meta">{reviewNote}</div> : undefined}
+            footer={
+              visibleCount < proposals.length ? (
+                <Button variant="text" size="sm" onClick={() => setVisibleCount(count => count + 8)}>
+                  查看更多建议（还有 {proposals.length - visibleCount} 项）
+                </Button>
+              ) : undefined
+            }
+          />
           <DrawerListSection
             title="已暂停任务"
             count={pausedTasks.length}
@@ -515,14 +766,7 @@ export function AiActivityDrawer({
             items={pausedRows}
             onNavigate={onNavigate}
           />
-          <DrawerListSection title="后台学习整理" count={activity.handoffs.length} items={handoffRows} onNavigate={onNavigate} />
-          {reviewNote && <div role="status" className="ai-drawer-meta">{reviewNote}</div>}
-          <DrawerListSection title="待确认建议" count={activity.pendingProposals.length} items={proposalRows} onNavigate={onNavigate} />
-          {visibleCount < proposals.length && (
-            <Button variant="text" size="sm" onClick={() => setVisibleCount(count => count + 8)}>
-              查看更多建议（还有 {proposals.length - visibleCount} 项）
-            </Button>
-          )}
+          <HandoffSection total={activity.handoffs.length} groups={handoffGroups} onNavigate={onNavigate} />
           <DrawerListSection title="近期使用工具" count={activity.recentTools.length} items={toolRows} onNavigate={onNavigate} />
           <section className="ai-drawer-section">
             <div className="ai-drawer-section-head">

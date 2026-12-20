@@ -311,8 +311,51 @@
   .mkx-layer-tabs { display: flex; gap: var(--space-xs); overflow-x: auto; padding: 4px; }
   .mkx .mkx-layer-tabs button { flex: none; min-height: 36px; max-inline-size: none; white-space: nowrap; }
   .mkx .mkx-layer-tabs button[aria-selected="true"] { background: var(--primary); color: var(--on-primary); }
-  .mkx-order li, .mkx-coordinates { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-xs); }
-  .mkx-order li button:first-child { flex: 1 1 6rem; justify-content: start; }
+  .mkx-order li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-xs);
+    min-width: 0;
+  }
+  .mkx-order li[data-dragging="true"] .mkx-order-item { opacity: 0.72; cursor: grabbing; }
+  .mkx-order li[data-drop-target="true"] .mkx-order-item {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .mkx-order-item {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: flex-start;
+    text-align: start;
+    width: 100%;
+    min-width: 0;
+  }
+  .mkx-order-item:not(:disabled) { touch-action: none; cursor: grab; }
+  .mkx-order-index {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: keep-all;
+    font-variant-numeric: tabular-nums;
+  }
+  .mkx-order-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .mkx-order-controls {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: var(--space-xs);
+  }
+  .mkx-order-controls button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding-inline: var(--space-sm);
+  }
+  .mkx-coordinates { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-xs); }
   .mkx-coordinates label { flex: 1 1 4rem; }
   .mkx-draw-hit { touch-action: none; cursor: crosshair; }
   .mkx[data-capture] .mkx-Drag > circle[stroke="transparent"] { stroke-width: 46px; }

@@ -13,6 +13,7 @@ import { parseQuestionState } from '../facts/question/state.ts';
 
 export const questionStateType = 'content.questionState';
 export const questionMetaType = 'overlay.question_meta';
+export const questionMetaDeriver = 'content/question-meta';
 export const questionVerificationType = 'content.questionVerification';
 export const questionVerificationMethodVersion = '4';
 export const questionMetaDraftType = 'content.questionMetaDraft';

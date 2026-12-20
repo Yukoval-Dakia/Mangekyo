@@ -154,7 +154,10 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
           if (!ids.includes(queueId)) ids.push(queueId);
           store.put({ key: deniedKey, value: ids, expiredThrough, deletionWatermark, updatedAt: Date.now() });
           if (matches) store.delete(dataKey);
-          if (!replay && existing && matchesQueueEntry(existing, expired)) tx.objectStore('outbox').delete(existing.position);
+          if (!replay && existing && matchesQueueEntry(existing, expired)) {
+            tx.objectStore('outbox').delete(existing.position);
+            dequeued = true;
+          }
         }
         // 即使同一请求已被别页丢弃，410 对原节目的复核仍成立；新队列项按自己的位置结算。
         if (enqueue) {
@@ -179,12 +182,22 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
   if (blocked) throw new ApiError(410, '这段串讲已失效，请重新获取。');
   if (expired && observedDeletionWatermark() === deletionWatermark) {
     notifyQueueChanged({
-      kind: 'replayed', commandKind: 'commute-bookmark', queueId: bookmarkQueueId(expired), timeZone, result: 'expired',
+      kind: 'replayed',
+      commandKind: 'commute-bookmark',
+      queueId: bookmarkQueueId(expired),
+      timeZone,
+      result: 'expired',
+      dequeued,
     } satisfies OutboxReplayEvent);
   } else if (change.kind === 'settle' && dequeued) {
     // 再次离线保存已存段落时，标记不会降级为待同步，但排队提示仍需收到本次出队结果。
     notifyQueueChanged(observedDeletionWatermark() === deletionWatermark ? {
-      kind: 'replayed', commandKind: change.row.kind, queueId: change.row.id, timeZone, result: change.result,
+      kind: 'replayed',
+      commandKind: change.row.kind,
+      queueId: change.row.id,
+      timeZone,
+      result: change.result,
+      dequeued: true,
     } satisfies OutboxReplayEvent : null);
   } else if (changed || enqueue) notifyQueueChanged();
   return changed;

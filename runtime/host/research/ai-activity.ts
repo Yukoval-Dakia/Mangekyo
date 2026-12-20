@@ -12,13 +12,16 @@ import { effectBudgetUsage } from '@mangekyo/kernel/host-api';
 import { readActiveExternalSelectionSummary } from '@mangekyo/module-capture/views/external-source';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';
-import { knowledgeEdgeLabels, parseEdgeWrite } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  knowledgeEdgeLabels, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { safeSlice } from '@mangekyo/module-content/views/parse';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import {
   graphProposalCommands, openPendingGraphProposal,
   openPendingTextbookProposal,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { loadGraphRefusalState } from '../core/decisions.ts';
 import { createExternalSourceReader, savedExternalSourceWitnesses, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, slotType } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
@@ -412,9 +415,12 @@ async function readProposals(
   tx: ReadTransaction, readStorage: ReadContext, readTeaching: ReadContext, check: ExternalSourceCheck,
 ) {
   const readBankQuestion: ReadContext = { ...readTeaching, slot: readCurrentQuestionVerification(tx) };
-  const graph = createKnowledgeGraphAccess(tx, readStorage, 'storage', check);
-  const held = await graph.readHolds();
-  const teachingGraph = createKnowledgeGraphAccess(tx, readTeaching, teachingPurpose, check, undefined, held);
+  const baseGraph = createKnowledgeGraphAccess(tx, readStorage, 'storage', check);
+  const [held, refused] = await Promise.all([baseGraph.readHolds(), loadGraphRefusalState(tx)]);
+  const graph = createKnowledgeGraphAccess(tx, readStorage, 'storage', check, undefined, held, refused);
+  const teachingGraph = createKnowledgeGraphAccess(
+    tx, readTeaching, teachingPurpose, check, undefined, held, refused,
+  );
   const types = [
     ...graphProposalCommands, 'content.proposeQuestionMeta', 'content.reviseTextbookPage',
     'content.correctQuestion', 'content.saveQuestion',
@@ -444,6 +450,15 @@ async function readProposals(
         row.id, 'knowledge_edge', row.type, `${endpointLabel(opened.from)} → ${endpointLabel(opened.to)}`,
         `${knowledgeEdgeLabels[entry.edgeKind]} · 来源：知识图谱，${opened.sources.length} 条依据`,
         entry.toId ?? null, row.created_tick, reviewActions(row.id),
+      );
+      continue;
+    }
+    if (row.type === withdrawKnowledgeEdgeCommand) {
+      const entry = await openPendingGraphProposal(row.purpose === teachingPurpose ? teachingGraph : graph, row);
+      if (!entry) continue;
+      pushProp(
+        row.id, 'knowledge_edge', row.type, '撤回图谱关系建议', entry.summary,
+        entry.targetId ?? null, row.created_tick, reviewActions(row.id),
       );
       continue;
     }

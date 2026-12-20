@@ -3,6 +3,7 @@ import { createToolResultArchive, validateToolSpecArgs, type PendingTurn } from 
 import { type Db, stableId } from '@mangekyo/kernel/host-api';
 import { evaluateResponse, parseLearnerPrompt } from '@mangekyo/module-activity/views/interactive-check';
 import { learnerInteraction, witnessedColdProbe } from '../interactions.ts';
+import { readableAnswers } from '../readable-answers.ts';
 
 it('冷测只接受服务端检查点所见的首轮唯一调用，有讲解、前置工具或压缩历史即降级', () => {
   const cold = (state: object, position = 0) => witnessedColdProbe({ position, state: {
@@ -168,4 +169,90 @@ it('挂起期间的内部错误不回显原文，也不误导模型修改参数'
   const agent = interaction();
   agent.bindState(() => { throw Error('私有样本'); });
   assertErrorContent(await agent.tool.execute(args, context), { ok: false, code: 'execution_failed' }, '私有样本');
+});
+
+it('MAN-396 多选、排序与缺题签向续讲暴露可见短句与位次，区分隐藏内部 ID 且不污染历史回执', () => {
+  const source = `<Stack>
+    <Card>选出正确项并排序。</Card>
+    <State name="k" initial={2} />
+    <ChoiceGroup bindSlot="s" bindPath="/mc">
+      <Choice value="a">重力竖直向下</Choice>
+      <Choice value="b">支持力竖直向上</Choice>
+      <Choice value="c">水平方向有摩擦力</Choice>
+      <Choice value="d">合力为零</Choice>
+    </ChoiceGroup>
+    <OrderList bindSlot="s" bindPath="/ord">
+      <OrderItem value="A">DNA 解旋</OrderItem>
+      <OrderItem value="B">RNA 聚合酶结合</OrderItem>
+      <OrderItem value="C">合成 mRNA</OrderItem>
+      <OrderItem value="D">核糖体翻译</OrderItem>
+    </OrderList>
+    <ChoiceGroup bindSlot="s" bindPath="/lettered" maxSelect="1">
+      <Choice value="A">A. 速度增大，加速度不变</Choice>
+      <Choice value="B">B. 速度不变，加速度增大</Choice>
+    </ChoiceGroup>
+    <ChoiceGroup bindSlot="s" bindPath="/unsafe">
+      <Choice value="dyn"><Formula expr="v={{k}}" /></Choice>
+      <Choice value="note_only">:note[仅批注]</Choice>
+    </ChoiceGroup>
+  </Stack>`;
+  const result = readableAnswers(source, [
+    { slotId: 's', path: '/mc', value: { kind: 'structured', value: { kind: 'selection', ids: ['d', 'a', 'b'] } } },
+    { slotId: 's', path: '/ord', value: { kind: 'structured', value: { kind: 'order', ids: ['C', 'B', 'A', 'D'] } } },
+    { slotId: 's', path: '/lettered', value: { kind: 'structured', value: { kind: 'selection', ids: ['A'] } } },
+    {
+      slotId: 's', path: '/unsafe',
+      value: { kind: 'structured', value: { kind: 'selection', ids: ['dyn', 'note_only'] } },
+    },
+  ]);
+  expect(result.hasHiddenOptionIds).toBe(true);
+  expect(result.agent[0]).toMatchObject({
+    control: 'ChoiceGroup',
+    internalIdsShownToLearner: false,
+    selected: [
+      { id: 'd', position: 4, positionLabel: '第 4 项', learnerLabel: '合力为零' },
+      { id: 'a', position: 1, positionLabel: '第 1 项', learnerLabel: '重力竖直向下' },
+      { id: 'b', position: 2, positionLabel: '第 2 项', learnerLabel: '支持力竖直向上' },
+    ],
+    unselected: [
+      { id: 'c', position: 3, positionLabel: '第 3 项', learnerLabel: '水平方向有摩擦力' },
+    ],
+    learnerVisible: {
+      selected: ['第 4 项「合力为零」', '第 1 项「重力竖直向下」', '第 2 项「支持力竖直向上」'],
+      unselected: ['第 3 项「水平方向有摩擦力」'],
+    },
+  });
+  expect(result.agent[1]).toMatchObject({
+    control: 'OrderList',
+    internalIdsShownToLearner: false,
+    ordered: [
+      { id: 'C', step: 1, stepLabel: '第 1 位', initialPosition: 3, learnerLabel: '合成 mRNA' },
+      { id: 'B', step: 2, stepLabel: '第 2 位', initialPosition: 2, learnerLabel: 'RNA 聚合酶结合' },
+      { id: 'A', step: 3, stepLabel: '第 3 位', initialPosition: 1, learnerLabel: 'DNA 解旋' },
+      { id: 'D', step: 4, stepLabel: '第 4 位', initialPosition: 4, learnerLabel: '核糖体翻译' },
+    ],
+    learnerVisible: {
+      ordered: ['1. 合成 mRNA', '2. RNA 聚合酶结合', '3. DNA 解旋', '4. 核糖体翻译'],
+    },
+  });
+  // Preserve explicit option letters verbatim without regex stripping.
+  expect(result.agent[2]).toMatchObject({
+    selected: [{ id: 'A', position: 1, learnerLabel: 'A. 速度增大，加速度不变' }],
+    unselected: [{ id: 'B', position: 2, learnerLabel: 'B. 速度不变，加速度增大' }],
+  });
+  // Missing safe labels never guess text or fall back to hidden internal IDs.
+  expect(result.agent[3]).toMatchObject({
+    selected: [
+      { id: 'dyn', position: 1, positionLabel: '第 1 项', learnerLabel: null },
+      { id: 'note_only', position: 2, positionLabel: '第 2 项', learnerLabel: null },
+    ],
+    learnerVisible: { selected: ['第 1 项', '第 2 项'], unselected: [] },
+  });
+  // Persisted answerLabels keep only verified selected labels and never leak unselected distractors.
+  expect(result.answerLabels).toEqual([
+    ['合力为零', '重力竖直向下', '支持力竖直向上'],
+    ['合成 mRNA', 'RNA 聚合酶结合', 'DNA 解旋', '核糖体翻译'],
+    ['A. 速度增大，加速度不变'],
+    null,
+  ]);
 });

@@ -1,6 +1,9 @@
-import { it, vi, type TestOptions } from 'vitest';
+import { expect, it, vi, type TestOptions } from 'vitest';
 import type { openStudioTestConfig } from './studio-config.ts';
-import { derivationId, storeSettledValue, type Db, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
+import {
+  commandId, derivationId, eraseOriginal, storeSettledValue,
+  type Db, type DbTransaction, type FactId, type Tick,
+} from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../../kernel/test/learner-database.ts';
 import {
   workbookRubricAssessmentVersion,
@@ -8,7 +11,7 @@ import {
   type WorkbookErrorStage,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { rubricAssessmentIdentity } from '@mangekyo/module-activity/views/workbook-assessment-values';
-import { stableId, studioLearner } from '../../../core/identity.ts';
+import { stableId, studioHost, studioLearner } from '../../../core/identity.ts';
 
 export function studioPgTest(name: string, run: (db: Db) => Promise<void>, options: TestOptions = {}) {
   return it.skipIf(!testDatabaseUrl)(name, options, () => withLearnerDatabase(studioLearner, run));
@@ -46,6 +49,14 @@ export function localTeachingModel(model: string, accountRevision: string, baseU
 
 type SeedOptions = { sticky?: boolean; author?: string; commandId?: string };
 
+export type StudioFactSeed = readonly [
+  id: string,
+  type: string,
+  data: unknown,
+  purpose?: readonly string[],
+  options?: SeedOptions,
+];
+
 export function seedStudioFact(
   tx: DbTransaction,
   tick: Tick,
@@ -56,6 +67,47 @@ export function seedStudioFact(
   options: SeedOptions = {},
 ) {
   return seedStudioRevisions(tx, tick, id, type, [data], purpose, options);
+}
+
+export async function seedFactRows(tx: DbTransaction, tick: Tick, rows: readonly StudioFactSeed[]) {
+  for (const [id, type, data, purpose, options] of rows) {
+    await seedStudioFact(tx, tick, id, type, data, purpose ? [...purpose] : ['teaching'], options);
+  }
+}
+
+export function seedStudioFacts(db: Db, rows: readonly StudioFactSeed[]) {
+  return db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedFactRows(tx, tick, rows)));
+}
+
+export function conceptAsset(title: string, extra: Record<string, unknown> = {}) {
+  return { kind: 'concept', title, blocks: [], ...extra };
+}
+
+export function seedMemoryHold(db: Db, id: string, target: string) {
+  return seedStudioFacts(db, [[id, 'companion.memoryHold', { target, held: true }, ['storage']]]);
+}
+
+export function eraseStudioFact(
+  db: Db, root: FactId, reqId: string,
+  { expectedRev = 1, ids = [root], commandTypes = [] as string[], hasObject = false } = {},
+) {
+  return eraseOriginal(
+    db, { learner: studioLearner },
+    { actor: 'learner', confirmed: true, requestId: commandId(reqId), root, expectedRev },
+    async () => ({ ids, commandTypes, hasObject }), async () => {},
+  );
+}
+
+export function knowledgeEdge(
+  kind: string, fromKind: string, fromId: string, toKind: string, toId: string,
+  extra: Record<string, unknown> = {},
+) {
+  const from = { id: fromId, rev: 1, accessEpoch: '0' };
+  const to = { id: toId, rev: 1, accessEpoch: '0' };
+  return {
+    kind, scope: 'test', from: { kind: fromKind, sourceUse: from },
+    to: { kind: toKind, sourceUse: to }, sourceUses: [from, to], ...extra,
+  };
 }
 
 // For independent first revisions at one tick. Seed referenced facts before dependent batches.
@@ -250,4 +302,18 @@ export function questionAssessmentContract(answer: unknown) {
       },
     ],
   };
+}
+
+export const holdSeed = (id: string, target: string): StudioFactSeed =>
+  [id, 'companion.memoryHold', { target, held: true }, ['storage']];
+
+export const lockedWrite = <T>(db: Db, run: (tx: DbTransaction, tick: Tick) => Promise<T> | T) =>
+  studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => run(tx, tick)));
+
+export const mapIds = <const K extends readonly string[], R>(keys: K, fn: (key: string) => R) =>
+  keys.map(fn) as { [I in keyof K]: R };
+
+export function expectNoLeaks(value: unknown, secrets: readonly string[]) {
+  const raw = typeof value === 'string' ? value : JSON.stringify(value);
+  for (const s of secrets) expect(raw).not.toContain(s);
 }

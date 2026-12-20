@@ -125,13 +125,18 @@ export function learnerInteraction(
   const store = createAgentCheckpointStore(db, studioLearner, session);
   let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
-    name: 'ask_learner', recoveryTarget: () => '', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
+    name: 'ask_learner', recoveryTarget: () => '', label: '互动追问',
+    access: 'serial', journaled: false, maxCallsPerTurn: 2,
     description: '在当前对话即时追问，最多两次。支持轻量单选（kind="single_choice"）、带单位数值' +
       '（kind="numeric_with_unit"）或完整 MKX（promptMkx+slots）。自评、信心用 self_check。仅引用已打开的知识点。' +
       '完整 MKX 须把题干写在 Stack 内常显的 Card 纯文本中（1 至 1000 字），精简、朗读和回看共用它，请省略 fallback。' +
-      '不看图也能独立作答：写清已知条件、参照物、单位、操作和任务。画图给出坐标系、已知点坐标和输入方法。' +
+      '不看图也能独立作答：写清已知条件、参照物、单位、操作和任务。' +
+      '画图给出坐标系、已知点坐标（公开参照点用 <Point label="..."/> 标出）和输入方法；待求坐标勿写入公开点或题干。' +
+      '排序卡支持点按 ↑/↓ 按钮、拖动条目与方向键确认，题干只写控件实际支持的操作。' +
       '保留题设明确给定的信息，待推断关系、结论、提示和判据不得写入公开文字、图形、标签或初值。' +
-      '可省略 check，直接读 readableAnswers 点评续讲。none 不判，discrete 核对对错，fast_pass 仅确认命中。' +
+      '可省略 check，直接读 readableAnswers 点评续讲。ChoiceGroup/OrderList/MatchBoard 界面不显示内部 id，' +
+      '点评已选、未选或排序时请引用 readableAnswers 的 learnerLabel 或界面位次（如第 1 项），勿用隐藏内部编号。' +
+      'none 不判，discrete 核对对错，fast_pass 仅确认命中。' +
       '私有 check.criteria 按 slots 字段顺序提供。fields 和 criteria 的 path 与 bindPath 一致，未写时省略或传 ""。示例\n' +
       examples.map(example => JSON.stringify(example)).join('\n'),
     parameters: {
@@ -372,6 +377,10 @@ export async function respondToInteraction(
       ? { stoppedBy: 'learner', stopQuestions: true, questionClosed: true }
       : skipped && { skippedBy: 'learner', questionClosed: true }),
     ...(readable && { readableAnswers: readable.agent }),
+    ...(readable?.hasHiddenOptionIds && {
+      displayNote: '选项与排序的内部 id 未在学生界面显示；点评已选、未选或顺序时请用 readableAnswers 中的 ' +
+        'learnerLabel 或界面位次（如第 1 项），仅保留选项原文自带的编号。',
+    }),
   });
   const source = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, row.turnId)).value));
   const cold = row.agentId === 'companion' && intent === 'diagnose' && !source.parentId && !source.currentObject &&

@@ -1,11 +1,11 @@
 import {
-  factId, isFactMemoryHeld, isFactUnavailable, revisionsOnlyChangeGrants, verifyGrantOnlyRevisions, type FactId,
-  type FactSnapshot,
-  type ReadTransaction, type Revision, type Tick,
+  commandStorageRead, factId, isFactMemoryHeld, isFactUnavailable, listReadableFactRefs, revisionsOnlyChangeGrants,
+  verifyGrantOnlyRevisions, type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import {
   AssetBasisError, assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, checkTextbookBasis,
-  isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext,
+  isPurposeWidenedContinuation, openAssetReference, parseAsset, textbookPageFrom, textbookPageType,
+  type AssetReadContext,
 } from './asset-contract.ts';
 import { getOrInit, pushMapValue } from './content-guard.ts';
 import {
@@ -13,7 +13,7 @@ import {
 } from './misconception-source.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
-  choice, compact, contentInvalid, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
+  choice, compact, contentInvalid, dedupeStrings, fields, findFact, hasPurpose, isPlainObject, key, list, opt, pageId,
   record, revision, sourceUseOf, text, tick, ulidPattern, unitInterval,
 } from './parse.ts';
 
@@ -81,7 +81,27 @@ export type PrerequisiteDagEdgeInput =
 export const knowledgeUseKey = (use: KnowledgeSourceUse): string => `${use.id}:${use.rev}:${use.accessEpoch}`;
 export const hasHeldKnowledgeSource = (edge: KnowledgeEdge, held: ReadonlySet<string>) =>
   edge.sourceUses.some(use => held.has(use.id));
-export const isEntityEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'method' || kind === 'archetype';
+export const isEntityEndpoint = (kind: KnowledgeEndpointKind) =>
+  kind === 'concept' || kind === 'method' || kind === 'archetype';
+export const isMotifEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'archetype';
+export const isExplainsSourceEndpoint = (kind: KnowledgeEndpointKind) =>
+  kind === 'chapter' || kind === 'note' || kind === 'source';
+
+/** Pure content-domain isolation check matching curiosity wilderness and turn-only facts. */
+export function isIsolatedGraphFact(
+  fact: { readonly type?: string; readonly purpose?: readonly string[]; readonly value?: unknown },
+): boolean {
+  if (fact.type === 'learner.openQuestion') return true;
+  if (Array.isArray(fact.purpose) && fact.purpose.some(
+    p => p === 'curiosity' || p === 'turn-only' || p.startsWith('turn-only:'),
+  )) return true;
+  if (isPlainObject(fact.value)) {
+    if (fact.value.turnOnly === true || fact.value.curiosityWilderness === true ||
+        fact.value.purpose === 'curiosity') return true;
+    if (Array.isArray(fact.value.purpose) && fact.value.purpose.includes('curiosity')) return true;
+  }
+  return false;
+}
 
 export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind | undefined {
   if (fact.type === workspaceEntryType || fact.type === assetType) {
@@ -122,10 +142,17 @@ function variant(input: unknown): KnowledgeVariant {
 export function parseMotifBridge(input: unknown): KnowledgeMotifBridge {
   const value = record(input);
   fields(value, 'sharedSkeleton', 'analogyBreakdown', 'disciplines');
-  const [sharedSkeleton, analogyBreakdown] = [text(value.sharedSkeleton, '共享骨架').trim(), text(value.analogyBreakdown, '类比失效断裂点').trim()];
-  const distinct = dedupeStrings(list(value.disciplines).map(item => text(item, '学科标签')));
+  const sharedSkeleton = text(value.sharedSkeleton, '共享骨架').trim();
+  const analogyBreakdown = text(value.analogyBreakdown, '类比失效断裂点').trim();
+  const rawDisciplines = list(value.disciplines).map(item => text(item, '学科标签').normalize('NFKC').trim());
+  if (rawDisciplines.some(item => item.length > 80)) {
+    throw contentInvalid('跨域母题边的学科标签不能超过 80 字。');
+  }
+  const distinct = dedupeStrings(rawDisciplines, true);
   if (!sharedSkeleton || sharedSkeleton.length > 1000) throw contentInvalid('跨域母题边必须提供有效的共享骨架说明。');
-  if (!analogyBreakdown || analogyBreakdown.length > 1000) throw contentInvalid('跨域母题边必须提供非空的类比失效断裂点。');
+  if (!analogyBreakdown || analogyBreakdown.length > 1000) {
+    throw contentInvalid('跨域母题边必须提供非空的类比失效断裂点。');
+  }
   if (distinct.length < 2 || distinct.length > 16) throw contentInvalid('跨域母题边至少跨越两个不同学科。');
   return { sharedSkeleton, analogyBreakdown, disciplines: distinct as [string, string, ...string[]] };
 }
@@ -157,7 +184,27 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
   }
   if ((kind === 'shares_motif') !== (value.motifBridge !== undefined)) {
     throw contentInvalid(kind === 'shares_motif'
-      ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。' : '只有跨域母题边可以保存母题桥接信息。');
+      ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。'
+      : '只有跨域母题边可以保存母题桥接信息。');
+  }
+  if (kind === 'shares_motif') {
+    if (from.sourceUse.id === to.sourceUse.id) {
+      throw new KnowledgeEdgeCycleError('跨域母题边不能指向自身。');
+    }
+    if (!isMotifEndpoint(from.kind) || !isMotifEndpoint(to.kind)) {
+      throw contentInvalid('跨域母题边两端必须是合法的概念或母题端点。');
+    }
+    if (from.blockId !== undefined || to.blockId !== undefined) {
+      throw contentInvalid('跨域母题边不能绑定块级锚点。');
+    }
+  }
+  if (kind === 'explains') {
+    if (!isExplainsSourceEndpoint(from.kind) || !isEntityEndpoint(to.kind)) {
+      throw contentInvalid('讲解关系须由教材、笔记或来源指向概念、方法或母题。');
+    }
+    if (to.blockId !== undefined) {
+      throw contentInvalid('讲解关系的目标实体不能带块级锚点。');
+    }
   }
   const epRule = ENDPOINT_RULES[kind];
   if (epRule && ((epRule[0] !== null && from.kind !== epRule[0]) || to.kind !== epRule[1])) {
@@ -361,11 +408,27 @@ async function verifyMisconceptionEndpoint(
   }
 }
 
-async function verifyEndpointFact(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot | undefined, errorMsg: string) {
+async function verifyEndpointFact(
+  ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot | undefined, errorMsg: string,
+) {
   if (!fact || knowledgeEndpointKind(fact) !== endpoint.kind) throw new KnowledgeEdgeBasisError(errorMsg);
   if (endpoint.kind === 'misconception') { await verifyMisconceptionEndpoint(ctx, endpoint, fact); return; }
   if (fact.type === assetType) await checkTextbookBasis(ctx.read, parseAsset(fact.value).basis ?? []);
-  if (endpoint.blockId !== undefined) await openAssetReference(ctx.read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId } });
+  if (fact.type === textbookPageType) {
+    const page = textbookPageFrom(fact);
+    if (page.archived) throw new KnowledgeEdgeBasisError('教材页已归档。');
+    await checkTextbookBasis(ctx.read, page.basis ?? []);
+  }
+  if (endpoint.blockId !== undefined) {
+    try {
+      await openAssetReference(ctx.read, {
+        fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId },
+      });
+    } catch (error) {
+      if (error instanceof AssetBasisError) throw new KnowledgeEdgeBasisError(error.message);
+      throw error;
+    }
+  }
 }
 
 export async function readEdgeSources(ctx: AssetReadContext, edge: KnowledgeEdge, purpose?: string) {
@@ -380,6 +443,50 @@ export async function verifyKnowledgeEdge(ctx: AssetReadContext, edge: Knowledge
   return [...facts.values()];
 }
 
+async function resolveCanonicalEndpointId(
+  ctx: AssetReadContext,
+  endpoint: KnowledgeEndpoint,
+  basis?: readonly FactSnapshot[],
+  cache?: Map<FactId, FactId>,
+): Promise<FactId> {
+  const id = endpoint.sourceUse.id;
+  if (endpoint.kind === 'misconception') {
+    const fact = basis?.find(f => f.ref.id === id) ?? await ctx.read.fact(id, { mode: 'following' });
+    return (await projectKnowledgeEndpoint(ctx, endpoint, fact)).sourceUse.id;
+  }
+  if (!isEntityEndpoint(endpoint.kind)) return id;
+  const cached = cache?.get(id);
+  if (cached !== undefined) return cached;
+  const current = await findFact(ctx.read, id);
+  const resolved = current?.type === assetType
+    ? (await openKnowledgeEntity(ctx.read, current.ref.id)).snapshot.ref.id
+    : id;
+  cache?.set(id, resolved);
+  return resolved;
+}
+
+/** Reject edges that collapse into a self-loop after canonical entity/misconception redirects. */
+export async function assertNoCanonicalSelfLoop(
+  ctx: AssetReadContext,
+  edge: KnowledgeEdge,
+  basis?: readonly FactSnapshot[],
+  cache?: Map<FactId, FactId>,
+): Promise<{ readonly fromId: FactId; readonly toId: FactId }> {
+  const [fromId, toId] = await Promise.all([
+    resolveCanonicalEndpointId(ctx, edge.from, basis, cache),
+    resolveCanonicalEndpointId(ctx, edge.to, basis, cache),
+  ]);
+  if (fromId === toId) {
+    if (isPrerequisiteDagEdgeKind(edge.kind) || edge.kind === 'encompasses' || edge.kind === 'shares_motif') {
+      throw new KnowledgeEdgeCycleError('知识边重定向后指向同一实体，禁止自环。');
+    }
+    if (edge.from.blockId === edge.to.blockId) {
+      throw new KnowledgeEdgeCycleError('知识边重定向后指向同一实体与锚点，禁止自环。');
+    }
+  }
+  return { fromId, toId };
+}
+
 export async function verifyKnowledgeEdgeProposal(
   ctx: AssetReadContext, edge: KnowledgeEdge, purpose: 'storage' | 'teaching',
 ): Promise<readonly FactSnapshot[]> {
@@ -388,9 +495,14 @@ export async function verifyKnowledgeEdgeProposal(
     const current = await ctx.read.fact(use.id, {
       mode: 'following', ...(purpose === 'teaching' && { requirePurpose: purpose }),
     });
-    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
-    if (purpose === 'teaching' && !hasPurpose(current.purpose, 'teaching')) throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
+    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) {
+      throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
+    }
+    if (purpose === 'teaching' && !hasPurpose(current.purpose, 'teaching')) {
+      throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
+    }
   }
+  await assertNoCanonicalSelfLoop(ctx, edge, facts);
   return facts;
 }
 
@@ -411,6 +523,197 @@ export function parseEdgeClaim(value: unknown): KnowledgeEdge {
   const edge = parseKnowledgeEdge(value);
   if (edge.verification) throw contentInvalid('边的核验证明由确认命令填写。');
   return edge;
+}
+
+export const PREREQ_DAG_BFS_LIMITS = {
+  maxNodes: 256,
+  maxEdges: 512,
+  maxDepth: 32,
+  maxIndexedEdges: 1024,
+} as const;
+
+export function checkPrerequisiteReachability(
+  adjacency: ReadonlyMap<FactId, readonly FactId[]>,
+  start: FactId,
+  target: FactId,
+  limits: {
+    readonly maxNodes: number; readonly maxEdges: number; readonly maxDepth: number;
+  } = PREREQ_DAG_BFS_LIMITS,
+): { readonly reachable: boolean; readonly truncated: boolean; readonly path?: readonly FactId[] } {
+  if (start === target) return { reachable: true, truncated: false, path: [start] };
+  const visited = new Set<FactId>([start]);
+  const parent = new Map<FactId, FactId>();
+  let frontier: FactId[] = [start];
+  let inspectedEdges = 0;
+  let depth = 0;
+  while (frontier.length > 0) {
+    if (depth >= limits.maxDepth) return { reachable: false, truncated: true };
+    depth += 1;
+    const nextFrontier: FactId[] = [];
+    for (const node of frontier) {
+      for (const next of adjacency.get(node) ?? []) {
+        inspectedEdges += 1;
+        if (inspectedEdges > limits.maxEdges) return { reachable: false, truncated: true };
+        if (next === target) {
+          const chain: FactId[] = [target];
+          let cur: FactId | undefined = node;
+          while (cur !== undefined) {
+            chain.push(cur);
+            cur = parent.get(cur);
+          }
+          chain.reverse();
+          return { reachable: true, truncated: false, path: chain };
+        }
+        if (!visited.has(next)) {
+          if (visited.size >= limits.maxNodes) return { reachable: false, truncated: true };
+          visited.add(next);
+          parent.set(next, node);
+          nextFrontier.push(next);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return { reachable: false, truncated: false };
+}
+
+/** Follow entity merged_into redirects without failing on stale textbook basis; loop-safe. */
+export async function resolveCanonicalEntityId(
+  read: AssetReadContext['read'],
+  id: FactId,
+  cache?: Map<FactId, FactId>,
+): Promise<FactId> {
+  const cached = cache?.get(id);
+  if (cached !== undefined) return cached;
+  let currentId = id;
+  const trail: FactId[] = [];
+  const visited = new Set<FactId>();
+  while (!visited.has(currentId)) {
+    const hit = cache?.get(currentId);
+    if (hit !== undefined) {
+      currentId = hit;
+      break;
+    }
+    visited.add(currentId);
+    trail.push(currentId);
+    let snap: FactSnapshot;
+    try {
+      snap = await read.fact(currentId, { mode: 'following' });
+    } catch (error) {
+      if (isFactUnavailable(error)) break;
+      throw error;
+    }
+    if (snap.type !== assetType) break;
+    let nextId: FactId | null = null;
+    try {
+      const asset = parseAsset(snap.value);
+      if (asset.kind === 'concept' || asset.kind === 'method' || asset.kind === 'archetype') {
+        nextId = asset.merged_into;
+      }
+    } catch {
+      const raw = isPlainObject(snap.value) ? snap.value : undefined;
+      const redirect = raw?.merged_into ?? raw?.mergedInto;
+      if (typeof redirect === 'string' && ulidPattern.test(redirect)) nextId = factId(redirect);
+    }
+    if (nextId === null) break;
+    currentId = nextId;
+  }
+  if (cache) for (const step of trail) cache.set(step, currentId);
+  return currentId;
+}
+
+export function extractPrerequisiteEdgeEndpoints(
+  value: unknown,
+): { readonly fromId: FactId; readonly toId: FactId } | 'skip' | 'invalid' {
+  try {
+    const parsed = parseKnowledgeEdge(value);
+    if (!isPrerequisiteDagEdgeKind(parsed.kind)) return 'skip';
+    return { fromId: parsed.from.sourceUse.id, toId: parsed.to.sourceUse.id };
+  } catch {
+    if (!isPlainObject(value)) return 'skip';
+    const kind = value.kind;
+    if (typeof kind !== 'string' || !prerequisiteDagEdgeKindSet.has(kind)) return 'skip';
+    const rawFrom = snapshotSourceUse(value.from)?.id;
+    const rawTo = snapshotSourceUse(value.to)?.id;
+    if (typeof rawFrom === 'string' && ulidPattern.test(rawFrom) &&
+        typeof rawTo === 'string' && ulidPattern.test(rawTo)) {
+      return { fromId: factId(rawFrom), toId: factId(rawTo) };
+    }
+    return 'invalid';
+  }
+}
+
+export type VerifyPrerequisiteDagOptions = Readonly<{
+  readonly excludeEdgeId?: FactId;
+  readonly limits?: typeof PREREQ_DAG_BFS_LIMITS;
+  readonly useCommandStorageScope?: boolean;
+}>;
+
+/** Bounded BFS over canonical prerequisite DAG edges; fails closed on cycle or limit truncation. */
+export async function verifyPrerequisiteDagBounded(
+  ctx: AssetReadContext,
+  candidate: KnowledgeEdge,
+  existingEdgeIds: readonly FactId[] = [],
+  options?: VerifyPrerequisiteDagOptions,
+): Promise<void> {
+  await assertNoCanonicalSelfLoop(ctx, candidate);
+  if (!isPrerequisiteDagEdgeKind(candidate.kind)) return;
+  const limits = options?.limits ?? PREREQ_DAG_BFS_LIMITS;
+  const dagRead = options?.useCommandStorageScope ? (commandStorageRead(ctx.read) ?? ctx.read) : ctx.read;
+  const canonCache = new Map<FactId, FactId>();
+  const [fromId, toId] = await Promise.all([
+    resolveCanonicalEntityId(dagRead, candidate.from.sourceUse.id, canonCache),
+    resolveCanonicalEntityId(dagRead, candidate.to.sourceUse.id, canonCache),
+  ]);
+  if (fromId === toId) {
+    throw new KnowledgeEdgeCycleError('知识边重定向后指向同一实体，禁止自环。');
+  }
+  const edgeIds = new Set<FactId>(existingEdgeIds);
+  for (const { id, rev } of candidate.sourceUses) {
+    if (id === candidate.from.sourceUse.id || id === candidate.to.sourceUse.id) continue;
+    try {
+      if ((await ctx.read.fact(id, { mode: 'pinned', rev })).type === knowledgeEdgeType) edgeIds.add(id);
+    } catch (error) {
+      if (!isFactUnavailable(error)) throw error;
+    }
+  }
+  const indexed = await listReadableFactRefs(
+    dagRead, [knowledgeEdgeType], limits.maxIndexedEdges, { kinds: prerequisiteDagEdgeKinds },
+  );
+  if (indexed.length >= limits.maxIndexedEdges) {
+    throw new KnowledgeEdgeCycleError('先修子图边数超出有界校验上限，已保守拒绝写入。');
+  }
+  for (const ref of indexed) edgeIds.add(ref.id);
+  if (options?.excludeEdgeId !== undefined) edgeIds.delete(options.excludeEdgeId);
+
+  const adjacency = new Map<FactId, FactId[]>();
+  for (const edgeId of edgeIds) {
+    let snap: FactSnapshot;
+    try {
+      snap = await dagRead.fact(edgeId, { mode: 'following' });
+    } catch (error) {
+      if (isFactUnavailable(error)) continue;
+      throw error;
+    }
+    if (snap.type !== knowledgeEdgeType) continue;
+    const endpoints = extractPrerequisiteEdgeEndpoints(snap.value);
+    if (endpoints === 'skip') continue;
+    if (endpoints === 'invalid') {
+      throw new KnowledgeEdgeCycleError('先修子图存在无法解析的先修边，已保守拒绝写入。');
+    }
+    const [eFrom, eTo] = await Promise.all([
+      resolveCanonicalEntityId(dagRead, endpoints.fromId, canonCache),
+      resolveCanonicalEntityId(dagRead, endpoints.toId, canonCache),
+    ]);
+    pushMapValue(adjacency, eFrom, eTo);
+  }
+  const verdict = checkPrerequisiteReachability(adjacency, toId, fromId, limits);
+  if (verdict.reachable) {
+    throw new KnowledgeEdgeCycleError('先修子图存在有向环路，禁止写入。');
+  }
+  if (verdict.truncated) {
+    throw new KnowledgeEdgeCycleError('先修子图环路检查超出有界上限，已保守拒绝写入。');
+  }
 }
 
 /** Enforce strict acyclicity (no self-loops or directed cycles) on the prerequisite DAG subgraph. */

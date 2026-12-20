@@ -1,8 +1,16 @@
 import { expect } from 'vitest';
-import { deletionWatermark, factId, isFactUnavailable, type Db } from '@mangekyo/kernel/host-api';
+import {
+  deletionWatermark, factId, isFactUnavailable, type Db, type FactId, type Revision,
+} from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
-import { displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  readyVerification, readVerificationContext, seedVerification,
+} from '../../companion/test/fixtures/question-verification.ts';
+import {
+  displayPaperItems, mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
@@ -198,6 +206,62 @@ async function checkBookmarkEpochs(db: Db, organizer: ReturnType<typeof openOrga
     bookmark = fresh.bookmarks[segmentId]!;
   }
   await expect(organizer.note(bookmark, bookmark.deletionWatermark)).resolves.toMatchObject({ rev: 1 });
+}
+
+type WbFixture = Awaited<ReturnType<typeof fixture>>;
+
+export const rubricItem = (itemId: string, prompt: string, rubric: string, conceptIds: FactId[] = [conceptId]) => ({
+  id: itemId, kind: 'rubric', prompt, rubric, rubricVersion: workbookRubricVersion, conceptIds,
+});
+
+export async function companionHolder(db: Db) {
+  const [companion] = await loadStudioTestModules('companion');
+  const cmds = studioTestCommands(db, [companion], id, 'storage');
+  return (key: string, target: string, held: boolean) => cmds.send('companion.setMemoryHold', key, { target, held });
+}
+
+export async function seedPaperAttempt(base: Pick<WbFixture, 'savePaper' | 'workbook' | 'submit'>, opts: {
+  paperKey: string;
+  paper?: FactId;
+  questions: object[];
+  attemptKey: string;
+  answer?: string | Record<string, string>;
+  submittedAt?: string;
+  savedAt?: string;
+  materialId?: string;
+  title?: string;
+  display?: string[];
+  grant?: boolean;
+}) {
+  const paper = opts.paper ?? id(opts.paperKey);
+  await base.savePaper(opts.paperKey, paper, opts.questions, {
+    ...(opts.savedAt ? { savedAt: opts.savedAt } : {}),
+    ...(opts.materialId ? { materialId: opts.materialId } : {}),
+    ...(opts.title ? { title: opts.title } : {}),
+  });
+  if (opts.display) await displayPaperItems(base.workbook, paper, 1, opts.display);
+  await base.submit(opts.attemptKey, paper, opts.answer, opts.submittedAt);
+  const attempt = id(opts.attemptKey);
+  if (opts.grant) await base.workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  return { paper, attempt };
+}
+
+export async function saveVerifiedQuestion(
+  db: Db, send: ReturnType<typeof studioTestCommands>['send'], qid: FactId, title: string,
+  opts: { prompt?: string; answer?: string; key?: string; extraAsset?: Record<string, unknown> } = {},
+) {
+  const answer = opts.answer ?? '1';
+  const rev = 1 as Revision;
+  await send('content.saveQuestion', opts.key ?? qid, {
+    id: qid, purpose: 'teaching',
+    asset: { ...simpleQuestionAsset(title, opts.prompt), ...questionAssessmentContract(answer), ...opts.extraAsset },
+  });
+  const { tick, recheck } = await readVerificationContext(db, studioLearner, qid);
+  const ref = { id: qid, rev, accessEpoch: '0' as const, recheck };
+  await seedVerification(
+    db, studioLearner, ref, tick, 'content/question-verification', readyVerification(ref, answer), true,
+  );
+  return { id: qid, rev };
 }
 
 export {
