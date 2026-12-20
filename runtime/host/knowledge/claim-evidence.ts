@@ -102,6 +102,7 @@ export async function activeClaimSupport(
 ) {
   const claim = parseStoredClaim(fact.value);
   if (!claim || claim.version !== 1 || claim.action === 'forget') return;
+  if (claim.category !== 'refusal' && held.has(fact.ref.id)) return;
   const deadline = claimDeadline(claim);
   if (deadline && Date.parse(deadline) <= now) return;
   const read = teachingRead(tx);

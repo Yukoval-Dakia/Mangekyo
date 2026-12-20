@@ -10,6 +10,7 @@ import { surfacePlan, type SurfaceInput } from '@mangekyo/module-companion/views
 import { studioHost, studioLearner, teachingRead, toWitness } from '../../core/identity.ts';
 import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
+import { readTodayC5Signals } from '../../knowledge/organizer-planning.ts';
 import { permitsOffering, surfaceBoundary } from '../../research/surface-policy.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
@@ -172,15 +173,43 @@ studioPgTest('MAN-619 节奏文本不变性及今天与呈递策略对结构化�
     refusal: { reopen_condition: { kind: 'learner_request' }, ...refusal },
     evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: '不要推A' }],
   });
-  await seed(factId(stableId('m619-s')), 'companion.claim', claim({ goal: 'g', intent_key: 'k', target_ids: [cA] }));
+  const rScoped = factId(stableId('m619-s')), pHeld = id('p-held'), cHeld = id('c-held'), rBad = id('r-bad');
+  await seed(pHeld, 'learner.preference', { text: '听学', tags: [], scope: {},
+    signals: { preferredFormat: 'audio', eveningCutoffHour: 21 } });
+  await seed(cHeld, 'companion.claim', structuredClaim({
+    action: 'remember', origin: 'turn', category: 'preference', authority: 'directive', text: '不要推A',
+    scope: { kind: 'general' }, valid_until: null, supersedes: null, signals: { optimalStopMinutes: 40 },
+    evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: '不要推A' }],
+  }));
+  await seed(id('h-p'), 'companion.memoryHold', { target: pHeld, held: true }, ['storage']);
+  await seed(id('h-c'), 'companion.memoryHold', { target: cHeld, held: true }, ['storage']);
+  const sigHeld = (await host.snapshot(tx => readTodayC5Signals(tx, now, 'UTC'))).signals;
+  expect(sigHeld).toMatchObject({ preferredFormat: null, eveningCutoffHour: null, optimalStopMinutes: null });
+  await seed(rScoped, 'companion.claim', claim({ goal: 'g', intent_key: 'k', target_ids: [cA] }));
   const [t1, p1] = await check();
   expect([p1, t1.items.map(i => i.candidate.open?.id)]).toEqual([[false, true], [cB]]);
+  await mutateFactAccess(db, rScoped, { purpose: ['storage'] });
+  const [t1s, p1s] = await check();
+  const sOnly = (await host.snapshot(tx => readTodayC5Signals(tx, now, 'UTC'))).signals;
+  expect([p1s, t1s.items.map(i => i.candidate.open?.id), sOnly.refusalNotices]).toEqual([[false, true], [cB], []]);
+  await mutateFactAccess(db, rScoped, { purpose: both });
+  await mutateFactAccess(db, turn, { purpose: ['storage'] });
+  const [t1t, p1t] = await check();
+  expect([p1t, t1t.items.map(i => i.candidate.open?.id)]).toEqual([[false, true], [cB]]);
+  await seed(rBad, 'companion.claim', { version: 1, category: 'refusal', authority: 'directive', action: 'remember',
+    scope: { kind: 'general' },
+    refusal: { target_ids: [cA], reopen_condition: { kind: 'at', at: '2020-01-01T00:00:00.000Z' } } });
+  const [tBad, pBad] = await check();
+  expect([pBad, tBad.items]).toEqual([[false, false], []]);
+  await mutateFactAccess(db, rBad, { retract: true });
+  await mutateFactAccess(db, turn, { purpose: both });
   const rLegacy = factId(stableId('m619-legacy'));
   await seed(rLegacy, 'companion.claim', claim({ goal: '不要推A', intent_key: 'legacy-skip' }));
   const [t2, p2] = await check();
   expect([p2, t2.items]).toEqual([[false, false], []]);
   await mutateFactAccess(db, rLegacy, { retract: true });
-  await seed(factId(stableId('care-pause', studioLearner)), 'companion.carePause', { reason: '遗留暂停' }, ['storage']);
+  await seed(factId(stableId('care-pause', studioLearner)), 'companion.carePause',
+    { reason: '遗留暂停', resumedAt: '   ' }, ['storage']);
   const [t3, p3] = await check();
   expect([p3, t3.paused, t3.items]).toEqual([[false, false], true, []]);
 });

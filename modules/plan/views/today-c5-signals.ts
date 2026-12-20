@@ -26,11 +26,18 @@ export type RefusalTargetCandidate = {
   readonly goalId?: string;
   readonly intentKey?: string;
 };
+export type ParsedRefusalFact = {
+  readonly active: boolean;
+  readonly targetIds: readonly string[];
+  readonly offering?: TodayRefusalOffering;
+  readonly unscoped: boolean;
+};
 export type VerifiedTodaySignalFact = {
   readonly factId: string;
   readonly rev?: number;
   readonly type: string;
   readonly data: unknown;
+  readonly refusal?: ParsedRefusalFact;
 };
 export type TodayC5Signals = {
   readonly carePaused: boolean;
@@ -59,9 +66,7 @@ export type TodayC5Summary = {
   readonly goalText: string | null; readonly restWeekdays?: readonly number[];
 };
 
-const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const CARE_PAUSE_SCOPE = 'nudges_and_paid_background';
-const isUlid = (value: unknown): value is string => typeof value === 'string' && ULID_RE.test(value);
 const isWeekday = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 6;
 
@@ -90,38 +95,21 @@ function isCarePauseActive(data: unknown, nowMs?: number): boolean {
   return true;
 }
 
-function parseRefusalFact(data: unknown, nowMs?: number): {
-  readonly active: boolean;
-  readonly targetIds: readonly string[];
-  readonly offering?: TodayRefusalOffering;
-  readonly unscoped: boolean;
-} {
+function failClosedRefusal(data: unknown, nowMs?: number): ParsedRefusalFact {
   const raw = asRecord(data);
-  if (raw.action === 'forget') return { active: false, targetIds: [], unscoped: false };
   if (typeof raw.valid_until === 'string') {
     const untilMs = Date.parse(raw.valid_until);
     if (Number.isFinite(untilMs) && nowMs !== undefined && untilMs <= nowMs) {
       return { active: false, targetIds: [], unscoped: false };
     }
   }
-  const refusal = asRecord(raw.refusal);
-  const reopen = asRecord(refusal.reopen_condition);
-  if (reopen.kind === 'at' && typeof reopen.at === 'string') {
-    const reopenMs = Date.parse(reopen.at);
-    if (Number.isFinite(reopenMs) && nowMs !== undefined && reopenMs <= nowMs) {
-      return { active: false, targetIds: [], unscoped: false };
-    }
-  }
-  const targets = new Set<string>();
-  const scope = asRecord(raw.scope);
-  if (scope.kind === 'object' && isUlid(scope.object)) targets.add(scope.object);
-  if (Array.isArray(refusal.target_ids)) {
-    for (const id of refusal.target_ids) if (isUlid(id)) targets.add(id);
-  }
-  const offering = isUlid(refusal.goal) && isUlid(refusal.intent_key)
-    ? { goal: refusal.goal, intentKey: refusal.intent_key } : undefined;
-  const targetIds = [...targets];
-  return { active: true, targetIds, ...(offering ? { offering } : {}), unscoped: targetIds.length === 0 && !offering };
+  return { active: true, targetIds: [], unscoped: true };
+}
+
+export function parseRefusalFact(
+  data: unknown, nowMs?: number, parseRefusal?: (data: unknown, nowMs?: number) => ParsedRefusalFact,
+): ParsedRefusalFact {
+  return parseRefusal ? parseRefusal(data, nowMs) : failClosedRefusal(data, nowMs);
 }
 
 function parseVerifiedB2Signals(fact: VerifiedTodaySignalFact): PlanningPreferenceSignals | undefined {
@@ -141,7 +129,10 @@ function parseVerifiedB2Signals(fact: VerifiedTodaySignalFact): PlanningPreferen
 export function extractTodaySignalsFromC5(
   assembled: AssembledLearnerContext,
   verifiedFacts: readonly VerifiedTodaySignalFact[] = [],
-  options: { readonly nowMs?: number } = {},
+  options: {
+    readonly nowMs?: number;
+    readonly parseRefusal?: (data: unknown, nowMs?: number) => ParsedRefusalFact;
+  } = {},
 ): TodayC5Signals {
   const verifiedById = new Map(verifiedFacts.map(fact => [fact.factId, fact]));
   let carePaused = false;
@@ -165,7 +156,7 @@ export function extractTodaySignalsFromC5(
       continue;
     }
     if (verified?.type === 'companion.claim') {
-      const parsed = parseRefusalFact(verified.data, options.nowMs);
+      const parsed = verified.refusal ?? parseRefusalFact(verified.data, options.nowMs, options.parseRefusal);
       if (!parsed.active) continue;
       if (text) refusalNotices.push(text);
       for (const id of parsed.targetIds) refusedTargetSet.add(id);

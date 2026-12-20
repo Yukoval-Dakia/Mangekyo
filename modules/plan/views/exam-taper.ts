@@ -80,11 +80,21 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
     }
     for (const value of [directSubject(id), fallback]) {
       const key = value ? trimmedStr(value).toLowerCase() : '';
-      const alias = key ? aliases.get(key) : undefined;
-      if (!alias) continue;
-      for (const discId of alias.ids) {
-        ids.add(discId);
-        sourceIds.add(discId);
+      const canonical = value ? examScopeTitle(value).toLowerCase() : '';
+      for (const lookupKey of new Set([key, canonical].filter(Boolean))) {
+        const alias = aliases.get(lookupKey);
+        if (alias) {
+          for (const discId of alias.ids) {
+            ids.add(discId);
+            sourceIds.add(discId);
+          }
+        }
+        for (const [discId, discTitle] of titles) {
+          if (discTitle.toLowerCase() === lookupKey) {
+            ids.add(discId);
+            sourceIds.add(discId);
+          }
+        }
       }
     }
     return ids;

@@ -1,9 +1,12 @@
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import { learnerMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import {
-  readFactCollection, createCommandReadContext, factId, listLiveFactRows, readable, snapshotFactReaders,
+  bindFactMemoryHolds, createCommandReadContext, factId, isFactMemoryHeld, listLiveFactRows,
+  readable, readFactCollection, snapshotFactReaders,
   type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { parseRefusalClaim } from '@mangekyo/module-companion/views/claim';
+import { surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { planningAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
@@ -45,7 +48,9 @@ import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/
 import ruleFact from '@mangekyo/module-plan/facts/rule';
 import { planRuleType, revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { emptyRollingLoadDay, isLateNightInstant, projectRollingLoadSignal } from '@mangekyo/module-plan/views/rolling-load';
-import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
+import {
+  extractTodaySignalsFromC5, type VerifiedTodaySignalFact,
+} from '@mangekyo/module-plan/views/today-c5-signals';
 import { collectTrackCompletionFromFact, type tomorrowWarmupDay, type TodayHostView } from '@mangekyo/module-plan/views/today-extras';
 import {
   projectFreshMaterialCandidates, projectPendingCorrectionCandidates, type PlanCandidate, type TodayInput,
@@ -179,22 +184,62 @@ export async function readTodayC5Signals(
   tx: ReadTransaction, at: string, timeZone: string,
   suppressedConceptIds?: ReadonlySet<string>, causes?: LearnerMisconceptions,
 ) {
-  const nowMs = Date.parse(at);
-  const [assembled, care] = await Promise.all([
+  const parsedNow = Date.parse(at);
+  const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  const [assembled, care, refusals] = await Promise.all([
     assembleTodayC5(tx, at, timeZone, suppressedConceptIds, causes),
-    readCarePauseStatus(tx, Number.isFinite(nowMs) ? nowMs : Date.now()),
+    readCarePauseStatus(tx, nowMs),
+    surfaceRefusals(tx, nowMs),
   ]);
-  const ids = [...new Set(
+  const blockIds = (blocks: readonly ('B0' | 'B2' | 'B3')[]) => [...new Set(
     assembled.blocks
-      .filter(b => b.id === 'B0' || b.id === 'B2' || b.id === 'B3')
+      .filter(b => blocks.includes(b.id as 'B0' | 'B2' | 'B3'))
       .flatMap(b => b.items.flatMap(item => (item.factId ? [factId(item.factId)] : []))),
   )];
-  const rows = ids.length ? await listLiveFactRows(tx, { ids }) : [];
-  const verifiedFacts = rows.map(row => ({ factId: row.id, rev: row.currentRev, type: row.type, data: row.data }));
-  const extracted = extractTodaySignalsFromC5(
-    assembled, verifiedFacts, Number.isFinite(nowMs) ? { nowMs } : {},
-  );
-  const signals = care.active && !extracted.carePaused ? { ...extracted, carePaused: true } : extracted;
+  const b0Ids = blockIds(['B0']);
+  const b23Ids = blockIds(['B2', 'B3']);
+  const holdRead = b23Ids.length ? bindFactMemoryHolds({}, tx) : undefined;
+  const [b0Rows, b23Rows, heldFlags] = await Promise.all([
+    b0Ids.length ? listLiveFactRows(tx, { ids: b0Ids }) : Promise.resolve([]),
+    b23Ids.length ? listLiveFactRows(tx, { ids: b23Ids, purposes: [purpose] }) : Promise.resolve([]),
+    holdRead ? Promise.all(b23Ids.map(id => isFactMemoryHeld(holdRead, id))) : Promise.resolve([]),
+  ]);
+  const heldB23 = new Set<string>(suppressedConceptIds ?? []);
+  b23Ids.forEach((id, i) => { if (heldFlags[i]) heldB23.add(id); });
+  const verifiedById = new Map<string, VerifiedTodaySignalFact>();
+  for (const row of b23Rows) {
+    if (heldB23.has(row.id)) continue;
+    verifiedById.set(row.id, { factId: row.id, rev: row.currentRev, type: row.type, data: row.data });
+  }
+  for (const row of b0Rows) {
+    verifiedById.set(row.id, { factId: row.id, rev: row.currentRev, type: row.type, data: row.data });
+  }
+  const extracted = extractTodaySignalsFromC5(assembled, [...verifiedById.values()], {
+    nowMs, parseRefusal: parseRefusalClaim,
+  });
+  const baseScope = extracted.refusalScope ?? { targetIds: extracted.refusedTopics, offerings: [], unscoped: false };
+  const targetIds = new Set(baseScope.targetIds);
+  const offerings = [...baseScope.offerings];
+  const offeringKeys = new Set(offerings.map(o => `${o.goal}:${o.intentKey}`));
+  let unscoped = baseScope.unscoped;
+  for (const row of refusals) {
+    if (row.unscoped) unscoped = true;
+    for (const id of row.targetIds) targetIds.add(id);
+    if (row.offering) {
+      const key = `${row.offering.goal}:${row.offering.intentKey}`;
+      if (!offeringKeys.has(key)) {
+        offeringKeys.add(key);
+        offerings.push(row.offering);
+      }
+    }
+  }
+  const mergedTargetIds = [...targetIds];
+  const signals = {
+    ...extracted,
+    ...(care.active && !extracted.carePaused ? { carePaused: true } : {}),
+    refusedTopics: mergedTargetIds,
+    refusalScope: { targetIds: mergedTargetIds, offerings, unscoped },
+  };
   return { assembled, signals };
 }
 

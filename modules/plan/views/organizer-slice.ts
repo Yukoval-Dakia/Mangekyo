@@ -1,3 +1,4 @@
+import { examScopeTitle } from '@mangekyo/contracts';
 import type { OfflineReviewTopic } from './offline-deliverables.ts';
 import { packCandidates } from './offline-pack.ts';
 import type { PlanRule } from './rules.ts';
@@ -28,10 +29,19 @@ export function projectOfflineTopics(
   concepts: readonly SteadyStateConcept[], refused: TodayRefusalScope | readonly string[],
   ownWords: Readonly<Record<string, string>>, pocketTopics: readonly string[] = [],
 ): OfflineReviewTopic[] {
-  const visible = concepts.filter(c => !matchesC5Refusal(
-    { id: c.conceptId, conceptId: c.conceptId, ...(c.disciplineIds ? { disciplineIds: c.disciplineIds } : {}) },
-    refused,
-  ));
+  const refusedExact = Array.isArray(refused)
+    ? new Set(refused.flatMap(t => { const s = t.trim(); return s ? [s, examScopeTitle(s)] : []; }))
+    : undefined;
+  const visible = concepts.filter(c => {
+    if (matchesC5Refusal(
+      { id: c.conceptId, conceptId: c.conceptId, ...(c.disciplineIds ? { disciplineIds: c.disciplineIds } : {}) },
+      refused,
+    )) return false;
+    if (!refusedExact?.size) return true;
+    const subject = c.subject?.trim();
+    return !refusedExact.has(c.title.trim()) && !refusedExact.has(examScopeTitle(c.title)) &&
+      (!subject || (!refusedExact.has(subject) && !refusedExact.has(examScopeTitle(subject))));
+  });
   const label = reviewTopicLabels(visible);
   const alerts = new Set(pocketTopics.map(label));
   const weak: OfflineReviewTopic[] = [], stable: OfflineReviewTopic[] = [], reminders: OfflineReviewTopic[] = [];

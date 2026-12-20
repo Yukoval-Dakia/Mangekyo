@@ -100,7 +100,10 @@ function activeBlock(
   type: string, data: Record<string, unknown>, nowMs: number, checkPlanDates: boolean, timeZone = 'UTC',
 ): ContextBlockId | null {
   if (isExpired(data, nowMs)) return null;
-  if (type === 'companion.carePause') return data.active === false || data.resumedAt ? null : 'B0';
+  if (type === 'companion.carePause') {
+    return data.active === false || (typeof data.resumedAt === 'string' && data.resumedAt.trim().length > 0)
+      ? null : 'B0';
+  }
   if (type === 'companion.claim') return isOwnWordsClaim(data) ? null : claimBlock(data);
   if (type === 'companion.memoryAssertion' && data.kind === 'misconception') return null;
   if (type === 'companion.memoryAssertion')
@@ -295,7 +298,7 @@ export async function memoryBasis(
       return await accepted(support) ? support.map(f => toWitness(f, 'following')) : undefined;
     }
     const raw = asRec(snapshot.value);
-    if (!todaySurface || raw.category !== 'refusal' || raw.action === 'forget' || held.has(snapshot.ref.id) ||
+    if (!todaySurface || raw.category !== 'refusal' || held.has(snapshot.ref.id) ||
         !purposes.some(p => purposeAllows(snapshot.purpose, p))) return;
     const parsed = parseStoredClaim(snapshot.value);
     if (!parsed) return isExpired(raw, nowMs) ? undefined : [];
@@ -526,7 +529,7 @@ export function createLearnerContextAssembler(
         const snapshot = toSnapshot(tx, row);
         const history = companion && isRecallBlock(blockId);
         if (history && (recallPaused || !permitsRecallFact(snapshot))) return;
-        if (history && heldFactIds.has(row.id)) return omit('held');
+        if ((history || blockId === 'B2' || blockId === 'B3') && heldFactIds.has(row.id)) return omit('held');
         if (!await input.recipientCheck(snapshot)) return omit('purpose_denied');
         if (options.pacing && !heldFactIds.has(row.id)) {
           const data = asRec(row.data);

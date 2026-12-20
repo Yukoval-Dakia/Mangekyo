@@ -222,7 +222,8 @@ describe('MAN-619 structured C5 signals and storm verification', () => {
       blk('B3', [[ruleId!, '每周休整日：周六', '计划规则']]),
     ]), [
       { factId: rId!, rev: 1, type: 'companion.claim',
-        data: refClaim({ goal: 'g', intent_key: 'k', target_ids: [cA, dId] }) },
+        data: refClaim({ goal: 'g', intent_key: 'k', target_ids: [cA, dId] }),
+        refusal: { active: true, targetIds: [cA!, dId!], unscoped: false } },
       { factId: pId!, rev: 1, type: 'learner.preference', data: { text: '偏好', tags: [], scope: {},
         signals: { preferredFormat: 'audio', preferRoam: true, eveningCutoffHour: 21, optimalStopMinutes: 40 } } },
       { factId: ruleId!, rev: 1, type: 'plan.rule', data: { kind: 'rest_weekday', weekday: 6 } },
