@@ -1,7 +1,5 @@
 import { expect } from 'vitest';
-import {
-  commandId, eraseOriginal, factId, listWorkRows, relayPending, type JsonObject, type Revision,
-} from '@mangekyo/kernel/host-api';
+import { factId, listWorkRows, relayPending, type JsonObject, type Revision } from '@mangekyo/kernel/host-api';
 import {
   workbookAssessmentPurpose, workbookDraft, workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
@@ -12,15 +10,33 @@ import {
 import { openWorkbook, workbookRubricAssessmentSlot } from '../../classroom-workbook/workbook.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openResearch } from '../../research/research.ts';
+import { writeAuthorizedRoute } from './fixtures/studio-config.ts';
 import { startMockServer } from './fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { eraseStudioFact, mutateFactAccess, seedMemoryHold, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 import {
   assessmentConfig, formalAssessmentRelease, mockProviderSettings, retryWorkbookFixture, seedAssessmentPaper,
   sseDelta, writeAssessmentSettings,
 } from './assessment-harness.ts';
 
-for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up', 'revoked HTTP retry', 'revoked late score'] as const) {
+const okDelta = (verdict = 'correct', reference = '42') => ({
+  content: JSON.stringify({
+    verdict, checks: [{ criterion: '结果', status: verdict, reference, quote: '42', earned: 1, possible: 1 }],
+  }),
+});
+const routeOf = (s: ReturnType<typeof writeAssessmentSettings>) => ({
+  model: s.model, baseUrl: s.baseUrl, protocol: s.protocol,
+  reasoningEffort: s.reasoningEffort, providerId: s.activeProviderId,
+});
+const activeDerivations = async (db: Parameters<Parameters<typeof studioPgTest>[1]>[0], slotType: string) =>
+  (await db.query(
+    'SELECT id FROM derivations WHERE learner_id=$1 AND slot_type=$2 AND effective_tick IS NOT NULL',
+    [studioLearner, slotType],
+  )).rowCount;
+
+for (const scenario of [
+  'authorized Python follow-up', 'revoked Python follow-up', 'revoked HTTP retry', 'revoked late score',
+] as const) {
   studioPgTest(`MAN-17 formal assessment: ${scenario}`, async db => {
     const paperId = factId(stableId('assessment-revocation-paper'));
     const draft = workbookDraft({
@@ -34,13 +50,13 @@ for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up
       requestId: 'assessment-revocation-attempt', answers: { q1: '42' }, assessmentConsent: ['q1'],
     })).attempts;
     if (!attempt) throw new Error('Expected a queued submission');
-
     const authorized = scenario === 'authorized Python follow-up';
     const python = authorized || scenario === 'revoked Python follow-up';
-    const requests: string[][] = []; let revocation: Promise<void> | undefined;
+    const requests: string[][] = [];
+    let revocation: Promise<void> | undefined;
     const provider = await startMockServer(async (_req, res, raw) => {
       const { messages } = JSON.parse(raw) as { messages: { role: string }[] };
-      requests.push(messages.map(message => message.role));
+      requests.push(messages.map(m => m.role));
       if (requests.length === 1 && !authorized) {
         revocation = mutateFactAccess(db, attempt.id, { purpose: ['storage'], bumpEpoch: true });
         await revocation;
@@ -53,34 +69,32 @@ for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up
       const delta = toolUse ? {
         tool_calls: [{ index: 0, id: 'calc', type: 'function',
           function: { name: 'python_check', arguments: JSON.stringify({ expression: '6 * 7 == 42' }) } }],
-      } : { content: JSON.stringify({ verdict: 'correct', checks: [{
-        criterion: '结果', status: 'correct', reference: '42', quote: '42', earned: 1, possible: 1,
-      }] }) };
+      } : okDelta();
       sseDelta(res, delta, toolUse ? 'tool_calls' : 'stop');
     });
     const config = assessmentConfig('mangekyo-formal-assessment-');
     try {
-      const settings = writeAssessmentSettings(config, provider.origin);
-      const { id, baseUrl, protocol, credentialRevision } = settings.providers[0]!;
-      config.writeAccess({ version: 1, routes: { [id]: { enabled: true, baseUrl, protocol, credentialRevision, revision: 'assessment-grant' } } });
+      const s = writeAssessmentSettings(config, provider.origin);
+      writeAuthorizedRoute(config, { baseUrl: s.baseUrl, model: s.model }, 'assessment-grant');
       await relayPending(db, ref => assessment.execute(ref));
-      expect(requests).toEqual(authorized ? [['system', 'user'], ['system', 'user', 'assistant', 'tool']] : [['system', 'user']]);
-      if (!authorized) expect(revocation).toBeDefined();       const detail = await workbook.get(paperId);
-      expect(detail.attempts[0]?.formalAssessment).toMatchObject({ state: authorized ? 'complete' : 'blocked' });
-      const { rowCount } = await db.query(
-        `SELECT id FROM derivations WHERE learner_id=$1 AND slot_type=$2 AND effective_tick IS NOT NULL`,
-        [studioLearner, workbookAssessmentSlot],
-      );
-      expect(rowCount).toBe(authorized ? 1 : 0);
+      expect(requests)
+        .toEqual(authorized ? [['system', 'user'], ['system', 'user', 'assistant', 'tool']] : [['system', 'user']]);
+      if (!authorized) expect(revocation).toBeDefined();
+      expect((await workbook.get(paperId)).attempts[0]?.formalAssessment)
+        .toMatchObject({ state: authorized ? 'complete' : 'blocked' });
+      expect(await activeDerivations(db, workbookAssessmentSlot)).toBe(authorized ? 1 : 0);
     } finally {
-      config.close();       await provider.close();
+      config.close();
+      await provider.close();
     }
   });
 }
 
 studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503', async db => {
   const paperId = factId(stableId('manual-retry-paper'));
-  const draft = workbookDraft({ title: '手动批改', questions: [{ kind: 'rubric', prompt: '计算 6 × 7。', rubric: '检查结果。' }] });
+  const draft = workbookDraft({
+    title: '手动批改', questions: [{ kind: 'rubric', prompt: '计算 6 × 7。', rubric: '检查结果。' }],
+  });
   await seedAssessmentPaper(db, paperId, draft, ['storage']);
   const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
   const [attempt] = (await workbook.submit(paperId, {
@@ -90,19 +104,20 @@ studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503',
   let requests = 0;
   const provider = await startMockServer(async (_req, response) => {
     if (++requests === 1) await mutateFactAccess(db, attempt.id, { purpose: ['storage'], bumpEpoch: true });
-    response.writeHead(503, { 'retry-after': '0' }).end(); });
+    response.writeHead(503, { 'retry-after': '0' }).end();
+  });
   const config = assessmentConfig('mangekyo-manual-retry-');
   try {
-    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = writeAssessmentSettings(config, provider.origin);
-    await expect(workbook.assess(paperId, attempt.id, { questionId: 'q1', requestId: 'manual-rubric-score',
-      route: { model, baseUrl, protocol, reasoningEffort, providerId }, providerBaseUrl: baseUrl,
-      consent: 'send-question-answer-rubric' })).rejects.toThrow();
-    expect(requests).toBe(1);
-    const { rows } = await db.query(
-      'SELECT id FROM derivations WHERE learner_id=$1 AND slot_type=$2 AND effective_tick IS NOT NULL',
-      [studioLearner, workbookRubricAssessmentType]);
-    expect(rows).toHaveLength(0);
-  } finally { config.close(); await provider.close(); }
+    const s = writeAssessmentSettings(config, provider.origin);
+    await expect(workbook.assess(paperId, attempt.id, {
+      questionId: 'q1', requestId: 'manual-rubric-score', route: routeOf(s),
+      providerBaseUrl: s.baseUrl, consent: 'send-question-answer-rubric',
+    })).rejects.toThrow();
+    expect([requests, await activeDerivations(db, workbookRubricAssessmentType)]).toEqual([1, 0]);
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改作答版本', async db => {
@@ -118,26 +133,22 @@ studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改�
   const barrier = Promise.withResolvers<boolean>();
   let requests = 0;
   const provider = await startMockServer(async (_req, response) => {
-    requests++;
-    if (requests === 2) barrier.resolve(true);
+    if (++requests === 2) barrier.resolve(true);
     await barrier.promise;
-    const delta = { content: JSON.stringify({ verdict: 'correct', checks: [{
-      criterion: '结果', status: 'correct', reference: '42', quote: '42', earned: 1, possible: 1 }] }) };
-    sseDelta(response, delta);
+    sseDelta(response, okDelta());
   });
   const config = assessmentConfig('mangekyo-parallel-');
   const timer = setTimeout(() => barrier.resolve(false), 5000);
   try {
-    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = writeAssessmentSettings(config, provider.origin);
+    const s = writeAssessmentSettings(config, provider.origin);
     await Promise.all(['q1', 'q2'].map(questionId => workbook.assess(paper.id, attempt.id, {
-      questionId, requestId: 'parallel-' + questionId, providerBaseUrl: baseUrl, consent: 'send-question-answer-rubric',
-      route: { model, baseUrl, protocol, reasoningEffort, providerId },
+      questionId, requestId: 'parallel-' + questionId, providerBaseUrl: s.baseUrl,
+      consent: 'send-question-answer-rubric', route: routeOf(s),
     })));
-    expect(await barrier.promise).toBe(true);
-    expect(requests).toBe(2);
     const [graded] = (await workbook.get(paper.id)).attempts;
-    expect(graded?.rev).toBe(attempt.rev);
-    expect(graded?.assessments.map(a => [a.questionId, a.verdict]).sort()).toEqual([['q1', 'correct'], ['q2', 'correct']]);
+    expect([await barrier.promise, requests, graded?.rev]).toEqual([true, 2, attempt.rev]);
+    expect(graded?.assessments.map(a => [a.questionId, a.verdict]).sort())
+      .toEqual([['q1', 'correct'], ['q2', 'correct']]);
   } finally {
     clearTimeout(timer);
     barrier.resolve(false);
@@ -149,37 +160,38 @@ studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改�
 studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放仍复用原回执', async db => {
   const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
   const paper = await workbook.save({
-    requestId: 'refusal-paper', title: '批改', questions: [
-      { kind: 'rubric', prompt: '计算', rubric: '核对' }, { kind: 'rubric', prompt: '验算', rubric: '核对' }] });
+    requestId: 'refusal-paper', title: '批改',
+    questions: ['计算', '验算'].map(prompt => ({ kind: 'rubric', prompt, rubric: '核对' })),
+  });
   const { attempts: [attempt] } = await workbook.submit(paper.id, {
-    requestId: 'refusal-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [] });
+    requestId: 'refusal-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [],
+  });
   let calls = 0;
   const provider = await startMockServer((_, res) => {
     calls++;
     if (calls <= 2) res.writeHead(429).end();
     else if (calls === 3) res.writeHead(503).end('insufficient_quota');
-    else {
-      const checks = [{ criterion: '结果', status: 'correct', reference: '42', quote: '42', earned: 1, possible: 1 }];
-      sseDelta(res, { content: JSON.stringify({ verdict: 'correct', checks }) });
-    }
+    else sseDelta(res, okDelta());
   });
   const config = assessmentConfig('rubric-refusal-');
   try {
-    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = writeAssessmentSettings(config, provider.origin);
+    const s = writeAssessmentSettings(config, provider.origin);
     const grade = (questionId: string, requestId: string) => workbook.assess(paper.id, attempt!.id, {
-      questionId, requestId, providerBaseUrl: baseUrl, consent: 'send-question-answer-rubric',
-      route: { model, baseUrl, protocol, reasoningEffort, providerId },
+      questionId, requestId, providerBaseUrl: s.baseUrl, consent: 'send-question-answer-rubric', route: routeOf(s),
     });
-    for (const id of ['first-send', 'first-retry', 'first-retry', 'first-send']) {
-      await expect(grade('q1', id)).rejects.toMatchObject({ responseCode: 'grading_rate_limit' });
+    for (const reqId of ['first-send', 'first-retry', 'first-retry', 'first-send']) {
+      await expect(grade('q1', reqId)).rejects.toMatchObject({ responseCode: 'grading_rate_limit' });
     }
-    for (const id of ['other-send', 'other-retry']) {
-      await expect(grade('q2', id)).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+    for (const reqId of ['other-send', 'other-retry']) {
+      await expect(grade('q2', reqId)).rejects.toMatchObject({ responseCode: 'grading_unknown' });
     }
-    const result = await grade('q1', 'last-retry');
-    expect(result.attempts[0]?.assessments).toMatchObject([{ questionId: 'q1', verdict: 'correct' }]);
+    expect((await grade('q1', 'last-retry')).attempts[0]?.assessments)
+      .toMatchObject([{ questionId: 'q1', verdict: 'correct' }]);
     expect(calls).toBe(4);
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换账号和收窄再授权均不重发', async db => {
@@ -196,32 +208,32 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       await release.promise;
     }
     const verdict = outcome === 'race' ? 'incorrect' : 'correct';
-    const checks = [{ criterion: '结果', status: verdict, reference: '核对', quote: '42' }];
-    const delta = { content: outcome === 'pending' ? '{}' : JSON.stringify({ verdict, checks }) };
-    sseDelta(res, delta, 'stop', model);
+    sseDelta(res, { content: outcome === 'pending' ? '{}' : okDelta(verdict, '核对').content }, 'stop', model);
   });
   const config = assessmentConfig('retry-');
   try {
     for (const mode of ['grant', 'same', 'model', 'both', 'rate', 'revoked', 'linked', 'linked-rate']) {
       const paper = mode.startsWith('linked') ? linked : independent;
-      model = 'assessment-fixture';
       const start = calls;
-      const [attempt] = (await workbook.submit(paper.id, {
+      model = 'assessment-fixture';
+      const id = (await workbook.submit(paper.id, {
         requestId: 'attempt-' + mode, answers: { q1: '42' }, assessmentConsent: [],
-      })).attempts;
-      const id = attempt!.id;
+      })).attempts[0]!.id;
       const allow = (revision: number, allowed: boolean) =>
-        research.allow(paper.id, id, { requestId: 'grant-' + mode + '-' + revision, revision, allowed });
+        research.allow(paper.id, id, { requestId: `grant-${mode}-${revision}`, revision, allowed });
       let settings = writeAssessmentSettings(config, provider.origin);
       const grade = (requestId: string, confirmed = true) => workbook.assess(paper.id, id, {
-        requestId: 'grade-' + requestId, questionId: 'q1', consent: 'send-question-answer-rubric', providerBaseUrl: settings.baseUrl,
-        ...(confirmed && { route: { ...settings.tasks.assessment, baseUrl: settings.baseUrl,
-        protocol: settings.protocol } }),
+        requestId: 'grade-' + requestId, questionId: 'q1', consent: 'send-question-answer-rubric',
+        providerBaseUrl: settings.baseUrl,
+        ...(confirmed && {
+      route: { ...settings.tasks.assessment, baseUrl: settings.baseUrl, protocol: settings.protocol },
+    }),
       });
       const grades = async () => (await workbook.get(paper.id)).attempts.find(a => a.id === id)?.assessments;
       outcome = mode === 'rate' || mode === 'linked-rate' ? 'rate' : 'pending';
-      if (outcome === 'rate') await expect(grade('initial')).rejects.toMatchObject({ status: 429 });
-      else {
+      if (outcome === 'rate') {
+        await expect(grade('initial')).rejects.toMatchObject({ status: 429 });
+      } else {
         await grade('initial');
         expect(await grades()).toMatchObject([{ verdict: 'pending' }]);
       }
@@ -242,8 +254,7 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       }
       if (mode === 'model' || mode === 'both') {
         model = 'replacement';
-        settings = mockProviderSettings({ baseUrl: settings.baseUrl, model });
-        config.writeSettings(settings);
+        config.writeSettings(settings = mockProviderSettings({ baseUrl: settings.baseUrl, model }));
       }
       const correct = () => workbook.correct(paper.id, id, { attemptRev: 2, itemId: 'q1', answer: '43' }, '0');
       if (mode === 'grant') {
@@ -254,8 +265,7 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
         // The current command only offers holds for certain types. Existing source holds still apply.
         for (const target of [paper.id, materialId, sourceQuestionRef.id, source.id, upstream.id]) {
           const marker = stableId('memory-hold', target);
-          await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-            seedStudioFact(tx, tick, marker, 'companion.memoryHold', { target, held: true }, ['storage'])));
+          await seedMemoryHold(db, marker, target);
           await expect(grade('held-' + target)).rejects.toMatchObject({ status: 403 });
           expect(calls - start).toBe(1);
           await mutateFactAccess(db, marker, { retract: true });
@@ -263,11 +273,11 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       }
       if (mode === 'grant' || mode === 'rate' || paper === linked) {
         const original = settings;
-        settings = mockProviderSettings({ baseUrl: original.baseUrl, credentialRevision: 'different-account' });
-        config.writeSettings(settings);
+        config.writeSettings(settings = mockProviderSettings({
+          baseUrl: original.baseUrl, credentialRevision: 'different-account',
+        }));
         await expect(grade('redirect')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
-        settings = original;
-        config.writeSettings(settings);
+        config.writeSettings(settings = original);
       }
       outcome = mode === 'grant' ? 'race' : 'success';
       await expect(grade('unconfirmed', false)).rejects.toMatchObject({ status: 409 });
@@ -275,8 +285,11 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       const retry = grade('retry');
       if (mode === 'grant') {
         await started.promise;
-        try { await expect(grade('competing')).rejects.toMatchObject({ responseCode: 'grading_unknown' }); }
-        finally { release.resolve(); }
+        try {
+          await expect(grade('competing')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+        } finally {
+          release.resolve();
+        }
       }
       await retry;
       await grade('retry');
@@ -285,7 +298,10 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       if (mode === 'grant') await correct();
       expect(calls - start).toBe(2);
     }
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收尾、单题整卷脱困及保守拒绝', async db => {
@@ -318,24 +334,18 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
     }
     if (mode === 'drop') return void res.destroy();
     if (mode === '503') return void res.writeHead(503).end('upstream');
-    const checks = [{ criterion: '结果', status: verdict, reference: canary, quote: '42' }];
-    sseDelta(res, { content: JSON.stringify({ verdict, checks }) }, 'stop', served);
+    sseDelta(res, okDelta(verdict, canary), 'stop', served);
   });
   const config = assessmentConfig('man623-');
-  const writeRoute = (opts: Parameters<typeof mockProviderSettings>[0] = {}) => {
-    const s = mockProviderSettings({ baseUrl: provider.origin + '/v1', model, ...opts }), p = s.providers[0]!;
-    config.writeSettings(s);
-    config.writeAccess({ version: 1, routes: { [p.id]: { enabled: true, baseUrl: p.baseUrl, protocol: p.protocol,
-      credentialRevision: p.credentialRevision, revision: 'auto-grant' } } });
-    return s;
-  };
+  const writeRoute = (opts: Parameters<typeof mockProviderSettings>[0] = {}) =>
+    writeAuthorizedRoute(config, { baseUrl: provider.origin + '/v1', model, ...opts }, 'auto-grant');
   let settings = writeRoute();
   const grade = (id: string, q: string, requestId: string, confirmed = true) => workbook.assess(paper.id, id, {
     questionId: q, requestId, consent: 'send-question-answer-rubric', providerBaseUrl: settings.baseUrl,
     accountRevision: settings.providers[0]?.credentialRevision,
-    ...(confirmed && { route: {
-      ...settings.tasks.assessment, baseUrl: settings.baseUrl, protocol: settings.protocol,
-    } }),
+    ...(confirmed && {
+      route: { ...settings.tasks.assessment, baseUrl: settings.baseUrl, protocol: settings.protocol },
+    }),
   });
   const submit = async (key: string, items: ('q2' | 'q3')[] = ['q3']) => (await workbook.submit(
     paper.id, { requestId: key, answers: { q1: '1', q2: '42', q3: '42' }, assessmentConsent: items },
@@ -379,11 +389,10 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
     await expect(grade(crashed.id, 'q3', 'fresh-req')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
     expect(calls).toBe(beforeCrash);
     // 3. 在途增授教学（整卷首步 q2/q3 + 后续步 q3）、后台用途、改答、同接收端换模型与全量保守拒绝
-    const cases = [
+    for (const k of [
       'teach-whole', 'teach-follow', 'research', 'edit', 'model',
       'revoke-teach', 'hold', 'auto-revoke', 'drop', '503', 'erase',
-    ] as const;
-    for (const k of cases) {
+    ] as const) {
       const isWhole = k === 'teach-whole', isFollow = k === 'teach-follow' || k === 'model';
       if (k === 'teach-follow') {
         const prev = (await workbook.get(paper.id)).attempts[0]!;
@@ -399,10 +408,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
       else if (k === 'research') {
         await research.allow(paper.id, a.id, { requestId: 'res-m623', revision: 1, allowed: true });
       } else if (k === 'edit') {
-        const q = await db.query<{ d: JsonObject }>(
-          'SELECT data AS d FROM fact_revs WHERE fact_id=$1 AND rev=1', [a.id],
-        );
-        const d = q.rows[0]!.d;
+        const d = (await db.query<{ d: JsonObject }>('SELECT data AS d FROM fact_revs WHERE fact_id=$1 AND rev=1',
+          [a.id])).rows[0]!.d;
         const feedback = (d.feedback as JsonObject[]).map(x => (x.questionId === 'q3' ? { ...x, answer: '420' } : x));
         await writer([{ kind: 'correct', id: factId(a.id), expectedRev: 1 as Revision,
           data: { ...d, answers: { ...(d.answers as JsonObject), q3: '420' }, feedback } }], 623);
@@ -411,11 +418,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
       else if (k === 'hold') await send('companion.setMemoryHold', 'hold-623', { target: a.id, held: true });
       else if (k === 'auto-revoke') config.writeAccess({ version: 1, routes: {} });
       else {
-        const root = factId(a.id);
-        await eraseOriginal(db, { learner: studioLearner }, {
-          actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-623')), root, expectedRev: 1,
-        }, async () => ({ ids: [root], commandTypes: ['activity.submitWorkbookAttempt'], hasObject: false }),
-        async () => {});
+        await eraseStudioFact(db, factId(a.id), stableId('erase-623'),
+          { expectedRev: 1, commandTypes: ['activity.submitWorkbookAttempt'] });
       }
       if (isWhole) {
         await expect(grade(a.id, 'q3', 'early-inflight')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
@@ -444,8 +448,10 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
       }
       const afterStale = calls;
       if (isWhole || k === 'teach-follow') {
-        expect(eff).toContainEqual(expect.objectContaining({ state: 'unknown', ended_tick: expect.any(String),
-          result: { rejected: true, status: 409, code: 'basis_stale', returned: true } }));
+        expect(eff).toContainEqual(expect.objectContaining({
+          state: 'unknown', ended_tick: expect.any(String),
+          result: { rejected: true, status: 409, code: 'basis_stale', returned: true },
+        }));
         await expect(fix(a.id, 2, 'q3')).rejects.toMatchObject({ status: 403 });
         for (const r of rows) {
           const ref = { learner: studioLearner, workId: r.id, generation: r.generation };
@@ -490,5 +496,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
         if (k === 'teach-follow') await fix(a.id, 2, 'q3');
       }
     }
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 }, { timeout: 60_000 });

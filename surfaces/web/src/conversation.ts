@@ -1,6 +1,7 @@
 import { subscribeDeletionWatermark } from './deletion-watermark';
 import { useInteractionHistory } from './use-interaction-history';
 import { useAbandonInteraction } from './use-abandon-interaction';
+import type { InteractionReceipt } from './presentation/mkx/Interaction';
 import { companionReferenceInvalidated, type TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -64,6 +65,45 @@ const PROGRESS_LABELS: Record<NonNullable<SessionEvent['phase']>, string> = {
   queued: '正在等待同伴…', thinking: '同伴正在处理你的问题…', reading: '同伴正在查看学习记录…',
   checking: '同伴正在核对这轮教学任务…', replying: '同伴正在回复…',
 };
+type SettledInteractionState = 'submitted' | 'skipped';
+const POST_INTERACTION_LABELS: Readonly<Record<SettledInteractionState, string>> = {
+  submitted: '同伴正在处理你的作答…',
+  skipped: '同伴正在继续讲解…',
+};
+const INTERACTION_STEP_SUMMARY: Readonly<Record<SettledInteractionState, string>> = {
+  submitted: '已提交作答',
+  skipped: '已跳过追问',
+};
+const isAskLearnerStep = (step: Pick<LiveToolStep, 'name'>) => step.name === 'ask_learner';
+
+function settleRunningAskSteps(
+  steps: readonly LiveToolStep[],
+  state?: SettledInteractionState,
+): readonly LiveToolStep[] {
+  const summary = state ? INTERACTION_STEP_SUMMARY[state] : undefined;
+  let changed = false;
+  const next = steps.map(step => {
+    if (!isAskLearnerStep(step) || step.status !== 'running') return step;
+    changed = true;
+    return { ...step, status: 'done' as const, ...(summary ? { summary } : {}) };
+  });
+  return changed ? next : steps;
+}
+
+function mergeLiveToolStep(
+  steps: readonly LiveToolStep[],
+  next: LiveToolStep,
+): readonly LiveToolStep[] {
+  const existing = steps.find(item => item.id === next.id);
+  if (existing && existing.status !== 'running' && next.status === 'running') return steps;
+  if (
+    existing && existing.status === 'done' && next.status === 'done' &&
+    isAskLearnerStep(existing) && existing.summary
+  ) {
+    return upsertToolStep(steps, { ...next, summary: existing.summary });
+  }
+  return upsertToolStep(steps, next);
+}
 const WRITE_STATUS_ERR: Readonly<Record<number, string>> = {
   409: '请求与已有记录冲突，请核对后重新发送。',
   422: '这次对话使用原模型端点，请新建对话以使用当前端点。',
@@ -173,6 +213,24 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   const lastStream = useRef(active ? null : sessionId);
   const accessRevision = useRef(0);
   const readAssessment = useRef<(() => Promise<void>) | undefined>(undefined);
+  const settledChecksRef = useRef<Map<string, { turnId: string; state: SettledInteractionState }>>(new Map());
+
+  const isCheckSettled = (checkId: string, turnId?: string | null): boolean => {
+    const local = settledChecksRef.current.get(checkId);
+    if (local && (!turnId || local.turnId === turnId)) return true;
+    const receipts = stateRef.current.session?.interactionReceipts;
+    return Boolean(receipts?.some(r => r.checkId === checkId && (!turnId || r.turnId === turnId)));
+  };
+  const latestSettledStateForTurn = (turnId: string | null | undefined): SettledInteractionState | undefined => {
+    if (!turnId) return undefined;
+    let latest: SettledInteractionState | undefined;
+    for (const entry of settledChecksRef.current.values()) {
+      if (entry.turnId === turnId) latest = entry.state;
+    }
+    if (latest) return latest;
+    const receipts = stateRef.current.session?.interactionReceipts;
+    return receipts?.findLast(r => r.turnId === turnId)?.state;
+  };
 
   const patchUi = (p: Partial<UiState>) => setUi(prev => ({ ...prev, ...p }));
   const patchLive = (p: Partial<LiveState>) => setLive(prev => ({ ...prev, ...p }));
@@ -456,7 +514,15 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const next = applyDeltaChunk(deltaState, chunk, stateRef.current.session!.currentTurnId!);
           if (next === deltaState) return;
           deltaState = next;
-          setLive(prev => prev.reconnecting ? { ...prev, reconnecting: false } : prev);
+          setLive(prev => {
+            const hasRunningAsk = !prev.prompt &&
+              prev.liveToolSteps.some(s => isAskLearnerStep(s) && s.status === 'running');
+            const nextSteps = hasRunningAsk
+              ? settleRunningAskSteps(prev.liveToolSteps, latestSettledStateForTurn(chunk.turnId))
+              : prev.liveToolSteps;
+            if (!prev.reconnecting && nextSteps === prev.liveToolSteps) return prev;
+            return { ...prev, reconnecting: false, liveToolSteps: nextSteps };
+          });
           frames.pushReply();
           hydrateOnce();
         });
@@ -464,13 +530,16 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const item = parseActivityEvent(e.data);
           if (!item || !isPendingTurn(item.turnId)) return;
           if (item.kind === 'thinking') frames.pushThinking(item.delta);
-          else if (item.kind === 'tool') setLive(prev => ({ ...prev, liveToolSteps: upsertToolStep(prev.liveToolSteps, item.step) }));
+          else if (item.kind === 'tool') {
+            setLive(prev => ({ ...prev, liveToolSteps: mergeLiveToolStep(prev.liveToolSteps, item.step) }));
+          }
           hydrateOnce();
         });
         on('interaction_prompt', e => {
           const event = receive(e);
           if (event?.prompt && event.session.status === 'pending' && batch?.turn === event.session.currentTurnId &&
-              batch?.id === e.lastEventId && !lifecycle.isRetired(event.session.currentTurnId!)) {
+              batch?.id === e.lastEventId && !lifecycle.isRetired(event.session.currentTurnId!) &&
+              !isCheckSettled(event.prompt.checkId, event.session.currentTurnId)) {
             frames.cancel();
             deltaState = undefined;
             patchLive({ prompt: event.prompt, streamingReply: undefined });
@@ -481,8 +550,10 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           if (!update || update.session.status !== 'pending') return;
           const previous = stateRef.current.session;
           const turn = update.session.currentTurnId!;
-          if (lifecycle.isRetired(turn) || hasTurn(previous, turn) || (previous?.currentTurnId === turn && previous.status !== 'pending')) return;
-          if (previous?.currentTurnId && previous.currentTurnId !== turn) {
+          if (lifecycle.isRetired(turn) || hasTurn(previous, turn) ||
+              (previous?.currentTurnId === turn && previous.status !== 'pending')) return;
+          const sameTurn = previous?.currentTurnId === turn;
+          if (previous?.currentTurnId && !sameTurn) {
             frames.cancel();
             lifecycle.retire(previous.currentTurnId);
             patchLive({ thinkingText: undefined, liveToolSteps: [] });
@@ -505,7 +576,13 @@ export function useConversation(caseId: string, active: boolean, initialSession?
             mounts: previous?.mounts.filter(m => m.turnId === turn || hasTurn(previous, m.turnId)) ?? [],
           });
           deltaState = nextProgressDelta(deltaState, turn, update);
-          patchLive({ progressLabel: update.phase ? PROGRESS_LABELS[update.phase] : undefined, streamingReply: deltaState?.text || undefined });
+          const settledInteraction = sameTurn ? latestSettledStateForTurn(turn) : undefined;
+          const nextProgressLabel = update.phase
+            ? (update.phase === 'queued' && settledInteraction
+                ? POST_INTERACTION_LABELS[settledInteraction]
+                : PROGRESS_LABELS[update.phase])
+            : (settledInteraction ? POST_INTERACTION_LABELS[settledInteraction] : undefined);
+          patchLive({ progressLabel: nextProgressLabel, streamingReply: deltaState?.text || undefined });
           hydrateOnce();
         }, false);
         on('artifact-snapshot', e => {
@@ -579,10 +656,29 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   }, [active, bindMounts, caseId, refresh, seedHints, sessionId]);
 
   const promptTurn = session?.id === sessionId && session?.status === 'pending' ? session.currentTurnId : undefined;
-  const interactions = useInteractionHistory(sessionId, promptTurn, projected, live.prompt);
-  useAbandonInteraction(active && caseId === 'companion' ? sessionId : null, interactions.prompt ? promptTurn : undefined);
+  const rawInteractions = useInteractionHistory(sessionId, promptTurn, projected, live.prompt);
+  const finishInteraction = (receipt: InteractionReceipt) => {
+    const checkId = receipt.prompt.checkId;
+    const turnId = promptTurn ?? stateRef.current.session?.currentTurnId;
+    if (turnId) settledChecksRef.current.set(checkId, { turnId, state: receipt.state });
+    rawInteractions.finish(receipt);
+    setLive(prev => ({
+      ...prev,
+      ...(prev.prompt?.checkId === checkId ? { prompt: undefined } : {}),
+      liveToolSteps: settleRunningAskSteps(prev.liveToolSteps, receipt.state),
+      progressLabel: POST_INTERACTION_LABELS[receipt.state],
+    }));
+  };
+  const interactions = { ...rawInteractions, finish: finishInteraction };
+  useAbandonInteraction(
+    active && caseId === 'companion' ? sessionId : null,
+    interactions.prompt ? promptTurn : undefined,
+  );
 
-  useEffect(() => setLive(EMPTY_LIVE), [sessionId]);
+  useEffect(() => {
+    settledChecksRef.current.clear();
+    setLive(EMPTY_LIVE);
+  }, [sessionId]);
   useEffect(() => {
     if (!active || ui.busy || retryOperation || queuedSubmissions === '[]') return;
     let cancelled = false;

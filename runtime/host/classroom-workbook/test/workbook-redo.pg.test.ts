@@ -1,21 +1,19 @@
 import { expect, vi } from 'vitest';
-import { factId, readLearnerClock, stableId, type FactId, type Revision } from '@mangekyo/kernel/host-api';
+import { factId, readLearnerClock, stableId } from '@mangekyo/kernel/host-api';
 import { relayPending } from '../../../../kernel/src/work/index.ts';
 import { gatherExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
-import { storageRead, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
+import { storageRead, studioHost, teachingRead } from '../../core/identity.ts';
 import { readLearningSdk } from '../../companion/learning-sdk.ts';
 import { studioWorkbookEvidence } from '../../knowledge/posttest-reads.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { readWorkbookAssessment } from '../../core/workbook-assessment-read.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import {
-  mutateFactAccess, questionAssessmentContract, simpleQuestionAsset, studioPgTest,
+  mutateFactAccess, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
-import {
-  readyVerification, readVerificationContext, seedVerification,
-} from '../../companion/test/fixtures/question-verification.ts';
 import { openWorkbookAssessment } from '../workbook-assessment.ts';
 import { openWorkbook } from '../workbook.ts';
+import { saveVerifiedQuestion } from './workbook-evidence.ts';
 
 const timed = (ids: string[]) => ({
   paperRev: 1, effectiveDurationMs: 1000 * ids.length,
@@ -82,18 +80,8 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   const { send } = studioTestCommands(db, [activity, content], 'redo-bank', 'teaching');
   const assessment = openWorkbookAssessment(db);
   const book = openWorkbook(db, activity, { assessment });
-  const questionRefs: { id: FactId; rev: Revision }[] = [];
-  for (const name of ['first', 'second', 'third']) {
-    const id = factId(stableId('redo', name)), rev = 1 as Revision;
-    await send('content.saveQuestion', id, {
-      id, purpose: 'teaching', asset: { ...simpleQuestionAsset(name), ...questionAssessmentContract('1') },
-    });
-    const { tick, recheck } = await readVerificationContext(db, studioLearner, id);
-    const ref = { id, rev, accessEpoch: '0' as const, recheck };
-    const verified = readyVerification(ref, '1');
-    await seedVerification(db, studioLearner, ref, tick, 'content/question-verification', verified, true);
-    questionRefs.push({ id, rev });
-  }
+  const questionRefs = await Promise.all(['first', 'second', 'third'].map(name =>
+    saveVerifiedQuestion(db, send, factId(stableId('redo', name)), name)));
   const { id } = await host.lockedTx(tx => book.issueBank(tx, { requestId: 'redo-bank', questionRefs }));
   const items = (await book.get(id)).questions.map(q => q.id);
   const second = items[1]!;

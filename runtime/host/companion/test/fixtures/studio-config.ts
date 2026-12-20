@@ -41,3 +41,23 @@ export function openStudioTestConfig(prefix: string, environment: Record<string,
     },
   };
 }
+
+export function writeAuthorizedRoute(
+  config: ReturnType<typeof openStudioTestConfig>,
+  overrides: Parameters<typeof mockProviderSettings>[0] = {},
+  revision = 'test-grant',
+) {
+  const settings = mockProviderSettings(overrides);
+  const p = settings.providers[0]!;
+  config.writeSettings(settings);
+  config.writeAccess({
+    version: 1,
+    routes: {
+      [p.id]: {
+        enabled: true, baseUrl: p.baseUrl, protocol: p.protocol,
+        credentialRevision: p.credentialRevision, revision,
+      },
+    },
+  });
+  return settings;
+}
