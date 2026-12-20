@@ -43,11 +43,17 @@ function revisedText(value: string, { original, selection }: Note) {
   return value.slice(before.length, value.length - after.length);
 }
 
-async function askPaper(paper: PaperHintTarget, pressureTest: { selectedSpan: string; draftBody: string; projectKind: string }) {
+async function askPaper(
+  paper: PaperHintTarget,
+  pressureTest: { selectedSpan: string; draftBody: string; projectKind: string },
+) {
   const result = await recordHintExposure(paper.paperId, {
-    paperRev: paper.paperRev, itemId: paper.itemId, level: 'hint_l1', companionPrompt: true, pressureTest,
+    paperRev: paper.paperRev, itemId: paper.itemId, level: 'hint_l1', pressureTest,
   });
-  if (!result.recorded || result.paperRev !== paper.paperRev || result.itemId !== paper.itemId || result.level !== 'hint_l1') {
+  if (
+    !result.recorded || result.paperRev !== paper.paperRev ||
+    result.itemId !== paper.itemId || result.level !== 'hint_l1'
+  ) {
     throw new Error('这份作答已更新。');
   }
   return result;

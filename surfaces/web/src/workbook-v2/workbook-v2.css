@@ -119,6 +119,10 @@
   }
   [data-wbv2-question-id] { scroll-margin-block-start: calc(var(--top-bar-height) + 14px); }
   .wbv2-qhead { margin-bottom: 14px; }
+  .wbv2-hint-sync {
+    display: inline-flex; align-items: center; gap: 4px;
+    color: var(--on-surface-variant); font-size: var(--type-meta);
+  }
   .wbv2-prompt { font-size: clamp(17px, 2vw, 20px); line-height: 1.66; letter-spacing: -0.014em; font-weight: 540; margin-bottom: 10px; }
   .wbv2-reorientation {
     display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; margin-block: 8px;

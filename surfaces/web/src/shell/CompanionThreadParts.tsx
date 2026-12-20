@@ -15,8 +15,21 @@ import { PageDocStateProvider } from '../presentation/page-doc-state.ts';
 import { TurnArtifacts, type ApplySnapshot } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import { AgentThinkingSteps, TurnFootnote } from './AgentThinkingSteps';
+import type { HintOpenGateState } from './companion-paper-hints';
+import { SmBtn } from './DeskLensParts';
 import { stripCitationsText } from './inline-citations';
 import { CompanionWriteReceipt, TurnConsentControl } from './turn-receipts';
+
+export function HintOpenGate({ gate }: { readonly gate: HintOpenGateState }) {
+  return (
+    <div className="companion-hint-gate" role="status">
+      <span>{gate.phase === 'opening' ? '正在核对本题提示记录…' : (gate.error ?? '提示记录暂未确认，请重试（不影响正常交卷）。')}</span>
+      {gate.phase === 'open_failed' && (
+        <SmBtn type="button" v="tonal" onClick={gate.retry}>重试显示提示</SmBtn>
+      )}
+    </div>
+  );
+}
 
 export function InterleavedTurnBody({
   message, mounts, streaming, applySnapshot, live, sessionId, onNavigate,
@@ -190,13 +203,14 @@ export function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text
 
 /** One completed turn in either Companion surface. */
 export const ThreadTurn = memo(function ThreadTurn({
-  variant, turn, sessionId, mounts, applySnapshot, reload, onNavigate, footer, interactions,
+  variant, turn, sessionId, mounts, applySnapshot, reload, onNavigate, footer, interactions, hintGate,
 }: {
   variant: ThreadVariant; turn: Turn; sessionId?: string | undefined;
   mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot; reload: () => void;
   onNavigate?: ((href: string) => void) | undefined;
   footer?: ReactNode;
   interactions?: ReactNode;
+  hintGate?: HintOpenGateState | undefined;
 }) {
   const carePause = isCarePauseTurn(turn);
   return (
@@ -204,35 +218,44 @@ export const ThreadTurn = memo(function ThreadTurn({
       <UserTurnBubble variant={variant} text={turn.answer} />
       {interactions}
       <article className={threadClass(variant, 'reply')}>
-        {variant === 'page' && carePause && <header className="turn-heading"><Mark /><span>安全支持</span></header>}
-        {carePause ? (
-          <>
-            {turn.message && <Message text={turn.message} onNavigate={onNavigate} />}
-            {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={false} />}
-          </>
+        {hintGate ? (
+          <HintOpenGate gate={hintGate} />
         ) : (
-          <InterleavedTurnBody
-            message={turn.message ?? ''} mounts={mounts} applySnapshot={applySnapshot}
-            live={false} sessionId={sessionId} onNavigate={onNavigate}
-          />
+          <>
+            {variant === 'page' && carePause && <header className="turn-heading"><Mark /><span>安全支持</span></header>}
+            {carePause ? (
+              <>
+                {turn.message && <Message text={turn.message} onNavigate={onNavigate} />}
+                {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={false} />}
+              </>
+            ) : (
+              <InterleavedTurnBody
+                message={turn.message ?? ''} mounts={mounts} applySnapshot={applySnapshot}
+                live={false} sessionId={sessionId} onNavigate={onNavigate}
+              />
+            )}
+            {!!turn.writes?.length && <TurnWriteReceipts turn={turn} />}
+            {turn.recall && !carePause && (
+              <section className="study-cards" aria-label="当时的自测">
+                <h4>{turn.recall.title}</h4>
+                <ol>{turn.recall.items.map(({ prompt, learnerAnswer }, i) => (
+                  <li key={i}>{prompt}{learnerAnswer && <p>我的回答：{learnerAnswer}</p>}</li>
+                ))}</ol>
+              </section>
+            )}
+            {!carePause && (
+              <TurnFootnote
+                turn={turn} onNavigate={onNavigate}
+                extra={turn.turnId && turn.backgroundUnderstanding ? (
+                  <TurnConsentControl
+                    turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload}
+                  />
+                ) : undefined}
+              />
+            )}
+            {footer}
+          </>
         )}
-        {!!turn.writes?.length && <TurnWriteReceipts turn={turn} />}
-        {turn.recall && !carePause && (
-          <section className="study-cards" aria-label="当时的自测">
-            <h4>{turn.recall.title}</h4>
-            <ol>{turn.recall.items.map(({ prompt, learnerAnswer }, i) => (
-              <li key={i}>{prompt}{learnerAnswer && <p>我的回答：{learnerAnswer}</p>}</li>
-            ))}</ol>
-          </section>
-        )}
-        {!carePause && (
-          <TurnFootnote
-            turn={turn} onNavigate={onNavigate}
-            extra={turn.turnId && turn.backgroundUnderstanding
-              ? <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} /> : undefined}
-          />
-        )}
-        {footer}
       </article>
     </li>
   );
@@ -240,12 +263,13 @@ export const ThreadTurn = memo(function ThreadTurn({
 
 /** Pending (streaming) turn shared by both surfaces. */
 export function PendingThreadTurn({
-  variant, chat, progress, pendingMounts, steers, onNavigate, interactions,
+  variant, chat, progress, pendingMounts, steers, onNavigate, interactions, hintGate,
 }: {
   interactions?: ReactNode;
   variant: ThreadVariant; chat: ReturnType<typeof useConversation>; progress: string;
   pendingMounts: readonly ArtifactSnapshotV1[]; steers?: readonly { readonly id: string; readonly text: string }[] | undefined;
   onNavigate?: ((href: string) => void) | undefined;
+  hintGate?: HintOpenGateState | undefined;
 }) {
   return (
     <li className={threadClass(variant, 'turn')} key={chat.session?.status === 'pending' ? chat.session.currentTurnId : 'sending'}>
@@ -258,10 +282,15 @@ export function PendingThreadTurn({
             {steers.map(item => <p key={item.id} className="companion-steer-note"><strong>中途插话已送达：</strong>{item.text}</p>)}
           </div>
         )}
-        <InterleavedTurnBody
-          message={chat.streamingReply ?? ''} mounts={pendingMounts}
-          streaming applySnapshot={chat.applySnapshot} live sessionId={chat.sessionId ?? undefined} onNavigate={onNavigate}
-        />
+        {hintGate ? (
+          <HintOpenGate gate={hintGate} />
+        ) : (
+          <InterleavedTurnBody
+            message={chat.streamingReply ?? ''} mounts={pendingMounts}
+            streaming applySnapshot={chat.applySnapshot} live
+            sessionId={chat.sessionId ?? undefined} onNavigate={onNavigate}
+          />
+        )}
       </article>
     </li>
   );

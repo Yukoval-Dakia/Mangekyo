@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { FeynmanRibbon, feynmanSeedPrompt, useFeynmanInvites, useLensFeynman } from '../feynman-ui';
 import { openDeskLens, togglePenScratchLayer, type DeskLensSlot } from '../shell/desk-lens-events.ts';
 import { Chip } from '../ui';
-import { recordHintExposure, type HintExposureLevel, type LateralChannelWire } from './api.ts';
 import './workbook-v2.css';
 
 export type DignityPivotActionId =
@@ -12,22 +11,22 @@ export type DignityPivotActionId =
 export type DignityPivotAction = Readonly<{
   id: DignityPivotActionId; label: string; hint: string;
   intent: 'companion_prompt' | 'defer' | 'feynman' | 'pen_scratch';
-  hintLevel?: HintExposureLevel; lateralChannel?: LateralChannelWire; deskLensSlot?: DeskLensSlot;
+  deskLensSlot?: DeskLensSlot;
 }>;
 
 export const DIGNITY_PIVOT_ACTIONS: readonly DignityPivotAction[] = [
   {
     id: 'lateral_angle', label: '换个例子或画张图', hint: '用生活中的例子或图像启发思路',
-    intent: 'companion_prompt', hintLevel: 'lateral_intuition', lateralChannel: 'life_analogy', deskLensSlot: 'companion',
+    intent: 'companion_prompt', deskLensSlot: 'companion',
   },
   {
     id: 'one_step_scaffold', label: '只提示这一步', hint: '只提示你卡住的这一步，不说答案',
-    intent: 'companion_prompt', hintLevel: 'hint_l1', deskLensSlot: 'companion',
+    intent: 'companion_prompt', deskLensSlot: 'companion',
   },
   { id: 'defer_for_later', label: '先跳过', hint: '稍后再看这道题', intent: 'defer' },
   {
-    id: 'stoploss_retest', label: '看思路，明天再练', hint: '先看解题思路，明天再独立做一道类似的题',
-    intent: 'companion_prompt', hintLevel: 'solution', deskLensSlot: 'companion',
+    id: 'stoploss_retest', label: '看思路，明天再练', hint: '预填看思路提问草稿，未自动安排次日复测',
+    intent: 'companion_prompt', deskLensSlot: 'companion',
   },
   { id: 'teach_companion', label: '我来教同伴', hint: '试着讲给同伴听，用反例核对思路', intent: 'feynman', deskLensSlot: 'companion' },
   { id: 'pen_scratch', label: '手写草稿', hint: '打开手写草稿', intent: 'pen_scratch' },
@@ -45,7 +44,7 @@ const PROMPT_HEAD: Partial<Record<DignityPivotActionId, (title: string) => strin
   explain_now: t => `【温和止损·先看思路】请讲讲「${t}」该从哪里入手，提醒我容易出错的地方。让我自己完成剩下的步骤。`,
   lateral_angle: t => `【换个视角看·生活/图像角度】我在「${t}」想换个切入角。请用生活类比或几何图像帮我看清直觉与结构，只启发不剧透步骤或答案。`,
   one_step_scaffold: t => `【微支架·只给这一步】我在「${t}」当前这一步卡住了，请只给这一步的最小方向脚手架，绝不给出完整解法或答案。`,
-  stoploss_retest: t => `【温和止损·约明日复测】我在「${t}」先止损保节奏：请帮我看清关键思路与易错边界，并约明天一道换参独立复测（本次讲解不计掌握度）。`,
+  stoploss_retest: t => `【温和止损·先看思路】我在「${t}」先止损保节奏：请帮我看清关键思路与易错边界（本次讲解不计掌握度，也不会自动安排次日复测）。`,
   teach_companion: feynmanSeedPrompt,
 };
 
@@ -72,11 +71,10 @@ export type DignityPivotBarProps = Readonly<{
 }>;
 
 export function DignityPivotBar({
-  context, itemId, title, prompt, draft, paperId, paperRev, disabled = false, hideDefer = false,
+  context, title, prompt, draft, disabled = false, hideDefer = false,
   hidePenScratch = false, openLensOnPrompt, compact = false, onPromptCompanion, onDefer, onOpenPenScratch,
 }: DignityPivotBarProps) {
   const [activeId, setActiveId] = useState<DignityPivotActionId | null>(null);
-  const [busyId, setBusyId] = useState<DignityPivotActionId | null>(null);
   const [note, setNote] = useState('');
   const shouldOpenLens = openLensOnPrompt ?? (context === 'workbook' || !onPromptCompanion);
   const allowed = useFeynmanInvites();
@@ -88,8 +86,8 @@ export function DignityPivotBar({
       (!hideDefer || a.id !== 'defer_for_later') && (!hidePenScratch || a.id !== 'pen_scratch'),
   );
 
-  async function handleAction(action: DignityPivotAction) {
-    if (disabled || busyId) return;
+  function handleAction(action: DignityPivotAction) {
+    if (disabled) return;
     setActiveId(action.id);
     setNote('');
     if (action.id === 'pen_scratch') {
@@ -103,17 +101,7 @@ export function DignityPivotBar({
       setNote('已记下稍后回看，先跳过保持节奏，回来再攻不扣分。');
       return;
     }
-    if (action.hintLevel && paperId && paperRev !== undefined) {
-      setBusyId(action.id);
-      try {
-        await recordHintExposure(paperId, {
-          paperRev, itemId, level: action.hintLevel, companionPrompt: true,
-          ...(action.lateralChannel ? { channel: action.lateralChannel } : {}),
-        });
-      } catch { /* non-blocking exposure log */ } finally {
-        setBusyId(null);
-      }
-    }
+    // 点击快捷求助仅预填同伴引用草稿，不提前记录 opened 或 displayed。
     const promptText = buildDignityPivotPrompt(action.id, { title, prompt, draft });
     onPromptCompanion?.({ actionId: action.id, label: action.label, prompt: promptText });
     if (shouldOpenLens && action.deskLensSlot && typeof window !== 'undefined') {
@@ -121,7 +109,7 @@ export function DignityPivotBar({
     }
     if (action.id === 'teach_companion') setNote('先讲讲你的思路，再一起看反例，最后独立做一道题。讲解不计入掌握度。');
     else if (action.id === 'explain_now') setNote(action.hint);
-    else if (action.id === 'stoploss_retest') setNote('先看解题思路，明天再独立练一道同类题。');
+    else if (action.id === 'stoploss_retest') setNote('已将提问填入同伴草稿，发送前可编辑或取消，未自动安排次日复测。');
   }
 
   return (
@@ -130,8 +118,8 @@ export function DignityPivotBar({
         <span className="wbv2-scaffold-label">换种方式试试</span>
         {actions.map(action => (
           <Chip key={action.id} tone={activeId === action.id ? 'sage' : 'neutral'} selected={activeId === action.id}
-            onClick={() => void handleAction(action)}>
-            {busyId === action.id ? `${action.label}…` : action.label}
+            onClick={() => handleAction(action)}>
+            {action.label}
           </Chip>
         ))}
       </div>

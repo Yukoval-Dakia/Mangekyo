@@ -35,9 +35,17 @@ const late = { ...shown, ref: { learner, ...ref('7') }, admittedAt: '11' as Tick
 const prepared = { ...shown, ref: { learner, ...ref('8') }, value: { ...example, kind: 'prepared' as const } };
 
 test('按实际展示的范围、录入顺序和观测覆盖投影证据', () => {
+  const opened = { ...shown, ref: { learner, ...ref('9') }, value: { ...example, kind: 'opened' as const } };
+  const general = {
+    ...shown, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint', order: 1 } }),
+  };
   expect(projectHelpExposure({ submission, coverage, events: [prepared, shown, shown, late] }))
     .toEqual({ kind: 'exposed', evidenceRefs: [shown.ref], scaffoldTier: 'faded_step_relay' });
   expect(projectHelpExposure({ submission, coverage, events: [prepared, late] }).kind).toBe('unexposed');
+  expect(projectHelpExposure({ submission, coverage, events: [opened] }))
+    .toEqual({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] });
+  const withGeneral = projectHelpExposure({ submission, coverage, events: [opened, general] });
+  expect(activityHelpProcess(withGeneral, [opened, general]).helpLevel).toBe('hinted');
   expect(projectHelpExposure({ submission, coverage: null, events: [] }).kind).toBe('unknown');
 });
 

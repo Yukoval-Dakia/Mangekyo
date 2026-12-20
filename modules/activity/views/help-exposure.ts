@@ -35,9 +35,14 @@ export function projectHelpExposure({ submission, events, coverage }: HelpExposu
   const cutoff = BigInt(submission.cutoff);
   const displays = new Map<FactRef['id'], FactRef>();
   let scaffoldTier: HelpScaffoldTier | undefined;
+  let hasOpen = false;
   for (const { ref, admittedAt, value } of events) {
-    if (value.kind !== 'displayed' || ref.learner !== submission.ref.learner ||
+    if ((value.kind !== 'displayed' && value.kind !== 'opened') || ref.learner !== submission.ref.learner ||
         BigInt(admittedAt) >= cutoff || !helpAppliesTo(value, submission.target)) continue;
+    if (value.kind === 'opened') {
+      hasOpen = true;
+      continue;
+    }
     displays.set(ref.id, ref);
     const tier = scaffoldTierOf(value.step.kind);
     if (!scaffoldTier || HELP_SCAFFOLD_TIERS.indexOf(tier) > HELP_SCAFFOLD_TIERS.indexOf(scaffoldTier)) {
@@ -51,7 +56,7 @@ export function projectHelpExposure({ submission, events, coverage }: HelpExposu
       scaffoldTier,
     };
   }
-  if (coverage?.through === submission.cutoff && coverage.submission.learner === submission.ref.learner &&
+  if (!hasOpen && coverage?.through === submission.cutoff && coverage.submission.learner === submission.ref.learner &&
       sameHelpRef(coverage.submission, submission.ref) && sameHelpTarget(coverage.target, submission.target)) {
     return { kind: 'unexposed', evidenceRefs: [] };
   }

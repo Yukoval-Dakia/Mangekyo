@@ -6,6 +6,7 @@ import { assessmentNote } from '../learning-labels.ts';
 import { useDraftWatermark } from '../draft-watermark.tsx';
 import { loadWorkspaceProviders, type WorkspaceProvider } from '../workspace-access.tsx';
 import { forTask, selectedRoute } from '../model-route.ts';
+import { settlePaperHintDisplays } from '../shell/companion-paper-hints.ts';
 import { openDeskLens, setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
 import { Banner, Button, Disclosure, EmptyState, LoadingIndicator } from '../ui';
 import { subscribeProcessTraces } from '../ui/ProcessTraceAnchorPill';
@@ -481,7 +482,9 @@ function WorkbookSession({
     setSubmitState({ busy: true, error: '', queued: false });
     try {
       const outcome = await dispatchFrozenAttempt({
-        settleDisplays: presentation.settleDisplays,
+        settleDisplays: () => Promise.all([
+          presentation.settleDisplays(), settlePaperHintDisplays(paperId, paper.revision),
+        ]).then(() => []),
         paperId, paper, questions, active: { ...active, timing: timingSnapshot },
         itemsByQuestion: attachments.itemsByQuestion, checkSnapshot: checkSnapshot.current,
         consentedIds, frozenRaw, isCurrentSitting, liveTiming: timingSnapshot,
@@ -861,7 +864,8 @@ function WorkbookSession({
       attachmentController={attachments} frozenTextOnly={presentation.frozenTextAllowed && !presentation.allowed}
       hintLadder={waitingForSolution ? undefined : paper.hintLadders?.[current.id]}
       masterFirst30s={waitingForSolution ? undefined : paper.masterFirst30s?.[current.id]}
-      onCite={onCiteToCompanion} hideSharedMaterial={readingGroup !== null} submitted={Boolean(submittedAttempt)}
+      onCite={onCiteToCompanion} hideSharedMaterial={readingGroup !== null}
+      submitted={Boolean(submittedAttempt)} sealedPractice={paper.sealedPractice}
       disabled={submittedAttempt ? true : busy || !watermark.ready || sitting?.frozen === true}
       {...(submittedAttempt ? {
         graduation: !silent && graduation?.attemptId === submittedAttempt.id && graduation.itemId === current.id

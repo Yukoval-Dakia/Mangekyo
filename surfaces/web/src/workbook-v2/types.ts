@@ -304,7 +304,11 @@ export type WorkbookV2Attempt = {
 export type OpenedHintState = { text: string; displayRef: string; reported: boolean };
 export type SavedTakeawayState = { id: string; undoToken: string; text: string };
 export type CompanionCitation =
-  | { kind: 'question'; paperId: string; itemId: string; title: string; excerpt: string; focusLabel?: string | undefined; currentObject?: { kind: 'attempt' | 'page'; id: string; rev: number } | undefined }
+  | {
+      kind: 'question'; paperId: string; paperRev?: number | undefined; itemId: string; title: string; excerpt: string;
+      focusLabel?: string | undefined;
+      currentObject?: { kind: 'attempt' | 'page'; id: string; rev: number } | undefined;
+    }
   | { kind: 'attachment'; paperId: string; itemId: string; title: string; originalId: string; rev: number };
 export type L0Source = {
   sourcePaperId: string;

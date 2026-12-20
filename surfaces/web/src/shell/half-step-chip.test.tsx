@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import { notifyAccessChange } from '../deletion-watermark';
@@ -7,12 +7,15 @@ import * as transport from '../api.ts';
 import type { Session, Turn } from '../api.ts';
 import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
-import { AppShell, openReferenceWorkslot } from './AppShell';
+import { AppShell, openReferenceWorkslot, type CompanionCitationPayload } from './AppShell';
+import { CompanionLensSlot } from './CompanionLensSlot';
+import { resetPaperHintWitnesses } from './companion-paper-hints';
 import { CompanionCorePane } from './DeskLens.tsx';
 import { resolveTurnCitations } from './inline-citations';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
 import type { Classroom, HandoutBlock } from '../classroom-contract';
 import { buildDignityPivotPrompt } from '../workbook-v2/DignityPivotBar';
+import { FocusedQuestionCard } from '../workbook-v2/FocusedQuestionCard';
 import { settings, turn } from './__tests__/companion-fixtures';
 
 function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] = 'ready') {
@@ -47,7 +50,10 @@ it.each(['page', 'lens'] as const)('MAN-429 %s 只给本轮实际引用编号，
   expect(resolveTurnCitations({ ...first, action: 'reply_unavailable' }).all).toEqual([]);
 });
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => {
+  vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear();
+  resetPaperHintWitnesses(); history.replaceState(null, '', '/');
+});
 
 function mockSessionStream(readyState?: number) {
   const stream = Object.assign(new EventTarget(), { close() {} },
@@ -415,4 +421,149 @@ it('MAN-534 异常公式安全回退，依据失效清空引用但保留本人�
   expect(quote.querySelector('img, script')).toBeNull(); const input = view.container.querySelector('textarea')!;
   await setInputValue(input, '保留我的字'); await act(async () => notifyAccessChange());
   expect(view.container.querySelector('.classroom-copilot-quote')).toBeNull(); expect(input.value).toBe('保留我的字');
+});
+
+it('MAN-670 40A/40B 快捷求助仅预填草稿，梯级提示先验回执，两段见证防流片泄露并支持同步重试', async () => {
+  const paperId = '01KFS4AAA00000000000000001', E = transport.ApiError, wmKey = 'mangekyo:lifecycle-watermark';
+  const nav = (u: string) => history.replaceState(null, '', u);
+  nav(`/papers/${paperId}`);
+  const { emit, complete } = mockSessionStream(1);
+  const exposures: Array<Record<string, unknown>> = [];
+  let sessionReq = 0, ladderReq = 0, failOpen = false, failDisplay = false, notReadyOnce = false;
+  let nextTurn: Turn = { ...turn, turnId: 't-care', carePause: { triggered: true }, message: '先暂停' };
+  const base: Session = { id: 's1', caseId: 'companion', status: 'ready', currentTurnId: 't1',
+    turns: [{ ...turn, action: 'reply_unavailable', message: '' }] };
+  const sNew = (status: Session['status'], currentTurnId: string, extra?: Partial<Session>): Session =>
+    ({ id: 's-new', caseId: 'companion', status, currentTurnId, turns: [], ...extra });
+  const submit = (el: HTMLElement) => act(async () => el.querySelector('form')!.requestSubmit());
+  const ask = async (el: HTMLElement, text: string) => {
+    await setInputValue(el.querySelector('textarea')!, text); await submit(el);
+  };
+  const q = (el: HTMLElement, sel: string) => el.querySelector<HTMLButtonElement>(sel);
+  const click = (el: HTMLElement, sel: string) => clickElement(q(el, sel)!);
+  const page = (initial: Session) =>
+    mountComponent(<CompanionCorePane mode="page" active settings={settings} initial={initial} />);
+  const exp = (k: 'level' | 'itemId' | 'turnId') => exposures.map(e => [e[k], e.phase]);
+  const delta = (turnId: string, d: string, seq = 0) => act(async () => emit('delta', { turnId, seq, delta: d }));
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    const body = (init?.body ?? {}) as Record<string, unknown>;
+    if (path === `/papers/${paperId}/help-exposure`) {
+      exposures.push(body);
+      if (!body.companionPrompt) return { recorded: true, paperRev: 1, itemId: 'q1', level: 'hint_l1',
+        ...(++ladderReq > 1 && { text: '静态方向' }) };
+      if (body.phase === 'opened' && notReadyOnce) {
+        notReadyOnce = false; throw new E(409, '尚未生成', 'hint_not_ready');
+      }
+      if ((body.phase === 'opened' && failOpen) || (body.phase === 'displayed' && failDisplay)) throw new E(503);
+      return { recorded: true, id: 'e1', paperRev: 1, itemId: body.itemId ?? 'q1',
+        level: body.level, phase: body.phase, displayRef: 'ref-1' };
+    }
+    if (path === '/sessions') {
+      if (++sessionReq === 1) throw new E(500);
+      return sNew('pending', nextTurn.turnId!);
+    }
+    if (path.startsWith('/sessions/s1')) return { ...base, status: 'pending', currentTurnId: 't2' };
+    return path === '/sessions/s-new/answers'
+      ? sNew('pending', nextTurn.turnId!) : sNew('ready', nextTurn.turnId!, { turns: [nextTurn] });
+  });
+  function Desk({ qid = 'q1' }: { qid?: string }) {
+    const [cite, setCite] = useState<(CompanionCitationPayload & { seq: number }) | undefined>();
+    return (<>
+      <FocusedQuestionCard paperId={paperId} paperRev={1} index={0} total={2} submitted={false}
+        question={{ id: qid, kind: 'exact', prompt: '求 x', selfCheck: false }} answer="" onAnswer={vi.fn()}
+        hintLadder={{ l1: '静态方向', available: ['l2', 'solution'] }}
+        onCite={c => c.kind === 'question' && setCite({ title: c.title, text: c.excerpt,
+          paperId: c.paperId, paperRev: c.paperRev, itemId: c.itemId, seq: Date.now() })} />
+      <CompanionLensSlot open route={`/papers/${paperId}`} pageLabel="试卷" settings={settings}
+        chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()}
+        onOpenSettings={vi.fn()} pendingCitation={cite} />
+    </>);
+  }
+  const a = await mountComponent(<Desk />);
+  const chips = [...a.container.querySelectorAll<HTMLButtonElement>('.wbv2-pivot-row button')];
+  for (const idx of [0, 1, 3]) {
+    await clickElement(chips[idx]!); expect(q(a.container, '.companion-quote-chip')).toBeTruthy();
+  }
+  await click(a.container, '[aria-label="移除引用"]');
+  expect([q(a.container, '.companion-quote-chip'), exposures]).toEqual([null, []]);
+  await clickElement(chips[3]!); await submit(a.container);
+  await click(a.container, '.m3-banner-actions button');
+  await complete(sNew('ready', 't-care')); expect(exposures).toEqual([]);
+  nextTurn = { ...turn, turnId: 't-l1', hintRung: 1, message: '只提示第一步' };
+  await clickElement(chips[3]!); await ask(a.container, '只要第一步');
+  await complete(sNew('ready', 't-l1'));
+  await vi.waitFor(() => expect(exp('level')).toEqual([['hint_l1', 'opened'], ['hint_l1', 'displayed']]));
+  await click(a.container, '.wbv2-hint-ladder-actions button');
+  expect(q(a.container, '.wbv2-hint-rung')).toBeNull();
+  await click(a.container, '.wbv2-hint-ladder-actions button');
+  expect(q(a.container, '.wbv2-hint-rung')?.textContent).toContain('静态方向');
+  await a.rerender(<Desk qid="q2" />);
+  await clickElement([...a.container.querySelectorAll('button')].find(b => b.textContent === '完整页')!);
+  await a.unmount(); exposures.length = 0;
+  nav('/companion?session=s-new');
+  const settledQ1 = sNew('ready', 't-l1', { turns: [nextTurn] });
+  nextTurn = { ...turn, turnId: 't-q2', hintRung: 1, message: '第二题提示' };
+  const q2 = await page(settledQ1);
+  await ask(q2.container, '问第二题'); await complete(sNew('ready', 't-q2'));
+  await vi.waitFor(() => expect(exp('itemId')).toEqual([['q2', 'opened'], ['q2', 'displayed']]));
+  await q2.unmount(); exposures.length = 0;
+  failOpen = true; failDisplay = true;
+  act(() => resetPaperHintWitnesses()); nav(`/papers/${paperId}`);
+  const card = (id: string) => <FocusedQuestionCard paperId={paperId} paperRev={1} index={0} total={2} submitted={false}
+    question={{ id, kind: 'numeric', prompt: id, unit: null }} answer="" onAnswer={vi.fn()} />;
+  const pair = (id: string, initial?: Session, curiosity?: boolean) => (
+    <>{card(id)}<CompanionCorePane mode="lens" active settings={settings} initial={initial} curiosity={curiosity} /></>
+  );
+  const b = await mountComponent(pair('q1', base));
+  await ask(b.container, '直接问本题'); expect(exposures).toEqual([]);
+  await delta('t2', '秘密提示', 0); await delta('t2', '二段', 1);
+  await vi.waitFor(() => expect(q(b.container, '.companion-hint-gate button')).toBeTruthy());
+  expect([exposures.length, b.container.textContent?.includes('秘密提示'), q(b.container, '.wbv2-hint-sync')])
+    .toEqual([1, false, null]);
+  failOpen = false; await click(b.container, '.companion-hint-gate button');
+  await vi.waitFor(() => expect(b.container.textContent).toContain('秘密提示'));
+  await vi.waitFor(() => expect(q(b.container, '.wbv2-hint-sync button')).toBeTruthy());
+  await b.rerender(pair('q2', base)); expect(q(b.container, '.wbv2-hint-sync')).toBeNull();
+  await act(async () => resetPaperHintWitnesses({ keepStorage: true }));
+  await b.rerender(pair('q1', base, true)); expect(q(b.container, '.wbv2-hint-sync button')).toBeTruthy();
+  failDisplay = false; await click(b.container, '.wbv2-hint-sync button');
+  await vi.waitFor(() => expect(q(b.container, '.wbv2-hint-sync')).toBeNull());
+  expect(exposures.filter(e => e.phase === 'displayed').map(e => [e.itemId, e.level, e.turnId, e.displayRef]))
+    .toEqual([['q1', 'hint', 't2', 'ref-1'], ['q1', 'hint', 't2', 'ref-1']]);
+  await b.unmount(); exposures.length = 0;
+  notReadyOnce = true;
+  const { hintRung: _r, ...baseTurn } = turn;
+  const plain = (turnId: string, message: string): Turn => ({ ...baseTurn, turnId, message });
+  nextTurn = plain('t-keep', '完整页提示');
+  const d = await mountComponent(pair('q1'));
+  await ask(d.container, '问本题'); await d.unmount();
+  await act(async () => resetPaperHintWitnesses({ keepStorage: true })); nav('/companion?session=s-new');
+  const p = await page(sNew('pending', 't-keep'));
+  await delta('t-keep', '流式片');
+  await vi.waitFor(() => expect(q(p.container, '.companion-hint-gate button')).toBeTruthy());
+  expect(p.container.textContent).not.toContain('流式片');
+  await complete(sNew('ready', 't-keep'));
+  await vi.waitFor(() => expect(p.container.textContent).toContain('完整页提示'));
+  await vi.waitFor(() => expect(exposures.map(e => e.phase)).toEqual(['opened', 'opened', 'displayed']));
+  await p.unmount(); exposures.length = 0;
+  const r = await page(sNew('failed', 't-fail',
+    { failureKind: 'transport', pendingAnswer: '重发问题', interruptedReply: '中断片' }));
+  await vi.waitFor(() => expect(exp('turnId')).toEqual([['t-fail', 'opened'], ['t-fail', 'displayed']]));
+  exposures.length = 0; failOpen = true;
+  nextTurn = plain('t-resend', '重发提示');
+  await click(r.container, '.recovery-guide button'); await delta('t-resend', '重发流片');
+  await vi.waitFor(() => expect(q(r.container, '.companion-hint-gate button')).toBeTruthy());
+  expect(r.container.textContent).not.toContain('重发流片');
+  failOpen = false; await click(r.container, '.companion-hint-gate button');
+  await complete(sNew('ready', 't-resend'));
+  await vi.waitFor(() => expect(r.container.textContent).toContain('重发提示'));
+  await vi.waitFor(() => expect(exp('itemId')).toEqual([['q1', 'opened'], ['q1', 'opened'], ['q1', 'displayed']]));
+  await r.unmount(); exposures.length = 0;
+  nextTurn = { ...turn, turnId: 't-wm', message: '新水位提示' }; nav(`/papers/${paperId}`);
+  await using wm = scoped(await mountComponent(pair('q1')));
+  await ask(wm.container, '水位测试');
+  await act(async () => { localStorage.setItem(wmKey, '1'); window.dispatchEvent(new Event(wmKey)); });
+  await complete(sNew('ready', 't-wm'));
+  await vi.waitFor(() => expect(wm.container.textContent).toContain('新水位提示'));
+  expect(exposures.some(e => e.phase === 'opened' && e.deletionWatermark === '1')).toBe(true);
 });

@@ -113,7 +113,7 @@ function exposureEventLevels(data: unknown) {
   const event = tryOr(() => helpExposure(data));
   if (!event) return [];
   const mountOf = (t: { activityId: string; item: { itemId: string } }) => ({ activityId: t.activityId, itemId: t.item.itemId });
-  if (event.kind === 'opened' || event.kind === 'displayed') {
+  if (event.kind === 'displayed') {
     const level: DualBacktraceHelpExposure = event.step.kind === 'solution' ? 'solution_seen' : event.step.kind === 'worked-example' ? 'worked_example' : 'hint';
     return [{ ...mountOf(event.mount), level }, ...event.alsoAppliesTo.map(extra => ({ activityId: event.mount.activityId, itemId: extra.itemId, level }))];
   }

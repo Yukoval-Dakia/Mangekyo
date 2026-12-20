@@ -191,6 +191,7 @@ function resolveCanonicalRedirect(pathname: string, path: string, search: string
 type CompanionCiteState = {
   title: string; text: string; topic?: string; seq: number;
   currentObject?: CurrentObject | undefined; focusLabel?: string | undefined;
+  paperId?: string | undefined; paperRev?: number | undefined; itemId?: string | undefined;
 };
 
 function App() {
@@ -312,6 +313,7 @@ function App() {
         ...(citation.focusLabel ? { focusLabel: citation.focusLabel } : {}),
         ...(citation.currentObject ? { currentObject: citation.currentObject } : {}),
         ...(citation.paperId ? { paperId: citation.paperId } : {}),
+        ...(citation.paperRev !== undefined ? { paperRev: citation.paperRev } : {}),
         ...(citation.itemId ? { itemId: citation.itemId } : {}),
       });
     } else {
