@@ -1,10 +1,12 @@
 import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-example';
 import { WorkedExampleView } from './textbook/WorkedExampleView';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, isAuthRequired } from './api';
 import {
   distillHandoutBlock, handoutDraftKey, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
-  type Classroom, type HandoutBlock, type HandoutBlockStatus,
+  type Classroom, type HandoutBlock, type HandoutBlockStatus, type HandoutDocument,
 } from './classroom-contract';
+import { latestKey, subscribeDeletionWatermark, validWatermark } from './deletion-watermark';
 import { Icon } from './icons';
 import MathText, { MathLabel } from './math-text';
 import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -43,6 +45,161 @@ const VERDICT_LABEL: Record<string, { label: string; tone: 'sage' | 'amber' | 'n
 type QuestionBlock = Extract<HandoutBlock, { kind: 'question' }>;
 type AnswerDraft = { value: string; typed: boolean; choiceIndex?: number };
 type AnswerDrafts = { active: Record<string, AnswerDraft>; previous: string[] };
+type StoredHandoutDrafts = {
+  version: 1; roomId: string; sessionId: string; watermark: string; accessToken: string;
+  items: Record<string, AnswerDraft>;
+};
+
+const HANDOUT_DRAFT_PREFIX = 'mangekyo:classroom-handout-draft:';
+const ACCESS_TOKEN_KEY = 'mangekyo:access-changed';
+const handoutDraftStorageKey = (roomId: string, sessionId: string) =>
+  `${HANDOUT_DRAFT_PREFIX}${roomId}:${sessionId}`;
+
+function readDraftScope(): { watermark: string; accessToken: string } | null {
+  if (isAuthRequired()) return null;
+  try {
+    const watermark = localStorage.getItem(latestKey) ?? '0';
+    if (!validWatermark(watermark)) return null;
+    const accessToken = localStorage.getItem(ACCESS_TOKEN_KEY) ?? '';
+    return { watermark, accessToken };
+  } catch {
+    return null;
+  }
+}
+
+function purgeAllHandoutDrafts() {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(HANDOUT_DRAFT_PREFIX)) sessionStorage.removeItem(key);
+    }
+  } catch { /* ignore storage restrictions */ }
+}
+
+let handoutDraftGuardsInstalled = false;
+function ensureHandoutDraftGuards() {
+  if (handoutDraftGuardsInstalled || typeof window === 'undefined') return;
+  handoutDraftGuardsInstalled = true;
+  window.addEventListener(AUTH_REQUIRED_EVENT, purgeAllHandoutDrafts);
+  window.addEventListener(AUTH_RESTORED_EVENT, purgeAllHandoutDrafts);
+  subscribeDeletionWatermark(purgeAllHandoutDrafts, true);
+}
+
+function nonEmptyDraftItems(active: Readonly<Record<string, AnswerDraft>>): Record<string, AnswerDraft> {
+  const items: Record<string, AnswerDraft> = {};
+  for (const [key, entry] of Object.entries(active)) {
+    if (entry.value.trim()) items[key] = entry;
+  }
+  return items;
+}
+
+function writeStoredHandoutDrafts(
+  room: Pick<Classroom, 'id' | 'sessionId'>,
+  active: Readonly<Record<string, AnswerDraft>>,
+  archived: boolean,
+): boolean {
+  const storageKey = handoutDraftStorageKey(room.id, room.sessionId);
+  if (archived) {
+    try { sessionStorage.removeItem(storageKey); } catch { /* ignore storage restrictions */ }
+    return true;
+  }
+  const items = nonEmptyDraftItems(active);
+  if (!Object.keys(items).length) {
+    try { sessionStorage.removeItem(storageKey); return true; } catch { return false; }
+  }
+  const scope = readDraftScope();
+  if (!scope) {
+    try { sessionStorage.removeItem(storageKey); } catch { /* ignore storage restrictions */ }
+    return false;
+  }
+  try {
+    const payload: StoredHandoutDrafts = {
+      version: 1, roomId: room.id, sessionId: room.sessionId,
+      watermark: scope.watermark, accessToken: scope.accessToken, items,
+    };
+    const serialized = JSON.stringify(payload);
+    sessionStorage.setItem(storageKey, serialized);
+    return sessionStorage.getItem(storageKey) === serialized;
+  } catch {
+    return false;
+  }
+}
+
+function readStoredHandoutDrafts(
+  room: Pick<Classroom, 'id' | 'sessionId'>,
+  handout: HandoutDocument,
+  archived: boolean,
+): { active: Record<string, AnswerDraft>; restored: Set<string>; storageFailed: boolean } {
+  const empty = { active: {} as Record<string, AnswerDraft>, restored: new Set<string>(), storageFailed: false };
+  const storageKey = handoutDraftStorageKey(room.id, room.sessionId);
+  if (archived) {
+    try { sessionStorage.removeItem(storageKey); } catch { /* ignore storage restrictions */ }
+    return empty;
+  }
+  const scope = readDraftScope();
+  if (!scope) return empty;
+  let raw: string | null;
+  try { raw = sessionStorage.getItem(storageKey); } catch { return { ...empty, storageFailed: true }; }
+  if (!raw) return empty;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch {
+    try { sessionStorage.removeItem(storageKey); } catch { /* ignore */ }
+    return empty;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    try { sessionStorage.removeItem(storageKey); } catch { /* ignore */ }
+    return empty;
+  }
+  const record = parsed as Partial<StoredHandoutDrafts>;
+  if (
+    record.version !== 1 || record.roomId !== room.id || record.sessionId !== room.sessionId ||
+    record.watermark !== scope.watermark || record.accessToken !== scope.accessToken ||
+    !record.items || typeof record.items !== 'object' || Array.isArray(record.items)
+  ) {
+    try { sessionStorage.removeItem(storageKey); } catch { /* ignore */ }
+    return empty;
+  }
+  const answerable = new Map(handout.blocks.flatMap(b =>
+    b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped' && !b.answerState
+      ? [[handoutDraftKey(b, handout), b] as const] : [],
+  ));
+  const active: Record<string, AnswerDraft> = {};
+  const restored = new Set<string>();
+  let pruned = false;
+  for (const [key, entry] of Object.entries(record.items)) {
+    const block = answerable.get(key);
+    if (!block || !entry || typeof entry !== 'object' || typeof entry.value !== 'string') {
+      pruned = true;
+      continue;
+    }
+    const trimmed = entry.value.trim();
+    if (!trimmed || entry.value.length > 4000) {
+      pruned = true;
+      continue;
+    }
+    const choices = block.snapshot.choices;
+    if (choices?.length) {
+      if (
+        typeof entry.choiceIndex !== 'number' || !Number.isInteger(entry.choiceIndex) ||
+        entry.choiceIndex < 0 || entry.choiceIndex >= choices.length || choices[entry.choiceIndex] !== entry.value
+      ) {
+        pruned = true;
+        continue;
+      }
+      active[key] = { value: entry.value, typed: false, choiceIndex: entry.choiceIndex };
+      restored.add(key);
+    } else {
+      if (entry.choiceIndex !== undefined) {
+        pruned = true;
+        continue;
+      }
+      active[key] = { value: entry.value, typed: true };
+      restored.add(key);
+    }
+  }
+  if (pruned) writeStoredHandoutDrafts(room, active, false);
+  return { active, restored, storageFailed: false };
+}
 
 const CHOICE_PREFIX = /^(?:\(([A-Za-z])\)|（([A-Za-z])）|([A-Za-z])[.．、:：)）])\s*/;
 const PARTS_PREFIX = /^(?:\(([A-Za-z]|\d+)\)|（([A-Za-z]|\d+)）|([A-Za-z]|\d+)[.．、:：)）])\s*/;
@@ -99,10 +256,14 @@ export interface ClassroomHandoutPaneProps {
   readonly archiving: boolean;
 }
 
-function HandoutQuestionBody({ block, archived, draft, selectedChoice, busy, disabled, onDraftChange, onSubmit,
+function HandoutQuestionBody({
+  block, archived, draft, selectedChoice, restored, busy, disabled, onDraftChange, onClearDraft, onSubmit,
 }: {
-  block: QuestionBlock; archived: boolean; draft: string; selectedChoice?: number | undefined; busy: boolean;
-  disabled: boolean; onDraftChange: (value: string, choiceIndex?: number) => void; onSubmit: () => void;
+  block: QuestionBlock; archived: boolean; draft: string; selectedChoice?: number | undefined;
+  restored?: boolean | undefined; busy: boolean; disabled: boolean;
+  onDraftChange: (value: string, choiceIndex?: number) => void;
+  onClearDraft?: (() => void) | undefined;
+  onSubmit: () => void;
 }) {
   const verdict = block.answerState ? VERDICT_LABEL[block.answerState.result] : undefined;
   return (
@@ -114,6 +275,14 @@ function HandoutQuestionBody({ block, archived, draft, selectedChoice, busy, dis
         <p className="classroom-inline-hint" role="status">本题已跳过，无需作答。</p>
       ) : block.status !== 'answered' && !archived ? (
         <div className="classroom-question-input">
+          {restored && draft.trim() && (
+            <div className="classroom-inline-hint" role="status" data-restored-draft="true">
+              <span>已恢复本页未提交草稿（尚未交卷）。</span>
+              {onClearDraft && (
+                <Button variant="text" size="sm" disabled={disabled} onClick={onClearDraft}>清空草稿</Button>
+              )}
+            </div>
+          )}
           {block.snapshot.choices?.length ? (
             <div className="classroom-choice-group" role="radiogroup" aria-label="题目选项">
               {block.snapshot.choices.map((choice, index) => {
@@ -169,7 +338,7 @@ export function ClassroomHandoutPane(props: ClassroomHandoutPaneProps) {
   const { id, sessionId } = props.room;
   return (
     <PageDocStateProvider scopeId={`classroom:${id}:${sessionId}`}>
-      <HandoutBody {...props} />
+      <HandoutBody key={`${id}:${sessionId}`} {...props} />
     </PageDocStateProvider>
   );
 }
@@ -198,26 +367,76 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   const links = useReadingAidLinks(intro && !archived && !room.carePause && room.status === 'active'
     ? { sourceId: room.id, rev: room.rev, blockId: intro.id }
     : undefined);
-  const [{ active: draftAnswers, previous }, setAnswers] = useState<AnswerDrafts>({ active: {}, previous: [] });
+  const initialDraftsRef = useRef<ReturnType<typeof readStoredHandoutDrafts> | null>(null);
+  if (initialDraftsRef.current === null) {
+    initialDraftsRef.current = readStoredHandoutDrafts(room, handout, archived);
+  }
+  const [{ active: draftAnswers, previous }, setAnswers] = useState<AnswerDrafts>(() => ({
+    active: initialDraftsRef.current!.active, previous: [],
+  }));
+  const activeDraftsRef = useRef(draftAnswers);
+  activeDraftsRef.current = draftAnswers;
+  const [restoredKeys, setRestoredKeys] = useState<ReadonlySet<string>>(() => initialDraftsRef.current!.restored);
+  const [storageFailed, setStorageFailed] = useState(() => initialDraftsRef.current!.storageFailed);
+  const invalidateAllDrafts = useCallback(() => {
+    purgeAllHandoutDrafts();
+    activeDraftsRef.current = {};
+    setAnswers({ active: {}, previous: [] });
+    setRestoredKeys(new Set());
+    setStorageFailed(false);
+  }, []);
+  useEffect(() => {
+    ensureHandoutDraftGuards();
+    const unsubscribe = subscribeDeletionWatermark(invalidateAllDrafts, true);
+    window.addEventListener(AUTH_REQUIRED_EVENT, invalidateAllDrafts);
+    window.addEventListener(AUTH_RESTORED_EVENT, invalidateAllDrafts);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(AUTH_REQUIRED_EVENT, invalidateAllDrafts);
+      window.removeEventListener(AUTH_RESTORED_EVENT, invalidateAllDrafts);
+    };
+  }, [invalidateAllDrafts]);
   useLayoutEffect(() => {
     const questions = new Map(handout.blocks.flatMap(b =>
       b.kind === 'question' ? [[handoutDraftKey(b, handout), b] as const] : []));
-    setAnswers(prev => {
-      if (archived) return { active: {}, previous: [] };
-      const active = { ...prev.active };
-      const previous = [...prev.previous];
-      for (const [key, draft] of Object.entries(active)) {
-        const question = questions.get(key);
-        if (question && question.status !== 'skipped' && !question.answerState) continue;
-        // 只留本人写的演算，不复制旧选项或已提交的答案。
-        if (draft.typed && draft.value.trim() && draft.value.trim() !== question?.answerState?.answer) {
-          previous.push(draft.value);
-        }
-        delete active[key];
+    const current = activeDraftsRef.current;
+    if (archived) {
+      writeStoredHandoutDrafts(room, {}, true);
+      activeDraftsRef.current = {};
+      setAnswers({ active: {}, previous: [] });
+      setRestoredKeys(new Set());
+      setStorageFailed(false);
+      return;
+    }
+    const nextActive = { ...current };
+    const droppedTyped: string[] = [];
+    let removed = false;
+    for (const [key, draft] of Object.entries(nextActive)) {
+      const question = questions.get(key);
+      if (question && question.status !== 'skipped' && !question.answerState) continue;
+      // 只留本人写的演算，不复制旧选项或已提交的答案。
+      if (draft.typed && draft.value.trim() && draft.value.trim() !== question?.answerState?.answer) {
+        droppedTyped.push(draft.value);
       }
-      return { active, previous };
+      delete nextActive[key];
+      removed = true;
+    }
+    if (removed) {
+      activeDraftsRef.current = nextActive;
+      writeStoredHandoutDrafts(room, nextActive, false);
+      setAnswers(prev => ({ active: nextActive, previous: [...prev.previous, ...droppedTyped] }));
+    }
+    setRestoredKeys(prev => {
+      if (!prev.size) return prev;
+      const next = new Set(
+        [...prev].filter(key => {
+          const q = questions.get(key);
+          return Boolean(q && q.status !== 'skipped' && !q.answerState);
+        }),
+      );
+      return next.size === prev.size ? prev : next;
     });
-  }, [handout, archived]);
+  }, [handout, archived, room.id, room.sessionId]);
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null);
   const [retry, setRetry] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
@@ -254,14 +473,64 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     }
   }, []);
 
+  const updateQuestionDraft = useCallback(
+    (block: QuestionBlock, draftKey: string, value: string, choiceIndex?: number) => {
+      const active = { ...activeDraftsRef.current };
+      if (!value) delete active[draftKey];
+      else {
+        active[draftKey] = {
+          value, typed: !block.snapshot.choices?.length,
+          ...(choiceIndex === undefined ? {} : { choiceIndex }),
+        };
+      }
+      activeDraftsRef.current = active;
+      const saved = writeStoredHandoutDrafts(room, active, archived);
+      setAnswers(prev => ({ ...prev, active }));
+      setStorageFailed(!saved && Object.values(active).some(d => d.value.trim()));
+      if (!value.trim()) {
+        setRestoredKeys(prev => {
+          if (!prev.has(draftKey)) return prev;
+          const next = new Set(prev);
+          next.delete(draftKey);
+          return next;
+        });
+      }
+    },
+    [archived, room],
+  );
+
+  const clearQuestionDraft = useCallback((draftKey: string) => {
+    const active = { ...activeDraftsRef.current };
+    if (!(draftKey in active)) return;
+    delete active[draftKey];
+    activeDraftsRef.current = active;
+    const saved = writeStoredHandoutDrafts(room, active, archived);
+    setAnswers(prev => ({ ...prev, active }));
+    setStorageFailed(!saved && Object.values(active).some(d => d.value.trim()));
+    setRestoredKeys(prev => {
+      if (!prev.has(draftKey)) return prev;
+      const next = new Set(prev);
+      next.delete(draftKey);
+      return next;
+    });
+  }, [archived, room]);
+
   const handleSubmitQuestion = useCallback(async (block: QuestionBlock) => {
-    const answer = draftAnswers[handoutDraftKey(block, handout)]?.value.trim();
+    const draftKey = handoutDraftKey(block, handout);
+    const answer = draftAnswers[draftKey]?.value.trim();
     if (!answer) return setNotice({ tone: 'danger', text: '请先写下或选择你的作答后再提交。' });
     await runBlockAction(block.id, async () => {
-      onRoomUpdated((await submitHandoutBlock(room.id, block.id, answer)).classroom);
-      return `「${block.title}」已提交并记入学习记录。`;
+      try {
+        const res = await submitHandoutBlock(room.id, block.id, answer);
+        clearQuestionDraft(draftKey);
+        onRoomUpdated(res.classroom);
+        return `「${block.title}」已提交并记入学习记录。`;
+      } catch (err) {
+        if (err instanceof ApiError && [401, 403, 404, 410].includes(err.status)) invalidateAllDrafts();
+        throw err;
+      }
     }, '提交作答失败，请重试。');
-  }, [draftAnswers, handout, onRoomUpdated, room.id, runBlockAction]);
+  }, [clearQuestionDraft, draftAnswers, handout, invalidateAllDrafts, onRoomUpdated, room.id, runBlockAction]);
 
   const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, async () => {
     const receipt = await distillHandoutBlock(room.id, block.id);
@@ -282,6 +551,15 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   const submitted = checks.filter(b => b.status === 'answered').length;
   const retrying = retry === 'loading';
   const hasDraft = Object.values(draftAnswers).some(draft => draft.value.trim());
+  useEffect(() => {
+    if (archived || !hasDraft) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [archived, hasDraft]);
   const canRetry = !archived && room.status === 'active' && !room.carePause;
   const handleRetry = async () => {
     if (retrying || hasDraft || busyBlockId || archiving) return;
@@ -361,6 +639,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
         </Banner>
       )}
       {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
+      {!archived && hasDraft && storageFailed && (
+        <Banner tone="amber">本机暂存不可用，未提交的随堂作答在刷新或离开后可能丢失，请先提交后再离开。</Banner>
+      )}
       {!archived && previous.length > 0 && <details className="classroom-previous-answers">
         <summary>查看旧题的手写草稿（{previous.length}）</summary>
         <p>仅供复制核对，不会代入新题或追问。</p>
@@ -425,14 +706,10 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                   <HandoutQuestionBody
                     block={block} archived={archived} draft={draftAnswers[draftKey]?.value ?? ''}
                     selectedChoice={draftAnswers[draftKey]?.choiceIndex}
+                    restored={restoredKeys.has(draftKey)}
                     busy={busyBlockId === block.id} disabled={retrying || busyBlockId !== null}
-                    onDraftChange={(value, choiceIndex) => setAnswers(prev => ({
-                      ...prev,
-                      active: { ...prev.active, [draftKey]: {
-                        value, typed: !block.snapshot.choices?.length,
-                        ...(choiceIndex === undefined ? {} : { choiceIndex }),
-                      } },
-                    }))}
+                    onDraftChange={(value, choiceIndex) => updateQuestionDraft(block, draftKey, value, choiceIndex)}
+                    onClearDraft={() => clearQuestionDraft(draftKey)}
                     onSubmit={() => void handleSubmitQuestion(block)}
                   />
                 )}

@@ -13,6 +13,7 @@ import { resetPaperHintWitnesses } from './companion-paper-hints';
 import { CompanionCorePane } from './DeskLens.tsx';
 import { resolveTurnCitations } from './inline-citations';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
+import { ClassroomHandoutPane } from '../ClassroomHandoutPane';
 import type { Classroom, HandoutBlock } from '../classroom-contract';
 import { buildDignityPivotPrompt } from '../workbook-v2/DignityPivotBar';
 import { FocusedQuestionCard } from '../workbook-v2/FocusedQuestionCard';
@@ -566,4 +567,239 @@ it('MAN-670 40A/40B 快捷求助仅预填草稿，梯级提示先验回执，两
   await complete(sNew('ready', 't-wm'));
   await vi.waitFor(() => expect(wm.container.textContent).toContain('新水位提示'));
   expect(exposures.some(e => e.phase === 'opened' && e.deletionWatermark === '1')).toBe(true);
+});
+
+it('MAN-402 续讲后历史保留可折叠未完成原问与截断片段，撤权立即隐藏且无草稿不编造', async () => {
+  mockSessionStream();
+  const interrupted: Turn = {
+    ...turn, turnId: 't1', action: 'reply_unavailable', message: '', answer: '求斜面加速度',
+    interrupted: true, failureKind: 'length', interruptedReply: '先画受力图 $x^2$ 与 $Q',
+    writes: [{ id: 'W'.repeat(26), rev: 1, title: '机密笔记回执' }],
+    backgroundUnderstanding: { allowed: true, rev: 1, accessEpoch: '1' },
+  };
+  const resumed: Turn = { ...turn, turnId: 't2', answer: '继续算', message: '最终结论' };
+  const session: Session = {
+    id: 's-402', currentTurnId: 't2', caseId: 'companion', status: 'ready', turns: [interrupted, resumed],
+  };
+  const read = vi.spyOn(transport, 'api').mockResolvedValue(session);
+  await using view = scoped(await mountComponent(
+    <CompanionCorePane mode="page" settings={settings} initial={session} active />,
+  ));
+  expect(view.container.querySelector('.recovery-guide')).toBeNull();
+  const row = view.container.querySelector('li[data-interrupted="true"]')!;
+  expect(row.textContent).toContain('求斜面加速度');
+  const details = row.querySelector<HTMLDetailsElement>('details.companion-interrupted-history')!;
+  expect(details.open).toBe(false);
+  expect(row.querySelector('.companion-footnote')).toBeNull();
+  await clickElement(details.querySelector('summary')!);
+  await vi.waitFor(() => expect(details.querySelectorAll('.katex')).toHaveLength(1));
+  expect(details.textContent).toContain('$Q');
+  expect(row.textContent).toContain('机密笔记回执');
+  read.mockRejectedValueOnce(new Error());
+  await act(async () => notifyAccessChange());
+  expect(view.container.textContent).not.toMatch(/先画受力图|机密笔记回执/);
+  expect(view.container.querySelector('.read-list')).toBeNull();
+  const noDraft: Session = {
+    ...session, turns: [{ ...interrupted, interruptedReply: undefined }, resumed],
+  };
+  await using clean = scoped(await mountComponent(
+    <CompanionCorePane mode="lens" settings={settings} initial={noDraft} active={false} />,
+  ));
+  const emptyRow = clean.container.querySelector('li[data-interrupted="true"]')!;
+  expect(emptyRow.textContent).toContain('求斜面加速度');
+  expect(emptyRow.textContent).toContain('机密笔记回执');
+  expect(emptyRow.querySelector('details')).toBeNull();
+  await act(async () => notifyAccessChange());
+  expect(clean.container.textContent).not.toContain('机密笔记回执');
+  expect(clean.container.querySelector('.read-list')).toBeNull();
+});
+
+it('MAN-532 课堂首条与后续普通追问按显式身份展示，与互动回执交替无串轮且种子不冒充发问', async () => {
+  const { block, pane } = classroomFixture();
+  const roomSession: Session = {
+    id: 'session', caseId: 'companion', status: 'ready', currentTurnId: 'c3',
+    interactionReceipts: [{
+      turnId: 'c2', checkId: 'chk-1', promptSummary: '小测', state: 'submitted', answers: ['4'],
+    }],
+    turns: [
+      { ...turn, turnId: 'c1', answer: '第一条手写追问', message: '讲师首答' },
+      { ...turn, turnId: 'c2', answer: '第二条互动追问', message: '讲师二答' },
+      { ...turn, turnId: 'c3', answer: '第三条普通追问', message: '讲师三答' },
+    ],
+  };
+  vi.spyOn(transport, 'api').mockResolvedValue(roomSession);
+  await using view = scoped(await mountComponent(pane(block)));
+  await vi.waitFor(() =>
+    expect(view.container.querySelectorAll('.companion-drawer-user')).toHaveLength(3),
+  );
+  const bubbles = [...view.container.querySelectorAll('.companion-drawer-user')].map(n => n.textContent);
+  expect(bubbles).toEqual(['第一条手写追问', '第二条互动追问', '第三条普通追问']);
+  expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
+  vi.spyOn(transport, 'api').mockResolvedValue({
+    ...roomSession, interactionReceipts: [],
+    turns: [
+      { ...turn, turnId: 'session', answer: '开课指令', message: '开场讲解' },
+      { ...turn, turnId: undefined, answer: '缺标识旧提示', message: '旧缓存回复' },
+      { ...turn, turnId: 'c1', answer: '真正追问', message: '讲师答复' },
+    ],
+  });
+  await using opened = scoped(await mountComponent(pane(block)));
+  await vi.waitFor(() => expect(opened.container.textContent).toContain('开场讲解'));
+  expect(opened.container.textContent).toContain('旧缓存回复');
+  expect(opened.container.textContent).not.toContain('缺标识旧提示');
+  expect([...opened.container.querySelectorAll('.companion-drawer-user')].map(n => n.textContent))
+    .toEqual(['真正追问']);
+});
+
+it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与存储失败兜底', async () => {
+  const q1: HandoutBlock = {
+    id: 'q1', kind: 'question', title: '位移计算', status: 'unpresented',
+    questionRef: { id: 'ref1', rev: 1, source: 'inline' },
+    snapshot: { prompt: '求位移', kind: 'short-answer' },
+  };
+  const q2: HandoutBlock = {
+    id: 'q2', kind: 'question', title: '方向判断', status: 'unpresented',
+    questionRef: { id: 'ref2', rev: 1, source: 'inline' },
+    snapshot: { prompt: '选方向', kind: 'choice', choices: ['A. 向左', 'B. 向右'] },
+  };
+  const makeRoom = (overrides: Partial<Classroom> = {}, blocks: HandoutBlock[] = [q1, q2]): Classroom => ({
+    id: 'ROOM1', sessionId: 'SESS1', topic: '运动学', status: 'active', rev: 1, minutes: 10,
+    activeStepId: null, steps: [], handoutDegraded: true,
+    handout: { version: 2, rev: 1, preparedByJobId: 'job1', blocks }, ...overrides,
+  });
+  const submit = vi.spyOn(transport, 'api').mockResolvedValue({});
+  const writeCalls = () => submit.mock.calls.filter(([u]) =>
+    String(u).includes('/submit') || String(u).includes('/chat'));
+  const onUpdate = vi.fn();
+  const renderPane = (room: Classroom) => (
+    <ClassroomHandoutPane room={room} focusedBlockId={null} onFocusBlock={vi.fn()}
+      onRoomUpdated={onUpdate} onArchive={vi.fn(async () => true)} archiving={false} />
+  );
+  const v1 = await mountComponent(renderPane(makeRoom()));
+  await setInputValue(v1.container.querySelector('textarea')!, '24 m 演算');
+  await clickElement(v1.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!);
+  expect(writeCalls()).toHaveLength(0);
+  const reprepare = () => [...v1.container.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('重新备好讲义'))!;
+  expect(reprepare().disabled).toBe(true);
+  const leave = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(leave);
+  expect(leave.defaultPrevented).toBe(true);
+  await v1.unmount();
+
+  const polled = makeRoom({ rev: 5 }, [q1, q2]);
+  polled.handout!.rev = 4;
+  await using v2 = scoped(await mountComponent(renderPane(polled)));
+  expect(v2.container.querySelector('textarea')!.value).toBe('24 m 演算');
+  expect(v2.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(true);
+  expect(v2.container.querySelectorAll('[data-restored-draft="true"]')).toHaveLength(2);
+  expect(writeCalls()).toHaveLength(0);
+
+  submit.mockImplementationOnce(async u => {
+    if (String(u).includes('/submit')) throw new transport.ApiError(503);
+    return {};
+  });
+  submit.mockImplementation(async u => {
+    if (String(u).includes('/submit')) throw new transport.ApiError(503);
+    return {};
+  });
+  const submitBtns = () => [...v2.container.querySelectorAll<HTMLButtonElement>('button')]
+    .filter(b => b.textContent === '提交作答');
+  await clickElement(submitBtns()[0]!);
+  expect(v2.container.querySelector('textarea')!.value).toBe('24 m 演算');
+
+  const answeredQ1: HandoutBlock = {
+    ...q1, status: 'answered', answerState: { answer: '24 m 演算', result: 'correct', submittedAt: '2026-01-01' },
+  };
+  const nextRoom = makeRoom({ rev: 6 }, [answeredQ1, q2]);
+  submit.mockImplementation(async u =>
+    (String(u).includes('/submit') ? { classroom: nextRoom, checkId: 'chk' } : {}));
+  await clickElement(submitBtns()[0]!);
+  await v2.rerender(renderPane(nextRoom));
+  expect(v2.container.querySelector('textarea')).toBeNull();
+  expect(v2.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(true);
+
+  await using other = scoped(await mountComponent(renderPane(makeRoom({ id: 'ROOM2', sessionId: 'SESS2' }))));
+  expect(other.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(false);
+
+  const revisedQ2: HandoutBlock = { ...q2, snapshot: { ...q2.snapshot, prompt: '新版题干' } };
+  await using revised = scoped(await mountComponent(renderPane(makeRoom({}, [answeredQ1, revisedQ2]))));
+  expect(revised.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(false);
+  expect(revised.container.querySelector('[data-restored-draft="true"]')).toBeNull();
+
+  await using archived = scoped(await mountComponent(renderPane(makeRoom({ status: 'archived' }))));
+  expect(archived.container.querySelector('textarea')).toBeNull();
+
+  await using authView = scoped(await mountComponent(renderPane(makeRoom())));
+  await setInputValue(authView.container.querySelector('textarea')!, '待撤权草稿');
+  await act(async () => { window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT)); });
+  expect(authView.container.querySelector('textarea')!.value).toBe('');
+  expect(sessionStorage.length).toBe(0);
+
+  await setInputValue(authView.container.querySelector('textarea')!, '删除代次前草稿');
+  await act(async () => {
+    localStorage.setItem('mangekyo:lifecycle-watermark', '2');
+    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+  });
+  expect(authView.container.querySelector('textarea')!.value).toBe('');
+  expect(sessionStorage.length).toBe(0);
+
+  await setInputValue(authView.container.querySelector('textarea')!, '同帧不复活草稿');
+  const authRadios = () => authView.container.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+  await clickElement(authRadios()[1]!);
+  await act(async () => {
+    localStorage.setItem('mangekyo:lifecycle-watermark', '3');
+    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+    authRadios()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  expect(authRadios()[0]!.checked).toBe(true);
+  expect(authView.container.querySelector('textarea')!.value).toBe('');
+  const stored = Array.from({ length: sessionStorage.length }, (_, i) =>
+    sessionStorage.getItem(sessionStorage.key(i)!) ?? '').join('');
+  expect(stored).not.toContain('同帧不复活草稿');
+
+  vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+  await using failView = scoped(await mountComponent(renderPane(makeRoom())));
+  await setInputValue(failView.container.querySelector('textarea')!, '离线暂存失败');
+  expect(failView.container.querySelector('.m3-banner[data-tone="amber"]')).toBeTruthy();
+  const unload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+});
+
+it('MAN-579 自动解挂区分 pagehide 与切换会话，流断连不主动取消且不重复发请求', async () => {
+  vi.stubGlobal('EventSource', { CLOSED: 2 });
+  const session: Session = { id: 's-579', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
+  const prompt = {
+    checkId: 'probe-579', promptMkx: '<InputSlot inputKind="text" label="作答" bindSlot="s"/>',
+    fallback: '写答案', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
+  };
+  const { stream, emit } = mockSessionStream();
+  vi.spyOn(transport, 'api').mockResolvedValue(session);
+  const fetchSpy = vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
+  const view1 = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} active />);
+  await act(async () => {
+    emit('progress', { session, phase: 'checking' }, 't2:1');
+    emit('interaction_prompt', { session, phase: 'checking', prompt }, 't2:1');
+  });
+  await act(async () => { stream.onerror!(new Event('error')); });
+  expect(fetchSpy).not.toHaveBeenCalled();
+  await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+  await view1.unmount();
+  await Promise.resolve();
+  const abandonCalls = () => fetchSpy.mock.calls.filter(([p]) => String(p).endsWith('/abandon'));
+  expect(abandonCalls()).toHaveLength(1);
+  expect(JSON.parse(String(abandonCalls()[0]![1]?.body))).toEqual({ turnId: 't2', reason: 'pagehide' });
+
+  fetchSpy.mockClear();
+  const s2 = mockSessionStream();
+  const view2 = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} active />);
+  await act(async () => {
+    s2.emit('progress', { session, phase: 'checking' }, 't2:2');
+    s2.emit('interaction_prompt', { session, phase: 'checking', prompt }, 't2:2');
+  });
+  await view2.unmount();
+  await Promise.resolve();
+  expect(abandonCalls()).toHaveLength(1);
+  expect(JSON.parse(String(abandonCalls()[0]![1]?.body))).toEqual({ turnId: 't2', reason: 'switch_session' });
 });

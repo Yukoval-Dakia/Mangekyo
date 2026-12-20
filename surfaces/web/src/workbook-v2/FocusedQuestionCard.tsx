@@ -385,7 +385,8 @@ export type FocusedQuestionCardProps = {
   critiqueRecheckBusy?: boolean | undefined;
   assessmentDestination?: { model: string; baseUrl: string; authorized: boolean; scope: string } | undefined;
   scratch?: string; onScratchChange?: (value: string) => void;
-  correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
+  correction?: { attemptRev: number; recorded: boolean; note?: string; correctionId?: string } | undefined;
+  correctionBusy?: boolean | undefined;
   reviewActions?: ReviewActionsProps | undefined; onCorrect?: ((reflection: CorrectionReflection) => void) | undefined;
   submitted: boolean; sealedPractice?: boolean | undefined; disabled?: boolean | undefined;
   onCite?: ((citation: CompanionCitation) => void) | undefined;
@@ -844,10 +845,12 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             <AssessTrigger key={props.assessmentDestination.scope}
               destination={props.assessmentDestination} onAssess={props.onAssess} />
           )}
-          {props.correction && props.onCorrect && (isCorrected || pendingCorrection) && (
+          {props.correction && (isCorrected || (pendingCorrection && props.onCorrect)) && (
             <div className="wbv2-correction-row">
-              <MarkCorrectedButton key={attemptId + '/' + question.id}
+              <MarkCorrectedButton
+                key={`${attemptId ?? ''}/${attemptRev ?? ''}/${question.id}/${props.correction.correctionId ?? ''}`}
                 busy={props.correctionBusy === true} recorded={isCorrected}
+                savedNote={isCorrected ? props.correction.note : undefined}
                 onMark={props.onCorrect} />
             </div>
           )}

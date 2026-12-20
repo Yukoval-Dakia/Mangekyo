@@ -270,6 +270,14 @@ export type StepVerdictWire = {
   readonly minimalQuestion?: string | undefined; readonly affectedByStep?: number | undefined;
 };
 
+export type WorkbookV2CorrectionSummary = {
+  readonly id: string;
+  readonly correctedAnswer?: string | number | null;
+  readonly verdict?: 'correct' | 'incorrect' | 'partial' | 'self-check' | 'pending';
+  readonly note?: string;
+  readonly correctedAt: string;
+};
+
 export type WorkbookV2Attempt = {
   focusIds?: readonly string[];
   redoUnavailable?: boolean;
@@ -287,6 +295,7 @@ export type WorkbookV2Attempt = {
   stepVerdicts?: Readonly<Record<string, readonly StepVerdictWire[]>>;
   correctionItemIds?: readonly string[];
   correctedItemIds?: readonly string[];
+  corrections?: Readonly<Record<string, WorkbookV2CorrectionSummary>>;
   questionAttachments?: ReviewAttachmentsMap;
   examTimeValue?: ExamTimeValueView;
   questions?: readonly FocusedQuestion[];

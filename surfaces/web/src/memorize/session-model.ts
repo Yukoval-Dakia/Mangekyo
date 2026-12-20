@@ -15,8 +15,14 @@ export type CardProgress = {
   readonly outcome?: MemorizeOutcome;
   readonly hintUsed: boolean;
   readonly requeued: boolean;
+  readonly requestId?: string;
+  readonly firstOpportunity?: string;
   readonly pendingId?: string;
   readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number; readonly taskMode?: SessionCard['mode'] };
+};
+export type SessionInterruption = {
+  readonly kind: 'revoked' | 'mismatch' | 'unverifiable';
+  readonly message: string;
 };
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
@@ -24,8 +30,15 @@ type SessionBase = {
   readonly cards: readonly SessionCard[]; readonly index: number; readonly done: boolean; readonly day: string;
   readonly source?: { readonly kind: string; readonly label: string }; readonly stoppingSignal?: MemorizeStoppingSignal;
 };
-export type MemorizeSessionSnapshot = SessionBase & { readonly progress: readonly (readonly [string, CardProgress])[]; readonly recentAttempts?: readonly SessionAttemptTelemetry[] };
-export type DeserializedSession = SessionBase & { readonly progress: ReadonlyMap<string, CardProgress>; readonly recentAttempts: readonly SessionAttemptTelemetry[] };
+export type MemorizeSessionSnapshot = SessionBase & {
+  readonly progress: readonly (readonly [string, CardProgress])[];
+  readonly recentAttempts?: readonly SessionAttemptTelemetry[];
+};
+export type DeserializedSession = SessionBase & {
+  readonly progress: ReadonlyMap<string, CardProgress>;
+  readonly recentAttempts: readonly SessionAttemptTelemetry[];
+  readonly interruption?: SessionInterruption;
+};
 
 export function isQaMemorizeCard(card: MemorizeCardKindInput, deckKind?: MemorizeDeckKind): boolean {
   return isSharedQaMemorizeCard(card, deckKind);
@@ -151,15 +164,31 @@ export function canRequeue(cards: readonly SessionCard[], progress: ReadonlyMap<
   return !!card && index < cards.length - 1 && !progress.get(card.key)?.requeued;
 }
 
-export function advanceQueue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number, outcome: MemorizeOutcome) {
+export function advanceQueue(
+  cards: readonly SessionCard[],
+  progress: ReadonlyMap<string, CardProgress>,
+  index: number,
+  outcome: MemorizeOutcome,
+  meta?: { readonly requestId?: string; readonly firstOpportunity?: string },
+) {
   const card = cards[index];
   if (!card) return { cards, progress, next: null };
   const prior = progress.get(card.key);
   const requeue = outcome !== 'correct' && canRequeue(cards, progress, index);
+  const reqId = meta?.requestId ?? prior?.requestId ?? prior?.pendingId;
+  const firstOpp = meta?.firstOpportunity ?? prior?.firstOpportunity ?? card.opportunity;
   const nextProgress = new Map(progress).set(card.key, prior?.requeued ? {
-    ...(prior.outcome ? { outcome: prior.outcome } : {}), hintUsed: prior.hintUsed, requeued: true,
+    ...(prior.outcome ? { outcome: prior.outcome } : {}),
+    hintUsed: prior.hintUsed,
+    requeued: true,
+    ...(reqId ? { requestId: reqId } : {}),
+    ...(firstOpp ? { firstOpportunity: firstOpp } : {}),
   } : {
-    outcome, hintUsed: prior?.hintUsed ?? false, requeued: requeue,
+    outcome,
+    hintUsed: prior?.hintUsed ?? false,
+    requeued: requeue,
+    ...(reqId ? { requestId: reqId } : {}),
+    ...(firstOpp ? { firstOpportunity: firstOpp } : {}),
   });
   const nextCards = requeue ? [...cards.slice(0, index), ...cards.slice(index + 1), card] : cards;
   const nextIndex = requeue ? index : index + 1;
@@ -168,7 +197,10 @@ export function advanceQueue(cards: readonly SessionCard[], progress: ReadonlyMa
 
 export function markHint(progress: ReadonlyMap<string, CardProgress>, card: SessionCard): ReadonlyMap<string, CardProgress> {
   const prior = progress.get(card.key);
-  return new Map(progress).set(card.key, { ...(prior?.outcome ? { outcome: prior.outcome } : {}), hintUsed: true, requeued: prior?.requeued ?? false });
+  return new Map(progress).set(card.key, {
+    ...(prior ?? { requeued: false }),
+    hintUsed: true,
+  });
 }
 
 export type Cloze = { readonly target: string; readonly segments: readonly { readonly blank: boolean; readonly text: string }[] };
@@ -554,6 +586,13 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
       const entry = pair[1] as CardProgress;
       if (typeof entry.hintUsed !== 'boolean' || typeof entry.requeued !== 'boolean') return null;
       if (entry.outcome !== undefined && !['correct', 'incorrect', 'revealed'].includes(entry.outcome)) return null;
+      if (entry.requestId !== undefined && (typeof entry.requestId !== 'string' || entry.requestId.length > 100)) {
+        return null;
+      }
+      if (entry.firstOpportunity !== undefined
+        && (typeof entry.firstOpportunity !== 'string' || entry.firstOpportunity.length > 100)) {
+        return null;
+      }
       const pending = entry.pending;
       if (entry.pendingId !== undefined && (!pending || entry.requeued || typeof entry.pendingId !== 'string'
         || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.pendingId))) return null;
@@ -604,34 +643,193 @@ function questionSignature(card: SessionCard) {
   ]);
 }
 
+function sameStringList(a?: readonly string[], b?: readonly string[]) {
+  if (!a?.length && !b?.length) return true;
+  return Boolean(a && b && a.length === b.length && a.every((item, idx) => item === b[idx]));
+}
+
+function sameCardIdentity(card: SessionCard, old: SessionCard) {
+  return card.key === old.key && card.lang === old.lang && card.origin === old.origin
+    && card.deckId === old.deckId && card.dripId === old.dripId && card.conceptId === old.conceptId
+    && card.head === old.head && card.gloss === old.gloss && card.cloze?.target === old.cloze?.target
+    && card.cardVersion === old.cardVersion;
+}
+
+function sameCardVersion(card: SessionCard, old: SessionCard) {
+  return sameCardIdentity(card, old) && card.kind === old.kind && card.example === old.example
+    && card.phonetic === old.phonetic && card.cloze?.hint === old.cloze?.hint && card.audioKey === old.audioKey
+    && card.sourceContext?.label === old.sourceContext?.label
+    && card.sourceContext?.href === old.sourceContext?.href
+    && sameStringList(card.backtrace, old.backtrace);
+}
+
+function stripTransientCardMeta(card: SessionCard): SessionCard {
+  if (!card.latestEncounter) return card;
+  const { latestEncounter: _latest, ...rest } = card;
+  return rest;
+}
+
+function requeuedMatchesServer(
+  card: SessionCard,
+  old: SessionCard,
+  entry: CardProgress,
+  day: string,
+  reports?: readonly EncounterReport[],
+): 'match' | 'superseded' | 'mismatch' {
+  const report = entry.requestId ? reports?.find(r => r.id === entry.requestId) : undefined;
+  if (report && ['rejected', 'discarded', 'expired'].includes(report.status)) return 'mismatch';
+  const expectedOpp = entry.firstOpportunity ?? old.opportunity;
+  const latest = card.latestEncounter;
+  if (card.opportunity === old.opportunity) {
+    if (!latest) return 'match';
+    if (latest.day === day && latest.outcome !== 'correct'
+      && (!entry.requestId || !latest.requestId || latest.requestId === entry.requestId)) {
+      return 'match';
+    }
+    return latest.opportunity && expectedOpp && latest.opportunity !== expectedOpp ? 'superseded' : 'match';
+  }
+  if (!latest || latest.day !== day || latest.outcome === 'correct') return 'superseded';
+  if (expectedOpp && latest.opportunity !== expectedOpp) return 'superseded';
+  if (entry.requestId && latest.requestId && latest.requestId !== entry.requestId) return 'superseded';
+  return 'match';
+}
+
+function interruptionOf(
+  reasons: ReadonlySet<'revoked' | 'mismatch' | 'unverifiable'>,
+): SessionInterruption | undefined {
+  if (reasons.has('revoked')) {
+    return { kind: 'revoked', message: '部分原待巩固或待继续的卡片当前无权读取或已移出，已中断旧内容恢复。' };
+  }
+  if (reasons.has('mismatch')) {
+    return { kind: 'mismatch', message: '部分原待巩固或待继续的卡片版本或题面已变化，已中断旧内容恢复。' };
+  }
+  if (reasons.has('unverifiable')) {
+    return { kind: 'unverifiable', message: '暂时无法核验原待巩固卡片的当前权限与版本，已中断旧内容恢复。' };
+  }
+  return undefined;
+}
+
+export function collectRevisitKeys(saved: DeserializedSession | null): readonly string[] {
+  if (!saved || saved.done || !saved.progress.size) return [];
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const card of saved.cards.slice(saved.index)) {
+    const entry = saved.progress.get(card.key);
+    if (!entry || (!entry.requeued && !entry.pending) || seen.has(card.key)) continue;
+    seen.add(card.key);
+    keys.push(card.key);
+  }
+  return keys;
+}
+
 // 只沿用当天同一批卡的作答状态。题面、出处和可用卡片始终以服务端重读为准。
-export function resumeSession(fresh: DeserializedSession, saved: DeserializedSession | null): DeserializedSession {
-  if (!saved || saved.done || saved.day !== fresh.day || !saved.progress.size || fresh.done) return fresh;
+export function resumeSession(
+  fresh: DeserializedSession,
+  saved: DeserializedSession | null,
+  revisitCards?: readonly SessionCard[],
+): DeserializedSession {
+  if (!saved || saved.done || saved.day !== fresh.day || !saved.progress.size) return fresh;
   const available = new Map(fresh.cards.map(card => [card.key, card]));
+  const revisit = new Map((revisitCards ?? []).map(card => [card.key, card]));
   const progress = new Map<string, CardProgress>();
   const cards: SessionCard[] = [];
+  const interrupted = new Set<'revoked' | 'mismatch' | 'unverifiable'>();
   let index = 0;
   for (const [at, old] of saved.cards.entries()) {
-    const card = available.get(old?.key);
-    if (!card || card.lang !== old.lang || card.origin !== old.origin || card.deckId !== old.deckId
-      || card.dripId !== old.dripId || card.conceptId !== old.conceptId || card.head !== old.head
-      || card.gloss !== old.gloss || card.cloze?.target !== old.cloze?.target) continue;
-    const entry = saved.progress.get(card.key);
-    if (entry && questionSignature(card) === questionSignature(old)) {
-      progress.set(card.key, entry);
-    } else if (entry?.requeued) {
-      // 同卡已计分。换题后仍只做巩固，不沿用旧题的判定、耗时或提示。
-      progress.set(card.key, { requeued: true, hintUsed: false });
+    const entry = saved.progress.get(old?.key);
+    const remaining = at >= saved.index;
+    const needsCarryover = remaining && Boolean(entry?.requeued || entry?.pending);
+    const inFresh = available.get(old?.key);
+    const inRevisit = revisit.get(old?.key);
+    const mergedFresh = inFresh && inRevisit?.latestEncounter && !inFresh.latestEncounter
+      ? { ...inFresh, latestEncounter: inRevisit.latestEncounter } : inFresh;
+    const candidate = mergedFresh ?? (needsCarryover ? inRevisit : undefined);
+    if (!candidate) {
+      if (needsCarryover) interrupted.add(revisitCards === undefined ? 'unverifiable' : 'revoked');
+      continue;
+    }
+    if (needsCarryover && entry) {
+      if (!sameCardVersion(candidate, old)) {
+        interrupted.add('mismatch');
+        if (inFresh) {
+          cards.push(stripTransientCardMeta(inFresh));
+          available.delete(candidate.key);
+        }
+        continue;
+      }
+      if (entry.requeued) {
+        const match = requeuedMatchesServer(candidate, old, entry, fresh.day, saved.reports);
+        if (match !== 'match') {
+          if (match === 'mismatch') interrupted.add('mismatch');
+          continue;
+        }
+        const firstOpportunity = entry.firstOpportunity ?? old.opportunity;
+        const samePrompt = questionSignature(candidate) === questionSignature(old);
+        progress.set(candidate.key, samePrompt ? {
+          ...entry,
+          requeued: true,
+          ...(firstOpportunity ? { firstOpportunity } : {}),
+        } : {
+          ...(entry.outcome ? { outcome: entry.outcome } : {}),
+          hintUsed: entry.hintUsed,
+          requeued: true,
+          ...(entry.requestId ? { requestId: entry.requestId } : {}),
+          ...(firstOpportunity ? { firstOpportunity } : {}),
+        });
+        cards.push(stripTransientCardMeta(candidate));
+        available.delete(candidate.key);
+        continue;
+      }
+      if (candidate.opportunity && old.opportunity && candidate.opportunity !== old.opportunity) {
+        if (inFresh) {
+          cards.push(stripTransientCardMeta(inFresh));
+          available.delete(candidate.key);
+        }
+        continue;
+      }
+      if (questionSignature(candidate) !== questionSignature(old)) {
+        interrupted.add('mismatch');
+        if (inFresh) {
+          cards.push(stripTransientCardMeta(inFresh));
+          available.delete(candidate.key);
+        }
+        continue;
+      }
+      progress.set(candidate.key, entry);
+      cards.push(stripTransientCardMeta(candidate));
+      available.delete(candidate.key);
+      continue;
+    }
+    if (!sameCardIdentity(candidate, old)) continue;
+    const sameOpp = !candidate.opportunity || !old.opportunity || candidate.opportunity === old.opportunity;
+    if (entry && sameOpp && questionSignature(candidate) === questionSignature(old)) {
+      progress.set(candidate.key, entry);
     }
     if (at < saved.index) index++;
-    cards.push(card);
-    available.delete(card.key);
+    cards.push(stripTransientCardMeta(candidate));
+    available.delete(candidate.key);
   }
-  cards.push(...available.values());
-  if (!progress.size) return fresh;
+  const activeTail = cards.slice(index);
+  const onlyConsolidationLeft = activeTail.length > 0 && activeTail.every(card => progress.get(card.key)?.requeued);
+  if (!onlyConsolidationLeft && available.size) {
+    const rest = [...available.values()].map(stripTransientCardMeta);
+    const firstRequeued = cards.findIndex((card, pos) => pos >= index && progress.get(card.key)?.requeued);
+    if (firstRequeued >= 0) cards.splice(firstRequeued, 0, ...rest);
+    else cards.push(...rest);
+  }
+  const interruption = interruptionOf(interrupted);
+  if (!progress.size && !interruption) {
+    return fresh.done ? fresh : { ...fresh, cards: fresh.cards.map(stripTransientCardMeta) };
+  }
   return {
-    ...fresh, cards, index, done: index === cards.length, progress, recentAttempts: saved.recentAttempts,
+    ...fresh,
+    cards,
+    index,
+    done: index >= cards.length,
+    progress,
+    recentAttempts: saved.recentAttempts,
     ...(saved.reports ? { reports: saved.reports } : {}),
+    ...(interruption ? { interruption } : {}),
   };
 }
 

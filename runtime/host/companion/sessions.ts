@@ -1,4 +1,4 @@
-import { interactionUserMessage, sessionInteractionReceipts } from './interaction-history.ts';
+import { interactionUserMessage, sessionInteractionView } from './interaction-history.ts';
 import { sessionTitlePrompt } from '@mangekyo/teaching/teaching-skills';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { withTurnHints, parseEphemeralScratchDraft } from '../core/dialogue-pacing.ts';
@@ -45,7 +45,11 @@ import {
   attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, readTeachingTurn, textSlice,
 } from '../core/reading.ts';
 import { listMemoryHolds } from '../core/memory-holds.ts';
-import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
+import {
+  AUTO_END_MESSAGE, AUTO_END_RATIONALE, AUTO_END_SUFFIX, blockUnconfirmedTeachingWork, cancelPendingTurnWork,
+  LEGACY_CANCEL_MESSAGE, LEGACY_CANCEL_RATIONALE, LEGACY_CANCEL_SUFFIX, readSubmittedTurnReplay,
+  type PendingTurnEndReason,
+} from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount, type ProviderSettings } from '../core/settings.ts';
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
@@ -292,11 +296,28 @@ async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly Sess
 // Only the absence of a readable reply matters here, not whether a receipt exists.
 const unavailableFeedback = (row: SessionTurnView) => !row.feedback || row.feedback.action === 'reply_unavailable';
 
+async function normalizeFeedbackEndReason(
+  value: DisplayTurn,
+  turnId: string,
+  checkpointStatus: (id: string) => Promise<string | undefined>,
+): Promise<DisplayTurn> {
+  const { endReason, ...clean } = value;
+  if (endReason || clean.rationale !== LEGACY_CANCEL_RATIONALE) return clean;
+  if ((await checkpointStatus(turnId)) !== 'abandoned') return clean;
+  const message = clean.message === LEGACY_CANCEL_MESSAGE
+    ? AUTO_END_MESSAGE
+    : clean.message.endsWith(LEGACY_CANCEL_SUFFIX)
+      ? `${clean.message.slice(0, -LEGACY_CANCEL_SUFFIX.length)}${AUTO_END_SUFFIX}`
+      : clean.message;
+  return { ...clean, rationale: AUTO_END_RATIONALE, message };
+}
+
 async function readSessionView(
   tx: ReadTransaction,
   session: string,
   check: ExternalSourceCheck,
   knownMounts: ReadonlySet<string>,
+  checkpointStatus: (id: string) => Promise<string | undefined>,
 ) {
   const timeline = await readSessionHistory(tx, session, check);
   const last = timeline.at(-1);
@@ -312,21 +333,53 @@ async function readSessionView(
     tx,
     recoveryIds.filter(id => !recovered.get(id)?.some(w => w.memory)),
   );
-  const interactionReceipts = await sessionInteractionReceipts(tx, session, timeline, check);
-  const receiptTurns = new Set(interactionReceipts.map(entry => entry.turnId));
-  const turns = await Promise.all(
+  const { receipts: interactionReceipts, chatMessageAccess } = await sessionInteractionView(
+    tx, session, timeline, check,
+  );
+  const isHistoricalInterrupted = (row: SessionTurnView) =>
+    row !== last && !row.feedback && !row.submission.classroom &&
+    row.submission.caseId === 'companion' && Boolean(row.failureKind);
+  const rawTurns = await Promise.all(
     timeline
-      .filter(row => row.feedback || memory.has(row.id))
+      .filter(row => row.feedback || memory.has(row.id) || isHistoricalInterrupted(row))
       .map(async row => {
-        const value = row.feedback ?? (unavailableReply(row.submission.model) as DisplayTurn);
-        const rawWrites = row.feedback?.writes ?? [...(recovered.get(row.id) ?? []), ...(memory.get(row.id) ?? [])];
+        const rawWrites = row.feedback?.writes ?? [
+          ...(recovered.get(row.id) ?? []),
+          ...(memory.get(row.id) ?? []),
+        ];
         const writes = rawWrites.length ? await projectWrites(tx, rawWrites, check) : undefined;
-        const answer = await interactionUserMessage(tx, row, receiptTurns);
+        const answer = await interactionUserMessage(tx, row, chatMessageAccess);
+        if (isHistoricalInterrupted(row)) {
+          const interrupted = await readInterruptedReply(tx, row.id, check);
+          const draft = interrupted?.value.message?.trim() ? interrupted.value.message : undefined;
+          if (!answer && !draft && !writes?.length) return null;
+          return {
+            action: 'reply_unavailable' as const,
+            model: row.submission.model,
+            rationale: '',
+            message: '',
+            reads: [],
+            evidenceIds: [],
+            interrupted: true as const,
+            ...(row.failureKind && { failureKind: row.failureKind }),
+            ...(draft && { interruptedReply: draft }),
+            ...(writes && { writes }),
+            turnId: row.id,
+            artifacts: [],
+            ...(row.backgroundUnderstanding && { backgroundUnderstanding: row.backgroundUnderstanding }),
+            ...(answer && { answer }),
+          };
+        }
+        const value = row.feedback
+          ? await normalizeFeedbackEndReason(row.feedback, row.id, checkpointStatus)
+          : (unavailableReply(row.submission.model) as DisplayTurn);
         return {
           ...projectTeachingFeedback(value),
           ...(value.standingDirectiveDraft && row.derivationId && value.repliedAtMs && {
             standingDirectiveDraft: {
-              ...value.standingDirectiveDraft, draftId: row.derivationId, expiresAtMs: value.repliedAtMs + directiveDraftLifetimeMs,
+              ...value.standingDirectiveDraft,
+              draftId: row.derivationId,
+              expiresAtMs: value.repliedAtMs + directiveDraftLifetimeMs,
             },
           }),
           ...(writes && { writes }),
@@ -337,8 +390,9 @@ async function readSessionView(
         };
       }),
   );
+  const turns = rawTurns.filter((item): item is NonNullable<typeof item> => item !== null);
   const isTurnOnly = Boolean(timeline[0]?.submission.turnOnly || last.submission.turnOnly);
-  const pendingAnswer = last.status !== 'ready' && await interactionUserMessage(tx, last, receiptTurns);
+  const pendingAnswer = last.status !== 'ready' && await interactionUserMessage(tx, last, chatMessageAccess);
   return {
     id: last.submission.sessionId, caseId: last.submission.caseId, currentTurnId: last.id, status: last.status,
     ...(interactionReceipts.length ? { interactionReceipts } : {}),
@@ -379,7 +433,10 @@ export const getSession = (
   knownMounts: ReadonlySet<string> = new Set(),
 ) => {
   const scope = externalSourceReadScope(db, studioLearner);
-  return scope.read((tx, check) => readSessionView(tx, session, check, knownMounts));
+  const checkpoints = createAgentCheckpointStore(db, studioLearner, session);
+  return scope.read((tx, check) =>
+    readSessionView(tx, session, check, knownMounts, id => checkpoints.status(id)),
+  );
 };
 
 type TurnRequest = StudyTurnReplay & { id: FactId; command: CommandId; requestedRoute: unknown };
@@ -494,17 +551,42 @@ export async function openStudio(
     if (answering && last.id !== answering) throw new RequestError(409, '此题已有回答，请刷新后查看下一步。');
     return last;
   }
-  async function abandonInteraction(session: string, turnId: string) {
-    const store = createAgentCheckpointStore(db, studioLearner, session);
-    if (await store.status(turnId) !== 'suspended' || !await abandonAgent(store, turnId)) return false;
-    const last = await lastTurn(session);
-    if (last.id === turnId && last.status === 'pending') {
-      await cancelPendingTurnWork({
-        db, learner: studioLearner, slotType, purpose, turnId,
-        model: last.submission.model, turnOnly: last.submission.turnOnly,
-      });
+  async function tryAbandonInteraction(
+    session: string,
+    turnId: string,
+    reason: PendingTurnEndReason,
+  ): Promise<'not_abandoned' | 'ended' | 'already_done'> {
+    let last: SessionTurnView | undefined;
+    try {
+      last = (await loadHistory(db, session)).at(-1);
+    } catch (error) {
+      if (error instanceof RequestError) return 'not_abandoned';
+      throw error;
     }
-    return true;
+    if (!last || last.id !== turnId || last.status !== 'pending' || last.submission.turnOnly) {
+      return 'not_abandoned';
+    }
+    const store = createAgentCheckpointStore(db, studioLearner, session);
+    const status = await store.status(turnId);
+    const endReason: PendingTurnEndReason | undefined =
+      status === 'suspended' && await abandonAgent(store, turnId)
+        ? reason
+        : status === 'abandoned' || (status === 'suspended' && await store.status(turnId) === 'abandoned')
+          ? 'interaction_ended'
+          : undefined;
+    if (!endReason) return 'not_abandoned';
+    const finished = await cancelPendingTurnWork({
+      db, learner: studioLearner, slotType, purpose, turnId,
+      model: last.submission.model, turnOnly: last.submission.turnOnly, reason: endReason,
+    });
+    return finished ? 'ended' : 'already_done';
+  }
+  async function abandonInteraction(
+    session: string,
+    turnId: string,
+    reason: PendingTurnEndReason = 'interaction_ended',
+  ) {
+    return (await tryAbandonInteraction(session, turnId, reason)) === 'ended';
   }
   const sessionReply = async (session: string, turnOnly?: boolean) => ({
     ...(await loadSession(session)),
@@ -645,8 +727,12 @@ export async function openStudio(
       const req = buildTurnRequest(reqId, session, parent, text, rest);
       const prior = await replay(req);
       if (prior) return prior;
-      const last = await lastTurn(session, parent);
-      const abandoned = await abandonInteraction(session, parent);
+      let last = await lastTurn(session, parent);
+      const abandonOutcome = await tryAbandonInteraction(session, parent, 'interaction_ended');
+      const abandoned = abandonOutcome !== 'not_abandoned';
+      if (abandonOutcome === 'not_abandoned' && last.status === 'pending') {
+        last = await lastTurn(session, parent);
+      }
       if (abandoned || last.status !== 'pending') {
         return submitOrReplay(req, last.submission.caseId, rest);
       }
@@ -663,11 +749,21 @@ export async function openStudio(
     },
     cancel: async (session: string) => {
       const last = await lastTurn(session);
-      const cancelled = await abandonInteraction(session, last.id) ||
-        last.status === 'pending' && (await cancelPendingTurnWork({
-        db, learner: studioLearner, slotType, purpose, turnId: last.id,
-        model: last.submission.model, turnOnly: last.submission.turnOnly,
-      }));
+      const outcome = await tryAbandonInteraction(session, last.id, 'user_cancel');
+      let cancelled = outcome === 'ended';
+      if (outcome === 'not_abandoned' && last.status === 'pending') {
+        const store = createAgentCheckpointStore(db, studioLearner, session);
+        const status = await store.status(last.id);
+        const alreadyAbandoned = status === 'abandoned' || (
+          status === 'suspended' && !(await abandonAgent(store, last.id)) &&
+          await store.status(last.id) === 'abandoned'
+        );
+        cancelled = await cancelPendingTurnWork({
+          db, learner: studioLearner, slotType, purpose, turnId: last.id,
+          model: last.submission.model, turnOnly: last.submission.turnOnly,
+          reason: alreadyAbandoned ? 'interaction_ended' : 'user_cancel',
+        });
+      }
       return { cancelled, session: await loadSession(session) };
     },
   };

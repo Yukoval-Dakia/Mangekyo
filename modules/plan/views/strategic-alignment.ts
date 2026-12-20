@@ -129,6 +129,7 @@ export function extractStrategicStateFromFacts(
   let subjects: SubjectCapacityInput[] = [];
   const ruleExams: ExamMilestone[] = [];
   const dismissedInflectionIds: string[] = [];
+  let shownCountThisYear = 0;
 
   for (const row of rows) {
     const d = asRecord(row.data);
@@ -139,6 +140,7 @@ export function extractStrategicStateFromFacts(
       subjects = d.subjects as SubjectCapacityInput[];
     } else if (row.type === alignmentDecisionType && typeof d.briefId === 'string') {
       dismissedInflectionIds.push(d.briefId);
+      if (d.kind !== 'long_horizon_drift') shownCountThisYear += 1;
     } else if (row.type === 'plan.rule' && d.kind === 'exam' && typeof d.date === 'string') {
       ruleExams.push({ ref: row.id, date: d.date, ...(typeof d.title === 'string' ? { title: d.title } : {}) });
     }
@@ -152,6 +154,6 @@ export function extractStrategicStateFromFacts(
     weeksRemaining: typeof campaign?.weeksRemaining === 'number' ? campaign.weeksRemaining : 4,
     semesterSwitched: campaign?.semesterSwitched === true,
     triagePolicy, subjects, recentIngests10d: schoolIngests(ingests),
-    dismissedInflectionIds, shownCountThisYear: dismissedInflectionIds.length,
+    dismissedInflectionIds, shownCountThisYear,
   };
 }

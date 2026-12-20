@@ -8,6 +8,7 @@ import {
   commandId,
   eraseOriginal,
   factId,
+  isFactMemoryHeld,
   LifecycleError,
   listLiveFactRows,
   workerStorage,
@@ -41,7 +42,9 @@ import {
   collectCompressionInputs, compressReviewCards, projectCompressionReceipt, resolveCompressionOutcome, selectCompressionMotif,
 } from '@mangekyo/module-plan/views/fire-compression';
 import { computeFireCredit } from '@mangekyo/module-plan/views/fire-credit';
-import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
+import {
+  assessScheduleBacklog, composeMemorizeSession, resolveMemorizeCarryoverCards,
+} from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
 import { readVocabSchedules, todayVocabularyTitles } from '../knowledge/organizer.ts';
@@ -75,6 +78,16 @@ const limitOf = (value: string | null, fallback: number) => {
   const limit = Number(value);
   if (!isPositiveInt(limit) || limit > 100) throw fail(400, '队列数量无效。');
   return limit;
+};
+const revisitKeysOf = (params: URLSearchParams): readonly string[] => {
+  const seen = new Set<string>();
+  for (const raw of params.getAll('revisit')) {
+    const key = raw.trim();
+    if (!key || key.length > 200 || /[\u0000-\u001f\u007f]/.test(key)) continue;
+    seen.add(key);
+    if (seen.size >= 24) break;
+  }
+  return [...seen];
 };
 
 async function extractMemorizeFlowContext(
@@ -318,8 +331,90 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ...(plan ? { plan } : {}),
       });
       const compression = reviewSnapshot && cards.some(card => card.conceptId) && reviewCompression(reviewSnapshot, asOf);
+      const selectedCards = compression ? compressReviewCards(cards, compression.selection) : cards;
+      const revisit = revisitKeysOf(params);
+      const carryover = revisit.length
+        ? resolveMemorizeCarryoverCards(rows, schedules, revisit, { confusableMap })
+        : [];
+      const targetByKey = new Map<string, (typeof selectedCards)[number]>();
+      for (const card of [...selectedCards, ...carryover]) {
+        if (!targetByKey.has(card.key)) targetByKey.set(card.key, card);
+      }
+      const versionCache = new Map<string, string | null>();
+      const factVersion = async (id: string) => {
+        if (versionCache.has(id)) return versionCache.get(id) ?? null;
+        const snap = await storageFact(tx, id);
+        const value = snap ? `${snap.ref.rev}:${snap.accessEpoch}` : null;
+        versionCache.set(id, value);
+        return value;
+      };
+      const cardVersionOf = async (card: (typeof cards)[number]) => {
+        const parts: string[] = [];
+        if (card.deckId) {
+          const v = await factVersion(card.deckId);
+          if (v) parts.push(`deck:${card.deckId}@${v}`);
+        }
+        if (card.conceptId) {
+          const v = await factVersion(card.conceptId);
+          if (v) parts.push(`concept:${card.conceptId}@${v}`);
+        }
+        for (const refId of card.backtrace ?? []) {
+          const v = await factVersion(refId);
+          if (v) parts.push(`ref:${refId}@${v}`);
+        }
+        return parts.length ? parts.join('|') : undefined;
+      };
+      const holdRead = storage(tx);
+      const isHeldId = (id: string) =>
+        hc.ulidExact.test(id) ? isFactMemoryHeld(holdRead, factId(id)) : Promise.resolve(true);
+      const latestByKey = new Map<string, {
+        readonly deckId?: string; readonly conceptId?: string;
+        readonly summary: {
+          readonly day: string; readonly outcome: VocabEncounter['signal']['outcome'];
+          readonly opportunity?: string; readonly requestId?: string;
+        };
+      }>();
+      for (const key of revisit) {
+        const target = targetByKey.get(key);
+        if (!target) continue;
+        const [latest] = await listLiveFactRows(tx, {
+          types: [vocabEncounterType], purpose: 'teaching', jsonField: ['key', key],
+          order: 'created_desc', limit: 1,
+        });
+        const enc = latest?.type === vocabEncounterType ? latest.data as VocabEncounter | undefined : undefined;
+        if (!latest || enc?.key !== key || !enc.signal || typeof enc.day !== 'string') continue;
+        if (enc.deckId !== target.deckId || enc.conceptId !== target.conceptId) continue;
+        if (await isFactMemoryHeld(holdRead, latest.id)) continue;
+        if (enc.conceptId && await isHeldId(enc.conceptId)) continue;
+        if (enc.deckId && await isHeldId(enc.deckId)) continue;
+        latestByKey.set(key, {
+          ...(enc.deckId ? { deckId: enc.deckId } : {}),
+          ...(enc.conceptId ? { conceptId: enc.conceptId } : {}),
+          summary: {
+            day: enc.day,
+            outcome: enc.signal.outcome,
+            ...(enc.opportunity ? { opportunity: enc.opportunity } : {}),
+            ...(enc.requestId ? { requestId: enc.requestId } : {}),
+          },
+        });
+      }
+      const decorate = async (list: readonly (typeof cards)[number][], includeLatest: boolean) =>
+        Promise.all(list.map(async card => {
+          const cardVersion = await cardVersionOf(card);
+          const hit = includeLatest ? latestByKey.get(card.key) : undefined;
+          const latestEncounter = hit && hit.deckId === card.deckId && hit.conceptId === card.conceptId
+            ? hit.summary : undefined;
+          return {
+            ...card,
+            ...(cardVersion ? { cardVersion } : {}),
+            ...(latestEncounter ? { latestEncounter } : {}),
+          };
+        }));
+      const decoratedCards = await decorate(selectedCards, revisit.length > 0);
+      const revisitCards = revisit.length ? await decorate(carryover, true) : undefined;
       return {
-        cards: compression ? compressReviewCards(cards, compression.selection) : cards,
+        cards: decoratedCards,
+        ...(revisitCards ? { revisitCards } : {}),
         day,
         source: found.source,
         ...(stoppingSignal ? { stoppingSignal } : {}),

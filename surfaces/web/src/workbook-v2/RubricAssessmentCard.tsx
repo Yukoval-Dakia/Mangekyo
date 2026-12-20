@@ -1,8 +1,37 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { assessmentNote, errorStageLabel } from '../learning-labels.ts';
 import MathText from '../math-text.tsx';
 import { Button, Chip } from '../ui';
-import type { VerifiableCheckState, WorkbookCheck, WorkbookV2Assessment, WorkbookV2Critique, WorkbookV2VerifiableCheck } from './types.ts';
+import type {
+  FocusedQuestion, StepVerdictWire, VerifiableCheckState, WorkbookCheck, WorkbookReviewActions,
+  WorkbookV2Assessment, WorkbookV2Attempt, WorkbookV2Critique, WorkbookV2Feedback, WorkbookV2VerifiableCheck,
+} from './types.ts';
+
+export function formatGradingErrorMessage(order: number, message: string): string {
+  const trimmed = message.trim();
+  const prefix = trimmed.startsWith('批改未完成') || trimmed.startsWith('批注未完成') ? '' : '批改未完成。';
+  return `第 ${order + 1} 题${prefix}${trimmed}`;
+}
+
+export const isAttemptGradingQueued = (attempt?: WorkbookV2Attempt | null) =>
+  attempt?.formalAssessment?.state === 'queued' || attempt?.legacyAssessmentQueued === true;
+
+export function pendingRubricQuestionIds(
+  questions: readonly FocusedQuestion[],
+  feedbackByQuestion: ReadonlyMap<string, WorkbookV2Feedback>,
+  assessmentByQuestion: ReadonlyMap<string, WorkbookV2Assessment>,
+  appeals: WorkbookReviewActions['appeals'] | undefined,
+  formalCriteria: readonly { readonly itemId: string }[] | undefined,
+): string[] {
+  return questions.filter(q => {
+    const answer = feedbackByQuestion.get(q.id)?.answer;
+    const assessment = assessmentByQuestion.get(q.id);
+    const appeal = appeals && Object.hasOwn(appeals, q.id) ? appeals[q.id] : undefined;
+    return q.kind === 'rubric' && typeof answer === 'string' && answer.trim() &&
+      !formalCriteria?.some(c => c.itemId === q.id) && !(appeal?.status === 'resolved' && !appeal.stale) &&
+      (!assessment || (!assessment.critique && assessment.verdict === 'pending'));
+  }).map(q => q.id);
+}
 
 export { errorStageLabel };
 
@@ -255,12 +284,89 @@ export function AssessTrigger({ onAssess, destination, count, progress }: {
 }
 
 export type CorrectionReflection = { note?: string; purpose?: 'teaching' };
-export function MarkCorrectedButton({ busy, recorded, onMark }: {
-  busy: boolean; recorded: boolean; onMark: (reflection: CorrectionReflection) => void;
+export type QuestionCorrectionState = {
+  attemptRev: number;
+  recorded: boolean;
+  note?: string;
+  correctionId?: string;
+};
+
+export function applyStepRepairCorrection(
+  attempt: WorkbookV2Attempt,
+  itemId: string,
+  result: {
+    parentSubmissionId: string;
+    parentSubmissionRev: number;
+    correctionVerdict: string;
+    stepVerdicts: readonly StepVerdictWire[];
+  },
+): WorkbookV2Attempt {
+  if (attempt.id !== result.parentSubmissionId || attempt.rev !== result.parentSubmissionRev) return attempt;
+  const corrected = new Set(attempt.correctedItemIds);
+  if (result.correctionVerdict === 'correct') corrected.add(itemId);
+  else corrected.delete(itemId);
+  const corrections = attempt.corrections
+    ? Object.fromEntries(Object.entries(attempt.corrections).filter(([key]) => key !== itemId))
+    : undefined;
+  return {
+    ...attempt,
+    correctedItemIds: [...corrected],
+    ...(corrections && Object.keys(corrections).length ? { corrections } : {}),
+    stepVerdicts: { ...attempt.stepVerdicts, [itemId]: result.stepVerdicts },
+  };
+}
+
+export function resolveQuestionCorrection(
+  attempt: WorkbookV2Attempt | null | undefined,
+  itemId: string | undefined,
+  correctionItemIds: ReadonlySet<string>,
+  correctedItemIds: ReadonlySet<string>,
+): QuestionCorrectionState | undefined {
+  if (!attempt || !itemId || !correctionItemIds.has(itemId) || typeof attempt.rev !== 'number') return undefined;
+  const recorded = correctedItemIds.has(itemId);
+  const rec = attempt.corrections;
+  const saved = rec && Object.hasOwn(rec, itemId) ? rec[itemId] : undefined;
+  const note = recorded && typeof saved?.note === 'string' && saved.note.trim() ? saved.note : undefined;
+  return {
+    attemptRev: attempt.rev,
+    recorded,
+    ...(note ? { note, ...(saved?.id ? { correctionId: saved.id } : {}) } : {}),
+  };
+}
+
+export function MarkCorrectedButton({ busy, recorded, savedNote, onMark }: {
+  busy: boolean; recorded: boolean; savedNote?: string | undefined;
+  onMark?: ((reflection: CorrectionReflection) => void) | undefined;
 }) {
   const [note, setNote] = useState('');
   const [share, setShare] = useState(false);
-  if (recorded) return <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>;
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
+  if (recorded) {
+    const reflection = typeof savedNote === 'string' && savedNote.trim() ? savedNote : undefined;
+    if (!reflection) return <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>;
+    return (
+      <div className="wbv2-correction-recorded">
+        <div className="wbv2-correction-recorded-head">
+          <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>
+          <button
+            type="button" className="wbv2-correction-toggle"
+            aria-expanded={expanded} aria-controls={panelId}
+            onClick={() => setExpanded(open => !open)}
+          >
+            {expanded ? '收起订正反思' : '查看订正反思'}
+          </button>
+        </div>
+        {expanded && (
+          <section id={panelId} className="wbv2-correction-reflection" aria-label="本次订正反思">
+            <p className="wbv2-correction-reflection-kicker">本次订正反思（仅本人回看，与下方自留口诀分开保存）</p>
+            <p className="wbv2-correction-reflection-body">{reflection}</p>
+          </section>
+        )}
+      </div>
+    );
+  }
+  if (!onMark) return null;
   return (
     <div className="wbv2-correction-note">
       <label>订正反思（可选）
