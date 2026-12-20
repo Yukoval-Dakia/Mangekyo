@@ -1,9 +1,9 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { commandId, factId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import type { TextbookBlock } from '@mangekyo/module-content/views/textbook-page';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openTextbook, openWorkspaceTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
@@ -169,11 +169,15 @@ it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and
     await expect(textbook.revise({ ...edit('legacy-edit', 1, 1, 'anything', '不能迁移'), id: noteId })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('只能读取') });
 
     let url = 'http://127.0.0.1:3425/v1';
+    let seenPurpose: string | undefined;
     const tbGen = openTextbook(db, content, { async onFactsChanged() {} }, undefined, undefined, {
       loadProvider: async () => ({ ...mockProviderSettings({ id: 'm', baseUrl: url, model: 'm', reasoningEffort: 'low', apiKey: '' }), allowSearch: false }),
-      authorTextbook: async c => ({ draft: { mode: 'full', title: `${c.topic}精讲`, summary: '摘要', tags: [], sourceIds: [], sections: [
-        { heading: '直觉', kind: 'overview', body: '概念直觉说明。' }, { heading: '例题', kind: 'example', body: '典型例题解析。' },
-      ] }, usage: { model: 'm', durationMs: 1 } }),
+      authorTextbook: async (c, opts) => {
+        seenPurpose = opts?.authority?.purpose;
+        return { draft: { mode: 'full', title: `${c.topic}精讲`, summary: '摘要', tags: [], sourceIds: [], sections: [
+          { heading: '直觉', kind: 'overview', body: '概念直觉说明。' }, { heading: '例题', kind: 'example', body: '典型例题解析。' },
+        ] }, usage: { model: 'm', durationMs: 1 } };
+      },
     });
     await expect(tbGen.generate({ learner, requestId: request('gen-404'), topic: '无' })).rejects.toMatchObject({ status: 404 });
     const pId = factId(stableId('tb-gen', 'p'));
@@ -185,7 +189,32 @@ it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and
     await expect(tbGen.generate({ learner, requestId: request('gen-503'), topic: '极限' })).rejects.toMatchObject({ status: 503 });
     url = 'http://127.0.0.1:3425/v1';
     const generated = await tbGen.generate({ learner, requestId: request('gen-201'), topic: '极限' });
+    expect(seenPurpose).toBe('teaching');
     expect(generated).toMatchObject({ title: '极限精讲', undo_token: expect.any(String) });
+    // S1: real authorTextbookWithModel path enforces live TextbookEvidenceAuthority on mid-run memoryHold.
+    const tbReal = openTextbook(db, content, { async onFactsChanged() {} }, undefined, undefined, {
+      loadProvider: async () => ({
+        ...mockProviderSettings({ id: 'm', baseUrl: url, model: 'm', reasoningEffort: 'low', apiKey: '' }),
+        allowSearch: false,
+      }),
+    });
+    const holdFetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+      await studioHost(db, { learner }).lockedTx(tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(
+          tx, tick, stableId('tb-hold', pId), 'companion.memoryHold', { target: pId, held: true }, ['storage'],
+        )));
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({
+          title: '极限速查', summary: '基于教材页生成速查。', tags: [], sourceIds: [pId],
+          sections: [{ heading: '定义', kind: 'overview', body: 'epsilon-delta 严格定义。', sourceIds: [pId] },
+            { heading: '总结', kind: 'summary', body: '核对邻域与去心条件。', sourceIds: [pId] }],
+        }) } }],
+      });
+    });
+    try {
+      await expect(tbReal.generate({ learner, requestId: request('gen-s1-hold'), topic: '极限', mode: 'cheatsheet' }))
+        .rejects.toThrow();
+    } finally { holdFetch.mockRestore(); }
     expect(await tbGen.undo({ learner, id: generated.id }, generated.undo_token)).toMatchObject({ status: 'withdrawn' });
     await expect(tbGen.get({ learner, id: generated.id })).rejects.toMatchObject({ status: 403 });
     await expect(tbGen.proposal({ learner, id: pId }, stableId('missing-prop'), { blockIds: [] })).rejects.toMatchObject({ status: 404 });

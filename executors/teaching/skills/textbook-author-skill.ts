@@ -13,7 +13,8 @@ import {
 import type { CraftPlaybookSignal, RepresentationResearchPlan } from './faculty-representation-research-skill.ts';
 import {
   buildEvidenceCoverage, buildTextbookEvidenceCatalog, catalogView, createEvidenceSession,
-  createTextbookEvidenceReader, DEFAULT_MAX_OPENS, DEFAULT_MAX_PER_OPEN, DEFAULT_MAX_TOTAL_CHARS, normalizeExact,
+  createTextbookEvidenceReader, DEFAULT_MAX_OPENS, DEFAULT_MAX_PER_OPEN, DEFAULT_MAX_TOTAL_CHARS,
+  isConditionInReadWindows, normalizeExact,
   type TextbookAuthorEvidenceReport, type TextbookEvidenceAuthority, type TextbookEvidenceCatalogEntry,
   type TextbookEvidenceCoverage, type TextbookEvidenceKind, type TextbookEvidencePurpose,
   type TextbookEvidenceSession, type TextbookEvidenceSnapshot, type TextbookEvidenceStage,
@@ -38,6 +39,7 @@ export type AuthoringMasterySummary = {
   readonly evidenceCount?: number; readonly forgettingTrend?: string | null;
 };
 export type AuthoringMistakeSignal = ErrFields & {
+  readonly rev?: number;
   readonly attemptId?: string; readonly paperId?: string; readonly paperTitle?: string; readonly itemId?: string;
   readonly questionId?: string; readonly questionPrompt?: string; readonly verdict?: string;
   readonly summary: string; readonly learnerAnswer?: string | null;
@@ -52,7 +54,8 @@ export type AuthoringSourceQuestion = Omit<ErrFields, 'occurredAt'> & {
   readonly mistakeSummary?: string | null;
 };
 export type AuthoringStickingPointSignal = string | (ErrFields & {
-  readonly kind?: string; readonly id?: string; readonly title: string; readonly excerpt: string;
+  readonly kind?: string; readonly id?: string; readonly rev?: number;
+  readonly title: string; readonly excerpt: string;
 });
 export type TextbookRequiredCondition = {
   readonly id: string; readonly text: string; readonly sourceId?: string; readonly location?: string;
@@ -67,7 +70,9 @@ export type ConceptAuthoringContext = {
   readonly mode?: 'full' | 'cheatsheet' | 'concept_gap' | 'mistake_variant';
   readonly hasSufficientBasis?: boolean; readonly emptyReason?: string | null; readonly topic: string;
   readonly concept?: AuthoringConceptSummary | null; readonly mastery?: AuthoringMasterySummary | null;
-  readonly relatedConcepts?: readonly { readonly id: string; readonly title: string; readonly relation?: string }[];
+  readonly relatedConcepts?: readonly {
+    readonly id: string; readonly rev?: number; readonly title: string; readonly relation?: string;
+  }[];
   readonly mistakes?: readonly AuthoringMistakeSignal[];
   readonly stickingPoints?: readonly AuthoringStickingPointSignal[];
   readonly sourceSnippets?: readonly AuthoringSourceSnippet[];
@@ -438,9 +443,14 @@ function verifyLearnerQuoteField(
     return undefined;
   }
   if (!session) return { ref, quote };
-  const lWin = session.learnerWindows.get(ref) ?? session.windows.get(ref);
-  if (!lWin) {
-    errors.push(`「${heading}」引用的学生原文 ${ref} 尚未经 read_textbook_evidence 展开核验。`);
+  const rec = session.records.get(ref);
+  const lWin = session.learnerWindows.get(ref);
+  const meta = session.openedMeta.get(ref);
+  if (
+    !rec || rec.learnerOriginal === undefined || !lWin || !meta?.learnerRead ||
+    session.revokedOrStale.has(ref) || (rec.sourceId && session.revokedOrStale.has(rec.sourceId))
+  ) {
+    errors.push(`「${heading}」引用的学生原文 ${ref} 不含已展开核验的学生原答，严禁以非学生原文冒充学生原话。`);
     return undefined;
   }
   if (!verifyEvidenceQuote(lWin, { ref: lWin.ref, rev: lWin.rev, quote })) {
@@ -602,22 +612,33 @@ function sanitizeDraft(
   repaired: boolean, session?: TextbookEvidenceSession,
 ): AuthoredTextbookDraft {
   const blockedIds = new Set([...(session?.excludedSourceIds ?? []), ...(session?.revokedOrStale.keys() ?? [])]);
-  const allowed = new Set(
-    [
-      ...(context.sourceSnippets?.map(s => s.id) ?? []),
-      ...(context.existingTextbookPages?.map(p => p.id) ?? []),
-      ...(context.concept ? [context.concept.id] : []),
-      ...(context.witnessFactIds ?? []),
-    ].filter(id => !blockedIds.has(id)),
-  );
+  const allowed = session?.authority
+    ? new Set([
+        ...[...session.records.values()].map(r => r.sourceId).filter((id): id is string => Boolean(id)),
+        ...session.authorizedMeta.keys(),
+      ].filter(id => !blockedIds.has(id)))
+    : new Set(
+        [
+          ...(context.sourceSnippets?.map(s => s.id) ?? []),
+          ...(context.existingTextbookPages?.map(p => p.id) ?? []),
+          ...(context.concept ? [context.concept.id] : []),
+          ...(context.witnessFactIds ?? []),
+        ].filter(id => !blockedIds.has(id)),
+      );
   const rawCited = [
     ...(Array.isArray(raw.sourceIds) ? raw.sourceIds : []),
     ...(Array.isArray(raw.sections)
-      ? raw.sections.flatMap(s => (isRecord(s) && Array.isArray(s.sourceIds) ? s.sourceIds : [])) : []),
+      ? raw.sections.flatMap(s => (isRecord(s) ? [
+          ...(Array.isArray(s.sourceIds) ? s.sourceIds : []),
+          ...(typeof s.questionId === 'string' ? [s.questionId] : []),
+        ] : [])) : []),
   ].filter((v): v is string => typeof v === 'string');
   const forbiddenCited = rawCited.filter(id => blockedIds.has(id.trim()));
   const questionIds = new Set(
-    context.candidateQuestions?.map(q => q.questionId).filter(id => context.witnessFactIds?.includes(id)),
+    context.candidateQuestions
+      ?.filter(q => !blockedIds.has(q.questionId) && !q.conceptIds.some(cid => blockedIds.has(cid)))
+      .map(q => q.questionId)
+      .filter(id => context.witnessFactIds?.includes(id)),
   );
   const parsed = parseSections(raw.sections, allowed, {
     minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true, questionIds, ...(session ? { session } : {}),
@@ -649,7 +670,12 @@ function sanitizeDraft(
   for (const cond of requiredPool.values()) {
     const needle = normalizeExact(cond.text);
     if (needle && !visible.includes(needle)) {
-      const gap = `遗漏必要条件「${needle}」（位置：${cond.location ?? cond.id}），请补齐原条件与单位，禁止静默省略。`;
+      const read = isConditionInReadWindows(session, cond, needle);
+      const loc = cond.location ?? cond.id;
+      const gap = read
+        ? `遗漏必要条件「${needle}」（位置：${loc}），请补齐原条件与单位，禁止静默省略。`
+        : `遗漏必要条件（位置：${loc}${cond.sourceId ? `，来源：${cond.sourceId}` : ''}），` +
+          '请先展开对应位置并补齐原条件与单位，禁止静默省略。';
       missingConditions.push(gap);
       errors.push(gap);
     }
@@ -681,39 +707,40 @@ function buildInitialGoalPayload(
   mode: TextbookAuthorMode,
   session?: TextbookEvidenceSession,
 ) {
+  const blockedIds = new Set([...(session?.excludedSourceIds ?? []), ...(session?.revokedOrStale.keys() ?? [])]);
   const catalog = session?.catalog ?? buildTextbookEvidenceCatalog(context).entries.map(catalogView);
   const limits = session?.limits ?? {
     maxOpens: DEFAULT_MAX_OPENS, maxTotalChars: DEFAULT_MAX_TOTAL_CHARS, maxCharsPerOpen: DEFAULT_MAX_PER_OPEN,
   };
+  const conceptAllowed = Boolean(context.concept && !blockedIds.has(context.concept.id));
+  const safeRelated = (context.relatedConcepts ?? []).filter(rc => !blockedIds.has(rc.id));
+  const safeQuestions = (context.candidateQuestions ?? [])
+    .filter(q => !blockedIds.has(q.questionId) && !q.conceptIds.some(cid => blockedIds.has(cid)))
+    .map(({ questionId, rev, conceptIds }) => ({ questionId, rev, conceptIds }));
+  const safeRequired = (context.requiredConditions ?? [])
+    .filter(c => !c.sourceId || !blockedIds.has(c.sourceId))
+    .map(({ id, sourceId, location }) => ({
+      id, ...(sourceId ? { sourceId } : {}), ...(location ? { location } : {}),
+    }));
   return {
     topic: context.topic.trim(),
     mode,
     ...(context.focus ? { focus: context.focus } : {}),
-    ...(context.concept ? {
+    ...(conceptAllowed && context.concept ? {
       concept: {
         id: context.concept.id, ...(context.concept.rev !== undefined ? { rev: context.concept.rev } : {}),
         title: context.concept.title, ...(context.concept.subject ? { subject: context.concept.subject } : {}),
         ...(context.concept.summary ? { summary: cleanText(context.concept.summary, 240) } : {}),
       },
     } : {}),
-    ...(context.mastery ? { mastery: context.mastery } : {}),
-    ...(context.relatedConcepts?.length ? { relatedConcepts: context.relatedConcepts } : {}),
+    ...(conceptAllowed && context.mastery ? { mastery: context.mastery } : {}),
+    ...(safeRelated.length ? { relatedConcepts: safeRelated } : {}),
     ...(context.representationPlan ? { representationPlan: context.representationPlan } : {}),
     ...(context.craftPlaybooks?.length ? { craftPlaybooks: context.craftPlaybooks } : {}),
-    ...(context.candidateQuestions?.length ? {
-      candidateQuestions: context.candidateQuestions.map(({ questionId, rev, conceptIds }) => ({
-        questionId, rev, conceptIds,
-      })),
-    } : {}),
+    ...(safeQuestions.length ? { candidateQuestions: safeQuestions } : {}),
     evidenceCatalog: catalog,
     readingBudget: limits,
-    ...(context.requiredConditions?.length ? {
-      requiredConditionLocations: context.requiredConditions
-        .filter(c => !c.sourceId || !session?.excludedSourceIds.has(c.sourceId))
-        .map(({ id, sourceId, location }) => ({
-          id, ...(sourceId ? { sourceId } : {}), ...(location ? { location } : {}),
-        })),
-    } : {}),
+    ...(safeRequired.length ? { requiredConditionLocations: safeRequired } : {}),
   };
 }
 

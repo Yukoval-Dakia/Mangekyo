@@ -1,6 +1,8 @@
 import { propose_revision } from '../core/propose-revision.ts';
 import { hasKnownMaintenanceFields } from './event-hooks.ts';
-import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
+import {
+  authorBook, createHostTextbookEvidenceAuthority, enrichAuthoringContextRevs, prepareBook, publishBook,
+} from '../knowledge/textbook-publishing.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import {
   agentSources, backgroundBlock, checkAgentSources, schedule_agent_job, quietReason, isQuietCode, type AgentSource,
@@ -940,9 +942,20 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             return null;
           }
           const scoped = goalBasis ? {
-            ...authoringCtx, relatedConcepts: authoringCtx.relatedConcepts.filter(c => creation.conceptIds.includes(c.id)),
+            ...authoringCtx,
+            relatedConcepts: authoringCtx.relatedConcepts.filter(c => creation.conceptIds.includes(c.id)),
           } : authoringCtx;
-          const authored = await authorBook(scoped, { provider, requestId: effectId, ...options }, deps.authorTextbook);
+          const authority = createHostTextbookEvidenceAuthority({
+            db, learner: host.learner, purpose: readPurpose, maySend,
+            expectedDeletionWatermark: generation, snapshots,
+            authorize: () => host.snapshot(tx => authorize(tx, authorBasis)),
+            ...(options.signal ? { signal: options.signal } : {}),
+          });
+          const authored = await authorBook(
+            enrichAuthoringContextRevs(scoped, snapshots),
+            { provider, requestId: effectId, ...options, authority },
+            deps.authorTextbook,
+          );
           const cited = new Set([...authored.draft.sourceIds, ...authored.draft.sections.flatMap(s => s.sourceIds ?? [])]);
           return {
             draft: authored.draft as unknown as Json, usage: authored.usage,

@@ -8,10 +8,12 @@ import {
 import {
   researchRepresentationWithModel, type RepresentationResearchPlan,
 } from '@mangekyo/teaching/skills/faculty-representation-research-skill';
-import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
+import {
+  authorBook, createHostTextbookEvidenceAuthority, enrichAuthoringContextRevs, prepareBook, publishBook,
+} from '../knowledge/textbook-publishing.ts';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  commandId, factId, listFactIds, listFactsStatus, readAvailable, snapshotFactReaders,
+  commandId, deletionWatermark, factId, listFactIds, listFactsStatus, readAvailable, snapshotFactReaders,
   type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
@@ -283,20 +285,21 @@ export function openFacultyArtifacts(
       });
     }
     return runPulsed('authoring', ctx.signal, async (route, audit) => {
-      const { snapshots, snippets, mandate, craftPlaybooks } = await host.snapshot(async tx => {
+      const { snapshots, snippets, mandate, craftPlaybooks, watermark } = await host.snapshot(async tx => {
         await checkActive(tx, ctx.signal);
         const mandate = await mandateForStep(tx, step, route.maySend);
         const snapshots = new Map<string, FactSnapshot>();
         const ids = await listFactIds(tx, { types: rawSourceTypes, purpose, order: 'created_desc', limit: 8 });
         const ordered = [...new Set([...(step.targetArtifactId ? [step.targetArtifactId] : []), ...ids])];
-        const [snippets, craft] = await Promise.all([
+        const [snippets, craft, watermark] = await Promise.all([
           collectSourceSnippets(tx, ordered, route.maySend, snapshots, {
             ...(step.targetArtifactId ? { requiredId: step.targetArtifactId } : {}), limit: 3,
           }),
           collectCraftPlaybookSignals(tx, purpose, route.maySend),
+          deletionWatermark(tx),
         ]);
         for (const f of craft.facts) snapshots.set(f.ref.id, f);
-        return { snapshots, mandate, snippets, craftPlaybooks: craft.playbooks };
+        return { snapshots, mandate, snippets, craftPlaybooks: craft.playbooks, watermark };
       });
       if (!snippets.length || !snapshots.size) return { result: empty('没有足够的已授权原作。') };
       const witnesses = authoringWitnesses(snapshots, snapshots.keys());
@@ -316,12 +319,26 @@ export function openFacultyArtifacts(
       } catch (err) {
         if (ctx.signal.aborted || quietReason(err)) throw err;
       }
+      const authority = createHostTextbookEvidenceAuthority({
+        db, learner: host.learner, purpose, maySend: route.maySend,
+        expectedDeletionWatermark: watermark, snapshots,
+        authorize: async () => {
+          await route.authorize?.();
+          await host.snapshot(async tx => {
+            await checkActive(tx, ctx.signal);
+            if (step.sources) await checkAgentSources(tx, step.sources);
+          });
+        },
+        signal: ctx.signal,
+      });
       const authored = await runArtifactEffect(
-        'faculty-draft-v1', ctx, budget, route, audit, snapshots, { witnesses: endpointDigest(witnesses as unknown as Json) },
-        (requestId, transport, signal) => authorBook({
+        'faculty-draft-v1', ctx, budget, route, audit, snapshots,
+        { witnesses: endpointDigest(witnesses as unknown as Json) },
+        (requestId, transport, signal) => authorBook(enrichAuthoringContextRevs({
           mode, topic, hasSufficientBasis: true, sourceSnippets: snippets, witnessFactIds: snippets.map(s => s.id),
-          ...(craftPlaybooks.length ? { craftPlaybooks } : {}), ...(representationPlan ? { representationPlan } : {}),
-        }, { provider: route.provider, requestId, signal, transport }),
+          ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
+          ...(representationPlan ? { representationPlan } : {}),
+        }, snapshots), { provider: route.provider, requestId, signal, transport, authority }),
       );
       return buildDraftResult(
         ctx.runId, authored.draft, { topic, witnesses },

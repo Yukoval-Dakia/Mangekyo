@@ -71,6 +71,7 @@ export type EvidenceRecord = TextbookEvidenceCatalogEntry & {
 export type TextbookEvidenceSession = {
   readonly catalog: readonly TextbookEvidenceCatalogEntry[];
   readonly records: ReadonlyMap<string, EvidenceRecord>;
+  readonly authorizedMeta: ReadonlyMap<string, { readonly rev: number; readonly accessEpoch?: string }>;
   readonly excluded: readonly { readonly ref: string; readonly sourceId?: string; readonly reason: string }[];
   readonly excludedSourceIds: ReadonlySet<string>;
   readonly revokedOrStale: Map<string, string>;
@@ -102,9 +103,32 @@ const clampInt = (v: number | undefined, fallback: number, min: number, max: num
 export const normalizeExact = (value: unknown): string =>
   typeof value === 'string' ? value.replace(/\p{Cc}|\p{Cf}/gu, ' ').replace(/\s+/g, ' ').trim() : '';
 
-function extractMarkdownFootnotes(text: string, sourceRef: string): TextbookRequiredCondition[] {
+const MAX_PREVIEW_EVIDENCE_CHARS = 8_000;
+
+function mergedReadSpans(window: EvidenceWindow): TextbookSpan[] {
+  const sorted = [...window.parts].sort((a, b) => a.start - b.start);
+  const merged: TextbookSpan[] = [];
+  for (const part of sorted) {
+    const last = merged.at(-1);
+    if (last && part.start <= last.end) {
+      merged[merged.length - 1] = { start: last.start, end: Math.max(last.end, part.end) };
+    } else {
+      merged.push({ start: part.start, end: part.end });
+    }
+  }
+  return merged;
+}
+
+function extractReadMarkdownFootnotes(
+  text: string, window: EvidenceWindow, sourceRef: string,
+): TextbookRequiredCondition[] {
+  const spans = mergedReadSpans(window);
+  if (!spans.length) return [];
   const out: TextbookRequiredCondition[] = [];
   for (const m of text.matchAll(/^\[\^([^\]]+)\]:\s*(.+)$/gm)) {
+    const start = m.index;
+    const end = start + m[0].replace(/\r$/, '').length;
+    if (!spans.some(s => s.start <= start && end <= s.end)) continue;
     const label = m[1]?.trim();
     const body = normalizeExact(m[2]);
     if (label && body) {
@@ -112,6 +136,22 @@ function extractMarkdownFootnotes(text: string, sourceRef: string): TextbookRequ
     }
   }
   return out;
+}
+
+export function isConditionInReadWindows(
+  session: TextbookEvidenceSession | undefined, cond: TextbookRequiredCondition, needle: string,
+): boolean {
+  if (!session) return true;
+  for (const [ref, win] of session.windows) {
+    const rec = session.records.get(ref);
+    if (session.revokedOrStale.has(ref) || (rec?.sourceId && session.revokedOrStale.has(rec.sourceId))) continue;
+    if (cond.sourceId && rec?.sourceId !== cond.sourceId && ref !== cond.sourceId) continue;
+    for (const span of mergedReadSpans(win)) {
+      const slice = rec ? rec.text.slice(span.start, span.end) : win.parts.map(p => p.text).join('\n');
+      if (normalizeExact(slice).includes(needle)) return true;
+    }
+  }
+  return false;
 }
 
 function inspectStructure(text: string, hasLearnerOriginal: boolean) {
@@ -135,15 +175,17 @@ function verifySnapshot(
   if (!snapshot) return { ok: false, code: 'access_revoked', reason: 'source_unavailable' };
   if (snapshot.retracted) return { ok: false, code: 'access_revoked', reason: 'source_retracted' };
   if (snapshot.held) return { ok: false, code: 'access_revoked', reason: 'memory_hold' };
-  if (snapshot.recipientAllowed === false) return { ok: false, code: 'access_revoked', reason: 'recipient_denied' };
+  const recipientDenied = authority.recipient !== undefined
+    ? snapshot.recipientAllowed !== true : snapshot.recipientAllowed === false;
+  if (recipientDenied) return { ok: false, code: 'access_revoked', reason: 'recipient_denied' };
   if (!snapshot.purposes?.includes(authority.purpose)) {
     return { ok: false, code: 'access_revoked', reason: 'purpose_denied' };
   }
   if (snapshot.rev !== expectedRev) return { ok: false, code: 'basis_stale', reason: 'version_mismatch' };
-  if (expectedEpoch && snapshot.accessEpoch && snapshot.accessEpoch !== expectedEpoch) {
+  if (expectedEpoch !== undefined && snapshot.accessEpoch !== expectedEpoch) {
     return { ok: false, code: 'basis_stale', reason: 'epoch_mismatch' };
   }
-  if (expectedWatermark && snapshot.deletionWatermark && snapshot.deletionWatermark !== expectedWatermark) {
+  if (expectedWatermark !== undefined && snapshot.deletionWatermark !== expectedWatermark) {
     return { ok: false, code: 'basis_stale', reason: 'watermark_changed' };
   }
   return { ok: true, snapshot };
@@ -157,7 +199,7 @@ async function checkAuthoritySource(
   expectedEpoch: string | undefined,
   expectedWatermark: string | undefined,
 ): Promise<VerifyResult> {
-  if (expectedWatermark && authority.currentDeletionWatermark) {
+  if (expectedWatermark !== undefined && authority.currentDeletionWatermark) {
     const current = await authority.currentDeletionWatermark();
     if (current !== expectedWatermark) return { ok: false, code: 'basis_stale', reason: 'watermark_changed' };
   }
@@ -218,7 +260,8 @@ function collectRawSources(context: ConceptAuthoringContext): RawSourceItem[] {
     const hasAns = typeof m.learnerAnswer === 'string' && m.learnerAnswer.length > 0;
     push({
       refBase: `mistake:${m.attemptId ?? m.questionId ?? idx}:${m.itemId ?? idx}`,
-      ...(sid ? { sourceId: sid } : {}), kind: 'mistake', title: m.paperTitle ?? `错题记录 ${idx + 1}`,
+      ...(sid ? { sourceId: sid } : {}), ...(m.rev !== undefined ? { rev: m.rev } : {}),
+      kind: 'mistake', title: m.paperTitle ?? `错题记录 ${idx + 1}`,
       originLabel: '作答记录', text: parts.join('\n'), ...(hasAns ? { learnerOriginal: m.learnerAnswer! } : {}),
     });
   }
@@ -228,6 +271,7 @@ function collectRawSources(context: ConceptAuthoringContext): RawSourceItem[] {
     } else {
       push({
         refBase: `sticking:${sp.id ?? idx}`, ...(sp.id ? { sourceId: sp.id } : {}),
+        ...(sp.rev !== undefined ? { rev: sp.rev } : {}),
         kind: 'sticking_point', title: sp.title, originLabel: sp.kind ?? '卡点', text: sp.excerpt,
       });
     }
@@ -305,6 +349,7 @@ export async function createEvidenceSession(
   const watermark = authority?.expectedDeletionWatermark ?? await authority?.currentDeletionWatermark?.();
   const excluded: { readonly ref: string; readonly sourceId?: string; readonly reason: string }[] = [];
   const excludedSourceIds = new Set<string>();
+  const authorizedMeta = new Map<string, { readonly rev: number; readonly accessEpoch?: string }>();
 
   if (authority && watermark && authority.currentDeletionWatermark) {
     const live = await authority.currentDeletionWatermark();
@@ -313,23 +358,52 @@ export async function createEvidenceSession(
     }
   }
   if (authority && context.concept?.id) {
-    const cCheck = await checkAuthoritySource(
-      authority, 'catalog', context.concept.id, context.concept.rev ?? 1, undefined, watermark,
-    );
+    const cRev = context.concept.rev ?? 1;
+    const cCheck = await checkAuthoritySource(authority, 'catalog', context.concept.id, cRev, undefined, watermark);
     if (!cCheck.ok) {
-      excluded.push({
-        ref: `${context.concept.id}@${context.concept.rev ?? 1}`,
-        sourceId: context.concept.id, reason: cCheck.reason,
-      });
+      excluded.push({ ref: `${context.concept.id}@${cRev}`, sourceId: context.concept.id, reason: cCheck.reason });
       excludedSourceIds.add(context.concept.id);
+      throw new AuthoringError('model_failed', '主概念未通过授权、版本或暂缓核验。', { cause: cCheck.reason });
+    }
+    authorizedMeta.set(context.concept.id, {
+      rev: cRev, ...(cCheck.snapshot?.accessEpoch ? { accessEpoch: cCheck.snapshot.accessEpoch } : {}),
+    });
+  }
+  if (authority) {
+    for (const rc of context.relatedConcepts ?? []) {
+      const rRev = rc.rev ?? 1;
+      const checked = await checkAuthoritySource(authority, 'catalog', rc.id, rRev, undefined, watermark);
+      if (!checked.ok) {
+        excluded.push({ ref: `${rc.id}@${rRev}`, sourceId: rc.id, reason: checked.reason });
+        excludedSourceIds.add(rc.id);
+      } else {
+        authorizedMeta.set(rc.id, {
+          rev: rRev, ...(checked.snapshot?.accessEpoch ? { accessEpoch: checked.snapshot.accessEpoch } : {}),
+        });
+      }
+    }
+    for (const cq of context.candidateQuestions ?? []) {
+      const checked = await checkAuthoritySource(authority, 'catalog', cq.questionId, cq.rev, undefined, watermark);
+      if (!checked.ok) {
+        excluded.push({ ref: `${cq.questionId}@${cq.rev}`, sourceId: cq.questionId, reason: checked.reason });
+        excludedSourceIds.add(cq.questionId);
+      } else {
+        authorizedMeta.set(cq.questionId, {
+          rev: cq.rev, ...(checked.snapshot?.accessEpoch ? { accessEpoch: checked.snapshot.accessEpoch } : {}),
+        });
+      }
     }
   }
 
   // Authorize BEFORE content deduplication so a revoked copy never shadows a valid approved copy.
   const authorizedRaw: (RawSourceItem & { readonly accessEpoch?: string })[] = [];
   for (const item of rawSources) {
-    if (!authority || !item.sourceId) {
+    if (!authority) {
       authorizedRaw.push(item);
+      continue;
+    }
+    if (!item.sourceId) {
+      excluded.push({ ref: item.ref, reason: 'missing_source_id' });
       continue;
     }
     const checked = await checkAuthoritySource(authority, 'catalog', item.sourceId, item.rev, undefined, watermark);
@@ -353,9 +427,12 @@ export async function createEvidenceSession(
   for (const entry of entries) {
     const accessEpoch = epochByRef.get(entry.ref);
     records.set(entry.ref, { ...entry, ...(accessEpoch ? { accessEpoch } : {}) });
-    if (entry.sourceId) excludedSourceIds.delete(entry.sourceId);
+    if (entry.sourceId) {
+      excludedSourceIds.delete(entry.sourceId);
+      authorizedMeta.set(entry.sourceId, { rev: entry.rev, ...(accessEpoch ? { accessEpoch } : {}) });
+    }
   }
-  if (authority && rawSources.some(e => e.sourceId) && records.size === 0) {
+  if (authority && rawSources.length > 0 && records.size === 0) {
     throw new AuthoringError('model_failed', '所有来源均未通过授权、版本或暂缓核验。', { cause: 'access_revoked' });
   }
 
@@ -367,7 +444,7 @@ export async function createEvidenceSession(
   const catalog = [...records.values()].map(catalogView);
 
   const session: TextbookEvidenceSession = {
-    catalog, records, excluded, excludedSourceIds, revokedOrStale, windows, learnerWindows, openedMeta,
+    catalog, records, authorizedMeta, excluded, excludedSourceIds, revokedOrStale, windows, learnerWindows, openedMeta,
     openedFootnotes, limits, deduplicatedCount, ...(authority ? { authority } : {}),
     ...(watermark ? { watermark } : {}), opens: 0, expandedChars: 0, initialPromptChars: 0,
     async verifyPreDelivery(draft) {
@@ -381,12 +458,27 @@ export async function createEvidenceSession(
         }
       }
       const toCheck = new Map<string, { id: string; rev: number; epoch?: string }>();
+      const enqueueMeta = (id: string, fallbackRev = 1) => {
+        const rec = [...records.values()].find(r => r.sourceId === id);
+        if (rec?.sourceId) {
+          toCheck.set(`${rec.sourceId}@${rec.rev}`, {
+            id: rec.sourceId, rev: rec.rev, ...(rec.accessEpoch ? { epoch: rec.accessEpoch } : {}),
+          });
+          return;
+        }
+        const meta = authorizedMeta.get(id);
+        if (meta) {
+          toCheck.set(`${id}@${meta.rev}`, {
+            id, rev: meta.rev, ...(meta.accessEpoch ? { epoch: meta.accessEpoch } : {}),
+          });
+          return;
+        }
+        toCheck.set(`${id}@${fallbackRev}`, { id, rev: fallbackRev });
+      };
       if (context.concept?.id && !excludedSourceIds.has(context.concept.id)) {
-        toCheck.set(`${context.concept.id}@${context.concept.rev ?? 1}`, {
-          id: context.concept.id, rev: context.concept.rev ?? 1,
-        });
+        enqueueMeta(context.concept.id, context.concept.rev ?? 1);
       }
-      for (const ref of windows.keys()) {
+      for (const ref of new Set([...windows.keys(), ...learnerWindows.keys()])) {
         const rec = records.get(ref);
         if (rec?.sourceId) {
           toCheck.set(`${rec.sourceId}@${rec.rev}`, {
@@ -394,17 +486,15 @@ export async function createEvidenceSession(
           });
         }
       }
-      const citedIds = new Set([...draft.sourceIds, ...draft.sections.flatMap(s => s.sourceIds ?? [])]);
+      const citedIds = new Set([
+        ...draft.sourceIds,
+        ...draft.sections.flatMap(s => [...(s.sourceIds ?? []), ...(s.questionId ? [s.questionId] : [])]),
+      ]);
       for (const id of citedIds) {
         if (excludedSourceIds.has(id) || revokedOrStale.has(id)) {
           throw new AuthoringError('model_failed', `交付前复核拒绝失效来源 ${id}。`, { cause: 'access_revoked' });
         }
-        const rec = [...records.values()].find(r => r.sourceId === id);
-        if (rec) {
-          toCheck.set(`${rec.sourceId}@${rec.rev}`, {
-            id: rec.sourceId!, rev: rec.rev, ...(rec.accessEpoch ? { epoch: rec.accessEpoch } : {}),
-          });
-        }
+        enqueueMeta(id);
       }
       for (const target of toCheck.values()) {
         const res = await checkAuthoritySource(
@@ -476,7 +566,7 @@ function openLearnerOriginal(
   session: TextbookEvidenceSession, entry: EvidenceRecord,
   meta: { chapters: Set<string>; learnerRead: boolean; learnerText?: string },
 ) {
-  if (entry.learnerOriginal === undefined) return undefined;
+  if (!entry.learnerOriginal) return undefined;
   const left = session.limits.maxTotalChars - session.expandedChars;
   if (meta.learnerRead) {
     const existing = session.learnerWindows.get(entry.ref);
@@ -495,15 +585,16 @@ function openLearnerOriginal(
     meta.learnerText = entry.learnerOriginal;
     return { verbatim: true as const, text: entry.learnerOriginal };
   }
-  if (left >= 4) {
-    const lWin = previewEvidence({ ref: entry.ref, rev: entry.rev }, entry.learnerOriginal, left);
+  const previewCap = Math.min(left, MAX_PREVIEW_EVIDENCE_CHARS);
+  if (previewCap >= 4) {
+    const lWin = previewEvidence({ ref: entry.ref, rev: entry.rev }, entry.learnerOriginal, previewCap);
     session.learnerWindows.set(entry.ref, lWin);
     session.expandedChars += lWin.parts.reduce((s, p) => s + p.text.length, 0);
     meta.learnerRead = true;
     meta.learnerText = entry.learnerOriginal;
     return { verbatim: true as const, reading: lWin };
   }
-  return undefined;
+  return { ok: false as const, code: 'limit_exceeded' as const };
 }
 
 export function createTextbookEvidenceReader(session: TextbookEvidenceSession): ToolSpec {
@@ -568,7 +659,12 @@ export function createTextbookEvidenceReader(session: TextbookEvidenceSession): 
         }
         const prev = session.windows.get(entry.ref);
         const stage: TextbookEvidenceStage = prev ? 'reopen' : 'expand';
-        if (session.authority && entry.sourceId) {
+        if (session.authority) {
+          if (!entry.sourceId) {
+            if (reqs.length === 1) return guidedFailure(TOOL_NAME, 'access_revoked', 'ref');
+            results.push({ ok: false, ref: req.ref, code: 'access_revoked', reason: 'missing_source_id' });
+            continue;
+          }
           const checked = await checkAuthoritySource(
             session.authority, stage, entry.sourceId, entry.rev, entry.accessEpoch, session.watermark,
           );
@@ -608,7 +704,7 @@ export function createTextbookEvidenceReader(session: TextbookEvidenceSession): 
         } else if (prev) {
           nextWindow = prev;
         } else {
-          const openLen = Math.min(entry.text.length, perCap, remaining);
+          const openLen = Math.min(entry.text.length, perCap, remaining, MAX_PREVIEW_EVIDENCE_CHARS);
           if (openLen < 4 && entry.text.length >= 4) {
             if (reqs.length === 1) return guidedFailure(TOOL_NAME, 'limit_exceeded', 'length');
             results.push({ ok: false, ref: req.ref, code: 'limit_exceeded' });
@@ -630,7 +726,7 @@ export function createTextbookEvidenceReader(session: TextbookEvidenceSession): 
         const learnerPayload = req.includeLearnerOriginal !== false
           ? openLearnerOriginal(session, entry, meta) : undefined;
         session.openedMeta.set(entry.ref, meta);
-        for (const fn of extractMarkdownFootnotes(entry.text, entry.sourceId ?? entry.ref)) {
+        for (const fn of extractReadMarkdownFootnotes(entry.text, nextWindow, entry.sourceId ?? entry.ref)) {
           session.openedFootnotes.set(fn.id, fn);
         }
         results.push({

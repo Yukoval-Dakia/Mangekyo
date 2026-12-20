@@ -74,10 +74,14 @@ export type DreamingBacklogLite = Readonly<{
 
 type DreamingEffectAdvisory =
   | { transportFailure: { code: 'provider_timeout' | 'provider_unavailable'; message: string; status: number | null } }
+  | { invalidAdvisory: { code: string; message: string } }
   | {
       advisory: DreamingAdvisory; usage: { reportedModel?: string };
       witnesses: { id: FactId; rev: number; epoch: string }[];
     };
+
+const isExplicitNoopAdvisory = (advisory: DreamingAdvisory): boolean =>
+  advisory.noAction === true || (advisory.inquiryProposals.length === 0 && Boolean(advisory.skipReason?.trim()));
 
 const DREAMING_CAUSE_SPEC: Readonly<Record<DataEntropyDimension, Readonly<{
   defaultKind: InquiryKind; allowedKinds: readonly InquiryKind[]; estimatedCostUsd: number;
@@ -209,15 +213,22 @@ export function arbitrateDreamingProposals(input: Readonly<{
   activeWatchKeys: readonly string[];
   heldIds: ReadonlySet<string>;
 }>): {
-  readonly terminalState: 'proposed' | 'explicit_noop';
+  readonly terminalState: 'proposed' | 'explicit_noop' | 'failed';
   readonly reason: string;
   readonly proposals: readonly FacultyInquiryProposalOutput[];
   readonly allocatedBudgetUsd: number;
 } {
-  if (input.advisory.noAction || !input.advisory.inquiryProposals.length) {
+  if (isExplicitNoopAdvisory(input.advisory)) {
     return {
       terminalState: 'explicit_noop',
-      reason: input.advisory.skipReason || 'model_explicit_noop',
+      reason: input.advisory.skipReason?.trim() || 'model_explicit_noop',
+      proposals: [], allocatedBudgetUsd: 0,
+    };
+  }
+  if (!input.advisory.inquiryProposals.length) {
+    return {
+      terminalState: 'failed',
+      reason: 'invalid_advisory',
       proposals: [], allocatedBudgetUsd: 0,
     };
   }
@@ -307,6 +318,11 @@ const dreamingAdvisorSkill: BackgroundSkill<DreamingAdvisorInput, DreamingAdviso
     });
     const skipReason = typeof extracted.skipReason === 'string' ? cleanText(extracted.skipReason, 240) : undefined;
     const noAction = extracted.noAction === true || (proposals.length === 0 && Boolean(skipReason));
+    if (!noAction && proposals.length === 0) {
+      throw new AgentError('model_failed', '夜间教研响应缺少有效提案或显式无动作说明。', {
+        cause: 'invalid_advisory',
+      });
+    }
     return {
       inquiryProposals: proposals,
       ...(noAction ? { noAction: true as const } : {}),
@@ -542,7 +558,7 @@ export async function executeDreamingCycle(
                   await verifyExternalFacts(gathered.facts.values(), route.maySend);
                   await host.snapshot(authorize);
                 }),
-              }), r => r.output.inquiryProposals.length > 0);
+              }), r => r.output.inquiryProposals.length > 0 || isExplicitNoopAdvisory(r.output));
               return {
                 advisory: completed.output, usage: completed.usage,
                 servedModelAudit: audit(completed.usage.reportedModel),
@@ -553,9 +569,18 @@ export async function executeDreamingCycle(
             },
             failure, studioLearner, PURPOSE, authorize, signal,
           ).catch(error => {
+            if (signal.aborted) throw error;
             const cause = error instanceof AgentError ? error.cause : error;
-            if (!(cause instanceof ProviderTransportFailure) || signal.aborted) throw error;
-            return { transportFailure: { code: cause.code, message: cause.message, status: cause.httpStatus ?? null } };
+            if (cause instanceof ProviderTransportFailure) {
+              return {
+                transportFailure: { code: cause.code, message: cause.message, status: cause.httpStatus ?? null },
+              };
+            }
+            if (error instanceof AgentError && error.code === 'model_failed') {
+              const code = error.cause === 'invalid_advisory' ? 'invalid_advisory' : 'model_failed';
+              return { invalidAdvisory: { code, message: error.message } };
+            }
+            throw error;
           });
           if (!outcome) {
             const d = failure.current;
@@ -573,6 +598,9 @@ export async function executeDreamingCycle(
       if ('transportFailure' in effectRes) {
         const tf = effectRes.transportFailure;
         throw new ProviderTransportFailure(tf.code, tf.message, tf.status ?? undefined);
+      }
+      if ('invalidAdvisory' in effectRes) {
+        throw requestError(502, effectRes.invalidAdvisory.message, effectRes.invalidAdvisory.code);
       }
       return {
         result: {
@@ -629,10 +657,23 @@ export async function executeDreamingCycle(
     backlog: pre.backlog, dismissedKeys: pre.dismissedKeys, activeWatchKeys: pre.activeWatchKeys,
     heldIds: new Set(),
   });
+  if (chosen.terminalState === 'failed') {
+    await host.lockedTx(async tx => {
+      if (signal.aborted || !(await ctx.isEnabled(tx))) return;
+      const id = ctx.dreamingStateId();
+      if ((await listMemoryHolds(tx)).has(id)) return;
+      await ctx.emit(
+        tx, recordDreamingOutcomeCommand,
+        { id, record: { atMs: nowMs, failed: true, wroteFactCount: 0, netReduction: 0 } },
+        `dream-outcome-${kernelStableId(cycleKey, 'failed')}`,
+      ).catch(() => undefined);
+    }).catch(() => undefined);
+    return empty('failed', chosen.reason, modelCalls);
+  }
   if (chosen.terminalState === 'explicit_noop') return settleNoop('explicit_noop', chosen.reason, modelCalls);
 
-  const selectedFacts = chosen.proposals
-    .flatMap(p => p.subjectIds)
+  const verifiedSubjectIds = new Set(chosen.proposals.flatMap(p => p.subjectIds));
+  const selectedFacts = [...verifiedSubjectIds]
     .map(id => routed.facts.get(factId(id)))
     .filter((f): f is FactSnapshot => f !== undefined);
   try {
@@ -655,13 +696,24 @@ export async function executeDreamingCycle(
     const adm = ctx.checkAdmission(outcomes, nowMs);
     if (adm.status === 'skip') return empty('skipped', adm.reason, modelCalls);
 
+    const witnessById = new Map(routed.witnesses.map(w => [String(w.id), w]));
     const lockRead = createAuthorizedFactReader(tx, PURPOSE, f => !held.has(f.ref.id) && routed.maySend(f));
-    for (const w of routed.witnesses) {
-      if (!selectedFacts.some(f => f.ref.id === w.id)) continue;
+    const lockVerifiedIds = new Set<string>();
+    for (const f of selectedFacts) {
+      const w = witnessById.get(String(f.ref.id));
+      if (!w) return empty('cancelled', 'basis_revoked_or_stale', modelCalls);
       const cur = await readAvailable(() => lockRead.fact(w.id, { mode: 'following' }));
       if (!cur || cur.ref.rev !== w.rev || cur.accessEpoch !== w.epoch) {
         return empty('cancelled', 'basis_revoked_or_stale', modelCalls);
       }
+      if (externalGuard.isExternalSource(cur) && typeof externalGuard.checkFact === 'function') {
+        try {
+          await externalGuard.checkFact(tx, cur, PURPOSE, routed.maySend);
+        } catch {
+          return empty('cancelled', 'external_source_revoked', modelCalls);
+        }
+      }
+      lockVerifiedIds.add(String(w.id));
     }
     const [liveBacklog, liveDismissals, liveWatches, liveReservedMicros] = await Promise.all([
       ctx.listBacklog(tx, held), ctx.listDismissals(tx, held, nowMs),
@@ -678,6 +730,18 @@ export async function executeDreamingCycle(
       activeWatchKeys: liveWatches.filter(w => w.watch.expiresAtMs > ctx.now()).map(w => w.watch.dedupKey),
       heldIds: held,
     });
+    if (!finalArbitrated.proposals.length) {
+      return empty('cancelled', 'basis_stale', modelCalls);
+    }
+    const finalSubjectIds = new Set(finalArbitrated.proposals.flatMap(p => p.subjectIds));
+    for (const sid of finalSubjectIds) {
+      if (!verifiedSubjectIds.has(sid)) {
+        return empty('cancelled', 'basis_stale', modelCalls);
+      }
+      if ((routed.facts.has(factId(sid)) || ulidExact.test(sid)) && !lockVerifiedIds.has(sid)) {
+        return empty('cancelled', 'basis_stale', modelCalls);
+      }
+    }
     // wroteFactCount tracks dreaming inquiry proposals for circuit breaking only, never delivery or learning lift.
     const count = finalArbitrated.proposals.length
       ? await ctx.proposeInquiries(tx, finalArbitrated.proposals) : 0;

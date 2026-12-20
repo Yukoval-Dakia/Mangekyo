@@ -55,16 +55,20 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
 
     const stages: string[] = [];
     const grant = ['storage', 'teaching'] as const;
+    const okMeta = { purposes: grant, recipientAllowed: true, deletionWatermark: 'wm-1' } as const;
     const liveStore = new Map<string, TextbookEvidenceSnapshot>([
-      ['src-main', { id: 'src-main', rev: 2, accessEpoch: 'ep2', purposes: grant, text: relevantText }],
-      ['src-dup', { id: 'src-dup', rev: 1, accessEpoch: 'ep1', purposes: grant, text: relevantText }],
-      ['src-irrel-1', { id: 'src-irrel-1', rev: 1, accessEpoch: 'ep1', purposes: grant, text: irrelevantText }],
-      ['src-irrel-2', { id: 'src-irrel-2', rev: 1, accessEpoch: 'ep1', purposes: grant, text: irrelevantText + 'B' }],
-      ['src-storage', { id: 'src-storage', rev: 1, accessEpoch: 'ep1', purposes: ['storage'], text: secretText }],
-      ['src-held', { id: 'src-held', rev: 1, accessEpoch: 'ep1', purposes: grant, held: true, text: heldText }],
+      ['src-main', { id: 'src-main', rev: 2, accessEpoch: 'ep2', ...okMeta, text: relevantText }],
+      ['src-dup', { id: 'src-dup', rev: 1, accessEpoch: 'ep1', ...okMeta, text: relevantText }],
+      ['src-irrel-1', { id: 'src-irrel-1', rev: 1, accessEpoch: 'ep1', ...okMeta, text: irrelevantText }],
+      ['src-irrel-2', { id: 'src-irrel-2', rev: 1, accessEpoch: 'ep1', ...okMeta, text: irrelevantText + 'B' }],
+      ['src-storage', {
+        id: 'src-storage', rev: 1, accessEpoch: 'ep1', purposes: ['storage'],
+        recipientAllowed: true, deletionWatermark: 'wm-1', text: secretText,
+      }],
+      ['src-held', { id: 'src-held', rev: 1, accessEpoch: 'ep1', ...okMeta, held: true, text: heldText }],
       ['src-denied-rec', {
-        id: 'src-denied-rec', rev: 1, accessEpoch: 'ep1', purposes: grant, recipientAllowed: false,
-        text: '接收方拒收文本',
+        id: 'src-denied-rec', rev: 1, accessEpoch: 'ep1', purposes: grant,
+        recipientAllowed: false, deletionWatermark: 'wm-1', text: '接收方拒收文本',
       }],
     ]);
     const authority: TextbookEvidenceAuthority = {
@@ -95,7 +99,7 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
         { id: 'last-row', text: lastRowCond, sourceId: 'src-main', location: 'table-last-row' },
       ],
     };
-    liveStore.set('c-gas', { id: 'c-gas', rev: 1, accessEpoch: 'ep0', purposes: ['storage', 'teaching'] });
+    liveStore.set('c-gas', { id: 'c-gas', rev: 1, accessEpoch: 'ep0', ...okMeta });
 
     const finalJson = JSON.stringify({
       title: '理想气体状态方程边界', summary: '结合实验条件与末行限制推导适用边界。', tags: ['热力学'],
@@ -225,7 +229,8 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
     const repairMock = scriptedTransport([{ content: badDraft }, { content: repairedDraft }]);
     const repaired = await authorTextbookWithModel(ctx, { provider, transport: repairMock.transport });
     expect(repairMock.calls()).toBe(2);
-    expect(repairMock.sentBodies[1]).toContain(lastBullet);
+    expect(repairMock.sentBodies[1]).toContain('list-last-item');
+    expect(repairMock.sentBodies[1]).not.toContain(lastBullet);
     expect(repaired.draft.sections.some(s => s.bullets?.includes(lastBullet))).toBe(true);
     // Native MKX invalid-diagram fallback still degrades cleanly on repair round!
     expect(repaired.draft.sections.find(s => s.heading === '互动演示')).toMatchObject({
@@ -303,7 +308,10 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       currentDeletionWatermark: () => wm,
       checkSource: req => {
         if (req.stage === 'pre_delivery') heldNow = true;
-        return { id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage', 'teaching'], held: heldNow };
+        return {
+          id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage', 'teaching'],
+          held: heldNow, deletionWatermark: wm,
+        };
       },
     };
     const holdMock = scriptedTransport([
@@ -320,10 +328,10 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       currentDeletionWatermark: () => wm,
       checkSource: req => {
         if (req.stage === 'reopen' && revokedOnReopen) {
-          return { id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage'] };
+          return { id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage'], deletionWatermark: wm };
         }
         return {
-          id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage', 'teaching'],
+          id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage', 'teaching'], deletionWatermark: wm,
           text: '段落甲：' + '详细推导。'.repeat(60) + '段落末：关键边界。',
         };
       },
@@ -401,5 +409,165 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
     expect(capRes.draft.evidenceCoverage?.readRanges[0]?.omitted.length).toBeGreaterThan(0);
     expect(capRes.evidence!.totalExpandedChars).toBeLessThanOrEqual(80);
     expect(createTextbookEvidenceReader).toBeTypeOf('function');
+  });
+
+  it('回归 S2/S3/S4/S6/S7/C3：未读脚注防泄、缺失元信息拒行、无 ID 拒入、原话防冒充、目录脱敏与原答限幅', async () => {
+    // S2: Unread middle footnote never enters requiredPool or repair prompt; read tail footnote does.
+    const unreadFn = 'UNREAD_MIDDLE_FOOTNOTE_SECRET_9876';
+    const tailFn = 'READ_TAIL_CONDITION_OK';
+    const docText = `${'甲'.repeat(240)}\n[^mid]: ${unreadFn}\n${'乙'.repeat(240)}\n[^tail]: ${tailFn}`;
+    const s2Draft = (body: string) => JSON.stringify({
+      title: '脚注测试', summary: '验证未读不泄。', tags: [], sourceIds: ['s-fn'],
+      sections: [{ heading: '正文', kind: 'explanation', body, sourceIds: ['s-fn'] },
+        { heading: '总结', kind: 'summary', body: '核对已读边界条件后再定稿。', sourceIds: ['s-fn'] }],
+    });
+    const s2Mock = scriptedTransport([
+      { toolCall: { id: 'f1', name: 'read_textbook_evidence', args: { ref: 's-fn@1', rev: 1 } } },
+      { content: s2Draft('仅写普通推导，暂未写尾部条件。') },
+      { content: s2Draft(`补齐已读尾部条件：${tailFn}。`) },
+    ]);
+    await authorTextbookWithModel(
+      { topic: '脚注边界', sourceSnippets: [{ id: 's-fn', rev: 1, title: '实验', excerpt: docText }] },
+      { provider, transport: s2Mock.transport, maxCharsPerOpen: 160, maxEvidenceChars: 400 },
+    );
+    expect(s2Mock.sentBodies.join('\n')).not.toContain(unreadFn);
+    expect(s2Mock.sentBodies[2]).toContain(tailFn);
+
+    // S3: Missing recipientAllowed / deletionWatermark / accessEpoch fail closed.
+    const baseCtx: ConceptAuthoringContext = {
+      topic: '元信息严格校验', sourceSnippets: [{ id: 's-m', rev: 1, title: '源', excerpt: '材料正文内容。' }],
+    };
+    for (const snap of [
+      { id: 's-m', rev: 1, accessEpoch: 'e1', purposes: ['teaching'], deletionWatermark: 'w1' },
+      { id: 's-m', rev: 1, accessEpoch: 'e1', purposes: ['teaching'], recipientAllowed: true },
+    ] as TextbookEvidenceSnapshot[]) {
+      const zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
+      await expect(authorTextbookWithModel(baseCtx, {
+        provider, transport: zero,
+        authority: {
+          purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
+          checkSource: () => snap,
+        },
+      })).rejects.toThrow();
+      expect(zero).not.toHaveBeenCalled();
+    }
+    const missingEpochMock = scriptedTransport([
+      { toolCall: { id: 'e1', name: 'read_textbook_evidence', args: { ref: 's-m@1', rev: 1 } } },
+      { content: s2Draft('材料正文内容。') },
+    ]);
+    await expect(authorTextbookWithModel(baseCtx, {
+      provider, transport: missingEpochMock.transport,
+      authority: {
+        purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
+        checkSource: req => ({
+          id: req.id, rev: 1, purposes: ['teaching'], recipientAllowed: true, deletionWatermark: 'w1',
+          ...(req.stage === 'catalog' ? { accessEpoch: 'e1' } : {}),
+        }),
+      },
+    })).rejects.toThrow();
+
+    // S4: Source-less items excluded under authority and cannot prevent fail-closed when sourced items fail.
+    const s4Zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
+    await expect(authorTextbookWithModel({
+      topic: '无ID拦截',
+      sourceSnippets: [{ id: 's-denied', rev: 1, title: '被拒源', excerpt: '被拒正文' }],
+      existingQuestionPrompts: ['LEAK_PROMPT'],
+      stickingPoints: ['LEAK_STICKING'],
+      mistakes: [{ summary: 'LEAK_MISTAKE' }],
+    }, {
+      provider, transport: s4Zero,
+      authority: { purpose: 'teaching', recipient: 'cloud', checkSource: () => null },
+    })).rejects.toThrow();
+    expect(s4Zero).not.toHaveBeenCalled();
+
+    // S6: learnerQuote rejects non-learner snippet opened in session.windows (no fallback).
+    const s6Mock = scriptedTransport([
+      { toolCall: { id: 'l1', name: 'read_textbook_evidence', args: { ref: 's-teacher@1', rev: 1 } } },
+      {
+        content: JSON.stringify({
+          title: '冒充拦截', summary: '测试非原答拦截。', tags: [], sourceIds: ['s-teacher'],
+          sections: [
+            {
+              heading: '讲解', kind: 'explanation', body: '引用非学生原文作为学生原话。',
+              learnerQuote: { ref: 's-teacher@1', quote: '教师讲义标准推导' }, sourceIds: ['s-teacher'],
+            },
+            { heading: '总结', kind: 'summary', body: '核查原答来源并保持逐字引用。', sourceIds: ['s-teacher'] },
+          ],
+        }),
+      },
+      { content: JSON.stringify({ title: '失败', summary: '仍无效', tags: [], sections: [] }) },
+    ]);
+    await expect(authorTextbookWithModel(
+      { topic: '原答防冒充', sourceSnippets: [{ id: 's-teacher', rev: 1, title: '讲义', excerpt: '教师讲义标准推导' }] },
+      { provider, transport: s6Mock.transport },
+    )).rejects.toThrow();
+
+    // S7: Rejected primary concept fails closed; rejected relatedConcepts/candidateQuestions omitted from prompt.
+    const s7Zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
+    await expect(authorTextbookWithModel({
+      topic: '私密概念', concept: { id: 'c-priv', rev: 1, title: '私密主概念' },
+      sourceSnippets: [{ id: 's-ok', rev: 1, title: '公开源', excerpt: '公开内容' }],
+    }, {
+      provider, transport: s7Zero,
+      authority: {
+        purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
+        checkSource: req => req.id === 'c-priv' ? null : {
+          id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['teaching'],
+          recipientAllowed: true, deletionWatermark: 'w1',
+        },
+      },
+    })).rejects.toThrow();
+    expect(s7Zero).not.toHaveBeenCalled();
+    const s7Mock = scriptedTransport([{
+      content: JSON.stringify({
+        title: '公开概念', summary: '脱敏首轮提示。', tags: [], sourceIds: ['s-ok'],
+        sections: [{ heading: '甲', kind: 'explanation', body: '基于公开材料说明核心边界。', sourceIds: ['s-ok'] },
+          { heading: '乙', kind: 'summary', body: '基于公开材料归纳总结要点。', sourceIds: ['s-ok'] }],
+      }),
+    }]);
+    await authorTextbookWithModel({
+      topic: '公开概念', concept: { id: 'c-ok', rev: 1, title: '公开概念' },
+      relatedConcepts: [
+        { id: 'rc-ok', rev: 1, title: '允许关联' }, { id: 'rc-priv', rev: 1, title: '私密关联标题' },
+      ],
+      candidateQuestions: [
+        { questionId: 'q-ok', rev: 1, prompt: '公开题', conceptIds: ['c-ok'] },
+        { questionId: 'q-priv', rev: 1, prompt: '私密题', conceptIds: ['c-ok'] },
+        { questionId: 'q-dep', rev: 1, prompt: '关联受阻题', conceptIds: ['c-ok', 'rc-priv'] },
+      ],
+      sourceSnippets: [{ id: 's-ok', rev: 1, title: '公开源', excerpt: '公开内容' }],
+    }, {
+      provider, transport: s7Mock.transport,
+      authority: {
+        purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
+        checkSource: req => req.id === 'rc-priv' || req.id === 'q-priv' ? null : {
+          id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['teaching'],
+          recipientAllowed: true, deletionWatermark: 'w1',
+        },
+      },
+    });
+    expect(s7Mock.sentBodies[0]).toContain('rc-ok');
+    expect(s7Mock.sentBodies[0]).toContain('q-ok');
+    for (const leaked of ['rc-priv', '私密关联标题', 'q-priv', 'q-dep']) {
+      expect(s7Mock.sentBodies[0]).not.toContain(leaked);
+    }
+
+    // C3: openLearnerOriginal clamps previewEvidence budget to <= 8000 when left > 8000 (no RangeError).
+    const longLearnerAns = '答'.repeat(13_000);
+    const c3Mock = scriptedTransport([
+      { toolCall: { id: 'c3', name: 'read_textbook_evidence', args: { ref: 'att-big@1', rev: 1 } } },
+      {
+        content: JSON.stringify({
+          title: '超长原答', summary: '限幅不抛 RangeError。', tags: [], sourceIds: ['att-big'],
+          sections: [{ heading: '复盘', kind: 'explanation', body: '已按限幅读取学生超长原答。', sourceIds: ['att-big'] },
+            { heading: '总结', kind: 'summary', body: '已完成超长原答的限幅核对。', sourceIds: ['att-big'] }],
+        }),
+      },
+    ]);
+    const c3Res = await authorTextbookWithModel({
+      topic: '超长原答',
+      mistakes: [{ attemptId: 'att-big', summary: '简短摘要', learnerAnswer: longLearnerAns }],
+    }, { provider, transport: c3Mock.transport, maxEvidenceChars: 12_000 });
+    expect(c3Res.evidence!.totalExpandedChars).toBeLessThanOrEqual(8_100);
   });
 });

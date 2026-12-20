@@ -200,6 +200,11 @@ studioPgTest('MAN-573 多成因/不同成本/重复去重/硬预算裁决、MAN-
     expect(arb.proposals).toHaveLength(1);
     expect(arb.proposals[0]).toMatchObject({ kind: 'reverify_stale_exam_spec', suggestedSmallBudget: 0.18 });
     expect(arb.allocatedBudgetUsd).toBe(0.18);
+    // C2: empty advisory without noAction/skipReason is rejected as failed/invalid_advisory.
+    expect(arbitrateDreamingProposals({
+      candidates: selInit.candidates, advisory: { inquiryProposals: [] },
+      totalCapUsd: 0.25, singleCapUsd: 0.18, backlog: [], dismissedKeys: [], activeWatchKeys: [], heldIds: new Set(),
+    })).toMatchObject({ terminalState: 'failed', reason: 'invalid_advisory', proposals: [] });
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => assistantJson({
       inquiryProposals: [
@@ -235,7 +240,7 @@ studioPgTest('MAN-573 多成因/不同成本/重复去重/硬预算裁决、MAN-
       expect(rReplay).toMatchObject({ terminalState: 'proposed', proposedCount: 2, modelCalls: 0, replayed: true });
       expect(fetchSpy).toHaveBeenCalledTimes(callsBeforeReplay);
 
-      // Explicit no-op: zero empty proposals & zero follow-up jobs!
+      // Explicit no-op: zero empty proposals, zero follow-up jobs & C1: zero agent-strikes!
       const orphanDebt = [
         { dimension: 'orphan_knowledge_nodes' as const, subjectId: subjects[2]!, detail: '孤点', ageDays: 2, weight: 3 },
       ];
@@ -244,6 +249,8 @@ studioPgTest('MAN-573 多成因/不同成本/重复去重/硬预算裁决、MAN-
       }));
       const rNoop = await faculty.runDreaming({ nowMs: now + 60_000, cycleKey: 'c-noop', entropy: orphanDebt });
       expect(rNoop).toMatchObject({ terminalState: 'explicit_noop', proposedCount: 0, allocatedBudgetUsd: 0 });
+      const strikesAfterNoop = await host.snapshot(tx => listEffectRows(tx, { label: 'agent-strikes-v1' }));
+      expect(strikesAfterNoop).toHaveLength(0);
       const afterNoop = await host.snapshot(tx => listLiveFactRows(tx, { types: [inquiryBacklogEntryType] }));
       expect(afterNoop).toHaveLength(created.length);
 
@@ -391,6 +398,38 @@ studioPgTest('MAN-573 未定价拦截、每日超限、暂停、并发恢复、�
     expect(allInq.filter(r => (r.data as { subjectIds: string[] }).subjectIds.includes(s1))).toHaveLength(0);
     expect(allInq.filter(r => (r.data as { subjectIds: string[] }).subjectIds.includes(sExt))).toHaveLength(0);
 
+    // 6b. S5: concurrent dismissal shifts locked arbitration to an unverified subject -> cancelled/basis_stale!
+    const sDriftA = id('s-drift-a'), sDriftB = id('s-drift-b');
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      for (const sid of [sDriftA, sDriftB]) {
+        await seedStudioFact(tx, tick, sid, 'content.asset', { kind: 'concept', title: sid }, [...GRANT]);
+      }
+    }));
+    const driftDebts = [
+      { dimension: 'stale_exam_specs' as const, subjectId: sDriftA, detail: 'A', ageDays: 30, weight: 8 },
+      { dimension: 'stale_exam_specs' as const, subjectId: sDriftB, detail: 'B', ageDays: 20, weight: 6 },
+    ];
+    fetchSpy.mockImplementationOnce(async () => {
+      await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, id('dismiss-a'), blackboardEntryType, {
+          kind: 'dismissal', summary: `dream-inquiry-reverify_stale_exam_spec-${sDriftA}`,
+          cooldownUntilMs: now + 600_000,
+        }, [...GRANT])));
+      return assistantJson({
+        inquiryProposals: [
+          { kind: 'reverify_stale_exam_spec', subjectIds: [sDriftA], rationale: 'A', suggestedSmallBudget: 0.2 },
+          { kind: 'reverify_stale_exam_spec', subjectIds: [sDriftB], rationale: 'B', suggestedSmallBudget: 0.2 },
+        ],
+      });
+    });
+    // Cycle cap = 0.4 * 0.5 = 0.20 -> initial chosen picks only A; concurrent dismissal shifts lock to unverified B.
+    const rDrift = await faculty.runDreaming({
+      nowMs: now + 30_000, cycleKey: 'g-s5-drift', entropy: driftDebts, dreamingBudgetUsd: 0.4,
+    });
+    expect(rDrift).toMatchObject({ terminalState: 'cancelled', reason: 'basis_stale', proposedCount: 0 });
+    const afterDrift = await host.snapshot(tx => listLiveFactRows(tx, { types: [inquiryBacklogEntryType] }));
+    expect(afterDrift.filter(r => (r.data as { subjectIds: string[] }).subjectIds.includes(sDriftB))).toHaveLength(0);
+
     // 7. Transport failure records failed:true (distinct from cancelled & skipped).
     fetchSpy.mockImplementationOnce(async () => new Response('down', { status: 503 }));
     const rFail = await faculty.runDreaming({ nowMs: now + 60_000, cycleKey: 'g-fail', entropy: debtFor(s3) });
@@ -407,6 +446,17 @@ studioPgTest('MAN-573 未定价拦截、每日超限、暂停、并发恢复、�
     });
     expect(rExhaust).toMatchObject({ terminalState: 'skipped', reason: 'budget_exhausted', modelCalls: 0 });
     expect(fetchSpy).toHaveBeenCalledTimes(callsBeforeExhaust);
+
+    // 9. C2: empty {} or { inquiryProposals: [] } without noAction/skipReason fails cleanly (not explicit_noop).
+    for (const [idx, [k, raw]] of ([['c2-empty', {}], ['c2-arr', { inquiryProposals: [] }]] as const).entries()) {
+      fetchSpy.mockImplementationOnce(async () => assistantJson(raw));
+      const rBad = await faculty.runDreaming({
+        nowMs: now + (idx + 1) * 3 * 24 * 3_600_000, cycleKey: k, entropy: debtFor(s3), dreamingBudgetUsd: 1,
+      });
+      expect(rBad).toMatchObject({ terminalState: 'failed', reason: 'invalid_advisory', proposedCount: 0 });
+    }
+    const dreamLedger = await host.snapshot(tx => listEffectRows(tx, { label: FACULTY_DREAMING_EFFECT_LABEL }));
+    expect(dreamLedger.some(r => r.stepKey === 'c2-empty' || r.stepKey === 'c2-arr')).toBe(false);
   } finally {
     fetchSpy.mockRestore();
     vi.unstubAllEnvs();

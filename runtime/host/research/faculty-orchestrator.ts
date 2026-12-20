@@ -1072,7 +1072,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     return true;
   }
   return {
-    advance, runDreaming, ensureFacultyStarted, relayWake, wakeOnEvent, requestOrchestratorRef, scanEntropy: scanDataEntropy,
+    advance, runDreaming, ensureFacultyStarted, relayWake, wakeOnEvent,
+    requestOrchestratorRef, scanEntropy: scanDataEntropy,
     ...(deps.offeringArtifacts ? { offeringArtifacts: deps.offeringArtifacts } : {}),
     durableHandlers: { [FACULTY_CHILD_JOB_KIND]: childHandler } as Readonly<Record<string, DurableJobHandler>>,
     async runChild(executionRef: string, signal: AbortSignal): Promise<void> {

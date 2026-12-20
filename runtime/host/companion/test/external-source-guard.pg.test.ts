@@ -20,7 +20,7 @@ import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-co
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedLegacySelection, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
-for (const [after, access] of [[2, 'withdrawn'], [3, 'unconfirmed'], [3, 'authorized']] as const) {
+for (const [after, access] of [[2, 'withdrawn'], [3, 'withdrawn'], [4, 'unconfirmed'], [4, 'authorized']] as const) {
   studioPgTest(`MAN-545 自动编书在模型第 ${after} 次响应后复核外部摘录 ${access}`, async db => {
     const config = openStudioTestConfig('maintenance-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
     try {
@@ -39,19 +39,33 @@ for (const [after, access] of [[2, 'withdrawn'], [3, 'unconfirmed'], [3, 'author
       }
       const draft = {
         title: topic, summary: '测量时要先统一单位。', sourceIds: [ingest.id],
-        sections: ['比较', '换算'].map(heading => ({ heading, kind: 'explanation', body: '一米和一百厘米表示相同的长度。' })),
+        sections: ['比较', '换算'].map(heading => ({
+          heading, kind: 'explanation', body: '一米和一百厘米表示相同的长度。',
+        })),
       };
-      const replies = [{ shouldAct: false }, {}, draft];
+      const readEvidenceCall = {
+        role: 'assistant', content: '',
+        tool_calls: [{
+          id: 'tc-ext-1', type: 'function',
+          function: { name: 'read_textbook_evidence', arguments: JSON.stringify({ ref: `${ingest.id}@1`, rev: 1 }) },
+        }],
+      };
+      const replies: { finish_reason: string; message: Record<string, unknown> }[] = [
+        { finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ shouldAct: false }) } },
+        { finish_reason: 'tool_calls', message: readEvidenceCall },
+        { finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({}) } },
+        { finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(draft) } },
+      ];
       const excerpts: boolean[] = [];
       using check = vi.spyOn(connector, 'confirmResourceAccess').mockImplementation(async () =>
         excerpts.length >= after ? access : 'authorized');
       using model = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
         excerpts.push(String(init?.body).includes(ingest.envelope.unit.blocks[0]!.body.text));
-        return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(replies.shift()) } }] });
+        return Response.json({ choices: [replies.shift()] });
       });
       const maintenance = openKnowledgeMaintenance(db, { activity, content, carePause: { paused: async () => false } });
       const result = await maintenance.run({ eventTrigger: 'goal_established' });
-      expect(excerpts.slice(1)).toEqual(Array(after - 1).fill(true));
+      expect(excerpts).toEqual([false, false, ...Array(after - 2).fill(true)]);
       expect(result.authoredTextbookPages).toBe(access === 'authorized' ? 1 : 0);
     } finally { config.close(); }
   });
