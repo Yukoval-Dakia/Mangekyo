@@ -7,6 +7,7 @@ import { normalizeWord } from '../facts/vocabulary/fields.ts';
  */
 export const studyMarkType = 'learner.studyMark';
 export const markStudyText = 'learner.markStudyText';
+export const markStudyTextL1 = 'learner.markStudyTextL1';
 export const withdrawStudyMark = 'learner.withdrawStudyMark';
 export const studyMarkPurpose = 'teaching';
 
