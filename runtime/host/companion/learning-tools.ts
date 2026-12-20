@@ -64,7 +64,9 @@ const pausedRecall = () => createToolError('not_found',
 const contextRetry = (intent: MemoryIntent | 'radar', query?: string) => ({
   tool: 'read_context', args: { intent, ...(query ? { query } : {}) },
 });
-const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query', 'methodRef', 'methodUse', 'section']);
+const allowedReadKeys = new Set([
+  'intent', 'horizon_hours', 'expand', 'query', 'methodRef', 'methodUse', 'section', 'cursor',
+]);
 const sectionNames = Object.keys(recallSections) as RecallSection[];
 
 function preferenceResult(context: ContextBundle) {
@@ -154,8 +156,11 @@ export function openLearningTools(options: {
   track(witness: WorkspaceWitness): void; trackRetention(basis: RetentionBasis): void;
   admitPersonalRecall?(): boolean;
   readContext(
-    intent: MemoryIntent, step: number, expand?: RegionPage, query?: string, methodRef?: string, section?: RecallSection,
-  ): Promise<ContextBundle | undefined>;
+    intent: MemoryIntent, step: number, expand?: RegionPage, query?: string, methodRef?: string,
+    section?: RecallSection, cursor?: string,
+  ): Promise<
+    ContextBundle | { cursorError: { code: 'invalid_args' | 'basis_stale'; message: string } } | undefined
+  >;
   onDelivered?: NonNullable<LearningTools['onDelivered']>;
   saveBelief?(args: Record<string, unknown>, step: number): Promise<string>;
   externalSources?: Pick<ExternalSourceHost, 'readTool'>;
@@ -316,8 +321,20 @@ export function openLearningTools(options: {
         args.horizon_hours !== undefined || typeof method !== 'string' || !/^m[1-9][0-9]{0,2}$/u.test(method))) {
       return toolFailure('invalid_args', '仅传 tutoring 和一个目录中的 methodRef。', contextRetry('tutoring'), 'methodRef');
     }
+    let cursor: string | undefined;
+    if (args.cursor !== undefined) {
+      if (typeof args.cursor !== 'string' || !args.cursor.trim() || args.cursor.length > 512) {
+        return toolFailure('invalid_args', '请传入有效的续读 cursor。', contextRetry('history'), 'cursor');
+      }
+      if (args.expand !== undefined || method !== undefined || args.horizon_hours !== undefined) {
+        return toolFailure(
+          'invalid_args', 'cursor 不可与 expand、methodRef 或 horizon_hours 同时使用。', contextRetry('history'), 'cursor',
+        );
+      }
+      cursor = args.cursor.trim();
+    }
     if (args.intent === 'shadow') {
-      if (args.expand !== undefined || args.horizon_hours !== undefined ||
+      if (args.expand !== undefined || args.horizon_hours !== undefined || cursor !== undefined ||
           (args.query !== undefined && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 140)))
         return toolFailure('invalid_args', '只传 shadow 和可选的一小段原句。', { tool: name, args: { intent: 'shadow' } });
       const query = typeof args.query === 'string' ? args.query : undefined;
@@ -331,9 +348,10 @@ export function openLearningTools(options: {
       return { ok: true, data: recalled.observation };
     }
     if (args.intent === 'radar') {
-      if (args.expand !== undefined || args.query !== undefined)
+      if (args.expand !== undefined || args.query !== undefined || cursor !== undefined)
         return toolFailure(
-          'invalid_args', '雷达只支持可选的时间范围。', contextRetry('radar'), args.query !== undefined ? 'query' : 'expand',
+          'invalid_args', '雷达只支持可选的时间范围。', contextRetry('radar'),
+          cursor !== undefined ? 'cursor' : args.query !== undefined ? 'query' : 'expand',
         );
       const horizon = args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours };
       return adaptWorkspaceResult(await workspace.execute('read_learner_radar', horizon, step), name);
@@ -361,7 +379,16 @@ export function openLearningTools(options: {
       section = saved.section;
     }
     if (intent !== 'management' && options.admitPersonalRecall?.() === false) return pausedRecall();
-    const context = await options.readContext(intent, step, expand, query, method, section);
+    const rawContext = await options.readContext(intent, step, expand, query, method, section, cursor);
+    if (rawContext && 'cursorError' in rawContext) {
+      return toolFailure(
+        rawContext.cursorError.code,
+        rawContext.cursorError.message,
+        contextRetry(intent, query),
+        'cursor',
+      );
+    }
+    const context = rawContext;
     if (!context || context.omitted.some(item => item.reason === 'basis_stale'))
       return toolFailure('basis_stale', '上下文见证已变化。', contextRetry(intent, query));
     if (method && !context.data.verified_playbooks?.length)

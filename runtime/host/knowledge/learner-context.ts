@@ -1134,7 +1134,8 @@ export type MemoryPacket = NonNullable<Awaited<ReturnType<typeof recallLearnerMe
 
 export type MemoryRequest = {
   db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: StudioMemoryScope; intent: MemoryIntent;
-  maxBytes: number; expand?: RegionPage; maySend: WorkspaceSourceRecipient; authorize: (tx: ReadTransaction) => Promise<void>;
+  maxBytes: number; expand?: RegionPage; cursor?: string; maySend: WorkspaceSourceRecipient;
+  authorize: (tx: ReadTransaction) => Promise<void>;
   trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; query?: string; beliefTools?: boolean;
   scene?: 'companion_turn' | 'classroom_prep';
   retrievalQuery?: string; retrievalAnchors?: readonly string[];
@@ -1159,6 +1160,7 @@ export function recallLearnerMemory(options: MemoryRequest) {
       ...(options.methodCatalog && { methodCatalog: true }), ...(options.method && { method: options.method }),
       ...(options.scene ? { scene: options.scene, anchors: options.retrievalAnchors ?? [] } : {}),
       ...(expand ? { expand } : {}),
+      ...(options.cursor ? { cursor: options.cursor } : {}),
     },
   }, authorize, assembler => assembler.recall(options), result => JSON.stringify(result.audit));
 }
@@ -1174,13 +1176,31 @@ async function assembleRecall(snapshot: ContextRead, options: MemoryRequest) {
       : intent !== 'history' || !options.query || region === 'chronicle');
   const automatic = !options.toolRead && !expand && intent === 'tutoring';
   const collected = await collectRecallRegions(snapshot, options, regions, automatic);
+  if ('cursorError' in collected && collected.cursorError) {
+    const empty = recallPacket(
+      intent, [], collected.results, maxBytes, sha256, undefined, [], false, undefined, options.toolRead,
+    );
+    const omitted = [{ region: regions[0] ?? 'chronicle', reason: 'basis_stale' as const }];
+    const bundle = { ...empty.bundle, omitted };
+    return {
+      ...empty,
+      bundle,
+      sentPreferences: [],
+      cursorError: collected.cursorError,
+      audit: { ...empty.audit, cursorError: collected.cursorError },
+    };
+  }
   const assembled = recallPacket(
     intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
     options.toolRead ? text => sha256(JSON.stringify([
       intent, options.query, options.retrievalQuery, ...(options.section ? [options.section] : []), text,
     ])) : sha256,
-    expand, collected.omissions, automatic, collected.inventoryNotice, options.toolRead,
+    expand, collected.omissions, automatic,
+    'inventoryNotice' in collected ? collected.inventoryNotice : undefined, options.toolRead,
   );
+  if ('cursorMeta' in collected && collected.cursorMeta) {
+    Object.assign(assembled.bundle, collected.cursorMeta);
+  }
   const packet = collected.packet;
   // Only the single keypoint group that survived packing will be visible in the automatic user message.
   const sentPreferences = automatic && assembled.bundle.data.keypoints?.length === 1

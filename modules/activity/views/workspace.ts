@@ -6,23 +6,40 @@ import { assetBlockText, assetType, assetWorkspaceDisplay } from '@mangekyo/modu
 import {
   parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody,
 } from '@mangekyo/module-content/views/textbook-page';
+import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
+import { studyMarkType } from '@mangekyo/module-learner/views/study-mark-values';
+import { learnerPreferenceType, textbookDogEarActivity } from '@mangekyo/module-learner/views/understanding';
+import { vocabCueType } from '@mangekyo/module-learner/views/vocab-cue-values';
+import { vocabEncounterType } from '@mangekyo/module-learner/views/vocab-encounter';
+import { workbookSelfEvaluationType } from '@mangekyo/module-learner/views/workbook-review-values';
 import goalFact from '@mangekyo/module-plan/facts/goal';
 import ruleFact from '@mangekyo/module-plan/facts/rule';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
+import { campaignArcType } from '@mangekyo/module-plan/views/campaign-arc';
+import { subjectPostureType } from '@mangekyo/module-plan/views/capacity-ledger';
 import { planRuleDisplay } from '@mangekyo/module-plan/views/rules';
+import { triagePolicyType } from '@mangekyo/module-plan/views/triage-policy';
 import passageAnnotation from '../facts/passage-annotation.ts';
+import { classroomFact, classroomType } from './classroom-values.ts';
 import { materialType, textMaterial } from './library-values.ts';
 import { organizerNote, organizerNoteType } from './organizer-note.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
+import { shadowObservation, shadowObservationType } from './shadow-observation-values.ts';
 import { sourceReference, type SourceAnchorV1, type SourceRefV1 } from './source-values.ts';
-import { isOwnWordsClaim, ownWordsClaimTypes } from './takeaway-values.ts';
+import { isOwnWordsClaim, ownWordsClaimType, ownWordsClaimTypes } from './takeaway-values.ts';
 import { allowsPurpose, factRefMeta, optionalRecord, tryOr } from './validation.ts';
 import { studyRecord, studyRecordType } from './turn-values.ts';
+import { workbookCorrection, workbookCorrectionType } from './workbook-correction-values.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from './workbook-values.ts';
 import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType } from './workspace-entry-values.ts';
 import { type LearningOverview } from './workspace-values.ts';
 import { feedbackOf } from './workbook-read-helpers.ts';
 import { formatWorkbookExpected } from './workbook.ts';
+
+export const standingDirectiveFactType = 'companion.standingDirective';
+export const postureFactTypes: readonly string[] = [campaignArcType, subjectPostureType, triagePolicyType];
+export const memorizeFactTypes: readonly string[] = [studyMarkType, vocabEncounterType, vocabCueType];
+export const selfEvaluationFactTypes: readonly string[] = [workbookSelfEvaluationType, shadowObservationType];
 
 export const legacyWorkspaceKinds: Readonly<Record<string, readonly string[]>> = {
   attempt: workspaceAttemptTypes,
@@ -32,6 +49,15 @@ export const legacyWorkspaceKinds: Readonly<Record<string, readonly string[]>> =
   goal: [goalFact.type],
   task: [taskFact.type],
   rule: [ruleFact.type],
+  classroom: [classroomType],
+  correction: [workbookCorrectionType],
+  rebuttal: [cognitiveRebuttalType],
+  self_evaluation: selfEvaluationFactTypes,
+  dog_ear: [learnerPreferenceType],
+  takeaway: ownWordsClaimTypes,
+  memorize: memorizeFactTypes,
+  posture: postureFactTypes,
+  directive: [standingDirectiveFactType],
 };
 export const workspaceRecordKinds = [...workspaceEntryKinds, ...Object.keys(legacyWorkspaceKinds)];
 export const workspaceRecordKind = (type: string) =>
@@ -39,7 +65,20 @@ export const workspaceRecordKind = (type: string) =>
 
 export function workspaceOccurredAt(fact: FactSnapshot): string | null {
   const value = optionalRecord(fact.value);
-  const time = value && (fact.type === workbookAttemptType ? value.submittedAt : fact.type === workbookPaperType ? value.savedAt : null);
+  if (!value) return null;
+  const selfEval = optionalRecord(value.selfAssessment);
+  const time =
+    fact.type === workbookAttemptType ? value.submittedAt
+    : fact.type === workbookPaperType ? value.savedAt
+    : fact.type === classroomType ? value.finishedAt
+    : fact.type === workbookCorrectionType ? value.correctedAt
+    : fact.type === cognitiveRebuttalType ? value.declaredAt
+    : fact.type === workbookSelfEvaluationType ? value.recordedAt
+    : fact.type === shadowObservationType ? selfEval?.recordedAt
+    : fact.type === vocabEncounterType ? value.createdAt
+    : fact.type === standingDirectiveFactType ? value.lastFiredAt
+    : ownWordsClaimTypes.includes(fact.type) && isOwnWordsClaim(value) ? value.savedAt
+    : null;
   return typeof time === 'string' && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : null;
 }
 
@@ -167,7 +206,184 @@ function annotationDisplay(value: unknown) {
   return { title: parsed.kind === 'note' ? '段落批注' : '段落高亮', body, sourceId: parsed.sourceId, ref: parsed.ref };
 }
 
+function classroomBlockText(block: {
+  id: string; title: string; status: string; kind: string;
+  body?: unknown; markdown?: unknown; snapshot?: unknown; prompt?: unknown; fallback?: unknown;
+}) {
+  if (block.status === 'unpresented') return null;
+  // Never expose answers, rubrics or hidden options on handout blocks.
+  const body = optionalRecord(block.body);
+  const snap = optionalRecord(block.snapshot);
+  const raw = typeof body?.text === 'string' ? body.text
+    : typeof block.markdown === 'string' ? block.markdown
+    : typeof snap?.prompt === 'string' ? snap.prompt
+    : typeof block.fallback === 'string' ? block.fallback
+    : typeof block.prompt === 'string' ? block.prompt
+    : '';
+  const text = raw ? stripMkxToFallback(raw).replace(/\s+/g, ' ').trim() : '';
+  return text ? `[${block.status}] ${block.title}：${text.slice(0, 260)}` : `[${block.status}] ${block.title}`;
+}
+
+function classroomDisplay(value: unknown): (WorkspaceDisplay & {
+  readonly handoutRev?: number | null;
+  readonly status?: string;
+  readonly blocks?: readonly { id: string; parentId: string | null; kind: string }[];
+}) | undefined {
+  const room = tryOr(() => classroomFact(value));
+  if (!room) return undefined;
+  const handout = room.handout;
+  const presented = handout
+    ? handout.blocks.filter(b => b.status !== 'unpresented')
+    : room.steps.filter(s => s.status !== 'pending');
+  const lines = handout
+    ? handout.blocks
+        .filter(b => b.status !== 'unpresented')
+        .map(b => classroomBlockText(b as Parameters<typeof classroomBlockText>[0]))
+        .filter((x): x is string => Boolean(x))
+    : room.steps.filter(s => s.status !== 'pending').map(s => `[${s.status}] ${s.title}`);
+  const revLabel = handout ? `讲义 v${handout.rev}` : '步骤版';
+  const statusLabel = room.status === 'finished' ? '已结课' : room.status === 'archived' ? '已归档' : '进行中';
+  const totalCount = handout ? handout.blocks.length : room.steps.length;
+  const head = `${room.topic}（${statusLabel} · ${revLabel} · 已呈现 ${presented.length}/${totalCount}）`;
+  const text = cleanText([head, ...lines].join('\n'));
+  return {
+    kind: 'classroom',
+    title: room.topic,
+    excerpt: summary(head + (lines[0] ? ' · ' + lines[0] : '')),
+    text,
+    handoutRev: handout?.rev ?? null,
+    status: room.status,
+    ...(room.conceptIds?.length ? { links: [...room.conceptIds] } : {}),
+  };
+}
+
+function extendedRecordDisplay(type: string, value: unknown): WorkspaceDisplay | undefined {
+  if (type === classroomType) return classroomDisplay(value);
+  if (type === workbookCorrectionType) {
+    const corr = tryOr(() => workbookCorrection(value));
+    if (!corr) return undefined;
+    const ans = corr.correctedAnswer !== undefined ? `改答：${String(corr.correctedAnswer).slice(0, 200)}` : '';
+    const note = corr.note ? `备注：${corr.note.slice(0, 200)}` : '';
+    const verdict = corr.verdict ? `判定：${corr.verdict}` : '待核对';
+    const body = [`题位 ${corr.itemId} · ${verdict}`, ans, note].filter(Boolean).join('\n');
+    return {
+      kind: 'correction', title: `订正记录 · ${corr.itemId}`, excerpt: summary(body),
+      text: cleanText(body), links: [corr.paperId, corr.attempt.id],
+    };
+  }
+  if (type === cognitiveRebuttalType) {
+    const row = optionalRecord(value);
+    if (!row || typeof row.kind !== 'string' || typeof row.conceptId !== 'string') return undefined;
+    const labels: Record<string, string> = {
+      lucky_guess: '蒙对声明', execution_slip: '手滑失误声明', feel_shaky: '感觉不稳声明', feel_solid_verify: '自认稳固求验',
+    };
+    const label = labels[row.kind] ?? row.kind;
+    const note = typeof row.note === 'string' && row.note.trim() ? row.note.trim() : '';
+    const body = [label, note].filter(Boolean).join('：');
+    const links = [row.conceptId, ...(typeof row.targetSubmissionId === 'string' ? [row.targetSubmissionId] : [])];
+    return { kind: 'rebuttal', title: `本人反驳 · ${label}`, excerpt: summary(body), text: cleanText(body), links };
+  }
+  if (type === workbookSelfEvaluationType) {
+    const row = optionalRecord(value);
+    if (!row || typeof row.verdict !== 'string' || typeof row.itemId !== 'string') return undefined;
+    const labels: Record<string, string> = { mastered: '自评已掌握', partial: '自评半懂', need_help: '自评需帮助' };
+    const label = labels[row.verdict] ?? row.verdict;
+    const note = typeof row.note === 'string' && row.note.trim() ? row.note.trim() : '';
+    const body = [`题位 ${row.itemId} · ${label}`, note].filter(Boolean).join('：');
+    const links = [row.paperId, row.attemptId].filter((x): x is string => typeof x === 'string');
+    return { kind: 'self_evaluation', title: `做题自评 · ${label}`, excerpt: summary(body), text: cleanText(body), links };
+  }
+  if (type === shadowObservationType) {
+    const obs = tryOr(() => shadowObservation(value));
+    if (!obs?.selfAssessment) return undefined;
+    const label = obs.selfAssessment.rating === 'correct' ? '跟读自评已过' : '跟读自评需再练';
+    const body = [label, obs.note].filter(Boolean).join('：');
+    return {
+      kind: 'self_evaluation', title: label, excerpt: summary(body), text: cleanText(body), links: [obs.mountId],
+    };
+  }
+  if (type === learnerPreferenceType) {
+    const row = optionalRecord(value);
+    const scope = optionalRecord(row?.scope);
+    if (
+      scope?.activity !== textbookDogEarActivity ||
+      typeof scope.context !== 'string' || typeof scope.subject !== 'string'
+    ) {
+      return undefined;
+    }
+    const body = `教材页 ${scope.context} · 段落 ${scope.subject}`;
+    return { kind: 'dog_ear', title: '教材折角', excerpt: summary(body), text: cleanText(body), links: [scope.context] };
+  }
+  if (type === studyMarkType) {
+    const row = optionalRecord(value);
+    if (!row || row.withdrawn === true || typeof row.head !== 'string') return undefined;
+    const sourceId = typeof row.materialId === 'string' ? row.materialId
+      : typeof row.paperId === 'string' ? row.paperId : undefined;
+    const body = `${row.head}（${String(row.language ?? '')}/${String(row.region ?? '')}）`;
+    return {
+      kind: 'memorize', title: `标词 · ${row.head}`, excerpt: summary(body), text: cleanText(body),
+      ...(sourceId ? { links: [sourceId] } : {}),
+    };
+  }
+  if (type === vocabEncounterType) {
+    const row = optionalRecord(value);
+    const sig = optionalRecord(row?.signal);
+    if (!row || typeof row.key !== 'string' || typeof sig?.outcome !== 'string') return undefined;
+    const label = sig.outcome === 'correct' ? '回忆通过' : '背诵卡壳';
+    const body = `${row.key} · ${label}（${String(row.day ?? '')}）`;
+    return {
+      kind: 'memorize', title: `背诵记录 · ${row.key}`, excerpt: summary(body), text: cleanText(body),
+      ...(typeof row.conceptId === 'string' ? { links: [row.conceptId] } : {}),
+    };
+  }
+  if (type === vocabCueType) {
+    const row = optionalRecord(value);
+    if (!row || typeof row.word !== 'string' || row.state === 'cleared') return undefined;
+    const label = row.state === 'stuck' ? '卡读词' : '已认词';
+    const body = `${row.word} · ${label}`;
+    return {
+      kind: 'memorize', title: `词汇标记 · ${row.word}`, excerpt: summary(body), text: cleanText(body),
+      ...(typeof row.materialId === 'string' ? { links: [row.materialId] } : {}),
+    };
+  }
+  if (type === campaignArcType) {
+    const row = optionalRecord(value);
+    if (!row) return undefined;
+    const phase = typeof row.manualOverride === 'string' ? row.manualOverride : '自动判定';
+    const exams = Array.isArray(row.exams) ? row.exams.length : 0;
+    const body = `战役阶段：${phase} · 考试数：${exams}`;
+    return { kind: 'posture', title: '战役姿态', excerpt: summary(body), text: cleanText(body) };
+  }
+  if (type === subjectPostureType) {
+    const row = optionalRecord(value);
+    const subjects = Array.isArray(row?.subjects) ? row.subjects : [];
+    const lines = subjects.slice(0, 12).map(s => {
+      const item = optionalRecord(s);
+      return item ? `${String(item.label ?? item.subjectId ?? '')}:${String(item.posture ?? '')}` : '';
+    }).filter(Boolean);
+    const body = lines.join('、') || '学科姿态已配置';
+    return { kind: 'posture', title: '学科战役姿态', excerpt: summary(body), text: cleanText(body) };
+  }
+  if (type === triagePolicyType) {
+    const row = optionalRecord(value);
+    if (!row) return undefined;
+    const mode = typeof row.mode === 'string' ? row.mode : '默认分流';
+    const body = `分流策略：${mode}`;
+    return { kind: 'posture', title: '练习分流姿态', excerpt: summary(body), text: cleanText(body) };
+  }
+  if (type === standingDirectiveFactType) {
+    const row = optionalRecord(value);
+    if (!row || typeof row.text !== 'string' || typeof row.status !== 'string') return undefined;
+    const statusLabel = row.status === 'active' ? '生效中' : row.status === 'paused' ? '已暂停' : '已取消';
+    const body = `[${statusLabel}] ${row.text}`;
+    return { kind: 'directive', title: `长期嘱托 · ${statusLabel}`, excerpt: summary(body), text: cleanText(body) };
+  }
+  return undefined;
+}
+
 export function activityWorkspaceDisplay(type: string, value: unknown): WorkspaceDisplay | undefined {
+  const extended = extendedRecordDisplay(type, value);
+  if (extended) return extended;
   if (type === passageAnnotation.type) {
     const note = annotationDisplay(value);
     if (!note) return undefined;
@@ -238,7 +454,7 @@ export function activityWorkspaceDisplay(type: string, value: unknown): Workspac
   }
   if (ownWordsClaimTypes.includes(type) && isOwnWordsClaim(value)) {
     const claimText = (value as { text: string }).text;
-    return { title: '自留口诀', excerpt: summary(claimText), text: cleanText(`自留口诀\n\n${claimText}`) };
+    return { kind: 'takeaway', title: '自留口诀', excerpt: summary(claimText), text: cleanText(`自留口诀\n\n${claimText}`) };
   }
   return undefined;
 }
@@ -294,6 +510,12 @@ function sourceText(fact: FactSnapshot) {
     const e = workspaceEntry(fact.value);
     return { field: 'body', title: e.title, text: e.body };
   }
+  const extended = extendedRecordDisplay(fact.type, fact.value);
+  if (extended) return { field: 'text', title: extended.title, text: extended.text };
+  if (ownWordsClaimTypes.includes(fact.type) && isOwnWordsClaim(fact.value)) {
+    const claimText = (fact.value as { text: string }).text;
+    return { field: 'text', title: '自留口诀', text: claimText };
+  }
   return undefined;
 }
 export const sourceQuestions = (fact: FactSnapshot) => activityQuestions(fact) ?? [];
@@ -324,6 +546,16 @@ function textbookBlock(fact: FactSnapshot, blockId: string) {
   return block && { kind: 'page', title, content: textbookText(block.body) };
 }
 
+function classroomHandoutBlock(fact: FactSnapshot, blockId: string) {
+  if (fact.type !== classroomType) return;
+  const room = tryOr(() => classroomFact(fact.value));
+  const block = room?.handout?.blocks.find(b => b.id === blockId);
+  if (!room || !block || block.status === 'unpresented') return;
+  const content = classroomBlockText(block as Parameters<typeof classroomBlockText>[0]);
+  if (!content) return;
+  return { kind: 'classroom', title: room.topic, content };
+}
+
 export const projectSource = (
   fact: FactSnapshot,
   anchor: SourceAnchorV1,
@@ -336,7 +568,7 @@ export const projectSource = (
       return paper && item && { title: paper.title, content: item.prompt };
     }
     if (anchor.kind === 'block') {
-      return textbookBlock(fact, anchor.blockId);
+      return textbookBlock(fact, anchor.blockId) ?? classroomHandoutBlock(fact, anchor.blockId);
     }
     if (anchor.kind === 'answer-slot') {
       if (fact.type !== workbookAttemptType || anchor.slotId !== 'answer' || anchor.path?.length) return;
@@ -391,6 +623,24 @@ export const projectSource = (
       const attempt = workbookAttempt(fact.value);
       return { title: attempt.paper.title, content: formatAttemptQuestions(attempt, false) };
     }
+    if (fact.type === classroomType) {
+      const room = classroomFact(fact.value);
+      const displayed = classroomDisplay(fact.value);
+      if (!displayed) return undefined;
+      const blocks = room.handout?.blocks
+        .filter(b => b.status !== 'unpresented')
+        .map(b => ({ id: b.id, parentId: null, kind: 'text' as const }));
+      return {
+        kind: 'classroom', title: displayed.title, content: displayed.text,
+        ...(displayed.links ? { links: displayed.links } : {}),
+        ...(blocks?.length ? { blocks } : {}),
+      };
+    }
+    if (fact.type === learnerPreferenceType && !extendedRecordDisplay(fact.type, fact.value)) return undefined;
+    if (fact.type === studyMarkType && !extendedRecordDisplay(fact.type, fact.value)) return undefined;
+    if (fact.type === vocabCueType && !extendedRecordDisplay(fact.type, fact.value)) return undefined;
+    if (fact.type === shadowObservationType && !extendedRecordDisplay(fact.type, fact.value)) return undefined;
+    if (ownWordsClaimTypes.includes(fact.type) && !isOwnWordsClaim(fact.value)) return undefined;
     const { text: content, excerpt: _excerpt, ...display } = displayOf(fact.type, fact.value);
     return { ...display, content };
   });
@@ -404,7 +654,8 @@ export function projectOpenedLearning(
   if (!sourceRef) return value;
   if (value.scope === 'submission_only') return part.kind === 'whole' ? value : undefined;
   if (part.kind === 'block') {
-    const block = sourceRef.anchor.kind === 'whole' ? textbookBlock(fact, part.blockId) : undefined;
+    const block = sourceRef.anchor.kind === 'whole'
+      ? (textbookBlock(fact, part.blockId) ?? classroomHandoutBlock(fact, part.blockId)) : undefined;
     return block && {
       id: sourceRef.fact.id, rev: sourceRef.fact.rev, ...block, title: value.title, part, sourceRef: { ...sourceRef, anchor: part },
     };

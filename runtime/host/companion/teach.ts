@@ -510,7 +510,7 @@ export async function teach(
       const memoryTurn = submission.memoryVersion === 1 ? slotKey : undefined;
       let expandedMemoryRegion = false;
       type MemoryOptions = Partial<Pick<Parameters<typeof recallLearnerMemory>[0],
-        'intent' | 'expand' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors' |
+        'intent' | 'expand' | 'cursor' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors' |
         'toolRead' | 'method' | 'methodCatalog' | 'section'>>;
       const memoryGateway = async (step: string, overrides: MemoryOptions, required = true) => {
         if (!overrides.toolRead && overrides.expand && expandedMemoryRegion) return undefined;
@@ -521,7 +521,7 @@ export async function teach(
           trackGrade: ledger.trackAssessment, ...(memoryTurn && { ownTurn: memoryTurn }), authorize: authorizeMemory, ...overrides,
         });
         if (!packet && required) stale();
-        if (packet) ledger.trackMemory(packet);
+        if (packet && !('cursorError' in packet && packet.cursorError)) ledger.trackMemory(packet);
         return packet;
       };
 
@@ -818,11 +818,12 @@ export async function teach(
                     saveBelief: (args, step) => turnMemory.execute('save_belief', args, step),
                   }
                 : {}),
-              async readContext(intent, step, expand, query, methodRef, section) {
+              async readContext(intent, step, expand, query, methodRef, section, cursor) {
                 const method = methodRef && methodShelf.get(methodRef);
                 if (methodRef && !method) return;
                 const packet = await memoryGateway(`context-v1:${step}`, {
-                  intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }), ...(section && { section }),
+                  intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }),
+                  ...(section && { section }), ...(cursor && { cursor }),
                   ...(['history', 'execution', 'reflection', 'planning'].includes(intent) && { toolRead: true }),
                   ...(intent === 'tutoring' && {
                     ...(assembled && { methodCatalog: true }), ...(method && { method }),
@@ -831,6 +832,7 @@ export async function teach(
                   }),
                 }, false);
                 if (!packet) return;
+                if ('cursorError' in packet && packet.cursorError) return { cursorError: packet.cursorError };
                 if (intent === 'management') turnMemory?.offerManagement(step, packet);
                 packet.receipt.basis.forEach(ledger.keepLearningBasis);
                 return packet.bundle;
