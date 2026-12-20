@@ -103,15 +103,12 @@ it('MAN-519 考前分日边界、安全隔离、缺音频降级与失效零泄�
       await seedStudioFact(tx, tick, ownId!, 'companion.claim', claim);
       await seedStudioFact(tx, tick, conId!, 'content.asset',
         { kind: 'concept', title: '未测概念', blocks: [{ id: 'c1', parentId: null, body: { kind: 'text', text: '定义' } }] });
-      for (const [id, type, data] of [
-        [okM!, 'activity.textMaterial', { title: '常', text: '学习', privacyPreset: 'learning' }],
-        [ppM!, 'activity.textMaterial', { title: '私1', text: '仅轮', privacyPreset: 'turn_only' }],
-        [d6M!, 'activity.textMaterial', { title: '私2', text: '仅存', d06Tier: 'save_only' }],
-        [prM!, 'activity.textMaterial', { title: '私3', text: '私密', privacy: 'private' }],
-        [rvM!, 'activity.textMaterial', { title: '私4', text: '已撤', revoked: true }],
-        [stM!, 'activity.textMaterial', { title: '私5', text: '已删', status: 'deleted' }],
-        [mgC!, 'content.asset', { kind: 'concept', title: '旧概念', mergedInto: conId!, blocks: [] }],
-      ] as const) await seedStudioFact(tx, tick, id, type, data, ['storage', 'teaching']);
+      for (const [id, extra] of [[okM!, { privacyPreset: 'learning' }], [ppM!, { privacyPreset: 'turn_only' }],
+        [d6M!, { d06Tier: 'save_only' }], [prM!, { privacy: 'private' }], [rvM!, { revoked: true }],
+        [stM!, { status: 'deleted' }]] as const)
+        await seedStudioFact(tx, tick, id, 'activity.textMaterial', { title: '材', text: '文', ...extra });
+      await seedStudioFact(tx, tick, mgC!, 'content.asset',
+        { kind: 'concept', title: '旧', mergedInto: conId!, blocks: [] });
     }));
     const cfg = openStudioTestConfig('m519-tts-',
       { MANGEKYO_TTS_BASE_URL: 'https://tts.example.test/v1', MANGEKYO_TTS_API_KEY: 'k' });

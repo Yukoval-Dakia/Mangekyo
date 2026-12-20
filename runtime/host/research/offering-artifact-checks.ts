@@ -13,6 +13,7 @@ import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookQuestionsView,
   type WorkbookAttempt,
 } from '@mangekyo/module-activity/views/workbook-values';
+import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import type { Offering } from '@mangekyo/module-companion/views/offering';
@@ -78,6 +79,7 @@ export type ProjectedOfferingFact = {
 export const PROJECTABLE_OFFERING_FACT_TYPES: readonly string[] = [
   textbookPageType,
   assetType,
+  workspaceEntryType,
   workbookPaperType,
   workbookAttemptType,
   workbookCorrectionType,
@@ -388,6 +390,30 @@ export async function projectVerifiedFact(
       };
     }
     return undefined;
+  }
+
+  if (fact.type === workspaceEntryType) {
+    const raw = asRecord(fact.value);
+    if (raw.merged_into != null || raw.mergedInto != null) return undefined;
+    const entry = trySync(() => workspaceEntry(fact.value));
+    if (!entry || (entry.kind !== 'concept' && entry.kind !== 'page')) return undefined;
+    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w));
+    if (!checked || checked.rev !== rev) return undefined;
+    const title = safeExcerpt(entry.title, 120);
+    const body = safeCompareText(entry.body);
+    if (!title || !body) return undefined;
+    if (entry.kind === 'concept') {
+      const mastery = await observedConceptMastery(tx, ref, purpose, guardedSend, nowMs);
+      return {
+        ref, rev, factType: fact.type, role: 'concept', title,
+        attribution: `概念 · ${title}`, summary: safeExcerpt(body), compareBody: body, mkxBlocks: [],
+        conceptIds: [ref], mastery,
+      };
+    }
+    return {
+      ref, rev, factType: fact.type, role: 'note', title,
+      attribution: `笔记 · ${title}`, summary: safeExcerpt(body), compareBody: body, mkxBlocks: [],
+    };
   }
 
   if (fact.type === workbookPaperType) {
