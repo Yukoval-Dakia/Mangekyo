@@ -62,6 +62,7 @@
     "./views/retention-view": "./views/retention-view.ts",
     "./views/shadow-calibration-pk": "./views/shadow-calibration-pk.ts",
     "./views/study-mark": "./views/study-mark.ts",
+    "./views/study-mark-read": "./views/study-mark-read.ts",
     "./views/study-mark-values": "./views/study-mark-values.ts",
     "./views/textbook-mastery": "./views/textbook-mastery.ts",
     "./views/understanding": "./views/understanding.ts",

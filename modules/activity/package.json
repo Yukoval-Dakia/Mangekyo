@@ -83,6 +83,8 @@
     "./views/study-values": "./views/study-values.ts",
     "./views/submission-birth": "./views/submission-birth.ts",
     "./views/takeaway-values": "./views/takeaway-values.ts",
+    "./views/targeted-action": "./views/targeted-action.ts",
+    "./views/targeted-action-values": "./views/targeted-action-values.ts",
     "./views/textbook-pulse-evidence": "./views/textbook-pulse-evidence.ts",
     "./views/today-values": "./views/today-values.ts",
     "./views/turn-values": "./views/turn-values.ts",

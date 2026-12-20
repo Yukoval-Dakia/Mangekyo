@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
-import { stableId, type FactSnapshot } from '@mangekyo/kernel';
+import { factId, stableId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
 import { evaluateResponse, interactiveCheck, interactiveEvents, parseLearnerPrompt } from './views/interactive-check.ts';
+import { projectSurfaceTargetedActions, projectTargetedActionLedger } from './views/targeted-action.ts';
+import type { TargetedAction } from './views/targeted-action-values.ts';
 
 const slot = { slotId: 'x', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] };
 const answer = (value: string) => [{ slotId: 'x', path: '', value: { kind: 'text', value } }];
@@ -119,4 +121,126 @@ it.each([
   expect(fallback).toBe(expected);
   expect(parseLearnerPrompt(input, fallback).fallback).toBe(expected);
   expect(interactiveCheck({ ...check, promptSummary: fallback }).promptSummary).toBe(expected);
+});
+
+it('MAN-633 轻量单选与带单位数值走统一检查点校验，停问不记分且兼容无单位', () => {
+  const sc = parseLearnerPrompt({
+    kind: 'single_choice',
+    prompt: '下列哪个数是质数？',
+    options: [{ id: 'a', label: '4' }, { id: 'b', label: '5' }, { id: 'c', label: '9' }],
+    intent: 'micro_check',
+    expectedOptionId: 'b',
+    skippable: false,
+  });
+  const pick = (ids: string[]) => [
+    { slotId: 'choice', path: '', value: { kind: 'structured', value: { kind: 'selection', ids } } },
+  ];
+  expect(evaluateResponse(sc, { answers: pick(['b']) }).outcome).toBe('correct');
+  expect(evaluateResponse(sc, { answers: pick(['a']) }).outcome).toBe('incorrect');
+  expect(() => evaluateResponse(sc, { answers: pick(['a', 'b']) })).toThrow();
+  expect(() => evaluateResponse(sc, { answers: pick(['z']) })).toThrow();
+  expect(() => evaluateResponse(sc, { skipped: true })).toThrow();
+  const stopped = evaluateResponse(sc, { stopped: true });
+  expect(stopped).toEqual({ response: { skipped: true, stopped: true }, outcome: 'skipped' });
+  expect(events({ outcome: 'skipped', response: stopped.response })).toEqual([]);
+  expect(() => parseLearnerPrompt({
+    kind: 'single_choice', prompt: '题',
+    options: [{ id: 'a', label: '1' }, { id: 'b', label: '2' }],
+    intent: 'probe', promptMkx: '<Card>x</Card>',
+  })).toThrow();
+
+  const nu = parseLearnerPrompt({
+    kind: 'numeric_with_unit',
+    prompt: '物体 2 秒移动 10 米，求速度。',
+    unit: 'm/s',
+    acceptedUnits: ['m/s', 'm·s^-1'],
+    expectedValue: 5,
+    tolerance: 0.1,
+    intent: 'micro_check',
+  });
+  const numAns = (value: number | string, unit?: string | null) => [{
+    slotId: 'answer', path: '',
+    value: unit === undefined ? { kind: 'numeric', value } : { kind: 'numeric', value, unit },
+  }];
+  expect(evaluateResponse(nu, { answers: numAns('10/2', 'm/s') }).outcome).toBe('correct');
+  expect(evaluateResponse(nu, { answers: numAns(5.05, 'm·s^-1') }).outcome).toBe('correct');
+  expect(evaluateResponse(nu, { answers: numAns(5.2, 'm/s') }).outcome).toBe('incorrect');
+  expect(evaluateResponse(nu, { answers: numAns(5, 'km/h') }).outcome).toBe('incorrect');
+  expect(() => evaluateResponse(nu, { answers: numAns(5) })).toThrow();
+});
+
+it('MAN-633 靶向行动五阶段分账（准备/发放/作答/批改/订正）与原表面回读', () => {
+  const paperId = factId(stableId('ta-paper'));
+  const attemptId = factId(stableId('ta-att'));
+  const candId = factId(stableId('ta-cand'));
+  const issuedPaperId = factId(stableId('ta-issued'));
+  const a2 = factId(stableId('ta-a2'));
+  const base: TargetedAction = {
+    version: 1, kind: 'micro_paper', stage: 'candidate', title: '二次函数靶向微卷',
+    anchor: {
+      paperId, paperRev: 1 as Revision, paperAccessEpoch: '1' as Tick,
+      attemptId, attemptRev: 1 as Revision, attemptAccessEpoch: '1' as Tick,
+      itemId: 'q1', conceptIds: [],
+      surface: { kind: 'paper', id: paperId, rev: 1 as Revision, itemId: 'q1', href: `/papers/${paperId}` },
+    },
+    items: [{
+      questionId: factId(stableId('ta-q1')), rev: 1 as Revision,
+      accessEpoch: '1' as Tick, relation: 'same_concept',
+    }],
+    issuance: null,
+    basis: [{ id: paperId, rev: 1 as Revision, accessEpoch: '1' as Tick, type: 'activity.workbookPaper' }],
+    createdAt: '2026-12-20T00:00:00.000Z',
+  };
+  const cand = projectTargetedActionLedger({
+    candidateId: candId, candidateRev: 1 as Revision, action: base,
+    issuedValid: false, attempts: [], corrections: [],
+  });
+  expect(cand.accounting).toEqual({
+    prepared: true, issued: false, answered: false, graded: false, corrected: false,
+  });
+  expect(cand.stage).toBe('candidate');
+
+  const issuedAction: TargetedAction = {
+    ...base, stage: 'issued',
+    issuance: {
+      kind: 'paper', paperId: issuedPaperId, paperRev: 1 as Revision,
+      issuedAt: '2026-12-20T00:01:00.000Z', href: `/papers/${issuedPaperId}`,
+    },
+  };
+  const issued = projectTargetedActionLedger({
+    candidateId: candId, candidateRev: 2 as Revision, action: issuedAction,
+    issuedValid: true, attempts: [], corrections: [],
+  });
+  expect(issued.stage).toBe('issued');
+  const pending = projectTargetedActionLedger({
+    candidateId: candId, candidateRev: 2 as Revision, action: issuedAction, issuedValid: true,
+    attempts: [{
+      attemptId: a2, attemptRev: 1 as Revision, submittedAt: '2026-12-20T00:02:00.000Z',
+      outcomes: [{ itemId: 'q1', result: 'pending' }],
+    }],
+    corrections: [],
+  });
+  expect(pending.stage).toBe('answered');
+  expect(pending.accounting).toMatchObject({ issued: true, answered: true, graded: false, corrected: false });
+  const corrected = projectTargetedActionLedger({
+    candidateId: candId, candidateRev: 2 as Revision, action: issuedAction, issuedValid: true,
+    attempts: [{
+      attemptId: a2, attemptRev: 1 as Revision, submittedAt: '2026-12-20T00:02:00.000Z',
+      outcomes: [{ itemId: 'q1', result: 'incorrect' }],
+    }],
+    corrections: [{
+      correctionId: factId(stableId('ta-c1')), attemptId: a2, itemId: 'q1',
+      correctedAt: '2026-12-20T00:03:00.000Z',
+    }],
+  });
+  expect(corrected.stage).toBe('corrected');
+  expect(corrected.accounting).toEqual({
+    prepared: true, issued: true, answered: true, graded: true, corrected: true,
+  });
+  expect(projectSurfaceTargetedActions([corrected], {
+    kind: 'paper', id: paperId, rev: 1 as Revision, itemId: 'q1',
+  })).toHaveLength(1);
+  expect(projectSurfaceTargetedActions([corrected], {
+    kind: 'paper', id: paperId, rev: 2 as Revision, itemId: 'q1',
+  })).toHaveLength(0);
 });

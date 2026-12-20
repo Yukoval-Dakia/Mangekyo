@@ -3,7 +3,9 @@ import {
   assessmentSlots, nonEmptyText, parseAssessmentJson, strictRecord, type AnswerSlot,
 } from '@mangekyo/module-content/views/assessment';
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
-import { choice } from '@mangekyo/module-content/views/parse';
+import {
+  absRational, choice, compareRationals, numericAnswerRational, rationalOf, subtractRationals,
+} from '@mangekyo/module-content/views/parse';
 import {
   forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, projectMkxFormula,
   validateMkxAssessmentBindings, validateMkxSource,
@@ -11,7 +13,7 @@ import {
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
 import { answerValue } from './assessment-values.ts';
-import { isDurationMs, isStorable, isUlid } from './validation.ts';
+import { isDurationMs, isStorable, isUlid, REQUEST_ID_PATTERN } from './validation.ts';
 
 export const interactiveCheckType = 'activity.interactiveCheck';
 export const recordInteractiveCheck = 'activity.recordInteractiveCheck';
@@ -222,7 +224,9 @@ function promptSummary(nodes: readonly MkxNode[]) {
   return summary(visibleRun(stem));
 }
 
-type PromptIssue = 'stem' | 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
+type PromptIssue =
+  | 'stem' | 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup'
+  | 'unsafe' | 'fallback' | 'check' | 'conceptIds' | 'args';
 
 export class LearnerPromptError extends Error {
   constructor(readonly issue: PromptIssue, readonly repair?: MkxAttributeRepair) {
@@ -238,16 +242,218 @@ function parsePart<T>(issue: PromptIssue, parse: () => T): T {
   }
 }
 
+const SAFE_SLOT_ID = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const SAFE_OPTION_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const SAFE_UNIT_TEXT = /^[^"'<>{}\\\r\n\u0000]{1,32}$/;
+const SAFE_LABEL_TEXT = /^[^"'<>{}\\\r\n\u0000]{1,60}$/;
+
+function assertPlainMkxText(raw: string) {
+  const bad = mapDollarMath(raw, plain => /[<>{}]/.test(plain), () => false).some(Boolean);
+  if (bad) invalid();
+}
+
+function safeUnit(raw: unknown): string {
+  if (typeof raw !== 'string') invalid();
+  const unit = raw.trim();
+  if (!unit || !SAFE_UNIT_TEXT.test(unit) || !isStorable(unit)) invalid();
+  return unit;
+}
+
+function safeAcceptedUnits(raw: unknown, requiredUnit?: string): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || !raw.length || raw.length > 6) invalid();
+  const units = raw.map(safeUnit);
+  if (new Set(units).size !== units.length) invalid();
+  if (requiredUnit !== undefined && !units.includes(requiredUnit)) invalid();
+  return units;
+}
+
+function safeTolerance(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || rationalOf(raw) === null) invalid();
+  return raw;
+}
+
+function collectSingleChoiceOptions(
+  nodes: readonly MkxNode[],
+  map = new Map<string, ReadonlySet<string>>(),
+): ReadonlyMap<string, ReadonlySet<string>> {
+  for (const node of nodes) {
+    if (node.kind !== 'element') continue;
+    if (node.tag === 'ChoiceGroup' && typeof node.attrs.bindSlot === 'string') {
+      const rawMax = node.attrs.maxSelect;
+      const max = typeof rawMax === 'object' ? rawMax.expr.trim() : String(rawMax ?? '');
+      if (max === '1') {
+        const path = typeof node.attrs.bindPath === 'string' ? node.attrs.bindPath : '';
+        const ids = new Set<string>();
+        for (const child of node.children) {
+          if (child.kind !== 'element' || child.tag !== 'Choice') continue;
+          const val = child.attrs.value;
+          const id = typeof val === 'string' ? val : typeof val === 'object' ? val.expr.trim() : '';
+          if (id) ids.add(id);
+        }
+        map.set(node.attrs.bindSlot + path, ids);
+      }
+    }
+    collectSingleChoiceOptions(node.children, map);
+  }
+  return map;
+}
+
+export function compileLightweightPrompt(input: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(input) || !Object.hasOwn(input, 'kind')) return undefined;
+  const { kind } = input;
+  if (kind !== 'single_choice' && kind !== 'numeric_with_unit') throw new LearnerPromptError('args');
+  if (input.promptMkx !== undefined || input.slots !== undefined || input.check !== undefined) {
+    throw new LearnerPromptError('args');
+  }
+  if (kind === 'single_choice') {
+    const row = parsePart('args', () => strictRecord(input, '轻量单选', [
+      'kind', 'prompt', 'options', 'intent', 'skippable', 'conceptIds',
+      'slotId', 'expectedOptionId', 'evaluator',
+    ]));
+    const stem = parsePart('stem', () => {
+      const text = summary(row.prompt);
+      assertPlainMkxText(text);
+      return text;
+    });
+    const slotId = row.slotId === undefined ? 'choice' : String(row.slotId);
+    if (typeof slotId !== 'string' || !SAFE_SLOT_ID.test(slotId)) throw new LearnerPromptError('slots');
+    const options = parsePart('markup', () => {
+      if (!Array.isArray(row.options) || row.options.length < 2 || row.options.length > 6) invalid();
+      const ids = new Set<string>();
+      const labels = new Set<string>();
+      return row.options.map(entry => {
+        const opt = strictRecord(entry, '单选项', ['id', 'label']);
+        if (typeof opt.id !== 'string' || !SAFE_OPTION_ID.test(opt.id) || ids.has(opt.id)) invalid();
+        const label = summary(opt.label);
+        if (label.length > 200 || labels.has(label)) invalid();
+        assertPlainMkxText(label);
+        ids.add(opt.id);
+        labels.add(label);
+        return { id: opt.id, label };
+      });
+    });
+    const expectedId = row.expectedOptionId;
+    const evaluator = row.evaluator === undefined
+      ? (expectedId === undefined ? 'none' : 'discrete')
+      : parsePart('check', () => choice(row.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式'));
+    if (expectedId !== undefined) {
+      if (evaluator === 'none' || typeof expectedId !== 'string' || !options.some(o => o.id === expectedId)) {
+        throw new LearnerPromptError('check');
+      }
+    } else if (evaluator !== 'none') {
+      throw new LearnerPromptError('check');
+    }
+    const choices = options.map(o => `<Choice value="${o.id}">${o.label}</Choice>`).join('');
+    const promptMkx = `<Stack><Card>${stem}</Card><ChoiceGroup bindSlot="${slotId}" maxSelect="1">` +
+      `${choices}</ChoiceGroup></Stack>`;
+    const slots = [{ slotId, schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }];
+    const check = expectedId !== undefined
+      ? {
+          evaluator,
+          criteria: [{
+            slotId, path: '',
+            value: { kind: 'structured', value: { kind: 'selection', ids: [expectedId] } },
+          }],
+        }
+      : { evaluator: 'none' };
+    return {
+      promptMkx, slots, intent: row.intent, check,
+      ...(row.skippable !== undefined && { skippable: row.skippable }),
+      ...(row.conceptIds !== undefined && { conceptIds: row.conceptIds }),
+    };
+  }
+  const row = parsePart('args', () => strictRecord(input, '带单位数值', [
+    'kind', 'prompt', 'unit', 'acceptedUnits', 'label', 'slotId',
+    'expectedValue', 'expectedUnit', 'tolerance', 'intent', 'skippable', 'conceptIds', 'evaluator',
+  ]));
+  const stem = parsePart('stem', () => {
+    const text = summary(row.prompt);
+    assertPlainMkxText(text);
+    return text;
+  });
+  const slotId = row.slotId === undefined ? 'answer' : String(row.slotId);
+  if (typeof slotId !== 'string' || !SAFE_SLOT_ID.test(slotId)) throw new LearnerPromptError('slots');
+  const unit = parsePart('markup', () => safeUnit(row.unit));
+  const acceptedUnits = parsePart('check', () => safeAcceptedUnits(row.acceptedUnits, unit));
+  const label = row.label === undefined ? undefined : parsePart('markup', () => {
+    if (typeof row.label !== 'string') invalid();
+    const cleaned = row.label.trim();
+    if (!cleaned || !SAFE_LABEL_TEXT.test(cleaned) || !isStorable(cleaned)) invalid();
+    return cleaned;
+  });
+  const hasExpected = row.expectedValue !== undefined;
+  const evaluator = row.evaluator === undefined
+    ? (hasExpected ? 'discrete' : 'none')
+    : parsePart('check', () => choice(row.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式'));
+  if ((hasExpected && evaluator === 'none') || (!hasExpected && evaluator !== 'none')) {
+    throw new LearnerPromptError('check');
+  }
+  if (!hasExpected && (row.expectedUnit !== undefined || row.tolerance !== undefined)) {
+    throw new LearnerPromptError('check');
+  }
+  const expectedUnit = row.expectedUnit === undefined ? unit : parsePart('check', () => safeUnit(row.expectedUnit));
+  if (hasExpected) {
+    const allowedUnits = acceptedUnits ?? [unit];
+    if (!allowedUnits.includes(expectedUnit)) throw new LearnerPromptError('check');
+    if (
+      (typeof row.expectedValue !== 'number' && typeof row.expectedValue !== 'string') ||
+      numericAnswerRational(row.expectedValue) === null
+    ) {
+      throw new LearnerPromptError('check');
+    }
+  }
+  const tolerance = parsePart('check', () => safeTolerance(row.tolerance));
+  const labelAttr = label ? ` label="${label}"` : '';
+  const promptMkx = `<Stack><Card>${stem}</Card><InputSlot bindSlot="${slotId}" ` +
+    `inputKind="numeric" unit="${unit}"${labelAttr}/></Stack>`;
+  const slots = [{ slotId, schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] }];
+  const check = hasExpected
+    ? {
+        evaluator,
+        criteria: [{
+          slotId, path: '',
+          value: { kind: 'numeric', value: row.expectedValue, unit: expectedUnit },
+        }],
+        ...(tolerance !== undefined && { tolerance }),
+        ...(acceptedUnits && { acceptedUnits }),
+      }
+    : { evaluator: 'none' };
+  return {
+    promptMkx, slots, intent: row.intent, check,
+    ...(row.skippable !== undefined && { skippable: row.skippable }),
+    ...(row.conceptIds !== undefined && { conceptIds: row.conceptIds }),
+  };
+}
+
 function promptCheck(raw: unknown, slots: readonly AnswerSlot[], controls: readonly MkxNode[]) {
-  const check = raw === undefined ? { evaluator: 'none', criteria: undefined } : strictRecord(raw, '核验', ['evaluator', 'criteria']);
+  const check = raw === undefined
+    ? { evaluator: 'none', criteria: undefined, tolerance: undefined, acceptedUnits: undefined }
+    : strictRecord(raw, '核验', ['evaluator', 'criteria', 'tolerance', 'acceptedUnits']);
   const evaluator = choice(check.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式');
   const criteria = check.criteria === undefined ? undefined : answersFor(slots, check.criteria, controls);
-  return { evaluator, ...(evaluator !== 'none' && criteria && { criteria }) };
+  const tolerance = safeTolerance(check.tolerance);
+  const hasNumeric = Boolean(criteria?.some(c => c.value.kind === 'numeric'));
+  if (tolerance !== undefined && !hasNumeric) invalid();
+  const numericUnit = criteria?.find(c => c.value.kind === 'numeric')?.value;
+  const requiredUnit = numericUnit?.kind === 'numeric' && numericUnit.unit !== null ? numericUnit.unit : undefined;
+  const acceptedUnits = safeAcceptedUnits(check.acceptedUnits, requiredUnit);
+  if (acceptedUnits !== undefined && !hasNumeric) invalid();
+  return {
+    evaluator,
+    ...(evaluator !== 'none' && criteria && { criteria }),
+    ...(evaluator !== 'none' && tolerance !== undefined && { tolerance }),
+    ...(evaluator !== 'none' && acceptedUnits !== undefined && { acceptedUnits }),
+  };
 }
 
 // The second argument belongs to the host, outside the model's tool arguments.
 export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
-  const row = strictRecord(input, '即时追问', ['promptMkx', 'slots', 'intent', 'conceptIds', 'fallback', 'skippable', 'check']);
+  const compiled = compileLightweightPrompt(input) ?? input;
+  const row = strictRecord(compiled, '即时追问', [
+    'promptMkx', 'slots', 'intent', 'conceptIds', 'fallback', 'skippable', 'check',
+  ]);
   const promptMkx = parsePart('markup', () => nonEmptyText(row.promptMkx, '追问'));
   const slots = parsePart('slots', () => assessmentSlots(row.slots));
   if (!slots.length || slots.length > 4 ||
@@ -258,7 +464,8 @@ export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
   if (isSpoilerMarkup(promptMkx)) throw new LearnerPromptError('unsafe');
   const validated = validateMkxSource(promptMkx, { mode: 'prompt', declaredSlots: slots });
   if (!validated.ok) {
-    if (['Undeclared binding', 'Incompatible binding kind', 'Missing bindSlot', 'Invalid binding address'].includes(validated.error)) {
+    if (['Undeclared binding', 'Incompatible binding kind', 'Missing bindSlot', 'Invalid binding address']
+      .includes(validated.error)) {
       throw new LearnerPromptError('binding');
     }
     if (validated.error.startsWith('Reserved ')) throw new LearnerPromptError('unsafe');
@@ -271,6 +478,7 @@ export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
   if (row.skippable !== undefined && typeof row.skippable !== 'boolean') invalid();
   return {
     promptMkx, slots,
+    singleChoiceOptions: collectSingleChoiceOptions(validated.doc.children),
     fallback: publicSummary === undefined
       ? parsePart('stem', () => promptSummary(validated.doc.children))
       : parsePart('fallback', () => summary(publicSummary)),
@@ -280,15 +488,55 @@ export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
   };
 }
 
+function matchesCriterion(
+  expected: ReturnType<typeof answerValue>,
+  actual: ReturnType<typeof answerValue>,
+  check: ReturnType<typeof promptCheck>,
+) {
+  if (expected.kind === 'numeric' && actual.kind === 'numeric' &&
+      (check.tolerance !== undefined || check.acceptedUnits !== undefined)) {
+    const unitOk = check.acceptedUnits
+      ? (actual.unit !== null && check.acceptedUnits.includes(actual.unit))
+      : expected.unit === actual.unit;
+    if (!unitOk) return false;
+    const [left, right] = [numericAnswerRational(expected.value), numericAnswerRational(actual.value)];
+    if (left === null || right === null) return false;
+    if (check.tolerance !== undefined && check.tolerance > 0) {
+      const tol = rationalOf(check.tolerance);
+      return tol !== null && compareRationals(absRational(subtractRationals(right, left)), tol) <= 0;
+    }
+    return compareRationals(left, right) === 0;
+  }
+  return matchesFrozenValue(expected, actual);
+}
+
 export function evaluateResponse(prompt: ReturnType<typeof parseLearnerPrompt>, input: unknown) {
-  const row = strictRecord(input, '作答', ['answers', 'skipped']);
+  const row = strictRecord(input, '作答', ['answers', 'skipped', 'stopped']);
+  if (row.stopped === true && !Object.hasOwn(row, 'answers') && !Object.hasOwn(row, 'skipped')) {
+    return { response: { skipped: true, stopped: true }, outcome: 'skipped' } as const;
+  }
+  if (Object.hasOwn(row, 'stopped')) invalid();
   if (row.skipped === true && prompt.skippable && !Object.hasOwn(row, 'answers')) {
     return { response: { skipped: true }, outcome: 'skipped' } as const;
   }
   if (Object.hasOwn(row, 'skipped')) invalid();
   const answers = answersFor(prompt.slots, row.answers);
+  for (const answer of answers) {
+    const allowed = prompt.singleChoiceOptions?.get(answer.slotId + answer.path);
+    if (!allowed) continue;
+    const data = answer.value.kind === 'structured' && isRecord(answer.value.value) ? answer.value.value : undefined;
+    if (
+      data?.kind !== 'selection' ||
+      !Array.isArray(data.ids) ||
+      data.ids.length !== 1 ||
+      typeof data.ids[0] !== 'string' ||
+      !allowed.has(data.ids[0])
+    ) {
+      invalid();
+    }
+  }
   const { criteria, evaluator } = prompt.check;
-  const matched = criteria?.every((expected, i) => matchesFrozenValue(expected.value, answers[i]!.value));
+  const matched = criteria?.every((expected, i) => matchesCriterion(expected.value, answers[i]!.value, prompt.check));
   // Fast-Pass is one-sided. A non-match goes back to the original agent without a negative label.
   const outcome = matched ? 'correct' : criteria && evaluator === 'discrete' ? 'incorrect' : 'unknown';
   return { response: { answers }, outcome } as const;
@@ -313,13 +561,20 @@ function parseLabels(raw: unknown, answers: unknown) {
 export function interactiveCheck(input: unknown) {
   const r = strictRecord(input, '即时检查', [
     'checkId', 'turnId', 'sessionId', 'conceptIds', 'intent', 'promptSummary', 'response', 'answerLabels',
-    'evidenceTier', 'outcome', 'errorStage', 'effectiveDurationMs', 'occurredAt',
+    'evidenceTier', 'outcome', 'errorStage', 'effectiveDurationMs', 'occurredAt', 'requestId',
   ]);
   const intent = choice(r.intent, intents, '意图');
-  const evidenceTier = choice(r.evidenceTier ?? 'assisted', ['assisted', 'self_report', 'independent_witnessed'] as const, '证据');
+  const evidenceTier = choice(
+    r.evidenceTier ?? 'assisted', ['assisted', 'self_report', 'independent_witnessed'] as const, '证据',
+  );
   const outcome = choice(r.outcome, ['correct', 'incorrect', 'unknown', 'skipped'] as const, '结果');
-  if (!isUlid(r.checkId) || (r.turnId !== undefined && !isUlid(r.turnId)) || (r.sessionId !== undefined && !isUlid(r.sessionId)) ||
-      !isRecord(r.response) || (outcome === 'skipped' ? r.response.skipped !== true : !Array.isArray(r.response.answers)) ||
+  if (r.requestId !== undefined && (typeof r.requestId !== 'string' || !REQUEST_ID_PATTERN.test(r.requestId))) {
+    invalid();
+  }
+  if (!isUlid(r.checkId) || (r.turnId !== undefined && !isUlid(r.turnId)) ||
+      (r.sessionId !== undefined && !isUlid(r.sessionId)) ||
+      !isRecord(r.response) ||
+      (outcome === 'skipped' ? r.response.skipped !== true : !Array.isArray(r.response.answers)) ||
       (r.effectiveDurationMs !== undefined && !isDurationMs(r.effectiveDurationMs)) ||
       typeof r.occurredAt !== 'string' || !Number.isFinite(Date.parse(r.occurredAt))) invalid();
   if (outcome === 'skipped' && r.answerLabels !== undefined) invalid();
@@ -328,6 +583,7 @@ export function interactiveCheck(input: unknown) {
       !['correct', 'incorrect'].includes(outcome))) invalid();
   return {
     checkId: r.checkId, ...(r.turnId && { turnId: r.turnId }), ...(r.sessionId && { sessionId: r.sessionId }),
+    ...(r.requestId !== undefined && { requestId: r.requestId }),
     conceptIds, intent, promptSummary: summary(r.promptSummary), response: parseAssessmentJson(r.response),
     ...(r.answerLabels !== undefined && { answerLabels: parseLabels(r.answerLabels, r.response.answers) }),
     evidenceTier: intent === 'self_check' ? 'self_report' as const : evidenceTier, outcome, occurredAt: r.occurredAt,
