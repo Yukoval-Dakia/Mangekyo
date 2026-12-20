@@ -7,7 +7,7 @@ import {
 } from '../deletion-watermark';
 import { dismissUndoToast, showUndoToast } from '../ui/UndoToast';
 import {
-  classifyCuriositySaveError, CuriosityEcho, exploreCuriosity, readPendingCuriosity, sameCuriosityPayload,
+  classifyCuriositySaveError, CuriosityEcho, readPendingCuriosity, sameCuriosityPayload,
   writePendingCuriosity, type Echo, type PendingCuriositySave,
 } from '../CuriosityEcho';
 import MathText from '../math-text';
@@ -15,8 +15,10 @@ import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard } fro
 import { openDeskLens } from '../shell/desk-lens-events';
 import { PressureEditor } from './PressureEditor';
 import {
-  AutonomyPanel, ConflictReview, CreateProjectFormPanel, CritiqueAnnotationsAside, DraftHistory, ReaderLensNoteCard,
-  type CreateProjectForm, type CritiqueFeedbackMeta, type ProjectEdit, type ReaderLensFeedback, type StudioProjectView,
+  AutonomyPanel, ConflictReview, CreateProjectFormPanel, CritiqueAnnotationsAside, CuriosityNotesList, DraftHistory,
+  ProjectSwitcher, ReaderLensNoteCard,
+  type CreateProjectForm, type CritiqueFeedbackMeta, type CuriosityNoteView, type ProjectEdit,
+  type ReaderLensFeedback, type RegionRead, type StudioProjectView,
 } from './StudioCritiquePanels';
 import {
   inferCritiqueSource, kindMeta, lensLabel,
@@ -26,9 +28,7 @@ import './studio-critique.css';
 
 type Tab = 'studio' | 'curiosity' | 'autonomy';
 type Lens = ReaderLens;
-type CuriosityNoteView = { id: string; topic: string; excerpt: string };
 type Shelf = { pages?: { title: string }[]; legacyNotes?: { title: string }[] };
-type RegionRead = { readonly phase: 'loading' | 'ready' | 'failed'; readonly hasSnapshot: boolean };
 type StudioActionResponse = {
   project?: StudioProjectView;
   undo_token?: string;
@@ -42,11 +42,6 @@ type StudioActionResponse = {
   readerLens?: Lens;
 };
 
-const STAGE_LABELS: Record<StudioProjectView['stage'], string> = {
-  brief: '开题简报',
-  spine: '已定主干',
-  draft: '正文打磨',
-};
 const TAB_OPTIONS: { value: Tab; label: string }[] = [
   { value: 'studio', label: '作品打磨' },
   { value: 'curiosity', label: '随手灵感' },
@@ -129,18 +124,38 @@ function StudioSession() {
   const lensSeqs = useRef(new Map<string, number>());
   const projectWriteTail = useRef<Promise<unknown>>(Promise.resolve());
   const latestCuriosity = useRef(0);
-  const echoDismissRef = useRef({ doneGen: 0, inFlight: 0, accessGen: 0 });
+  const echoDismissRef = useRef({
+    doneGen: 0,
+    inFlight: 0,
+    nextToken: 0,
+    activeToken: 0,
+    revokeGen: 0,
+    pending: new Map<number, { accessGen: number; revokeGen: number }>(),
+  });
   const [echoDismiss, setEchoDismiss] = useState<'idle' | 'saving' | 'saving_hidden' | 'error'>('idle');
+  const [echoResetGen, setEchoResetGen] = useState(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
-  const invalidate = useCallback(() => {
+  const invalidate = useCallback((reason: 'projects' | 'revoke' | 'unmount' = 'revoke') => {
     access.current++;
     latestLoad.current++;
     latestCuriosity.current++;
-    echoDismissRef.current.inFlight = 0;
+    const tracker = echoDismissRef.current;
+    if (reason !== 'projects') {
+      tracker.revokeGen++;
+      tracker.pending.clear();
+    }
+    tracker.doneGen++;
+    tracker.inFlight = 0;
+    tracker.activeToken = 0;
     lensSeqs.current.clear();
     if (toast.current) dismissUndoToast(toast.current);
+    if (reason !== 'unmount') {
+      setEchoDismiss('idle');
+      setEchoResetGen(prev => prev + 1);
+      setData(prev => prev.echo ? { ...prev, echo: null } : prev);
+    }
   }, []);
 
   const clearPendingCuriosity = useCallback(() => {
@@ -197,7 +212,7 @@ function StudioSession() {
     }
     const staleEcho = dismissGenAtStart !== echoDismissRef.current.doneGen;
     const nextEcho = staleEcho ? null : (cRes.echo ?? null);
-    if (!staleEcho && !echoDismissRef.current.inFlight) setEchoDismiss(prev => prev === 'error' ? 'idle' : prev);
+    if (!echoDismissRef.current.inFlight) setEchoDismiss('idle');
     setCuriosityRead({ phase: 'ready', hasSnapshot: true });
     setData(prev => ({
       ...prev,
@@ -230,7 +245,8 @@ function StudioSession() {
     if (projectsEpoch !== latestProjects.current) return refresh(options);
     const projects = response.projects;
     const visible = new Map(projects.map(item => [item.id, item.rev]));
-    if ([...revisions.current.keys()].some(id => !visible.has(id))) invalidate();
+    const shrunk = [...revisions.current.keys()].some(id => !visible.has(id));
+    if (shrunk) invalidate('projects');
     revisions.current = visible;
     setProjectsRead({ phase: 'ready', hasSnapshot: true });
     setVerifying(false);
@@ -241,7 +257,7 @@ function StudioSession() {
     ));
     setActiveId(id => visible.has(id) ? id : projects[0]?.id ?? '');
     setData(prev => ({ ...prev, projects }));
-    if (options.refreshCuriosity) {
+    if (options.refreshCuriosity || shrunk) {
       void loadCuriosity(projects.find(p => p.id === activeIdRef.current) ?? projects[0]);
     }
     return true;
@@ -269,7 +285,7 @@ function StudioSession() {
     return () => {
       revoke();
       unsubscribe();
-      invalidate();
+      invalidate('unmount');
     };
   }, [clearPendingCuriosity, invalidate, loadAll]);
 
@@ -684,14 +700,33 @@ function StudioSession() {
     }
   }
 
-  function handleEchoDismiss(phase: 'saving' | 'done' | 'error') {
+  function handleEchoDismiss(phase: 'saving' | 'done' | 'error', token?: number): number | void {
     const tracker = echoDismissRef.current;
     if (phase === 'saving') {
-      tracker.accessGen = access.current;
+      const nextToken = ++tracker.nextToken;
+      tracker.activeToken = nextToken;
       tracker.inFlight++;
-      return setEchoDismiss('saving');
+      tracker.pending.set(nextToken, { accessGen: access.current, revokeGen: tracker.revokeGen });
+      setEchoDismiss('saving');
+      return nextToken;
     }
-    if (tracker.accessGen !== access.current) return;
+    const req = token !== undefined ? tracker.pending.get(token) : undefined;
+    if (token !== undefined) tracker.pending.delete(token);
+    const isCurrent = Boolean(req) && token === tracker.activeToken && req!.accessGen === access.current;
+    if (!isCurrent) {
+      if (!req || req.revokeGen !== tracker.revokeGen) return;
+      if (phase === 'done') tracker.doneGen++;
+      if (tracker.inFlight === 0) {
+        if (phase === 'done') {
+          setEchoDismiss('idle');
+          setData(prev => prev.echo ? { ...prev, echo: null } : prev);
+        } else {
+          setEchoDismiss(prev => (prev === 'saving' || prev === 'saving_hidden') ? 'idle' : prev);
+        }
+      }
+      return;
+    }
+    tracker.activeToken = 0;
     tracker.inFlight = Math.max(0, tracker.inFlight - 1);
     if (phase === 'error') return setEchoDismiss('error');
     tracker.doneGen++;
@@ -702,20 +737,6 @@ function StudioSession() {
   function handleTabChange(nextTab: Tab) {
     if (nextTab !== 'curiosity' && echoDismissRef.current.inFlight > 0) setEchoDismiss('saving_hidden');
     setTab(nextTab);
-  }
-
-  function moveWrappedRadioFocus(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (!(event.target instanceof HTMLButtonElement)) return;
-    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-    const index = buttons.indexOf(event.target);
-    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-    const target = index < 0 || buttons.length < 2 ? undefined
-      : step ? buttons[(index + step + buttons.length) % buttons.length]
-        : event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : undefined;
-    if (!target) return;
-    event.preventDefault();
-    target.focus();
-    target.click();
   }
 
   if (verifying) return projectsRead.phase === 'failed'
@@ -772,21 +793,16 @@ function StudioSession() {
                   </div>
                 )}
                 {active && (
-                  <div className="sc-project-switcher-wrap" onKeyDown={moveWrappedRadioFocus}>
-                    <ConnectedGroup
-                      ariaLabel="选择开放作品" className="sc-project-switcher" size="sm" roving value={active.id}
-                      options={data.projects.map(p => ({
-                        value: p.id,
-                        label: `${p.title} · ${kindMeta(p.kind).label}` +
-                          `（${edits.has(p.id) ? '未提交' : STAGE_LABELS[p.stage]}）`,
-                        disabled: creating,
-                      }))}
-                      onChange={id => {
-                        setActiveId(id);
-                        void loadCuriosity(data.projects.find(p => p.id === id));
-                      }}
-                    />
-                  </div>
+                  <ProjectSwitcher
+                    projects={data.projects}
+                    activeId={active.id}
+                    edits={edits}
+                    disabled={creating}
+                    onSelect={id => {
+                      setActiveId(id);
+                      void loadCuriosity(data.projects.find(p => p.id === id));
+                    }}
+                  />
                 )}
                 {createForm === null ? (
                   <Button size="sm" onClick={() => setCreateForm(newCreateForm())}>新建作品</Button>
@@ -989,12 +1005,12 @@ function StudioSession() {
           <h2 className="sc-h2">好奇心抽屉</h2>
           {data.echo && echoDismiss !== 'saving_hidden' && (
             <CuriosityEcho
-              key={JSON.stringify([data.echo.noteId, data.echo.rev, active?.id, active?.title])}
+              key={JSON.stringify([echoResetGen, data.echo.noteId, data.echo.rev, active?.id, active?.title])}
               echo={data.echo}
               context={active ? { projectTitle: active.title } : {}}
               dismissState={echoDismiss === 'idle' ? undefined : echoDismiss}
-              onDismissState={handleEchoDismiss}
-              onDismiss={() => handleEchoDismiss('done')}
+              onDismissState={(phase, _noteId, token) => handleEchoDismiss(phase, token)}
+              onDismiss={(_noteId, token) => { handleEchoDismiss('done', token); }}
               onArchive={(id, reason) => {
                 setData(prev => ({
                   ...prev,
@@ -1047,44 +1063,13 @@ function StudioSession() {
               )}
             </div>
           )}
-          {!curiosityRead.hasSnapshot ? (
-            curiosityRead.phase === 'loading' ? (
-              <p role="status" className="sc-muted">正在读取好奇心抽屉…</p>
-            ) : (
-              <div className="sc-read-state" role="alert" data-read-state="failed">
-                <span>暂时未能读取好奇心抽屉，请稍后重试。</span>
-                <Button size="sm" variant="outlined" onClick={() => void loadCuriosity(active ?? undefined)}>
-                  重试读取灵感
-                </Button>
-              </div>
-            )
-          ) : (
-            <>
-              {curiosityRead.phase === 'failed' && !showingCuriosityRefreshAlert && (
-                <div className="sc-read-state" role="alert" data-read-state="stale">
-                  <span>好奇心列表暂时未能刷新，当前保留此前读取的内容（未刷新）。</span>
-                  <Button size="sm" variant="text" onClick={() => void loadCuriosity(active ?? undefined)}>
-                    重试刷新灵感
-                  </Button>
-                </div>
-              )}
-              {data.notes.length > 0 ? (
-                data.notes.map(n => (
-                  <article key={n.id} className="sc-note">
-                    <strong>{n.topic}</strong>
-                    {n.excerpt && <p>{n.excerpt}</p>}
-                    <Button type="button" size="sm" variant="text" onClick={() => exploreCuriosity(n)}>
-                      和同伴一起探索
-                    </Button>
-                  </article>
-                ))
-              ) : curiosityRead.phase === 'ready' && !data.echo ? (
-                <p className="sc-muted" data-empty-state="curiosity">
-                  好奇心抽屉还是空的，想到什么随时记下来。
-                </p>
-              ) : null}
-            </>
-          )}
+          <CuriosityNotesList
+            read={curiosityRead}
+            notes={data.notes}
+            hasEcho={Boolean(data.echo)}
+            hideStaleAlert={showingCuriosityRefreshAlert}
+            onRetry={() => void loadCuriosity(active ?? undefined)}
+          />
         </SurfaceCard>
       )}
 

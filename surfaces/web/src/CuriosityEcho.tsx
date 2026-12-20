@@ -294,8 +294,8 @@ export function CuriosityEcho({
   echo: Echo;
   context: string | { projectTitle?: string };
   onArchive?: (id: string, reason?: 'archived' | 'already_archived') => void;
-  onDismiss?: (noteId: string) => void;
-  onDismissState?: (phase: 'saving' | 'error', noteId: string) => void;
+  onDismiss?: (noteId: string, token?: number) => void;
+  onDismissState?: (phase: 'saving' | 'error', noteId: string, token?: number) => number | void;
   dismissState?: 'saving' | 'error' | undefined;
   onRefresh?: () => void;
 }) {
@@ -332,7 +332,8 @@ export function CuriosityEcho({
     if (busyRef.current || state === 'saving' || dismissState === 'saving') return;
     busyRef.current = true;
     setState('saving');
-    if (!archive) onDismissState?.('saving', echo.noteId);
+    const rawToken = archive ? undefined : onDismissState?.('saving', echo.noteId);
+    const dismissToken = typeof rawToken === 'number' ? rawToken : undefined;
     try {
       if (archive) {
         const reqId = (archiveReqRef.current ??= requestId());
@@ -344,12 +345,12 @@ export function CuriosityEcho({
         onArchive?.(echo.noteId, 'archived');
       } else {
         await api('/curiosity/echo/dismiss', { method: 'POST', body: {} });
-        onDismiss?.(echo.noteId);
+        onDismiss?.(echo.noteId, dismissToken);
       }
       setState('hidden');
     } catch (error) {
       if (!archive) {
-        onDismissState?.('error', echo.noteId);
+        onDismissState?.('error', echo.noteId, dismissToken);
         setState('error');
         return;
       }
