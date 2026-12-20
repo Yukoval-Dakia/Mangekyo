@@ -42,6 +42,14 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const q = (id: string, choices: string[], more = {}) => ({
+  id, title: id, kind: 'question', status: 'presented', questionRef: { id: MATERIAL, rev: 1, source: 'inline' },
+  snapshot: { kind: 'choice', prompt: 'p', choices }, ...more });
+const lesson = (blocks: object[], status: Classroom['status'] = 'active') => ({
+  id: MATERIAL, rev: 1, topic: 't', minutes: 5, status, sessionId: MATERIAL,
+  steps: [], activeStepId: null, handout: { version: 2, rev: 1, blocks } }) as unknown as Classroom;
+const pane = (room: Classroom, u: (next: Classroom) => void = vi.fn()) => <ClassroomHandoutPane room={room}
+  focusedBlockId={null} onFocusBlock={vi.fn()} onRoomUpdated={u} onArchive={async () => false} archiving={false} />;
 
 it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读取和 PDF 均失效', async status => {
   const session = { id: 's', turns: [] };
@@ -82,12 +90,49 @@ it('MAN-672 跳过随堂题后保留题面并撤下作答与提交控件', async
   }
   reply = () => json({ ...lesson('skipped'), changedBlockIds: ['q'] });
   await using view = scoped(await mountComponent(<Lesson />));
-  const body = () => view.container.querySelector('.classroom-question-block')!; expect(body().querySelectorAll('button')).toHaveLength(3);
+  const body = () => view.container.querySelector('.classroom-question-block')!;
+  expect(body().querySelectorAll('input[type=radio], button')).toHaveLength(3);
   await clickElement(view.container.querySelector('.classroom-block-actions button:last-child')!);
   expect(body().closest('[data-status]')?.getAttribute('data-status')).toBe('skipped');
   expect(body().querySelector('.classroom-question-stem')?.textContent).toContain('1+1');
   expect(body().querySelector('button, textarea, input, [role=radiogroup]')).toBeNull();
   expect(body().querySelector('[role=status]')).not.toBeNull();
+});
+
+it('MAN-503 原生同组单选按索引区分同文项，首未选、题组独立且不自动交卷', async () => {
+  const blocks = [q('q1', ['同文', '同文']), q('q2', ['A. 甲', 'B、乙'])];
+  await using view = scoped(await mountComponent(pane(lesson(blocks))));
+  const groups = [...view.container.querySelectorAll('[role=radiogroup][aria-label="题目选项"]')];
+  const radios = (i: number) => [...groups[i]!.querySelectorAll<HTMLInputElement>('input[type=radio]')];
+  const submit = (i: number) => groups[i]!.parentElement!.querySelector<HTMLButtonElement>('button')!;
+  expect([...groups[1]!.querySelectorAll('label')].map(l => l.textContent)).toEqual(['A. 甲', 'B. 乙']);
+  expect(radios(0).map(r => r.checked)).toEqual([false, false]); expect(submit(0).disabled).toBe(true);
+  await clickElement(radios(0)[1]!); expect(radios(0).map(r => r.checked)).toEqual([false, true]);
+  expect([...groups[0]!.querySelectorAll('[data-selected]')].map(l => l.textContent)).toEqual(['B. 同文']);
+  expect(radios(1).some(r => r.checked)).toBe(false); expect(fetchLog.some(c => c.url.includes('/submit'))).toBe(false);
+  await clickElement(radios(0)[0]!); expect(radios(0).map(r => r.checked)).toEqual([true, false]);
+});
+
+it('MAN-503 提交只发选项原答，提交后与归档态对照编号原文，旧歧义题不猜编号', async () => {
+  const done = (answer: string, expected: string, choices = ['1', '2']) => lesson([q('q', choices, {
+    status: 'answered', answerState: { answer, expected } })]);
+  function Lesson() {
+    const [room, setRoom] = useState(lesson([q('q', ['1', '2'])]));
+    return pane(room, setRoom);
+  }
+  const pending = Promise.withResolvers<Response>();
+  await using view = scoped(await mountComponent(<Lesson />));
+  const radios = [...view.container.querySelectorAll<HTMLInputElement>('input[type=radio]')];
+  const submit = view.container.querySelector<HTMLButtonElement>('.classroom-question-submit-row button')!;
+  expect(view.container.textContent).not.toContain('参考答案'); expect(submit.disabled).toBe(true);
+  await clickElement(radios[1]!); reply = () => pending.promise; await clickElement(submit); await flushMicrotasks();
+  expect(fetchLog.at(-1)?.url).toBe(`/api/classrooms/${MATERIAL}/blocks/q/submit`);
+  expect(JSON.parse(String(fetchLog.at(-1)?.init?.body))).toMatchObject({ answer: '2' });
+  await clickElement(radios[0]!); expect(radios.map(r => r.checked)).toEqual([false, true]);
+  await act(async () => pending.resolve(json({ classroom: done('2', '1') }))); await flushMicrotasks();
+  expect(view.container.textContent).toMatch(/你的作答：B\. 2[\s\S]*参考答案：A\. 1/);
+  await using old = scoped(await mountComponent(pane({ ...done('1', '1', ['1', '1']), status: 'archived' })));
+  expect(old.container.textContent).toContain('你的作答：1'); expect(old.container.textContent).not.toContain('A. 1');
 });
 
 it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不复用旧结果', async () => {
