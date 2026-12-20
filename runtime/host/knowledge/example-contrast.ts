@@ -45,7 +45,8 @@ export async function readExampleContrasts(
   const result: Record<string, ExampleContrast> = Object.create(null);
   for (const { id, concepts, example } of examples) {
     const cue = concepts.map(c => cues.get(c)).find(c => c !== undefined);
-    if (cue) result[id] = projectExampleContrast(example, cue);
+    const contrast = cue && projectExampleContrast(example, cue);
+    if (contrast) result[id] = contrast;
   }
-  return result;
+  return Object.keys(result).length ? result : undefined;
 }

@@ -12,11 +12,14 @@ import { hasPythonCalculation, numericAnswerValue } from '../python-ast-check.ts
 import {
   canSaveAuthoredQuestion, verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier,
 } from './question-verifier-skill.ts';
-import { questionPromptWithMaterials, rigorIssue, rigorSelfCheck, type QuestionDiscipline } from './question-rigor.ts';
+import {
+  parsePromptCompleteness, questionPromptWithMaterials, rigorIssue, rigorSelfCheck,
+  type PromptCompleteness, type QuestionDiscipline,
+} from './question-rigor.ts';
 import type { ConceptAuthoringContext } from './textbook-author-skill.ts';
 
 export type { AuthoredQuestionVerification, PythonCheckVerifier } from './question-verifier-skill.ts';
-export { isSelfContainedPrompt } from './question-rigor.ts';
+export { hasNonEmptyPromptBody, isSelfContainedPrompt, type PromptCompleteness } from './question-rigor.ts';
 export type { InteractiveArtifactV1 } from '@mangekyo/kernel';
 export type QuestionAuthorMode = 'concept_gap' | 'mistake_variant';
 export type QuestionAuthorFormat = 'text' | 'interactive' | 'auto';
@@ -36,6 +39,7 @@ export type AuthoredQuestionPart = {
   readonly rubric?: string | readonly string[]; readonly explanation?: string;
   readonly hints?: AuthoredQuestionDraft['hints']; readonly conceptIds?: readonly string[];
   readonly pythonCheck?: string; readonly variant?: AuthoredQuestionVariant;
+  readonly completeness?: PromptCompleteness;
 };
 export type AuthoredQuestionDraft = MkxQuestionFields & {
   readonly mode: QuestionAuthorMode; readonly title: string; readonly prompt: string; readonly answer: string;
@@ -44,7 +48,8 @@ export type AuthoredQuestionDraft = MkxQuestionFields & {
   readonly sourceQuestionId?: string; readonly errorStage?: string;
   readonly variantRationale?: string; readonly variant?: AuthoredQuestionVariant; readonly discriminator?: AuthoredQuestionDiscriminator;
   readonly pythonCheck?: string; readonly format?: 'text' | 'interactive'; readonly interaction?: InteractiveArtifactV1;
-  readonly parts?: readonly AuthoredQuestionPart[]; readonly verification: AuthoredQuestionVerification;
+  readonly parts?: readonly AuthoredQuestionPart[]; readonly completeness?: PromptCompleteness;
+  readonly verification: AuthoredQuestionVerification;
 };
 export type QuestionAuthorOptions = BackgroundSkillOptions & {
   readonly mode: QuestionAuthorMode; readonly count?: number; readonly format?: QuestionAuthorFormat;
@@ -238,8 +243,10 @@ function sanitizeParts(
       answer = cleanBody(v.answer, 4_000);
     if (!label || !prompt || !answer) return at + 'requires_label_prompt_answer';
     if (labels.has(label)) return at + 'duplicate_label';
-    const issue = rigorIssue(v.rigor, shared + '\n' + prompt, calculatorAllowed);
+    const combinedPrompt = shared + '\n' + prompt;
+    const issue = rigorIssue(v.rigor, combinedPrompt, calculatorAllowed);
     if (issue) return at + 'rigor_failed:' + issue;
+    const completeness = parsePromptCompleteness((v.rigor as Record<string, unknown>).completeness, combinedPrompt);
     const explanation = cleanBody(v.explanation, 4_000);
     const rubric = Array.isArray(v.rubric)
       ? v.rubric.map(i => cleanText(i, 500))
@@ -265,6 +272,7 @@ function sanitizeParts(
       ...(hints ? { hints } : {}),
       ...(pythonCheck ? { pythonCheck } : {}),
       ...(variant ? { variant } : {}),
+      ...(completeness ? { completeness } : {}),
       ...(rubric === undefined ? {} : { rubric }),
       ...(v.conceptIds === undefined ? {} : { conceptIds: whitelistedIds(v.conceptIds, concepts, 12) }),
     });
@@ -324,8 +332,10 @@ function sanitizeQuestions(
     if (format === 'interactive' && !interactionPayload && !mkx) {
       return item.interaction === undefined ? reject('missing_interactive_payload') : null;
     }
-    const issue = rigorIssue(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction ?? mkx?.mkx);
+    const visual = interactionPayload?.interaction ?? mkx?.mkx;
+    const issue = rigorIssue(item.rigor, prompt, calculatorAllowed, visual);
     if (issue) return reject('rigor_failed:' + issue);
+    const completeness = parsePromptCompleteness((item.rigor as Record<string, unknown>).completeness, prompt, visual);
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts, prompt, calculatorAllowed);
     if (typeof parts === 'string') return reject(parts);
     const pythonCheck = cleanPythonCheck(item.pythonCheck),
@@ -347,6 +357,7 @@ function sanitizeQuestions(
             .slice(0, 12)
         : [],
       ...(parts ? { parts } : {}),
+      ...(completeness ? { completeness } : {}),
       hints,
       difficulty: item.difficulty === 'foundation' || item.difficulty === 'challenge' ? item.difficulty : 'standard',
       conceptIds: whitelistedIds(item.conceptIds, concepts, 12),

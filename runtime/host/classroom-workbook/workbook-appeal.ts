@@ -418,14 +418,17 @@ export function openWorkbookAppealHost(
   }
 
   function appealInput({ question, feedback, rule }: Awaited<ReturnType<typeof loadItem>>, appeal: Appeal) {
-    const maximum =
-      rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ?? appeal.priorAssessmentSnapshot.score?.maximum;
+    const rawMaximum =
+      rule?.criteria.reduce((sum, criterion) => sum + (criterion.maximum ?? 0), 0) ??
+      appeal.priorAssessmentSnapshot.score?.maximum;
+    const maximum = rawMaximum !== undefined && rawMaximum > 0 ? rawMaximum : undefined;
     const rubric = question.kind === 'rubric' ? question.rubric : JSON.stringify(feedback.expected);
     const prompt = formatQuestionPromptWithSharedMaterials(question);
     const input = {
       question: prompt,
       answer: String(feedback.answer ?? ''),
       ...(question.kind === 'rubric' && rule ? workbookGradingConstraints(rule.criteria, prompt) : {}),
+      ...(maximum !== undefined ? { maximum } : {}),
       rubric: maximum ? '总分 ' + maximum + ' 分\n' + rubric : rubric,
       appeal: { reason: appeal.reason, prior: appeal.priorAssessmentSnapshot },
     };

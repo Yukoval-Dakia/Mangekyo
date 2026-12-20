@@ -1,6 +1,6 @@
 import { validateBankItem } from '@mangekyo/module-activity/views/question-assessment';
 import { isFactUnavailable, type FactSnapshot, type JsonObject, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
+import { hasNonEmptyPromptBody, isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
 import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { buildAuthoredQuestionDrafts } from '@mangekyo/module-content/views/question-authoring';
 import { buildAuthoredTextbookDraft, buildCompanionTextbookRevisionDraft } from '@mangekyo/module-content/views/textbook-authoring';
@@ -62,11 +62,23 @@ export function buildWorkspaceQuestionCommands(...args: Parameters<typeof buildW
   return { commands };
 }
 
+const dualSolveVerified = (verification?: { readonly status: string; readonly method?: string }) =>
+  verification?.status === 'verified' &&
+  (verification.method === 'dual_solve' || verification.method === 'dual_solve_and_python');
+
 export async function buildAuthoredQuestionCommands(input: Parameters<typeof buildAuthoredQuestionDrafts>[0]) {
   const { questions, drafts } = await buildAuthoredQuestionDrafts(input);
-  for (const { prompt, draftIndex } of questions) {
-    if (!isSelfContainedPrompt(prompt, input.drafts[draftIndex]?.interaction ?? input.drafts[draftIndex]?.mkx))
-      throw new RequestError(422, '题目缺少共用题干或图示，请补齐条件后重试。', 'invalid_args');
+  for (const { prompt, draftIndex, partIndex } of questions) {
+    const draft = input.drafts[draftIndex];
+    const part = partIndex !== undefined ? draft?.parts?.[partIndex] : undefined;
+    const completeness = part?.completeness ?? draft?.completeness;
+    const visual = draft?.interaction ?? draft?.mkx;
+    const confirmed = completeness !== undefined
+      ? isSelfContainedPrompt(prompt, visual, completeness)
+      : hasNonEmptyPromptBody(prompt) && dualSolveVerified(draft?.verification);
+    if (!confirmed) {
+      throw new RequestError(422, '题目无法确认完整可答，或缺少共用题干、指代前件或图示，请补齐后重试。', 'invalid_args');
+    }
   }
   const commands = [];
   // Preserve issuance order and the keys used by retries and receipts.

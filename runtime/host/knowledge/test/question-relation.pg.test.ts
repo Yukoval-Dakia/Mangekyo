@@ -25,11 +25,12 @@ studioPgTest('MAN-675 concurrent numeric variants claim one question per concept
   const concept = stableId('linear');
   const second = stableId('other');
   await seedConcepts(db, [concept, second]);
+  const c = { answerable: true, requiresDiagram: false };
   const save = async (prompt: string, id = concept) => {
     const requestId = stableId(prompt, id);
     const { commands } = await buildAuthoredQuestionCommands({
       requestId, mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }], conceptIds: [id],
-      drafts: [{ prompt, answer: '2', explanation: 'isolate x' }],
+      drafts: [{ prompt, answer: '2', explanation: 'isolate x', completeness: c }],
     });
     const cmd = commands[0]!;
     return sendAs(cmd.type, requestId, cmd.input, 'companion');
@@ -90,9 +91,11 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
   await api('POST', '/api/proposals/' + edge.proposals[0] + '/reject', {});
   for (const held of [false, true]) {
     const prompt = held ? '三颗糖再加两颗有几颗？' : '两个球再加四个有几个？';
+    const c = { answerable: true, requiresDiagram: false };
     const { commands } = await buildAuthoredQuestionCommands({
-      requestId: stableId(prompt), mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }], conceptIds: [id],
-      purpose: 'teaching', drafts: [{ prompt, answer: held ? '5' : '6', explanation: 'private_solution' }],
+      requestId: stableId(prompt), mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }],
+      conceptIds: [id], purpose: 'teaching',
+      drafts: [{ prompt, answer: held ? '5' : '6', explanation: 'private_solution', completeness: c }],
     });
     let metaId: string | undefined;
     for (const cmd of commands) {

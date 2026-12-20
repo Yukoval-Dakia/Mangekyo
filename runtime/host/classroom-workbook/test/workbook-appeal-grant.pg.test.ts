@@ -160,9 +160,9 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     const expectResolved = (res: { status: number; body: Record<string, unknown> }) => {
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({
-        status: 'resolved', stale: false,
-        resolution: { verdict: 'correct', score: { earned: 1, maximum: 1 }, outcome: 'overturned' },
+        status: 'resolved', stale: false, resolution: { verdict: 'correct', outcome: 'overturned' },
       });
+      expect(res.body.resolution).not.toHaveProperty('score');
     };
     type Submission = Awaited<ReturnType<typeof freshGraded>>;
     const expectBlocked = async ({ paperId, attemptId }: Submission, tag: string, send = appeal) => {

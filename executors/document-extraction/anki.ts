@@ -10,14 +10,18 @@ export type VocabMediaRef = {
   readonly key: string; readonly kind: 'audio' | 'image'; readonly bytes: Buffer;
   readonly sha256: string; readonly size: number; readonly mediaType: string;
 };
+export type ParsedCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
+export type ParsedDeckKind = 'vocab' | 'qa' | 'mixed';
 export type ParsedVocabEntry = {
   readonly head: string; readonly lang: 'en' | 'zh'; readonly gloss: string;
+  readonly kind?: ParsedCardKind;
   readonly phonetic?: string; readonly example?: string;
   readonly cloze?: { readonly target: string; readonly hint?: string };
   readonly mediaKeys: readonly string[]; readonly tags: readonly string[];
 };
 export type AnkiParseResult = {
   readonly deckName: string; readonly lang: 'en' | 'zh' | 'mixed';
+  readonly deckKind?: ParsedDeckKind;
   readonly entries: readonly ParsedVocabEntry[]; readonly media: readonly VocabMediaRef[];
   readonly stats: { readonly total: number; readonly merged: number; readonly skipped: number };
   readonly warnings: readonly string[];
@@ -458,34 +462,52 @@ function parseTextRows(text: string): string[][] {
   });
 }
 /* ---- 字段推断、装配、去重 ---- */
-type FieldRole = 'head' | 'gloss' | 'example' | 'phonetic' | 'tags';
-type RoleMap = { head: number; gloss?: number; example?: number; phonetic?: number; inferred?: boolean };
+type FieldRole = 'head' | 'gloss' | 'example' | 'phonetic' | 'tags' | 'kind';
+type RoleMap = {
+  head: number; gloss?: number; example?: number; phonetic?: number; kind?: number;
+  inferred?: boolean; schemaKind?: 'vocab' | 'fact';
+};
+const qaHeadAliases: ReadonlySet<string> = new Set(['question', 'q', 'prompt', '问题', '题面', '题目']);
+const qaGlossAliases: ReadonlySet<string> = new Set(['answer', 'a', 'solution', '答案', '解答', '解析']);
+const vocabHeadAliases: ReadonlySet<string> = new Set(['word', 'term', 'vocab', '词头', '单词', '词汇', 'danci', 'cihui']);
+const parsedCardKindSet: ReadonlySet<string> = new Set(['vocab', 'formula', 'concept_pair', 'fact']);
 const roleSpecs: readonly (readonly [FieldRole, readonly string[], readonly string[]])[] = [
-  ['head', ['word', 'term', 'front', 'head', 'vocab', 'expression', '词头', '单词', '词汇', '正面', 'danci', 'cihui'], []],
+  ['head', ['front', 'head', 'expression', '正面', ...vocabHeadAliases, ...qaHeadAliases], []],
   [
     'gloss',
-    ['definition', 'meaning', 'back', 'gloss', 'jianmin', 'shiyi', 'translation', 'chinese', 'explain', '释义', '简明', '意思'],
+    [
+      'definition', 'meaning', 'back', 'gloss', 'jianmin', 'shiyi', 'translation',
+      'chinese', 'explain', '释义', '简明', '意思', ...qaGlossAliases,
+    ],
     ['cn', 'zh', 'def', 'mean', 'trans', '背面', '解释', '中文', '翻译'],
   ],
   ['example', ['example', 'sentence', 'liju', 'lijv', 'usage', 'context', '例句', '句子', '语境'], ['eg', 'ex']],
   ['phonetic', ['phonetic', 'pronunciation', 'yinbiao', 'accent', '音标', '发音', '英音', '美音'], ['uk', 'us', 'ipa', 'kk', 'dj']],
   ['tags', ['tags', '标签'], ['tag', 'list', 'unit', 'group']],
+  ['kind', ['kind', 'cardkind', 'card_kind', '卡型'], []],
 ];
 function namedColumns(names: readonly string[]) {
   const columns = new Map<FieldRole, number>();
   let ambiguous = false;
+  let qaHeader = false;
+  let vocabHeader = false;
   for (const [index, raw] of names.entries()) {
     const name = raw.trim().toLowerCase();
     const role = roleSpecs.find(([, aliases, codes]) => aliases.includes(name) || codes.includes(name))?.[0];
     if (role && columns.has(role)) ambiguous = true;
     else if (role) columns.set(role, index);
+    if (qaHeadAliases.has(name) || qaGlossAliases.has(name)) qaHeader = true;
+    if (vocabHeadAliases.has(name) || role === 'phonetic') vocabHeader = true;
   }
-  return { columns, ambiguous };
+  const schemaKind: RoleMap['schemaKind'] = qaHeader && !vocabHeader ? 'fact' : vocabHeader ? 'vocab' : undefined;
+  return { columns, ambiguous, schemaKind };
 }
 
 function resolveRoles(names: readonly string[], rows: readonly (readonly string[])[]): RoleMap {
-  const { columns: named, ambiguous } = namedColumns(names);
-  const roles: Partial<RoleMap> = { ...Object.fromEntries(named), inferred: ambiguous };
+  const { columns: named, ambiguous, schemaKind } = namedColumns(names);
+  const roles: Partial<RoleMap> = {
+    ...Object.fromEntries(named), inferred: ambiguous, ...(schemaKind ? { schemaKind } : {}),
+  };
   if (roles.head !== undefined && roles.gloss !== undefined) return { ...roles, head: roles.head };
   const sample = rows.slice(0, 60).map(row => row.map(cleanHtml));
   const width = Math.max(...sample.map(row => row.length), 0);
@@ -542,7 +564,9 @@ function cleanGlossAndPhonetic(rawGloss: string, headKey: string, lang: 'en' | '
   }
   return { gloss: lines.slice(start).join('\n').trim(), phonetic };
 }
-function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly string[]): ParsedVocabEntry | 'empty_head' | 'empty_gloss' {
+function assembleEntry(
+  cells: readonly string[], roles: RoleMap, tags: readonly string[], stampSchemaKind = false,
+): ParsedVocabEntry | 'empty_head' | 'empty_gloss' {
   const cleaned = cells.map(cleanHtml);
   const head = (cleaned[roles.head]?.text ?? '').replace(/\s+/g, ' ').slice(0, 200).trim();
   if (!head) return 'empty_head';
@@ -555,8 +579,13 @@ function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly 
   if (!gloss) return 'empty_gloss';
   const phonetic = parsed.phonetic.replace(/\s+/g, ' ').slice(0, 120).trim();
   const cloze = cleaned.map(item => item.cloze).find(Boolean);
+  const rawKind = field(roles.kind).toLowerCase();
+  const kind: ParsedCardKind | undefined = parsedCardKindSet.has(rawKind)
+    ? (rawKind as ParsedCardKind)
+    : stampSchemaKind ? roles.schemaKind : undefined;
   return {
     head, lang, gloss,
+    ...(kind ? { kind } : {}),
     ...(phonetic ? { phonetic } : {}),
     ...(example ? { example } : {}),
     ...(cloze ? { cloze } : {}),
@@ -566,15 +595,17 @@ function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly 
 }
 function assembleBatch<T>(
   items: readonly T[],
-  partsOf: (item: T) => { fields: readonly string[]; roles: RoleMap; tags: readonly string[] },
+  partsOf: (item: T) => {
+    fields: readonly string[]; roles: RoleMap; tags: readonly string[]; stampSchemaKind?: boolean;
+  },
   emptyMessage: string,
   warnings: string[],
 ) {
   const entries: ParsedVocabEntry[] = [];
   let [emptyHead, emptyGloss] = [0, 0];
   for (const item of items) {
-    const { fields, roles, tags } = partsOf(item);
-    const entry = assembleEntry(fields, roles, tags);
+    const { fields, roles, tags, stampSchemaKind } = partsOf(item);
+    const entry = assembleEntry(fields, roles, tags, stampSchemaKind);
     if (entry === 'empty_head') emptyHead += 1;
     else if (entry === 'empty_gloss') emptyGloss += 1;
     else entries.push(entry);
@@ -608,9 +639,22 @@ function mergeEntries(entries: readonly ParsedVocabEntry[]) {
   }
   return { merged: [...byKey.values()], mergedCount };
 }
+function deriveDeckKind(entries: readonly ParsedVocabEntry[], schemaDeckKind?: ParsedDeckKind): ParsedDeckKind {
+  let qaCount = 0;
+  let vocabCount = 0;
+  for (const entry of entries) {
+    if (entry.kind === 'formula' || entry.kind === 'fact') qaCount += 1;
+    else if (entry.kind === 'vocab' || entry.kind === 'concept_pair') vocabCount += 1;
+  }
+  if (qaCount > 0 && vocabCount === 0 && qaCount === entries.length) return 'qa';
+  if (qaCount > 0) return 'mixed';
+  return schemaDeckKind ?? 'vocab';
+}
+
 function finishResult(
   deckName: string, entries: readonly ParsedVocabEntry[], total: number, extraSkipped: number,
   media: readonly VocabMediaRef[], warnings: string[], mapping?: AnkiParseResult['mapping'],
+  schemaDeckKind?: ParsedDeckKind,
 ): AnkiParseResult {
   if (mapping?.needsConfirmation) warnings.unshift('部分字段的对应关系不明确，请在导入前核对词头与释义。');
   const { merged, mergedCount } = mergeEntries(entries);
@@ -621,8 +665,9 @@ function finishResult(
   const enCount = capped.length - zhCount;
   const lang: 'en' | 'zh' | 'mixed' =
     zhCount > 0 && enCount > 0 && Math.min(zhCount, enCount) * 5 >= capped.length ? 'mixed' : zhCount >= enCount ? 'zh' : 'en';
+  const deckKind = deriveDeckKind(capped, schemaDeckKind);
   return {
-    deckName: (deckName.trim() || '导入词书').slice(0, 200), lang,
+    deckName: (deckName.trim() || '导入词书').slice(0, 200), lang, deckKind,
     entries: capped, media, stats: { total, merged: mergedCount, skipped }, warnings,
     ...(mapping ? { mapping } : {}),
   };
@@ -701,8 +746,16 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   }
   const rolesCache = new Map<string, RoleMap>();
   for (const [mid, rows] of rowsByMid) rolesCache.set(mid, resolveRoles(data.models.get(mid) ?? [], rows));
+  const schemaKinds = new Set([...rolesCache.values()].map(r => r.schemaKind).filter(Boolean));
+  const mixedNotetypes = schemaKinds.size > 1;
+  const schemaDeckKind: ParsedDeckKind | undefined = mixedNotetypes
+    ? 'mixed'
+    : schemaKinds.has('fact') ? 'qa' : undefined;
   const { entries, emptyHead } = assembleBatch(
-    data.notes, note => ({ fields: note.fields, roles: rolesCache.get(note.mid)!, tags: note.tags }),
+    data.notes,
+    note => ({
+      fields: note.fields, roles: rolesCache.get(note.mid)!, tags: note.tags, stampSchemaKind: mixedNotetypes,
+    }),
     '牌组里没有可用的词条。', warnings,
   );
   const referenced = new Set(entries.flatMap(entry => entry.mediaKeys));
@@ -719,7 +772,7 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   const mapping = firstRoles && buildMapping(firstRoles, data.models.get(firstNote!.mid) ?? []);
   const inferred = [...rolesCache.values()].some(roles => roles.inferred);
   return finishResult(deckName, cleanedEntries, data.notes.length, emptyHead, media, warnings,
-    mapping && inferred ? { ...mapping, needsConfirmation: true } : mapping);
+    mapping && inferred ? { ...mapping, needsConfirmation: true } : mapping, schemaDeckKind);
 }
 function parseTextImport(filename: string, bytes: Buffer): AnkiParseResult {
   const warnings: string[] = [];
@@ -731,7 +784,11 @@ function parseTextImport(filename: string, bytes: Buffer): AnkiParseResult {
   const roles = resolveRoles(headerNames, rows);
   const batch = assembleBatch(rows, row => ({ fields: row, roles, tags: [] }), '文件里没有可用的词条。', warnings);
   const mapping = buildMapping(roles, headerNames);
-  return finishResult(filename.replace(/\.[^.]+$/, ''), batch.entries, rows.length, batch.emptyHead, [], warnings, mapping);
+  const schemaDeckKind: ParsedDeckKind | undefined = roles.schemaKind === 'fact' ? 'qa' : undefined;
+  const deckTitle = filename.replace(/\.[^.]+$/, '');
+  return finishResult(
+    deckTitle, batch.entries, rows.length, batch.emptyHead, [], warnings, mapping, schemaDeckKind,
+  );
 }
 export function parseVocabImport(filename: string, bytes: Buffer): AnkiParseResult {
   if (!Buffer.isBuffer(bytes) || !bytes.length) fail(400, '文件内容为空。');
@@ -746,10 +803,13 @@ export function parseVocabImport(filename: string, bytes: Buffer): AnkiParseResu
 export function vocabImportPreview(result: AnkiParseResult, previewToken: string) {
   const audioKeys = new Set(result.media.filter(media => media.kind === 'audio').map(media => media.key));
   return {
-    previewToken, deckName: result.deckName, lang: result.lang, warnings: result.warnings, mapping: result.mapping ?? {},
+    previewToken, deckName: result.deckName, lang: result.lang,
+    ...(result.deckKind ? { deckKind: result.deckKind } : {}),
+    warnings: result.warnings, mapping: result.mapping ?? {},
     counts: { total: result.stats.total, merged: result.stats.merged, skipped: result.stats.skipped, kept: result.entries.length },
     sample: result.entries.slice(0, 3).map(entry => ({
       head: entry.head, gloss: entry.gloss,
+      ...(entry.kind ? { kind: entry.kind } : {}),
       ...(entry.example === undefined ? {} : { example: entry.example }),
       hasAudio: entry.mediaKeys.some(key => audioKeys.has(key)),
       ...(entry.phonetic === undefined ? {} : { phonetic: entry.phonetic }),

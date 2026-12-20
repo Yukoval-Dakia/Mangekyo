@@ -1,3 +1,6 @@
+import {
+  parseMemorizeCardKind, parseMemorizeDeckKind, type MemorizeCardKind, type MemorizeDeckKind,
+} from '@mangekyo/contracts';
 import type { VocabDeckChunk, VocabDeckEntry, VocabDeckMedia } from '../../views/vocab-deck.ts';
 import { storable, ulidPattern } from '../../views/parse.ts';
 
@@ -8,6 +11,8 @@ export const rec = (value: unknown, label: string): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : bad(label);
 const langOf = (value: unknown): 'en' | 'zh' => value === 'en' || value === 'zh' ? value : bad('词书语言');
 export const deckLangOf = (value: unknown) => value === 'mixed' ? 'mixed' : langOf(value);
+export const deckKindOf = (value: unknown): MemorizeDeckKind => parseMemorizeDeckKind(value) ?? bad('卡包类型');
+const cardKindOf = (value: unknown): MemorizeCardKind => parseMemorizeCardKind(value) ?? bad('卡片类型');
 export const list = (value: unknown, max: number, label: string): unknown[] =>
   Array.isArray(value) && value.length <= max ? value : bad(label);
 export const num = (value: unknown, min: number, max: number, label: string): number =>
@@ -24,6 +29,7 @@ export function vocabDeckEntry(input: unknown): VocabDeckEntry {
   return {
     head: text(value.head, '词头', 200), lang: langOf(value.lang), gloss: text(value.gloss, '释义', 2000),
     mediaKeys: strs(value.mediaKeys, 32, 96, '词条媒体'), tags: strs(value.tags, 16, 64, '词条标签'),
+    ...(value.kind === undefined ? {} : { kind: cardKindOf(value.kind) }),
     ...(value.phonetic === undefined ? {} : { phonetic: text(value.phonetic, '音标', 200) }),
     ...(value.example === undefined ? {} : { example: text(value.example, '例句', 1000) }),
     ...(cloze === undefined ? {} : {

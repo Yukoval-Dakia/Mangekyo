@@ -106,7 +106,12 @@ hints 是三个非空字符串组成的数组。L1 仅给方向，单行不超�
 - decimal 仅在必须用上述运算求小数时填 {"calculatorAllowed":布尔值,"constants":[必备近似值的题干原文]}，
   其他填 null。禁用计算器须逐一列出所需常数及其值，不得仅引题目给的原始数据。
 - premises 逐条摘录答案或评分依赖的机制和边界条件的题干原文，无此依赖填 []。常数和前提缺失处填 null，禁止虚构引文。
-  小问可引用共同题干。普通题示例为 {"experiment":null,"decimal":null,"premises":[]}。
+  小问可引用共同题干。
+- completeness 必填：{"answerable":布尔值,"requiresDiagram":布尔值,"sharedStemQuotes"?:[引用的共用题干原文],
+  "referents":[{"reference":"题内指代原文","antecedent":"同题内对应的独立前件原文或null","suppliedByDiagram"?:布尔值}]}。
+  若答案实质依赖图示则 requiresDiagram 填 true（须随题附带真实图示，否则拒发）；仅提及字面而无需图示填 false；
+  所有指代对象须在题干或共用题干中给出独立前件原文（或由真实图示提供并标 suppliedByDiagram:true），缺失填 null 并把 answerable 设为 false。
+  普通题示例为 {"experiment":null,"decimal":null,"premises":[],"completeness":{"answerable":true,"requiresDiagram":false,"referents":[]}}。
 
 ## mkx-required
 

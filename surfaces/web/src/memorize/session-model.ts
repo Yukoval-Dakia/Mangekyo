@@ -1,3 +1,9 @@
+import {
+  classifyMemorizeDeck as classifySharedMemorizeDeck,
+  isQaMemorizeCard as isSharedQaMemorizeCard,
+  resolveMemorizeCardKind,
+  type MemorizeCardKindInput,
+} from '@mangekyo/contracts';
 import { isEncounterStatus, type EncounterReport } from '../offline/encounter-receipts';
 import type {
   MemorizeCardKind, MemorizeDeckKind, MemorizeOutcome, MemorizeSourceContext,
@@ -20,42 +26,21 @@ type SessionBase = {
 export type MemorizeSessionSnapshot = SessionBase & { readonly progress: readonly (readonly [string, CardProgress])[]; readonly recentAttempts?: readonly SessionAttemptTelemetry[] };
 export type DeserializedSession = SessionBase & { readonly progress: ReadonlyMap<string, CardProgress>; readonly recentAttempts: readonly SessionAttemptTelemetry[] };
 
-const QA_FORMULA_RE = /\$[^$\n]+\$|\\\(|\\\[|\\(?:frac|sqrt|Delta|Phi|Omega|alpha|beta|gamma|theta|lambda|mu|pi|sigma|omega|sum|int|vec|cdot|times|leq|geq|neq|approx|rightarrow|Rightarrow)\b|[∫∑√ΔΦΩ]/;
-const QA_ZH_RE = /(?:什么|为何|为什么|如何|怎样|怎么|简述|写出|推导|证明|解释|说明|比较|区分|区别|定义|表达式|公式|条件|原理|规律|定律|意义|作用|步骤|原因)/;
-const QA_DERIVATION_RE = /\n.*(?:=|→|⇒|∴|∵|\$|\\frac|步骤|条件|答[:：]|解[:：])/;
-
-export function isQaMemorizeCard(card: { readonly head: string; readonly gloss?: string; readonly lang?: 'en' | 'zh'; readonly phonetic?: string }): boolean {
-  const head = card.head.trim();
-  const gloss = (card.gloss ?? '').trim();
-  if (!head) return false;
-  if (QA_FORMULA_RE.test(head) || QA_FORMULA_RE.test(gloss)) return true;
-  if (/[?？]/.test(head) || head.includes('\n')) return true;
-  if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
-    if (head.length >= 12 || (head.length >= 7 && QA_ZH_RE.test(head))) return true;
-  } else if (head.length >= 36 || head.split(/\s+/).length >= 5) {
-    return true;
-  }
-  return !card.phonetic && QA_DERIVATION_RE.test(gloss);
+export function isQaMemorizeCard(card: MemorizeCardKindInput, deckKind?: MemorizeDeckKind): boolean {
+  return isSharedQaMemorizeCard(card, deckKind);
 }
 
 export function classifyMemorizeDeck(
-  entries: readonly { readonly head: string; readonly gloss?: string; readonly lang?: 'en' | 'zh'; readonly phonetic?: string }[],
+  entries: readonly MemorizeCardKindInput[],
+  declaredDeckKind?: MemorizeDeckKind,
 ): MemorizeDeckKind {
-  const sample = entries.slice(0, 30);
-  if (!sample.length) return 'vocab';
-  const qaCount = sample.filter(isQaMemorizeCard).length;
-  if (qaCount > 0 && qaCount * 2 >= sample.length) return 'qa';
-  const zhCount = sample.filter(e => e.lang === 'zh' || /\p{Script=Han}/u.test(e.head)).length;
-  const enCount = sample.length - zhCount;
-  const mixedLang = zhCount > 0 && enCount > 0 && Math.min(zhCount, enCount) * 5 >= sample.length;
-  return (qaCount > 0 && qaCount * 5 >= sample.length) || mixedLang ? 'mixed' : 'vocab';
+  return classifySharedMemorizeDeck(entries, declaredDeckKind);
 }
 
-export function resolvedCardKind(card: Pick<SessionCard, 'head' | 'gloss' | 'lang' | 'phonetic' | 'kind' | 'origin' | 'mode'>): MemorizeCardKind {
-  if (card.kind && card.kind !== 'vocab') return card.kind;
-  if (QA_FORMULA_RE.test(card.head) || QA_FORMULA_RE.test(card.gloss)) return 'formula';
-  if (card.mode === 'recall' || isQaMemorizeCard(card)) return 'fact';
-  return 'vocab';
+export function resolvedCardKind(
+  card: Pick<SessionCard, 'kind' | 'origin' | 'mode'> & { readonly deckKind?: MemorizeDeckKind },
+): MemorizeCardKind {
+  return resolveMemorizeCardKind(card);
 }
 
 export type TodayMemorizeSummary = {
@@ -128,8 +113,7 @@ type SessionTask =
   | { readonly mode: 'cloze' | 'transfer' | 'shadow'; readonly cloze: Cloze };
 
 function isRecallCard(card: SessionCard) {
-  return card.mode === 'recall' || isQaMemorizeCard(card)
-    || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'));
+  return isQaMemorizeCard(card);
 }
 
 export function resolveTask(card: SessionCard): SessionTask {

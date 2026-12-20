@@ -40,7 +40,6 @@ export type MistakeCrystalInput = {
 type VocabScheduleEvidence = { readonly encounters: readonly MemorizeCognitionEncounter[]; readonly slice: CanonicalEvidenceSliceV2 };
 type VocabSchedules = ReadonlyMap<string, MemorizeScheduleWithLapse>;
 const CONFUSABLE_EDGE_KINDS = new Set(['contrasts_with', 'confuses_with', 'confusable']);
-const FORMULA_HINT = /[$=^√∫∑±×÷≤≥≠≈]/;
 
 export const readMemorizeOccurrence = (tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) =>
   readStudyOccurrence(tx, readers, id, answer);
@@ -212,7 +211,7 @@ export async function readVocabScheduleEvidence(tx: ReadTransaction, asOf?: stri
 
 export async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day: string, schedules: VocabSchedules) {
   return (await readVocabDeckBlocks(tx, read)).map(({ id, rev, deck, entries }) => {
-    const deckKind = classifyMemorizeDeck(entries);
+    const deckKind = classifyMemorizeDeck(entries, deck.deckKind);
     let learned = 0;
     let dueCount = 0;
     for (const e of entries) {
@@ -230,17 +229,24 @@ export async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day
 export async function readVocabPracticeWords(
   tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader, day: string, schedules: VocabSchedules,
 ) {
-  type Word = Pick<SessionRow, 'key' | 'head' | 'lang' | 'origin'> & { deckKind?: MemorizeDeckKind; deckTitle?: string };
+  type Word = Pick<SessionRow, 'key' | 'head' | 'lang' | 'origin' | 'kind'> & {
+    deckKind?: MemorizeDeckKind; deckTitle?: string;
+  };
   const words = new Map<string, Word>();
   for (const mark of await readPracticeStudyMarks(tx, readers, answer)) {
     const key = vocabStudyKey(mark.language, mark.key);
     if (!words.has(key)) words.set(key, { key, head: mark.head, lang: mark.language, origin: 'personal' });
   }
   for (const { deck, entries } of await readVocabDeckBlocks(tx, read, 'enabled')) {
-    const deckKind = classifyMemorizeDeck(entries);
-    for (const { lang, head } of entries) {
-      const key = vocabStudyKey(lang, head);
-      if (!words.has(key)) words.set(key, { key, head, lang, origin: 'imported', deckKind, deckTitle: deck.title });
+    const deckKind = classifyMemorizeDeck(entries, deck.deckKind);
+    for (const entry of entries) {
+      const key = vocabStudyKey(entry.lang, entry.head);
+      const kind = classifyMemorizeCardKind(entry, deckKind);
+      if (!words.has(key)) {
+        words.set(key, {
+          key, head: entry.head, lang: entry.lang, origin: 'imported', deckKind, deckTitle: deck.title, kind,
+        });
+      }
     }
   }
   return Array.from(words.values(), word => {
@@ -277,7 +283,7 @@ export async function readMemorizeSessionRows(
 
   blocks.forEach(block => {
     const audio = new Set(block.deck.mediaManifest.filter(m => m.kind === 'audio').map(m => m.key));
-    const deckKind = classifyMemorizeDeck(block.entries);
+    const deckKind = classifyMemorizeDeck(block.entries, block.deck.deckKind);
     for (const entry of block.entries) {
       const key = vocabStudyKey(entry.lang, entry.head);
       const prev = rows.get(key);
@@ -288,7 +294,7 @@ export async function readMemorizeSessionRows(
       const kind = prev?.kind ?? classifyMemorizeCardKind(entry, deckKind);
       rows.set(key, {
         key, head: prev?.head ?? entry.head, lang: entry.lang, gloss: entry.gloss || prev?.gloss || '',
-        origin: 'imported', deckId: block.id, ...(kind !== 'vocab' && { kind }),
+        origin: 'imported', deckId: block.id, kind,
         ...(phonetic !== undefined && { phonetic }),
         ...(example !== undefined && { example }),
         ...(entry.cloze !== undefined && { cloze: entry.cloze }),
@@ -430,16 +436,16 @@ export function mergeMistakeMicrocardRows(baseRows: readonly MemorizeSessionRow[
   const existingByKey = new Map(baseRows.map((row, idx) => [row.key, idx]));
   const updatedBase = [...baseRows];
   const prepended: MemorizeSessionRow[] = [];
-  function classify(conceptId: string, head: string, gloss: string) {
+  function classify(conceptId: string, head: string) {
     const lang = /^[\x20-\x7E]+$/.test(head) && /[A-Za-z]/.test(head) ? 'en' : 'zh';
     const key = vocabStudyKey(lang, head) || `concept:${conceptId}`;
     const pairs = input.confusableMap;
-    const kind: MemorizeCardKind = FORMULA_HINT.test(head) || FORMULA_HINT.test(gloss) ? 'formula'
-      : pairs?.has(conceptId) || pairs?.has(head) || pairs?.has(head.toLowerCase()) ? 'concept_pair' : 'fact';
+    const kind: MemorizeCardKind =
+      pairs?.has(conceptId) || pairs?.has(head) || pairs?.has(head.toLowerCase()) ? 'concept_pair' : 'fact';
     return { lang, key, kind } as const;
   }
   for (const [conceptId, card] of byConcept) {
-    const { lang, key, kind } = classify(conceptId, card.head, card.gloss);
+    const { lang, key, kind } = classify(conceptId, card.head);
     const idx = existingByKey.get(key);
     if (idx === undefined) {
       prepended.push({

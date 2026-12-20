@@ -211,8 +211,10 @@ export type AuthoredQuestionDraftInput = {
     readonly conceptIds?: readonly string[];
     readonly hints?: readonly string[];
     readonly variant?: NonNullable<AuthoredQuestionDraftInput['variant']>;
+    readonly completeness?: unknown;
   }[];
   readonly rubric?: string | readonly string[];
+  readonly completeness?: unknown;
   readonly hints?: readonly string[];
   readonly difficulty?: string;
   readonly conceptIds?: readonly string[];
@@ -541,7 +543,10 @@ export async function buildAuthoredQuestionDrafts(input: {
           }),
         };
         const childId = await contentStableId('content.authoredQuestionPart', id, String(order));
-        return { draft: child, prompt: childPrompt, id: childId, draftIndex, key: `${entry.key}-${order}`, conceptIds, parent, order };
+        return {
+          draft: child, prompt: childPrompt, id: childId, draftIndex, partIndex, key: `${entry.key}-${order}`,
+          conceptIds, parent, order,
+        };
       }),
     );
     return [{ ...entry, isParent: true as const }, ...children];
@@ -610,7 +615,10 @@ export async function buildAuthoredQuestionDrafts(input: {
     return { question, basis, concepts, mkxRelease };
   }
 
-  const questions: { readonly id: FactId; readonly prompt: string; readonly difficulty?: string; readonly draftIndex: number }[] = [];
+  const questions: {
+    readonly id: FactId; readonly prompt: string; readonly difficulty?: string;
+    readonly draftIndex: number; readonly partIndex?: number;
+  }[] = [];
   const projected: AuthoredQuestionDraft[] = [];
   for (const item of entries) {
     const { draft, id, key } = item;
@@ -636,7 +644,11 @@ export async function buildAuthoredQuestionDrafts(input: {
     const prompt = 'parent' in item ? formatQuestionPromptWithSharedMaterials({
       prompt: item.prompt, sharedMaterials: [{ pieces: [{ text: drafts[item.draftIndex]!.prompt }] }],
     }) : item.prompt;
-    questions.push({ id, prompt, draftIndex: item.draftIndex, ...compact({ difficulty: draft.difficulty || undefined }) });
+    questions.push({
+      id, prompt, draftIndex: item.draftIndex,
+      ...('partIndex' in item ? { partIndex: item.partIndex } : {}),
+      ...compact({ difficulty: draft.difficulty || undefined }),
+    });
     const addWitnessEdge = async (kind: string, name: string, to: Witness, extra?: JsonObject) => {
       const targetKind = authoringEndpointKind(to) ?? invalid('witnesses', '知识边端点体裁无效。');
       const scope = safeSlice(draft.variantRationale ?? draft.explanation ?? item.prompt, 1000);

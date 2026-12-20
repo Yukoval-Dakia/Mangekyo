@@ -4,7 +4,7 @@ import { DialogHost } from '../ui';
 import { showUndoToast } from '../ui/UndoToast';
 import {
   commitVocabImport, eraseVocabDeck, previewVocabImport, VOCAB_IMPORT_MAX_BYTES,
-  type ImportCommitResult, type ImportPreview,
+  type ImportCommitResult, type ImportPreview, type MemorizeDeckKind,
 } from './api';
 import { FormulaText } from './FormulaText';
 import { classifyMemorizeDeck } from './session-model';
@@ -32,6 +32,7 @@ export function AnkiImportDialog({
   const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState('');
   const [enabled, setEnabled] = useState(true);
+  const [deckKind, setDeckKind] = useState<MemorizeDeckKind>('vocab');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function AnkiImportDialog({
     return runBusy(async () => {
       const preview = await previewVocabImport(picked);
       setTitle(preview.deckName);
+      setDeckKind(preview.deckKind ?? classifyMemorizeDeck(preview.sample));
       setStep({ kind: 'preview', preview });
     }, '暂时无法识别这个文件。');
   };
@@ -81,14 +83,12 @@ export function AnkiImportDialog({
     void analyze(picked);
   }
 
-  const previewKind = step.kind === 'preview'
-    ? (step.preview.lang === 'mixed' ? 'mixed' : classifyMemorizeDeck(step.preview.sample))
-    : 'vocab';
+  const previewKind = step.kind === 'preview' ? deckKind : 'vocab';
   const previewIsQa = previewKind !== 'vocab';
   const commit = () =>
     step.kind === 'preview' && !busy && runBusy(async () => {
       const result = await commitVocabImport({
-        previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled,
+        previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled, deckKind,
       });
       setStep({ kind: 'done', result, warnings: step.preview.warnings, isQa: previewIsQa });
       onImported();
@@ -194,6 +194,16 @@ export function AnkiImportDialog({
               </li>
             ))}
           </ul>
+          <label className="vocab-switch-row">
+            <span>
+              <strong>按问答卡回忆翻面</strong>
+              <small>开启后按正面提问、背面完整揭晓与本人自评复习；关闭则按词卡辨认与语境填空</small>
+            </span>
+            <input
+              type="checkbox" role="switch" checked={deckKind === 'qa'}
+              onChange={e => setDeckKind(e.target.checked ? 'qa' : 'vocab')}
+            />
+          </label>
           <label className="vocab-switch-row">
             <span>
               <strong>加入每日复习</strong>

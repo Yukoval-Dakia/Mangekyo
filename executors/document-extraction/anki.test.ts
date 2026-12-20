@@ -29,7 +29,9 @@ it('respects named roles, keeps a literal header word and flags media-first infe
   expect([
     parse('Word\tFront\tBack\nx\ty\tz').mapping?.needsConfirmation,
     parse('a longer explanation\toak\tshort\nanother explanation\tash\t').entries.map(e => e.head),
-  ]).toEqual([true, ['oak', 'ash']]);
+    parse('Question\tAnswer\nWhat?\tYes').deckKind,
+    parse('Word\tMeaning\nWhat is this long phrase?\t$a=b$\n$c=d$').deckKind,
+  ]).toEqual([true, ['oak', 'ash'], 'qa', 'vocab']);
 });
 
 it('uses modern Anki field ordinals before length inference', () => {

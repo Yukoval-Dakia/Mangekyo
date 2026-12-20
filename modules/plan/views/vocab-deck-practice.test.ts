@@ -38,3 +38,12 @@ it('MAN-563 中文与显式词形按实际挖空值取候选，不足时返回�
     .find(item => item.key === thin.key)!;
   expect(thinCard.distractors).toEqual([]);
 });
+
+it('MAN-620 背诵模式只由可核卡型决定，长词问句与多行公式不误切问答', () => {
+  const items = [
+    ['antidisestablishmentarianism', 'en', '长词', 'vocab'], ['Quo vadis?', 'en', '问句', 'vocab'],
+    ['欧拉恒等式', 'zh', '$e^{i\\pi}+1=0$\n$=0$', 'vocab'], ['牛顿第二定律', 'zh', '$F=ma$', 'formula'],
+  ] as const;
+  const rows = [...items.map(([h, l, gloss, kind]) => row(h, l, { gloss, kind })), row('a'), row('b'), row('c')];
+  expect(compose(rows).slice(0, 4).map(c => c.mode)).toEqual(['recognize', 'recognize', 'recognize', 'recall']);
+});

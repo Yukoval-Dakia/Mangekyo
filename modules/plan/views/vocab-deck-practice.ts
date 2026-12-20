@@ -7,8 +7,8 @@ import type { PlanCandidate } from './today.ts';
 export type { MemorizeCardKind, MemorizeSourceContext };
 type PracticeWord = {
   readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string;
-  readonly dueLevel?: number; readonly deckKind?: MemorizeDeckKind; readonly deckTitle?: string;
-  readonly schedule?: SessionSchedule; readonly lapseStreak?: number;
+  readonly kind?: MemorizeCardKind; readonly dueLevel?: number; readonly deckKind?: MemorizeDeckKind;
+  readonly deckTitle?: string; readonly schedule?: SessionSchedule; readonly lapseStreak?: number;
 };
 export type SessionSchedule = {
   readonly level: number; readonly dueDay: string; readonly lapseStreak?: number;
@@ -152,7 +152,7 @@ export function projectVocabDeckPractice(input: {
   const { chosen: selection, count, backlog } = chooseWords(input.words, input.day, 8, input.contextHits);
   const chosen = selection.map(c => c.row);
   if (chosen.length < 3) return undefined;
-  const qaWords = chosen.filter(w => w.deckKind === 'qa' || isQaMemorizeCard(w));
+  const qaWords = chosen.filter(w => w.deckKind === 'qa' || isQaMemorizeCard(w, w.deckKind));
   const isQa = qaWords.length > 0;
   const qaTitles = [...new Set(qaWords.map(w => w.deckTitle?.trim()).filter((t): t is string => Boolean(t)))];
   const action = `${isQa ? '复习' : '背'} ${chosen.length} `;
@@ -282,7 +282,7 @@ export function composeMemorizeSession(
   let pools: DistractorPool | undefined;
   return chosen.map(({ row, schedule, lapseStreak }) => {
     const level = schedule?.level ?? 0;
-    const qaCard = isQaMemorizeCard(row) || (row.origin === 'imported' && (row.kind === 'formula' || row.kind === 'fact'));
+    const qaCard = isQaMemorizeCard(row);
     const mode: MemorizeTaskMode = qaCard ? 'recall'
       : level >= 4 && row.backtrace ? 'transfer'
       : level >= 3 && row.audioKey ? 'shadow'

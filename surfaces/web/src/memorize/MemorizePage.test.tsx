@@ -11,7 +11,7 @@ import {
 import { reportEncounter } from '../offline/encounter-receipts';
 import {
   clozeChunks, clozeHint, clozeMatches, deserializeSessionSnapshot, memorizeSessionSnapshotKey, normalizeAnswer,
-  reconcilePendingTask, resolveTask, resumeSession,
+  reconcilePendingTask, resolvedCardKind, resolveTask, resumeSession,
 } from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
@@ -230,4 +230,16 @@ it('MAN-485 本机存储不可用或读取失败时，recall 在线作答仍正�
     expect(post.mock.calls[0]![0]).toMatchObject({ opportunity, signal: { outcome: 'correct', taskMode: 'recall' } });
     expect(history.state?.memorizePage?.ids).toEqual([post.mock.calls[0]![1]]); await view.unmount();
   }
+});
+
+it('MAN-620 前后端复用可核卡型，长词问句多行公式不误切问答', () => {
+  const b: api.SessionCard = {
+    key: 'k', head: 'w', gloss: 'g', lang: 'en', origin: 'imported', mode: 'recognize', distractors: ['a', 'b', 'c'],
+  };
+  const cards = ([
+    ['in the middle of nowhere near the bridge', 'g', 'vocab'], ['What is love?', 'g', 'vocab'],
+    ['Euler', '$e^{i\\pi}+1=0$\n$=0$', 'vocab'], ['牛顿第二定律', '$F=ma$', 'formula'],
+  ] as const).map(([head, gloss, kind]) => ({ ...b, head, gloss, kind }));
+  expect(cards.map(c => `${resolvedCardKind(c)}:${resolveTask(c).mode}`))
+    .toEqual(['vocab:recognize', 'vocab:recognize', 'vocab:recognize', 'formula:recall']);
 });

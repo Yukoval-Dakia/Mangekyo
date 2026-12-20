@@ -1,3 +1,4 @@
+import { parseMemorizeDeckKind } from '@mangekyo/contracts';
 import { refreshCatalog } from '../core/catalog-recovery.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as anki from '@mangekyo/executor-document-extraction/anki';
@@ -385,9 +386,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     }
     const staged = await anki.readVocabStaging(stagingRoot, input.previewToken, await owner()).catch(asImportError);
     const { sorted, manifest } = anki.vocabImportMedia(staged.media);
+    const deckKind = input.deckKind === undefined
+      ? staged.result.deckKind
+      : parseMemorizeDeckKind(input.deckKind);
+    if (input.deckKind !== undefined && !deckKind) throw fail(400, '卡包类型无效。');
     const commandInput = {
       deckId,
       lang: staged.result.lang,
+      ...(deckKind ? { deckKind } : {}),
       entries: staged.result.entries,
       media: manifest,
       enabled: input.enabled !== false,

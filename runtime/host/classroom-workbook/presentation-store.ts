@@ -223,7 +223,9 @@ export async function mountArtifact(
       const turn = studyTurn((await hc.readTeachingTurn(tx, turnId)).value);
       const existing = await k.readRevisionManifestTick(tx, k.factId(id));
       const calcBindings = existing !== undefined
-        ? await readExistingMountCalcBindings(tx, k.factId(id), view as unknown as k.JsonObject, args.calcBindings)
+        ? await readExistingMountCalcBindings(
+          tx, k.factId(id), view as unknown as k.JsonObject, args.calcBindings, requireSandbox,
+        )
         : requireSandbox || calcBindingsNeeded(view as unknown as k.JsonObject, args.calcBindings)
           ? await freezeBindings(tx, view, args.calcBindings, requireSandbox, check)
           : undefined;
@@ -238,7 +240,8 @@ export async function mountArtifact(
     const receipt = await hc.studioHost(db).boundHandler([await hc.studioModule('content')], hc.createStudioCommandHooks({
       afterFactsChanged: async tx => {
         await authorize(tx);
-        if (data.calcBindings !== undefined) await freezeBindings(tx, view, data.calcBindings, requireSandbox);
+        if (requireSandbox || data.calcBindings !== undefined)
+          await freezeBindings(tx, view, data.calcBindings, requireSandbox);
         await hc.notifyTurnStreamSession(tx, data.sessionId, hc.studioLearner);
       },
     }))({
@@ -602,10 +605,11 @@ function attachBindings(view: k.JsonObject, rawBindings: unknown): readonly cb.C
 
 export async function readExistingMountCalcBindings(
   tx: k.ReadTransaction, mountId: k.FactId, view: k.JsonObject, rawBindings: unknown,
+  requireSandbox = cb.requiresSandboxCalculation(view, null),
 ): Promise<readonly cb.CalcArtifactBinding[] | undefined> {
   const [mount] = await k.listLiveFactRows(tx, { ids: [mountId], types: [sh.mountedArtifactType] });
   const stored = parseFrozenBindings(asRecord(mount?.data).calcBindings);
-  if (!calcBindingsNeeded(view, rawBindings)) {
+  if (!(requireSandbox || calcBindingsNeeded(view, rawBindings))) {
     if (stored !== undefined) throw new CalcBindingUnavailableError('同一作品位的验算绑定与已保存内容不一致。');
     return undefined;
   }
@@ -617,7 +621,8 @@ export async function readExistingMountCalcBindings(
 export async function freezeCalcBindingsForMount(
   read: FactReader, view: k.JsonObject, rawBindings: unknown, requireSandbox = false,
 ): Promise<readonly cb.CalcArtifactBinding[]> {
-  if (requireSandbox && !cb.extractCalcHandlesFromView(view).length)
+  const needsSandbox = requireSandbox || cb.requiresSandboxCalculation(view, null);
+  if (needsSandbox && !cb.extractCalcHandlesFromView(view).length)
     throw new CalcBindingUnavailableError('请运行 Python 验算，在图解中引用计算所得的 @calc_ 句柄。');
   const out: cb.CalcArtifactBinding[] = [];
   for (const binding of attachBindings(view, rawBindings)) {
@@ -628,7 +633,7 @@ export async function freezeCalcBindingsForMount(
       if (isCalcUnavailableError(error)) throw new CalcBindingUnavailableError(`验算工件 ${binding.artifactId} 不可读或未授权。`);
       throw error;
     }
-    if (requireSandbox && (opened.fact.type !== calcArtifactFactType || asRecord(opened.fact.value).handle !== binding.handle))
+    if (opened.fact.type !== calcArtifactFactType || asRecord(opened.fact.value).handle !== binding.handle)
       throw new CalcBindingUnavailableError('该句柄与沙箱产物不符。');
     if (opened.digest !== binding.outputSha256)
       throw new CalcBindingUnavailableError(`验算工件 ${binding.artifactId} 的输出摘要与事实不符。`);
