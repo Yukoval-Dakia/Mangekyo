@@ -1,7 +1,7 @@
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import {
-  factId, isFactReadDenied, readAvailable, readFactOrigin, readSlotStatus, listLiveFactRows,
-  type FactSnapshot, type ReadTransaction,
+  factId, isFactReadDenied, iterateObjectCatalog, readAvailable, readFactOrigin, readSlotStatus,
+  type FactSnapshot, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal, readTasks, type LearningOverviewAccess } from '@mangekyo/module-activity/views/learning-overview';
 import { jsonContains } from '@mangekyo/module-activity/views/evidence-read';
@@ -45,15 +45,18 @@ const asObj = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? 
 export const listScopedUnderstandingIds = async (
   tx: ReadTransaction, factType: string, context: string | null,
 ) => {
-  const rows = (await listLiveFactRows(tx, { types: [factType], purpose: 'teaching', order: 'changed_desc' }))
-    .filter(r => {
-      const d = asObj(r.data);
-      const scope = asObj(d?.scope);
-      if (!d || !isExtractedUnderstanding(d) || 'belief' in d) return false;
-      return scope?.kind === 'general' || (scope?.kind === 'object' && context !== null && scope.object === context);
-    })
-    .slice(0, 24)
-    .map(r => ({ id: r.id as string }));
+  const rows: { id: string }[] = [];
+  for await (const r of iterateObjectCatalog(tx, {
+    types: [factType], purpose: 'teaching', order: 'changed_desc', pageSize: 32,
+  })) {
+    const d = asObj(r.data);
+    const scope = asObj(d?.scope);
+    if (!d || !isExtractedUnderstanding(d) || 'belief' in d) continue;
+    if (scope?.kind === 'general' || (scope?.kind === 'object' && context !== null && scope.object === context)) {
+      rows.push({ id: r.id });
+      if (rows.length === 24) break;
+    }
+  }
   return { rows };
 };
 
@@ -286,9 +289,15 @@ export async function collectRecallRegions(
       if (current.rev === method.rev && current.epoch === method.epoch) await collect(fact);
       return;
     }
-    const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc' });
-    const eligible = rows.filter(row => !held.has(row.id) && relevantPlaybook(row.data, conceptIds));
-    await collectCandidates(eligible.slice(0, 32), 'skip', collect);
+    const eligible: LiveFactRow[] = [];
+    for await (const row of iterateObjectCatalog(tx, {
+      types: ['learner.playbook'], purpose, order: 'changed_desc', pageSize: 32,
+    })) {
+      if (held.has(row.id) || !relevantPlaybook(row.data, conceptIds)) continue;
+      eligible.push(row);
+      if (eligible.length === 32) break;
+    }
+    await collectCandidates(eligible, 'skip', collect);
   }
 
   async function collectClaim(fact: FactSnapshot, row: { tick: string }) {
@@ -459,13 +468,17 @@ export async function collectRecallRegions(
     const types = [wantsPreferences && learnerPreferenceType, wantsMemory && memoryAssertionType].filter(t => t !== false);
     const links = [...matched.values()].map(({ link }) => link);
     const counts = new Map<string, number>();
-    const live = await listLiveFactRows(tx, { types, ...(wantsKeypoints ? {} : { purpose }), order: 'changed_desc' });
-    const rows = live.filter(({ type, data }) => {
-      const count = counts.get(type) ?? 0;
-      if (count >= 24 || !matchesScope(data, type, scope.preference, links)) return false;
-      counts.set(type, count + 1);
-      return true;
-    }).sort((a, b) => compareTicksDesc(a.changedTick, b.changedTick) || compareAscii(a.id, b.id));
+    const rows: LiveFactRow[] = [];
+    for await (const row of iterateObjectCatalog(tx, {
+      types, ...(wantsKeypoints ? {} : { purpose }), order: 'changed_desc', pageSize: 32,
+    })) {
+      const count = counts.get(row.type) ?? 0;
+      if (count >= 24 || !matchesScope(row.data, row.type, scope.preference, links)) continue;
+      counts.set(row.type, count + 1);
+      rows.push(row);
+      if (types.every(t => (counts.get(t) ?? 0) >= 24)) break;
+    }
+    rows.sort((a, b) => compareTicksDesc(a.changedTick, b.changedTick) || compareAscii(a.id, b.id));
     await collectCandidates(rows, 'classify', collectScopedMemory);
   }
 

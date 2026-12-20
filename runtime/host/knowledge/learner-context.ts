@@ -819,9 +819,9 @@ export async function collectCraftPlaybookSignals(
 ) {
   const held = await listMemoryHolds(tx);
   const readers = snapshotFactReaders(tx);
-  const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc' });
+  const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc', limit: 32 });
   const items: (PlaybookRecall & { id: string })[] = [];
-  for (const row of rows.slice(0, 32)) {
+  for (const row of rows) {
     if (held.has(row.id)) continue;
     const snap = toSnapshot(tx, row);
     if (!maySend(snap)) continue;

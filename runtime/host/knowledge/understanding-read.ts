@@ -4,7 +4,7 @@ import {
   createAuthorizedFactReader, factId, listLiveFactRows, readCommandsLog, readFactsWithRevs, readFactRevHistory,
   type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { readActiveTodos, type LiveFactRow, type TodoSpec } from '@mangekyo/kernel/host-api';
+import { readActiveTodos, readEdgeDirectory, type LiveFactRow, type TodoSpec } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { artifactActionRecord } from '@mangekyo/module-activity/views/artifact-action-values';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
@@ -236,11 +236,10 @@ async function questionTargets(tx: ReadTransaction, q: WorkbookQuestion, require
   if (!q.sourceQuestionRef) return true;
   const question = q.sourceQuestionRef.id;
   required.set(question, 'question');
+  const incident = await readEdgeDirectory(tx, { anchors: [question], direction: 'both' });
   for (const side of ['from', 'to'] as const) {
     const other = side === 'from' ? 'to' : 'from';
-    const edges = await listLiveFactRows(tx, {
-      types: [knowledgeEdgeType], jsonField: [[side, 'sourceUse', 'id'], question],
-    });
+    const edges = incident.filter(edge => recordAt(edge.data, side, 'sourceUse')?.id === question);
     for (const edge of edges) {
       if (optionalRecord(edge.data)?.kind !== 'targets_concept' && recordAt(edge.data, other)?.kind !== 'concept') continue;
       const link = tryOr(() => parseKnowledgeEdge(edge.data));
