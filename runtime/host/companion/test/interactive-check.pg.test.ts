@@ -11,6 +11,7 @@ import {
   confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner,
 } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { registerActiveTurn } from '../../core/session-effects.ts';
 import { getSession, sessionMountPermissions, unavailableReplyMessage } from '../sessions.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, startTeachingClock, studioPgTest } from './fixtures/studio-pg.ts';
@@ -977,4 +978,27 @@ studioPgTest('MAN-579 自动解挂中性归因并与停止、跳过、迟到请�
   await runWorker('pending');
   const rv = await interaction.session(room.sessionId);
   expect(rv.turns[0]!.message + rv.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+
+  expect((registerActiveTurn(s1).signal.reason as Error).message).toBe('interaction_ended');
+  expect((registerActiveTurn(s3).signal.reason as Error).message).toBe('user_cancelled');
+
+  wantPrompt = true;
+  const s5 = await start('man579-crash-abandon', '考考我5');
+  expect(await createAgentCheckpointStore(db, studioLearner, s5).abandon(s5)).toBe(true);
+  const ab5 = () => api('POST', '/api/sessions/' + s5 + '/abandon', { turnId: s5 });
+  expect((await ab5()).body).toEqual({ abandoned: true });
+  expect((await ab5()).body).toEqual({ abandoned: false });
+  const v5 = await interaction.session(s5);
+  expect(v5.status).toBe('ready');
+  expect(v5.turns[0]!.message + v5.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+
+  const s6 = await start('man579-race-cancel', '考考我6');
+  expect(await createAgentCheckpointStore(db, studioLearner, s6).abandon(s6)).toBe(true);
+  const cancel6 = () => api('POST', '/api/sessions/' + s6 + '/cancel');
+  expect((await cancel6()).body).toMatchObject({ cancelled: true });
+  expect((await cancel6()).body).toMatchObject({ cancelled: false });
+  const v6 = await interaction.session(s6);
+  expect(v6.status).toBe('ready');
+  expect(v6.turns[0]!.message + v6.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+  expect((registerActiveTurn(s6).signal.reason as Error).message).toBe('interaction_ended');
 }, { timeout: 30000 });

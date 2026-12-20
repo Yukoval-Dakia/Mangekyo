@@ -6,12 +6,17 @@ import {
 import { finishWork, upsertTurnStreamState, type Manifest } from '@mangekyo/kernel/host-api';
 import { completeTurnStreamState } from './stream-kit.ts';
 
+export type PendingTurnEndReason = 'user_cancel' | 'interaction_ended';
+
 const activeTurnControllers = new Map<string, AbortController>();
-const cancelledTurnIds = new Set<string>();
+const cancelledTurnIds = new Map<string, PendingTurnEndReason>();
+const abortErrorFor = (reason: PendingTurnEndReason) =>
+  new Error(reason === 'user_cancel' ? 'user_cancelled' : 'interaction_ended');
 
 export function registerActiveTurn(turnId: string): AbortController {
   const controller = new AbortController();
-  if (cancelledTurnIds.has(turnId)) controller.abort(new Error('user_cancelled'));
+  const reason = cancelledTurnIds.get(turnId);
+  if (reason) controller.abort(abortErrorFor(reason));
   else activeTurnControllers.set(turnId, controller);
   return controller;
 }
@@ -22,7 +27,6 @@ export function releaseActiveTurn(turnId: string, controller: AbortController): 
 
 export const isTurnCancelled = (turnId: string): boolean => cancelledTurnIds.has(turnId);
 
-export type PendingTurnEndReason = 'user_cancel' | 'interaction_ended';
 export const LEGACY_CANCEL_RATIONALE = '已按你的要求停止生成。';
 export const LEGACY_CANCEL_MESSAGE = '已停止生成。你可以修改问题或继续追问。';
 export const LEGACY_CANCEL_SUFFIX = '\n\n*（已停止生成）*';
@@ -42,9 +46,9 @@ export async function cancelPendingTurnWork(params: {
 }): Promise<boolean> {
   const { db, learner, slotType, purpose, turnId, model, turnOnly, reason = 'interaction_ended' } = params;
   const userCancel = reason === 'user_cancel';
-  cancelledTurnIds.add(turnId);
-  if (cancelledTurnIds.size > 256) cancelledTurnIds.delete(cancelledTurnIds.values().next().value!);
-  activeTurnControllers.get(turnId)?.abort(new Error(userCancel ? 'user_cancelled' : 'interaction_ended'));
+  if (!cancelledTurnIds.has(turnId)) cancelledTurnIds.set(turnId, reason);
+  if (cancelledTurnIds.size > 256) cancelledTurnIds.delete(cancelledTurnIds.keys().next().value!);
+  activeTurnControllers.get(turnId)?.abort(abortErrorFor(cancelledTurnIds.get(turnId) ?? reason));
   const [workRow] = await listWorkRows(db, {
     learnerId: learner, slotTypes: [slotType], slotKey: turnId, states: ['ready'], order: 'generation_desc', limit: 1,
   });

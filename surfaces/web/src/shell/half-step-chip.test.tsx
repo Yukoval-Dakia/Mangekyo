@@ -574,6 +574,8 @@ it('MAN-402 续讲后历史保留可折叠未完成原问与截断片段，撤�
   const interrupted: Turn = {
     ...turn, turnId: 't1', action: 'reply_unavailable', message: '', answer: '求斜面加速度',
     interrupted: true, failureKind: 'length', interruptedReply: '先画受力图 $x^2$ 与 $Q',
+    writes: [{ id: 'W'.repeat(26), rev: 1, title: '机密笔记回执' }],
+    backgroundUnderstanding: { allowed: true, rev: 1, accessEpoch: '1' },
   };
   const resumed: Turn = { ...turn, turnId: 't2', answer: '继续算', message: '最终结论' };
   const session: Session = {
@@ -592,18 +594,24 @@ it('MAN-402 续讲后历史保留可折叠未完成原问与截断片段，撤�
   await clickElement(details.querySelector('summary')!);
   await vi.waitFor(() => expect(details.querySelectorAll('.katex')).toHaveLength(1));
   expect(details.textContent).toContain('$Q');
+  expect(row.textContent).toContain('机密笔记回执');
   read.mockRejectedValueOnce(new Error());
   await act(async () => notifyAccessChange());
-  expect(view.container.textContent).not.toContain('先画受力图');
+  expect(view.container.textContent).not.toMatch(/先画受力图|机密笔记回执/);
+  expect(view.container.querySelector('.read-list')).toBeNull();
   const noDraft: Session = {
     ...session, turns: [{ ...interrupted, interruptedReply: undefined }, resumed],
   };
   await using clean = scoped(await mountComponent(
-    <CompanionCorePane mode="page" settings={settings} initial={noDraft} active={false} />,
+    <CompanionCorePane mode="lens" settings={settings} initial={noDraft} active={false} />,
   ));
   const emptyRow = clean.container.querySelector('li[data-interrupted="true"]')!;
   expect(emptyRow.textContent).toContain('求斜面加速度');
+  expect(emptyRow.textContent).toContain('机密笔记回执');
   expect(emptyRow.querySelector('details')).toBeNull();
+  await act(async () => notifyAccessChange());
+  expect(clean.container.textContent).not.toContain('机密笔记回执');
+  expect(clean.container.querySelector('.read-list')).toBeNull();
 });
 
 it('MAN-532 课堂首条与后续普通追问按显式身份展示，与互动回执交替无串轮且种子不冒充发问', async () => {
@@ -631,11 +639,14 @@ it('MAN-532 课堂首条与后续普通追问按显式身份展示，与互动�
     ...roomSession, interactionReceipts: [],
     turns: [
       { ...turn, turnId: 'session', answer: '开课指令', message: '开场讲解' },
+      { ...turn, turnId: undefined, answer: '缺标识旧提示', message: '旧缓存回复' },
       { ...turn, turnId: 'c1', answer: '真正追问', message: '讲师答复' },
     ],
   });
   await using opened = scoped(await mountComponent(pane(block)));
   await vi.waitFor(() => expect(opened.container.textContent).toContain('开场讲解'));
+  expect(opened.container.textContent).toContain('旧缓存回复');
+  expect(opened.container.textContent).not.toContain('缺标识旧提示');
   expect([...opened.container.querySelectorAll('.companion-drawer-user')].map(n => n.textContent))
     .toEqual(['真正追问']);
 });
@@ -732,6 +743,20 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
   });
   expect(authView.container.querySelector('textarea')!.value).toBe('');
   expect(sessionStorage.length).toBe(0);
+
+  await setInputValue(authView.container.querySelector('textarea')!, '同帧不复活草稿');
+  const authRadios = () => authView.container.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+  await clickElement(authRadios()[1]!);
+  await act(async () => {
+    localStorage.setItem('mangekyo:lifecycle-watermark', '3');
+    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+    authRadios()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  expect(authRadios()[0]!.checked).toBe(true);
+  expect(authView.container.querySelector('textarea')!.value).toBe('');
+  const stored = Array.from({ length: sessionStorage.length }, (_, i) =>
+    sessionStorage.getItem(sessionStorage.key(i)!) ?? '').join('');
+  expect(stored).not.toContain('同帧不复活草稿');
 
   vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
   await using failView = scoped(await mountComponent(renderPane(makeRoom())));

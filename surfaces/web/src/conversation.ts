@@ -141,7 +141,7 @@ function protectHistory(session: MountedSession, affected: ReadonlySet<string | 
     turns: session.turns.map(t => {
       if (!affected.has(t.turnId)) return t;
       if (t.interrupted) {
-        const { interruptedReply: _dropped, ...safe } = t;
+        const { interruptedReply: _dropped, writes: _writes, backgroundUnderstanding: _bg, ...safe } = t;
         return safe;
       }
       if (t.action === 'reply_unavailable') return t;

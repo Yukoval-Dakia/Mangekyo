@@ -551,26 +551,42 @@ export async function openStudio(
     if (answering && last.id !== answering) throw new RequestError(409, '此题已有回答，请刷新后查看下一步。');
     return last;
   }
+  async function tryAbandonInteraction(
+    session: string,
+    turnId: string,
+    reason: PendingTurnEndReason,
+  ): Promise<'not_abandoned' | 'ended' | 'already_done'> {
+    let last: SessionTurnView | undefined;
+    try {
+      last = (await loadHistory(db, session)).at(-1);
+    } catch (error) {
+      if (error instanceof RequestError) return 'not_abandoned';
+      throw error;
+    }
+    if (!last || last.id !== turnId || last.status !== 'pending' || last.submission.turnOnly) {
+      return 'not_abandoned';
+    }
+    const store = createAgentCheckpointStore(db, studioLearner, session);
+    const status = await store.status(turnId);
+    const endReason: PendingTurnEndReason | undefined =
+      status === 'suspended' && await abandonAgent(store, turnId)
+        ? reason
+        : status === 'abandoned' || (status === 'suspended' && await store.status(turnId) === 'abandoned')
+          ? 'interaction_ended'
+          : undefined;
+    if (!endReason) return 'not_abandoned';
+    const finished = await cancelPendingTurnWork({
+      db, learner: studioLearner, slotType, purpose, turnId,
+      model: last.submission.model, turnOnly: last.submission.turnOnly, reason: endReason,
+    });
+    return finished ? 'ended' : 'already_done';
+  }
   async function abandonInteraction(
     session: string,
     turnId: string,
     reason: PendingTurnEndReason = 'interaction_ended',
   ) {
-    let last: SessionTurnView | undefined;
-    try {
-      last = (await loadHistory(db, session)).at(-1);
-    } catch (error) {
-      if (error instanceof RequestError) return false;
-      throw error;
-    }
-    if (!last || last.id !== turnId || last.status !== 'pending' || last.submission.turnOnly) return false;
-    const store = createAgentCheckpointStore(db, studioLearner, session);
-    if (await store.status(turnId) !== 'suspended' || !await abandonAgent(store, turnId)) return false;
-    await cancelPendingTurnWork({
-      db, learner: studioLearner, slotType, purpose, turnId,
-      model: last.submission.model, turnOnly: last.submission.turnOnly, reason,
-    });
-    return true;
+    return (await tryAbandonInteraction(session, turnId, reason)) === 'ended';
   }
   const sessionReply = async (session: string, turnOnly?: boolean) => ({
     ...(await loadSession(session)),
@@ -729,11 +745,21 @@ export async function openStudio(
     },
     cancel: async (session: string) => {
       const last = await lastTurn(session);
-      const cancelled = await abandonInteraction(session, last.id, 'user_cancel') ||
-        (last.status === 'pending' && (await cancelPendingTurnWork({
+      const outcome = await tryAbandonInteraction(session, last.id, 'user_cancel');
+      let cancelled = outcome === 'ended';
+      if (outcome === 'not_abandoned' && last.status === 'pending') {
+        const store = createAgentCheckpointStore(db, studioLearner, session);
+        const status = await store.status(last.id);
+        const alreadyAbandoned = status === 'abandoned' || (
+          status === 'suspended' && !(await abandonAgent(store, last.id)) &&
+          await store.status(last.id) === 'abandoned'
+        );
+        cancelled = await cancelPendingTurnWork({
           db, learner: studioLearner, slotType, purpose, turnId: last.id,
-          model: last.submission.model, turnOnly: last.submission.turnOnly, reason: 'user_cancel',
-        })));
+          model: last.submission.model, turnOnly: last.submission.turnOnly,
+          reason: alreadyAbandoned ? 'interaction_ended' : 'user_cancel',
+        });
+      }
       return { cancelled, session: await loadSession(session) };
     },
   };

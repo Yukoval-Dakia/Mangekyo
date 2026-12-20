@@ -391,7 +391,7 @@ function CopilotSession({
     if (t.turnId && byTurn.has(t.turnId)) return t;
     const isOpeningTurn = Boolean(t.turnId && t.turnId === room.sessionId);
     if (!t.message && (!t.turnId || isOpeningTurn)) return [];
-    if (!isOpeningTurn && t.answer && t.action !== 'reply_unavailable') {
+    if (t.turnId && !isOpeningTurn && t.answer && t.action !== 'reply_unavailable') {
       return { ...t, answer: stripClassroomPromptPrefixes(t.answer) };
     }
     const { answer: _dropped, ...rest } = t;

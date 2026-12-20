@@ -380,6 +380,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   const [storageFailed, setStorageFailed] = useState(() => initialDraftsRef.current!.storageFailed);
   const invalidateAllDrafts = useCallback(() => {
     purgeAllHandoutDrafts();
+    activeDraftsRef.current = {};
     setAnswers({ active: {}, previous: [] });
     setRestoredKeys(new Set());
     setStorageFailed(false);
