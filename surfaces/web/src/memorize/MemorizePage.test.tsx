@@ -265,3 +265,151 @@ it('MAN-620 前后端复用可核卡型，长词问句多行公式不误切问�
   await clickElement(view.container.querySelector('.primary-button')!);
   await vi.waitFor(() => expect(commit).toHaveBeenCalledWith(expect.objectContaining({ deckKind: 'qa' })));
 });
+
+it('MAN-490 首错继续后刷新与仅巩固剩余恢复本轮巩固卡，绝不重复记账且完成后不复活', async ({ onTestFinished }) => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers().restoreAllMocks().unstubAllGlobals(); });
+  localStorage.clear(); history.replaceState({}, '');
+  const day = '2026-04-01';
+  const makeCard = (head: string, gloss: string, opp: string): api.SessionCard => ({
+    key: `en:${head}`, head, lang: 'en', gloss, origin: 'imported', mode: 'recognize',
+    deckId: '01ARZ3NDEKTSV4RRFFQ69G5FB1', cardVersion: 'deck:01ARZ3NDEKTSV4RRFFQ69G5FB1@1:0',
+    distractors: ['alpha', 'beta', 'gamma'], opportunity: opp,
+  });
+  const glosses = { force: '作用力', speed: '速率大小', mass: '物体质量' } as const;
+  const due = new Map([
+    ['en:force', makeCard('force', glosses.force, '01ARZ3NDEKTSV4RRFFQ69G5FC1')],
+    ['en:speed', makeCard('speed', glosses.speed, '01ARZ3NDEKTSV4RRFFQ69G5FC2')],
+    ['en:mass', makeCard('mass', glosses.mass, '01ARZ3NDEKTSV4RRFFQ69G5FC3')],
+  ]);
+  const encounters = new Map<string, api.SessionCardEncounter>();
+  const post = vi.spyOn(api, 'postVocabEncounter').mockImplementation(async (input, reqId) => {
+    due.delete(input.key);
+    encounters.set(input.key, {
+      day, outcome: input.signal.outcome,
+      ...(input.opportunity ? { opportunity: input.opportunity } : {}),
+      ...(reqId ? { requestId: reqId } : {}),
+    });
+    return { key: input.key, level: 0, dueDay: '2026-04-08' };
+  });
+  const fetchSpy = vi.spyOn(api, 'fetchMemorizeSession').mockImplementation(async ({ revisit }) => ({
+    cards: [...due.values()],
+    ...(revisit?.length ? {
+      revisitCards: revisit.flatMap(k => k === 'en:force' ? [{
+        ...makeCard('force', glosses.force, '01ARZ3NDEKTSV4RRFFQ69G5FC9'),
+        ...(encounters.get(k) ? { latestEncounter: encounters.get(k)! } : {}),
+      }] : []),
+    } : {}),
+    day, source: { kind: 'deck', label: 'physics' },
+  }));
+  const key = memorizeSessionSnapshotKey(undefined, 'd490');
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await act(() => withClientLock(key, async () => {}));
+  };
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const pickChoice = (root: Element, label: string) =>
+    clickElement(Array.from(root.querySelectorAll('.recite-choice')).find(el => el.textContent === label)!);
+  const view = await mountComponent(<MemorizePage search="?deck=d490" />);
+  onTestFinished(() => view.unmount());
+  await flush();
+  expect(view.container.querySelector('.recite-definition')?.textContent).toBe(glosses.force);
+  await pickChoice(view.container, 'alpha');
+  await clickElement(view.container.querySelector('.recite-reveal .primary-button')!);
+  await flush();
+  expect(post).toHaveBeenCalledTimes(1);
+  history.replaceState({}, '');
+  await view.rerender(<MemorizePage key="reenter-1" search="?deck=d490" />);
+  await flush();
+  expect(view.container.querySelector('.recite-definition')?.textContent).toBe(glosses.speed);
+  expect(fetchSpy.mock.calls.some(([arg]) => arg.revisit?.includes('en:force'))).toBe(true);
+  await pickChoice(view.container, 'speed'); await tick(600); await flush();
+  expect(view.container.querySelector('.recite-definition')?.textContent).toBe(glosses.mass);
+  await pickChoice(view.container, 'mass'); await tick(600); await flush();
+  expect(post).toHaveBeenCalledTimes(3);
+  await view.rerender(<MemorizePage key="reenter-2-only-revisit" search="?deck=d490" />);
+  await flush();
+  expect(view.container.querySelector('.recite-definition')?.textContent).toBe(glosses.force);
+  await view.rerender(<MemorizePage key="reenter-3-repeat" search="?deck=d490" />);
+  await flush();
+  expect(view.container.querySelector('.recite-definition')?.textContent).toBe(glosses.force);
+  await pickChoice(view.container, 'force'); await tick(600); await flush();
+  expect(view.container.querySelector('.recite-done')).toBeTruthy();
+  expect(post).toHaveBeenCalledTimes(3);
+  history.replaceState({}, '');
+  await view.rerender(<MemorizePage key="reenter-4-done" search="?deck=d490" />);
+  await flush();
+  expect(view.container.querySelector('.recite-done')).toBeTruthy();
+  expect(view.container.querySelector('.recite-definition')).toBeNull();
+});
+
+it('MAN-490 撤权、换版失配、无法核验与过期缓存均中断旧卡恢复，待继续首答恢复原题语境', async ({ onTestFinished }) => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers().restoreAllMocks().unstubAllGlobals(); });
+  localStorage.clear(); history.replaceState({}, '');
+  const day = '2026-04-01';
+  const oldForce: api.SessionCard = {
+    key: 'en:force', head: 'force', lang: 'en', gloss: '力', origin: 'imported', mode: 'recognize',
+    deckId: 'd1', cardVersion: 'deck:d1@1:0', distractors: ['a', 'b', 'c'], opportunity: 'opp-0',
+  };
+  const savedRequeued = {
+    cards: [oldForce], index: 0, done: false, day, recentAttempts: [],
+    progress: new Map([[oldForce.key, {
+      outcome: 'incorrect' as const, hintUsed: false, requeued: true, requestId: 'req-1', firstOpportunity: 'opp-0',
+    }]]),
+  };
+  const emptyFresh = { cards: [], progress: new Map(), index: 0, done: true, day, recentAttempts: [] };
+  expect(resumeSession(emptyFresh, savedRequeued, [])).toMatchObject({
+    cards: [], done: true, interruption: { kind: 'revoked' },
+  });
+  expect(resumeSession(emptyFresh, savedRequeued, undefined)).toMatchObject({
+    cards: [], done: true, interruption: { kind: 'unverifiable' },
+  });
+  expect(resumeSession(emptyFresh, savedRequeued, [{
+    ...oldForce, cardVersion: 'deck:d1@2:1', opportunity: 'opp-1',
+    latestEncounter: { day, outcome: 'incorrect', opportunity: 'opp-0', requestId: 'req-1' },
+  }])).toMatchObject({ cards: [], done: true, interruption: { kind: 'mismatch' } });
+  const superseded = resumeSession(emptyFresh, savedRequeued, [{
+    ...oldForce, opportunity: 'opp-2',
+    latestEncounter: { day, outcome: 'correct', opportunity: 'opp-1', requestId: 'req-2' },
+  }]);
+  expect(superseded).toMatchObject({ cards: [], done: true });
+  expect(superseded.interruption).toBeUndefined();
+
+  const carrier: api.SessionCard = {
+    key: 'en:carrier', head: 'carrier', lang: 'en', gloss: '载体蛋白', origin: 'imported', mode: 'cloze',
+    example: 'Active transport uses a carrier protein across membranes.',
+    cloze: { target: 'carrier', hint: '膜上搬运分子' }, distractors: ['channel', 'enzyme', 'lipid'],
+    cardVersion: 'deck:d2@1:0', opportunity: '01ARZ3NDEKTSV4RRFFQ69G5FD1',
+  };
+  vi.spyOn(api, 'fetchMemorizeSession').mockResolvedValue({
+    cards: [carrier], day, source: { kind: 'deck', label: 'bio' },
+  });
+  const post = vi.spyOn(api, 'postVocabEncounter').mockResolvedValue({ key: carrier.key, level: 0, dueDay: day });
+  const key = memorizeSessionSnapshotKey(undefined, 'd490-pending');
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await act(() => withClientLock(key, async () => {}));
+  };
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const view = await mountComponent(<MemorizePage search="?deck=d490-pending" />);
+  onTestFinished(() => view.unmount());
+  const pickChunk = (word: string) =>
+    clickElement(Array.from(view.container.querySelectorAll('.recite-chunk')).find(el => el.textContent === word)!);
+  await flush();
+  expect(view.container.querySelectorAll('.recite-chunk')).toHaveLength(4);
+  await tick(240);
+  await pickChunk('enzyme');
+  await flush();
+  await view.rerender(<MemorizePage key="reopen-pending" search="?deck=d490-pending" />);
+  await flush();
+  expect(view.container.querySelector('.recite-reveal')).toBeTruthy();
+  expect(view.container.querySelector('.recite-sentence')?.textContent)
+    .toContain('Active transport uses a carrier protein across membranes.');
+  await clickElement(view.container.querySelector('.recite-reveal .text-button')!);
+  await pickChunk('carrier');
+  await tick(600);
+  await flush();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls[0]![0].signal).toMatchObject({ outcome: 'incorrect', hintUsed: false, latencyMs: 240 });
+});

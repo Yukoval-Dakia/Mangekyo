@@ -199,3 +199,80 @@ it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回�
     vi.useRealTimers();
   }
 });
+
+it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无空框且不串位不代填口诀', async () => {
+  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
+  mockReviewActions();
+  vi.spyOn(transport, 'api').mockImplementation((async path => {
+    if (path.endsWith('/presentation')) return { permit: 'granted', recorded: true };
+    if (path.includes('exam-pacing')) {
+      return { status: 'unknown', positiveStrategyExamples: [], bottleneckItems: [], crossAttemptTradeoffs: [] };
+    }
+    return {};
+  }) as typeof transport.api);
+  const markSpy = vi.spyOn(api, 'markCorrected');
+  const saveTakeawaySpy = vi.spyOn(api, 'saveTakeaway');
+  const qsV2 = [
+    { id: 'q1', kind: 'exact' as const, prompt: '刹车距离题', selfCheck: false },
+    { id: 'q2', kind: 'exact' as const, prompt: '空白反思题', selfCheck: false },
+  ];
+  const qsV1 = [{ id: 'q1', kind: 'exact' as const, prompt: '旧版刹车题', selfCheck: false }];
+  const paper: WorkbookV2Detail = {
+    id: 'paper-403', revision: 2, title: '刹车原卷', questions: qsV2,
+    attempts: [
+      {
+        id: 'att-new', rev: 2, paperRev: 2, questions: qsV2, requestId: 'r2', submittedAt: '2026-12-14T10:00:00Z',
+        feedback: [
+          { questionId: 'q1', result: 'incorrect', answer: '3' },
+          { questionId: 'q2', result: 'incorrect', answer: '4' },
+        ],
+        correctionItemIds: ['q1', 'q2'], correctedItemIds: ['q1', 'q2'],
+        corrections: {
+          q1: { id: 'c-new-1', note: '新卷 q1 反思：漏看初速度方向', correctedAt: '2026-12-14T10:05:00Z' },
+          q2: { id: 'c-new-2', note: '   ', correctedAt: '2026-12-14T10:06:00Z' },
+        },
+      },
+      {
+        id: 'att-old', rev: 1, paperRev: 1, questions: qsV1, requestId: 'r1', submittedAt: '2026-12-13T10:00:00Z',
+        feedback: [{ questionId: 'q1', result: 'incorrect', answer: '1' }],
+        correctionItemIds: ['q1'], correctedItemIds: ['q1'],
+        corrections: {
+          q1: { id: 'c-old-1', note: '旧卷 q1 反思：单位未换算', correctedAt: '2026-12-13T10:05:00Z' },
+        },
+      },
+    ],
+  };
+  await using view = scoped(await mountComponent(<WorkbookSurface paperId={paper.id} initialPaper={paper} />));
+  const toggle = () => view.container.querySelector<HTMLButtonElement>('.wbv2-correction-toggle');
+  const body = () => view.container.querySelector('.wbv2-correction-reflection-body')?.textContent;
+  expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+  expect(body()).toBeUndefined();
+  await clickElement(toggle()!);
+  expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+  expect(body()).toBe('新卷 q1 反思：漏看初速度方向');
+  expect(markSpy).not.toHaveBeenCalled();
+  expect(saveTakeawaySpy).not.toHaveBeenCalled();
+  const openTakeaway = [...view.container.querySelectorAll('button')].find(b => b.closest('.wbv2-takeaway'));
+  expect(openTakeaway).toBeDefined();
+  await clickElement(openTakeaway!);
+  expect(view.container.querySelector<HTMLTextAreaElement>('.wbv2-takeaway textarea')?.value).toBe('');
+  await clickElement(toggle()!);
+  expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+  expect(body()).toBeUndefined();
+  const q2Nav = [...view.container.querySelectorAll('.wbv2-nav button')][1]!;
+  await clickElement(q2Nav);
+  expect(toggle()).toBeNull();
+  expect(view.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+  const oldAttemptBtn = [...view.container.querySelectorAll('.wbv2-history button')][1]!;
+  await clickElement(oldAttemptBtn);
+  expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+  await clickElement(toggle()!);
+  expect(body()).toBe('旧卷 q1 反思：单位未换算');
+  expect(body()).not.toContain('漏看初速度方向');
+  const heldPaper: WorkbookV2Detail = {
+    ...paper, attempts: paper.attempts!.map(({ corrections: _c, correctedItemIds: _ids, ...rest }) => rest),
+  };
+  await view.rerender(<WorkbookSurface key="held" paperId={paper.id} initialPaper={heldPaper} />);
+  expect(toggle()).toBeNull();
+  expect(view.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+});

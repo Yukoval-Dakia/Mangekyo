@@ -430,21 +430,34 @@ export function SessionStage({
   if (load.state !== 'ready' || !cards.length || done) {
     const isErr = load.state === 'error';
     const expired = load.state === 'expired';
-    const title = expired ? '删除记录已更新，请重新取卡' : isErr ? '暂时读不到记忆队列'
-      : done && (cards.length || session.reports?.length) ? '这一组完成了' : '暂时没有可复习的内容';
+    const interrupted = Boolean(session.interruption && !isErr && !expired);
+    const title = expired ? '删除记录已更新，请重新取卡'
+      : isErr ? '暂时读不到记忆队列'
+        : interrupted ? '原待巩固卡片已中断恢复'
+          : done && (cards.length || session.reports?.length) ? '这一组完成了' : '暂时没有可复习的内容';
     return (
-      <section className="recite-done" role={isErr || expired ? 'alert' : 'status'}>
+      <section className="recite-done" role={isErr || expired || interrupted ? 'alert' : 'status'}>
         <h2>{title}</h2>
         {isErr ? (
           <p className="recite-error">本机服务或网络暂时没有响应，可以重试加载或先返回。</p>
-        ) : <EncounterSummary session={session} />}
+        ) : (
+          <>
+            {interrupted && <p className="recite-error">{session.interruption!.message}</p>}
+            <EncounterSummary session={session} />
+          </>
+        )}
         {done && session.compressionReceipt && <CompressionReceiptCard receipt={session.compressionReceipt} />}
         {done && session.compressionFallback && <p>{session.compressionFallback}</p>}
         <div className="recite-error-actions" style={{ justifyContent: 'center' }}>
-          {(isErr || expired) && (
-            <button type="button" className="primary-button" onClick={session.reload}>{expired ? '重新取卡' : '重试'}</button>
+          {(isErr || expired || interrupted) && (
+            <button type="button" className="primary-button" onClick={session.reload}>
+              {expired || interrupted ? '重新取卡' : '重试'}
+            </button>
           )}
-          <a className={isErr || expired ? 'tonal-button' : 'primary-button'} href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}>
+          <a
+            className={isErr || expired || interrupted ? 'tonal-button' : 'primary-button'}
+            href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}
+          >
             {backLabel}
           </a>
         </div>
@@ -507,18 +520,46 @@ export function SessionStage({
           )}
           <h2 className="recite-task">{headline}</h2>
         </div>
+        {session.interruption && (
+          <p className="recite-error" role="alert">{session.interruption.message}</p>
+        )}
         {recovered ? (
-          <div className="recite-reveal m3-card" role="status">
-            <p>
-              {recovered.outcome === 'correct' ? '上次已答对。' : '上次未答对。'}答案是{' '}
-              <b lang={card.lang}><FormulaText text={task.cloze?.target ?? card.head} /></b>。
-              {taskCallbacks.willRequeue && '这张卡稍后再来看一次。'}
-            </p>
-            <button type="button" className="primary-button" onClick={() => settle(recovered.outcome)}>继续 ›</button>
-            {recovered.outcome === 'incorrect' && task.cloze && (
-              <button type="button" className="text-button" onClick={() => setAnswered(true)}>再填一次</button>
+          <>
+            {task.cloze && <MaskedSentence segments={task.cloze.segments} lang={card.lang} filled />}
+            {!task.cloze && task.mode === 'recognize' && !!task.example.length && (
+              <MaskedSentence segments={task.example} lang={card.lang} filled />
             )}
-          </div>
+            {!task.cloze && mode === 'recall' && (
+              <div className="m3-card recite-recall-front" lang={card.lang}>
+                <FormulaText text={card.head} />
+              </div>
+            )}
+            {!task.cloze && (mode === 'shadow' || mode === 'recall') && card.example && (
+              <blockquote className="recite-sentence" lang={card.lang}><FormulaText text={card.example} /></blockquote>
+            )}
+            <div className="recite-reveal m3-card" role="status">
+              <p>
+                {recovered.outcome === 'correct' ? '上次已答对。' : '上次未答对。'}答案是{' '}
+                <b lang={card.lang}><FormulaText text={task.cloze?.target ?? card.head} /></b>
+                {card.phonetic ? ` ${card.phonetic}` : ''}。
+                {taskCallbacks.willRequeue && '这张卡稍后再来看一次。'}
+              </p>
+              <button type="button" className="primary-button" onClick={() => settle(recovered.outcome)}>继续 ›</button>
+              {recovered.outcome === 'incorrect' && (task.cloze || task.mode === 'recognize') && (
+                <button type="button" className="text-button" onClick={() => setAnswered(true)}>
+                  {task.cloze ? '再填一次' : '再选一次'}
+                </button>
+              )}
+            </div>
+            {mode === 'transfer' && !!card.backtrace?.length && (
+              <>
+                <button type="button" className="text-button" onClick={() => setTrace(card.backtrace![0]!)}>
+                  查看原题出处 ›
+                </button>
+                {trace && <Backtrace occurrenceId={trace} onClose={() => setTrace(null)} />}
+              </>
+            )}
+          </>
         ) : (
           <>
             {mode === 'recall' && <RecallTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}

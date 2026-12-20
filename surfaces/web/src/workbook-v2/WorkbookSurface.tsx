@@ -1,4 +1,6 @@
-import { AssessmentChecks, AssessTrigger, type CorrectionReflection } from './RubricAssessmentCard.tsx';
+import {
+  applyStepRepairCorrection, AssessmentChecks, AssessTrigger, resolveQuestionCorrection, type CorrectionReflection,
+} from './RubricAssessmentCard.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deletedSubmission, formatLearnerError, repairStep, requestId, submissionId, type Settings } from '../api.ts';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
@@ -706,16 +708,7 @@ function WorkbookSession({
       const result = await repairStep(paperId, submittedAttempt.id, {
         requestId: submissionId(), attemptRev, itemId, repairedStepIndex, revisedStepText,
       });
-      const update = (attempt: WorkbookV2Attempt) => {
-        if (attempt.id !== result.parentSubmissionId || attempt.rev !== result.parentSubmissionRev) return attempt;
-        const corrected = new Set(attempt.correctedItemIds);
-        if (result.correctionVerdict === 'correct') corrected.add(itemId);
-        else corrected.delete(itemId);
-        return {
-          ...attempt, correctedItemIds: [...corrected],
-          stepVerdicts: { ...attempt.stepVerdicts, [itemId]: result.stepVerdicts },
-        };
-      };
+      const update = (attempt: WorkbookV2Attempt) => applyStepRepairCorrection(attempt, itemId, result);
       setSubmittedAttempt(prev => prev && update(prev));
       setPaper(prev => prev?.attempts ? { ...prev, attempts: prev.attempts.map(update) } : prev);
     }, caught => deletedSubmission(caught)
@@ -780,7 +773,13 @@ function WorkbookSession({
       },
     );
   }, [paperId, paper?.revision, cueItem, cueKey]);
-  useEffect(() => { setGraduation(undefined); }, [deletionGeneration]);
+  const prevDeletionRef = useRef(deletionGeneration);
+  useEffect(() => {
+    setGraduation(undefined);
+    if (prevDeletionRef.current === deletionGeneration) return;
+    prevDeletionRef.current = deletionGeneration;
+    if (!initialPaper && submittedAttempt) void refreshPaper().catch(() => {});
+  }, [deletionGeneration]);
 
   const currentMistake = Boolean(submittedAttempt && current && isMistake(currentReviewVerdict));
   const currentConceptId = current?.conceptIds?.[0] ?? currentFeedback?.dualBacktrace?.target?.conceptIds?.[0];
@@ -829,8 +828,9 @@ function WorkbookSession({
   const sendableIds = pendingIds.filter(id => !grading.errors.get(id)?.unknown);
   const currentAssessEligible = Boolean(current && sendableIds.includes(current.id));
   // 正式评分可判定纯照片失分，原始反馈仍可能是 pending。订正资格以宿主核验后的题位为准。
-  const currentCorrection = submittedAttempt && current && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
-    ? { attemptRev: submittedAttempt.rev, recorded: currentCorrected } : undefined;
+  const currentCorrection = resolveQuestionCorrection(
+    submittedAttempt, current?.id, correctionItemIds, correctedItemIds,
+  );
   const handleDeferCurrent = () => {
     if (!current || submittedAttempt || sitting?.frozen) return;
     if (!flaggedItems.has(current.id)) toggleFlag(current.id);

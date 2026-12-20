@@ -8,6 +8,13 @@ export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
 export type MemorizeDeckKind = 'vocab' | 'qa' | 'mixed';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 
+export type SessionCardEncounter = {
+  readonly day: string;
+  readonly outcome: MemorizeOutcome;
+  readonly opportunity?: string;
+  readonly requestId?: string;
+};
+
 export type SessionCard = {
   readonly key: string;
   readonly head: string;
@@ -29,6 +36,8 @@ export type SessionCard = {
   readonly lapseStreak?: number;
   readonly implicitFireCount?: number;
   readonly opportunity?: string;
+  readonly cardVersion?: string;
+  readonly latestEncounter?: SessionCardEncounter;
 };
 
 export type CompressionReceiptView = {
@@ -155,13 +164,27 @@ export const markStudyText = (input: Record<string, unknown>) =>
 export const withdrawStudyMark = (id: string) => submitMemorize('/memorize/marks/withdraw', { id });
 
 export function fetchMemorizeSession(
-  input: { readonly plan?: string; readonly deck?: string; readonly day?: string; readonly size?: number },
+  input: {
+    readonly plan?: string;
+    readonly deck?: string;
+    readonly day?: string;
+    readonly size?: number;
+    readonly revisit?: readonly string[];
+  },
   signal?: AbortSignal,
 ) {
   const params = new URLSearchParams({ timeZone: currentTimeZone() });
-  for (const [k, v] of Object.entries(input)) if (v !== undefined) params.set(k, String(v));
+  for (const [k, v] of Object.entries(input)) {
+    if (v === undefined) continue;
+    if (Array.isArray(v)) {
+      for (const item of v) params.append(k, String(item));
+    } else {
+      params.set(k, String(v));
+    }
+  }
   return api<{
     readonly cards: readonly SessionCard[];
+    readonly revisitCards?: readonly SessionCard[];
     readonly day: string;
     readonly source: { readonly kind: string; readonly label: string };
     readonly stoppingSignal?: MemorizeStoppingSignal;

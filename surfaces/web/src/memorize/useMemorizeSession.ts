@@ -9,8 +9,9 @@ import { reconcileReports, sendEncounter, type EncounterPayload } from './encoun
 import { synchronizeQueue } from '../offline/offline-outbox';
 import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome, type SessionCard } from './api';
 import {
-  advanceQueue, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey, reconcilePendingTask,
-  resolveMemorizeStoppingLine, resolveTask, resumeSession, serializeSessionSnapshot, type DeserializedSession,
+  advanceQueue, collectRevisitKeys, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey,
+  reconcilePendingTask, resolveMemorizeStoppingLine, resolveTask, resumeSession, serializeSessionSnapshot,
+  type DeserializedSession,
 } from './session-model';
 
 export type SessionLoad = { readonly state: 'loading' | 'error' | 'expired' | 'ready' };
@@ -57,18 +58,12 @@ function savedLock(saved: DeserializedSession, card: SessionCard, day: string): 
   return { state: 'pending', saved, first: {
     ...entry.pending, hintUsed: entry.hintUsed, requestId: entry.pendingId, opportunity: opportunityOf(card) } };
 }
-function alignSessionOpportunities(saved: DeserializedSession | null, fresh: DeserializedSession) {
-  if (!saved) return saved;
-  const cards = new Map(fresh.cards.map(card => [card.key, card]));
-  const progress = new Map(saved.progress);
-  let changed = false;
-  for (const old of saved.cards) {
-    const card = cards.get(old.key), entry = progress.get(old.key);
-    if (entry && card?.opportunity && old.opportunity && card.opportunity !== old.opportunity) {
-      progress.delete(old.key); changed = true;
-    }
-  }
-  return changed ? { ...saved, progress } : saved;
+function savedConsolidationAdvanced(saved: DeserializedSession, card: SessionCard, day: string): boolean {
+  if (saved.day !== day) return false;
+  if (saved.done) return true;
+  const savedIndex = saved.cards.findIndex(item => item.key === card.key);
+  if (savedIndex < 0 || savedIndex < saved.index) return true;
+  return !saved.progress.get(card.key)?.requeued;
 }
 // 历史记录仅标明此页的请求归属。完成与否不能用来推断写入结果。
 type SessionHistory = { snapshotKey: string; watermark: string; day: string; done: boolean; ids: string[] };
@@ -91,8 +86,12 @@ function rememberPage(snapshotKey: string, watermark: string, next: Deserialized
 }
 
 // 现场作答与恢复已判定的提交共用同一次推进。巩固也影响休息建议，只有首轮产生学习记录。
-function advanceAttempt(cur: DeserializedSession, first: ReturnType<typeof measureAnswer>): DeserializedSession {
-  const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome);
+function advanceAttempt(
+  cur: DeserializedSession,
+  first: ReturnType<typeof measureAnswer>,
+  meta?: { readonly requestId?: string; readonly firstOpportunity?: string },
+): DeserializedSession {
+  const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome, meta);
   return {
     ...cur,
     cards: advanced.cards,
@@ -125,7 +124,10 @@ function restorePage(page: SessionHistory, saved: DeserializedSession | null): D
   // 历史已登记提交但进度尚未落盘，只推进本机队列。旧快照没有预留号时仍需已有共同请求。
   if (entry?.pending && !entry.requeued) {
     if (entry.pendingId && !matches) return summary;
-    return advanceAttempt({ ...saved, reports }, entry.pending);
+    return advanceAttempt({ ...saved, reports }, entry.pending, {
+      ...(entry.pendingId ? { requestId: entry.pendingId } : {}),
+      ...(card?.opportunity ? { firstOpportunity: card.opportunity } : {}),
+    });
   }
   return { ...saved, reports };
 }
@@ -197,8 +199,15 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         // 与迟到的在线回执和跨页重放共用快照锁。完成后只保留回执元数据。
         const saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark));
         const card = next.cards[next.index];
-        const locked = !fresh && saved && card ? savedLock(saved, card, next.day) : undefined;
-        if (locked) return setState(locked.saved);
+        const requeued = card ? next.progress.get(card.key)?.requeued === true : false;
+        if (!fresh && saved && card) {
+          if (requeued) {
+            if (savedConsolidationAdvanced(saved, card, next.day)) return setState(saved);
+          } else {
+            const locked = savedLock(saved, card, next.day);
+            if (locked) return setState(locked.saved);
+          }
+        }
         await writeSnapshot(next, watermark, saved, fresh);
       }), undefined);
     },
@@ -280,7 +289,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       setLoad({ state: 'ready' });
       shownAt.current = performance.now();
     };
-    const readSnapshot = (day?: string) => withIdb(() => withClientLock(snapshotKey, async () => {
+    const readLockedSnapshot = async (day?: string) => {
       if (ctrl.signal.aborted || generation.current !== observedDeletionWatermark()) return null;
       let saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, generation.current));
       const page = pageRequests(snapshotKey, generation.current);
@@ -294,7 +303,9 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       }
       // 先按历史请求号推进已提交的首答，再对在线、离线共用的未提交题面做兼容检查。
       return saved && generation.current === observedDeletionWatermark() ? reconcilePendingTask(saved) : null;
-    }), null);
+    };
+    const readSnapshot = (day?: string) =>
+      withIdb(() => withClientLock(snapshotKey, () => readLockedSnapshot(day)), null);
     const hydrate = async () => {
       const saved = await readSnapshot();
       if (ctrl.signal.aborted || !saved) return false;
@@ -310,31 +321,90 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       if (ctrl.signal.aborted) return;
       generation.current = observedDeletionWatermark();
       try {
-        const value = await fetchMemorizeSession({ ...(plan ? { plan } : {}), ...(deck ? { deck } : {}) }, ctrl.signal);
+        const loadRemote = (revisit?: readonly string[]) => fetchMemorizeSession({
+          ...(plan ? { plan } : {}),
+          ...(deck ? { deck } : {}),
+          ...(revisit?.length ? { revisit } : {}),
+        }, ctrl.signal);
+        let value = await loadRemote();
         if (ctrl.signal.aborted) return;
-        const fresh: DeserializedSession = {
-          cards: value.cards,
-          progress: new Map(),
-          index: 0,
-          done: !value.cards.length,
-          day: value.day,
-          source: value.source,
-          ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}),
-          recentAttempts: [],
+        let requestedRevisit: readonly string[] = [];
+        let verified = false;
+        let next: DeserializedSession | undefined;
+        const mergeLocked = async () => {
+          const fresh: DeserializedSession = {
+            cards: value.cards,
+            progress: new Map(),
+            index: 0,
+            done: !value.cards.length,
+            day: value.day,
+            source: value.source,
+            ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}),
+            recentAttempts: [],
+          };
+          const saved = await readLockedSnapshot(fresh.day);
+          if (ctrl.signal.aborted) return 'abort' as const;
+          if (!verified && saved && !saved.done && saved.day === fresh.day) {
+            const byKey = new Map(value.cards.map(card => [card.key, card]));
+            const needed = collectRevisitKeys(saved).filter(key => {
+              const card = byKey.get(key);
+              if (!card) return true;
+              const old = saved.cards.find(item => item.key === key);
+              const entry = saved.progress.get(key);
+              return Boolean(
+                entry?.requeued && old?.opportunity && card.opportunity
+                && card.opportunity !== old.opportunity && !card.latestEncounter,
+              );
+            });
+            if (needed.length) {
+              verified = true;
+              requestedRevisit = needed;
+              return 'refetch' as const;
+            }
+          }
+          let merged = resumeSession(fresh, saved, value.revisitCards);
+          if (saved?.reports?.length && saved.day === fresh.day
+            && history.state?.memorizeFirstRequest === saved.reports[0]?.id) {
+            // 已经记入的卡可能从今天的队列消失，仍保留本次打开的请求归属。
+            merged = saved.done ? saved : { ...merged, reports: saved.reports };
+          }
+          next = merged;
+          if (generation.current === observedDeletionWatermark()
+            && (!merged.done || !merged.reports?.length || merged.interruption)) {
+            await writeSnapshot(merged, generation.current, saved, true);
+          }
+          return 'done' as const;
         };
-        const aligned = alignSessionOpportunities(await readSnapshot(fresh.day), fresh);
-        let next = resumeSession(fresh, aligned);
-        if (aligned?.reports?.length && aligned.day === fresh.day
-          && history.state?.memorizeFirstRequest === aligned.reports[0]?.id) {
-          // 已经记入的卡可能从今天的队列消失，仍保留本次打开的请求归属。
-          next = aligned.done ? aligned : { ...next, reports: aligned.reports };
+        const status = await withIdb(() => withClientLock(snapshotKey, mergeLocked), 'no-idb' as const);
+        if (status === 'refetch') {
+          try {
+            value = await loadRemote(requestedRevisit);
+          } catch (verifyError) {
+            if (verifyError instanceof ApiError && [401, 403, 404, 410].includes(verifyError.status)) throw verifyError;
+            const { revisitCards: _dropped, ...withoutRevisit } = value;
+            value = withoutRevisit;
+          }
+          if (ctrl.signal.aborted) return;
+          await withIdb(() => withClientLock(snapshotKey, mergeLocked), 'no-idb' as const);
         }
         if (ctrl.signal.aborted) return;
+        if (status === 'no-idb') {
+          next = {
+            cards: value.cards,
+            progress: new Map(),
+            index: 0,
+            done: !value.cards.length,
+            day: value.day,
+            source: value.source,
+            ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}),
+            recentAttempts: [],
+          };
+        }
+        if (!next) return;
         if (generation.current !== observedDeletionWatermark()) return expireSession();
         const page = pageRequests(snapshotKey, generation.current);
-        if (page && page.day !== fresh.day) clearPageRequests();
+        if (page && page.day !== next.day) clearPageRequests();
         apply(next);
-        if (!next.done || !next.reports?.length) saveSnapshot(next, true);
       } catch (error) {
         if (ctrl.signal.aborted) return;
         const denied = error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
@@ -392,7 +462,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         opportunity: opportunityOf(current) };
       const canReadIdb = typeof indexedDB !== 'undefined';
       let fastReport: EncounterReport | undefined;
-      let initial = advanceAttempt(cur, localFirst);
+      const firstMeta = localLock
+        ? { requestId: localLock.requestId, firstOpportunity: localLock.opportunity }
+        : undefined;
+      let initial = advanceAttempt(cur, localFirst, firstMeta);
       if (localLock && (prior?.pending || !canReadIdb)) {
         fastReport = enqueueEncounter(payloadFor(current, cur.day, localLock), localLock.requestId);
         initial = { ...initial, reports: [...(cur.reports ?? []), fastReport] };
@@ -432,7 +505,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
             : localLock && { ...localLock };
         const base = pendingLock ? pendingLock.saved : cur;
         const first = pending ? { outcome: pending.outcome, latencyMs: pending.latencyMs } : localFirst;
-        let updated = advanceAttempt(base, first);
+        const lockMeta = lock ? { requestId: lock.requestId, firstOpportunity: lock.opportunity } : undefined;
+        let updated = advanceAttempt(base, first, lockMeta);
         if (lock) {
           const reports = updated.reports ?? [];
           if (!reports.some(report => report.id === lock.requestId)) {
@@ -511,6 +585,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       day: state.day,
       source: state.source,
       reports: state.reports,
+      interruption: state.interruption,
       online, retrying, retryNotice, recheck: reconcile,
       stoppingLine,
       compressionReceipt,

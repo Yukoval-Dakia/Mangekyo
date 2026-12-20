@@ -3,6 +3,26 @@
   .wbv2-correction-note { display: grid; gap: 8px; width: 100%; color: var(--on-surface-variant); }
   .wbv2-correction-note textarea { display: block; width: 100%; min-width: 0; resize: vertical; }
   .wbv2-correction-note button { justify-self: start; }
+  .wbv2-correction-recorded { display: grid; gap: 8px; min-width: 0; width: 100%; }
+  .wbv2-correction-recorded-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0; }
+  .wbv2-correction-toggle {
+    appearance: none; background: transparent; border: 1px solid var(--outline-variant); color: var(--primary);
+    border-radius: var(--shape-full, 999px); padding: 6px 12px; min-height: 36px; font: inherit;
+    font-size: var(--type-meta); font-weight: 600; cursor: pointer;
+  }
+  .wbv2-correction-toggle:hover { background: var(--surface-container-high); }
+  .wbv2-correction-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .wbv2-correction-reflection {
+    display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--shape-md, 12px);
+    background: var(--surface-container-low); border: 1px solid var(--outline-variant); min-width: 0;
+  }
+  .wbv2-correction-reflection-kicker {
+    margin: 0; font-size: var(--type-meta); font-weight: 600; color: var(--on-surface-variant);
+  }
+  .wbv2-correction-reflection-body {
+    margin: 0; font-size: var(--type-body-sm, var(--type-body)); line-height: 1.65; color: var(--on-surface);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   .wbv2-back-link { display: inline-flex; align-items: center; min-height: 36px; }
   .wbv2 {
     color: var(--on-surface); font-size: var(--type-body); line-height: var(--type-body-leading);

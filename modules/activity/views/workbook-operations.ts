@@ -1,7 +1,7 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  createCommandReadContext, factId, isFactUnavailable, listFactsStatus, listLiveFactRows, listTombstonedIds,
-  parseManifest, readAvailable, readLearnerClock, stableId,
+  createCommandReadContext, factId, isFactMemoryHeld, isFactUnavailable, listFactsStatus, listLiveFactRows,
+  listTombstonedIds, parseManifest, readAvailable, readLearnerClock, stableId,
   type FactId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import { applyOpenCritiqueRecheck, openCritiqueValue, type OpenCritique } from './assessment-values.ts';
@@ -120,11 +120,46 @@ export async function readWorkbookAttemptOrNull(tx: ReadTransaction, id: FactId)
 export const workbookBankPaperId = (requestId: unknown) =>
   factId(stableId('workbook-paper', workbookRequestId(requestId)));
 
-function correctionReceipt({ id, correctedAnswer, verdict, note }: Pick<SavedCorrection, 'id' | 'correctedAnswer' | 'verdict' | 'note'>) {
+function correctionReceipt(
+  { id, correctedAnswer, verdict, note }: Pick<SavedCorrection, 'id' | 'correctedAnswer' | 'verdict' | 'note'>,
+) {
   return {
     id, ...(correctedAnswer !== undefined ? { correctedAnswer } : {}),
     ...(verdict !== undefined ? { verdict } : {}), ...(note !== undefined ? { note } : {}),
   };
+}
+
+async function unheldFactIds(read: ReadContext, ids: readonly FactId[]): Promise<FactId[]> {
+  const visible: FactId[] = [];
+  for (const id of ids) {
+    if (!await isFactMemoryHeld(read, id)) visible.push(id);
+  }
+  return visible;
+}
+
+async function unheldCorrectionItems(
+  read: ReadContext, attempt: WorkbookAttempt, itemIds: readonly string[],
+): Promise<string[]> {
+  if (!itemIds.length) return [];
+  if (attempt.paper.materialId !== null && await isFactMemoryHeld(read, factId(attempt.paper.materialId))) {
+    return [];
+  }
+  const byId = new Map(attempt.paper.questions.map(q => [q.id, q] as const));
+  const visible: string[] = [];
+  for (const itemId of itemIds) {
+    const q = byId.get(itemId);
+    if (!q) continue;
+    if (q.kind !== 'bank' && q.sourceQuestionRef && await isFactMemoryHeld(read, factId(q.sourceQuestionRef.id))) {
+      continue;
+    }
+    const attachments = attempt.answers[itemId] == null ? (attempt.questionAttachments?.[itemId] ?? []) : [];
+    let heldAttachment = false;
+    for (const att of attachments) {
+      if (await isFactMemoryHeld(read, factId(att.originalId))) { heldAttachment = true; break; }
+    }
+    if (!heldAttachment) visible.push(itemId);
+  }
+  return visible;
 }
 
 export async function loadWorkbookDetail<
@@ -146,9 +181,13 @@ export async function loadWorkbookDetail<
     readWorkbookAttempts(tx, read, isFactUnavailable, paperId, attemptLimit),
   ]);
   const source = paper.materialId === null ? null : await readWorkbookSourceView(read, paper.materialId);
-  const corrections = submissions.length
-    ? await readWorkbookCorrections(await listWorkbookCorrectionIds(tx, paperId), read, isFactUnavailable)
+  const correctionIds = submissions.length
+    ? await unheldFactIds(storage, await listWorkbookCorrectionIds(tx, paperId))
+    : [];
+  const corrections = correctionIds.length
+    ? await readWorkbookCorrections(correctionIds, read, isFactUnavailable)
     : undefined;
+  const paperHeld = await isFactMemoryHeld(storage, paperId);
   const questions = pending
     ? workbookQuestionsView(paper)
     : await projectQuestions(paper, { paper: { id: paperId, rev: revision }, epoch });
@@ -167,7 +206,12 @@ export async function loadWorkbookDetail<
     const questionAttachments = await projectWorkbookAttemptAttachments(read, attempt, isFactUnavailable);
     const eligible = new Set(mount ? workbookCorrectionItems(attempt, view.assessments, formal?.result, appeals) : []);
     const correctionItemIds = await readableCorrectionItems(sources, attempt, eligible);
-    const prior = await personalWorkbookCorrections(tx, fact, paperId, correctionItemIds, corrections?.get(id) ?? []);
+    const activeCorrectionItems = paperHeld || await isFactMemoryHeld(storage, id)
+      ? []
+      : await unheldCorrectionItems(storage, attempt, correctionItemIds);
+    const prior = await personalWorkbookCorrections(
+      tx, fact, paperId, activeCorrectionItems, corrections?.get(id) ?? [],
+    );
     const latest = new Map(prior.map(saved => [saved.itemId, saved]));
     const correctedItemIds = correctionItemIds.filter(item => {
       const saved = latest.get(item);
@@ -219,7 +263,7 @@ export async function readWorkbookCorrectionHistory(
   const graded = data.correctedAnswer !== undefined
     ? gradeWorkbookCorrectionAnswer(attempt, question, index, data.correctedAnswer)
     : undefined;
-  const ids = await listWorkbookCorrectionIds(tx, data.paperId, fact.ref.id);
+  const ids = await unheldFactIds(read, await listWorkbookCorrectionIds(tx, data.paperId, fact.ref.id));
   const rows = await readWorkbookCorrections(ids, read, isFactUnavailable);
   const prior = await personalWorkbookCorrections(tx, fact, data.paperId, [data.itemId], rows.get(fact.ref.id) ?? []);
   const match = prior.find(r => (data.correctedAnswer === undefined && data.note === undefined) ||

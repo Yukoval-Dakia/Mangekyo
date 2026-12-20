@@ -589,6 +589,28 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   await pending(4, 'q1');
 });
 
+studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓作答或订正事实时立即隐藏且恢复后重现', async db => {
+  const { workbook, submit, watermark } = await weaknessFixture(db);
+  const attempt = id('hold-403');
+  await submit('hold-403');
+  const note = '刹车距离计算漏看初速度方向';
+  const saved = await workbook.correct(paperId, attempt, { attemptRev: 1, itemId: 'q1', note }, watermark);
+  const detail = async () => (await workbook.get(paperId)).attempts.find(a => a.id === attempt);
+  await workbook.setTeaching(paperId, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  expect((await detail())?.corrections?.q1?.note).toBe(note);
+  const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
+  await claims.send('companion.setMemoryHold', 'hold-attempt-403', { target: attempt, held: true });
+  expect((await detail())?.corrections).toBeUndefined();
+  expect((await detail())?.correctedItemIds).toBeUndefined();
+  await claims.send('companion.setMemoryHold', 'release-attempt-403', { target: attempt, held: false });
+  expect((await detail())?.corrections?.q1?.note).toBe(note);
+  const holdCorr = id('hold-corr-403');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, holdCorr, 'companion.memoryHold', { target: saved.id, held: true }, ['storage'])));
+  expect((await detail())?.corrections).toBeUndefined();
+  expect((await detail())?.correctedItemIds).toBeUndefined();
+});
+
 studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本人可读的学科别名排除', async db => {
   const { activity, plan, saveExam, savePaper, question, submit, now } = await fixture(db);
   const target = id('pending'), title = '数学练习';
