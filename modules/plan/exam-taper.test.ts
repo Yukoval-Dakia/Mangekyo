@@ -84,16 +84,17 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
     { conceptId: 'prior', title: '折射', subject: '物理', state: 'prior_belief', condition: 'shaky' },
   ] as const;
   const attempt = { conceptId: 'momentum', submission: { id: 'a', rev: 1 }, itemId: 'q', outcome, exposure: 'independent' };
-  const review = projectExamReview(policy, pending, ['电场'], graph, [attempt]);
+  const review = projectExamReview(policy, pending, ['refusal'], graph, [attempt]);
   expect(review.pocketTopics).toEqual([topic]);
   const note = buildSteadyStateNote(review)!;
   expect(note.lines[1]).toContain(topic);
   expect(note.lines[2]).not.toContain(topic);
   expect(note.lines.join('')).not.toMatch(/电场|电解|模拟卷/);
   const corrected = projectPendingCorrectionCandidates([{ ...source, items: [{ ...source.items[0]!, corrected: true }] }]);
-  expect(projectExamReview(policy, corrected, ['电场'], graph, [attempt]).pocketTopics).toEqual([]);
+  expect(projectExamReview(policy, corrected, ['refusal'], graph, [attempt]).pocketTopics).toEqual([]);
   for (const mismatch of [{ itemId: 'other' }, { exposure: 'exposed' }, { submission: { id: 'a', rev: 2 } }]) {
-    expect(projectExamReview(policy, pending, ['电场'], graph, [{ ...attempt, ...mismatch }]).pocketTopics).toEqual([]);
+    const out = projectExamReview(policy, pending, ['refusal'], graph, [{ ...attempt, ...mismatch }]);
+    expect(out.pocketTopics).toEqual([]);
   }
 });
 

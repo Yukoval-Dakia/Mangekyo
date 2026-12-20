@@ -1,7 +1,6 @@
 import type { PlanRule } from './rules.ts';
 import type { SchoolPulseResult } from './school-pulse.ts';
 import type { TodayC5MistakeCrystal, TodayC5Signals } from './today-c5-signals.ts';
-import { DAY_MS } from './validation.ts';
 
 export type RoamModeState = {
   readonly active: boolean;
@@ -69,6 +68,14 @@ export type HomeworkTriageResult = {
   readonly unstuckTrigger: { readonly sentence: string; readonly spoilerProtected: true; readonly companionPrompt: string };
 };
 export type StormRule = Extract<PlanRule, { kind: 'storm' }>;
+export type StormDeclarationField = 'severity' | 'date' | 'until' | 'appliesToLearner' | 'sentence';
+export class StormDeclarationError extends Error {
+  readonly field: StormDeclarationField;
+  constructor(field: StormDeclarationField, message: string) {
+    super(message);
+    this.field = field;
+  }
+}
 export type ParsedStormDeclaration = {
   readonly severity: 'overload' | 'missed_class';
   readonly date: string;
@@ -79,9 +86,17 @@ export type ParsedStormDeclaration = {
   readonly summary: string;
 };
 
-const MISSED_CLASS_RE = /缺课|缺了|缺席|没去上课|请假|漏听|补课|病假|停课|旷课|missed/i;
-const MULTI_DAY_RE = /这周|本周|三天|3\s*天|几天/;
-const TODAY_ONLY_RE = /今晚|今天而已|仅今天/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseIsoCalendarDate(value: unknown, field: 'date' | 'until', label: string): string {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!ISO_DATE_RE.test(raw)) throw new StormDeclarationError(field, `请明确提供有效的${label}（YYYY-MM-DD）。`);
+  const ms = Date.parse(`${raw}T00:00:00.000Z`);
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== raw) {
+    throw new StormDeclarationError(field, `${label}不是合法日历日期。`);
+  }
+  return raw;
+}
 
 function localHourAt(now: string, timeZone: string): number {
   try {
@@ -260,23 +275,40 @@ export function buildHomeworkTriage(input: HomeworkTriageInput): HomeworkTriageR
   };
 }
 
-export function parseStormDeclaration(sentence: string, day: string): ParsedStormDeclaration {
-  const note = sentence.replace(/\s+/g, ' ').trim().slice(0, 240);
-  if (!note) throw new Error('请用一句话说明今天的校内突发情况。');
-  const severity: 'overload' | 'missed_class' = MISSED_CLASS_RE.test(note) ? 'missed_class' : 'overload';
-  const offsetDays = MULTI_DAY_RE.test(note) ? 2 : TODAY_ONLY_RE.test(note) ? 0 : 1;
-  const ms = Date.parse(`${day}T00:00:00.000Z`);
-  const until = Number.isFinite(ms) ? new Date(ms + offsetDays * DAY_MS).toISOString().slice(0, 10) : day;
-  const rule: StormRule = { kind: 'storm', date: day, until, note, severity };
+export function parseStormDeclaration(input: Record<string, unknown>): ParsedStormDeclaration {
+  if (input.appliesToLearner !== true) {
+    throw new StormDeclarationError('appliesToLearner', '仅在明确确认属于学习者本人时才可登记过载或缺课保护。');
+  }
+  const severity = input.severity;
+  if (severity !== 'overload' && severity !== 'missed_class') {
+    throw new StormDeclarationError('severity', '请明确指定突发类型为 overload 或 missed_class，不得从正文猜测。');
+  }
+  const date = parseIsoCalendarDate(input.date, 'date', '开始日期');
+  const until = parseIsoCalendarDate(input.until, 'until', '结束日期');
+  if (until < date) {
+    throw new StormDeclarationError('until', '结束日期不能早于开始日期。');
+  }
+  if ((input.sentence !== undefined && typeof input.sentence !== 'string') ||
+      (input.note !== undefined && typeof input.note !== 'string')) {
+    throw new StormDeclarationError('sentence', '过载或缺课说明必须为文本。');
+  }
+  const sentence = typeof input.sentence === 'string' ? input.sentence.replace(/\s+/g, ' ').trim() : '';
+  const rawNote = typeof input.note === 'string' ? input.note.replace(/\s+/g, ' ').trim() : '';
+  if (sentence && rawNote && sentence !== rawNote) {
+    throw new StormDeclarationError('sentence', '说明字段存在冲突，请提供一致的说明文本。');
+  }
+  const note = (rawNote || sentence).slice(0, 240);
+  if (!note) throw new StormDeclarationError('sentence', '请用一句话说明本次校内突发情况。');
+  const rule: StormRule = { kind: 'storm', date, until, note, severity };
   const label = severity === 'missed_class' ? '缺课补位保护' : '作业过载保护';
   return {
     severity,
-    date: day,
+    date,
     until,
     note,
     relievedExtraMinutes: true,
     rule,
-    summary: `已开启${label}（至 ${until}）：课外加餐预算已降为 0 分钟，只保留最低限度恢复项。`,
+    summary: `已开启${label}（${date} 至 ${until}）：课外加餐预算已降为 0 分钟，只保留最低限度恢复项。`,
   };
 }
 

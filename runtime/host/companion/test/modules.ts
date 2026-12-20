@@ -36,6 +36,7 @@ export function studioTestCommands(
 export async function saveTurnDirective(
   send: ReturnType<typeof studioTestCommands>['sendAs'], target: string, text: string,
   reopen?: { kind: 'learner_request' } | { kind: 'at'; at: string },
+  targetIds?: readonly string[],
 ) {
   const turn = stableId('directive-source', target);
   await send('activity.submitTurn', turn, { id: turn, data: {
@@ -46,7 +47,10 @@ export async function saveTurnDirective(
     version: 1, action: 'remember', origin: 'turn', authority: 'directive', scope: { kind: 'general' }, valid_until: null,
     supersedes: null, text, evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }],
     category: reopen ? 'refusal' : 'preference',
-    ...(reopen && { refusal: { goal: 'practice', intent_key: 'drill', reopen_condition: reopen } }),
+    ...(reopen && { refusal: {
+      goal: 'practice', intent_key: 'drill', reopen_condition: reopen,
+      ...(targetIds?.length ? { target_ids: targetIds } : {}),
+    } }),
   };
   await send('companion.saveBelief', target, { turn, directives: [{ id: target, data }], hypotheses: [] }, 'companion');
   return turn;

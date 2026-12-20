@@ -280,8 +280,10 @@ export function selectSurfaceContext(
     if (!rawItems?.length) continue;
     rawItems.sort((a, b) => (a.priority ?? 50) - (b.priority ?? 50)
       || (a.factId ?? '').localeCompare(b.factId ?? '') || a.text.localeCompare(b.text));
-    const deduped = dedupeByKey(rawItems, item => blockId === 'B6' || blockId === 'B7'
-      ? JSON.stringify([item.factId, item.rev, item.selectionKey, item.text]) : item.text);
+    const deduped = dedupeByKey(rawItems, item => (
+      blockId === 'B0' || blockId === 'B2' || blockId === 'B6' || blockId === 'B7'
+        ? JSON.stringify([item.factId, item.rev, item.selectionKey, item.text]) : item.text
+    ));
     const budget = total === 0 ? undefined : Math.min(mask.blockBudgets[blockId] ?? remainingTotal, remainingTotal);
     const { kept, renderedText, estimatedTokens } = fitBlock(blockId, deduped, budget, pacing);
     recordOmission('budget', blockId, deduped.length - kept.length, OMISSION_LABELS.budget);

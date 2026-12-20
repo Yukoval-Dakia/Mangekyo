@@ -2,7 +2,10 @@ import { listScopedUnderstandingIds } from '../../knowledge/context-regions.ts';
 import { expect, it } from 'vitest';
 import { invariants } from '../../../../kernel/test/invariants.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { parseRefusalClaim } from '@mangekyo/module-companion/views/claim';
 import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
+import { assertCuriosityFields, isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { parseTurnPacingCue, resolveTurnPacing, type TurnPacingInput } from '../dialogue-pacing.ts';
 import { listResearchDeltas, listResearchReviewAttempts } from '../../research/research-reads.ts';
 import { factId, learnerId, listActiveFactsByTypes, listFactIds, snapshotFactReaders, type Tick } from '../../../../kernel/src/index.ts';
 invariants();
@@ -61,4 +64,34 @@ it('enforces following requirePurpose cache isolation and revision purpose guard
     },
     { postgres: false },
   );
+});
+
+it('MAN-619 pacing separates entry/type/frustration and isolates curiosity', () => {
+  const base: TurnPacingInput = {
+    nowMs: Date.parse('2026-12-18T12:00:00Z'), timeZone: 'UTC', hoursToExam: null,
+    consecutiveFailures: 0, carePaused: false, sameProblemStuckRounds: 0, overriddenByLearner: false,
+  };
+  const modeOf = (patch: Partial<TurnPacingInput>) => resolveTurnPacing({ ...base, ...patch }).mode;
+  expect(modeOf({ explorationEntry: 'curiosity_drawer' })).toBe('free_coexplore');
+  expect(modeOf({ explorationEntry: 'standard', questionType: 'standard' })).toBe('gentle_probe');
+  expect(modeOf({ questionType: 'hypothesis_boundary' })).toBe('free_coexplore');
+  for (const guard of [
+    { questionType: 'not_understood' }, { frustrationSignal: 'explicit' }, { carePaused: true },
+    { nowMs: Date.parse('2026-12-18T22:00:00Z') }, { hoursToExam: 12 },
+    { consecutiveFailures: 2 }, { sameProblemStuckRounds: 2 }, { overriddenByLearner: true },
+  ] as const) expect(modeOf({ explorationEntry: 'curiosity_drawer', ...guard })).toBe('stop_grilling_anchor');
+  expect(parseTurnPacingCue({ explorationEntry: 'curiosity_drawer', questionType: 'hypothesis_boundary' }))
+    .toBeUndefined();
+  expect(parseTurnPacingCue({ questionType: 'not_understood', frustrationSignal: 'explicit' }))
+    .toMatchObject({ questionType: 'not_understood', frustrationSignal: 'explicit' });
+  expect(isCuriosityIsolated({ type: 'learner.openQuestion' })).toBe(true);
+  expect(() => assertCuriosityFields({ score: 90 })).toThrow();
+  const nowMs = Date.parse('2026-12-18T12:00:00Z'), cId = '01KFS4AAA00000000000000001';
+  const bad = { version: 1, category: 'refusal', authority: 'directive', action: 'remember', scope: { kind: 'general' },
+    refusal: { target_ids: [cId], reopen_condition: { kind: 'at', at: '2020-01-01T00:00:00.000Z' } } };
+  expect(parseRefusalClaim(bad, nowMs)).toMatchObject({ active: true, targetIds: [], unscoped: true });
+  expect(parseRefusalClaim({ category: 'refusal', action: 'forget' }, nowMs))
+    .toMatchObject({ active: true, targetIds: [], unscoped: true });
+  expect(parseRefusalClaim({ ...bad, valid_until: '2020-01-01T00:00:00.000Z' }, nowMs))
+    .toMatchObject({ active: false, targetIds: [], unscoped: false });
 });

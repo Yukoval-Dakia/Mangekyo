@@ -18,6 +18,13 @@ export type CarePauseStatus = Readonly<{
 export async function readCarePause(read: ReadContext, id: FactId, now = Date.now()): Promise<CarePauseStatus> {
   const fact = await read.fact(id, { mode: 'following' }).catch(() => null);
   if (!fact) return inactiveStatus;
-  const value = carePauseValue(fact.value);
-  return { ...value, active: value.active && Date.parse(value.expiresAt) > now, revision: fact.ref.rev };
+  try {
+    const value = carePauseValue(fact.value);
+    return { ...value, active: value.active && Date.parse(value.expiresAt) > now, revision: fact.ref.rev };
+  } catch {
+    const raw = fact.value && typeof fact.value === 'object' && !Array.isArray(fact.value)
+      ? fact.value as Record<string, unknown> : {};
+    const resumed = raw.active === false || (typeof raw.resumedAt === 'string' && raw.resumedAt.trim().length > 0);
+    return { active: !resumed, scope: carePauseScope, expiresAt: null, revision: fact.ref.rev };
+  }
 }

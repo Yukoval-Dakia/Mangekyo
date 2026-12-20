@@ -1,6 +1,7 @@
 import claim from '../facts/claim.ts';
 import { parseStructuredClaim } from '../facts/memory/claim.ts';
 import { ClaimInputError, claimRecord } from './claim-witness.ts';
+import { isUlidToken } from './recall-budget.ts';
 
 export {
   claimEvidence, claimExpiry, claimId, ClaimInputError, claimRecord, claimRef, claimText,
@@ -11,6 +12,53 @@ export const claimType = claim.type;
 export const claimValue = claim.schema.parse;
 export const manageClaimCommand = 'companion.manageMemory';
 export const undoClaimCommand = 'companion.undoMemory';
+
+export type ParsedRefusalClaim = {
+  readonly active: boolean;
+  readonly goal: string;
+  readonly intentKey: string;
+  readonly targetIds: readonly string[];
+  readonly offering?: { readonly goal: string; readonly intentKey: string };
+  readonly unscoped: boolean;
+};
+
+const INACTIVE_REFUSAL: ParsedRefusalClaim = {
+  active: false, goal: '', intentKey: '', targetIds: [], unscoped: false,
+};
+const FAIL_CLOSED_REFUSAL: ParsedRefusalClaim = {
+  active: true, goal: '', intentKey: '', targetIds: [], unscoped: true,
+};
+
+export function parseRefusalClaim(data: unknown, nowMs?: number): ParsedRefusalClaim {
+  let parsed: ReturnType<typeof claimValue> | undefined;
+  try {
+    parsed = claimValue(data);
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed || parsed.version !== 1 || parsed.category !== 'refusal' || !parsed.refusal) {
+    const raw = data && typeof data === 'object' && !Array.isArray(data)
+      ? data as Record<string, unknown> : undefined;
+    const until = typeof raw?.valid_until === 'string' ? Date.parse(raw.valid_until) : Number.NaN;
+    if (Number.isFinite(until) && nowMs !== undefined && until <= nowMs) return INACTIVE_REFUSAL;
+    return FAIL_CLOSED_REFUSAL;
+  }
+  if (parsed.action === 'forget') return INACTIVE_REFUSAL;
+  const { goal, intent_key, reopen_condition, target_ids } = parsed.refusal;
+  if (reopen_condition.kind === 'at' && nowMs !== undefined && Date.parse(reopen_condition.at) <= nowMs) {
+    return INACTIVE_REFUSAL;
+  }
+  const targets = new Set<string>(target_ids ?? []);
+  if (parsed.scope.kind === 'object') targets.add(parsed.scope.object);
+  const offering = isUlidToken(goal) && isUlidToken(intent_key)
+    ? { goal, intentKey: intent_key } : undefined;
+  const targetIds = [...targets];
+  return {
+    active: true, goal, intentKey: intent_key, targetIds,
+    ...(offering ? { offering } : {}),
+    unscoped: targetIds.length === 0 && !offering,
+  };
+}
 
 export function structuredClaim(input: unknown) {
   return parseStructuredClaim(claimRecord(input));

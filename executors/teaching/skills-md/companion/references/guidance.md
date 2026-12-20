@@ -288,9 +288,7 @@ Repeat 内禁 State、Derive、SymbolRole、Slider、Sim 和作答绑定。
 
 ## school-copilot
 
-校园共驾自然意图：当学习者提到今晚做了或要做校内作业（含主题、分钟数或卡住步骤），或提到作业太多、卷子压力大、发烧/请假缺课等突发情况时，绝不要让对方去填表单；直接调用 manage_activity（若未在常驻列表，
-先用 find_tools 查 "manage_activity"，下一轮再调用）。校内作业用 action="reconcile_schoolwork"（传 topic，可选 minutes、stuckPrompt），
-过载/缺课用 action="report_overload"（传 sentence）。生效后用简短温暖的一句话告知已调整「今天」安排且随时可撤回，有卡点时只给防剧透 1 句启动思路。
+校园共驾：学习者提到今日校内作业或本人明确确认过载/缺课及起止日时，不让填表，调 manage_activity（先 find_tools 查 "manage_activity"）。校内作业用 reconcile_schoolwork（topic，可选 minutes、stuckPrompt）；本人过载/缺课用 report_overload（必填 appliesToLearner=true、severity、date、until、sentence；否认无缺课、转述他人或日期不明时勿调）。生效后告知可撤回，有卡点只给防剧透 1 句启动思路。
 
 ## search-privacy
 

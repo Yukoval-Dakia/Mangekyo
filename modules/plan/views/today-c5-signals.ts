@@ -1,113 +1,198 @@
-import type { AssembledLearnerContext, ContextBlockId } from '@mangekyo/kernel';
+import type { AssembledContextBlock, AssembledLearnerContext, ContextBlockId } from '@mangekyo/kernel';
+import {
+  parsePlanningPreferenceSignals, type PlanningPreferenceSignals, type PreferredLearningFormat,
+} from '@mangekyo/module-learner/views/understanding';
+import { asRecord } from './validation.ts';
 
 export type TodayC5MistakeCrystal = {
   readonly factId: string; readonly rule: string; readonly conceptId?: string; readonly conceptTitle?: string;
 };
+export type TodayRefusalOffering = {
+  readonly goal: string; readonly intentKey: string;
+};
+export type TodayRefusalScope = {
+  readonly targetIds: readonly string[];
+  readonly offerings: readonly TodayRefusalOffering[];
+  readonly unscoped: boolean;
+};
+export type RefusalTargetCandidate = {
+  readonly id?: string;
+  readonly open?: { readonly id: string } | null;
+  readonly conceptId?: string;
+  readonly conceptIds?: readonly string[];
+  readonly disciplineId?: string;
+  readonly disciplineIds?: readonly string[];
+  readonly scopeIds?: readonly string[];
+  readonly goalId?: string;
+  readonly intentKey?: string;
+};
+export type ParsedRefusalFact = {
+  readonly active: boolean;
+  readonly targetIds: readonly string[];
+  readonly offering?: TodayRefusalOffering;
+  readonly unscoped: boolean;
+};
+export type VerifiedTodaySignalFact = {
+  readonly factId: string;
+  readonly rev?: number;
+  readonly type: string;
+  readonly data: unknown;
+  readonly refusal?: ParsedRefusalFact;
+};
 export type TodayC5Signals = {
-  readonly carePaused: boolean; readonly refusedTopics: readonly string[]; readonly refusalNotices: readonly string[];
-  readonly preferredFormat: 'audio' | 'reading' | 'practice' | null; readonly preferRoam: boolean;
-  readonly eveningCutoffHour: number | null; readonly goalText: string | null;
-  readonly ruleDirectives: readonly string[]; readonly rubricTopics: readonly string[];
-  readonly mistakeCrystals: readonly TodayC5MistakeCrystal[]; readonly cognitionCues: readonly string[];
-  readonly optimalStopMinutes: number | null; readonly fatigue: { readonly kind: 'rush' | 'slow' } | null;
+  readonly carePaused: boolean;
+  readonly refusedTopics: readonly string[];
+  readonly refusalScope?: TodayRefusalScope;
+  readonly refusalNotices: readonly string[];
+  readonly preferredFormat: PreferredLearningFormat | null;
+  readonly preferRoam: boolean;
+  readonly eveningCutoffHour: number | null;
+  readonly goalText: string | null;
+  readonly ruleDirectives: readonly string[];
+  readonly rubricTopics: readonly string[];
+  readonly mistakeCrystals: readonly TodayC5MistakeCrystal[];
+  readonly cognitionCues: readonly string[];
+  readonly optimalStopMinutes: number | null;
+  readonly fatigue: { readonly kind: 'rush' | 'slow' } | null;
   readonly totalEstimatedTokens: number;
-  readonly restWeekdays?: readonly number[]; readonly restDayNotices?: readonly string[];
+  readonly restWeekdays?: readonly number[];
+  readonly restDayNotices?: readonly string[];
 };
 export type TodayC5Summary = {
   readonly totalEstimatedTokens: number; readonly carePaused: boolean; readonly refusalCount: number;
-  readonly preferredFormat: 'audio' | 'reading' | 'practice' | null; readonly preferRoam: boolean;
+  readonly preferredFormat: PreferredLearningFormat | null; readonly preferRoam: boolean;
   readonly eveningCutoffHour: number | null; readonly mistakeCrystalCount: number;
-  readonly optimalStopMinutes: number | null; readonly fatigue: TodayC5Signals['fatigue']; readonly goalText: string | null;
-  readonly restWeekdays?: readonly number[];
+  readonly optimalStopMinutes: number | null; readonly fatigue: TodayC5Signals['fatigue'];
+  readonly goalText: string | null; readonly restWeekdays?: readonly number[];
 };
 
-const REFUSAL_PREFIX_RE = /^(?:不要再?推?|别再?推?|不想再?做?|拒绝|跳过|暂不|不推|不做|排除|屏蔽|topic\s*[:：]|主题\s*[:：])+/iu;
-const FORMAT_PATTERNS: readonly [RegExp, 'audio' | 'reading' | 'practice'][] = [
-  [/听学|音频|语音|耳听|通勤听|播客|口述|先听|只听|\baudio\b|\bvoice\b/i, 'audio'],
-  [/阅读|讲义|教材|看书|精读|先看|只看|\breading\b/i, 'reading'],
-  [/刷题|做题|演练|实战|多练|\bpractice\b/i, 'practice'],
-];
-const ROAM_PREF_RE = /只听不考|漫游|不要测|不考|轻浏览|只看不测|不刷题|\broam\b/i;
-const REST_INTENT_RE =
-  /(?:彻底|完全|全面|全天)?休息|休整|放假|不排(?:任何)?(?:课|学习|任务)|不(?:要|想)?(?:排课|排任务|安排学习|学习|刷题)|暂停学习|停学|\b(?:rest\s*day|no\s+study|day\s+off|off\s+day)\b/i;
-const REST_NEGATED_RE = /(?:不|别|不要|取消|解除)休息|照常(?:学习|排课)/;
-const ZH_DAY_MAP: Readonly<Record<string, number>> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
-const EN_DAY_MAP: Readonly<Record<string, readonly number[]>> = {
-  sunday: [0], monday: [1], tuesday: [2], wednesday: [3], thursday: [4], friday: [5], saturday: [6], weekend: [0, 6],
-};
-
-export function parseRestWeekdays(text: string): number[] {
-  if (!REST_INTENT_RE.test(text) || REST_NEGATED_RE.test(text)) return [];
-  const days = new Set<number>();
-  for (const m of text.matchAll(/(?:周|星期|礼拜)([一二三四五六日天末])/g)) {
-    const token = m[1]!;
-    if (token === '末') { days.add(6); days.add(0); }
-    else if (token in ZH_DAY_MAP) days.add(ZH_DAY_MAP[token]!);
-  }
-  if (/双休日/.test(text)) { days.add(6); days.add(0); }
-  for (const m of text.matchAll(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday|weekend)s?\b/gi)) {
-    for (const d of EN_DAY_MAP[m[1]!.toLowerCase()] ?? []) days.add(d);
-  }
-  return [...days].sort((a, b) => a - b);
-}
+const CARE_PAUSE_SCOPE = 'nudges_and_paid_background';
+const isWeekday = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 6;
 
 const itemsOf = (assembled: AssembledLearnerContext, id: ContextBlockId) =>
   assembled.blocks.find(b => b.id === id)?.items ?? [];
 
-function extractRefusedTopics(text: string): string[] {
-  const stripped = text.replace(/[「」『』《》""''()（）]/g, ' ').trim().replace(REFUSAL_PREFIX_RE, '').trim();
-  const parts = stripped.split(/[、，,；;。/\n]+|\s*(?:和|以及|与)\s*/).map(p => p.replace(REFUSAL_PREFIX_RE, '').trim()).filter(p => p.length >= 2);
-  return [...new Set(parts.length ? parts : stripped.length >= 2 ? [stripped] : [])];
+function lookupVerified(
+  item: AssembledContextBlock['items'][number],
+  byId: ReadonlyMap<string, VerifiedTodaySignalFact>,
+): VerifiedTodaySignalFact | undefined {
+  if (!item.factId) return undefined;
+  const fact = byId.get(item.factId);
+  if (!fact) return undefined;
+  if (fact.rev !== undefined && item.rev !== undefined && fact.rev !== item.rev) return undefined;
+  return fact;
 }
 
-function parseEveningCutoffHour(text: string): number | null {
-  const h24 = /(?:^|[^\d])(1[89]|2[0-3])\s*(?:[:：]\s*\d{2}|点|时)/u.exec(text);
-  if (h24) return Number(h24[1]);
-  const zh = /(?:晚上|晚|夜间)\s*([6-9]|1[01])\s*点/u.exec(text);
-  return zh ? Number(zh[1]) + 12 : null;
+// Fail closed when a legacy carePause record lacks structured status fields; never default to resumed.
+function isCarePauseActive(data: unknown, nowMs?: number): boolean {
+  const raw = asRecord(data);
+  if (raw.active === false || (typeof raw.resumedAt === 'string' && raw.resumedAt.trim().length > 0)) return false;
+  if (raw.active === true && raw.scope === CARE_PAUSE_SCOPE && typeof raw.expiresAt === 'string') {
+    const expiresMs = Date.parse(raw.expiresAt);
+    if (Number.isFinite(expiresMs)) return nowMs === undefined || expiresMs > nowMs;
+  }
+  return true;
 }
 
-function parseOptimalStopMinutes(text: string): number | null {
-  const m = /(?:专注|甜点|上限|最多|超过|止损|单次)[^\d]{0,6}(\d{2,3})\s*(?:分钟|min)/iu.exec(text) ??
-    /(\d{2,3})\s*(?:分钟|min)[^\n]{0,8}(?:止损|收工|甜点|下降|上限)/iu.exec(text);
-  const mins = m ? Number(m[1]) : Number.NaN;
-  return Number.isFinite(mins) && mins >= 15 && mins <= 120 ? mins : null;
+function failClosedRefusal(data: unknown, nowMs?: number): ParsedRefusalFact {
+  const raw = asRecord(data);
+  if (typeof raw.valid_until === 'string') {
+    const untilMs = Date.parse(raw.valid_until);
+    if (Number.isFinite(untilMs) && nowMs !== undefined && untilMs <= nowMs) {
+      return { active: false, targetIds: [], unscoped: false };
+    }
+  }
+  return { active: true, targetIds: [], unscoped: true };
 }
 
-export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): TodayC5Signals {
+export function parseRefusalFact(
+  data: unknown, nowMs?: number, parseRefusal?: (data: unknown, nowMs?: number) => ParsedRefusalFact,
+): ParsedRefusalFact {
+  return parseRefusal ? parseRefusal(data, nowMs) : failClosedRefusal(data, nowMs);
+}
+
+function parseVerifiedB2Signals(fact: VerifiedTodaySignalFact): PlanningPreferenceSignals | undefined {
+  const raw = asRecord(fact.data);
+  if (fact.type === 'learner.preference') {
+    if (raw.signals === undefined) return undefined;
+    try { return parsePlanningPreferenceSignals(raw.signals); } catch { return undefined; }
+  }
+  if (fact.type === 'companion.claim') {
+    if (raw.version !== 1 || raw.authority !== 'directive' || raw.category !== 'preference' ||
+        raw.action === 'forget' || raw.signals === undefined) return undefined;
+    try { return parsePlanningPreferenceSignals(raw.signals); } catch { return undefined; }
+  }
+  return undefined;
+}
+
+export function extractTodaySignalsFromC5(
+  assembled: AssembledLearnerContext,
+  verifiedFacts: readonly VerifiedTodaySignalFact[] = [],
+  options: {
+    readonly nowMs?: number;
+    readonly parseRefusal?: (data: unknown, nowMs?: number) => ParsedRefusalFact;
+  } = {},
+): TodayC5Signals {
+  const verifiedById = new Map(verifiedFacts.map(fact => [fact.factId, fact]));
   let carePaused = false;
+  let unscopedRefusal = false;
   const refusalNotices: string[] = [];
-  const refusedSet = new Set<string>();
+  const refusedTargetSet = new Set<string>();
+  const refusedOfferings: TodayRefusalOffering[] = [];
+  const offeringKeys = new Set<string>();
   const restWeekdaySet = new Set<number>();
   const restDayNotices: string[] = [];
-  const recordRestDays = (text: string): boolean => {
-    const matched = parseRestWeekdays(text);
-    if (!matched.length) return false;
-    for (const d of matched) restWeekdaySet.add(d);
-    if (!restDayNotices.includes(text)) restDayNotices.push(text);
-    return true;
-  };
+
   for (const item of itemsOf(assembled, 'B0')) {
     const text = item.text.trim();
-    if (!text) continue;
-    if (item.sourceLabel === '关怀暂停' || text.includes('关怀暂停')) { carePaused = true; continue; }
-    if (recordRestDays(text)) continue;
-    refusalNotices.push(text);
-    for (const topic of extractRefusedTopics(text)) refusedSet.add(topic);
+    const verified = lookupVerified(item, verifiedById);
+    if (verified?.type === 'companion.carePause') {
+      if (isCarePauseActive(verified.data, options.nowMs)) carePaused = true;
+      continue;
+    }
+    if (!verified && item.sourceLabel === '关怀暂停') {
+      carePaused = true;
+      continue;
+    }
+    if (verified?.type === 'companion.claim') {
+      const parsed = verified.refusal ?? parseRefusalFact(verified.data, options.nowMs, options.parseRefusal);
+      if (!parsed.active) continue;
+      if (text) refusalNotices.push(text);
+      for (const id of parsed.targetIds) refusedTargetSet.add(id);
+      if (parsed.offering) {
+        const key = `${parsed.offering.goal}:${parsed.offering.intentKey}`;
+        if (!offeringKeys.has(key)) {
+          offeringKeys.add(key);
+          refusedOfferings.push(parsed.offering);
+        }
+      }
+      if (parsed.unscoped) unscopedRefusal = true;
+      continue;
+    }
+    // Missing verified structure on a B0 refusal guard must fail closed rather than dropping the boundary.
+    if (text) refusalNotices.push(text);
+    unscopedRefusal = true;
   }
 
-  let preferredFormat: 'audio' | 'reading' | 'practice' | null = null;
+  let preferredFormat: PreferredLearningFormat | null = null;
   let preferRoam = false;
   let eveningCutoffHour: number | null = null;
   let optimalStopMinutes: number | null = null;
   for (const item of itemsOf(assembled, 'B2')) {
     const text = item.text.trim();
-    if (!text) continue;
-    recordRestDays(text);
-    preferredFormat ??= FORMAT_PATTERNS.find(([re]) => re.test(text))?.[1] ?? null;
-    if (ROAM_PREF_RE.test(text)) preferRoam = true;
-    eveningCutoffHour ??= parseEveningCutoffHour(text);
-    optimalStopMinutes ??= parseOptimalStopMinutes(text);
+    const verified = lookupVerified(item, verifiedById);
+    if (!verified) continue;
+    const signals = parseVerifiedB2Signals(verified);
+    if (!signals) continue;
+    if (signals.restWeekdays?.length) {
+      for (const d of signals.restWeekdays) restWeekdaySet.add(d);
+      if (text && !restDayNotices.includes(text)) restDayNotices.push(text);
+    }
+    preferredFormat ??= signals.preferredFormat ?? null;
+    if (signals.preferRoam === true) preferRoam = true;
+    eveningCutoffHour ??= signals.eveningCutoffHour ?? null;
+    optimalStopMinutes ??= signals.optimalStopMinutes ?? null;
   }
 
   let goalText: string | null = null;
@@ -117,8 +202,17 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
     const text = item.text.trim();
     if (!text) continue;
     if (item.sourceLabel === '学习目标' && goalText === null) goalText = text;
-    else if (item.sourceLabel === '计划规则') ruleDirectives.push(text);
-    else if (item.sourceLabel === '考纲与评分规则') {
+    else if (item.sourceLabel === '计划规则') {
+      ruleDirectives.push(text);
+      const verified = lookupVerified(item, verifiedById);
+      if (verified?.type === 'plan.rule') {
+        const data = asRecord(verified.data);
+        if (data.kind === 'rest_weekday' && isWeekday(data.weekday)) {
+          restWeekdaySet.add(data.weekday);
+          if (!restDayNotices.includes(text)) restDayNotices.push(text);
+        }
+      }
+    } else if (item.sourceLabel === '考纲与评分规则') {
       const topic = text.split(/[：:]/)[0]?.trim() || text;
       if (topic) rubricTopics.push(topic);
     }
@@ -132,26 +226,84 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
     if (!text) continue;
     if (item.sourceLabel === '错因结晶') mistakeCrystals.push({ factId: item.factId ?? '', rule: text });
     else cognitionCues.push(text);
-    optimalStopMinutes ??= parseOptimalStopMinutes(text);
     if (item.fatigue_kind) fatigue ??= { kind: item.fatigue_kind };
   }
 
+  const targetIds = [...refusedTargetSet];
   const restWeekdays = [...restWeekdaySet].sort((a, b) => a - b);
   return {
-    carePaused, refusedTopics: [...refusedSet], refusalNotices, preferredFormat, preferRoam, eveningCutoffHour,
-    goalText, ruleDirectives, rubricTopics, mistakeCrystals, cognitionCues, optimalStopMinutes, fatigue,
-    totalEstimatedTokens: assembled.totalEstimatedTokens, restWeekdays, restDayNotices,
+    carePaused,
+    refusedTopics: targetIds,
+    refusalScope: { targetIds, offerings: refusedOfferings, unscoped: unscopedRefusal },
+    refusalNotices,
+    preferredFormat,
+    preferRoam,
+    eveningCutoffHour,
+    goalText,
+    ruleDirectives,
+    rubricTopics,
+    mistakeCrystals,
+    cognitionCues,
+    optimalStopMinutes,
+    fatigue,
+    totalEstimatedTokens: assembled.totalEstimatedTokens,
+    restWeekdays,
+    restDayNotices,
   };
 }
 
-export function matchesC5Refusal(candidate: { readonly title: string; readonly topic: string }, refusedTopics: readonly string[]): boolean {
-  if (!refusedTopics.length) return false;
-  const haystack = `${candidate.topic} ${candidate.title}`.toLowerCase();
-  return refusedTopics.some(t => { const n = t.trim().toLowerCase(); return n.length >= 2 && haystack.includes(n); });
+export function normalizeRefusalScope(refused: TodayRefusalScope | readonly string[]): TodayRefusalScope {
+  return Array.isArray(refused) ? { targetIds: refused, offerings: [], unscoped: false } : refused as TodayRefusalScope;
 }
 
-export function filterCandidatesByC5Refusals<T extends { readonly title: string; readonly topic: string; readonly state?: string }>(candidates: readonly T[], signals: TodayC5Signals): readonly T[] {
-  return signals.refusedTopics.length ? candidates.filter(c => Boolean(c.state) || !matchesC5Refusal(c, signals.refusedTopics)) : candidates;
+function stableEntityId(value: string): string {
+  return value.trim().replace(/^(?:concept|correction|fresh|strategy):/, '').replace(/@\d+$/, '');
+}
+
+function candidateIdentities(candidate: RefusalTargetCandidate): Set<string> {
+  const ids = new Set<string>();
+  const add = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (!trimmed) return;
+    ids.add(trimmed);
+    const bare = stableEntityId(trimmed);
+    if (bare) ids.add(bare);
+  };
+  add(candidate.id);
+  add(candidate.open?.id);
+  add(candidate.conceptId);
+  for (const id of candidate.conceptIds ?? []) add(id);
+  add(candidate.disciplineId);
+  for (const id of candidate.disciplineIds ?? []) add(id);
+  for (const id of candidate.scopeIds ?? []) add(id);
+  return ids;
+}
+
+export function matchesC5Refusal(
+  candidate: RefusalTargetCandidate,
+  refused: TodayRefusalScope | readonly string[],
+): boolean {
+  const scope = normalizeRefusalScope(refused);
+  if (scope.unscoped) return true;
+  if (scope.offerings.length && candidate.goalId && candidate.intentKey &&
+      scope.offerings.some(o => o.goal === candidate.goalId && o.intentKey === candidate.intentKey)) {
+    return true;
+  }
+  if (!scope.targetIds.length) return false;
+  const targets = new Set(scope.targetIds.map(id => id.trim()).filter(Boolean));
+  for (const id of candidateIdentities(candidate)) {
+    if (targets.has(id)) return true;
+  }
+  return false;
+}
+
+export function filterCandidatesByC5Refusals<T extends RefusalTargetCandidate & { readonly state?: string }>(
+  candidates: readonly T[],
+  signals: TodayC5Signals,
+): readonly T[] {
+  const scope = signals.refusalScope ?? normalizeRefusalScope(signals.refusedTopics);
+  if (!scope.unscoped && !scope.targetIds.length && !scope.offerings.length) return candidates;
+  return candidates.filter(c => Boolean(c.state) || !matchesC5Refusal(c, scope));
 }
 
 export function summarizeTodayC5Signals(signals: TodayC5Signals): TodayC5Summary {

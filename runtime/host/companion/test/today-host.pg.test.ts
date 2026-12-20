@@ -418,7 +418,8 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
       await seed(claim, 'companion.claim', structuredClaim({
         action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text,
         scope: { kind: 'general' }, valid_until: null, supersedes: null,
-        refusal: { goal: text, intent_key: 'skip-topic', reopen_condition: { kind: 'learner_request' } },
+        refusal: { goal: text, intent_key: 'skip-topic', target_ids: [stableId('other-390')],
+          reopen_condition: { kind: 'learner_request' } },
         evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }] }));
     });
     const refused = await audio();

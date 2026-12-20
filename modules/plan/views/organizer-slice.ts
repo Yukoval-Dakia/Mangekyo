@@ -2,7 +2,7 @@ import { examScopeTitle } from '@mangekyo/contracts';
 import type { OfflineReviewTopic } from './offline-deliverables.ts';
 import { packCandidates } from './offline-pack.ts';
 import type { PlanRule } from './rules.ts';
-import { matchesC5Refusal } from './today-c5-signals.ts';
+import { matchesC5Refusal, type TodayRefusalScope } from './today-c5-signals.ts';
 import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts';
 
 export function mergePackCandidatesWithCompletion(completed: ReadonlySet<string | null>, day: string) {
@@ -26,11 +26,22 @@ export const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: s
 
 /** Rank only classified evidence. A personal reminder carries no mastery claim. */
 export function projectOfflineTopics(
-  concepts: readonly SteadyStateConcept[], refusedTopics: readonly string[], ownWords: Readonly<Record<string, string>>,
-  pocketTopics: readonly string[] = [],
+  concepts: readonly SteadyStateConcept[], refused: TodayRefusalScope | readonly string[],
+  ownWords: Readonly<Record<string, string>>, pocketTopics: readonly string[] = [],
 ): OfflineReviewTopic[] {
-  const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
-  const visible = concepts.filter(c => !matchesC5Refusal({ title: c.title, topic: examScopeTitle(c.subject ?? '') }, refusals));
+  const refusedExact = Array.isArray(refused)
+    ? new Set(refused.flatMap(t => { const s = t.trim(); return s ? [s, examScopeTitle(s)] : []; }))
+    : undefined;
+  const visible = concepts.filter(c => {
+    if (matchesC5Refusal(
+      { id: c.conceptId, conceptId: c.conceptId, ...(c.disciplineIds ? { disciplineIds: c.disciplineIds } : {}) },
+      refused,
+    )) return false;
+    if (!refusedExact?.size) return true;
+    const subject = c.subject?.trim();
+    return !refusedExact.has(c.title.trim()) && !refusedExact.has(examScopeTitle(c.title)) &&
+      (!subject || (!refusedExact.has(subject) && !refusedExact.has(examScopeTitle(subject))));
+  });
   const label = reviewTopicLabels(visible);
   const alerts = new Set(pocketTopics.map(label));
   const weak: OfflineReviewTopic[] = [], stable: OfflineReviewTopic[] = [], reminders: OfflineReviewTopic[] = [];
