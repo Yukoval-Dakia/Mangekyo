@@ -32,6 +32,7 @@ const recordFields = /\b(?:evidence_refs|sourceRefs|accessEpoch|createdTick|reco
 export type CompanionRecallOptions = {
   readonly allowShortTermState?: boolean;
   readonly requiredPurposes?: readonly string[];
+  readonly allowCitedTurnSource?: boolean;
 };
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
@@ -40,6 +41,51 @@ const normalizeToken = (value: string) => value.trim().toLowerCase().replaceAll(
 
 function hasAllowedToken(value: unknown, allowlist: ReadonlySet<string>): boolean {
   return typeof value === 'string' && allowlist.has(normalizeToken(value));
+}
+
+const hasSafeSensitivity = (record: Record<string, unknown>): boolean =>
+  hasAllowedToken(record.sensitivity, safeSensitivities);
+
+function hasStructuredTurnBasis(value: Record<string, unknown>): boolean {
+  const turn = trySync(() => studyTurn(value));
+  if (!turn) return false;
+  if (turn.caseId === 'independent' || turn.caseId === 'workedExample') return true;
+  if (turn.classroom || turn.textbookAsk) return true;
+  return turn.allowBackgroundUnderstanding === true && Boolean(turn.currentObject || hasSafeSensitivity(value));
+}
+
+function hasStructuredClaimBasis(value: Record<string, unknown>): boolean {
+  const safe = hasSafeSensitivity(value);
+  if (value.version !== 1) return safe;
+  const scope = isPlainRecord(value.scope) ? value.scope : undefined;
+  if (scope?.kind === 'unknown' && value.category !== 'refusal' && !safe) return false;
+  return value.authority === 'directive' || scope?.kind === 'object' || safe;
+}
+
+function hasStructuredAssertionBasis(value: Record<string, unknown>): boolean {
+  if (hasSafeSensitivity(value)) return true;
+  const scope = isPlainRecord(value.scope) ? value.scope : undefined;
+  if (scope?.kind === 'unknown') return false;
+  if (typeof scope?.object === 'string' && scope.object.trim().length > 0) return true;
+  return [value.evidence_refs, value.evidence, value.links, value.sourceRefs, value.source_ids]
+    .some(list => Array.isArray(list) && list.length > 0);
+}
+
+export function collectCitedEvidenceIds(value: unknown): string[] {
+  if (!isPlainRecord(value)) return [];
+  const ids = new Set<string>();
+  const addRef = (entry: unknown) => {
+    if (isPlainRecord(entry) && typeof entry.id === 'string' && entry.id.trim()) ids.add(entry.id);
+  };
+  for (const list of [value.evidence_refs, value.evidence, value.sourceRefs, value.sources]) {
+    for (const entry of arr(list)) addRef(entry);
+  }
+  const reflection = isPlainRecord(value.reflection) ? value.reflection : undefined;
+  for (const entry of arr(reflection?.evidence_refs)) addRef(entry);
+  addRef(value.source);
+  const belief = isPlainRecord(value.belief) ? value.belief : undefined;
+  if (typeof belief?.turn === 'string' && belief.turn.trim()) ids.add(belief.turn);
+  return [...ids];
 }
 
 function presentDisallowed(record: Record<string, unknown>, keys: readonly string[], allowlist: ReadonlySet<string>) {
@@ -77,11 +123,15 @@ function hasRestrictedMetadata(record: Record<string, unknown>, allowShortTermSt
 
 export const recallText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 
-function carePauseRowActive(data: unknown, nowMs: number): boolean {
+export function carePauseRowActive(data: unknown, nowMs: number): boolean {
   const raw = isPlainRecord(data) ? data : {};
   if (raw.active === false) return false;
   if (typeof raw.resumedAt === 'string' && raw.resumedAt.trim().length > 0) return false;
-  const until = typeof raw.expiresAt === 'string' ? raw.expiresAt : typeof raw.valid_until === 'string' ? raw.valid_until : undefined;
+  const until = typeof raw.expiresAt === 'string'
+    ? raw.expiresAt
+    : typeof raw.valid_until === 'string'
+      ? raw.valid_until
+      : typeof raw.ttl === 'string' ? raw.ttl : undefined;
   if (until !== undefined) {
     const parsed = Date.parse(until);
     if (Number.isFinite(parsed) && parsed <= nowMs) return false;
@@ -120,7 +170,10 @@ export function permitsCompanionRecall(
     if (attachment?.exploration === true || selection?.once === true || inquiry?.scope === 'selection-only') {
       return false;
     }
+    if (!options.allowCitedTurnSource && !hasStructuredTurnBasis(value)) return false;
   }
+  if (type === 'companion.claim' && !hasStructuredClaimBasis(value)) return false;
+  if (type === 'companion.memoryAssertion' && !hasStructuredAssertionBasis(value)) return false;
   for (const nested of [value.governance, value.metadata, value.meta, value.classification]) {
     if (isPlainRecord(nested) && hasRestrictedMetadata(nested, false)) return false;
   }

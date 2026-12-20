@@ -58,7 +58,11 @@ export function classifyTypedKernelError(cause: unknown): KernelError {
 export function classifyKernelError(cause: unknown): KernelError {
   const typed = classifyTypedKernelError(cause);
   if (typed.kind !== 'unknown') return typed;
-  if (cause instanceof Error) for (const [pattern, kind] of stringRules) if (pattern.test(cause.message)) return { kind, cause };
+  if (cause instanceof Error) {
+    for (const [pattern, kind] of stringRules) {
+      if (pattern.test(cause.message)) return { kind, cause };
+    }
+  }
   return typed;
 }
 export const isKernelErrorKind = (cause: unknown, kind: KernelErrorKind) => classifyKernelError(cause).kind === kind;

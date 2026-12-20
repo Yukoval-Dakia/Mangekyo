@@ -9,11 +9,12 @@ import { KnowledgeMergeConflict } from '@mangekyo/module-content/views/graph-evo
 import { KnowledgeEdgeBasisError } from '@mangekyo/module-content/views/knowledge-edge';
 import { contentConflict, contentInvalid, contentNotFound } from '@mangekyo/module-content/views/parse';
 import { QuestionMetaConflict } from '@mangekyo/module-content/views/question-state';
-import { ClaimConfirmationRequired, ClaimInputError } from '@mangekyo/module-companion/views/claim';
+import { ClaimConfirmationRequired, ClaimInputError, structuredClaim } from '@mangekyo/module-companion/views/claim';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import {
   classifyLinkCandidate, type LinkCandidateRow, type Proposition,
 } from '@mangekyo/executor-memory-engine/link-before-create';
-import { permitsCompanionRecall, studyRecollection } from '../../knowledge/companion-recall.ts';
+import { carePauseRowActive, permitsCompanionRecall, studyRecollection } from '../../knowledge/companion-recall.ts';
 import {
   classifyDecisionError, commandUndoToken, textbookUndoToken, translateProposalError, undoTemplateId,
 } from '../decisions.ts';
@@ -99,6 +100,32 @@ describe('MAN-621 Part 1: companion recall fail-closed & adversarial contrast', 
     for (const row of restricted) {
       expect(permitsCompanionRecall('activity.studyTurn', row.value, row.purpose)).toBe(false);
     }
+    // Bare free-text companion turn (even with teaching purpose & zero distress keywords) must fail closed:
+    const bareParsed = studyTurn({
+      caseId: 'companion', sessionId: stableId('man621-sess-bare'), parentId: null,
+      answer: '今天发生了一件很平常的小事', model: 'm', baseUrl: 'https://example.test/v1',
+    });
+    expect(permitsCompanionRecall('activity.studyTurn', bareParsed, ['storage', 'teaching'])).toBe(false);
+    expect(permitsCompanionRecall(
+      'activity.studyTurn', { ...bareParsed, allowBackgroundUnderstanding: true }, ['storage', 'teaching'],
+    )).toBe(false);
+    // Schema preserves explicit sensitivity/emotionalWeight instead of stripping them:
+    const sensTurn = studyTurn({ ...baseTurn, sensitivity: 'unknown', emotionalWeight: 'high' });
+    expect([sensTurn.sensitivity, sensTurn.emotionalWeight]).toEqual(['unknown', 'high']);
+    expect(permitsCompanionRecall('activity.studyTurn', sensTurn, ['storage', 'teaching'])).toBe(false);
+    const sensClaim = structuredClaim({
+      action: 'remember', category: 'preference', authority: 'directive', origin: 'learner',
+      text: '不要回忆', scope: { kind: 'general' }, evidence_refs: [], supersedes: null, sensitivity: 'unknown',
+    });
+    expect(sensClaim.sensitivity).toBe('unknown');
+    expect(permitsCompanionRecall('companion.claim', sensClaim, ['storage', 'teaching'])).toBe(false);
+    const bareClaim = structuredClaim({
+      action: 'remember', category: 'claim', origin: 'learner',
+      text: '自由文本无物证主张', scope: { kind: 'general' }, evidence_refs: [], supersedes: null,
+    });
+    expect(permitsCompanionRecall('companion.claim', bareClaim, ['storage', 'teaching'])).toBe(false);
+    expect(carePauseRowActive({ active: true, expiresAt: '2020-01-01T00:00:00.000Z' }, Date.now())).toBe(false);
+    expect(carePauseRowActive({ active: true, expiresAt: '2099-01-01T00:00:00.000Z' }, Date.now())).toBe(true);
     // Ordinary companion chat containing subject/shadowing keywords without structured learning binding:
     expect(studyRecollection({
       caseId: 'companion', sessionId: stableId('man621-sess-2'), parentId: null,
@@ -169,15 +196,22 @@ describe('MAN-621 Part 4: stable typed error classification & protocol parsing',
 
   it('classifies typed errors identically across languages and wording mutations', () => {
     const cases: readonly [string, (msg: string) => unknown, { status: number; code: string }][] = [
-      ['revision_conflict', m => new KernelCommandError('revision_conflict', m), { status: 409, code: 'revision_conflict' }],
-      ['proposal_not_found', m => new KernelCommandError('proposal_not_found', m), { status: 404, code: 'proposal_not_found' }],
-      ['proposal_decided', m => new KernelCommandError('proposal_decided', m), { status: 409, code: 'proposal_decided' }],
-      ['command_not_found', m => new KernelCommandError('command_not_found', m), { status: 404, code: 'command_not_found' }],
+      ['revision_conflict', m => new KernelCommandError('revision_conflict', m),
+        { status: 409, code: 'revision_conflict' }],
+      ['proposal_not_found', m => new KernelCommandError('proposal_not_found', m),
+        { status: 404, code: 'proposal_not_found' }],
+      ['proposal_decided', m => new KernelCommandError('proposal_decided', m),
+        { status: 409, code: 'proposal_decided' }],
+      ['command_not_found', m => new KernelCommandError('command_not_found', m),
+        { status: 404, code: 'command_not_found' }],
       ['already_undone', m => new KernelCommandError('command_already_undone', m),
         { status: 409, code: 'command_already_undone' }],
-      ['not_undoable', m => new KernelCommandError('command_not_undoable', m), { status: 409, code: 'command_not_undoable' }],
-      ['duplicate_cmd', m => new KernelCommandError('duplicate_command', m), { status: 409, code: 'duplicate_command' }],
-      ['purpose_denied', m => new KernelCommandError('purpose_write_denied', m), { status: 403, code: 'purpose_write_denied' }],
+      ['not_undoable', m => new KernelCommandError('command_not_undoable', m),
+        { status: 409, code: 'command_not_undoable' }],
+      ['duplicate_cmd', m => new KernelCommandError('duplicate_command', m),
+        { status: 409, code: 'duplicate_command' }],
+      ['purpose_denied', m => new KernelCommandError('purpose_write_denied', m),
+        { status: 403, code: 'purpose_write_denied' }],
       ['protected_draft', m => new ProtectedDraftError(m), { status: 409, code: 'protected_draft' }],
       ['fact_not_found', m => new FactNotFoundError(m), { status: 409, code: 'proposal_unavailable' }],
       ['fact_denied', m => new FactReadDeniedError('purpose', m), { status: 409, code: 'proposal_unavailable' }],

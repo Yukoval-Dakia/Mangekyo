@@ -25,6 +25,12 @@ export async function readCarePause(read: ReadContext, id: FactId, now = Date.no
     const raw = fact.value && typeof fact.value === 'object' && !Array.isArray(fact.value)
       ? fact.value as Record<string, unknown> : {};
     const resumed = raw.active === false || (typeof raw.resumedAt === 'string' && raw.resumedAt.trim().length > 0);
-    return { active: !resumed, scope: carePauseScope, expiresAt: null, revision: fact.ref.rev };
+    const until = typeof raw.expiresAt === 'string'
+      ? raw.expiresAt
+      : typeof raw.valid_until === 'string'
+        ? raw.valid_until
+        : typeof raw.ttl === 'string' ? raw.ttl : undefined;
+    const expired = until !== undefined && Number.isFinite(Date.parse(until)) && Date.parse(until) <= now;
+    return { active: !resumed && !expired, scope: carePauseScope, expiresAt: until ?? null, revision: fact.ref.rev };
   }
 }

@@ -1,4 +1,6 @@
-import { defineCommand, KernelCommandError, type CommandContext, type FactWrite, type Revision } from '@mangekyo/kernel';
+import {
+  defineCommand, KernelCommandError, type CommandContext, type FactWrite, type Revision,
+} from '@mangekyo/kernel';
 import {
   compact, contentConflict, contentInvalid, fields, jsonDeepEqual, key, list, opt, pageId, record, revision,
 } from '../views/parse.ts';

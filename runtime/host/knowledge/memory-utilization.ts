@@ -17,11 +17,16 @@ export async function publishRecallUsage(
   if (!items.length) return;
   const bindings = await readExposureBindings(tx, items.map(item => item.fact.id));
   const held = await listMemoryHolds(tx);
+  const exposedIds = new Set(bindings.map(b => b.id));
   const ids = [...new Set([turn, ...bindings.flatMap(b => [b.id, ...b.basis])])];
   const allowed = new Map<string, string>();
   for (const row of await listLiveFactRows(tx, { ids, purpose: 'teaching' })) {
     const source = { type: row.type, purpose: row.purpose, value: row.data };
-    if (held.has(row.id) || isCuriosityIsolated(source) || !permitsRecallFact(source)) continue;
+    const allowCitedTurnSource = !exposedIds.has(row.id);
+    if (
+      held.has(row.id) || isCuriosityIsolated(source) ||
+      !permitsRecallFact(source, { allowCitedTurnSource })
+    ) continue;
     if (row.id === turn && row.type !== studyTurnType) continue;
     allowed.set(row.id, row.accessEpoch);
   }

@@ -49,8 +49,9 @@ import { inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
-  cleanRecallExcerpt, conversationOrigin, createRecallTimeHorizon, isRecallCarePaused, permitsCompanionRecall,
-  permitsRecallFact, recallDate, studyRecollection, workbookRecallExcerpt, workbookRecallItemId,
+  carePauseRowActive, cleanRecallExcerpt, collectCitedEvidenceIds, conversationOrigin, createRecallTimeHorizon,
+  isRecallCarePaused, permitsCompanionRecall, permitsRecallFact, recallDate, studyRecollection,
+  workbookRecallExcerpt, workbookRecallItemId,
 } from './companion-recall.ts';
 
 import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-transport';
@@ -89,8 +90,14 @@ const toSnapshot = (tx: ReadTransaction, row: LiveFactRow): FactSnapshot => ({
 });
 
 function isExpired(data: Record<string, unknown>, nowMs: number): boolean {
-  const until = typeof data.valid_until === 'string' ? data.valid_until : data.ttl;
-  return typeof until === 'string' && Date.parse(until) <= nowMs;
+  const until = typeof data.valid_until === 'string'
+    ? data.valid_until
+    : typeof data.ttl === 'string'
+      ? data.ttl
+      : typeof data.expiresAt === 'string' ? data.expiresAt : undefined;
+  if (until === undefined) return false;
+  const parsed = Date.parse(until);
+  return Number.isFinite(parsed) && parsed <= nowMs;
 }
 
 const localDayAt = (nowMs: number, timeZone: string) =>
@@ -99,11 +106,8 @@ const localDayAt = (nowMs: number, timeZone: string) =>
 function activeBlock(
   type: string, data: Record<string, unknown>, nowMs: number, checkPlanDates: boolean, timeZone = 'UTC',
 ): ContextBlockId | null {
+  if (type === 'companion.carePause') return carePauseRowActive(data, nowMs) ? 'B0' : null;
   if (isExpired(data, nowMs)) return null;
-  if (type === 'companion.carePause') {
-    return data.active === false || (typeof data.resumedAt === 'string' && data.resumedAt.trim().length > 0)
-      ? null : 'B0';
-  }
   if (type === 'companion.claim') return isOwnWordsClaim(data) ? null : claimBlock(data);
   if (type === 'companion.memoryAssertion' && data.kind === 'misconception') return null;
   if (type === 'companion.memoryAssertion')
@@ -566,7 +570,9 @@ export function createLearnerContextAssembler(
           if (companion && !relevantPlaybook(row.data, concepts)) return;
           const recall = await contextPlaybook(
             tx, snapshot, nowMs, effectivePurposeMask, heldFactIds,
-            async f => permitsRecallFact(f, { requiredPurposes: recallPurposes }) && await input.recipientCheck(f),
+            async f =>
+              permitsRecallFact(f, { requiredPurposes: recallPurposes, allowCitedTurnSource: true }) &&
+              await input.recipientCheck(f),
             factReaders, [...concepts],
           );
           if (!recall) return omit('purpose_denied');
@@ -586,10 +592,14 @@ export function createLearnerContextAssembler(
           candidate = { ...candidate, priority: 30 + relevance };
         }
         let date = history ? recallDate(row.data) : undefined;
-        const recallSupport = isRecallBlock(blockId) ? (fact: FactSnapshot) => {
-          if (history) date ??= recallDate(fact.value);
-          return permitsRecallFact(fact, recallPolicy);
-        } : blockId === 'B2' ? (fact: FactSnapshot) => permitsRecallFact(fact, directivePolicy) : undefined;
+        const recallSupport = isRecallBlock(blockId)
+          ? (fact: FactSnapshot) => {
+              if (history) date ??= recallDate(fact.value);
+              return permitsRecallFact(fact, { ...recallPolicy, allowCitedTurnSource: true });
+            }
+          : blockId === 'B2'
+            ? (fact: FactSnapshot) => permitsRecallFact(fact, { ...directivePolicy, allowCitedTurnSource: true })
+            : undefined;
         const basis = MEMORY_TYPES.has(row.type)
           ? await memoryBasis(tx, snapshot, input, nowMs, effectivePurposeMask, heldFactIds, factReaders, recallSupport)
           : [];
@@ -600,8 +610,8 @@ export function createLearnerContextAssembler(
           const origin = turns.get(turnId);
           if (origin && !basis.some(w => w.id === origin.id)) {
             const source = toSnapshot(tx, origin);
-            if (heldFactIds.has(origin.id) || !permitsRecallFact(source) || !await input.recipientCheck(source) ||
-                (companion.maySend && !companion.maySend(source))) return;
+            if (heldFactIds.has(origin.id) || !permitsRecallFact(source, { allowCitedTurnSource: true }) ||
+                !await input.recipientCheck(source) || (companion.maySend && !companion.maySend(source))) return;
             candidates.push({ ...candidate, basis: [...basis, ...support, toWitness(source, 'following')] });
             return;
           }
@@ -722,7 +732,7 @@ export function createLearnerContextAssembler(
           })
         : undefined;
       const authorizedById = new Map(authorized.map(row => [String(row.id), row]));
-      const verifyRecallWitness = memoAsync(async (ref: ContextBasis[number]): Promise<FactSnapshot | undefined> => {
+      const openRecallWitness = memoAsync(async (ref: ContextBasis[number]): Promise<FactSnapshot | undefined> => {
         if (heldFactIds.has(ref.id)) return;
         const cached = ref.mode !== 'pinned' ? authorizedById.get(ref.id) : undefined;
         const fact = cached && cached.currentRev === ref.rev &&
@@ -730,10 +740,16 @@ export function createLearnerContextAssembler(
           ? toSnapshot(tx, cached)
           : await firstForPurpose(effectivePurposeMask, async p =>
               readAvailable(() => factReaders(p, () => true).reopen({ ...workspaceInput(ref), type: ref.type })));
-        if (!fact || !permitsRecallFact(fact, recallPolicy)) return;
+        if (!fact) return;
         if (companion?.maySend && !companion.maySend(fact)) return;
         return await input.recipientCheck(fact) ? fact : undefined;
       });
+      const verifyRecallWitness = async (ref: ContextBasis[number], allowCitedTurnSource = false) => {
+        const fact = await openRecallWitness(ref);
+        if (!fact) return;
+        const policy = allowCitedTurnSource ? { ...recallPolicy, allowCitedTurnSource: true } : recallPolicy;
+        return permitsRecallFact(fact, policy) ? fact : undefined;
+      };
       const visible: ContextCandidateItem[] = [];
       for (const item of unique) {
         if (!isRecallBlock(item.blockId)) {
@@ -744,11 +760,14 @@ export function createLearnerContextAssembler(
         const selfRef = item.factId && item.rev !== undefined && item.epoch !== undefined && item.factType
           ? { id: item.factId, rev: item.rev, epoch: item.epoch, type: item.factType, mode: item.mode ?? 'following' }
           : undefined;
-        const witnesses = [...(selfRef ? [selfRef] : []), ...(item.basis ?? [])];
-        if (!witnesses.length) continue;
-        const checked = await Promise.all(witnesses.map(verifyRecallWitness));
-        if (checked.some(fact => !fact)) continue;
-        if (selfRef?.type === 'activity.studyTurn' && !studyRecollection(checked[0]!.value)) continue;
+        const basisRefs = item.basis ?? [];
+        if (!selfRef && !basisRefs.length) continue;
+        const allowCited = Boolean(selfRef && selfRef.type !== 'activity.studyTurn');
+        const checkedSelf = selfRef ? await verifyRecallWitness(selfRef, false) : undefined;
+        if (selfRef && !checkedSelf) continue;
+        const checkedBasis = await Promise.all(basisRefs.map(ref => verifyRecallWitness(ref, allowCited)));
+        if (checkedBasis.some(fact => !fact)) continue;
+        if (selfRef?.type === 'activity.studyTurn' && !studyRecollection(checkedSelf!.value)) continue;
         if (!soften) {
           visible.push(item);
           continue;
@@ -1074,7 +1093,8 @@ async function firstTurnSlots(
       if (assembled || paused || playbookTriggers(data).some(id => held.has(id)) || !permitsRecallFact(fact) ||
           !relevantPlaybook(data, concepts)) continue;
       const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held,
-        async f => permitsRecallFact(f) && await teachingRecipient(maySend)(f), snapshotFactReaders(tx), [...concepts]);
+        async f => permitsRecallFact(f, { allowCitedTurnSource: true }) && maySend(f),
+        snapshotFactReaders(tx), [...concepts]);
       if (recall) playbookCandidates.push({
         ...recall, root: toWitness(fact, 'following'), basis: recall.basis.map(s => toWitness(s, 'following')),
       });
@@ -1087,7 +1107,7 @@ async function firstTurnSlots(
     if (captured[slot] || typeof raw !== 'string' || !raw.trim()) continue;
     const support = MEMORY_TYPES.has(row.type) ? await memoryBasis(
       tx, fact, input, nowMs, [teachingPurpose], held, snapshotFactReaders(tx),
-      block === 'B0' ? undefined : f => permitsRecallFact(f, { allowShortTermState: true }),
+      block === 'B0' ? undefined : f => permitsRecallFact(f, { allowShortTermState: true, allowCitedTurnSource: true }),
     ) : [];
     if (!support) continue;
     extraBasis.push(...support, toWitness(fact, 'following'));
@@ -1177,13 +1197,29 @@ export async function prepareFirstTurnJit(
     assembler.firstTurn({ turn, submission, settings, counter, ...access }), jit => jit.receipt);
 }
 
-export const jitWitnessesCurrent = (tx: ReadTransaction, basis: readonly WorkspaceWitness[], maySend: WorkspaceSourceRecipient) =>
+export const jitWitnessesCurrent = (
+  tx: ReadTransaction,
+  basis: readonly WorkspaceWitness[],
+  maySend: WorkspaceSourceRecipient,
+) =>
   readAvailable(async () => {
     const read = purposeReader(tx, maySend);
-    for (const item of basis) {
-      const fact = await read.reopen({ ...workspaceInput(item), type: item.type });
+    const opened: FactSnapshot[] = [];
+    for (const item of basis) opened.push(await read.reopen({ ...workspaceInput(item), type: item.type }));
+    const citedIds = new Set<string>();
+    const other: FactSnapshot[] = [];
+    for (const fact of opened) {
+      if (!MEMORY_TYPES.has(fact.type) && fact.type !== 'learner.playbook') {
+        other.push(fact);
+        continue;
+      }
       const isRefusal = fact.type === 'companion.claim' && asRec(fact.value).category === 'refusal';
       if (!isRefusal && !permitsRecallFact(fact, { allowShortTermState: true })) return false;
+      for (const refId of collectCitedEvidenceIds(fact.value)) citedIds.add(refId);
+    }
+    for (const fact of other) {
+      const allowCitedTurnSource = fact.type === 'activity.studyTurn' && citedIds.has(fact.ref.id);
+      if (!permitsRecallFact(fact, { allowShortTermState: true, allowCitedTurnSource })) return false;
     }
     return true;
   }).then(Boolean);

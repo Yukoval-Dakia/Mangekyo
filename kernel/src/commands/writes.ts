@@ -169,7 +169,9 @@ async function applyFactWritesCore(
     }
     if (row === null) throw new KernelCommandError('not_found', `Fact does not exist: ${write.id}`);
     const declaration = writeTarget(row!.type, write.kind);
-    if (!declaration) throw new KernelCommandError('unowned_fact_type', `Fact type is not registry-owned: ${row!.type}`);
+    if (!declaration) {
+      throw new KernelCommandError('unowned_fact_type', `Fact type is not registry-owned: ${row!.type}`);
+    }
     if (row!.retracted_rev !== null && write.kind !== 'restore') {
       throw new KernelCommandError('retracted', `Fact is retracted: ${write.id}`);
     }

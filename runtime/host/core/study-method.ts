@@ -28,6 +28,7 @@ import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { bindStudioSessionEffectWriter } from './session-effects.ts';
 import { endpointDigest, openStudioEndpointHost, RequestError, requestError } from './endpoint-kit.ts';
 import { ulidExact } from './identity.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { readTeachingTurn } from './reading.ts';
 
 export const studyMethodTemplateOwnerId = stableId('studio-study-method-templates');
@@ -37,9 +38,12 @@ const CONFIRM_LABEL = 'study-method-template-confirm';
 const SAVE_FIELDS = new Set([...studyMethodTemplateFields, 'requestId', 'template', 'confirmationId', 'confirmation']);
 const CONFIRM_FIELDS = new Set([
   'confirmedByLearner', 'action', 'templateId', 'version', 'replacesVersion',
-  'template', 'requestId', 'turnId', 'confirmedExcerpt', 'confirmOnly',
+  'template', 'requestId', 'turnId', 'confirmedExcerpt', 'confirmOnly', 'contentDigest',
 ]);
-const INLINE_CONFIRM_FIELDS = new Set(['confirmedByLearner', 'action', 'templateId', 'version', 'replacesVersion']);
+const INLINE_CONFIRM_FIELDS = new Set([
+  'confirmedByLearner', 'action', 'templateId', 'version', 'replacesVersion',
+  'contentDigest', 'turnId', 'turnRev', 'turnAccessEpoch', 'confirmedExcerpt',
+]);
 const UNDO_FIELDS = new Set(['undoToken', 'requestId']);
 
 export type StudyMethodAction = 'create' | 'revise';
@@ -49,15 +53,15 @@ export type StudyMethodSaveConfirmation = Readonly<{
   templateId: string;
   version: number;
   replacesVersion: number | null;
+  contentDigest: string;
+  turnId: string;
+  turnRev: number;
+  turnAccessEpoch: string;
+  confirmedExcerpt: string;
 }>;
 export type StudyMethodConfirmationReceipt = StudyMethodSaveConfirmation & Readonly<{
   confirmationId: string;
   actor: 'learner';
-  contentDigest: string;
-  turnId?: string;
-  turnRev?: number;
-  turnAccessEpoch?: string;
-  confirmedExcerpt?: string;
 }>;
 
 const badTemplate = (msg: string) => requestError(400, msg, 'invalid_template');
@@ -120,17 +124,25 @@ async function verifyTurnQuote(
   turnId: string,
   confirmedExcerpt: unknown,
   provided?: TurnFactView,
+  templateId?: string,
 ) {
   if (!ulidExact.test(turnId)) throw badTemplate('对话轮次标识无效。');
+  const held = await listMemoryHolds(tx);
+  if (held.has(turnId) || (templateId !== undefined && held.has(templateId))) {
+    throw confirmationRequired('当前对话轮次或模板处于记忆暂缓状态，无法保存学法模板。', 'learner_confirmation_mismatch');
+  }
   const snap = provided ?? await readTeachingTurn(tx, turnId).catch(() => undefined);
-  if (!snap || (snap.ref && snap.ref.id !== turnId)) {
+  if (!snap || !snap.ref || snap.ref.id !== turnId || snap.accessEpoch === undefined) {
     throw confirmationRequired('找不到可核验的本轮学习者原话。', 'learner_confirmation_mismatch');
   }
   const current = studyTurn(snap.value);
   if (current.caseId !== 'companion' || current.classroom || current.turnOnly) {
     throw confirmationRequired('本轮上下文不支持学法模板保存确认。', 'learner_confirmation_mismatch');
   }
-  const origin = await readFactOrigin(tx, factId(turnId), snap.ref?.rev);
+  if (current.currentObject && held.has(current.currentObject.id)) {
+    throw confirmationRequired('当前学习对象处于记忆暂缓状态，无法保存学法模板。', 'learner_confirmation_mismatch');
+  }
+  const origin = await readFactOrigin(tx, factId(turnId), snap.ref.rev);
   if (origin?.author !== 'learner') {
     throw confirmationRequired('仅学习者本人发起的原话可作为学法保存来源。', 'learner_confirmation_mismatch');
   }
@@ -141,15 +153,14 @@ async function verifyTurnQuote(
   if (typeof current.answer !== 'string' || !current.answer.includes(excerpt)) {
     throw badTemplate('确认引文必须逐字出自本轮学习者的真实原话。');
   }
-  return {
-    turnId,
-    excerpt,
-    ...(snap.ref ? { turnRev: snap.ref.rev } : {}),
-    ...(snap.accessEpoch !== undefined ? { turnAccessEpoch: snap.accessEpoch } : {}),
-  };
+  return { turnId, excerpt, turnRev: snap.ref.rev, turnAccessEpoch: snap.accessEpoch };
 }
 
-function assertVersionChain(history: HistoryState | undefined, template: StudyMethodTemplate, normalized: StudyMethodTemplate) {
+function assertVersionChain(
+  history: HistoryState | undefined,
+  template: StudyMethodTemplate,
+  normalized: StudyMethodTemplate,
+) {
   const activeEntry = history?.activeStack.at(-1);
   const activeVersion = activeEntry?.template.version ?? builtInOf(template.templateId)?.version;
   if (activeEntry && activeEntry.template.version === template.version) {
@@ -189,12 +200,19 @@ export async function confirmStudyMethodSave(
     template,
     badTemplate,
   );
-  const hasTurn = row.turnId !== undefined || row.confirmedExcerpt !== undefined;
-  const turnBinding = hasTurn
-    ? await verifyTurnQuote(tx, text(row.turnId, '对话轮次标识').trim(), row.confirmedExcerpt)
-    : undefined;
-  const confirmationId = stableId('study-method-confirm', requestId);
   const contentDigest = templateDigest(template);
+  if (row.confirmOnly === true || row.contentDigest !== undefined) {
+    if (typeof row.contentDigest !== 'string' || row.contentDigest !== contentDigest) {
+      throw confirmationRequired('学法确认内容摘要缺失或与待确认模板不一致。', 'learner_confirmation_mismatch');
+    }
+  }
+  if (typeof row.turnId !== 'string' || !row.turnId.trim() || row.confirmedExcerpt === undefined) {
+    throw confirmationRequired('保存或修订学法必须绑定可核验的本人对话轮次与原话。', 'learner_confirmation_mismatch');
+  }
+  const turnBinding = await verifyTurnQuote(
+    tx, row.turnId.trim(), row.confirmedExcerpt, undefined, template.templateId,
+  );
+  const confirmationId = stableId('study-method-confirm', requestId);
   const confirmInput = {
     actor: 'learner' as const,
     confirmedByLearner: true as const,
@@ -203,12 +221,10 @@ export async function confirmStudyMethodSave(
     version: template.version,
     replacesVersion: template.replacesVersion ?? null,
     contentDigest,
-    ...(turnBinding ? {
-      turnId: turnBinding.turnId,
-      confirmedExcerpt: turnBinding.excerpt,
-      ...(turnBinding.turnRev !== undefined ? { turnRev: turnBinding.turnRev } : {}),
-      ...(turnBinding.turnAccessEpoch !== undefined ? { turnAccessEpoch: turnBinding.turnAccessEpoch } : {}),
-    } : {}),
+    turnId: turnBinding.turnId,
+    confirmedExcerpt: turnBinding.excerpt,
+    turnRev: turnBinding.turnRev,
+    turnAccessEpoch: turnBinding.turnAccessEpoch,
   };
   const stepKey = `confirm:${confirmationId}`;
   const replayed = await decisionReplay(
@@ -227,15 +243,16 @@ async function readVerifiedConfirmation(
   confirmationId: string,
   expected: {
     readonly template: StudyMethodTemplate;
-    readonly requireTurn: boolean;
     readonly turnId?: string;
     readonly turnRev?: number;
     readonly turnAccessEpoch?: string;
     readonly confirmedExcerpt?: string;
+    readonly providedTurn?: TurnFactView;
   },
 ): Promise<StudyMethodConfirmationReceipt> {
   const saved = await readEffectReceipt(tx, {
-    ownerKind: 'session', ownerId: studyMethodTemplateOwnerId, stepKey: `confirm:${confirmationId}`, label: CONFIRM_LABEL,
+    ownerKind: 'session', ownerId: studyMethodTemplateOwnerId,
+    stepKey: `confirm:${confirmationId}`, label: CONFIRM_LABEL,
   });
   if (!saved || saved.state !== 'done' || !isRecord(saved.result)) {
     throw confirmationRequired('请先由学习者本人对当前动作、对象和版本显式确认。');
@@ -255,7 +272,14 @@ async function readVerifiedConfirmation(
   if (receipt.contentDigest !== templateDigest(expected.template)) {
     throw confirmationRequired('学法模板内容与已确认版本不一致。', 'learner_confirmation_mismatch');
   }
-  if (expected.requireTurn) {
+  if (
+    typeof receipt.turnId !== 'string' || !receipt.turnId.trim() ||
+    typeof receipt.confirmedExcerpt !== 'string' || !receipt.confirmedExcerpt.trim() ||
+    typeof receipt.turnRev !== 'number' || typeof receipt.turnAccessEpoch !== 'string'
+  ) {
+    throw confirmationRequired('学法确认缺少有效的本人轮次绑定。', 'learner_confirmation_mismatch');
+  }
+  if (expected.turnId !== undefined) {
     if (
       receipt.turnId !== expected.turnId ||
       receipt.confirmedExcerpt !== expected.confirmedExcerpt ||
@@ -264,6 +288,12 @@ async function readVerifiedConfirmation(
     ) {
       throw confirmationRequired('学法确认与当前对话轮次、版本或原话不匹配。', 'learner_confirmation_mismatch');
     }
+  }
+  const liveTurn = await verifyTurnQuote(
+    tx, receipt.turnId, receipt.confirmedExcerpt, expected.providedTurn, expected.template.templateId,
+  );
+  if (liveTurn.turnRev !== receipt.turnRev || liveTurn.turnAccessEpoch !== receipt.turnAccessEpoch) {
+    throw confirmationRequired('学法确认绑定的对话轮次已变更或失权。', 'learner_confirmation_mismatch');
   }
   return receipt as StudyMethodConfirmationReceipt;
 }
@@ -313,7 +343,7 @@ export async function instantiateStudyMethodForClassroom(
   return template ? instantiateStudyMethodPlan(template, { instanceId, instantiatedAtIso }) : undefined;
 }
 
-function verifyInlineConfirmation(raw: unknown, template: StudyMethodTemplate) {
+async function verifyInlineConfirmation(tx: ReadTransaction, raw: unknown, template: StudyMethodTemplate) {
   if (!isRecord(raw)) throw confirmationRequired('保存或修订学法需要学习者本人对当前动作、对象和版本的显式确认。');
   assertAllowedKeys(raw, INLINE_CONFIRM_FIELDS, '学法显式确认');
   if (raw.confirmedByLearner !== true) throw confirmationRequired('保存或修订学法需要学习者本人显式确认。');
@@ -323,6 +353,23 @@ function verifyInlineConfirmation(raw: unknown, template: StudyMethodTemplate) {
     template,
     msg => confirmationRequired(msg, 'learner_confirmation_mismatch'),
   );
+  if (typeof raw.contentDigest !== 'string' || raw.contentDigest !== templateDigest(template)) {
+    throw confirmationRequired('学法确认内容摘要缺失或与待保存模板不一致。', 'learner_confirmation_mismatch');
+  }
+  if (
+    typeof raw.turnId !== 'string' || !raw.turnId.trim() ||
+    typeof raw.confirmedExcerpt !== 'string' || !raw.confirmedExcerpt.trim() ||
+    typeof raw.turnRev !== 'number' || !Number.isInteger(raw.turnRev) || raw.turnRev < 1 ||
+    typeof raw.turnAccessEpoch !== 'string' || !raw.turnAccessEpoch.trim()
+  ) {
+    throw confirmationRequired('内联确认必须绑定本人有效对话轮次、版本、访问代次与原话。', 'learner_confirmation_mismatch');
+  }
+  const verified = await verifyTurnQuote(
+    tx, raw.turnId.trim(), raw.confirmedExcerpt, undefined, template.templateId,
+  );
+  if (verified.turnRev !== raw.turnRev || verified.turnAccessEpoch !== raw.turnAccessEpoch) {
+    throw confirmationRequired('内联确认绑定的对话轮次已变更或失权。', 'learner_confirmation_mismatch');
+  }
 }
 
 async function saveTemplate(tx: DbTransaction, raw: unknown) {
@@ -346,9 +393,9 @@ async function saveTemplate(tx: DbTransaction, raw: unknown) {
     throw badTemplate('请只提供一种学法保存确认方式。');
   }
   if (confirmationId !== undefined) {
-    await readVerifiedConfirmation(tx, confirmationId, { template, requireTurn: false });
+    await readVerifiedConfirmation(tx, confirmationId, { template });
   } else {
-    verifyInlineConfirmation(confirmation, template);
+    await verifyInlineConfirmation(tx, confirmation, template);
   }
   const token = templateToken(template);
   const normalized = Object.freeze({ ...template, undoToken: token });
@@ -429,30 +476,37 @@ export function executeStudyMethodTool(
   return host
     .lockedTx(async tx => {
       await authorize(tx);
+      const held = await listMemoryHolds(tx);
+      if (held.has(turn)) {
+        throw confirmationRequired('当前对话轮次处于记忆暂缓状态，无法保存学法模板。', 'learner_confirmation_mismatch');
+      }
       const turnSnap = await readTurn(tx);
       const current = studyTurn(turnSnap.value);
       if (current.caseId !== 'companion' || current.classroom || current.turnOnly) {
         return createToolError('not_found', '本轮没有学法模板写入绑定。', next);
       }
       const { confirmedExcerpt, confirmationId: rawConfirmId, ...draft } = args;
-      const verifiedTurn = await verifyTurnQuote(tx, turn, confirmedExcerpt, turnSnap);
       let template: StudyMethodTemplate;
       try {
         template = parseStudyMethodTemplate({ ...draft, author: 'co_created' });
       } catch (error) {
         throw badTemplate(error instanceof Error ? error.message : '学法模板格式无效。');
       }
+      if (held.has(template.templateId)) {
+        throw confirmationRequired('该学法模板处于记忆暂缓状态，无法保存。', 'learner_confirmation_mismatch');
+      }
+      const verifiedTurn = await verifyTurnQuote(tx, turn, confirmedExcerpt, turnSnap, template.templateId);
       if (typeof rawConfirmId !== 'string' || !rawConfirmId.trim() || rawConfirmId.includes('\u0000')) {
         throw confirmationRequired('保存或修订学法需要学习者本人对当前动作、对象和版本的显式确认。');
       }
       const confirmationId = rawConfirmId.trim();
       await readVerifiedConfirmation(tx, confirmationId, {
         template,
-        requireTurn: true,
         turnId: turn,
         confirmedExcerpt: verifiedTurn.excerpt,
-        ...(verifiedTurn.turnRev !== undefined ? { turnRev: verifiedTurn.turnRev } : {}),
-        ...(verifiedTurn.turnAccessEpoch !== undefined ? { turnAccessEpoch: verifiedTurn.turnAccessEpoch } : {}),
+        turnRev: verifiedTurn.turnRev,
+        turnAccessEpoch: verifiedTurn.turnAccessEpoch,
+        providedTurn: turnSnap,
       });
       return {
         ok: true as const,

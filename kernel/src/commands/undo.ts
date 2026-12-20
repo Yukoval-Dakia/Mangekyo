@@ -65,7 +65,9 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
       throw new KernelCommandError('command_already_undone', `Command already undone: ${targetId}`);
     }
     if (target.state !== 'done') {
-      throw new KernelCommandError('command_not_undoable', `Command is not undoable in state ${target.state}: ${targetId}`);
+      throw new KernelCommandError(
+        'command_not_undoable', `Command is not undoable in state ${target.state}: ${targetId}`,
+      );
     }
     const rawWrote = (target.receipt as { wrote?: readonly { id?: unknown }[] } | null)?.wrote;
     const receiptIds = Array.isArray(rawWrote) ? rawWrote.map(e => e?.id).filter((v): v is string => typeof v === 'string') : [];
@@ -86,9 +88,13 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
     const grouped = new Map<FactId, { hi: UndoRevRow; lo: UndoRevRow }>();
     for (const row of written) {
       if (input.actor === 'companion') {
-        if (row.sticky) throw new KernelCommandError('protected_draft', `Companion cannot undo sticky fact: ${row.fact_id}`);
+        if (row.sticky) {
+          throw new KernelCommandError('protected_draft', `Companion cannot undo sticky fact: ${row.fact_id}`);
+        }
         if (row.author !== 'companion') {
-          throw new KernelCommandError('protected_draft', `Companion cannot undo another author's revision: ${row.fact_id}`);
+          throw new KernelCommandError(
+            'protected_draft', `Companion cannot undo another author's revision: ${row.fact_id}`,
+          );
         }
       }
       const entry = grouped.get(row.fact_id);

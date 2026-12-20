@@ -8,6 +8,8 @@ import { claimEvidence, claimExpiry, claimId, ClaimInputError, claimRecord, clai
 
 export const stateClaimTtlMs = 86_400_000;
 const CONCLUSION_TIERS: readonly ConclusionTier[] = ['explicit', 'deductive', 'inductive', 'contradiction'];
+const CLAIM_SENSITIVITIES = ['none', 'low', 'normal', 'learning', 'medium', 'high', 'unknown'] as const;
+const CLAIM_EMOTIONAL_WEIGHTS = ['none', 'low', 'neutral', 'medium', 'high', 'unknown'] as const;
 
 function refusalTargetIds(input: unknown): readonly FactId[] | undefined {
   if (input === undefined) return undefined;
@@ -86,10 +88,16 @@ function claimContext(v: Record<string, unknown>) {
   const sticky = typeof v.sticky === 'boolean' ? v.sticky : origin === 'learner' || action !== 'remember';
   const conclusion_tier = CONCLUSION_TIERS.find(tier => tier === v.conclusion_tier);
   const source_ids = claimSourceIds(v.source_ids);
+  const sensitivity = v.sensitivity === undefined
+    ? undefined
+    : parseEnum(v.sensitivity, CLAIM_SENSITIVITIES, () => new ClaimInputError('记忆敏感度无效。'));
+  const emotionalWeight = v.emotionalWeight === undefined
+    ? undefined
+    : parseEnum(v.emotionalWeight, CLAIM_EMOTIONAL_WEIGHTS, () => new ClaimInputError('记忆情绪权重无效。'));
   const common = compact({
     authority: v.authority, refusal, signals, version: 1, category, origin, scope: claimScope(v.scope),
     evidence_refs: v.evidence_refs.map(claimEvidence), supersedes, sticky,
-    conclusion_tier, source_ids, managed_at: managed_at ?? undefined,
+    conclusion_tier, source_ids, sensitivity, emotionalWeight, managed_at: managed_at ?? undefined,
   } as const);
   return { action, common };
 }

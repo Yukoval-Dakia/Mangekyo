@@ -69,7 +69,7 @@ export async function readRecallPreview(
     const pick = await readPlaybookRecall(root, now.getTime(), async ref => {
       if (held.has(ref.id)) return;
       const source = await openFactWith(read, ref.id);
-      return source && permitsRecallFact(source) ? source : undefined;
+      return source && permitsRecallFact(source, { allowCitedTurnSource: true }) ? source : undefined;
     }, tx, concepts);
     if (!pick) return;
     claimExcerpt = (pick.antiPattern && pick.counters.length ? pick.counters : pick.steps).slice(0, 3).join('。');
@@ -99,21 +99,22 @@ export async function readRecallPreview(
     if (collectSupersededClaimIds(current).get(root.type)?.has(id)) return;
     const object = rec(data.scope).object;
     const currentObject = typeof object === 'string' ? { id: object, rev: 1, kind: 'object' } : undefined;
+    const citedRecall = (fact: FactSnapshot) => permitsRecallFact(fact, { allowCitedTurnSource: true });
     const basis = await memoryBasis(tx, root, {
       ...(currentObject && { currentObject }), now: now.toISOString(),
       async recipientCheck(fact) {
         sources.push(fact);
         return true;
       },
-    }, now.getTime(), ['teaching'], held, snapshotFactReaders(tx), permitsRecallFact);
+    }, now.getTime(), ['teaching'], held, snapshotFactReaders(tx), citedRecall);
     if (!basis?.length) return;
     if (root.type === 'companion.claim') {
       const claim = parseStoredClaim(root.value);
       const read = teachingRead(tx);
       const opened = claim ? await openClaimBasis(tx, claim, fid => openFactWith(read, fid), currentObject?.id) : undefined;
       if (!opened || 'cause' in opened) return;
-      if (held.has(opened.source.ref.id) || !permitsRecallFact(opened.source)) return;
-      if (opened.basis.some(f => held.has(f.ref.id) || !permitsRecallFact(f))) return;
+      if (held.has(opened.source.ref.id) || !citedRecall(opened.source)) return;
+      if (opened.basis.some(f => held.has(f.ref.id) || !citedRecall(f))) return;
       claimExcerpt = opened.excerpt;
     }
   } else if (root.type === 'activity.studyTurn') {
@@ -133,7 +134,8 @@ export async function readRecallPreview(
     return excerpt ? { excerpt: [...excerpt].slice(0, 360).join('') } : undefined;
   }
   for (const source of sources) {
-    if (held.has(source.ref.id) || !permitsRecallFact(source)) continue;
+    const allowCitedTurnSource = source.ref.id !== root.ref.id;
+    if (held.has(source.ref.id) || !permitsRecallFact(source, { allowCitedTurnSource })) continue;
     const original = await originalExcerpt(tx, source, root, held, itemIds);
     const excerpt = cleanRecallExcerpt(original);
     if (excerpt) return { excerpt: [...excerpt].slice(0, 360).join('') };
