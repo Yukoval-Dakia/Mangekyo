@@ -1,4 +1,5 @@
 import { cleanBody, isRecord } from '@mangekyo/executor-agent-platform';
+import { validateMkxSource, type MkxNode } from '@mangekyo/presentation-runtime';
 import { teachingSkillSections } from '../skill-content.ts';
 
 const instructions = teachingSkillSections('question-author-skill');
@@ -28,52 +29,152 @@ export function questionPromptWithMaterials(item: Record<string, unknown>, limit
 }
 
 const partLabel = /^\s*(?:[A-Z](?:\s+|[.、．])|[（(]\d+[)）]|\d+[.、．](?!\d)|[①-⑳])\s*/u;
-const antecedents = {
-  溶液: /溶液|混合液|溶于|溶解|配制|盐酸|氨水|溶质|mol\s*[/·]\s*L/u,
-  混合液: /混合|加入|倒入|滴入|滴加|混匀|中和/u,
-  装置: /装置|仪器|电路|连接|组装|滑轮|电池|烧瓶|试管|容器/u,
-  反应: /反应|生成|分解|燃烧|氧化|还原|中和|电解|⇌|→|->/u,
-  实验: /实验|测定|测量|探究|验证|分组|对照|观察|取样|分别|记录/u,
-  过程: /过程|反应|变化|转化|移动|运动|加热|升温|降温|加压|压缩|膨胀|加入|滴加|平衡|光合|呼吸|分裂|→|⇌/u,
-};
-const references = Object.entries(antecedents).map(([subject, evidence]) => ({
-  subject, evidence, reference: new RegExp('(?:该|上述|以上|此)' + subject, 'u'),
-}));
+const diagramNodeKinds = new Set(['scene', 'curve', 'plot', 'graph', 'micro_canvas']);
+const normalizeQuoteSpace = (text: string) => text.replace(/\p{Cc}|\p{Cf}/gu, ' ').replace(/\s+/gu, ' ').trim();
 
-function hasDiagram(interaction: unknown): boolean {
-  if (isRecord(interaction) && interaction.kind === 'mkx' && typeof interaction.source === 'string') {
-    return /<(?:Stage|Sim)\b/.test(interaction.source);
-  }
-  const sections = isRecord(interaction) && Array.isArray(interaction.sections) ? interaction.sections : [];
-  return sections.some(section => isRecord(section) && Array.isArray(section.nodes) &&
-    section.nodes.some(node => isRecord(node) && (node.kind === 'scene' || node.kind === 'curve')));
+export type PromptReferent = {
+  readonly reference: string;
+  readonly antecedent: string | null;
+  readonly suppliedByDiagram?: boolean;
+};
+
+export type PromptCompleteness = {
+  readonly answerable: boolean;
+  readonly requiresDiagram: boolean;
+  readonly sharedStemQuotes?: readonly string[];
+  readonly referents: readonly PromptReferent[];
+};
+
+export function hasNonEmptyPromptBody(prompt: string): boolean {
+  return prompt.replace(partLabel, '').trim().length > 0;
 }
 
-function promptIssue(prompt: string, interaction?: unknown): string | undefined {
-  const text = prompt.replace(partLabel, '');
-  const diagram = hasDiagram(interaction);
-  if (!diagram && /如图|如下图|见图|图中所示/u.test(text)) return 'missing_diagram';
-  for (const { subject, reference, evidence } of references) {
-    const match = reference.exec(text);
-    if (!match || (diagram && subject === '装置')) continue;
-    const after = text.slice(match.index + match[0].length);
-    if (/^(?:由.+组成|如下[:：]|[:：]|[（(].+?[)）]|(?:为|是(?!否)|指).+?[，；])/u.test(after)) continue;
-    if (!evidence.test(text.slice(0, match.index))) return 'missing_antecedent:' + subject;
+function hasMkxDiagramElement(nodes: readonly MkxNode[]): boolean {
+  return nodes.some(node =>
+    node.kind === 'element' && (node.tag === 'Stage' || node.tag === 'Sim' || hasMkxDiagramElement(node.children)));
+}
+
+export function hasQuestionDiagram(
+  interaction: unknown,
+  verifiedAssetIds?: ReadonlySet<string>,
+): boolean {
+  if (!isRecord(interaction)) return false;
+  if (typeof interaction.source === 'string' && (interaction.kind === undefined || interaction.kind === 'mkx')) {
+    const checked = validateMkxSource(interaction.source, { mode: 'assessment' });
+    return checked.ok && Boolean(checked.doc?.complete) && hasMkxDiagramElement(checked.doc!.children);
   }
-  const bareTask = /^(?:求|计算|写出|分析|说明)\s*(?:结果|原因|pH|电荷守恒等式)[。？?]?$/iu;
-  if (!text || (text !== prompt && bareTask.test(text))) return 'missing_shared_stem';
+  const hasVisualNode = (nodes: unknown) => Array.isArray(nodes) && nodes.some(node =>
+    isRecord(node) && (
+      (typeof node.kind === 'string' && diagramNodeKinds.has(node.kind)) ||
+      (node.kind === 'asset' && node.media === 'image' && typeof node.assetId === 'string' &&
+        Boolean(verifiedAssetIds?.has(node.assetId)))
+    ));
+  if (hasVisualNode(interaction.nodes)) return true;
+  const sections = Array.isArray(interaction.sections) ? interaction.sections : [];
+  return sections.some(section => isRecord(section) && hasVisualNode(section.nodes));
+}
+
+function hasQuotedText(normalizedPrompt: string, quote: unknown): boolean {
+  if (typeof quote !== 'string') return false;
+  const normalized = normalizeQuoteSpace(quote);
+  return normalized !== '' && normalizedPrompt.includes(normalized);
+}
+
+function hasDisjointAntecedent(normalizedPrompt: string, rawReference: string, rawAntecedent: string): boolean {
+  const reference = normalizeQuoteSpace(rawReference);
+  const antecedent = normalizeQuoteSpace(rawAntecedent);
+  if (!reference || !antecedent || reference.includes(antecedent)) return false;
+  let refAt = normalizedPrompt.indexOf(reference);
+  while (refAt >= 0) {
+    if (normalizedPrompt.slice(0, refAt).includes(antecedent) ||
+        normalizedPrompt.slice(refAt + reference.length).includes(antecedent)) {
+      return true;
+    }
+    refAt = normalizedPrompt.indexOf(reference, refAt + 1);
+  }
+  return false;
+}
+
+export function promptCompletenessIssue(
+  raw: unknown,
+  prompt: string,
+  interaction?: unknown,
+  verifiedAssetIds?: ReadonlySet<string>,
+): string | undefined {
+  if (!hasNonEmptyPromptBody(prompt)) return 'missing_shared_stem';
+  if (!isRecord(raw)) return 'missing_completeness';
+  if (typeof raw.answerable !== 'boolean') return 'invalid_completeness';
+  if (!raw.answerable) return 'not_answerable';
+  if (typeof raw.requiresDiagram !== 'boolean') return 'invalid_diagram_dependency';
+  const diagram = hasQuestionDiagram(interaction, verifiedAssetIds);
+  if (raw.requiresDiagram && !diagram) return 'missing_diagram';
+  const normalizedPrompt = normalizeQuoteSpace(prompt);
+  if (raw.sharedStemQuotes !== undefined) {
+    if (!Array.isArray(raw.sharedStemQuotes) || !raw.sharedStemQuotes.every(
+      quote => hasQuotedText(normalizedPrompt, quote),
+    )) return 'missing_shared_stem';
+  }
+  if (raw.referents !== undefined && !Array.isArray(raw.referents)) return 'invalid_referents';
+  for (const entry of (raw.referents as unknown[] | undefined) ?? []) {
+    if (!isRecord(entry) || !hasQuotedText(normalizedPrompt, entry.reference)) return 'invalid_referent';
+    if (entry.suppliedByDiagram !== undefined && typeof entry.suppliedByDiagram !== 'boolean') {
+      return 'invalid_referent';
+    }
+    if (entry.antecedent === null) {
+      if (entry.suppliedByDiagram === true && diagram) continue;
+      return 'missing_antecedent';
+    }
+    if (typeof entry.antecedent !== 'string' ||
+        !hasDisjointAntecedent(normalizedPrompt, entry.reference as string, entry.antecedent)) {
+      return 'missing_antecedent';
+    }
+  }
   return;
 }
 
-export function isSelfContainedPrompt(prompt: string, interaction?: unknown): boolean {
-  return !promptIssue(prompt, interaction);
+export function parsePromptCompleteness(
+  raw: unknown,
+  prompt: string,
+  interaction?: unknown,
+  verifiedAssetIds?: ReadonlySet<string>,
+): PromptCompleteness | undefined {
+  if (promptCompletenessIssue(raw, prompt, interaction, verifiedAssetIds)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const rawReferents = (record.referents as readonly Record<string, unknown>[] | undefined) ?? [];
+  const referents = rawReferents.map(entry => ({
+    reference: entry.reference as string,
+    antecedent: entry.antecedent as string | null,
+    ...(typeof entry.suppliedByDiagram === 'boolean' ? { suppliedByDiagram: entry.suppliedByDiagram } : {}),
+  }));
+  return {
+    answerable: true,
+    requiresDiagram: record.requiresDiagram as boolean,
+    ...(Array.isArray(record.sharedStemQuotes) ? { sharedStemQuotes: [...(record.sharedStemQuotes as string[])] } : {}),
+    referents,
+  };
 }
 
-// The model identifies the required givens. Only verbatim evidence surviving sanitization counts.
-export function rigorIssue(raw: unknown, prompt: string, calculatorAllowed?: boolean, interaction?: unknown): string | undefined {
-  const issue = promptIssue(prompt, interaction);
-  if (issue) return issue;
+export function isSelfContainedPrompt(
+  prompt: string,
+  interaction?: unknown,
+  completeness?: unknown,
+  verifiedAssetIds?: ReadonlySet<string>,
+): boolean {
+  return !promptCompletenessIssue(completeness, prompt, interaction, verifiedAssetIds);
+}
+
+// The model identifies required givens and completeness. Only verbatim evidence surviving sanitization counts.
+export function rigorIssue(
+  raw: unknown,
+  prompt: string,
+  calculatorAllowed?: boolean,
+  interaction?: unknown,
+  verifiedAssetIds?: ReadonlySet<string>,
+): string | undefined {
+  if (!hasNonEmptyPromptBody(prompt)) return 'missing_shared_stem';
   if (!isRecord(raw)) return 'missing_rigor';
+  const issue = promptCompletenessIssue(raw.completeness, prompt, interaction, verifiedAssetIds);
+  if (issue) return issue;
   const { experiment, decimal, premises } = raw;
   if (experiment !== null && experiment !== 'exploration') {
     if (!isRecord(experiment) || experiment.kind !== 'verification') return 'invalid_experiment';
@@ -81,7 +182,8 @@ export function rigorIssue(raw: unknown, prompt: string, calculatorAllowed?: boo
     if (experiment.conclusions !== 1) return 'verification_requires_one_conclusion';
     if (experiment.countercase !== false) return 'verification_countercase_must_be_false';
   }
-  const given = (quote: unknown) => typeof quote === 'string' && quote.trim() !== '' && prompt.includes(quote);
+  const normalizedPrompt = normalizeQuoteSpace(prompt);
+  const given = (quote: unknown) => hasQuotedText(normalizedPrompt, quote);
   if (!Array.isArray(premises) || !premises.every(given)) return 'premises_require_verbatim_quotes';
   if (decimal === null) return;
   if (!isRecord(decimal) || typeof decimal.calculatorAllowed !== 'boolean' || !Array.isArray(decimal.constants)) {
@@ -92,6 +194,12 @@ export function rigorIssue(raw: unknown, prompt: string, calculatorAllowed?: boo
   return;
 }
 
-export function passesRigorCheck(raw: unknown, prompt: string, calculatorAllowed?: boolean, interaction?: unknown): boolean {
-  return !rigorIssue(raw, prompt, calculatorAllowed, interaction);
+export function passesRigorCheck(
+  raw: unknown,
+  prompt: string,
+  calculatorAllowed?: boolean,
+  interaction?: unknown,
+  verifiedAssetIds?: ReadonlySet<string>,
+): boolean {
+  return !rigorIssue(raw, prompt, calculatorAllowed, interaction, verifiedAssetIds);
 }

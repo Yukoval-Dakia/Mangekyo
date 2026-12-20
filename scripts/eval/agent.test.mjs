@@ -13,36 +13,35 @@ import { compileAssessmentMathExpr } from '../../packages/presentation-runtime/m
 it('核对保留输入、反例有效域及边注预测，拒绝未声明运算', () => {
   const { expected } = loadCases('claims').find(r => r.id === 'both-b');
   const check = formula => checkFunction({ formula }, expected, compileAssessmentMathExpr);
-  expect(['f*(x-y)', 'f*x', 'sqrt(f*f)*(x-y)', 'f*(x-y)^1'].map(check)).toEqual([true, false, false, false]);
   const response = { example: { f: 3, x: 8, y: 2 }, actual: 18, note: 24 };
-  expect(checkWitness(response, expected)).toBe(true);
-  expect(checkWitness({ ...response, note: 18 }, expected)).toBe(false);
-  expect(checkWitness({ example: { f: 3, x: 8, y: 9 }, actual: -3, note: 24 }, expected)).toBe(false);
+  expect([
+    ['f*(x-y)', 'f*x', 'sqrt(f*f)*(x-y)', 'f*(x-y)^1'].map(check),
+    checkWitness(response, expected), checkWitness({ ...response, note: 18 }, expected),
+    checkWitness({ example: { f: 3, x: 8, y: 9 }, actual: -3, note: 24 }, expected),
+  ]).toEqual([[true, false, false, false], true, false, false]);
 });
 
 it('projects only visible answers into inert offline review data', () => {
   const text = '</script> $& <img> "quoted"';
-  const row = { id: 'a', input: { prompt: 'A' }, expected: {}, observed: { text, reasoningContent: 'PRIVATE' } };
-  const rows = new Map([['a', row]]);
-  const page = reviewDocument({ after: {} }, rows, rows, new Map());
-  const records = JSON.parse(page.match(/id="data">([^<]+)<\/script>/)[1]).rows;
-  expect(records[0].before.answer).toBe(text);
-  expect(JSON.stringify(records)).not.toContain('PRIVATE');
+  const rows = new Map([['a', { id: 'a', input: { prompt: 'A' }, expected: {}, observed: { text, reasoningContent: 'PRIVATE' } }]]);
+  const records = JSON.parse(reviewDocument({ after: {} }, rows, rows, new Map()).match(/id="data">([^<]+)<\/script>/)[1]).rows;
+  expect([records[0].before.answer, JSON.stringify(records).includes('PRIVATE')]).toEqual([text, false]);
 });
 
 it('counts receipts once, separates identical case names across lanes and surfaces missing traffic', () => {
   const usage = { prompt_tokens: 4, cache_total_input_tokens: 11, cache_read_input_tokens: 7, completion_tokens: 2 };
   const a = { lane: 'memory', id: 'correct', pass: true, checks: { ok: true }, receipts: [{ usage, reported: 'group/flash' }] };
-  const b = { ...a, lane: 'interactions', receipts: [] };
-  const result = studioSummary([a, b]);
-  expect(result).toMatchObject({ passed: 1, teaching: { inputs: 11, cached: 7, outputs: 2 } });
-  expect(result.firstRequests.cacheFraction).toBe(7 / 11);
-  const unmetered = { reported: 'group/flash', usage: { inputTokens: 2, outputTokens: 1 } };
-  const mixed = studioSummary([{ ...a, receipts: [...a.receipts, unmetered] }]);
-  expect(mixed.followUps).toMatchObject({ inputs: 2, cached: null });
-  expect(mixed.teaching.cacheFraction).toBeNull();
-  expect(result.missing).toContain('memory/remember');
-  expect(result.failures[0].failed).toEqual(['missing_receipt']);
+  const result = studioSummary([a, { ...a, lane: 'interactions', receipts: [] }]);
+  const mixed = studioSummary([
+    { ...a, receipts: [...a.receipts, { reported: 'group/flash', usage: { inputTokens: 2, outputTokens: 1 } }] },
+  ]);
+  expect([
+    result, result.firstRequests.cacheFraction, mixed.followUps, mixed.teaching.cacheFraction,
+    result.missing.includes('memory/remember'), result.failures[0].failed,
+  ]).toMatchObject([
+    { passed: 1, teaching: { inputs: 11, cached: 7, outputs: 2 } }, 7 / 11,
+    { inputs: 2, cached: null }, null, true, ['missing_receipt'],
+  ]);
   expect(() => studioSummary([a, a])).toThrow();
 });
 
@@ -51,50 +50,51 @@ it('keeps blocked sends, missing model evidence and absent capabilities separate
   const sample = { lane: 'diagnostics', id: 'same-operation', receipts: [{ reported: model }], pass: true, checks: { responded: true } };
   const quiet = { lane: 'agenda', id: 'dreaming-empty', checks: { quiet: true, outcome: true, bounded: true }, sent: [], pass: true };
   const now = adaptiveSummary([sample, quiet]);
-  expect(now.passed).toBe(2);
   const before = adaptiveSummary([{ ...sample, pass: false, sent: [{ model, schemas: { ask_learner: 42 }, contrastsOffered: false }] }]);
-  expect(before.failures[0].status).toBe('unavailable');
-  expect(compareStudio(before, now).improved).toEqual([]);
-  expect(compareStudio(adaptiveSummary([{ ...sample, pass: false }]), now).improved).toEqual(['diagnostics/same-operation']);
   const bad = adaptiveSummary([{ ...sample, receipts: [] }, { ...quiet, sent: [{ model }] }]);
-  expect(bad.failures.map(x => x.failed)).toEqual([['missing_receipt'], ['unexpected_traffic']]);
+  expect([
+    now.passed, before.failures[0].status, compareStudio(before, now).improved,
+    compareStudio(adaptiveSummary([{ ...sample, pass: false }]), now).improved,
+    bad.failures.map(x => x.failed),
+  ]).toEqual([2, 'unavailable', [], ['diagnostics/same-operation'], [['missing_receipt'], ['unexpected_traffic']]]);
   expect(() => adaptiveSummary([sample, sample])).toThrow();
 });
 
 it('does not award silence, formatting tricks, missing criteria or evidence from the wrong answer', () => {
-  const [first, opposite] = loadCases('evidence');
-  const grade = data => gradeRow(first, { text: JSON.stringify(data) });
-  expect(grade(first.expected).pass).toBe(true);
-  expect(grade({ ...first.expected, state: opposite.expected.state }).results.evidence_decision).toBe(false);
-  expect(grade({ ...first.expected, quote: opposite.expected.quote }).results.evidence_source).toBe(false);
+  const [first, opposite] = loadCases('evidence'), grade = data => gradeRow(first, { text: JSON.stringify(data) });
   const fenced = { text: '```json\n' + JSON.stringify(first.expected) + '\n```' };
-  expect(gradeRow(first, fenced).results).toEqual({ evidence_decision: true, evidence_source: true, evidence_json: false });
   const hint = { graders: ['no_spoiler'], expected: { forbiddenLeaks: ['x=3/5'] } };
-  expect(gradeRow(hint, { text: ' ' }).pass).toBe(false);
-  expect(gradeRow(hint, { text: String.raw`$x=\frac{3}{5}$` }).pass).toBe(false);
-  expect(gradeRow(hint, { text: 'x = ?' }).pass).toBe(true);
   const mark = loadCases('calibration')[0];
   const dimensions = mark.expected.dimensions.map(d => ({ ...d, level: 'L3', quotes: [mark.expected.studentAnswer] }));
   const output = { verdict: 'correct', dimensions, totalScore: 10, feedback: 'ok', marking: dimensions };
-  expect(gradeRow(mark, output).pass).toBe(true);
-  for (const bad of [[], [dimensions[1]], [dimensions[0], dimensions[0]], [{ ...dimensions[0], quotes: ['∅'] }, dimensions[1]]])
-    expect(gradeRow(mark, { ...output, dimensions: bad }).pass).toBe(false);
+  expect([
+    grade(first.expected).pass, grade({ ...first.expected, state: opposite.expected.state }).results.evidence_decision,
+    grade({ ...first.expected, quote: opposite.expected.quote }).results.evidence_source,
+    gradeRow(first, fenced).results, gradeRow(hint, { text: ' ' }).pass,
+    gradeRow(hint, { text: String.raw`$x=\frac{3}{5}$` }).pass, gradeRow(hint, { text: 'x = ?' }).pass,
+    gradeRow(mark, output).pass,
+  ]).toEqual([
+    true, false, false, { evidence_decision: true, evidence_source: true, evidence_json: false },
+    false, false, true, true,
+  ]);
+  const badDims = [
+    [], [dimensions[1]], [dimensions[0], dimensions[0]],
+    [{ ...dimensions[0], quotes: ['∅'] }, dimensions[1]],
+  ];
+  for (const bad of badDims) expect(gradeRow(mark, { ...output, dimensions: bad }).pass).toBe(false);
 });
 
 it('keeps missing runs and repeated sides from inflating a paired metric, even across epochs', () => {
   const [a, b] = loadCases('contrast').map(c => ({ ...c, pass: true, epoch: 1 }));
   const passed = rows => evaluateGates(suiteMetrics(rows))[0].pass;
-  expect(passed([a, b])).toBe(true);
-  expect(passed([a, a])).toBe(false);
-  expect(passed([a, { ...b, epoch: 2 }])).toBe(false);
-  expect(passed([a, { ...b, error: 'unavailable' }])).toBe(false);
+  expect([[a, b], [a, a], [a, { ...b, epoch: 2 }], [a, { ...b, error: 'unavailable' }]].map(passed))
+    .toEqual([true, false, false, false]);
 });
 
 it('rejects duplicate observations, changed inputs and unexpected routes on rescore', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'eval-'));
   try {
-    const observations = join(dir, 'records.jsonl');
-    const [sample] = loadCases('contrast');
+    const observations = join(dir, 'records.jsonl'), [sample] = loadCases('contrast');
     const entry = { id: sample.id, suite: sample.suite, observed: { text: '?' } };
     const read = () => collect([sample], { mode: 'rescore', observations, epochs: 1, parallel: 1 }, {});
     for (const extra of [{ requestedModel: 'group/flash', reportedModel: 'other' }, { inputDigest: 'stale' }]) {
@@ -107,16 +107,12 @@ it('rejects duplicate observations, changed inputs and unexpected routes on resc
 });
 
 it('distinguishes source coverage from a grounded blocker on the same manuscript', async ({ onTestFinished }) => {
-  const row = loadCases('manuscript').find(r => r.expected.verdict === 'rework');
-  const [source] = row.input.sources;
-  const checked = [{ id: source.id, quote: source.excerpt }];
-  const fetch = vi.spyOn(globalThis, 'fetch');
+  const row = loadCases('manuscript').find(r => r.expected.verdict === 'rework'), [source] = row.input.sources;
+  const checked = [{ id: source.id, quote: source.excerpt }], fetch = vi.spyOn(globalThis, 'fetch');
   onTestFinished(() => fetch.mockRestore());
   for (const [checkedSources, pass] of [
-    [checked, true],
-    [[], false],
-    [[{ id: source.id, quote: 'unrelated' }], false],
-    [[{ id: 'another', quote: source.excerpt }], false],
+    [checked, true], [[], false],
+    [[{ id: source.id, quote: 'unrelated' }], false], [[{ id: 'another', quote: source.excerpt }], false],
   ]) {
     const content = JSON.stringify({
       verdict: 'rework', summary: 'mismatch', checkedSources,
@@ -128,7 +124,9 @@ it('distinguishes source coverage from a grounded blocker on the same manuscript
     const { observed } = await solveLive({ suite: row.suite, input: row.input }, { profile: flashRoute });
     expect(gradeRow(row, observed).pass).toBe(pass);
   }
-  expect(reviewSourcesCovered({}, [source, { ...source, id: 'another' }], checked)).toBe(false);
-  expect(reviewSourcesCovered({ sourcesCovered: false }, [source], checked)).toBe(false);
-  expect(reviewSourcesCovered({ sourcesCovered: true }, [source], [])).toBe(true);
+  expect([
+    reviewSourcesCovered({}, [source, { ...source, id: 'another' }], checked),
+    reviewSourcesCovered({ sourcesCovered: false }, [source], checked),
+    reviewSourcesCovered({ sourcesCovered: true }, [source], []),
+  ]).toEqual([false, false, true]);
 });

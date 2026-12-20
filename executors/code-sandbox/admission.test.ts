@@ -15,40 +15,34 @@ const report: CodeSandboxRunReportWire = {
 };
 
 describe('resolveCodeSandboxRunner', () => {
-  it('forces the configured image and fails closed in production without one', async () => {
+  it('forces the configured image, resolves teaching images, and fails closed in production', async () => {
     const calls: CodeSandboxRunRequest[] = [];
-    const base = async (input: CodeSandboxRunRequest) => {
-      calls.push(input);
-      return report;
-    };
+    const base = async (input: CodeSandboxRunRequest) => (calls.push(input), report);
     const resolved = resolveCodeSandboxRunner({ MANGEKYO_CODE_SANDBOX_IMAGE: 'mangekyo-calculation:1' }, base);
-    expect(resolved).toMatchObject({ mode: 'container', image: 'mangekyo-calculation:1' });
-    await resolved!.run(request);
-    expect(calls[0]).toMatchObject({ mode: 'container', containerImage: 'mangekyo-calculation:1' });
-
-    expect(resolveCodeSandboxRunner({ NODE_ENV: 'production' }, base)).toBeUndefined();
-    expect(resolveCodeSandboxRunner({ NODE_ENV: 'production', MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX: '1' })).toBeUndefined();
-    expect(resolveCodeSandboxRunner({})).toBeUndefined();
-    expect(resolveCodeSandboxRunner({ MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX: '1' })).toMatchObject({ mode: 'process' });
-
     const injected = resolveCodeSandboxRunner({}, base);
-    expect(injected?.mode).toBe('process');
+    await resolved!.run(request);
     await injected!.run(request);
-    expect(calls[1]).toBe(request);
-    expect(() => resolveCodeSandboxRunner({ MANGEKYO_CODE_SANDBOX_IMAGE: '--privileged' })).toThrow(CodeSandboxInputError);
-  });
-
-  it('resolves images for teaching tools without enabling the host runner by default', () => {
-    expect(resolveCodeSandboxImage({}, 'mangekyo-calculation:1')).toBe('mangekyo-calculation:1');
-    expect(resolveCodeSandboxImage({ NODE_ENV: 'production' }, 'mangekyo-calculation:1')).toBeUndefined();
-    expect(resolveCodeSandboxImage({ MANGEKYO_CODE_SANDBOX_IMAGE: 'python:3.12-slim' }, 'mangekyo-calculation:1')).toBe('python:3.12-slim');
-  });
-
-  it('rejects process mode in production even when the request opts in', async () => {
+    expect([
+      resolved, calls[0], resolveCodeSandboxRunner({ NODE_ENV: 'production' }, base),
+      resolveCodeSandboxRunner({ NODE_ENV: 'production', MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX: '1' }),
+      resolveCodeSandboxRunner({}), resolveCodeSandboxRunner({ MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX: '1' }),
+      injected?.mode, calls[1],
+      resolveCodeSandboxImage({}, 'mangekyo-calculation:1'),
+      resolveCodeSandboxImage({ NODE_ENV: 'production' }, 'mangekyo-calculation:1'),
+      resolveCodeSandboxImage({ MANGEKYO_CODE_SANDBOX_IMAGE: 'python:3.12-slim' }, 'mangekyo-calculation:1'),
+    ]).toMatchObject([
+      { mode: 'container', image: 'mangekyo-calculation:1' },
+      { mode: 'container', containerImage: 'mangekyo-calculation:1' },
+      undefined, undefined, undefined, { mode: 'process' }, 'process', request,
+      'mangekyo-calculation:1', undefined, 'python:3.12-slim',
+    ]);
+    expect(() => resolveCodeSandboxRunner({ MANGEKYO_CODE_SANDBOX_IMAGE: '--privileged' }))
+      .toThrow(CodeSandboxInputError);
     const previous = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     try {
-      await expect(runCodeSandbox({ ...request, allowUnsafeProcessMode: true })).rejects.toBeInstanceOf(CodeSandboxInputError);
+      await expect(runCodeSandbox({ ...request, allowUnsafeProcessMode: true }))
+        .rejects.toBeInstanceOf(CodeSandboxInputError);
     } finally {
       if (previous === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previous;
     }

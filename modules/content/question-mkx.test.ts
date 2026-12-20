@@ -1,11 +1,10 @@
 import { expect, it } from 'vitest';
 import {
-  assetSummary,
-  parseTextbookBlockBody,
-  publicQuestionBlocks,
-  questionAsset,
-  type QuestionAsset,
+  assetSummary, parseTextbookBlockBody, publicQuestionBlocks, questionAsset, type QuestionAsset,
 } from './views/asset-contract.ts';
+import {
+  attachCalcBindingsToInteractionView, requiresSandboxCalculation, verifyCalcBindingsFrozen,
+} from './views/calc-artifact-binding.ts';
 import { buildAuthoredQuestionDrafts, parseSaveQuestion, questionSkeleton } from './views/question-authoring.ts';
 import { backgroundSummary, buildQuestionStructure, type StructuredMkxBlock } from './views/question-structure.ts';
 import { projectQuestionPrompt } from './views/question-verification.ts';
@@ -26,23 +25,18 @@ const contract = { response_schema: slots, assessment_contract: [criterion] };
 it('MAN-675 filters numeric clones without merging powers, parts, response slots or concepts', async () => {
   const prompt = '2x^2 + 3 = 11';
   const key = (text: string) => questionSkeleton({ prompt: text, conceptIds: ['b', 'a'] }).key;
-  expect(key(prompt)).toBe(key('９x^2+1.5=42'));
-  expect(key(prompt)).not.toBe(key('2x^3 + 3 = 11'));
-  expect(key(prompt)).not.toBe(key('2(x^2 + 3) = 11'));
+  expect([key(prompt), key('2x^{(n+2)/3}+4=0')]).toEqual([key('９x^2+1.5=42'), key('5x^{(n+2)/3}+1=7')]);
   for (const [left, right] of [
-    ['x^(2)+1=0', 'x^(3)+1=0'], ['x^{-2}+1=0', 'x^{-3}+1=0'],
-    ['x^{2/3}+1=0', 'x^{2/5}+1=0'], ['x^{n+2}+1=0', 'x^{n+3}+1=0'],
-    ['α1+2=0', 'α2+3=0'], ['x^-2+1=0', 'x^-3+1=0'],
-    ['x_{n+(i+2)}+1=0', 'x_{n+(i+3)}+1=0'],
+    [prompt, '2x^3 + 3 = 11'], [prompt, '2(x^2 + 3) = 11'], ['x^(2)+1=0', 'x^(3)+1=0'],
+    ['x^{-2}+1=0', 'x^{-3}+1=0'], ['x^{2/3}+1=0', 'x^{2/5}+1=0'], ['x^{n+2}+1=0', 'x^{n+3}+1=0'],
+    ['α1+2=0', 'α2+3=0'], ['x^-2+1=0', 'x^-3+1=0'], ['x_{n+(i+2)}+1=0', 'x_{n+(i+3)}+1=0'],
   ] as const) expect(key(left)).not.toBe(key(right));
-  expect(key('2x^{(n+2)/3}+4=0')).toBe(key('5x^{(n+2)/3}+1=7'));
   const draft = { prompt, answer: '2', explanation: 'x > 0', conceptIds: ['a', 'b'] };
+  const part = { label: 'i', prompt: 'x+3', answer: '5' };
   expect(questionSkeleton(draft).key).toBe(key(prompt));
   expect(questionSkeleton({ ...draft, response_schema: slots }).key).not.toBe(key(prompt));
-  const part = { label: 'i', prompt: 'x+3', answer: '5' };
-  expect(questionSkeleton({ ...draft, parts: [part] }).key).not.toBe(
-    questionSkeleton({ ...draft, parts: [{ ...part, prompt: 'x-3' }] }).key,
-  );
+  expect(questionSkeleton({ ...draft, parts: [part] }).key)
+    .not.toBe(questionSkeleton({ ...draft, parts: [{ ...part, prompt: 'x-3' }] }).key);
   const { questions } = await buildAuthoredQuestionDrafts({
     requestId: 'set', mode: 'concept_gap', witnesses: [], conceptIds: ['a', 'b'],
     existingQuestionPrompts: ['7x^2 + 9 = 37'],
@@ -53,14 +47,11 @@ it('MAN-675 filters numeric clones without merging powers, parts, response slots
 
 it('MAN-675 compares historical prompt shapes within the requested concepts despite draft-only fields', async () => {
   const draft = { prompt: '2x+3=7', answer: '2', explanation: 'isolate x' };
-  const input = {
-    requestId: 'history', mode: 'concept_gap' as const, witnesses: [], conceptIds: ['b', 'a'],
-    existingQuestionPrompts: ['5x+4=14'],
-  };
+  const input = { requestId: 'history', mode: 'concept_gap' as const, witnesses: [],
+    conceptIds: ['b', 'a'], existingQuestionPrompts: ['5x+4=14'] };
   for (const extra of [{ sourceIds: ['source'] }, { conceptIds: ['a'] }, contract]) {
-    const { questions } = await buildAuthoredQuestionDrafts({
-      ...input, drafts: [{ ...draft, ...extra }, { ...draft, prompt: '2x-3=1' }],
-    });
+    const { questions } = await buildAuthoredQuestionDrafts(
+      { ...input, drafts: [{ ...draft, ...extra }, { ...draft, prompt: '2x-3=1' }] });
     expect(questions.map(q => q.draftIndex)).toEqual([1]);
   }
 });
@@ -74,26 +65,22 @@ it('stores one shared block shape, projects only public data and indexes fallbac
   const parsed = parseSaveQuestion(create);
   if (parsed.kind !== 'create') throw new Error('Expected creation');
   const asset = buildDraftQuestionAsset(parsed, []);
-  expect(asset.blocks).toEqual(question.blocks);
-  expect(() => parseTextbookBlockBody(mkx)).toThrow();
   const structure = buildQuestionStructure({ asset });
   const projected: StructuredMkxBlock = { id: diagram.id, ...mkx };
-  expect(structure.blocks).toEqual([projected]);
-  expect(backgroundSummary(structure)).toBe(mkx.fallback);
-  expect(assetSummary(asset)).toBe(`${prompt.body.text} ${mkx.fallback}`);
+  expect([asset.blocks, structure.blocks, backgroundSummary(structure), assetSummary(asset)])
+    .toEqual([question.blocks, [projected], mkx.fallback, `${prompt.body.text} ${mkx.fallback}`]);
+  expect(() => parseTextbookBlockBody(mkx)).toThrow();
   const released = await projectQuestionPrompt(read, asset, slots);
   expect(released).toMatchObject({ kind: 'ready', content: { blocks: [projected] } });
   expect(JSON.stringify(released)).not.toMatch(/expected|assessment_contract|parameters/);
 
   const answerSlot = [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '/answer', kind: 'text' }] }] as const;
-  const answerMkx = {
-    kind: 'mkx', source: '<InputSlot inputKind="text" bindSlot="answer" bindPath="/answer"/>', fallback: '填写表达式',
-  } as const;
-  const answerContract = {
-    response_schema: answerSlot,
+  const answerMkx = { kind: 'mkx', fallback: '填写表达式',
+    source: '<InputSlot inputKind="text" bindSlot="answer" bindPath="/answer"/>' } as const;
+  const answerParsed = parseSaveQuestion({
+    title: '填空', prompt: prompt.body.text, mkx: answerMkx, response_schema: answerSlot,
     assessment_contract: [{ ...criterion, inputs: [{ slotId: 'answer', path: '/answer' }] }],
-  };
-  const answerParsed = parseSaveQuestion({ title: '填空', prompt: prompt.body.text, mkx: answerMkx, ...answerContract });
+  });
   if (answerParsed.kind !== 'create') throw new Error('Expected creation');
   const answerAsset = buildDraftQuestionAsset(answerParsed, []);
   expect(publicQuestionBlocks(answerAsset)).toHaveLength(2);
@@ -118,4 +105,24 @@ it('rejects leaked or invalid blocks independently on create, direct storage, pu
   expect(() => parseSaveQuestion({ ...create, ...invalid })).toThrow();
   expect(() => publicQuestionBlocks({ ...question, ...invalid })).toThrow();
   expect(await projectQuestionPrompt(read, question, [])).toMatchObject({ kind: 'blocked' });
+});
+
+it('MAN-620 验算按工件能力与依赖触发并保留句柄摘要版本协议校验', () => {
+  type V = Parameters<typeof requiresSandboxCalculation>[0];
+  const w = (n: unknown) => ({ version: 1, sections: [{ id: 's', title: 't', layout: 'stack', nodes: [n] }] }) as V;
+  expect([
+    { kind: 'text', text: 'NE555 电平 最小二乘 线性拟合' }, { kind: 'compare', dimensions: [], items: [] },
+    { kind: 'curve', id: 'c', source: 'x', values: [1, 2] }, { kind: 'text', text: '@calc_s1' },
+    { kind: 'compare', id: 'c', verifiedCurve: { label: 'a', values: [1, 2] } },
+    { kind: 'scene', id: 's', objects: [{ kind: 'rect', x: { source: 't', values: [0, 1] } }] },
+    { kind: 'plot', id: 'p', series: [{ id: 'a', data: [[0, 1]] }] },
+  ].map(n => requiresSandboxCalculation(w(n), '拟合'))).toEqual([false, false, true, true, true, true, true]);
+  const b = { handle: '@calc_s1', artifactId: '01KFS4AAA00000000000000010' as never, artifactRev: 1 as never,
+    outputSha256: 'a'.repeat(64), producer: 'python_calculation_sandbox' as const,
+    mediaKind: 'series_json' as const, frozenAtIso: '2026-01-01T00:00:00.000Z' };
+  const v = w({ kind: 'text', text: '@calc_s1' }), bound = attachCalcBindingsToInteractionView(v, [b]);
+  const cur = [{ artifactId: b.artifactId, artifactRev: 2 as never, outputSha256: 'b'.repeat(64) }];
+  expect(verifyCalcBindingsFrozen(bound.calcBindings, cur).status).toBe('drifted_keep_frozen');
+  const bad = [[v, [{ ...b, handle: 'x' }]], [v, [{ ...b, outputSha256: '0' }]], [{ ...v, answer: 1 }, [b]]] as const;
+  for (const [view, l] of bad) expect(() => attachCalcBindingsToInteractionView(view as never, l as never)).toThrow();
 });

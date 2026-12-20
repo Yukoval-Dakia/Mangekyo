@@ -10,34 +10,25 @@ describe('bounded PlotNodeV2 / mkx math', () => {
   );
 
   it('rejects non-finite intermediate results and reads only own numeric data', () => {
-    expect(evaluateMathExpr('1 / 0 > 0', {})).toBeNaN();
-    expect(evaluateMathExpr('x', Object.create({ x: 1 }))).toBeNaN();
-    expect(evaluateMathExpr('x', { x: Infinity })).toBeNaN();
     let called = false;
-    const values = Object.defineProperty({}, 'x', { get() {
-      called = true;
-      return 2;
-    } });
-    expect(evaluateMathExpr('x', values)).toBeNaN();
+    const values = Object.defineProperty({}, 'x', { get: () => ((called = true), 2) });
+    for (const [expr, scope] of [
+      ['1 / 0 > 0', {}], ['x', Object.create({ x: 1 })], ['x', { x: Infinity }], ['x', values],
+    ] as [string, Record<string, number>][]) expect(evaluateMathExpr(expr, scope)).toBeNaN();
     expect(called).toBe(false);
     for (const name of ['__proto__', 'constructor', 'prototype']) {
-      expect(evaluateMathExpr(name, { [name]: 1 })).toBeNaN();
-      expect(evaluateMathExpr('0 && ' + name, {})).toBeNaN();
-      expect(evaluateMathExpr(name + '(1)', {})).toBeNaN();
+      for (const [expr, scope] of [[name, { [name]: 1 }], ['0 && ' + name, {}], [name + '(1)', {}]] as const) {
+        expect(evaluateMathExpr(expr, scope)).toBeNaN();
+      }
     }
   });
 
   it('enforces inclusive length, depth and executed node limits independently', () => {
-    const run = (expr: string) => evaluateMathExpr(expr, {});
-    expect(run('2'.padEnd(2048))).toBe(2);
-    expect(run('2'.padEnd(2049))).toBeNaN();
-    expect(run('('.repeat(64) + '1' + ')'.repeat(64))).toBe(1);
-    expect(run('('.repeat(65) + '1' + ')'.repeat(65))).toBeNaN();
-    expect(run('1^'.repeat(65) + '1')).toBeNaN();
-    expect(run('!'.repeat(65) + '1')).toBeNaN();
-    const sum = '1+'.repeat(127) + '1';
-    expect(run('+' + sum)).toBe(128);
-    expect(run(sum + '+1')).toBeNaN();
-    expect(run('1?7:' + sum)).toBe(7);
+    const run = (expr: string) => evaluateMathExpr(expr, {}), sum = '1+'.repeat(127) + '1';
+    expect([run('2'.padEnd(2048)), run('('.repeat(64) + '1' + ')'.repeat(64)), run('+' + sum), run('1?7:' + sum)])
+      .toEqual([2, 1, 128, 7]);
+    for (const bad of [
+      '2'.padEnd(2049), '('.repeat(65) + '1' + ')'.repeat(65), '1^'.repeat(65) + '1', '!'.repeat(65) + '1', sum + '+1',
+    ]) expect(run(bad)).toBeNaN();
   });
 });

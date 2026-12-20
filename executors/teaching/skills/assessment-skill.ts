@@ -72,14 +72,6 @@ function materialSpans(input: GradingInput) {
   return result;
 }
 
-function parseRubricMaximum(rubricRaw: string): number | undefined {
-  const rubric = rubricRaw.normalize('NFKC');
-  const explicit = [...rubric.matchAll(/(?:总分|总计|合计)\s*[为共:：]?\s*(\d+(?:\.\d+)?)\s*分/g)];
-  const clauses = explicit.length ? explicit : [...rubric.matchAll(/满分\s*[为:：]?\s*(\d+(?:\.\d+)?)\s*分/g)];
-  const totals = clauses.map(m => Number(m[1]));
-  return totals.length && totals.every(n => n === totals[0] && n > 0 && n <= 10_000) ? totals[0] : undefined;
-}
-
 function parseAssessmentOutput(
   rawText: string, input: GradingInput, maximum: number | undefined,
   audit: Pick<Assessment, 'trace' | 'reportedModel' | 'usage'>,
@@ -212,7 +204,11 @@ export async function assessWithAgent(
   if (gateFields.some(f => input[f] !== undefined && !shortText(input[f], 100))) throw new Error('批改设置有误，请检查后再试。');
   const spans = materialSpans(input);
   const gated = spans.size > 0 || gateFields.some(field => input[field] !== undefined);
-  const maximum = input.critique || input.maximum === null ? undefined : input.maximum ?? parseRubricMaximum(input.rubric);
+  if (input.maximum !== undefined && input.maximum !== null &&
+      (!Number.isFinite(input.maximum) || input.maximum <= 0 || input.maximum > 10_000)) {
+    throw new Error('批改满分设置无效。');
+  }
+  const maximum = input.critique || input.maximum == null ? undefined : input.maximum;
   const pinnedQuery = options.publicSearchQuery?.trim();
   const specs = buildSearchSpecs({
     allowSearch: Boolean(pinnedQuery) && options.allowSearch === true, publishArchive: true,

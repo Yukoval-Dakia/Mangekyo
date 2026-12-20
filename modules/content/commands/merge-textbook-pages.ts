@@ -1,6 +1,6 @@
 // 保留：待接线功能，勿为行数删除（Owner 2026-12-10 纪律）
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { compact } from '../views/parse.ts';
+import { compact, contentConflict } from '../views/parse.ts';
 import { checkTextbookBasis, mergeTextbookBasis, type TextbookPage } from '../views/textbook-page.ts';
 import { parseMergeTextbookPages } from './textbook/input.ts';
 import { correctTextbookPage, readTextbookHead, verifyMovedContent } from './textbook/writes.ts';
@@ -41,7 +41,7 @@ export default defineCommand({
       const { snapshot, page } = await readTextbookHead(ctx, source);
       if (snapshot.purpose.length !== target.snapshot.purpose.length ||
           snapshot.purpose.some(purpose => !target.snapshot.purpose.includes(purpose))) {
-        throw new Error('教材合并要求来源页与目标页的用途一致。');
+        throw contentConflict('教材合并要求来源页与目标页的用途一致。', 'merge_purpose_mismatch');
       }
       await verifyMovedContent(ctx, page);
       if (page.basis) basis = mergeTextbookBasis(basis, page.basis);

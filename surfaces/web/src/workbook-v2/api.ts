@@ -178,7 +178,7 @@ export const confirmOwnWordsDisplay = (paperId: string, body: { paperRev: number
 export const loadTakeawayReview = (paperId: string, attemptId: string, itemId: string, signal?: AbortSignal) =>
   getNoStore<TakeawayReview>(attemptPath(paperId, attemptId, `/takeaways/${enc(itemId)}`), signal);
 
-export type HintExposureLevel = 'hint_l1' | 'hint_l2' | 'solution' | 'lateral_intuition';
+export type HintExposureLevel = 'hint' | 'hint_l1' | 'hint_l2' | 'solution' | 'lateral_intuition';
 export type LateralChannelWire = 'extreme_case' | 'geometric_picture' | 'life_analogy';
 export type FaultPatternWire = {
   readonly id: string;
@@ -205,10 +205,12 @@ export const recordHintExposure = (
   paperId: string,
   body: {
     paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire; companionPrompt?: true;
+    phase?: 'opened' | 'displayed'; turnId?: string; displayRef?: string; deletionWatermark?: string;
     pressureTest?: { selectedSpan: string; draftBody: string; projectKind?: string };
   },
 ) => post<{
   recorded: true; id: string; itemId: string; paperRev: number; level: HintExposureLevel;
+  phase?: 'opened' | 'displayed'; displayRef?: string; turnId?: string;
   order?: number; text?: string; counterexampleQuestion?: string;
 }>(
   paperPath(paperId, '/help-exposure'), body,

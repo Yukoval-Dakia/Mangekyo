@@ -5,20 +5,16 @@ import { join } from 'node:path';
 import { mcpRevision, resolveMcpGrants, routeMatchesInput } from '../runtime/host/core/harness.ts';
 import { loadSettings, publicSettings, saveSettings } from '../runtime/host/core/settings.ts';
 
-let directory = '';
-let file = '';
-let vaultDirectory = '';
-let priorVaultDirectory;
+let directory = '', file = '', priorVaultDirectory;
 
 const saveProviders = (providers, values = {}) => saveSettings({providers, ...values});
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'mangekyo-settings-'));
   file = join(directory, 'provider.json');
-  vaultDirectory = join(directory, 'vault');
   priorVaultDirectory = process.env.MANGEKYO_VAULT_DIR;
   process.env.MANGEKYO_SETTINGS_FILE = file;
-  process.env.MANGEKYO_VAULT_DIR = vaultDirectory;
+  process.env.MANGEKYO_VAULT_DIR = join(directory, 'vault');
   for (const name of ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY', 'MANGEKYO_LLM_BASE_URL', 'MANGEKYO_LLM_API_KEY']) {
     process.env[name] = '';
   }

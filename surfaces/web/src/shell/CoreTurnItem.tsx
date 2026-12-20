@@ -9,6 +9,7 @@ import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import type { ApplySnapshot } from '../presentation/TurnArtifact';
 import { showUndoToast } from '../ui';
 import { CarePauseContext } from './care-pause';
+import type { HintOpenGateState } from './companion-paper-hints';
 import { ThreadTurn } from './CompanionThreadParts';
 import { SmBtn } from './DeskLensParts';
 import { isTurnOnlySession } from './private-turn';
@@ -43,6 +44,7 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   reload: () => void;
   onNavigate?: ((href: string) => void) | undefined;
   onHint?: ((text: string) => void) | undefined;
+  hintGate?: HintOpenGateState | undefined;
 }) {
   const { hintRung, message, action } = p.turn;
   const paused = useContext(CarePauseContext).active;
@@ -65,8 +67,8 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
     <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
       <ReadReply.Provider value={available && p.variant === 'page'}>
         <ThreadTurn interactions={p.interactions} variant={p.variant} turn={p.turn} sessionId={p.sessionId} mounts={p.mounts}
-          applySnapshot={p.applySnapshot} reload={p.reload} onNavigate={p.onNavigate}
-          footer={<>
+          applySnapshot={p.applySnapshot} reload={p.reload} onNavigate={p.onNavigate} hintGate={p.hintGate}
+          footer={p.hintGate ? undefined : <>
             {p.closure}{footer}
             {action === 'companion_reply' && !p.turnOnly && !isCarePauseTurn(p.turn) && !isTurnOnlySession({ turn: p.turn }) &&
               p.sessionId && p.turn.turnId && p.turn.standingDirectiveDraft && (

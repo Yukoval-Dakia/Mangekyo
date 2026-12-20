@@ -1,12 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  createCommandReadContext,
-  factId,
-  parseManifest,
-  revalidateManifest,
-  turnOnlyPurpose,
-  type Tick,
+  createCommandReadContext, factId, parseManifest, revalidateManifest, turnOnlyPurpose, type Tick,
 } from '../../../../kernel/src/index.ts';
 import { readTurnStreamEvents } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
@@ -23,7 +18,7 @@ import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { runTeachingWorker } from './fixtures/teaching-worker.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
-import { localTeachingModel, startTeachingClock, seedStudioFact } from './fixtures/studio-pg.ts';
+import { localTeachingModel, seedStudioFact, startTeachingClock } from './fixtures/studio-pg.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp } from './fixtures/studio-http.ts';
 
@@ -40,87 +35,63 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
   fixture =>
     withLearnerDatabase(studioLearner, async db => {
       const config = openStudioTestConfig('turn-only-', {}, { intake: true });
-      const secret = 'G5BoundSource3176',
-        privateReply = 'G5PrivateReply9861',
-        privateQuestion = 'G5PrivateQuestion8241';
+      const secret = 'G5BoundSource3176', privateReply = 'G5PrivateReply9861', privateQuestion = 'G5PrivateQuestion8241';
       const pageTexts = fixture === 'photos' ? [secret, 'G5BoundSecondPage5201'] : [secret];
       const { route, configure } = localTeachingModel('m-turn-only', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
-      const { model } = route;
-      const payloads: string[] = [];
-      const actualFetch = globalThis.fetch;
+      const payloads: string[] = [], actualFetch = globalThis.fetch;
       const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
         payloads.push(String(init?.body));
-        if (fixture === 'text' && payloads.length === 2)
-          return sseResponse(responseFrame({ content: '仅本轮后续截断片段' }, model, 'length') + 'data: [DONE]\n\n');
-        return sseResponse(
-          responseFrame({ content: payloads.length === 1 ? privateReply : '独立的后续答复。' }, model, 'stop') + 'data: [DONE]\n\n',
-        );
+        const frame = fixture === 'text' && payloads.length === 2
+          ? responseFrame({ content: '仅本轮后续截断片段' }, route.model, 'length')
+          : responseFrame({ content: payloads.length === 1 ? privateReply : '独立的后续答复。' }, route.model, 'stop');
+        return sseResponse(frame + 'data: [DONE]\n\n');
       });
       try {
         configure(config, '私密回合测试', false, 'route');
         const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
         await prepareSessionEvents(db);
-        const studio = await openStudio(db, activity),
-          intakeHost = openIntake(db, capture, content);
-        const style = '请用短句并分段';
-        const styleId = stableId('style', style);
-        await db.tx({ learner: studioLearner }, tx =>
-          tx.withLearnerWrite(tick =>
-            seedStudioFact(tx, tick, styleId, 'learner.preference', { text: style, tags: [], scope: {} }, ['storage', 'teaching']),
-          ),
-        );
+        const studio = await openStudio(db, activity), intakeHost = openIntake(db, capture, content);
+        const style = '请用短句并分段', styleId = stableId('style', style);
+        await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+          seedStudioFact(tx, tick, styleId, 'learner.preference', { text: style, tags: [], scope: {} }, ['storage', 'teaching']),
+        ));
         const input = { requestId: 'scoped-original', purposePreset: 'turn_only', deletionWatermark: '0' };
+        const workFor = async (id: string) =>
+          (await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(id))])).rows;
         let intake;
         if (fixture === 'photos') {
-          const pages = pageTexts.map((_, index) => ({ filename: `page-${index + 1}.jpg`, bytes: Buffer.from([0xff, 0xd8, 0xff, index]) }));
+          const pages = pageTexts.map((_, i) => ({ filename: `page-${i + 1}.jpg`, bytes: Buffer.from([0xff, 0xd8, 0xff, i]) }));
           const extractLocal = vi.mocked(extractLocalDocument);
-          for (const [index, text] of pageTexts.entries())
+          for (const [index, text] of pageTexts.entries()) {
             extractLocal.mockImplementationOnce(async (kind, staged, bytes) => {
-              expect(kind).toBe('image');
-              expect(bytes).toEqual(pages[index]!.bytes);
-              expect(await readFile(staged)).toEqual(bytes);
+              expect([kind, bytes, await readFile(staged)]).toEqual(['image', pages[index]!.bytes, bytes]);
               return {
-                status: 'ok',
-                method: 'vision',
-                text,
-                error: null,
-                warnings: [],
-                pages: 1,
-                truncated: false,
-                characterCount: text.length,
+                status: 'ok', method: 'vision', text, error: null, warnings: [],
+                pages: 1, truncated: false, characterCount: text.length,
               };
             });
+          }
           intake = await intakeHost.capturePages({ ...input, pages, extraction: 'vision_llm' });
           expect(extractLocal).toHaveBeenCalledTimes(2);
           const unavailable = {
-            status: 'failed' as const,
-            method: 'vision' as const,
-            text: '',
-            error: '本地识别不可用。',
-            warnings: [],
-            pages: null,
-            truncated: false,
-            characterCount: 0,
+            status: 'failed' as const, method: 'vision' as const, text: '', error: '本地识别不可用。',
+            warnings: [], pages: null, truncated: false, characterCount: 0,
           };
           extractLocal.mockResolvedValueOnce(unavailable).mockResolvedValueOnce(unavailable);
           const retained = await intakeHost.capturePages({ ...input, requestId: 'unreadable-photos', pages, extraction: 'mineru' });
           if (!('id' in retained)) throw new Error('Expected retained original');
           expect(extractLocal).toHaveBeenCalledTimes(4);
           expect(retained).toMatchObject({
-            pageCount: 2,
-            fullText: null,
-            canRetryVision: false,
-            extraction: { status: 'failed', error: unavailable.error },
+            pageCount: 2, fullText: null, canRetryVision: false, extraction: { status: 'failed', error: unavailable.error },
           });
-          expect((await intakeHost.originalPage(retained.id, 2)).bytes).toEqual(pages[1]!.bytes);
-          expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(retained.id))])).rows).toEqual([]);
+          expect([(await intakeHost.originalPage(retained.id, 2)).bytes, await workFor(retained.id)])
+            .toEqual([pages[1]!.bytes, []]);
         } else {
           intake = await intakeHost.capture({ ...input, filename: 'private.txt', bytes: Buffer.from(secret) });
         }
         if (!('id' in intake)) throw new Error('Expected retained original');
-        expect(intake.fullText).toBe(pageTexts.join('\n\n'));
-        expect(intake.requestedExtraction).toBeUndefined();
-        expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(intake.id))])).rows).toEqual([]);
+        expect([intake.fullText, intake.requestedExtraction, await workFor(intake.id)])
+          .toEqual([pageTexts.join('\n\n'), undefined, []]);
         const attachment = { id: intake.id, mode: 'ask' };
         const start = (request: string, allowBg?: boolean) =>
           studio.start('companion', request, privateQuestion, attachment, undefined, route, undefined, allowBg);
@@ -146,8 +117,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         expect(next.currentTurnId).not.toBe(first.id);
         await execute();
         expect(payloads).toHaveLength(2);
-        for (const text of pageTexts) expect(payloads[0]).toContain(text);
-        expect(payloads[0]).toContain(style);
+        for (const text of [...pageTexts, style]) expect(payloads[0]).toContain(text);
         expect(JSON.parse(payloads[0]!).tools).toBeUndefined();
         expect(payloads[1]).toContain('下一轮的问题');
         for (const text of [...pageTexts, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(text);
@@ -155,7 +125,9 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
           const failed = await getSession(db, first.id);
           expect(failed).toMatchObject({ failureKind: 'length', privacyProfile: 'turn_only' });
           expect(failed).not.toHaveProperty('interruptedReply');
-          expect(await db.snapshot({ learner: studioLearner }, tx => readTurnStreamEvents(tx, { turnId: next.currentTurnId }))).toEqual([]);
+          const events = await db.snapshot({ learner: studioLearner }, tx =>
+            readTurnStreamEvents(tx, { turnId: next.currentTurnId }));
+          expect(events).toEqual([]);
           const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
           const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
           try {
@@ -173,17 +145,16 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         expect(JSON.stringify(await recentConversations(db))).not.toContain(privateQuestion);
         expect(completed).not.toHaveBeenCalled();
         await db.snapshot({ learner: studioLearner }, async tx => {
-          const following = { mode: 'following' } as const;
-          const original = intakeIdFor(factId(intake.id));
+          const following = { mode: 'following' } as const, original = intakeIdFor(factId(intake.id));
           expect((await createCommandReadContext(tx, turnOnlyPurpose(first.id)).fact(original, following)).ref.id).toBe(original);
           for (const purpose of ['teaching', 'background-research', turnOnlyPurpose(next.currentTurnId)]) {
             const read = createCommandReadContext(tx, purpose);
             await expect(read.fact(original, following)).rejects.toMatchObject({ reason: 'purpose' });
             await expect(read.fact(first.id, following)).rejects.toMatchObject({ reason: 'purpose' });
           }
-          const {
-            rows: [row],
-          } = await tx.query<{ manifest: unknown; value: unknown }>('SELECT manifest,value FROM derivations WHERE slot_key=$1', [first.id]);
+          const row = (await tx.query<{ manifest: unknown; value: unknown }>(
+            'SELECT manifest,value FROM derivations WHERE slot_key=$1', [first.id],
+          )).rows[0];
           expect(row?.value).not.toHaveProperty('foregroundDigest');
           expect(parseManifest(row?.manifest).inputs).not.toContainEqual(expect.objectContaining({ id: styleId }));
           expect((await revalidateManifest(tx, parseManifest(row?.manifest), 'teaching')).kind).toBe('invalid');

@@ -2,8 +2,9 @@ import { conceptNameKey } from '@mangekyo/module-content/views/knowledge-entity'
 import type { IntakeDocument } from './intake-document.ts';
 
 const labels = {
-  board_or_notes: '课堂板书与笔记', error_trace: '报错排障', single_question: '单道题目', lecture_excerpt: '讲义节选',
-  public_longform: '公开长文', spoken_confusion: '口述困惑',
+  general_material: '学习材料', board_or_notes: '课堂板书与笔记', error_trace: '报错排障',
+  single_question: '单道题目', lecture_excerpt: '讲义节选', public_longform: '公开长文',
+  spoken_confusion: '口述困惑',
 } as const;
 export type CaptureFragmentKind = keyof typeof labels;
 export type CaptureReceiptConceptEntry = { id: string; title: string; aliases?: readonly string[] };
@@ -14,21 +15,16 @@ type CaptureReceiptAction =
   | { kind: 'merge_textbook'; label: string; autonomy: 'green_l1' | 'yellow_l2'; pageId: string | null; pageRev: number | null };
 type ReceiptDocument = Pick<IntakeDocument, 'purposePreset' | 'title' | 'learnerNote' | 'original' | 'extraction'>;
 const normalized = conceptNameKey;
+const isCaptureFragmentKind = (value: unknown): value is CaptureFragmentKind =>
+  typeof value === 'string' && Object.hasOwn(labels, value);
+const pureHttpUrl = /^\s*https?:\/\/\S+\s*$/i;
 
 export function classifyCaptureFragment(input: {
-  text: string; learnerNote: string; title: string; mediaType: string;
+  text: string; learnerNote: string; title: string; mediaType: string; explicitKind?: CaptureFragmentKind | undefined;
 }): CaptureFragmentKind {
-  const { text, learnerNote, title, mediaType } = input;
-  if (/^\s*https?:\/\/\S+\s*$/i.test(text || title)) return 'public_longform';
-  const content = [text, learnerNote, title].join('\n').normalize('NFKC');
-  if (/\b(?:\w*error|\w*exception|traceback)\b|\bat\s+[\w$.<>]+\s*\(|报错|堆栈|崩溃|错误码/i.test(content)) return 'error_trace';
-  if (/^\s*第?\s*[0-9一二三四五六七八九十]+\s*[题.、)]|\([A-D]\)|下列|求证|求解|已知.+求/m.test(content)) return 'single_question';
-  if (/讲义|课件|板书|知识点[:：]|定理|公式推导|例\s*\d+|小结|本章|教材|PPT|幻灯/i.test(content)) return 'lecture_excerpt';
-  if (/我不懂|不理解|搞不懂|没听懂|不会|困惑|为什么|想不通|没明白/.test(content)) return 'spoken_confusion';
-  if (text.length > 1200) return 'public_longform';
-  if (/[?？]\s*$|证明|计算|化简|\b[xynk]\s*=|△|≈|≤|≥|∫|√/m.test(content)) return 'single_question';
-  if (text.length > 300) return 'public_longform';
-  return mediaType.startsWith('text/') || learnerNote ? 'spoken_confusion' : 'lecture_excerpt';
+  if (isCaptureFragmentKind(input.explicitKind)) return input.explicitKind;
+  if (input.mediaType === 'text/uri-list' || pureHttpUrl.test(input.text)) return 'public_longform';
+  return 'general_material';
 }
 
 export function matchCaptureConcept(text: string, title: string, concepts: readonly CaptureReceiptConceptEntry[]): CaptureReceiptConcept {
@@ -70,7 +66,7 @@ export function captureActions(
 
 export function buildCaptureLearnabilityReceipt(input: {
   learningUse: boolean; document: ReceiptDocument; concepts?: readonly CaptureReceiptConceptEntry[];
-  linked?: CaptureReceiptConceptEntry; book?: CaptureBook;
+  linked?: CaptureReceiptConceptEntry; book?: CaptureBook; explicitKind?: CaptureFragmentKind | undefined;
 }) {
   if (!input.learningUse || (input.document.purposePreset ?? 'save_only') !== 'learning') {
     return {
@@ -83,7 +79,8 @@ export function buildCaptureLearnabilityReceipt(input: {
   const extractionPending = extraction.status === 'pending';
   // 首包只看开头，长文和扫描件不阻塞交入。
   const text = extraction.text.slice(0, 8192);
-  const fragmentKind = extraction.artifactKind === 'board_or_notes' ? 'board_or_notes'
+  const fragmentKind: CaptureFragmentKind = isCaptureFragmentKind(input.explicitKind) ? input.explicitKind
+    : extraction.artifactKind === 'board_or_notes' ? 'board_or_notes'
     : extraction.drafts?.questions.length === 1 ? 'single_question'
     : classifyCaptureFragment({ text, learnerNote, title, mediaType: original.mediaType });
   const matchedConcept = input.linked

@@ -13,25 +13,6 @@ const sameStep = (a: string, b: string) => normalizeExactWorkbookAnswer(a) === n
 
 const hasCalculations = (steps: readonly DerivationStepInput[]) => steps.filter(s => /[=＝⇒→∴]/u.test(s.step)).length >= 2;
 
-const NEGATED_STEP_FAULT = /(?:没|无|未|非|不(?:存在|是|算|会)?$)/u;
-const STEP_FAULT = /第\s*(\d+)\s*步([^，,；;。！？\n第]{0,20}?)(?:错|漏|不符|不成立|偏差|有误)/gu;
-
-function markedStep(comments: readonly string[], count: number, reviewed: ReadonlyMap<number, boolean>) {
-  let earliest: number | undefined;
-  for (const comment of comments) {
-    for (const clause of comment.split(/[，,；;。！？\n]/u)) {
-      for (const match of clause.matchAll(STEP_FAULT)) {
-        if (NEGATED_STEP_FAULT.test(match[2]!.trim())) continue;
-        const index = Number(match[1]) - 1;
-        if (index >= 0 && index < count && !reviewed.get(index) && (earliest === undefined || index < earliest)) {
-          earliest = index;
-        }
-      }
-    }
-  }
-  return earliest;
-}
-
 function closestReference(steps: readonly DerivationStepInput[], references: readonly string[]) {
   let best: DerivationStepInput[] = [];
   let longest = -1;
@@ -48,7 +29,7 @@ function closestReference(steps: readonly DerivationStepInput[], references: rea
   return best;
 }
 
-/** 只从已获准订正的冻结作答投影。评语仅用于定位，不把私有评分依据带回卷面。 */
+/** 只从已获准订正的冻结作答投影，仅依据有效判据、题步绑定与结构化参考比对，缺证据不猜测首错。 */
 export function workbookStepVerdicts(
   attempt: WorkbookAttempt, itemId: string, grades: readonly WorkbookRubricAssessmentView[],
   formal?: StepAssessment, correction?: StepCorrection,
@@ -63,14 +44,7 @@ export function workbookStepVerdicts(
   if (steps.length < 2) return [];
   if (!question || item?.criteria.some(c => c.evaluator.id === 'code-test-suite')) return [];
   const feedback = attempt.feedback.find(f => f.questionId === itemId);
-  const comments = (formal?.outcomes ?? []).flatMap(o => {
-    if (o.itemId !== itemId) return [];
-    if ('feedback' in o && o.feedback) return [o.feedback];
-    return o.state === 'partial' ? [o.reason] : [];
-  });
   const grade = grades.findLast(g => g.questionId === itemId);
-  if (grade) comments.push(grade.feedback);
-  if (feedback?.explanation) comments.push(feedback.explanation);
   const expected = feedback?.expected;
   const answers = expected?.kind === 'exact' ? expected.values : [];
   const equivalents = item?.criteria.flatMap(c => {
@@ -86,25 +60,24 @@ export function workbookStepVerdicts(
   const explanation = feedback?.explanation;
   if (explanation && hasCalculations(submittedSteps(explanation))) solutions.push(explanation);
   const reference = closestReference(steps, solutions);
-  const { reviewed, hasChecks, numbered, structured } = reviewedSteps(steps, itemId, grade, formal, item?.criteria);
+  const { reviewed, hasChecks, numbered, structured, blocked } = reviewedSteps(
+    steps, itemId, grade, formal, item?.criteria,
+  );
+  if (blocked) return [];
   const failed = steps.findIndex((_, i) => reviewed.get(i) === false);
-  const textStep = failed < 0 && !structured ? markedStep(comments, steps.length, reviewed) : undefined;
-  const marked = failed >= 0 ? failed : textStep;
-  if (marked === undefined && hasChecks) return [];
-  const explicit = /推导|列式|求证|证明|演算/u.test(question.prompt);
-  if (!hasCalculations(steps) && !explicit && !hasCalculations(reference) && !numbered && textStep === undefined) return [];
+  if (failed < 0 && hasChecks) return [];
+  if (!isTrace && !hasCalculations(steps) && !hasCalculations(reference) && !numbered && failed < 0) return [];
 
   const compared = stepValidityAgainstReference(steps, reference, sameStep).map((s, i) =>
     reviewed.has(i) ? { ...s, valid: reviewed.get(i) } : s);
   const mismatch = compared.findIndex(s => s.valid === false);
-  // 优先使用明确的逐步评阅依据；仅靠参考文本差异或整题错判时保持 tentative，避免把数学等价写法钉死为错误。
-  const index = marked !== undefined ? marked : mismatch >= 0 ? mismatch : steps.length - 1;
-  const tentative = marked === undefined;
+  // 仅依据明确判据、题步绑定或参考步骤分歧定位首错；缺证据时不猜最后一步。
+  const index = failed >= 0 ? failed : mismatch;
+  if (index < 0) return [];
+  const tentative = failed < 0;
   const minimalQuestion = !tentative
     ? '这一步用到的条件和运算都成立吗？'
-    : mismatch >= 0
-      ? '这一步和参考写法不同，条件和运算都成立吗？'
-      : '目前只能确认整题有偏差，能从结论往前核对吗？';
+    : '这一步和参考写法不同，条件和运算都成立吗？';
   const base = buildDerivationEcfView({
     steps: compared.map((s, i) => {
       if (i === index) return { ...s, valid: false };

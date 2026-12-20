@@ -1,5 +1,5 @@
 import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
-import { compact } from '../../views/parse.ts';
+import { compact, contentConflict, contentInvalid } from '../../views/parse.ts';
 import { applyTextbookRevision } from '../../facts/textbook/revision.ts';
 import type { TextbookRevision } from '../../views/textbook-edits.ts';
 import {
@@ -11,7 +11,7 @@ export async function readTextbookHead(ctx: CommandContext, head: ReturnType<typ
   const snapshot = await ctx.read.fact(head.id, { mode: 'following' });
   if (snapshot.ref.rev !== head.expectedRev) throw new Error(`Fact revision conflict: ${head.id}`);
   const page = textbookPageFrom(snapshot);
-  if (page.archived) throw new Error('教材已归档。');
+  if (page.archived) throw contentConflict('教材已归档。', 'page_archived');
   return { snapshot, page };
 }
 
@@ -29,9 +29,9 @@ export async function writeTextbookPurpose(
   use: 'teaching' | 'background-research',
 ): Promise<readonly FactWrite[]> {
   const current = await ctx.read.fact(id, { mode: 'following' });
-  if (current.type !== textbookPageType) throw new Error('目标事实不是教材页。');
+  if (current.type !== textbookPageType) throw contentConflict('目标事实不是教材页。', 'not_textbook_page');
   if (current.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
-  if (current.purpose.includes('all')) throw new Error('请先明确教材的其他用途。');
+  if (current.purpose.includes('all')) throw contentInvalid('请先明确教材的其他用途。');
   if (current.purpose.includes(use) === enabled) return [];
   const purpose = enabled ? [...current.purpose, use] : current.purpose.filter(value => value !== use);
   return [{ kind: 'set_purpose', id, expectedRev, purpose: purpose.length ? purpose : ['storage'] }];
@@ -45,7 +45,7 @@ export async function writeTextbookRevision(
   const current = await ctx.read.fact(input.id, { mode: 'following' });
   if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
   if (kind === 'revise' && input.edits.some(edit => edit.kind === 'learner_reflection_pin')) {
-    throw new Error('教材边注只能由本人确认。');
+    throw contentInvalid('教材边注只能由本人确认。');
   }
   const { updateSource: _, ...body } = await applyTextbookRevision(ctx, textbookPageFrom(current), input, kind === 'revise');
   return [

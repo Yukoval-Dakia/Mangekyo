@@ -59,9 +59,10 @@ export type ImportPreview = {
   readonly previewToken: string;
   readonly deckName: string;
   readonly lang: 'en' | 'zh' | 'mixed';
+  readonly deckKind?: MemorizeDeckKind;
   readonly counts: { readonly total: number; readonly merged: number; readonly skipped: number; readonly kept: number };
   readonly warnings: readonly string[];
-  readonly sample: readonly (CardFields & { readonly hasAudio: boolean })[];
+  readonly sample: readonly (CardFields & { readonly hasAudio: boolean; readonly kind?: MemorizeCardKind })[];
   readonly mapping?: CardFields;
 };
 export type ImportCommitResult = {
@@ -227,10 +228,14 @@ export async function previewVocabImport(file: File): Promise<ImportPreview> {
   return res.json() as Promise<ImportPreview>;
 }
 
-export const commitVocabImport = (input: { readonly previewToken: string; readonly title?: string; readonly enabled: boolean }) =>
+export const commitVocabImport = (input: {
+  readonly previewToken: string; readonly title?: string; readonly enabled: boolean;
+  readonly deckKind?: MemorizeDeckKind;
+}) =>
   submitMemorize<ImportCommitResult>('/memorize/import/commit', {
     previewToken: input.previewToken,
     ...(input.title ? { title: input.title } : {}),
+    ...(input.deckKind ? { deckKind: input.deckKind } : {}),
     enabled: input.enabled,
   });
 

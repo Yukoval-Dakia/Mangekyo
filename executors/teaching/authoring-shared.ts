@@ -16,7 +16,7 @@ import type { TeachingDependencies } from './index.ts';
 
 export type BackgroundLlmProvider = TeachingProvider | ProviderSettings;
 export type BackgroundLlmTransport = CompletionTransport;
-export type AuthoringErrorCode = 'model_unavailable' | 'model_failed' | 'invalid_input';
+export type AuthoringErrorCode = 'model_unavailable' | 'model_failed' | 'invalid_input' | 'timeout';
 export type AuthoringUsage = AgentUsage;
 
 export class AuthoringError extends Error {

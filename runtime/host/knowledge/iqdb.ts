@@ -42,8 +42,9 @@ import {
 import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
 import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import {
-  assetType, authoredVerificationSummary, interactiveQuestionSlots, publicQuestionBlocks, questionAsset,
-  questionContractHints, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials, type QuestionAsset,
+  AssetBasisError, assetType, authoredVerificationSummary, interactiveQuestionSlots, publicQuestionBlocks,
+  questionAsset, questionContractHints, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials,
+  type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver';
 import {
@@ -55,7 +56,7 @@ import {
   type QuestionMaturity, questionStateId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { getOrInit } from '@mangekyo/module-content/views/content-guard';
-import { compact, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
+import { compact, ContentDomainError, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
 import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import {
@@ -127,14 +128,27 @@ function parseSetQuestionTeachingInput(id: string, raw: Record<string, unknown> 
   return { questionId: pageId(id), requestId, expectedRev, allowed, includeSourceMaterial };
 }
 
-function classifySetQuestionTeachingError(error: unknown) {
-  if (error instanceof IntakeLearningConflict) return requestError(409, error.message);
+export function classifySetQuestionTeachingError(error: unknown) {
+  if (error instanceof IntakeLearningConflict) return requestError(409, error.message, error.code);
+  if (error instanceof AssetBasisError) return requestError(409, sourcePermissionRequired, 'source_teaching_required');
+  if (error instanceof ContentDomainError) {
+    if (error.reason === 'revision_conflict') {
+      return requestError(409, questionRevisionChanged, 'question_revision_conflict');
+    }
+    if (error.reason === 'state_conflict') {
+      return requestError(409, error.message, error.code ?? 'question_state_conflict');
+    }
+    if (error.reason === 'invalid_input') return requestError(400, error.message, error.code ?? 'invalid_request');
+  }
   const { kind, reason } = classifyKernelError(error);
-  const message = error instanceof Error ? error.message : '';
-  if (kind === 'not_found' || (reason !== undefined && reason !== 'purpose')) return requestError(404, '找不到这道题。');
-  if (reason === 'purpose' || message === '题目来源未授权教学用途或依据已变化。') return requestError(409, sourcePermissionRequired);
-  if (kind === 'revision_conflict' || message === '题目基版已变化。') return requestError(409, questionRevisionChanged);
-  if (kind === 'duplicate_command') return requestError(409, '教学授权和上次提交的不同，请刷新后重试。');
+  if (kind === 'not_found' || (reason !== undefined && reason !== 'purpose')) {
+    return requestError(404, '找不到这道题。', 'question_not_found');
+  }
+  if (reason === 'purpose') return requestError(409, sourcePermissionRequired, 'source_teaching_required');
+  if (kind === 'revision_conflict') return requestError(409, questionRevisionChanged, 'question_revision_conflict');
+  if (kind === 'duplicate_command') {
+    return requestError(409, '教学授权和上次提交的不同，请刷新后重试。', 'duplicate_request_conflict');
+  }
   return error;
 }
 
@@ -630,7 +644,7 @@ export function openIqdb(
     },
 
     setTeaching: async (id: string, raw: Record<string, unknown>) => {
-      if (!exec) throw requestError(503, '当前服务不支持题库教学授权。');
+      if (!exec) throw requestError(503, '当前服务不支持题库教学授权。', 'service_unavailable');
       const { questionId, requestId, expectedRev, allowed, includeSourceMaterial } = validated(() =>
         parseSetQuestionTeachingInput(id, raw),
       );
@@ -652,7 +666,9 @@ export function openIqdb(
             const baseRead = host.read(tx, 'storage');
             const read = { ...baseRead, fact: reader.fact as typeof baseRead.fact };
             const question = await read.fact(questionId, { mode: 'following' });
-            if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, questionRevisionChanged);
+            if (question.type !== assetType || question.ref.rev !== expectedRev) {
+              throw requestError(409, questionRevisionChanged, 'question_revision_conflict');
+            }
             const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
             const authorizeSources = allowed && includeSourceMaterial === true;
             const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
@@ -668,7 +684,9 @@ export function openIqdb(
               }),
             );
             const pending = authorizeSources ? sources.filter(source => !source.teaching) : [];
-            if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
+            if (pending.length && !(activity && capture)) {
+              throw requestError(409, sourcePermissionRequired, 'source_teaching_required');
+            }
             const run = async (type: string, cmdKey: string, input: Json) => {
               const result = await lockedExec({
                 learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input,

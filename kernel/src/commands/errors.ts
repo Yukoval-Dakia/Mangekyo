@@ -1,10 +1,11 @@
-import { FactNotFoundError } from '../declarations/read-errors.ts';
+import { FactNotFoundError, matchesMarkedError } from '../declarations/read-errors.ts';
 import { FactReadDeniedError } from './reads.ts';
 
 export type KernelErrorKind =
   | 'not_found' | 'denied' | 'duplicate_command' | 'revision_conflict' | 'already_exists'
-  | 'retracted' | 'purpose_write_denied' | 'protected_draft' | 'proposal_not_found' | 'proposal_decided' | 'unknown_command'
-  | 'command_not_found' | 'command_already_undone' | 'command_not_undoable' | 'unknown';
+  | 'retracted' | 'purpose_write_denied' | 'protected_draft' | 'unowned_fact_type' | 'proposal_not_found'
+  | 'proposal_decided' | 'unknown_command' | 'command_not_found' | 'command_already_undone' | 'command_not_undoable'
+  | 'unknown';
 export type KernelError = Readonly<{ kind: KernelErrorKind; reason?: string; cause: unknown }>;
 export type KernelErrorHandlers<T> = Partial<Record<KernelErrorKind, (e: KernelError) => T>> &
   Readonly<{ otherwise: (e: KernelError) => T }>;
@@ -13,14 +14,22 @@ export type OptionalKernelErrorHandlers<T> = Partial<Record<KernelErrorKind, (e:
 
 const stringRules: readonly (readonly [RegExp, KernelErrorKind])[] = [
   [/^Command ID already used with a different command identity$/, 'duplicate_command'],
-  [/^Fact revision conflict(?:$|:)/, 'revision_conflict'], [/^Fact already exists:/, 'already_exists'],
+  [/^Fact revision conflict(?:$|:)/, 'revision_conflict'], [/^Fact update conflict$/, 'revision_conflict'],
+  [/^Fact already exists:/, 'already_exists'], [/^Fact type is not registry-owned:/, 'unowned_fact_type'],
   [/^Fact is retracted:/, 'retracted'], [/^Fact purpose does not allow this write:/, 'purpose_write_denied'],
   [/^Fact does not exist:/, 'not_found'], [/^Proposal not found$/, 'proposal_not_found'],
   [/^Proposal already decided$/, 'proposal_decided'], [/^Unknown command:/, 'unknown_command'],
   [/^Command not found:/, 'command_not_found'], [/^Command already undone:/, 'command_already_undone'],
   [/^(?:Cannot undo an undo command:|Command is not undoable)/, 'command_not_undoable'],
 ];
-export class ProtectedDraftError extends Error {}
+const protectedDraftMarker = Symbol.for('@mangekyo/kernel.command-error.protected-draft.v1');
+export class ProtectedDraftError extends Error {
+  readonly [protectedDraftMarker] = true;
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return super[Symbol.hasInstance](value)
+      || matchesMarkedError(this, ProtectedDraftError, protectedDraftMarker, value);
+  }
+}
 
 export function classifyKernelError(cause: unknown): KernelError {
   if (cause instanceof ProtectedDraftError) return { kind: 'protected_draft', cause };

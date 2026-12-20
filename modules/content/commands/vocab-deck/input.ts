@@ -1,4 +1,6 @@
-import { bad, deckLangOf, list, num, rec, text, vocabDeckEntry, vocabDeckMedia, vocabUlid } from '../../facts/vocab-deck/values.ts';
+import {
+  bad, deckKindOf, deckLangOf, list, num, rec, text, vocabDeckEntry, vocabDeckMedia, vocabUlid,
+} from '../../facts/vocab-deck/values.ts';
 
 export function importVocabDeckInput(input: unknown) {
   const value = rec(input, '导入请求');
@@ -7,6 +9,7 @@ export function importVocabDeckInput(input: unknown) {
   return {
     deckId: vocabUlid(value.deckId, '词书标识'), title: text(value.title, '词书名', 200),
     lang: deckLangOf(value.lang), enabled: value.enabled !== false,
+    ...(value.deckKind === undefined ? {} : { deckKind: deckKindOf(value.deckKind) }),
     entries: entries.map(vocabDeckEntry), media: list(value.media, 512, '导入媒体').map(vocabDeckMedia),
   };
 }

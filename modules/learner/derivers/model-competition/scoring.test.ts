@@ -16,35 +16,30 @@ it('MAN-673 D338 independent recovery, repeated items, assistance and relapse', 
   const errors = [sample('a', 'incorrect'), sample('b', 'incorrect')];
   const passes = rows.filter(r => r.kind === 'sustained_correct').map(r => sample(r.id, r.observed));
   const llr = (xs: ModelCompetitionAttemptSample[]) => score(xs).competing_models[0]!.log_likelihood_ratio;
-  const high = passes.map(s => ({ ...s, timed: true }));
-  expect(llr(errors)).toBeGreaterThan(llr(errors.map(s => ({ ...s, verdict: 'partial' }))));
-  expect(llr([...errors, ...high])).toBeLessThan(llr([...errors, ...passes]));
-  for (const noisy of [{ independent: false }, { questionKey: 'a' }, { zone: 'camouflage' as const }]) {
-    expect(llr([...errors, ...passes.map(s => ({ ...s, ...noisy }))])).toEqual(llr(errors));
-  }
-  const low = [...errors, ...passes];
-  expect(llr(low)).toBeCloseTo(2 * Math.log(10) - 6 * Math.log(2.8), 5);
-  expect(misconceptionStatus(true, signature, score(low))).toBe('suppressed_low_load');
-  const extra = sample('d', 'correct');
-  const lowOnly = score([...low, extra]);
-  expect(lowOnly.competing_models[0]?.sprt_state).toBe('unsupported');
-  expect(misconceptionStatus(true, signature, lowOnly)).toBe('suppressed_low_load');
-  expect(misconceptionStatus(true, signature, score([...low, { ...extra, timed: true }]))).toBe('resolved');
-  expect(score([...errors, ...high])).toMatchObject({ relapse_state: 'inhibited_under_load', camouflage_zone: false });
-  const relapse = { ...sample('z', 'incorrect'), timed: true };
-  expect(misconceptionStatus(true, signature, score([...errors, ...high, relapse]))).toBe('relapsed');
-  const singlePass = score([...errors, high[0]!]);
-  expect(singlePass.relapse_state).toBe('suppressed_low_load');
+  const high = passes.map(s => ({ ...s, timed: true })), low = [...errors, ...passes];
+  const extra = sample('d', 'correct'), lowOnly = score([...low, extra]);
+  const relapse = { ...sample('z', 'incorrect'), timed: true }, relapsed = [...low, relapse];
   const samePaper = { ...relapse, itemId: 'q0', questionKey: 'new', verdict: 'correct' as const };
-  expect(score([...low, samePaper, relapse])).toEqual(score([...low, relapse]));
   const after = high.map((_, i) => ({ ...sample('zz' + i, 'correct'), timed: true }));
-  const relapsed = [...low, relapse];
-  expect(score([...relapsed, { ...after[0]!, timed: false }]).reason).toBe('relapsed_under_load');
-  const recovered = score([...relapsed, ...after]);
-  expect(recovered.reason).toBeUndefined();
-  expect(recovered.relapse_state).toBe('inhibited_under_load');
-  const other = errors.map(s => ({ ...s, signature: 'stage:modeling' }));
-  expect(score([...errors, ...other, ...high]).high_load_passes).toBe(0);
+  const other = errors.map(s => ({ ...s, signature: 'stage:modeling' })), recovered = score([...relapsed, ...after]);
+  expect(llr(low)).toBeCloseTo(2 * Math.log(10) - 6 * Math.log(2.8), 5);
+  expect([
+    llr(errors) > llr(errors.map(s => ({ ...s, verdict: 'partial' }))),
+    llr([...errors, ...high]) < llr([...errors, ...passes]),
+    ...[{ independent: false }, { questionKey: 'a' }, { zone: 'camouflage' as const }]
+      .map(noisy => llr([...errors, ...passes.map(s => ({ ...s, ...noisy }))]) === llr(errors)),
+    misconceptionStatus(true, signature, score(low)), lowOnly.competing_models[0]?.sprt_state,
+    misconceptionStatus(true, signature, lowOnly),
+    misconceptionStatus(true, signature, score([...low, { ...extra, timed: true }])),
+    score([...errors, ...high]), misconceptionStatus(true, signature, score([...errors, ...high, relapse])),
+    score([...errors, high[0]!]).relapse_state, score([...low, samePaper, relapse]),
+    score([...relapsed, { ...after[0]!, timed: false }]).reason, recovered.reason, recovered.relapse_state,
+    score([...errors, ...other, ...high]).high_load_passes,
+  ]).toMatchObject([
+    true, true, true, true, true, 'suppressed_low_load', 'unsupported', 'suppressed_low_load', 'resolved',
+    { relapse_state: 'inhibited_under_load', camouflage_zone: false }, 'relapsed', 'suppressed_low_load',
+    score(relapsed), 'relapsed_under_load', undefined, 'inhibited_under_load', 0,
+  ]);
 });
 
 it('同题两个错因共享一次题目历史，未区分模式的通过不抵消任一模式', () => {
@@ -55,14 +50,14 @@ it('同题两个错因共享一次题目历史，未区分模式的通过不抵�
       feedback: [{ questionId: 'q', result: 'incorrect', helpLevel: 'independent' }],
     }, { id, signatureByItem: { q: [...signatures, signatures[0]!] }, questionKeys: { q: 'same' } });
   });
-  const first = samples.filter(s => s.signature === 'a');
-  const expected = score(first).competing_models[0]!.log_likelihood_ratio;
+  const expected = score(samples.filter(s => s.signature === 'a')).competing_models[0]!.log_likelihood_ratio;
   const result = score([...samples, {
     attemptId: factId(stableId('pass')), attemptRev: 1 as Revision, itemId: 'new', submittedAt: 'later',
     questionKey: 'new', independent: true, verdict: 'correct', timed: true,
   }]);
-  expect(result.competing_models).toEqual(signatures.map(({ signature, label }) => expect.objectContaining({
-    model_id: signature, label, evidence_count: 2, log_likelihood_ratio: expected,
-  })));
-  expect(result.high_load_passes).toBe(0);
+  expect([result.competing_models, result.high_load_passes]).toEqual([
+    signatures.map(({ signature, label }) => expect.objectContaining({
+      model_id: signature, label, evidence_count: 2, log_likelihood_ratio: expected,
+    })), 0,
+  ]);
 });

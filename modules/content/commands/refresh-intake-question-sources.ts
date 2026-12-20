@@ -3,7 +3,7 @@ import { assetType, checkQuestionTeachingSources, requireTextbookBodyBasis } fro
 import { refreshIntakeQuestionSources } from './question/refresh-sources.ts';
 import { unheldSourceRead } from '../views/intake-question-graph.ts';
 import { refreshIntakeQuestionSourcesCommand } from '../views/intake-question-bank.ts';
-import { fields, pageId, record, revision } from '../views/parse.ts';
+import { contentConflict, contentRevisionConflict, fields, pageId, record, revision } from '../views/parse.ts';
 import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '../views/question-state.ts';
 import { supersedePendingMetaDraft } from './question/writes.ts';
 
@@ -16,7 +16,9 @@ export default defineCommand({
   } },
   async write(ctx, { id, expectedRev }): Promise<readonly FactWrite[]> {
     const question = await ctx.read.fact(id, { mode: 'following' });
-    if (question.type !== assetType || question.ref.rev !== expectedRev) throw new Error('题目基版已变化。');
+    if (question.type !== assetType || question.ref.rev !== expectedRev) {
+      throw contentRevisionConflict('题目基版已变化。', 'question_revision_conflict');
+    }
     const read = unheldSourceRead(ctx.read);
     const asset = await refreshIntakeQuestionSources(read, question);
     if (!asset) return [];
@@ -24,7 +26,9 @@ export default defineCommand({
     await checkQuestionTeachingSources(read, asset);
     const metadata = await ctx.read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
     const draft = metadata.type === questionMetaDraftType ? parseQuestionMetaDraft(metadata.value) : null;
-    if (!draft || draft.id !== id || draft.expectedRev !== expectedRev) throw new Error('活元信息与题版不匹配。');
+    if (!draft || draft.id !== id || draft.expectedRev !== expectedRev) {
+      throw contentConflict('活元信息与题版不匹配。', 'question_meta_mismatch');
+    }
     const nextRev = revision(expectedRev + 1);
     return [
       { kind: 'correct', id, expectedRev, data: asset },

@@ -29,7 +29,10 @@ studioPgTest('MAN-675 已关联但不可练的题不占库存，不阻止维护�
         { questionId, restrictions, recheck: 0, last: null }, grant);
     }
   }));
-  const question = { conceptId, prompt: '1+2', answer: '3', explanation: '相加', rationale: '核对' };
+  const question = {
+    conceptId, prompt: '1+2', answer: '3', explanation: '相加', rationale: '核对',
+    completeness: { answerable: true, requiresDiagram: false, referents: [] },
+  };
   const agent = vi.fn(async () => ({ proposal: { ...proposal, suggestedQuestions: [question] }, usage }));
   const maintain = (verificationConfigured: boolean) => openKnowledgeMaintenance(db, {
     activity, content, agent, verificationConfigured, carePause: openCarePause(db, companion),

@@ -13,7 +13,7 @@ import {
 } from './misconception-source.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
-  choice, compact, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
+  choice, compact, contentInvalid, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
   record, revision, sourceUseOf, text, tick, ulidPattern, unitInterval,
 } from './parse.ts';
 
@@ -113,7 +113,9 @@ function variant(input: unknown): KnowledgeVariant {
   const [preserved, changed] = [list(value.preserved).map(i => text(i, '变式条件')), list(value.changed).map(i => text(i, '变式条件'))];
   const [spoilsNext, relation] = [spoilsNextValues.find(v => v === value.spoilsNext), variantRelations.find(k => value.relation === k)];
   if (!preserved.length || !changed.length || preserved.some(c => changed.includes(c)) || !spoilsNext ||
-      (value.relation !== undefined && !relation) || (relation === 'single_condition' && changed.length !== 1)) throw new Error('变式条件或 spoilsNext 方向无效。');
+      (value.relation !== undefined && !relation) || (relation === 'single_condition' && changed.length !== 1)) {
+    throw contentInvalid('变式条件或 spoilsNext 方向无效。');
+  }
   return { familyId: key(value.familyId), preserved, changed, spoilsNext, ...compact({ relation }) };
 }
 
@@ -122,9 +124,9 @@ export function parseMotifBridge(input: unknown): KnowledgeMotifBridge {
   fields(value, 'sharedSkeleton', 'analogyBreakdown', 'disciplines');
   const [sharedSkeleton, analogyBreakdown] = [text(value.sharedSkeleton, '共享骨架').trim(), text(value.analogyBreakdown, '类比失效断裂点').trim()];
   const distinct = dedupeStrings(list(value.disciplines).map(item => text(item, '学科标签')));
-  if (!sharedSkeleton || sharedSkeleton.length > 1000) throw new Error('跨域母题边必须提供有效的共享骨架说明。');
-  if (!analogyBreakdown || analogyBreakdown.length > 1000) throw new Error('跨域母题边必须提供非空的类比失效断裂点。');
-  if (distinct.length < 2 || distinct.length > 16) throw new Error('跨域母题边至少跨越两个不同学科。');
+  if (!sharedSkeleton || sharedSkeleton.length > 1000) throw contentInvalid('跨域母题边必须提供有效的共享骨架说明。');
+  if (!analogyBreakdown || analogyBreakdown.length > 1000) throw contentInvalid('跨域母题边必须提供非空的类比失效断裂点。');
+  if (distinct.length < 2 || distinct.length > 16) throw contentInvalid('跨域母题边至少跨越两个不同学科。');
   return { sharedSkeleton, analogyBreakdown, disciplines: distinct as [string, string, ...string[]] };
 }
 
@@ -140,26 +142,35 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
   fields(value, 'kind', 'from', 'to', 'sourceUses', 'scope', 'variant', 'motifBridge', 'verification', 'confidence', 'weight');
   const kind = value.kind === 'canonical_archetype' ? 'instance_of' : choice(value.kind, knowledgeEdgeKinds, '知识边类型');
   const [from, to, sourceUses, scope] = [endpointInput(value.from), endpointInput(value.to), list(value.sourceUses).map(sourceUse), text(value.scope, '适用范围').trim()];
-  if (!sourceUses.length || sourceUses.length > 32 || scope.length > 1000) throw new Error('知识边的来源或适用范围无效。');
+  if (!sourceUses.length || sourceUses.length > 32 || scope.length > 1000) throw contentInvalid('知识边的来源或适用范围无效。');
   const seen = new Set(sourceUses.map(knowledgeUseKey));
-  if (seen.size !== sourceUses.length) throw new Error('来源使用见证不能重复。');
-  if ((isPrerequisiteDagEdgeKind(kind) || kind === 'encompasses') && from.sourceUse.id === to.sourceUse.id) throw new KnowledgeEdgeCycleError('知识边不能指向自身：先修有向边禁止自环。');
-  if (from.sourceUse.id === to.sourceUse.id && from.blockId === to.blockId) throw new Error('知识边不能指向自身。');
-  if (!seen.has(knowledgeUseKey(from.sourceUse)) || !seen.has(knowledgeUseKey(to.sourceUse))) throw new Error('每个端点必须来自实际来源使用见证。');
-  if ((kind === 'variant_of') !== (value.variant !== undefined)) throw new Error(kind === 'variant_of' ? '变式边需要两道题及变式条件。' : '只有变式边可以保存变式条件。');
+  if (seen.size !== sourceUses.length) throw contentInvalid('来源使用见证不能重复。');
+  if ((isPrerequisiteDagEdgeKind(kind) || kind === 'encompasses') && from.sourceUse.id === to.sourceUse.id) {
+    throw new KnowledgeEdgeCycleError('知识边不能指向自身：先修有向边禁止自环。');
+  }
+  if (from.sourceUse.id === to.sourceUse.id && from.blockId === to.blockId) throw contentInvalid('知识边不能指向自身。');
+  if (!seen.has(knowledgeUseKey(from.sourceUse)) || !seen.has(knowledgeUseKey(to.sourceUse))) {
+    throw contentInvalid('每个端点必须来自实际来源使用见证。');
+  }
+  if ((kind === 'variant_of') !== (value.variant !== undefined)) {
+    throw contentInvalid(kind === 'variant_of' ? '变式边需要两道题及变式条件。' : '只有变式边可以保存变式条件。');
+  }
   if ((kind === 'shares_motif') !== (value.motifBridge !== undefined)) {
-    throw new Error(kind === 'shares_motif' ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。' : '只有跨域母题边可以保存母题桥接信息。');
+    throw contentInvalid(kind === 'shares_motif'
+      ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。' : '只有跨域母题边可以保存母题桥接信息。');
   }
   const epRule = ENDPOINT_RULES[kind];
-  if (epRule && ((epRule[0] !== null && from.kind !== epRule[0]) || to.kind !== epRule[1])) throw new Error(epRule[2]);
+  if (epRule && ((epRule[0] !== null && from.kind !== epRule[0]) || to.kind !== epRule[1])) {
+    throw contentInvalid(epRule[2]);
+  }
   if (kind === 'addresses_pitfall') {
     if (to.kind === 'misconception') {
-      if (!['question', 'chapter', 'note'].includes(from.kind)) throw new Error('错因关联须由题目或教材块指向错因模式。');
+      if (!['question', 'chapter', 'note'].includes(from.kind)) throw contentInvalid('错因关联须由题目或教材块指向错因模式。');
     } else if (!['work', 'claim'].includes(to.kind)) {
-      throw new Error('纠正常见错误关系须指向错因模式。');
+      throw contentInvalid('纠正常见错误关系须指向错因模式。');
     }
   } else if (from.kind === 'misconception' || to.kind === 'misconception') {
-    throw new Error('错因模式端点仅用于纠正常见错误关系。');
+    throw contentInvalid('错因模式端点仅用于纠正常见错误关系。');
   }
   return {
     kind, from, to, sourceUses, scope,
@@ -398,7 +409,7 @@ export async function readKnowledgeUse(ctx: AssetReadContext, use: KnowledgeSour
 
 export function parseEdgeClaim(value: unknown): KnowledgeEdge {
   const edge = parseKnowledgeEdge(value);
-  if (edge.verification) throw new Error('边的核验证明由确认命令填写。');
+  if (edge.verification) throw contentInvalid('边的核验证明由确认命令填写。');
   return edge;
 }
 
@@ -432,7 +443,9 @@ export function parseEdgeWrite(input: unknown) {
   const value = record(input);
   const purpose = choice(value.purpose ?? 'storage', ['storage', 'teaching'] as const, '知识边用途');
   const existingPrerequisiteEdgeIds = opt(value.existingPrerequisiteEdgeIds, raw => list(raw).map(pageId));
-  if (existingPrerequisiteEdgeIds && existingPrerequisiteEdgeIds.length > 128) throw new Error('已有先修边校验集合超过上限。');
+  if (existingPrerequisiteEdgeIds && existingPrerequisiteEdgeIds.length > 128) {
+    throw contentInvalid('已有先修边校验集合超过上限。');
+  }
   return { id: pageId(value.id), purpose, edge: parseEdgeClaim(value.edge), ...compact({ existingPrerequisiteEdgeIds }) };
 }
 
@@ -457,7 +470,7 @@ export function parseEdgeEvidence(input: unknown) {
     const offset = note.offset;
     if (edge.kind !== 'shares_motif' || method !== 'independent_check' ||
         typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= 4000) {
-      throw new Error('跨域反例必须指向共享母题和本人作答。');
+      throw contentInvalid('跨域反例必须指向共享母题和本人作答。');
     }
     const checkRef = opt(note.checkRef, sourceUse);
     return { edgeRef: sourceUse(note.edgeRef), turnRef: sourceUse(note.turnRef), offset, ...compact({ checkRef }) };

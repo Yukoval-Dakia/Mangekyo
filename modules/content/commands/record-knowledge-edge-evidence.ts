@@ -1,5 +1,5 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { fields, record, sourceUseOf } from '../views/parse.ts';
+import { contentConflict, fields, record, sourceUseOf } from '../views/parse.ts';
 import {
   knowledgeEdgeEvidenceType, knowledgeUseKey, motifCheckText, openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge,
 } from '../views/knowledge-edge.ts';
@@ -21,7 +21,7 @@ export default defineCommand({
     const note = input.evidence.motifNote;
     if (note) {
       const target = await openKnowledgeWalkEdge(ctx, note.edgeRef.id, { mode: 'following' });
-      if (!target) throw new Error('共享母题已不可用。');
+      if (!target) throw contentConflict('共享母题已不可用。', 'evidence_changed');
       const turn = await ctx.read.fact(note.turnRef.id, { mode: 'following', requirePurpose: 'teaching' });
       const { verification: _proof, ...claim } = target.original;
       const { caseId, answer, turnOnly } = record(turn.value);
@@ -29,12 +29,14 @@ export default defineCommand({
           JSON.stringify(claim) !== JSON.stringify(input.evidence.edge) || turn.type !== 'activity.studyTurn' ||
           knowledgeUseKey(sourceUseOf(turn)) !== knowledgeUseKey(note.turnRef) || caseId !== 'companion' || turnOnly ||
           typeof answer !== 'string' || !answer.slice(note.offset).trim()) {
-        throw new Error('边界笔记的原边或作答已变化。');
+        throw contentConflict('边界笔记的原边或作答已变化。', 'evidence_changed');
       }
       if (note.checkRef) {
         const check = await ctx.read.fact(note.checkRef.id, { mode: 'following', requirePurpose: 'teaching' });
-        if (note.offset || knowledgeUseKey(sourceUseOf(check)) !== knowledgeUseKey(note.checkRef) || !motifCheckText(check, turn.ref.id))
-          throw new Error('反例作答已变化。');
+        if (note.offset || knowledgeUseKey(sourceUseOf(check)) !== knowledgeUseKey(note.checkRef)
+            || !motifCheckText(check, turn.ref.id)) {
+          throw contentConflict('反例作答已变化。', 'evidence_changed');
+        }
         sources.push(check);
       }
       sources.push(target.fact, turn);

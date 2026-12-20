@@ -1,5 +1,7 @@
 import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/views/textbook-undo-journal';
-import { isPlainObject, jsonDeepEqual, key } from '@mangekyo/module-content/views/parse';
+import {
+  contentConflict, ContentDomainError, contentInvalid, contentNotFound, isPlainObject, jsonDeepEqual, key,
+} from '@mangekyo/module-content/views/parse';
 import {
   changesTextbookPosition, groupTextbookEdits, parseTextbookRevision, type TextbookRevision,
 } from '@mangekyo/module-content/views/textbook-edits';
@@ -12,8 +14,8 @@ import {
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  commandId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, mapKernelError, patchEffectResult,
-  readEffectReceipt, readFactsWithRevs,
+  classifyKernelError, commandId, isFactUnavailable, isFactWitnessMismatch, isJson, isKernelErrorKind, isRecord,
+  mapKernelError, patchEffectResult, readEffectReceipt, readFactsWithRevs,
   readProposalById, readRecordedCommand, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
@@ -94,8 +96,9 @@ export async function undoOvernight(
   requireWindow(now(), Date.parse(item.changedAt) + OVERNIGHT_WINDOW_MS, '这条后台成果已超过 24 小时撤回期。');
   const requestId = typeof input.requestId === 'string' ? input.requestId : '';
   const receipt = await undoLearnerCommand(db, token, ['overnight-undo'], { learner, requestId }).catch(error => {
-    if (error instanceof Error && /Fact revision conflict|Command already undone|Command is not undoable/.test(error.message))
-      throw requestError(409, '这条成果已有后续变化，无法整体撤回。');
+    const { kind } = classifyKernelError(error);
+    if (kind === 'revision_conflict' || kind === 'command_already_undone' || kind === 'command_not_undoable')
+      throw requestError(409, '这条成果已有后续变化，无法整体撤回。', kind);
     throw error;
   });
   return { status: 'undone' as const, commandId: receipt.commandId, ref: receipt.wrote[0] };
@@ -231,9 +234,15 @@ function translateProposalError(error: unknown): never {
     duplicate_command: () => requestError(409, '同一审批请求已用于不同操作。', 'duplicate_command'),
     retracted: () => requestError(409, '提议目标已撤回。', 'proposal_unavailable'),
     otherwise: () => {
-      if (!(error instanceof Error)) return error;
-      if (/已变化|冲突|已存在|缺少/.test(error.message)) return requestError(409, error.message, 'proposal_conflict');
-      return /无效|不能|须|需要|最多/.test(error.message) ? requestError(400, error.message, 'invalid_request') : error;
+      if (error instanceof ContentDomainError) {
+        if (error.reason === 'revision_conflict' || error.reason === 'state_conflict') {
+          return requestError(409, error.message, error.code ?? 'proposal_conflict');
+        }
+        if (error.reason === 'invalid_input') return requestError(400, error.message, error.code ?? 'invalid_request');
+        if (error.reason === 'access_denied') return requestError(403, error.message, error.code ?? 'access_denied');
+        return requestError(404, error.message, error.code ?? 'not_found');
+      }
+      return error;
     },
   });
 }
@@ -350,7 +359,9 @@ export async function undoClassroomPatch(
     return (change.edits ?? []).map(edit => edit.blockId).filter(id => typeof id === 'string');
   });
   const receipt = await undoLearnerCommand(db, token, ['textbook-distill-undo', learner, page], { learner, hooks }).catch(error => {
-    if (error instanceof Error && error.message.startsWith('Command already undone:')) throw requestError(409, '该课堂沉淀已撤回。');
+    if (isKernelErrorKind(error, 'command_already_undone')) {
+      throw requestError(409, '该课堂沉淀已撤回。', 'command_already_undone');
+    }
     throw error;
   });
   return { status: 'reverted' as const, ref: receipt.wrote[0]!, restoredBlockIds };
@@ -371,7 +382,7 @@ type TextbookUndoScope = UndoJournal & {
 function writtenTextbookPage(receipt: CommandReceipt, learner: LearnerId, page: FactId) {
   const [ref] = receipt.wrote;
   if (receipt.state !== 'done' || receipt.wrote.length !== 1 || ref?.learner !== learner || ref.id !== page)
-    throw new Error(missingUndoMsg);
+    throw contentNotFound(missingUndoMsg, 'undo_not_found');
   return ref;
 }
 
@@ -388,19 +399,27 @@ async function readAdoption(
   const proposal = await recorded(proposalId);
   const source = proposal?.input;
   if (proposal?.type !== 'content.reviseTextbookPage' || proposal.state !== 'proposed' || !isPlainObject(source) ||
-      source.actor !== 'companion' || token !== await decisionId(learner, page, proposalId)) throw new Error(badAdoptMsg);
+      source.actor !== 'companion' || token !== await decisionId(learner, page, proposalId)) {
+    throw contentInvalid(badAdoptMsg, 'invalid_adoption');
+  }
   const revision = parseTextbookRevision(source.input);
   if (Array.isArray(selection) && selection.length > 0 && selection.every(v => typeof v === 'string')) {
     const selected = new Set(selection);
     const edits = revision.edits.filter(edit => selected.has(edit.blockId));
-    if (revision.id !== page || source.purpose !== 'teaching' || edits.length !== selection.length) throw new Error(badAdoptMsg);
+    if (revision.id !== page || source.purpose !== 'teaching' || edits.length !== selection.length) {
+      throw contentInvalid(badAdoptMsg, 'invalid_adoption');
+    }
     return { revision: { ...revision, edits }, confirmedGroup: false };
   }
-  if (!isPlainObject(selection) || selection.page !== page || selection.action !== 'accept') throw new Error(badAdoptMsg);
+  if (!isPlainObject(selection) || selection.page !== page || selection.action !== 'accept') {
+    throw contentInvalid(badAdoptMsg, 'invalid_adoption');
+  }
   const confirmedGroup = typeof selection.confirmationId === 'string' && source.purpose === 'storage' &&
     proposalId === await storageProposalId(learner, page, commandId(selection.confirmationId));
   if (revision.id !== page || (confirmedGroup ? revision.edits.length < 2
-    : source.purpose !== 'teaching' || groupTextbookEdits(revision.edits).length !== 1)) throw new Error(badAdoptMsg);
+    : source.purpose !== 'teaching' || groupTextbookEdits(revision.edits).length !== 1)) {
+    throw contentInvalid(badAdoptMsg, 'invalid_adoption');
+  }
   return { revision, confirmedGroup };
 }
 
@@ -410,7 +429,9 @@ async function readUndoSource(recorded: UndoJournal['recorded'], request: UndoRe
   const envelope = isPlainObject(original?.input) ? original.input : undefined;
   const change = nestedCommandInput(original);
   const receipt = original?.receipt as CommandReceipt | undefined;
-  if (original?.state !== 'done' || receipt?.commandId !== token || !change) throw new Error(missingUndoMsg);
+  if (original?.state !== 'done' || receipt?.commandId !== token || !change) {
+    throw contentNotFound(missingUndoMsg, 'undo_not_found');
+  }
   const { rev: appliedRev } = writtenTextbookPage(receipt, learner, page);
   if (original.type === 'content.reviseTextbookPage' && change.id === page && change.expectedRev === appliedRev - 1) {
     const edit = Array.isArray(change.edits) && change.edits.length === 1 ? change.edits[0] : undefined;
@@ -423,7 +444,9 @@ async function readUndoSource(recorded: UndoJournal['recorded'], request: UndoRe
   }
   if (envelope?.actor !== 'companion' || change.id !== page ||
       !((original.type === 'content.createTextbookPage' && appliedRev === 1) ||
-        (original.type === 'content.reviseTextbookDraft' && change.expectedRev === appliedRev - 1))) throw new Error(missingUndoMsg);
+        (original.type === 'content.reviseTextbookDraft' && change.expectedRev === appliedRev - 1))) {
+    throw contentNotFound(missingUndoMsg, 'undo_not_found');
+  }
   return { appliedRev };
 }
 
@@ -440,7 +463,9 @@ export async function undoTextbookReceipt(scope: TextbookUndoScope, request: Und
   const previousUndo = await recorded(id);
   if (previousUndo) {
     const stored = nestedCommandInput(previousUndo);
-    if (previousUndo.type !== undoTextbookCommand || stored?.id !== page || !isJson(stored)) throw new Error('教材撤回记录无效。');
+    if (previousUndo.type !== undoTextbookCommand || stored?.id !== page || !isJson(stored)) {
+      throw contentInvalid('教材撤回记录无效。', 'invalid_undo_record');
+    }
     return sendUndo(stored);
   }
   const direct = { id: page, expectedRev: appliedRev, priorRev };
@@ -458,7 +483,7 @@ export async function undoTextbookReceipt(scope: TextbookUndoScope, request: Und
   const moveBlockIds = edits.filter(changesTextbookPosition).map(edit => edit.blockId);
   if (jsonDeepEqual(before.basis, saved.basis)) return sendUndo({ ...input, moveBlockIds });
   const groupBasis = confirmedGroup || (edits.length > 1 && !!revision.basis?.length);
-  if (!groupBasis || !scope.revisionCommands) throw new Error('教材差异的依据已合入后续版本。');
+  if (!groupBasis || !scope.revisionCommands) throw contentConflict('教材差异的依据已合入后续版本。', 'group_basis_merged');
   const bindRead = bindGroupUndoJournal({
     learner, id: page, expectedRev, appliedRev, blockIds, ...(confirmedGroup ? {} : { revision }),
   }, { recorded, revisionCommands: scope.revisionCommands.bind(scope) });

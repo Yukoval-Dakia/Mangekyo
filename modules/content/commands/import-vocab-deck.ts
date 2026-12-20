@@ -18,6 +18,7 @@ export default defineCommand({
     const deck = {
       title: input.title,
       lang: input.lang,
+      ...(input.deckKind === undefined ? {} : { deckKind: input.deckKind }),
       entryCount: input.entries.length,
       mediaCount: input.media.length,
       enabled: input.enabled,

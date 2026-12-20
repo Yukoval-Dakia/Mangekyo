@@ -29,6 +29,15 @@ export type AuthorizedClassroomSnapshot =
           }
         | undefined;
       readonly sealed?: boolean | undefined;
+      readonly resolvedQuestions?: ReadonlyMap<string, Record<string, unknown>> | undefined;
+      readonly strictQuestionRef?: boolean | undefined;
+      readonly handoutGuard?:
+        | {
+            readonly expectedHandoutRev?: number | undefined;
+            readonly presentedIds?: readonly string[] | undefined;
+            readonly answeredIds?: readonly string[] | undefined;
+          }
+        | undefined;
     };
 
 const classroomRead = Symbol('classroomRead');

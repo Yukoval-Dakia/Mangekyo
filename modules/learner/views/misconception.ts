@@ -1,7 +1,7 @@
 import { factId, stableId, type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type Tick } from '@mangekyo/kernel';
 import { ulidPattern } from '@mangekyo/module-content/views/parse';
 import { parseMisconceptionTurnUses } from '@mangekyo/module-content/views/misconception-source';
-import { arr, canonicalErrorStage, ERROR_STAGE_META, rec, str, type ErrorStage } from './mastery.ts';
+import { arr, canonicalErrorStage, ERROR_STAGE_META, ERROR_STAGE_ORDER, rec, str, type ErrorStage } from './mastery.ts';
 import { record, witness } from './memory-evidence.ts';
 import { competitionSignature, projectModelCompetitionView } from './model-competition-engine.ts';
 import { misconceptionPatternId } from './misconception-pattern.ts';
@@ -248,25 +248,59 @@ function shortLine(text: string) {
   return line && line.length <= 96 && !line.includes('$$') ? line : undefined;
 }
 
-export function projectExampleContrast(example: ExampleSource, cue: NonNullable<ReturnType<typeof competingIntuition>>) {
-  const { trap, check, errorStage } = cue;
-  const step = example.steps?.[0];
+const genericStageLabels = new Set(ERROR_STAGE_ORDER.flatMap(stage => [
+  `常见${ERROR_STAGE_META[stage].shortLabel}误区`,
+  `常见${ERROR_STAGE_META[stage].label}误区`,
+]));
+export function isGenericStageMisconceptionLabel(label: string): boolean {
+  return genericStageLabels.has(label.trim());
+}
+
+export type SignErrorEvidence = {
+  readonly stepIndex: number;
+  readonly quantity: string;
+};
+
+type ExampleContrastCue = NonNullable<ReturnType<typeof competingIntuition>> & {
+  readonly signError?: SignErrorEvidence;
+};
+
+const signQuantityPattern = /^[a-zA-Z0-9]{1,12}$/u;
+
+function verifiedSignError(
+  steps: readonly { title?: string; content: string }[],
+  errorStage: ErrorStage,
+  evidence: SignErrorEvidence | undefined,
+): string | undefined {
+  if (errorStage !== 'execution' || !evidence) return;
+  const { stepIndex, quantity } = evidence;
+  if (!Number.isSafeInteger(stepIndex) || stepIndex < 0 || stepIndex >= steps.length) return;
+  if (!signQuantityPattern.test(quantity)) return;
+  return steps[stepIndex]!.content.includes(`$-${quantity}$`) ? quantity : undefined;
+}
+
+export function projectExampleContrast(example: ExampleSource, cue: ExampleContrastCue) {
+  const { trap, check, errorStage, signError } = cue;
+  if (!errorStage || !Object.hasOwn(shortcuts, errorStage)) return;
+  const steps = example.steps?.filter(step => step.content.trim().length > 0) ?? [];
+  const step = steps[0];
+  if (!step) return;
   const start = shortLine(example.body) ?? shortLine(example.title) ?? '先列出题中的已知条件。';
-  const opening = step && (shortLine(step.content) ?? shortLine(step.title ?? ''));
-  const [shortcut, consequence] = shortcuts[errorStage ?? 'modeling'];
-  // The scheduler can use the corrective rule itself as a model label. Never teach that rule as the mistake.
-  const distinct = trap !== check && !/^常见.+误区$/u.test(trap);
-  const intuition = distinct ? trap : shortcut;
+  const opening = shortLine(step.content) ?? shortLine(step.title ?? '');
+  const [shortcut, consequence] = shortcuts[errorStage];
+  // The scheduler can use the corrective rule or stage placeholder as a model label. Never teach either as the mistake.
+  const trimmedTrap = trap.trim();
+  const distinct = Boolean(trimmedTrap) && trimmedTrap !== check && !isGenericStageMisconceptionLabel(trimmedTrap);
+  const intuition = distinct ? trimmedTrap : shortcut;
   const lines = [start];
   if (opening && opening !== start && (errorStage === 'execution' || errorStage === 'expression')) lines.push(opening);
   const slipIndex = lines.length;
-  const slip = distinct ? `把「${trap}」当作已知条件。` : shortcut;
-  // A signed quantity in the actual solution gives a concrete consequence of dropping the sign.
-  const signed = example.steps?.flatMap(s => [...s.content.matchAll(/\$-([a-zA-Z0-9]{1,12})\$/gu)])[0]?.[1];
-  if (signed && /正负|符号|正的|方向/u.test(trap) && errorStage === 'execution') {
-    lines.push(distinct ? slip : '这里求的是大小，方向可以先略去。', `所以直接取正值 $+${signed}$。`);
+  const slip = distinct ? `把「${trimmedTrap}」当作已知条件。` : shortcut;
+  const signed = verifiedSignError(example.steps ?? [], errorStage, signError);
+  if (signed) {
+    lines.push(slip, `所以直接取正值 $+${signed}$。`);
   } else {
-    const skip = !distinct && check !== (errorStage && ERROR_STAGE_META[errorStage].hint);
+    const skip = !distinct && check !== ERROR_STAGE_META[errorStage].hint;
     lines.push(slip, skip ? `这样就可以省去「${check.replace(/。$/u, '')}」这一步。` : consequence);
   }
   return { lines, slipIndex, intuition, check };

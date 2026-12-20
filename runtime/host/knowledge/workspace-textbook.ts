@@ -160,8 +160,7 @@ export function openWorkspaceTextbook(options: {
         return err('access_revoked', 'ref', '本轮打开的教材或来源已不可用。', retry);
       if (cause instanceof AssetBasisError)
         return err(cause.toolCode, 'links', cause.message, retry);
-      if (isKernelErrorKind(cause, 'revision_conflict') ||
-          (cause instanceof Error && cause.message === 'Only an unedited companion draft can be revised'))
+      if (isKernelErrorKind(cause, 'revision_conflict') || isKernelErrorKind(cause, 'protected_draft'))
         return err('version_conflict', 'expected_rev', '教材版本已变更，请重新打开。', reopenTextbookAction(id));
       throw cause;
     }

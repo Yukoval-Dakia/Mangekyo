@@ -47,67 +47,96 @@ export function parseWireRef(raw: string): { readonly fact: { readonly id: strin
   }
 }
 
+export type ContentErrorReason =
+  | 'invalid_input' | 'revision_conflict' | 'state_conflict' | 'not_found' | 'access_denied';
+
+export class ContentDomainError extends Error {
+  constructor(
+    readonly reason: ContentErrorReason,
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = 'ContentDomainError';
+  }
+}
+
+export const contentInvalid = (message: string, code?: string) =>
+  new ContentDomainError('invalid_input', message, code);
+export const contentConflict = (message: string, code?: string) =>
+  new ContentDomainError('state_conflict', message, code);
+export const contentRevisionConflict = (message: string, code?: string) =>
+  new ContentDomainError('revision_conflict', message, code);
+export const contentNotFound = (message: string, code?: string) => new ContentDomainError('not_found', message, code);
+export const contentDenied = (message: string, code?: string) => new ContentDomainError('access_denied', message, code);
+
 export function record(value: unknown): Record<string, unknown> {
-  if (!isPlainObject(value)) throw new Error('教材数据必须是对象。');
+  if (!isPlainObject(value)) throw contentInvalid('教材数据必须是对象。');
   return value;
 }
 export function fields(value: Record<string, unknown>, ...keys: string[]): void {
-  if (Object.keys(value).some(k => !keys.includes(k))) throw new Error('教材数据含有未声明字段。');
+  if (Object.keys(value).some(k => !keys.includes(k))) throw contentInvalid('教材数据含有未声明字段。');
 }
 export function list(value: unknown): readonly unknown[] {
-  if (!Array.isArray(value)) throw new Error('教材数据必须是数组。');
+  if (!Array.isArray(value)) throw contentInvalid('教材数据必须是数组。');
   return value;
 }
 export function text(value: unknown, label: string, allowEmpty = false): string {
-  if (!storable(value) || (!allowEmpty && !value.trim())) throw new Error(`${label}无效。`);
+  if (!storable(value) || (!allowEmpty && !value.trim())) throw contentInvalid(`${label}无效。`);
   return value;
 }
 export function key(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(value)) throw new Error('教材标识无效。');
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(value)) throw contentInvalid('教材标识无效。');
   return value;
 }
 export function revision(value: unknown): Revision {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 2_147_483_647) throw new Error('教材基版本无效。');
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 2_147_483_647) {
+    throw contentInvalid('教材基版本无效。');
+  }
   return value as Revision;
 }
 export function nonNegInt(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error(`${label}无效。`);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw contentInvalid(`${label}无效。`);
   return value;
 }
 export const editSequence = (value: unknown): number => nonNegInt(value, '客户端编辑序号');
 export function tick(value: unknown): Tick {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value) as Tick;
   if (typeof value === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n) return value as Tick;
-  throw new Error('来源访问代次无效。');
+  throw contentInvalid('来源访问代次无效。');
 }
 export function finiteNumber(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${label}必须是有限数值。`);
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw contentInvalid(`${label}必须是有限数值。`);
   return value;
 }
 export function positiveInt(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`${label}必须是正整数。`);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw contentInvalid(`${label}必须是正整数。`);
   return value;
 }
 export function nonNegativeFinite(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`${label}必须是非负有限数值。`);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw contentInvalid(`${label}必须是非负有限数值。`);
   return value;
 }
 export function intInRange(value: unknown, min: number, max: number, label: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) throw new Error(`${label}必须是 ${min}..${max} 内的整数。`);
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw contentInvalid(`${label}必须是 ${min}..${max} 内的整数。`);
+  }
   return value;
 }
 export function unitInterval(value: unknown, label: string): number | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) throw new Error(`${label}须在 0–1 之间。`);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw contentInvalid(`${label}须在 0–1 之间。`);
+  }
   return value;
 }
 export function uniqueList<T>(values: T[], keyOf: (value: T) => string, label: string): T[] {
-  if (new Set(values.map(keyOf)).size !== values.length) throw new Error(`${label}重复。`);
+  if (new Set(values.map(keyOf)).size !== values.length) throw contentInvalid(`${label}重复。`);
   return values;
 }
 export function purposeList(value: unknown, label: string): string[] {
   const purposes = value === undefined ? ['storage'] : list(value).map(entry => text(entry, '用途'));
-  if (!purposes.length || new Set(purposes).size !== purposes.length) throw new Error(`${label}无效。`);
+  if (!purposes.length || new Set(purposes).size !== purposes.length) throw contentInvalid(`${label}无效。`);
   return purposes;
 }
 export function dedupeStrings(items: readonly string[], caseInsensitive = false): string[] {
@@ -133,20 +162,20 @@ export function charBigramJaccard(left: string, right: string, normalize = norma
 }
 export function requireIso(value: unknown, label: string): string {
   const match = typeof value === 'string' ? isoPattern.exec(value) : null;
-  if (!match) throw new Error(`${label}不是合法的 ISO 时间戳。`);
+  if (!match) throw contentInvalid(`${label}不是合法的 ISO 时间戳。`);
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [number, number, number, number, number, number];
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
   const zone = match[7]!;
   const badZone = zone !== 'Z' && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59);
   if (month < 1 || month > 12 || day < 1 || day > maxDay || hour > 23 || minute > 59 || second > 59 || badZone) {
-    throw new Error(`${label}不是合法的 ISO 时间戳。`);
+    throw contentInvalid(`${label}不是合法的 ISO 时间戳。`);
   }
   return value as string;
 }
 export function choice<T extends string>(value: unknown, allowed: readonly T[], label: string): T {
   const match = allowed.find(item => item === value);
-  if (match === undefined) throw new Error(`${label}无效。`);
+  if (match === undefined) throw contentInvalid(`${label}无效。`);
   return match;
 }
 export const jsonText = (value: unknown): string | undefined =>

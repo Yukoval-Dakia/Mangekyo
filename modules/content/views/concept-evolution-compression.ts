@@ -148,17 +148,29 @@ export function projectConceptEvolutionCompression(
   return { mode: 'compressed', idea, steps: evolutionSteps(title, rows), active, settled };
 }
 
-/** Only explicit definitions and scope labels in the linked passage qualify for comparison. */
+const EXPLICIT_DEF_TAG_RE = /\[def:([^\]=]+?)\s*=\s*([^\]]{1,140})\]/gu;
+const EXPLICIT_SCOPE_TAG_RE = /\[scope:(required|optional|excluded|必考|选考|不考)\]/u;
+const SCOPE_TAG_MAP: Readonly<Record<string, 'required' | 'optional' | 'excluded'>> = {
+  required: 'required', optional: 'optional', excluded: 'excluded',
+  必考: 'required', 选考: 'optional', 不考: 'excluded',
+};
+
+/** Only explicit tags ([def:...] / [scope:...]) qualify; unmarked prose never fabricates definitions or scope. */
 export function conceptMaterialSection(heading: string, text: string): ChapterSourceSection | undefined {
   if (/[0-9A-HJKMNP-TV-Z]{26}/u.test(text)) return;
-  const clean = text.replace(/\[(?:pin|book|margin|anchor):[^\]]+\]/gu, '').trim();
-  const lines = clean.split(/[。！？；;\n]/u).map(s => s.trim());
-  const terms = lines.flatMap(line => {
-    if (!line.startsWith(heading)) return [];
-    const match = /^\s*(?:[（(]([^()（）]{1,24})[）)])?\s*(?:定义为|是指|指的是|[:：=])\s*(.{1,140})$/u.exec(line.slice(heading.length));
-    return match ? [{ term: heading, symbol: match[1], definition: match[2]! }] : [];
-  });
-  const scope = lines.map(line => /^(?:考纲|考试范围|考查范围)\s*[:：]\s*(必考|选考|不考)$/u.exec(line)?.[1]).find(Boolean);
-  const scopeStatus = scope === '必考' ? 'required' : scope === '选考' ? 'optional' : scope === '不考' ? 'excluded' : undefined;
-  return terms.length || scopeStatus ? { heading, summary: clean, terms, scopeStatus } : undefined;
+  const target = heading.trim();
+  const terms: { term: string; symbol?: string; definition: string }[] = [];
+  for (const match of text.matchAll(EXPLICIT_DEF_TAG_RE)) {
+    const lhs = match[1]!.trim();
+    const def = match[2]!.trim();
+    if (!def || !lhs.startsWith(target)) continue;
+    const symMatch = /^\s*(?:[（(]([^()（）]{1,24})[）)])?$/u.exec(lhs.slice(target.length));
+    if (!symMatch) continue;
+    terms.push(compact({ term: target, symbol: symMatch[1]?.trim() || undefined, definition: def }));
+  }
+  const rawScope = EXPLICIT_SCOPE_TAG_RE.exec(text)?.[1];
+  const scopeStatus = rawScope ? SCOPE_TAG_MAP[rawScope] : undefined;
+  if (!terms.length && !scopeStatus) return;
+  const clean = text.replace(/\[(?:pin|book|margin|anchor|layer|origin|def|scope):[^\]]+\]/gu, '').trim();
+  return compact({ heading: target, summary: clean, terms: terms.length ? terms : undefined, scopeStatus });
 }

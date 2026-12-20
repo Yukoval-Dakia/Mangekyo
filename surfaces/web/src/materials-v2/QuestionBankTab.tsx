@@ -43,7 +43,8 @@ interface CardSharedProps {
   readonly onNavigate?: ((href: string) => void) | undefined;
 }
 
-const SOURCE_TEACHING_DENIED = '题目来源未授权教学用途';
+const SOURCE_TEACHING_REQUIRED_CODE = 'source_teaching_required';
+const SOURCE_TEACHING_RETRYABLE_CODES = new Set([SOURCE_TEACHING_REQUIRED_CODE, 'source_teaching_retryable']);
 const REVALIDATE_COOLDOWN_MS = 30_000;
 
 const readServerMessage = (failure: unknown): string | undefined =>
@@ -514,15 +515,15 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       void reload(true);
     } catch (failure) {
       const serverMessage = readServerMessage(failure);
+      const code = failure instanceof ApiError ? failure.code : undefined;
       const isConflict = failure instanceof ApiError && failure.status === 409;
       const fallbackErr = includeSource ? '暂时未能同时开放来源原件与本题，请稍后重试。' : '暂时未能更新教学授权，请稍后重试。';
       const text = serverMessage ?? (isConflict ? '记录状态已更新，正在刷新…' : fallbackErr);
-      const sourceDenied = !includeSource && isConflict && Boolean(serverMessage?.includes(SOURCE_TEACHING_DENIED));
+      const sourceDenied = !includeSource && isConflict && code === SOURCE_TEACHING_REQUIRED_CODE;
       const link = sourceDenied
         ? { linkHref: await resolveSourceMaterialHref(question), linkLabel: '去原件页开放教学权限' }
         : undefined;
-      const canRetry = includeSource && isConflict && serverMessage !== undefined &&
-        !/(版本|请求标识|教学授权和上次提交的不同)/.test(serverMessage);
+      const canRetry = includeSource && isConflict && code !== undefined && SOURCE_TEACHING_RETRYABLE_CODES.has(code);
       setTeachingNotice({
         key: teachingKey, tone: 'error', text, ...(link ?? {}),
         ...(sourceDenied || canRetry ? { sourceConfirm: { busy: false } } : {}),

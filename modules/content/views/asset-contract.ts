@@ -7,7 +7,7 @@ import { parseMkxBlock } from './mkx-block.ts';
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
-  choice, compact, dedupeBy, fields, hasPurpose, intInRange, jsonDeepEqual, key, list,
+  choice, compact, contentConflict, contentInvalid, dedupeBy, fields, hasPurpose, intInRange, jsonDeepEqual, key, list,
   opt, optionalKey, pageId, record, revision, text, tick, ulidPattern,
 } from './parse.ts';
 import { misconceptionSourceOrigins, parseMisconceptionTurnUses, resolveMisconceptionParent } from './misconception-source.ts';
@@ -78,7 +78,7 @@ function reflectionRange(input: unknown) {
 export function parseReflectionDecision(input: unknown) {
   const value = record(input);
   fields(value, 'kind', 'blockId', 'sourceId', 'sourceRev', 'accessEpoch', 'conceptId', 'decision', 'quoteRange');
-  if (value.kind !== 'learner_reflection_pin') throw new Error('教材边注类型无效。');
+  if (value.kind !== 'learner_reflection_pin') throw contentInvalid('教材边注类型无效。');
   return {
     kind: value.kind, blockId: key(value.blockId), sourceId: pageId(value.sourceId),
     sourceRev: revision(value.sourceRev), accessEpoch: tick(value.accessEpoch), conceptId: pageId(value.conceptId),
@@ -151,10 +151,10 @@ export function parseDisciplineContext(input: unknown): DisciplineContext {
   const value = record(input);
   fields(value, 'learningScope', 'mastery', 'assessment', 'boundaries', 'calculatorAllowed');
   const { calculatorAllowed } = value;
-  if (calculatorAllowed !== undefined && typeof calculatorAllowed !== 'boolean') throw new Error('请说明是否允许使用计算器。');
+  if (calculatorAllowed !== undefined && typeof calculatorAllowed !== 'boolean') throw contentInvalid('请说明是否允许使用计算器。');
   const assessment = list(value.assessment).map(rule => text(rule, '评估方式'));
   const boundaries = list(value.boundaries).map(rule => text(rule, '评估边界'));
-  if (!assessment.length || !boundaries.length) throw new Error('请说明学科评估方式与客观边界。');
+  if (!assessment.length || !boundaries.length) throw contentInvalid('请说明学科评估方式与客观边界。');
   return {
     learningScope: text(value.learningScope, '学习范围'), mastery: text(value.mastery, '掌握标准'), assessment, boundaries,
     ...(calculatorAllowed === undefined ? {} : { calculatorAllowed }),
@@ -172,12 +172,12 @@ function parseTextbookPageState(value: Record<string, unknown>, blocks: readonly
       }),
     ) ?? [];
   const ids = [...blocks.map(b => b.id), ...retiredBlockIds, ...movedBlocks.map(m => m.blockId)];
-  if (new Set(ids).size !== ids.length) throw new Error('教材块标识已经使用。');
+  if (new Set(ids).size !== ids.length) throw contentInvalid('教材块标识已经使用。');
   const { archived } = value;
-  if (archived !== undefined && archived !== true) throw new Error('教材归档状态无效。');
-  if (value.mergedInto !== undefined && (!archived || blocks.length)) throw new Error('合并页必须归档并移出所有块。');
+  if (archived !== undefined && archived !== true) throw contentInvalid('教材归档状态无效。');
+  if (value.mergedInto !== undefined && (!archived || blocks.length)) throw contentInvalid('合并页必须归档并移出所有块。');
   const mergedFrom = opt(value.mergedFrom, raw => list(raw).map(pageId)) ?? [];
-  if (new Set(mergedFrom).size !== mergedFrom.length) throw new Error('教材合并来源重复。');
+  if (new Set(mergedFrom).size !== mergedFrom.length) throw contentInvalid('教材合并来源重复。');
   return compact({
     reflectionDecisions: opt(value.reflectionDecisions, raw => list(raw).map(parseReflectionDecision)),
     parentPageId: opt(value.parentPageId, pageId),
@@ -194,7 +194,7 @@ export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
     const value = record(item);
     fields(value, 'id', 'rev', 'epoch', 'type');
     const epoch = text(value.epoch, '依据授权版本');
-    if (!/^(0|[1-9][0-9]*)$/.test(epoch)) throw new Error('依据授权版本无效。');
+    if (!/^(0|[1-9][0-9]*)$/.test(epoch)) throw contentInvalid('依据授权版本无效。');
     return { id: pageId(value.id), rev: revision(value.rev), epoch, type: key(value.type) };
   });
   if (basis.length > assetBasisLimit || new Set(basis.map(item => `${item.id}:${item.rev}`)).size !== basis.length)
@@ -279,11 +279,11 @@ function parseAnchor(input: unknown): TextbookAnchor {
     case 'path': {
       fields(value, 'kind', 'path');
       const path = list(value.path).map(part => text(part, '来源路径'));
-      if (!path.length) throw new Error('来源路径不能为空。');
+      if (!path.length) throw contentInvalid('来源路径不能为空。');
       return { kind: 'path', path };
     }
     default:
-      throw new Error('引用锚点无效。');
+      throw contentInvalid('引用锚点无效。');
   }
 }
 
@@ -295,7 +295,7 @@ export function parseTextbookReference(input: unknown): TextbookReference {
   const type = key(value.type);
   const anchor = parseAnchor(value.anchor);
   if (anchor.kind === 'block' && type !== textbookPageType && type !== assetType && type !== 'capture.source') {
-    throw new Error('块锚点必须指向内容资产或教材页。');
+    throw contentInvalid('块锚点必须指向内容资产或教材页。');
   }
   return { fact: { learner: learnerId(text(fact.learner, '学习者标识')), id: pageId(fact.id), rev: revision(fact.rev) }, type, anchor };
 }
@@ -311,7 +311,7 @@ function containsForbiddenKey(value: unknown, forbidden: string, depth = 0): boo
 
 function objectData(input: unknown): JsonObject {
   const value = record(input);
-  if (!isJson(value) || JSON.stringify(value).length > 48_000) throw new Error('块或评估声明载荷无效。');
+  if (!isJson(value) || JSON.stringify(value).length > 48_000) throw contentInvalid('块或评估声明载荷无效。');
   return value;
 }
 
@@ -333,7 +333,7 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
     case 'table': {
       fields(value, 'kind', 'rows');
       const rows = list(value.rows).map(row => list(row).map(cell => text(cell, '表格单元格', true)));
-      if (!rows[0]?.length || rows.some(row => row.length !== rows[0]!.length)) throw new Error('表格必须有等宽的行。');
+      if (!rows[0]?.length || rows.some(row => row.length !== rows[0]!.length)) throw contentInvalid('表格必须有等宽的行。');
       return { kind: 'table', rows };
     }
     case 'reference':
@@ -351,7 +351,7 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
         fields(c, 'field', 'id');
         return { field: choice(c.field, ['knowledge', 'method', 'condition'] as const, '关联条件字段'), id: key(c.id) };
       });
-      if (!allOf.length) throw new Error('关联视图必须有结构条件。');
+      if (!allOf.length) throw contentInvalid('关联视图必须有结构条件。');
       return { kind: 'related', target: choice(value.target, ['question', 'work'] as const, '关联视图目标'), allOf };
     }
     case 'mkx':
@@ -359,29 +359,29 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
     case 'interaction': {
       fields(value, 'kind', 'view', 'bridgeState');
       const view = objectData(value.view);
-      if (containsForbiddenKey(view, 'assessment_contract')) throw new Error('交互块不得包含服务端评分契约。');
+      if (containsForbiddenKey(view, 'assessment_contract')) throw contentInvalid('交互块不得包含服务端评分契约。');
       const bridgeState = value.bridgeState !== undefined ? objectData(value.bridgeState) : undefined;
       if (bridgeState && containsForbiddenKey(bridgeState, 'assessment_contract')) {
-        throw new Error('交互状态不得包含服务端评分契约。');
+        throw contentInvalid('交互状态不得包含服务端评分契约。');
       }
       return { kind: 'interaction', view, ...(bridgeState && Object.keys(bridgeState).length ? { bridgeState } : {}) };
     }
     default:
-      throw new Error('教材块类型无效。');
+      throw contentInvalid('教材块类型无效。');
   }
 }
 
 export function checkTextbookTree(blocks: readonly Pick<Block, 'id' | 'parentId'>[]): void {
   const parents = new Map(blocks.map(block => [block.id, block.parentId]));
-  if (parents.size !== blocks.length) throw new Error('教材块标识重复。');
+  if (parents.size !== blocks.length) throw contentInvalid('教材块标识重复。');
   const checked = new Set<string>();
   for (const block of blocks) {
     const path = new Set<string>();
     for (let id: string | null = block.id; id !== null && !checked.has(id); ) {
-      if (path.has(id)) throw new Error('教材块不能嵌套在自身或其后代中。');
+      if (path.has(id)) throw contentInvalid('教材块不能嵌套在自身或其后代中。');
       path.add(id);
       const parentId = parents.get(id);
-      if (parentId === undefined) throw new Error(`教材父块不存在：${id}`);
+      if (parentId === undefined) throw contentInvalid(`教材父块不存在：${id}`);
       id = parentId;
     }
     for (const visited of path) checked.add(visited);
@@ -414,14 +414,14 @@ export function parseAssetBlocks(input: unknown, parseBody: (value: unknown) => 
 
 function parseUnit(value: Record<string, unknown>) {
   const title = text(value.title, '标题').trim();
-  if (title.length > 240) throw new Error('标题超过 240 字。');
+  if (title.length > 240) throw contentInvalid('标题超过 240 字。');
   return { title, ...compact({ basis: opt(value.basis, parseTextbookBasis) }) };
 }
 
 function parseTags(value: Record<string, unknown>) {
   const tags = opt(value.tags, raw => list(raw).map(tag => text(tag, '标签').trim()));
   if (tags && (tags.length > 24 || tags.some(tag => tag.length > 120) || new Set(tags).size !== tags.length))
-    throw new Error('教材标签重复或超过上限。');
+    throw contentInvalid('教材标签重复或超过上限。');
   return compact({ tags });
 }
 
@@ -431,7 +431,7 @@ export function parseTextbookPage(input: unknown): TextbookPage {
   const blocks = parseAssetBlocks(value.blocks, parseTextbookBlockBody);
   const { updatedAt } = value;
   if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))))
-    throw new Error('教材更新时间无效。');
+    throw contentInvalid('教材更新时间无效。');
   return {
     ...parseUnit(value),
     blocks,
@@ -448,19 +448,19 @@ export function parseAsset(input: unknown): Asset {
   if (kind === 'question') {
     fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract',
       'intakeConfirmed', 'manualClarificationVerified', 'intakeStructure');
-    if (value.intakeStructure !== undefined && !value.intakeConfirmed) throw new Error('题卡未经确认。');
+    if (value.intakeStructure !== undefined && !value.intakeConfirmed) throw contentInvalid('题卡未经确认。');
     if ((value.intakeConfirmed !== undefined && value.intakeConfirmed !== true) ||
         (value.manualClarificationVerified !== undefined &&
           (value.intakeConfirmed !== true || value.manualClarificationVerified !== true))) {
-      throw new Error('题卡核对记录无效。');
+      throw contentInvalid('题卡核对记录无效。');
     }
     const blocks = parseAssetBlocks(value.blocks, parseQuestionBlockBody);
     const promptBlockId = key(value.promptBlockId);
     if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text'))
-      throw new Error('题目需要一个固定题干块。');
+      throw contentInvalid('题目需要一个固定题干块。');
     const contract = (raw: unknown) => {
       const rows = list(raw);
-      if (!rows.length || rows.length > 32) throw new Error('题目评估声明需要 1–32 项。');
+      if (!rows.length || rows.length > 32) throw contentInvalid('题目评估声明需要 1–32 项。');
       return rows.map(objectData);
     };
     const asset: QuestionAsset = {
@@ -506,7 +506,7 @@ export function parseAsset(input: unknown): Asset {
 }
 
 export function textbookPageFrom(fact: FactSnapshot): TextbookPage {
-  if (fact.type !== textbookPageType) throw new Error('目标事实不是教材页。');
+  if (fact.type !== textbookPageType) throw contentConflict('目标事实不是教材页。', 'not_textbook_page');
   return parseTextbookPage(fact.value);
 }
 
@@ -521,14 +521,14 @@ export function locateTextbookBlock<Body extends BlockBody>(blocks: readonly Blo
 
 function blockAt(fact: FactSnapshot, blockId: string, page = textbookPageFrom(fact)) {
   const position = locateTextbookBlock(page.blocks, blockId);
-  if (!position) throw new Error(`教材块不存在：${blockId}`);
+  if (!position) throw contentInvalid(`教材块不存在：${blockId}`);
   return { ...position, ref: fact.ref, accessEpoch: fact.accessEpoch };
 }
 
 async function pinnedFact(read: AssetReader, ref: FactRef): Promise<FactSnapshot> {
   const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
   if (fact.ref.learner !== ref.learner || fact.ref.id !== ref.id || fact.ref.rev !== ref.rev)
-    throw new Error('引用与打开的事实版本不一致。');
+    throw contentInvalid('引用与打开的事实版本不一致。');
   return fact;
 }
 
@@ -546,13 +546,13 @@ export async function openTextbookBlock(read: AssetReader, ref: FactRef, blockId
     id = move.pageId;
     blockId = move.targetBlockId ?? blockId;
   }
-  throw new Error('教材块移动记录成环。');
+  throw contentInvalid('教材块移动记录成环。');
 }
 
 export async function openAssetReference(read: AssetReader, reference: AssetReference) {
   const { anchor } = reference;
   const fact = await pinnedFact(read, reference.fact);
-  if (fact.type !== reference.type) throw new Error('引用的事实类型不符。');
+  if (fact.type !== reference.type) throw contentInvalid('引用的事实类型不符。');
   if (anchor.kind === 'block') {
     const blocks =
       fact.type === 'capture.source'
@@ -571,7 +571,7 @@ export async function openAssetReference(read: AssetReader, reference: AssetRefe
         (Array.isArray(fragment) && !/^(0|[1-9][0-9]*)$/.test(part)) ||
         !Object.hasOwn(fragment, part)
       ) {
-        throw new Error('引用的事实片段不存在。');
+        throw contentInvalid('引用的事实片段不存在。');
       }
       fragment = Reflect.get(fragment, part);
     }
@@ -585,13 +585,13 @@ export const assetBodyReference = (body: BlockBody) =>
 export async function verifyAssetBlockReference(ctx: AssetReadContext, body: BlockBody) {
   const reference = assetBodyReference(body);
   if (reference === null) return null;
-  if (reference.fact.learner !== ctx.learner) throw new Error('教材引用必须属于当前学习者。');
+  if (reference.fact.learner !== ctx.learner) throw contentInvalid('教材引用必须属于当前学习者。');
   return openAssetReference(ctx.read, reference);
 }
 
 export function questionAsset(value: unknown): QuestionAsset {
   const asset = parseAsset(value);
-  if (asset.kind !== 'question') throw new Error('目标资产不是题目。');
+  if (asset.kind !== 'question') throw contentInvalid('目标资产不是题目。');
   return asset;
 }
 

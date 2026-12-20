@@ -60,3 +60,71 @@ export function estimateTokenTenths(text: string): number {
 export function estimateTokenCount(text: string): number {
   return Math.ceil(estimateTokenTenths(text) / 10);
 }
+
+// 背诵前后端唯一可核卡型判定：只读显式 card.kind / deckKind / recall 模式，不凭字面长度、问号或公式文本猜问答模式。
+export const MEMORIZE_CARD_KINDS = ['vocab', 'formula', 'concept_pair', 'fact'] as const;
+export type MemorizeCardKind = (typeof MEMORIZE_CARD_KINDS)[number];
+export const MEMORIZE_DECK_KINDS = ['vocab', 'qa', 'mixed'] as const;
+export type MemorizeDeckKind = (typeof MEMORIZE_DECK_KINDS)[number];
+
+export type MemorizeCardKindInput = {
+  readonly kind?: MemorizeCardKind | string;
+  readonly deckKind?: MemorizeDeckKind | string;
+  readonly mode?: string;
+  readonly origin?: string;
+};
+
+export function parseMemorizeCardKind(value: unknown): MemorizeCardKind | undefined {
+  return typeof value === 'string' && (MEMORIZE_CARD_KINDS as readonly string[]).includes(value)
+    ? (value as MemorizeCardKind)
+    : undefined;
+}
+
+export function parseMemorizeDeckKind(value: unknown): MemorizeDeckKind | undefined {
+  return typeof value === 'string' && (MEMORIZE_DECK_KINDS as readonly string[]).includes(value)
+    ? (value as MemorizeDeckKind)
+    : undefined;
+}
+
+export function alignMemorizeEntryKind(
+  entryKind: MemorizeCardKind | string | undefined,
+  deckKind: MemorizeDeckKind,
+): MemorizeCardKind | undefined {
+  const explicit = parseMemorizeCardKind(entryKind);
+  if (deckKind === 'mixed') return explicit;
+  if (deckKind === 'qa') return explicit === 'formula' ? 'formula' : 'fact';
+  return explicit === 'concept_pair' ? 'concept_pair' : 'vocab';
+}
+
+export function resolveMemorizeCardKind(
+  card: MemorizeCardKindInput,
+  deckKind?: MemorizeDeckKind,
+): MemorizeCardKind {
+  const explicit = parseMemorizeCardKind(card.kind);
+  if (explicit) return explicit;
+  const resolvedDeck = parseMemorizeDeckKind(card.deckKind) ?? parseMemorizeDeckKind(deckKind);
+  if (resolvedDeck === 'qa' || card.mode === 'recall') return 'fact';
+  return 'vocab';
+}
+
+export function isQaMemorizeCard(card: MemorizeCardKindInput, deckKind?: MemorizeDeckKind): boolean {
+  if (card.mode === 'recall') return true;
+  const kind = resolveMemorizeCardKind(card, deckKind);
+  return kind === 'formula' || kind === 'fact';
+}
+
+export function classifyMemorizeDeck(
+  entries: readonly MemorizeCardKindInput[],
+  declaredDeckKind?: MemorizeDeckKind,
+): MemorizeDeckKind {
+  const declared = parseMemorizeDeckKind(declaredDeckKind);
+  if (!entries.length) return declared ?? 'vocab';
+  let qaCount = 0;
+  let vocabCount = 0;
+  for (const entry of entries) {
+    if (isQaMemorizeCard(entry, declared)) qaCount += 1;
+    else vocabCount += 1;
+  }
+  if (qaCount > 0 && vocabCount > 0) return 'mixed';
+  return qaCount > 0 ? 'qa' : 'vocab';
+}

@@ -16,6 +16,7 @@ export type ChapterSourceMaterial = {
 };
 export type ReconciledSpineSection = {
   readonly sectionKey: string; readonly canonicalHeading: string; readonly authoritativeSourceId: string;
+  readonly authoritativeScope?: Scope | undefined;
   readonly contributingSourceIds: readonly string[]; readonly unifiedSummary: string; readonly variantHeadings: readonly string[];
 };
 export type NotationConflict = {
@@ -51,13 +52,15 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
       methodVersion: SOURCE_RECONCILER_VERSION, chapterTitle, status: 'single_source', sourceOrder,
       spine: only ? only.sections.map((sec, idx) => ({
         sectionKey: `sec-${idx + 1}`, canonicalHeading: sec.heading, authoritativeSourceId: only.id,
+        ...compact({ authoritativeScope: sec.scopeStatus }),
         contributingSourceIds: [only.id], unifiedSummary: sec.summary, variantHeadings: [],
       })) : [],
       notationDiffs: [], scopeDiffs: [],
     };
   }
   const groups: {
-    canonicalHeading: string; authoritativeSourceId: string; authoritativeScope: Scope; unifiedSummary: string;
+    canonicalHeading: string; authoritativeSourceId: string; authoritativeScope?: Scope;
+    authoritativeScopeSourceId?: string; unifiedSummary: string;
     contributing: Set<string>; variantHeadings: Set<string>; scopes: { sourceId: string; scope: Scope; note?: string | undefined }[];
   }[] = [];
   const termBuckets = new Map<string, { canonicalTerm: string; bySource: Map<string, { sourceId: string; sourceTitle: string; priority: number; symbol: string | null; definition: string }> }>();
@@ -66,17 +69,26 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
     const priority = priorityOf(material);
     for (const sec of material.sections) {
       const target = groups.find(g => normalizeTextKey(g.canonicalHeading) === normalizeTextKey(sec.heading) || charBigramJaccard(g.canonicalHeading, sec.heading) >= 0.55);
-      const scope = sec.scopeStatus ?? 'required';
-      const scopeEntry = { sourceId: material.id, scope, ...compact({ note: sec.scopeNote || undefined }) };
+      const scopeEntry = sec.scopeStatus
+        ? { sourceId: material.id, scope: sec.scopeStatus, ...compact({ note: sec.scopeNote || undefined }) }
+        : undefined;
       if (!target) {
         groups.push({
-          canonicalHeading: sec.heading, authoritativeSourceId: material.id, authoritativeScope: scope,
-          unifiedSummary: sec.summary, contributing: new Set([material.id]), variantHeadings: new Set(), scopes: [scopeEntry],
+          canonicalHeading: sec.heading, authoritativeSourceId: material.id,
+          ...(scopeEntry ? { authoritativeScope: scopeEntry.scope, authoritativeScopeSourceId: material.id } : {}),
+          unifiedSummary: sec.summary, contributing: new Set([material.id]), variantHeadings: new Set(),
+          scopes: scopeEntry ? [scopeEntry] : [],
         });
       } else {
         target.contributing.add(material.id);
         if (sec.heading.trim() !== target.canonicalHeading.trim()) target.variantHeadings.add(sec.heading.trim());
-        target.scopes.push(scopeEntry);
+        if (scopeEntry) {
+          if (!target.authoritativeScope) {
+            target.authoritativeScope = scopeEntry.scope;
+            target.authoritativeScopeSourceId = material.id;
+          }
+          target.scopes.push(scopeEntry);
+        }
       }
       for (const entry of sec.terms ?? []) {
         const k = normalizeTextKey(entry.term);
@@ -93,6 +105,7 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
   }
   const spine: ReconciledSpineSection[] = groups.map((g, idx) => ({
     sectionKey: `sec-${idx + 1}`, canonicalHeading: g.canonicalHeading, authoritativeSourceId: g.authoritativeSourceId,
+    ...compact({ authoritativeScope: g.authoritativeScope }),
     contributingSourceIds: [...g.contributing], unifiedSummary: g.unifiedSummary, variantHeadings: [...g.variantHeadings],
   }));
   const notationDiffs: NotationConflict[] = [...termBuckets.values()].flatMap(bucket => {
@@ -104,13 +117,16 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
       variants: unique.map(({ sourceId, sourceTitle, symbol, definition }) => ({ sourceId, sourceTitle, symbol, definition })),
     }];
   });
-  const scopeDiffs: ScopeConflict[] = groups.flatMap(g =>
-    g.scopes.filter(sc => sc.sourceId !== g.authoritativeSourceId && sc.scope !== g.authoritativeScope).map(sc => ({
-      heading: g.canonicalHeading, authoritativeSourceId: g.authoritativeSourceId, authoritativeScope: g.authoritativeScope,
+  const scopeDiffs: ScopeConflict[] = groups.flatMap(g => {
+    const authScope = g.authoritativeScope;
+    const authSourceId = g.authoritativeScopeSourceId;
+    if (!authScope || !authSourceId) return [];
+    return g.scopes.filter(sc => sc.sourceId !== authSourceId && sc.scope !== authScope).map(sc => ({
+      heading: g.canonicalHeading, authoritativeSourceId: authSourceId, authoritativeScope: authScope,
       conflictingSourceId: sc.sourceId, conflictingScope: sc.scope,
-      note: sc.note ?? `权威来源口径为「${g.authoritativeScope}」，但次级资料标为「${sc.scope}」。`,
-    })),
-  );
+      note: sc.note ?? `权威来源口径为「${authScope}」，但次级资料标为「${sc.scope}」。`,
+    }));
+  });
   return { methodVersion: SOURCE_RECONCILER_VERSION, chapterTitle, status: 'reconciled', sourceOrder, spine, notationDiffs, scopeDiffs };
 }
 
@@ -137,8 +153,7 @@ const scalar = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([\p{L}/²\d]+)?$/u;
 function readingClaim(quote: string) {
   const txt = quote.trim().replace(/\r?\n/g, ';').normalize('NFKC').replace(/−/g, '-').replace(/\s+/g, ' ').trim();
   const marked = /^(?:范围|考纲)\s*:\s*([^;]+);\s*(?:条件|适用条件)\s*:\s*([^;]+);\s*([^=;]+?)\s*=\s*([^;]+?)\s*[。.]?$/u.exec(txt);
-  const sentence = marked ? null : /^在(?:《([^》]+)》|([^,;]+?))范围内,\s*当([^,;]+)时,\s*([^,;=]+?)(?:等于|为|=)([^,;]+?)\s*[。.]?$/u.exec(txt);
-  const [scope, condition, rawObject, value] = marked ? marked.slice(1) : sentence ? [sentence[1] ?? sentence[2], ...sentence.slice(3)] : [];
+  const [scope, condition, rawObject, value] = marked ? marked.slice(1) : [];
   const object = rawObject?.replace(/\s*\([\p{L}][\p{L}\d_]{0,7}\)\s*$/u, '').trim();
   return scope?.trim() && condition?.trim() && object && value
     ? { scope: scope.trim(), condition: condition.trim(), object, value: value.trim() } : undefined;

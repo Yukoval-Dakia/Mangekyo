@@ -20,16 +20,23 @@ import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/
 import { openWorkbookStudySource } from '@mangekyo/module-activity/views/workbook-study-source';
 import { readWorkbookPaperSnapshot } from './workbook.ts';
 import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
-import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost, studioModule } from '../core/index.ts';
+import {
+  createStudioCommandHooks, purpose, readTeachingTurn, RequestError, requestError as reject, slotType,
+  stableId, studioHost, studioModule, teachingTurnAllowed, workspaceGrantChecker,
+} from '../core/index.ts';
 import {
   asRecord, assertDone, openFact, parseRev, verdictFromScore, type FactReader,
 } from './shared.ts';
 import { claimAnchorOf, takeawayAttemptReader, takeawayConceptReader, type ClaimAnchor } from '../knowledge/personal-takeaways.ts';
+import { readStudyKitHistory, resolveTurnAuthority } from '../knowledge/session-history.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
-type Handle = (request: { id: k.CommandId; type: string; input: unknown; purpose: string }) => Promise<k.CommandReceipt>;
+type Handle = (request: {
+  id: k.CommandId; type: string; input: unknown; purpose: string; deletionWatermark?: string;
+}) => Promise<k.CommandReceipt>;
 type Mount = {
   paperId: k.FactId; paperRev: k.Revision; itemId: string;
   issuance: { id: k.FactId; rev: k.Revision };
@@ -104,7 +111,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
     return undefined;
   };
   const asRequest = <T>(run: () => Promise<T>) => run().catch(error => {
-    if (error instanceof RequestError) throw error;
+    if (error instanceof RequestError || error instanceof k.LifecycleError) throw error;
     throw new RequestError(400, error instanceof Error ? error.message : '请求无效。');
   });
 
@@ -241,10 +248,12 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
   }
   async function preparePressureTest(paperId: string, input: Record<string, unknown>) {
     if (input.pressureTest === undefined) return;
-    if (input.level !== 'hint_l1' || input.companionPrompt !== true) throw reject(400, '请从当前作答中划选一句。');
+    if (input.level !== 'hint_l1' || input.companionPrompt !== undefined || input.phase !== undefined) {
+      throw reject(400, '请从当前作答中划选一句。');
+    }
     const snapshot = await host.snapshot(tx => readWorkbookPaperSnapshot(tx, k.factId(paperId)));
     if (snapshot.revision !== input.paperRev || !questionOf(snapshot.paper, tk.itemId(input.itemId))) {
-      throw reject(409, '本次试卷或题项不可用。');
+      throw reject(409, '本次试卷或题项不可用。', 'paper_item_unavailable');
     }
     return pressureTest({ db }, asRecord(input.pressureTest));
   }
@@ -284,25 +293,102 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
     recordHintExposure: (paperId: string, input: unknown) =>
       asRequest(async () => {
         const value = asRecord(input);
+        const phase = value.phase;
+        if (phase !== undefined && phase !== 'opened' && phase !== 'displayed') {
+          throw reject(400, '提示见证阶段无效，应为 opened 或 displayed。');
+        }
+        if (value.companionPrompt !== undefined && typeof value.companionPrompt !== 'boolean') {
+          throw reject(400, '同伴提示标记无效。');
+        }
+        const isCompanion = value.companionPrompt === true;
+        const isTwoPhase = phase !== undefined;
+        if (isTwoPhase && (!isCompanion || value.pressureTest !== undefined)) {
+          throw reject(400, '两段提示见证仅用于练习卷同伴帮助。');
+        }
+        if (isCompanion && !isTwoPhase) {
+          throw reject(400, '同伴提示必须提供阶段与回合标识。');
+        }
+        const deletionWatermark = parseDeletionWatermark(value.deletionWatermark);
         const question = await preparePressureTest(paperId, value);
         return host.lockedTx(async tx => {
+          if (deletionWatermark !== undefined) await k.assertDeletionWatermark(tx, deletionWatermark);
           const [pid, itemId, level] = [k.factId(paperId), tk.itemId(value.itemId), value.level];
-          if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution' && level !== 'lateral_intuition')
-            throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2、solution 或 lateral_intuition。');
+          const allowedLevel = level === 'hint_l1' || level === 'hint_l2' || level === 'solution' ||
+            (!isTwoPhase && level === 'lateral_intuition') || (isTwoPhase && level === 'hint');
+          if (!allowedLevel) {
+            throw reject(400, '提示阶次无效，应为 hint、hint_l1、hint_l2、solution 或 lateral_intuition。');
+          }
+          if (isTwoPhase && value.paperRev === undefined) throw reject(400, '缺少试卷版本。');
           const paperRev = value.paperRev === undefined ? (1 as k.Revision) : parseRev(value.paperRev);
           const snapshot = await readWorkbookPaperSnapshot(tx, pid);
           const item = questionOf(snapshot.paper, itemId);
-          if (!item || snapshot.revision !== paperRev || (!question && (snapshot.pending || await isPracticeWorkbookTx(tx, pid)))) {
-            throw reject(409, '本次试卷或题项不可用。');
+          if (
+            !item || snapshot.revision !== paperRev ||
+            (!question && (snapshot.pending || await isPracticeWorkbookTx(tx, pid)))
+          ) {
+            throw reject(409, '本次试卷或题项不可用。', 'paper_item_unavailable');
           }
           const content = snapshot.pending ? item.sourceQuestionRef : { id: pid, rev: paperRev };
-          if (!content) throw reject(409, '本次练习的题目已变更。');
-          const text = level === 'lateral_intuition' || value.companionPrompt === true ? undefined
-            : await readHintText(tx, item.sourceQuestionRef, level);
+          if (!content) throw reject(409, '本次练习的题目已变更。', 'paper_item_unavailable');
           const order = level === 'lateral_intuition' ? intuitionOrder(value.channel) : hintOrders[level];
-          const exposureId = k.factId(
-            stableId('workbook-hint-exposure', pid, String(paperRev), itemId, level === 'lateral_intuition' ? `${level}:${order}` : level),
-          );
+          const stepKey = level === 'lateral_intuition' ? `${level}:${order}` : level;
+          if (isTwoPhase) {
+            if (typeof value.turnId !== 'string' || !value.turnId) throw reject(400, '缺少关联的同伴回合。');
+            const turnId = k.factId(value.turnId);
+            await verifyCompanionHelpTurn(tx, turnId, level, phase);
+            const currentWm = deletionWatermark ?? await k.deletionWatermark(tx);
+            const openId = k.factId(
+              stableId('workbook-companion-open', pid, String(paperRev), itemId, stepKey, turnId),
+            );
+            const expectedRef = sign({
+              learnerId: tx.learner, deletionWatermark: currentWm, openId, pid, paperRev, itemId, stepKey, turnId,
+            });
+            const base: HelpPresentation = {
+              mount: { activityId: pid, issuance: { id: pid, rev: 1 as k.Revision }, item: { itemId } },
+              alsoAppliesTo: [],
+              content: { id: k.factId(content.id), rev: parseRev(content.rev) },
+              step: { kind: level, order },
+              learnerRequested: true,
+            };
+            const wm = deletionWatermark === undefined ? {} : { deletionWatermark };
+            if (phase === 'opened') {
+              assertDone(
+                await handleFor(tx)({ ...helpExposureRequest(openId, { ...base, kind: 'opened' }), ...wm }),
+                '同伴提示打开见证未完成。',
+              );
+              await host.read(tx, storagePurpose).fact(openId, { mode: 'following' });
+              return {
+                recorded: true, phase: 'opened' as const, id: openId, displayRef: expectedRef,
+                itemId, level, paperRev, turnId, ...(level === 'lateral_intuition' ? { order } : {}),
+              };
+            }
+            if (value.displayRef !== expectedRef) throw reject(403, '同伴提示回执与本次发放不匹配。');
+            const opened = (await openFact(host.read(tx, storagePurpose), openId))?.value as
+              | (HelpPresentation & { kind: string })
+              | undefined;
+            if (
+              opened?.kind !== 'opened' || opened.mount.activityId !== pid ||
+              opened.mount.issuance.id !== pid || opened.mount.issuance.rev !== 1 ||
+              opened.mount.item.itemId !== itemId || opened.content.id !== content.id ||
+              opened.content.rev !== content.rev || opened.step.kind !== level || opened.step.order !== order
+            ) {
+              throw reject(403, '同伴提示回执与本次发放不匹配。');
+            }
+            const displayId = k.factId(stableId('workbook-companion-display', openId));
+            assertDone(
+              await handleFor(tx)({ ...helpExposureRequest(displayId, { ...base, kind: 'displayed' }), ...wm }),
+              '同伴提示展示见证未完成。',
+            );
+            await host.read(tx, storagePurpose).fact(displayId, { mode: 'following' });
+            return {
+              recorded: true, phase: 'displayed' as const, id: displayId, displayRef: expectedRef,
+              itemId, level, paperRev, turnId, ...(level === 'lateral_intuition' ? { order } : {}),
+            };
+          }
+          const text = question || level === 'lateral_intuition'
+            ? undefined
+            : await readHintText(tx, item.sourceQuestionRef, level as 'hint_l1' | 'hint_l2' | 'solution');
+          const exposureId = k.factId(stableId('workbook-hint-exposure', pid, String(paperRev), itemId, stepKey));
           assertDone(await handleFor(tx)(helpExposureRequest(exposureId, {
             kind: 'displayed', mount: { activityId: pid, issuance: { id: pid, rev: 1 as k.Revision }, item: { itemId } },
             alsoAppliesTo: [], content: { id: k.factId(content.id), rev: parseRev(content.rev) },
@@ -320,7 +406,85 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
   };
 }
 
-const hintOrders = { hint_l1: 1, hint_l2: 2, solution: 3 } as const;
+const hintOrders = { hint: 1, hint_l1: 1, hint_l2: 2, solution: 3 } as const;
+type CompanionHintLevel = 'hint' | 'hint_l1' | 'hint_l2' | 'solution' | 'lateral_intuition';
+
+function parseDeletionWatermark(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) throw reject(400, '删除水位无效。');
+  return raw;
+}
+
+async function verifyCompanionHelpTurn(
+  tx: k.ReadTransaction, turnId: k.FactId, level: CompanionHintLevel, phase: 'opened' | 'displayed',
+): Promise<void> {
+  await k.assertUnburned(tx, 'fact', [turnId]);
+  let turnFact: k.FactSnapshot;
+  try {
+    turnFact = await readTeachingTurn(tx, turnId);
+  } catch (error) {
+    if (k.isFactNotFound(error)) throw reject(404, '找不到对应的同伴回合。');
+    if (k.isFactUnavailable(error)) throw reject(403, '本次同伴回合当前不可记录提示。');
+    throw error;
+  }
+  const submission = studyTurn(turnFact.value);
+  if (
+    submission.caseId !== 'companion' || submission.classroom ||
+    submission.turnOnly || submission.attachment?.exploration
+  ) {
+    throw reject(403, '该回合不适用练习提示见证。');
+  }
+  let origin = submission;
+  if (submission.sessionId !== turnId) {
+    await k.assertUnburned(tx, 'fact', [submission.sessionId]);
+    try {
+      origin = studyTurn((await readTeachingTurn(tx, submission.sessionId)).value);
+    } catch (error) {
+      if (k.isFactNotFound(error)) throw reject(404, '找不到对应的同伴会话。');
+      if (k.isFactUnavailable(error)) throw reject(403, '本次同伴会话当前不可记录提示。');
+      throw error;
+    }
+    if (
+      origin.caseId !== 'companion' || origin.classroom ||
+      origin.turnOnly || origin.attachment?.exploration
+    ) {
+      throw reject(403, '该会话不适用练习提示见证。');
+    }
+  }
+  const grantCurrent = workspaceGrantChecker(tx);
+  const allowed = await teachingTurnAllowed(tx, submission, grantCurrent, origin);
+  if (!allowed) throw reject(403, '本次同伴回合授权已失效。');
+  const effective = await k.readEffectiveDerivation(tx, { slotType, slotKey: turnId, requireCurrent: true });
+  if (effective) {
+    const reply = asRecord(effective.value);
+    if (reply.action !== 'companion_reply' || reply.carePause) {
+      throw reject(409, '本轮暂无可显示的同伴提示。', 'hint_unavailable');
+    }
+    const message = typeof reply.message === 'string' ? reply.message.trim() : '';
+    const hasRecall = reply.studyKit !== undefined && Boolean(await readStudyKitHistory(tx, turnFact, {
+      manifest: effective.manifest, derivationId: effective.id,
+    }, reply.studyKit));
+    if (!message && !hasRecall) throw reject(409, '本轮暂无可显示的同伴提示。', 'hint_unavailable');
+    const rung = reply.hintRung;
+    const expected = rung === 3 ? 'solution' : rung === 2 ? 'hint_l2' : rung === 1 ? 'hint_l1' : 'hint';
+    if (level !== expected && !(phase === 'displayed' && level === 'hint')) {
+      throw reject(409, '提示档次与本轮回复不一致。', 'hint_level_mismatch');
+    }
+    const auth = await resolveTurnAuthority(tx, turnId, submission, effective.manifest, allowed, grantCurrent);
+    if (auth !== 'authorized') throw reject(403, '本次同伴提示依据已失效。');
+    return;
+  }
+  const [stream] = await k.readTurnStreamEvents(tx, { turnId, ifTableMissing: 'empty' });
+  if (stream?.phase === 'replying' && typeof stream.message === 'string' && stream.message.trim()) {
+    if (level !== 'hint') throw reject(409, '流式提示未分级，仅允许记录一般受助。', 'hint_level_mismatch');
+    const auth = await resolveTurnAuthority(
+      tx, turnId, submission, stream.manifest, allowed, grantCurrent, undefined, 'publish',
+    );
+    if (auth !== 'authorized') throw reject(403, '本次同伴提示依据已失效。');
+    return;
+  }
+  throw reject(409, '本轮尚未生成可显示的同伴提示。', 'hint_not_ready');
+}
 function intuitionOrder(channel: unknown) {
   if (channel === 'geometric_picture' || channel === 2) return 2;
   if (channel === 'life_analogy' || channel === 3) return 3;

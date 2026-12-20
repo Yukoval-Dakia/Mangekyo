@@ -1,6 +1,6 @@
 import { factId, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetBlockText, assetBodyReference, assetType, parseAsset } from './asset-contract.ts';
-import { compact, isPlainObject, key, purposeList, safeSlice } from './parse.ts';
+import { compact, contentInvalid, isPlainObject, key, purposeList, safeSlice } from './parse.ts';
 import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './textbook-page.ts';
 
 type ReferenceWitness = Awaited<ReturnType<typeof openTextbookReference>> & { readonly blockId: string };
@@ -81,7 +81,7 @@ export const textbookShelfPage = (page: ReturnType<typeof textbookPageFrom>): Pa
 
 export function accessPurpose(value: unknown): string {
   if (value === undefined) return 'storage';
-  if (typeof value !== 'string' || !value.trim()) throw new Error('读取用途无效。');
+  if (typeof value !== 'string' || !value.trim()) throw contentInvalid('读取用途无效。');
   return value;
 }
 
@@ -176,9 +176,9 @@ export async function resolveWithWidenedBasis<T>(
 }
 
 export function parseProposalBlockSelection(blockIds: unknown): string[] {
-  if (!Array.isArray(blockIds) || blockIds.length > 24) throw new Error('请选择教材块。');
+  if (!Array.isArray(blockIds) || blockIds.length > 24) throw contentInvalid('请选择教材块。');
   const selected = blockIds.map(key).sort();
-  if (new Set(selected).size !== selected.length) throw new Error('请勿重复选择教材块。');
+  if (new Set(selected).size !== selected.length) throw contentInvalid('请勿重复选择教材块。');
   return selected;
 }
 
