@@ -22,6 +22,14 @@ export function releaseActiveTurn(turnId: string, controller: AbortController): 
 
 export const isTurnCancelled = (turnId: string): boolean => cancelledTurnIds.has(turnId);
 
+export type PendingTurnEndReason = 'user_cancel' | 'interaction_ended';
+export const LEGACY_CANCEL_RATIONALE = '已按你的要求停止生成。';
+export const LEGACY_CANCEL_MESSAGE = '已停止生成。你可以修改问题或继续追问。';
+export const LEGACY_CANCEL_SUFFIX = '\n\n*（已停止生成）*';
+export const AUTO_END_RATIONALE = '本次互动已结束，未作答。';
+export const AUTO_END_MESSAGE = '本次互动已结束，未作答。你可以继续提问。';
+export const AUTO_END_SUFFIX = '\n\n*（本次互动已结束，未作答）*';
+
 export async function cancelPendingTurnWork(params: {
   readonly db: Db;
   readonly learner: LearnerId;
@@ -30,11 +38,13 @@ export async function cancelPendingTurnWork(params: {
   readonly turnId: string;
   readonly model: string;
   readonly turnOnly?: boolean | undefined;
+  readonly reason?: PendingTurnEndReason | undefined;
 }): Promise<boolean> {
-  const { db, learner, slotType, purpose, turnId, model, turnOnly } = params;
+  const { db, learner, slotType, purpose, turnId, model, turnOnly, reason = 'interaction_ended' } = params;
+  const userCancel = reason === 'user_cancel';
   cancelledTurnIds.add(turnId);
   if (cancelledTurnIds.size > 256) cancelledTurnIds.delete(cancelledTurnIds.values().next().value!);
-  activeTurnControllers.get(turnId)?.abort(new Error('user_cancelled'));
+  activeTurnControllers.get(turnId)?.abort(new Error(userCancel ? 'user_cancelled' : 'interaction_ended'));
   const [workRow] = await listWorkRows(db, {
     learnerId: learner, slotTypes: [slotType], slotKey: turnId, states: ['ready'], order: 'generation_desc', limit: 1,
   });
@@ -42,28 +52,42 @@ export async function cancelPendingTurnWork(params: {
   return finishWork(db, { learner, workId: workRow.id, generation: workRow.generation }, async (tx, tick) => {
     const [streamRow] = await readTurnStreamEvents(tx, { turnId });
     const partial = typeof streamRow?.message === 'string' ? streamRow.message.trim() : '';
-    const message = partial ? `${partial}\n\n*（已停止生成）*` : '已停止生成。你可以修改问题或继续追问。';
+    const message = userCancel
+      ? (partial ? `${partial}${LEGACY_CANCEL_SUFFIX}` : LEGACY_CANCEL_MESSAGE)
+      : (partial ? `${partial}${AUTO_END_SUFFIX}` : AUTO_END_MESSAGE);
+    const rationale = userCancel ? LEGACY_CANCEL_RATIONALE : AUTO_END_RATIONALE;
+    const fallbackInputs = streamRow?.manifest
+      ? []
+      : (await readFactsWithRevs(tx, { ids: [turnId], types: ['activity.studyTurn'] }))
+        .filter(row => !row.retractedRev && !row.tombstoned)
+        .map(row => ({
+          kind: 'fact' as const, id: row.id, rev: row.currentRev, accessEpoch: row.accessEpoch,
+          mode: 'following' as const,
+        }));
     const manifest = parseManifest(
       streamRow?.manifest ?? {
         version: 1,
         learner,
         purpose: turnOnly ? turnOnlyPurpose(turnId) : purpose,
         gatherTick: tick,
-        inputs: [],
+        inputs: fallbackInputs,
       },
     );
+    const seed = userCancel ? 'feedback-cancelled' : 'feedback-interaction-ended';
     await storeSettledValue(
       tx,
       tick,
       {
         slotType,
         key: turnId,
-        id: derivationId(stableId('feedback-cancelled', learner, workRow.id, workRow.generation)),
+        id: derivationId(stableId(seed, learner, workRow.id, workRow.generation)),
         deriver: workRow.deriver,
         scope: {},
         manifest,
         kind: 'carry',
-        value: { action: 'companion_reply', rationale: '已按你的要求停止生成。', message, reads: [], evidenceIds: [], model } as Json,
+        value: {
+          action: 'companion_reply', rationale, message, reads: [], evidenceIds: [], model, endReason: reason,
+        } as Json,
       },
       { async onSlotChanged() {} },
     );

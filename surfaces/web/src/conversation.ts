@@ -28,6 +28,14 @@ import { createSessionStream } from './ui/session-stream';
 export type { LiveToolStep } from './stream-delta';
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
 
+declare module './api' {
+  interface Turn {
+    interrupted?: boolean | undefined;
+    interruptedReply?: string | null | undefined;
+    failureKind?: Session['failureKind'] | undefined;
+  }
+}
+
 type Operation = {
   kind: 'create' | 'answer'; path: string; body: Record<string, unknown>;
   sessionId?: string | undefined; label?: string | undefined; hasObject?: boolean | undefined;
@@ -130,9 +138,17 @@ function protectHistory(session: MountedSession, affected: ReadonlySet<string | 
     ...(!currentHidden && interruptedReply !== undefined && { interruptedReply }),
     interactionReceipts: interactionReceipts?.filter(r => !affected.has(r.turnId)) ?? [],
     mounts: session.mounts.filter(m => !affected.has(m.turnId)),
-    turns: session.turns.map(t => !affected.has(t.turnId) || t.action === 'reply_unavailable' ? t : {
-      ...(t.turnId && { turnId: t.turnId }), action: 'reply_unavailable', model: '', rationale: '',
-      message: '本轮依据待核对，旧回复已隐藏。', reads: [], evidenceIds: [],
+    turns: session.turns.map(t => {
+      if (!affected.has(t.turnId)) return t;
+      if (t.interrupted) {
+        const { interruptedReply: _dropped, ...safe } = t;
+        return safe;
+      }
+      if (t.action === 'reply_unavailable') return t;
+      return {
+        ...(t.turnId && { turnId: t.turnId }), action: 'reply_unavailable', model: '', rationale: '',
+        message: '本轮依据待核对，旧回复已隐藏。', reads: [], evidenceIds: [],
+      };
     }),
   };
 }
@@ -168,7 +184,12 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   function setSession(value: MountedSession | undefined) {
     const previous = stateRef.current.session;
-    const lostPartial = previous?.interruptedReply && value?.interruptedReply === null;
+    const lostTurnPartial = Boolean(
+      previous && value?.id === previous.id &&
+      previous.turns.some(t =>
+        t.interruptedReply && !value.turns.find(v => v.turnId === t.turnId)?.interruptedReply),
+    );
+    const lostPartial = Boolean(previous?.interruptedReply && value?.interruptedReply === null) || lostTurnPartial;
     if (previous && value?.id === previous.id && (lostPartial || previous.turns !== value.turns)) {
       const readable = new Set(value.turns.filter(t => t.action !== 'reply_unavailable').map(t => t.turnId));
       if (lostPartial || previous.turns.some(t => t.action !== 'reply_unavailable' && !readable.has(t.turnId))) {

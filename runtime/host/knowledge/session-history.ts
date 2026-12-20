@@ -31,6 +31,7 @@ export type DisplayTurn = TeachingFeedback & {
   memoryManagement?: true;
   foregroundDigest?: ForegroundDigest;
   answer?: string;
+  endReason?: 'user_cancel' | 'interaction_ended';
 };
 export type SessionTurnStatus = 'pending' | 'ready' | 'failed' | 'unknown';
 export type SessionTurnView = {

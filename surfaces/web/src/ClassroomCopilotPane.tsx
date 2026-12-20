@@ -387,13 +387,16 @@ function CopilotSession({
   }
 
   const { prompt, finish, byTurn, waiting } = useInteractionHistory(room.sessionId, activeTurnRef.current, session, incoming);
-  const chatTurns = useMemo<Turn[]>(() => (turns ?? []).flatMap((t, i) => {
+  const chatTurns = useMemo<Turn[]>(() => (turns ?? []).flatMap(t => {
     if (t.turnId && byTurn.has(t.turnId)) return t;
-    if (!i && !t.message) return [];
-    if (i > 0 && t.answer) return { ...t, answer: stripClassroomPromptPrefixes(t.answer) };
+    const isOpeningTurn = Boolean(t.turnId && t.turnId === room.sessionId);
+    if (!t.message && (!t.turnId || isOpeningTurn)) return [];
+    if (!isOpeningTurn && t.answer && t.action !== 'reply_unavailable') {
+      return { ...t, answer: stripClassroomPromptPrefixes(t.answer) };
+    }
     const { answer: _dropped, ...rest } = t;
     return rest;
-  }), [turns, byTurn]);
+  }), [turns, byTurn, room.sessionId]);
   useAbandonInteraction(archived ? null : room.sessionId, prompt ? activeTurnRef.current : undefined);
   const interactionCards = <>
     <InteractionReceipts items={waiting} />

@@ -213,6 +213,35 @@ export const ThreadTurn = memo(function ThreadTurn({
   hintGate?: HintOpenGateState | undefined;
 }) {
   const carePause = isCarePauseTurn(turn);
+  if (turn.interrupted) {
+    const label = turn.failureKind === 'length'
+      ? '未完成 · 回复达到长度上限'
+      : '未完成 · 本轮未能完成';
+    const partial = turn.interruptedReply?.trim() ? turn.interruptedReply : undefined;
+    return (
+      <li className={threadClass(variant, 'turn')} data-interrupted="true">
+        <UserTurnBubble variant={variant} text={turn.answer} />
+        {interactions}
+        <article className={threadClass(variant, 'reply')}>
+          {hintGate ? (
+            <HintOpenGate gate={hintGate} />
+          ) : (
+            <>
+              {partial ? (
+                <details className="companion-interrupted-history">
+                  <summary>{label}（展开查看中断片段）</summary>
+                  <Message text={companionMarkdown(partial)} interrupted onNavigate={onNavigate} />
+                </details>
+              ) : (
+                <p className="companion-interrupted-history" role="status">{label}</p>
+              )}
+              {!!turn.writes?.length && <TurnWriteReceipts turn={turn} />}
+            </>
+          )}
+        </article>
+      </li>
+    );
+  }
   return (
     <li className={threadClass(variant, 'turn')}>
       <UserTurnBubble variant={variant} text={turn.answer} />
