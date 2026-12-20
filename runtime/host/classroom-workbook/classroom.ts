@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { syncTeachingGraph } from '../knowledge/teaching-cascade.ts';
 import { guidedFailure } from '@mangekyo/executor-agent-platform';
-import { bindLessonConcepts, pageConcepts } from '../knowledge/classroom-concepts.ts';
+import { allowedConcepts, bindLessonConcepts, pageConcepts } from '../knowledge/classroom-concepts.ts';
 import { readExampleContrasts } from '../knowledge/example-contrast.ts';
-import { resolveSource } from '../knowledge/source-read.ts';
+import { inspectQuestion } from '../knowledge/iqdb-read.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { readCuriosity } from '../knowledge/curiosity.ts';
 import { withTurnHints } from '../core/dialogue-pacing.ts';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
@@ -16,9 +19,19 @@ import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposu
 import { recordWorkbookPresentationCommand } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
+import {
+  assetType, formatQuestionPromptWithSharedMaterials, publicQuestionBlocks, questionAsset,
+  questionContractHints, resolveQuestionSharedMaterials,
+} from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/knowledge-edge-candidates';
+import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { assertCurrentLessonSource, resolveLesson, prepareLesson, classroomCommandId } from './classroom-start.ts';
-import { prepareClassroomHandout, validConceptId, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
+import {
+  prepareClassroomHandout, validConceptId, verifyClassroomStartContext, type PreparedClassroomHandout,
+} from '../knowledge/classroom-prep.ts';
 import * as hc from '../core/index.ts';
 import { handoutCare, readClassroomFocus } from './classroom-focus.ts';
 import { readSessionHistory } from '../knowledge/session-history.ts';
@@ -86,37 +99,156 @@ const startTurnData = (
 
 function patchedBlockIds(
   before: ho.HandoutDocument | undefined,
-  operations: readonly unknown[],
-  after: { readonly rev: number } | undefined,
+  after: ho.HandoutDocument | undefined,
 ): readonly string[] {
   if (!before || !after || after.rev === before.rev) return [];
-  const knownIds = new Set(before.blocks.map(b => b.id));
-  const presentedIds = new Set(
-    before.blocks.filter(b => b.status === 'presented' || b.status === 'answered').map(b => b.id),
-  );
-  const changed: string[] = [];
-  for (let i = 0; i < operations.length; i++) {
-    const op = asRecord(operations[i]);
-    if (op.op === 'insert') {
-      const rawId = asRecord(op.block).id;
-      const trimmed = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : undefined;
-      const draftId = trimmed && /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : undefined;
-      const createdId = draftId && !knownIds.has(draftId) ? draftId : `blk-r${before.rev + 1}-${i + 1}`;
-      knownIds.add(createdId);
-      changed.push(createdId);
-      continue;
-    }
-    const targetId = typeof op.targetBlockId === 'string' ? op.targetBlockId : '';
-    if (!targetId) continue;
-    if (op.op === 'present') {
-      if (presentedIds.has(targetId)) continue;
-      presentedIds.add(targetId);
-    } else if (op.op === 'delete') {
-      knownIds.delete(targetId);
-    }
-    changed.push(targetId);
+  const afterIds = new Set(after.blocks.map(b => b.id));
+  const changed = [
+    ...after.blocks.filter(b => b.updatedByAiRev === after.rev || b.frozenAtRev === after.rev).map(b => b.id),
+    ...before.blocks.filter(b => !afterIds.has(b.id)).map(b => b.id),
+  ];
+  return [...new Set(changed)];
+}
+
+type PatchHandoutInternalOptions = {
+  readonly strictQuestionRef?: boolean;
+  readonly allowBankQuestions?: boolean;
+  readonly authorize?: (tx: k.ReadTransaction) => Promise<void>;
+  readonly maySend?: WorkspaceSourceRecipient;
+  readonly track?: (witness: hc.WorkspaceWitness) => void;
+  readonly handoutGuard?: {
+    readonly expectedHandoutRev?: number;
+    readonly presentedIds?: readonly string[];
+    readonly answeredIds?: readonly string[];
+  };
+};
+
+async function resolveApprovedBankQuestion(
+  tx: k.ReadTransaction,
+  ref: { readonly id: string; readonly rev: number },
+  sessionId: k.FactId,
+  check: k.ExternalSourceCheck,
+  options: Pick<PatchHandoutInternalOptions, 'maySend' | 'track'>,
+): Promise<Record<string, unknown>> {
+  if (!hc.ulidExact.test(ref.id) || !isInt32Revision(ref.rev)) {
+    throw new ho.ClassroomValidationError('questionRef 必须包含有效的题目 ID 与版本号。');
   }
-  return changed;
+  const qId = k.factId(ref.id);
+  const held = await listMemoryHolds(tx);
+  if (held.has(qId)) throw new clsView.ClassroomConflict('引用的题目已暂缓或不可用。', 'access_revoked');
+  const fact = await k.readAvailable(() => hc.teachingRead(tx).fact(qId, { mode: 'following' }));
+  if (!fact) {
+    const stored = await k.readAvailable(() => hc.storageRead(tx).fact(qId, { mode: 'following' }));
+    throw new clsView.ClassroomConflict(
+      stored ? '引用的题目未获准教学使用。' : '找不到引用的题目。',
+      stored ? 'access_revoked' : 'not_found',
+    );
+  }
+  if (fact.type !== assetType || asRecord(fact.value).kind !== 'question') {
+    throw new clsView.ClassroomConflict('找不到引用的题目。', 'not_found');
+  }
+  if (isCuriosityIsolated(fact)) throw new clsView.ClassroomConflict('引用的题目不可用于课堂。', 'access_revoked');
+  if (fact.ref.rev !== ref.rev) throw new clsView.ClassroomConflict('引用的题目版本已更新。', 'basis_stale');
+  const bank = await inspectQuestion(tx, qId, fact.ref.rev, false);
+  if (!bank || bank.public.status !== 'release_ready') {
+    throw new clsView.ClassroomConflict('只能引用已核准入库的题面。', 'access_revoked');
+  }
+  const asset = questionAsset(fact.value);
+  if ((asset.basis ?? []).some(b => held.has(b.id))) {
+    throw new clsView.ClassroomConflict('题目来源已暂缓。', 'access_revoked');
+  }
+  const maySend = options.maySend ?? hc.externalSourceRecipient(undefined);
+  if (!maySend(fact)) throw new clsView.ClassroomConflict('引用的题目未获准发送。', 'access_revoked');
+  const witnesses = [
+    hc.toWitness(fact, 'pinned'),
+    ...(asset.basis ?? []).map(b => ({ ...b, mode: 'pinned' as const })),
+  ];
+  try {
+    await hc.externalSourceSendBasis(tx, witnesses, maySend, check);
+  } catch (error) {
+    if (k.isExternalSourceUnconfirmed(error) || k.isFactUnavailable(error)) {
+      throw new clsView.ClassroomConflict('题目外部来源未确认或已失效。', 'basis_stale');
+    }
+    throw error;
+  }
+  const reader = hc.purposeReader(tx, f => !held.has(f.ref.id) && maySend(f));
+  const sharedMaterials = await resolveQuestionSharedMaterials(reader, asset);
+  const expectedShared = publicQuestionBlocks(asset).filter(b => b.body.kind === 'sharedMaterial').length;
+  if (sharedMaterials.length !== expectedShared) {
+    throw new clsView.ClassroomConflict('题目共用材料不可用。', 'basis_stale');
+  }
+  const conceptCandidates = new Set<string>((asset.basis ?? []).map(b => b.id));
+  const edgeRows = await listKnowledgeEdgeCandidateIds(
+    tx, knowledgeEdgeType, hc.purpose, ['targets_concept'], JSON.stringify([qId]), 'outbound', false,
+  );
+  for (const row of edgeRows.rows) {
+    const edge = await openKnowledgeEdge(tx, row.id, { recipient: 'workspace', maySend }).catch(() => undefined);
+    if (
+      edge?.value.kind === 'targets_concept' &&
+      edge.from.id === qId &&
+      edge.from.rev === fact.ref.rev &&
+      edge.to.kind === 'concept'
+    ) {
+      conceptCandidates.add(edge.to.id);
+    }
+  }
+  const conceptIds = await allowedConcepts(tx, [...conceptCandidates], sessionId);
+  const prompt = formatQuestionPromptWithSharedMaterials({ prompt: bank.public.prompt, sharedMaterials }).slice(0, 4000);
+  const hints = questionContractHints(asset);
+  const rawChoices = asset.intakeStructure?.choices;
+  const choices = rawChoices?.length && !asset.intakeStructure?.multiple && rawChoices.length <= 8
+    ? rawChoices.map(c => `${c.label}. ${c.text}`)
+    : undefined;
+  const kind = choices ? 'choice' : hints.answer && numericAnswerRational(hints.answer) ? 'short-answer' : 'rubric';
+  const expected = hints.answer?.slice(0, 1000);
+  const explanation = hints.rubric?.slice(0, 4000);
+  options.track?.(hc.toWitness(fact, 'pinned'));
+  return {
+    kind: 'question',
+    title: bank.public.title.slice(0, 180),
+    questionRef: { id: qId, rev: fact.ref.rev, source: 'iqdb' },
+    snapshot: {
+      prompt,
+      kind,
+      ...(choices ? { choices } : {}),
+      ...(conceptIds.length ? { conceptIds } : {}),
+    },
+    ...(expected || explanation
+      ? { gradingKey: { ...(expected ? { expected } : {}), ...(explanation ? { explanation } : {}) } }
+      : {}),
+  };
+}
+
+async function resolvePatchBankQuestions(
+  tx: k.ReadTransaction,
+  operations: readonly unknown[],
+  sessionId: k.FactId,
+  check: k.ExternalSourceCheck,
+  options: PatchHandoutInternalOptions,
+) {
+  const resolved = new Map<string, Record<string, unknown>>();
+  for (const rawOp of operations) {
+    const op = asRecord(rawOp);
+    if (op.op !== 'insert' && op.op !== 'replace') continue;
+    const opRef = op.questionRef && typeof op.questionRef === 'object' ? asRecord(op.questionRef) : undefined;
+    const block = op.block && typeof op.block === 'object' ? asRecord(op.block) : undefined;
+    const blockRef = block?.questionRef && typeof block.questionRef === 'object' ? asRecord(block.questionRef) : undefined;
+    if (opRef && blockRef) throw new ho.ClassroomValidationError('请仅在一处提供 questionRef。');
+    const ref = opRef ?? blockRef;
+    const usesBank = Boolean(
+      ref && (options.strictQuestionRef || opRef || (ref.source !== 'inline' && block?.snapshot === undefined)),
+    );
+    if (!usesBank || !ref) continue;
+    if (options.allowBankQuestions === false) {
+      throw new clsView.ClassroomConflict('当前课堂未获准引用题库题面。', 'access_revoked');
+    }
+    const id = typeof ref.id === 'string' ? ref.id.trim() : '';
+    const rev = typeof ref.rev === 'number' ? ref.rev : 0;
+    const key = `${id}:${rev}`;
+    if (resolved.has(key)) continue;
+    resolved.set(key, await resolveApprovedBankQuestion(tx, { id, rev }, sessionId, check, options));
+  }
+  return resolved.size ? resolved : undefined;
 }
 
 const classroomListSummary = (id: k.FactId, rev: k.Revision, state: cls.Classroom) => {
@@ -224,7 +356,7 @@ export function openClassrooms(
     externalScope(db, { readOnly }).read(fn);
   const checkForTx = (tx: k.ReadTransaction) => externalScope(db).check(tx);
   const handleErrors = <T>(run: () => Promise<T>) => run().catch(error => {
-    if (k.isFactUnavailable(error)) throw unavailable();
+    if (k.isFactUnavailable(error)) throw Object.defineProperty(unavailable(), 'cause', { value: error });
     if (error instanceof ho.ClassroomValidationError) throw new hc.RequestError(400, error.message);
     if (error instanceof clsView.ClassroomConflict)
       throw Object.defineProperty(conflict(error.message), 'cause', { value: error });
@@ -462,18 +594,31 @@ export function openClassrooms(
       async (tx, sessionId, start) => {
         await check?.(tx);
         const context = await resolved?.check(tx);
-        const settings = context?.settings ?? await hc.loadSettings('companion').catch(() => ({
+        const loadedSettings = context?.settings ?? await hc.loadSettings('companion').catch(() => undefined);
+        const settings = loadedSettings ?? {
           activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
-        }));
+        };
         signal?.throwIfAborted();
         const plan = context?.plan;
+        let contextOk = context?.contextValid !== false;
+        if (contextOk && !resolved && lesson.source === 'model' && lesson.context) {
+          const rev = loadedSettings ? await hc.workspaceRouteRevision(loadedSettings).catch(() => undefined) : undefined;
+          const rec = hc.externalSourceRecipient(rev ? hc.modelRecipientId(settings, rev) : undefined);
+          contextOk = await verifyClassroomStartContext(tx, lesson.context, rec, checkForTx(tx)).catch(() => false);
+        }
+        const blocks = lesson.source === 'model' && !contextOk
+          ? clsView.buildDegradedHandoutBlocks(
+            start.topic, start.rationale, start.conceptIds?.[0], lesson.isDay1FirstLesson,
+          )
+          : lesson.blocks;
+        const sourceKind = lesson.source === 'model' && !contextOk ? 'fallback' : lesson.source;
         const seed = lesson.isDay1FirstLesson
           ? clsView.seedFirstLesson(
-              { topic: start.topic, sessionId, ...(plan && { studyMethodPlan: plan }) }, lesson.blocks, jobTag, lesson.source,
+              { topic: start.topic, sessionId, ...(plan && { studyMethodPlan: plan }) }, blocks, jobTag, sourceKind,
             )
           : clsView.seedClassroom(start, sessionId, plan,
-            ho.buildHandoutFromDrafts(lesson.blocks, { presentFirst: true, preparedByJobId: jobTag, source: lesson.source }));
-        const state = includeReading(seed, lesson);
+            ho.buildHandoutFromDrafts(blocks, { presentFirst: true, preparedByJobId: jobTag, source: sourceKind }));
+        const state = includeReading(seed, sourceKind === 'model' ? lesson : undefined);
         if (context?.source?.conceptIds.length) state.conceptIds = context.source.conceptIds;
         const data = startTurnData(sessionId, state, settings, context?.extra, 'prepared');
         return { kind: 'create', state, turn: { id: sessionId, data } };
@@ -543,14 +688,20 @@ export function openClassrooms(
       return createClassroom(
         requestId, start, (id, start) => ({ id, op: 'start', start, route: route ?? null }) as k.Json,
         async (tx, sessionId, start) => {
-          const { settings, extra, plan, source } = lesson ? await lesson.check(tx) : await resolveLesson(tx, sessionId, start, route);
+          const checked = lesson ? await lesson.check(tx) : { ...await resolveLesson(tx, sessionId, start, route), contextValid: true };
+          const { settings, extra, plan, source, contextValid } = checked;
           const first = lesson && await clsView.isFirstClassroom(tx);
+          const firstBlocks = first && lesson.source === 'model' && !contextValid
+            ? clsView.buildDegradedHandoutBlocks(start.topic, start.rationale, undefined, true)
+            : lesson?.blocks;
+          const firstSource = first && lesson.source === 'model' && !contextValid ? 'fallback' : lesson?.source;
           const seed = first
             ? clsView.seedFirstLesson(
-                { topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) }, lesson.blocks, undefined, lesson.source,
+                { topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) },
+                firstBlocks, undefined, firstSource,
               )
             : clsView.seedClassroom(start, sessionId, plan, customHandout);
-          const state = includeReading(seed, first ? lesson : undefined);
+          const state = includeReading(seed, first && firstSource === 'model' ? lesson : undefined);
           if (source?.conceptIds.length) state.conceptIds = source.conceptIds;
           const data = startTurnData(sessionId, state, settings, extra, state.handout ? 'prepared' : 'start', start.rationale);
           return { kind: 'create', state, turn: { id: sessionId, data } };
@@ -608,6 +759,7 @@ export function openClassrooms(
       const route = origin.workspaceRevision || origin.accountRevision ? cls.classroomRoute(origin) : undefined;
       const start = {
         topic: state.topic, minutes: state.minutes,
+        ...(state.conceptIds?.length ? { conceptIds: [...state.conceptIds] } : {}),
         ...(state.prepRationale ? { rationale: state.prepRationale } : {}),
         ...(origin.currentObject ? { currentObject: origin.currentObject } : {}),
       };
@@ -620,38 +772,92 @@ export function openClassrooms(
         id: fact.ref.id, op: 'reprepare_handout', expectedRev,
       }, async (loaded, tx) => {
         if (loaded.carePause) throw conflict('当前课堂已暂停。');
-        await lesson.check(tx);
+        const checked = await lesson.check(tx);
+        if (!checked.contextValid) throw conflict('备课上下文依据已变化，请重试。');
         return {
           kind: 'existing', rev: loaded.fact.ref.rev, state: loaded.state, origin: loaded.origin, repreparedBlocks: lesson.blocks,
           ...(lesson.reading && { reading: lesson.reading }),
         };
       });
     }),
-    patchHandout: async (id: k.FactId, raw: Record<string, unknown>) => {
-      const expectedRev = typeof raw.expectedRev === 'number' && Number.isSafeInteger(raw.expectedRev)
-        ? raw.expectedRev
-        : undefined;
+    patchHandout: async (
+      id: k.FactId,
+      raw: Record<string, unknown>,
+      options: PatchHandoutInternalOptions = {},
+    ) => {
+      const parseRevField = (v: unknown, label: string) => {
+        if (v === undefined) return undefined;
+        if (typeof v !== 'number' || !isInt32Revision(v)) throw new hc.RequestError(400, `${label}无效。`);
+        return v;
+      };
+      const expectedRev = parseRevField(raw.expectedRev, '课堂版本号');
+      const expectedHandoutRev = parseRevField(raw.expectedHandoutRev, '讲义版本号');
+      const parseIdList = (v: unknown, label: string) => {
+        if (v === undefined) return undefined;
+        if (!Array.isArray(v) || v.length > 32 || !v.every(item => typeof item === 'string' && item.trim())) {
+          throw new hc.RequestError(400, `${label}无效。`);
+        }
+        return v.map(item => item.trim());
+      };
+      const expectedPresentedIds = parseIdList(raw.expectedPresentedIds, '已呈现块集合');
+      const expectedAnsweredIds = parseIdList(raw.expectedAnsweredIds, '已作答块集合');
       if (!Array.isArray(raw.operations)) throw new hc.RequestError(400, '请提供有效的讲义修订操作列表。');
       let beforeHandout: ho.HandoutDocument | undefined;
+      let replayed = true;
       const body = {
         id,
         op: 'patch_handout',
         ...(expectedRev !== undefined ? { expectedRev } : {}),
+        ...(expectedHandoutRev !== undefined ? { expectedHandoutRev } : {}),
+        ...(expectedPresentedIds !== undefined ? { expectedPresentedIds } : {}),
+        ...(expectedAnsweredIds !== undefined ? { expectedAnsweredIds } : {}),
         operations: raw.operations,
       } as k.Json;
+      const checkEditable = async (tx: k.ReadTransaction, loaded: LoadedClassroom) => {
+        if (options.authorize) await options.authorize(tx);
+        const held = await listMemoryHolds(tx);
+        if (held.has(loaded.fact.ref.id) || held.has(loaded.state.sessionId)) {
+          throw new clsView.ClassroomConflict('当前课堂已暂缓。', 'access_revoked');
+        }
+        if (options.strictQuestionRef && (loaded.carePause || loaded.state.pending)) {
+          throw new clsView.ClassroomConflict('当前课堂不可编辑讲义。', 'access_revoked');
+        }
+      };
       await runClassroomCommand(hc.clientRequest(raw.requestId), body, async tx => {
-        const loaded = await readClassroom(tx, id, checkForTx(tx));
+        replayed = false;
+        const check = checkForTx(tx);
+        const loaded = await readClassroom(tx, id, check);
+        await checkEditable(tx, loaded);
         beforeHandout = ensureHandout(loaded.state);
+        const resolvedQuestions = await resolvePatchBankQuestions(
+          tx, raw.operations as readonly unknown[], loaded.state.sessionId, check, options,
+        );
         return {
           kind: 'existing',
           rev: loaded.fact.ref.rev,
           state: loaded.state,
           origin: loaded.origin,
           generation: loaded.generation,
+          ...(resolvedQuestions ? { resolvedQuestions } : {}),
+          ...(options.strictQuestionRef ? { strictQuestionRef: true } : {}),
+          ...(options.handoutGuard ? { handoutGuard: options.handoutGuard } : {}),
         };
       });
+      if (replayed && (options.strictQuestionRef || options.authorize)) {
+        await handleErrors(() => readScope(true, async (tx, check) => {
+          const loaded = await readClassroom(tx, id, check);
+          await checkEditable(tx, loaded);
+          if (loaded.state.status !== 'active' || loaded.state.handout?.archivedSnapshot) {
+            throw new clsView.ClassroomConflict('已结课或已归档的课堂讲义已冻结，不可再修改。', 'access_revoked');
+          }
+        }));
+      }
       const classroom = await readView(id);
-      return { ...classroom, changedBlockIds: patchedBlockIds(beforeHandout, raw.operations, classroom.handout) };
+      return {
+        ...classroom,
+        ...(replayed ? { replayed: true as const } : {}),
+        changedBlockIds: patchedBlockIds(beforeHandout, classroom.handout),
+      };
     },
     presentBlock: (id: k.FactId, blockId: string, raw: Record<string, unknown>) =>
       updateClassroom(id, hc.clientRequest(raw.requestId), { id, op: 'present_block', blockId } as k.Json),
@@ -801,19 +1007,102 @@ export function openClassrooms(
   };
 }
 
-export async function executeEditHandoutBlocksTool(db: k.Db, sessionId: string, args: Record<string, unknown>): Promise<string> {
-  const fail = (code: Parameters<typeof guidedFailure>[1]) =>
-    guidedFailure('edit_handout_blocks', code, 'operations').content;
-  if (Array.isArray(args.operations) && args.operations.length > 8) return fail('limit_exceeded');
+export type EditableHandoutBaseline = {
+  readonly classroomId: k.FactId;
+  readonly rev: k.Revision;
+  readonly handoutRev: number;
+  readonly presentedIds: readonly string[];
+  readonly answeredIds: readonly string[];
+};
+
+export async function readEditableHandoutBaseline(
+  db: k.Db,
+  sessionId: string,
+): Promise<EditableHandoutBaseline | undefined> {
+  return externalScope(db, { readOnly: true }).read(async (tx, check) => {
+    const loaded = await readClassroom(tx, classroomId(sessionId), check);
+    const held = await listMemoryHolds(tx);
+    const doc = loaded.state.handout;
+    if (
+      loaded.carePause ||
+      loaded.state.status !== 'active' ||
+      loaded.state.pending ||
+      !doc ||
+      doc.archivedSnapshot ||
+      held.has(loaded.fact.ref.id) ||
+      held.has(loaded.state.sessionId)
+    ) {
+      return undefined;
+    }
+    return {
+      classroomId: loaded.fact.ref.id,
+      rev: loaded.fact.ref.rev,
+      handoutRev: doc.rev,
+      presentedIds: doc.blocks.filter(b => b.status === 'presented').map(b => b.id),
+      answeredIds: doc.blocks.filter(b => b.status === 'answered').map(b => b.id),
+    };
+  }).catch(() => undefined);
+}
+
+export type EditHandoutBlocksToolOptions = {
+  readonly requestId?: string;
+  readonly expectedRev?: number;
+  readonly expectedHandoutRev?: number;
+  readonly expectedPresentedIds?: readonly string[];
+  readonly expectedAnsweredIds?: readonly string[];
+  readonly allowBankQuestions?: boolean;
+  readonly authorize?: (tx: k.ReadTransaction) => Promise<void>;
+  readonly maySend?: WorkspaceSourceRecipient;
+  readonly track?: (witness: hc.WorkspaceWitness) => void;
+};
+
+export async function executeEditHandoutBlocksTool(
+  db: k.Db,
+  sessionId: string,
+  args: Record<string, unknown>,
+  options: EditHandoutBlocksToolOptions = {},
+): Promise<string> {
+  const fail = (code: Parameters<typeof guidedFailure>[1], field = 'operations') =>
+    guidedFailure('edit_handout_blocks', code, field).content;
+  if (!Array.isArray(args.operations) || !args.operations.length) return fail('invalid_args');
+  if (args.operations.length > 8) return fail('limit_exceeded');
+  if (args.operations.some(op => asRecord(op).op === 'present')) return fail('invalid_args');
   try {
     const classrooms = openClassrooms(db, await hc.studioModule('activity'), hc.createStudioCommandHooks());
-    const updated = await classrooms.patchHandout(classroomId(sessionId), {
-      requestId: k.stableId('ai-handout-patch', sessionId, String(Date.now()), JSON.stringify(args.operations ?? [])),
-      operations: args.operations,
-    });
+    const reqId = options.requestId ?? k.stableId('ai-handout-patch', sessionId, randomUUID());
+    const expectedRev = args.expectedRev ?? options.expectedRev;
+    const expectedHandoutRev = args.expectedHandoutRev ?? options.expectedHandoutRev;
+    const updated = await classrooms.patchHandout(
+      classroomId(sessionId),
+      {
+        requestId: reqId,
+        ...(expectedRev !== undefined ? { expectedRev } : {}),
+        ...(expectedHandoutRev !== undefined ? { expectedHandoutRev } : {}),
+        ...(options.expectedPresentedIds !== undefined ? { expectedPresentedIds: options.expectedPresentedIds } : {}),
+        ...(options.expectedAnsweredIds !== undefined ? { expectedAnsweredIds: options.expectedAnsweredIds } : {}),
+        operations: args.operations,
+      },
+      {
+        strictQuestionRef: true,
+        ...(options.allowBankQuestions !== undefined ? { allowBankQuestions: options.allowBankQuestions } : {}),
+        ...(options.authorize ? { authorize: options.authorize } : {}),
+        ...(options.maySend ? { maySend: options.maySend } : {}),
+        ...(options.track ? { track: options.track } : {}),
+        handoutGuard: {
+          ...(options.expectedHandoutRev !== undefined ? { expectedHandoutRev: options.expectedHandoutRev } : {}),
+          ...(options.expectedPresentedIds !== undefined ? { presentedIds: options.expectedPresentedIds } : {}),
+          ...(options.expectedAnsweredIds !== undefined ? { answeredIds: options.expectedAnsweredIds } : {}),
+        },
+      },
+    );
     return JSON.stringify({
-      ok: true, classroomId: updated.id, rev: updated.rev, handoutRev: updated.handout?.rev,
-      changedBlockIds: updated.changedBlockIds, summary: typeof args.summary === 'string' ? args.summary : '已原地更新未呈现讲义块。',
+      ok: true,
+      classroomId: updated.id,
+      rev: updated.rev,
+      handoutRev: updated.handout?.rev,
+      changedBlockIds: updated.changedBlockIds,
+      ...(updated.replayed ? { replayed: true } : {}),
+      summary: typeof args.summary === 'string' ? args.summary : '已原地更新未呈现讲义块。',
     });
   } catch (error) {
     if (error instanceof hc.RequestError) {
@@ -822,6 +1111,8 @@ export async function executeEditHandoutBlocksTool(db: k.Db, sessionId: string, 
       if (code === 'access_revoked' || code === 'not_found' || code === 'basis_stale' ||
           code === 'limit_exceeded' || code === 'evidence_not_opened') return fail(code);
       if (error.status === 400) return fail('invalid_args');
+      if (error.status === 403) return fail('access_revoked');
+      if (error.status === 404) return fail(k.isFactReadDenied(error.cause) ? 'access_revoked' : 'not_found');
       if (error.status === 409) return fail('version_conflict');
     }
     return fail('access_revoked');

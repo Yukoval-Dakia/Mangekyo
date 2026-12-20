@@ -8,7 +8,13 @@ import { factIdParser, int32Revision, isUlid, isNonEmptyString, isPositiveRevisi
 import { object } from './study-values.ts';
 
 export class ClassroomConflict extends Error {
-  readonly reason: 'not_found' | 'access_revoked' | 'limit_exceeded' | 'version_conflict';
+  readonly reason:
+    | 'not_found'
+    | 'access_revoked'
+    | 'basis_stale'
+    | 'evidence_not_opened'
+    | 'limit_exceeded'
+    | 'version_conflict';
   constructor(message: string, reason: ClassroomConflict['reason'] = 'version_conflict') {
     super(message);
     this.reason = reason;
@@ -62,9 +68,22 @@ type HandoutBlockDraft =
       readonly questionRef?: Partial<HandoutQuestionRef>; readonly snapshot: HandoutQuestionSnapshot; readonly gradingKey?: HandoutQuestionGradingKey;
     }
   | { readonly id?: string; readonly kind: 'artifact'; readonly title: string; readonly view: JsonObject; readonly mountId?: string };
+export type HandoutBankQuestionRef = { readonly id: string; readonly rev: number; readonly source?: 'iqdb' | 'work' | 'inline' };
 export type HandoutPatchOp =
-  | { readonly op: 'insert'; readonly afterBlockId?: string; readonly block: HandoutBlockDraft }
-  | { readonly op: 'replace'; readonly targetBlockId: string; readonly block: HandoutBlockDraft }
+  | {
+      readonly op: 'insert';
+      readonly afterBlockId?: string;
+      readonly block?: HandoutBlockDraft;
+      readonly questionRef?: HandoutBankQuestionRef;
+    }
+  | {
+      readonly op: 'replace';
+      readonly targetBlockId: string;
+      readonly block?: HandoutBlockDraft;
+      readonly questionRef?: HandoutBankQuestionRef;
+    }
+  | { readonly op: 'move'; readonly targetBlockId: string; readonly afterBlockId?: string }
+  | { readonly op: 'reorder'; readonly blockIds: readonly string[] }
   | { readonly op: 'delete' | 'skip' | 'present'; readonly targetBlockId: string };
 export type HandoutDocument = {
   readonly activeBlockId?: string;
@@ -111,7 +130,7 @@ const validStatuses = new Set<HandoutBlockStatus>(['unpresented', 'presented', '
 const validKinds = new Set(['explanation', 'question', 'artifact', 'mkx']);
 const validQuestionKinds = new Set(['choice', 'short-answer', 'rubric']);
 const validSources = new Set(['iqdb', 'work', 'inline']);
-const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present']);
+const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present', 'move', 'reorder']);
 export const classroomPaperId = (classroomId: FactId, blockId: string): FactId => factId(stableId('classroom-paper', classroomId, blockId));
 const bounded = (value: unknown, limit: number, preserveWhitespace = false): string =>
   textValue(value, () => new Error('讲义块文本无效。'), { limit, preserveWhitespace, storable: false });

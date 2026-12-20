@@ -1,19 +1,44 @@
 import { classroomPrepPrompt } from '@mangekyo/teaching/teaching-skills';
 import {
-  cleanText, evidenceLocator, expandEvidence, isRecord, previewEvidence, runStructuredSkill, sha256Hex, verifyEvidenceQuote,
+  cleanText, evidenceLocator, expandEvidence, isRecord, previewEvidence, PromptComposer, runStructuredSkill,
+  sha256Hex, verifyEvidenceQuote,
   type EvidenceWindow, type EvidenceLocator, type StructuredSkillSpec, type StructuredRunOptions, type StructuredReceipt,
 } from '@mangekyo/executor-agent-platform';
 import { isLocalZeroCostProvider, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
 import { validateMkxIllustration } from '@mangekyo/presentation-runtime/mkx';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
-import type { Db } from '@mangekyo/kernel/host-api';
+import {
+  factId, isExternalSourceUnconfirmed, isFactUnavailable, parseManifest, readAvailable, readLearnerClock,
+  revalidateManifest, snapshotFactReaders, stableId,
+  type AssembledLearnerContext, type Db, type ExternalSourceCheck, type FactSnapshot,
+  type ReadTransaction, type Revision, type StalenessWatermarkCheck,
+} from '@mangekyo/kernel/host-api';
 import {
   buildDegradedHandoutBlocks, checkedLessonHandout, firstLessonSettings, isFirstClassroom,
 } from '@mangekyo/module-activity/views/classroom';
 import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
-import { RequestError, studioHost } from '../core/identity.ts';
+import {
+  confirmExternalSourceRead, createExternalSourceReader, externalSourceSendBasis,
+} from '../core/external-source-host.ts';
+import { purpose as teachingPurpose, RequestError, storageRead, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
+import { createLearnerContextAssembler } from './learner-context.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import type { WorkspaceSourceRecipient } from './source-read.ts';
+
+export type ClassroomPrepContextReceipt = {
+  readonly surface: 'classroom_start';
+  readonly digest: string;
+  readonly witnesses: AssembledLearnerContext['witnesses'];
+  readonly omissions: AssembledLearnerContext['omissions'];
+  readonly staleFallbackUsed: boolean;
+  readonly watermark: readonly StalenessWatermarkCheck[];
+  readonly totalEstimatedTokens: number;
+  readonly hasPersonalRecall?: boolean;
+};
 
 export type ClassroomPrepSkillInput = {
   readonly topic: string; readonly minutes: number; readonly conceptId?: string; readonly rationale?: string;
@@ -21,10 +46,12 @@ export type ClassroomPrepSkillInput = {
     { readonly title: string; readonly reading: EvidenceWindow; readonly expandable: boolean };
   readonly studySteps?: readonly string[];
   readonly isDay1FirstLesson?: boolean; readonly maxBlocks?: number; readonly targetMinutes?: number;
+  readonly assembledContext?: AssembledLearnerContext;
 };
 export type PreparedClassroomHandout = {
   readonly receipts?: readonly StructuredReceipt[];
   readonly reading?: import('@mangekyo/module-activity/views/classroom-handout').HandoutReading;
+  readonly context?: ClassroomPrepContextReceipt;
   readonly blocks: readonly Record<string, unknown>[]; readonly source: 'caller' | 'model' | 'fallback';
   readonly reason?: string; readonly model?: string; readonly isDay1FirstLesson?: boolean; readonly targetMinutes?: number;
 };
@@ -34,7 +61,123 @@ export type PrepareClassroomHandoutOptions = {
   readonly loadProvider?: () => Promise<Settings | null>;
   readonly fetch?: typeof fetch; readonly transport?: BackgroundLlmTransport; readonly timeoutMs?: number;
   readonly reserveFacultySpend?: FacultySpendReservation;
+  readonly maySend?: WorkspaceSourceRecipient;
+  readonly tokenBudgetOverride?: number;
+  readonly context?: AssembledLearnerContext;
+  readonly skipContextAssembly?: boolean;
 };
+
+class ContextInvalidatedError extends Error {}
+
+function projectContextReceipt(context: AssembledLearnerContext): ClassroomPrepContextReceipt {
+  const hasPersonalRecall = context.blocks.some(b => (b.id === 'B6' || b.id === 'B7') && b.renderedText.trim().length > 0);
+  return {
+    surface: 'classroom_start',
+    digest: context.digest,
+    witnesses: context.witnesses,
+    omissions: context.omissions,
+    staleFallbackUsed: context.staleFallbackUsed,
+    watermark: context.watermark,
+    totalEstimatedTokens: context.totalEstimatedTokens,
+    ...(hasPersonalRecall ? { hasPersonalRecall } : {}),
+  };
+}
+
+export async function assembleClassroomStartContext(
+  tx: ReadTransaction,
+  params: {
+    readonly topic: string;
+    readonly rationale?: string;
+    readonly conceptIds?: readonly string[];
+    readonly currentObject?: { readonly id: string; readonly rev: number; readonly kind: string };
+    readonly maySend: WorkspaceSourceRecipient;
+    readonly tokenBudgetOverride?: number;
+    readonly now?: string;
+    readonly timeZone?: string;
+  },
+): Promise<{ readonly context: AssembledLearnerContext; readonly facts: readonly FactSnapshot[] }> {
+  const now = params.now ?? new Date().toISOString();
+  const timeZone = params.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai');
+  const carePaused = (await readCarePause(storageRead(tx), factId(stableId('care-pause', tx.learner)))).active;
+  const query = [params.topic, params.rationale].filter(Boolean).join(' ');
+  const concepts = [...new Set((params.conceptIds ?? []).filter(id => validConceptId(id)))];
+  const context = await createLearnerContextAssembler(tx, {
+    companionRecall: {
+      carePaused, maySend: params.maySend, workspace: true, scene: 'classroom_prep', concepts,
+    },
+  }).assemble({
+    surface: 'classroom_start',
+    privacyProfile: 'standard',
+    purposeMask: ['teaching'],
+    ...(query ? { query } : {}),
+    ...(concepts.length ? { anchorIds: concepts } : {}),
+    ...(params.currentObject ? { currentObject: params.currentObject } : {}),
+    recipientCheck: async fact => params.maySend(fact),
+    now,
+    timeZone,
+    ...(params.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: params.tokenBudgetOverride } : {}),
+  });
+  const reader = teachingRead(tx);
+  const facts: FactSnapshot[] = [];
+  for (const w of context.witnesses) {
+    const mode = w.mode ?? 'following';
+    const opened = await readAvailable(() =>
+      reader.fact(factId(w.id), mode === 'pinned' ? { mode: 'pinned', rev: w.rev as Revision } : { mode: 'following' }),
+    );
+    if (opened) facts.push(opened);
+  }
+  return { context, facts };
+}
+
+export async function verifyClassroomStartContext(
+  tx: ReadTransaction,
+  context:
+    | (Pick<AssembledLearnerContext, 'witnesses'> & {
+        readonly blocks?: AssembledLearnerContext['blocks'];
+        readonly hasPersonalRecall?: boolean;
+      })
+    | undefined,
+  maySend: WorkspaceSourceRecipient,
+  check?: ExternalSourceCheck,
+): Promise<boolean> {
+  if (!context) return true;
+  const hasPersonalRecall = Boolean(
+    context.hasPersonalRecall || context.blocks?.some(b => (b.id === 'B6' || b.id === 'B7') && b.renderedText.trim()),
+  );
+  if (hasPersonalRecall) {
+    const paused = (await readCarePause(storageRead(tx), factId(stableId('care-pause', tx.learner)))).active;
+    if (paused) return false;
+  }
+  if (!context.witnesses.length) return true;
+  const held = await listMemoryHolds(tx);
+  if (context.witnesses.some(w => held.has(w.id))) return false;
+  const inputs = context.witnesses.map(workspaceInput);
+  const manifest = parseManifest({
+    version: 1,
+    learner: tx.learner,
+    purpose: teachingPurpose,
+    gatherTick: await readLearnerClock(tx),
+    inputs,
+  });
+  if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return false;
+  const base = snapshotFactReaders(tx)(teachingPurpose, maySend);
+  await base.preloadFollowing(inputs.filter(i => i.mode === 'following').map(i => i.id));
+  const reader = check
+    ? createExternalSourceReader(tx, { purpose: teachingPurpose, base, recipient: maySend, check })
+    : base;
+  for (const [i, input] of inputs.entries()) {
+    const w = context.witnesses[i]!;
+    const reopened = await readAvailable(() => reader.reopen({ ...input, type: w.type }));
+    if (!reopened || !maySend(reopened)) return false;
+  }
+  try {
+    await externalSourceSendBasis(tx, context.witnesses, maySend, check);
+  } catch (error) {
+    if (isExternalSourceUnconfirmed(error) || isFactUnavailable(error)) return false;
+    throw error;
+  }
+  return true;
+}
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 export const validConceptId = (raw: unknown): string | undefined =>
@@ -104,11 +247,20 @@ function attachOralPrompt(parsed: Record<string, unknown>[], teachBack: unknown,
 
 export const classroomPrepSkill: StructuredSkillSpec<ClassroomPrepSkillInput, readonly Record<string, unknown>[]> = {
   id: 'classroom-prep-v1', mode: 'background', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
-  buildPrompt: input => [
-    { role: 'system', content: classroomPrepPrompt(input.isDay1FirstLesson,
-      Boolean(input.currentLearningObject && 'reading' in input.currentLearningObject)) },
-    { role: 'user', content: '请为以下课堂任务生成结构化讲义 JSON：\n' + JSON.stringify(input) },
-  ],
+  buildPrompt: input => {
+    const { assembledContext, ...taskInput } = input;
+    const contextMessages = assembledContext
+      ? PromptComposer.fromAssembledContext(assembledContext, { layer0: '', includeDate: false })
+          .systemMessages.filter(m => m.content.trim().length > 0)
+          .map(m => ({ role: 'system' as const, content: m.content, ...(m.cache ? { cache: m.cache } : {}) }))
+      : [];
+    return [
+      { role: 'system', content: classroomPrepPrompt(input.isDay1FirstLesson,
+        Boolean(input.currentLearningObject && 'reading' in input.currentLearningObject)) },
+      ...contextMessages,
+      { role: 'user', content: '请为以下课堂任务生成结构化讲义 JSON：\n' + JSON.stringify(taskInput) },
+    ];
+  },
   parse(extracted, _rawText, input) {
     const material = input.currentLearningObject;
     if (material && 'reading' in material && !verifyEvidenceQuote(material.reading, extracted.evidence))
@@ -201,6 +353,17 @@ export async function prepareClassroomHandout(
     : undefined;
   const minutes = day1 ? day1.targetMinutes : clampInt(raw.minutes, 5, 90, 20);
   const conceptId = validConceptId(raw.conceptId);
+  const conceptIds = [
+    ...new Set([
+      ...(conceptId ? [conceptId] : []),
+      ...(Array.isArray(raw.conceptIds) ? raw.conceptIds.map(validConceptId).filter((id): id is string => Boolean(id)) : []),
+    ]),
+  ];
+  const rawCurrent = isRecord(raw.currentObject) ? raw.currentObject : undefined;
+  const selectedObject = rawCurrent && typeof rawCurrent.id === 'string' && typeof rawCurrent.rev === 'number' &&
+    typeof rawCurrent.kind === 'string'
+    ? { id: rawCurrent.id, rev: rawCurrent.rev, kind: rawCurrent.kind }
+    : undefined;
   const rationale = typeof raw.rationale === 'string' && raw.rationale.trim() ? cleanText(raw.rationale, 320) : undefined;
   const rawObject = isRecord(raw.currentLearningObject) ? raw.currentLearningObject : undefined;
   const objectContent = typeof rawObject?.content === 'string' ? rawObject.content : '';
@@ -212,8 +375,10 @@ export async function prepareClassroomHandout(
   const day1Meta = day1 ? { isDay1FirstLesson: true as const, targetMinutes: day1.targetMinutes } : {};
   const receipts: StructuredReceipt[] = [];
   let recovered = false;
+  let assembled: AssembledLearnerContext | undefined = options.context;
   const fallback = (reason: string): PreparedClassroomHandout => ({
     ...(receipts.length && { receipts }),
+    ...(assembled && { context: projectContextReceipt(assembled) }),
     blocks: buildDegradedHandoutBlocks(topic, rationale, conceptId, isDay1FirstLesson), source: 'fallback', reason, ...day1Meta,
   });
 
@@ -227,18 +392,56 @@ export async function prepareClassroomHandout(
   const budgetUsd = typeof raw.budgetUsd === 'number' && Number.isFinite(raw.budgetUsd) ? Math.max(0, raw.budgetUsd) : 0;
   if (backgroundCruise && budgetUsd <= 0 && !isLocalZeroCostProvider(route.provider)) return fallback('cruise_budget_zero');
 
-  const transport = options.transport ?? (backgroundCruise
+  const maySend = options.maySend ?? route.maySend;
+  if (!assembled && options.db && !options.skipContextAssembly) {
+    assembled = await confirmExternalSourceRead(options.db, studioLearner, async (tx, check) => {
+      const res = await assembleClassroomStartContext(tx, {
+        topic,
+        ...(rationale ? { rationale } : {}),
+        ...(conceptIds.length ? { conceptIds } : {}),
+        ...(selectedObject ? { currentObject: selectedObject } : {}),
+        maySend,
+        ...(options.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: options.tokenBudgetOverride } : {}),
+      });
+      return (await verifyClassroomStartContext(tx, res.context, maySend, check)) ? res.context : undefined;
+    }).catch(() => undefined);
+  }
+  const hasRenderedContext = Boolean(assembled?.blocks.some(b => b.renderedText.trim().length > 0));
+  const verifyContext = async () => {
+    if (!assembled || !options.db) return;
+    const valid = await confirmExternalSourceRead(options.db, studioLearner, (tx, check) =>
+      verifyClassroomStartContext(tx, assembled, maySend, check),
+    ).catch(() => false);
+    if (!valid) throw new ContextInvalidatedError();
+  };
+
+  const baseTransport = options.transport ?? (backgroundCruise
     ? facultyModelBudget(budgetUsd, options.reserveFacultySpend)(route.provider.activeProviderId, async () => {
       options.signal?.throwIfAborted();
       await route.authorize?.();
     })
     : undefined);
+  const transport: BackgroundLlmTransport | undefined = baseTransport && assembled && options.db
+    ? async (...args) => {
+        await verifyContext();
+        return baseTransport(...args);
+      }
+    : baseTransport;
+  const baseFetch = options.fetch ?? fetch;
+  const guardedFetch: typeof fetch | undefined = assembled && options.db
+    ? async (url, init) => {
+        await verifyContext();
+        return baseFetch(url, init);
+      }
+    : options.fetch;
 
   try {
     const skillInput: ClassroomPrepSkillInput = {
       ...(studySteps.length ? { studySteps } : {}),
       topic, minutes, ...(conceptId ? { conceptId } : {}), ...(rationale ? { rationale } : {}),
-      ...(currentLearningObject ? { currentLearningObject } : {}), ...(day1 ?? {}),
+      ...(currentLearningObject ? { currentLearningObject } : {}),
+      ...(hasRenderedContext && assembled ? { assembledContext: assembled } : {}),
+      ...(day1 ?? {}),
     };
     const timeoutMs = options.timeoutMs ?? 90_000;
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -246,7 +449,7 @@ export async function prepareClassroomHandout(
     const { output: blocks, usage, reading } = await withActivityProgressPulse(
       () => prepareFromMaterial(skillInput, {
         provider: route.provider, timeoutMs, signal,
-        ...(options.fetch && { fetch: options.fetch }), maxRetries: 0,
+        ...(guardedFetch && { fetch: guardedFetch }), maxRetries: 0,
         onReceipt: row => receipts.push(row),
         claimRecovery() {
           if (recovered) return false;
@@ -258,12 +461,15 @@ export async function prepareClassroomHandout(
       }, material),
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
+    await verifyContext();
     return {
       blocks, source: 'model', receipts, ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta,
+      ...(assembled && { context: projectContextReceipt(assembled) }),
       ...(reading && options.material && { reading }),
     };
   } catch (error) {
     options.signal?.throwIfAborted();
+    if (error instanceof ContextInvalidatedError) return fallback('context_invalidated');
     if (backgroundCruise && error instanceof Error && error.cause instanceof RequestError) throw error.cause;
     return fallback(error instanceof DraftIssue ? 'draft_' + error.code : error instanceof Error ? error.name : 'model_failed');
   }

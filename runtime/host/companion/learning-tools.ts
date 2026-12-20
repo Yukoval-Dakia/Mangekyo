@@ -146,6 +146,7 @@ const writeKeys: LearningTools['writeKeys'] = (name, args = {}) => {
 
 export function openLearningTools(options: {
   db: Db; turn: string; manageBeliefs: boolean; methodTemplates?: boolean;
+  classroom?: boolean; allowMount?: boolean;
   workspace: ReturnType<typeof openWorkspaceTools>; maySend: WorkspaceSourceRecipient;
   authorize(tx: ReadTransaction): Promise<void>; authorizeRemote(): Promise<boolean>;
   track(witness: WorkspaceWitness): void; trackRetention(basis: RetentionBasis): void;
@@ -153,16 +154,19 @@ export function openLearningTools(options: {
   readContext(
     intent: MemoryIntent, step: number, expand?: RegionPage, query?: string, methodRef?: string, section?: RecallSection,
   ): Promise<ContextBundle | undefined>;
-  onDelivered: NonNullable<LearningTools['onDelivered']>;
-  saveBelief(args: Record<string, unknown>, step: number): Promise<string>;
+  onDelivered?: NonNullable<LearningTools['onDelivered']>;
+  saveBelief?(args: Record<string, unknown>, step: number): Promise<string>;
   externalSources?: Pick<ExternalSourceHost, 'readTool'>;
 }): LearningTools {
   const { db, turn, workspace, maySend, authorize } = options;
-  const allowedIntents: readonly MemoryIntent[] = options.manageBeliefs ? [...intents, 'management'] : intents;
-  const artifact = workspace.presentationTool;
+  const classroom = options.classroom === true;
+  const manageBeliefs = !classroom && options.manageBeliefs;
+  const methodTemplates = !classroom && options.methodTemplates;
+  const allowedIntents: readonly MemoryIntent[] = manageBeliefs ? [...intents, 'management'] : intents;
+  const artifact = classroom && options.allowMount === false ? undefined : workspace.presentationTool;
   const pages = new Map<string, { page: RegionPage; intent: MemoryIntent; query?: string; section?: RecallSection }>();
   const calcArtifacts = new Map<string, PersistedCalcArtifact>();
-  const externalReadHost = options.externalSources?.readTool && {
+  const externalReadHost = !classroom && options.externalSources?.readTool && {
     read: (input: Parameters<NonNullable<ExternalSourceHost['readTool']>>[0], { step }: { step: number }) =>
       options.externalSources!.readTool!(input, step, { purpose, recipientId: maySend.recipientId ?? '', maySend }, authorize),
   };
@@ -388,26 +392,32 @@ export function openLearningTools(options: {
   };
 
   return {
-    onDelivered: options.onDelivered,
-    discoverable: offeringTools(db, {
-      run: turn, background: false, known: workspace.knows, maySend, authorize,
-      track: fact => options.track(toWitness(fact, 'following')),
+    ...(classroom && { scope: 'classroom' as const }),
+    ...(options.onDelivered && { onDelivered: options.onDelivered }),
+    ...(!classroom && {
+      discoverable: offeringTools(db, {
+        run: turn, background: false, known: workspace.knows, maySend, authorize,
+        track: fact => options.track(toWitness(fact, 'following')),
+      }),
+      async persistCalcArtifacts(artifacts, step) {
+        const saved = await persistTurnCalcArtifacts(db, turn, step, artifacts);
+        for (const item of saved) calcArtifacts.set(item.handle, item);
+        return saved;
+      },
     }),
-    async persistCalcArtifacts(artifacts, step) {
-      const saved = await persistTurnCalcArtifacts(db, turn, step, artifacts);
-      for (const item of saved) calcArtifacts.set(item.handle, item);
-      return saved;
-    },
     definitions: learningHostDefinitions(
-      options.manageBeliefs, allowedIntents, artifact, externalReadHost && externalSourceReadDefinition, options.methodTemplates,
-      sectionNames.filter(name => allowedIntents.includes(recallSections[name][0])),
+      manageBeliefs, allowedIntents, artifact, externalReadHost ? externalSourceReadDefinition : undefined, methodTemplates,
+      sectionNames.filter(name => allowedIntents.includes(recallSections[name][0])), classroom,
     ),
     async execute(name, args, context) {
       const { step, receiveImage, priorRead } = context;
+      if (classroom && !['search_learning', 'open_learning', 'read_context', ...(artifact ? ['mount_artifact'] : [])].includes(name)) {
+        return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
+      }
       const adapt = (result: string) => adaptWorkspaceResult(result, name);
       if (name === 'search_learning' || name === 'open_learning')
         return adapt(await workspace.executeRead(workspaceToolAliases[name]!, args, step, priorRead, receiveImage));
-      if (name === 'save_method_template' && options.methodTemplates) {
+      if (name === 'save_method_template' && methodTemplates) {
         return executeStudyMethodTool(studioHost(db), { turn, step, args, authorize, readTurn: tx => readTeachingTurn(tx, turn) });
       }
       if (name === externalSourceReadToolName && externalReadHost) {
@@ -423,8 +433,8 @@ export function openLearningTools(options: {
         const prepared = name === 'save_page' ? resolveSavePageWithCalcArtifacts(args, calcArtifacts) : args;
         return adapt(await workspace.execute(workspace.narrowSaves ? name : workspaceToolAliases[name]!, prepared, step));
       }
-      if (name === 'save_belief') {
-        if (options.manageBeliefs && (args.action === 'update' || args.action === 'forget') && args.supersedes === undefined) {
+      if (name === 'save_belief' && options.saveBelief) {
+        if (manageBeliefs && (args.action === 'update' || args.action === 'forget') && args.supersedes === undefined) {
           return toolFailure('invalid_args', '请先查找要更正或忘记的原条目。', contextRetry('management'), 'supersedes');
         }
         return adapt(await options.saveBelief(args, step));

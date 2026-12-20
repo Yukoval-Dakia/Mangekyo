@@ -573,11 +573,13 @@ export async function executeCompanionTurn<
     recordLearningTracking: () => Promise<void>;
     openLearningTools: (a: {
       workspace: TWorkspace;
-      turnMemory: TMemory;
+      turnMemory?: TMemory;
       manageBeliefs: boolean;
       methodTemplates: boolean;
+      classroom?: boolean;
+      allowMount?: boolean;
     }) => LearningTools;
-    editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
+    editHandoutBlocks?: (args: Record<string, unknown>, step?: number) => Promise<string>;
     parseClassroomReply: (raw: string) => { message: string; steps: string[] };
     isMemoryConflict: (error: unknown) => boolean;
   },
@@ -683,14 +685,18 @@ export async function executeCompanionTurn<
   if (pref?.witness) inherited.set(`${pref.witness.id}:${pref.witness.rev}`, pref.witness);
   const hasTurnInput = ledger.inputs.get(slotKey)?.kind === 'fact';
   const beliefTools =
-    learningV1 ||
-    Boolean(
-      memoryTurn && learningMemory && hasTurnInput && (await ports.readToolContract('belief-tools', 'save_belief', 'belief')) === 'belief',
-    );
-  const manageBeliefs = learningV1 && (await ports.readToolContract('management-context', 'read_context', 'management')) === 'management';
+    !classroom &&
+    (learningV1 ||
+      Boolean(
+        memoryTurn && learningMemory && hasTurnInput &&
+          (await ports.readToolContract('belief-tools', 'save_belief', 'belief')) === 'belief',
+      ));
+  const manageBeliefs =
+    !classroom && learningV1 &&
+    (await ports.readToolContract('management-context', 'read_context', 'management')) === 'management';
   const isPrepareTurn = attachment?.mode === 'prepare' && !submission.parentId;
   const displayOnly = stopCompanionQuestions(teachingCraft);
-  const workspace = (classroom ? classroom.mode !== 'adjust' : submission.workspaceRevision)
+  const workspace = (classroom ? (learningV1 || classroom.mode !== 'adjust') : submission.workspaceRevision)
     ? ports.openWorkspace({
         displayOnly,
         prior: [...inherited.values()],
@@ -705,19 +711,24 @@ export async function executeCompanionTurn<
       : undefined;
   const agentWorkspace = workspace ?? conceptualPresentation;
   const turnMemory =
-    memoryTurn && (learningMemory || jit || context) && hasTurnInput
+    !classroom && memoryTurn && (learningMemory || jit || context) && hasTurnInput
       ? ports.openTurnMemory({ answer, beliefTools, workspace })
       : undefined;
-  if (learningV1 && (!workspace || !turnMemory)) throw new ChangedEvidence();
+  if (learningV1 && (!workspace || (!classroom && !turnMemory))) throw new ChangedEvidence();
   if (learningV1) await ports.recordLearningTracking();
   const methodTemplates =
     learningV1 &&
     submission.caseId === 'companion' &&
     !classroom &&
     (await ports.readToolContract('method-templates', 'save_method_template', 'method-template-v1')) === 'method-template-v1';
-  // Classroom chat has a handout editor, but no authority to change plan rules.
-  const toolsV1 = classroom?.mode !== 'chat' && learningV1 && workspace && turnMemory
-    ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates })
+  const toolsV1 = learningV1 && workspace && (classroom || turnMemory)
+    ? ports.openLearningTools({
+        workspace,
+        ...(turnMemory ? { turnMemory } : {}),
+        manageBeliefs,
+        methodTemplates,
+        ...(classroom ? { classroom: true, allowMount: classroom.mode !== 'adjust' } : {}),
+      })
     : undefined;
   let expandedMemory: CompanionMemoryPacket<TWitness, TExpand> | undefined;
   const openMemoryRegion = learningMemory
@@ -881,7 +892,7 @@ export async function executeCompanionTurn<
         initialDeliveries: restoredDeliveries,
         bindAgentState: fn => { readAgentState = fn; },
       }),
-      mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&
+      mkxCanary: submission.caseId === 'companion' && (!classroom || classroom.mode === 'chat') && !publishedFormalArtifact &&
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX !== '0'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
@@ -938,7 +949,7 @@ export async function executeCompanionTurn<
       ...(openMemoryRegion ? { openMemoryRegion } : {}),
       ...(ports.editHandoutBlocks ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
       ...(classroom
-        ? { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } }
+        ? (toolsV1 ? {} : { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } })
         : submission.agentVersion
           ? {
               tools: {

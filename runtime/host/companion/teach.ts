@@ -31,10 +31,10 @@ import { buildForegroundDigest } from '@mangekyo/module-activity/views/foregroun
 import { shadowObservationType } from '@mangekyo/module-activity/views/shadow-observation-values';
 import { studyRecord, studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
-import { catchUnavailable, optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
+import { catchUnavailable, optionalRecord, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { claimType, turnClaimWitness } from '@mangekyo/module-companion/views/claim';
-import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
+import { executeEditHandoutBlocksTool, readEditableHandoutBaseline } from '../classroom-workbook/classroom.ts';
 import { readClassroomFocus } from '../classroom-workbook/classroom-focus.ts';
 import { readClassroomMountEvidence, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { sealedAssessment } from '../classroom-workbook/sealed-practice.ts';
@@ -528,6 +528,9 @@ export async function teach(
       let guard: ClosureContext['guard'] | undefined;
       let carePaused: boolean | undefined;
       const pausedForTurn = async (tx: ReadTransaction) => carePaused ??= await readPaused(tx, carePauseId, carePause);
+      let handoutBaseline = submission.classroom?.mode === 'chat'
+        ? await readEditableHandoutBaseline(db, submission.sessionId)
+        : undefined;
       feedback = await executeCompanionTurn(
         {
           onRecallExposure: items => { exposures = items; },
@@ -768,15 +771,20 @@ export async function teach(
             await localRead('replying', companionReplyTrackingLabel, {},
               async tx => ((await hasTeachingModelEffectHost(tx, slotKey)) ? 'unknown' : 'tracked'), authorizeLearning);
           },
-          openLearningTools: ({ workspace, turnMemory, manageBeliefs, methodTemplates }) =>
+          openLearningTools: ({ workspace, turnMemory, manageBeliefs, methodTemplates, classroom, allowMount }) =>
             openLearningTools({
-              db, turn: slotKey, workspace, maySend, manageBeliefs, methodTemplates, authorize: authorizeLearning,
+              db, turn: slotKey, workspace, maySend,
+              manageBeliefs: !classroom && manageBeliefs,
+              methodTemplates: !classroom && methodTemplates,
+              ...(classroom ? { classroom: true, allowMount: allowMount !== false } : {}),
+              authorize: authorizeLearning,
               admitPersonalRecall() {
                 if (carePaused) return false;
                 usesPersonalRecall = true;
                 return true;
               },
-              trackRetention: ledger.trackRetention, ...(externalSources ? { externalSources } : {}),
+              trackRetention: ledger.trackRetention,
+              ...(!classroom && externalSources ? { externalSources } : {}),
               track: w => {
                 ledger.keepLearningBasis(w);
                 ledger.trackWorkspace(w, true);
@@ -790,7 +798,9 @@ export async function teach(
                   e instanceof ChangedEvidence || e instanceof TeachingError || isFactUnavailable(e) || e instanceof LifecycleError
                     ? false : Promise.reject(e),
                 ),
-              onDelivered: turnMemory.onDelivered, saveBelief: (args, step) => turnMemory.execute('save_belief', args, step),
+              ...(turnMemory
+                ? { onDelivered: turnMemory.onDelivered, saveBelief: (args, step) => turnMemory.execute('save_belief', args, step) }
+                : {}),
               async readContext(intent, step, expand, query, methodRef, section) {
                 const method = methodRef && methodShelf.get(methodRef);
                 if (methodRef && !method) return;
@@ -804,12 +814,42 @@ export async function teach(
                   }),
                 }, false);
                 if (!packet) return;
-                if (intent === 'management') turnMemory.offerManagement(step, packet);
+                if (intent === 'management') turnMemory?.offerManagement(step, packet);
                 packet.receipt.basis.forEach(ledger.keepLearningBasis);
                 return packet.bundle;
               },
             }),
-          ...(submission.classroom ? { editHandoutBlocks: args => executeEditHandoutBlocksTool(db, submission.sessionId, args) } : {}),
+          ...(handoutBaseline
+            ? {
+                editHandoutBlocks: async (args, step) => {
+                  const base = handoutBaseline;
+                  const result = await executeEditHandoutBlocksTool(db, submission.sessionId, args, {
+                    requestId: stableId('ai-handout-patch', slotKey, String(step ?? 0)),
+                    allowBankQuestions: Boolean(submission.workspaceRevision),
+                    ...(base && {
+                      expectedHandoutRev: base.handoutRev,
+                      expectedPresentedIds: base.presentedIds,
+                      expectedAnsweredIds: base.answeredIds,
+                    }),
+                    authorize: authorizeLearning,
+                    maySend,
+                    track: w => {
+                      ledger.keepLearningBasis(w);
+                      ledger.trackWorkspace(w, true);
+                    },
+                  });
+                  const parsed = optionalRecord(tryOr(() => JSON.parse(result)));
+                  if (parsed?.ok === true && typeof parsed.handoutRev === 'number' && base) {
+                    handoutBaseline = {
+                      ...base,
+                      rev: (typeof parsed.rev === 'number' ? parsed.rev : base.rev) as typeof base.rev,
+                      handoutRev: parsed.handoutRev,
+                    };
+                  }
+                  return result;
+                },
+              }
+            : {}),
           parseClassroomReply: classroomReply, isMemoryConflict,
         },
       );
