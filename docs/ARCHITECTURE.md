@@ -441,7 +441,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 待订正推荐 | `runtime/host/knowledge/organizer-planning.ts`、`modules/plan/views/pending-corrections.ts`、`surfaces/web/src/today-v2/today-types.ts` | 逐题取最新作答，按本人可读的概念及学科来源排除拒绝项，再汇总计数、耗时与证据。今天和考前入口按同一作答与题号定位 | 拒绝仅约束推荐，不改订正状态、原卷权限或掌握证据 |
 | 评估回执 | `runtime/host/core/{command-hooks,workbook-assessment-read}.ts` | 卷面、作答或共享来源变更用途时，按原评定输入定位候选。共用命令钩子在失效传播后、同一事务内复核完整依据，只有全部满足教学用途才续用原判 | |
 | 代码评估 | `runtime/host/classroom-workbook/workbook-code-sandbox.ts` | 调用沙箱并交回评估投影 | |
-| 逐题批改 | `runtime/host/classroom-workbook/{workbook,rubric-recovery}.ts`、`kernel/src/work/{work-queries,effects}.ts`、`surfaces/web/src/workbook-v2/rubric-grading.ts` | `listSessionEffectSteps` 核对逐题回执、依据及擦除记录，`recordLocalRead` 固定请求代次。逐题外发回执记录原卷、作答、关联来源与接收账号，重试判定、发送前与落槽前均在锁内复核暂缓标记。过期回执只核对输入依据、接收端与摘要，正文保持封闭。作答逐版纯扩权、其余输入不变时，仅本人重新确认后可对明确拒单或同代次已落槽且无评分和批注的待批结果重试 | 禁止自动换代、混入成功步骤或按异常文案重发 |
+| 逐题批改 | `runtime/host/classroom-workbook/{workbook,rubric-recovery}.ts`、`kernel/src/lifecycle.ts`、`kernel/src/work/{work-queries,effects}.ts`、`surfaces/web/src/workbook-v2/rubric-grading.ts` | `listSessionEffectSteps` 核对逐题回执、依据及擦除记录，`recordLocalRead` 固定请求代次。逐题外发回执记录原卷、作答、关联来源与接收账号，重试判定、发送前与落槽前均在锁内复核暂缓标记。未进入传输前失败由 `cancelUnsent` 释放空占位；确认已返回但结算复核拒绝的 `started` 占用在不落可读正文、不越过擦除屏障的前提下通过 `reject_erased_identity`（由 `ensureErasureFence` 幂等升级）安全结束为带拒绝码与 `returned` 标记的 `unknown`。过期与拒绝回执正文保持封闭。卷面或作答逐版纯扩权、无撤权改答或同接收端模型变更导致结算拒绝时，仅本人重新确认后可单题或整卷一次重批，保留 `MAN-562` 明确拒单与 `MAN-591` 已结束记录保护 | 禁止自动换代、混入成功步骤、按年龄或异常文案重发、跳过在途/断连/撤权/擦除守卫 |
 | 正式评阅 | `runtime/host/classroom-workbook/{workbook-assessment,workbook-assessment-agent}.ts` | 原位批注及单句修改复核 | |
 | 名师阅卷 | `executors/teaching/{skills/assessment-skill,python-ast-check}.ts` | 隔离验算与正式评阅回执 | |
 
