@@ -980,7 +980,9 @@ export async function gatherFacultyMlBriefingInput(
         const edgePols = edgePolaritiesByNode.get(row.id);
         const derivedPol = edgePols && edgePols.size === 1 ? [...edgePols][0] : undefined;
         const polarity = d.polarity === 'affirm' || d.polarity === 'deny' ? d.polarity : derivedPol;
-        const disputed = d.disputed === true || disputedNodes.has(row.id) || (edgePols !== undefined && edgePols.size > 1);
+        const disputed = d.disputed === true
+          || disputedNodes.has(row.id)
+          || (edgePols !== undefined && edgePols.size > 1);
         sourceFragments.push({
           item_id: row.id, source_id: sourceId, concept_ids: conceptIds,
           embedding_model: fallbackEmb.model, vector: fallbackEmb.vector,
