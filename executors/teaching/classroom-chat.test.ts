@@ -8,9 +8,7 @@ import {
   bodyOf, deps, mockSettings, responseFrame, sseResponse, stubCompanionPorts, toolCall, watchFetch,
 } from './test/chat.ts';
 
-it(
-  'MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, native handout edit & MKX',
-  async () => {
+it('MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, native edit & MKX', async () => {
   const explanation = '<Card>我会在讲解中安排练习题来巩固。</Card>';
   const seenTools: { function: { name: string } }[][] = [];
   const toolReplies: Record<string, string> = {};
@@ -20,15 +18,14 @@ it(
     seenTools.push(req.tools ?? []);
     for (const m of req.messages) if (m.role === 'tool') toolReplies[m.tool_call_id] = m.content;
     if (round++ === 0) {
-      return sseResponse(
-        responseFrame({ tool_calls: [
-          { index: 0, ...toolCall('c1', 'find_tools', { query: 'mount_artifact' }) },
-          { index: 1, ...toolCall('c2', 'mount_artifact', { bad: true }) },
-          { index: 2, ...toolCall('c3', 'edit_handout_blocks', {
-            operations: [{ op: 'move', targetBlockId: 'b3', afterBlockId: 'b1' }],
-          }) },
-        ] }, undefined, 'tool_calls') + 'data: [DONE]\n\n',
-      );
+      return sseResponse(responseFrame({ tool_calls: [
+        { index: 0, ...toolCall('c1', 'find_tools', { query: 'mount_artifact' }) },
+        { index: 1, ...toolCall('c2', 'mount_artifact', { bad: true }) },
+        { index: 2, ...toolCall('c3', 'edit_handout_blocks', {
+          operations: [{ op: 'move', targetBlockId: 'b3', afterBlockId: 'b1' }],
+        }) },
+        { index: 3, ...toolCall('c4', 'run_sandbox', { code: 'print(6*7)' }) },
+      ] }, undefined, 'tool_calls') + 'data: [DONE]\n\n');
     }
     return sseResponse(
       responseFrame({ content: explanation }) + responseFrame({}, undefined, 'stop') + 'data: [DONE]\n\n',
@@ -66,16 +63,17 @@ it(
   const frames: string[] = [];
   const feedback = await executeCompanionTurn({
     slotKey, slotType: 's', ledger, settings, learningV1: true, memoryTurn: slotKey,
-    grants: [], mcpServers: [], runEffect: deps.runEffect,
+    grants: [], mcpServers: [],
+    runEffect: (step, invoke) => step.provider === 'tool:run_sandbox'
+      ? Promise.resolve(JSON.stringify({ ok: true, text: '42', artifacts: [{ name: 'out.txt', value: 'x' }] }))
+      : deps.runEffect(step, invoke),
     onProgress: async () => {}, onTextDelta: delta => { frames.push(delta); },
     submission: {
       caseId: 'companion', sessionId: 'session', model: settings.model, baseUrl: settings.baseUrl,
       learningToolsVersion: 1, classroom: { mode: 'chat' }, answer: '请讲讲这一步。',
     },
   }, {
-    ...ports,
-    openLearningTools,
-    editHandoutBlocks,
+    ...ports, openLearningTools, editHandoutBlocks,
     openWorkspace: () => ({ ...ports.openWorkspace(), publishedFormalArtifact: () => false }),
     assembleContext: async () => ({
       version: 1, surface: 'classroom', privacyProfile: 'standard', digest: 'ctx',
@@ -102,6 +100,8 @@ it(
     ok: true, data: { invoke: 'direct', tool: 'mount_artifact', parameters: mountDef.function.parameters },
   });
   expect(JSON.parse(toolReplies.c2!)).toMatchObject({ ok: false, code: 'invalid_args' });
+  expect(JSON.parse(toolReplies.c4!)).toMatchObject({ ok: true, data: { text: '42' } });
+  expect(JSON.parse(toolReplies.c4!).data).not.toHaveProperty('calcArtifacts');
   expect(editHandoutBlocks).toHaveBeenCalledTimes(1);
   expect(frames.join('')).toBe(explanation);
   expect(feedback.message).toBe(explanation);

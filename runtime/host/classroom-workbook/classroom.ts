@@ -388,7 +388,6 @@ export function openClassrooms(
   const host = hc.studioHost(db);
   const readScope = <T>(readOnly: boolean, fn: (tx: k.ReadTransaction, check: k.ExternalSourceCheck) => Promise<T>) =>
     externalScope(db, { readOnly }).read(fn);
-  const checkForTx = (tx: k.ReadTransaction) => externalScope(db).check(tx);
   const handleErrors = <T>(run: () => Promise<T>) => run().catch(error => {
     if (k.isFactUnavailable(error)) throw Object.defineProperty(unavailable(), 'cause', { value: error });
     if (error instanceof ho.ClassroomValidationError) throw new hc.RequestError(400, error.message);
@@ -412,19 +411,34 @@ export function openClassrooms(
     });
     const id = classroomCommandId(requestId);
     await dispatch({ purpose: hc.purpose, id, type: cls.classroomCommand, input: body });
-    if (written) await syncTeachingGraph(db, tx, hooks, written, id);
-    await afterWrite?.(tx);
+    if (written) {
+      await syncTeachingGraph(db, tx, hooks, written, id);
+      await afterWrite?.(tx);
+    }
   };
 
   const runClassroomCommand = (
     requestId: string,
     body: k.Json,
-    readAuthorized: (tx: k.DbTransaction) => Promise<AuthorizedClassroomSnapshot>,
+    readAuthorized: (tx: k.DbTransaction, check: k.ExternalSourceCheck) => Promise<AuthorizedClassroomSnapshot>,
     commandHooks = hooks,
     afterWrite?: (tx: k.DbTransaction) => Promise<void>,
-  ) => handleErrors(() =>
-    host.lockedTx(tx => classroomWriter(tx, readAuthorized, commandHooks, afterWrite)(requestId, body)),
-  );
+    signal?: AbortSignal,
+  ) => handleErrors(() => {
+    const id = classroomCommandId(requestId);
+    return externalScope(db, signal ? { signal } : undefined).publishAfterChecks(
+      async (tx, check) => (await k.readRecordedCommand(tx, id)) ? undefined : readAuthorized(tx, check),
+      (tx, snapshot) => classroomWriter(
+        tx,
+        async () => {
+          if (!snapshot) throw unavailable();
+          return snapshot;
+        },
+        commandHooks,
+        afterWrite,
+      )(requestId, body),
+    );
+  });
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
     const { fact, state, origin, material, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
@@ -472,7 +486,7 @@ export function openClassrooms(
     id: k.FactId,
     requestId: string,
     body: k.Json,
-    buildSnapshot: (loaded: LoadedClassroom, tx: k.DbTransaction) =>
+    buildSnapshot: (loaded: LoadedClassroom, tx: k.DbTransaction, check: k.ExternalSourceCheck) =>
       AuthorizedClassroomSnapshot | Promise<AuthorizedClassroomSnapshot> = loaded => ({
       kind: 'existing',
       rev: loaded.fact.ref.rev,
@@ -482,9 +496,10 @@ export function openClassrooms(
     }),
     commandHooks = hooks,
     afterWrite?: (tx: k.DbTransaction) => Promise<void>,
+    signal?: AbortSignal,
   ) => {
-    await runClassroomCommand(requestId, body, async tx =>
-      buildSnapshot(await readClassroom(tx, id, checkForTx(tx)), tx), commandHooks, afterWrite);
+    await runClassroomCommand(requestId, body, async (tx, check) =>
+      buildSnapshot(await readClassroom(tx, id, check), tx, check), commandHooks, afterWrite, signal);
     return readView(id);
   };
   const printInSnapshot = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
@@ -548,18 +563,20 @@ export function openClassrooms(
       tx: k.DbTransaction,
       sessionId: k.FactId,
       start: ReturnType<typeof cls.classroomStart>,
+      check: k.ExternalSourceCheck,
     ) => Promise<Extract<AuthorizedClassroomSnapshot, { kind: 'create' }>>,
     afterWrite?: (tx: k.DbTransaction) => Promise<void>,
+    signal?: AbortSignal,
   ) {
     const sessionId = classroomSession(requestId);
     const id = classroomId(sessionId);
-    await runClassroomCommand(requestId, bodyFor(id, start), async tx => {
-      const created = await build(tx, sessionId, start);
+    await runClassroomCommand(requestId, bodyFor(id, start), async (tx, check) => {
+      const created = await build(tx, sessionId, start, check);
       if (start.conceptIds) created.state.conceptIds = start.conceptIds;
       else if (start.currentObject?.kind === 'page') created.state.conceptIds = await pageConcepts(tx, start.currentObject.id);
       return created.state.handout?.source === 'fallback' && start.rationale
         ? { ...created, state: { ...created.state, prepRationale: start.rationale } } : created;
-    }, hooks, afterWrite);
+    }, hooks, afterWrite, signal);
     return readView(id);
   }
 
@@ -633,9 +650,10 @@ export function openClassrooms(
     let prepReceipt: Parameters<typeof recordClassroomPrepContextReceipt>[1] | undefined;
     return createClassroom(
       requestId, start, id => ({ id, op: 'prep', ...identity }),
-      async (tx, sessionId, start) => {
+      async (tx, sessionId, start, extCheck) => {
+        prepReceipt = undefined;
         await check?.(tx);
-        const context = await resolved?.check(tx, checkForTx(tx));
+        const context = await resolved?.check(tx, extCheck);
         const loadedSettings = context?.settings ?? await hc.loadSettings('companion').catch(() => undefined);
         const settings = loadedSettings ?? {
           activeProviderId: 'local', protocol: 'openai', model: 'prepared',
@@ -653,7 +671,7 @@ export function openClassrooms(
           } else {
             const rec = hc.externalSourceRecipient(hc.modelRecipientId(loadedSettings, rev));
             contextOk = await verifyClassroomStartContext(
-              tx, lesson.context, rec, checkForTx(tx),
+              tx, lesson.context, rec, extCheck,
             ).catch(() => false);
           }
         }
@@ -687,6 +705,7 @@ export function openClassrooms(
       async tx => {
         if (prepReceipt) await recordClassroomPrepContextReceipt(tx, prepReceipt);
       },
+      signal,
     );
   };
   const runPreparation = async (ctx: Parameters<k.DurableJobHandler['run']>[0]) => {
@@ -700,20 +719,25 @@ export function openClassrooms(
   return {
     get: (id: k.FactId) => readView(id, true),
     recordQuestionDisplay: (id: k.FactId, itemId: string, raw: Record<string, unknown>) =>
-      handleErrors(() => host.lockedTx(async tx => {
-        const { fact, state, carePause } = await readClassroom(tx, id, checkForTx(tx));
-        const block = state.handout?.blocks.find(b => b.id === itemId);
-        if (carePause || state.status !== 'active' || raw.rev !== fact.ref.rev ||
-            block?.kind !== 'question' || block.questionRef.source !== 'iqdb' || block.status === 'skipped') {
-          throw unavailable();
-        }
-        const data = { kind: 'classroom', owner: { id, rev: fact.ref.rev }, itemId };
-        const key = k.commandId(hc.stableId(recordWorkbookPresentationCommand, JSON.stringify(data)));
-        await host.boundHandler([activity], hooks, tx)({
-          purpose: hc.purpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data },
-        });
-        return { ok: true };
-      })),
+      handleErrors(() => externalScope(db).publishAfterChecks(
+        async (tx, check) => {
+          const { fact, state, carePause } = await readClassroom(tx, id, check);
+          const block = state.handout?.blocks.find(b => b.id === itemId);
+          if (carePause || state.status !== 'active' || raw.rev !== fact.ref.rev ||
+              block?.kind !== 'question' || block.questionRef.source !== 'iqdb' || block.status === 'skipped') {
+            throw unavailable();
+          }
+          return fact.ref.rev;
+        },
+        async (tx, rev) => {
+          const data = { kind: 'classroom', owner: { id, rev }, itemId };
+          const key = k.commandId(hc.stableId(recordWorkbookPresentationCommand, JSON.stringify(data)));
+          await host.boundHandler([activity], hooks, tx)({
+            purpose: hc.purpose, id: key, type: recordWorkbookPresentationCommand, input: { id: key, data },
+          });
+          return { ok: true };
+        },
+      )),
     listActive: () => scanClassrooms({ jsonField: ['status', 'active'] }, (id, { fact, state, generation, carePause }) => {
       const step = clsView.activeClassroomStep(state);
       if (state.status !== 'active' || generation !== 'ready' || (!step && !state.handout) || carePause) return undefined;
@@ -752,9 +776,10 @@ export function openClassrooms(
       let startReceipt: Parameters<typeof recordClassroomPrepContextReceipt>[1] | undefined;
       return createClassroom(
         requestId, start, (id, start) => ({ id, op: 'start', start, route: route ?? null }) as k.Json,
-        async (tx, sessionId, start) => {
+        async (tx, sessionId, start, extCheck) => {
+          startReceipt = undefined;
           const checked = lesson
-            ? await lesson.check(tx, checkForTx(tx))
+            ? await lesson.check(tx, extCheck)
             : { ...await resolveLesson(tx, sessionId, start, route), contextValid: true };
           const { settings, extra, plan, source, contextValid } = checked;
           const first = lesson && await clsView.isFirstClassroom(tx);
@@ -789,6 +814,7 @@ export function openClassrooms(
         async tx => {
           if (startReceipt) await recordClassroomPrepContextReceipt(tx, startReceipt);
         },
+        signal,
       );
     },
     mutate: async (id: k.FactId, op: cls.ClassroomOperation, raw: Record<string, unknown>) => {
@@ -819,10 +845,7 @@ export function openClassrooms(
           ...(adjustMeta ? { adjustMeta } : {}),
         };
       };
-      try { await readScope(false, load); } catch (error) {
-        if (!(error instanceof hc.RequestError || error instanceof clsView.ClassroomConflict || k.isFactUnavailable(error))) throw error;
-      }
-      await runClassroomCommand(requestId, { id, op, ...mutation, turnId } as k.Json, tx => load(tx, checkForTx(tx)));
+      await runClassroomCommand(requestId, { id, op, ...mutation, turnId } as k.Json, (tx, check) => load(tx, check));
       return readView(id);
     },
     reprepareHandout: (id: k.FactId, raw: Record<string, unknown>, signal?: AbortSignal) => handleErrors(async () => {
@@ -867,9 +890,10 @@ export function openClassrooms(
       let invalidated = false;
       return updateClassroom(fact.ref.id, requestId, {
         id: fact.ref.id, op: 'reprepare_handout', expectedRev,
-      }, async (loaded, tx) => {
+      }, async (loaded, tx, check) => {
+        invalidated = false;
         if (loaded.carePause) throw conflict('当前课堂已暂停。');
-        const checked = await lesson.check(tx, checkForTx(tx));
+        const checked = await lesson.check(tx, check);
         if (!checked.contextValid) {
           invalidated = true;
           throw conflict('备课上下文依据已变化，请重试。');
@@ -889,7 +913,7 @@ export function openClassrooms(
             receipt: lesson.context,
           });
         }
-      }).catch(async error => {
+      }, signal).catch(async error => {
         if (invalidated) {
           await host.lockedTx(tx => recordClassroomPrepContextReceipt(tx, {
             ownerId: state.sessionId,
@@ -927,6 +951,7 @@ export function openClassrooms(
       if (!Array.isArray(raw.operations)) throw new hc.RequestError(400, '请提供有效的讲义修订操作列表。');
       let beforeHandout: ho.HandoutDocument | undefined;
       let replayed = true;
+      let trackedWitnesses: hc.WorkspaceWitness[] = [];
       const body = {
         id,
         op: 'patch_handout',
@@ -946,14 +971,14 @@ export function openClassrooms(
           throw new clsView.ClassroomConflict('当前课堂不可编辑讲义。', 'access_revoked');
         }
       };
-      await runClassroomCommand(hc.clientRequest(raw.requestId), body, async tx => {
-        replayed = false;
-        const check = checkForTx(tx);
+      await runClassroomCommand(hc.clientRequest(raw.requestId), body, async (tx, check) => {
+        trackedWitnesses = [];
         const loaded = await readClassroom(tx, id, check);
         await checkEditable(tx, loaded);
         beforeHandout = ensureHandout(loaded.state);
         const resolvedQuestions = await resolvePatchBankQuestions(
-          tx, raw.operations as readonly unknown[], loaded.state.sessionId, check, options,
+          tx, raw.operations as readonly unknown[], loaded.state.sessionId, check,
+          { ...options, ...(options.track ? { track: w => trackedWitnesses.push(w) } : {}) },
         );
         return {
           kind: 'existing',
@@ -965,6 +990,9 @@ export function openClassrooms(
           ...(options.strictQuestionRef ? { strictQuestionRef: true } : {}),
           ...(options.handoutGuard ? { handoutGuard: options.handoutGuard } : {}),
         };
+      }, hooks, async () => {
+        replayed = false;
+        for (const w of trackedWitnesses) options.track?.(w);
       });
       if (replayed && (options.strictQuestionRef || options.authorize)) {
         await handleErrors(() => readScope(true, async (tx, check) => {
@@ -1026,50 +1054,58 @@ export function openClassrooms(
       const targetPageId = typeof raw.targetPageId === 'string' ? raw.targetPageId.trim() || undefined : undefined;
       if (targetPageId && !hc.ulidExact.test(targetPageId))
         throw hc.fieldError('targetPageId', '教材标识无效。', targetPageId);
-      const receipt = await handleErrors(() => host.lockedTx(async tx => {
-        const loaded = await readClassroom(tx, id, checkForTx(tx));
-        const { fact, state, origin, generation, carePause, materialBasis } = loaded;
-        if (carePause || generation !== 'ready' || state.pending) throw conflict('请先等课堂编排完成。');
-        const doc = state.handout;
-        const block = doc?.blocks.find(b => b.id === blockId);
-        if (!doc || !block) throw unavailable();
-        if (!doc.source || doc.source === 'fallback')
-          throw new hc.RequestError(409, '请先重新备课。', 'handout_degraded');
-        if (!block.frozenAtRev || (block.status !== 'presented' && block.status !== 'answered'))
-          throw new hc.RequestError(409, '请先学习这个讲义块。', 'block_not_presented');
-        let room = fact;
-        const writeRoom = classroomWriter(tx, async () => ({
-          kind: 'existing', rev: room.ref.rev, state, origin, generation,
-        }));
-        if (fact.value.pending) {
-          await writeRoom(`${requestId}-plan`, { id: fact.ref.id, op: 'resolve_plan' });
-          room = await rawClassroom(tx, fact.ref.id);
-        }
-        const sources: k.FactSnapshot[] = [];
-        if (block.kind === 'question') {
-          if (block.status !== 'answered' || !block.answerState?.answer.trim())
+      const receipt = await handleErrors(() => externalScope(db).publishAfterChecks(
+        async (tx, check) => {
+          const loaded = await readClassroom(tx, id, check);
+          const { state, generation, carePause } = loaded;
+          if (carePause || generation !== 'ready' || state.pending) throw conflict('请先等课堂编排完成。');
+          const doc = state.handout;
+          const block = doc?.blocks.find(b => b.id === blockId);
+          if (!doc || !block) throw unavailable();
+          if (!doc.source || doc.source === 'fallback')
+            throw new hc.RequestError(409, '请先重新备课。', 'handout_degraded');
+          if (!block.frozenAtRev || (block.status !== 'presented' && block.status !== 'answered'))
+            throw new hc.RequestError(409, '请先学习这个讲义块。', 'block_not_presented');
+          if (block.kind === 'question' && (block.status !== 'answered' || !block.answerState?.answer.trim()))
             throw new hc.RequestError(409, '请先提交作答。', 'question_unanswered');
-          const focus = await readClassroomFocus(tx, state.sessionId, blockId, room.ref.rev, undefined, 'distill');
-          if (!focus || !('receipt' in focus) || !focus.receipt) throw unavailable();
-          sources.push(...focus.pinned, focus.receipt);
-        }
-        const read = hc.teachingRead(tx);
-        for (const turn of new Set([state.sessionId, ...state.plans.map(plan => plan.turnId)]))
-          sources.push(await read.fact(turn, { mode: 'following' }));
-        for (const witness of materialBasis ?? [])
-          sources.push(await read.fact(k.factId(witness.id), { mode: 'pinned', rev: witness.rev as k.Revision }));
-        const { companionId, ...result } = await textbook.collectLesson(tx, {
-          room, topic: state.topic, block, blocks: doc.blocks, requestId, target: targetPageId, sources,
-        });
-        const markSelected = block.kind !== 'question' && block.distilledToPageId !== result.pageId;
-        if (state.status !== 'archived' && (markSelected || companionId)) {
-          await writeRoom(`${requestId}-mark`, {
-            id: fact.ref.id, op: 'distill_mark', blockId, pageId: result.pageId,
-            ...(companionId && { companionId }),
+          return loaded;
+        },
+        async (tx, loaded) => {
+          const { fact, state, origin, generation, materialBasis } = loaded;
+          const doc = state.handout!;
+          const block = doc.blocks.find(b => b.id === blockId)!;
+          let room = fact;
+          const writeRoom = classroomWriter(tx, async () => ({
+            kind: 'existing', rev: room.ref.rev, state, origin, generation,
+          }));
+          if (fact.value.pending) {
+            await writeRoom(`${requestId}-plan`, { id: fact.ref.id, op: 'resolve_plan' });
+            room = await rawClassroom(tx, fact.ref.id);
+          }
+          const sources: k.FactSnapshot[] = [];
+          if (block.kind === 'question') {
+            const focus = await readClassroomFocus(tx, state.sessionId, blockId, room.ref.rev, undefined, 'distill');
+            if (!focus || !('receipt' in focus) || !focus.receipt) throw unavailable();
+            sources.push(...focus.pinned, focus.receipt);
+          }
+          const read = hc.teachingRead(tx);
+          for (const turn of new Set([state.sessionId, ...state.plans.map(plan => plan.turnId)]))
+            sources.push(await read.fact(turn, { mode: 'following' }));
+          for (const witness of materialBasis ?? [])
+            sources.push(await read.fact(k.factId(witness.id), { mode: 'pinned', rev: witness.rev as k.Revision }));
+          const { companionId, ...result } = await textbook.collectLesson(tx, {
+            room, topic: state.topic, block, blocks: doc.blocks, requestId, target: targetPageId, sources,
           });
-        }
-        return result;
-      }));
+          const markSelected = block.kind !== 'question' && block.distilledToPageId !== result.pageId;
+          if (state.status !== 'archived' && (markSelected || companionId)) {
+            await writeRoom(`${requestId}-mark`, {
+              id: fact.ref.id, op: 'distill_mark', blockId, pageId: result.pageId,
+              ...(companionId && { companionId }),
+            });
+          }
+          return result;
+        },
+      ));
       return { ...receipt, classroom: await readView(id) };
     },
     chat: async (id: k.FactId, raw: Record<string, unknown>) => {
