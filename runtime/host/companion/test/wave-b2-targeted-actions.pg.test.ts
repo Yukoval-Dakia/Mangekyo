@@ -598,12 +598,12 @@ studioPgTest('MAN-633 B2 manage_activity L1/L2/L3 分级、红灯禁直落与撤
   expect(await readActivitySurface(db)).toMatchObject({ rules: [], goal: { state: 'empty' } });
 
   await decideActivityProposal(db, examProp.data!.proposal_id as string, 'reject');
-  await decideActivityProposal(db, goalProp.data!.proposal_id as string, 'accept');
+  await decideActivityProposal(db, goalProp.data!.proposal_id as string, 'accept', { confirmed: true });
   const lockHoldId = await seedHold(db, 'b2-act-hold-lock-target', savedTask.id);
-  await expect(decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept'))
+  await expect(decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept', { confirmed: true }))
     .rejects.toMatchObject({ status: 409 });
   await mutateFactAccess(db, lockHoldId, { retract: true });
-  await decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept');
+  await decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept', { confirmed: true });
   const afterConfirm = await readActivitySurface(db);
   expect([afterConfirm.goal, afterConfirm.rules.map(r => r.data.kind)])
     .toMatchObject([{ state: 'set', text: '两周攻克动力学' }, ['lock']]);

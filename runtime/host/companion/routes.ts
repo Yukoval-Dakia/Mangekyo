@@ -9,6 +9,7 @@ import { companionPersonaId, stableId, studioHost, studioLearner, studioModule, 
 import { openClaimFact } from '../research/memory-overview.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from '../research/memory-network.ts';
+import { readCompanionSessionReconciliation } from './reconciliation.ts';
 import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { respondToInteraction } from './interactions.ts';
@@ -128,6 +129,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       }),
     );
     get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, knownMountIds(url.searchParams)));
+    getOne('/api/sessions/:ulid/reconciliation', id => readCompanionSessionReconciliation(db, id));
     postOne('/api/interactions/:ulid/respond', async (id, input) =>
       respondToInteraction(db, await studioModule('activity'), id, input, studio.requeueTurn,
         (session, turn, opts) => authorizeInteraction(db, session, turn, opts)), 202);

@@ -165,6 +165,12 @@ export interface KnowledgeRouteDeps {
   readonly scheduleTextbook?: (input: Record<string, unknown>) => ReturnType<DurableJobManager['start']>;
   readonly maintenanceShelf?: (empty: boolean) => Promise<Record<string, unknown>>;
   readonly publicLinkDeps?: Parameters<typeof handlePublicLinkRead>[2];
+  readonly companionProposal?: (
+    proposalId: string,
+    action: 'accept' | 'reject',
+    commandType: string,
+    body: Record<string, unknown>,
+  ) => Promise<unknown>;
 }
 const optWatermark = (input: Record<string, unknown>) => (input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined);
 const parseRev = (url: URL) => {
@@ -397,7 +403,13 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     for (const decision of ['accept', 'reject'] as const) {
       postOne(`/api/proposals/:seg/${decision}`, (id, input) =>
         handleUnifiedProposalDecision(
-          db, { ...deps, canAcceptQuestionChange }, decodeURIComponent(id), decision, input,
+          db,
+          {
+            ...deps,
+            canAcceptQuestionChange,
+            ...(deps.companionProposal ? { companionProposal: deps.companionProposal } : {}),
+          },
+          decodeURIComponent(id), decision, input,
         ));
     }
     get('/api/me/context-preview', (_p, { searchParams: sp }) => {

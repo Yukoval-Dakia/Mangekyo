@@ -5,8 +5,8 @@ import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
   assertUnburned, canonicalJsonString, commandId, createPropagationHooks, derivationId, factId, FactReadDeniedError,
   invalidateDerivationTree, isFactUnavailable, isRecord, LifecycleError, listFactsStatus, manifestFactInputs,
-  parseManifest, readEffectiveDerivation, readEdgeDirectory, readFactRevHistory, readFactsWithRevs, readLearnerClock,
-  readSlotDerivations, revalidateManifest, stableId, storeSettledValue, type CommandHooks, type Db,
+  parseManifest, readAvailable, readEffectiveDerivation, readEdgeDirectory, readFactRevHistory, readFactsWithRevs,
+  readLearnerClock, readSlotDerivations, revalidateManifest, stableId, storeSettledValue, type CommandHooks, type Db,
   type DbTransaction, type FactId, type FactSnapshot, type Json, type Manifest, type ManifestInput,
   type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -45,6 +45,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import {
   purpose, purposeReader, storageRead, studioHost, studioLearner, studioModule, toWitness,
 } from '../core/identity.ts';
+import { readOwnStudyTurn } from '../core/reading.ts';
 import { propose_revision } from '../core/propose-revision.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import {
@@ -97,7 +98,7 @@ export type LivingSlotSkippedItem = Readonly<{
 
 export type LivingSlotRefreshReceipt = Readonly<{
   status: 'refreshed' | 'partial' | 'skipped';
-  reason?: 'care_paused';
+  reason?: 'care_paused' | 'turn_only';
   refreshed: readonly LivingSlotRefreshItem[];
   skipped: readonly LivingSlotSkippedItem[];
   touchedFacts: 0;
@@ -108,6 +109,12 @@ export type LivingSlotRefreshReceipt = Readonly<{
 const isTurnOnlyFact = (fact: { readonly value: unknown; readonly purpose: readonly string[] }) =>
   (isRecord(fact.value) && fact.value.turnOnly === true) ||
   fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
+
+async function isScopeTurnOnly(tx: ReadTransaction, turn: string): Promise<boolean> {
+  if (!isSourceFactId(turn)) return false;
+  const turnFact = await readAvailable(() => readOwnStudyTurn(tx, turn));
+  return Boolean(turnFact && isTurnOnlyFact(turnFact));
+}
 
 function extractRefId(raw: unknown): { id: FactId; rev?: number; blockId?: string } | undefined {
   if (typeof raw !== 'string' || !raw.trim() || raw.length > 4096) return undefined;
@@ -230,6 +237,16 @@ export async function executeEvolveGraph(
 
     const prepare = async (tx: ReadTransaction) => {
       await scope.authorize(tx);
+      const carePauseId = factId(stableId('care-pause', studioLearner));
+      const paused = scope.carePause
+        ? await scope.carePause.paused(tx)
+        : (await readCarePause(storageRead(tx), carePauseId)).active;
+      if (paused) {
+        throw new RequestError(403, '关怀暂停期间暂不提议图谱演进。', 'access_revoked');
+      }
+      if (await isScopeTurnOnly(tx, scope.turn)) {
+        throw new RequestError(403, '仅本轮对话不支持持久化图谱演进。', 'access_revoked');
+      }
       const held = await listMemoryHolds(tx);
       const read = purposeReader(tx, scope.maySend);
 
@@ -807,6 +824,17 @@ export async function executeRefreshLivingSlots(
         truncated: false,
       };
     }
+    if (await isScopeTurnOnly(tx, scope.turn)) {
+      return {
+        status: 'skipped' as const,
+        reason: 'turn_only' as const,
+        refreshed: [],
+        skipped: targets.map(t => ({ targetId: t.id, kind: t.kind, reason: 'turn_only' as const })),
+        touchedFacts: 0 as const,
+        preservedOriginalsAndSticky: true as const,
+        truncated: false,
+      };
+    }
 
     const held = await listMemoryHolds(tx);
     const reader = purposeReader(tx, scope.maySend);
@@ -844,7 +872,7 @@ export async function executeRefreshLivingSlots(
             key: slotKey,
             id: settledId,
             deriver,
-            scope: { basis: basisKey },
+            scope: { basis: basisKey, ...(scope.turn ? { turnId: scope.turn } : {}) },
             manifest,
             value: wrappedValue,
           }, hooks);

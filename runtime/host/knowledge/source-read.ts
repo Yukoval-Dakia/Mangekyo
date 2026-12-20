@@ -457,6 +457,7 @@ function sourceTraversal(
       ? await readOwnStudyTurn(tx, sourceId, options)
       : await (ownerBasis === 'activity.classroom' || ownerBasis === teachingPurpose
           ? teachingRead(tx) : reader).fact(factId(sourceId), options);
+    if (access.recipient === 'workspace' && isCuriosityIsolated(fact)) return;
     const ownerRead = access.recipient === 'learner' || access.ownerExternalRead;
     try {
       await checkStudioExternalFact(
