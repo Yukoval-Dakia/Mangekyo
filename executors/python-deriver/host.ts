@@ -3,6 +3,20 @@ import { fileURLToPath } from 'node:url';
 import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import { examTimeValueMethod, isExamPacingInput, isExamPacingResult, isExamTimeValueInput, isExamTimeValueResult } from './exam-pacing-schema.ts';
 import { isInterventionLiftInput, isInterventionLiftOutcome, isInterventionLiftV2Input, isInterventionLiftV2Outcome } from './intervention-lift-schema.ts';
+import {
+  isLongHorizonMpcInput, isLongHorizonMpcResult, longHorizonMpcMethod,
+} from './long-horizon-schema.ts';
+
+export {
+  longHorizonMpcMethod,
+  type BanditActionKind, type BanditArmResult, type BanditCandidateInput,
+  type BanditFeedback, type BanditObservationInput, type BanditTombstoneInput,
+  type LongHorizonBanditResult, type LongHorizonCapacityResult, type LongHorizonMpcInput,
+  type LongHorizonMpcResult, type LongHorizonPrepRadarResult, type LongHorizonTrajectoryResult,
+  type MpcBeliefState, type MpcConceptInput, type MpcEdgeInput, type MpcEdgeKind,
+  type MpcGoalInput, type MpcRollingDayInput, type MpcTriageTier, type PrepGapKind,
+  type RiskRadiusRow, type TimeSlot, type TombstoneReason,
+} from './long-horizon-schema.ts';
 
 export type DeriveOutcome =
   | { readonly kind: 'value'; readonly value: unknown }
@@ -35,8 +49,8 @@ type WorkerSlot = {
 
 const KNOWN_WORKER_ERRORS = new Set([
   'invalid request', 'invalid JSON', 'invalid intervention-lift@2 input', 'invalid exam pacing input',
-  'invalid exam time-value input', 'invalid CanonicalEvidenceSlice@v1', 'invalid cognition output',
-  'unsupported deriver',
+  'invalid exam time-value input', 'invalid long-horizon mpc input', 'invalid CanonicalEvidenceSlice@v1',
+  'invalid cognition output', 'unsupported deriver',
 ]);
 
 function sanitizeWorkerError(error: string): string {
@@ -52,6 +66,9 @@ function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOu
   if (!outcome || typeof outcome !== 'object' || !('kind' in outcome) || outcome.kind !== 'value' || !('value' in outcome)) return false;
   if (methodVersion === 'plan/exam-pacing@1') return isExamPacingInput(frozenInput) && isExamPacingResult(outcome.value, frozenInput);
   if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(frozenInput) && isExamTimeValueResult(outcome.value, frozenInput);
+  if (methodVersion === longHorizonMpcMethod) {
+    return isLongHorizonMpcInput(frozenInput) && isLongHorizonMpcResult(outcome.value, frozenInput);
+  }
   return isCognitionResult(outcome.value) && outcome.value.method_version === methodVersion;
 }
 
@@ -60,6 +77,9 @@ function validateInput(methodVersion: string, input: unknown): string | undefine
   if (methodVersion === 'intervention-lift@2') return isInterventionLiftV2Input(input) ? undefined : 'invalid intervention-lift@2 input';
   if (methodVersion === 'plan/exam-pacing@1') return isExamPacingInput(input) ? undefined : 'invalid exam pacing input';
   if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(input) ? undefined : 'invalid exam time-value input';
+  if (methodVersion === longHorizonMpcMethod) {
+    return isLongHorizonMpcInput(input) ? undefined : 'invalid long-horizon mpc input';
+  }
   return isCanonicalEvidenceSlice(input) ? undefined : 'invalid CanonicalEvidenceSlice@v1';
 }
 
@@ -264,7 +284,8 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
 
   async function derive(deriver: string, input: unknown, deriveOptions?: PythonDeriveOptions): Promise<DeriveResult> {
     const startedAt = Date.now();
-    const methodVersion = getMethodVersion(deriver);
+    const methodVersion = getMethodVersion(deriver)
+      ?? (deriver === longHorizonMpcMethod ? longHorizonMpcMethod : undefined);
     const warningDeriver = methodVersion ? deriver : 'unsupported';
     let payloadBytes = 0;
     const fail = (reason: string): DeriveResult => {
