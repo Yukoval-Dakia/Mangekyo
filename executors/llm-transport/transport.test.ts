@@ -130,6 +130,120 @@ describe('@mangekyo/executor-llm-transport', () => {
     }
   });
 
+  it('strips Anthropic output_config on HTTP 400 param rejection and retries once', async () => {
+    const sentBodies: Record<string, unknown>[] = [], fallbacks: string[] = [];
+    const reject = {
+      type: 'error',
+      error: { type: 'invalid_request_error', param: 'output_config', message: 'unsupported' },
+    };
+    const ok = {
+      id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5',
+      stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }],
+    };
+    const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return sentBodies.length === 1 ? Response.json(reject, { status: 400 }) : Response.json(ok);
+    });
+    const provider = {
+      baseUrl: 'https://api.anthropic.com', protocol: 'anthropic' as const, model: 'claude-sonnet-5',
+    };
+    const res = await requestCompletion(
+      'https://api.anthropic.com/v1/messages',
+      JSON.stringify({
+        model: 'claude-sonnet-5', max_tokens: 128, reasoning_effort: 'low',
+        messages: [{ role: 'user', content: '你好' }],
+      }),
+      'sk-ant', 'req-ant-400',
+      { fetch: mockFetch as typeof fetch, onReasoningFallback: r => fallbacks.push(r) },
+      provider,
+    );
+    expect([mockFetch.mock.calls.length, sentBodies[0]?.output_config, 'output_config' in sentBodies[1]!,
+      fallbacks, res]).toMatchObject([2, { effort: 'low' }, false, ['fallback_after_400'],
+      { content: 'ok', reasoningDroppedReason: 'fallback_after_400' }]);
+  });
+
+  it('stops conservatively after 1 POST on unknown stream payload or read errors', async () => {
+    const url = 'https://example.com/v1/chat/completions';
+    const body = JSON.stringify({ model: 'group/flash', messages: [{ role: 'user', content: 'hi' }] });
+    for (const err of [{ message: 'opaque' }, { type: 'api_error', message: 'opaque' }]) {
+      const mockFetch = vi.fn(async () => sse([`data: ${JSON.stringify({ error: err })}`]));
+      await expect(requestCompletion(
+        url, body, 'sk-test', 'req-unknown-sse',
+        { retryBaseDelayMs: 0, fetch: mockFetch as typeof fetch },
+      )).rejects.toMatchObject({ code: 'provider_response' });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    }
+    const antFetch = vi.fn(async () => sse([
+      `data: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'opaque' } })}`,
+    ]));
+    await expect(requestCompletion(
+      'https://api.anthropic.com/v1/messages',
+      JSON.stringify({ model: 'claude-sonnet-5', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+      'sk-ant', 'req-ant-unknown', { retryBaseDelayMs: 0, fetch: antFetch as typeof fetch },
+      { baseUrl: 'https://api.anthropic.com', protocol: 'anthropic', model: 'claude-sonnet-5' },
+    )).rejects.toMatchObject({ code: 'provider_response' });
+    expect(antFetch).toHaveBeenCalledTimes(1);
+
+    const readFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+    await expect(postWatchedCompletion(
+      url, new Headers({ 'content-type': 'application/json' }), '{}',
+      { retryBaseDelayMs: 0, fetch: readFetch as typeof fetch }, undefined,
+      async () => { throw new Error('unexpected parser crash'); },
+    )).rejects.toMatchObject({ code: 'provider_response' });
+    expect(readFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries explicit transient stream errors, protocol truncations, and network disconnects', async () => {
+    const okOpenAi = () => Response.json({
+      id: 'c-ok', model: 'group/flash',
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+    });
+    const okAnt = () => Response.json({
+      id: 'm-ok', type: 'message', role: 'assistant', model: 'claude-sonnet-5',
+      stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }],
+    });
+    for (const first of [
+      () => sse(['data: {"error":{"code":"rate_limit_exceeded","message":"busy"}}']),
+      () => sse(['data: {"id":"c1","choices":[{"index":0,"delta":{"content":"partial"}}]}']),
+    ]) {
+      let posts = 0;
+      const mockFetch = vi.fn(async () => (++posts === 1 ? first() : okOpenAi()));
+      await expect(requestCompletion(
+        'https://example.com/v1/chat/completions',
+        JSON.stringify({ model: 'group/flash', messages: [{ role: 'user', content: 'hi' }] }),
+        'sk-test', 'req-retry-ok', { retryBaseDelayMs: 0, fetch: mockFetch as typeof fetch },
+      )).resolves.toMatchObject({ content: 'ok' });
+      expect(posts).toBe(2);
+    }
+
+    let antPosts = 0;
+    const antFetch = vi.fn(async () => (++antPosts === 1
+      ? sse(['data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}']) : okAnt()));
+    await expect(requestCompletion(
+      'https://api.anthropic.com/v1/messages',
+      JSON.stringify({ model: 'claude-sonnet-5', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+      'sk-ant', 'req-ant-retry', { retryBaseDelayMs: 0, fetch: antFetch as typeof fetch },
+      { baseUrl: 'https://api.anthropic.com', protocol: 'anthropic', model: 'claude-sonnet-5' },
+    )).resolves.toMatchObject({ content: 'ok' });
+    expect(antPosts).toBe(2);
+
+    let netPosts = 0;
+    const netFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+    await expect(postWatchedCompletion(
+      'https://example.com/v1/chat/completions', new Headers({ 'content-type': 'application/json' }), '{}',
+      { retryBaseDelayMs: 0, fetch: netFetch as typeof fetch }, undefined,
+      async () => {
+        if (++netPosts === 1) {
+          throw new TypeError('terminated', {
+            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          });
+        }
+        return { content: 'ok' };
+      },
+    )).resolves.toEqual({ content: 'ok' });
+    expect(netPosts).toBe(2);
+  });
+
   it('bounds a response body that stalls after headers arrive (MAN-234)', async () => {
     const stalled = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"choices":')); } });
     const slowBody = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>

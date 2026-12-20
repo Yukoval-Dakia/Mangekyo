@@ -9,9 +9,10 @@ import {
 } from './provider-stream.ts';
 import { checkCompletionRequest } from './routing-policy.ts';
 import {
-  classifyFatalProviderErrorKind, createStreamWatchdog, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
-  formatFatalProviderError, isStructuredReasoningParamError, parseStructuredProviderError, retryBackoffMs,
-  runWithWatchdog, sleepWithAbort, type FatalProviderErrorKind, type StreamWatchdog, type StructuredProviderError,
+  classifyFatalProviderErrorKind, classifyTransientStreamNetworkError, createStreamWatchdog, DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_BASE_MS, formatFatalProviderError, isStructuredReasoningParamError, isStructuredRetryableProviderError,
+  parseStructuredProviderError, retryBackoffMs, runWithWatchdog, sleepWithAbort,
+  type FatalProviderErrorKind, type StreamWatchdog, type StructuredProviderError,
 } from './stream-watchdog.ts';
 
 const reasoningEffortPattern = /^[a-z][a-z0-9._-]{0,31}$/i;
@@ -257,8 +258,11 @@ function buildTrackedHooks(hooks: ProviderHooks, watchdog: StreamWatchdog, guard
 function stripReasoningFields(body: string): string | null {
   try {
     const parsed: unknown = JSON.parse(body);
-    if (!isRecord(parsed) || !('reasoning_effort' in parsed || 'reasoning' in parsed || 'thinking' in parsed)) return null;
-    const { reasoning_effort: _e, reasoning: _r, thinking: _t, ...rest } = parsed;
+    if (!isRecord(parsed) || !('reasoning_effort' in parsed || 'reasoning' in parsed ||
+        'thinking' in parsed || 'output_config' in parsed)) {
+      return null;
+    }
+    const { reasoning_effort: _e, reasoning: _r, thinking: _t, output_config: _o, ...rest } = parsed;
     return JSON.stringify(rest);
   } catch {
     return null;
@@ -358,12 +362,19 @@ export async function postWatchedCompletion<T>(
           return result;
         } catch (error) {
           if (error instanceof ProviderHookFailure) throw error.error;
-          if (externalSignal?.aborted) throw new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));
-          if (error instanceof LlmTransportError && error.code !== 'provider_timeout' && error.code !== 'provider_unavailable') {
+          if (externalSignal?.aborted) {
+            throw new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));
+          }
+          if (error instanceof LlmTransportError &&
+              error.code !== 'provider_timeout' && error.code !== 'provider_unavailable') {
             throw error;
           }
           const rawMsg = error instanceof Error ? error.message : String(error);
           const diagnostic = hooks.strictCompletion ? 'Invalid completion' : rawMsg;
+          const invalidResponse = () => {
+            console.error(`[llm-transport] ${logTag}:`, diagnostic);
+            return new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。');
+          };
           if (error instanceof ProviderPayloadError) {
             const fatalKind = classifyFatalProviderErrorKind(undefined, error.structured);
             if (fatalKind) {
@@ -375,18 +386,39 @@ export async function postWatchedCompletion<T>(
                 error.structured,
               );
             }
-          }
-          if (error instanceof ProviderProtocolError && !error.retryable) {
+            if (!isStructuredRetryableProviderError(error.structured)) throw invalidResponse();
             console.error(`[llm-transport] ${logTag}:`, diagnostic);
-            throw new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。');
+            const err = new ProviderTransportFailure(
+              'provider_unavailable',
+              '教学模型服务暂时过载或限流，请稍后重试。',
+              undefined,
+              undefined,
+              error.structured,
+            );
+            retryReason = error.structured?.code ?? error.structured?.type ?? err.message;
+            finalOutcome = { kind: 'throw', error: err };
+          } else if (error instanceof ProviderProtocolError) {
+            const err = invalidResponse();
+            if (!error.retryable) throw err;
+            retryReason = err.message;
+            finalOutcome = { kind: 'throw', error: err };
+          } else if (error instanceof LlmTransportError) {
+            retryReason = error.message;
+            finalOutcome = { kind: 'throw', error };
+          } else if (watchdog.signal.aborted) {
+            const err = new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));
+            retryReason = err.message;
+            finalOutcome = { kind: 'throw', error: err };
+          } else {
+            const netKind = classifyTransientStreamNetworkError(error);
+            if (!netKind) throw invalidResponse();
+            console.error(`[llm-transport] ${logTag}:`, diagnostic);
+            const err = netKind === 'timeout'
+              ? new ProviderTransportFailure('provider_timeout', '教学模型响应超时，请稍后重试。')
+              : new ProviderTransportFailure('provider_unavailable', '教学模型响应连接中断，请稍后重试。');
+            retryReason = err.message;
+            finalOutcome = { kind: 'throw', error: err };
           }
-          const err = error instanceof LlmTransportError
-            ? error
-            : watchdog.signal.aborted
-              ? new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'))
-              : (console.error(`[llm-transport] ${logTag}:`, diagnostic), new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。'));
-          retryReason = err.message;
-          finalOutcome = { kind: 'throw', error: err };
         }
       }
     } finally {

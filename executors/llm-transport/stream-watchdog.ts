@@ -36,6 +36,21 @@ const PARAM_REJECTION_CODES = new Set([
 const TRUNCATION_ERROR_CODES = new Set([
   'max_tokens', 'length_limit_exceeded', 'reasoning_max_tokens', 'output_length_exceeded',
 ]);
+const RETRYABLE_PROVIDER_ERROR_CODES = new Set([
+  'rate_limit_exceeded', 'rate_limit_error', 'too_many_requests',
+  'overloaded_error', 'overloaded', 'server_overloaded',
+  'service_unavailable', 'temporarily_unavailable',
+]);
+const TRANSIENT_NETWORK_TIMEOUT_CODES = new Set([
+  'ETIMEDOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  ...TRANSIENT_NETWORK_TIMEOUT_CODES,
+  'ECONNRESET', 'EPIPE', 'ECONNABORTED', 'ENETRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'ECONNREFUSED',
+  'ERR_STREAM_PREMATURE_CLOSE', 'ERR_SOCKET_CLOSED',
+  'ERR_HTTP2_STREAM_ERROR', 'ERR_HTTP2_GOAWAY_SESSION', 'ERR_HTTP2_SESSION_ERROR',
+  'UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'UND_ERR_DESTROYED',
+]);
 
 const asStructuredToken = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
@@ -73,6 +88,25 @@ export function isStructuredReasoningParamError(structured?: StructuredProviderE
 export function isStructuredTruncationError(structured?: StructuredProviderError): boolean {
   return (structured?.code !== undefined && TRUNCATION_ERROR_CODES.has(structured.code)) ||
     (structured?.type !== undefined && TRUNCATION_ERROR_CODES.has(structured.type));
+}
+
+export function isStructuredRetryableProviderError(structured?: StructuredProviderError): boolean {
+  return (structured?.code !== undefined && RETRYABLE_PROVIDER_ERROR_CODES.has(structured.code)) ||
+    (structured?.type !== undefined && RETRYABLE_PROVIDER_ERROR_CODES.has(structured.type));
+}
+
+export function classifyTransientStreamNetworkError(error: unknown): 'timeout' | 'disconnect' | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object' && !seen.has(current); depth++) {
+    seen.add(current);
+    const record = current as { name?: unknown; code?: unknown; cause?: unknown };
+    const code = typeof record.code === 'string' ? record.code.trim().toUpperCase() : undefined;
+    if ((code && TRANSIENT_NETWORK_TIMEOUT_CODES.has(code)) || record.name === 'TimeoutError') return 'timeout';
+    if (code && TRANSIENT_NETWORK_ERROR_CODES.has(code)) return 'disconnect';
+    current = record.cause;
+  }
+  return undefined;
 }
 
 export function quotaRejectionReason(status: number | undefined) {
