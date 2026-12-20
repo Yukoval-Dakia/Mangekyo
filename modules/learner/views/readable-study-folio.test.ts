@@ -98,4 +98,39 @@ describe('MAN-138 可读学习手账', () => {
     const result = renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] });
     expect(result).toEqual(renderReadableStudyFolio(empty));
   });
+
+  it.each([
+    ['CO_2 浓度升高使光合速率加快', 'CO\\_2 浓度升高使光合速率加快'],
+    ['注意 $SO_2$ 与 $NH_3$ 的催化氧化条件', '注意 $SO_2$ 与 $NH_3$ 的催化氧化条件'],
+    ['带入 $Fe_2O_3$ 与 $Cu_2O$ 配平', '带入 $Fe_2O_3$ 与 $Cu_2O$ 配平'],
+    ['CO_2浓度，C_6H_12O_6，x_1，x_i，pK_a，$v_0 + a_n + \\sum_i x_i$',
+      'CO\\_2浓度，C\\_6H\\_12O\\_6，x\\_1，x\\_i，pK\\_a，$v_0 + a_n + \\sum_i x_i$'],
+  ])('MAN-610 科学下标与公式完整保留：%s', (text, expected) => {
+    const result = renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] });
+    expect(result.markdown).toContain(`> ${expected}`);
+    expect(result.markdown).toContain('# 学习手账 · 2025-12-01');
+  });
+
+  it('MAN-610 做法、转折录与长期规则保留科学下标', () => {
+    const raw = 'CO_2 与 $Fe_2O_3$', rendered = 'CO\\_2 与 $Fe_2O_3$';
+    const anthology = projectThresholdAnthology({
+      ...witnesses, pastWitnesses: [{ ...witnesses.pastWitnesses[0]!, stuckExcerpt: raw }],
+      presentWitnesses: [{ ...witnesses.presentWitnesses[0]!, independentStepExcerpt: raw }],
+    });
+    const methodWith = { ...method, proposal: { ...proposal, trigger_when: [raw], action_how: [raw] } };
+    const result = renderReadableStudyFolio({
+      ...empty, anthology, methods: [methodWith], directives: [{ ...rule, text: raw }],
+    });
+    expect(result.markdown).toContain(`### ${rendered}\n\n1. ${rendered}`);
+    expect(result.markdown).toContain(`> ${rendered}`);
+    expect(result.markdown).toContain(`- ${rendered}`);
+  });
+
+  it.each([
+    ...'source_id fact_id learner_id attempt_id paper_id concept_id'.split(' '),
+    '$source_id$', '$Fe_2O_3 + fact_id$', String.raw`$\text{source\_id}$`,
+    '<script>alert(1)</script>', 'javascript:alert(1)', '[点我](https://evil.example)',
+  ])('MAN-610 内部字段、链接与脚本整体拦截：%s', text =>
+    expect(renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] }))
+      .toEqual(renderReadableStudyFolio(empty)));
 });
