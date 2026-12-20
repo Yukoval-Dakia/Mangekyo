@@ -161,12 +161,15 @@ function buildPacketPreflight(
   }));
   const hasMust = kept.some(k => k.bucket === 'must_do');
   const sections: ReadingSectionInput[] = input.readingSections?.length ? [...input.readingSections]
-    : rec?.spine.length ? rec.spine.map((sec, idx) => ({
-        id: sec.sectionKey, heading: sec.canonicalHeading, coreClaim: sec.unifiedSummary,
-        density: excluded.has(sec.canonicalHeading) ? 'low' : hasMust || idx === 0 ? 'high' : 'medium',
-        optionalDetail: excluded.has(sec.canonicalHeading) || sec.unifiedSummary.includes('排除'),
-        ...(idx === 0 && terms?.length ? { terms } : {}), ...(idx === 0 && kcIds.length ? { prereqIds: kcIds } : {}),
-      }))
+    : rec?.spine.length ? rec.spine.map((sec, idx) => {
+        const isExcluded = excluded.has(sec.canonicalHeading) || sec.authoritativeScope === 'excluded';
+        return {
+          id: sec.sectionKey, heading: sec.canonicalHeading, coreClaim: sec.unifiedSummary,
+          density: isExcluded ? 'low' : hasMust || idx === 0 ? 'high' : 'medium',
+          optionalDetail: isExcluded,
+          ...(idx === 0 && terms?.length ? { terms } : {}), ...(idx === 0 && kcIds.length ? { prereqIds: kcIds } : {}),
+        };
+      })
     : kept.slice(0, 8).map(item => ({
         id: item.id, heading: item.numberLabel ? `${item.numberLabel} · ${item.stemPreview}` : item.stemPreview,
         density: item.bucket === 'must_do' ? 'high' : 'medium', coreClaim: item.keepReason ?? item.stemPreview,

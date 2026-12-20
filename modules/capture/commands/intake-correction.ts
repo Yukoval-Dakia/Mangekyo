@@ -1,6 +1,9 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { failedPageExtraction } from '../facts/intake/extraction.ts';
-import { correctIntakeCommand, correctIntakeInput, type CorrectIntakeInput, type IntakeExtraction } from '../views/intake-document.ts';
+import {
+  correctIntakeCommand, correctIntakeInput, IntakeCorrectionConflict,
+  type CorrectIntakeInput, type IntakeExtraction,
+} from '../views/intake-document.ts';
 import { compact } from '../views/parse.ts';
 import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../views/vision-paper-ocr.ts';
 import { intakeUpdateWrites, readEditableIntake } from './intake/updates.ts';
@@ -23,7 +26,7 @@ function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntak
   const question = drafts?.questions.find(candidate => candidate.draftId === input.draftId);
   if (extraction.status === 'pending' || !drafts || !question ||
       (input.partId !== undefined && !question.parts?.some(part => part.partId === input.partId))) {
-    throw new Error('题卡已变化，请重新核对。');
+    throw new IntakeCorrectionConflict('题卡已变化，请重新核对。', 'intake_card_changed');
   }
   const answer: StructuredPaperStudentAnswer = input.text === null
     ? { status: 'absent', text: null, learnerCorrected: true }
@@ -51,7 +54,9 @@ export default defineCommand({
   destructive: true,
   schema: { parse: correctIntakeInput },
   write: async (ctx, input) => {
-    const { document, archived, material } = await readEditableIntake(ctx, input, msg => new Error(msg), '原文版本已经变更。');
+    const { document, archived, material } = await readEditableIntake(
+      ctx, input, msg => new IntakeCorrectionConflict(msg, 'intake_version_changed'), '原文版本已经变更。',
+    );
     const extraction = correctIntakeExtraction(archived.extraction, input);
     return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction });
   },

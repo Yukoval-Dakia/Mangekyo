@@ -42,10 +42,21 @@ export const intakeFileLimit = 25 * 1024 * 1024;
 export const maxIntakePhotoPages = intakeLimits.photos;
 export const intakeMultiPageBodyLimit = 60 * 1024 * 1024;
 
-export class IntakeLearningConflict extends Error {}
+export class IntakeLearningConflict extends Error {
+  constructor(message: string, readonly code = 'intake_learning_conflict') {
+    super(message);
+    this.name = 'IntakeLearningConflict';
+  }
+}
 export class IntakeResearchConflict extends Error {}
 export class IntakeVisionRetryConflict extends Error {}
 export class IntakeAppendPagesConflict extends Error {}
+export class IntakeCorrectionConflict extends Error {
+  constructor(message: string, readonly code = 'intake_correction_conflict') {
+    super(message);
+    this.name = 'IntakeCorrectionConflict';
+  }
+}
 
 const intakeMediaTypes = [
   'application/pdf', 'image/avif', 'image/heic', 'image/heif', 'image/jpeg',

@@ -25,8 +25,8 @@ import {
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
   completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction, fallbackVisionExtraction,
-  IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput, isSealedIntake,
-  IntakeResearchConflict, IntakeVisionRetryConflict, interruptedVisionExtraction,
+  IntakeAppendPagesConflict, IntakeCorrectionConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict,
+  intakeLearningInput, isSealedIntake, IntakeResearchConflict, IntakeVisionRetryConflict, interruptedVisionExtraction,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
 } from '@mangekyo/module-capture/views/intake-document';
@@ -37,7 +37,7 @@ import {
   assetType as questionAssetType, confirmIntakeQuestionsCommand, IntakeQuestionConfirmConflict,
   parseConfirmIntakeQuestions, summarizeIntakeQuestionConfirmation, type ConfirmIntakeQuestionsInput,
 } from '@mangekyo/module-content/views/intake-question-bank';
-import { compact } from '@mangekyo/module-content/views/parse';
+import { compact, ContentDomainError } from '@mangekyo/module-content/views/parse';
 import { questionMetaDraftType, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { localBoardArtifact } from '@mangekyo/module-capture/views/vision-paper-ocr';
@@ -165,44 +165,63 @@ function parseBankConfirmRequest(materialId: string, value: Record<string, unkno
   });
 }
 
-function classifyConfirmIntakeError(error: unknown) {
+export function classifyConfirmIntakeError(error: unknown) {
   const { kind } = classifyKernelError(error);
-  if (isFactUnavailable(error)) return new RequestError(404, '找不到这份拍卷材料。');
-  if (error instanceof IntakeQuestionConfirmConflict) return new RequestError(409, error.message);
-  if (kind === 'revision_conflict' || kind === 'duplicate_command' || (error instanceof Error && error.message.startsWith('材料版本已变化'))) {
-    return new RequestError(409, '拍卷题目或材料版本已变化，请重新核对。');
+  if (isFactUnavailable(error)) return new RequestError(404, '找不到这份拍卷材料。', 'not_found');
+  if (error instanceof IntakeQuestionConfirmConflict) return new RequestError(409, error.message, 'confirm_conflict');
+  if (kind === 'revision_conflict' || kind === 'duplicate_command') {
+    return new RequestError(409, '拍卷题目或材料版本已变化，请重新核对。', kind);
+  }
+  if (error instanceof ContentDomainError) {
+    if (error.reason === 'revision_conflict' || error.reason === 'state_conflict') {
+      return new RequestError(409, error.message, error.code ?? error.reason);
+    }
+    if (error.reason === 'invalid_input') return new RequestError(400, error.message, error.code ?? 'invalid_request');
+    if (error.reason === 'access_denied') return new RequestError(403, error.message, error.code ?? 'access_denied');
+    return new RequestError(404, error.message, error.code ?? 'not_found');
   }
   return error;
 }
 
 const translateWith = (
-  opts: { readonly conflict?: (error: unknown) => string | null; readonly revConflict?: string; readonly duplicateCommand?: string },
+  opts: {
+    readonly conflict?: (error: unknown) => { message: string; code?: string } | null;
+    readonly revConflict?: string;
+    readonly duplicateCommand?: string;
+  },
 ) => (error: unknown): unknown => {
   const custom = opts.conflict?.(error);
-  if (custom) return new RequestError(409, custom);
+  if (custom) return new RequestError(409, custom.message, custom.code ?? 'intake_conflict');
   const { kind } = classifyKernelError(error);
-  if (opts.revConflict && kind === 'revision_conflict') return new RequestError(409, opts.revConflict);
-  if (kind === 'not_found' || kind === 'denied') return new RequestError(404, '找不到这份原件。');
-  if (opts.duplicateCommand && kind === 'duplicate_command') return new RequestError(409, opts.duplicateCommand);
+  if (opts.revConflict && kind === 'revision_conflict') {
+    return new RequestError(409, opts.revConflict, 'revision_conflict');
+  }
+  if (kind === 'not_found' || kind === 'denied') return new RequestError(404, '找不到这份原件。', kind);
+  if (opts.duplicateCommand && kind === 'duplicate_command') {
+    return new RequestError(409, opts.duplicateCommand, 'duplicate_command');
+  }
   return error;
 };
 const translateIntakeAppendPagesError = translateWith({
-  conflict: err => (err instanceof IntakeAppendPagesConflict ? err.message : null),
+  conflict: err => (err instanceof IntakeAppendPagesConflict
+    ? { message: err.message, code: 'intake_append_conflict' } : null),
   revConflict: '原文版本已经变更，请刷新后再续拍加页。', duplicateCommand: '同一个续拍标识已经用于不同照片。',
 });
-const translateIntakeCorrectionError = translateWith({
-  conflict: err => (err instanceof Error && ['原文版本已经变更。', '题卡已变化，请重新核对。'].includes(err.message)
-    ? '这份文字已有新版本，请打开原文核对后再保存。' : null),
+export const translateIntakeCorrectionError = translateWith({
+  conflict: err => (err instanceof IntakeCorrectionConflict
+    ? { message: '这份文字已有新版本，请打开原文核对后再保存。', code: err.code } : null),
   revConflict: '这份文字已有新版本，请打开原文核对后再保存。', duplicateCommand: '同一个更正标识已经用于不同文字。',
 });
 const translateIntakeVisionRetryError = translateWith({
-  conflict: err => (err instanceof IntakeVisionRetryConflict ? err.message : null),
+  conflict: err => (err instanceof IntakeVisionRetryConflict
+    ? { message: err.message, code: 'intake_vision_retry_conflict' } : null),
   revConflict: '原文版本已经变更，请刷新后再重试视觉识别。', duplicateCommand: '同一个重试标识已经用于不同请求。',
 });
 const translateIntakeResearchError = translateWith({
   duplicateCommand: '这份材料已提交了不同的用途选择，请刷新后核对。',
   revConflict: '材料或文档已更新，请刷新后核对。',
-  conflict: err => (err instanceof IntakeResearchConflict || err instanceof IntakeLearningConflict ? err.message : null),
+  conflict: err => (err instanceof IntakeLearningConflict ? { message: err.message, code: err.code }
+    : err instanceof IntakeResearchConflict ? { message: err.message, code: 'intake_research_conflict' } : null),
 });
 
 export type IntakePaperDraft = ReturnType<typeof buildWorkbookDraftFromIntakeSelection> & {

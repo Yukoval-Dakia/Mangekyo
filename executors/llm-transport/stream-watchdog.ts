@@ -11,19 +11,133 @@ export type StreamWatchdog = Readonly<{
   touch(): void; message(subject?: string): string; dispose(): void;
 }>;
 
-const billingErrorRe = /insufficient[_\s-]*(quota|balance|credit|credits|fund|funds)|credit[_\s-]*balance.*(low|exhausted|insufficient)|exceeded your current quota|quota[_\s-]*exceeded|out of credits?|billing[_\s-]*(hard[_\s-]*limit|not[_\s-]*active|error)|payment[_\s-]*required|arrearage|余额不足|额度不足|额度已用尽|欠费|账单异常/i;
-const authErrorRe = /invalid[_\s-]*api[_\s-]*key|incorrect api key|authentication[_\s-]*failed|unauthorized|permission[_\s-]*denied|access[_\s-]*denied|account.*(suspended|deactivated|banned|disabled)|api key.*(expired|revoked|invalid)|密钥无效|无权限|权限不足|鉴权失败/i;
+export type FatalProviderErrorKind = 'quota' | 'auth';
+export type StructuredProviderError = Readonly<{
+  type?: string | undefined;
+  code?: string | undefined;
+  param?: string | undefined;
+}>;
+
+const STRUCTURED_TOKEN_RE = /^[a-z0-9_.:-]{1,64}$/i;
+const QUOTA_ERROR_CODES = new Set([
+  'insufficient_quota', 'insufficient_balance', 'insufficient_credits', 'quota_exceeded',
+  'billing_hard_limit_reached', 'billing_not_active', 'billing_error', 'payment_required', 'arrearage',
+]);
+const AUTH_ERROR_CODES = new Set([
+  'authentication_error', 'permission_error', 'invalid_api_key', 'authentication_failed', 'unauthorized',
+  'permission_denied', 'access_denied', 'account_deactivated', 'account_suspended', 'invalid_key',
+]);
+const REASONING_PARAMS = new Set([
+  'reasoning_effort', 'reasoning', 'thinking', 'output_config', 'output_config.effort',
+]);
+const PARAM_REJECTION_CODES = new Set([
+  'unsupported_parameter', 'unknown_parameter', 'invalid_parameter', 'invalid_value', 'unsupported_value',
+]);
+const TRUNCATION_ERROR_CODES = new Set([
+  'max_tokens', 'length_limit_exceeded', 'reasoning_max_tokens', 'output_length_exceeded',
+]);
+const RETRYABLE_PROVIDER_ERROR_CODES = new Set([
+  'rate_limit_exceeded', 'rate_limit_error', 'too_many_requests',
+  'overloaded_error', 'overloaded', 'server_overloaded',
+  'service_unavailable', 'temporarily_unavailable',
+]);
+const TRANSIENT_NETWORK_TIMEOUT_CODES = new Set([
+  'ETIMEDOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  ...TRANSIENT_NETWORK_TIMEOUT_CODES,
+  'ECONNRESET', 'EPIPE', 'ECONNABORTED', 'ENETRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'ECONNREFUSED',
+  'ERR_STREAM_PREMATURE_CLOSE', 'ERR_SOCKET_CLOSED',
+  'ERR_HTTP2_STREAM_ERROR', 'ERR_HTTP2_GOAWAY_SESSION', 'ERR_HTTP2_SESSION_ERROR',
+  'UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'UND_ERR_DESTROYED',
+]);
+
+const asStructuredToken = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return STRUCTURED_TOKEN_RE.test(trimmed) ? trimmed.toLowerCase() : undefined;
+};
+
+export function extractStructuredProviderError(value: unknown): StructuredProviderError | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const root = value as Record<string, unknown>;
+  const nested = root.error && typeof root.error === 'object' && !Array.isArray(root.error)
+    ? (root.error as Record<string, unknown>) : root;
+  const type = asStructuredToken(nested.type ?? root.type);
+  const code = asStructuredToken(nested.code ?? root.code);
+  const param = asStructuredToken(nested.param ?? root.param);
+  return type || code || param ? { ...(type && { type }), ...(code && { code }), ...(param && { param }) } : undefined;
+}
+
+export function parseStructuredProviderError(raw: string): StructuredProviderError | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  try {
+    return extractStructuredProviderError(JSON.parse(trimmed));
+  } catch {
+    return undefined;
+  }
+}
+
+export function isStructuredReasoningParamError(structured?: StructuredProviderError): boolean {
+  if (!structured?.param || !REASONING_PARAMS.has(structured.param)) return false;
+  return (structured.code !== undefined && PARAM_REJECTION_CODES.has(structured.code)) ||
+    structured.type === 'invalid_request_error';
+}
+
+export function isStructuredTruncationError(structured?: StructuredProviderError): boolean {
+  return (structured?.code !== undefined && TRUNCATION_ERROR_CODES.has(structured.code)) ||
+    (structured?.type !== undefined && TRUNCATION_ERROR_CODES.has(structured.type));
+}
+
+export function isStructuredRetryableProviderError(structured?: StructuredProviderError): boolean {
+  return (structured?.code !== undefined && RETRYABLE_PROVIDER_ERROR_CODES.has(structured.code)) ||
+    (structured?.type !== undefined && RETRYABLE_PROVIDER_ERROR_CODES.has(structured.type));
+}
+
+export function classifyTransientStreamNetworkError(error: unknown): 'timeout' | 'disconnect' | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object' && !seen.has(current); depth++) {
+    seen.add(current);
+    const record = current as { name?: unknown; code?: unknown; cause?: unknown };
+    const code = typeof record.code === 'string' ? record.code.trim().toUpperCase() : undefined;
+    if ((code && TRANSIENT_NETWORK_TIMEOUT_CODES.has(code)) || record.name === 'TimeoutError') return 'timeout';
+    if (code && TRANSIENT_NETWORK_ERROR_CODES.has(code)) return 'disconnect';
+    current = record.cause;
+  }
+  return undefined;
+}
 
 export function quotaRejectionReason(status: number | undefined) {
   const tag = status ? `HTTP ${status}` : '服务拒绝';
   return `模型服务余额或额度不足（${tag}），请充值或切换其他模型。`;
 }
 
-export function classifyFatalProviderError(status: number | undefined, detail: string): string | undefined {
+export function formatFatalProviderError(kind: FatalProviderErrorKind, status: number | undefined): string {
+  if (kind === 'quota') return quotaRejectionReason(status);
   const tag = status ? `HTTP ${status}` : '服务拒绝';
-  if (status === 402 || billingErrorRe.test(detail)) return quotaRejectionReason(status);
-  if (status === 401 || status === 403 || authErrorRe.test(detail)) return `模型服务鉴权或权限不足（${tag}），请检查 API Key 或供应商权限配置。`;
+  return `模型服务鉴权或权限不足（${tag}），请检查 API Key 或供应商权限配置。`;
+}
+
+export function classifyFatalProviderErrorKind(
+  status: number | undefined, structured?: StructuredProviderError,
+): FatalProviderErrorKind | undefined {
+  if (status === 402) return 'quota';
+  const tokens = [structured?.code, structured?.type].filter((v): v is string => v !== undefined);
+  if (tokens.some(token => QUOTA_ERROR_CODES.has(token))) return 'quota';
+  if (status === 401 || status === 403) return 'auth';
+  if (tokens.some(token => AUTH_ERROR_CODES.has(token))) return 'auth';
   return undefined;
+}
+
+export function classifyFatalProviderError(
+  status: number | undefined, structuredOrJson?: StructuredProviderError | string,
+): string | undefined {
+  const structured = typeof structuredOrJson === 'string'
+    ? parseStructuredProviderError(structuredOrJson) : structuredOrJson;
+  const kind = classifyFatalProviderErrorKind(status, structured);
+  return kind ? formatFatalProviderError(kind, status) : undefined;
 }
 
 export function retryBackoffMs(attempt: number, baseMs: number, retryAfter?: string | null): number {

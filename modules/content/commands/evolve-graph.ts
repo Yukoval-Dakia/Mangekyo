@@ -6,7 +6,7 @@ import {
   parseKnowledgeEdge, readKnowledgeUse, sourceUse, type KnowledgeSourceUse,
 } from '../views/knowledge-edge.ts';
 import { openKnowledgeEntity } from '../views/knowledge-entity.ts';
-import { dedupeBy, hasPurpose, sourceUseOf } from '../views/parse.ts';
+import { contentConflict, contentInvalid, dedupeBy, hasPurpose, sourceUseOf } from '../views/parse.ts';
 import { createKnowledgeEntity, mergeKnowledgeEntity } from './knowledge-entity/writes.ts';
 
 const uniqueUses = (uses: readonly KnowledgeSourceUse[]) => dedupeBy(uses, knowledgeUseKey);
@@ -32,7 +32,7 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   const access = { ...ctx, read: readForPurposes(ctx.read, purposes) };
   const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
   if (redirects.length || snapshot.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
-  if (children.some(child => child.entity.kind !== entity.kind)) throw new Error('子实体须与原实体同类。');
+  if (children.some(child => child.entity.kind !== entity.kind)) throw contentInvalid('子实体须与原实体同类。');
   const parent = sourceUseOf(snapshot);
   const writes: FactWrite[] = [];
   for (const child of children) {
@@ -50,16 +50,16 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   for (const item of reattachments) {
     const current = await ctx.read.fact(item.edge.id, { mode: 'following' });
     if (knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(item.edge)) throw new Error(`Fact revision conflict: ${item.edge.id}`);
-    if (current.ref.rev !== 1) throw new Error('关系已有修订，请保留其标注并单独审查。');
+    if (current.ref.rev !== 1) throw contentConflict('关系已有修订，请保留其标注并单独审查。', 'edge_revised');
     if (current.purpose.some(p => !purposes.includes(p))) throw new KnowledgeEdgeBasisError('子概念没有覆盖原关系的用途。');
     const edgeAccess = { ...ctx, read: readForPurposes(ctx.read, current.purpose) };
     const { edge: previous } = await openKnowledgeEdgeRevision(edgeAccess, item.edge.id, { mode: 'pinned', rev: current.ref.rev });
     const assignment = previous.kind === 'targets_concept' || previous.kind === 'instance_of' ||
       (previous.kind === 'related_to' && (previous.from.kind === 'work' || previous.from.kind === 'question'));
     if (!assignment || previous.to.kind !== entity.kind || previous.to.sourceUse.id !== id || previous.to.blockId !== undefined) {
-      throw new Error('只可重挂指向原实体的整项题目或作答归属。');
+      throw contentInvalid('只可重挂指向原实体的整项题目或作答归属。');
     }
-    if (item.evidence.some(use => use.id === id || use.id === item.edge.id)) throw new Error('细分依据需要具体来源。');
+    if (item.evidence.some(use => use.id === id || use.id === item.edge.id)) throw contentInvalid('细分依据需要具体来源。');
     for (const use of item.evidence) await readKnowledgeUse(edgeAccess, use);
     const childUse = sourceUse({ id: item.childId, rev: 1, accessEpoch: '0' });
     const { verification, ...claim } = previous;

@@ -1,5 +1,5 @@
 import type { FactSnapshot } from '@mangekyo/kernel';
-import { compact } from '../../views/parse.ts';
+import { compact, contentConflict, contentInvalid } from '../../views/parse.ts';
 import type { TextbookEdit, TextbookRevision } from '../../views/textbook-edits.ts';
 import {
   checkTextbookBasis, checkTextbookTree, mergeTextbookBasis, parseTextbookBlockBody, requireTextbookBodyBasis,
@@ -24,24 +24,26 @@ function applyEdit(
   blocks: readonly TextbookBlock[], edit: Exclude<TextbookEdit, { kind: 'learner_reflection_pin' }>,
 ): readonly TextbookBlock[] {
   const existing = blocks.find(block => block.id === edit.blockId);
-  if (existing && (edit.kind === 'insert' || edit.kind === 'insert_after')) throw new Error(`教材块已存在：${edit.blockId}`);
+  if (existing && (edit.kind === 'insert' || edit.kind === 'insert_after')) {
+    throw contentInvalid(`教材块已存在：${edit.blockId}`);
+  }
   if (edit.kind === 'delete_block' || edit.kind === 'rewrite') {
-    if (!existing) throw new Error(`教材块不存在：${edit.blockId}`);
+    if (!existing) throw contentInvalid(`教材块不存在：${edit.blockId}`);
     if (edit.kind === 'rewrite') return blocks.map(block => block === existing ? { ...block, body: edit.body } : block);
-    if (blocks.some(block => block.parentId === edit.blockId)) throw new Error('教材块仍有子块，请先移出或删除子块。');
+    if (blocks.some(block => block.parentId === edit.blockId)) throw contentInvalid('教材块仍有子块，请先移出或删除子块。');
     return blocks.filter(block => block !== existing);
   }
   if (edit.kind === 'insert_after') {
     const index = blocks.findIndex(block => block.id === edit.afterId);
     const anchor = blocks[index];
-    if (!anchor) throw new Error(`教材插入锚点不存在：${edit.afterId}`);
+    if (!anchor) throw contentInvalid(`教材插入锚点不存在：${edit.afterId}`);
     return [...blocks.slice(0, index + 1), { id: edit.blockId, parentId: anchor.parentId, body: edit.body }, ...blocks.slice(index + 1)];
   }
   if (edit.kind === 'replace_anchor') {
-    if (existing?.body.kind !== 'text') throw new Error('教材文本锚点必须位于正文块。');
+    if (existing?.body.kind !== 'text') throw contentInvalid('教材文本锚点必须位于正文块。');
     const before = existing.body.text;
     const start = before.indexOf(edit.anchor);
-    if (start < 0 || before.indexOf(edit.anchor, start + 1) >= 0) throw new Error('教材文本锚点必须恰好匹配一处。');
+    if (start < 0 || before.indexOf(edit.anchor, start + 1) >= 0) throw contentInvalid('教材文本锚点必须恰好匹配一处。');
     const body = parseTextbookBlockBody({
       kind: 'text',
       text: before.slice(0, start) + edit.replacement + before.slice(start + edit.anchor.length),
@@ -49,21 +51,21 @@ function applyEdit(
     return blocks.map(block => (block === existing ? { ...block, body } : block));
   }
   const body = edit.kind === 'insert' ? edit.body : existing?.body;
-  if (!body) throw new Error(`教材块不存在：${edit.blockId}`);
+  if (!body) throw contentInvalid(`教材块不存在：${edit.blockId}`);
   const next = blocks.filter(block => block !== existing);
   const position = edit.beforeId === null ? next.length : next.findIndex(b => b.id === edit.beforeId && b.parentId === edit.parentId);
-  if (position < 0) throw new Error('插入位置必须是目标父块下的同级块。');
+  if (position < 0) throw contentInvalid('插入位置必须是目标父块下的同级块。');
   next.splice(position, 0, { id: edit.blockId, parentId: edit.parentId, body });
   checkTextbookTree(next);
   return next;
 }
 
 export function applyTextbookEdit(page: TextbookPage, edit: TextbookEdit): TextbookPage {
-  if (page.archived) throw new Error('教材已归档。');
+  if (page.archived) throw contentConflict('教材已归档。', 'page_archived');
   if (edit.kind === 'learner_reflection_pin') {
     const prior = page.reflectionDecisions ?? [];
     if (!page.blocks.some(block => block.id === edit.blockId) || prior.some(item => item.sourceId === edit.sourceId)) {
-      throw new Error('教材边注已变化。');
+      throw contentConflict('教材边注已变化。', 'reflection_changed');
     }
     return { ...page, reflectionDecisions: [...prior, edit] };
   }
@@ -71,7 +73,7 @@ export function applyTextbookEdit(page: TextbookPage, edit: TextbookEdit): Textb
     (edit.kind === 'insert' || edit.kind === 'insert_after') &&
     (page.retiredBlockIds?.includes(edit.blockId) || page.movedBlocks?.some(move => move.blockId === edit.blockId))
   ) {
-    throw new Error('教材块标识已经使用。');
+    throw contentInvalid('教材块标识已经使用。');
   }
   const blocks = applyEdit(page.blocks, edit);
   return {
@@ -87,7 +89,7 @@ export function restoreSelectedBlocks(
   const selected = new Set(blockIds);
   const before = new Map(previous.blocks.map(block => [block.id, block]));
   const after = new Map(page.blocks.map(block => [block.id, block]));
-  for (const id of selected) if (!before.has(id) && !after.has(id)) throw new Error(`教材块不存在：${id}`);
+  for (const id of selected) if (!before.has(id) && !after.has(id)) throw contentInvalid(`教材块不存在：${id}`);
   const reorder = new Set(moveBlockIds);
   const blocks: TextbookBlock[] = page.blocks.flatMap(block => {
     if (!selected.has(block.id)) return [block];

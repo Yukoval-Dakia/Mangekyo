@@ -16,6 +16,8 @@ import { CompanionCorePane, CompanionLensSlot } from './shell/DeskLens.tsx';
 import { useCuriosityHandoff } from './shell/curiosity-handoff';
 import { exploreCuriosity, SaveCuriosity } from './CuriosityEcho';
 import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
+import { QuestionBankTab } from './materials-v2/QuestionBankTab';
+import { ExamMinefieldPanel } from './textbook/ExamMinefieldPanel';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
 
@@ -728,4 +730,48 @@ it('MAN-455 只读预览，确认一次，重开后可找回阅读态隐藏的�
   await act(async () => { confirm.click(); confirm.click(); });
   await view.rerender(<Organizer key="reopen" materials={[]} />); await click('.organizer-kept button');
   expect(field().value).toBe('local'); expect(bodies()).toMatchObject([{ id: MATERIAL, expectedRev: 2, restoreRev: 1 }]);
+});
+
+it.each([
+  ['same-code-diff-text', 409, { code: 'source_teaching_required', error: '任意不同提示' }, true],
+  ['same-text-diff-code', 409, { code: 'question_revision_conflict', error: '题目来源未授权教学用途' }, false],
+  ['unknown-no-code', 409, { error: '题目来源未授权教学用途' }, false],
+] as const)('MAN-622 题库授权确认只认稳定错误码 (%s)', async (_name, status, payload, expectsConfirm) => {
+  const puts: Record<string, unknown>[] = [];
+  const item = {
+    id: MATERIAL, rev: 2, title: '例题1', prompt: '求x', status: 'draft', teachingAuthorized: false,
+  };
+  reply = (url, init) => {
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      puts.push(body);
+      return body.includeSourceMaterial ? json({ id: item.id, rev: 3 }) : json(payload, status);
+    }
+    if (url.includes('/iqdb/questions')) {
+      return json({ questions: [item], archetypeFolding: { clusters: [], unclusteredQuestionIds: [item.id] } });
+    }
+    return json(url.includes('/review') ? [] : { materials: [], watermark: '0', tombstones: [] });
+  };
+  await using view = scoped(await mountComponent(<QuestionBankTab />));
+  await flushMicrotasks();
+  const byText = (t: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(t));
+  await clickElement(byText('允许用于出题与练习')!);
+  await flushMicrotasks();
+  const confirm = byText('确认同时开放来源原件');
+  expect(Boolean(confirm)).toBe(expectsConfirm);
+  if (confirm) await clickElement(confirm);
+  await flushMicrotasks();
+  expect(puts).toHaveLength(expectsConfirm ? 2 : 1);
+  if (expectsConfirm) expect(puts[1]).toMatchObject({ includeSourceMaterial: true });
+});
+
+it('MAN-622 考前易错只按结构化 callout 归类，不按正文措辞猜测', async () => {
+  await using minefield = scoped(await mountComponent(<ExamMinefieldPanel page={{
+    id: 'p2', rev: 1, title: '函数', minefield: {}, blocks: [
+      { id: 'b1', parentId: null, body: { kind: 'text', text: '这里不是易错点，请注意观察定义域' } },
+      { id: 'b2', parentId: null, body: { kind: 'text', text: '> [!pitfall] 分母不能为零' } },
+    ],
+  }} />));
+  const lists = [...minefield.container.querySelectorAll('ul')].map(ul => ul.textContent);
+  expect(lists).toEqual([expect.stringContaining('这里不是易错点'), expect.stringContaining('分母不能为零')]);
 });

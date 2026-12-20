@@ -105,10 +105,8 @@ function normalizeConceptTags(value: unknown, strict: boolean, max: number): str
   return [...byKey.values()];
 }
 const CHAPTER_PREFIX_RE = /^(?:第\s*[一二三四五六七八九十百0-9]+\s*[章节单元讲课]|(?:Chapter|Unit)\s*\d+)\s*[:：、.\-—\s]*/iu;
-const TOC_LINE_RE = /(?:^|\n)\s*((?:第\s*[一二三四五六七八九十百0-9]+\s*[章节单元讲课]|(?:Chapter|Unit)\s*\d+))\s*[:：、.\-—\s]*([^\n]{1,60})/giu;
 const PAGE_ANCHOR_RE = /(?:第\s*(\d{1,4})\s*页|[Pp]\.?\s*(\d{1,4}))(?:\s*[-~～]\s*\d{1,4})?\s*[:：\-—]?\s*/g;
 const ITEM_NUM_RE = /(?:第\s*|T)?(\d{1,3})(?:\s*[-~～]\s*(\d{1,3}))?(?!\s*(?:分钟|小时|分|页|年|月|日|章|节|次|天))/gi;
-const SCENE_NOISE_RE = /(?:(?:高[一二三]|初[一二三])?(?:语文|数学|英语|物理|化学|生物|历史|地理|政治))?(?:今日|课后|家庭|晚自习)?(?:黑板|板书|作业单|作业|练习册|目录|教学进度|拍照|照片)|(?:第\s*\d+\s*页|[Pp]\.?\s*\d+).*$/giu;
 const TOC_TAIL_RE = /(?:[.·…]+\s*\d{1,4}|\s{2,}\d{1,4}|\s+[Pp]\.?\d{1,4})\s*$/;
 const canonicalChapterId = (raw: string): string =>
   (raw.replace(CHAPTER_PREFIX_RE, '').replace(TOC_TAIL_RE, '').trim() || raw.trim()).slice(0, 80);
@@ -134,28 +132,7 @@ export function inferSchoolPulseMetadataFromText(title: string, body: string): S
   });
   const paperPageRoute = [...byPage.entries()].sort((a, b) => a[0] - b[0]).slice(0, 40)
     .map(([pageNumber, e]) => compact({ pageNumber, items: [...e.items], note: e.note }));
-  const chapters = [...new Map([...combined.matchAll(TOC_LINE_RE)].flatMap(m => {
-    const rest = (m[2] ?? '').replace(TOC_TAIL_RE, '').trim();
-    const full = clean(`${m[1]} ${rest}`.trim(), titleLimit);
-    const id = clean(canonicalChapterId(rest || full || ''), 80);
-    return full && id ? [[id, { id, title: full }] as const] : [];
-  })).values()];
-  const isToc = chapters.length >= 2 || /目录|教学进度|教学计划|课程大纲|syllabus|table of contents/i.test(combined);
-  const schoolScene: SchoolPhotoScene | undefined = isToc ? 'syllabus_toc'
-    : paperPageRoute.length > 0 || /作业单|今日作业|家庭作业|课后作业|练习册|必做|选做|homework/i.test(combined) ? 'homework_sheet'
-    : /黑板|板书|课堂笔记|例题讲解|blackboard/i.test(combined) ? 'blackboard'
-    : /试卷|测验|月考|期中|期末|模拟卷|选考|学考|真题|答题卡|exam/i.test(combined) ? 'exam_paper' : undefined;
-  const labeled = combined.match(/(?:章节|课题|专题|本章|单元)\s*[:：]\s*([^\n，,。；;]{2,40})/u)?.[1]?.trim() ?? '';
-  const fromTitle = schoolScene === 'blackboard' || schoolScene === 'homework_sheet'
-    ? title.replace(SCENE_NOISE_RE, '').replace(/^[\s:：\-—·]+|[\s:：\-—·]+$/g, '').trim() : '';
-  const chapterTitle = isToc ? undefined
-    : chapters.length === 1 ? chapters[0]!.title : labeled || (fromTitle.length >= 2 && fromTitle.length <= 36 ? fromTitle : undefined);
-  return compact({
-    schoolScene, chapterTitle,
-    chapterId: chapterTitle ? (chapters.length === 1 ? chapters[0]!.id : canonicalChapterId(chapterTitle)) : undefined,
-    chapterSequence: isToc && chapters.length ? chapters.slice(0, 60) : undefined,
-    paperPageRoute: paperPageRoute.length ? paperPageRoute : undefined,
-  });
+  return compact({ paperPageRoute: paperPageRoute.length ? paperPageRoute : undefined });
 }
 export function normalizeSchoolPulseMeta(row: Record<string, unknown>, fallback?: SchoolPulseMetadata): SchoolPulseMetadata {
   const rawScene = clean(row.schoolScene, 32);
@@ -350,20 +327,9 @@ function boardAnchors(raw: unknown, fallback: string): SpatialAnchor[] {
   return anchors.length ? anchors : [{ id: 'board-1-0', page: 1, bbox: [0, 0, 1000, 1000], summary: fallback }];
 }
 
-// Local OCR has no reliable geometry. Keep the whole page, never invent a formula location.
-export function localBoardArtifact(title: string, body: string): PaperArtifact {
-  const lines = body.split('\n').map(s => s.trim()).filter(Boolean);
-  const scene = inferSchoolPulseMetadataFromText(title, body);
-  if (!lines.length || (scene.schoolScene && scene.schoolScene !== 'blackboard')) return {};
-  const numbered = lines.some(line => {
-    const prefix = line.normalize('NFKC').split(/[.、)]/u, 2);
-    return prefix.length > 1 && Number.isInteger(Number(prefix[0])) && Number(prefix[0]) > 0;
-  });
-  const marked = lines.find(line => line.startsWith('★') || line.startsWith('☆') || line.startsWith('※'));
-  const derivation = lines.some(line => line.includes('⇒') || line.includes('∴') || line.includes('∵'));
-  if (numbered || !(scene.schoolScene === 'blackboard' || marked || derivation)) return {};
-  const summary = clean(marked ?? lines[0] ?? scene.chapterTitle, 240) ?? '课堂笔记';
-  return { artifactKind: 'board_or_notes', spatialAnchors: boardAnchors([], summary) };
+// Local OCR has no approved structured classification or geometry; never infer board_or_notes from prose or symbols.
+export function localBoardArtifact(_title: string, _body: string): PaperArtifact {
+  return {};
 }
 
 export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
@@ -374,9 +340,7 @@ export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
   }
   const row = object(value);
   if ((row.version ?? visionPaperOcrVersion) !== visionPaperOcrVersion) fail('识别结果版本不受支持。');
-  const scene = normalizeSchoolPulseMeta(row, inferSchoolPulseMetadataFromText(
-    clean(row.paperTitle, titleLimit) ?? '', clean(row.freeformText, 200_000) ?? '',
-  ));
+  const scene = normalizeSchoolPulseMeta(row);
   const numbered = Array.isArray(row.questions) && row.questions.some(q => clean(rec(q)?.number, labelLimit));
   if (row.artifactKind === 'board_or_notes' || (!numbered && scene.schoolScene === 'blackboard')) {
     const paperTitle = boardText(clean(row.paperTitle, titleLimit));

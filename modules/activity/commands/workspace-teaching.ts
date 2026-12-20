@@ -82,7 +82,7 @@ export default defineCommand({
         throw new Error('材料与交入记录不匹配。');
       }
       if (input.enabled && isSealedIntake(doc.title) && doc.purposePreset !== 'learning') {
-        throw new IntakeLearningConflict('请在原件详情中核对用途并确认解封。');
+        throw new IntakeLearningConflict('请在原件详情中核对用途并确认解封。', 'sealed_source_requires_unseal');
       }
       targets.push(intakeFact);
     }

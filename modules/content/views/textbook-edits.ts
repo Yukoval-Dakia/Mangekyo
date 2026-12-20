@@ -2,7 +2,10 @@ import type { FactId, FactSnapshot, Revision } from '@mangekyo/kernel';
 import { checkedEdit, readCopy, rebuildTextbookDraft, sameTextbookBlockPosition } from '../facts/textbook/revision.ts';
 import { stickyTextbookBlocks } from './textbook-elastic.ts';
 import { pushMapValue } from './content-guard.ts';
-import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text, uniqueList } from './parse.ts';
+import {
+  compact, contentConflict, contentInvalid, editSequence, fields, key, list, opt, optionalKey, pageId, record,
+  revision, text, uniqueList,
+} from './parse.ts';
 import { parseReflectionDecision, textbookUpdateSource, type ReflectionDecision, type TextbookUpdateSource } from './asset-contract.ts';
 import {
   checkTextbookBasis, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
@@ -112,7 +115,7 @@ function parseEdit(input: unknown): TextbookEdit {
     case 'delete_block':
       return withKeys(value, ['kind', 'blockId'], () => ({ kind: 'delete_block', blockId }));
     default:
-      throw new Error('教材编辑类型无效。');
+      throw contentInvalid('教材编辑类型无效。');
   }
 }
 
@@ -120,8 +123,10 @@ export function parseTextbookRevision(input: unknown): TextbookRevision {
   const value = record(input);
   fields(value, 'id', 'expectedRev', 'clientEditSeq', 'edits', 'basis', 'updateSource');
   const edits = list(value.edits).map(parseEdit);
-  if (edits.length > 1 && edits.some(edit => edit.kind === 'learner_reflection_pin')) throw new Error('教材边注须单独确认。');
-  if (!edits.length) throw new Error('教材修订必须包含编辑。');
+  if (edits.length > 1 && edits.some(edit => edit.kind === 'learner_reflection_pin')) {
+    throw contentInvalid('教材边注须单独确认。');
+  }
+  if (!edits.length) throw contentInvalid('教材修订必须包含编辑。');
   uniqueList(edits, edit => edit.blockId, '同一教材修订的块标识');
   return {
     id: pageId(value.id),
@@ -137,14 +142,14 @@ const positionedEdit = (edit: TextbookEdit) => edit.kind === 'move' || edit.kind
 export function parseSavePage(input: Record<string, unknown>) {
   if (input.ref === undefined) {
     fields(input, 'title', 'content', 'blocks', 'tags', 'links');
-    if ((input.content === undefined) === (input.blocks === undefined)) throw new Error('新建时请选正文或结构块。');
+    if ((input.content === undefined) === (input.blocks === undefined)) throw contentInvalid('新建时请选正文或结构块。');
     const blocks = input.blocks ?? [{ id: 'intro', parentId: null, body: { kind: 'text', text: input.content } }];
-    if (!Array.isArray(blocks) || !blocks.length || blocks.length > 64) throw new Error('请提供 1–64 个教材块。');
+    if (!Array.isArray(blocks) || !blocks.length || blocks.length > 64) throw contentInvalid('请提供 1–64 个教材块。');
     return { kind: 'create' as const, page: parseTextbookPage({ title: input.title, blocks, ...compact({ tags: input.tags }) }) };
   }
   fields(input, 'ref', 'expected_rev', 'patch', 'links');
   const patch = list(input.patch);
-  if (!patch.length || patch.length > 24) throw new Error('每次修改请提供 1–24 项局部差异。');
+  if (!patch.length || patch.length > 24) throw contentInvalid('每次修改请提供 1–24 项局部差异。');
   const body = (content: unknown) => (typeof content === 'string' ? { kind: 'text', text: content } : content);
   const edits = patch.map(item => {
     const value = record(item);
@@ -173,7 +178,7 @@ export function parseSavePage(input: Record<string, unknown>) {
           parseEdit({ kind: 'insert', blockId: target, parentId: value.parent_id, beforeId: value.before_id, body: body(value.content) }),
         );
       default:
-        throw new Error('教材 patch 操作无效。');
+        throw contentInvalid('教材 patch 操作无效。');
     }
   });
   uniqueList(edits, edit => edit.blockId, '同一教材修订的块标识');
@@ -234,7 +239,7 @@ export function defaultTextbookBlockIds(items: readonly (EditReview & { readonly
   // Only additive edits can be accepted without reviewing existing content block by block.
   if (!items.length || items.some(({ state, sticky, edit }) =>
     state !== 'ready' || sticky || (edit.kind !== 'insert' && edit.kind !== 'insert_after'))) {
-    throw new Error('教材差异需要逐块核对，请明确选择要采纳的块。');
+    throw contentInvalid('教材差异需要逐块核对，请明确选择要采纳的块。');
   }
   return items.map(({ edit }) => edit.blockId);
 }
@@ -246,12 +251,12 @@ export function selectTextbookEdits(
   const selected = new Set(blockIds);
   const items = preview.items.filter(item => selected.has(item.edit.blockId));
   if (!items.length || items.length !== blockIds.length || items.some(item => item.state !== 'ready')) {
-    throw new Error('请选择有效且不重复的教材块差异。');
+    throw contentInvalid('请选择有效且不重复的教材块差异。');
   }
   const created = new Set(preview.items.filter(item => item.before === null).map(item => item.edit.blockId));
   for (const item of items) {
     if (textbookPositionAnchors(item.edit).some(anchor => created.has(anchor) && !selected.has(anchor))) {
-      throw new Error('请一并选择所依赖的新增父块或前置块。');
+      throw contentInvalid('请一并选择所依赖的新增父块或前置块。');
     }
   }
   return {
@@ -268,25 +273,27 @@ function targetCheck(base: TextbookPage, current: TextbookPage) {
   const currentById = new Map(current.blocks.map(b => [b.id, b]));
   const inserted = new Set<string>();
   return (edit: TextbookEdit) => {
-    if (current.archived) throw new Error('教材已归档。');
+    if (current.archived) throw contentConflict('教材已归档。', 'page_archived');
     const isInsert = edit.kind === 'insert' || edit.kind === 'insert_after';
     if (JSON.stringify(baseById.get(edit.blockId)) !== JSON.stringify(currentById.get(edit.blockId)) ||
         (edit.kind === 'move' && !sameTextbookBlockPosition(base, current, edit.blockId)) ||
         (isInsert && (current.retiredBlockIds?.includes(edit.blockId) || current.movedBlocks?.some(move => move.blockId === edit.blockId)))) {
-      throw new Error(`教材差异的目标已变更：${edit.blockId}`);
+      throw contentConflict(`教材差异的目标已变更：${edit.blockId}`, 'diff_target_changed');
     }
     for (const id of textbookPositionAnchors(edit)) {
       if (inserted.has(id)) continue;
       const original = baseById.get(id);
       const latest = currentById.get(id);
-      if (!original || !latest || original.parentId !== latest.parentId) throw new Error(`教材差异的位置已变更：${id}`);
+      if (!original || !latest || original.parentId !== latest.parentId) {
+        throw contentConflict(`教材差异的位置已变更：${id}`, 'diff_position_changed');
+      }
     }
     if (isInsert) inserted.add(edit.blockId);
   };
 }
 
 export function checkTargets(base: TextbookPage, current: TextbookPage, edits: TextbookRevision['edits']) {
-  if (current.archived) throw new Error('教材已归档。');
+  if (current.archived) throw contentConflict('教材已归档。', 'page_archived');
   edits.forEach(targetCheck(base, current));
 }
 
@@ -325,13 +332,13 @@ export function parseTextbookConflict(input: unknown) {
   fields(value, 'headRev', 'draft');
   const headRev = revision(value.headRev);
   const draft = parseTextbookRevision(value.draft);
-  if (headRev <= draft.expectedRev) throw new Error('教材冲突需要一个更新的当前版本。');
+  if (headRev <= draft.expectedRev) throw contentInvalid('教材冲突需要一个更新的当前版本。');
   return { headRev, draft };
 }
 
 export async function openTextbookConflict(ctx: TextbookReadContext, id: FactSnapshot['ref']['id']) {
   const conflict = await ctx.read.fact(id, { mode: 'following' });
-  if (conflict.type !== textbookConflictType) throw new Error('目标事实不是教材冲突稿。');
+  if (conflict.type !== textbookConflictType) throw contentInvalid('目标事实不是教材冲突稿。');
   const { headRev, draft } = parseTextbookConflict(conflict.value);
   const base = await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev });
   const saved = await ctx.read.fact(draft.id, { mode: 'pinned', rev: headRev });

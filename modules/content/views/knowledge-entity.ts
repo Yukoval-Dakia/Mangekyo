@@ -1,6 +1,6 @@
 import { factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
 import { AssetBasisError, assetType, checkTextbookBasis, parseAsset, type AssetReadContext } from './asset-contract.ts';
-import { choice, compact, fields, findFact, list, opt, pageId, record, text } from './parse.ts';
+import { choice, compact, contentInvalid, fields, findFact, list, opt, pageId, record, text } from './parse.ts';
 
 export const knowledgeNameType = 'content.knowledgeName';
 export const knowledgeEntityKinds = ['concept', 'method', 'archetype'] as const;
@@ -18,7 +18,7 @@ export const conceptNameKey = (name: string) =>
 
 export function knowledgeName(value: unknown) {
   const name = text(value, '实体名称').trim();
-  if (!normalizeKnowledgeName(name) || name.length > 240) throw new Error('实体名称无效。');
+  if (!normalizeKnowledgeName(name) || name.length > 240) throw contentInvalid('实体名称无效。');
   return name;
 }
 
@@ -26,22 +26,24 @@ export function parseKnowledgeEntity(input: unknown) {
   const value = record(input);
   fields(value, 'kind', 'canonicalName', 'aliases', 'embedding', 'merged_into', 'mergedInto', 'kliProfile');
   if (value.merged_into !== undefined && value.mergedInto !== undefined && value.merged_into !== value.mergedInto) {
-    throw new Error('规范实体的合并目标不一致。');
+    throw contentInvalid('规范实体的合并目标不一致。');
   }
   const redirect = value.merged_into !== undefined ? value.merged_into : value.mergedInto;
   const canonicalName = knowledgeName(value.canonicalName);
   const aliases = list(value.aliases).map(knowledgeName);
   if (aliases.length > 32 || new Set([canonicalName, ...aliases].map(normalizeKnowledgeName)).size !== aliases.length + 1) {
-    throw new Error('别名重复或过多。');
+    throw contentInvalid('别名重复或过多。');
   }
   const embedding = opt(value.embedding, raw => {
     const data = record(raw);
     fields(data, 'model', 'vector');
     const vector = list(data.vector).map(c => {
-      if (typeof c !== 'number' || !Number.isFinite(c)) throw new Error('语义向量无效。');
+      if (typeof c !== 'number' || !Number.isFinite(c)) throw contentInvalid('语义向量无效。');
       return c;
     });
-    if (!vector.length || vector.length > 4096 || vector.every(c => c === 0)) throw new Error('语义向量维度或数值无效。');
+    if (!vector.length || vector.length > 4096 || vector.every(c => c === 0)) {
+      throw contentInvalid('语义向量维度或数值无效。');
+    }
     return { model: text(data.model, '语义模型版本'), vector };
   });
   return {
@@ -101,8 +103,10 @@ export async function openKnowledgeName(
 ) {
   const fact = await findFact(read, await knowledgeNameId(kind, name));
   if (!fact) return undefined;
-  if (fact.type !== knowledgeNameType) throw new Error('规范名称索引类型不符。');
+  if (fact.type !== knowledgeNameType) throw contentInvalid('规范名称索引类型不符。');
   const binding = parseKnowledgeName(fact.value);
-  if (binding.kind !== kind || binding.normalized !== normalizeKnowledgeName(name)) throw new Error('规范名称索引与请求不符。');
+  if (binding.kind !== kind || binding.normalized !== normalizeKnowledgeName(name)) {
+    throw contentInvalid('规范名称索引与请求不符。');
+  }
   return openKnowledgeEntity(read, binding.entityId);
 }
