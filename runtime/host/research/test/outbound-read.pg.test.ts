@@ -8,11 +8,14 @@ import { readLearningSdk, readPythonAttempts } from '../../companion/learning-sd
 import { studioWorkbookSourceResolver } from '../../knowledge/posttest-reads.ts';
 import { recheckFactBasis } from '../research-shared.ts';
 
+const scope = { learner: studioLearner };
+const seedHold = (db: Parameters<Parameters<typeof studioPgTest>[1]>[0], target: string) =>
+  db.tx(scope, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, stableId('hold', target), memoryHoldType, { held: true, target }, ['storage'])));
+
 studioPgTest('MAN-679 rejects foreign or denied model witnesses and a grant lost between reads', async db => {
-  const scope = { learner: studioLearner };
   const ids = ['first', 'second'].map(key => factId(stableId('outbound', key)));
-  const modules = await loadStudioTestModules('activity');
-  const { send } = studioTestCommands(db, modules, 'outbound', 'storage');
+  const { send } = studioTestCommands(db, await loadStudioTestModules('activity'), 'outbound', 'storage');
   const grant = (id: string, expectedRev: number, enabled: boolean) =>
     send('activity.setWorkspaceTeaching', id + expectedRev, { id, expectedRev, enabled });
   for (const id of ids) {
@@ -22,16 +25,14 @@ studioPgTest('MAN-679 rejects foreign or denied model witnesses and a grant lost
   }
   const [first, second] = await db.snapshot(scope, tx =>
     Promise.all(ids.map(id => teachingRead(tx).fact(id, { mode: 'following' }))));
-  const stale = { status: 409, responseCode: 'basis_stale' };
-  const verify = (fact: FactSnapshot, allowed: boolean) => db.snapshot(scope, tx =>
-    recheckFactBasis(tx, 'teaching', [fact], () => allowed));
-  await expect(verify(first!, true)).resolves.toMatchObject({ purpose: 'teaching', recipient: 'model' });
-  await expect(db.snapshot(scope, tx => recheckFactBasis(tx, 'background-research', [first!], () => true)))
-    .rejects.toMatchObject(stale);
+  const stale = { status: 409, responseCode: 'basis_stale' }, changed = { reason: 'changed' };
+  const verify = (fact: FactSnapshot, allowed = true, purpose: Parameters<typeof recheckFactBasis>[1] = 'teaching') =>
+    db.snapshot(scope, tx => recheckFactBasis(tx, purpose, [fact], () => allowed));
+  await expect(verify(first!)).resolves.toMatchObject({ purpose: 'teaching', recipient: 'model' });
+  await expect(verify(first!, true, 'background-research')).rejects.toMatchObject(stale);
   await expect(verify(first!, false)).rejects.toMatchObject(stale);
-  const changed = { reason: 'changed' };
   const learner = learnerId(stableId('other'));
-  await expect(verify({ ...first!, ref: { ...first!.ref, learner } }, true)).rejects.toMatchObject(changed);
+  await expect(verify({ ...first!, ref: { ...first!.ref, learner } })).rejects.toMatchObject(changed);
   const delivered: string[] = [];
   await expect(db.snapshot(scope, tx => recheckFactBasis(tx, 'teaching', [first!, second!], () => true, {
     async check(_, fact) {
@@ -43,39 +44,31 @@ studioPgTest('MAN-679 rejects foreign or denied model witnesses and a grant lost
     },
   }))).rejects.toMatchObject(changed);
   expect(delivered).toEqual([first!.ref.id]);
-  await db.tx(scope, tx => tx.withLearnerWrite(tick => seedStudioFact(
-    tx, tick, stableId('hold', first!.ref.id), memoryHoldType, { held: true, target: first!.ref.id }, ['storage'],
-  )));
-  await expect(verify(first!, true)).rejects.toMatchObject(stale);
+  await seedHold(db, first!.ref.id);
+  await expect(verify(first!)).rejects.toMatchObject(stale);
   await db.snapshot(scope, async tx => {
     const resolve = studioWorkbookSourceResolver('teaching', () => true);
-    const unavailable = { reason: 'recipient' };
-    const { ref, type, accessEpoch } = first!;
-    await expect(resolve(tx, teachingRead(tx), { kind: 'source', ref: ref.id })).rejects.toMatchObject(unavailable);
-    await expect(resolve(tx, teachingRead(tx), {
-      kind: 'capsule', basis: [{ ...ref, learner, type, accessEpoch, mode: 'pinned' }],
-    })).rejects.toMatchObject(unavailable);
+    const unavailable = { reason: 'recipient' }, { ref, type, accessEpoch } = first!;
+    for (const target of [
+      { kind: 'source' as const, ref: ref.id },
+      { kind: 'capsule' as const, basis: [{ ...ref, learner, type, accessEpoch, mode: 'pinned' as const }] },
+    ]) await expect(resolve(tx, teachingRead(tx), target)).rejects.toMatchObject(unavailable);
   });
 });
 
 studioPgTest('MAN-679 excludes held attempts and papers from SDK rows, evidence and witnesses', async db => {
-  const scope = { learner: studioLearner };
-  const modules = await loadStudioTestModules('activity');
-  const { send } = studioTestCommands(db, modules, 'sdk-hold', 'storage');
-  const paperId = stableId('sdk-paper');
-  const id = stableId('sdk-attempt');
-  const asOf = '2026-12-11T00:01:00.000Z';
+  const { send } = studioTestCommands(db, await loadStudioTestModules('activity'), 'sdk-hold', 'storage');
+  const paperId = stableId('sdk-paper'), id = stableId('sdk-attempt'), asOf = '2026-12-11T00:01:00.000Z';
   await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
     title: '小测', materialId: null, savedAt: asOf,
     questions: [{ id: 'q1', kind: 'numeric', prompt: '1+1', answer: 2, tolerance: 0, unit: null, explanation: null }],
   } });
-  await send('activity.setWorkspaceTeaching', 'paper-use', { id: paperId, expectedRev: 1, enabled: true });
-  await send('activity.submitWorkbookAttempt', 'attempt', { id, data: {
-    paperId, requestId: 'sdk-attempt', submittedAt: asOf, answers: { q1: '2' },
-  } });
-  await send('activity.setWorkspaceTeaching', 'attempt-use', { id, expectedRev: 1, enabled: true });
-  const held = (target: string) => db.tx(scope, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, stableId('hold', target), memoryHoldType, { held: true, target }, ['storage'])));
+  await send('activity.submitWorkbookAttempt', 'attempt', {
+    id, data: { paperId, requestId: 'sdk-attempt', submittedAt: asOf, answers: { q1: '2' } },
+  });
+  for (const [key, target] of [['paper-use', paperId], ['attempt-use', id]] as const) {
+    await send('activity.setWorkspaceTeaching', key, { id: target, expectedRev: 1, enabled: true });
+  }
   const seen = new Set<string>();
   const access = {
     turn: stableId('turn'), maySend: () => true, known: () => false,
@@ -84,11 +77,9 @@ studioPgTest('MAN-679 excludes held attempts and papers from SDK rows, evidence 
   const sdk = (method: 'attempts' | 'evidence_slice', args = {}) => db.snapshot(scope, async tx =>
     readLearningSdk(tx, { method, args }, access, asOf, await readLearnerClock(tx)));
   await expect(sdk('attempts')).resolves.toMatchObject({ value: [{ id, paper_id: paperId }] });
-  await expect(sdk('evidence_slice', { exam_pacing: true })).resolves.toMatchObject({
-    value: { events: [{ ref: id }] },
-  });
+  await expect(sdk('evidence_slice', { exam_pacing: true })).resolves.toMatchObject({ value: { events: [{ ref: id }] } });
   expect(seen.has(id)).toBe(true);
-  await held(id);
+  await seedHold(db, id);
   seen.clear();
   await expect(sdk('attempts')).resolves.toEqual({ value: [] });
   for (const args of [{}, { exam_pacing: true }, { exam_pacing_items: true }]) {
@@ -99,7 +90,7 @@ studioPgTest('MAN-679 excludes held attempts and papers from SDK rows, evidence 
   await expect(db.snapshot(scope, tx => readPythonAttempts(tx, { refs: [{ id }] }, access)))
     .resolves.toMatchObject({ ok: false, code: 'not_found' });
   expect(seen.size).toBe(0);
-  await held(paperId);
+  await seedHold(db, paperId);
   for (const method of ['attempts', 'evidence_slice'] as const) {
     await expect(sdk(method, { paper_ids: [paperId] })).resolves.toMatchObject({ ok: false, code: 'not_found' });
   }

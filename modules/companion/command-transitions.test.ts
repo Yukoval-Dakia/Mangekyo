@@ -1,14 +1,7 @@
 import { expect, it } from 'vitest';
 import {
-  factId,
-  FactNotFoundError,
-  FactReadDeniedError,
-  learnerId,
-  type CommandContext,
-  type FactReadOptions,
-  type FactSnapshot,
-  type Revision,
-  type Tick,
+  factId, FactNotFoundError, FactReadDeniedError, learnerId,
+  type CommandContext, type FactReadOptions, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import manageClaim from './commands/manage-claim.ts';
 import manageDirective from './commands/manage-standing-directive.ts';
@@ -30,21 +23,22 @@ const fact = (n: number, type: string, value: FactSnapshot['value'], purpose = [
   type, ref: { learner, id: id(n), rev: 2 as Revision }, accessEpoch: '4' as Tick, value, purpose,
 });
 
-function context(...facts: FactSnapshot[]): CommandContext {
-  return {
-    learner,
-    read: {
-      async fact<T>(target: string, options: FactReadOptions) {
-        expect(options).toEqual({ mode: 'following' });
-        const current = facts.find(item => item.ref.id === target);
-        if (!current) throw new FactNotFoundError(target);
-        return current as FactSnapshot<T>;
-      },
-      slot: async () => { throw new Error('Unexpected slot read'); },
-      range: async () => { throw new Error('Unexpected range read'); },
+const context = (...facts: FactSnapshot[]): CommandContext => ({
+  learner,
+  read: {
+    async fact<T>(target: string, options: FactReadOptions) {
+      expect(options).toEqual({ mode: 'following' });
+      const current = facts.find(item => item.ref.id === target);
+      if (!current) throw new FactNotFoundError(target);
+      return current as FactSnapshot<T>;
     },
-  };
-}
+    slot: async () => { throw new Error('Unexpected slot read'); },
+    range: async () => { throw new Error('Unexpected range read'); },
+  },
+});
+const denyRead = (err: Error): CommandContext => ({
+  ...context(), read: { ...context().read, fact: async () => { throw err; } },
+});
 
 it('MAN-335 仅可暂缓已授权的规范实体，标记不继承教学用途', async () => {
   const input = setMemoryHold.schema.parse({ target: id(1), held: true });
@@ -56,18 +50,16 @@ it('MAN-335 仅可暂缓已授权的规范实体，标记不继承教学用途',
     if (create?.kind !== 'create') throw new Error('缺少暂缓标记');
     const hold = fact(2, create.factType, create.data, ['storage']);
     const ctx = context(target, { ...hold, ref: { ...hold.ref, id: create.id } });
-    expect(await write(ctx)).toEqual([]);
     const restore = { ...input, held: false };
-    expect(await setMemoryHold.write(ctx, restore, undefined)).toEqual([
-      { kind: 'correct', id: create.id, expectedRev: 2, data: restore },
+    expect([await write(ctx), await setMemoryHold.write(ctx, restore, undefined)]).toEqual([
+      [], [{ kind: 'correct', id: create.id, expectedRev: 2, data: restore }],
     ]);
     await expect(write(context(fact(1, type, { kind: 'question' })))).rejects.toThrow('不支持');
     await expect(write(context(fact(1, type, { kind: 'concept', merged_into: id(3) })))).rejects.toThrow('不支持');
   }
   await expect(write(context(fact(1, 'plan.goal', { kind: 'concept' })))).rejects.toThrow('不支持');
   const denied = new FactReadDeniedError('recipient', '无权读取');
-  const ctx = context();
-  await expect(write({ ...ctx, read: { ...ctx.read, fact: async () => { throw denied; } } })).rejects.toBe(denied);
+  await expect(write(denyRead(denied))).rejects.toBe(denied);
 });
 
 it('暂停到期前幂等，到期时按当前版本续期，恢复需原版本且不改变到期时间', async () => {
@@ -75,20 +67,18 @@ it('暂停到期前幂等，到期时按当前版本续期，恢复需原版本�
   const input = pause.schema.parse({ id: id(1), now, revision: 0 });
   const expiresAt = '2026-01-03T00:00:00.000Z';
   const data = { active: true, scope: 'nudges_and_paid_background', expiresAt };
-  expect(await pause.write(context(), input, undefined)).toEqual([
-    { kind: 'create', id: id(1), factType: carePause.type, data, purpose: ['storage'] },
-  ]);
+  expect(await pause.write(context(), input, undefined))
+    .toEqual([{ kind: 'create', id: id(1), factType: carePause.type, data, purpose: ['storage'] }]);
   const ctx = context(fact(1, carePause.type, data, ['storage']));
   expect(await pause.write(ctx, input, undefined)).toEqual([]);
   expect(await readCarePause(ctx.read, id(1), Date.parse(expiresAt))).toMatchObject({ active: false, revision: 2 });
   expect(await pause.write(ctx, { ...input, now: expiresAt }, undefined)).toEqual([
     { kind: 'correct', id: id(1), expectedRev: 2, data: { ...data, expiresAt: '2026-01-04T00:00:00.000Z' } },
   ]);
-  const wake = (revision: number) => resume.write(ctx, resume.schema.parse({ id: id(1), revision }), undefined);
+  const wake = (revision: number, c = ctx) => resume.write(c, resume.schema.parse({ id: id(1), revision }), undefined);
   await expect(wake(1)).rejects.toThrow('Fact revision conflict');
   expect(await wake(2)).toEqual([{ kind: 'correct', id: id(1), expectedRev: 2, data: { ...data, active: false } }]);
-  const resumed = context(fact(1, carePause.type, { ...data, active: false }, ['storage']));
-  expect(await resume.write(resumed, resume.schema.parse({ id: id(1), revision: 2 }), undefined)).toEqual([]);
+  expect(await wake(2, context(fact(1, carePause.type, { ...data, active: false }, ['storage'])))).toEqual([]);
 });
 
 it('仅接受可教学的逐字原话及原对象，前驱撤权或版本变更后拒绝写入和撤回', async () => {
@@ -97,18 +87,16 @@ it('仅接受可教学的逐字原话及原对象，前驱撤权或版本变更�
   const object = fact(2, 'content.asset', {}, ['all']);
   const ref = (n: number) => ({ id: id(n), rev: 2, accessEpoch: '4' });
   const scope = { kind: 'object', object: id(2), basis: [ref(2)] };
-  const previous = {
-    action: 'remember', authority: 'directive', category: 'preference', origin: 'turn', version: 1, scope, text,
-    supersedes: null, evidence_refs: [{ ...ref(1), start: 0, excerpt: text }],
-  };
+  const previous = { action: 'remember', authority: 'directive', category: 'preference', origin: 'turn', version: 1,
+    scope, text, supersedes: null, evidence_refs: [{ ...ref(1), start: 0, excerpt: text }] };
   const target = fact(3, claim.type, previous);
   const data = { ...previous, action: 'correct', supersedes: ref(3) };
   const raw = { turn: id(1), directives: [{ id: id(4), data }], hypotheses: [] };
   const input = saveBelief.schema.parse(raw);
   const save = (...facts: FactSnapshot[]) => saveBelief.write(context(...facts), input, undefined);
-  expect(await save(turn, target, object)).toEqual([
-    { kind: 'create', id: id(4), factType: claim.type, data: claim.schema.parse(data), purpose: ['storage', 'teaching'] },
-  ]);
+  expect(await save(turn, target, object))
+    .toEqual([{ kind: 'create', id: id(4), factType: claim.type, data: claim.schema.parse(data),
+      purpose: ['storage', 'teaching'] }]);
   expect(() => saveBelief.schema.parse({ ...raw, directives: [...raw.directives, ...raw.directives] })).toThrow('同轮只能变更');
   await expect(save({ ...turn, purpose: ['storage'] }, target, object)).rejects.toThrow('本轮教学用途或原话已变化');
   await expect(save(turn, target, { ...object, purpose: ['storage'] })).rejects.toThrow('学习对象范围已变化');
@@ -118,24 +106,20 @@ it('仅接受可教学的逐字原话及原对象，前驱撤权或版本变更�
   await expect(undoClaim.write(context(stale), undoClaim.schema.parse(ref(3)), undefined)).rejects.toThrow('目标记忆的版本或用途已变更');
   const hidden = { ...target, purpose: ['storage'] };
   await expect(save(turn, hidden, object)).rejects.toThrow('目标记忆不允许教学用途');
-  const correction = manageClaim.schema.parse({
-    id: id(4), data: { ...data, origin: 'learner', text: '先自己试试', scope: { kind: 'general' }, evidence_refs: [] },
-  });
-  expect(await manageClaim.write(context(hidden), correction, undefined)).toMatchObject([
-    { kind: 'create', purpose: ['storage'], data: { scope, text: '先自己试试' } },
-  ]);
+  const correction = manageClaim.schema.parse({ id: id(4), data: {
+    ...data, origin: 'learner', text: '先自己试试', scope: { kind: 'general' }, evidence_refs: [],
+  } });
+  expect(await manageClaim.write(context(hidden), correction, undefined))
+    .toMatchObject([{ kind: 'create', purpose: ['storage'], data: { scope, text: '先自己试试' } }]);
 });
 
 it('研究议程只在缺失时新建，重新排队保留尝试次数，拒读或已关闭时中止', async () => {
-  const entry = {
-    dedupKey: 'key', kind: 'free_exploration', rationale: '原题复查', subjectIds: [id(3), id(2)], suggestedSmallBudget: 1.235,
-  };
+  const entry = { dedupKey: 'key', kind: 'free_exploration', rationale: '原题复查',
+    subjectIds: [id(3), id(2)], suggestedSmallBudget: 1.235 };
   const input = proposeInquiry.schema.parse({ id: id(1), existingRev: 2, queuedCount: 0, entry });
   const write = (ctx: CommandContext) => proposeInquiry.write(ctx, input, undefined);
   const denied = new FactReadDeniedError('purpose', '用途已撤回');
-  const unavailable = context();
-  unavailable.read.fact = async () => { throw denied; };
-  await expect(write(unavailable)).rejects.toBe(denied);
+  await expect(write(denyRead(denied))).rejects.toBe(denied);
   expect(await write(context())).toMatchObject([{ kind: 'create', data: { attempts: 0, suggestedSmallBudget: 1.24 } }]);
   const current = (status: string) => context(fact(1, inquiryBacklogEntryType, { ...entry, status, attempts: 3 }));
   expect(await write(current('advancing'))).toMatchObject([
@@ -145,17 +129,14 @@ it('研究议程只在缺失时新建，重新排队保留尝试次数，拒读�
 });
 
 it('长期嘱托按标准化关键词匹配，暂停后不再触发', async () => {
-  const input = manageDirective.schema.parse({
-    id: id(1), action: 'create', text: ' 练习 ', match: { kind: 'keywords', keywords: [' Algebra '] },
-  });
+  const input = manageDirective.schema.parse({ id: id(1), action: 'create', text: ' 练习 ',
+    match: { kind: 'keywords', keywords: [' Algebra '] } });
   const [create] = await manageDirective.write(context(), input, undefined);
   if (create?.kind !== 'create') throw new Error('缺少长期嘱托');
-  expect(create.sticky).toBe(true);
   const event = { kind: 'practice', summary: 'ALGEBRA' };
-  expect(directiveMatchesEvent(standingDirective(create.data), event)).toBe(true);
-  const ctx = context(fact(1, standingDirectiveType, create.data));
+  expect([create.sticky, directiveMatchesEvent(standingDirective(create.data), event)]).toEqual([true, true]);
   const stop = manageDirective.schema.parse({ id: id(1), action: 'pause', expectedRev: 2 });
-  const [update] = await manageDirective.write(ctx, stop, undefined);
+  const [update] = await manageDirective.write(context(fact(1, standingDirectiveType, create.data)), stop, undefined);
   if (update?.kind !== 'correct') throw new Error('缺少暂停嘱托');
   expect(directiveMatchesEvent(standingDirective(update.data), event)).toBe(false);
 });

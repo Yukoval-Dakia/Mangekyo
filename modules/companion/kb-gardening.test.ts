@@ -17,9 +17,10 @@ describe('园艺计划与授权边界', () => {
         id: id(n + 10), kind: 'derived_from', fromId: id(2), toId: id(n), purpose, sticky: n === 6,
       })),
     });
-    expect(plan.green).toMatchObject([{ targetId: id(14), preview: { toTargetId: id(1) } }]);
-    expect(plan.red).toMatchObject([{ assetId: id(16), rule: 'sticky_protected' }]);
-    expect(plan.yellow).toEqual([]);
+    expect(plan).toMatchObject({
+      green: [{ targetId: id(14), preview: { toTargetId: id(1) } }],
+      red: [{ assetId: id(16), rule: 'sticky_protected' }], yellow: [],
+    });
   });
 
   it('同向同类取首条未撤权实证，撤权边仍检查端点，题目与边按题去重', () => {
@@ -36,9 +37,8 @@ describe('园艺计划与授权边界', () => {
     expect(plan.green.map(a => [a.targetId, a.preview])).toEqual([
       [id(8), { goneTargetId: id(9), reasonCode: 'revoked' }], [id(4), { supersededBy: id(6), reasonCode: 'superseded' }],
     ]);
-    expect(plan.radar.excludedCount).toBe(2);
-    expect(plan.radar.coarseConcepts[0]?.linkedQuestionCount).toBe(1);
-    expect(plan.radar.staleUnusedDrafts).toEqual([]);
+    expect([plan.radar.excludedCount, plan.radar.coarseConcepts[0]?.linkedQuestionCount, plan.radar.staleUnusedDrafts])
+      .toEqual([2, 1, []]);
   });
 
   it('用途不足的原创页仍阻止归档和覆写，已归档页不计引用，重定向备注按标识排序', () => {
@@ -51,10 +51,9 @@ describe('园艺计划与授权边界', () => {
       ],
       mistakeNotes: [9, 7, 8].map(n => ({ id: id(n), targetId: id(5), targetKind: 'concept', summary: String(n), purpose })),
     });
-    expect(plan.radar.excludedCount).toBe(1);
-    expect(plan.green.map(a => a.targetId)).toEqual([id(4)]);
+    expect([plan.radar.excludedCount, plan.green.map(a => a.targetId), plan.red.map(r => r.blockedAction)])
+      .toEqual([1, [id(4)], ['overwrite_user_authored_textbook']]);
     expect(plan.yellow).toMatchObject([{ appendOnly: true, targetIds: [concept.id, id(7), id(8), id(9)] }]);
-    expect(plan.red.map(r => r.blockedAction)).toEqual(['overwrite_user_authored_textbook']);
   });
 
   it('急救卡仅归并整条重定向链可见的笔记，用排序首条标题，五条概念笔记才推荐决策树', () => {
@@ -63,25 +62,17 @@ describe('园艺计划与授权边界', () => {
     });
     const plan = buildKbGardeningPlan({
       nowIso, requiredPurpose: 'storage', revokedIds: new Set([id(10)]),
-      entities: [
-        concept, { ...concept, id: id(2), merged_into: concept.id },
+      entities: [concept, { ...concept, id: id(2), merged_into: concept.id },
         { ...concept, id: id(3), merged_into: id(4) },
-        { ...concept, id: id(4), purpose: ['teaching'], merged_into: concept.id },
-      ],
-      mistakeNotes: [
-        note(9), note(5, id(2)), note(8), { ...note(7), sticky: true }, note(6),
-        note(10), note(11, id(3)), { ...note(12), purpose: ['teaching'] },
-        note(13, id(20)), note(14, id(20)),
-        ...[15, 16, 17, 18, 19].map(n => ({ ...note(n), targetKind: 'chapter' as const })),
-      ],
+        { ...concept, id: id(4), purpose: ['teaching'], merged_into: concept.id }],
+      mistakeNotes: [note(9), note(5, id(2)), note(8), { ...note(7), sticky: true }, note(6), note(10),
+        note(11, id(3)), { ...note(12), purpose: ['teaching'] }, note(13, id(20)), note(14, id(20)),
+        ...[15, 16, 17, 18, 19].map(n => ({ ...note(n), targetKind: 'chapter' as const }))],
     });
-    expect(plan.radar.excludedCount).toBe(4);
-    expect(plan.radar.compressionCandidates).toMatchObject([
+    expect(plan.radar).toMatchObject({ excludedCount: 4, compressionCandidates: [
       { candidateKey: `chapter:${concept.id}`, recommendedArtifact: 'emergency_card', noteCount: 5, sticky: false },
-      {
-        candidateKey: `concept:${concept.id}`, targetTitle: '笔记5', recommendedArtifact: 'decision_tree',
-        noteIds: [5, 6, 7, 8, 9].map(id), noteSummaries: ['5', '6', '7', '8', '9'], sticky: true,
-      },
-    ]);
+      { candidateKey: `concept:${concept.id}`, targetTitle: '笔记5', recommendedArtifact: 'decision_tree',
+        noteIds: [5, 6, 7, 8, 9].map(id), noteSummaries: ['5', '6', '7', '8', '9'], sticky: true },
+    ] });
   });
 });

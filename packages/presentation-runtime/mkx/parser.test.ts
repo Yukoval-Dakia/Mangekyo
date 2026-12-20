@@ -16,30 +16,31 @@ describe('Markdown fence boundaries', () => {
   it('keeps ordinary Markdown intact and separates consecutive complete and pending blocks', () => {
     const prefix = 'a < b List<T>\n```js\nconst n = 1\n```\n';
     const markdown = prefix + [header, body, fence, fence + 'mkx', '<Card', '``'].join('\n');
-    expect(splitMkxSegments(markdown, streaming)).toEqual([
-      { kind: 'text', text: prefix },
-      { kind: 'mkx', id: 'a', title: '标题', fallback: '斜率随角度变化', source: body + '\n', closed: true },
-      { kind: 'text', text: '\n' },
-      { kind: 'mkx', source: '<Card\n', closed: false },
+    expect([splitMkxSegments(markdown, streaming), stripMkxToFallback(markdown)]).toEqual([
+      [
+        { kind: 'text', text: prefix },
+        { kind: 'mkx', id: 'a', title: '标题', fallback: '斜率随角度变化', source: body + '\n', closed: true },
+        { kind: 'text', text: '\n' }, { kind: 'mkx', source: '<Card\n', closed: false },
+      ],
+      prefix + '斜率随角度变化\n（互动图解）',
     ]);
-    expect(stripMkxToFallback(markdown)).toBe(prefix + '斜率随角度变化\n（互动图解）');
   });
 
   it('never exposes code, including at every prefix of the header, body and closing fence', () => {
     const block = [header, body, '<Sim>secret()</Sim>', fence].join('\r\n');
     for (let i = 1; i <= block.length; i++) {
       const prefix = block.slice(0, i);
-      expect(['', '标题', '斜率随角度变化', '（互动图解）']).toContain(stripMkxToFallback(prefix));
-      expect(splitMkxSegments(prefix, streaming).some(s => s.kind === 'text')).toBe(false);
+      expect([
+        ['', '标题', '斜率随角度变化', '（互动图解）'].includes(stripMkxToFallback(prefix)),
+        splitMkxSegments(prefix, streaming).some(s => s.kind === 'text'),
+      ]).toEqual([true, false]);
     }
-    expect(stripMkxToFallback('前\r\n' + block + '\r\n后')).toBe('前\r\n斜率随角度变化\r\n后');
-  });
-
-  it('falls back to title or a safe placeholder and respects other code fences', () => {
-    expect(stripMkxToFallback(fence + 'mkx title="力" fallback="<Sim>secret</Sim>"\n' + body)).toBe('力');
-    expect(stripMkxToFallback(fence + 'mkx title="未闭合')).toBe('（互动图解）');
     const code = ['~~~~', header, body, fence, '~~~~'].join('\n');
-    expect(stripMkxToFallback(code)).toBe(code);
+    expect([
+      stripMkxToFallback('前\r\n' + block + '\r\n后'),
+      stripMkxToFallback(fence + 'mkx title="力" fallback="<Sim>secret</Sim>"\n' + body),
+      stripMkxToFallback(fence + 'mkx title="未闭合'), stripMkxToFallback(code),
+    ]).toEqual(['前\r\n斜率随角度变化\r\n后', '力', '（互动图解）', code]);
   });
 });
 
@@ -47,35 +48,31 @@ describe('incremental JSX-like syntax', () => {
   it('keeps the complete prefix and drops partial tokens at every cut', () => {
     for (let i = 0; i <= body.length; i++) {
       const doc = parseMkx(body.slice(0, i), streaming);
-      expect(doc.errors).toEqual([]);
-      expect(JSON.stringify(doc)).not.toContain('<');
+      expect([doc.errors, JSON.stringify(doc).includes('<')]).toEqual([[], false]);
     }
     for (const tail of ['<', '</Sta', '<Ca', '<Card title="secret', '<Card title=', '<Card title={x+', '{secret', '<Card/']) {
       const doc = parseMkx('<Stack>已知' + tail, streaming);
-      expect(doc.complete).toBe(false);
-      expect(doc.children).toMatchObject([{ closed: false, children: [{ kind: 'text', text: '已知' }] }]);
-      expect(JSON.stringify(doc)).not.toContain('secret');
+      expect([doc.complete, doc.children, JSON.stringify(doc).includes('secret')])
+        .toMatchObject([false, [{ closed: false, children: [{ kind: 'text', text: '已知' }] }], false]);
     }
-  });
-
-  it('treats Sim as opaque and only publishes raw content after closing', () => {
-    const raw = 'function onStep(dt,s) { if (s.x < 5) s.x += dt }';
-    const source = '<Sim width={320} controls>' + raw;
-    const partial = parseMkx(source + '</Si', streaming);
-    expect(partial.children).toMatchObject([{ tag: 'Sim', closed: false, children: [] }]);
-    expect(JSON.stringify(partial)).not.toContain('onStep');
-    const sim = parseMkx(source + '</Sim>').children[0] as MkxElement;
-    expect(sim.raw).toBe(raw);
-    expect(sim.closed).toBe(true);
+    const raw = 'function onStep(dt,s) { if (s.x < 5) s.x += dt }', source = '<Sim width={320} controls>' + raw;
+    const partial = parseMkx(source + '</Si', streaming), sim = parseMkx(source + '</Sim>').children[0] as MkxElement;
+    expect([partial.children, JSON.stringify(partial).includes('onStep'), sim.raw, sim.closed])
+      .toMatchObject([[{ tag: 'Sim', closed: false, children: [] }], false, raw, true]);
   });
 
   it('only previews complete path geometry while the attribute or tag is open', () => {
     for (const tail of ['L1 3e-', 'L1 .', 'C1 2', '"', '"/']) {
       const doc = parseMkx('<Path d="M0 0' + tail, streaming);
-      expect(doc.children).toMatchObject([{ tag: 'Path', attrs: { d: 'M0 0' }, closed: false }]);
-      expect(doc.complete).toBe(false);
+      expect([doc.children, doc.complete])
+        .toMatchObject([[{ tag: 'Path', attrs: { d: 'M0 0' }, closed: false }], false]);
     }
-    expect(parseMkx('<Path d="M1', streaming).children).toEqual([]);
+    const math = '取 $L_1=1\\,\\text{m}$、$CO_3^{2-}$、$$\\frac{a}{b}$$、$x < \\sqrt{2gH}$，';
+    const label = ':ink[$x<y$ $[0,1)$]{tone=accent} :note[$x^{2}$]';
+    const doc = parseMkx('<Callout>' + math + label + ' {v}</Callout>');
+    expect([parseMkx('<Path d="M1', streaming).children, doc.errors, doc.children]).toMatchObject([
+      [], [], [{ children: [{ kind: 'text', text: math + label + ' ' }, { kind: 'expr', expr: 'v' }] }],
+    ]);
   });
 
   it.each(['<Card>', '<Row></Card>', '<Row a="x" a="y"/>', '<Card label=bad />', '<Stack>'.repeat(65)])(
@@ -83,16 +80,4 @@ describe('incremental JSX-like syntax', () => {
       expect(parseMkx(source).errors.length).toBeGreaterThan(0);
     },
   );
-});
-
-describe('MAN-315 MKX math boundaries', () => {
-  it('keeps TeX groups intact alongside live expressions, comparisons and directives', () => {
-    const math = '取 $L_1=1\\,\\text{m}$、$CO_3^{2-}$、$$\\frac{a}{b}$$、$x < \\sqrt{2gH}$，';
-    const label = ':ink[$x<y$ $[0,1)$]{tone=accent} :note[$x^{2}$]';
-    const doc = parseMkx('<Callout>' + math + label + ' {v}</Callout>');
-    expect(doc.errors).toEqual([]);
-    expect(doc.children).toMatchObject([{ children: [
-      { kind: 'text', text: math + label + ' ' }, { kind: 'expr', expr: 'v' },
-    ] }]);
-  });
 });

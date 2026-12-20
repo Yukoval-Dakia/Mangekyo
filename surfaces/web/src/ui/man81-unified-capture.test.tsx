@@ -14,12 +14,24 @@ const post = vi.fn<(form: FormData) => Response | Promise<Response>>();
 let view: MountedHarness;
 const submit = () => view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 const input = () => view.container.querySelector('textarea')!;
+const qs = <T extends Element = HTMLElement>(sel: string, root: ParentNode = view.container) =>
+  root.querySelector<T>(sel)!;
 const button = (name: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(name))!;
+const tap = (name: string) => clickElement(button(name));
+const tapSel = (sel: string, root: ParentNode = view.container) => clickElement(qs(sel, root));
+const text = () => view.container.textContent ?? '';
 const saved = { id, title: '笔记', revision: 1, purposePreset: 'save_only', original: { mediaType: 'text/uri-list' } };
+const urlSaved = { ...saved, kind: 'url', text: address };
 const send = async () => {
   await clickElement(submit());
   await flushMicrotasks();
 };
+const dispatchFiles = async (target: Element, type: 'paste' | 'drop', key: 'clipboardData' | 'dataTransfer', files: File[]) =>
+  act(async () => {
+    const e = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, key, { value: { files } });
+    target.dispatchEvent(e);
+  });
 
 beforeEach(async () => {
   localStorage.clear();
@@ -31,39 +43,36 @@ beforeEach(async () => {
   });
   view = await mountComponent(<UnifiedCaptureSheet embedded />);
 });
-afterEach(async () => { await view.unmount(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  await view.unmount();
+  vi.restoreAllMocks();
+});
 
 it('预览链接域名，只交入地址，失败或取消后保留草稿与同一提交标识', async () => {
   post.mockReturnValueOnce(new Promise<Response>(() => {})).mockReturnValueOnce(json({ error: '未能保存' }, 400))
-    .mockReturnValueOnce(json({ ...saved, kind: 'url', text: address }));
+    .mockReturnValueOnce(json(urlSaved));
   await setInputValue(input(), address);
-  expect(view.container.querySelector('.m3-capture-preview')?.textContent).toContain('公开链接example.org');
+  expect(qs('.m3-capture-preview').textContent).toContain('公开链接example.org');
   expect(post).not.toHaveBeenCalled();
   await send();
-  await clickElement(button('停止等待'));
+  await tap('停止等待');
   expect(submit().disabled).toBe(false);
   await send();
-  expect(input().value).toBe(address);
-  expect(submit().disabled).toBe(false);
+  expect([input().value, submit().disabled]).toEqual([address, false]);
   await send();
-  expect(new Set(post.mock.calls.map(([form]) => form.get('requestId'))).size).toBe(1);
   const file = post.mock.calls[2]![0].get('file') as File;
-  expect(file.type).toBe('text/uri-list');
-  expect(await file.text()).toBe(address);
-  expect(input().value).toBe('');
-  expect(view.container.textContent).toContain('公开链接已保存，未读取网页');
-  expect(view.container.querySelector('a')?.getAttribute('href')).toBe(href);
-  expect(view.container.textContent).not.toContain('正在交入');
+  expect([
+    new Set(post.mock.calls.map(([form]) => form.get('requestId'))).size, file.type, await file.text(), input().value,
+    text().includes('公开链接已保存，未读取网页'), text().includes('正在交入'), qs('a').getAttribute('href'),
+  ]).toEqual([1, 'text/uri-list', address, '', true, false, href]);
 });
 
 it('阅后即焚不误存地址，切回仅保存后可继续交入', async () => {
   await setInputValue(input(), address);
-  await clickElement(view.container.querySelector('.purpose-capsule-trigger')!);
-  await clickElement(button('阅后即焚'));
-  expect(submit().disabled).toBe(true);
-  expect(view.container.textContent).toContain('阅后即焚不读取网页');
-  expect(post).not.toHaveBeenCalled();
-  await clickElement(button('只我自己存着'));
+  await tapSel('.purpose-capsule-trigger');
+  await tap('阅后即焚');
+  expect([submit().disabled, text().includes('阅后即焚不读取网页'), post.mock.calls.length]).toEqual([true, true, 0]);
+  await tap('只我自己存着');
   expect(submit().disabled).toBe(false);
 });
 
@@ -73,56 +82,46 @@ it('本地图片识别失败时提醒补字，保留查看材料入口', async (
     extraction: { status: 'failed', characterCount: 0, method: 'vision' },
   }));
   const photos = ['试卷1.png', '试卷2.png'].map(name => new File(['png'], name, { type: 'image/png' }));
-  await act(async () => {
-    const e = new Event('paste', { bubbles: true, cancelable: true });
-    Object.defineProperty(e, 'clipboardData', { value: { files: photos } });
-    input().dispatchEvent(e);
-  });
-  expect(view.container.querySelectorAll('.m3-capture-pill img')).toHaveLength(2);
-  expect(view.container.textContent).toContain('试卷 · 照片');
-  await clickElement(view.container.querySelector('[aria-label="上移第 2 页"]')!);
-  expect(view.container.querySelector('.m3-capture-pill')?.textContent).toContain('试卷2.png');
-  await clickElement(view.container.querySelector('[aria-label="移除文件"]')!);
-  await clickElement(view.container.querySelector('.purpose-capsule-trigger')!);
-  await clickElement(button('只聊这一轮'));
+  await dispatchFiles(input(), 'paste', 'clipboardData', photos);
+  expect([view.container.querySelectorAll('.m3-capture-pill img').length, text().includes('试卷 · 照片')])
+    .toEqual([2, true]);
+  await tapSel('[aria-label="上移第 2 页"]');
+  expect(qs('.m3-capture-pill').textContent).toContain('试卷2.png');
+  await tapSel('[aria-label="移除文件"]');
+  await tapSel('.purpose-capsule-trigger');
+  await tap('只聊这一轮');
   await send();
-  expect(post.mock.calls[0]![0].get('extraction')).toBe('local');
-  expect(view.container.textContent).toContain('原件已保存，但未能自动识别出文字');
-  expect(view.container.textContent).toContain('手动补充文字');
-  expect(view.container.textContent).not.toContain('视觉模型');
-  expect(view.container.querySelector('a')?.textContent).toBe('查看材料');
+  expect([
+    post.mock.calls[0]![0].get('extraction'), text().includes('原件已保存，但未能自动识别出文字'),
+    text().includes('手动补充文字'), text().includes('视觉模型'), qs('a').textContent,
+  ]).toEqual(['local', true, true, false, '查看材料']);
 });
 
 it('明确切换学习用途，显示题卡与原件的独立入口', async () => {
   post.mockReturnValue(json({ ...saved, purposePreset: 'learning', questionCards: [{ id: 'one' }] }));
-  await clickElement(button('交给教研团一起学'));
+  await tap('交给教研团一起学');
   await setInputValue(input(), '错题笔记：求导');
-  expect(view.container.querySelector('.m3-capture-preview')?.textContent).toContain('错题');
+  expect(qs('.m3-capture-preview').textContent).toContain('错题');
   await send();
-  expect(post.mock.calls[0]![0].get('purposePreset')).toBe('learning');
-  expect([...view.container.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([
-    ['开始作答', href + '#intake-question-cards'], ['查看材料', href],
+  expect([post.mock.calls[0]![0].get('purposePreset'),
+    [...view.container.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])]).toEqual([
+    'learning', [['开始作答', href + '#intake-question-cards'], ['查看材料', href]],
   ]);
 });
 
 it('组卷和入库复核只适用于勾选的题位和当前原件版本', async () => {
-  const card = {
-    draftId: 'q1', number: '1', kind: 'calculation', stem: '1+1', options: [],
+  const card = { draftId: 'q1', number: '1', kind: 'calculation', stem: '1+1', options: [],
     studentAnswer: { status: 'absent' }, redPenMark: { verdict: 'wrong', marks: [], correction: null },
-    unclearNotice: 'x', isRedPenError: true,
-  };
-  const questionCards = [
-    card, { ...card, draftId: 'q2', number: '2', unclearNotice: null },
-    { ...card, draftId: 'q3', number: '3', bankIneligible: true, isRedPenError: false },
-  ];
+    unclearNotice: 'x', isRedPenError: true };
+  const questionCards = [card, { ...card, draftId: 'q2', number: '2', unclearNotice: null },
+    { ...card, draftId: 'q3', number: '3', bankIneligible: true, isRedPenError: false }];
   const sent: unknown[] = [];
   let rev = 1;
   vi.mocked(fetch).mockImplementation(async (url, init) => {
     if (url === '/api/lifecycle') return json({ watermark: '0', tombstones: [] });
-    if (url === '/api/materials/' + id + '/question-cards') {
+    if (url === `/api/materials/${id}/question-cards`)
       return json({ materialId: id, materialRev: rev, intakeRev: rev, questionCards });
-    }
-    expect(url).toBe('/api/materials/' + id + '/confirm-drafts');
+    expect(url).toBe(`/api/materials/${id}/confirm-drafts`);
     const body = JSON.parse(String(init?.body));
     sent.push(body);
     return body.mode === 'workbook' ? json({ paperId: id }) : json({ kind: 'bank', savedCount: 2 });
@@ -132,89 +131,70 @@ it('组卷和入库复核只适用于勾选的题位和当前原件版本', asyn
     await flushMicrotasks();
   };
   await render();
-  const blocked = () => {
-    expect(button('收进题库').disabled).toBe(true);
-    expect(button('微卷').disabled).toBe(true);
-  };
+  const blocked = () => expect([button('收进题库').disabled, button('微卷').disabled]).toEqual([true, true]);
   blocked();
-  await clickElement(view.container.querySelector('input[name="clarificationConfirmed"]')!);
+  await tapSel('input[name="clarificationConfirmed"]');
   for (const [label, mode] of [['生成错题微卷', 'workbook'], ['收进题库', 'bank']] as const) {
-    await clickElement(button(label));
+    await tap(label);
     await flushMicrotasks();
     expect(sent.at(-1)).toMatchObject({
-      mode, expectedIntakeRev: 1,
-      items: [{ draftId: 'q1', clarificationConfirmed: true }, { draftId: 'q2' }],
+      mode, expectedIntakeRev: 1, items: [{ draftId: 'q1', clarificationConfirmed: true }, { draftId: 'q2' }],
     });
     expect(sent.at(-1)).not.toHaveProperty('items.1.clarificationConfirmed');
   }
   rev++;
   await render();
   blocked();
-  await clickElement(view.container.querySelector('input[name="clarificationConfirmed"]')!);
-  await clickElement(view.container.querySelector('input[aria-label="选择第 3 题"]')!);
+  await tapSel('input[name="clarificationConfirmed"]');
+  await tapSel('input[aria-label="选择第 3 题"]');
   blocked();
 });
 
 it('全局交入使用响应式弹层，拖入讲义直接预览文件信息', async () => {
   await view.rerender(<UnifiedCaptureSheet />);
-  const dialog = document.querySelector('dialog[open][data-variant="modal"][data-mobile-mode="bottom-sheet"]')!;
+  const dialog = qs('dialog[open][data-variant="modal"][data-mobile-mode="bottom-sheet"]', document);
   expect(dialog).toBeTruthy();
-  await act(async () => {
-    const drop = new Event('drop', { bubbles: true, cancelable: true });
-    const files = [new File(['pdf'], '力学讲义.pdf', { type: 'application/pdf' })];
-    Object.defineProperty(drop, 'dataTransfer', { value: { files } });
-    dialog.querySelector('form')!.dispatchEvent(drop);
-  });
-  expect(dialog.querySelector('.m3-capture-preview')?.textContent).toContain('讲义 · PDF');
-  expect(dialog.querySelector('.m3-capture-pill')?.textContent).toContain('力学讲义.pdf');
-  expect(post).not.toHaveBeenCalled();
+  const pdf = new File(['pdf'], '力学讲义.pdf', { type: 'application/pdf' });
+  await dispatchFiles(qs('form', dialog), 'drop', 'dataTransfer', [pdf]);
+  expect([qs('.m3-capture-preview', dialog).textContent?.includes('讲义 · PDF'),
+    qs('.m3-capture-pill', dialog).textContent?.includes('力学讲义.pdf'), post.mock.calls.length]).toEqual([true, true, 0]);
 });
 
 it('仅保存链接详情页支持改为学习使用并刷新状态后读取链接，仅本轮链接不展示升级按钮', async () => {
   await view.unmount();
   const reload = vi.fn();
   const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const matUrl = `/api/materials/${id}`;
+  const replies: Record<string, object> = {
+    [`GET ${matUrl}`]: { ...urlSaved, captureReceipt: { state: 'saved_only', canUpgradeToLearning: true } },
+    [`POST ${matUrl}/enable-learning`]: { ...urlSaved, revision: 2, purposePreset: 'learning', teaching: true },
+    [`POST ${matUrl}/public-link`]: { result: { status: 'readable', text: '网页正文内容' } },
+  };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (inputUrl, init) => {
-    const url = String(inputUrl);
-    const method = init?.method ?? 'GET';
+    const url = String(inputUrl), method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? init.body : undefined;
     calls.push({ url, method, ...(body ? { body } : {}) });
-    if (url === `/api/materials/${id}` && method === 'GET') {
-      return json({ ...saved, kind: 'url', text: address, captureReceipt: { state: 'saved_only', canUpgradeToLearning: true } });
-    }
-    if (url === `/api/materials/${id}/enable-learning` && method === 'POST') {
-      return json({ ...saved, kind: 'url', text: address, revision: 2, purposePreset: 'learning', teaching: true });
-    }
-    if (url === `/api/materials/${id}/public-link` && method === 'POST') {
-      return json({ result: { status: 'readable', text: '网页正文内容' } });
-    }
-    if (url.includes('/reading-position')) return json({ position: null });
-    return json({});
+    return json(replies[`${method} ${url}`] ?? (url.includes('/reading-position') ? { position: null } : {}));
   });
   const linkMat = { id, title: '课堂链接', text: address, kind: 'url' as const, revision: 1, learningUse: false };
   const renderLink = (material = linkMat) =>
     <SavedMaterial id={id} library={{ data: { materials: [material], goal: null }, error: false, reload }} />;
   view = await mountComponent(renderLink());
-  expect(view.container.textContent).toContain('仅保存地址，未读取网页。');
-  await clickElement(button('改为学习使用'));
+  expect(text()).toContain('仅保存地址，未读取网页。');
+  await tap('改为学习使用');
   await view.rerender(renderLink({ ...linkMat, revision: 2, learningUse: true }));
-  expect(calls.find(c => c.url === `/api/materials/${id}/enable-learning`)?.body).toBe(JSON.stringify({ expectedRev: 1 }));
-  expect(reload).toHaveBeenCalled();
-  expect(view.container.querySelector('section > [role="status"].reading-plain-text')).toBeTruthy();
-  await clickElement(button('读取链接'));
+  expect([calls.find(c => c.url === `${matUrl}/enable-learning`)?.body, reload.mock.calls.length > 0,
+    Boolean(view.container.querySelector('section > [role="status"].reading-plain-text'))])
+    .toEqual([JSON.stringify({ expectedRev: 1 }), true, true]);
+  await tap('读取链接');
   await flushMicrotasks();
-  expect(calls.some(c => c.url === `/api/materials/${id}/public-link`)).toBe(true);
-  expect(view.container.textContent).toContain('网页正文内容');
+  expect([calls.some(c => c.url === `${matUrl}/public-link`), text().includes('网页正文内容')]).toEqual([true, true]);
 
   await view.unmount();
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async inputUrl => {
-    const url = String(inputUrl);
-    if (url === `/api/materials/${id}`) return json({ ...saved, kind: 'url', text: address, purposePreset: 'turn_only' });
-    return json({});
-  });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async inputUrl =>
+    json(String(inputUrl) === matUrl ? { ...urlSaved, purposePreset: 'turn_only' } : {}));
   view = await mountComponent(renderLink());
-  expect(view.container.textContent).toContain('仅本轮对话可用，未读取网页。');
-  expect(button('改为学习使用')).toBeUndefined();
+  expect([text().includes('仅本轮对话可用，未读取网页。'), button('改为学习使用')]).toEqual([true, undefined]);
 });
 
 it('MAN-500 · 折叠预览完整渲染跨 72 字公式并安全回退，展开不改勾选', async () => {

@@ -99,64 +99,45 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
   const host = studioHost(db);
   const recipientB = 'studio:model:recipient-beta';
 
-  // 1. Recipient A can read; unauthorized recipient B is denied immediately.
-  const maySendA = externalSourceRecipient(recipientA);
-  const maySendB = externalSourceRecipient(recipientB);
-  const openedA = await host.snapshot(tx =>
-    createExternalSourceReader(tx, { purpose: 'learning', recipient: maySendA }).fact(ingest.id, { mode: 'following' }),
-  );
+  const maySendA = externalSourceRecipient(recipientA), maySendB = externalSourceRecipient(recipientB);
+  const readAs = (recipient: typeof maySendA) => host.snapshot(tx =>
+    createExternalSourceReader(tx, { purpose: 'learning', recipient }).fact(ingest.id, { mode: 'following' }));
+  const openedA = await readAs(maySendA);
   expect(openedA.ref.id).toBe(ingest.id);
-  await expect(host.snapshot(tx =>
-    createExternalSourceReader(tx, { purpose: 'learning', recipient: maySendB }).fact(ingest.id, { mode: 'following' }),
-  )).rejects.toThrow();
+  await expect(readAs(maySendB)).rejects.toThrow();
 
-  // Model dispatch witness basis succeeds for A and rejects B.
   const witness = [{ id: ingest.id, rev: openedA.ref.rev, epoch: openedA.accessEpoch, type: captureSourceType }];
-  expect(await host.snapshot(tx => externalSourceSendBasis(tx, witness, maySendA, undefined, 'learning'))).toHaveLength(1);
-  await expect(host.snapshot(tx => externalSourceSendBasis(tx, witness, maySendB, undefined, 'learning'))).rejects.toThrow();
+  const sendBasis = (recipient: typeof maySendA) =>
+    host.snapshot(tx => externalSourceSendBasis(tx, witness, recipient, undefined, 'learning'));
+  expect(await sendBasis(maySendA)).toHaveLength(1);
+  await expect(sendBasis(maySendB)).rejects.toThrow();
 
-  // 2. Canonical connector discovery, settings, and missing-source behavior.
   {
     await using http = await startStudioHttp(db, { externalSources: externalHost });
     const api = studioJsonApi<Record<string, unknown>>(http.origin);
-    const list = await api('GET', '/api/connectors');
-    expect(list.status).toBe(200);
-    expect(Array.isArray(list.body.connectors)).toBe(true);
-    const statusRes = await api('GET', `/api/connectors/${connectorId}/status`);
-    expect(statusRes.status).toBe(200);
-    const settings = await api('GET', `/api/connectors/${connectorId}/settings`);
-    expect(settings.status).toBe(200);
-    expect(typeof settings.body.watermark).toBe('string');
-    expect(typeof settings.body.configured).toBe('boolean');
-    const missing = await api('GET', `/api/connectors/${connectorId}/sources/01ARZ3NDEKTSV4RRFFQ69G5FAV`);
-    expect(missing.status).toBe(404);
+    expect(await api('GET', '/api/connectors')).toMatchObject({ status: 200, body: { connectors: expect.any(Array) } });
+    expect((await api('GET', `/api/connectors/${connectorId}/status`)).status).toBe(200);
+    expect(await api('GET', `/api/connectors/${connectorId}/settings`)).toMatchObject({
+      status: 200, body: { watermark: expect.any(String), configured: expect.any(Boolean) },
+    });
+    expect((await api('GET', `/api/connectors/${connectorId}/sources/01ARZ3NDEKTSV4RRFFQ69G5FAV`)).status).toBe(404);
     if (connector.descriptor.legacyRoutePrefix) {
-      const aliasSettings = await api('GET', `${connector.descriptor.legacyRoutePrefix}/settings`);
-      expect(aliasSettings.status).toBe(404);
+      expect((await api('GET', `${connector.descriptor.legacyRoutePrefix}/settings`)).status).toBe(404);
     }
   }
 
-  // 3. Revoke selection -> ZERO leakage on the VERY NEXT fact reader snapshot, model sendBasis, and readTool!
   await externalHost.mutate!(connectorId, 'revoke', {
-    requestId: 'ext-revoke-01',
-    deletionWatermark: '0',
-    selectionId: 'ext-sel-1',
-    expectedEpoch: '1',
+    requestId: 'ext-revoke-01', deletionWatermark: '0', selectionId: 'ext-sel-1', expectedEpoch: '1',
   });
-  await expect(host.snapshot(tx =>
-    createExternalSourceReader(tx, { purpose: 'learning', recipient: maySendA }).fact(ingest.id, { mode: 'following' }),
-  )).rejects.toThrow();
-  await expect(host.snapshot(tx => externalSourceSendBasis(tx, witness, maySendA, undefined, 'learning'))).rejects.toThrow();
+  await expect(readAs(maySendA)).rejects.toThrow();
+  await expect(sendBasis(maySendA)).rejects.toThrow();
   const toolOut = await externalHost.readTool!(
-    { sourceId: ingest.id, refresh: false },
-    1,
-    { purpose: 'learning', recipientId: recipientA, maySend: maySendA },
-    async () => {},
+    { sourceId: ingest.id, refresh: false }, 1,
+    { purpose: 'learning', recipientId: recipientA, maySend: maySendA }, async () => {},
   );
   expect(toolOut.ok).toBe(false);
   if (!toolOut.ok) expect(['denied', 'withdrawn']).toContain(toolOut.kind);
 
-  // 4. Mode 7 (external_block) in createIngestionPipeline + real pre-MAN-5 tombstone & legacy selection disconnect.
   const page2 = '33333333-3333-3333-3333-333333333333';
   const sel2 = { ...sel, id: 'ext-sel-2', root: { kind: 'page' as const, id: page2 } };
   await grant('0', sel2);
@@ -168,21 +149,21 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
   const receipt = await sendAs(captureSourceCommand, 'mode7-req-01', mode7Prep as unknown as Json, 'learner', 'storage');
   expect(receipt.wrote).toContainEqual(expect.objectContaining({ id: mode7Prep.id }));
 
-  // Seed REAL pre-MAN-5 legacy tombstone hashed with stableId(`${connectorId}-access-denial`, ...) -> ZERO leakage!
   const ownerLegacy = stableId(`${connectorId}-access-denial`, 'ext-sel-2', '1');
   await host.lockedTx(async tx => {
-    await recordLocalRead(host.boundDb(tx), { learner: studioLearner, ownerKind: 'session', ownerId: ownerLegacy, stepKey: page2, label: `${connectorId}-access-denial`, input: {} }, async () => 'denied', async () => {});
-    await recordLocalRead(host.boundDb(tx), { learner: studioLearner, ownerKind: 'session', ownerId: externalSourceDenialOwner('ext-sel-1', '2'), stepKey: pageId, label: EXTERNAL_SOURCE_DENIAL_LABEL, input: {} }, async () => 'denied', async () => {});
+    const deny = (ownerId: string, stepKey: string, label: string) => recordLocalRead(host.boundDb(tx),
+      { learner: studioLearner, ownerKind: 'session', ownerId, stepKey, label, input: {} },
+      async () => 'denied', async () => {});
+    await deny(ownerLegacy, page2, `${connectorId}-access-denial`);
+    await deny(externalSourceDenialOwner('ext-sel-1', '2'), pageId, EXTERNAL_SOURCE_DENIAL_LABEL);
   });
   await expect(externalHost.guard.readScope(studioLearner).read((tx, check) =>
     snapshotFactReaders(tx)('learning', maySendA, { guard: externalHost.guard, check }).fact(mode7Prep.id, { mode: 'following' }),
   )).rejects.toThrow();
 
-  // Seed pre-MAN-5 legacy capture.<connectorId>Selection row -> clearConnectorLocal revokes it cleanly without crashing.
   const legacySelType = `capture.${connectorId}Selection`;
   const legacySelFactId = await externalSelectionFactId(studioLearner, 'ext-sel-legacy', legacySelType);
   await host.lockedTx(tx =>
-    seedLegacySelection(tx, '1' as Tick, legacySelFactId, legacySelType, 'ext-sel-legacy', stableId('legacy-sel-seed')),
-  );
+    seedLegacySelection(tx, '1' as Tick, legacySelFactId, legacySelType, 'ext-sel-legacy', stableId('legacy-sel-seed')));
   await expect(externalHost.clearConnectorLocal!(connectorId, 'rest')).resolves.toBeUndefined();
 });

@@ -16,43 +16,37 @@ function paper(width = 120, height = 140, boxes: PixelBox[] = [[10, 10, 110, 70]
     }
   }
   const slots = boxes.map((bbox, index) => ({
-    page: 1, slotKind: 'answer' as const, itemId: String(index), slotId: String(index), index, number: String(index),
-    bbox,
+    page: 1, slotKind: 'answer' as const, itemId: String(index), slotId: String(index), index, number: String(index), bbox,
   }));
-  function page() {
-    return pdfDiagnosticRasters({
-      sheet: { page: 1, slots, width, height, text: [] }, protocol: pdfReturnProtocol, clean, returned, photo: false,
-    });
-  }
+  const page = () => pdfDiagnosticRasters({
+    sheet: { page: 1, slots, width, height, text: [] }, protocol: pdfReturnProtocol, clean, returned, photo: false,
+  });
   return { stroke, page };
 }
 
 it('assigns multiline strokes by support, rejects specks, rules and competing slots', () => {
   const { stroke, page } = paper();
   for (let i = 0; i < 12; i++) stroke(11 + 3 * i, 11, 1);
-  stroke(12, 19, 95, true, 0);
-  stroke(40, 30, 16, false);
-  stroke(70, 46, 15, false);
-  stroke(12, 22, 1, false);
-  stroke(5, 2, 20, true, 0);
-  stroke(40, 57, 12);
-  stroke(46, 49, 11);
+  for (const [x, y, len, red, slope] of [
+    [12, 19, 95, true, 0], [40, 30, 16, false, 1], [70, 46, 15, false, 1],
+    [12, 22, 1, false, 1], [5, 2, 20, true, 0], [40, 57, 12, true, 1], [46, 49, 11, true, 1],
+  ] as const) stroke(x, y, len, red, slope);
   const raster = page(), slot = raster.slots[0]!;
-  expect(pdfMarkOwner(raster, [10, 10, 60, 16])).toBeUndefined();
-  expect(pdfMarkOwner(raster, [10, 16, 110, 22])).toBeUndefined();
-  expect(pdfMarkOwner(raster, [0, 0, 100, 8])).toBeUndefined();
-  expect(pdfMarkOwner(raster, [36, 45, 70, 76])).toBe(1);
-  expect(pdfStepHasInk(slot, [10, 21, 20, 26])).toBe(false);
-  expect(pdfStepHasInk(slot, [35, 29, 90, 66])).toBe(true);
+  expect([
+    ...([[10, 10, 60, 16], [10, 16, 110, 22], [0, 0, 100, 8], [36, 45, 70, 76]] as PixelBox[])
+      .map(b => pdfMarkOwner(raster, b)),
+    pdfStepHasInk(slot, [10, 21, 20, 26]), pdfStepHasInk(slot, [35, 29, 90, 66]),
+  ]).toEqual([undefined, undefined, undefined, 1, false, true]);
   stroke(61, 58, 6);
   expect(pdfMarkOwner(page(), [60, 55, 74, 69])).toBe(1);
   stroke(61, 72, 10);
   expect(pdfMarkOwner(page(), [60, 55, 74, 84])).toBeUndefined();
   stroke(80, 60, 20);
-  expect(pdfMarkOwner(page(), [80, 60, 100, 80])).toBeUndefined();
-  expect(pdfMarkOwner(page(), [80, 60, 100, 70])).toBeUndefined();
   stroke(38, 71, 13);
-  expect(pdfMarkOwner(page(), [36, 45, 70, 90])).toBeUndefined();
+  expect([
+    pdfMarkOwner(page(), [80, 60, 100, 80]), pdfMarkOwner(page(), [80, 60, 100, 70]),
+    pdfMarkOwner(page(), [36, 45, 70, 90]),
+  ]).toEqual([undefined, undefined, undefined]);
 });
 
 it('does not attribute a cropped piece of a fully red page to one slot', () => {

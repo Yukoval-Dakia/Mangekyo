@@ -39,20 +39,17 @@ it('MAN-556 错题卡与保存的复习单区分纯照片作答并保留字面�
   await flushMicrotasks();
   const cards = [...view.container.querySelectorAll('article.review-item')];
   expect(cards).toHaveLength(5);
-  const answers = ['照片作答', 'null', '0', '先作辅助线', '照片作答'];
-  answers.forEach((answer, i) => expect(cards[i]!.textContent).toContain('原答　' + answer));
-  expect(cards[0]!.textContent).not.toContain('null');
-  expect(cards[0]!.textContent).not.toContain('未作答');
+  ['照片作答', 'null', '0', '先作辅助线', '照片作答']
+    .forEach((a, i) => expect(cards[i]!.textContent).toContain('原答　' + a));
+  expect(cards[0]!.textContent).not.toMatch(/null|未作答/);
   const save = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('保存复习单'));
   expect(save).toBeDefined();
   await clickElement(save!);
   await flushMicrotasks();
-  expect(savedBody?.text).toContain('题目：画受力图\n我的作答：照片作答（未随附图片）\n参考答案：重力与支持力');
-  expect(savedBody?.text).toContain('题目：输字面 null\n我的作答：null\n参考答案：42');
-  expect(savedBody?.text).toContain('题目：输数字零\n我的作答：0\n参考答案：1');
-  expect(savedBody?.text).toContain('题目：图文题\n我的作答：先作辅助线\n参考答案：证明全等');
-  expect(savedBody?.text).toContain('题目：字面照片作答\n我的作答：照片作答\n参考答案：42');
-  expect(savedBody?.text).not.toContain('隐私改答内容');
-  expect(savedBody?.text).not.toContain('/api/materials/');
+  for (const [q, a, exp] of [
+    ['画受力图', '照片作答（未随附图片）', '重力与支持力'], ['输字面 null', 'null', '42'],
+    ['输数字零', '0', '1'], ['图文题', '先作辅助线', '证明全等'], ['字面照片作答', '照片作答', '42'],
+  ]) expect(savedBody?.text).toContain(`题目：${q}\n我的作答：${a}\n参考答案：${exp}`);
+  expect(savedBody?.text).not.toMatch(/隐私改答内容|\/api\/materials\//);
   expect(onNavigate).toHaveBeenCalledWith('/companion?review=1&material=mat-1');
 });

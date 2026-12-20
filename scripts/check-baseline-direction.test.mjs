@@ -3,59 +3,49 @@ import { describe, expect, it } from 'vitest';
 import { tempRepoFixture, writeFile } from './fixtures/temp-repo.mjs';
 import { checkBaselineDirection, evaluateBaselineDirection } from './check-baseline-direction.mjs';
 
-function git(root, args) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-}
-
+const git = (root, args) =>
+  execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const withTempRepo = tempRepoFixture('mangekyo-baseline-direction-');
-
-function withTempGitRepo(fn) {
-  return withTempRepo({}, root => {
-    git(root, ['init', '-q', '-b', 'main']);
-    git(root, ['config', 'user.email', 'baseline-direction@example.com']);
-    git(root, ['config', 'user.name', 'Baseline Direction Test']);
-    return fn(root);
-  });
-}
-
-async function writeBaseline(root, data) {
-  await writeFile(root, 'scripts/ratchet-baselines.json', `${JSON.stringify(data, null, 2)}\n`);
-}
-
-function commitAll(root, message) {
+const withTempGitRepo = fn => withTempRepo({}, root => {
+  for (const args of [
+    ['init', '-q', '-b', 'main'], ['config', 'user.email', 'baseline-direction@example.com'],
+    ['config', 'user.name', 'Baseline Direction Test'],
+  ]) git(root, args);
+  return fn(root);
+});
+const writeBaseline = (root, data) =>
+  writeFile(root, 'scripts/ratchet-baselines.json', `${JSON.stringify(data, null, 2)}\n`);
+const commitAll = (root, message) => {
   git(root, ['add', '--all']);
   git(root, ['commit', '-q', '-m', message]);
   return git(root, ['rev-parse', 'HEAD']).trim();
-}
+};
+
+const evalModes = input => [
+  evaluateBaselineDirection(input).ok,
+  evaluateBaselineDirection({ ...input, release: true }).ok,
+  evaluateBaselineDirection({ ...input, postMerge: true }).ok,
+];
 
 describe('check-baseline-direction', () => {
   it.each([
     [undefined, 87, true], [undefined, 88, false], [87, 88, false], [70, 71, false],
     [70, 70, true], [70, 69, true], [70, undefined, false], [70, '69', false],
   ])('keeps the Kagami full-scan ceiling shrink-only even with ADR coverage (%s -> %s)', (from, to, ok) => {
-    const baseline = n => n === undefined ? {} : { semanticRatchets: { noBypassKagamiFullScan: n } };
-    const change = {
-      base: baseline(from),
-      head: baseline(to),
+    const baseline = n => (n === undefined ? {} : { semanticRatchets: { noBypassKagamiFullScan: n } });
+    expect(evalModes({
+      base: baseline(from), head: baseline(to),
       adrDocuments: [{ path: 'docs/adr/0051.md', text: 'noBypassKagamiFullScan' }],
-    };
-    expect(evaluateBaselineDirection(change).ok).toBe(ok);
-    expect(evaluateBaselineDirection({ ...change, release: true }).ok).toBe(ok);
-    expect(evaluateBaselineDirection({ ...change, postMerge: true }).ok).toBe(ok);
+    })).toEqual([ok, ok, ok]);
   });
 
   it.each([
-    ['lower', { kernel: 90, runtimeTotal: 100 }, true],
-    ['raise', { kernel: 120, runtimeTotal: 100 }, false],
+    ['lower', { kernel: 90, runtimeTotal: 100 }, true], ['raise', { kernel: 120, runtimeTotal: 100 }, false],
     ['addition', { kernel: 90, runtimeTotal: 100, surfacesWeb: 200 }, false],
-    ['removal', { kernel: 90 }, false],
-    ['mixed', { kernel: 90, runtimeTotal: 120 }, false],
+    ['removal', { kernel: 90 }, false], ['mixed', { kernel: 90, runtimeTotal: 120 }, false],
   ])('only exempts numeric decreases during release and post-merge checks (%s)', (_, lineBudgets, allowed) => {
-    const base = { lineBudgets: { kernel: 100, runtimeTotal: 100 } };
-    const head = { lineBudgets };
-    expect(evaluateBaselineDirection({ base, head }).ok).toBe(false);
-    expect(evaluateBaselineDirection({ base, head, release: true }).ok).toBe(allowed);
-    expect(evaluateBaselineDirection({ base, head, postMerge: true }).ok).toBe(allowed);
+    const input = { base: { lineBudgets: { kernel: 100, runtimeTotal: 100 } }, head: { lineBudgets } };
+    expect(evalModes(input)).toEqual([false, allowed, allowed]);
   });
 
   it('requires a changed ADR covering the specific sub-key', async () => {
