@@ -14,7 +14,9 @@ import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook
 import {
   workbookAttempt, workbookAttemptType, WorkbookSourceMismatch, type WorkbookAttempt, type WorkbookQuestion,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { conceptLinksFromSnap, unavailableQuestionConceptEdges } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  conceptLinksFromSnap, knowledgeEdgeType, unavailableQuestionConceptEdges,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import {
   checkQuestionTeachingSources,
@@ -96,6 +98,7 @@ async function authorizedDerivations(
   use: string,
   revalidate: typeof revalidateManifest,
   verifyMissing?: (ids: readonly string[]) => Promise<ReadonlyMap<string, FactSnapshot>>,
+  acceptedExtra?: Map<string, FactSnapshot>,
 ) {
   const derivations: RawFlowDerivation[] = [];
   const parsed: Array<{
@@ -121,6 +124,14 @@ async function authorizedDerivations(
       const fact = snapshots.get(input.id) ?? extra?.get(input.id);
       return !fact || fact.ref.rev !== input.rev || fact.accessEpoch !== input.accessEpoch;
     })) continue;
+    if (extra && acceptedExtra) {
+      for (const input of inputs) {
+        if (!snapshots.has(input.id)) {
+          const fact = extra.get(input.id);
+          if (fact) acceptedExtra.set(input.id, fact);
+        }
+      }
+    }
     const { id, slotType, slotKey, value, effectiveTick } = row;
     derivations.push({
       id, slotType, slotKey, value, manifest: row.manifest, inputFacts: inputs,
@@ -324,11 +335,15 @@ async function loadRecordFlow(
       id, type, rev: row.currentRev, author: authors.get(id) ?? '', createdTick, purpose: snapshot.purpose, accessEpoch, data,
     });
   }
+  let invalidQuestionLinks: ReadonlySet<string> | undefined;
+  let questionLinkRead: Parameters<typeof unavailableQuestionConceptEdges>[1] | undefined;
   if (options.questionLinkHolds) {
     const held = options.questionLinkHolds;
     const reader = snapshotFactReaders(tx)(use, fact => !held.has(fact.ref.id) && permitted(fact));
     const read = { fact: async (...args: Parameters<typeof reader.fact>) => authorize(await reader.fact(...args)) };
+    questionLinkRead = read;
     const invalid = await unavailableQuestionConceptEdges(tx, read, snapshots, use, held);
+    invalidQuestionLinks = invalid;
     for (const id of invalid) snapshots.delete(id);
     allowed = allowed.filter(row => !invalid.has(row.id));
   }
@@ -370,7 +385,8 @@ async function loadRecordFlow(
     const extra = new Map<string, FactSnapshot>();
     const rows = await listLiveFactRows(tx, { ids, purpose: use });
     for (const row of rows) {
-      if (excludedIds?.has(row.id)) continue;
+      if (row.type === misconceptionType) continue;
+      if (excludedIds?.has(row.id) || invalidQuestionLinks?.has(row.id)) continue;
       if (materials && fragmentTypes.includes(row.type) && !materials.has(row.id)) continue;
       const snap = snapshotOf(row);
       if (options.maySend && !options.maySend(snap)) continue;
@@ -390,9 +406,23 @@ async function loadRecordFlow(
       }
       extra.set(row.id, snap);
     }
+    if (options.questionLinkHolds && questionLinkRead && [...extra.values()].some(
+      snap => snap.type === knowledgeEdgeType && rec(snap.value).kind === 'targets_concept',
+    )) {
+      const context = new Map<string, FactSnapshot>();
+      for (const [id, fact] of snapshots) if (fact.type !== knowledgeEdgeType) context.set(id, fact);
+      for (const [id, fact] of extra) context.set(id, fact);
+      const invalid = await unavailableQuestionConceptEdges(
+        tx, questionLinkRead, context, use, options.questionLinkHolds,
+      );
+      for (const id of invalid) extra.delete(id);
+    }
     return extra;
   } : undefined;
-  const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate, verifyMissing);
+  const acceptedExtra = new Map<string, FactSnapshot>();
+  const derivations = await authorizedDerivations(
+    tx, rawDerivs, snapshots, use, revalidate, verifyMissing, acceptedExtra,
+  );
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
   const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
   const legacy = derivations.some(d => d.slotType === 'learner.cognition');
@@ -411,6 +441,7 @@ async function loadRecordFlow(
     ? typeof options.workbookEvidence === 'object' ? options.workbookEvidence
       : await readEvidence()
     : undefined;
+  for (const [id, fact] of acceptedExtra) snapshots.set(id, fact);
   const cutoff = options.learningAsOfMs ?? Date.now();
   const planning = options.workbookEvidence === 'practice';
   const reopened = (legacy || planning) && evidence && !evidence.windowTruncated ? evidence.attempts.filter(row =>
