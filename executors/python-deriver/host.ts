@@ -8,6 +8,9 @@ import {
 import {
   isMlSensoriumInput, isMlSensoriumResult, mlSensoriumDeriver, mlSensoriumMethod,
 } from './ml-sensorium-schema.ts';
+import {
+  isLongHorizonMpcInput, isLongHorizonMpcResult, longHorizonMpcMethod,
+} from './long-horizon-schema.ts';
 
 export {
   isMlSensoriumInput, isMlSensoriumResult, mlSensoriumDeriver, mlSensoriumMethod,
@@ -18,6 +21,17 @@ export {
   type S2Result, type S3ConflictPair, type S3MergeCandidate, type S3OrphanGravityHit,
   type S3Result,
 } from './ml-sensorium-schema.ts';
+
+export {
+  isLongHorizonMpcInput, isLongHorizonMpcResult, longHorizonMpcMethod,
+  type BanditActionKind, type BanditArmResult, type BanditCandidateInput,
+  type BanditFeedback, type BanditObservationInput, type BanditTombstoneInput,
+  type LongHorizonBanditResult, type LongHorizonCapacityResult, type LongHorizonMpcInput,
+  type LongHorizonMpcResult, type LongHorizonPrepRadarResult, type LongHorizonTrajectoryResult,
+  type MpcBeliefState, type MpcConceptInput, type MpcEdgeInput, type MpcEdgeKind,
+  type MpcGoalInput, type MpcRollingDayInput, type MpcTriageTier, type PrepGapKind,
+  type RiskRadiusRow, type TimeSlot, type TombstoneReason,
+} from './long-horizon-schema.ts';
 
 export type DeriveOutcome =
   | { readonly kind: 'value'; readonly value: unknown }
@@ -50,8 +64,8 @@ type WorkerSlot = {
 
 const KNOWN_WORKER_ERRORS = new Set([
   'invalid request', 'invalid JSON', 'invalid intervention-lift@2 input', 'invalid exam pacing input',
-  'invalid exam time-value input', 'invalid ml-sensorium input', 'invalid CanonicalEvidenceSlice@v1',
-  'invalid cognition output', 'unsupported deriver',
+  'invalid exam time-value input', 'invalid ml-sensorium input', 'invalid long-horizon mpc input',
+  'invalid CanonicalEvidenceSlice@v1', 'invalid cognition output', 'unsupported deriver',
 ]);
 
 function sanitizeWorkerError(error: string): string {
@@ -70,6 +84,9 @@ function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOu
   if (methodVersion === mlSensoriumMethod) {
     return isMlSensoriumInput(frozenInput) && isMlSensoriumResult(outcome.value, frozenInput);
   }
+  if (methodVersion === longHorizonMpcMethod) {
+    return isLongHorizonMpcInput(frozenInput) && isLongHorizonMpcResult(outcome.value, frozenInput);
+  }
   return isCognitionResult(outcome.value) && outcome.value.method_version === methodVersion;
 }
 
@@ -80,6 +97,9 @@ function validateInput(methodVersion: string, input: unknown): string | undefine
   if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(input) ? undefined : 'invalid exam time-value input';
   if (methodVersion === mlSensoriumMethod) {
     return isMlSensoriumInput(input) ? undefined : 'invalid ml-sensorium input';
+  }
+  if (methodVersion === longHorizonMpcMethod) {
+    return isLongHorizonMpcInput(input) ? undefined : 'invalid long-horizon mpc input';
   }
   return isCanonicalEvidenceSlice(input) ? undefined : 'invalid CanonicalEvidenceSlice@v1';
 }
@@ -285,7 +305,11 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
 
   async function derive(deriver: string, input: unknown, deriveOptions?: PythonDeriveOptions): Promise<DeriveResult> {
     const startedAt = Date.now();
-    const methodVersion = deriver === mlSensoriumDeriver ? mlSensoriumMethod : getMethodVersion(deriver);
+    const methodVersion = deriver === mlSensoriumDeriver
+      ? mlSensoriumMethod
+      : deriver === longHorizonMpcMethod
+        ? longHorizonMpcMethod
+        : getMethodVersion(deriver);
     const warningDeriver = methodVersion ? deriver : 'unsupported';
     let payloadBytes = 0;
     const fail = (reason: string): DeriveResult => {

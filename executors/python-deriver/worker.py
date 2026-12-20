@@ -10,7 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice
 
 _CONTROL_WS = re.compile(r"[\x00-\x1f\x7f]+")
-_EXTRA_DERIVERS = {"faculty/ml-sensorium@1": "faculty/ml-sensorium@1"}
+_EXTRA_DERIVERS = {
+    "faculty/ml-sensorium@1": "faculty/ml-sensorium@1",
+    "faculty/long-horizon-mpc@1": "faculty/long-horizon-mpc@1",
+}
 
 
 def _safe_error_detail(exc):
@@ -67,6 +70,14 @@ def handle(request):
                 return {"id": request_id, "error": "invalid ml-sensorium input"}
             result = ml_sensorium.derive(evidence, method_version=version)
             return {"id": request_id, "value": {"kind": "value", "value": result}}
+        if version == "faculty/long-horizon-mpc@1":
+            import long_horizon_mpc
+            if not long_horizon_mpc.is_long_horizon_input(evidence):
+                return {"id": request_id, "error": "invalid long-horizon mpc input"}
+            return {
+                "id": request_id,
+                "value": {"kind": "value", "value": long_horizon_mpc.derive(evidence, method_version=version)},
+            }
         if not is_evidence_slice(evidence):
             return {"id": request_id, "error": "invalid CanonicalEvidenceSlice@v1"}
         if version in ("cognition@6", "cognition@6.1"):
