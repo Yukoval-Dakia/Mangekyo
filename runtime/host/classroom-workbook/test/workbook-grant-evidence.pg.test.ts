@@ -1,7 +1,8 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, createPropagationHooks, deletionWatermark, derivationId, eraseOriginal, factId, learnerId,
-  revisionsOnlyChangeGrants, storeSettledValue, type Db, type FactId, type JsonObject, type Revision, type Tick,
+  backfillCatalog, commandId, createPropagationHooks, deletionWatermark, derivationId, eraseOriginal, factId,
+  learnerId, revisionsOnlyChangeGrants, storeSettledValue,
+  type Db, type FactId, type JsonObject, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
 import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
@@ -48,6 +49,7 @@ import { previewLearnerContext } from '../../knowledge/learner-context.ts';
 import { managedClaimEvidence } from '../../research/memory-overview.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
 import * as memoryHolds from '../../core/memory-holds.ts';
+import * as claimEvidence from '../../knowledge/claim-evidence.ts';
 
 studioPgTest('MAN-675 题位暂缓只撤下对应作答，今天的后验信息增益随之重算', async db => {
   const { savePaper, workbook, submit, question, activity, plan, timeZone, now } = await fixture(db);
@@ -1849,4 +1851,65 @@ studioPgTest('MAN-609 手账仅在显式许可时收录本人置顶口诀，严�
   } finally {
     vi.useRealTimers();
   }
+});
+
+studioPgTest('MAN-609 本人置顶口诀按页遍历目录，跨页替代准确排除且非置顶候选不触发依据核验', async db => {
+  const { activity, host, question, savePaper, submit } = await fixture(db);
+  const [companion] = await loadStudioTestModules('companion');
+  const takeaways = openTakeaway(db, activity), memoryManagement = openMemoryManagement(db, activity, companion);
+  const privC = id('m609p-privc');
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, privC, 'content.asset',
+    { kind: 'concept', title: '跨页概念', blocks: [], basis: [] }, ['storage'])));
+  const savePin = async (key: string, text: string) => {
+    const paper = id('m609p-p-' + key), attempt = id('m609p-a-' + key);
+    await savePaper('m609p-p-' + key, paper, [{ ...question, conceptIds: [privC] }]);
+    await submit('m609p-a-' + key, paper);
+    const saved = await takeaways.mutate(paper, attempt, 'save', {
+      requestId: id('m609p-r-' + key), attemptRev: 1, itemId: 'q1', text,
+    }) as { id: FactId };
+    return saved.id;
+  };
+  const oldKeep = await savePin('old-keep', '跨页保留旧口诀');
+  const oldCorr = await savePin('old-corr', '跨页被替代旧口诀');
+  const oldFgt = await savePin('old-fgt', '跨页被遗忘旧口诀');
+  const baseVal = (await host.snapshot(
+    tx => host.read(tx, 'storage').fact(oldKeep, { mode: 'following' }),
+  )).value as JsonObject;
+  const sameTickOld = factId('0'.repeat(26)), sameTickFgt = factId('7' + 'Z'.repeat(25));
+  const filler = Array.from({ length: 128 }, (_, i) => ({
+    id: factId('0100000000000000000000' + String(i + 1).padStart(4, '0')),
+    data: { ...baseVal, sticky: false, text: `非置顶占位${i}` },
+  }));
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioBatch(tx, tick, 'companion.claim', [
+    { id: sameTickOld, data: { ...baseVal, text: '同刻跨页被忘口诀' } },
+    { id: factId('01000000000000000000000201'), data: { ...baseVal, ttl: '2020-01-01T00:00:00.000Z', text: '过期口诀' } },
+    { id: factId('01000000000000000000000202'), data: { ...baseVal, temporary: true, text: '临时口诀' } },
+    ...filler,
+    { id: sameTickFgt, data: { ...baseVal, action: 'forget', sticky: false,
+      supersedes: { id: sameTickOld, rev: 1, accessEpoch: '0' }, text: '' } },
+  ], ['storage'])));
+  const corr = await memoryManagement.manage(oldCorr, {
+    requestId: id('m609p-corr'), action: 'correct', rev: 1, accessEpoch: '0', text: '跨页更正新口诀',
+  }) as { id: string };
+  await memoryManagement.manage(oldFgt, {
+    requestId: id('m609p-fgt'), action: 'forget', rev: 1, accessEpoch: '0',
+  });
+  const newKeep = await savePin('new-keep', '跨页保留新口诀');
+  await using server = await startStudioHttp(db, { memoryManagement });
+  const verifyExport = async () => {
+    using scopeSpy = vi.spyOn(claimEvidence, 'openPersonalTakeawayScope');
+    const res = await fetch(`${server.origin}/api/export?format=folio&includePersonalTakeaways=1`);
+    expect(res.status).toBe(200);
+    const md = await res.text();
+    for (const kept of ['跨页保留新口诀', '跨页更正新口诀', '跨页保留旧口诀']) {
+      expect(md.split(kept).length - 1).toBe(1);
+    }
+    for (const drop of ['跨页被替代旧口诀', '跨页被遗忘旧口诀', '同刻跨页被忘口诀', '过期口诀', '临时口诀', '非置顶占位']) {
+      expect(md).not.toContain(drop);
+    }
+    expect(scopeSpy.mock.calls.map(call => call[2].claimId)).toEqual([newKeep, factId(corr.id), oldKeep]);
+  };
+  await verifyExport();
+  await backfillCatalog(db, host.scope);
+  await verifyExport();
 });

@@ -1,9 +1,9 @@
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
-  deletionWatermark, exportLearnerArchive, FactNotFoundError, isFactUnavailable, isRecord, readFactsWithRevs,
-  readFactWatermarkState, readObjectCatalog, snapshotFactReaders,
-  type Db, type ExternalSourceCheck, type FactId, type FactReadOptions, type Json,
-  type ReadContext, type ReadTransaction,
+  deletionWatermark, exportLearnerArchive, FactNotFoundError, isFactUnavailable, isRecord,
+  iterateObjectCatalog, readFactsWithRevs, readFactWatermarkState, readSupersedingFacts, snapshotFactReaders,
+  type Db, type ExternalSourceCheck, type FactId, type FactReadOptions, type FactSnapshot, type Json,
+  type LiveFactRow, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
@@ -18,7 +18,7 @@ import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/kno
 import { readBlockAnnotations } from '@mangekyo/module-content/views/textbook-elastic';
 import { playbook, playbookType } from '@mangekyo/module-learner/views/playbook';
 import {
-  allowsFolioSource, renderReadableStudyFolio, type StudyFolioInput,
+  allowsFolioPersonalTakeaway, allowsFolioSource, renderReadableStudyFolio, type StudyFolioInput,
 } from '@mangekyo/module-learner/views/readable-study-folio';
 import type { RoutePack } from '../core/context.ts';
 import { RequestError, sendJson } from '../core/endpoint-kit.ts';
@@ -35,7 +35,15 @@ import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { readGrowthHolds, readOwnWordsPin, readThresholdAnthology, teachingFacts } from './threshold-anthology.ts';
 
 const transientUse = /^(?:turn[-_]only|ephemeral[-_]24h|temporary)(?:$|:)/i;
+const takeawayCatalogPageSize = 128;
+const maxTakeawayCatalogPages = 32;
+const maxTakeawayCatalogRows = takeawayCatalogPageSize * maxTakeawayCatalogPages;
+const maxTakeawayCandidates = 512;
+const takeawayBatchSize = 256;
 type StoredV1Claim = Extract<NonNullable<ReturnType<typeof parseStoredClaim>>, { readonly version: 1 }>;
+type TakeawayStorage = Pick<ReadContext, 'fact'> & {
+  readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
+};
 
 function isPrivateTransientFact(fact: { readonly purpose: readonly string[]; readonly value: unknown }) {
   if (fact.purpose.some(p => transientUse.test(p))) return true;
@@ -50,14 +58,38 @@ function isPrivateTransientFact(fact: { readonly purpose: readonly string[]; rea
   );
 }
 
-function guardTakeawayStorage(storage: Pick<ReadContext, 'fact'>): Pick<ReadContext, 'fact'> {
+function guardTakeawayStorage(storage: TakeawayStorage): TakeawayStorage {
+  const cache = new Map<string, Promise<FactSnapshot>>();
+  const load = async (id: FactId, opts: FactReadOptions) => {
+    const snap = await storage.fact(id, opts);
+    if (isPrivateTransientFact(snap)) throw new FactNotFoundError(id);
+    return snap;
+  };
   return {
-    async fact<Value = Json>(id: FactId, opts: FactReadOptions) {
-      const snap = await storage.fact<Value>(id, opts);
-      if (isPrivateTransientFact(snap)) throw new FactNotFoundError(id);
-      return snap;
+    ...(storage.preloadFollowing ? { preloadFollowing: storage.preloadFollowing } : {}),
+    fact<Value = Json>(id: FactId, opts: FactReadOptions) {
+      const key = JSON.stringify([
+        id, opts.mode, opts.mode === 'pinned' ? opts.rev : null, opts.requirePurpose ?? null,
+      ]);
+      let pending = cache.get(key);
+      if (!pending) cache.set(key, pending = load(id, opts));
+      return pending as Promise<FactSnapshot<Value>>;
     },
   };
+}
+
+function matchesTakeawayShape(
+  source: { readonly purpose: readonly string[]; readonly value: unknown },
+  nowIso: string,
+) {
+  const text = isRecord(source.value) && typeof source.value.text === 'string' ? source.value.text : '';
+  return allowsFolioPersonalTakeaway({ ...source, author: 'learner', text }, nowIso);
+}
+
+function recordSupersededIds(rows: readonly LiveFactRow[], target: Set<string>) {
+  for (const ids of collectSupersededClaimIds(rows).values()) {
+    for (const id of ids) target.add(id);
+  }
 }
 
 function isEligiblePersonalTakeaway(
@@ -79,19 +111,55 @@ function isEligiblePersonalTakeaway(
 
 async function readOptInPersonalTakeaways(
   tx: ReadTransaction,
-  storage: Pick<ReadContext, 'fact'>,
+  storage: TakeawayStorage,
   isHeld: MemoryHoldChecker,
   nowIso: string,
 ): Promise<StudyFolioInput['notes'][number][]> {
-  const live = await readObjectCatalog(tx, { types: ownWordsClaimTypes, order: 'created_desc' });
-  const superseded = new Set([...collectSupersededClaimIds(live).values()].flatMap(set => [...set]));
   const nowMs = Date.parse(nowIso);
+  const superseded = new Set<string>();
+  const seen = new Set<FactId>();
+  const candidates: FactId[] = [];
+  let scanned = 0;
+  let truncated = false;
+  for await (const row of iterateObjectCatalog(tx, {
+    types: ownWordsClaimTypes, order: 'created_desc', pageSize: takeawayCatalogPageSize,
+  })) {
+    scanned += 1;
+    recordSupersededIds([row], superseded);
+    if (!superseded.has(row.id) && !seen.has(row.id) && !(await isHeld(row.id)) &&
+        matchesTakeawayShape({ purpose: row.purpose, value: row.data }, nowIso) &&
+        isEligiblePersonalTakeaway(parseStoredClaim(row.data), nowMs)) {
+      seen.add(row.id);
+      candidates.push(row.id);
+      if (candidates.length >= maxTakeawayCandidates) {
+        truncated = true;
+        break;
+      }
+    }
+    if (scanned >= maxTakeawayCatalogRows) {
+      truncated = true;
+      break;
+    }
+  }
+  const pending = candidates.filter(id => !superseded.has(id));
+  if (truncated && pending.length) {
+    for (let i = 0; i < pending.length; i += takeawayBatchSize) {
+      const extra = await readSupersedingFacts(tx, {
+        types: ownWordsClaimTypes, targets: pending.slice(i, i + takeawayBatchSize),
+      });
+      recordSupersededIds(extra, superseded);
+    }
+  }
+  const eligible = pending.filter(id => !superseded.has(id));
+  if (eligible.length && storage.preloadFollowing) {
+    for (let i = 0; i < eligible.length; i += takeawayBatchSize) {
+      await storage.preloadFollowing(eligible.slice(i, i + takeawayBatchSize));
+    }
+  }
   const notes: StudyFolioInput['notes'][number][] = [];
-  for (const row of live) {
-    if (superseded.has(row.id) || await isHeld(row.id)) continue;
-    if (!isEligiblePersonalTakeaway(parseStoredClaim(row.data), nowMs)) continue;
-    const fact = await openFactWith(storage, row.id);
-    if (!fact || !ownWordsClaimTypes.includes(fact.type) || !allowsFolioSource(fact, 'storage')) continue;
+  for (const id of eligible) {
+    const fact = await openFactWith(storage, id);
+    if (!fact || !ownWordsClaimTypes.includes(fact.type) || !matchesTakeawayShape(fact, nowIso)) continue;
     const parsed = parseStoredClaim(fact.value);
     if (!isEligiblePersonalTakeaway(parsed, nowMs)) continue;
     const verified = await openPersonalTakeawayScope(tx, parsed, {
@@ -99,7 +167,7 @@ async function readOptInPersonalTakeaways(
     });
     if (!verified.matched || !verified.objects) continue;
     if (verified.lineage?.some(hop =>
-      !allowsFolioSource(hop, 'storage') || !isEligiblePersonalTakeaway(parseStoredClaim(hop.value), nowMs),
+      !matchesTakeawayShape(hop, nowIso) || !isEligiblePersonalTakeaway(parseStoredClaim(hop.value), nowMs),
     )) continue;
     const originSavedAt = verified.origin?.action === 'remember' ? verified.origin.savedAt : undefined;
     const recordedAt = parsed.action === 'remember' ? parsed.savedAt : (parsed.managed_at ?? originSavedAt);
@@ -119,7 +187,7 @@ async function readSelections(
   read: FactReader,
   research: FactReader,
   held: ReadonlySet<string>,
-  storage: Pick<ReadContext, 'fact'>,
+  storage: TakeawayStorage,
   optInNowIso?: string,
 ) {
   const open = teachingFacts(read, held);
