@@ -1,6 +1,6 @@
 import { examScopeTitle } from '@mangekyo/contracts';
 import {
-  countStorageOnlyFacts, listLiveFactRows, readAvailable, snapshotFactReaders,
+  countStorageOnlyFacts, readAvailable, readObjectCatalog, snapshotFactReaders,
   type FactSnapshot, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
@@ -11,7 +11,6 @@ import {
   workbookAttemptType, workbookFormalAssessmentType, workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { subjectFromTitle } from '@mangekyo/module-content/views/textbook-view';
 import { arr, DAY_MS, ERROR_STAGE_META, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { estimateBlockTokens, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { truncateCodepoints } from '@mangekyo/module-companion/views/recall-budget';
@@ -22,6 +21,7 @@ import {
   type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { decodeReadCursor, encodeReadCursor, readCursorAuthority } from './read-cursor.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export const companionOriginalTypes = [materialType, organizerNoteType];
@@ -30,25 +30,36 @@ type StudyEntry = {
   id: string; rev: number; subject: string; title: string;
   concepts?: { id: string; title: string }[];
   kind: 'material' | 'note' | 'attempt'; mistakes: number; excerpt: string;
+  submittedAt?: string;
 };
 type Item = { value: StudyEntry; sources: Parameters<SourceTrack>[]; grades: WorkspaceAssessmentBasis[] };
 export type TrackGrade = (grade: WorkspaceAssessmentBasis) => void;
 const recentWindow = 45 * DAY_MS;
-const discipline = (value: unknown) => {
-  const label = extractDiscipline(value);
-  return label && (subjectFromTitle(label) ?? label);
-};
+const inventoryPageSize = 32;
+const inventoryMaxPageBytes = 12 * 1024;
+const allowedInventoryKeys = new Set(['subject', 'cursor', 'since']);
+const discipline = (value: unknown) => extractDiscipline(value);
+
+export type InventoryWindowOptions = Readonly<{
+  sinceMs?: number;
+  untilMs?: number;
+  olderOnly?: boolean;
+}>;
 
 export async function readCompanionInventory(
   tx: ReadTransaction, recipient: WorkspaceSourceRecipient, nowMs: number,
   trackGrade?: TrackGrade, holds?: ReadonlySet<string>, rows?: readonly LiveFactRow[],
   check?: (fact: FactSnapshot) => Promise<boolean>,
+  windowOpts?: InventoryWindowOptions,
 ) {
   const held = holds ?? await listMemoryHolds(tx);
+  const olderOnly = windowOpts?.olderOnly === true;
+  const untilMs = windowOpts?.untilMs ?? nowMs;
+  const sinceMs = olderOnly ? -Infinity : (windowOpts?.sinceMs ?? (nowMs - recentWindow));
   const verdicts = ['incorrect', 'partial'];
-  const unauthorizedAttemptCount = await countStorageOnlyFacts(tx, {
+  const unauthorizedAttemptCount = olderOnly ? 0 : await countStorageOnlyFacts(tx, {
     type: workbookAttemptType, timeField: 'submittedAt', parentField: 'paperId', excludedIds: [...held],
-    since: new Date(nowMs - recentWindow).toISOString(), through: new Date(nowMs).toISOString(),
+    since: new Date(Math.max(0, sinceMs)).toISOString(), through: new Date(untilMs).toISOString(),
     containsAny: verdicts.map(result => ({ feedback: [{ result }] })),
     resultSlot: { type: workbookRubricAssessmentType, factField: 'attemptId', verdictField: 'verdict', verdicts },
     formalSlotType: workbookFormalAssessmentType,
@@ -56,7 +67,7 @@ export async function readCompanionInventory(
   const notice = unauthorizedAttemptCount
     ? { unauthorizedAttemptCount, notice: `另有${unauthorizedAttemptCount}份近期练习未开启同伴读取授权，开启后可跨科复盘` }
     : undefined;
-  const candidates = rows?.filter(row => allowsPurpose(row.purpose, purpose)) ?? await listLiveFactRows(tx, {
+  const candidates = rows?.filter(row => allowsPurpose(row.purpose, purpose)) ?? await readObjectCatalog(tx, {
     types: [...companionOriginalTypes, workbookAttemptType], purpose, order: 'changed_desc',
   });
   const maySend: WorkspaceSourceRecipient = Object.assign(
@@ -80,9 +91,10 @@ export async function readCompanionInventory(
   await read.preloadFollowing(materials.flatMap(({ id, type }) => type === materialType ? [id, intakeIdFor(id)] : [id]));
   const subjects = new Map<string, string>();
   async function add(value: StudyEntry, sources: Item['sources'], grades: Item['grades'] = []) {
-    for (const [fact] of sources) if (!maySend(fact) || (check && !await check(fact))) return;
+    for (const [fact] of sources) if (!maySend(fact) || (check && !await check(fact))) return false;
     items.push({ value, sources, grades });
     if (value.kind === 'material') subjects.set(value.id, value.subject);
+    return true;
   }
   for (const row of materials) {
     const sources: Item['sources'] = [];
@@ -95,26 +107,35 @@ export async function readCompanionInventory(
     const source = await resolveSource(tx, row.id, access, 'following', read);
     if (!source) continue;
     const title = truncateCodepoints(cleanRecallExcerpt(source.title), 48);
-    const subject = discipline(row.data) ?? subjectFromTitle(title) ?? subjectFromTitle(parent?.title ?? '') ?? '未分类';
+    const parentRoot = parent && sources.find(([fact]) => fact.ref.id === parent.id)?.[0];
+    const subject = discipline(row.data) ?? (parentRoot ? discipline(parentRoot.value) : undefined) ?? '未分类';
+    if (olderOnly) {
+      if (!note) subjects.set(row.id, subject);
+      continue;
+    }
     await add({
       id: row.id, rev: row.currentRev, title, subject, kind: note ? 'note' : 'material', mistakes: 0, excerpt: '已授权原件',
     }, sources);
   }
   const { items: causes } = await readMisconceptions(tx, maySend);
+  const olderSubjects = new Set<string>();
   for (const row of candidates) {
     if (row.type !== workbookAttemptType || held.has(row.id)) continue;
     const pending = trackGrade && arr(rec(row.data).feedback).some(f => rec(f).result === 'pending');
     if (!pending && !workbookRecallItemId(row.data)) continue;
-    const at = Date.parse(str(rec(row.data).submittedAt));
-    if (!(at <= nowMs && nowMs - at <= recentWindow)) continue;
+    const submittedAt = str(rec(row.data).submittedAt);
+    const at = Date.parse(submittedAt);
+    if (!Number.isFinite(at)) continue;
+    const isOlder = olderOnly ? at < untilMs : at < sinceMs;
+    const inWindow = olderOnly ? at < untilMs : (at <= untilMs && at >= sinceMs);
+    if (!inWindow && !isOlder) continue;
     const fact = await readAvailable(() => read.fact(row.id, { mode: 'following' }));
     if (!fact) continue;
     const result = await readGradedMistakes(tx, fact, maySend, Boolean(trackGrade));
     if (!result) continue;
     const { paper, sources, grades, wrong } = result;
     const title = truncateCodepoints(cleanRecallExcerpt(paper.title), 48);
-    const fallback = discipline(paper) ?? subjectFromTitle(title) ??
-      (paper.materialId && subjects.get(paper.materialId)) ?? '未分类';
+    const fallback = discipline(paper) ?? (paper.materialId && subjects.get(paper.materialId)) ?? '未分类';
     const bySubject = new Map<string, { excerpts: string[]; concepts: Map<string, string>; sources: Item['sources'] }>();
     for (const f of wrong) {
       const index = paper.questions.findIndex(q => q.id === f.questionId);
@@ -142,8 +163,14 @@ export async function readCompanionInventory(
       bySubject.set(subject, group);
     }
     for (const [subject, group] of bySubject) {
+      if (!inWindow) {
+        let allowed = true;
+        for (const [f] of group.sources) if (!maySend(f) || (check && !await check(f))) { allowed = false; break; }
+        if (allowed) olderSubjects.add(subject);
+        continue;
+      }
       await add({
-        id: row.id, rev: row.currentRev, title, subject, kind: 'attempt',
+        id: row.id, rev: row.currentRev, title, subject, kind: 'attempt', submittedAt,
         ...(group.concepts.size && { concepts: [...group.concepts].map(([id, title]) => ({ id, title })) }),
         mistakes: group.excerpts.length, excerpt: group.excerpts.slice(0, 4).join('、'),
       }, group.sources, grades);
@@ -155,7 +182,7 @@ export async function readCompanionInventory(
   for (let i = 0; ordered.length < items.length; i++) {
     for (const group of groups.values()) if (group[i]) ordered.push(group[i]!);
   }
-  return { items: ordered, notice };
+  return { items: ordered, notice, olderSubjects };
 }
 
 export function inventoryWitnesses(item: Item) {
@@ -178,9 +205,8 @@ export function companionProfile(
   ].filter(Boolean).join(' ');
   for (const [subject, group] of Map.groupBy(items, i => i.value.subject)) {
     const originals = group.filter(i => i.value.kind !== 'attempt');
-    const outline = originals.some(i => /大纲|考纲/u.test(i.value.title)) ? '含大纲' : '';
     const mistakes = group.reduce((n, i) => n + i.value.mistakes, 0);
-    const next = text + ' ' + truncateCodepoints(subject, 8) + originals.length + '/' + mistakes + outline;
+    const next = text + ' ' + truncateCodepoints(subject, 8) + originals.length + '/' + mistakes;
     if (estimateBlockTokens(`- (${label}) ${next}…`) > 150) {
       text += '…';
       break;
@@ -194,18 +220,111 @@ export function companionProfile(
   };
 }
 
+type InventoryCursorState = Readonly<{ a: number; w: 'recent' | 'older' | 'explicit'; o: number }>;
+
+function parseInventoryCursor(raw: unknown): InventoryCursorState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).some(k => k !== 'a' && k !== 'w' && k !== 'o')) return undefined;
+  const { a, w, o } = row;
+  if (typeof a !== 'number' || !Number.isFinite(a) || a < 0) return undefined;
+  if (w !== 'recent' && w !== 'older' && w !== 'explicit') return undefined;
+  if (typeof o !== 'number' || !Number.isSafeInteger(o) || o < 0 || o > 100_000) return undefined;
+  return { a, w, o };
+}
+
+function parseInventorySince(value: unknown): string | null | undefined {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)) {
+    return undefined;
+  }
+  const time = new Date(value);
+  const day = new Date(value.slice(0, 10));
+  if (Number.isNaN(time.valueOf()) || Number.isNaN(day.valueOf()) || day.toISOString().slice(0, 10) !== value.slice(0, 10)) {
+    return undefined;
+  }
+  return time.toISOString();
+}
+
 export async function searchCompanionSubject(
   tx: ReadTransaction, args: Record<string, unknown>, track: SourceTrack, maySend: WorkspaceSourceRecipient, trackGrade?: TrackGrade,
 ) {
-  if (Object.keys(args).length !== 1 || typeof args.subject !== 'string' || !args.subject.trim())
-    return workspaceToolError('invalid_args', 'subject', '按学科复盘时请单独传学科名或「全部」。');
+  const keys = Object.keys(args);
+  if (keys.some(k => !allowedInventoryKeys.has(k)) || typeof args.subject !== 'string' || !args.subject.trim()) {
+    return workspaceToolError('invalid_args', 'subject', '按学科复盘时请传学科名或「全部」，可选 cursor 或 since。');
+  }
   const subject = args.subject.trim();
-  const { items, notice } = await readCompanionInventory(tx, maySend, Date.now(), trackGrade);
-  const hits = items.filter(item => subject === '全部' || item.value.subject === subject);
-  const results = hits.slice(0, 32).map(({ value, sources, grades }) => {
-    for (const source of sources) track(...source);
-    if (trackGrade) grades.forEach(trackGrade);
-    return value;
+  const parsedSince = parseInventorySince(args.since);
+  if (parsedSince === undefined) {
+    return workspaceToolError('invalid_args', 'since', 'since 需为有效的 ISO 日期或带时区的 ISO 时间。');
+  }
+  const authority = await readCursorAuthority(tx, {
+    entry: 'companion_inventory',
+    purpose,
+    recipient: `workspace:${maySend.recipientId ?? ''}`,
+    query: { subject, since: parsedSince },
   });
-  return JSON.stringify({ ...notice, results, truncated: hits.length > results.length });
+  let state: InventoryCursorState = {
+    a: Date.now(), w: parsedSince ? 'explicit' : 'recent', o: 0,
+  };
+  if (args.cursor !== undefined) {
+    const decoded = decodeReadCursor(args.cursor, authority, parseInventoryCursor);
+    if (!decoded.ok) {
+      const { cursor: _c, ...retry } = args;
+      return workspaceToolError(
+        decoded.code, 'cursor', decoded.message,
+        decoded.code === 'basis_stale' ? { tool: 'search_learning', args: retry, why: '去掉旧分页位置，重新盘点。' } : undefined,
+      );
+    }
+    state = decoded.payload;
+  }
+  const anchorNowMs = state.a;
+  const recentStartMs = anchorNowMs - recentWindow;
+  const windowOpts: InventoryWindowOptions = state.w === 'older'
+    ? { untilMs: recentStartMs, olderOnly: true }
+    : state.w === 'explicit' && parsedSince
+      ? { sinceMs: Date.parse(parsedSince), untilMs: anchorNowMs }
+      : { sinceMs: recentStartMs, untilMs: anchorNowMs };
+  const { items, notice, olderSubjects } = await readCompanionInventory(
+    tx, maySend, anchorNowMs, trackGrade, undefined, undefined, undefined, windowOpts,
+  );
+  const hits = items.filter(item => subject === '全部' || item.value.subject === subject);
+  const results: StudyEntry[] = [];
+  let usedBytes = 0;
+  let nextOffset = state.o;
+  for (let i = state.o; i < hits.length; i += 1) {
+    const entry = hits[i]!;
+    const bytes = Buffer.byteLength(JSON.stringify(entry.value)) + 2;
+    if (results.length >= inventoryPageSize || (results.length > 0 && usedBytes + bytes > inventoryMaxPageBytes)) break;
+    for (const source of entry.sources) track(...source);
+    if (trackGrade) entry.grades.forEach(trackGrade);
+    results.push(entry.value);
+    usedBytes += bytes;
+    nextOffset = i + 1;
+  }
+  const hasMoreInWindow = nextOffset < hits.length;
+  const hasOlderForSubject = state.w === 'recent' && (
+    subject === '全部' ? olderSubjects.size > 0 : olderSubjects.has(subject)
+  );
+  const nextState: InventoryCursorState | undefined = hasMoreInWindow
+    ? { a: anchorNowMs, w: state.w, o: nextOffset }
+    : hasOlderForSubject
+      ? { a: anchorNowMs, w: 'older', o: 0 }
+      : undefined;
+  const nextCursor = nextState ? encodeReadCursor(authority, nextState) : undefined;
+  const truncated = Boolean(nextCursor);
+  return JSON.stringify({
+    ...notice,
+    results,
+    truncated,
+    incomplete: truncated,
+    hasOlderWindow: hasOlderForSubject,
+    window: {
+      kind: state.w,
+      since: state.w === 'older' ? null : new Date(windowOpts.sinceMs ?? recentStartMs).toISOString(),
+      until: new Date(windowOpts.untilMs ?? anchorNowMs).toISOString(),
+    },
+    ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+  });
 }

@@ -1,5 +1,5 @@
 import {
-  isFactUnavailable, readAvailable, snapshotFactReaders,
+  isFactUnavailable, listFactsStatus, readAvailable, snapshotFactReaders,
   type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
@@ -18,8 +18,35 @@ import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose } from '../core/identity.ts';
 import { teachingRecipient } from './context-focus.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { decodeReadCursor, encodeReadCursor, readCursorAuthority } from './read-cursor.ts';
 import { openWorkbookQuestionSources, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
 import { workspaceAssessmentBasis, type WorkspaceAssessmentBasis } from './workspace-read.ts';
+
+const maxConceptsPerPage = 3;
+const maxCatalogItemsPerPage = 24;
+const maxTrajectorySamplesPerPage = 12;
+const maxTrajectoryBytes = 12 * 1024;
+
+type TrajectoryCursorState = Readonly<{ c: number; s: number }>;
+type CatalogCursorState = Readonly<{ o: number }>;
+
+function parseTrajectoryCursor(raw: unknown): TrajectoryCursorState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).some(k => k !== 'c' && k !== 's')) return undefined;
+  const { c, s } = row;
+  if (typeof c !== 'number' || !Number.isSafeInteger(c) || c < 0 || c > 500) return undefined;
+  if (typeof s !== 'number' || !Number.isSafeInteger(s) || s < 0 || s > 10_000) return undefined;
+  return { c, s };
+}
+
+function parseCatalogCursor(raw: unknown): CatalogCursorState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).length !== 1 || typeof row.o !== 'number' || !Number.isSafeInteger(row.o) ||
+      row.o < 1 || row.o > 10_000) return undefined;
+  return { o: row.o };
+}
 
 function topicsFor(root: FactSnapshot, links: ReturnType<typeof conceptLinksFromSnap>) {
   if (root.type === assetType && optionalRecord(root.value)?.kind === 'concept') return [root.ref.id];
@@ -114,6 +141,38 @@ export function readSubmissionPart(fact: FactSnapshot, selection: PracticeSelect
   };
 }
 
+export async function readSubmissionCatalogPage(
+  tx: ReadTransaction, fact: FactSnapshot, maySend: WorkspaceSourceRecipient, cursor?: string,
+) {
+  if (fact.type !== workbookAttemptType) return undefined;
+  const base = readSubmissionPart(fact, 'catalog');
+  if (!base || !('samples' in base)) return undefined;
+  const all = base.samples;
+  const authority = await readCursorAuthority(tx, {
+    entry: 'submission_catalog', purpose, recipient: `workspace:${maySend.recipientId ?? ''}`,
+    root: { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch },
+    query: { kind: 'catalog' },
+  });
+  let offset = 0;
+  if (cursor !== undefined) {
+    const decoded = decodeReadCursor(cursor, authority, parseCatalogCursor);
+    if (!decoded.ok) return { cursorError: decoded } as const;
+    offset = decoded.payload.o;
+  }
+  const page = all.slice(offset, offset + maxCatalogItemsPerPage);
+  const nextOffset = offset + page.length;
+  const truncated = nextOffset < all.length;
+  const nextCursor = truncated ? encodeReadCursor(authority, { o: nextOffset }) : undefined;
+  return {
+    ...base,
+    samples: page,
+    totalItems: all.length,
+    truncated,
+    incomplete: truncated,
+    ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+  };
+}
+
 export async function readPracticeHistory(
   tx: ReadTransaction, root: FactSnapshot, snap: FlowGraphSnapshot,
   access: {
@@ -121,6 +180,7 @@ export async function readPracticeHistory(
     trackAssessment?: ((basis: WorkspaceAssessmentBasis) => void) | undefined;
   },
   selection?: PracticeSelection,
+  cursor?: string,
 ) {
   const focus = selection === 'catalog' ? undefined : selection;
   // Stage the evidence until the complete selection is known. A partial
@@ -133,8 +193,28 @@ export async function readPracticeHistory(
   const held = await listMemoryHolds(tx);
   if (held.has(root.ref.id)) return;
   const targets = topicsFor(root, links).filter(id => !held.has(id) && snap.factsById.has(id));
-  if (!targets.length || targets.length > 3 || (focus?.contrast && targets.length !== 1)) return;
-  const concepts = new Set(targets);
+  if (!targets.length || (focus?.contrast && targets.length !== 1)) return;
+  const authority = await readCursorAuthority(tx, {
+    entry: 'practice_trajectory',
+    purpose,
+    recipient: `workspace:${access.maySend.recipientId ?? ''}`,
+    root: { id: root.ref.id, rev: root.ref.rev, accessEpoch: root.accessEpoch },
+    query: { selection: selection ?? 'mixed' },
+    holds: held,
+  });
+  let cursorState: TrajectoryCursorState = { c: 0, s: 0 };
+  if (cursor !== undefined) {
+    const decoded = decodeReadCursor(cursor, authority, parseTrajectoryCursor);
+    if (!decoded.ok) return { cursorError: decoded } as const;
+    cursorState = decoded.payload;
+    if (cursorState.c >= targets.length) {
+      return {
+        cursorError: { ok: false as const, code: 'basis_stale' as const, message: '概念范围已变化，请去掉 cursor 重查。' },
+      } as const;
+    }
+  }
+  const pagedTargets = wanted ? targets : targets.slice(cursorState.c, cursorState.c + maxConceptsPerPage);
+  const concepts = new Set(pagedTargets);
   const permitted = teachingRecipient(access.maySend);
   const maySend = Object.assign((fact: FactSnapshot) => !held.has(fact.ref.id) && permitted(fact),
     permitted.recipientId ? { recipientId: permitted.recipientId } : {});
@@ -144,6 +224,14 @@ export async function readPracticeHistory(
     purpose, concepts, held,
   });
   const open = (id: FactId) => readAvailable(() => read.fact(id, { mode: 'following' }));
+  const paperHeads = new Map<string, number>();
+  const latestPaperRevOf = async (paperId: string) => {
+    if (!paperHeads.has(paperId)) {
+      const [status] = await listFactsStatus(tx, [paperId]);
+      paperHeads.set(paperId, status?.currentRev ?? 0);
+    }
+    return paperHeads.get(paperId) ?? 0;
+  };
   // Count visible submissions, not rows. One paper can have several
   // items or topics. A correction is a separate event, not a new sitting.
   const sittings = new Map<number, Map<FactId, string>>();
@@ -187,14 +275,28 @@ export async function readPracticeHistory(
     found.add(sample);
     if (assessment) assessments.push(assessment);
     evidence.push(...witnesses);
+    const currentPaperRev = await latestPaperRevOf(attempt.paperId);
+    const paperRev = attempt.paperRev ?? null;
+    const historicalRevision = Boolean(
+      correction ||
+      (paperRev !== null && currentPaperRev > paperRev) ||
+      (root.type === workbookAttemptType && (original.ref.id !== root.ref.id || original.ref.rev !== root.ref.rev)),
+    );
     const summary = {
       conceptId: row.conceptId, at: row.occurredAt, paper: excerpt(attempt.paper.title, 80), ordinal,
+      attemptRev: original.ref.rev,
+      ...(paperRev !== null ? { paperRev } : {}),
+      historicalRevision,
+      ...(historicalRevision ? { editionNote: '历史作答或旧版快照引文，不冒充现版内容' } : {}),
       sourceLabel: correction ? '本人订正记录' : assessment ? '后续批改记录' : '交卷时的反馈',
       outcome: row.outcome, independent: independentObservation(row), help: row.helpLevel,
     };
     if (selection === 'catalog') return {
       paper: excerpt(attempt.paper.title, 48), at: summary.at, itemId: row.itemId, ordinal,
-      ...(concepts.size > 1 && { topic: row.conceptId }), part: { sample },
+      attemptRev: summary.attemptRev,
+      ...(paperRev !== null ? { paperRev } : {}),
+      historicalRevision,
+      ...(targets.length > 1 && { topic: row.conceptId }), part: { sample },
       outcome: summary.outcome, independent: summary.independent,
       ...(correction ? { corrected: true } : { sitting: label(summary.at, submission.ref.id) }),
     };
@@ -216,31 +318,54 @@ export async function readPracticeHistory(
   const observations = [];
   const topics = [];
   const asOf = new Date().toISOString();
-  for (const id of concepts) {
+  let usedBytes = 0;
+  let nextState: TrajectoryCursorState | undefined;
+  let pageHitCap = false;
+  const samplePageCap = selection === 'catalog' ? 18 : maxTrajectorySamplesPerPage;
+  for (let offsetIdx = 0; offsetIdx < pagedTargets.length; offsetIdx += 1) {
+    const absConceptIdx = wanted ? offsetIdx : cursorState.c + offsetIdx;
+    const id = pagedTargets[offsetIdx]!;
     const concept = await open(id);
     const value = optionalRecord(concept?.value);
     if (!concept || concept.type !== assetType || value?.kind !== 'concept' || value.archived) continue;
     const candidates = result.attempts.filter(row => row.conceptId === id);
-    const { selected, truncated, eligible } = selectPracticeContrasts(candidates, asOf, root.ref.id);
-    // Ordering and comparison are different projections. Inserting a distant
-    // counterexample in the catalogue would give it a false recency rank.
-    const recent = eligible.slice(0, Math.floor(18 / concepts.size));
+    const { selected, truncated: contrastTruncated, eligible } = selectPracticeContrasts(candidates, asOf, root.ref.id);
+    const startSample = !wanted && offsetIdx === 0 ? cursorState.s : 0;
     const comparison = focus?.contrast ? compareIndependentMoments(eligible, focus.contrast, focus.minDays) : undefined;
     // Never break a tie or substitute a different earlier answer to fit
     // a limit or an unavailable source. Offer the directory instead.
     if (comparison && comparison.rows.length > 3) return;
-    const pool = comparison?.rows ?? (selection === 'catalog' ? recent : focus ? new Set([...recent, ...selected]) : selected);
-    const shown = [];
-    for (const sample of pool) {
+    const fullPool = comparison?.rows ?? (
+      selection === 'catalog'
+        ? eligible
+        : focus
+          ? [...new Set([...eligible, ...selected])]
+          : [...new Set([...selected, ...eligible])]
+    );
+    const shown: ConceptEvidenceRow[] = [];
+    let stoppedSampleIdx: number | undefined;
+    for (let si = startSample; si < fullPool.length; si += 1) {
+      const sample = fullPool[si]!;
       const item = await materialize(sample);
       if (!item && comparison) return;
       if (!item) continue;
+      const itemBytes = Buffer.byteLength(JSON.stringify(item)) + 2;
+      if (!wanted && !comparison && (
+        observations.length >= samplePageCap || (observations.length > 0 && usedBytes + itemBytes > maxTrajectoryBytes)
+      )) {
+        stoppedSampleIdx = si;
+        pageHitCap = true;
+        break;
+      }
       shown.push(sample);
       observations.push(item);
+      usedBytes += itemBytes;
       if (wanted && wanted.length === found.size) break;
     }
     if (focus && !comparison && !shown.length) continue;
     evidence.push([concept, 'following']);
+    const conceptLimited = !!result.windowTruncated || result.incompleteConceptIds.has(id) ||
+      stoppedSampleIdx !== undefined || shown.length !== eligible.length;
     topics.push({
       id, title: typeof value.canonicalName === 'string' ? excerpt(value.canonicalName, 100) : null,
       sample: describePracticeContrasts(shown),
@@ -248,14 +373,30 @@ export async function readPracticeHistory(
         contrast: focus?.contrast, field: focus?.field, minDays: focus?.minDays ?? 0, status: comparison.status,
         scope: '仅限此知识点当前窗口中可核准的独立作答。同一时刻不分先后。缺少对照不能推出没有练习。',
       } }),
-      limited: !!result.windowTruncated || result.incompleteConceptIds.has(id) || shown.length !== eligible.length,
-      ...(!selection && truncated && { more: { part: 'catalog' } }),
+      limited: conceptLimited,
+      ...(!selection && contrastTruncated && { more: { part: 'catalog' } }),
     });
+    if (stoppedSampleIdx !== undefined) {
+      nextState = { c: absConceptIdx, s: stoppedSampleIdx };
+      break;
+    }
   }
   if (!topics.length || (wanted && wanted.length !== found.size)) return;
+  if (!wanted && !focus?.contrast && !nextState && cursorState.c + pagedTargets.length < targets.length) {
+    nextState = { c: cursorState.c + pagedTargets.length, s: 0 };
+  }
+  const nextCursor = nextState ? encodeReadCursor(authority, nextState) : undefined;
+  const truncated = Boolean(nextCursor) || pageHitCap || !!result.windowTruncated || result.incompleteConceptIds.size > 0;
   for (const assessment of assessments) access.trackAssessment?.(assessment);
   for (const witness of evidence) access.track(...witness);
-  const identity = { id: root.ref.id, rev: root.ref.rev, lens: 'trajectory', asOf, topics };
+  const identity = {
+    id: root.ref.id, rev: root.ref.rev, lens: 'trajectory', asOf, topics,
+    totalConcepts: targets.length,
+    conceptWindow: { start: wanted ? 0 : cursorState.c, count: topics.length },
+    truncated,
+    incomplete: truncated,
+    ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+  };
   if (selection !== 'catalog') return { ...identity, observations };
   // A timestamp tie is one moment, regardless of record or item order. Never
   // imply that a partial list accounts for the learner's entire history.

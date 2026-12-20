@@ -15,6 +15,7 @@ const SCHEMA_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const SEARCH_DOC = `concat_ws(' ', r.data->>'title', r.data->>'body', r.data->>'text', r.data->>'markdown',
   r.data->>'note', r.data#>>'{anchor,quote}', r.data->>'topic', r.data->'scope',
   r.data#>>'{paper,title}', r.data#>>'{extraction,text}', r.data->'tags',
+  r.data->>'head', r.data->>'word', r.data->>'key', r.data->>'sentence', r.data#>>'{handout,title}',
   jsonb_path_query_array(r.data, '$.questions[*].prompt'), jsonb_path_query_array(r.data, '$.paper.questions[*].prompt'))`;
 const factOrderSql = {
   id: 'f.id', created_desc: 'f.created_tick DESC, f.id',
@@ -88,7 +89,7 @@ export type LexicalFactsSearchQuery = Readonly<{
   tags?: readonly string[]; related?: Readonly<{ id: string; outgoingIds: readonly string[] }>;
   since?: Readonly<{ iso: string; before?: string; attemptType: string; paperType: string }>;
   cursor?: Readonly<{ tick: string; id: string }>; includeOriginAuthor?: boolean;
-  order?: 'relevance' | 'created_desc'; limit: number;
+  order?: 'relevance' | 'created_desc'; limit: number; offset?: number;
 }>;
 export type CompletedEffectsQuery = Readonly<{ ownerKind: string; ownerId: string; label: string }>;
 export type SlotFailure = Readonly<{ status: 'blocked' | 'failed' | 'unknown' | 'unavailable';
@@ -537,6 +538,9 @@ export async function searchFactsLexical(tx: ReadTransaction, q: LexicalFactsSea
   const orderSql = q.order === 'created_desc' ? 'created_tick DESC, id DESC'
     : 'matched DESC, strict_hit DESC, score DESC, created_tick DESC, id DESC';
   const widen = terms.length === 2 ? 'NOT EXISTS (SELECT 1 FROM matches WHERE strict_hit)' : 'true';
+  const offsetVal = q.offset !== undefined && Number.isSafeInteger(q.offset) && q.offset > 0
+    ? Math.min(q.offset, 100_000) : 0;
+  const offsetSql = offsetVal > 0 ? ` OFFSET $${params.push(offsetVal)}` : '';
   const rows = await queryRows<Row>(tx, `WITH ${phrases} docs AS (
     SELECT f.learner_id AS learner, f.id, f.type, r.rev, f.access_epoch::text AS "accessEpoch", f.purpose, f.created_tick,
       f.created_tick::text AS "createdTick", ${q.includeOriginAuthor ? 'born.author' : 'NULL::text AS author'}, ${SEARCH_DOC} AS doc
@@ -551,7 +555,7 @@ export async function searchFactsLexical(tx: ReadTransaction, q: LexicalFactsSea
   ) SELECT learner, id, type, rev, "accessEpoch", purpose, "createdTick", author,
       strict_hit OR (relaxed AND ${widen}) AS fts, score>=0.45 AS trgm
     FROM matches WHERE $3='' OR strict_hit OR (relaxed AND ${widen}) OR score>=0.45
-    ORDER BY ${orderSql} LIMIT $${params.push(q.limit)}`, params);
+    ORDER BY ${orderSql} LIMIT $${params.push(q.limit)}${offsetSql}`, params);
   return { rows, trigramUnavailable: Boolean(text && !trigram) };
 }
 export const listCompletedEffects = async (tx: ReadTransaction, q: CompletedEffectsQuery) => {

@@ -72,11 +72,31 @@ import { readForgettingRisks, type RetentionBasis } from '../knowledge/learner-r
 import { isResearchUnavailable, trySync } from '../research/research-shared.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { readWorkspaceAppealGrades } from '../knowledge/workspace-read.ts';
+import { decodeReadCursor, encodeReadCursor, readCursorAuthority } from '../knowledge/read-cursor.ts';
 
 const tutoringFallback = { tool: 'read_context', args: { intent: 'tutoring' } } as const;
 const firstRev = 1 as Revision;
 const badPaperMsg = '请提供当前获准的试卷引用。';
 const badKcMsg = '请提供可读取的知识点 ID。';
+
+function parseOffsetCursor(raw: unknown): { offset: number } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).length !== 1 || typeof row.o !== 'number' || !Number.isSafeInteger(row.o) ||
+      row.o < 1 || row.o > 10_000) return undefined;
+  return { offset: row.o };
+}
+
+function parsePrereqCursor(raw: unknown): { inboundSkip: number; outboundSkip: number } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).some(k => k !== 'i' && k !== 'o')) return undefined;
+  const { i, o } = row;
+  if (typeof i !== 'number' || !Number.isSafeInteger(i) || i < -1 || i > 1024) return undefined;
+  if (typeof o !== 'number' || !Number.isSafeInteger(o) || o < -1 || o > 1024) return undefined;
+  if (i === -1 && o === -1) return undefined;
+  return { inboundSkip: i, outboundSkip: o };
+}
 
 type TeachingRead = AuthorizedReadContext<'teaching'>;
 
@@ -117,9 +137,10 @@ async function readAttemptRefs(
     since: string | null;
     asOf: string;
     watermark: Tick;
+    offset?: number;
   },
 ) {
-  const { paperIds, wholePaper, since, asOf } = selection;
+  const { paperIds, wholePaper, since, asOf, offset = 0 } = selection;
   const types = wholePaper ? [workbookAttemptType] : [workbookAttemptType, posttestSubmissionType];
   const query = { types, order: 'created_desc' } as const;
   const attempts = visibleCandidates(tx, reader, query, BigInt(selection.watermark));
@@ -132,6 +153,7 @@ async function readAttemptRefs(
     return typeof paper === 'string' && paperSet.has(paper);
   });
   const refs: { id: string; rev: number }[] = [];
+  let matched = 0;
   for await (const { ref, type, value: data } of attempts) {
     const val = data as { submittedAt?: unknown; paperId?: unknown; focusIds?: unknown } | null;
     if (wholePaper && val?.focusIds != null) continue;
@@ -144,6 +166,8 @@ async function readAttemptRefs(
         : type === posttestSubmissionType && pid && await matchesIssuance(pid);
       if (!matches) continue;
     }
+    matched += 1;
+    if (matched <= offset) continue;
     refs.push({ id: ref.id, rev: ref.rev });
     if (refs.length > pythonAttemptsLimit) break;
   }
@@ -156,12 +180,35 @@ async function readPrerequisites(tx: ReadTransaction, args: PythonRead['args'], 
   const id = args.kc_id;
   if (!isSourceFactId(id)) return absent('kc_id', badKcMsg);
   const hops = typeof args.depth === 'number' ? args.depth : 2;
-  const graph = await pythonPrerequisites(id, hops, (direction, select, fits) => {
-    const query = { conceptId: id, hops, direction, edgeKinds: pythonPrerequisiteKinds, conceptsOnly: true };
+  const authority = await readCursorAuthority(tx, {
+    entry: 'sdk_kg_prereqs', purpose, recipient: `workspace:${access.maySend.recipientId ?? ''}`,
+    query: { kc_id: id, depth: hops },
+  });
+  let page: { inboundSkip: number; outboundSkip: number } | undefined;
+  if (args.cursor !== undefined) {
+    const decoded = decodeReadCursor(args.cursor, authority, parsePrereqCursor);
+    if (!decoded.ok) return toolFailure(decoded.code, decoded.message, tutoringFallback, 'cursor');
+    page = decoded.payload;
+  }
+  const graph = await pythonPrerequisites(id, hops, (direction, select, fits, skipEdges) => {
+    const query = {
+      conceptId: id, hops, direction, edgeKinds: pythonPrerequisiteKinds,
+      conceptsOnly: true, skipEdges, maxBytes: 12 * 1024,
+    };
     const source = { recipient: 'workspace', maySend: access.maySend, track: access.track, exactReadModes: true } as const;
     return readKnowledgeGraph(tx, query, source, select, fits);
-  });
-  if (graph.state === 'ready') return { value: graph.value };
+  }, page);
+  if (graph.state === 'ready') {
+    const nextCursor = graph.nextPage
+      ? encodeReadCursor(authority, { i: graph.nextPage.inboundSkip, o: graph.nextPage.outboundSkip })
+      : undefined;
+    return {
+      value: {
+        ...graph.value,
+        ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+      },
+    };
+  }
   return graph.state === 'missing-root' && access.known(id)
     ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
     : absent('kc_id', badKcMsg);
@@ -198,19 +245,32 @@ export async function readLearningSdk(
   const includeExamItems = method === 'evidence_slice' && args.exam_pacing_items === true;
   const wholePaper = includeExamItems || (method === 'evidence_slice' && args.exam_pacing === true);
   const events: EvidenceEventV1[] = [];
+  const paperIds = Array.isArray(args.paper_ids) ? args.paper_ids : null;
+  const since = typeof args.since === 'string' ? new Date(args.since).toISOString() : null;
+  const authority = await readCursorAuthority(tx, {
+    entry: method === 'attempts' ? 'sdk_attempts' : 'sdk_evidence_slice',
+    purpose,
+    recipient: `workspace:${maySend.recipientId ?? ''}`,
+    query: { paperIds, since, wholePaper, includeExamItems },
+  });
+  let offset = 0;
+  if (args.cursor !== undefined) {
+    const decoded = decodeReadCursor(args.cursor, authority, parseOffsetCursor);
+    if (!decoded.ok) return toolFailure(decoded.code, decoded.message, tutoringFallback, 'cursor');
+    offset = decoded.payload.offset;
+  }
+  let hasMoreAttempts = false;
   async function selectedAttempts(): Promise<PythonAttemptRow[] | LearningError> {
-    const paperIds = Array.isArray(args.paper_ids) ? args.paper_ids : null;
     for (const id of paperIds ?? []) {
       if (!isSourceFactId(id)) return absent('paper_ids', badPaperMsg);
       const paper = await readAvailable(() => trackedFact(factId(id), { mode: 'following' }));
       if (!paper && access.known(id)) return toolFailure('access_revoked', '先前打开的试卷已不可用。', tutoringFallback);
       if (paper?.type !== workbookPaperType && paper?.type !== retentionPaperType) return absent('paper_ids', badPaperMsg);
     }
-    const since = typeof args.since === 'string' ? new Date(args.since).toISOString() : null;
-    const refs = await readAttemptRefs(tx, read, { paperIds, wholePaper, since, asOf, watermark });
+    const fetched = await readAttemptRefs(tx, read, { paperIds, wholePaper, since, asOf, watermark, offset });
+    hasMoreAttempts = fetched.length > pythonAttemptsLimit;
+    const refs = fetched.slice(0, pythonAttemptsLimit);
     if (!refs.length) return [];
-    if (refs.length > pythonAttemptsLimit)
-      return toolFailure('limit_exceeded', `本次选择超过 ${pythonAttemptsLimit} 份作答，请缩小时间范围。`, tutoringFallback);
     const recordExam = (event: EvidenceEventV1) => events.push(event);
     const reader = wholePaper ? { ...access, includeExamItems, cutoff: watermark, recordExam } : access;
     const declared = await resolvePythonAttempts(tx, { refs }, reader, read);
@@ -223,7 +283,13 @@ export async function readLearningSdk(
   }
   const rows = await selectedAttempts();
   if ('ok' in rows) return rows;
-  if (method === 'attempts') return { value: rows };
+  const nextCursor = hasMoreAttempts ? encodeReadCursor(authority, { o: offset + rows.length }) : undefined;
+  const pageMeta = hasMoreAttempts || args.cursor !== undefined
+    ? { truncated: hasMoreAttempts, incomplete: hasMoreAttempts, ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}) }
+    : undefined;
+  if (method === 'attempts') {
+    return { value: pageMeta ? { items: rows, ...pageMeta } : rows };
+  }
   if (wholePaper) {
     const slice = activityEvidenceSlice(watermark, asOf, undefined, []);
     const v2Events = events.map((ev): (typeof slice.events)[number] => ({
@@ -231,7 +297,7 @@ export async function readLearningSdk(
       fact_ref: ev.exam_pacing_item?.attempt_ref ?? { id: ev.ref, rev: ev.rev },
       attribution_status: eventAttributionStatus({ concept_ids: ev.concept_ids }),
     }));
-    return { value: { ...slice, events: v2Events } };
+    return { value: { ...slice, events: v2Events, ...(pageMeta ?? {}) } };
   }
 
   const rawItems: ActivityEvidenceNoveltyInput[] = [];
@@ -300,7 +366,7 @@ export async function readLearningSdk(
   }
   for (const row of rows) await collectAttempt(row.id);
   const slice = activityEvidenceSlice(watermark, asOf, undefined, classifyEvidenceNovelty(rawItems));
-  return { value: { ...slice, omissions: [...(slice.omissions ?? []), ...omissions] } };
+  return { value: { ...slice, omissions: [...(slice.omissions ?? []), ...omissions], ...(pageMeta ?? {}) } };
 }
 
 type ReleasedAssessmentOutcome = Parameters<typeof workbookExamPacingEvent>[3];
@@ -488,7 +554,7 @@ type EdgeEndpoint = { id?: unknown; rev?: unknown };
 const revisionKey = (ref?: EdgeEndpoint) => `${ref?.id}:${ref?.rev}`;
 
 async function questionCandidates(
-  tx: ReadTransaction, read: TeachingRead, conceptKeys: ReadonlySet<string>, through: bigint,
+  tx: ReadTransaction, read: TeachingRead, conceptKeys: ReadonlySet<string>, through: bigint, skip = 0,
 ) {
   const edgesByQuestionRev = new Map<string, FactId[]>();
   const edges = { types: [knowledgeEdgeType], jsonField: ['kind', 'targets_concept'] } as const;
@@ -511,10 +577,13 @@ async function questionCandidates(
     types: [workspaceEntryType, assetType], order: 'created_desc', jsonField: ['kind', 'question'],
   } as const;
   const questions: FactId[] = [];
+  let matched = 0;
   for await (const { ref, type } of visibleCandidates(tx, read, candidates, through)) {
     const { id, rev: currentRev } = ref;
     if (type === assetType && !conceptKeys.size && !custodiedQuestions.has(id)) continue;
     if (conceptKeys.size && !edgesByQuestionRev.has(`${id}:${currentRev}`)) continue;
+    matched += 1;
+    if (matched <= skip) continue;
     if (questions.length === pythonQuestionsScanLimit) return { questions, edgesByQuestionRev, truncated: true };
     questions.push(id);
   }
@@ -529,6 +598,19 @@ async function readPythonQuestions(
   read: TeachingRead,
 ): Promise<{ value: PythonReadValue } | LearningError> {
   const { maySend } = access;
+  const limit = typeof args.limit === 'number' ? args.limit : 30;
+  const authority = await readCursorAuthority(tx, {
+    entry: 'sdk_questions',
+    purpose,
+    recipient: `workspace:${maySend.recipientId ?? ''}`,
+    query: { kc_ids: args.kc_ids ?? null, answer_exposed: args.answer_exposed ?? null, limit },
+  });
+  let skip = 0;
+  if (args.cursor !== undefined) {
+    const decoded = decodeReadCursor(args.cursor, authority, parseOffsetCursor);
+    if (!decoded.ok) return toolFailure(decoded.code, decoded.message, tutoringFallback, 'cursor');
+    skip = decoded.payload.offset;
+  }
   const sourceAccess = { recipient: 'workspace', maySend, exactReadModes: true, trackAssetBasis: true } as const;
   const conceptKeys = new Set<string>();
   const conceptWitnesses: QuestionWitness[] = [];
@@ -546,7 +628,7 @@ async function readPythonQuestions(
     }
     conceptKeys.add(revisionKey(source.sourceRef.fact));
   }
-  const pool = await questionCandidates(tx, read, conceptKeys, BigInt(through));
+  const pool = await questionCandidates(tx, read, conceptKeys, BigInt(through), skip);
   let truncated = pool.truncated;
   let known = false;
   let unknown = false;
@@ -603,19 +685,34 @@ async function readPythonQuestions(
 
   const items: PythonQuestionItem[] = [];
   let remainingBytes = questionOutputBytes;
-  const limit = typeof args.limit === 'number' ? args.limit : 30;
-  for (const id of pool.questions) {
+  let consumedCandidates = 0;
+  for (let idx = 0; idx < pool.questions.length; idx += 1) {
+    const id = pool.questions[idx]!;
     const item = await readQuestion(id);
-    if (!item) continue;
+    if (!item) {
+      consumedCandidates = idx + 1;
+      continue;
+    }
     remainingBytes -= Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (items.length === limit || remainingBytes < 0) {
+    if (items.length === limit || (items.length > 0 && remainingBytes < 0)) {
       truncated = true;
       break;
     }
     items.push(item);
+    consumedCandidates = idx + 1;
   }
+  const nextOffset = skip + consumedCandidates;
+  const hasNext = truncated && consumedCandidates > 0;
+  const nextCursor = hasNext ? encodeReadCursor(authority, { o: nextOffset }) : undefined;
   for (const witness of conceptWitnesses) access.track(...witness);
   return {
-    value: { scope: questionScope, coverage: unknown || truncated ? (known ? 'partial' : 'unknown') : 'complete', truncated, items },
+    value: {
+      scope: questionScope,
+      coverage: unknown || truncated ? (known ? 'partial' : 'unknown') : 'complete',
+      truncated,
+      incomplete: truncated,
+      ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+      items,
+    },
   };
 }

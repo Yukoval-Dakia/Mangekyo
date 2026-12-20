@@ -59,7 +59,9 @@ import { intakeTextOf, readOwnStudyTurn } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveActivity } from '@mangekyo/module-companion/views/objective-evidence';
 import { readBoardLinks } from '../knowledge/board-notes.ts';
-import { practiceDirectoryEntry, readPracticeHistory, readSubmissionPart } from '../knowledge/practice-history.ts';
+import {
+  practiceDirectoryEntry, readPracticeHistory, readSubmissionCatalogPage, readSubmissionPart,
+} from '../knowledge/practice-history.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -213,13 +215,43 @@ async function openLearningBatch(
           why: '按交卷时间选对应版本，保留选定的题号和栏目。',
         });
       }
-      const item = submission && readSubmissionPart(root, args.selection);
+      const item = submission
+        ? (args.selection === 'catalog'
+            ? await readSubmissionCatalogPage(tx, root, access.maySend, args.cursor)
+            : readSubmissionPart(root, args.selection))
+        : undefined;
+      if (item && 'cursorError' in item) {
+        return learningToolError(
+          item.cursorError.code,
+          'cursor',
+          item.cursorError.message,
+          item.cursorError.code === 'basis_stale'
+            ? { tool: 'open_learning', args: { refs: input, lens: 'raw', part: 'catalog' }, why: '去掉旧分页位置后重读目录。' }
+            : undefined,
+        );
+      }
       if (!item) return learningToolError('not_found', 'part', '题序不在当前授权的这版交卷中。', openLearningSearchNext);
       for (const witness of witnesses) access.track(...witness);
       return { ok: true as const, ...item };
     }
     if (args.lens === 'trajectory') {
-      const history = root && await readPracticeHistory(tx, root, (await getFlowSnap()).snap, { ...access, track }, args.selection);
+      const history = root && await readPracticeHistory(
+        tx, root, (await getFlowSnap()).snap, { ...access, track }, args.selection, args.cursor,
+      );
+      if (history && 'cursorError' in history) {
+        return learningToolError(
+          history.cursorError.code,
+          'cursor',
+          history.cursorError.message,
+          history.cursorError.code === 'basis_stale'
+            ? {
+                tool: 'open_learning',
+                args: { refs: input, lens: 'trajectory', ...(args.selection ? { part: args.selection } : {}) },
+                why: '去掉旧分页位置后重查。',
+              }
+            : undefined,
+        );
+      }
       if (!history && args.selection && args.selection !== 'catalog') return learningToolError('not_found',
         args.selection.contrast ? 'part.contrast' : args.selection.samples ? 'part.samples' : 'part.sample',
         '当前无法核准完整选择。请重读目录后再挑选。', {
@@ -228,7 +260,7 @@ async function openLearningBatch(
       if (!history && submission) return learningToolError('not_found', 'refs', '这里没有可用的知识点对照。可改查指定的原始交卷。', {
         tool: 'open_learning', args: { refs: input, lens: 'raw', part: 'submission' }, why: '确需整份时取这一版作答。',
       });
-      if (!history) return learningToolError('not_found', 'refs', '请聚焦一个可读的概念，或含一至三个知识点的已交作答。', openLearningSearchNext);
+      if (!history) return learningToolError('not_found', 'refs', '请聚焦一个可读的概念，或含可读知识点的已交作答。', openLearningSearchNext);
       for (const witness of witnesses) access.track(...witness);
       return { ok: true as const, ...history };
     }

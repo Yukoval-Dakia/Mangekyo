@@ -16,6 +16,7 @@ import {
   parseManifest,
   readable,
   readCommandsLog,
+  readEdgeDirectory,
   readFactOrigin,
   readFactRevHistory,
   readObjectCatalog,
@@ -26,6 +27,7 @@ import {
   type ExternalSourceRecipient,
   type FactId,
   type FactSnapshot,
+  type Json,
   type ReadContext,
   type ReadTransaction,
   type Revision,
@@ -66,11 +68,12 @@ import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/lea
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
-import { catchUnavailable, memoAsync, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
+import { catchUnavailable, memoAsync, optionalRecord, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
 import { openedSubmission, projectSource as project } from '@mangekyo/module-activity/views/workspace';
 import {
   workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes,
 } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { WorkspaceSearchError } from '@mangekyo/module-activity/views/workspace-search';
 import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/workspace-values';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { boardBasisReader, isBoardCandidate } from './board-basis.ts';
@@ -123,7 +126,8 @@ import {
   teachingTurnAllowed,
   textSlice,
 } from '../core/reading.ts';
-import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/knowledge-edge-candidates';
+import { decodeReadCursor, encodeReadCursor, readCursorAuthority } from './read-cursor.ts';
+import { acceptsExtendedSourceRoot, verifyExtendedSourceBasis } from './source-read-domains.ts';
 
 export type SourceReadMode = 'pinned' | 'following';
 export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode, submissionOnly?: true) => void;
@@ -154,6 +158,10 @@ export type GraphQuery = {
   direction: 'inbound' | 'outbound' | 'both';
   edgeKinds: readonly KnowledgeEdgeKind[];
   conceptsOnly?: boolean;
+  cursor?: string;
+  skipEdges?: number;
+  maxBytes?: number;
+  filterDigest?: unknown;
 };
 export type EdgeHit = Traversed<NonNullable<Awaited<ReturnType<typeof openKnowledgeEdge>>>['value']>;
 
@@ -179,11 +187,11 @@ const sourceReader = (readers: ReturnType<typeof snapshotFactReaders>, access: S
 const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
   reader.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev as Revision });
 const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
-const acceptsRoot = ({ type, value }: FactSnapshot, access: SourceAccess, ref?: SourceRefV1) =>
-  (!access.rootType || type === access.rootType) && (!ref || type === ref.fact.type) &&
-  (type === assetType || type === intakeFactType || type === textbookPageType ||
-    type === misconceptionPatternType || type === passageAnnotation.type || workspaceShareableTypes.includes(type) ||
-    (type === claimType && isOwnWordsClaim(value)));
+const acceptsRoot = (fact: FactSnapshot, access: SourceAccess, ref?: SourceRefV1) =>
+  (!access.rootType || fact.type === access.rootType) && (!ref || fact.type === ref.fact.type) &&
+  (fact.type === assetType || fact.type === intakeFactType || fact.type === textbookPageType ||
+    fact.type === misconceptionPatternType || fact.type === passageAnnotation.type ||
+    workspaceShareableTypes.includes(fact.type) || acceptsExtendedSourceRoot(fact));
 
 async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: SourceAccess): Promise<boolean> {
   const original = await readPinned(reader, ref.fact);
@@ -210,17 +218,30 @@ async function projectAsset(
   reader: SourceReader, fact: FactSnapshot, asset: Asset, anchor: SourceAnchorV1, pinnedQuestion: boolean,
 ) {
   if (anchor.kind !== 'whole' && !questionAnchor(anchor)) return;
+  const rawTags = optionalRecord(fact.value)?.tags;
+  const tags = Array.isArray(rawTags) ? rawTags.filter((t): t is string => typeof t === 'string') : [];
   if (anchor.kind === 'whole' && isNamedConcept(asset)) {
     const content = asset.blocks
       .map(({ body }) => assetBlockText(body))
       .filter(Boolean)
       .join('\n\n');
-    return { projection: { kind: 'concept', title: asset.title, content: content || asset.title } };
+    return {
+      projection: {
+        kind: 'concept', title: asset.title, content: content || asset.title,
+        ...(tags.length ? { tags } : {}),
+      },
+    };
   }
   const practice = pinnedQuestion ? undefined : await openArithmeticPractice(reader, fact.ref.id, fact);
   const question = practice ?? (asset.kind === 'question' ? { title: asset.title, prompt: questionPrompt(asset) } : undefined);
   if (!question) return;
-  return { projection: { kind: 'question', title: question.title, content: stripMkxToFallback(question.prompt) }, state: practice?.state };
+  return {
+    projection: {
+      kind: 'question', title: question.title, content: stripMkxToFallback(question.prompt),
+      ...(tags.length ? { tags } : {}),
+    },
+    state: practice?.state,
+  };
 }
 
 function sourceTraversal(
@@ -385,7 +406,26 @@ function sourceTraversal(
         const opened = await visit(witness.id);
         if (!opened || !await matchesBasis(opened, witness)) return false;
       }
+      return true;
     }
+    const extended = await verifyExtendedSourceBasis({
+      tx, recipient: access.recipient, purpose: sourcePurpose(access),
+      reader: {
+        fact: <Value = Json>(id: FactId, opts: Parameters<typeof reader.fact>[1]) =>
+          reader.fact(id, opts) as Promise<FactSnapshot<Value>>,
+      },
+      isHeld, heldFacts,
+      visit: (sid, rev) => visit(sid, rev), visitConcept,
+      verifyAttemptSources: async (attempt, itemId) => {
+        if (access.recipient !== 'workspace') return visitPaper(workbookAttempt(attempt.value).paper);
+        const opened = await openWorkbookQuestionSources(tx, attempt, {
+          ...access, purpose: sourcePurpose(access),
+          track: (...proof: Parameters<SourceTrack>) => questionSources.push(proof),
+        }, itemId);
+        return Boolean(opened);
+      },
+    }, fact);
+    if (extended !== undefined) return extended;
     return true;
   }
 
@@ -864,6 +904,14 @@ export const scopedKnowledgeEdges = (tx: ReadTransaction, access: SourceAccess, 
   return memoAsync((id: string) => openKnowledgeEdge(tx, id, access, reads));
 };
 
+function parseGraphCursor(raw: unknown): { skip: number } | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (Object.keys(row).length !== 1 || typeof row.s !== 'number' || !Number.isSafeInteger(row.s) ||
+      row.s < 1 || row.s > 1024) return undefined;
+  return { skip: row.s };
+}
+
 export async function readKnowledgeGraph<Result>(
   tx: ReadTransaction,
   query: GraphQuery,
@@ -875,18 +923,58 @@ export async function readKnowledgeGraph<Result>(
   const { source: concept, opened: rootWitnesses } = await graphSource(tx, query.conceptId, access, reads.reader);
   const root = rootWitnesses.find(([fact]) => fact.ref.id === query.conceptId)?.[0];
   if (concept?.kind !== 'concept' || !root || !isEndpointType(root.type)) return;
+  const recipientKey = access.recipient === 'learner' ? 'learner' : `workspace:${access.maySend.recipientId ?? ''}`;
+  const authority = await readCursorAuthority(tx, {
+    entry: 'knowledge_traversal',
+    purpose: sourcePurpose(access),
+    recipient: recipientKey,
+    root: { id: root.ref.id, rev: root.ref.rev, accessEpoch: root.accessEpoch },
+    query: {
+      conceptId: query.conceptId, hops: query.hops, direction: query.direction,
+      edgeKinds: query.edgeKinds, conceptsOnly: query.conceptsOnly === true,
+      ...(query.filterDigest !== undefined ? { filter: query.filterDigest } : {}),
+    },
+  });
+  let skipEdges = Math.max(0, Math.floor(query.skipEdges ?? 0));
+  if (query.cursor !== undefined) {
+    const decoded = decodeReadCursor(query.cursor, authority, parseGraphCursor);
+    if (!decoded.ok) throw new WorkspaceSearchError(decoded.message, 'cursor', decoded.code);
+    skipEdges = decoded.payload.skip;
+  }
   rootWitnesses.forEach(w => access.track?.(...w));
+  const dir = query.direction === 'outbound' ? 'out' : query.direction === 'inbound' ? 'in' : 'both';
+  const kindSet: ReadonlySet<string> | undefined = query.edgeKinds.length ? new Set(query.edgeKinds) : undefined;
   const traversed = await traverseKnowledgeGraph(
     query,
     concept,
     root,
     async function* (endpoints, seen) {
-      const { rows } = await listKnowledgeEdgeCandidateIds(
-        tx, knowledgeEdgeType, sourcePurpose(access), query.edgeKinds,
-        JSON.stringify(endpoints), query.direction, query.conceptsOnly === true,
-      );
-      reads.boards.candidates(rows);
-      for (const { id } of rows) {
+      const epSet = new Set(endpoints.map(e => `${e.id}:${e.rev}`));
+      const dirRows = await readEdgeDirectory(tx, {
+        anchors: endpoints.map(e => e.id),
+        direction: dir,
+        ...(query.edgeKinds.length ? { relations: query.edgeKinds } : {}),
+        state: 'explicit',
+        purpose: sourcePurpose(access),
+        order: 'id',
+        limit: 1025,
+      });
+      const candidateIds: string[] = [];
+      for (const r of dirRows) {
+        if (seen.has(r.id)) continue;
+        const d = r.data as {
+          kind?: string;
+          from?: { kind?: string; sourceUse?: { id?: string; rev?: number } };
+          to?: { kind?: string; sourceUse?: { id?: string; rev?: number } };
+        } | null;
+        if (!d || (kindSet && (!d.kind || !kindSet.has(d.kind)))) continue;
+        if (query.conceptsOnly && (d.from?.kind !== 'concept' || d.to?.kind !== 'concept')) continue;
+        const matchFrom = query.direction !== 'inbound' && epSet.has(`${d.from?.sourceUse?.id}:${d.from?.sourceUse?.rev}`);
+        const matchTo = query.direction !== 'outbound' && epSet.has(`${d.to?.sourceUse?.id}:${d.to?.sourceUse?.rev}`);
+        if (matchFrom || matchTo) candidateIds.push(r.id);
+      }
+      reads.boards.candidates(candidateIds.map(id => ({ id })));
+      for (const id of candidateIds) {
         if (seen.has(id)) continue;
         // Rejected edges do not count toward the traversal limit. Release their endpoints after each edge.
         const opened = await openKnowledgeEdge(tx, id, access, {
@@ -901,9 +989,25 @@ export async function readKnowledgeGraph<Result>(
       if (edge && fits && !fits(edge, match)) return { kind: 'prune' as const };
       return { kind: 'accept' as const, value: match };
     },
+    {
+      skipEdges, pageLimit: 64,
+      ...(query.maxBytes !== undefined ? { maxBytes: query.maxBytes } : fits ? {} : { maxBytes: 16 * 1024 }),
+      maxScanEdges: 1024,
+    },
   );
   traversed.witnesses.forEach(w => access.track?.(...w));
-  return { conceptRef: traversed.conceptRef, results: traversed.results, edges: traversed.edges, truncated: traversed.truncated };
+  const nextCursor = traversed.nextSkipEdges !== undefined
+    ? encodeReadCursor(authority, { s: traversed.nextSkipEdges })
+    : undefined;
+  return {
+    conceptRef: traversed.conceptRef,
+    results: traversed.results,
+    edges: traversed.edges,
+    truncated: traversed.truncated,
+    incomplete: traversed.incomplete,
+    ...(traversed.nextSkipEdges !== undefined ? { nextSkipEdges: traversed.nextSkipEdges } : {}),
+    ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+  };
 }
 
 export async function teachingResultAuthority(

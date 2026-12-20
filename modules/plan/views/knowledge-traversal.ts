@@ -23,6 +23,16 @@ type Frontier<Source, Value, Witness> = {
 
 const versionKey = ({ id, rev }: Version) => `${id}:${rev}`;
 const graphLimit = 64;
+const defaultMaxBytes = 32 * 1024;
+const defaultMaxScanEdges = 1024;
+
+export type GraphPaginationOptions<Value, Result> = Readonly<{
+  skipEdges?: number;
+  pageLimit?: number;
+  maxBytes?: number;
+  maxScanEdges?: number;
+  estimateBytes?: (edge: Traversed<Value>, node?: Result) => number;
+}>;
 
 /** Walk only authorized edges and return the committed path proofs in order. */
 export async function traverseKnowledgeGraph<
@@ -39,15 +49,30 @@ export async function traverseKnowledgeGraph<
     seenEdges: ReadonlySet<string>,
   ) => AsyncIterable<OpenedGraphEdge<Source, Value, Witness>>,
   matchNode: (source: Source, fact: FactSnapshot, hop: number, edge?: Traversed<Value>) => GraphMatchDecision<Result>,
+  pagination?: GraphPaginationOptions<Value, Result>,
 ) {
+  const skipEdges = Math.max(0, Math.floor(pagination?.skipEdges ?? 0));
+  const pageLimit = Math.max(1, Math.min(graphLimit, Math.floor(pagination?.pageLimit ?? graphLimit)));
+  const maxBytes = pagination?.maxBytes !== undefined ? Math.max(512, Math.min(defaultMaxBytes, pagination.maxBytes)) : undefined;
+  const maxScanEdges = Math.max(
+    skipEdges + pageLimit + 1,
+    Math.min(defaultMaxScanEdges, Math.floor(pagination?.maxScanEdges ?? defaultMaxScanEdges)),
+  );
+  const maxHops = Math.max(0, Math.min(3, Math.floor(query.hops)));
   const edges = new Map<string, Traversed<Value>>();
   const results: Result[] = [];
   const witnesses: Witness[] = [];
-  const rootMatch = matchNode(concept, root, 0);
-  if (rootMatch?.kind === 'accept') results.push(rootMatch.value);
+  const emittedNodes = new Set<string>();
   const conceptKey = versionKey(root.ref);
+  const rootMatch = matchNode(concept, root, 0);
+  if (rootMatch?.kind === 'accept') {
+    emittedNodes.add(conceptKey);
+    if (skipEdges === 0) results.push(rootMatch.value);
+  }
   const visited = new Set([conceptKey]);
   const seenEdges = new Set<string>();
+  const committedEdges = new Set<string>();
+  let usedBytes = 0;
   let frontier = new Map<string, Frontier<Source, Value, Witness>>([[conceptKey, { source: concept, path: [] }]]);
   function witnessedStep(edge: OpenedGraphEdge<Source, Value, Witness>) {
     const forward = query.direction !== 'inbound' && frontier.get(versionKey(edge.value.from.fact));
@@ -60,21 +85,56 @@ export async function traverseKnowledgeGraph<
     if (!fact) return;
     return { origin, target, fact, traversal: forward ? 'forward' : 'reverse' } as const;
   }
-  function commitPath(path: Frontier<Source, Value, Witness>['path']) {
-    for (const { hit, opened } of path) {
-      if (edges.has(hit.id)) continue;
-      edges.set(hit.id, hit);
-      witnesses.push(...opened);
+  const edgeBytes = (hit: Traversed<Value>, node?: Result) =>
+    pagination?.estimateBytes ? pagination.estimateBytes(hit, node) : Buffer.byteLength(JSON.stringify(node ? [hit, node] : hit));
+  function commitPath(path: Frontier<Source, Value, Witness>['path'], nodeKey: string, node?: Result): 'ok' | 'page_full' {
+    const fresh = path.filter(({ hit }) => !committedEdges.has(hit.id));
+    if (!fresh.length) {
+      if (node !== undefined && !emittedNodes.has(nodeKey)) {
+        emittedNodes.add(nodeKey);
+        if (committedEdges.size >= skipEdges) results.push(node);
+      }
+      return 'ok';
     }
+    const afterCommit = committedEdges.size + fresh.length;
+    const pageAdditions = Math.max(0, afterCommit - Math.max(skipEdges, committedEdges.size));
+    if (pageAdditions > 0 && edges.size + pageAdditions > pageLimit) return 'page_full';
+    let addBytes = 0;
+    if (maxBytes !== undefined && pageAdditions > 0) {
+      for (const [idx, { hit }] of fresh.entries()) {
+        if (committedEdges.size + idx < skipEdges) continue;
+        addBytes += edgeBytes(hit, idx === fresh.length - 1 ? node : undefined);
+      }
+      if (edges.size > 0 && usedBytes + addBytes > maxBytes) return 'page_full';
+    }
+    for (const { hit, opened } of fresh) {
+      const idx = committedEdges.size;
+      committedEdges.add(hit.id);
+      if (idx >= skipEdges) {
+        edges.set(hit.id, hit);
+        witnesses.push(...opened);
+      }
+    }
+    usedBytes += addBytes;
+    if (node !== undefined && !emittedNodes.has(nodeKey)) {
+      emittedNodes.add(nodeKey);
+      if (committedEdges.size > skipEdges) results.push(node);
+    }
+    return 'ok';
   }
-  const output = (truncated: boolean) => ({
-    conceptRef: concept.sourceRef,
-    results,
-    edges: [...edges.values()].sort((left, right) => left.hop - right.hop),
-    witnesses,
-    truncated,
-  });
-  for (let hop = 1; hop <= query.hops && frontier.size; hop++) {
+  const output = (truncated: boolean, hitScanCap = false) => {
+    const nextSkipEdges = truncated && !hitScanCap ? committedEdges.size : undefined;
+    return {
+      conceptRef: concept.sourceRef,
+      results,
+      edges: [...edges.values()].sort((left, right) => left.hop - right.hop),
+      witnesses,
+      truncated,
+      incomplete: truncated,
+      ...(nextSkipEdges !== undefined && nextSkipEdges > skipEdges ? { nextSkipEdges } : {}),
+    };
+  };
+  for (let hop = 1; hop <= maxHops && frontier.size; hop++) {
     const endpoints = [...frontier.values()].map(record => record.source.sourceRef.fact);
     const next = new Map<string, Frontier<Source, Value, Witness>>();
     for await (const edge of nextEdges(endpoints, seenEdges)) {
@@ -82,7 +142,8 @@ export async function traverseKnowledgeGraph<
       if (seenEdges.has(id)) continue;
       const step = witnessedStep(edge);
       if (!step) continue;
-      if (seenEdges.size === graphLimit) return output(true);
+      if (seenEdges.size >= maxScanEdges) return output(true, true);
+      if (pagination === undefined && seenEdges.size === graphLimit) return output(true);
       seenEdges.add(id);
       const { origin, target, fact, traversal } = step;
       const hit: Traversed<Value> = { ...edge.value, hop, traversal };
@@ -94,8 +155,7 @@ export async function traverseKnowledgeGraph<
       if (decision?.kind === 'prune') continue;
       if (firstVisit) next.set(key, { source: target, path });
       if (decision?.kind !== 'accept') continue;
-      commitPath(path);
-      if (firstVisit) results.push(decision.value);
+      if (commitPath(path, key, firstVisit ? decision.value : undefined) === 'page_full') return output(true);
     }
     frontier = next;
   }
