@@ -68,9 +68,16 @@ export function createRemainingMicroBudget(
   const initial = Number.isFinite(totalUsd) && totalUsd > 0 ? Math.floor(totalUsd * 1_000_000) : 0;
   const state = { remaining: initial, spent: 0 };
 
-  function makeScope(capMicros: number, parent?: { reserve: (m: number) => boolean; refund: (m: number) => void }):
-    BoundedMicroBudget {
+  type ParentBudgetPort = {
+    readonly reserve: (m: number) => boolean;
+    readonly refund: (m: number) => void;
+    readonly remaining: () => number;
+  };
+
+  function makeScope(capMicros: number, parent?: ParentBudgetPort): BoundedMicroBudget {
     const localState = { remaining: Math.max(0, Math.floor(capMicros)), spent: 0 };
+    const currentRemaining = () =>
+      (parent ? Math.min(localState.remaining, parent.remaining()) : localState.remaining);
     const reserve = (micros: number): boolean => {
       if (!Number.isSafeInteger(micros) || micros < 0 || micros > localState.remaining) return false;
       if (parent && !parent.reserve(micros)) return false;
@@ -85,25 +92,33 @@ export function createRemainingMicroBudget(
       parent?.refund(micros);
     };
     return {
-      remainingMicros: () => parent ? Math.min(localState.remaining, state.remaining) : localState.remaining,
+      remainingMicros: currentRemaining,
       spentMicros: () => localState.spent,
       childScope(requestedMaxMicros: number) {
         const clamped = Math.max(
           0,
           Math.min(
             Number.isFinite(requestedMaxMicros) ? Math.floor(requestedMaxMicros) : 0,
-            localState.remaining,
+            currentRemaining(),
           ),
         );
-        return makeScope(clamped, { reserve, refund });
+        return makeScope(clamped, { reserve, refund, remaining: currentRemaining });
       },
       createTransport({ routeId, authorize, dispatch }) {
         const transport: CompletionTransport = async (endpoint, body, key, reqId, hooks, provider, signal) => {
           const local = isLocalZeroCostProvider(provider);
           const rate = facultyModelRate(routeId, provider);
           if (!rate) throw new TeachingError('provider_configuration', '后台整理缺少可核对的模型价格。');
-          const parsed = JSON.parse(body) as { max_tokens?: number; messages?: unknown[] };
-          const maxOut = typeof parsed.max_tokens === 'number' && parsed.max_tokens > 0 ? parsed.max_tokens : 1024;
+          const parsed = JSON.parse(body) as {
+            max_tokens?: number; max_completion_tokens?: number; messages?: unknown[];
+          };
+          const rawMax = typeof parsed.max_tokens === 'number' &&
+            Number.isFinite(parsed.max_tokens) && parsed.max_tokens > 0
+            ? parsed.max_tokens
+            : typeof parsed.max_completion_tokens === 'number' &&
+              Number.isFinite(parsed.max_completion_tokens) && parsed.max_completion_tokens > 0
+              ? parsed.max_completion_tokens : 4096;
+          const maxOut = Math.ceil(rawMax);
           const msgCount = Array.isArray(parsed.messages) ? parsed.messages.length : 1;
           const maximum = Math.ceil(
             (Buffer.byteLength(body) + 64 * msgCount + 256) * rate.inputPerMillion + maxOut * rate.outputPerMillion,
@@ -162,6 +177,7 @@ export function createRemainingMicroBudget(
       state.remaining += m;
       state.spent = Math.max(0, state.spent - m);
     },
+    remaining: () => state.remaining,
   });
 }
 
@@ -248,7 +264,7 @@ export function createBoundedEvidenceReadTool(options: BoundedEvidenceReadOption
     guidedErrors: true,
     async execute(args, ctx) {
       ctx.signal?.throwIfAborted();
-      if (opens >= maxOpens || charsRead >= maxTotal) {
+      if (opens >= maxOpens || maxTotal - charsRead < 4) {
         return guidedFailure('inspect_background_evidence', 'limit_exceeded', 'id');
       }
       const rawId = typeof args.id === 'string' ? args.id.trim() : '';
@@ -257,7 +273,7 @@ export function createBoundedEvidenceReadTool(options: BoundedEvidenceReadOption
       const expected = options.allowedFacts.get(targetId);
       if (!expected) return guidedFailure('inspect_background_evidence', 'access_revoked', 'id');
       const length = typeof args.length === 'number' && Number.isSafeInteger(args.length)
-        ? Math.min(MAX_EVIDENCE_CHARS_PER_OPEN, Math.max(1, args.length), maxTotal - charsRead)
+        ? Math.min(MAX_EVIDENCE_CHARS_PER_OPEN, Math.max(4, args.length), maxTotal - charsRead)
         : Math.min(1200, maxTotal - charsRead);
       try {
         const verified = await host.snapshot(async tx => {
@@ -270,8 +286,8 @@ export function createBoundedEvidenceReadTool(options: BoundedEvidenceReadOption
             !current || current.ref.rev !== expected.ref.rev || current.accessEpoch !== expected.accessEpoch ||
             isCuriosityIsolated(current) || !current.purpose.includes(options.purpose)
           ) throw new RequestError(409, '资料版本或授权已变化。', 'basis_stale');
-          if (current.type === 'content.textbookPage' || current.type === 'activity.textMaterial') {
-            if (isRestrictedOfferingFact(current)) throw new RequestError(403, '资料受隐私限制。', 'access_revoked');
+          if (isRestrictedOfferingFact(current)) {
+            throw new RequestError(403, '资料受隐私限制。', 'access_revoked');
           }
           return current;
         });
@@ -284,13 +300,18 @@ export function createBoundedEvidenceReadTool(options: BoundedEvidenceReadOption
         const key = `${verified.ref.id}:${verified.ref.rev}`;
         const prev = windows.get(key);
         const hasLocator = typeof args.start === 'number' || typeof args.query === 'string';
+        const expandBudget = Math.min(MAX_EVIDENCE_CHARS_PER_OPEN, maxTotal - charsRead);
+        const prevChars = prev ? prev.parts.reduce((sum, p) => sum + p.text.length, 0) : 0;
+        if (prev && hasLocator && expandBudget <= prevChars) {
+          return guidedFailure('inspect_background_evidence', 'limit_exceeded', 'length');
+        }
         let win = prev && hasLocator
           ? expandEvidence(
               prev,
               text,
               typeof args.query === 'string' ? { ref: verified.ref.id, rev: verified.ref.rev, query: args.query }
                 : { ref: verified.ref.id, rev: verified.ref.rev, start: Number(args.start) },
-              Math.min(MAX_EVIDENCE_CHARS_PER_OPEN, maxTotal - charsRead + length),
+              expandBudget,
             )
           : previewEvidence({ ref: verified.ref.id, rev: verified.ref.rev }, text, length);
         if (!win.parts.length) win = previewEvidence({ ref: verified.ref.id, rev: verified.ref.rev }, text, length);
@@ -588,9 +609,13 @@ export type BoundedSkillRuntimeDeps = {
   readonly provider: BackgroundLlmProvider & { readonly activeProviderId?: string };
   readonly budgetUsd: number;
   readonly allowedFacts: ReadonlyMap<FactId, FactSnapshot>;
-  readonly maySend?: ExternalSourceRecipient;
+  readonly maySend: ExternalSourceRecipient;
   readonly reserveSpend?: FacultySpendReservation;
   readonly sandboxVerifier?: PythonCheckVerifier;
+  readonly expectedWatermark?: string;
+  readonly parentUsage?: UsageAggregator;
+  readonly remainingParentRounds?: number;
+  readonly remainingParentToolCalls?: number;
   readonly requestId: string;
   readonly signal?: AbortSignal;
 };
@@ -599,12 +624,16 @@ export type BoundedSkillRuntimeDeps = {
 export function createBoundedResearchToolset(deps: BoundedSkillRuntimeDeps) {
   const host = studioHost(deps.db);
   const purpose = resolveResearchPurpose(deps.triggerSource);
-  const maySend: ExternalSourceRecipient = deps.maySend ?? (() => true);
+  const maySend: ExternalSourceRecipient = deps.maySend ?? (() => false);
   const routeId = deps.provider.activeProviderId ?? 'default';
   const reserve = deps.triggerSource === 'background_cruise'
     ? (deps.reserveSpend ?? openFacultyBudget(deps.db, deps.budgetUsd).reserve)
     : undefined;
   const budget = createRemainingMicroBudget(deps.budgetUsd, reserve);
+  const usageAggregator = deps.parentUsage ?? new UsageAggregator(deps.provider.model ?? 'default');
+  const remainingParentRounds = deps.remainingParentRounds ?? MAX_SUBAGENT_ROUNDS;
+  const remainingParentToolCalls = deps.remainingParentToolCalls ?? MAX_SUBAGENT_TOOL_CALLS;
+  let boundWatermark = deps.expectedWatermark;
   const openedEvidence: OpenedEvidenceRecord[] = [];
   const sandboxChecks: { readonly expression: string; readonly ran: boolean; readonly passed?: boolean }[] = [];
   const subagentOutcomes: RestrictedSubagentOutcome[] = [];
@@ -635,11 +664,12 @@ export function createBoundedResearchToolset(deps: BoundedSkillRuntimeDeps) {
         }
       });
     }
-    await host.snapshot(tx => authorizeTx(tx, expectedWatermark));
+    await host.snapshot(tx => authorizeTx(tx, expectedWatermark ?? boundWatermark));
   };
 
   const evidenceRead = createBoundedEvidenceReadTool({
-    db: deps.db, purpose, allowedFacts: deps.allowedFacts, maySend, authorize: authorizeTx,
+    db: deps.db, purpose, allowedFacts: deps.allowedFacts, maySend,
+    authorize: tx => authorizeTx(tx, boundWatermark),
     onOpened: rec => openedEvidence.push(rec),
   });
   const sandbox = createReadOnlySandboxTool({
@@ -658,7 +688,10 @@ export function createBoundedResearchToolset(deps: BoundedSkillRuntimeDeps) {
     parentBudget: budget,
     provider: providerObj,
     routeId,
-    authorize: () => authorizeRemoteAndTx(),
+    authorize: () => authorizeRemoteAndTx(boundWatermark),
+    parentUsage: usageAggregator,
+    remainingParentRounds,
+    remainingParentToolCalls,
     requestId: deps.requestId,
     ...(deps.signal ? { signal: deps.signal } : {}),
     onInvoked: out => subagentOutcomes.push(out),
@@ -668,6 +701,7 @@ export function createBoundedResearchToolset(deps: BoundedSkillRuntimeDeps) {
     purpose,
     sources,
     budget,
+    usageAggregator,
     evidenceRead,
     sandbox,
     subagent,
@@ -677,9 +711,12 @@ export function createBoundedResearchToolset(deps: BoundedSkillRuntimeDeps) {
     subagentOutcomes,
     authorizeTx,
     authorizeRemoteAndTx,
-    transportFor: (expectedWatermark?: string) => budget.createTransport({
-      routeId, authorize: () => authorizeRemoteAndTx(expectedWatermark),
-    }),
+    transportFor: (expectedWatermark?: string) => {
+      if (expectedWatermark !== undefined) boundWatermark = expectedWatermark;
+      return budget.createTransport({
+        routeId, authorize: () => authorizeRemoteAndTx(expectedWatermark ?? boundWatermark),
+      });
+    },
   };
 }
 
@@ -699,10 +736,16 @@ export async function runBoundedMaintenanceSkill(
 }> {
   const host = studioHost(deps.db);
   const purpose = resolveResearchPurpose(deps.triggerSource);
-  // Strictly strip any concept/page/signal/catalog ID not granted the resolved purpose.
+  const { held, watermark } = await host.snapshot(async tx => ({
+    held: await listMemoryHolds(tx),
+    watermark: await deletionWatermark(tx),
+  }));
+  // Strictly strip any concept/page/signal/catalog ID held or not granted the resolved purpose.
   const permittedIds = new Set<string>();
   for (const [id, fact] of deps.allowedFacts) {
-    if (fact.purpose.includes(purpose) && !isCuriosityIsolated(fact)) permittedIds.add(id);
+    if (!held.has(id) && fact.purpose.includes(purpose) && !isCuriosityIsolated(fact)) {
+      permittedIds.add(id);
+    }
   }
   const filtered: KnowledgeMaintenanceContext = {
     currentDate: context.currentDate,
@@ -726,12 +769,17 @@ export async function runBoundedMaintenanceSkill(
   }
   const allowedSub = new Map<FactId, FactSnapshot>();
   for (const [id, fact] of deps.allowedFacts) if (permittedIds.has(id)) allowedSub.set(id, fact);
-  const toolset = createBoundedResearchToolset({ ...deps, allowedFacts: allowedSub });
+  const toolset = createBoundedResearchToolset({
+    ...deps,
+    allowedFacts: allowedSub,
+    expectedWatermark: deps.expectedWatermark ?? watermark,
+    remainingParentRounds: deps.remainingParentRounds ?? MAX_SUBAGENT_ROUNDS,
+    remainingParentToolCalls: deps.remainingParentToolCalls ?? MAX_SUBAGENT_TOOL_CALLS,
+  });
   const signal = deps.signal ?? new AbortController().signal;
-  const watermark = await host.snapshot(tx => deletionWatermark(tx));
 
   let dispatched = false;
-  const baseTransport = toolset.transportFor(watermark);
+  const baseTransport = toolset.transportFor(deps.expectedWatermark ?? watermark);
   const trackedTransport: CompletionTransport = (...args) => {
     dispatched = true;
     return baseTransport(...args);
@@ -744,13 +792,13 @@ export async function runBoundedMaintenanceSkill(
       evidenceRead: toolset.evidenceRead,
       discoverable: toolset.discoverable,
       transport: trackedTransport,
-    });
+    }, toolset.usageAggregator);
     if (deps.triggerSource === 'background_cruise') {
       return schedule_agent_job.execute(deps.db, {
         skillId: MaintenanceSkill.id, basisDigest: deps.basisDigest, sources: toolset.sources, signal,
       }, () => invoked(), res => res.output.shouldAct === true);
     }
-    await toolset.authorizeRemoteAndTx(watermark);
+    await toolset.authorizeRemoteAndTx(deps.expectedWatermark ?? watermark);
     return invoked();
   };
 
@@ -767,7 +815,8 @@ export async function runBoundedMaintenanceSkill(
     }, async () => {
       try {
         const res = await runCore();
-        return JSON.parse(JSON.stringify({ proposal: res.output, usage: res.usage })) as Json;
+        const usage = toolset.subagentOutcomes.length ? toolset.usageAggregator.finish() : res.usage;
+        return JSON.parse(JSON.stringify({ proposal: res.output, usage })) as Json;
       } catch (err) {
         invokeError = err;
         throw err;
@@ -844,7 +893,10 @@ export async function runBoundedClassroomPrep(
   const host = studioHost(deps.db);
   const purpose = resolveResearchPurpose(deps.triggerSource);
   const allowedSub = new Map<FactId, FactSnapshot>();
-  const held = await host.snapshot(tx => listMemoryHolds(tx));
+  const { held, watermark } = await host.snapshot(async tx => ({
+    held: await listMemoryHolds(tx),
+    watermark: await deletionWatermark(tx),
+  }));
   for (const [id, fact] of deps.allowedFacts) {
     if (!held.has(id) && fact.purpose.includes(purpose) && !isCuriosityIsolated(fact)) {
       allowedSub.set(id, fact);
@@ -858,9 +910,15 @@ export async function runBoundedClassroomPrep(
       openedEvidence: [], sandboxChecks: [], subagentOutcomes: [], spentMicros: 0,
     };
   }
-  const toolset = createBoundedResearchToolset({ ...deps, allowedFacts: allowedSub });
+  const activeWatermark = deps.expectedWatermark ?? watermark;
+  const toolset = createBoundedResearchToolset({
+    ...deps,
+    allowedFacts: allowedSub,
+    expectedWatermark: activeWatermark,
+    remainingParentRounds: deps.remainingParentRounds ?? MAX_SUBAGENT_ROUNDS,
+    remainingParentToolCalls: deps.remainingParentToolCalls ?? MAX_SUBAGENT_TOOL_CALLS,
+  });
   const signal = deps.signal ?? new AbortController().signal;
-  const watermark = await host.snapshot(tx => deletionWatermark(tx));
 
   const runCore = async () => {
     const invoked = () => runBoundedClassroomPrepWithAgent({
@@ -878,24 +936,26 @@ export async function runBoundedClassroomPrep(
       signal,
       evidenceRead: toolset.evidenceRead,
       discoverable: toolset.discoverable,
-      transport: toolset.transportFor(watermark),
+      transport: toolset.transportFor(activeWatermark),
     });
     if (deps.triggerSource === 'background_cruise') {
       return schedule_agent_job.execute(deps.db, {
         skillId: 'classroom-prep-bounded-v1', basisDigest: params.basisDigest, sources: toolset.sources, signal,
       }, () => invoked(), res => res.output.shouldAct === true);
     }
-    await toolset.authorizeRemoteAndTx(watermark);
+    await toolset.authorizeRemoteAndTx(activeWatermark);
     return invoked();
   };
 
   try {
     const res = await runCore();
+    if (toolset.subagentOutcomes.length) toolset.usageAggregator.addRaw(res.usage);
+    const usage = toolset.subagentOutcomes.length ? toolset.usageAggregator.finish() : res.usage;
     return {
       status: res.output.shouldAct ? 'prepared' : 'no_action',
       purpose,
       output: res.output,
-      usage: res.usage,
+      usage,
       openedEvidence: toolset.openedEvidence,
       sandboxChecks: toolset.sandboxChecks,
       subagentOutcomes: toolset.subagentOutcomes,

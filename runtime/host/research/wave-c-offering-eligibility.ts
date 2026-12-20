@@ -1,5 +1,5 @@
 import {
-  createAuthorizedFactReader, factId, listEffectRows, listPendingProposals, readAvailable,
+  createAuthorizedFactReader, factId, iterateEffectRows, iteratePendingProposals, readAvailable,
   type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { Classroom } from '@mangekyo/module-activity/views/classroom-values';
@@ -16,6 +16,8 @@ export type OfferingArtifactClass =
   | 'standard';
 
 const BLIND_REVIEW_EFFECT_LABEL = 'faculty-blind-review-v1';
+const MAX_BLIND_REVIEW_SCAN = 1024;
+const MAX_PENDING_PROPOSAL_SCAN = 1024;
 const DRAFT_TAGS = new Set([
   'draft', 'status:draft', 'pending_approval', 'needs_review', 'unverified', 'blind_review_failed',
 ]);
@@ -84,22 +86,31 @@ export function classifyTextbookArtifact(
   return 'standard';
 }
 
+function positiveRev(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 1 ? raw : undefined;
+}
+
 function extractBlindReviewMeta(
   row: Readonly<{ readonly stepKey: string; readonly input: unknown; readonly result: unknown }>,
 ): { readonly targetId?: string; readonly targetRev?: number; readonly verdict?: string } {
   const res = isRecord(row.result) ? row.result : undefined;
+  if (res?.failed !== undefined) return {};
   const val = res && isRecord(res.value) ? res.value : undefined;
   const out = val && isRecord(val.output) ? val.output
     : res && isRecord(res.output) ? res.output : undefined;
   const inp = isRecord(row.input) ? row.input : undefined;
   const verdict = typeof out?.verdict === 'string' ? out.verdict.trim().toLowerCase()
     : typeof res?.verdict === 'string' ? res.verdict.trim().toLowerCase() : undefined;
-  const targetId = [
-    inp?.targetArtifactId, inp?.pageId, inp?.targetId,
-    val?.targetArtifactId, res?.targetArtifactId, out?.targetArtifactId,
-  ].find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
-  const rawRev = inp?.targetRev ?? res?.targetRev ?? val?.targetRev;
-  const targetRev = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) ? rawRev : undefined;
+  const inpTarget = [inp?.targetArtifactId, inp?.pageId, inp?.targetId]
+    .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+  const resTarget = [val?.targetArtifactId, res?.targetArtifactId, out?.targetArtifactId]
+    .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+  if (inpTarget && resTarget && inpTarget !== resTarget) return {};
+  const targetId = inpTarget ?? resTarget;
+  const inpRev = positiveRev(inp?.targetRev);
+  const resRev = positiveRev(val?.targetRev ?? res?.targetRev ?? out?.targetRev);
+  if (inpRev !== undefined && resRev !== undefined && inpRev !== resRev) return {};
+  const targetRev = inpRev ?? resRev;
   return {
     ...(targetId ? { targetId } : {}),
     ...(targetRev !== undefined ? { targetRev } : {}),
@@ -107,32 +118,44 @@ function extractBlindReviewMeta(
   };
 }
 
-/** Verify blind review has not failed, and passed whenever explicitly required. */
+/** Verify blind review has not failed, and strictly matched targetArtifactId + targetRev when required. */
 export async function verifyBlindReviewCleared(
   tx: ReadTransaction,
   targetId: FactId,
   targetRev: number,
   rawValue: unknown,
+  opts?: Readonly<{ readonly requirePass?: boolean }>,
 ): Promise<boolean> {
+  if (!Number.isSafeInteger(targetRev) || targetRev < 1) return false;
   const raw = asRecord(rawValue);
   const inline = typeof raw.blindReviewVerdict === 'string'
     ? raw.blindReviewVerdict.trim().toLowerCase()
     : typeof raw.blindReviewStatus === 'string' ? raw.blindReviewStatus.trim().toLowerCase() : '';
   if (inline && inline !== 'pass' && inline !== 'passed') return false;
   const tags = stringTags(raw.tags);
-  const requiresPass = raw.needsBlindReview === true || tags.some(t => REQUIRE_BLIND_REVIEW_TAGS.has(t));
-  const effects = await listEffectRows(tx, {
-    label: BLIND_REVIEW_EFFECT_LABEL, state: 'done', order: 'started_desc', limit: 32,
-  });
-  let sawPass = inline === 'pass' || inline === 'passed';
-  for (const row of effects) {
+  const isAiGeneratedTextbook = tags.some(t => APPROVED_NEW_TEXTBOOK_TAGS.has(t)) &&
+    !tags.some(t => EMERGENCY_CARD_TAGS.has(t));
+  const requiresPass = opts?.requirePass === true ||
+    raw.needsBlindReview === true ||
+    isAiGeneratedTextbook ||
+    tags.some(t => REQUIRE_BLIND_REVIEW_TAGS.has(t));
+  let scanned = 0;
+  let sawPass = false;
+  for await (const row of iterateEffectRows(tx, {
+    label: BLIND_REVIEW_EFFECT_LABEL, state: 'done', pageSize: 64,
+  })) {
+    scanned += 1;
+    if (scanned > MAX_BLIND_REVIEW_SCAN) return false;
     const meta = extractBlindReviewMeta(row);
-    if (meta.targetId !== targetId) continue;
-    if (meta.targetRev !== undefined && meta.targetRev !== targetRev) continue;
-    if (!meta.verdict) continue;
-    if (meta.verdict !== 'pass') return false;
-    sawPass = true;
-    break;
+    if (meta.targetId !== targetId || !meta.verdict) continue;
+    if (meta.verdict !== 'pass') {
+      if (meta.targetRev === undefined || meta.targetRev === targetRev) return false;
+      continue;
+    }
+    if (meta.targetRev === targetRev) {
+      sawPass = true;
+      break;
+    }
   }
   return !requiresPass || sawPass;
 }
@@ -154,8 +177,13 @@ function proposalTouchesTarget(input: unknown, targetId: string): boolean {
 
 /** Never substitute offering exposure for an unresolved pending approval proposal. */
 export async function hasPendingApprovalProposal(tx: ReadTransaction, targetId: FactId): Promise<boolean> {
-  const { rows } = await listPendingProposals(tx, 64);
-  return rows.some(row => proposalTouchesTarget(row.input, targetId));
+  let scanned = 0;
+  for await (const row of iteratePendingProposals(tx)) {
+    scanned += 1;
+    if (scanned > MAX_PENDING_PROPOSAL_SCAN) return true;
+    if (proposalTouchesTarget(row.input, targetId)) return true;
+  }
+  return false;
 }
 
 export async function verifyTextbookEligibility(
@@ -169,7 +197,10 @@ export async function verifyTextbookEligibility(
   held?: ReadonlySet<string>,
 ): Promise<'emergency_card' | 'approved_new_textbook' | 'standard' | undefined> {
   if (isDraftTextbookValue(fact.value)) return undefined;
-  if (!(await verifyBlindReviewCleared(tx, fact.ref.id, fact.ref.rev, fact.value))) return undefined;
+  const artifactClass = classifyTextbookArtifact(page, fact.value);
+  if (!(await verifyBlindReviewCleared(tx, fact.ref.id, fact.ref.rev, fact.value, {
+    requirePass: artifactClass === 'approved_new_textbook',
+  }))) return undefined;
   if (await hasPendingApprovalProposal(tx, fact.ref.id)) return undefined;
   const reader = createAuthorizedFactReader(tx, purpose, guardedSend);
   const teachingReader = purpose === 'teaching' ? reader : createAuthorizedFactReader(tx, 'teaching', guardedSend);
@@ -186,7 +217,7 @@ export async function verifyTextbookEligibility(
     }
     track?.(snap);
   }
-  return classifyTextbookArtifact(page, fact.value);
+  return artifactClass;
 }
 
 export async function verifyPreparedClassroomEligibility(

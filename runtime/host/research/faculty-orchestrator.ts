@@ -871,7 +871,12 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           nowMs,
           signal,
           emit,
-        }).catch(() => ({ records: [], handedOffJobs: 0, recordedFindings: 0 }));
+        }).catch(error => {
+          if (signal.aborted || (error instanceof Error && error.name === 'AbortError') || quietReason(error)) {
+            return { records: [], handedOffJobs: 0, recordedFindings: 0 };
+          }
+          throw error;
+        });
         spawnedChildren += consumed.handedOffJobs;
         advanced ||= consumed.recordedFindings > 0;
       }

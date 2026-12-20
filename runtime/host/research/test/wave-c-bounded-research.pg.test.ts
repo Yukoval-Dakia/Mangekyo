@@ -3,7 +3,7 @@ import {
   createToolResultArchive, type ToolContext, type ToolExecutionOutput, type ToolSpec, type ToolSuspension,
 } from '@mangekyo/executor-agent-platform';
 import {
-  factId, listLiveFactRows, listPendingProposals, openDurableJobs, recordCompletedEffect,
+  factId, listEffectRows, listLiveFactRows, listPendingProposals, openDurableJobs, recordCompletedEffect,
   type FactId, type FactSnapshot, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { buildKbGardeningPlan } from '@mangekyo/module-companion/views/kb-gardening';
@@ -17,7 +17,7 @@ import {
 import {
   focusMaintenanceSnapshot, MAINTENANCE_SNAPSHOT_LIMITS,
 } from '@mangekyo/teaching/skills/maintenance-skill';
-import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
+import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import {
   mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
@@ -26,6 +26,7 @@ import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import * as memoryHolds from '../../knowledge/memory-holds.ts';
+import { openFacultyArtifacts } from '../faculty-artifacts.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { openFacultyOrchestrator } from '../faculty-orchestrator.ts';
 import { openOfferingArtifacts } from '../offering-artifacts.ts';
@@ -33,12 +34,15 @@ import { reconcileSurfaceOfferings, registerPreparedOffering } from '../offering
 import { offeringTools } from '../offering-tools.ts';
 import { openResearch } from '../research.ts';
 import {
-  createReadOnlySandboxTool, createRemainingMicroBudget, resolveResearchPurpose,
-  runBoundedClassroomPrep, runBoundedMaintenanceSkill, runRestrictedResearchSubagent,
+  createBoundedEvidenceReadTool, createBoundedResearchToolset, createReadOnlySandboxTool,
+  createRemainingMicroBudget, resolveResearchPurpose, runBoundedClassroomPrep, runBoundedMaintenanceSkill,
+  runRestrictedResearchSubagent,
 } from '../wave-c-bounded-evidence.ts';
+import { verifyBlindReviewCleared } from '../wave-c-offering-eligibility.ts';
 import {
   applySemanticGardeningBatch, consumeInquiryBacklog, discoverSemanticGardeningPage,
   listInquiryConsumptionReceipts, recordSemanticGardeningSuppression, undoSemanticGardeningAction,
+  type DiscoveryCursor,
 } from '../wave-c-semantic-gardening.ts';
 
 const id = (scope: string, key: string) => factId(stableId(`wave-c-${scope}`, key));
@@ -159,7 +163,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
       ],
     }, {
       db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.2,
-      allowedFacts: snaps, requestId: 'wc1-maint-1', basisDigest: 'wc1-b1',
+      allowedFacts: snaps, maySend: () => true, requestId: 'wc1-maint-1', basisDigest: 'wc1-b1',
     });
     const initialSent = String(fetchSpy.mock.calls[0]?.[1]?.body ?? '');
     const allSent = fetchSpy.mock.calls.map(([, init]) => String(init?.body)).join('');
@@ -175,7 +179,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
       currentDate: '2027-06-06', concepts: [{ id: cIds[0]!, title: '概念0' }], edges: [], recentSignals: [],
     }, {
       db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.2,
-      allowedFacts: snaps, requestId: 'wc1-maint-1', basisDigest: 'wc1-b1',
+      allowedFacts: snaps, maySend: () => true, requestId: 'wc1-maint-1', basisDigest: 'wc1-b1',
     });
     expect([replay.status, fetchSpy.mock.calls.length]).toEqual(['no_action', callsBeforeReplay]);
   } finally { fetchSpy.mockRestore(); }
@@ -189,7 +193,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     catalog: [{ id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' }],
   }, {
     db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.1,
-    allowedFacts: teachOnlyMap, requestId: 'wc1-prep-bg',
+    allowedFacts: teachOnlyMap, maySend: () => true, requestId: 'wc1-prep-bg',
   });
   expect([bgSkipped.status, bgSkipped.purpose, bgSkipped.reason])
     .toEqual(['skipped', 'background-research', 'no_authorized_subjects']);
@@ -212,14 +216,14 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
       catalog: [{ id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' }],
     }, {
       db, triggerSource: 'learner_active', provider: localProvider, budgetUsd: 0,
-      allowedFacts: teachOnlyMap, requestId: 'wc1-prep-active',
+      allowedFacts: teachOnlyMap, maySend: () => true, requestId: 'wc1-prep-active',
     });
     expect([activeRes.status, activeRes.purpose, activeRes.openedEvidence.map(o => o.id)])
       .toEqual(['prepared', 'teaching', [teachOnlyId]]);
     expect(activeRes.output?.shouldAct).toBe(true);
   } finally { prepSpy.mockRestore(); }
 
-  // 5. Restricted runSubagent: read-only subset, depth cap, unpriced refusal, and strict micro-dollar clamping.
+  // 5. Restricted runSubagent: read-only subset, depth cap, unpriced refusal, nested budget & S4-S7/C4-C5 guards.
   const cloudProvider = mockProviderSettings({
     baseUrl: 'https://cloud.example.test/v1', apiKey: 'sk-test', model: 'gpt-x',
   });
@@ -246,7 +250,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     expect(unpricedSpy).not.toHaveBeenCalled();
   } finally { unpricedSpy.mockRestore(); vi.unstubAllEnvs(); }
 
-  // Priced cloud subagent strips writeTool, clamps 999_999_999 -> parentRemaining (100_000), and debits parent.
+  // Priced cloud subagent: strips writeTool, clamps budget, checks nested remaining & 4096 default max_tokens (C4).
   vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
     [cloudProvider.activeProviderId]: { model: cloudProvider.model, inputPerMillion: 10, outputPerMillion: 20 },
   }));
@@ -267,7 +271,71 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     expect(out.allowedTools).not.toContain('save_page');
     expect(out.spentMicros).toBe(100 * 10 + 50 * 20);
     expect(parentBudget.remainingMicros()).toBe(beforeMicros - out.spentMicros);
+
+    // C4: nested 3-level remaining reflects direct parent, and omitted max_tokens defaults to 4096.
+    const rootB = createRemainingMicroBudget(0.1);
+    const childB = rootB.childScope(50_000);
+    const grandB = childB.childScope(30_000);
+    const childT = childB.createTransport({ routeId: cloudProvider.activeProviderId, authorize: async () => {} });
+    await expect(childT(
+      `${cloudProvider.baseUrl}/chat/completions`,
+      JSON.stringify({ model: cloudProvider.model, messages: [{ role: 'user', content: 'hi' }] }),
+      cloudProvider.apiKey, 'c4-default-max', {}, cloudProvider,
+    )).rejects.toThrow(/剩余支出/);
+    await childT(
+      `${cloudProvider.baseUrl}/chat/completions`,
+      JSON.stringify({ model: cloudProvider.model, max_tokens: 1000, messages: [{ role: 'user', content: 'hi' }] }),
+      cloudProvider.apiKey, 'c4-nested-spend', {}, cloudProvider,
+    );
+    expect(grandB.remainingMicros()).toBe(Math.min(30_000, childB.remainingMicros()));
   } finally { subSpy.mockRestore(); vi.unstubAllEnvs(); }
+
+  // S4/S5/S6/S7/C5: fail-closed maySend, subagent watermark, universal restricted check, expand cap & hold filter.
+  const claimId = id('c1', 'restricted-claim');
+  const longPageId = id('c1', 'long-page');
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, claimId, 'companion.claim', { text: '隐私声明' }, [...BG]);
+    await seedStudioFact(tx, tick, longPageId, 'content.textbookPage', {
+      title: '长文档', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: 'A'.repeat(2000) } }],
+    }, [...BG]);
+  }));
+  const extraSnaps = await host.snapshot(async tx => {
+    const rows = await listLiveFactRows(tx, { ids: [claimId, longPageId] });
+    return new Map<FactId, FactSnapshot>(rows.map(r => [r.id, {
+      ref: { learner: studioLearner, id: r.id, rev: r.currentRev as Revision },
+      type: r.type, purpose: r.purpose, accessEpoch: r.accessEpoch, value: r.data as FactSnapshot['value'],
+    }]));
+  });
+  const failClosedTool = createBoundedResearchToolset({
+    db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.1,
+    allowedFacts: new Map([[bgPageId, snaps.get(bgPageId)!]]),
+    maySend: undefined as never, requestId: 'wc1-s4', expectedWatermark: '999',
+  });
+  expect(toolJson(await failClosedTool.evidenceRead.execute({ id: bgPageId }, toolCtx(1))).ok).toBe(false);
+  expect(toolJson(await failClosedTool.subagent.execute({ task: 'check stale watermark' }, toolCtx(2))).ok)
+    .toBe(false);
+  const tightRead = createBoundedEvidenceReadTool({
+    db, purpose: 'background-research', allowedFacts: extraSnaps, maySend: () => true,
+    authorize: async () => {}, maxTotalChars: 500,
+  });
+  expect(toolJson(await tightRead.execute({ id: claimId }, toolCtx(1))).ok).toBe(false);
+  const firstOpen = toolJson(await tightRead.execute({ id: longPageId, length: 300 }, toolCtx(2)));
+  const overExpand = toolJson(await tightRead.execute({ id: longPageId, start: 400, length: 300 }, toolCtx(3)));
+  expect([firstOpen.ok, overExpand.ok]).toEqual([true, false]);
+
+  // C5: held concept is pre-filtered before maintenance prompt construction.
+  const holdC0 = id('c1', 'hold-c0');
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, holdC0, 'companion.memoryHold', { target: cIds[0]!, held: true }, [...STORE])));
+  const heldSkipped = await runBoundedMaintenanceSkill({
+    currentDate: '2027-06-06', concepts: [{ id: cIds[0]!, title: '概念0' }], edges: [], recentSignals: [],
+  }, {
+    db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.2,
+    allowedFacts: new Map([[cIds[0]!, snaps.get(cIds[0]!)!]]),
+    maySend: () => true, requestId: 'wc1-held-c5', basisDigest: 'wc1-held-c5',
+  });
+  expect([heldSkipped.status, heldSkipped.reason]).toEqual(['skipped', 'no_authorized_subjects']);
+  await mutateFactAccess(db, holdC0, { retract: true });
 
   // 6. Foreground carePause / revocation halts background execution cleanly.
   const care = openCarePause(db, companion);
@@ -276,7 +344,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     currentDate: '2027-06-06', concepts: [{ id: cIds[0]!, title: '概念0' }], edges: [], recentSignals: [],
   }, {
     db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.2,
-    allowedFacts: snaps, requestId: 'wc1-paused', basisDigest: 'wc1-paused',
+    allowedFacts: snaps, maySend: () => true, requestId: 'wc1-paused', basisDigest: 'wc1-paused',
   });
   expect([paused.status, paused.reason]).toEqual(['skipped', 'care_paused']);
   await care.resume();
@@ -285,7 +353,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     currentDate: '2027-06-06', concepts: [{ id: cIds[0]!, title: '概念0' }], edges: [], recentSignals: [],
   }, {
     db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.2,
-    allowedFacts: snaps, requestId: 'wc1-revoked', basisDigest: 'wc1-revoked',
+    allowedFacts: snaps, maySend: () => true, requestId: 'wc1-revoked', basisDigest: 'wc1-revoked',
   });
   expect([revoked.status, revoked.reason]).toEqual(['skipped', 'basis_stale']);
 });
@@ -294,15 +362,20 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
   const host = studioHost(db);
   const [content, companion] = await loadStudioTestModules('content', 'companion');
   const hooks = createStudioCommandHooks();
-  const [srcMat, pRich, pPriv, qUnattr, cLhop1, cLhop2, cPos, cNeg, cSticky, rebId, mPitfall, eWrong] = [
-    'srcMat', 'pRich', 'pPriv', 'qUnattr', 'cLhop1', 'cLhop2', 'cPos', 'cNeg', 'cSticky', 'rebId', 'mPitfall', 'eWrong',
+  const [
+    srcMat, pRich, pPriv, qUnattr, cLhop1, cLhop2, cPos, cNeg, cSticky, cLearner, cHeld, holdC,
+    rebId, mPitfall, eWrong, proofExplains,
+  ] = [
+    'srcMat', 'pRich', 'pPriv', 'qUnattr', 'cLhop1', 'cLhop2', 'cPos', 'cNeg', 'cSticky', 'cLearner', 'cHeld', 'holdC',
+    'rebId', 'mPitfall', 'eWrong', 'proofExplains',
   ].map(k => id('c2', k)) as FactId[];
+  const extraPageConcepts = Array.from({ length: 6 }, (_, i) => id('c2', `extra-c-${i}`));
 
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, srcMat!, 'activity.textMaterial', {
       title: '微积分第3章讲义', text: '洛必达定理原件',
     }, [...TEACH]);
-    // Rich orphan textbook page with formula, table, list, citation, MKX (authorized, unlinked -> still readable!).
+    // Rich orphan textbook page with formula, table, list, citation, MKX (authorized, companion-born draft).
     await seedStudioFact(tx, tick, pRich!, 'content.textbookPage', {
       title: '洛必达孤页', tags: ['studio:companion-generated'],
       basis: [{ id: srcMat!, rev: 1, epoch: '0', type: 'activity.textMaterial' }],
@@ -322,14 +395,14 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
         },
         { id: 'b5', parentId: null, body: { kind: 'mkx', source: '<Card>极限图示</Card>', fallback: '极限图示' } },
       ],
-    }, [...TEACH]);
+    }, [...TEACH], { author: 'companion' });
     // Unauthorized orphan page (storage-only -> excluded under teaching!).
     await seedStudioFact(tx, tick, pPriv!, 'content.textbookPage', {
       title: '仅存储孤页', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '私密' } }],
     }, [...STORE]);
     // Unattributed unclustered bank question.
     await seedStudioFact(tx, tick, qUnattr!, 'content.asset', simpleQuestionAsset('未归因错题', '求极限'), [...TEACH]);
-    // Pair A (semantic same, low lexical overlap) + Pair B (lexical >0.72, opposite meaning) + sticky concept.
+    // Pair A (semantic same, low lexical overlap) + Pair B (lexical >0.72, opposite meaning) + sticky/learner/held.
     await seedStudioFact(tx, tick, cLhop1!, 'content.asset', {
       kind: 'concept', title: '洛必达法则', aliases: [], merged_into: null, discipline: 'math', blocks: [],
     }, [...TEACH], { author: 'companion' });
@@ -345,6 +418,18 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
     await seedStudioFact(tx, tick, cSticky!, 'content.asset', {
       kind: 'concept', title: '置顶核心概念', aliases: [], merged_into: null, discipline: 'math', blocks: [],
     }, [...TEACH], { sticky: true });
+    await seedStudioFact(tx, tick, cLearner!, 'content.asset', {
+      kind: 'concept', title: '本人原创概念', aliases: [], merged_into: null, discipline: 'math', blocks: [],
+    }, [...TEACH], { author: 'learner' });
+    await seedStudioFact(tx, tick, cHeld!, 'content.asset', {
+      kind: 'concept', title: '暂缓保护概念', aliases: [], merged_into: null, discipline: 'math', blocks: [],
+    }, [...TEACH], { author: 'companion' });
+    await seedStudioFact(tx, tick, holdC!, 'companion.memoryHold', { target: cHeld!, held: true }, [...STORE]);
+    for (const [i, cid] of extraPageConcepts.entries()) {
+      await seedStudioFact(tx, tick, cid, 'content.asset', {
+        kind: 'concept', title: `分页概念${i}`, aliases: [], merged_into: null, discipline: 'math', blocks: [],
+      }, [...TEACH], { author: 'companion' });
+    }
     await seedStudioFact(tx, tick, rebId!, 'learner.cognitiveRebuttal', {
       conceptId: cLhop1!, note: '忘记检验0/0型',
     }, [...TEACH]);
@@ -352,6 +437,19 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
       conceptId: cLhop1!, patternKey: 'skip-indeterminate-check', mergedIntoId: null, withdrawn: false,
       sourceRefs: [{ id: rebId!, rev: 1, accessEpoch: '0', origin: 'learner.cognitiveRebuttal', itemId: 'item-1' }],
     }, [...TEACH]);
+    // Verified proof for L1 createVerifiedKnowledgeEdge (orphan_page_explains: pRich -> extraPageConcepts[0]).
+    await seedStudioFact(tx, tick, proofExplains!, 'content.knowledgeEdgeEvidence', {
+      method: 'trusted_source',
+      edge: {
+        kind: 'explains', scope: '孤页挂接讲解概念',
+        from: { kind: 'chapter', sourceUse: { id: pRich!, rev: 1, accessEpoch: '0' } },
+        to: { kind: 'concept', sourceUse: { id: extraPageConcepts[0]!, rev: 1, accessEpoch: '0' } },
+        sourceUses: [
+          { id: pRich!, rev: 1, accessEpoch: '0' },
+          { id: extraPageConcepts[0]!, rev: 1, accessEpoch: '0' },
+        ],
+      },
+    }, [...TEACH], { author: 'companion' });
     // Existing erroneous edge to withdraw (must stay L2 pending, never Green L1!).
     await seedStudioFact(tx, tick, eWrong!, 'content.knowledgeEdge', {
       kind: 'related_to', scope: '误建关联',
@@ -361,16 +459,29 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
     }, [...TEACH]);
   }));
 
-  // 1. Explicit cursor-paginated discovery supports all 5 rich block kinds & respects authorization.
-  const page1 = await host.snapshot(tx => discoverSemanticGardeningPage(tx, { purpose: 'teaching', pageSize: 4 }));
-  const page2 = page1.nextCursor
-    ? await host.snapshot(tx => discoverSemanticGardeningPage(tx, {
-        purpose: 'teaching', pageSize: 16, cursor: page1.nextCursor!,
-      }))
-    : { orphanTextbookPages: [], unattributedQuestions: [], excludedCount: 0 };
-  const allOrphans = [...page1.orphanTextbookPages, ...page2.orphanTextbookPages];
-  const allUnattr = [...page1.unattributedQuestions, ...page2.unattributedQuestions];
-  expect(page1.hasMore).toBe(true);
+  // 1. C1: Explicit cursor-paginated discovery across > pageSize*3 AND varying pageSize without truncation.
+  const sizes = [2, 3, 2, 1, 16];
+  const visitedEntities = new Set<FactId>();
+  const allOrphans = [];
+  const allUnattr = [];
+  let cursor: DiscoveryCursor | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = await host.snapshot(tx => discoverSemanticGardeningPage(tx, {
+      purpose: 'teaching', pageSize: sizes[Math.min(pages, sizes.length - 1)]!, ...(cursor ? { cursor } : {}),
+    }));
+    pages += 1;
+    allOrphans.push(...page.orphanTextbookPages);
+    allUnattr.push(...page.unattributedQuestions);
+    for (const cl of page.candidateClusters) for (const eid of cl.entityIds) visitedEntities.add(eid);
+    if (!page.hasMore || !page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  expect(pages).toBeGreaterThanOrEqual(4);
+  for (const cid of [...extraPageConcepts, cLhop1!, cLhop2!, cPos!, cNeg!, cSticky!, cLearner!]) {
+    expect(visitedEntities.has(cid)).toBe(true);
+  }
+  expect(visitedEntities.has(cHeld!)).toBe(false);
   expect(allOrphans.map(p => p.pageId)).toContain(pRich!);
   expect(allOrphans.map(p => p.pageId)).not.toContain(pPriv!);
   expect(allOrphans.find(p => p.pageId === pRich!)?.richKinds)
@@ -400,7 +511,7 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
     detail: { keepEntityId: cLhop1!, mergeEntityId: cLhop2! },
   });
 
-  // 3. Apply all 4 output families: L1 draft (undo_token) vs L2 pending (merge, withdraw, sticky) + read-back.
+  // 3. S1/C3: live fact verification (sticky/learner/held/unverified edge -> L2/Red; verified draft -> L1 + undo).
   const candidates = [
     {
       proposalKey: 'fam1-alias', family: 'concept_alias_merge' as const,
@@ -413,24 +524,34 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
       rationale: '语义合并同一法则', evidenceIds: [pRich!],
     },
     {
-      proposalKey: 'fam1-sticky-blocked', family: 'concept_alias_merge' as const,
-      targetId: cSticky!, targetRev: 1, secondaryId: cLhop1!, isSemanticMerge: true, targetSticky: true,
-      rationale: '置顶不可合出', evidenceIds: [pRich!],
+      // S1 adversarial: caller lies targetSticky: false on real sticky concept -> MUST still be blocked_red!
+      proposalKey: 'fam1-sticky-spoof', family: 'concept_alias_merge' as const,
+      targetId: cSticky!, targetRev: 1, secondaryId: cLhop1!, isSemanticMerge: true, targetSticky: false,
+      rationale: '伪造非置顶合出', evidenceIds: [pRich!],
     },
     {
+      // S1 adversarial: caller lies targetLearnerAuthored: false on learner-authored concept -> downgraded to L2!
+      proposalKey: 'fam1-learner-spoof', family: 'concept_alias_merge' as const,
+      targetId: cLearner!, targetRev: 1, alias: 'AI-Override', targetLearnerAuthored: false,
+      rationale: '本人原创不可静默改写', evidenceIds: [pRich!], reversibleDraft: true,
+    },
+    {
+      // S1 adversarial: held target MUST be skipped completely (neither L1 nor L2).
+      proposalKey: 'fam1-held-skip', family: 'concept_alias_merge' as const,
+      targetId: cHeld!, targetRev: 1, alias: 'Held-Alias',
+      rationale: '暂缓不可动', evidenceIds: [pRich!], reversibleDraft: true,
+    },
+    {
+      // Unverified edge (no proof, destructive: true) -> MUST stay Yellow L2, never spoof actor: learner!
       proposalKey: 'fam2-q-misc', family: 'question_misconception_link' as const,
       targetId: qUnattr!, targetRev: 1, secondaryId: cLhop1!, edgeKind: 'targets_concept' as const,
       rationale: '错题归因到洛必达法则', evidenceIds: [mPitfall!], reversibleDraft: true,
     },
     {
+      // Verified non-destructive edge (backed by knowledgeEdgeEvidence proof) -> Green L1 with companion actor!
       proposalKey: 'fam3-orphan-explains', family: 'orphan_page_explains' as const,
-      targetId: pRich!, targetRev: 1, secondaryId: cLhop1!, edgeKind: 'explains' as const,
-      rationale: '孤页挂接讲解概念', evidenceIds: [pRich!, cLhop1!], reversibleDraft: true,
-    },
-    {
-      proposalKey: 'fam3-block-pitfall', family: 'block_addresses_pitfall' as const,
-      targetId: pRich!, targetRev: 1, secondaryId: mPitfall!, blockId: 'b3', edgeKind: 'addresses_pitfall' as const,
-      rationale: '教材列表块对症错因', evidenceIds: [pRich!, mPitfall!], reversibleDraft: true,
+      targetId: pRich!, targetRev: 1, secondaryId: extraPageConcepts[0]!, edgeKind: 'explains' as const,
+      rationale: '孤页挂接讲解概念', evidenceIds: [proofExplains!], reversibleDraft: true,
     },
     {
       proposalKey: 'fam4-withdraw-wrong-edge', family: 'withdraw_erroneous_edge' as const,
@@ -438,40 +559,63 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
       rationale: '正负反馈误边应撤回', evidenceIds: [cPos!, cNeg!], reversibleDraft: true,
     },
   ];
-  const batch1 = await applySemanticGardeningBatch(db, [content, companion], hooks, {
-    purpose: 'teaching', candidates, requestPrefix: 'wc2-r1',
+  // S1 fail-closed maySend: omitted maySend writes 0 actions.
+  const deniedBatch = await applySemanticGardeningBatch(db, [content, companion], hooks, {
+    purpose: 'teaching', candidates: [candidates[0]!], requestPrefix: 'wc2-denied', maySend: undefined as never,
   });
-  expect([batch1.appliedL1Count, batch1.proposedL2Count, batch1.blockedRedCount]).toEqual([4, 2, 1]);
+  expect([deniedBatch.appliedL1Count, deniedBatch.proposedL2Count]).toEqual([0, 0]);
+
+  const batch1 = await applySemanticGardeningBatch(db, [content, companion], hooks, {
+    purpose: 'teaching', candidates, requestPrefix: 'wc2-r1', maySend: () => true,
+  });
+  expect([batch1.appliedL1Count, batch1.proposedL2Count, batch1.blockedRedCount]).toEqual([2, 4, 1]);
+  expect(batch1.receipts.find(r => r.proposalKey === 'fam1-sticky-spoof')?.status).toBe('blocked_red');
+  expect(batch1.receipts.find(r => r.proposalKey === 'fam1-learner-spoof')?.status).toBe('proposed_l2');
+  expect(batch1.receipts.find(r => r.proposalKey === 'fam1-held-skip')).toBeUndefined();
+  expect(batch1.receipts.find(r => r.proposalKey === 'fam2-q-misc')?.status).toBe('proposed_l2');
   const l1Receipts = batch1.receipts.filter(r => r.status === 'applied_l1');
   expect(l1Receipts.every(r => Boolean(r.undoToken && r.wroteId))).toBe(true);
-  // Read-back: verify L2 proposals exist in proposals table and L1 edges/alias persisted in facts.
   const pending = await host.snapshot(tx => listPendingProposals(tx, 32));
-  expect(pending.rows.length).toBeGreaterThanOrEqual(2);
+  expect(pending.rows.length).toBeGreaterThanOrEqual(4);
   const edgeReadback = await host.snapshot(tx => listLiveFactRows(tx, {
     ids: l1Receipts.filter(r => r.family !== 'concept_alias_merge').map(r => r.wroteId!),
   }));
-  expect(edgeReadback.map(r => (r.data as { kind?: string }).kind).sort())
-    .toEqual(['addresses_pitfall', 'explains', 'targets_concept']);
+  expect(edgeReadback.map(r => (r.data as { kind?: string }).kind)).toEqual(['explains']);
 
-  // 4. Undo L1 via undo_token + explicit reject -> ZERO silent redo on next round, historical refs preserved.
-  const aliasUndo = await undoSemanticGardeningAction(db, [content, companion], hooks, {
-    undoToken: l1Receipts.find(r => r.proposalKey === 'fam1-alias')!.undoToken!,
-    requestId: 'wc2-undo-alias',
-    reason: '学习者撤回别名',
+  // 4. C2/C3: Undo L1 via kernel undoCommand + duplicate undo idempotency + pending edge target suppression.
+  const aliasToken = l1Receipts.find(r => r.proposalKey === 'fam1-alias')!.undoToken!;
+  const edgeToken = l1Receipts.find(r => r.proposalKey === 'fam3-orphan-explains')!.undoToken!;
+  const aliasUndo1 = await undoSemanticGardeningAction(db, [content, companion], hooks, {
+    undoToken: aliasToken, requestId: 'wc2-undo-alias', reason: '学习者撤回别名',
   });
-  expect(aliasUndo.undone).toBe(true);
+  const aliasUndo2 = await undoSemanticGardeningAction(db, [content, companion], hooks, {
+    undoToken: aliasToken, requestId: 'wc2-undo-alias-repeat-different-req', reason: '重复撤回',
+  });
+  const edgeUndo = await undoSemanticGardeningAction(db, [content, companion], hooks, {
+    undoToken: edgeToken, requestId: 'wc2-undo-edge', reason: '撤回已核验草稿边',
+  });
+  expect([aliasUndo1.undone, aliasUndo2.undone, edgeUndo.undone]).toEqual([true, true, true]);
   const afterUndoAlias = (await host.snapshot(tx => listLiveFactRows(tx, { ids: [cLhop1!] })))[0];
   expect((afterUndoAlias?.data as { aliases?: string[] }).aliases).toEqual([]);
+  const afterUndoEdge = await host.snapshot(tx => listLiveFactRows(tx, {
+    ids: [l1Receipts.find(r => r.proposalKey === 'fam3-orphan-explains')!.wroteId!],
+  }));
+  expect(afterUndoEdge).toEqual([]);
   await recordSemanticGardeningSuppression(db, {
     status: 'rejected', proposalKey: 'fam3-orphan-explains', revKey: `orphan_page_explains:${pRich!}@1`,
     reason: '学习者拒绝',
   });
+  // C3: even a NEW proposalKey targeting qUnattr@1 is suppressed by pending createKnowledgeEdge without expectedRev!
+  const c3RepeatCandidate = {
+    ...candidates[5]!, proposalKey: 'fam2-q-misc-new-key',
+  };
   const batch2 = await applySemanticGardeningBatch(db, [content, companion], hooks, {
     purpose: 'teaching',
-    candidates: [candidates[0]!, candidates[1]!, candidates[4]!, candidates[6]!],
+    candidates: [candidates[0]!, candidates[1]!, candidates[6]!, candidates[7]!, c3RepeatCandidate],
     requestPrefix: 'wc2-r2',
+    maySend: () => true,
   });
-  expect([batch2.appliedL1Count, batch2.proposedL2Count, batch2.suppressedCount]).toEqual([0, 0, 4]);
+  expect([batch2.appliedL1Count, batch2.proposedL2Count, batch2.suppressedCount]).toEqual([0, 0, 5]);
   expect(batch2.receipts.every(r => r.historicalRefs.length > 0)).toBe(true);
 });
 
@@ -583,6 +727,25 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
     const rec = receipts.find(r => r.dedupKey === key);
     expect(rec?.witnesses.length).toBeGreaterThan(0);
   }
+  // S8: multi-inquiry budget deduction stops dispatching once remainingMaintenanceUsd reaches 0.
+  const beforeS8 = enqueued.length;
+  const s8Entries = Array.from({ length: 4 }, (_, i) => ({
+    dedupKey: `s8-budget-${i}`, kind: 'investigate_repeatedly_failing_concept' as const,
+    subjectIds: [cFail!], rationale: `预算递减检验${i}`, suggestedSmallBudget: 0.2,
+  }));
+  const s8Res = await consumeInquiryBacklog({
+    db, jobs, cruiseKey: 'wc2-s8-budget', entries: s8Entries, dismissedKeys: [],
+    allowLlmDispatch: true, maintenanceUsd: 0.35, explorationUsd: 0, zeroCostOnly: false,
+    nowMs: now, signal: new AbortController().signal,
+    emit: (tx, type, input, requestId) => host.boundHandler([companion], hooks, tx)({
+      actor: 'companion', purpose: 'background-research', type, input: input as never, requestId,
+    }),
+  });
+  const s8Dispatched = enqueued.slice(beforeS8);
+  const s8BudgetSum = s8Dispatched.reduce((s, item) => s + Number(item.input.budgetUsd ?? 0), 0);
+  expect(s8Res.handedOffJobs).toBe(2);
+  expect(s8BudgetSum).toBeLessThanOrEqual(0.35 + 1e-6);
+
   // Zero empty dispatch when no actionable items exist.
   const countBeforeEmpty = enqueued.length;
   const emptyRes = await consumeInquiryBacklog({
@@ -699,9 +862,114 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
     edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text: '待审改稿' } }],
   }, 'companion');
 
+  // S2: real faculty-artifacts blind review persists targetArtifactId/targetRev; reject stale/missing rev & >32 scan.
+  const [, compMod, contentMod] = mods;
+  const unreviewedAiTb = id('c3', 'unreviewed-ai-tb');
+  const noRevPassTb = id('c3', 'no-rev-pass-tb');
+  const realReviewedTb = id('c3', 'real-reviewed-tb');
+  const realSrc = id('c3', 'real-src-mat');
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, realSrc, 'activity.textMaterial', {
+      title: '牛顿力学原件', text: '合外力等于动量变化率，用于真实盲审。',
+    }, [...BG]);
+    await seedStudioFact(tx, tick, unreviewedAiTb, 'content.textbookPage', {
+      title: '未盲审AI教材', tags: ['studio:companion-generated'], updatedAt: '2027-06-05T08:00:00Z',
+      basis: [{ id: srcConcept!, rev: 1, epoch: '0', type: 'content.asset' }],
+      blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '无盲审记录的 AI 教材' } }],
+    }, [...TEACH]);
+    await seedStudioFact(tx, tick, noRevPassTb, 'content.textbookPage', {
+      title: '缺失rev盲审教材', tags: ['studio:companion-generated'], updatedAt: '2027-06-05T08:00:00Z',
+      basis: [{ id: srcConcept!, rev: 1, epoch: '0', type: 'content.asset' }],
+      blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '旧格式无 targetRev 盲审' } }],
+    }, [...TEACH]);
+    await recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: stableId('wc3-br'), stepKey: 'pass-no-rev',
+      label: 'faculty-blind-review-v1', input: { targetArtifactId: noRevPassTb },
+      result: { value: { output: { verdict: 'pass', findings: [] } } },
+    });
+    // Push approvedTb pass past global 32-row window with 35 decoy blind reviews!
+    for (let i = 0; i < 35; i += 1) {
+      await recordCompletedEffect(tx, tick, {
+        ownerKind: 'session', ownerId: stableId('wc3-decoy'), stepKey: `decoy-${i}`,
+        label: 'faculty-blind-review-v1',
+        input: { targetArtifactId: id('c3', `decoy-art-${i}`), targetRev: 1 },
+        result: { value: { output: { verdict: 'pass', findings: [] } } },
+      });
+    }
+  }));
+  // Run real openFacultyArtifacts().reviewChildArtifact and verify persisted targetArtifactId + targetRev.
+  const brCfg = openStudioTestConfig('wc3-br-cfg-');
+  brCfg.writeSettings({
+    version: 2, activeProviderId: 'default', mcpServers: [],
+    providers: [{
+      id: 'default', label: '本地盲审', protocol: 'openai', baseUrl: 'http://127.0.0.1:9/v1',
+      apiKey: '', model: 'local-br', reasoningEffort: 'low', credentialRevision: 'rev-1',
+    }],
+  });
+  brCfg.writeAccess({
+    version: 1, routes: {
+      default: {
+        enabled: true, baseUrl: 'http://127.0.0.1:9/v1', protocol: 'openai',
+        revision: 'ws-br-1', credentialRevision: 'rev-1',
+      },
+    },
+  });
+  const reviewFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    assistantJson({
+      verdict: 'pass', summary: '结构清晰', findings: [],
+      checkedSources: [{ id: realSrc, quote: '合外力等于动量变化率' }],
+    }));
+  try {
+    const artifacts = openFacultyArtifacts(db, contentMod!, compMod!, hooks, async () => true);
+    const verdict = await artifacts.reviewChildArtifact(
+      {
+        goal: '动量新讲', scopeKey: `textbook_page:${realReviewedTb}`,
+        cruiseKey: 'wc3-br-real', budgetUsd: 0, zeroCostOnly: true,
+      },
+      {
+        id: realReviewedTb,
+        input: {
+          page: {
+            title: '实测盲审教材', tags: ['studio:companion-generated'],
+            basis: [{ id: realSrc, rev: 1, epoch: '0', type: 'activity.textMaterial' }],
+            blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '合外力冲量等于动量增量。' } }],
+          },
+        },
+      },
+      { runId: 'wc3-real-br-run', signal: new AbortController().signal },
+    );
+    expect(verdict.verdict).toBe('pass');
+  } finally { reviewFetch.mockRestore(); brCfg.close(); }
+  const brEffects = await host.snapshot(tx => listEffectRows(tx, {
+    label: 'faculty-blind-review-v1', state: 'done', order: 'started_desc', limit: 5,
+  }));
+  expect(brEffects.some(r => {
+    const val = (r.result as { value?: Record<string, unknown> } | null)?.value;
+    return val?.targetArtifactId === realReviewedTb && val?.targetRev === 1;
+  })).toBe(true);
+  // Check strict targetRev matching: rev=1 passes, rev=2 (stale pass) fails; missing targetRev fails; >32 scan passes!
+  expect(await host.snapshot(tx => verifyBlindReviewCleared(
+    tx, realReviewedTb, 1, { tags: ['studio:companion-generated'] },
+  ))).toBe(true);
+  expect(await host.snapshot(tx => verifyBlindReviewCleared(
+    tx, realReviewedTb, 2, { tags: ['studio:companion-generated'] },
+  ))).toBe(false);
+  expect(await host.snapshot(tx => verifyBlindReviewCleared(
+    tx, unreviewedAiTb, 1, { tags: ['studio:companion-generated'] },
+  ))).toBe(false);
+  expect(await host.snapshot(tx => verifyBlindReviewCleared(
+    tx, noRevPassTb, 1, { tags: ['studio:companion-generated'] },
+  ))).toBe(false);
+  expect(await host.snapshot(tx => verifyBlindReviewCleared(
+    tx, approvedTb!, 1, { tags: ['studio:companion-generated', 'requires_blind_review'] },
+  ))).toBe(true);
+
   const svc = openOfferingArtifacts(db, { probeAudio: async () => ({ ready: false }) });
-  // All 6 negative controls MUST be rejected.
-  for (const badId of [draftBbId!, draftTbId!, failReviewTbId!, fallbackClsId!, pendingTbId!, storageCardId!]) {
+  // All 8 negative controls MUST be rejected (including unreviewed AI textbook & missing-targetRev pass).
+  for (const badId of [
+    draftBbId!, draftTbId!, failReviewTbId!, fallbackClsId!, pendingTbId!, storageCardId!,
+    unreviewedAiTb, noRevPassTb,
+  ]) {
     expect(await svc.composeDraft({ target: badId, anchor: 'inline', now })).toBeUndefined();
   }
 

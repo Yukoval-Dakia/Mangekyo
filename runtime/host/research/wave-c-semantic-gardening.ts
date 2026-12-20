@@ -1,8 +1,10 @@
 import {
-  commandId, createAuthorizedFactReader, factId, iterateObjectCatalog, listEffectRows, listLiveFactRows,
-  listObjectCatalogHeads, listPendingProposals, readAvailable, readObjectCatalog, recordCompletedEffect,
-  type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type FactId, type FactSnapshot,
-  type Json, type LiveFactRow, type LoadedModule, type ReadTransaction, type Revision,
+  commandId, createAuthorizedFactReader, factId, iterateEffectRows, iterateObjectCatalog, iteratePendingProposals,
+  KernelCommandError, listEffectRows, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
+  readEffectReceipt, readFactCommandBirth, readFactsWithRevs, readObjectCatalog, readRecordedCommand,
+  recordCompletedEffect, undoCommand,
+  type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type ExternalSourceRecipient, type FactId,
+  type FactSnapshot, type Json, type LiveFactRow, type LoadedModule, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
   planSemanticGardeningProposals, type KbOrphanTextbookPage, type KbUnattributedQuestion,
@@ -14,7 +16,10 @@ import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-c
 import { upsertOrchestratorWatchCommand } from '@mangekyo/module-companion/views/orchestrator-watch';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { evolveGraphCommand } from '@mangekyo/module-content/views/graph-evolution';
-import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand, knowledgeEdgeEvidenceType, knowledgeEdgeType,
+  matchingKnowledgeEdgeEvidence, parseEdgeClaim, withdrawKnowledgeEdgeCommand,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { extractRichBlockKinds } from '@mangekyo/module-plan/views/maintenance-policy';
@@ -44,6 +49,13 @@ export const INQUIRY_OUTCOME_LABEL = 'wave-c-inquiry-outcome-v1';
 const GARDEN_OWNER = stableId('wave-c-semantic-gardening');
 const INQUIRY_OWNER = stableId('wave-c-inquiry-consumer');
 const FACULTY_CHILD_JOB_KIND = 'faculty_child';
+const SEMANTIC_GARDENING_FAMILIES = [
+  'concept_alias_merge', 'question_misconception_link', 'orphan_page_explains',
+  'block_addresses_pitfall', 'question_targets_concept', 'withdraw_erroneous_edge',
+] as const;
+const L1_ALLOWED_COMMANDS = ['content.addKnowledgeAlias', createVerifiedKnowledgeEdgeCommand] as const;
+const MAX_PENDING_SCAN = 1024;
+const MAX_OUTCOME_SCAN = 2048;
 
 export type DiscoveryCursor = Readonly<{ readonly changedTick: string; readonly id: FactId }>;
 export type PendingProposalSummary = Readonly<{
@@ -80,16 +92,72 @@ const normalizeDiscipline = (data: Record<string, unknown>): string => {
   return 'general';
 };
 
-function extractProposalTarget(input: unknown): { targetId?: string; rev?: number } {
+type ExtractedProposalTarget = Readonly<{ readonly targetId: string; readonly rev?: number }>;
+
+function extractProposalTargets(input: unknown): readonly ExtractedProposalTarget[] {
   const raw = asRecord(input);
   const inner = asRecord(raw.input);
   const src = Object.keys(inner).length ? inner : raw;
-  const targetId = [src.id, src.pageId, src.targetId, src.into].find(
+  const out: ExtractedProposalTarget[] = [];
+  const seen = new Set<string>();
+  const push = (targetId: unknown, rawRev: unknown) => {
+    if (typeof targetId !== 'string' || !ulidExact.test(targetId)) return;
+    const rev = typeof rawRev === 'number' && Number.isSafeInteger(rawRev) && rawRev >= 1 ? rawRev : undefined;
+    const key = `${targetId}@${rev ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ targetId, ...(rev !== undefined ? { rev } : {}) });
+  };
+  const directId = [src.id, src.pageId, src.targetId, src.into].find(
     (v): v is string => typeof v === 'string' && ulidExact.test(v),
   );
-  const rev = typeof src.expectedRev === 'number' && Number.isSafeInteger(src.expectedRev)
-    ? src.expectedRev : undefined;
-  return { ...(targetId ? { targetId } : {}), ...(rev !== undefined ? { rev } : {}) };
+  if (directId) push(directId, src.expectedRev);
+  const edge = asRecord(src.edge);
+  const fromUse = asRecord(asRecord(edge.from).sourceUse);
+  const toUse = asRecord(asRecord(edge.to).sourceUse);
+  push(fromUse.id, fromUse.rev);
+  push(toUse.id, toUse.rev);
+  return out;
+}
+
+async function collectPendingProposals(tx: ReadTransaction) {
+  const rows: { id: string; type: string; input: unknown }[] = [];
+  let overflowed = false;
+  for await (const row of iteratePendingProposals(tx)) {
+    if (rows.length >= MAX_PENDING_SCAN) {
+      overflowed = true;
+      break;
+    }
+    rows.push({ id: row.id, type: row.type, input: row.input });
+  }
+  return { rows, overflowed };
+}
+
+async function collectGardenOutcomes(tx: ReadTransaction) {
+  const rejected = new Set<string>();
+  const withdrawn = new Set<string>();
+  const pending = new Set<string>();
+  let scanned = 0;
+  let overflowed = false;
+  for await (const eff of iterateEffectRows(tx, {
+    ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+    state: 'done', pageSize: 128,
+  })) {
+    scanned += 1;
+    if (scanned > MAX_OUTCOME_SCAN) {
+      overflowed = true;
+      break;
+    }
+    const r = asRecord(eff.result);
+    const status = trimmedStr(r.status);
+    const keys = [trimmedStr(r.proposalKey), trimmedStr(r.revKey)].filter(Boolean);
+    for (const k of keys) {
+      if (status === 'rejected') rejected.add(k);
+      else if (status === 'withdrawn') withdrawn.add(k);
+      else if (status === 'pending_l2') pending.add(k);
+    }
+  }
+  return { rejected, withdrawn, pending, overflowed };
 }
 
 /**
@@ -110,43 +178,55 @@ export async function discoverSemanticGardeningPage(
   const held = options.held ?? await listMemoryHolds(tx);
   const targetTypes = [textbookPageType, assetType];
 
-  // Explicit cursor-paginated catalog head scan via Kagami (zero unbounded full scans).
-  const allHeads = await listObjectCatalogHeads(tx, {
+  // Explicit cursor-paginated Kagami catalog iteration (stable across > pageSize*3 and varying pageSize).
+  const pageRows: LiveFactRow[] = [];
+  let hasMore = false;
+  const startCursor = options.cursor
+    ? { id: options.cursor.id, tick: options.cursor.changedTick as Tick }
+    : undefined;
+  for await (const row of iterateObjectCatalog(tx, {
     types: targetTypes,
     order: 'changed_desc',
-    limit: pageSize * 3,
+    pageSize: Math.min(128, pageSize + 1),
     excludeHeld: false,
-  });
-  const afterCursor = options.cursor
-    ? allHeads.filter(h => {
-        const diff = BigInt(h.changedTick) - BigInt(options.cursor!.changedTick);
-        return diff < 0n || (diff === 0n && h.id > options.cursor!.id);
-      })
-    : allHeads;
-  const pageHeads = afterCursor.slice(0, pageSize);
-  const hasMore = afterCursor.length > pageSize;
-  const lastHead = pageHeads.at(-1);
-  const nextCursor: DiscoveryCursor | null = hasMore && lastHead
-    ? { changedTick: lastHead.changedTick, id: lastHead.id }
+    ...(startCursor ? { cursor: startCursor } : {}),
+  })) {
+    if (pageRows.length < pageSize) {
+      pageRows.push(row);
+    } else {
+      hasMore = true;
+      break;
+    }
+  }
+  const lastRow = pageRows.at(-1);
+  const nextCursor: DiscoveryCursor | null = hasMore && lastRow
+    ? { changedTick: lastRow.changedTick, id: lastRow.id }
     : null;
 
-  const stickyById = new Map(pageHeads.map(h => [h.id, h.sticky]));
-  const authorizedRows = await loadOrderedFacts(tx, pageHeads.map(h => h.id), options.purpose);
-  const visibleRows = authorizedRows.filter(row => !held.has(row.id) && !isCuriosityIsolated({
-    type: row.type, purpose: row.purpose, value: row.data,
-  }));
-  const excludedCount = pageHeads.length - visibleRows.length;
+  const pageIds = pageRows.map(r => r.id);
+  const revRows = pageIds.length
+    ? await readFactsWithRevs(tx, { ids: pageIds, purpose: options.purpose })
+    : [];
+  const stickyById = new Map(revRows.map(r => [r.id, r.sticky]));
+  const authorizedIds = new Set(revRows.map(r => r.id));
+  const visibleRows = pageRows.filter(row =>
+    authorizedIds.has(row.id) && !held.has(row.id) && !isCuriosityIsolated({
+      type: row.type, purpose: row.purpose, value: row.data,
+    }),
+  );
+  const excludedCount = pageRows.length - visibleRows.length;
 
-  // Bounded edge & question-state lookups via Kagami object catalog.
-  const [edgeRows, qStateRows, pendingRes, outcomeEffects] = await Promise.all([
-    readObjectCatalog(tx, { types: [knowledgeEdgeType], purpose: options.purpose, limit: 256, excludeHeld: true }),
+  // Bounded edge, question-state, pending proposal & outcome lookups via cursor iterators.
+  const visibleIds = visibleRows.map(r => r.id);
+  const [edgeRows, qStateRows, pendingRes, outcomes] = await Promise.all([
+    visibleIds.length
+      ? readEdgeDirectory(tx, { anchors: visibleIds, direction: 'both', purpose: options.purpose, limit: 256 })
+      : Promise.resolve([] as readonly LiveFactRow[]),
     readObjectCatalog(tx, {
       types: ['content.questionState'], purpose: options.purpose, limit: 256, excludeHeld: true,
     }),
-    listPendingProposals(tx, 64),
-    listEffectRows(tx, {
-      ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL, state: 'done', limit: 128,
-    }),
+    collectPendingProposals(tx),
+    collectGardenOutcomes(tx),
   ]);
 
   const linkedByNode = new Map<string, Set<string>>();
@@ -244,29 +324,29 @@ export async function discoverSemanticGardeningPage(
     }
   }
 
-  const suppressed = new Set<string>();
+  const suppressed = new Set<string>([
+    ...outcomes.rejected, ...outcomes.withdrawn, ...outcomes.pending,
+  ]);
   const existingPendingProposals: PendingProposalSummary[] = [];
   for (const row of pendingRes.rows) {
-    const { targetId, rev } = extractProposalTarget(row.input);
-    const revKey = targetId && rev !== undefined ? `${row.type}:${targetId}@${rev}` : undefined;
+    const targets = extractProposalTargets(row.input);
+    const primary = targets.find(t => t.rev !== undefined) ?? targets[0];
+    const revKey = primary?.rev !== undefined ? `${row.type}:${primary.targetId}@${primary.rev}` : undefined;
     existingPendingProposals.push({
-      commandId: row.id, type: row.type, ...(targetId ? { targetId } : {}), ...(revKey ? { revKey } : {}),
+      commandId: row.id,
+      type: row.type,
+      ...(primary?.targetId ? { targetId: primary.targetId } : {}),
+      ...(revKey ? { revKey } : {}),
     });
-    if (targetId && rev !== undefined) {
-      for (const fam of [
-        'concept_alias_merge', 'question_misconception_link', 'orphan_page_explains',
-        'block_addresses_pitfall', 'question_targets_concept', 'withdraw_erroneous_edge',
-      ]) suppressed.add(`${fam}:${targetId}@${rev}`);
+    for (const target of targets) {
+      if (target.rev === undefined) continue;
+      for (const fam of SEMANTIC_GARDENING_FAMILIES) suppressed.add(`${fam}:${target.targetId}@${target.rev}`);
     }
   }
-  for (const eff of outcomeEffects) {
-    const res = asRecord(eff.result);
-    const status = trimmedStr(res.status);
-    if (status !== 'rejected' && status !== 'withdrawn' && status !== 'pending_l2') continue;
-    const pKey = trimmedStr(res.proposalKey);
-    const rKey = trimmedStr(res.revKey);
-    if (pKey) suppressed.add(pKey);
-    if (rKey) suppressed.add(rKey);
+  if (pendingRes.overflowed || outcomes.overflowed) {
+    for (const row of visibleRows) {
+      for (const fam of SEMANTIC_GARDENING_FAMILIES) suppressed.add(`${fam}:${row.id}@${row.currentRev}`);
+    }
   }
 
   const candidateClusters: SemanticCandidateCluster[] = [];
@@ -321,6 +401,7 @@ export async function applySemanticGardeningBatch(
     readonly purpose: 'storage' | 'teaching';
     readonly candidates: readonly SemanticGardeningCandidate[];
     readonly requestPrefix: string;
+    readonly maySend: ExternalSourceRecipient;
     readonly nowMs?: number;
   }>,
 ): Promise<{
@@ -332,34 +413,44 @@ export async function applySemanticGardeningBatch(
 }> {
   const host = studioHost(db);
   const nowMs = params.nowMs ?? Date.now();
+  const maySend: ExternalSourceRecipient = params.maySend ?? (() => false);
   const prior = await host.snapshot(async tx => {
-    const [pendingRes, effects] = await Promise.all([
-      listPendingProposals(tx, 128),
-      listEffectRows(tx, {
-        ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL, state: 'done', limit: 256,
-      }),
+    const [pendingRes, outcomes] = await Promise.all([
+      collectPendingProposals(tx),
+      collectGardenOutcomes(tx),
     ]);
-    const rejected = new Set<string>();
-    const withdrawn = new Set<string>();
-    const pending = new Set<string>();
+    const rejected = new Set(outcomes.rejected);
+    const withdrawn = new Set(outcomes.withdrawn);
+    const pending = new Set(outcomes.pending);
     for (const row of pendingRes.rows) {
-      const { targetId, rev } = extractProposalTarget(row.input);
-      if (targetId && rev !== undefined) {
-        for (const fam of [
-          'concept_alias_merge', 'question_misconception_link', 'orphan_page_explains',
-          'block_addresses_pitfall', 'question_targets_concept', 'withdraw_erroneous_edge',
-        ]) pending.add(`${fam}:${targetId}@${rev}`);
+      for (const target of extractProposalTargets(row.input)) {
+        if (target.rev === undefined) continue;
+        for (const fam of SEMANTIC_GARDENING_FAMILIES) pending.add(`${fam}:${target.targetId}@${target.rev}`);
       }
     }
-    for (const eff of effects) {
-      const r = asRecord(eff.result);
-      const status = trimmedStr(r.status);
-      const keys = [trimmedStr(r.proposalKey), trimmedStr(r.revKey)].filter(Boolean);
-      for (const k of keys) {
-        if (status === 'rejected') rejected.add(k);
-        else if (status === 'withdrawn') withdrawn.add(k);
-        else if (status === 'pending_l2') pending.add(k);
-      }
+    // Exact stepKey suppression lookups prevent any scan-window blind spot.
+    for (const c of params.candidates) {
+      const revKey = `${c.family}:${c.targetId}@${c.targetRev}`;
+      const [rejRow, wdRow, l2Row] = await Promise.all([
+        readEffectReceipt(tx, {
+          ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+          stepKey: stableId('suppress', 'rejected', c.proposalKey, revKey),
+        }),
+        readEffectReceipt(tx, {
+          ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+          stepKey: stableId('suppress', 'withdrawn', c.proposalKey, revKey),
+        }),
+        readEffectReceipt(tx, {
+          ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+          stepKey: stableId('l2', c.proposalKey, revKey),
+        }),
+      ]);
+      if (rejRow?.state === 'done') rejected.add(c.proposalKey);
+      if (wdRow?.state === 'done') withdrawn.add(c.proposalKey);
+      if (l2Row?.state === 'done') pending.add(c.proposalKey);
+    }
+    if (pendingRes.overflowed || outcomes.overflowed) {
+      for (const c of params.candidates) pending.add(c.proposalKey);
     }
     return { rejected, withdrawn, pending };
   });
@@ -372,8 +463,9 @@ export async function applySemanticGardeningBatch(
   });
 
   const receipts: AppliedSemanticActionReceipt[] = [];
+  const candidateByKey = new Map(params.candidates.map(c => [c.proposalKey, c]));
   for (const key of plan.suppressedKeys) {
-    const orig = params.candidates.find(c => c.proposalKey === key);
+    const orig = candidateByKey.get(key);
     if (!orig) continue;
     receipts.push({
       proposalKey: key, family: orig.family, tier: 'yellow', status: 'suppressed',
@@ -387,154 +479,225 @@ export async function applySemanticGardeningBatch(
     });
   }
 
-  const resolveUse = async (tx: ReadTransaction, id: FactId) => {
-    const reader = createAuthorizedFactReader(tx, params.purpose, () => true);
-    const snap = await readAvailable(() => reader.fact(id, { mode: 'following' }));
-    return snap ? { id: snap.ref.id, rev: snap.ref.rev, accessEpoch: snap.accessEpoch, snap } : undefined;
-  };
-
-  const buildEdgeCommand = async (tx: ReadTransaction, action: PlannedSemanticGardeningAction) => {
-    const from = await resolveUse(tx, action.targetId);
-    const to = action.secondaryId ? await resolveUse(tx, action.secondaryId) : undefined;
-    if (!from || !to) return undefined;
-    const edgeId = factId(stableId('wave-c-edge', action.proposalKey, from.id, to.id));
-    const kind = action.edgeKind ?? (
-      action.family === 'orphan_page_explains' ? 'explains'
-        : action.family === 'block_addresses_pitfall' ? 'addresses_pitfall'
-          : action.family === 'question_targets_concept' ? 'targets_concept'
-            : 'related_to'
-    );
-    const fromKind = action.family === 'orphan_page_explains' || action.family === 'block_addresses_pitfall'
-      ? 'chapter' : action.family === 'question_targets_concept' || action.family === 'question_misconception_link'
-        ? 'question' : 'concept';
-    const toKind = action.family === 'block_addresses_pitfall' ? 'misconception' : 'concept';
-    const fromEnd = {
-      kind: fromKind,
-      sourceUse: { id: from.id, rev: from.rev, accessEpoch: from.accessEpoch },
-      ...(action.blockId ? { blockId: action.blockId } : {}),
-    };
-    const toEnd = { kind: toKind, sourceUse: { id: to.id, rev: to.rev, accessEpoch: to.accessEpoch } };
+  const recordL2Proposal = async (
+    tx: DbTransaction,
+    action: PlannedSemanticGardeningAction,
+    revKey: string,
+    cid: ReturnType<typeof commandId>,
+    res: { readonly state: string; readonly proposals: readonly string[] },
+  ): Promise<AppliedSemanticActionReceipt | undefined> => {
+    if (res.state !== 'proposed') return undefined;
+    const proposalId = res.proposals[0];
+    await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER,
+      stepKey: stableId('l2', action.proposalKey, revKey), label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+      input: { proposalKey: action.proposalKey, revKey },
+      result: {
+        status: 'pending_l2', proposalKey: action.proposalKey, revKey,
+        proposalId: proposalId ?? cid, historicalRefs: action.historicalRefs, atMs: nowMs,
+      } as unknown as Json,
+    }));
     return {
-      type: 'content.createKnowledgeEdge',
-      wroteId: edgeId,
-      input: {
-        id: edgeId,
-        purpose: params.purpose,
-        edge: {
-          kind,
-          scope: action.rationale,
-          from: fromEnd,
-          to: toEnd,
-          sourceUses: [
-            { id: from.id, rev: from.rev, accessEpoch: from.accessEpoch },
-            { id: to.id, rev: to.rev, accessEpoch: to.accessEpoch },
-          ],
-        },
-      } as Json,
+      proposalKey: action.proposalKey, family: action.family, tier: 'yellow', status: 'proposed_l2',
+      commandId: cid, ...(proposalId ? { proposalId } : {}), historicalRefs: action.historicalRefs,
     };
   };
 
-  // Execute Green L1 actions (strictly reversible draft operations with undo_token).
-  for (const action of plan.greenL1) {
+  for (const action of [...plan.greenL1, ...plan.yellowL2]) {
+    const orig = candidateByKey.get(action.proposalKey);
     const receipt = await host.lockedTx(async (tx): Promise<AppliedSemanticActionReceipt | undefined> => {
-      const bound = host.boundHandler(modules, hooks, tx);
-      const revKey = `${action.family}:${action.targetId}@${action.targetRev}`;
-      const isAlias = action.family === 'concept_alias_merge' && Boolean(action.alias);
-      let cmdType: string;
-      let cmdInput: Json;
-      let wroteId: FactId | undefined;
-      let undoDescriptor: Record<string, unknown>;
-      if (isAlias && action.alias) {
-        const target = await resolveUse(tx, action.targetId);
-        if (!target || target.rev !== action.targetRev) return undefined;
-        cmdType = 'content.addKnowledgeAlias';
-        cmdInput = { id: target.id, expectedRev: target.rev, alias: action.alias };
-        wroteId = target.id;
-        undoDescriptor = { kind: 'remove_alias', entityId: target.id, alias: action.alias };
-      } else {
-        const built = await buildEdgeCommand(tx, action);
-        if (!built) return undefined;
-        cmdType = built.type;
-        cmdInput = built.input;
-        wroteId = built.wroteId;
-        undoDescriptor = { kind: 'withdraw_edge', edgeId: built.wroteId };
-      }
-      const cid = commandId(stableId('wave-c-l1', params.requestPrefix, action.proposalKey));
-      // Alias writes are non-destructive for companion; new reversible L1 draft links follow
-      // kb-gardening's authorized green-lane createEdge pattern with paired undo_token.
-      const res = await bound({
-        actor: isAlias ? 'companion' : 'learner',
-        purpose: params.purpose,
-        type: cmdType,
-        id: cid,
-        input: cmdInput,
-      });
-      if (res.state !== 'done') return undefined;
-      const undoToken = action.undo_token ?? `undo:wave-c:${cid}`;
-      await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-        ownerKind: 'session', ownerId: GARDEN_OWNER,
-        stepKey: stableId('l1', undoToken), label: SEMANTIC_GARDEN_OUTCOME_LABEL,
-        input: { proposalKey: action.proposalKey, revKey },
-        result: {
-          status: 'applied_l1', proposalKey: action.proposalKey, revKey, commandId: cid,
-          undoToken, undo: undoDescriptor, wroteId: wroteId ?? null,
-          historicalRefs: action.historicalRefs, atMs: nowMs,
-        } as unknown as Json,
-      }));
-      return {
-        proposalKey: action.proposalKey, family: action.family, tier: 'green', status: 'applied_l1',
-        commandId: cid, ...(wroteId ? { wroteId } : {}), undoToken, historicalRefs: action.historicalRefs,
+      const held = await listMemoryHolds(tx);
+      const ids = [...new Set([
+        action.targetId,
+        ...(action.secondaryId ? [action.secondaryId] : []),
+        ...action.evidenceIds,
+      ])];
+      if (ids.some(id => held.has(id))) return undefined;
+      const revRows = await readFactsWithRevs(tx, { ids, includeAnyLearnerRev: true });
+      const metaById = new Map(revRows.map(r => [r.id, r]));
+      const reader = createAuthorizedFactReader(tx, params.purpose, maySend);
+      const openLive = async (id: FactId) => {
+        const meta = metaById.get(id);
+        if (!meta || meta.tombstoned || meta.retractedRev !== null) return undefined;
+        const snap = await readAvailable(() => reader.fact(id, { mode: 'following' }));
+        if (!snap || isCuriosityIsolated(snap)) return undefined;
+        return { snap, meta };
       };
-    });
-    if (receipt) receipts.push(receipt);
-  }
+      const target = await openLive(action.targetId);
+      if (!target || target.snap.ref.rev !== action.targetRev) return undefined;
+      const secondary = action.secondaryId ? await openLive(action.secondaryId) : undefined;
+      if (action.secondaryId && !secondary) return undefined;
+      if (secondary && orig?.secondaryRev !== undefined && secondary.snap.ref.rev !== orig.secondaryRev) {
+        return undefined;
+      }
+      const evidenceSnaps: FactSnapshot[] = [];
+      for (const evId of action.evidenceIds) {
+        const opened = await openLive(evId);
+        if (!opened) return undefined;
+        evidenceSnaps.push(opened.snap);
+      }
 
-  // Execute Yellow L2 proposals (batch item-by-item pending approval, never silent mutation).
-  for (const action of plan.yellowL2) {
-    const receipt = await host.lockedTx(async (tx): Promise<AppliedSemanticActionReceipt | undefined> => {
+      const liveTargetSticky = target.meta.sticky || asRecord(target.meta.data).sticky === true;
+      const liveSecondarySticky = secondary
+        ? (secondary.meta.sticky || asRecord(secondary.meta.data).sticky === true) : false;
+      const liveTargetLearner = target.meta.author === 'learner' || target.meta.anyLearnerRev;
+      const liveSecondaryLearner = secondary
+        ? (secondary.meta.author === 'learner' || secondary.meta.anyLearnerRev) : false;
+      const isSemanticMerge = action.family === 'concept_alias_merge' && Boolean(action.secondaryId) && !action.alias;
+
+      if (liveTargetSticky && (isSemanticMerge || action.family === 'withdraw_erroneous_edge')) {
+        return {
+          proposalKey: action.proposalKey, family: action.family, tier: 'red',
+          status: 'blocked_red', historicalRefs: action.historicalRefs,
+        };
+      }
+
       const bound = host.boundHandler(modules, hooks, tx);
       const revKey = `${action.family}:${action.targetId}@${action.targetRev}`;
-      const cid = commandId(stableId('wave-c-l2', params.requestPrefix, action.proposalKey));
-      let res;
+      const l2Cid = commandId(stableId('wave-c-l2', params.requestPrefix, action.proposalKey));
+
       if (action.family === 'withdraw_erroneous_edge') {
-        const edge = await resolveUse(tx, action.targetId);
-        if (!edge || edge.rev !== action.targetRev) return undefined;
-        res = (await propose_revision(bound, {
-          actor: 'companion', purpose: params.purpose, type: 'content.withdrawKnowledgeEdge',
-          id: cid, input: { id: edge.id, expectedRev: edge.rev },
+        const res = (await propose_revision(bound, {
+          actor: 'companion', purpose: params.purpose, type: withdrawKnowledgeEdgeCommand,
+          id: l2Cid, input: { id: target.snap.ref.id, expectedRev: target.snap.ref.rev },
         }, { review: true })).receipt;
-      } else if (action.family === 'concept_alias_merge' && action.secondaryId) {
-        const merge = await resolveUse(tx, action.targetId);
-        const keep = await resolveUse(tx, action.secondaryId);
-        if (!merge || !keep || merge.rev !== action.targetRev) return undefined;
-        res = await bound({
-          actor: 'companion', purpose: params.purpose, type: evolveGraphCommand, id: cid,
+        return recordL2Proposal(tx, action, revKey, l2Cid, res);
+      }
+
+      if (isSemanticMerge && secondary) {
+        const res = await bound({
+          actor: 'companion', purpose: params.purpose, type: evolveGraphCommand, id: l2Cid,
           input: {
-            action: 'merge', id: merge.id, expectedRev: merge.rev, into: keep.id, targetRev: keep.rev,
+            action: 'merge', id: target.snap.ref.id, expectedRev: target.snap.ref.rev,
+            into: secondary.snap.ref.id, targetRev: secondary.snap.ref.rev,
           },
         });
-      } else {
-        const built = await buildEdgeCommand(tx, action);
-        if (!built) return undefined;
-        res = (await propose_revision(bound, {
-          actor: 'companion', purpose: params.purpose, type: built.type, id: cid, input: built.input,
-        }, { review: true })).receipt;
+        return recordL2Proposal(tx, action, revKey, l2Cid, res);
       }
-      if (res.state !== 'proposed') return undefined;
-      const proposalId = res.proposals[0];
-      await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-        ownerKind: 'session', ownerId: GARDEN_OWNER,
-        stepKey: stableId('l2', action.proposalKey, revKey), label: SEMANTIC_GARDEN_OUTCOME_LABEL,
-        input: { proposalKey: action.proposalKey, revKey },
-        result: {
-          status: 'pending_l2', proposalKey: action.proposalKey, revKey,
-          proposalId: proposalId ?? cid, historicalRefs: action.historicalRefs, atMs: nowMs,
-        } as unknown as Json,
-      }));
-      return {
-        proposalKey: action.proposalKey, family: action.family, tier: 'yellow', status: 'proposed_l2',
-        commandId: cid, ...(proposalId ? { proposalId } : {}), historicalRefs: action.historicalRefs,
+
+      if (action.family === 'concept_alias_merge' && action.alias) {
+        const aliasInput = {
+          id: target.snap.ref.id, expectedRev: target.snap.ref.rev, alias: action.alias,
+        } as unknown as Json;
+        const canRunL1 = action.tier === 'green' && !liveTargetSticky && !liveTargetLearner;
+        if (canRunL1) {
+          const cid = commandId(stableId('wave-c-l1', params.requestPrefix, action.proposalKey));
+          const res = await bound({
+            actor: 'companion', purpose: params.purpose, type: 'content.addKnowledgeAlias',
+            id: cid, input: aliasInput,
+          });
+          if (res.state !== 'done' || !res.wrote.length) return undefined;
+          const appliedRev = res.wrote[0]!.rev;
+          const undoToken = action.undo_token ?? `undo:wave-c:${cid}`;
+          await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+            ownerKind: 'session', ownerId: GARDEN_OWNER,
+            stepKey: stableId('l1', undoToken), label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+            input: { proposalKey: action.proposalKey, revKey },
+            result: {
+              status: 'applied_l1', proposalKey: action.proposalKey, revKey, commandId: cid,
+              commandType: 'content.addKnowledgeAlias', undoToken,
+              undo: {
+                kind: 'remove_alias', entityId: target.snap.ref.id, alias: action.alias, expectedRev: appliedRev,
+              },
+              wroteId: target.snap.ref.id, appliedRev, historicalRefs: action.historicalRefs, atMs: nowMs,
+            } as unknown as Json,
+          }));
+          return {
+            proposalKey: action.proposalKey, family: action.family, tier: 'green', status: 'applied_l1',
+            commandId: cid, wroteId: target.snap.ref.id, undoToken, historicalRefs: action.historicalRefs,
+          };
+        }
+        const res = (await propose_revision(bound, {
+          actor: 'companion', purpose: params.purpose, type: 'content.addKnowledgeAlias',
+          id: l2Cid, input: aliasInput,
+        }, { review: true })).receipt;
+        return recordL2Proposal(tx, action, revKey, l2Cid, res);
+      }
+
+      if (!secondary) return undefined;
+      const kind = action.edgeKind ?? (
+        action.family === 'orphan_page_explains' ? 'explains'
+          : action.family === 'block_addresses_pitfall' ? 'addresses_pitfall'
+            : action.family === 'question_targets_concept' ? 'targets_concept'
+              : 'related_to'
+      );
+      const fromKind = action.family === 'orphan_page_explains' || action.family === 'block_addresses_pitfall'
+        ? 'chapter'
+        : action.family === 'question_targets_concept' || action.family === 'question_misconception_link'
+          ? 'question' : 'concept';
+      const toKind = action.family === 'block_addresses_pitfall' ? 'misconception' : 'concept';
+      const fromUse = {
+        id: target.snap.ref.id, rev: target.snap.ref.rev, accessEpoch: target.snap.accessEpoch,
       };
+      const toUse = {
+        id: secondary.snap.ref.id, rev: secondary.snap.ref.rev, accessEpoch: secondary.snap.accessEpoch,
+      };
+      const edgePayload = {
+        kind,
+        scope: action.rationale,
+        from: { kind: fromKind, sourceUse: fromUse, ...(action.blockId ? { blockId: action.blockId } : {}) },
+        to: { kind: toKind, sourceUse: toUse },
+        sourceUses: [fromUse, toUse],
+      };
+      const parsedEdge = parseEdgeClaim(edgePayload);
+      const existingEdges = await readEdgeDirectory(tx, {
+        anchors: [target.snap.ref.id], direction: 'out', relations: [kind], limit: 256,
+      });
+      const sameLiveEdge = existingEdges.some(row => {
+        const d = asRecord(row.data);
+        const f = asRecord(d.from);
+        const t = asRecord(d.to);
+        return trimmedStr(d.kind) === kind &&
+          trimmedStr(asRecord(f.sourceUse).id) === target.snap.ref.id &&
+          trimmedStr(asRecord(t.sourceUse).id) === secondary.snap.ref.id &&
+          (action.blockId ? trimmedStr(f.blockId) === action.blockId : !trimmedStr(f.blockId));
+      });
+      let edgeId = factId(stableId('wave-c-edge', action.proposalKey, target.snap.ref.id, secondary.snap.ref.id));
+      const existingById = (await listFactsStatus(tx, [edgeId]))[0];
+      const edgeAlreadyExists = sameLiveEdge || (existingById !== undefined && existingById.retractedRev === null);
+      if (existingById !== undefined) {
+        edgeId = factId(stableId(
+          'wave-c-edge-l2', action.proposalKey, target.snap.ref.id, secondary.snap.ref.id, String(target.snap.ref.rev),
+        ));
+      }
+      const proofSnap = evidenceSnaps.find(
+        ev => ev.type === knowledgeEdgeEvidenceType && Boolean(matchingKnowledgeEdgeEvidence(ev, parsedEdge)),
+      );
+      const canRunL1 = action.tier === 'green' &&
+        !liveTargetSticky && !liveSecondarySticky &&
+        !liveTargetLearner && !liveSecondaryLearner &&
+        !edgeAlreadyExists && Boolean(proofSnap);
+      if (canRunL1 && proofSnap) {
+        const cid = commandId(stableId('wave-c-l1', params.requestPrefix, action.proposalKey));
+        const verification = { id: proofSnap.ref.id, rev: proofSnap.ref.rev, accessEpoch: proofSnap.accessEpoch };
+        const res = await bound({
+          actor: 'companion', purpose: params.purpose, type: createVerifiedKnowledgeEdgeCommand, id: cid,
+          input: { id: edgeId, purpose: params.purpose, edge: edgePayload, verification } as unknown as Json,
+        });
+        if (res.state !== 'done' || !res.wrote.length) return undefined;
+        const appliedRev = res.wrote[0]!.rev;
+        const undoToken = action.undo_token ?? `undo:wave-c:${cid}`;
+        await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+          ownerKind: 'session', ownerId: GARDEN_OWNER,
+          stepKey: stableId('l1', undoToken), label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+          input: { proposalKey: action.proposalKey, revKey },
+          result: {
+            status: 'applied_l1', proposalKey: action.proposalKey, revKey, commandId: cid,
+            commandType: createVerifiedKnowledgeEdgeCommand, undoToken,
+            undo: { kind: 'withdraw_edge', edgeId, expectedRev: appliedRev },
+            wroteId: edgeId, appliedRev, historicalRefs: action.historicalRefs, atMs: nowMs,
+          } as unknown as Json,
+        }));
+        return {
+          proposalKey: action.proposalKey, family: action.family, tier: 'green', status: 'applied_l1',
+          commandId: cid, wroteId: edgeId, undoToken, historicalRefs: action.historicalRefs,
+        };
+      }
+      const res = (await propose_revision(bound, {
+        actor: 'companion', purpose: params.purpose, type: createKnowledgeEdgeCommand, id: l2Cid,
+        input: { id: edgeId, purpose: params.purpose, edge: edgePayload } as unknown as Json,
+      }, { review: true })).receipt;
+      return recordL2Proposal(tx, action, revKey, l2Cid, res);
     });
     if (receipt) receipts.push(receipt);
   }
@@ -562,22 +725,31 @@ export async function recordSemanticGardeningSuppression(
 ) {
   const host = studioHost(db);
   const atMs = params.nowMs ?? Date.now();
-  await host.lockedTx(tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-    ownerKind: 'session', ownerId: GARDEN_OWNER,
-    stepKey: stableId('suppress', params.status, params.proposalKey, params.revKey),
-    label: SEMANTIC_GARDEN_OUTCOME_LABEL,
-    input: { proposalKey: params.proposalKey, revKey: params.revKey },
-    result: {
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const input = { proposalKey: params.proposalKey, revKey: params.revKey };
+    const result = {
       status: params.status, proposalKey: params.proposalKey, revKey: params.revKey,
       reason: params.reason.slice(0, 240), ...(params.undoToken ? { undoToken: params.undoToken } : {}), atMs,
-    } as unknown as Json,
-  })));
+    } as unknown as Json;
+    await recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER,
+      stepKey: stableId('suppress', params.status, params.proposalKey, params.revKey),
+      label: SEMANTIC_GARDEN_OUTCOME_LABEL, input, result,
+    });
+    if (params.status === 'withdrawn' && params.undoToken) {
+      await recordCompletedEffect(tx, tick, {
+        ownerKind: 'session', ownerId: GARDEN_OWNER,
+        stepKey: stableId('suppress', 'withdrawn-token', params.undoToken),
+        label: SEMANTIC_GARDEN_OUTCOME_LABEL, input, result,
+      });
+    }
+  }));
 }
 
-/** Undo an L1 semantic gardening action via its undo_token and suppress silent re-application. */
+/** Undo an L1 semantic gardening action via kernel undoCommand with ownership/rev checks and idempotency. */
 export async function undoSemanticGardeningAction(
   db: Db,
-  modules: readonly LoadedModule[],
+  _modules: readonly LoadedModule[],
   hooks: CommandHooks,
   params: Readonly<{
     readonly undoToken: string;
@@ -588,48 +760,118 @@ export async function undoSemanticGardeningAction(
 ): Promise<Readonly<{ readonly undone: boolean; readonly proposalKey?: string; readonly revKey?: string }>> {
   const host = studioHost(db);
   const atMs = params.nowMs ?? Date.now();
-  return host.lockedTx(async tx => {
-    const rows = await listEffectRows(tx, {
-      ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL, limit: 256,
+  const reason = (params.reason ?? '学习者撤回绿灯整理').slice(0, 240);
+  const tokenSuppressKey = stableId('suppress', 'withdrawn-token', params.undoToken);
+  const l1StepKey = stableId('l1', params.undoToken);
+
+  const check = await host.snapshot(async tx => {
+    const alreadyByToken = await readEffectReceipt(tx, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL, stepKey: tokenSuppressKey,
     });
-    const hit = rows.map(r => asRecord(r.result)).find(
-      r => r.status === 'applied_l1' && r.undoToken === params.undoToken,
-    );
-    if (!hit) return { undone: false };
+    if (alreadyByToken?.state === 'done') {
+      const res = asRecord(alreadyByToken.result);
+      return {
+        kind: 'already_undone' as const,
+        proposalKey: trimmedStr(res.proposalKey),
+        revKey: trimmedStr(res.revKey),
+      };
+    }
+    const l1Row = await readEffectReceipt(tx, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL, stepKey: l1StepKey,
+    });
+    if (l1Row?.state !== 'done') return { kind: 'not_found' as const };
+    const hit = asRecord(l1Row.result);
+    if (hit.status !== 'applied_l1' || hit.undoToken !== params.undoToken) return { kind: 'not_found' as const };
     const proposalKey = trimmedStr(hit.proposalKey);
     const revKey = trimmedStr(hit.revKey);
-    const undo = asRecord(hit.undo);
-    const bound = host.boundHandler(modules, hooks, tx);
-    const cid = commandId(stableId('wave-c-undo', params.requestId, params.undoToken));
-    if (undo.kind === 'remove_alias' && typeof undo.entityId === 'string' && typeof undo.alias === 'string') {
-      const entity = (await listLiveFactRows(tx, { ids: [factId(undo.entityId)] }))[0];
-      if (entity) {
-        await bound({
-          actor: 'companion', purpose: 'storage', type: 'content.removeKnowledgeAlias',
-          id: cid, input: { id: entity.id, expectedRev: entity.currentRev, alias: undo.alias },
-        });
-      }
-    } else if (undo.kind === 'withdraw_edge' && typeof undo.edgeId === 'string') {
-      const edge = (await listLiveFactRows(tx, { ids: [factId(undo.edgeId)] }))[0];
-      if (edge) {
-        await bound({
-          actor: 'learner', purpose: 'storage', type: 'content.withdrawKnowledgeEdge',
-          id: cid, input: { id: edge.id, expectedRev: edge.currentRev },
-        });
-      }
-    }
-    await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-      ownerKind: 'session', ownerId: GARDEN_OWNER,
+    const alreadyByKey = await readEffectReceipt(tx, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL,
       stepKey: stableId('suppress', 'withdrawn', proposalKey, revKey),
-      label: SEMANTIC_GARDEN_OUTCOME_LABEL,
-      input: { proposalKey, revKey },
-      result: {
-        status: 'withdrawn', proposalKey, revKey, undoToken: params.undoToken,
-        reason: (params.reason ?? '学习者撤回绿灯整理').slice(0, 240), atMs,
-      } as unknown as Json,
-    }));
-    return { undone: true, proposalKey, revKey };
+    });
+    if (alreadyByKey?.state === 'done' && asRecord(alreadyByKey.result).undoToken === params.undoToken) {
+      return { kind: 'already_undone' as const, proposalKey, revKey };
+    }
+    const origCmdId = trimmedStr(hit.commandId);
+    const cmdType = trimmedStr(hit.commandType);
+    const wroteId = trimmedStr(hit.wroteId);
+    const appliedRev = typeof hit.appliedRev === 'number' && Number.isSafeInteger(hit.appliedRev) && hit.appliedRev >= 1
+      ? hit.appliedRev : undefined;
+    if (
+      !ulidExact.test(origCmdId) || !ulidExact.test(wroteId) || appliedRev === undefined ||
+      !(L1_ALLOWED_COMMANDS as readonly string[]).includes(cmdType)
+    ) return { kind: 'not_found' as const };
+    const [recorded, birth, liveRows, held] = await Promise.all([
+      readRecordedCommand(tx, commandId(origCmdId)),
+      readFactCommandBirth(tx, factId(wroteId), {
+        rev: appliedRev, commandId: commandId(origCmdId),
+        commandTypes: L1_ALLOWED_COMMANDS, author: 'companion',
+      }),
+      readFactsWithRevs(tx, { ids: [wroteId] }),
+      listMemoryHolds(tx),
+    ]);
+    const live = liveRows[0];
+    if (
+      !recorded || recorded.type !== cmdType || recorded.state !== 'done' ||
+      !birth || birth.rev !== appliedRev ||
+      !live || live.tombstoned || live.retractedRev !== null ||
+      live.sticky || live.author !== 'companion' || live.currentRev !== appliedRev ||
+      held.has(wroteId)
+    ) return { kind: 'not_found' as const };
+    return { kind: 'ready' as const, origCmdId: commandId(origCmdId), proposalKey, revKey };
   });
+
+  if (check.kind === 'already_undone') {
+    return { undone: true, proposalKey: check.proposalKey, revKey: check.revKey };
+  }
+  if (check.kind !== 'ready') return { undone: false };
+
+  try {
+    await undoCommand(db, {
+      learner: studioLearner,
+      commandId: check.origCmdId,
+      requestId: stableId('wave-c-undo', params.requestId, params.undoToken),
+      actor: 'companion',
+      reason,
+      hooks,
+    });
+  } catch (error) {
+    if (error instanceof KernelCommandError) {
+      if (error.kind === 'command_already_undone') {
+        const recorded = await host.snapshot(tx => readEffectReceipt(tx, {
+          ownerKind: 'session', ownerId: GARDEN_OWNER, label: SEMANTIC_GARDEN_OUTCOME_LABEL,
+          stepKey: tokenSuppressKey,
+        }));
+        if (recorded?.state === 'done') {
+          return { undone: true, proposalKey: check.proposalKey, revKey: check.revKey };
+        }
+        return { undone: false };
+      }
+      if (
+        error.kind === 'revision_conflict' || error.kind === 'protected_draft' ||
+        error.kind === 'command_not_undoable' || error.kind === 'not_found'
+      ) return { undone: false };
+    }
+    throw error;
+  }
+
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    const input = { proposalKey: check.proposalKey, revKey: check.revKey };
+    const result = {
+      status: 'withdrawn', proposalKey: check.proposalKey, revKey: check.revKey,
+      undoToken: params.undoToken, reason, atMs,
+    } as unknown as Json;
+    await recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER,
+      stepKey: stableId('suppress', 'withdrawn', check.proposalKey, check.revKey),
+      label: SEMANTIC_GARDEN_OUTCOME_LABEL, input, result,
+    });
+    await recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: GARDEN_OWNER,
+      stepKey: tokenSuppressKey,
+      label: SEMANTIC_GARDEN_OUTCOME_LABEL, input, result,
+    });
+  }));
+  return { undone: true, proposalKey: check.proposalKey, revKey: check.revKey };
 }
 
 export type InquiryBacklogItem = Readonly<{
@@ -683,11 +925,23 @@ export async function consumeInquiryBacklog(params: Readonly<{
   let handedOffJobs = 0;
   let recordedFindings = 0;
 
-  const priorKeys = await host.snapshot(async tx => {
-    const rows = await listEffectRows(tx, {
-      ownerKind: 'session', ownerId: INQUIRY_OWNER, label: INQUIRY_OUTCOME_LABEL, state: 'done', limit: 256,
+  let remainingMaintenanceUsd = Number.isFinite(params.maintenanceUsd) && params.maintenanceUsd > 0
+    ? params.maintenanceUsd : 0;
+  let remainingExplorationUsd = Number.isFinite(params.explorationUsd) && params.explorationUsd > 0
+    ? params.explorationUsd : 0;
+  const deductLaneBudget = (kind: InquiryKind, amountUsd: number) => {
+    if (params.zeroCostOnly || amountUsd <= 0) return;
+    if (kind === 'free_exploration') {
+      remainingExplorationUsd = Math.max(0, Number((remainingExplorationUsd - amountUsd).toFixed(6)));
+    } else {
+      remainingMaintenanceUsd = Math.max(0, Number((remainingMaintenanceUsd - amountUsd).toFixed(6)));
+    }
+  };
+  const hasPriorInquiry = (stepKey: string) => host.snapshot(async tx => {
+    const row = await readEffectReceipt(tx, {
+      ownerKind: 'session', ownerId: INQUIRY_OWNER, label: INQUIRY_OUTCOME_LABEL, stepKey,
     });
-    return new Set(rows.map(r => r.stepKey));
+    return row?.state === 'done';
   });
 
   const persistOutcome = async (rec: InquiryConsumptionRecord, stepKey: string, writeFinding?: {
@@ -723,7 +977,7 @@ export async function consumeInquiryBacklog(params: Readonly<{
     if (params.signal.aborted) break;
     if (dismissed.has(entry.dedupKey)) {
       const stepKey = stableId('inq', entry.dedupKey, 'dismissed');
-      if (!priorKeys.has(stepKey)) {
+      if (!(await hasPriorInquiry(stepKey))) {
         await persistOutcome({
           dedupKey: entry.dedupKey, kind: entry.kind, outcome: 'rejected',
           reason: 'dismissed_by_learner', witnesses: [],
@@ -783,7 +1037,7 @@ export async function consumeInquiryBacklog(params: Readonly<{
     if (inspected.status !== 'ok') {
       const outcome: InquiryDisposition = inspected.status === 'missing' ? 'skipped' : 'rejected';
       const stepKey = stableId('inq', entry.dedupKey, inspected.status);
-      if (!priorKeys.has(stepKey)) {
+      if (!(await hasPriorInquiry(stepKey))) {
         await persistOutcome({
           dedupKey: entry.dedupKey, kind: entry.kind, outcome,
           reason: inspected.status, witnesses: [],
@@ -794,12 +1048,17 @@ export async function consumeInquiryBacklog(params: Readonly<{
 
     const witnesses = agentSources(inspected.facts);
     const basisStep = stableId('inq', entry.dedupKey, ...witnesses.map(w => `${w.id}@${w.rev}:${w.epoch}`));
-    if (priorKeys.has(basisStep)) continue;
+    if (await hasPriorInquiry(basisStep)) continue;
     const primary = inspected.facts[0]!;
     const primaryTitle = trimmedStr(asRecord(primary.value).title) || primary.ref.id;
-    const laneBudget = entry.kind === 'free_exploration' ? params.explorationUsd : params.maintenanceUsd;
-    const canDispatch = Boolean(params.jobs && params.allowLlmDispatch && (laneBudget > 0 || params.zeroCostOnly));
-    const jobBudget = params.zeroCostOnly ? 0 : Math.min(entry.suggestedSmallBudget ?? 0.2, laneBudget);
+    const laneBudget = entry.kind === 'free_exploration' ? remainingExplorationUsd : remainingMaintenanceUsd;
+    const requestedBudget = typeof entry.suggestedSmallBudget === 'number' &&
+      Number.isFinite(entry.suggestedSmallBudget) && entry.suggestedSmallBudget > 0
+      ? entry.suggestedSmallBudget : 0.2;
+    const canDispatch = Boolean(
+      params.jobs && params.allowLlmDispatch && (params.zeroCostOnly || laneBudget > 0),
+    );
+    const jobBudget = params.zeroCostOnly ? 0 : Math.min(requestedBudget, laneBudget);
 
     if (entry.kind === 'investigate_repeatedly_failing_concept') {
       const matched = inspected.misconceptions.some(m => asRecord(m.data).conceptId === primary.ref.id);
@@ -810,6 +1069,7 @@ export async function consumeInquiryBacklog(params: Readonly<{
           sources: witnesses, rationale: entry.rationale, budgetUsd: jobBudget,
         });
         handedOffJobs += queued;
+        if (queued > 0) deductLaneBudget(entry.kind, jobBudget);
         await persistOutcome({
           dedupKey: entry.dedupKey, kind: entry.kind, outcome: 'handed_off',
           reason: matched ? 'dispatched_failing_concept_prep' : 'dispatched_concept_investigation',
@@ -884,6 +1144,7 @@ export async function consumeInquiryBacklog(params: Readonly<{
           needsBlindReview: true, ...(params.zeroCostOnly ? { zeroCostOnly: true } : {}),
         });
         handedOffJobs += queued;
+        if (queued > 0) deductLaneBudget(entry.kind, jobBudget);
         await persistOutcome({
           dedupKey: entry.dedupKey, kind: entry.kind, outcome: 'handed_off',
           reason: 'dispatched_contradiction_review', handoffRef: reqId, witnesses,
