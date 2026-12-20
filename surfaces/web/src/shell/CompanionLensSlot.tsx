@@ -13,7 +13,8 @@ import {
 } from './companion-paper-hints';
 import { SmBtn } from './DeskLensParts';
 import {
-  clearPendingCompanionBacktrace, clearPendingScratchAsk, consumePendingCompanionBacktrace, consumePendingScratchAsk,
+  classroomRoomIdentity, clearPendingCompanionBacktrace, clearPendingScratchAsk,
+  consumePendingCompanionBacktrace, consumePendingScratchAsk,
   OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type OpenDeskLensDetail,
   type ScratchAskPayload,
 } from './desk-lens-events';
@@ -148,7 +149,11 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
         : undefined,
     }));
   }, [pendingCitation]);
-  const routePath = route.split(/[?#]/)[0] ?? route, prevRoutePath = useRef(routePath);
+  const classroomRoom = classroomRoomIdentity(route);
+  const routePath = classroomRoom
+    ? `classroom:${classroomRoom.roomKey}`
+    : (route.split(/[?#]/)[0] ?? route);
+  const prevRoutePath = useRef(routePath);
   useLayoutEffect(() => {
     if (cite.curiosity && (!open || historyUi.show || prevRoutePath.current !== routePath)) {
       setCite(prev => ({ seq: prev.seq + 1, quote: '' }));
@@ -258,9 +263,12 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
           {!SAVED_ROUTE.test(route) && !RECORD_ROUTE.test(route) && !cite.attachment && !cite.curiosity && (
             <SmBtn v="tonal" onClick={citePage}>引用</SmBtn>
           )}
-          {recentChats.length > 0 &&
-            <SmBtn onClick={() => patchHistory({ show: !historyUi.show })}>{historyUi.show ? '返回对话' : '历史'}</SmBtn>}
-          {activeSession && !historyUi.show && <SmBtn onClick={() => {
+          {!classroomRoom && recentChats.length > 0 && (
+            <SmBtn onClick={() => patchHistory({ show: !historyUi.show })}>
+              {historyUi.show ? '返回对话' : '历史'}
+            </SmBtn>
+          )}
+          {!classroomRoom && activeSession && !historyUi.show && <SmBtn onClick={() => {
             if (cite.motif || cite.curiosity) {
               setCite({ seq: cite.seq + 1, quote: '' });
               setCitationFocus(null);
