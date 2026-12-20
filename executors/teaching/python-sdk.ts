@@ -50,10 +50,12 @@ export async function pythonPrerequisites(
   const rootRev = inSkip >= 0 ? prerequisites.conceptRef.fact.rev : successors.conceptRef.fact.rev;
   const edges = new Map([...prerequisites.edges, ...successors.edges].map(edge => [edge.id, prerequisiteEdge(edge)]));
   const truncated = prerequisites.truncated || successors.truncated;
-  const nextInboundSkip = prerequisites.truncated ? (prerequisites.nextSkipEdges ?? inSkip) : -1;
-  const nextOutboundSkip = successors.truncated ? (successors.nextSkipEdges ?? outSkip) : -1;
-  const hasMore = (prerequisites.truncated && nextInboundSkip > inSkip) ||
-    (successors.truncated && nextOutboundSkip > outSkip);
+  const nextInboundSkip = prerequisites.truncated && prerequisites.nextSkipEdges !== undefined
+    ? prerequisites.nextSkipEdges : -1;
+  const nextOutboundSkip = successors.truncated && successors.nextSkipEdges !== undefined
+    ? successors.nextSkipEdges : -1;
+  const hasMore = (nextInboundSkip >= 0 && nextInboundSkip > inSkip) ||
+    (nextOutboundSkip >= 0 && nextOutboundSkip > outSkip);
   return {
     state: 'ready' as const,
     ...(hasMore ? { nextPage: { inboundSkip: nextInboundSkip, outboundSkip: nextOutboundSkip } } : {}),

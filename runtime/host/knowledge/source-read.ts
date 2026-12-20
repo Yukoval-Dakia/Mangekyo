@@ -68,7 +68,9 @@ import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/lea
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
-import { catchUnavailable, memoAsync, optionalRecord, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
+import {
+  catchUnavailable, memoAsync, optionalRecord, recordAt, tryOr,
+} from '@mangekyo/module-activity/views/validation';
 import { openedSubmission, projectSource as project } from '@mangekyo/module-activity/views/workspace';
 import {
   workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes,
@@ -391,6 +393,21 @@ function sourceTraversal(
     return false;
   }
 
+  async function checkExternalFact(fact: FactSnapshot): Promise<boolean> {
+    const ownerRead = access.recipient === 'learner' || access.ownerExternalRead;
+    try {
+      await checkStudioExternalFact(
+        tx, fact,
+        ownerRead ? storagePurpose : sourcePurpose(access),
+        ownerRead ? 'learner' : access.maySend,
+        access.readExternalWitness,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function visitBasis(fact: FactSnapshot, root: boolean) {
     if (fact.type === workspaceEntryType) return visitEntry(fact);
     if (fact.type === misconceptionPatternType) return visitPattern(fact);
@@ -415,7 +432,8 @@ function sourceTraversal(
           reader.fact(id, opts) as Promise<FactSnapshot<Value>>,
       },
       isHeld, heldFacts,
-      visit: (sid, rev) => visit(sid, rev), visitConcept,
+      visit: (sid, rev, ownerBasis) => visit(sid, rev, ownerBasis), visitConcept,
+      checkExternal: checkExternalFact,
       verifyAttemptSources: async (attempt, itemId) => {
         if (access.recipient !== 'workspace') return visitPaper(workbookAttempt(attempt.value).paper);
         const opened = await openWorkbookQuestionSources(tx, attempt, {
@@ -432,8 +450,10 @@ function sourceTraversal(
   async function visit(sourceId: string, revision?: Revision, ownerBasis?: string): Promise<FactSnapshot | undefined> {
     if ((await isHeld(sourceId)) || path.size >= 32 || seen.size >= 1024 || syntheticStudyRecords.has(sourceId)) return;
     const options = revision === undefined ? ({ mode: 'following' } as const) : ({ mode: 'pinned', rev: revision } as const);
-    const fact = ownerBasis === 'activity.studyTurn' ? await readOwnStudyTurn(tx, sourceId, options)
-      : await (ownerBasis === 'activity.classroom' ? teachingRead(tx) : reader).fact(factId(sourceId), options);
+    const fact = ownerBasis === 'activity.studyTurn'
+      ? await readOwnStudyTurn(tx, sourceId, options)
+      : await (ownerBasis === 'activity.classroom' || ownerBasis === teachingPurpose
+          ? teachingRead(tx) : reader).fact(factId(sourceId), options);
     const ownerRead = access.recipient === 'learner' || access.ownerExternalRead;
     try {
       await checkStudioExternalFact(
@@ -944,6 +964,8 @@ export async function readKnowledgeGraph<Result>(
   rootWitnesses.forEach(w => access.track?.(...w));
   const dir = query.direction === 'outbound' ? 'out' : query.direction === 'inbound' ? 'in' : 'both';
   const kindSet: ReadonlySet<string> | undefined = query.edgeKinds.length ? new Set(query.edgeKinds) : undefined;
+  const edgeDirectoryLimit = 1025;
+  let directoryCapped = false;
   const traversed = await traverseKnowledgeGraph(
     query,
     concept,
@@ -957,8 +979,9 @@ export async function readKnowledgeGraph<Result>(
         state: 'explicit',
         purpose: sourcePurpose(access),
         order: 'id',
-        limit: 1025,
+        limit: edgeDirectoryLimit,
       });
+      if (dirRows.length >= edgeDirectoryLimit) directoryCapped = true;
       const candidateIds: string[] = [];
       for (const r of dirRows) {
         if (seen.has(r.id)) continue;
@@ -969,8 +992,10 @@ export async function readKnowledgeGraph<Result>(
         } | null;
         if (!d || (kindSet && (!d.kind || !kindSet.has(d.kind)))) continue;
         if (query.conceptsOnly && (d.from?.kind !== 'concept' || d.to?.kind !== 'concept')) continue;
-        const matchFrom = query.direction !== 'inbound' && epSet.has(`${d.from?.sourceUse?.id}:${d.from?.sourceUse?.rev}`);
-        const matchTo = query.direction !== 'outbound' && epSet.has(`${d.to?.sourceUse?.id}:${d.to?.sourceUse?.rev}`);
+        const fromKey = `${d.from?.sourceUse?.id}:${d.from?.sourceUse?.rev}`;
+        const toKey = `${d.to?.sourceUse?.id}:${d.to?.sourceUse?.rev}`;
+        const matchFrom = query.direction !== 'inbound' && epSet.has(fromKey);
+        const matchTo = query.direction !== 'outbound' && epSet.has(toKey);
         if (matchFrom || matchTo) candidateIds.push(r.id);
       }
       reads.boards.candidates(candidateIds.map(id => ({ id })));
@@ -996,6 +1021,8 @@ export async function readKnowledgeGraph<Result>(
     },
   );
   traversed.witnesses.forEach(w => access.track?.(...w));
+  const truncated = traversed.truncated || directoryCapped;
+  const incomplete = traversed.incomplete || directoryCapped;
   const nextCursor = traversed.nextSkipEdges !== undefined
     ? encodeReadCursor(authority, { s: traversed.nextSkipEdges })
     : undefined;
@@ -1003,8 +1030,8 @@ export async function readKnowledgeGraph<Result>(
     conceptRef: traversed.conceptRef,
     results: traversed.results,
     edges: traversed.edges,
-    truncated: traversed.truncated,
-    incomplete: traversed.incomplete,
+    truncated,
+    incomplete,
     ...(traversed.nextSkipEdges !== undefined ? { nextSkipEdges: traversed.nextSkipEdges } : {}),
     ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
   };

@@ -211,8 +211,12 @@ export function parseWorkspaceSearchCursorState(value: unknown): WorkspaceSearch
   const row = value as Record<string, unknown>;
   if (Object.keys(row).some(k => k !== 'b' && k !== 'i')) return undefined;
   const batch = row.b, index = row.i;
-  if (typeof batch !== 'number' || !Number.isSafeInteger(batch) || batch < 0 || batch > maxLexicalBatch) return undefined;
-  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index > candidateLimit * 2) return undefined;
+  if (typeof batch !== 'number' || !Number.isSafeInteger(batch) || batch < 0 || batch > maxLexicalBatch) {
+    return undefined;
+  }
+  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index > candidateLimit * 2) {
+    return undefined;
+  }
   return { batch, index };
 }
 
@@ -242,13 +246,17 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   semantic: WorkspaceRecall | undefined,
 ) {
   const pageSize = Math.max(1, Math.min(workspaceSearchMaxPageSize, options.pageSize ?? criteria.pageSize ?? 8));
-  const maxPageBytes = Math.max(1024, Math.min(workspaceSearchMaxPageBytes, options.maxPageBytes ?? workspaceSearchMaxPageBytes));
+  const maxPageBytes = Math.max(
+    1024, Math.min(workspaceSearchMaxPageBytes, options.maxPageBytes ?? workspaceSearchMaxPageBytes),
+  );
   const { cursor, ...query } = criteria;
   if (criteria.related && !related) return;
-  const watermarkTick = await readLearnerClock(asReadTx(tx)).catch(() => undefined);
+  const watermarkTick = await readLearnerClock(asReadTx(tx));
   const semanticSlice = semantic?.candidates.length ? semantic.candidates.slice(0, candidateLimit) : undefined;
   const semanticIds = new Set(semanticSlice?.map(c => c.id) ?? []);
-  const firstBatch = await lexicalCandidates(tx, criteria, options.purpose, options.syntheticIds, related?.links ?? [], 0);
+  const firstBatch = await lexicalCandidates(
+    tx, criteria, options.purpose, options.syntheticIds, related?.links ?? [], 0,
+  );
   const trigramUnavailable = firstBatch.trigramUnavailable;
   const extraBinding = [query, trigramUnavailable, semanticSlice ?? null];
   const fingerprint = await shortSha256Hex(
@@ -258,15 +266,19 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
   let startState: WorkspaceSearchCursorState = { batch: 0, index: 0 };
   let legacyCursor: string | undefined;
   if (cursor !== undefined) {
-    if (signedCursorPattern.test(cursor) && options.cursorCodec) {
-      startState = await codec.decode(cursor, extraBinding);
+    if (options.cursorCodec) {
+      if (!signedCursorPattern.test(cursor)) {
+        throw new WorkspaceSearchError('请使用上次结果中的 cursor。', 'cursor', 'invalid_args');
+      }
+      startState = await options.cursorCodec.decode(cursor, extraBinding);
     } else if (legacyCursorPattern.test(cursor)) {
       legacyCursor = cursor;
     } else {
-      throw new WorkspaceSearchError('查询或记录已变化，请去掉 cursor 重查。', 'cursor', 'basis_stale');
+      throw new WorkspaceSearchError('请使用上次结果中的 cursor。', 'cursor', 'invalid_args');
     }
   }
-  const results: (NonNullable<ReturnType<typeof projectWorkspaceSearchResult<Source['sourceRef']>>> & { matched: Match[] })[] = [];
+  type ProjectedHit = NonNullable<ReturnType<typeof projectWorkspaceSearchResult<Source['sourceRef']>>>;
+  const results: (ProjectedHit & { matched: Match[] })[] = [];
   const witnesses: Witness[] = [];
   const returned = new Set<string>();
   let usedBytes = 0;
@@ -283,7 +295,9 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
     batchesScanned += 1;
     const fetched = batch === 0
       ? firstBatch
-      : await lexicalCandidates(tx, criteria, options.purpose, options.syntheticIds, related?.links ?? [], batch * candidateLimit);
+      : await lexicalCandidates(
+          tx, criteria, options.purpose, options.syntheticIds, related?.links ?? [], batch * candidateLimit,
+        );
     const hasMoreLexical = fetched.rows.length > candidateLimit;
     const lexicalSlice = fetched.rows.slice(0, candidateLimit);
     const fused = batch === 0
@@ -301,9 +315,14 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
       if (returned.has(candidate.id) || candidate.learner !== tx.learner ||
           !isSourceFactId(candidate.id) || !searchableTypes.has(candidate.type)) continue;
       const opened = await resolve(candidate.id);
+      const relatedMismatch = Boolean(
+        criteria.related &&
+        !related?.links?.includes(candidate.id) &&
+        !opened?.source.links?.includes(criteria.related),
+      );
       if (!opened?.source || !opened.fact || opened.fact.type !== candidate.type ||
           opened.fact.ref.rev !== candidate.rev || opened.fact.accessEpoch !== candidate.accessEpoch ||
-          (criteria.related && !related?.links?.includes(candidate.id) && !opened.source.links?.includes(criteria.related))) continue;
+          relatedMismatch) continue;
       if (opened.source.scope === 'submission_only' && criteria.query) continue;
       const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria);
       if (!result) continue;

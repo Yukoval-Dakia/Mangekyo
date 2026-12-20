@@ -5,8 +5,14 @@ import { dedupeWitnesses } from './recall-budget.ts';
 export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management' | 'conversation' | 'reflection';
 const REGIONS_BY_INTENT = {
   tutoring: ['keypoints', 'learner_model', 'experience', 'current_answer', 'preferences', 'claims', 'memory', 'course_knowledge', 'verified_playbooks'],
-  planning: ['goal', 'scheduled_tasks', 'posture', 'directives', 'progress', 'preferences', 'claims', 'learner_model', 'todo', 'inventory'],
-  execution: ['current_answer', 'todo', 'posture', 'directives', 'progress', 'chronicle', 'verified_playbooks', 'experience'],
+  planning: [
+    'goal', 'scheduled_tasks', 'posture', 'directives', 'progress',
+    'preferences', 'claims', 'learner_model', 'todo', 'inventory',
+  ],
+  execution: [
+    'current_answer', 'todo', 'posture', 'directives', 'progress',
+    'chronicle', 'verified_playbooks', 'experience',
+  ],
   management: ['claims', 'directives'],
   history: ['chronicle', 'reflections', 'current_answer', 'claims', 'memory'],
   conversation: ['preferences', 'claims', 'memory', 'keypoints', 'experience'],

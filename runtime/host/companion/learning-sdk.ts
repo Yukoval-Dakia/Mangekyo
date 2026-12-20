@@ -285,7 +285,10 @@ export async function readLearningSdk(
   if ('ok' in rows) return rows;
   const nextCursor = hasMoreAttempts ? encodeReadCursor(authority, { o: offset + rows.length }) : undefined;
   const pageMeta = hasMoreAttempts || args.cursor !== undefined
-    ? { truncated: hasMoreAttempts, incomplete: hasMoreAttempts, ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}) }
+    ? {
+        truncated: hasMoreAttempts, incomplete: hasMoreAttempts,
+        ...(nextCursor ? { cursor: nextCursor, nextCursor } : {}),
+      }
     : undefined;
   if (method === 'attempts') {
     return { value: pageMeta ? { items: rows, ...pageMeta } : rows };

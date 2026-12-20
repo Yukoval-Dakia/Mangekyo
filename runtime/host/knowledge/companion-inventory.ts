@@ -1,6 +1,6 @@
 import { examScopeTitle } from '@mangekyo/contracts';
 import {
-  countStorageOnlyFacts, readAvailable, readObjectCatalog, snapshotFactReaders,
+  countStorageOnlyFacts, iterateObjectCatalog, readAvailable, snapshotFactReaders,
   type FactSnapshot, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
@@ -35,6 +35,8 @@ type StudyEntry = {
 type Item = { value: StudyEntry; sources: Parameters<SourceTrack>[]; grades: WorkspaceAssessmentBasis[] };
 export type TrackGrade = (grade: WorkspaceAssessmentBasis) => void;
 const recentWindow = 45 * DAY_MS;
+const inventoryScanLimit = 1024;
+const inventoryScanPageSize = 128;
 const inventoryPageSize = 32;
 const inventoryMaxPageBytes = 12 * 1024;
 const allowedInventoryKeys = new Set(['subject', 'cursor', 'since']);
@@ -67,9 +69,25 @@ export async function readCompanionInventory(
   const notice = unauthorizedAttemptCount
     ? { unauthorizedAttemptCount, notice: `另有${unauthorizedAttemptCount}份近期练习未开启同伴读取授权，开启后可跨科复盘` }
     : undefined;
-  const candidates = rows?.filter(row => allowsPurpose(row.purpose, purpose)) ?? await readObjectCatalog(tx, {
-    types: [...companionOriginalTypes, workbookAttemptType], purpose, order: 'changed_desc',
-  });
+  let candidates: LiveFactRow[];
+  let scanTruncated = false;
+  if (rows) {
+    candidates = rows.filter(row => allowsPurpose(row.purpose, purpose));
+  } else {
+    candidates = [];
+    for await (const row of iterateObjectCatalog(tx, {
+      types: [...companionOriginalTypes, workbookAttemptType],
+      purpose,
+      order: 'changed_desc',
+      pageSize: inventoryScanPageSize,
+    })) {
+      if (candidates.length >= inventoryScanLimit) {
+        scanTruncated = true;
+        break;
+      }
+      candidates.push(row);
+    }
+  }
   const maySend: WorkspaceSourceRecipient = Object.assign(
     (fact: FactSnapshot) => !held.has(fact.ref.id) && permitsRecallFact(fact) && recipient(fact),
     recipient.recipientId ? { recipientId: recipient.recipientId } : {},
@@ -182,7 +200,7 @@ export async function readCompanionInventory(
   for (let i = 0; ordered.length < items.length; i++) {
     for (const group of groups.values()) if (group[i]) ordered.push(group[i]!);
   }
-  return { items: ordered, notice, olderSubjects };
+  return { items: ordered, notice, olderSubjects, truncated: scanTruncated, incomplete: scanTruncated };
 }
 
 export function inventoryWitnesses(item: Item) {
@@ -241,7 +259,10 @@ function parseInventorySince(value: unknown): string | null | undefined {
   }
   const time = new Date(value);
   const day = new Date(value.slice(0, 10));
-  if (Number.isNaN(time.valueOf()) || Number.isNaN(day.valueOf()) || day.toISOString().slice(0, 10) !== value.slice(0, 10)) {
+  if (
+    Number.isNaN(time.valueOf()) || Number.isNaN(day.valueOf()) ||
+    day.toISOString().slice(0, 10) !== value.slice(0, 10)
+  ) {
     return undefined;
   }
   return time.toISOString();
@@ -286,7 +307,7 @@ export async function searchCompanionSubject(
     : state.w === 'explicit' && parsedSince
       ? { sinceMs: Date.parse(parsedSince), untilMs: anchorNowMs }
       : { sinceMs: recentStartMs, untilMs: anchorNowMs };
-  const { items, notice, olderSubjects } = await readCompanionInventory(
+  const { items, notice, olderSubjects, truncated: scanTruncated } = await readCompanionInventory(
     tx, maySend, anchorNowMs, trackGrade, undefined, undefined, undefined, windowOpts,
   );
   const hits = items.filter(item => subject === '全部' || item.value.subject === subject);
@@ -313,7 +334,7 @@ export async function searchCompanionSubject(
       ? { a: anchorNowMs, w: 'older', o: 0 }
       : undefined;
   const nextCursor = nextState ? encodeReadCursor(authority, nextState) : undefined;
-  const truncated = Boolean(nextCursor);
+  const truncated = Boolean(nextCursor) || scanTruncated;
   return JSON.stringify({
     ...notice,
     results,

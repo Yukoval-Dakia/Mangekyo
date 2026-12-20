@@ -386,7 +386,8 @@ export async function readPracticeHistory(
     nextState = { c: cursorState.c + pagedTargets.length, s: 0 };
   }
   const nextCursor = nextState ? encodeReadCursor(authority, nextState) : undefined;
-  const truncated = Boolean(nextCursor) || pageHitCap || !!result.windowTruncated || result.incompleteConceptIds.size > 0;
+  const truncated = Boolean(nextCursor) || pageHitCap ||
+    !!result.windowTruncated || result.incompleteConceptIds.size > 0;
   for (const assessment of assessments) access.trackAssessment?.(assessment);
   for (const witness of evidence) access.track(...witness);
   const identity = {

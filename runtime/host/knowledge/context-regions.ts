@@ -533,6 +533,9 @@ export async function collectRecallRegions(
     } else if (options.cursor !== undefined || page.items.length > 0) {
       cursorMeta = { truncated: page.truncated, incomplete: page.incomplete };
     }
+    if (options.cursor !== undefined) {
+      return { results, omissions: [], ...(cursorMeta ? { cursorMeta } : {}) };
+    }
   } else if (options.cursor !== undefined) {
     cursorError = { ok: false, code: 'invalid_args', message: '当前视点或区域不支持 cursor 续读。' };
     return { results, omissions: [], cursorError };

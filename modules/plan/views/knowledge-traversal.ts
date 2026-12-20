@@ -53,7 +53,8 @@ export async function traverseKnowledgeGraph<
 ) {
   const skipEdges = Math.max(0, Math.floor(pagination?.skipEdges ?? 0));
   const pageLimit = Math.max(1, Math.min(graphLimit, Math.floor(pagination?.pageLimit ?? graphLimit)));
-  const maxBytes = pagination?.maxBytes !== undefined ? Math.max(512, Math.min(defaultMaxBytes, pagination.maxBytes)) : undefined;
+  const maxBytes = pagination?.maxBytes !== undefined
+    ? Math.max(512, Math.min(defaultMaxBytes, pagination.maxBytes)) : undefined;
   const maxScanEdges = Math.max(
     skipEdges + pageLimit + 1,
     Math.min(defaultMaxScanEdges, Math.floor(pagination?.maxScanEdges ?? defaultMaxScanEdges)),
@@ -86,8 +87,12 @@ export async function traverseKnowledgeGraph<
     return { origin, target, fact, traversal: forward ? 'forward' : 'reverse' } as const;
   }
   const edgeBytes = (hit: Traversed<Value>, node?: Result) =>
-    pagination?.estimateBytes ? pagination.estimateBytes(hit, node) : Buffer.byteLength(JSON.stringify(node ? [hit, node] : hit));
-  function commitPath(path: Frontier<Source, Value, Witness>['path'], nodeKey: string, node?: Result): 'ok' | 'page_full' {
+    pagination?.estimateBytes
+      ? pagination.estimateBytes(hit, node)
+      : Buffer.byteLength(JSON.stringify(node ? [hit, node] : hit));
+  function commitPath(
+    path: Frontier<Source, Value, Witness>['path'], nodeKey: string, node?: Result,
+  ): 'ok' | 'page_full' {
     const fresh = path.filter(({ hit }) => !committedEdges.has(hit.id));
     if (!fresh.length) {
       if (node !== undefined && !emittedNodes.has(nodeKey)) {

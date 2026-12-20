@@ -40,7 +40,7 @@ async function execTool(
   return res as { ok: boolean; data?: Record<string, unknown>; code?: string; field?: string };
 }
 
-studioPgTest('MAN-633 B1 workspace-search breaks 256 cap to #257+ and fails closed on adversarial cursors', async db => {
+studioPgTest('MAN-633 B1 workspace-search breaks 256 cap and fails closed on adversarial cursors', async db => {
   const turn = stableId('b1-ws-turn');
   const ids = Array.from({ length: 265 }, (_, i) => stableId('b1-ws-item', String(i)));
   const privateId = stableId('b1-ws-private');
@@ -100,25 +100,35 @@ studioPgTest('MAN-633 B1 workspace-search breaks 256 cap to #257+ and fails clos
   const crossEntry = await execTool(tools, 'search_learning', { subject: '全部', cursor: firstCursor }, 32);
   expect(crossEntry).toMatchObject({ ok: false, code: 'basis_stale' });
 
+  // Unsigned legacy cursor rejected fail-closed when signed cursorCodec is active (S5).
+  const forgedLegacy = await execTool(tools, 'search_learning', {
+    kind: 'concept', tags: ['b1'], pageSize: 20, cursor: `${'0'.repeat(24)}:${'a'.repeat(24)}`,
+  }, 33);
+  expect(forgedLegacy).toMatchObject({ ok: false, code: 'invalid_args' });
+
   // Revocation invalidates existing cursor immediately.
   await mutateFactAccess(db, ids[0]!, { purpose: ['storage'], bumpEpoch: true });
   const afterRevoke = await execTool(tools, 'search_learning', {
     kind: 'concept', tags: ['b1'], pageSize: 20, cursor: firstCursor,
-  }, 33);
+  }, 34);
   expect(afterRevoke).toMatchObject({ ok: false, code: 'basis_stale' });
 
-  // Fresh cursor invalidated by memoryHold and permanent erasure.
-  const p1 = await execTool(tools, 'search_learning', { kind: 'concept', tags: ['b1'], pageSize: 20 }, 34);
+  // Fresh cursor invalidated by real memoryHold schema ({ target, held: true }) & held item becomes invisible (C1).
+  const p1 = await execTool(tools, 'search_learning', { kind: 'concept', tags: ['b1'], pageSize: 20 }, 35);
   const c2 = (p1.data as { nextCursor: string }).nextCursor;
   await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, stableId('b1-hold'), memoryHoldType, { targetId: ids[1]!, active: true }, ['storage']),
+    seedStudioFact(tx, tick, stableId('b1-hold'), memoryHoldType, { target: ids[1]!, held: true }, ['storage']),
   ));
   const afterHold = await execTool(tools, 'search_learning', {
     kind: 'concept', tags: ['b1'], pageSize: 20, cursor: c2,
-  }, 35);
+  }, 36);
   expect(afterHold).toMatchObject({ ok: false, code: 'basis_stale' });
+  const heldSearch = await execTool(tools, 'search_learning', { kind: 'concept', query: '概念条目-001' }, 37);
+  expect((heldSearch.data as { results: { id: string }[] }).results.map(r => r.id)).not.toContain(ids[1]);
+  const heldOpen = await execTool(tools, 'open_learning', { refs: ids[1]! }, 38);
+  expect(heldOpen.ok).toBe(false);
 
-  const p2 = await execTool(tools, 'search_learning', { kind: 'concept', tags: ['b1'], pageSize: 20 }, 36);
+  const p2 = await execTool(tools, 'search_learning', { kind: 'concept', tags: ['b1'], pageSize: 20 }, 39);
   const c3 = (p2.data as { nextCursor: string }).nextCursor;
   await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
     await tx.insert('erasure_requests', {
@@ -129,7 +139,7 @@ studioPgTest('MAN-633 B1 workspace-search breaks 256 cap to #257+ and fails clos
   }));
   const afterErase = await execTool(tools, 'search_learning', {
     kind: 'concept', tags: ['b1'], pageSize: 20, cursor: c3,
-  }, 37);
+  }, 40);
   expect(afterErase).toMatchObject({ ok: false, code: 'basis_stale' });
 });
 
@@ -334,7 +344,11 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   const v2Page = { title: '函数笔记', blocks: [{ id: 'p1', parentId: null, body: { kind: 'text', text: '新版定义' } }] };
   await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
     await seedStudioBatch(tx, tick, 'content.asset', conceptIds.map((id, i) => ({
-      id, data: { kind: 'concept', title: `概念-${i}`, blocks: [{ id: 'c1', parentId: null, body: { kind: 'text', text: `定义${i}` } }] },
+      id,
+      data: {
+        kind: 'concept', title: `概念-${i}`,
+        blocks: [{ id: 'c1', parentId: null, body: { kind: 'text', text: `定义${i}` } }],
+      },
     })), ['teaching']);
     await seedStudioRevisions(tx, tick, paperId, 'activity.workbookPaper', [paperV1, paperV2], ['teaching']);
     await seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', attemptData, ['teaching']);
@@ -469,14 +483,37 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
     d => d.historicalVersion === true && d.currentObjectRev === 2 && Boolean(d.versionNote),
   )).toBe(true);
 
-  // Memory hold immediately invalidates discussion cursor.
+  // C6: read_context({ intent: 'history', cursor }) without section skips inventory & history domains on page 2+.
+  const h1 = await execTool(tools, 'read_context', { intent: 'history' }, 7);
+  expect(h1.ok).toBe(true);
+  const h1Data = h1.data as { nextCursor?: string };
+  expect(h1Data.nextCursor).toBeTruthy();
+  const h2 = await execTool(tools, 'read_context', { intent: 'history', cursor: h1Data.nextCursor }, 8);
+  expect(h2.ok).toBe(true);
+  const h2Data = h2.data as { data: { chronicle?: { kind?: string; objectRev?: number }[]; inventory?: unknown[] } };
+  expect(h2Data.data.inventory).toBeUndefined();
+  expect(h2Data.data.chronicle).toHaveLength(2);
+  expect(h2Data.data.chronicle?.every(row => row.objectRev !== undefined)).toBe(true);
+
+  // Real memoryHold schema ({ target, held: true }) invalidates discussion cursor & hides held turn (C1).
   await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, stableId('b1-disc-hold'), memoryHoldType, { targetId: priorTurns[0]!, active: true }, ['storage']),
+    seedStudioFact(tx, tick, stableId('b1-disc-hold'), memoryHoldType, {
+      target: priorTurns[0]!, held: true,
+    }, ['storage']),
   ));
   const afterHold = await execTool(tools, 'read_context', {
     intent: 'history', section: 'discussion', cursor: b1.nextCursor,
-  }, 7);
+  }, 9);
   expect(afterHold).toMatchObject({ ok: false, code: 'basis_stale' });
+  const fresh1 = await execTool(tools, 'read_context', { intent: 'history', section: 'discussion' }, 10);
+  const f1 = fresh1.data as typeof b1;
+  const fresh2 = f1.nextCursor
+    ? await execTool(tools, 'read_context', { intent: 'history', section: 'discussion', cursor: f1.nextCursor }, 11)
+    : undefined;
+  const f2 = fresh2?.data as typeof b1 | undefined;
+  const visibleIds = [...(f1.data.chronicle ?? []), ...(f2?.data.chronicle ?? [])].map(d => d.id);
+  expect(visibleIds).toHaveLength(7);
+  expect(visibleIds).not.toContain(priorTurns[0]);
 });
 
 studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized leak', async db => {
@@ -557,8 +594,8 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
       text: '未授权折角密文', scope: { activity: textbookDogEarActivity, context: pageId, subject: 'blk-1' },
     }, ['storage']);
     const mkEnc = (createdAt: string, key = 'vertex') => ({
-      key, lang: 'en', signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 1200, taskMode: 'recall', sourceOrigin: 'personal' },
-      day: '2026-10-10', createdAt,
+      key, lang: 'en', day: '2026-10-10', createdAt,
+      signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 1200, taskMode: 'recall', sourceOrigin: 'personal' },
     });
     await seedStudioFact(tx, tick, enc1Id, 'learner.vocabEncounter', mkEnc('2026-10-10T09:00:00.000Z'), ['teaching']);
     await seedStudioFact(tx, tick, enc2Id, 'learner.vocabEncounter', mkEnc('2026-10-10T09:05:00.000Z'), ['teaching']);
@@ -706,12 +743,134 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
   expect(reflJson).not.toContain('未授权折角密文');
   expect(reflJson).not.toContain('未授权口诀密文');
 
+  // S4: curiosity-isolated correction must NOT suppress pending_correction on pendAttemptId.
+  const curCorrId = stableId('b1-dom-cur-corr');
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, curCorrId, 'activity.workbookCorrection', {
+      paperId, attempt: { id: pendAttemptId, rev: 1 }, itemId: 'q1',
+      correctedAnswer: '(1,0)', note: '好奇心隔离订正', accessEpoch: '0',
+      correctedAt: now, verdict: 'correct', curiosityWilderness: true,
+    }, ['teaching', 'curiosity']),
+  ));
+  const postureAfterCurCorr = await execTool(tools, 'read_context', { intent: 'planning', section: 'posture' }, 17);
+  expect(JSON.stringify(postureAfterCurCorr.data)).toContain(pendAttemptId);
+
+  // S3: pending proposal with visible id + nested held/storage-only paperId is skipped fail-closed.
+  const nestedPropCmd = stableId('b1-prop-nested-priv');
+  const nestedPrivPaper = stableId('b1-prop-nested-paper');
+  await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, nestedPrivPaper, 'activity.workbookPaper', paper, ['storage']);
+    await tx.insert('commands', [{
+      learner_id: learner, id: nestedPropCmd, type: 'content.saveTextbookPage',
+      input: JSON.stringify({ purpose: 'teaching', id: propTargetId, nested: { paperId: nestedPrivPaper } }),
+      state: 'proposed', tick,
+    }]);
+    await tx.insert('proposals', [{
+      learner_id: learner, command_id: nestedPropCmd,
+      input: JSON.stringify({ id: propTargetId, nested: { paperId: nestedPrivPaper } }),
+      state: 'pending', created_tick: tick,
+    }]);
+  }));
+  const progNested = await execTool(tools, 'read_context', { intent: 'execution', section: 'progress' }, 18);
+  expect(JSON.stringify(progNested.data)).not.toContain(nestedPropCmd);
+
+  // S2: classroom with held manifest input OR revoked/held handout questionRef/submissionRef is refused.
+  const planInputId = stableId('b1-s2-plan-input');
+  const planRoomTurn = stableId('b1-s2-plan-turn');
+  const planRoomId = stableId('b1-s2-plan-room');
+  const planDerivId = derivationId(stableId('b1-s2-plan-deriv'));
+  const refQId = stableId('b1-s2-bank-q');
+  const refSubId = stableId('b1-s2-sub');
+  const refRoomTurn = stableId('b1-s2-ref-turn');
+  const refRoomId = stableId('b1-s2-ref-room');
+  const subRoomTurn = stableId('b1-s2-sub-turn');
+  const subRoomId = stableId('b1-s2-sub-room');
+  await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, planInputId, 'content.asset', {
+      kind: 'concept', title: '受限输入概念',
+      blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '输入' } }],
+    }, ['teaching']);
+    await seedStudioFact(tx, tick, planRoomTurn, 'activity.studyTurn', {
+      sessionId: planRoomTurn, parentId: null, caseId: 'companion', answer: '开课',
+      model: 'm', baseUrl: 'http://127.0.0.1:9/v1', classroom: { mode: 'start', evidence: [] },
+    }, ['teaching']);
+    await storeSettledValue(tx, tick, {
+      kind: 'publish', previous: null, id: planDerivId, slotType, key: planRoomTurn,
+      deriver: 'activity/evidence-tutor', scope: { turn: planRoomTurn }, value: { classroomPlan: ['步骤一'] },
+      manifest: parseManifest({
+        version: 1, learner, purpose: 'teaching', gatherTick: tick,
+        inputs: [{ kind: 'fact', id: planInputId, rev: 1, accessEpoch: '0' as Tick, mode: 'pinned' }],
+      }),
+    }, { async onSlotChanged() {} });
+    await seedStudioFact(tx, tick, planRoomId, 'activity.classroom', {
+      version: 2, topic: '带计划输入课堂', minutes: 15, sessionId: planRoomTurn, status: 'active',
+      lastTurnId: planRoomTurn, plans: [{ turnId: planRoomTurn, derivationId: planDerivId }],
+      steps: [{ id: 's1', title: '步骤一', status: 'presented', turnId: planRoomTurn }],
+    }, ['teaching']);
+    await seedStudioFact(tx, tick, refQId, 'content.asset', {
+      kind: 'question', title: '题库原题',
+      blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '1+1=?' } }],
+    }, ['teaching']);
+    await seedStudioFact(tx, tick, refRoomTurn, 'activity.studyTurn', {
+      sessionId: refRoomTurn, parentId: null, caseId: 'companion', answer: '开课',
+      model: 'm', baseUrl: 'http://127.0.0.1:9/v1', classroom: { mode: 'start', evidence: [] },
+    }, ['teaching']);
+    await seedStudioFact(tx, tick, refRoomId, 'activity.classroom', {
+      version: 2, topic: '带题库引用课堂', minutes: 15, sessionId: refRoomTurn, status: 'active',
+      lastTurnId: refRoomTurn, plans: [],
+      steps: [{ id: 'q1', title: '例题', status: 'presented', turnId: refRoomTurn }],
+      handout: {
+        version: 2, rev: 1, blocks: [{
+          id: 'q1', kind: 'question', title: '例题', status: 'presented',
+          questionRef: { id: refQId, rev: 1, source: 'iqdb' },
+          snapshot: { prompt: '1+1=?', kind: 'short-answer' },
+        }],
+      },
+    }, ['teaching']);
+    await seedStudioFact(tx, tick, subRoomTurn, 'activity.studyTurn', {
+      sessionId: subRoomTurn, parentId: null, caseId: 'companion', answer: '开课',
+      model: 'm', baseUrl: 'http://127.0.0.1:9/v1', classroom: { mode: 'start', evidence: [] },
+    }, ['teaching']);
+    await seedStudioFact(tx, tick, refSubId, 'activity.interactiveCheck', {
+      checkId: refSubId, sessionId: subRoomTurn, turnId: subRoomTurn, conceptIds: [],
+      intent: 'micro_check', promptSummary: '检查', response: { skipped: false },
+      outcome: 'correct', occurredAt: now,
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, subRoomId, 'activity.classroom', {
+      version: 2, topic: '带作答引用课堂', minutes: 15, sessionId: subRoomTurn, status: 'active',
+      lastTurnId: subRoomTurn, plans: [],
+      steps: [{ id: 'q1', title: '例题', status: 'presented', turnId: subRoomTurn }],
+      handout: {
+        version: 2, rev: 1, blocks: [{
+          id: 'q1', kind: 'question', title: '例题', status: 'answered',
+          submissionRef: { id: refSubId, rev: 1 },
+          snapshot: { prompt: '1+1=?', kind: 'short-answer' },
+        }],
+      },
+    }, ['teaching']);
+  }));
+  expect((await execTool(tools, 'open_learning', { refs: planRoomId }, 19)).ok).toBe(true);
+  expect((await execTool(tools, 'open_learning', { refs: refRoomId }, 20)).ok).toBe(true);
+  expect((await execTool(tools, 'open_learning', { refs: subRoomId }, 21)).ok).toBe(true);
+  await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, stableId('b1-s2-hold-input'), memoryHoldType, {
+      target: planInputId, held: true,
+    }, ['storage']);
+    await seedStudioFact(tx, tick, stableId('b1-s2-hold-sub'), memoryHoldType, {
+      target: refSubId, held: true,
+    }, ['storage']);
+  }));
+  await mutateFactAccess(db, refQId, { purpose: ['storage'], bumpEpoch: true });
+  expect((await execTool(tools, 'open_learning', { refs: planRoomId }, 22)).ok).toBe(false);
+  expect((await execTool(tools, 'open_learning', { refs: refRoomId }, 23)).ok).toBe(false);
+  expect((await execTool(tools, 'open_learning', { refs: subRoomId }, 24)).ok).toBe(false);
+
   // carePause gates progress region cleanly.
   await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
     seedStudioFact(tx, tick, stableId('care-pause', learner), 'companion.carePause', {
       active: true, reason: '休息中', pausedAt: now,
     }, ['storage']),
   ));
-  const pausedProg = await execTool(tools, 'read_context', { intent: 'execution', section: 'progress' }, 16);
+  const pausedProg = await execTool(tools, 'read_context', { intent: 'execution', section: 'progress' }, 25);
   expect(JSON.stringify(pausedProg.data)).not.toContain(propTargetId);
 });

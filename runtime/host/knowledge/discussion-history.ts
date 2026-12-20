@@ -88,7 +88,10 @@ export async function priorDiscussionPage(
   if (current?.type !== studyTurnType) return empty;
   const followup = trySync(() => studyTurn(current.value));
   const selection = followup?.currentObject;
-  if (!followup || !selection || selection.id !== contextId || followup.turnOnly || followup.caseId !== 'companion') return empty;
+  if (
+    !followup || !selection || selection.id !== contextId ||
+    followup.turnOnly || followup.caseId !== 'companion'
+  ) return empty;
   const origin = await readFactOrigin(tx, current.ref.id, current.ref.rev);
   if (!origin) return empty;
   const source = await reopenDiscussionObject(tx, selection, held, maySend);

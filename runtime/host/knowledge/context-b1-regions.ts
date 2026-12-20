@@ -81,17 +81,24 @@ export async function collectPostureRegion(ctx: B1ContextAccess) {
       sent: item.sent, basis: item.basis,
     });
   }
+  const read = snapshotFactReaders(tx)(purpose, maySend);
   const correctedKeys = new Set<string>();
+  let scannedCorrections = 0;
   for await (const row of iterateObjectCatalog(tx, {
     types: [workbookCorrectionType], purpose, order: 'changed_desc', pageSize: 32,
   })) {
-    const corr = tryOr(() => workbookCorrection(row.data));
-    if (corr && !held.has(row.id) && !held.has(corr.attempt.id)) {
+    if (correctedKeys.size >= 128 || scannedCorrections >= 256) break;
+    scannedCorrections += 1;
+    if (held.has(row.id)) continue;
+    const corrFact = await readAvailable(() => read.fact(row.id, { mode: 'following' }));
+    if (!corrFact || !permitsRecallFact(corrFact)) continue;
+    const verified = await resolveVerified(tx, row.id, maySend, held);
+    if (!verified) continue;
+    const corr = tryOr(() => workbookCorrection(verified.root.value));
+    if (corr && !held.has(corr.paperId) && !held.has(corr.attempt.id)) {
       correctedKeys.add(`${corr.attempt.id}:${corr.itemId}`);
     }
-    if (correctedKeys.size >= 128) break;
   }
-  const read = snapshotFactReaders(tx)(purpose, maySend);
   let pendingCount = 0;
   let scannedAttempts = 0;
   for await (const row of iterateObjectCatalog(tx, {
@@ -128,7 +135,10 @@ export async function collectPostureRegion(ctx: B1ContextAccess) {
     const item = await resolveVerified(tx, row.id, maySend, held);
     if (!item) continue;
     const data = optionalRecord(item.root.value);
-    if (!data || typeof data.key !== 'string' || typeof data.createdAt !== 'string' || !optionalRecord(data.signal)) continue;
+    if (
+      !data || typeof data.key !== 'string' ||
+      typeof data.createdAt !== 'string' || !optionalRecord(data.signal)
+    ) continue;
     encounters.push(item.root.value as VocabEncounter);
     encounterWitnesses.push(...item.sent, ...item.basis);
   }
@@ -170,29 +180,45 @@ export async function collectDirectivesRegion(ctx: B1ContextAccess) {
   }
 }
 
-function proposalTargetIds(raw: unknown): string[] {
-  const obj = optionalRecord(raw);
-  if (!obj) return [];
+const MAX_PROPOSAL_SCAN_DEPTH = 12;
+const MAX_PROPOSAL_SCAN_NODES = 512;
+
+export function collectProposalFactIds(raw: unknown): {
+  readonly ids: readonly string[];
+  readonly truncated: boolean;
+} {
   const ids = new Set<string>();
-  const addId = (val: unknown) => {
-    if (typeof val === 'string' && isSourceFactId(val)) ids.add(val);
-    const rec = optionalRecord(val);
-    if (rec && typeof rec.id === 'string' && isSourceFactId(rec.id)) ids.add(rec.id);
-    const su = optionalRecord(rec?.sourceUse);
-    if (su && typeof su.id === 'string' && isSourceFactId(su.id)) ids.add(su.id);
+  const visited = new WeakSet<object>();
+  let nodes = 0;
+  let truncated = false;
+  const walk = (value: unknown, depth: number) => {
+    if (truncated || value === null || value === undefined) return;
+    if (typeof value === 'string') {
+      if (isSourceFactId(value)) ids.add(value);
+      return;
+    }
+    if (typeof value !== 'object' || visited.has(value)) return;
+    nodes += 1;
+    if (nodes > MAX_PROPOSAL_SCAN_NODES || depth > MAX_PROPOSAL_SCAN_DEPTH) {
+      truncated = true;
+      return;
+    }
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        walk(item, depth + 1);
+        if (truncated) return;
+      }
+      return;
+    }
+    for (const [key, val] of Object.entries(value)) {
+      if (isSourceFactId(key)) ids.add(key);
+      walk(val, depth + 1);
+      if (truncated) return;
+    }
   };
-  addId(obj.id);
-  addId(obj.ref);
-  addId(obj.targetId);
-  addId(obj.pageId);
-  const edge = optionalRecord(obj.edge);
-  if (edge) {
-    addId(edge.from);
-    addId(edge.to);
-    if (Array.isArray(edge.sourceUses)) edge.sourceUses.forEach(addId);
-  }
-  if (Array.isArray(obj.basis)) obj.basis.forEach(addId);
-  return [...ids];
+  walk(raw, 0);
+  return { ids: [...ids], truncated };
 }
 
 export async function collectProgressRegion(ctx: B1ContextAccess) {
@@ -205,7 +231,9 @@ export async function collectProgressRegion(ctx: B1ContextAccess) {
   for (const row of pending) {
     if (proposalCount >= 8) break;
     if (row.purpose !== purpose) continue;
-    const targets = proposalTargetIds(row.input);
+    const scanned = collectProposalFactIds(row.input);
+    if (scanned.truncated) continue;
+    const targets = scanned.ids;
     if (targets.some(id => held.has(id))) continue;
     const witnesses: GatewayWitness[] = [];
     let allAuthorized = true;
@@ -269,7 +297,9 @@ export async function collectProgressRegion(ctx: B1ContextAccess) {
   }
 }
 
-export async function collectHistoryDomainRecords(ctx: B1ContextAccess, includeChronicle: boolean, includeReflections: boolean) {
+export async function collectHistoryDomainRecords(
+  ctx: B1ContextAccess, includeChronicle: boolean, includeReflections: boolean,
+) {
   const { tx, held, maySend, add, matches } = ctx;
   if (includeChronicle) {
     let classCount = 0;

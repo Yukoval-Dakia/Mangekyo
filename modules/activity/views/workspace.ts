@@ -236,11 +236,15 @@ function classroomDisplay(value: unknown): (WorkspaceDisplay & {
     ? handout.blocks.filter(b => b.status !== 'unpresented')
     : room.steps.filter(s => s.status !== 'pending');
   const lines = handout
-    ? presented.map(b => classroomBlockText(b as Parameters<typeof classroomBlockText>[0])).filter((x): x is string => Boolean(x))
-    : room.steps.map(s => `[${s.status}] ${s.title}`);
+    ? handout.blocks
+        .filter(b => b.status !== 'unpresented')
+        .map(b => classroomBlockText(b as Parameters<typeof classroomBlockText>[0]))
+        .filter((x): x is string => Boolean(x))
+    : room.steps.filter(s => s.status !== 'pending').map(s => `[${s.status}] ${s.title}`);
   const revLabel = handout ? `讲义 v${handout.rev}` : '步骤版';
   const statusLabel = room.status === 'finished' ? '已结课' : room.status === 'archived' ? '已归档' : '进行中';
-  const head = `${room.topic}（${statusLabel} · ${revLabel} · 已呈现 ${presented.length}/${handout ? handout.blocks.length : room.steps.length}）`;
+  const totalCount = handout ? handout.blocks.length : room.steps.length;
+  const head = `${room.topic}（${statusLabel} · ${revLabel} · 已呈现 ${presented.length}/${totalCount}）`;
   const text = cleanText([head, ...lines].join('\n'));
   return {
     kind: 'classroom',
@@ -294,12 +298,17 @@ function extendedRecordDisplay(type: string, value: unknown): WorkspaceDisplay |
     if (!obs?.selfAssessment) return undefined;
     const label = obs.selfAssessment.rating === 'correct' ? '跟读自评已过' : '跟读自评需再练';
     const body = [label, obs.note].filter(Boolean).join('：');
-    return { kind: 'self_evaluation', title: label, excerpt: summary(body), text: cleanText(body), links: [obs.mountId] };
+    return {
+      kind: 'self_evaluation', title: label, excerpt: summary(body), text: cleanText(body), links: [obs.mountId],
+    };
   }
   if (type === learnerPreferenceType) {
     const row = optionalRecord(value);
     const scope = optionalRecord(row?.scope);
-    if (scope?.activity !== textbookDogEarActivity || typeof scope.context !== 'string' || typeof scope.subject !== 'string') {
+    if (
+      scope?.activity !== textbookDogEarActivity ||
+      typeof scope.context !== 'string' || typeof scope.subject !== 'string'
+    ) {
       return undefined;
     }
     const body = `教材页 ${scope.context} · 段落 ${scope.subject}`;
