@@ -1,7 +1,7 @@
 import {
-  factId,
+  deletionWatermark,
   listLiveFactRows,
-  newUlid,
+  listTombstonedIds,
   proveAuthDisjoint,
   readActiveMemoryHoldTargets,
   readAuthChangedTick,
@@ -9,526 +9,77 @@ import {
   type Db,
   type ExternalSourceRecipient,
   type FactId,
-  type Json,
+  type FactSnapshot,
   type ReadTransaction,
   type Tick,
 } from '@mangekyo/kernel/host-api';
-import { runCodeSandbox, type CodeSandboxRunRequest } from '@mangekyo/executor-code-sandbox';
+import type {
+  CodeSandboxRunRequest,
+  ResolvedCodeSandboxRunner,
+} from '@mangekyo/executor-code-sandbox';
 import { PREEMPTED_REASON, type LanePreemptionController } from '@mangekyo/temporal';
+import { readCarePauseStatus } from '../core/care-pause.ts';
 import { RequestError, studioHost } from '../core/identity.ts';
-import { openModelRead } from '../core/outbound-read.ts';
-import { backgroundBlock } from './faculty-budget.ts';
+import {
+  DEFAULT_BARRIER_POLL_MS,
+  DEFAULT_BARRIER_SNAPSHOT_TIMEOUT_MS,
+  DEFAULT_CANCEL_FORCE_TIMEOUT_MS,
+  DEFAULT_MAX_CONCURRENCY,
+  DEFAULT_MAX_PER_ROOT_BASIS,
+  DEFAULT_MAX_TREE_SANDBOX_CALLS,
+  DEFAULT_MAX_WORKER_SANDBOX_CALLS,
+  DEFAULT_POOL_FLOORS,
+  DEFAULT_SANDBOX_CALL_COST_MICROS,
+  DEFAULT_WORKER_SNAPSHOT_TIMEOUT_MS,
+  MAX_REPORT_FINDINGS,
+  RESEARCH_PURPOSE,
+  admitThreePoolBatch,
+  createBoundedSnapshotGate,
+  createTreeBudgetLedger,
+  estimateModelCallMicros,
+  isAllowedTool,
+  isPlainRecord,
+  isSafePositiveInt,
+  resolveActualModelMicros,
+  resolveAdmittedSandbox,
+  sanitizeSandboxRequest,
+  validateAdmissionConfig,
+  validateWorkerSpec,
+  type StructuredWorkerReport,
+  type ValidatedWorkerSpec,
+  type WorkerBudgetHandle,
+  type WorkerCancelReceipt,
+  type WorkerDispatchOutcome,
+  type WorkerDispatchSpec,
+  type WorkerExecutionContext,
+  type WorkerExecutionOutput,
+  type WorkerExecutor,
+  type WorkerFactRefWitness,
+  type WorkerGraphEdgeResult,
+  type WorkerInFlightSnapshot,
+  type WorkerModelRate,
+  type WorkerModelRunner,
+  type WorkerPoolFloors,
+  type WorkerReadOnlyToolkit,
+  type WorkerWriteViolation,
+} from './worker-contracts.ts';
+import {
+  boundedBackgroundBlock,
+  deepFreeze,
+  discoverScopeClosureBaseline,
+  extractEdgeEndpoints,
+  openResearchModelRead,
+  redactReportForCarePause,
+  toWitnessRef,
+  verifyWitnessClosure,
+} from './worker-witness.ts';
 
-export const RESEARCH_PURPOSE = 'background-research' as const;
-export const WORKER_ALLOWED_TOOLS = [
-  'inspect_authorized_fact',
-  'query_graph',
-  'run_sandbox',
-] as const;
-export type WorkerToolName = (typeof WORKER_ALLOWED_TOOLS)[number];
+export * from './worker-contracts.ts';
+export * from './worker-witness.ts';
 
-export const WORKER_POOLS = ['high_priority', 'long_horizon_prep', 'exploratory'] as const;
-export type WorkerPool = (typeof WORKER_POOLS)[number];
-export type WorkerContextMode = 'shared_brief' | 'blind';
-
-export const MAX_WORKER_MODEL_CALLS = 6;
-export const DEFAULT_MAX_CONCURRENCY = 4;
-export const DEFAULT_MAX_PER_ROOT_BASIS = 2;
-export const DEFAULT_BARRIER_POLL_MS = 20;
-
-export type WorkerPoolFloors = Readonly<Record<WorkerPool, number>>;
-export const DEFAULT_POOL_FLOORS: WorkerPoolFloors = {
-  high_priority: 2,
-  long_horizon_prep: 1,
-  exploratory: 1,
-};
-
-export type WorkerFactRefWitness = Readonly<{
-  id: FactId;
-  rev: number;
-  epoch: Tick;
-  type: string;
-}>;
-
-export type WorkerWriteViolation = Readonly<{
-  tool: string;
-  atMs: number;
-  reason: 'readonly_write_denied' | 'tool_not_allowed';
-}>;
-
-export type WorkerFindingPayload = Readonly<{
-  sourceId?: FactId;
-  chapterId?: string;
-  conceptIds?: readonly FactId[];
-  misconceptionKey?: string;
-  targetFactId?: FactId;
-  targetRev?: number;
-  title?: string;
-  summary: string;
-  verdict?: 'supported' | 'refuted' | 'inconclusive';
-  sandboxPassed?: boolean;
-  autonomy?: 'green_reversible' | 'yellow_proposal';
-  claim?: Json;
-}>;
-
-export type WorkerDispatchSpec = Readonly<{
-  workerId?: string;
-  trackId: string;
-  rootBasis: string;
-  pool: WorkerPool;
-  goal: string;
-  scope_fact_ids: readonly FactId[];
-  allowed_tools: readonly string[];
-  context_mode: WorkerContextMode;
-  shared_brief?: string;
-  upstream_conclusions?: readonly string[];
-  budget_micros: number;
-  max_model_calls: number;
-}>;
-
-export type ValidatedWorkerSpec = Readonly<{
-  workerId: string;
-  trackId: string;
-  rootBasis: string;
-  pool: WorkerPool;
-  goal: string;
-  scope_fact_ids: readonly FactId[];
-  allowed_tools: readonly WorkerToolName[];
-  context_mode: WorkerContextMode;
-  shared_brief?: string;
-  upstream_conclusions?: readonly string[];
-  budget_micros: number;
-  max_model_calls: number;
-}>;
-
-export type StructuredWorkerReport = Readonly<{
-  workerId: string;
-  trackId: string;
-  rootBasis: string;
-  pool: WorkerPool;
-  context_mode: WorkerContextMode;
-  status: 'completed' | 'cancelled' | 'budget_exceeded' | 'auth_aborted' | 'failed';
-  summary: string;
-  verdict?: 'supported' | 'refuted' | 'inconclusive' | 'needs_action';
-  progressVerified: boolean;
-  witnesses: readonly WorkerFactRefWitness[];
-  rejectedWitnessIds: readonly FactId[];
-  findings: readonly WorkerFindingPayload[];
-  reservedMicros: number;
-  spentMicros: number;
-  releasedMicros: number;
-  modelCallsUsed: number;
-  writeViolations: readonly WorkerWriteViolation[];
-  cancelReason?: string;
-  startedAtMs: number;
-  finishedAtMs: number;
-  abortLatencyMs?: number;
-}>;
-
-export type WorkerInFlightSnapshot = Readonly<{
-  workerId: string;
-  trackId: string;
-  rootBasis: string;
-  pool: WorkerPool;
-  context_mode: WorkerContextMode;
-  reservedMicros: number;
-  spentMicros: number;
-  startedAtMs: number;
-  scopeFactIds: readonly FactId[];
-}>;
-
-export type WorkerDispatchOutcome = Readonly<{
-  admitted: readonly WorkerInFlightSnapshot[];
-  deferred: readonly {
-    readonly workerId: string;
-    readonly trackId: string;
-    readonly pool: WorkerPool;
-    readonly reason: string;
-  }[];
-  rejected: readonly {
-    readonly workerId: string;
-    readonly trackId: string;
-    readonly reason: string;
-  }[];
-}>;
-
-export type WorkerCancelReceipt = Readonly<{
-  workerId: string;
-  cancelled: boolean;
-  reason: string;
-  spentMicros: number;
-  releasedMicros: number;
-  abortLatencyMs?: number;
-}>;
-
-export type WorkerExecutionOutput = Readonly<{
-  summary: string;
-  verdict?: StructuredWorkerReport['verdict'];
-  progressVerified?: boolean;
-  witnesses?: readonly WorkerFactRefWitness[];
-  findings?: readonly WorkerFindingPayload[];
-}>;
-
-export type WorkerBudgetHandle = Readonly<{
-  reservedMicros: number;
-  maxModelCalls: number;
-  spentMicros(): number;
-  remainingMicros(): number;
-  modelCallsUsed(): number;
-  chargeModelCall(costMicros: number): void;
-  beginPaidCall(estimatedMicros: number): Readonly<{
-    commit(actualMicros: number): void;
-    abortUnsettled(): void;
-  }>;
-}>;
-
-export type WorkerGraphEdgeResult = Readonly<{
-  edge: WorkerFactRefWitness;
-  fromId: FactId;
-  toId: FactId;
-  relation: string;
-}>;
-
-export type WorkerReadOnlyToolkit = Readonly<{
-  inspect_authorized_fact(id: FactId): Promise<Readonly<{ ref: WorkerFactRefWitness; value: Json }>>;
-  query_graph(
-    anchors: readonly FactId[],
-    options?: Readonly<{
-      direction?: 'out' | 'in' | 'both';
-      relations?: readonly string[];
-      limit?: number;
-    }>,
-  ): Promise<readonly WorkerGraphEdgeResult[]>;
-  run_sandbox(request: CodeSandboxRunRequest): Promise<unknown>;
-  invokeTool(toolName: string, args: unknown): Promise<unknown>;
-  attemptWrite(commandType: string, payload?: unknown): never;
-}>;
-
-export type WorkerExecutionContext = Readonly<{
-  workerId: string;
-  trackId: string;
-  rootBasis: string;
-  pool: WorkerPool;
-  goal: string;
-  contextMode: WorkerContextMode;
-  sharedBrief?: string;
-  upstreamConclusions?: readonly string[];
-  scopeFactIds: readonly FactId[];
-  allowedTools: readonly WorkerToolName[];
-  signal: AbortSignal;
-  budget: WorkerBudgetHandle;
-  tools: WorkerReadOnlyToolkit;
-}>;
-
-export type WorkerExecutor = (ctx: WorkerExecutionContext) => Promise<WorkerExecutionOutput>;
-
-export type TreeBudgetSnapshot = Readonly<{
-  parentMicros: number;
-  activeReservedMicros: number;
-  settledSpentMicros: number;
-  remainingMicros: number;
-  totalAllocatedMicros: number;
-}>;
-
-const isAllowedTool = (tool: string): tool is WorkerToolName =>
-  (WORKER_ALLOWED_TOOLS as readonly string[]).includes(tool);
-
-const isWorkerPool = (pool: string): pool is WorkerPool =>
-  (WORKER_POOLS as readonly string[]).includes(pool);
-
-const isSafePositiveInt = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-
-const isSafeNonNegInt = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-
-export function validateWorkerSpec(
-  spec: WorkerDispatchSpec,
-): { readonly ok: true; readonly spec: ValidatedWorkerSpec } | { readonly ok: false; readonly reason: string } {
-  if (!spec.trackId?.trim() || !spec.rootBasis?.trim() || !spec.goal?.trim()) {
-    return { ok: false, reason: 'invalid_spec_identity' };
-  }
-  if (!isWorkerPool(spec.pool)) {
-    return { ok: false, reason: 'invalid_pool' };
-  }
-  if (spec.context_mode !== 'shared_brief' && spec.context_mode !== 'blind') {
-    return { ok: false, reason: 'invalid_context_mode' };
-  }
-  if (!isSafePositiveInt(spec.budget_micros)) {
-    return { ok: false, reason: 'invalid_budget' };
-  }
-  if (!isSafePositiveInt(spec.max_model_calls) || spec.max_model_calls > MAX_WORKER_MODEL_CALLS) {
-    return { ok: false, reason: 'invalid_max_model_calls' };
-  }
-  if (!Array.isArray(spec.allowed_tools) || spec.allowed_tools.length === 0) {
-    return { ok: false, reason: 'empty_allowed_tools' };
-  }
-  const allowedTools: WorkerToolName[] = [];
-  for (const tool of spec.allowed_tools) {
-    if (typeof tool !== 'string' || !isAllowedTool(tool)) {
-      return { ok: false, reason: 'tool_not_allowed' };
-    }
-    if (!allowedTools.includes(tool)) allowedTools.push(tool);
-  }
-  if (!Array.isArray(spec.scope_fact_ids) || spec.scope_fact_ids.length === 0) {
-    return { ok: false, reason: 'empty_scope_fact_ids' };
-  }
-  const scopeFactIds: FactId[] = [];
-  for (const rawId of spec.scope_fact_ids) {
-    if (typeof rawId !== 'string' || !rawId.trim()) {
-      return { ok: false, reason: 'invalid_scope_fact_id' };
-    }
-    const id = factId(rawId.trim());
-    if (!scopeFactIds.includes(id)) scopeFactIds.push(id);
-  }
-  const isBlind = spec.context_mode === 'blind';
-  return {
-    ok: true,
-    spec: {
-      workerId: spec.workerId?.trim() || newUlid(),
-      trackId: spec.trackId.trim(),
-      rootBasis: spec.rootBasis.trim(),
-      pool: spec.pool,
-      goal: spec.goal.trim().slice(0, 600),
-      scope_fact_ids: scopeFactIds,
-      allowed_tools: allowedTools,
-      context_mode: spec.context_mode,
-      ...(!isBlind && spec.shared_brief ? { shared_brief: spec.shared_brief.slice(0, 1200) } : {}),
-      ...(!isBlind && spec.upstream_conclusions?.length
-        ? { upstream_conclusions: spec.upstream_conclusions.slice(0, 8).map(c => c.slice(0, 240)) }
-        : {}),
-      budget_micros: spec.budget_micros,
-      max_model_calls: spec.max_model_calls,
-    },
-  };
-}
-
-type ChildLedgerState = {
-  readonly reservedMicros: number;
-  spentMicros: number;
-  unsettledMicros: number;
-  settled: boolean;
-};
-
-export function createTreeBudgetLedger(parentBudgetMicros: number) {
-  if (!isSafeNonNegInt(parentBudgetMicros)) {
-    throw new RequestError(400, '父级微美元预算无效。', 'invalid_budget');
-  }
-  const children = new Map<string, ChildLedgerState>();
-  let activeReservedMicros = 0;
-  let settledSpentMicros = 0;
-
-  const remainingMicros = () => parentBudgetMicros - activeReservedMicros - settledSpentMicros;
-
-  function reserve(workerId: string, childMicros: number): void {
-    if (!isSafePositiveInt(childMicros) || children.has(workerId)) {
-      throw new RequestError(409, '子工作体微美元预留无效。', 'invalid_budget');
-    }
-    if (childMicros > remainingMicros()) {
-      throw new RequestError(409, '子预算超出父预算上限。', 'budget_exceeded');
-    }
-    activeReservedMicros += childMicros;
-    children.set(workerId, { reservedMicros: childMicros, spentMicros: 0, unsettledMicros: 0, settled: false });
-  }
-
-  function charge(workerId: string, costMicros: number): void {
-    const entry = children.get(workerId);
-    if (!entry || entry.settled) {
-      throw new RequestError(409, '子工作体已结算，无法继续扣费。', 'budget_exceeded');
-    }
-    if (!isSafeNonNegInt(costMicros)) {
-      throw new RequestError(409, '模型调用缺少合法微美元定价。', 'unpriced_model_call');
-    }
-    if (entry.spentMicros + entry.unsettledMicros + costMicros > entry.reservedMicros) {
-      throw new RequestError(409, '子工作体已超出微美元封顶。', 'budget_exceeded');
-    }
-    entry.spentMicros += costMicros;
-  }
-
-  function beginUnsettled(workerId: string, estimatedMicros: number): void {
-    const entry = children.get(workerId);
-    if (!entry || entry.settled) {
-      throw new RequestError(409, '子工作体已结算，无法发起扣费调用。', 'budget_exceeded');
-    }
-    if (!isSafeNonNegInt(estimatedMicros)) {
-      throw new RequestError(409, '预估微美元定价无效。', 'unpriced_model_call');
-    }
-    if (entry.spentMicros + entry.unsettledMicros + estimatedMicros > entry.reservedMicros) {
-      throw new RequestError(409, '预估调用超出子预算封顶。', 'budget_exceeded');
-    }
-    entry.unsettledMicros += estimatedMicros;
-  }
-
-  function commitUnsettled(workerId: string, estimatedMicros: number, actualMicros: number): void {
-    const entry = children.get(workerId);
-    if (!entry || entry.settled) return;
-    entry.unsettledMicros = Math.max(0, entry.unsettledMicros - estimatedMicros);
-    if (!isSafeNonNegInt(actualMicros)) {
-      entry.spentMicros = entry.reservedMicros;
-      throw new RequestError(409, '模型实际费用缺失，按预留保守结算。', 'budget_exceeded');
-    }
-    if (entry.spentMicros + actualMicros > entry.reservedMicros) {
-      entry.spentMicros = entry.reservedMicros;
-      throw new RequestError(409, '实际消耗超出子预算，按预留保守结算。', 'budget_exceeded');
-    }
-    entry.spentMicros += actualMicros;
-  }
-
-  function settle(workerId: string): Readonly<{ reservedMicros: number; spentMicros: number; releasedMicros: number }> {
-    const entry = children.get(workerId);
-    if (!entry) return { reservedMicros: 0, spentMicros: 0, releasedMicros: 0 };
-    if (entry.settled) {
-      return {
-        reservedMicros: entry.reservedMicros,
-        spentMicros: entry.spentMicros,
-        releasedMicros: entry.reservedMicros - entry.spentMicros,
-      };
-    }
-    const conservativeSpent = Math.min(entry.reservedMicros, entry.spentMicros + entry.unsettledMicros);
-    entry.spentMicros = conservativeSpent;
-    entry.unsettledMicros = 0;
-    entry.settled = true;
-    activeReservedMicros -= entry.reservedMicros;
-    settledSpentMicros += conservativeSpent;
-    return {
-      reservedMicros: entry.reservedMicros,
-      spentMicros: conservativeSpent,
-      releasedMicros: entry.reservedMicros - conservativeSpent,
-    };
-  }
-
-  function spentOf(workerId: string): number {
-    const entry = children.get(workerId);
-    return entry ? Math.min(entry.reservedMicros, entry.spentMicros + entry.unsettledMicros) : 0;
-  }
-
-  function snapshot(): TreeBudgetSnapshot {
-    return {
-      parentMicros: parentBudgetMicros,
-      activeReservedMicros,
-      settledSpentMicros,
-      remainingMicros: remainingMicros(),
-      totalAllocatedMicros: activeReservedMicros + settledSpentMicros,
-    };
-  }
-
-  return { reserve, charge, beginUnsettled, commitUnsettled, settle, spentOf, snapshot };
-}
-
-export type ThreePoolAdmissionOptions = Readonly<{
-  maxConcurrency: number;
-  maxPerRootBasis: number;
-  poolFloors: WorkerPoolFloors;
-  exploratoryEnabled: boolean;
-  waitingTrackIds?: ReadonlySet<string>;
-}>;
-
-export function admitThreePoolBatch(
-  candidates: readonly ValidatedWorkerSpec[],
-  active: readonly Pick<WorkerInFlightSnapshot, 'pool' | 'rootBasis'>[],
-  options: ThreePoolAdmissionOptions,
-): Readonly<{
-  admitted: readonly ValidatedWorkerSpec[];
-  deferred: readonly { readonly spec: ValidatedWorkerSpec; readonly reason: string }[];
-}> {
-  const maxConcurrency = Math.max(1, Math.floor(options.maxConcurrency));
-  const rawBasisCap = Math.max(1, Math.min(2, Math.floor(options.maxPerRootBasis)));
-  const maxPerRootBasis = maxConcurrency >= 2 ? Math.min(rawBasisCap, maxConcurrency - 1) : 1;
-  const activeByPool: Record<WorkerPool, number> = { high_priority: 0, long_horizon_prep: 0, exploratory: 0 };
-  const activeByBasis = new Map<string, number>();
-  let totalActive = active.length;
-  for (const item of active) {
-    activeByPool[item.pool] += 1;
-    activeByBasis.set(item.rootBasis, (activeByBasis.get(item.rootBasis) ?? 0) + 1);
-  }
-  const floors: Record<WorkerPool, number> = {
-    high_priority: Math.max(0, options.poolFloors.high_priority),
-    long_horizon_prep: Math.max(0, options.poolFloors.long_horizon_prep),
-    exploratory: options.exploratoryEnabled ? Math.max(0, options.poolFloors.exploratory) : 0,
-  };
-  const admitted: ValidatedWorkerSpec[] = [];
-  const deferred: { readonly spec: ValidatedWorkerSpec; readonly reason: string }[] = [];
-  const eligible: ValidatedWorkerSpec[] = [];
-  for (const spec of candidates) {
-    if (options.waitingTrackIds?.has(spec.trackId)) {
-      deferred.push({ spec, reason: 'track_in_wait_backoff' });
-      continue;
-    }
-    if (spec.pool === 'exploratory' && !options.exploratoryEnabled) {
-      deferred.push({ spec, reason: 'exploratory_zeroed' });
-      continue;
-    }
-    eligible.push(spec);
-  }
-  const taken = new Set<string>();
-  const canTakeBasis = (basis: string) => (activeByBasis.get(basis) ?? 0) < maxPerRootBasis;
-  const take = (spec: ValidatedWorkerSpec) => {
-    taken.add(spec.workerId);
-    admitted.push(spec);
-    totalActive += 1;
-    activeByPool[spec.pool] += 1;
-    activeByBasis.set(spec.rootBasis, (activeByBasis.get(spec.rootBasis) ?? 0) + 1);
-  };
-  // Pass 1: honor each pool's guaranteed floor quota before any elastic borrowing.
-  for (const pool of WORKER_POOLS) {
-    for (const spec of eligible) {
-      if (spec.pool !== pool || taken.has(spec.workerId)) continue;
-      if (totalActive >= maxConcurrency) break;
-      if (activeByPool[pool] >= floors[pool]) break;
-      if (!canTakeBasis(spec.rootBasis)) continue;
-      take(spec);
-    }
-  }
-  // Pass 2: elastic idle borrowing across remaining free slots (priority order, still bounded by rootBasis).
-  for (const pool of WORKER_POOLS) {
-    for (const spec of eligible) {
-      if (spec.pool !== pool || taken.has(spec.workerId)) continue;
-      if (totalActive >= maxConcurrency) break;
-      if (!canTakeBasis(spec.rootBasis)) continue;
-      take(spec);
-    }
-  }
-  for (const spec of eligible) {
-    if (taken.has(spec.workerId)) continue;
-    const reason = !canTakeBasis(spec.rootBasis) ? 'root_basis_cap' : 'concurrency_limit';
-    deferred.push({ spec, reason });
-  }
-  return { admitted, deferred };
-}
-
-export async function verifyWitnessClosure(
-  tx: ReadTransaction,
-  scopeFactIds: readonly FactId[],
-  witnesses: readonly WorkerFactRefWitness[],
-  maySend: ExternalSourceRecipient,
-): Promise<Readonly<{ verified: readonly WorkerFactRefWitness[]; rejected: readonly FactId[] }>> {
-  const scopeSet = new Set<string>(scopeFactIds);
-  const held = await readActiveMemoryHoldTargets(tx);
-  const { read } = await openModelRead(tx, RESEARCH_PURPOSE, maySend, undefined, held);
-  const verified: WorkerFactRefWitness[] = [];
-  const rejected: FactId[] = [];
-  const seen = new Set<string>();
-  for (const witness of witnesses) {
-    const key = `${witness.id}:${witness.rev}:${witness.epoch}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (!scopeSet.has(witness.id) || held.has(witness.id)) {
-      rejected.push(witness.id);
-      continue;
-    }
-    try {
-      const fact = await read.fact(witness.id, { mode: 'following' });
-      if (fact.ref.rev !== witness.rev || fact.accessEpoch !== witness.epoch || fact.type !== witness.type) {
-        rejected.push(witness.id);
-        continue;
-      }
-      verified.push(witness);
-    } catch {
-      rejected.push(witness.id);
-    }
-  }
-  return { verified, rejected };
-}
+const BARRIER_TAPER_CHECK_INTERVAL_MS = 1_000;
+const MAX_GRAPH_ANCHORS = 32;
+const MAX_DISPATCH_BATCH_SIZE = 32;
 
 export type WorkerPrimitivesDeps = Readonly<{
   db: Db;
@@ -540,9 +91,18 @@ export type WorkerPrimitivesDeps = Readonly<{
   exploratoryEnabled?: boolean;
   maySend?: ExternalSourceRecipient;
   preemption?: LanePreemptionController;
-  sandbox?: (request: CodeSandboxRunRequest) => Promise<unknown>;
+  sandbox?: ResolvedCodeSandboxRunner | ((request: CodeSandboxRunRequest) => Promise<unknown>);
+  sandboxEnv?: NodeJS.ProcessEnv;
+  maxWorkerSandboxCalls?: number;
+  maxTreeSandboxCalls?: number;
+  sandboxCallCostMicros?: number;
+  callModel?: WorkerModelRunner;
+  modelRate?: WorkerModelRate;
   now?: () => number;
   barrierPollMs?: number;
+  cancelForceTimeoutMs?: number;
+  barrierSnapshotTimeoutMs?: number;
+  workerSnapshotTimeoutMs?: number;
   reserveParentSpend?: (maximumMicros: number, local: boolean) => Promise<void>;
   localZeroCost?: boolean;
   onWorkerSettled?: (report: StructuredWorkerReport) => void;
@@ -552,8 +112,11 @@ type RunningWorkerEntry = {
   readonly spec: ValidatedWorkerSpec;
   readonly controller: AbortController;
   readonly startedAtMs: number;
-  readonly scopeBaseline: ReadonlyMap<string, Readonly<{ rev: number; epoch: Tick }>>;
-  readonly unheldAtStart: ReadonlySet<string>;
+  readonly baselineAuthTick: Tick;
+  readonly baselineDeletionWatermark: string;
+  readonly closureIds: Set<FactId>;
+  readonly closureBaseline: Map<string, Readonly<{ rev: number; epoch: Tick }>>;
+  readonly unheldAtStart: Set<string>;
   readonly promise: Promise<StructuredWorkerReport>;
   settled: boolean;
   cancelReason?: string;
@@ -564,60 +127,135 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
   const host = studioHost(deps.db);
   const now = deps.now ?? Date.now;
   const maySend: ExternalSourceRecipient = deps.maySend ?? (() => true);
-  const sandbox = deps.sandbox ?? runCodeSandbox;
+  const admittedSandbox = resolveAdmittedSandbox(deps.sandbox, deps.sandboxEnv ?? process.env);
   const maxConcurrency = deps.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
   const maxPerRootBasis = deps.maxPerRootBasis ?? DEFAULT_MAX_PER_ROOT_BASIS;
   const poolFloors: WorkerPoolFloors = { ...DEFAULT_POOL_FLOORS, ...deps.poolFloors };
-  const barrierPollMs = Math.max(5, deps.barrierPollMs ?? DEFAULT_BARRIER_POLL_MS);
-  const ledger = createTreeBudgetLedger(deps.parentBudgetMicros);
+  validateAdmissionConfig({ maxConcurrency, maxPerRootBasis, poolFloors });
+
+  const maxWorkerSandboxCalls = deps.maxWorkerSandboxCalls ?? DEFAULT_MAX_WORKER_SANDBOX_CALLS;
+  const maxTreeSandboxCalls = deps.maxTreeSandboxCalls ?? DEFAULT_MAX_TREE_SANDBOX_CALLS;
+  const sandboxCallCostMicros = deps.sandboxCallCostMicros ?? DEFAULT_SANDBOX_CALL_COST_MICROS;
+  if (
+    !isSafePositiveInt(maxWorkerSandboxCalls)
+    || !isSafePositiveInt(maxTreeSandboxCalls)
+    || !isSafePositiveInt(sandboxCallCostMicros)
+  ) {
+    throw new RequestError(400, '沙箱调用上限或成本配置无效。', 'invalid_sandbox_config');
+  }
+  const barrierPollMs = deps.barrierPollMs ?? DEFAULT_BARRIER_POLL_MS;
+  if (typeof barrierPollMs !== 'number' || !Number.isFinite(barrierPollMs) || barrierPollMs < 5) {
+    throw new RequestError(400, 'barrierPollMs 配置无效。', 'invalid_concurrency_config');
+  }
+  const cancelForceTimeoutMs = deps.cancelForceTimeoutMs ?? DEFAULT_CANCEL_FORCE_TIMEOUT_MS;
+  const barrierSnapshotTimeoutMs =
+    deps.barrierSnapshotTimeoutMs ?? DEFAULT_BARRIER_SNAPSHOT_TIMEOUT_MS;
+  const workerSnapshotTimeoutMs =
+    deps.workerSnapshotTimeoutMs ?? DEFAULT_WORKER_SNAPSHOT_TIMEOUT_MS;
+  if (
+    !isSafePositiveInt(cancelForceTimeoutMs)
+    || !isSafePositiveInt(barrierSnapshotTimeoutMs)
+    || !isSafePositiveInt(workerSnapshotTimeoutMs)
+  ) {
+    throw new RequestError(400, '超时配置必须为正整数。', 'invalid_concurrency_config');
+  }
+
+  const ledger = createTreeBudgetLedger(deps.parentBudgetMicros, {
+    localZeroCost: deps.localZeroCost === true,
+  });
+  const modelPricing = {
+    localZeroCost: deps.localZeroCost === true,
+    ...(deps.modelRate ? { modelRate: deps.modelRate } : {}),
+  };
   const treeController = new AbortController();
   const inFlight = new Map<string, RunningWorkerEntry>();
   const settledReports = new Map<string, StructuredWorkerReport>();
   const settledWaiters: Array<() => void> = [];
-  const snapshotQueue: Array<() => void> = [];
-  let activeSnapshots = 0;
-  let baselineAuthTick: Tick | null = null;
+  const workerSnapshotGate = createBoundedSnapshotGate();
+  const barrierSnapshotGate = createBoundedSnapshotGate();
+
+  let dispatchTail: Promise<void> = Promise.resolve();
   let parentReserved = false;
+  let parentReservePromise: Promise<void> | undefined;
+  let treeBaselineAuthTick: Tick | null = null;
+  let lastTaperCheckAtMs = 0;
+  let treeSandboxCallsUsed = 0;
   let treeAbortReasonValue: string | undefined;
   let treeAbortStartedAt: number | undefined;
   let barrierTimer: ReturnType<typeof setInterval> | undefined;
   let checkingBarrier = false;
 
-  // Keep at most 1 worker/barrier DB snapshot checked out at a time so PG pool
-  // always retains idle connections for kernel liveReadCheck and orchestrator lockedTx.
-  async function runBoundedSnapshot<T>(
-    read: (tx: ReadTransaction) => Promise<T>,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    signal?.throwIfAborted();
-    if (activeSnapshots >= 1) {
-      await new Promise<void>((resolve, reject) => {
-        const wake = () => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve();
-        };
-        const onAbort = () => {
-          const idx = snapshotQueue.indexOf(wake);
-          if (idx >= 0) snapshotQueue.splice(idx, 1);
-          reject(signal?.reason ?? new RequestError(409, '子工作体已取消。', 'cancelled'));
-        };
-        if (signal?.aborted) {
-          onAbort();
-          return;
-        }
-        snapshotQueue.push(wake);
-        signal?.addEventListener('abort', onAbort, { once: true });
-      });
-    }
-    signal?.throwIfAborted();
-    activeSnapshots += 1;
+  async function withDispatchLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = dispatchTail;
+    let release!: () => void;
+    dispatchTail = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    await prev;
     try {
-      return await host.snapshot(read);
+      return await fn();
     } finally {
-      activeSnapshots -= 1;
-      snapshotQueue.shift()?.();
+      release();
     }
   }
+
+  async function ensureParentReserved(): Promise<void> {
+    if (parentReserved || !deps.reserveParentSpend || deps.parentBudgetMicros <= 0) return;
+    if (!parentReservePromise) {
+      parentReservePromise = deps
+        .reserveParentSpend(deps.parentBudgetMicros, Boolean(deps.localZeroCost))
+        .then(() => {
+          parentReserved = true;
+        })
+        .finally(() => {
+          if (!parentReserved) parentReservePromise = undefined;
+        });
+    }
+    await parentReservePromise;
+  }
+
+  async function runGatedSnapshot<T>(
+    gate: ReturnType<typeof createBoundedSnapshotGate>,
+    read: (tx: ReadTransaction) => Promise<T>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const unlock = await gate.acquire(signal);
+    const snapshotPromise = host.snapshot(read).finally(unlock);
+    snapshotPromise.catch(() => undefined);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const racePromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new RequestError(504, '快照读取超时。', 'snapshot_timeout'));
+      }, timeoutMs);
+      if (signal) {
+        onAbort = () =>
+          reject(signal.reason ?? new RequestError(409, '子工作体已取消。', 'cancelled'));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    racePromise.catch(() => undefined);
+    try {
+      return await Promise.race([snapshotPromise, racePromise]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  const runWorkerSnapshot = <T>(read: (tx: ReadTransaction) => Promise<T>, signal?: AbortSignal) =>
+    runGatedSnapshot(workerSnapshotGate, read, workerSnapshotTimeoutMs, signal);
+
+  const runBarrierSnapshot = <T>(read: (tx: ReadTransaction) => Promise<T>) =>
+    runGatedSnapshot(
+      barrierSnapshotGate,
+      read,
+      barrierSnapshotTimeoutMs,
+      treeController.signal,
+    );
 
   const notifyWaiters = () => {
     while (settledWaiters.length) settledWaiters.pop()?.();
@@ -649,36 +287,83 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
   }
 
   const stopBarrierIfIdle = () => {
-    if (inFlight.size === 0 && barrierTimer) {
-      clearInterval(barrierTimer);
-      barrierTimer = undefined;
+    if (inFlight.size === 0) {
+      treeBaselineAuthTick = null;
+      lastTaperCheckAtMs = 0;
+      if (barrierTimer) {
+        clearInterval(barrierTimer);
+        barrierTimer = undefined;
+      }
     }
+  };
+
+  const syncLateSettlement = (
+    workerId: string,
+    receipt?: Readonly<{ reservedMicros: number; spentMicros: number; releasedMicros: number }>,
+  ) => {
+    if (!receipt) return;
+    const existing = settledReports.get(workerId);
+    if (!existing) return;
+    settledReports.set(workerId, {
+      ...existing,
+      spentMicros: receipt.spentMicros,
+      releasedMicros: receipt.releasedMicros,
+    });
   };
 
   const runBarrierCheck = async () => {
     if (checkingBarrier || inFlight.size === 0 || treeController.signal.aborted) return;
+    if (deps.preemption?.isInteractiveActive()) {
+      triggerTreeAbort(PREEMPTED_REASON);
+      return;
+    }
     checkingBarrier = true;
     try {
-      const reason = await runBoundedSnapshot(async tx => {
-        const blocked = await backgroundBlock(tx, now());
-        if (blocked) return blocked;
-        const scopeIds = [...new Set([...inFlight.values()].flatMap(e => e.spec.scope_fact_ids))];
-        if (!scopeIds.length) return undefined;
+      const entries = [...inFlight.values()];
+      const allClosureIds = [...new Set(entries.flatMap(e => [...e.closureIds]))];
+      const wallNow = now();
+      const reason = await runBarrierSnapshot(async tx => {
         const currentTick = await readAuthChangedTick(tx);
-        if (baselineAuthTick !== null && currentTick !== baselineAuthTick) {
-          const proof = await proveAuthDisjoint(tx, baselineAuthTick, scopeIds);
-          if (!proof.disjoint) return 'auth_revoked';
+        const authMoved = entries.some(e => e.baselineAuthTick !== currentTick);
+        const checkTaper =
+          lastTaperCheckAtMs === 0
+          || wallNow - lastTaperCheckAtMs >= BARRIER_TAPER_CHECK_INTERVAL_MS
+          || authMoved;
+        const blocked = await boundedBackgroundBlock(tx, wallNow, checkTaper);
+        if (checkTaper) lastTaperCheckAtMs = wallNow;
+        if (blocked) return blocked;
+        if (!allClosureIds.length) return undefined;
+
+        const currentWatermark = await deletionWatermark(tx);
+        for (const entry of entries) {
+          if (currentWatermark !== entry.baselineDeletionWatermark) return 'auth_revoked';
+        }
+        const tombstoned = await listTombstonedIds(tx, 'fact', allClosureIds);
+        if (tombstoned.size > 0) return 'auth_revoked';
+
+        for (const entry of entries) {
+          if (currentTick !== entry.baselineAuthTick) {
+            const proof = await proveAuthDisjoint(
+              tx,
+              entry.baselineAuthTick,
+              [...entry.closureIds],
+            );
+            if (!proof.disjoint) return 'auth_revoked';
+          }
         }
         const held = await readActiveMemoryHoldTargets(tx);
-        for (const entry of inFlight.values()) {
+        for (const entry of entries) {
           for (const id of entry.unheldAtStart) {
             if (held.has(id)) return 'memory_held';
           }
         }
-        const liveRows = await listLiveFactRows(tx, { ids: scopeIds, purpose: RESEARCH_PURPOSE });
+        const liveRows = await listLiveFactRows(tx, {
+          ids: allClosureIds,
+          purpose: RESEARCH_PURPOSE,
+        });
         const liveMap = new Map(liveRows.map(row => [row.id as string, row]));
-        for (const entry of inFlight.values()) {
-          for (const [id, base] of entry.scopeBaseline) {
+        for (const entry of entries) {
+          for (const [id, base] of entry.closureBaseline) {
             const cur = liveMap.get(id);
             if (!cur || cur.currentRev !== base.rev || cur.accessEpoch !== base.epoch) {
               return 'auth_revoked';
@@ -689,7 +374,7 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       });
       if (reason) triggerTreeAbort(reason);
     } catch {
-      // Transient snapshot failure during barrier check does not drop workers; next tick retries.
+      // Transient snapshot failure/timeout during barrier poll retries on next tick.
     } finally {
       checkingBarrier = false;
       stopBarrierIfIdle();
@@ -703,12 +388,47 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
     }, barrierPollMs);
   };
 
-  function createToolkit(
+  function launchWorker(
     spec: ValidatedWorkerSpec,
-    signal: AbortSignal,
-    violations: WorkerWriteViolation[],
-    observedWitnesses: Map<string, WorkerFactRefWitness>,
-  ): WorkerReadOnlyToolkit {
+    baselineAuthTick: Tick,
+    baselineDeletionWatermark: string,
+    closureIds: readonly FactId[],
+    closureBaseline: ReadonlyMap<string, Readonly<{ rev: number; epoch: Tick }>>,
+    unheldAtStart: ReadonlySet<string>,
+  ): WorkerInFlightSnapshot {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([treeController.signal, controller.signal]);
+    const startedAtMs = now();
+    const violations: WorkerWriteViolation[] = [];
+    const observedWitnesses = new Map<string, WorkerFactRefWitness>();
+    const activeToolPromises = new Set<Promise<unknown>>();
+    let modelCalls = 0;
+    let sandboxCalls = 0;
+
+    const trackedClosureIds = new Set<FactId>(closureIds);
+    const trackedBaseline = new Map(closureBaseline);
+    const trackedUnheld = new Set(unheldAtStart);
+
+    const trackObservedFact = (fact: FactSnapshot) => {
+      const ref = toWitnessRef(fact);
+      observedWitnesses.set(`${ref.id}:${ref.rev}:${ref.epoch}:${ref.type}`, ref);
+      trackedClosureIds.add(ref.id);
+      if (!trackedBaseline.has(ref.id)) {
+        trackedBaseline.set(ref.id, { rev: ref.rev, epoch: ref.epoch });
+      }
+      trackedUnheld.add(ref.id);
+    };
+
+    const trackInFlightCall = <T>(promise: Promise<T>): Promise<T> => {
+      const settled = promise.then(
+        () => undefined,
+        () => undefined,
+      );
+      activeToolPromises.add(settled);
+      void settled.finally(() => activeToolPromises.delete(settled));
+      return promise;
+    };
+
     const scopeSet = new Set<string>(spec.scope_fact_ids);
     const allowedSet = new Set<string>(spec.allowed_tools);
 
@@ -719,63 +439,84 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
 
     const inspect_authorized_fact: WorkerReadOnlyToolkit['inspect_authorized_fact'] = async id => {
       signal.throwIfAborted();
-      if (!allowedSet.has('inspect_authorized_fact')) rejectWrite('inspect_authorized_fact', 'tool_not_allowed');
+      if (!allowedSet.has('inspect_authorized_fact')) {
+        rejectWrite('inspect_authorized_fact', 'tool_not_allowed');
+      }
       if (!scopeSet.has(id)) {
         throw new RequestError(403, '事实不在子工作体最小权限范围内。', 'scope_fact_denied');
       }
-      return runBoundedSnapshot(async tx => {
-        const blocked = await backgroundBlock(tx, now());
+      return runWorkerSnapshot(async tx => {
+        const blocked = await boundedBackgroundBlock(tx, now(), true);
         if (blocked) throw new RequestError(409, '后台整理已暂停。', blocked);
         const held = await readActiveMemoryHoldTargets(tx);
         if (held.has(id)) throw new RequestError(403, '该事实已暂缓，不可读取。', 'memory_held');
-        const { read } = await openModelRead(tx, RESEARCH_PURPOSE, maySend, undefined, held);
+        const { read } = await openResearchModelRead(tx, maySend, held);
         const fact = await read.fact(id, { mode: 'following' });
-        const ref: WorkerFactRefWitness = {
-          id: fact.ref.id,
-          rev: fact.ref.rev,
-          epoch: fact.accessEpoch,
-          type: fact.type,
-        };
-        observedWitnesses.set(`${ref.id}:${ref.rev}:${ref.epoch}`, ref);
-        return { ref, value: fact.value };
+        trackObservedFact(fact);
+        return { ref: toWitnessRef(fact), value: fact.value };
       }, signal);
     };
 
     const query_graph: WorkerReadOnlyToolkit['query_graph'] = async (anchors, options) => {
       signal.throwIfAborted();
       if (!allowedSet.has('query_graph')) rejectWrite('query_graph', 'tool_not_allowed');
-      if (!anchors.length || anchors.some(id => !scopeSet.has(id))) {
+      if (
+        !Array.isArray(anchors)
+        || anchors.length === 0
+        || anchors.length > MAX_GRAPH_ANCHORS
+        || anchors.some(id => typeof id !== 'string' || !scopeSet.has(id))
+      ) {
         throw new RequestError(403, '图谱查询锚点超出最小权限范围。', 'scope_fact_denied');
       }
-      return runBoundedSnapshot(async tx => {
-        const blocked = await backgroundBlock(tx, now());
+      return runWorkerSnapshot(async tx => {
+        const blocked = await boundedBackgroundBlock(tx, now(), true);
         if (blocked) throw new RequestError(409, '后台整理已暂停。', blocked);
         const held = await readActiveMemoryHoldTargets(tx);
+        const { read } = await openResearchModelRead(tx, maySend, held);
+        for (const anchorId of anchors) {
+          if (held.has(anchorId)) {
+            throw new RequestError(403, '图谱锚点已暂缓，不可读取。', 'memory_held');
+          }
+          trackObservedFact(await read.fact(anchorId, { mode: 'following' }));
+        }
+        const limit = Math.min(32, Math.max(1, Math.floor(options?.limit ?? 16)));
         const edges = await readEdgeDirectory(tx, {
           anchors,
           direction: options?.direction ?? 'both',
           ...(options?.relations ? { relations: options.relations } : {}),
           purpose: RESEARCH_PURPOSE,
-          limit: Math.min(32, Math.max(1, options?.limit ?? 16)),
+          limit,
         });
         const results: WorkerGraphEdgeResult[] = [];
         for (const row of edges) {
-          if (held.has(row.id)) continue;
-          const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : null;
-          const fromObj = data?.from as { sourceUse?: { id?: string } } | undefined;
-          const toObj = data?.to as { sourceUse?: { id?: string } } | undefined;
-          const fromId = fromObj?.sourceUse?.id as FactId | undefined;
-          const toId = toObj?.sourceUse?.id as FactId | undefined;
-          const relation = typeof data?.kind === 'string' ? data.kind : '';
+          if (!scopeSet.has(row.id) || held.has(row.id)) continue;
+          let edgeFact: FactSnapshot;
+          try {
+            edgeFact = await read.fact(row.id, { mode: 'following' });
+          } catch {
+            continue;
+          }
+          const { fromId, toId, relation } = extractEdgeEndpoints(edgeFact.value);
           if (!fromId || !toId || !relation) continue;
-          if (!scopeSet.has(fromId) || !scopeSet.has(toId) || held.has(fromId) || held.has(toId)) continue;
-          const edgeRef: WorkerFactRefWitness = {
-            id: row.id,
-            rev: row.currentRev,
-            epoch: row.accessEpoch,
-            type: row.type,
-          };
-          results.push({ edge: edgeRef, fromId, toId, relation });
+          if (!scopeSet.has(fromId) || !scopeSet.has(toId)) continue;
+          if (held.has(fromId) || held.has(toId)) continue;
+          let fromFact: FactSnapshot;
+          let toFact: FactSnapshot;
+          try {
+            fromFact = await read.fact(fromId, { mode: 'following' });
+            toFact = await read.fact(toId, { mode: 'following' });
+          } catch {
+            continue;
+          }
+          trackObservedFact(edgeFact);
+          trackObservedFact(fromFact);
+          trackObservedFact(toFact);
+          results.push({
+            edge: toWitnessRef(edgeFact),
+            fromId: fromFact.ref.id,
+            toId: toFact.ref.id,
+            relation,
+          });
         }
         return results;
       }, signal);
@@ -784,63 +525,128 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
     const run_sandbox: WorkerReadOnlyToolkit['run_sandbox'] = async request => {
       signal.throwIfAborted();
       if (!allowedSet.has('run_sandbox')) rejectWrite('run_sandbox', 'tool_not_allowed');
-      return sandbox({ ...request, signal });
+      if (!admittedSandbox) {
+        throw new RequestError(403, '代码沙箱未通过安全准入，拒绝执行。', 'sandbox_unavailable');
+      }
+      const sanitized = sanitizeSandboxRequest(request, signal);
+      if (sandboxCalls >= maxWorkerSandboxCalls) {
+        throw new RequestError(409, '子工作体沙箱调用次数超限。', 'sandbox_call_limit_exceeded');
+      }
+      if (treeSandboxCallsUsed >= maxTreeSandboxCalls) {
+        throw new RequestError(409, '整树沙箱调用次数超限。', 'tree_sandbox_limit_exceeded');
+      }
+      ledger.beginUnsettled(spec.workerId, sandboxCallCostMicros);
+      sandboxCalls += 1;
+      treeSandboxCallsUsed += 1;
+      let settledCall = false;
+      const runPromise = Promise.resolve()
+        .then(() => admittedSandbox.run(sanitized))
+        .then(output => {
+          if (!settledCall) {
+            settledCall = true;
+            const rec = ledger.commitUnsettled(
+              spec.workerId,
+              sandboxCallCostMicros,
+              sandboxCallCostMicros,
+            );
+            syncLateSettlement(spec.workerId, rec);
+          }
+          return output;
+        })
+        .catch(error => {
+          if (!settledCall) {
+            settledCall = true;
+            ledger.abortUnsettledCall(spec.workerId, sandboxCallCostMicros);
+            syncLateSettlement(
+              spec.workerId,
+              entry?.settled ? ledger.settle(spec.workerId) : undefined,
+            );
+          }
+          throw error;
+        });
+      return trackInFlightCall(runPromise);
+    };
+
+    const callModel: WorkerExecutionContext['callModel'] = async request => {
+      signal.throwIfAborted();
+      if (!deps.callModel) {
+        throw new RequestError(403, '未配置受管模型调用入口。', 'model_unavailable');
+      }
+      if (!isPlainRecord(request) || typeof request.prompt !== 'string' || !request.prompt.trim()) {
+        throw new RequestError(400, '模型调用请求无效。', 'invalid_model_request');
+      }
+      if (modelCalls >= spec.max_model_calls) {
+        throw new RequestError(409, '子工作体模型调用次数超限。', 'model_call_limit_exceeded');
+      }
+      const { estimatedMicros, localZeroCostReceipt } = estimateModelCallMicros(request, modelPricing);
+      ledger.beginUnsettled(spec.workerId, estimatedMicros, { localZeroCostReceipt });
+      modelCalls += 1;
+      let settledCall = false;
+      const runner = deps.callModel;
+      const callPromise = Promise.resolve()
+        .then(() => runner(request, signal))
+        .then(receipt => {
+          const actual = resolveActualModelMicros(receipt, modelPricing);
+          if (!settledCall) {
+            settledCall = true;
+            const rec = ledger.commitUnsettled(
+              spec.workerId,
+              estimatedMicros,
+              actual.actualMicros,
+              { localZeroCostReceipt: actual.localZeroCostReceipt },
+            );
+            syncLateSettlement(spec.workerId, rec);
+          }
+          return receipt.output;
+        })
+        .catch(error => {
+          if (!settledCall) {
+            settledCall = true;
+            ledger.abortUnsettledCall(spec.workerId, estimatedMicros);
+            syncLateSettlement(
+              spec.workerId,
+              entry?.settled ? ledger.settle(spec.workerId) : undefined,
+            );
+          }
+          throw error;
+        });
+      return trackInFlightCall(callPromise);
     };
 
     const invokeTool: WorkerReadOnlyToolkit['invokeTool'] = async (toolName, args) => {
       signal.throwIfAborted();
-      if (!isAllowedTool(toolName)) rejectWrite(toolName, 'readonly_write_denied');
+      if (typeof toolName !== 'string' || !isAllowedTool(toolName)) {
+        rejectWrite(String(toolName), 'readonly_write_denied');
+      }
       if (!allowedSet.has(toolName)) rejectWrite(toolName, 'tool_not_allowed');
       if (toolName === 'inspect_authorized_fact') {
-        const id = (args as { id?: FactId } | null)?.id;
+        const id = isPlainRecord(args) && typeof args.id === 'string' ? (args.id as FactId) : undefined;
         if (!id) throw new RequestError(400, '缺少事实标识。', 'invalid_args');
         return inspect_authorized_fact(id);
       }
       if (toolName === 'query_graph') {
-        const q = args as {
-          anchors?: readonly FactId[];
-          direction?: 'out' | 'in' | 'both';
-          relations?: readonly string[];
-          limit?: number;
-        } | null;
-        return query_graph(q?.anchors ?? [], q ?? undefined);
+        const q = isPlainRecord(args) ? args : {};
+        return query_graph(
+          Array.isArray(q.anchors) ? (q.anchors as readonly FactId[]) : [],
+          q as Parameters<WorkerReadOnlyToolkit['query_graph']>[1],
+        );
       }
-      return run_sandbox(args as CodeSandboxRunRequest);
+      return run_sandbox(args as Parameters<WorkerReadOnlyToolkit['run_sandbox']>[0]);
     };
-
-    return {
-      inspect_authorized_fact,
-      query_graph,
-      run_sandbox,
-      invokeTool,
-      attemptWrite: commandType => rejectWrite(commandType, 'readonly_write_denied'),
-    };
-  }
-
-  function launchWorker(
-    spec: ValidatedWorkerSpec,
-    scopeBaseline: ReadonlyMap<string, Readonly<{ rev: number; epoch: Tick }>>,
-    unheldAtStart: ReadonlySet<string>,
-  ): WorkerInFlightSnapshot {
-    const controller = new AbortController();
-    const signal = AbortSignal.any([treeController.signal, controller.signal]);
-    const startedAtMs = now();
-    const violations: WorkerWriteViolation[] = [];
-    const observedWitnesses = new Map<string, WorkerFactRefWitness>();
-    let modelCalls = 0;
 
     const budget: WorkerBudgetHandle = {
       reservedMicros: spec.budget_micros,
       maxModelCalls: spec.max_model_calls,
       spentMicros: () => ledger.spentOf(spec.workerId),
-      remainingMicros: () => spec.budget_micros - ledger.spentOf(spec.workerId),
+      remainingMicros: () => Math.max(0, spec.budget_micros - ledger.spentOf(spec.workerId)),
       modelCallsUsed: () => modelCalls,
+      sandboxCallsUsed: () => sandboxCalls,
       chargeModelCall(costMicros: number) {
         signal.throwIfAborted();
         if (modelCalls >= spec.max_model_calls) {
           throw new RequestError(409, '子工作体模型调用次数超限。', 'model_call_limit_exceeded');
         }
-        ledger.charge(spec.workerId, costMicros);
+        ledger.charge(spec.workerId, costMicros, { localZeroCostReceipt: false });
         modelCalls += 1;
       },
       beginPaidCall(estimatedMicros: number) {
@@ -848,19 +654,23 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
         if (modelCalls >= spec.max_model_calls) {
           throw new RequestError(409, '子工作体模型调用次数超限。', 'model_call_limit_exceeded');
         }
-        ledger.beginUnsettled(spec.workerId, estimatedMicros);
+        ledger.beginUnsettled(spec.workerId, estimatedMicros, { localZeroCostReceipt: false });
         modelCalls += 1;
         let finished = false;
         return {
           commit(actualMicros: number) {
             if (finished) return;
             finished = true;
-            ledger.commitUnsettled(spec.workerId, estimatedMicros, actualMicros);
+            const rec = ledger.commitUnsettled(spec.workerId, estimatedMicros, actualMicros, {
+              localZeroCostReceipt: false,
+            });
+            syncLateSettlement(spec.workerId, rec);
           },
           abortUnsettled() {
             if (finished) return;
             finished = true;
-            // Conservative settlement: leave unsettledMicros until worker settles.
+            ledger.abortUnsettledCall(spec.workerId, estimatedMicros);
+            if (entry?.settled) syncLateSettlement(spec.workerId, ledger.settle(spec.workerId));
           },
         };
       },
@@ -883,7 +693,14 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       allowedTools: spec.allowed_tools,
       signal,
       budget,
-      tools: createToolkit(spec, signal, violations, observedWitnesses),
+      tools: {
+        inspect_authorized_fact,
+        query_graph,
+        run_sandbox,
+        invokeTool,
+        attemptWrite: commandType => rejectWrite(commandType, 'readonly_write_denied'),
+      },
+      callModel,
     };
 
     let entry!: RunningWorkerEntry;
@@ -892,35 +709,46 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       output: Partial<WorkerExecutionOutput>,
       verified: readonly WorkerFactRefWitness[],
       rejected: readonly FactId[],
+      verifiedClosureIds: readonly FactId[],
+      wm: string | undefined,
       cancelReason?: string,
+      stillRunning = false,
     ): StructuredWorkerReport => {
       if (entry.settled) return settledReports.get(spec.workerId)!;
       entry.settled = true;
-      const settled = ledger.settle(spec.workerId);
+      const settled = ledger.settle(spec.workerId, { stillRunning });
       const abortRef = entry.cancelStartedAt ?? treeAbortStartedAt;
-      const abortLatencyMs = (status === 'cancelled' || status === 'auth_aborted') && abortRef !== undefined
-        ? Math.max(0, Math.round(performance.now() - abortRef))
-        : undefined;
-      const verifiedProgress = status === 'completed'
-        && Boolean(output.progressVerified ?? (verified.length > 0 || (output.findings?.length ?? 0) > 0))
-        && (verified.length > 0 || (output.findings?.some(f => f.sandboxPassed === true) ?? false));
+      const abortLatencyMs =
+        (status === 'cancelled' || status === 'auth_aborted') && abortRef !== undefined
+          ? Math.max(0, Math.round(performance.now() - abortRef))
+          : undefined;
+      const boundedFindings = (output.findings ?? []).slice(0, MAX_REPORT_FINDINGS);
+      const verifiedProgress =
+        status === 'completed'
+        && rejected.length === 0
+        && Boolean(output.progressVerified ?? (verified.length > 0 || boundedFindings.length > 0))
+        && (verified.length > 0 || boundedFindings.some(f => f.sandboxPassed === true));
       const report: StructuredWorkerReport = {
         workerId: spec.workerId,
         trackId: spec.trackId,
         rootBasis: spec.rootBasis,
         pool: spec.pool,
         context_mode: spec.context_mode,
+        scopeFactIds: [...spec.scope_fact_ids],
+        verifiedClosureIds: [...verifiedClosureIds],
+        ...(wm !== undefined ? { deletionWatermark: wm } : {}),
         status,
         summary: (output.summary ?? cancelReason ?? status).slice(0, 600),
         ...(output.verdict ? { verdict: output.verdict } : {}),
         progressVerified: verifiedProgress,
         witnesses: verified,
         rejectedWitnessIds: rejected,
-        findings: output.findings ?? [],
+        findings: status === 'completed' ? boundedFindings : [],
         reservedMicros: settled.reservedMicros,
         spentMicros: settled.spentMicros,
         releasedMicros: settled.releasedMicros,
         modelCallsUsed: modelCalls,
+        sandboxCallsUsed: sandboxCalls,
         writeViolations: [...violations],
         ...(cancelReason ? { cancelReason } : {}),
         startedAtMs,
@@ -930,45 +758,140 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       inFlight.delete(spec.workerId);
       settledReports.set(spec.workerId, report);
       stopBarrierIfIdle();
-      deps.onWorkerSettled?.(report);
+      deps.onWorkerSettled?.(deepFreeze(report));
       notifyWaiters();
       return report;
     };
 
     const runPromise = (async (): Promise<StructuredWorkerReport> => {
-      const abortRace = new Promise<never>((_, reject) => {
-        const onAbort = () => reject(signal.reason ?? new RequestError(409, '子工作体已取消。', 'cancelled'));
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-      });
-      // Prevent unhandled rejection when the worker finishes before abortRace rejects.
-      abortRace.catch(() => undefined);
-      const execPromise = Promise.resolve().then(() => deps.executor(ctx));
+      let execFinished = false;
+      const execPromise = Promise.resolve()
+        .then(() => deps.executor(ctx))
+        .finally(() => {
+          execFinished = true;
+        });
       execPromise.catch(() => undefined);
+
+      const waitAllToolsSettled = () =>
+        activeToolPromises.size > 0
+          ? Promise.all([...activeToolPromises]).then(() => undefined)
+          : Promise.resolve();
+
+      const fullStopPromise = execPromise.then(
+        async value => {
+          await waitAllToolsSettled();
+          return { ok: true as const, value };
+        },
+        async error => {
+          await waitAllToolsSettled();
+          return { ok: false as const, error };
+        },
+      );
+
+      let forceTimer: ReturnType<typeof setTimeout> | undefined;
+      let onAbortStartGrace: (() => void) | undefined;
+      const forceDeadline = new Promise<{ readonly ok: 'force_timeout' }>(resolve => {
+        onAbortStartGrace = () => {
+          if (forceTimer || execFinished) return;
+          forceTimer = setTimeout(() => resolve({ ok: 'force_timeout' }), cancelForceTimeoutMs);
+        };
+        if (signal.aborted) onAbortStartGrace();
+        else signal.addEventListener('abort', onAbortStartGrace, { once: true });
+      });
+
+      const outcome = await Promise.race([fullStopPromise, forceDeadline]);
+      if (forceTimer) clearTimeout(forceTimer);
+      if (onAbortStartGrace) signal.removeEventListener('abort', onAbortStartGrace);
+
+      if (outcome.ok === 'force_timeout') {
+        const reason = entry.cancelReason ?? treeAbortReasonValue ?? 'cancelled';
+        const status = treeController.signal.aborted ? 'auth_aborted' : 'cancelled';
+        const report = finalize(status, {}, [], [], [], undefined, reason, true);
+        void fullStopPromise.finally(() => {
+          syncLateSettlement(spec.workerId, ledger.releaseForceHold(spec.workerId));
+        });
+        return report;
+      }
+
+      if (signal.aborted) {
+        const reason = entry.cancelReason ?? treeAbortReasonValue ?? 'cancelled';
+        const status = treeController.signal.aborted ? 'auth_aborted' : 'cancelled';
+        return finalize(status, {}, [], [], [], undefined, reason, false);
+      }
+
+      if (!outcome.ok) {
+        const error = outcome.error;
+        const code = error instanceof RequestError ? error.responseCode : undefined;
+        if (
+          code === 'budget_exceeded'
+          || code === 'unpriced_model_call'
+          || code === 'model_call_limit_exceeded'
+          || code === 'sandbox_call_limit_exceeded'
+          || code === 'tree_sandbox_limit_exceeded'
+        ) {
+          return finalize('budget_exceeded', { summary: code }, [], [], [], undefined, code);
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        return finalize('failed', { summary: message }, [], [], [], undefined, code ?? 'worker_failed');
+      }
+
+      const output = outcome.value;
+      const combined = new Map<string, WorkerFactRefWitness>(observedWitnesses);
+      for (const w of output.witnesses ?? []) {
+        if (w && typeof w.id === 'string') {
+          combined.set(`${w.id}:${w.rev}:${w.epoch}:${w.type}`, w);
+        }
+      }
+      const claimed = [...combined.values()];
       try {
-        const output = await Promise.race([execPromise, abortRace]);
+        const closure = await runWorkerSnapshot(tx =>
+          verifyWitnessClosure(tx, spec.scope_fact_ids, claimed, maySend, {
+            expectedDeletionWatermark: baselineDeletionWatermark,
+            nowMs: now(),
+          }),
+        );
+        if (closure.blockedReason) {
+          triggerTreeAbort(closure.blockedReason);
+          return finalize(
+            'auth_aborted',
+            {},
+            [],
+            closure.rejected,
+            [],
+            closure.deletionWatermark,
+            closure.blockedReason,
+          );
+        }
         if (signal.aborted) {
           const reason = entry.cancelReason ?? treeAbortReasonValue ?? 'cancelled';
           const status = treeController.signal.aborted ? 'auth_aborted' : 'cancelled';
-          return finalize(status, {}, [], [], reason);
+          return finalize(status, {}, [], [], [], closure.deletionWatermark, reason);
         }
-        const claimed = output.witnesses?.length ? output.witnesses : [...observedWitnesses.values()];
-        const closure = await runBoundedSnapshot(
-          tx => verifyWitnessClosure(tx, spec.scope_fact_ids, claimed, maySend),
+        return finalize(
+          'completed',
+          output,
+          closure.verified,
+          closure.rejected,
+          closure.closureIds,
+          closure.deletionWatermark,
         );
-        return finalize('completed', output, closure.verified, closure.rejected);
       } catch (error) {
         const code = error instanceof RequestError ? error.responseCode : undefined;
         if (signal.aborted) {
           const reason = entry.cancelReason ?? treeAbortReasonValue ?? code ?? 'cancelled';
           const status = treeController.signal.aborted ? 'auth_aborted' : 'cancelled';
-          return finalize(status, {}, [], [], reason);
-        }
-        if (code === 'budget_exceeded' || code === 'unpriced_model_call' || code === 'model_call_limit_exceeded') {
-          return finalize('budget_exceeded', { summary: code }, [], [], code);
+          return finalize(status, {}, [], [], [], undefined, reason);
         }
         const message = error instanceof Error ? error.message : String(error);
-        return finalize('failed', { summary: message }, [], [], code ?? 'worker_failed');
+        return finalize(
+          'failed',
+          { summary: message },
+          [],
+          [],
+          [],
+          undefined,
+          code ?? 'closure_check_failed',
+        );
       }
     })();
 
@@ -976,8 +899,11 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       spec,
       controller,
       startedAtMs,
-      scopeBaseline,
-      unheldAtStart,
+      baselineAuthTick,
+      baselineDeletionWatermark,
+      closureIds: trackedClosureIds,
+      closureBaseline: trackedBaseline,
+      unheldAtStart: trackedUnheld,
       promise: runPromise,
       settled: false,
     };
@@ -1000,97 +926,170 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
     specs: readonly WorkerDispatchSpec[],
     options?: Readonly<{ waitingTrackIds?: ReadonlySet<string>; exploratoryEnabled?: boolean }>,
   ): Promise<WorkerDispatchOutcome> {
-    if (treeController.signal.aborted) {
-      return {
-        admitted: [],
-        deferred: [],
-        rejected: specs.map(s => ({
-          workerId: s.workerId ?? 'unknown',
-          trackId: s.trackId,
-          reason: treeAbortReasonValue ?? 'tree_aborted',
-        })),
-      };
-    }
-    if (!parentReserved && deps.reserveParentSpend && deps.parentBudgetMicros > 0) {
-      await deps.reserveParentSpend(deps.parentBudgetMicros, Boolean(deps.localZeroCost));
-      parentReserved = true;
-    }
-    const valid: ValidatedWorkerSpec[] = [];
-    const rejected: { readonly workerId: string; readonly trackId: string; readonly reason: string }[] = [];
-    for (const raw of specs) {
-      const checked = validateWorkerSpec(raw);
-      if (!checked.ok) {
-        rejected.push({ workerId: raw.workerId ?? 'invalid', trackId: raw.trackId ?? '', reason: checked.reason });
-        continue;
+    return withDispatchLock(async () => {
+      if (!Array.isArray(specs)) {
+        return {
+          admitted: [],
+          deferred: [],
+          rejected: [{ workerId: 'invalid', trackId: '', reason: 'invalid_spec' }],
+        };
       }
-      if (inFlight.has(checked.spec.workerId) || settledReports.has(checked.spec.workerId)) {
+      const safeId = (raw: unknown) =>
+        isPlainRecord(raw) && typeof raw.workerId === 'string' && raw.workerId.trim()
+          ? raw.workerId.trim().slice(0, 64)
+          : 'invalid';
+      const safeTrack = (raw: unknown) =>
+        isPlainRecord(raw) && typeof raw.trackId === 'string' ? raw.trackId.trim().slice(0, 128) : '';
+
+      if (deps.preemption?.isInteractiveActive()) triggerTreeAbort(PREEMPTED_REASON);
+      if (treeController.signal.aborted) {
+        return {
+          admitted: [],
+          deferred: [],
+          rejected: specs.map(s => ({
+            workerId: safeId(s),
+            trackId: safeTrack(s),
+            reason: treeAbortReasonValue ?? 'tree_aborted',
+          })),
+        };
+      }
+
+      const valid: ValidatedWorkerSpec[] = [];
+      const rejected: { readonly workerId: string; readonly trackId: string; readonly reason: string }[] = [];
+      const batchSeenIds = new Set<string>();
+      const batch = specs.slice(0, MAX_DISPATCH_BATCH_SIZE);
+      for (const extra of specs.slice(MAX_DISPATCH_BATCH_SIZE)) {
         rejected.push({
-          workerId: checked.spec.workerId,
-          trackId: checked.spec.trackId,
-          reason: 'duplicate_worker_id',
+          workerId: safeId(extra),
+          trackId: safeTrack(extra),
+          reason: 'dispatch_batch_limit_exceeded',
         });
-        continue;
       }
-      valid.push(checked.spec);
-    }
-    const activeSnapshots = [...inFlight.values()].map(e => ({ pool: e.spec.pool, rootBasis: e.spec.rootBasis }));
-    const { admitted: slotted, deferred: poolDeferred } = admitThreePoolBatch(valid, activeSnapshots, {
-      maxConcurrency,
-      maxPerRootBasis,
-      poolFloors,
-      exploratoryEnabled: options?.exploratoryEnabled ?? deps.exploratoryEnabled ?? true,
-      ...(options?.waitingTrackIds ? { waitingTrackIds: options.waitingTrackIds } : {}),
-    });
-    const deferred = poolDeferred.map(({ spec, reason }) => ({
-      workerId: spec.workerId,
-      trackId: spec.trackId,
-      pool: spec.pool,
-      reason,
-    }));
-    if (!slotted.length) return { admitted: [], deferred, rejected };
+      for (const raw of batch) {
+        const checked = validateWorkerSpec(raw);
+        if (!checked.ok) {
+          rejected.push({ workerId: safeId(raw), trackId: safeTrack(raw), reason: checked.reason });
+          continue;
+        }
+        if (
+          inFlight.has(checked.spec.workerId)
+          || settledReports.has(checked.spec.workerId)
+          || batchSeenIds.has(checked.spec.workerId)
+        ) {
+          rejected.push({
+            workerId: checked.spec.workerId,
+            trackId: checked.spec.trackId,
+            reason: 'duplicate_worker_id',
+          });
+          continue;
+        }
+        batchSeenIds.add(checked.spec.workerId);
+        valid.push(checked.spec);
+      }
+      const activeSnapshots = [...inFlight.values()].map(e => ({
+        pool: e.spec.pool,
+        rootBasis: e.spec.rootBasis,
+      }));
+      const { admitted: slotted, deferred: poolDeferred } = admitThreePoolBatch(valid, activeSnapshots, {
+        maxConcurrency,
+        maxPerRootBasis,
+        poolFloors,
+        exploratoryEnabled: options?.exploratoryEnabled ?? deps.exploratoryEnabled ?? true,
+        ...(options?.waitingTrackIds ? { waitingTrackIds: options.waitingTrackIds } : {}),
+      });
+      const deferred = poolDeferred.map(({ spec, reason }) => ({
+        workerId: spec.workerId,
+        trackId: spec.trackId,
+        pool: spec.pool,
+        reason,
+      }));
+      if (!slotted.length) return { admitted: [], deferred, rejected };
 
-    const allScopeIds = [...new Set(slotted.flatMap(s => s.scope_fact_ids))];
-    const precheck = await runBoundedSnapshot(async tx => {
-      const blocked = await backgroundBlock(tx, now());
-      if (blocked) return { blocked } as const;
-      const authTick = await readAuthChangedTick(tx);
-      const held = await readActiveMemoryHoldTargets(tx);
-      const liveRows = await listLiveFactRows(tx, { ids: allScopeIds, purpose: RESEARCH_PURPOSE });
-      const liveMap = new Map(liveRows.map(r => [r.id as string, { rev: r.currentRev, epoch: r.accessEpoch }]));
-      return { blocked: undefined, authTick, held, liveMap } as const;
-    });
-    if (precheck.blocked) {
-      triggerTreeAbort(precheck.blocked);
-      return {
-        admitted: [],
-        deferred,
-        rejected: [
-          ...rejected,
-          ...slotted.map(s => ({ workerId: s.workerId, trackId: s.trackId, reason: precheck.blocked })),
-        ],
-      };
-    }
-    if (baselineAuthTick === null) baselineAuthTick = precheck.authTick;
+      await ensureParentReserved();
+      if (deps.preemption?.isInteractiveActive()) triggerTreeAbort(PREEMPTED_REASON);
+      if (treeController.signal.aborted) {
+        return {
+          admitted: [],
+          deferred,
+          rejected: [
+            ...rejected,
+            ...slotted.map(s => ({
+              workerId: s.workerId,
+              trackId: s.trackId,
+              reason: treeAbortReasonValue ?? 'tree_aborted',
+            })),
+          ],
+        };
+      }
 
-    const admitted: WorkerInFlightSnapshot[] = [];
-    for (const spec of slotted) {
-      try {
-        ledger.reserve(spec.workerId, spec.budget_micros);
-      } catch (error) {
-        const reason = error instanceof RequestError ? (error.responseCode ?? 'budget_exceeded') : 'budget_exceeded';
-        rejected.push({ workerId: spec.workerId, trackId: spec.trackId, reason });
-        continue;
+      const precheck = await runWorkerSnapshot(async tx => {
+        const blocked = await boundedBackgroundBlock(tx, now(), true);
+        if (blocked) return { kind: 'blocked' as const, blocked };
+        const authTick = await readAuthChangedTick(tx);
+        const wm = await deletionWatermark(tx);
+        const held = await readActiveMemoryHoldTargets(tx);
+        const closures = new Map<string, Awaited<ReturnType<typeof discoverScopeClosureBaseline>>>();
+        for (const spec of slotted) {
+          closures.set(
+            spec.workerId,
+            await discoverScopeClosureBaseline(tx, spec.scope_fact_ids, maySend, held),
+          );
+        }
+        return { kind: 'ok' as const, authTick, wm, closures };
+      });
+      if (precheck.kind === 'blocked') {
+        triggerTreeAbort(precheck.blocked);
+        return {
+          admitted: [],
+          deferred,
+          rejected: [
+            ...rejected,
+            ...slotted.map(s => ({ workerId: s.workerId, trackId: s.trackId, reason: precheck.blocked })),
+          ],
+        };
       }
-      const scopeBaseline = new Map<string, Readonly<{ rev: number; epoch: Tick }>>();
-      const unheldAtStart = new Set<string>();
-      for (const id of spec.scope_fact_ids) {
-        if (!precheck.held.has(id)) unheldAtStart.add(id);
-        const live = precheck.liveMap.get(id);
-        if (live) scopeBaseline.set(id, live);
+      if (deps.preemption?.isInteractiveActive()) triggerTreeAbort(PREEMPTED_REASON);
+      if (treeController.signal.aborted) {
+        return {
+          admitted: [],
+          deferred,
+          rejected: [
+            ...rejected,
+            ...slotted.map(s => ({
+              workerId: s.workerId,
+              trackId: s.trackId,
+              reason: treeAbortReasonValue ?? 'tree_aborted',
+            })),
+          ],
+        };
       }
-      admitted.push(launchWorker(spec, scopeBaseline, unheldAtStart));
-    }
-    return { admitted, deferred, rejected };
+
+      if (treeBaselineAuthTick === null) treeBaselineAuthTick = precheck.authTick;
+      const admitted: WorkerInFlightSnapshot[] = [];
+      for (const spec of slotted) {
+        try {
+          ledger.reserve(spec.workerId, spec.budget_micros);
+        } catch (error) {
+          const reason = error instanceof RequestError
+            ? (error.responseCode ?? 'budget_exceeded')
+            : 'budget_exceeded';
+          rejected.push({ workerId: spec.workerId, trackId: spec.trackId, reason });
+          continue;
+        }
+        const info = precheck.closures.get(spec.workerId)!;
+        admitted.push(
+          launchWorker(
+            spec,
+            precheck.authTick,
+            precheck.wm,
+            info.closureIds,
+            info.baseline,
+            info.unheldAtStart,
+          ),
+        );
+      }
+      return { admitted, deferred, rejected };
+    });
   }
 
   async function inspect_worker_reports(
@@ -1102,29 +1101,51 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       : [...settledReports.keys()];
     if (!ids.length) return [];
     const refreshed: StructuredWorkerReport[] = [];
-    await runBoundedSnapshot(async tx => {
+    await runWorkerSnapshot(async tx => {
+      const carePaused = (await readCarePauseStatus(tx, now())).active;
       for (const id of ids) {
         const report = settledReports.get(id);
         if (!report) continue;
-        if (report.status === 'completed' && report.witnesses.length > 0) {
-          const scope = report.witnesses.map(w => w.id);
-          const closure = await verifyWitnessClosure(tx, scope, report.witnesses, maySend);
+        if (carePaused) {
+          refreshed.push(deepFreeze(redactReportForCarePause(report)));
+        } else if (report.status === 'completed' && report.witnesses.length > 0) {
+          const closure = await verifyWitnessClosure(
+            tx,
+            report.scopeFactIds,
+            report.witnesses,
+            maySend,
+            {
+              ...(report.deletionWatermark !== undefined
+                ? { expectedDeletionWatermark: report.deletionWatermark }
+                : {}),
+              nowMs: now(),
+            },
+          );
           const mergedRejected = [...new Set([...report.rejectedWitnessIds, ...closure.rejected])];
-          const progressVerified = report.progressVerified
+          const progressVerified =
+            report.progressVerified
+            && closure.rejected.length === 0
             && (closure.verified.length > 0 || report.findings.some(f => f.sandboxPassed === true));
-          refreshed.push({
-            ...report,
-            witnesses: closure.verified,
-            rejectedWitnessIds: mergedRejected,
-            progressVerified,
-          });
+          refreshed.push(
+            deepFreeze({
+              ...report,
+              witnesses: closure.verified,
+              verifiedClosureIds: closure.closureIds,
+              rejectedWitnessIds: mergedRejected,
+              progressVerified,
+            }),
+          );
         } else {
-          refreshed.push(report);
+          refreshed.push(deepFreeze(report));
         }
         if (options?.drain) settledReports.delete(id);
       }
     });
     return refreshed;
+  }
+
+  function ack_worker_reports(workerIds: readonly string[]): void {
+    for (const id of workerIds) settledReports.delete(id);
   }
 
   async function cancel_workers(
@@ -1200,7 +1221,7 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       reservedMicros: entry.spec.budget_micros,
       spentMicros: ledger.spentOf(entry.spec.workerId),
       startedAtMs: entry.startedAtMs,
-      scopeFactIds: entry.spec.scope_fact_ids,
+      scopeFactIds: [...entry.spec.scope_fact_ids],
     }));
   }
 
@@ -1241,10 +1262,12 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
   return {
     dispatch_workers,
     inspect_worker_reports,
+    ack_worker_reports,
     cancel_workers,
     abortTree,
     inFlight: inFlightSnapshots,
     budgetSnapshot: ledger.snapshot,
+    treeBaselineAuthTick: () => treeBaselineAuthTick,
     treeSignal: treeController.signal,
     treeAbortReason: () => treeAbortReasonValue,
     waitForAnySettled,
