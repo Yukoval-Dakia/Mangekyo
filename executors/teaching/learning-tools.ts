@@ -648,6 +648,12 @@ export function learningHostDefinitions(
             basisDigest: { type: 'string', pattern: '^[0-9a-f]{64}$' },
           },
         },
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 512,
+          description: '用于跨窗口安全游标续读，需原样传入上次返回的 nextCursor。',
+        },
       },
       ['intent'],
     ),
@@ -828,12 +834,19 @@ const learningTarget = (tool: string, args: Record<string, unknown>): string => 
     if (!targets.length) return '';
     const lens = args.lens === 'diagnose' || args.lens === 'trajectory' ? args.lens : 'raw';
     const part = typeof args.part === 'string' ? args.part : 'whole';
-    return JSON.stringify([targets, lens, part]);
+    const cursor = typeof args.cursor === 'string' ? args.cursor : '';
+    return JSON.stringify(cursor ? [targets, lens, part, cursor] : [targets, lens, part]);
   }
   if (tool === 'read_context') {
     if (!args.intent) return '';
-    const scope = [args.intent, args.query, args.expand, args.horizon_hours, args.methodRef, args.section];
+    const scope = [args.intent, args.query, args.expand, args.cursor, args.horizon_hours, args.methodRef, args.section];
     return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+  }
+  if (tool === 'search_learning' || tool === 'search_workspace') {
+    if (args.cursor !== undefined || args.subject !== undefined) {
+      const scope = [args.subject, args.query, args.kind, args.kinds, args.conceptId, args.since, args.cursor];
+      return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    }
   }
   if (tool === 'save_edge' || tool === 'save_relation') return [args.from, args.to].map(canonicalRef).filter(Boolean).join('->');
   if (tool === 'mount_artifact') return '';
@@ -887,7 +900,10 @@ export function publishLearningWithArchive(
     /* ignore */
   }
   const d = isRecord(parsed?.data) ? parsed.data : {};
-  const header = { status: d.status, ref: d.ref, rev: d.rev, undoable: d.undoable, proposal_id: d.proposal_id, cursor: d.cursor };
+  const header = {
+    status: d.status, ref: d.ref, rev: d.rev, undoable: d.undoable, proposal_id: d.proposal_id,
+    cursor: d.cursor, nextCursor: d.nextCursor, truncated: d.truncated, incomplete: d.incomplete,
+  };
   const head = safeSlice(output, 600);
   let tailStart = Math.max(head.length, output.length - 300);
   if (tailStart < output.length && output.charCodeAt(tailStart) >= 0xdc00 && output.charCodeAt(tailStart) <= 0xdfff) tailStart++;

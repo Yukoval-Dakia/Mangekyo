@@ -5,12 +5,18 @@ import { dedupeWitnesses } from './recall-budget.ts';
 export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management' | 'conversation' | 'reflection';
 const REGIONS_BY_INTENT = {
   tutoring: ['keypoints', 'learner_model', 'experience', 'current_answer', 'preferences', 'claims', 'memory', 'course_knowledge', 'verified_playbooks'],
-  planning: ['goal', 'scheduled_tasks', 'preferences', 'claims', 'learner_model', 'todo', 'inventory'],
-  execution: ['current_answer', 'todo', 'chronicle', 'verified_playbooks', 'experience'],
-  management: ['claims'],
-  history: ['chronicle', 'current_answer', 'claims', 'memory'],
+  planning: [
+    'goal', 'scheduled_tasks', 'posture', 'directives', 'progress',
+    'preferences', 'claims', 'learner_model', 'todo', 'inventory',
+  ],
+  execution: [
+    'current_answer', 'todo', 'posture', 'directives', 'progress',
+    'chronicle', 'verified_playbooks', 'experience',
+  ],
+  management: ['claims', 'directives'],
+  history: ['chronicle', 'reflections', 'current_answer', 'claims', 'memory'],
   conversation: ['preferences', 'claims', 'memory', 'keypoints', 'experience'],
-  reflection: ['learner_model', 'experience', 'chronicle', 'verified_playbooks', 'claims', 'keypoints'],
+  reflection: ['learner_model', 'experience', 'chronicle', 'reflections', 'verified_playbooks', 'claims', 'keypoints'],
 } as const;
 
 export type MemoryRegion = typeof REGIONS_BY_INTENT[MemoryIntent][number];
@@ -22,8 +28,12 @@ export const recallSections = {
   learner_model: ['tutoring', 'learner_model'],
   current_answer: ['tutoring', 'current_answer'],
   memory: ['tutoring', 'memory'],
+  posture: ['planning', 'posture'],
+  directives: ['planning', 'directives'],
+  progress: ['execution', 'progress'],
   discussion: ['history', 'chronicle'],
   inventory: ['history', 'chronicle'],
+  reflections: ['history', 'reflections'],
 } as const satisfies Record<string, readonly [MemoryIntent, MemoryRegion]>;
 export type RecallSection = keyof typeof recallSections;
 export type RegionPage = { region: MemoryRegion; start: number; basisDigest: string };
@@ -31,9 +41,15 @@ type Omission =
   | { region: MemoryRegion; reason: 'unknown' | 'basis_stale'; cause?: string; count?: number }
   | { region: MemoryRegion; reason: 'budget'; expand: RegionPage };
 type InventoryNotice = { unauthorizedAttemptCount: number; notice: string };
+export type RecallCursorMeta = {
+  readonly truncated?: boolean;
+  readonly incomplete?: boolean;
+  readonly cursor?: string;
+  readonly nextCursor?: string;
+};
 export type ContextBundle = {
   intent: MemoryIntent; data: Partial<Record<MemoryRegion, Json[]>>; omitted: Omission[];
-} & Partial<InventoryNotice>;
+} & Partial<InventoryNotice> & RecallCursorMeta;
 type RecallWitness = { id: string; rev: number };
 export type SentWitness<W> = W & { fragment?: { itemId: string; slotId: 'answer'; end?: number } | { field: 'answer'; start: number; end: number } };
 export type RecallItem<W> = { value: Json; sent: SentWitness<W>[]; basis?: W[]; expiresAt?: string };

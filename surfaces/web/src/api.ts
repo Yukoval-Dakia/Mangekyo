@@ -782,9 +782,14 @@ function downloadText(text: string, filename: string, type: string) {
   }
 }
 
-export async function exportStudyFolio(dismissedIds: readonly string[], mode: 'download' | 'print') {
+export async function exportStudyFolio(
+  dismissedIds: readonly string[],
+  mode: 'download' | 'print',
+  options?: { includePersonalTakeaways?: boolean },
+) {
   const query = new URLSearchParams({ format: 'folio' });
   for (const id of dismissedIds.slice(0, 100)) query.append('dismissedAnthologyId', id);
+  if (options?.includePersonalTakeaways) query.set('includePersonalTakeaways', '1');
   const response = await apiFetch(`/api/export?${query}`, { cache: 'no-store' });
   if (!response.ok) throw await readApiError(response, '手账导出失败，请稍后重试。');
   if (!response.headers.get('Content-Type')?.startsWith('text/markdown')) throw new Error('手账格式不正确。');

@@ -4,10 +4,10 @@ import { DialogHost } from '../ui';
 import { showUndoToast } from '../ui/UndoToast';
 import {
   commitVocabImport, eraseVocabDeck, previewVocabImport, VOCAB_IMPORT_MAX_BYTES,
-  type ImportCommitResult, type ImportPreview,
+  type ImportCommitResult, type ImportPreview, type MemorizeDeckKind,
 } from './api';
 import { FormulaText } from './FormulaText';
-import { classifyMemorizeDeck } from './session-model';
+import { alignMemorizeEntryKind, classifyMemorizeDeck, resolvedCardKind } from './session-model';
 
 const STAGE_LINES = ['正在上传与读取文件…', '正在读取卡片…', '正在整理卡片和图片、音频…'];
 const formatBytes = (bytes: number) =>
@@ -32,6 +32,7 @@ export function AnkiImportDialog({
   const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState('');
   const [enabled, setEnabled] = useState(true);
+  const [deckKind, setDeckKind] = useState<MemorizeDeckKind>('vocab');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function AnkiImportDialog({
     return runBusy(async () => {
       const preview = await previewVocabImport(picked);
       setTitle(preview.deckName);
+      setDeckKind(preview.deckKind === 'mixed' ? 'mixed' : classifyMemorizeDeck(preview.sample, preview.deckKind));
       setStep({ kind: 'preview', preview });
     }, '暂时无法识别这个文件。');
   };
@@ -81,14 +83,22 @@ export function AnkiImportDialog({
     void analyze(picked);
   }
 
+  const alignedSample = step.kind === 'preview'
+    ? step.preview.sample.map(card => ({
+      ...card,
+      kind: alignMemorizeEntryKind(card.kind, deckKind)
+        ?? resolvedCardKind({ ...card, origin: 'imported', mode: 'recognize' }, deckKind),
+    }))
+    : [];
   const previewKind = step.kind === 'preview'
-    ? (step.preview.lang === 'mixed' ? 'mixed' : classifyMemorizeDeck(step.preview.sample))
+    ? (deckKind === 'mixed' ? 'mixed' : classifyMemorizeDeck(alignedSample, deckKind))
     : 'vocab';
   const previewIsQa = previewKind !== 'vocab';
   const commit = () =>
     step.kind === 'preview' && !busy && runBusy(async () => {
       const result = await commitVocabImport({
         previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled,
+        deckKind: previewKind,
       });
       setStep({ kind: 'done', result, warnings: step.preview.warnings, isQa: previewIsQa });
       onImported();
@@ -185,8 +195,8 @@ export function AnkiImportDialog({
             </ul>
           )}
           <ul className="vocab-sample">
-            {step.preview.sample.map((card, at) => (
-              <li key={at} className="m3-card">
+            {alignedSample.map((card, at) => (
+              <li key={at} className="m3-card" data-card-kind={card.kind}>
                 <strong lang={step.preview.lang}><FormulaText text={card.head} /></strong>
                 <span><FormulaText text={card.gloss} /></span>
                 {card.example && <small lang={step.preview.lang}><FormulaText text={card.example.slice(0, 80)} /></small>}
@@ -194,6 +204,16 @@ export function AnkiImportDialog({
               </li>
             ))}
           </ul>
+          <label className="vocab-switch-row">
+            <span>
+              <strong>按问答卡回忆翻面</strong>
+              <small>开启后按正面提问、背面完整揭晓与本人自评复习；关闭则按词卡辨认与语境填空</small>
+            </span>
+            <input
+              type="checkbox" role="switch" checked={deckKind === 'qa'}
+              onChange={e => setDeckKind(e.target.checked ? 'qa' : 'vocab')}
+            />
+          </label>
           <label className="vocab-switch-row">
             <span>
               <strong>加入每日复习</strong>

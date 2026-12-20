@@ -6,16 +6,29 @@ import type { WorkbookRubricAssessmentView } from './workbook-values.ts';
 
 export type StepAssessment = AssessmentResult & Partial<Pick<FormalAssessmentValue, 'receipts'>>;
 
-function numberedStep(text: string) {
-  const match = /第\s*(\d+)\s*步|\(\s*(\d+)\s*\)|^step[-_:]?(\d+)$/iu.exec(text.normalize('NFKC'));
-  return match ? Number(match[1] ?? match[2] ?? match[3]) - 1 : undefined;
+type StepBinding = { readonly index?: number; readonly ambiguous?: boolean };
+
+const STEP_TOKEN = /(?:^|[^\p{L}\p{N}])step[-_:]?(\d+)(?!\p{L}|\p{N})|第\s*(\d+)\s*步|\(\s*(\d+)\s*\)/giu;
+
+function parseStepNumber(text: string): StepBinding {
+  const normalized = text.normalize('NFKC').trim();
+  const single = /^step[-_:]?(\d+)$/iu.exec(normalized);
+  if (single) return { index: Number(single[1]) - 1 };
+  let found: number | undefined;
+  for (const match of normalized.matchAll(STEP_TOKEN)) {
+    const idx = Number(match[1] ?? match[2] ?? match[3]) - 1;
+    if (found !== undefined && found !== idx) return { ambiguous: true };
+    found = idx;
+  }
+  return found === undefined ? {} : { index: found };
 }
 
-function quotedStep(steps: readonly DerivationStepInput[], quote: string | undefined) {
+function quotedStepBinding(steps: readonly DerivationStepInput[], quote: string | undefined): StepBinding {
   const excerpt = quote?.trim();
-  if (!excerpt) return;
-  const index = steps.findIndex(s => s.step.includes(excerpt));
-  return index >= 0 && index === steps.findLastIndex(s => s.step.includes(excerpt)) ? index : undefined;
+  if (!excerpt) return {};
+  const first = steps.findIndex(s => s.step.includes(excerpt));
+  if (first < 0) return {};
+  return first === steps.findLastIndex(s => s.step.includes(excerpt)) ? { index: first } : { ambiguous: true };
 }
 
 // 旧版批改把「分项名称（判定 得分/满分）· 参考条件」逐行存入评语。参考条件不能当作步骤依据。
@@ -51,54 +64,91 @@ export function reviewedSteps(
   let hasChecks = false;
   let numbered = false;
   let structured = false;
+  let blocked = false;
+  const outOfRange = (idx: number) => idx < 0 || idx >= steps.length;
+  function block() {
+    hasChecks = true;
+    blocked = true;
+  }
   function record(index: number | undefined, met: boolean) {
     hasChecks = true;
-    if (index === undefined || index < 0 || index >= steps.length) return;
+    if (index === undefined || outOfRange(index)) return;
     // 同一步有多项要求时，单项通过不能抵消另一项的失分。
     reviewed.set(index, met && reviewed.get(index) !== false);
   }
-  function apply(checks: readonly WorkbookCheck[]) {
+  function apply(checks: readonly WorkbookCheck[], isStructured: boolean) {
     for (const check of checks) {
-      structured ||= check.reference !== undefined;
+      structured ||= isStructured || check.reference !== undefined;
       if (check.status === 'pending') continue;
-      const index = (check.stepRef ? numberedStep(check.stepRef) : undefined) ?? check.stepIndex ?? numberedStep(check.criterion);
+      const hasStepRef = check.stepRef !== undefined && check.stepRef.trim() !== '';
+      const ref = hasStepRef ? parseStepNumber(check.stepRef!) : {};
+      if (hasStepRef && (ref.ambiguous || ref.index === undefined || outOfRange(ref.index))) { block(); continue; }
+      if (check.stepIndex !== undefined && outOfRange(check.stepIndex)) { block(); continue; }
+      if (ref.index !== undefined && check.stepIndex !== undefined && ref.index !== check.stepIndex) {
+        block();
+        continue;
+      }
+      const crit = parseStepNumber(check.criterion);
+      if (crit.ambiguous) { block(); continue; }
+      const explicit = ref.index ?? check.stepIndex;
+      if (explicit !== undefined && crit.index !== undefined && explicit !== crit.index) { block(); continue; }
+      const index = explicit ?? crit.index;
       numbered ||= index !== undefined;
       const met = check.possible === undefined ? check.status === 'met' : check.earned === check.possible;
-      record(index ?? quotedStep(steps, check.quote ?? check.evidence), met);
+      if (index !== undefined) { record(index, met); continue; }
+      const quoted = quotedStepBinding(steps, check.quote ?? check.evidence);
+      if (quoted.ambiguous) { block(); continue; }
+      record(quoted.index, met);
     }
   }
-  if (grade) {
+  const formalOutcomes = (formal?.outcomes ?? []).filter(
+    (o): o is Extract<StepAssessment['outcomes'][number], { evidence: unknown }> =>
+      o.itemId === itemId && 'evidence' in o,
+  );
+  if (grade && !formalOutcomes.length) {
     for (const check of grade.critique?.verifiableChecks ?? []) {
       if (check.state === 'unknown') continue;
-      const index = numberedStep(check.label) ?? numberedStep(check.checkId);
+      const label = parseStepNumber(check.label);
+      const id = parseStepNumber(check.checkId);
+      if (label.ambiguous || id.ambiguous
+        || (label.index !== undefined && id.index !== undefined && label.index !== id.index)) {
+        block();
+        continue;
+      }
+      const index = label.index ?? id.index;
       numbered ||= index !== undefined;
-      record(index ?? quotedStep(steps, check.anchor?.quote), check.state === 'met');
+      if (index !== undefined) { record(index, check.state === 'met'); continue; }
+      const quoted = quotedStepBinding(steps, check.anchor?.quote);
+      if (quoted.ambiguous) { block(); continue; }
+      record(quoted.index, check.state === 'met');
     }
-    if (grade.checks?.length) apply(grade.checks);
+    if (grade.checks?.length) apply(grade.checks, true);
     else if (!grade.critique) {
-      apply(legacyChecks(grade.feedback));
+      apply(legacyChecks(grade.feedback), false);
       for (const entry of grade.evidence) {
-        if (!steps.some(s => s.step.includes(entry))) apply(legacyChecks(entry));
+        if (!steps.some(s => s.step.includes(entry))) apply(legacyChecks(entry), false);
       }
     }
   }
-  for (const outcome of formal?.outcomes ?? []) {
-    if (outcome.itemId !== itemId || !('evidence' in outcome)) continue;
+  for (const outcome of formalOutcomes) {
     const { criterionId } = outcome;
     const receipt = formal?.receipts?.find(r => r.itemId === itemId && r.criterionId === criterionId);
-    if (receipt?.checks?.length) { apply(receipt.checks); continue; }
-    apply(legacyChecks(outcome.state === 'partial' ? outcome.reason : outcome.feedback ?? ''));
+    if (receipt?.checks?.length) { apply(receipt.checks, true); continue; }
     // 单个整题标准的回执仅含第一条引文，不代表那一行失分。
     const subcriterion = criteria.length > 1;
-    const number = numberedStep(criterionId);
-    numbered ||= number !== undefined;
-    const index = number ?? (subcriterion ? quotedStep(steps, receipt?.quote) : undefined);
-    if (index === undefined) continue;
-    if (outcome.state === 'partial') record(index, false);
-    if (outcome.state === 'scored') {
-      const maximum = criteria.find(c => c.criterionId === criterionId)?.maximum;
-      if (maximum != null) record(index, outcome.earned === maximum);
+    const num = parseStepNumber(criterionId);
+    if (num.ambiguous) { block(); continue; }
+    numbered ||= num.index !== undefined;
+    const quoted = num.index === undefined && subcriterion ? quotedStepBinding(steps, receipt?.quote) : {};
+    if (quoted.ambiguous) { block(); continue; }
+    const index = num.index ?? quoted.index;
+    const maximum = criteria.find(c => c.criterionId === criterionId)?.maximum;
+    if (index !== undefined && (outcome.state === 'partial' || (outcome.state === 'scored' && maximum != null))) {
+      structured = true;
+      record(index, outcome.state === 'scored' && outcome.earned === maximum);
+      continue;
     }
+    apply(legacyChecks(outcome.state === 'partial' ? outcome.reason : outcome.feedback ?? ''), false);
   }
-  return { reviewed, hasChecks, numbered, structured };
+  return { reviewed, hasChecks, numbered, structured, blocked };
 }

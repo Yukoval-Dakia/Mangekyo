@@ -19,7 +19,7 @@ import {
   buildHypothesisRecallValue, buildUnderstandingRecallSpec, matchesMemoryAssertionScope, resolveClaimRecallRegion,
 } from '@mangekyo/module-companion/views/memory-slice';
 import {
-  type MemoryRegion, type RecallItem, type RecallRegions,
+  type MemoryRegion, type RecallCursorMeta, type RecallItem, type RecallRegions,
 } from '@mangekyo/module-companion/views/recall-packet';
 import type { GatewayWitness, HardStudyPoint } from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
@@ -33,7 +33,11 @@ import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
 import { conversationOrigin, isRecallCarePaused, permitsRecallFact } from './companion-recall.ts';
-import { priorDiscussion } from './discussion-history.ts';
+import { priorDiscussionPage, type DiscussionCursorPoint } from './discussion-history.ts';
+import {
+  collectDirectivesRegion, collectHistoryDomainRecords, collectPostureRegion, collectProgressRegion,
+} from './context-b1-regions.ts';
+import { decodeReadCursor, encodeReadCursor, readCursorAuthority, type DecodedReadCursor } from './read-cursor.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
 import { queryCurrentMemoryClaims, claimDeadline, openClaimBasis, parseStoredClaim } from './claim-evidence.ts';
 import { retrieveStudioContext } from './studio-retrieval.ts';
@@ -41,6 +45,14 @@ import { playbookTriggers, relevantPlaybook, teachingFocus, teachingRecipient } 
 import { readPlaybookRecall } from './context-playbooks.ts';
 
 const asObj = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+
+function parseDiscussionCursor(raw: unknown): DiscussionCursorPoint | undefined {
+  const row = asObj(raw);
+  if (!row || Object.keys(row).some(k => k !== 't' && k !== 'i')) return undefined;
+  if (typeof row.t !== 'string' || !/^(?:0|[1-9][0-9]{0,18})$/.test(row.t)) return undefined;
+  if (typeof row.i !== 'string' || !isSourceFactId(row.i)) return undefined;
+  return { tick: row.t, id: row.i };
+}
 
 export const listScopedUnderstandingIds = async (
   tx: ReadTransaction, factType: string, context: string | null,
@@ -507,9 +519,40 @@ export async function collectRecallRegions(
   const wantsChronicle = !carePaused && wants('chronicle') && ['history', 'execution', 'reflection'].includes(intent);
   const wantsInventory = !carePaused && wants('inventory');
   const objectId = scope.preference.context;
+  let cursorMeta: RecallCursorMeta | undefined;
+  let cursorError: Extract<DecodedReadCursor<unknown>, { ok: false }> | undefined;
   if (wantsChronicle && options.section !== 'inventory' && objectId && options.toolRead && options.owner.kind === 'session') {
-    const prior = await priorDiscussion(tx, options.owner.id, objectId, held, maySend, query ? focus.matches : undefined);
-    for (const quote of prior) add('chronicle', quote);
+    const authority = await readCursorAuthority(tx, {
+      entry: 'discussion_history', purpose, recipient: `workspace:${maySend.recipientId ?? ''}`,
+      query: { turnId: options.owner.id, objectId, query: query ?? null, section: options.section ?? null },
+      holds: held,
+    });
+    let after: DiscussionCursorPoint | undefined;
+    if (options.cursor !== undefined) {
+      const decoded = decodeReadCursor(options.cursor, authority, parseDiscussionCursor);
+      if (!decoded.ok) {
+        cursorError = decoded;
+        return { results, omissions: [], cursorError };
+      }
+      after = decoded.payload;
+    }
+    const page = await priorDiscussionPage(
+      tx, options.owner.id, objectId, held, maySend, query ? focus.matches : undefined,
+      { includePriorVersions: true, ...(after ? { after } : {}) },
+    );
+    for (const quote of page.items) add('chronicle', quote);
+    if (page.truncated && page.nextAfter) {
+      const nextCursor = encodeReadCursor(authority, { t: page.nextAfter.tick, i: page.nextAfter.id });
+      cursorMeta = { truncated: true, incomplete: true, cursor: nextCursor, nextCursor };
+    } else if (options.cursor !== undefined || page.items.length > 0) {
+      cursorMeta = { truncated: page.truncated, incomplete: page.incomplete };
+    }
+    if (options.cursor !== undefined) {
+      return { results, omissions: [], ...(cursorMeta ? { cursorMeta } : {}) };
+    }
+  } else if (options.cursor !== undefined) {
+    cursorError = { ok: false, code: 'invalid_args', message: '当前视点或区域不支持 cursor 续读。' };
+    return { results, omissions: [], cursorError };
   }
   const wantsChronicleInventory = wantsChronicle && options.section !== 'discussion';
   const inventory = wantsChronicleInventory || wantsInventory
@@ -526,6 +569,17 @@ export async function collectRecallRegions(
       if (wantsChronicleInventory) add('chronicle', record);
       if (wantsInventory) add('inventory', record);
     }
+  }
+  const b1Ctx = { tx, held, maySend: canRecall, add, ...(query ? { matches: focus.matches } : {}) };
+  if (wants('posture')) await collectPostureRegion(b1Ctx);
+  if (wants('directives')) await collectDirectivesRegion(b1Ctx);
+  if (wants('progress')) await collectProgressRegion(b1Ctx);
+  if ((wantsChronicle && options.section !== 'discussion' && options.section !== 'inventory') || wants('reflections')) {
+    await collectHistoryDomainRecords(
+      b1Ctx,
+      wantsChronicle && options.section !== 'discussion' && options.section !== 'inventory',
+      wants('reflections'),
+    );
   }
   if (wants('goal') || wantsKeypoints) await collectGoal();
   if (wants('scheduled_tasks') || wants('todo')) await collectTasks();
@@ -572,8 +626,13 @@ export async function collectRecallRegions(
   }
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
-  if (!wantsKeypoints || !retrieved)
-    return { results, omissions, inventoryNotice: intent === 'history' ? inventory?.notice : undefined };
+  if (!wantsKeypoints || !retrieved) {
+    return {
+      results, omissions,
+      inventoryNotice: intent === 'history' ? inventory?.notice : undefined,
+      ...(cursorMeta ? { cursorMeta } : {}),
+    };
+  }
   const { keypoints, graph, witnesses, bytes, expiresAt, packet } = retrieved;
   omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
   const hardCount = keypoints.filter(p => p.lane === 'hard').length;

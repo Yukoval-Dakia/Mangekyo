@@ -91,6 +91,7 @@ function DataPurposeCard() {
 
 function DataExportCard() {
   const [busy, setBusy] = useState<'archive' | 'download' | 'print' | null>(null);
+  const [includePersonalTakeaways, setIncludePersonalTakeaways] = useState(false);
   const [printText, setPrintText] = useState('');
   const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string; printable?: boolean } | null>(null);
 
@@ -101,9 +102,12 @@ function DataExportCard() {
     try {
       if (mode === 'archive') {
         const res = await downloadLearnerArchive();
-        setNotice({ tone: 'sage', text: `已下载 ${res.filename}（含 ${res.factCount} 条学习记录、${res.derivationCount} 条分析结论）。` });
+        const detail = `含 ${res.factCount} 条学习记录、${res.derivationCount} 条分析结论`;
+        setNotice({ tone: 'sage', text: `已下载 ${res.filename}（${detail}）。` });
       } else {
-        const folio = await exportStudyFolio(readDismissedAnthologyIds(), mode);
+        const folio = await exportStudyFolio(
+          readDismissedAnthologyIds(), mode, { includePersonalTakeaways },
+        );
         if (mode === 'print') {
           flushSync(() => setPrintText(folio.markdown));
           window.print();
@@ -112,7 +116,8 @@ function DataExportCard() {
         }
       }
     } catch (failure) {
-      setNotice({ tone: 'danger', text: failure instanceof ApiError ? failure.message : '导出失败，请检查本机服务后重试。' });
+      const text = failure instanceof ApiError ? failure.message : '导出失败，请检查本机服务后重试。';
+      setNotice({ tone: 'danger', text });
     } finally {
       setPrintText('');
       setBusy(null);
@@ -124,21 +129,47 @@ function DataExportCard() {
       <div className="me-v2-card-head">
         <div>
           <h2 id="me-v2-export">导出我的全部学习数据</h2>
-          <p className="me-v2-card-sub">归档保留记录、修改历史与分析结论。手账只收录批注、有效做法、学习转折和长期嘱托。</p>
+          <p className="me-v2-card-sub">
+            归档保留记录、修改历史与分析结论。手账只收录批注、有效做法、学习转折和长期嘱托。
+          </p>
         </div>
         <div className="me-v2-export-actions">
-          <Button variant="tonal" disabled={!!busy} loading={busy === 'archive'} onClick={() => void handleExport('archive')}>
+          <Button
+            variant="tonal" disabled={!!busy} loading={busy === 'archive'}
+            onClick={() => void handleExport('archive')}
+          >
             下载个人归档
           </Button>
-          <Button variant="text" disabled={!!busy} loading={busy === 'download'} onClick={() => void handleExport('download')}>
+          <Button
+            variant="text" disabled={!!busy} loading={busy === 'download'}
+            onClick={() => void handleExport('download')}
+          >
             导出可读学习手账（Markdown / 打印）
           </Button>
         </div>
       </div>
+      <label className="me-v2-export-optin">
+        <input
+          type="checkbox"
+          checked={includePersonalTakeaways}
+          disabled={!!busy}
+          onChange={event => {
+            setIncludePersonalTakeaways(event.target.checked);
+            setNotice(null);
+          }}
+        />
+        <span>
+          <strong>本次手账带入我置顶的自留口诀</strong>
+          <small>仅限本次下载与打印，不扩大教学、后台整理或模型可见范围；未置顶手记仍不收录。</small>
+        </span>
+      </label>
       <p className="me-v2-foot">不含已永久删除的内容，也不含 24 小时临时不留存的原件。</p>
       {notice && <Banner tone={notice.tone}>
         {notice.text}
-        {notice.printable && <Button variant="text" disabled={!!busy} loading={busy === 'print'} onClick={() => void handleExport('print')}>
+        {notice.printable && <Button
+          variant="text" disabled={!!busy} loading={busy === 'print'}
+          onClick={() => void handleExport('print')}
+        >
           打印或存为 PDF
         </Button>}
       </Banner>}

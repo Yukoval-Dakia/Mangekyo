@@ -1,6 +1,8 @@
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { teachingSkillBody } from '../skill-content.ts';
-import { passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck } from './question-rigor.ts';
+import {
+  parsePromptCompleteness, passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck, type PromptCompleteness,
+} from './question-rigor.ts';
 import { AgentError, cleanText, isRecord, stringList, whitelistedIds } from '@mangekyo/executor-agent-platform';
 import {
   mapAgentErrorToTeachingError,
@@ -32,7 +34,7 @@ export type KnowledgeMaintenanceTextbookUpdate = Readonly<{
 }>;
 export type KnowledgeMaintenanceQuestionSuggestion = Readonly<{
   conceptId: string; prompt: string; answer: string; explanation: string;
-  pythonCheck?: string;
+  pythonCheck?: string; completeness?: PromptCompleteness;
   difficulty?: 'foundation' | 'standard' | 'challenge'; errorStage?: string; rationale: string;
 }>;
 export type KnowledgeMaintenanceProposal = Readonly<{
@@ -164,6 +166,7 @@ function sanitizeProposal(
     const conceptId = typeof item.conceptId === 'string' ? item.conceptId.trim() : '';
     const prompt = cleanText(questionPromptWithMaterials(item, 2400, raw), 2400);
     if (!passesRigorCheck(item.rigor, prompt)) continue;
+    const completeness = parsePromptCompleteness((item.rigor as Record<string, unknown>).completeness, prompt);
     const pythonCheck = typeof item.pythonCheck === 'string' ? item.pythonCheck.trim() : '';
     if (item.pythonCheck !== undefined && (!pythonCheck || pythonCheck.length > 500)) continue;
     const answer = cleanText(item.answer, 4_000), explanation = cleanText(item.explanation, 4_000), rationale = cleanText(item.rationale, 320);
@@ -172,6 +175,7 @@ function sanitizeProposal(
     const errorStage = cleanText(item.errorStage, 80);
     suggestedQuestions.push({
       conceptId, prompt, answer, explanation, rationale,
+      ...(completeness ? { completeness } : {}),
       ...(pythonCheck ? { pythonCheck } : {}),
       ...(difficulty ? { difficulty } : {}), ...(errorStage ? { errorStage } : {}),
     });

@@ -35,6 +35,7 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import {
   parseWorkspaceSearch,
+  parseWorkspaceSearchCursorState,
   projectWorkspaceRecall,
   projectWorkspaceSearchResult,
   queryStrings,
@@ -42,6 +43,7 @@ import {
   unappliedWorkspaceFilters,
   WorkspaceSearchError,
   type SearchQuery,
+  type WorkspaceSearchCursorCodec,
 } from '@mangekyo/module-activity/views/workspace-search';
 import { workspaceReadRecord, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -68,6 +70,7 @@ import {
 import { trySync } from '../core/read-support.ts';
 import { openStudioRetrieval } from './studio-retrieval.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { decodeReadCursor, encodeReadCursor, readCursorAuthority } from './read-cursor.ts';
 
 export { parseWorkspaceSearch, projectWorkspaceSearchResult as workspaceResult };
 
@@ -99,8 +102,28 @@ export async function searchWorkspaceRecords(
     }, ports);
     semantic = projectWorkspaceRecall(tx.learner, result);
   }
+  const recipientKey = access.recipient === 'learner' ? 'learner' : `workspace:${access.maySend.recipientId ?? ''}`;
+  const cursorCodec: WorkspaceSearchCursorCodec = {
+    async encode(state, extra) {
+      const authority = await readCursorAuthority(tx, {
+        entry: 'workspace_search', purpose: sourcePurpose(access), recipient: recipientKey, query: extra,
+      });
+      return encodeReadCursor(authority, { b: state.batch, i: state.index });
+    },
+    async decode(raw, extra) {
+      const authority = await readCursorAuthority(tx, {
+        entry: 'workspace_search', purpose: sourcePurpose(access), recipient: recipientKey, query: extra,
+      });
+      const decoded = decodeReadCursor(raw, authority, parseWorkspaceSearchCursorState);
+      if (!decoded.ok) throw new WorkspaceSearchError(decoded.message, 'cursor', decoded.code);
+      return decoded.payload;
+    },
+  };
   const searched = await runWorkspaceSearch(
-    tx, criteria, { purpose: sourcePurpose(access), recipient: access.recipient, syntheticIds: [...syntheticStudyRecords] },
+    tx, criteria, {
+      purpose: sourcePurpose(access), recipient: access.recipient,
+      syntheticIds: [...syntheticStudyRecords], cursorCodec,
+    },
     resolve, related, semantic,
   );
   if (!searched) return undefined;
@@ -347,8 +370,9 @@ export async function readWorkspaceAttemptAssessments(
 
 export async function workspaceQuery(tx: ReadTransaction, args: Arguments, access: SourceAccess) {
   try {
-    const unappliedFilters = findUnsupportedWorkspaceQueryFields(args);
-    if (unappliedFilters.length) return { results: [], truncated: false, unappliedFilters };
+    const { pageSize: _pageSize, ...sliceArgs } = args;
+    const unappliedFilters = findUnsupportedWorkspaceQueryFields(sliceArgs);
+    if (unappliedFilters.length) return { results: [], truncated: false, incomplete: false, unappliedFilters };
     const criteria = parseWorkspaceSearch(args);
     const { conceptId, hops = 2, direction = 'both' } = args;
     if (conceptId === undefined) {
@@ -360,7 +384,7 @@ export async function workspaceQuery(tx: ReadTransaction, args: Arguments, acces
       isSourceFactId(conceptId),
       hops,
       direction,
-      Boolean(criteria.query || criteria.related || criteria.cursor),
+      Boolean(criteria.query || criteria.related),
     );
     if (invalid) throw new WorkspaceSearchError(invalid as string);
     const requested = queryStrings(args.edgeKinds, 'edgeKinds', knowledgeEdgeKinds);
@@ -371,6 +395,11 @@ export async function workspaceQuery(tx: ReadTransaction, args: Arguments, acces
         hops: hops as 0 | 1 | 2,
         direction: direction as 'both' | 'inbound' | 'outbound',
         edgeKinds: knowledgeEdgeKinds.filter(k => requested.includes(k)),
+        ...(criteria.cursor ? { cursor: criteria.cursor } : {}),
+        filterDigest: {
+          kinds: criteria.kinds, tags: criteria.tags, since: criteria.since,
+          before: criteria.before ?? null, exposureFilter: criteria.exposureFilter,
+        },
       },
       access,
       (source, fact, hop) => {

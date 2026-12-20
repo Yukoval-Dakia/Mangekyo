@@ -7,6 +7,9 @@ import {
   normalizeSkillResourcePath, parseSkillMarkdown, projectPlaybookToSkill, renderAvailableSkillsCatalog,
 } from './skill-spec.ts';
 import { createGuidedToolError, createToolError, formatToolErrorMessage, isToolError } from './tool-error.ts';
+import {
+  alignMemorizeEntryKind, classifyMemorizeDeck, isQaMemorizeCard, resolveMemorizeCardKind,
+} from './index.ts';
 import { isSourceFactId, sourceRefV1 } from './source-ref.ts';
 
 describe('@mangekyo/contracts/presentation pure contract invariants', () => {
@@ -98,5 +101,29 @@ describe('@mangekyo/contracts/source-ref', () => {
       sourceRefV1({ v: 2, fact: { id, rev: 1, type: 'x' }, anchor: { kind: 'whole' } }),
       sourceRefV1({ v: 1, fact: { id, rev: 0, type: 'x' }, anchor: { kind: 'whole' } }),
     ]).toEqual([true, false, ref, undefined, undefined]);
+  });
+});
+
+describe('@mangekyo/contracts memorize kind consistency', () => {
+  it('unifies entry-first kind resolution, QA mode, deck classification and switch alignment', () => {
+    const vocabCard = { kind: 'vocab', origin: 'imported' } as const;
+    const formulaCard = { kind: 'formula', origin: 'imported' } as const;
+    const personalFact = { kind: 'fact', origin: 'personal' } as const;
+    const personalPair = { kind: 'concept_pair', origin: 'personal' } as const;
+    expect([
+      resolveMemorizeCardKind(vocabCard, 'qa'), isQaMemorizeCard(vocabCard, 'qa'),
+      classifyMemorizeDeck([vocabCard], 'qa'),
+      resolveMemorizeCardKind(formulaCard, 'vocab'), isQaMemorizeCard(formulaCard, 'vocab'),
+      classifyMemorizeDeck([formulaCard], 'vocab'),
+      classifyMemorizeDeck([vocabCard, {}], 'qa'),
+      isQaMemorizeCard(personalFact), classifyMemorizeDeck([personalFact]),
+      isQaMemorizeCard(personalPair), classifyMemorizeDeck([personalPair]),
+      alignMemorizeEntryKind('vocab', 'qa'), alignMemorizeEntryKind('formula', 'qa'),
+      alignMemorizeEntryKind('formula', 'vocab'), alignMemorizeEntryKind('concept_pair', 'vocab'),
+      alignMemorizeEntryKind('formula', 'mixed'),
+    ]).toEqual([
+      'vocab', false, 'vocab', 'formula', true, 'qa', 'mixed', true, 'qa', false, 'vocab',
+      'fact', 'formula', 'vocab', 'concept_pair', 'formula',
+    ]);
   });
 });

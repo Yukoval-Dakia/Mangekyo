@@ -11,9 +11,10 @@ import {
 import { reportEncounter } from '../offline/encounter-receipts';
 import {
   clozeChunks, clozeHint, clozeMatches, deserializeSessionSnapshot, memorizeSessionSnapshotKey, normalizeAnswer,
-  reconcilePendingTask, resolveTask, resumeSession,
+  reconcilePendingTask, resolvedCardKind, resolveTask, resumeSession,
 } from './session-model';
 import * as api from './api';
+import { AnkiImportDialog } from './AnkiImportDialog';
 import { MemorizePage } from './MemorizePage';
 
 vi.mock(import('../offline/offline-outbox'), async original => ({
@@ -230,4 +231,37 @@ it('MAN-485 本机存储不可用或读取失败时，recall 在线作答仍正�
     expect(post.mock.calls[0]![0]).toMatchObject({ opportunity, signal: { outcome: 'correct', taskMode: 'recall' } });
     expect(history.state?.memorizePage?.ids).toEqual([post.mock.calls[0]![1]]); await view.unmount();
   }
+});
+
+it('MAN-620 前后端复用可核卡型，长词问句多行公式不误切问答且导入开关同步对齐', async ({ onTestFinished }) => {
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  const b: api.SessionCard = {
+    key: 'k', head: 'w', gloss: 'g', lang: 'en', origin: 'imported', mode: 'recognize', distractors: ['a', 'b', 'c'],
+  };
+  const cards = ([
+    ['in the middle of nowhere near the bridge', 'g', 'vocab', 'imported'], ['What is love?', 'g', 'vocab', 'imported'],
+    ['Euler', '$e^{i\\pi}+1=0$\n$=0$', 'vocab', 'imported'], ['牛顿第二定律', '$F=ma$', 'formula', 'imported'],
+    ['易错点', '条件', 'fact', 'personal'], ['易混对', '概念', 'concept_pair', 'personal'],
+  ] as const).map(([head, gloss, kind, origin]) => ({ ...b, head, gloss, kind, origin }));
+  expect(cards.map(c => `${resolvedCardKind(c)}:${resolveTask(c).mode}`)).toEqual([
+    'vocab:recognize', 'vocab:recognize', 'vocab:recognize', 'formula:recall', 'fact:recall', 'concept_pair:recognize',
+  ]);
+  vi.spyOn(api, 'previewVocabImport').mockResolvedValue({
+    previewToken: 'tok', deckName: '测试包', lang: 'zh', deckKind: 'vocab', warnings: [],
+    counts: { total: 1, merged: 0, skipped: 0, kept: 1 },
+    sample: [{ head: '求2+2', gloss: '4', kind: 'vocab', hasAudio: false }],
+  });
+  const commit = vi.spyOn(api, 'commitVocabImport').mockResolvedValue({
+    deckId: 'd1', title: '测试包', entryCount: 1, mediaCount: 0, merged: 0, skipped: 0,
+  });
+  const file = new File(['Question\tAnswer\tKind\n求2+2\t4\tvocab'], 'd.tsv');
+  const view = await mountComponent(<AnkiImportDialog initialFile={file} onClose={() => {}} onImported={() => {}} />);
+  onTestFinished(() => view.unmount());
+  await vi.waitFor(() => expect(view.container.querySelector('[data-card-kind]')?.getAttribute('data-card-kind'))
+    .toBe('vocab'));
+  const toggle = view.container.querySelector('input[role="switch"]')!;
+  await clickElement(toggle);
+  expect(view.container.querySelector('[data-card-kind]')?.getAttribute('data-card-kind')).toBe('fact');
+  await clickElement(view.container.querySelector('.primary-button')!);
+  await vi.waitFor(() => expect(commit).toHaveBeenCalledWith(expect.objectContaining({ deckKind: 'qa' })));
 });

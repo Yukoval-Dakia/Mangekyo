@@ -115,6 +115,16 @@
 
 .me-v2-export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .me-v2-export-actions button { white-space: normal; height: auto; min-height: 40px; }
+.me-v2-export-optin {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px;
+  border-radius: var(--shape-md); background: var(--surface-container-low); cursor: pointer;
+}
+.me-v2-export-optin input[type="checkbox"] {
+  width: 18px; height: 18px; margin-top: 2px; flex: none; accent-color: var(--primary); cursor: pointer;
+}
+.me-v2-export-optin span { display: grid; gap: 2px; min-width: 0; }
+.me-v2-export-optin strong { font-size: var(--type-body-sm); font-weight: 560; color: var(--on-surface); }
+.me-v2-export-optin small { font-size: var(--type-meta); color: var(--on-surface-variant); line-height: 1.5; }
 .study-folio-print { display: none; }
 @media print {
   body:has(> .study-folio-print) > :not(.study-folio-print) { display: none !important; }

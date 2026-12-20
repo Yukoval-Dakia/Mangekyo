@@ -32,7 +32,7 @@ export type PracticeSelection = 'catalog' | (PracticeTarget & {
 });
 export type OpenLearningArgs = {
   refs: string[]; part: Part; lens: 'raw' | 'diagnose' | 'trajectory'; selection?: PracticeSelection;
-  wholeSubmission?: true;
+  wholeSubmission?: true; cursor?: string;
 };
 type OpenImageArgs = { refs: [string]; part: { kind: 'image_crop'; crop?: ImageCrop }; lens: 'raw' };
 
@@ -121,19 +121,24 @@ export function parseOpenLearningArgs(args: Record<string, unknown>, learnerRequ
       tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。',
     });
   }
+  const rawCursor = args.cursor;
+  if (rawCursor !== undefined && (typeof rawCursor !== 'string' || !rawCursor.trim() || rawCursor.length > 512)) {
+    return learningToolError('invalid_args', 'cursor', '请使用上次结果中的有效 cursor。');
+  }
+  const cursor = typeof rawCursor === 'string' ? rawCursor.trim() : undefined;
   const selection = practiceSelection(args.part);
   const submission = selection && selection !== 'catalog' && (selection.number !== undefined || selection.sample?.startsWith('q'));
   const lens = args.lens === undefined ? selection && !submission ? 'trajectory' : 'raw' : args.lens;
   if (lens !== 'raw' && lens !== 'diagnose' && lens !== 'trajectory') {
     return learningToolError('invalid_args', 'lens', '请选 raw、diagnose 或 trajectory。', { tool: 'open_learning', args: { refs } });
   }
-  if ((lens === 'trajectory' || (lens === 'raw' && selection)) && refs.length !== 1) {
+  if ((lens === 'trajectory' || (lens === 'raw' && selection) || cursor !== undefined) && refs.length !== 1) {
     return learningToolError('invalid_args', 'refs', '每次指定一个概念或已交作答。', {
       tool: 'open_learning', args: { refs: refs.slice(0, 1), lens },
     });
   }
   if (args.part === 'submission') {
-    if (refs.length !== 1 || lens !== 'raw' || args.crop !== undefined)
+    if (refs.length !== 1 || lens !== 'raw' || args.crop !== undefined || cursor !== undefined)
       return learningToolError('invalid_args', 'part', 'submission 只能用于一份已核对的 raw 交卷。');
     return { refs: [refs[0].trim()], part: { kind: 'whole' }, lens, wholeSubmission: true } satisfies OpenLearningArgs;
   }
@@ -143,21 +148,33 @@ export function parseOpenLearningArgs(args: Record<string, unknown>, learnerRequ
     (!selection.requested || !learnerRequest.includes(selection.requested)))
     return learningToolError('invalid_args', 'part.requested',
       '尚未读取。把本轮指定作者或栏目的一小段原话逐字填入 requested。再据此选原题 question 或本人作答 answer。');
-  if (lens === 'raw' && selection && (submission || selection === 'catalog') && args.crop === undefined)
-    return { refs: [refs[0].trim()], part: { kind: 'whole' }, lens, selection } satisfies OpenLearningArgs;
+  if (lens === 'raw' && selection && (submission || selection === 'catalog') && args.crop === undefined) {
+    if (cursor !== undefined && selection !== 'catalog') {
+      return learningToolError('invalid_args', 'cursor', 'raw 模式仅支持 catalog 目录续读。');
+    }
+    return {
+      refs: [refs[0].trim()], part: { kind: 'whole' }, lens, selection, ...(cursor ? { cursor } : {}),
+    } satisfies OpenLearningArgs;
+  }
   if (lens === 'trajectory') {
     // A concept hit identifies a record set, not the contents to send.
     // Even mixed sampling of past answers requires a positive choice.
     if (args.crop === undefined && (args.part === undefined || args.part === 'mixed')) return {
       refs: [refs[0].trim()], part: { kind: 'whole' }, lens,
       ...(args.part === undefined && { selection: 'catalog' as const }),
+      ...(cursor ? { cursor } : {}),
     } satisfies OpenLearningArgs;
     if (submission) return learningToolError('invalid_args', 'lens', '按题号或单卷目录读一栏时，请用 raw。');
     if (isRecord(args.part) && args.part.number !== undefined)
       return learningToolError('invalid_args', 'part.number', '历史目录用 sample 定位，无需卷内题号。跨次只传 samples 和 field。');
     if (!selection || args.crop !== undefined) return learningToolError('invalid_args', 'part',
       '先省略 part，或用 catalog 找到样本。传回 part 对象定位原题或原答，不能同时裁图。');
-    return { refs: [refs[0].trim()], part: { kind: 'whole' }, lens, selection } satisfies OpenLearningArgs;
+    return {
+      refs: [refs[0].trim()], part: { kind: 'whole' }, lens, selection, ...(cursor ? { cursor } : {}),
+    } satisfies OpenLearningArgs;
+  }
+  if (cursor !== undefined) {
+    return learningToolError('invalid_args', 'cursor', 'cursor 仅用于 trajectory 轨迹续读或 raw 目录续读。');
   }
   if (lens === 'diagnose' && args.part !== undefined) {
     return learningToolError('invalid_args', 'part', 'diagnose 读取整份已交卷作答。', {
@@ -290,6 +307,7 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
         start: { type: 'integer', minimum: 0 }, query: { ...text, maxLength: 200 } },
     }] },
     lens: { type: 'string', enum: ['raw', 'diagnose', 'trajectory'] },
+    cursor: { type: 'string', minLength: 1, maxLength: 512 },
     crop: {
       type: 'object', additionalProperties: false, required: ['left', 'top', 'width', 'height'],
       description: '仅用于 image_crop。以原件编码像素左上角为 (0,0)，按右下开区间选区，坐标不应用 EXIF 旋转。',
@@ -304,9 +322,18 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     '指定某日交卷用 submittedOn 精确限定 UTC 日，query 只传卷名。缺失就停，不引用别日记录。' +
     '学习者点名的笔记用 query 传精确标题和 kind:page，按 namedPages 的 open 参数打开后再引用。' +
     '用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
-    subject: { ...text, description: '单独传学科名或「全部」，按科列出授权原件和近45天已批改错题。' },
-    query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', 'rule', ...workspaceKinds], type: 'string' },
+    subject: { ...text, description: '传学科名或「全部」，按科列出授权原件和已批改错题，可配合 cursor 或 since 续读。' },
+    query: text,
+    kind: {
+      enum: [
+        'attempt', 'paper', 'material', 'note', 'goal', 'task', 'rule', 'classroom', 'correction',
+        'rebuttal', 'self_evaluation', 'dog_ear', 'takeaway', 'memorize', 'posture', 'directive',
+        ...workspaceKinds,
+      ],
+      type: 'string',
+    },
     kinds: strings, tags: strings, since: text, related: text, cursor: text,
+    pageSize: { type: 'integer', minimum: 1, maximum: 20 },
     submittedOn: { ...text, description: 'UTC 交卷日 YYYY-MM-DD，仅查 attempt。不可和 since 或 subject 混传。' },
     conceptId: text, hops: { type: 'integer', minimum: 0, maximum: 2 }, edgeKinds: strings,
     direction: { type: 'string', enum: ['inbound', 'outbound', 'both'] },

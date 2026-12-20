@@ -1,3 +1,4 @@
+import { alignMemorizeEntryKind, classifyMemorizeDeck, parseMemorizeDeckKind } from '@mangekyo/contracts';
 import { refreshCatalog } from '../core/catalog-recovery.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as anki from '@mangekyo/executor-document-extraction/anki';
@@ -385,10 +386,19 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     }
     const staged = await anki.readVocabStaging(stagingRoot, input.previewToken, await owner()).catch(asImportError);
     const { sorted, manifest } = anki.vocabImportMedia(staged.media);
+    const requestedKind = input.deckKind === undefined
+      ? staged.result.deckKind
+      : parseMemorizeDeckKind(input.deckKind);
+    if (input.deckKind !== undefined && !requestedKind) throw fail(400, '卡包类型无效。');
+    const entries = requestedKind === 'qa' || requestedKind === 'vocab'
+      ? staged.result.entries.map(entry => ({ ...entry, kind: alignMemorizeEntryKind(entry.kind, requestedKind)! }))
+      : staged.result.entries;
+    const deckKind = classifyMemorizeDeck(entries, requestedKind);
     const commandInput = {
       deckId,
       lang: staged.result.lang,
-      entries: staged.result.entries,
+      deckKind,
+      entries,
       media: manifest,
       enabled: input.enabled !== false,
       title: typeof input.title === 'string' && input.title.trim() ? input.title.trim() : staged.result.deckName,

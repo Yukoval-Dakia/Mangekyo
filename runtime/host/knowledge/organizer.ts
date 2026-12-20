@@ -16,7 +16,9 @@ import { tryOr } from '@mangekyo/module-activity/views/validation';
 import { submitOfflinePack } from '@mangekyo/module-activity/views/turn-values';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { ERROR_STAGE_META, normalizeWeaknessStatus } from '@mangekyo/module-learner/views/mastery';
-import { competingIntuition, type OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
+import {
+  competingIntuition, isGenericStageMisconceptionLabel, type OpenedMisconception,
+} from '@mangekyo/module-learner/views/misconception';
 import { collectGraphConceptSources } from '@mangekyo/module-learner/views/record-flow';
 import { completeVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectPostExamAutopsy, type PostExamAutopsyInput } from '@mangekyo/module-plan/views/campaign-and-micro';
@@ -154,7 +156,7 @@ function reviewCrystal(factId: string, value: OpenedMisconception['value'], titl
   // Assessment reasons already take precedence in value.rule. Only supplement a generic stage hint.
   const generic = value.errorStage && value.rule === ERROR_STAGE_META[value.errorStage].hint;
   const trap = generic && competingIntuition(value)?.trap.trim();
-  const specific = trap && trap !== value.rule && trap !== value.patternKey && !/^常见.+误区$/u.test(trap);
+  const specific = trap && trap !== value.rule && trap !== value.patternKey && !isGenericStageMisconceptionLabel(trap);
   const rule = specific ? `留意「${trap}」这个易错点，${value.rule}` : value.rule;
   return { factId, rule, conceptId: value.conceptId, ...(conceptTitle && { conceptTitle }) };
 }

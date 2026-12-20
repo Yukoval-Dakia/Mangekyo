@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
-import { commandId, factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
+import { commandId, factId, learnerId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import { newUlid } from '../../../../kernel/src/work/identity.ts';
 import { runEffect } from '../../../../kernel/src/work/effects.ts';
 import { loadStudioTestModule } from './modules.ts';
@@ -9,8 +9,10 @@ import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/
 import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
 import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
 import { examPocketNotes, reviewEvidence } from '../../knowledge/organizer.ts';
+import { buildAuthoredQuestionCommands } from '../../knowledge/authoring.ts';
 import { loadedDeriver } from '../../core/identity.ts';
 import { mergePackCandidatesWithCompletion } from '@mangekyo/module-plan/views/organizer-slice';
+import { composeMemorizeSession, projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../../../../kernel/test/prd-counterexamples.ts';
 // PGlite setup is slower under the full-suite worker pool than in isolation (MAN-196 move).
 vi.setConfig({ testTimeout: 20_000 });
@@ -115,4 +117,45 @@ it('PRD §9.8 keeps a learner correction and exposes a re-extraction difference 
     expect(await read()).toEqual(before);
     expect(merged.source.unit.blocks[0]?.body).toMatchObject({ text: '本人识别', sticky: true });
   }, { modules: [capture] });
+});
+
+it('MAN-620 背诵卡型前后一致且出题最终门禁对缺失 completeness 严格 fail-closed', async () => {
+  const rows = ([
+    ['antidisestablishmentarianism', 'en', '长词', 'vocab', 'imported'],
+    ['Quo vadis?', 'en', '问句', 'vocab', 'imported'],
+    ['欧拉恒等式', 'zh', '$e^{i\\pi}+1=0$\n$=0$', 'vocab', 'imported'],
+    ['牛顿第二定律', 'zh', '$F=ma$', 'formula', 'imported'],
+    ['易错结论', 'zh', '先判条件', 'fact', 'personal'],
+  ] as const).map(([head, lang, gloss, kind, origin], i) => ({ key: `k${i}`, head, lang, gloss, kind, origin }));
+  expect(composeMemorizeSession(rows, new Map(), '2026-01-01', 8).map(c => c.mode))
+    .toEqual(['recognize', 'recognize', 'recognize', 'recall', 'recall']);
+  const vocabInQa = [1, 2, 3].map(i => ({
+    key: `v${i}`, head: `w${i}`, lang: 'en' as const, origin: 'imported', kind: 'vocab' as const,
+    deckKind: 'qa' as const, deckTitle: '误标卡包',
+  }));
+  expect(projectVocabDeckPractice({ words: vocabInQa, contextHits: [], day: '2026-01-01' })?.topic).toBe('词汇记忆');
+  const ok = { answerable: true, requiresDiagram: false, referents: [] };
+  const dual = { status: 'verified', method: 'dual_solve' };
+  const learner = learnerId(newUlid()), req = { requestId: 'r1', mode: 'concept_gap' as const, witnesses: [], learner };
+  const basePart = { label: '(1)', prompt: '求 x+1', answer: '3', explanation: '代入' };
+  const badDrafts = [
+    { prompt: '已知 x=2，求 x+1。', answer: '3', explanation: '代入', verification: dual },
+    { prompt: '已知 x=2。', answer: '3', explanation: '代入', completeness: ok, parts: [basePart] },
+    { prompt: '已知 x=2。', answer: '3', explanation: '代入', parts: [{ ...basePart, completeness: ok }] },
+    {
+      prompt: '已知 x=2。', answer: '3', explanation: '代入',
+      completeness: { answerable: false, requiresDiagram: false, referents: [] },
+      parts: [{ ...basePart, completeness: ok }],
+    },
+  ];
+  for (const draft of badDrafts) {
+    await expect(buildAuthoredQuestionCommands({ ...req, drafts: [draft] })).rejects.toMatchObject({ status: 422 });
+  }
+  const good = await buildAuthoredQuestionCommands({
+    ...req, drafts: [{
+      prompt: '已知 x=2。', answer: '3', explanation: '代入', completeness: ok,
+      parts: [{ ...basePart, completeness: { ...ok, sharedStemQuotes: ['已知 x=2。'] } }],
+    }],
+  });
+  expect(good.questions).toHaveLength(1);
 });
