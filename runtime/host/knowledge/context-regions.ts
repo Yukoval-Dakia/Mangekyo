@@ -24,11 +24,13 @@ import {
 import type { GatewayWitness, HardStudyPoint } from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
-import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
+import {
+  FLOW_DERIVATION_SLOT_TYPES, projectLearnerModelFlowSignals,
+} from '@mangekyo/module-learner/views/record-flow';
 import { trySync } from '../core/read-support.ts';
 import { purpose, slotType, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
@@ -256,20 +258,39 @@ export async function collectRecallRegions(
 
   async function collectLearnerModel() {
     const includeMastery = tutoring && wants('learner_model');
-    const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-      purpose, maySend: canRecall, excludedIds: held,
-      ...(!wants('learner_model') ? { directory: 'names' } : { workbookEvidence: includeMastery ? 'mastery' : true }),
+    const matchNames = (snaps: ReadonlyMap<string, FactSnapshot>) => {
+      for (const [id, fact] of snaps) {
+        const data = asObj(fact.value);
+        if (['concept', 'method', 'archetype'].includes(String(data?.kind)) &&
+            focus.matches(String(data?.title ?? data?.canonicalName ?? ''))) {
+          conceptIds.add(id);
+          named.set(id, witness(fact));
+        }
+      }
+    };
+    if (!wants('learner_model')) {
+      if (targeted) {
+        const { snapshots } = await loadFlowDirectorySnapshot(tx, {
+          purpose, maySend: canRecall, excludedIds: held, directory: 'names',
+        });
+        matchNames(snapshots);
+      }
+      return;
+    }
+    if (targeted) {
+      const { snapshots: nameSnaps } = await loadFlowDirectorySnapshot(tx, {
+        purpose, maySend: canRecall, excludedIds: held, directory: 'names',
+      });
+      matchNames(nameSnaps);
+      if (!conceptIds.size) return;
+    }
+    const { snap, snapshots } = await loadFlowDirectorySnapshot(tx, {
+      purpose, maySend: canRecall, excludedIds: held, propagateHolds: true,
+      directory: targeted ? { records: [...conceptIds] } : 'planning',
+      includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+      workbookEvidence: includeMastery ? 'mastery' : true,
       ...(includeMastery && { learningAsOfMs: Date.parse(at) }),
     });
-    if (targeted) for (const [id, fact] of snapshots) {
-      const data = asObj(fact.value);
-      if (['concept', 'method', 'archetype'].includes(String(data?.kind)) &&
-          focus.matches(String(data?.title ?? data?.canonicalName ?? ''))) {
-        conceptIds.add(id);
-        named.set(id, witness(fact));
-      }
-    }
-    if (!wants('learner_model')) return;
     for (const { witnessFactIds, ...signal } of projectLearnerModelFlowSignals([...conceptIds], snap, 3, targeted)) {
       if (witnessFactIds.some(id => held.has(id))) {
         drop('held');

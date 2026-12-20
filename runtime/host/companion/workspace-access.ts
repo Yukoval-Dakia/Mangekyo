@@ -30,7 +30,9 @@ import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-c
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { isPlainObject, projectWorkspacePreview, ulidFactPattern } from '@mangekyo/module-content/views/workspace-slice';
 import { encodeCursor, WorkspaceCatalogInputError, workspaceCatalogPage, workspaceCatalogQuery } from '../core/activity-requests.ts';
-import { projectRecordFlow, summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
+import {
+  FLOW_DERIVATION_SLOT_TYPES, projectRecordFlow, summarizeRecordFlowForList,
+} from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
 import planRule from '@mangekyo/module-plan/facts/rule';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
@@ -41,7 +43,7 @@ import {
   storageRead, studioHost, studioLearner, syntheticStudyRecords, teachingRead, ulidExact,
 } from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
-import { loadWorkspaceRecordFlowSnapshot } from '../core/record-flow.ts';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
 import {
   readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
@@ -158,8 +160,16 @@ export function openWorkspaceAccess(
 
   const handle = bind();
   const categoryViews = categories.map(({ id, label }) => ({ id, label }));
-  const flowSnapshot = async (tx: ReadTransaction) =>
-    loadWorkspaceRecordFlowSnapshot(tx, syntheticStudyRecords, await listMemoryHolds(tx));
+  const flowSnapshot = async (tx: ReadTransaction, ids: readonly string[]) =>
+    (await loadFlowDirectorySnapshot(tx, {
+      directory: { records: ids },
+      includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+      excludedIds: syntheticStudyRecords,
+      questionLinkHolds: await listMemoryHolds(tx),
+      workbookEvidence: true,
+      snapshotRevalidate: true,
+      propagateHolds: true,
+    })).snap;
   const requireFactId = (raw: string): FactId => {
     if (!ulidExact.test(raw)) throw requestError(400, '学习记录标识无效。');
     return factId(raw);
@@ -282,8 +292,9 @@ export function openWorkspaceAccess(
             const read = await readDisplay(tx, row, check);
             if (read) visible.push({ row, read });
           }
-          const flowSummaries = visible.length
-            ? summarizeRecordFlowForList(visible.map(v => v.row.id), await flowSnapshot(tx))
+          const visibleIds = visible.map(v => v.row.id);
+          const flowSummaries = visibleIds.length
+            ? summarizeRecordFlowForList(visibleIds, await flowSnapshot(tx, visibleIds))
             : {};
           return {
             rows: visible, flowSummaries, last: page.at(-1), hasMore: rows.length > limit,
@@ -301,7 +312,8 @@ export function openWorkspaceAccess(
       };
     },
     async flow(id: string) {
-      const flow = await host.snapshot(async tx => projectRecordFlow(requireFactId(id), await flowSnapshot(tx)));
+      const targetId = requireFactId(id);
+      const flow = await host.snapshot(async tx => projectRecordFlow(targetId, await flowSnapshot(tx, [targetId])));
       if (!flow) throw requestError(404, '找不到这条学习记录。');
       return flow;
     },

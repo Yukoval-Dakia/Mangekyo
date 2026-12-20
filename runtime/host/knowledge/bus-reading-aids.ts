@@ -1,8 +1,8 @@
 import { citationSigner } from '../core/settings.ts';
 import {
-  canonicalJsonString, isFactUnavailable, isSpoilerBlockId, listLiveFactRows, listRevisionProvenance, readAvailable,
-  readEdgeDirectory, readFactsWithRevs, snapshotFactReaders, withoutSpoilerBlocks, type Db, type FactId,
-  type FactSnapshot, type Json, type ReadTransaction, type Revision,
+  canonicalJsonString, isFactUnavailable, isSpoilerBlockId, listRevisionProvenance, readAvailable,
+  readEdgeDirectory, readFactsWithRevs, readObjectCatalog, snapshotFactReaders, withoutSpoilerBlocks, type Db,
+  type FactId, type FactSnapshot, type Json, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   conceptForecastSignals, latestReadingEvidence, readConceptAttemptEvidence, type ConceptEvidenceRow,
@@ -166,7 +166,7 @@ async function ambientNotes(
   }
   const backlinks: AmbientBacklink[] = [];
   if (!targets.size) return backlinks;
-  const rowsBySource = await Promise.all([...targetSources].sort().map(sourceId => listLiveFactRows(tx, {
+  const rowsBySource = await Promise.all([...targetSources].sort().map(sourceId => readObjectCatalog(tx, {
     types: [annotationFact.type], purpose: 'teaching', jsonField: ['sourceId', sourceId], order: 'id',
   })));
   const candidates = rowsBySource.flat().flatMap(row => {

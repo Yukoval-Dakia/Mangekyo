@@ -1,14 +1,17 @@
 import {
   backfillCatalog, commandId, countCatalogSubkinds, derivationId, ensureLearnerRow, eraseOriginal, iterateObjectCatalog,
   learnerId, listObjectCatalogHeads, readActiveMemoryHoldTargets, readEdgeDirectory, readInteractiveCheckEvidence,
-  readObjectCatalog, readSupersedingFacts, storeSettledValue, type FactId, type Tick,
+  readObjectCatalog, readSupersedingFacts, revalidateManifest, storeSettledValue, type FactId, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { projectTextbookShelf } from '@mangekyo/module-learner/views/record-flow';
+import {
+  FLOW_DERIVATION_SLOT_TYPES, projectRecordFlow, projectTextbookShelf, summarizeRecordFlowForList,
+} from '@mangekyo/module-learner/views/record-flow';
 import { expect } from 'vitest';
 import { studioPgTest, mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { projectReceipt } from '../../core/capture-receipt.ts';
 import { storageRead, studioLearner } from '../../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot, loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
+import { queryCurrentMemoryClaims } from '../../knowledge/claim-evidence.ts';
 import { questionBankSnapshot } from '../../knowledge/iqdb-read.ts';
 import { sourceShelf } from '../../knowledge/source-interrogation.ts';
 import { conceptId, fixture, id, linkedQuestion } from './workbook-evidence.ts';
@@ -238,4 +241,133 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
       sourceTypes: ['content.textbookPage'], purpose: 'teaching',
     })).toEqual([]);
   });
+});
+
+studioPgTest('MAN-643 P6-b 扩展子图/JSON目录与撤权不复活、高扇出擦除、重建防墓碑绕过', async db => {
+  const ctx = await fixture(db);
+  const linked = await linkedQuestion(ctx);
+  const q1 = id('source'), q2 = id('variant-q'), vEdge = id('variant-edge');
+  const paper = id('p6b-paper'), attempt = id('p6b-attempt'), note = id('p6b-note');
+  const bulkPage = id('bulk-page'), fanoutRoot = id('fanout-root'), holdTarget = id('held-c');
+  const [c1, c2, c3] = [id('cl-a'), id('cl-b'), id('cl-c')].sort() as [FactId, FactId, FactId];
+  const pres = id('p6b-pres'), scope = { learner: studioLearner }, use = ['storage', 'teaching'];
+  const ep = (kind: string, target: FactId) =>
+    ({ kind, sourceUse: { id: target, rev: 1, accessEpoch: '0' } });
+  await ctx.createConcept('held-c', holdTarget, '暂缓概念');
+  await ctx.createConcept('fanout-root', fanoutRoot, '高扇出源');
+  await ctx.savePaper('p6b-paper', paper, [linked]);
+  await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
+    const seed = (fid: FactId, type: string, data: unknown, p = use) => seedStudioFact(tx, tick, fid, type, data, p);
+    await seed(q2, 'content.asset', { kind: 'question', title: '变式题', blocks: [] });
+    await seed(vEdge, 'content.knowledgeEdge', {
+      kind: 'variant_of', scope: 'bank', from: ep('question', q2), to: ep('question', q1),
+      sourceUses: [ep('question', q2).sourceUse, ep('question', q1).sourceUse],
+    });
+    await seed(attempt, 'activity.workbookAttempt', {
+      paperId: paper, paperRev: 1, submittedAt: '2026-06-01T00:00:00Z',
+      paper: { title: 'P6b', materialId: null, savedAt: '2026-06-01T00:00:00Z', questions: [linked] },
+      answers: { q1: '1' }, feedback: [{ questionId: 'q1', result: 'incorrect', errorStage: 'modeling' }],
+    });
+    await seed(note, 'activity.organizerNote', { title: '错题记', markdown: '注', source: { id: conceptId } });
+    await seed(bulkPage, 'activity.workspaceEntry', {
+      kind: 'page', title: '无关页', body: '正文', tags: [], links: [], basis: [],
+    }, ['storage']);
+    await seed(pres, 'activity.workbookPresentation', {
+      kind: 'question', phase: 'displayed', paper: { id: paper, rev: 1 }, items: ['q1'],
+    }, ['storage']);
+    await seed(c1, 'companion.claim', { version: 1, text: '旧偏好' }, use);
+    await seed(c2, 'companion.claim', { version: 1, text: '私密更正', supersedes: { id: c1 } }, ['storage']);
+    await seed(c3, 'companion.claim', { version: 1, text: '新偏好' }, use);
+    for (let i = 0; i < 12; i += 1) {
+      const fNode = id(`fanout-node-${i}`);
+      await seed(fNode, 'content.asset', { kind: 'concept', title: `F${i}`, blocks: [] });
+      await seed(id(`fanout-edge-${i}`), 'content.knowledgeEdge', {
+        kind: 'related_to', scope: 'fanout', from: ep('concept', fanoutRoot), to: ep('concept', fNode),
+        sourceUses: [ep('concept', fanoutRoot).sourceUse, ep('concept', fNode).sourceUse],
+      });
+    }
+  }));
+  const fanoutEraseIds: FactId[] = [fanoutRoot, ...Array.from({ length: 12 }, (_, i) => id(`fanout-edge-${i}`))];
+  const staleManifest = {
+    version: 1 as const, learner: studioLearner, purpose: 'teaching', gatherTick: '1' as Tick,
+    inputs: [{ kind: 'fact' as const, id: q1, rev: 1, mode: 'following' as const, accessEpoch: '0' as Tick }],
+  };
+  const checkParity = async (hasFanout: boolean) => db.snapshot(scope, async tx => {
+    const held = new Set<string>([holdTarget]);
+    const [full, plan, mem, mine, recSnap, nm, bt] = await Promise.all([
+      loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds: held }),
+      loadFlowDirectorySnapshot(tx, {
+        purpose: 'storage', directory: 'planning', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+        propagateHolds: true, excludedIds: held,
+      }),
+      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: 'memorize' }),
+      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: 'livingMine' }),
+      loadFlowDirectorySnapshot(tx, {
+        directory: { records: [q1] }, includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+        snapshotRevalidate: true, propagateHolds: true, excludedIds: held,
+      }),
+      loadFlowDirectorySnapshot(tx, {
+        purpose: 'teaching', directory: { nearMiss: { paperId: paper, sourceQuestionId: q1 } },
+      }),
+      loadFlowDirectorySnapshot(tx, {
+        purpose: 'storage', directory: { backtrace: { paperId: paper, conceptIds: [conceptId], questionIds: [q1] } },
+      }),
+    ]);
+    expect(plan.snap.factsById.has(bulkPage)).toBe(false);
+    expect(plan.snap.factsById.has(conceptId)).toBe(true);
+    expect(plan.snap.suppressedConceptTitles).toEqual(full.snap.suppressedConceptTitles);
+    expect(plan.snap.factsById.has(fanoutRoot)).toBe(hasFanout);
+    expect((await readEdgeDirectory(tx, { anchors: [fanoutRoot], purpose: 'teaching' })).length)
+      .toBe(hasFanout ? 12 : 0);
+    expect(mem.snap.factsById.has(attempt) && mem.snap.factsById.has(conceptId)).toBe(true);
+    expect(mine.snap.factsById.has(note) && mine.snap.factsById.has(attempt)).toBe(true);
+    expect(projectRecordFlow(q1, recSnap.snap)).toEqual(projectRecordFlow(q1, full.snap));
+    expect(summarizeRecordFlowForList([q1], recSnap.snap)).toEqual(summarizeRecordFlowForList([q1], full.snap));
+    expect(nm.snap.factsById.has(q2) && nm.snap.factsById.has(attempt)).toBe(true);
+    expect(bt.snap.factsById.has(q2) && bt.snap.factsById.has(attempt) && bt.snap.factsById.has(paper)).toBe(true);
+    const matchedPres = await readObjectCatalog(tx, {
+      types: ['activity.workbookPresentation'], purpose: 'storage', jsonField: [['paper', 'id'], paper],
+    });
+    expect(matchedPres.map(r => r.id)).toEqual([pres]);
+    const claimsDesc = await readObjectCatalog(tx, { types: ['companion.claim'], order: 'id_desc', beforeId: c3 });
+    expect(claimsDesc.map(r => r.id)).toEqual([c2, c1]);
+    expect((await queryCurrentMemoryClaims(tx, {})).map(r => r.id)).toEqual([c3]);
+    expect((await queryCurrentMemoryClaims(tx, { learner: true })).map(r => r.id)).toEqual([c3, c2]);
+  });
+  await backfillCatalog(db, scope);
+  await checkParity(true);
+  // 撤权即阻断，重授推进访问代次且绝不复活旧候选清单。
+  await mutateFactAccess(db, q1, { purpose: ['storage'], bumpEpoch: true });
+  await db.snapshot(scope, async tx => {
+    expect((await revalidateManifest(tx, staleManifest, 'teaching')).kind).not.toBe('valid');
+    expect((await loadFlowDirectorySnapshot(tx, {
+      purpose: 'teaching', directory: { nearMiss: { paperId: paper, sourceQuestionId: q1 } },
+    })).snap.factsById.has(q1)).toBe(false);
+  });
+  await mutateFactAccess(db, q1, { purpose: use, bumpEpoch: true });
+  await db.snapshot(scope, async tx => {
+    expect((await revalidateManifest(tx, staleManifest, 'teaching')).kind).not.toBe('valid');
+  });
+  // 高扇出永久擦除立即清零并在未覆盖回退与重建代后均不绕过墓碑。
+  await eraseOriginal(db, scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase-fanout')), root: fanoutRoot, expectedRev: 1,
+  }, async () => ({ ids: fanoutEraseIds, commandTypes: [], hasObject: false }), async () => {});
+  await checkParity(false);
+  await db.query('SELECT shadow_queue($1, clock) FROM learners WHERE id=$1', [studioLearner]);
+  const w = (await db.query<{ id: string; generation: string }>(
+    `SELECT id, generation::text FROM work WHERE learner_id=$1
+      AND slot_type='kernel.projectionShadow' AND state='ready' ORDER BY generation DESC LIMIT 1`, [studioLearner],
+  )).rows[0]!;
+  expect((await db.query<{ ok: boolean }>('SELECT rebuild_shadow($1,$2,$3) ok',
+    [studioLearner, w.id, w.generation])).rows[0]!.ok).toBe(true);
+  await backfillCatalog(db, scope);
+  await checkParity(false);
+  const headCount = (await db.query<{ c: number }>(
+    'SELECT count(*)::int AS c FROM object_head WHERE learner_id=$1 AND object_id=$2', [studioLearner, fanoutRoot],
+  )).rows[0]!.c;
+  const edgeCount = (await db.query<{ c: number }>(
+    'SELECT count(*)::int AS c FROM object_edge WHERE learner_id=$1 AND (from_id=$2 OR to_id=$2)',
+    [studioLearner, fanoutRoot],
+  )).rows[0]!.c;
+  expect(headCount + edgeCount).toBe(0);
 });

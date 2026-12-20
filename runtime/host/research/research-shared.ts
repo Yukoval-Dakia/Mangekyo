@@ -3,6 +3,7 @@ import {
   isFactUnavailable,
   listLiveFactRows,
   readAvailable,
+  readObjectCatalog,
   type Db,
   type FactId,
   type FactIdsQuery,
@@ -47,7 +48,7 @@ const liveRow = (row: { id: FactId; currentRev: number; data: unknown }): LiveFa
   ({ id: row.id, rev: row.currentRev, value: row.data });
 
 export async function listLiveFacts(tx: ReadTransaction, q: LiveFilter) {
-  return (await listLiveFactRows(tx, { order: 'id', ...q })).map(liveRow);
+  return (await readObjectCatalog(tx, { order: 'id', ...q })).map(liveRow);
 }
 
 export async function parseLiveFacts<T>(
