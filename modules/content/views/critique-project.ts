@@ -14,11 +14,13 @@ export const MIN_VOICE_HABIT_WORKS = 2;
 export const studioProjectKinds = ['essay', 'code', 'research', 'project'] as const;
 export const studioStages = ['brief', 'spine', 'draft'] as const;
 export const critiqueLayers = ['macro', 'meso', 'micro'] as const;
+export const critiqueSources = ['llm', 'fallback'] as const;
 export const readerLenses = ['reviewer', 'layperson', 'future_maintainer'] as const;
 
 export type StudioProjectKind = (typeof studioProjectKinds)[number];
 export type StudioStage = (typeof studioStages)[number];
 export type CritiqueLayer = (typeof critiqueLayers)[number];
+export type CritiqueSource = (typeof critiqueSources)[number];
 export type ReaderLens = (typeof readerLenses)[number];
 export type StudioBrief = {
   readonly goal: string;
@@ -53,6 +55,7 @@ export type StudioDraftRevision = {
   readonly body: string;
   readonly createdAt: string;
   readonly critiqueLayer?: CritiqueLayer;
+  readonly critiqueSource?: CritiqueSource;
   readonly annotations: readonly StudioAnchorAnnotation[];
   readonly codeSandbox?: CodeSandboxSplit;
 };
@@ -234,16 +237,18 @@ export function applyLayeredCritique(
   input: {
     readonly layer: CritiqueLayer;
     readonly annotations: readonly StudioAnchorAnnotation[];
+    readonly critiqueSource?: CritiqueSource;
     readonly nowIso: string;
   },
 ): StudioProject {
   if (!project.drafts.length) throw new Error('请先保存草稿，再请求红笔批注。');
   const layer = choice(input.layer, critiqueLayers, '精修层级');
+  const critiqueSource = opt(input.critiqueSource, s => choice(s, critiqueSources, '批注来源'));
   const allowed = allowedNextCritiqueLayers(project);
   if (!allowed.includes(layer)) throw new Error(critiqueOrderMessage(allowed));
   if (input.annotations.length < 1 || input.annotations.length > MAX_ANCHOR_ANNOTATIONS_PER_ROUND)
     throw new Error(`每轮红笔批注请选 1–${MAX_ANCHOR_ANNOTATIONS_PER_ROUND} 处。`);
-  const latest = project.drafts.at(-1)!;
+  const { critiqueSource: _prevSource, ...latest } = project.drafts.at(-1)!;
   const checkGuard = (feedback: string) => {
     const res = noFullRewriteGuard(latest.body, feedback);
     if (!res.allowed) throw new Error(res.reason ?? '禁止全文代写。');
@@ -263,7 +268,10 @@ export function applyLayeredCritique(
   });
   return {
     ...project,
-    drafts: [...project.drafts.slice(0, -1), { ...latest, critiqueLayer: layer, annotations: normalized }],
+    drafts: [
+      ...project.drafts.slice(0, -1),
+      { ...latest, critiqueLayer: layer, ...compact({ critiqueSource }), annotations: normalized },
+    ],
     updatedAt: requireIso(input.nowIso, '批注时间'),
   };
 }
@@ -382,6 +390,7 @@ export function applyStudioProjectAction(
       return applyLayeredCritique(current, {
         layer: (input.layer as CritiqueLayer) ?? 'macro',
         annotations: Array.isArray(input.annotations) ? (input.annotations as StudioAnchorAnnotation[]) : [],
+        ...compact({ critiqueSource: opt(input.critiqueSource, s => choice(s, critiqueSources, '批注来源')) }),
         nowIso,
       });
     case 'specimen':
@@ -419,7 +428,10 @@ export function parseStudioProject(value: unknown): StudioProject {
           promptQuestion: text(n.promptQuestion, '精修追问'),
         };
       }),
-      ...compact({ critiqueLayer: opt(d.critiqueLayer, l => choice(l, critiqueLayers, '批注层级')) }),
+      ...compact({
+        critiqueLayer: opt(d.critiqueLayer, l => choice(l, critiqueLayers, '批注层级')),
+        critiqueSource: opt(d.critiqueSource, s => choice(s, critiqueSources, '批注来源')),
+      }),
     };
   });
   return {

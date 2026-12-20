@@ -6,7 +6,7 @@ import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks,
-  renderPocketCheatSheetHtml,
+  renderPocketCheatSheetHtml, type PocketCardMark,
 } from '@mangekyo/module-plan/views/offline-deliverables';
 import { checkPack } from '@mangekyo/module-plan/views/offline-pack';
 import type { SteadyStateConcept } from '@mangekyo/module-plan/views/transfer-bridge';
@@ -54,6 +54,16 @@ function normalizeCalendarParams(params: URLSearchParams) {
 }
 
 const POCKET_SCAN_CODES = ['PK-01', 'PK-02', 'PK-03', 'PK-04', 'PK-05', 'PK-06', 'PK-07', 'PK-08', 'PK-09'] as const;
+
+function canonicalizePocketMarks(marks: readonly PocketCardMark[]): PocketCardMark[] {
+  return marks
+    .map(item => ({ code: item.code.trim().toUpperCase(), topic: item.topic.trim(), mark: item.mark }))
+    .sort((a, b) =>
+      a.code < b.code ? -1 : a.code > b.code ? 1
+        : a.topic < b.topic ? -1 : a.topic > b.topic ? 1
+          : a.mark < b.mark ? -1 : a.mark > b.mark ? 1 : 0,
+    );
+}
 
 export function openOrganizerReview(
   host: ReturnType<typeof openStudioEndpointHost>, now: () => string,
@@ -185,9 +195,10 @@ export function openOrganizerReview(
         throw new RequestError(400, '请重新打开纸卡。');
       const reqId = endpointRequestId(input);
       const marks = validate(parsePocketCardMarks, input.marks);
+      const canonicalMarks = canonicalizePocketMarks(marks);
       const zone = safeTimeZone(typeof input.timeZone === 'string' ? input.timeZone : undefined, defaultTimeZone());
       const params = new URLSearchParams({ timeZone: zone });
-      const res = reconcilePocketCardMarks(marks);
+      const res = reconcilePocketCardMarks(canonicalMarks);
       const pocketNoteKey = (suffix: string) => {
         const noteReqId = stableId('pocket-note', reqId, suffix);
         return {
@@ -246,7 +257,7 @@ export function openOrganizerReview(
         };
       };
       return host.preparedWrite(wm, pocket(params), async (tx, sheet) => {
-        if (new Set(marks.map(m => m.code)).size !== marks.length)
+        if (new Set(canonicalMarks.map(m => m.code)).size !== canonicalMarks.length)
           throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
         const replayed = await expectedReceipt(tx);
         if (replayed) return replayed;
