@@ -823,8 +823,19 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
   await clickElement(echoConf.container.querySelector('footer button')!);
   expect(fetchLog.filter(c => c.url.endsWith('/me/open-questions'))).toHaveLength(1);
   expect(echoConf.container.querySelector('footer button')?.textContent).not.toContain('想通了');
+  // Same noteId with newer rev resets transient conflict state and allows archiving the new rev.
+  reply = () => json({ commandId: 'c-arch', state: 'done', wrote: [{ id: MATERIAL, rev: 3 }] }, 201);
+  await echoConf.rerender(
+    <CuriosityEcho echo={{ ...baseEcho, rev: 2 }} context="物理" onArchive={archived} onRefresh={refreshed} />,
+  );
+  expect(echoConf.container.querySelector('[role="alert"]')).toBeNull();
+  await clickElement(echoConf.container.querySelector('footer button')!);
+  expect(JSON.parse(String(fetchLog.at(-1)?.init?.body))).toMatchObject({
+    action: 'archive', id: MATERIAL, expectedRev: 2,
+  });
+  expect(echoConf.container.querySelector('.curiosity-echo')).toBeNull();
 
-  // MAN-442 & MAN-497: StudioCritiqueSurface unchanged draft + curiosity 503/network/rotate/GET-fail.
+  // MAN-442 & MAN-497: StudioCritiqueSurface unchanged draft + curiosity 503/network/in-flight/refresh.
   fetchLog.length = 0;
   const proj = {
     rev: 4, id: 'p1', title: '作品一', kind: 'essay' as const, stage: 'draft' as const,
@@ -834,10 +845,19 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
   };
   let qPostMode: '503' | 'network' | 'ok' = '503';
   let qGetOk = true;
+  let currentEcho: typeof baseEcho | null = null;
+  let pendingPost: Promise<Response> | null = null;
   reply = (url, init) => {
     if (url.endsWith('/studio-critique/projects')) return json({ projects: [proj] });
-    if (url.includes('/curiosity/wilderness?')) return qGetOk ? json({ notes: [], echo: null }) : json({}, 503);
+    if (url.includes('/curiosity/wilderness?')) return qGetOk ? json({ notes: [], echo: currentEcho }) : json({}, 503);
     if (url.endsWith('/me/open-questions') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { action?: string };
+      if (body.action === 'archive') return json({ error: 'conflict', code: 'revision_conflict' }, 409);
+      if (pendingPost) {
+        const current = pendingPost;
+        pendingPost = null;
+        return current;
+      }
       if (qPostMode === '503') return json({ error: 'busy' }, 503);
       if (qPostMode === 'network') return Promise.reject(new TypeError('Failed to fetch'));
       return json({ commandId: 'c1', state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201);
@@ -856,7 +876,7 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
 
   await clickElement(studio.container.querySelectorAll('.sc-tabs [role=tab]')[1]!);
   const input = () => studio.container.querySelector<HTMLInputElement>('input[aria-label="随手灵感"]')!;
-  const saveBtn = () => [...studio.container.querySelectorAll('.sc-panel button')]
+  const saveBtn = () => [...studio.container.querySelectorAll<HTMLButtonElement>('.sc-panel button')]
     .find(b => b.textContent === '记下来' || b.textContent === '重试确认' || b.textContent === '重新保存')!;
   const qPosts = () => fetchLog
     .filter(c => c.url.endsWith('/me/open-questions') && c.init?.method === 'POST')
@@ -878,10 +898,53 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
   await clickElement(saveBtn());
   expect(qPosts()[2].requestId).not.toBe(qPosts()[1].requestId);
   expect(input().value).toBe('');
-  const refreshBtn = [...studio.container.querySelectorAll('button')]
+  const savedRefreshAlert = studio.container.querySelector('.sc-panel > .sc-row[role="alert"]')?.textContent ?? '';
+  const refreshBtn = () => [...studio.container.querySelectorAll('.sc-panel > .sc-row button')]
     .find(b => b.textContent === '刷新列表')!;
   const beforeRefreshPosts = qPosts().length;
+  currentEcho = baseEcho;
   qGetOk = true;
-  await clickElement(refreshBtn);
+  await clickElement(refreshBtn());
   expect(qPosts()).toHaveLength(beforeRefreshPosts);
+
+  // Pure read-only refresh failure after echo conflict must not report saved state.
+  qGetOk = false;
+  await clickElement(studio.container.querySelector('.curiosity-echo button')!);
+  await clickElement(studio.container.querySelector('.curiosity-echo footer button')!);
+  await clickElement(studio.container.querySelector('.curiosity-echo footer button')!);
+  const pureRefreshAlert = studio.container.querySelector('.sc-panel > .sc-row[role="alert"]')?.textContent ?? '';
+  expect(pureRefreshAlert).toBeTruthy();
+  expect(pureRefreshAlert).not.toBe(savedRefreshAlert);
+  expect(pureRefreshAlert).not.toContain('已保存');
+  const postsAfterConflict = qPosts().length;
+  qGetOk = true;
+  await clickElement(refreshBtn());
+  expect(qPosts()).toHaveLength(postsAfterConflict);
+
+  // Editing input while POST is in-flight must re-enable the save button on settle (success & failure).
+  const inflightOk = Promise.withResolvers<Response>();
+  pendingPost = inflightOk.promise;
+  await setInputValue(input(), '进行中草稿甲');
+  await clickElement(saveBtn());
+  expect(saveBtn().disabled).toBe(true);
+  await setInputValue(input(), '进行中改写乙');
+  await act(async () => {
+    inflightOk.resolve(json({ commandId: 'c2', state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201));
+  });
+  await flushMicrotasks(8);
+  expect(input().value).toBe('进行中改写乙');
+  expect(saveBtn().disabled).toBe(false);
+
+  const inflightErr = Promise.withResolvers<Response>();
+  pendingPost = inflightErr.promise;
+  await clickElement(saveBtn());
+  expect(saveBtn().disabled).toBe(true);
+  await setInputValue(input(), '失败中改写丙');
+  await act(async () => { inflightErr.resolve(json({ error: 'busy' }, 503)); });
+  await flushMicrotasks(8);
+  expect(input().value).toBe('失败中改写丙');
+  expect(saveBtn().disabled).toBe(false);
+  await clickElement(saveBtn());
+  expect(qPosts().at(-1)).toMatchObject({ action: 'add', question: '失败中改写丙' });
+  expect(input().value).toBe('');
 });

@@ -302,6 +302,7 @@ export function CuriosityEcho({ echo, context, onArchive, onRefresh }: {
 
   useEffect(() => {
     archiveReqRef.current = undefined;
+    setState(prev => (prev === 'conflict' || prev === 'unavailable' || prev === 'error') ? 'visible' : prev);
   }, [echo.noteId, echo.rev]);
 
   if (state === 'hidden' || echo.purpose?.length !== 1 || echo.purpose[0] !== 'curiosity') return null;

@@ -162,6 +162,15 @@ it.runIf(testDatabaseUrl)('MAN-496 & MAN-497 open-question archive conflicts & r
     const mismatch = await api('POST', openQPath, { ...saveBody, question: '换一个问题' });
     expect(mismatch.status).toBe(409);
     expect(mismatch.body.code).toBe('duplicate_request_conflict');
+    // Same requestId reused across actions (add -> update / archive) -> 409 duplicate_request_conflict.
+    for (const cross of [
+      { action: 'update', id: q1Id, expectedRev: 1, question: '跨动作改写', requestId: 'q-req-1' },
+      { action: 'archive', id: q1Id, expectedRev: 1, requestId: 'q-req-1' },
+    ]) {
+      const crossRes = await api('POST', openQPath, cross);
+      expect(crossRes.status).toBe(409);
+      expect(crossRes.body.code).toBe('duplicate_request_conflict');
+    }
     // Explicit new requestId with identical text -> allowed as second distinct active question.
     const dupText = await api('POST', openQPath, { ...saveBody, requestId: 'q-req-2' });
     expect(dupText.status).toBe(201);
@@ -222,6 +231,34 @@ it.runIf(testDatabaseUrl)('MAN-496 & MAN-497 open-question archive conflicts & r
       expect(res.body.code).toBe('open_question_unavailable');
       expect(JSON.stringify(res.body)).not.toMatch(/私密作品|待撤权问题|绝不外泄/);
     }
+    // Adversarial add with explicit ULID: non-openQuestion, revoked & erased converge to 404 (no oracle).
+    for (const badId of [projId, q3Id, q2Id]) {
+      const addRes = await api('POST', openQPath, {
+        action: 'add', id: badId, question: '探测存在性', purpose: 'curiosity',
+      });
+      expect(addRes.status).toBe(404);
+      expect(addRes.body.code).toBe('open_question_unavailable');
+      const wildRes = await api('POST', '/api/curiosity/wilderness', {
+        id: badId, topic: '探测存在性', excerpt: '摘录',
+      });
+      expect(wildRes.status).toBe(404);
+      expect(wildRes.body.code).toBe('open_question_unavailable');
+    }
+    // Authorized readable openQuestion (active & archived) with explicit id returns stable 409 conflict.
+    const q4 = await api('POST', openQPath, {
+      action: 'add', question: '可读问题', purpose: 'curiosity', requestId: 'q-req-4',
+    });
+    const q4Id = factId(q4.body.wrote![0]!.id);
+    const activeCollision = await api('POST', openQPath, {
+      action: 'add', id: q4Id, question: '重复标识', purpose: 'curiosity',
+    });
+    expect(activeCollision.status).toBe(409);
+    expect(activeCollision.body.code).toBe('already_exists');
+    const archivedCollision = await api('POST', openQPath, {
+      action: 'add', id: q1Id, question: '归档标识', purpose: 'curiosity',
+    });
+    expect(archivedCollision.status).toBe(409);
+    expect(archivedCollision.body.code).toBe('open_question_already_archived');
     // Replaying erased add requestId must not resurrect it (410 burned tombstone).
     expect((await api('POST', openQPath, { ...saveBody, requestId: 'q-req-2' })).status).toBe(410);
     // Cross-learner isolation: another learner cannot observe or collide with studioLearner's facts.

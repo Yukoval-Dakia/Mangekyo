@@ -108,7 +108,7 @@ type ProjectEdit = {
 
 const STUDIO_CURIOSITY_KEY = 'mangekyo:pending-curiosity:studio';
 type CuriosityStatus = {
-  readonly phase: 'saving' | 'saved' | 'saved_refresh_failed' | 'uncertain' | 'rejected';
+  readonly phase: 'saved' | 'saved_refresh_failed' | 'refresh_failed' | 'uncertain' | 'rejected';
   readonly message: string;
 };
 
@@ -222,6 +222,7 @@ function StudioSession() {
   const pendingCuriosityRef = useRef<PendingCuriositySave | null>(restoredCuriosity.current);
   const curiositySavingRef = useRef(false);
   const curiosityDraftGen = useRef(0);
+  const [curiosityBusy, setCuriosityBusy] = useState(false);
   const [curiosityStatus, setCuriosityStatus] = useState<CuriosityStatus | null>(null);
   const [edits, setEdits] = useState(new Map<string, ProjectEdit>());
   const [verifying, setVerifying] = useState(false);
@@ -391,14 +392,18 @@ function StudioSession() {
       pendingCuriosityRef.current = null;
       writePendingCuriosity(STUDIO_CURIOSITY_KEY, null);
     }
-    setCuriosityStatus(prev => prev?.phase === 'saving' ? prev : null);
+    setCuriosityStatus(null);
   }
 
-  async function refreshCuriosityList() {
+  async function refreshCuriosityList(afterSave = false) {
+    const generation = access.current;
     const ok = await loadCuriosity(active ?? undefined);
+    if (generation !== access.current) return;
     setCuriosityStatus(ok
       ? { phase: 'saved', message: '已刷新好奇心抽屉。' }
-      : { phase: 'saved_refresh_failed', message: '灵感已保存，但暂时未能刷新列表。请稍后再试刷新，无需重复提交。' });
+      : afterSave
+        ? { phase: 'saved_refresh_failed', message: '灵感已保存，但暂时未能刷新列表。请稍后再试刷新，无需重复提交。' }
+        : { phase: 'refresh_failed', message: '暂时未能刷新好奇心列表，请稍后再试。' });
   }
 
   async function saveCuriosityNote() {
@@ -418,7 +423,8 @@ function StudioSession() {
     pendingCuriosityRef.current = pending;
     writePendingCuriosity(STUDIO_CURIOSITY_KEY, pending);
     curiositySavingRef.current = true;
-    setCuriosityStatus({ phase: 'saving', message: '正在保存灵感…' });
+    setCuriosityBusy(true);
+    setCuriosityStatus(null);
     let posted = false;
     try {
       await api('/me/open-questions', {
@@ -452,6 +458,7 @@ function StudioSession() {
       return;
     } finally {
       curiositySavingRef.current = false;
+      setCuriosityBusy(false);
     }
     if (!posted || obsolete()) return;
     const refreshed = await loadCuriosity(active ?? undefined);
@@ -759,15 +766,15 @@ function StudioSession() {
                   setCuriosityStatus({ phase: 'saved', message: '这条随手灵感已在别处收好，已更新列表。' });
                 }
               }}
-              onRefresh={() => void refreshCuriosityList()}
+              onRefresh={() => void refreshCuriosityList(false)}
             />
           )}
           <div className="sc-row">
             <input className="sc-field" aria-label="随手灵感" maxLength={240} value={openQ}
               onChange={e => handleOpenQChange(e.currentTarget.value)} placeholder="写下一个想慢慢琢磨的问题…" />
             <Button variant="tonal" size="sm"
-              loading={curiosityStatus?.phase === 'saving'}
-              disabled={!openQ.trim() || curiosityStatus?.phase === 'saving'}
+              loading={curiosityBusy}
+              disabled={!openQ.trim() || curiosityBusy}
               onClick={() => void saveCuriosityNote()}>
               {curiosityStatus?.phase === 'uncertain'
                 ? '重试确认'
@@ -776,12 +783,13 @@ function StudioSession() {
                   : '记下来'}
             </Button>
           </div>
-          {curiosityStatus && (
-            <div className="sc-row" role={curiosityStatus.phase === 'saved' || curiosityStatus.phase === 'saving'
-              ? 'status' : 'alert'}>
-              <span>{curiosityStatus.message}</span>
-              {curiosityStatus.phase === 'saved_refresh_failed' && (
-                <Button type="button" size="sm" variant="text" onClick={() => void refreshCuriosityList()}>
+          {(curiosityBusy || curiosityStatus) && (
+            <div className="sc-row" role={curiosityBusy || curiosityStatus?.phase === 'saved' ? 'status' : 'alert'}>
+              <span>{curiosityBusy ? '正在保存灵感…' : curiosityStatus!.message}</span>
+              {!curiosityBusy && (curiosityStatus?.phase === 'saved_refresh_failed' ||
+                curiosityStatus?.phase === 'refresh_failed') && (
+                <Button type="button" size="sm" variant="text"
+                  onClick={() => void refreshCuriosityList(curiosityStatus.phase === 'saved_refresh_failed')}>
                   刷新列表
                 </Button>
               )}
