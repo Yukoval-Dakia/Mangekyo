@@ -3,6 +3,8 @@ import {
   type CommandId, type Db, type ExternalSourceCheck, type FactId, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
+import { readOffering, type Offering } from '@mangekyo/module-companion/views/offering';
+import { offeringHead } from '@mangekyo/module-companion/views/surface-activity';
 import { OVERNIGHT_WINDOW_MS, undoOvernight } from '../core/decisions.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
 import { intakeIdFor } from '../core/identity.ts';
@@ -11,6 +13,7 @@ import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from './faculty-orchestrator.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL } from './research-maintenance.ts';
 import { isRecord } from './research-shared.ts';
+import { lockedSurfaceAnchors, permitsOffering, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
 
 export { OVERNIGHT_WINDOW_MS };
 export const OVERNIGHT_DIGEST_LIMIT = 2;
@@ -22,6 +25,16 @@ const BACKGROUND_EFFECTS = [
 const RANK = { textbook: 3, prep_note: 2 } as const;
 
 type OvernightOutcomeKind = keyof typeof RANK;
+export type OvernightSurfaceOffering = Readonly<{
+  readonly id: FactId;
+  readonly revision: number;
+  readonly intent: Offering['intent'];
+  readonly intentKey: string;
+  readonly anchor: Offering['placement']['anchor'];
+  readonly primaryKind: Offering['artifact']['primary']['kind'];
+  readonly fallbackKind: Offering['artifact']['primary']['kind'] | null;
+  readonly expiresAt: number;
+}>;
 export type OvernightOutcome = Readonly<{
   readonly id: FactId;
   readonly kind: OvernightOutcomeKind;
@@ -32,6 +45,7 @@ export type OvernightOutcome = Readonly<{
   readonly rev: number;
   readonly undoToken: CommandId;
   readonly changedAt: string;
+  readonly offering?: OvernightSurfaceOffering;
 }>;
 export type OvernightDigest = Readonly<{
   readonly asOf: string;
@@ -39,6 +53,11 @@ export type OvernightDigest = Readonly<{
   readonly spentUsd: number;
   readonly paused: boolean;
   readonly carePaused: boolean;
+  readonly surface: Readonly<{
+    readonly emptyShelf: boolean;
+    readonly paused: boolean;
+    readonly activeOfferingCount: number;
+  }>;
 }>;
 
 const COPY = {
@@ -170,6 +189,40 @@ async function readOvernightSpendUsd(tx: ReadTransaction, nowMs: number): Promis
   return Number(micros) / 1_000_000;
 }
 
+async function attachOvernightOfferings(
+  tx: ReadTransaction, outcomes: readonly OvernightOutcome[], nowMs: number, paused: boolean,
+): Promise<{ readonly outcomes: readonly OvernightOutcome[]; readonly activeOfferingCount: number }> {
+  if (paused || !outcomes.length) return { outcomes, activeOfferingCount: 0 };
+  const rhythm = await surfaceRhythm(tx, nowMs);
+  if (rhythm.carePaused || rhythm.researchDisabled) return { outcomes, activeOfferingCount: 0 };
+  const lockedAnchors = lockedSurfaceAnchors(rhythm);
+  const boundary = await surfaceBoundary(tx, nowMs, rhythm.timeZone);
+  if (!boundary) return { outcomes, activeOfferingCount: 0 };
+  let activeOfferingCount = 0;
+  const linked: OvernightOutcome[] = [];
+  for (const outcome of outcomes) {
+    const intents: readonly Offering['intent'][] = outcome.kind === 'textbook'
+      ? ['resume', 'review'] : ['review', 'resume'];
+    let matched: OvernightSurfaceOffering | undefined;
+    for (const intent of intents) {
+      const { id } = await offeringHead(tx, boundary.goal, outcome.id, intent);
+      const item = await readOffering(tx, id, nowMs);
+      if (!item || lockedAnchors.has(item.placement.anchor) || !await permitsOffering(tx, item, boundary, {
+        now: nowMs, timeZone: rhythm.timeZone, taper: rhythm.taper, skipAudioProbe: true, held: boundary.held,
+      })) continue;
+      matched = {
+        id: item.id, revision: item.revision, intent: item.intent, intentKey: item.intentKey,
+        anchor: item.placement.anchor, primaryKind: item.artifact.primary.kind,
+        fallbackKind: item.artifact.fallback?.kind ?? null, expiresAt: item.expiresAt,
+      };
+      break;
+    }
+    if (matched) activeOfferingCount += 1;
+    linked.push(matched ? { ...outcome, offering: matched } : outcome);
+  }
+  return { outcomes: linked, activeOfferingCount };
+}
+
 /** `paused`：复用既有 `research/settings` 开关（关闭即视为暂停），另叠加安心暂停等外部暂停源。 */
 export function openOvernightDigest(deps: Readonly<{
   db: Db; learner: LearnerId; carePaused?: (tx: ReadTransaction) => Promise<boolean>; now?: () => number;
@@ -180,12 +233,16 @@ export function openOvernightDigest(deps: Readonly<{
     const nowMs = now();
     return scope().read(async (tx, check) => {
       const carePaused = Boolean(await deps.carePaused?.(tx));
+      const paused = carePaused || (await currentResearchSettings(tx))?.enabled === false;
+      const rawOutcomes = await readOvernightOutcomes(tx, nowMs, check);
+      const { outcomes, activeOfferingCount } = await attachOvernightOfferings(tx, rawOutcomes, nowMs, paused);
       return {
         asOf: new Date(nowMs).toISOString(),
-        outcomes: await readOvernightOutcomes(tx, nowMs, check),
+        outcomes,
         spentUsd: await readOvernightSpendUsd(tx, nowMs),
-        paused: carePaused || (await currentResearchSettings(tx))?.enabled === false,
+        paused,
         carePaused,
+        surface: { emptyShelf: activeOfferingCount === 0, paused, activeOfferingCount },
       };
     });
   };

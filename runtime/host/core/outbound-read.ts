@@ -8,9 +8,10 @@ export type ModelPurpose = 'teaching' | 'background-research';
 
 // Transaction-local only. The transport must open a new context at dispatch.
 export async function openModelRead<P extends ModelPurpose>(
-  tx: ReadTransaction, purpose: P, recipient: ExternalSourceRecipient, excluded?: ReadonlySet<string>,
+  tx: ReadTransaction, purpose: P, recipient: ExternalSourceRecipient,
+  excluded?: ReadonlySet<string>, preloadedHeld?: ReadonlySet<string>,
 ) {
-  const held = await listMemoryHolds(tx);
+  const held = preloadedHeld ?? await listMemoryHolds(tx);
   const maySend = Object.assign(
     (fact: FactSnapshot) => !held.has(fact.ref.id) && !excluded?.has(fact.ref.id) && recipient(fact),
     recipient.recipientId ? { recipientId: recipient.recipientId } : {},

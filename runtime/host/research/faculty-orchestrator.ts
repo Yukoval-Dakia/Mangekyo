@@ -61,6 +61,7 @@ import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import type { OfferingArtifactAdapter } from './offering-artifacts.ts';
+import { recordOfferingAccounting, registerPreparedOffering } from './offering-reconciliation.ts';
 import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import {
@@ -494,6 +495,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           rationale: debt.detail.slice(0, 600), suggestedSmallBudget: 0.2,
         };
       });
+      // wroteFactCount tracks dreaming inquiry proposals for circuit breaking only, never delivery or learning lift.
       const count = await proposeInquiries(tx, proposals, 'dreaming');
       await emit(
         tx, recordDreamingOutcomeCommand,
@@ -860,7 +862,12 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         const runId = `run-${ctx.requestId}`;
         const outcome = (status: 'mutated' | 'watch_only' | 'dismissed' | 'no_op', wroteFactRefs: readonly FactRefLite[] = []) =>
           conformFlywheelStepOutcome({ status, wroteFactRefs });
-        if (!input) return outcome('dismissed');
+        if (!input) {
+          await host.lockedTx(tx => tx.withLearnerWrite(tick => recordOfferingAccounting(tx, tick, {
+            outcome: 'budget_blocked', at: now(), reason: 'child_budget_dismissed', source: 'faculty',
+          }, stableId('faculty-child-budget', runId)))).catch(() => undefined);
+          return outcome('dismissed');
+        }
         ctx.signal.throwIfAborted();
         if (!(await researchEnabled())) return outcome('no_op');
         const { mandateId, mandateRev } = input;
@@ -890,15 +897,29 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           ? ((await deps.publishChildArtifact?.(input, draft, { ...runCtx, blindFindings: blind.findings.length }))?.wroteFactRefs ?? [])
           : [];
         const refs = published.length ? published : (execution?.wroteFactRefs ?? []);
-        if (refs.length || draftId) {
+        const qualityFailed = Boolean(draft && blind && blind.verdict !== 'pass');
+        if (refs.length || draftId || qualityFailed) {
           await host.lockedTx(async tx => {
             if (input.sources) await checkAgentSources(tx, input.sources);
             if (mandateId && mandateRev) await markMandate(tx, mandateId, mandateRev, runId, new Date(now()).toISOString());
+            if (qualityFailed) {
+              await tx.withLearnerWrite(tick => recordOfferingAccounting(tx, tick, {
+                outcome: 'quality_failed', at: now(), reason: `blind_review:${blind!.verdict}`,
+                source: 'faculty', runId,
+              }, stableId('faculty-child-quality', runId))).catch(() => undefined);
+            }
             if (refs.length) {
               await emit(tx, recordBlackboardCommand, {
                 action: 'append', id: stableFactId('blackboard-entry', learnerKey, runId, execution!.summary.slice(0, 80)),
                 entry: { kind: 'finding', summary: execution!.summary, refs, ownerRunId: runId, entryVersion: 1 },
               }, `blackboard-${runId}-${input.scopeKey}-finding`).catch(() => undefined);
+              const firstRef = refs[0];
+              if (deps.offeringArtifacts && firstRef && ulidExact.test(firstRef.id)) {
+                await registerPreparedOffering(db, tx, deps.modules, hooks, {
+                  target: factId(firstRef.id), anchor: 'focus', hours: 24, source: 'faculty',
+                  background: true, now: now(), requestKey: `faculty:${runId}:${firstRef.id}`,
+                }).catch(() => undefined);
+              }
             }
           });
         }

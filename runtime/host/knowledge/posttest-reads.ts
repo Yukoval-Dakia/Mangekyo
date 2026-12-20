@@ -84,24 +84,33 @@ async function trackSource(
   reference: string | SourceRefV1,
   as: string,
   maySend: WorkspaceSourceRecipient,
+  held?: ReadonlySet<string>,
 ) {
   const opened: Parameters<SourceTrack>[] = [];
-  const source = await resolveSource(tx, reference, { recipient: 'workspace', purpose: as, maySend, track: (...w) => opened.push(w) });
+  const source = await resolveSource(tx, reference, {
+    recipient: 'workspace', purpose: as, maySend, ...(held ? { held } : {}), track: (...w) => opened.push(w),
+  });
   if (!source) throw new FactReadDeniedError('recipient', '冻结题项的来源当前不可用。');
-  for (const [fact, mode] of opened) await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
+  for (const [fact, mode] of opened) {
+    await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
+  }
   return source;
 }
 
-export function studioWorkbookSourceResolver(as: string, maySend: WorkspaceSourceRecipient): wer.WorkbookSourceResolver<ReadTransaction> {
+export function studioWorkbookSourceResolver(
+  as: string, maySend: WorkspaceSourceRecipient, held?: ReadonlySet<string>,
+): wer.WorkbookSourceResolver<ReadTransaction> {
   return async (tx, read, target) => {
     if (target.kind === 'capsule') {
       const teaching = selectedWorkbookRead(tx, retentionPurpose, createCommandReadContext(tx, retentionPurpose));
-      if (!(await reopenControlledHelpBasis(teaching, tx.learner, target.basis)) || !(await reopenControlledHelpBasis(read, tx.learner, target.basis))) {
+      const ok = await reopenControlledHelpBasis(teaching, tx.learner, target.basis)
+        && await reopenControlledHelpBasis(read, tx.learner, target.basis);
+      if (!ok) {
         throw new FactReadDeniedError('recipient', '受控帮助见证当前不可用。');
       }
       return {};
     }
-    return trackSource(tx, read, target.ref, as, maySend);
+    return trackSource(tx, read, target.ref, as, maySend, held);
   };
 }
 
@@ -115,14 +124,21 @@ export function studioWorkbookEvidence(
   as: string,
   maySend: WorkspaceSourceRecipient,
   questionType: string | readonly string[] = [workspaceEntryType, assetType],
+  held?: ReadonlySet<string>,
 ) {
-  const resolveTarget = studioWorkbookSourceResolver(as, maySend);
-  const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(tx, id, { recipient: 'workspace', purpose: as, maySend });
+  const resolveTarget = studioWorkbookSourceResolver(as, maySend, held);
+  const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(
+    tx, id, { recipient: 'workspace', purpose: as, maySend, ...(held ? { held } : {}) },
+  );
+  const readSavedAssessment: typeof readSavedWorkbookAssessment = held
+    ? (tx, releaseRef, submission, paper, cutoff, requiredPurpose, send) =>
+        readSavedWorkbookAssessment(tx, releaseRef, submission, paper, cutoff, requiredPurpose, send, held)
+    : readSavedWorkbookAssessment;
   const readEvidence = (
     tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId,
     expectedForecast?: DerivationId, cutoff?: Tick,
   ) => wer.readWorkbookEvidence(
-    tx, read, as, opened, id, resolveTarget, questionType, readSavedWorkbookAssessment, expectedForecast, cutoff,
+    tx, read, as, opened, id, resolveTarget, questionType, readSavedAssessment, expectedForecast, cutoff,
   ).catch(workbookReadFailure);
   return {
     openRetentionTarget: (tx: ReadTransaction, read: PosttestFactReader, paperId: FactId, itemId: string) =>
@@ -140,7 +156,7 @@ export function studioWorkbookEvidence(
       tx: ReadTransaction, read: PosttestFactReader, target: wer.OpenedRetentionTarget, id: FactId, cutoff: Tick,
     ) => {
       const evidence = await wer.readComparableWorkbookEvidence(
-        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedWorkbookAssessment,
+        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedAssessment,
       ).catch(workbookReadFailure);
       return { ...evidence, evidence: { ...evidence.evidence, observation: legacyObservation(evidence.evidence.observation) } };
     },

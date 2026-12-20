@@ -141,6 +141,7 @@ export type SourceAccess = {
   exactReadModes?: true;
   trackAssetBasis?: true;
   rootType?: string;
+  held?: ReadonlySet<string>;
   readExternalWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
 } & ({ recipient: 'learner' } | {
   recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerExternalRead?: true; [vocabularyAccess]?: true;
@@ -252,13 +253,13 @@ function sourceTraversal(
 ) {
   const vocabulary = access.recipient === 'workspace' && access[vocabularyAccess];
   const hideHeld = access.recipient === 'workspace' && !access.ownerExternalRead;
-  const holds = memoAsync(() => listMemoryHolds(tx));
+  const holds = memoAsync(async () => access.held ?? listMemoryHolds(tx));
   const isHeld = async (id: string) => hideHeld && (await holds()).has(id);
   const seen = new Map<string, { fact: FactSnapshot; pinned: boolean }>();
   const linked = new Set<FactId>();
   const [path, checkedAttempts] = [new Set<string>(), new Set<string>()];
   const questionSources: Parameters<SourceTrack>[] = [];
-  const heldFacts = memoAsync(() => listMemoryHolds(tx));
+  const heldFacts = holds;
   let rootAsset: Asset | undefined;
 
   // 选词重读获准的原文。只有每一版都只改用途，才能沿用旧材料依据。
@@ -564,6 +565,7 @@ async function resolveSourceInner(
       const basis = await openWorkbookQuestionSources(tx, fact, {
         maySend: access.maySend, purpose: sourcePurpose(access), track: (...args) => questionSources.push(args),
         ...(access.ownerExternalRead && { ownerExternalRead: true }),
+        ...(access.held ? { held: access.held } : {}),
       });
       if (!basis) {
         const answer = target.kind === 'answer-slot' ? project(fact, target, 'workspace') : undefined;
@@ -684,7 +686,7 @@ function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnTy
   const reader = sourceReader(facts, access);
   const source = (ref: SourceRefV1) => graphSource(tx, ref, access, reader);
   const teachingBasis = memoAsync(async () => {
-    const held = await listMemoryHolds(tx);
+    const held = access.held ?? await listMemoryHolds(tx);
     return { held, teaching: facts(teachingPurpose, fact => !held.has(fact.ref.id)) };
   });
   const boards = boardBasisReader(tx, facts(teachingPurpose, fact => sourceMaySend(access, fact)));
@@ -782,7 +784,7 @@ export async function readKnowledgeSources(
     }
     const held = await reads.teachingBasis();
     await checkMisconceptionEdgeHolds(
-      tx, edge, access.recipient === 'learner' ? held.held : await listMemoryHolds(tx), reads.reader,
+      tx, edge, access.recipient === 'learner' ? held.held : (access.held ?? await listMemoryHolds(tx)), reads.reader,
     );
     try { await verifyKnowledgeEdge({ learner: tx.learner, read: reads.reader }, edge); }
     catch (error) {
@@ -1187,7 +1189,7 @@ async function openFrozenPaper(tx: ReadTransaction, attempt: WorkbookAttempt, cu
 export async function openWorkbookQuestionSources(
   tx: ReadTransaction,
   submission: FactSnapshot,
-  access: StudioDiagnosisAccess,
+  access: StudioDiagnosisAccess & { held?: ReadonlySet<string> },
   itemId?: string,
 ) {
   const open = await workbookQuestionReader(tx, submission, access);
@@ -1195,7 +1197,11 @@ export async function openWorkbookQuestionSources(
 }
 
 // 一份作答只挂载一次原卷。逐题复核题源，见证写入该题自己的收集器。
-export async function workbookQuestionReader(tx: ReadTransaction, submission: FactSnapshot, access: StudioDiagnosisAccess) {
+export async function workbookQuestionReader(
+  tx: ReadTransaction,
+  submission: FactSnapshot,
+  access: StudioDiagnosisAccess & { held?: ReadonlySet<string> },
+) {
   if (submission.type !== workbookAttemptType || submission.ref.learner !== tx.learner) return;
   const attempt = workbookAttempt(submission.value);
   const birth = await readActivitySubmissionBirth(tx, submission.ref, workbookAttemptType);

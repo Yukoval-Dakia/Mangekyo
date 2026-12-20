@@ -24,7 +24,8 @@ import { listMemoryHolds } from './memory-holds.ts';
 import { readWorkspaceReference } from './workspace-read.ts';
 
 export async function openHypothesisObject(
-  tx: ReadTransaction, data: ExtractedUnderstanding, maySend: WorkspaceSourceRecipient, checkSelf?: ExternalSourceCheck,
+  tx: ReadTransaction, data: ExtractedUnderstanding, maySend: WorkspaceSourceRecipient,
+  checkSelf?: ExternalSourceCheck, held?: ReadonlySet<string>,
 ) {
   if (data.scope.kind !== 'object') return [];
   const reader = purposeReader(tx, maySend);
@@ -32,7 +33,9 @@ export async function openHypothesisObject(
     let basis = data.belief?.objectBasis;
     if (!basis) {
       const original = await originalHypothesisObject(teachingRead(tx), data);
-      const opened = original ? await readCurrentLearningObject(tx, original, maySend, checkSelf && true) : undefined;
+      const opened = original
+        ? await readCurrentLearningObject(tx, original, maySend, checkSelf && true, undefined, undefined, held)
+        : undefined;
       if (!opened || opened.basisDigest !== original!.basisDigest) return;
       basis = opened.basis;
     }
@@ -58,7 +61,9 @@ export async function verifyTurnUses(tx: ReadTransaction, source: FactSnapshot) 
   const uses: string[] = [];
   for (const use of ['teaching', 'background-research'] as const) {
     if (!allowsPurpose(source.purpose, use)) continue;
-    const current = await readCurrentLearningObject(tx, selection, f => !held.has(f.ref.id), undefined, use);
+    const current = await readCurrentLearningObject(
+      tx, selection, f => !held.has(f.ref.id), undefined, use, undefined, held,
+    );
     if (current?.basisDigest === selection.basisDigest) uses.push(use);
   }
   return uses;
@@ -68,6 +73,7 @@ export function readCurrentLearningObject(
   tx: ReadTransaction, selection: StudyCurrentObjectSelection, maySend: StudioDiagnosisAccess['maySend'], ownerExternalRead?: true,
   use: 'teaching' | 'background-research' = purpose,
   lesson?: 'preview' | { window: EvidenceWindow; locator: EvidenceLocator } | { receipt: HandoutReading },
+  held?: ReadonlySet<string>,
 ) {
   return readable(async () => {
     const { kind, id, rev } = selection;
@@ -81,7 +87,11 @@ export function readCurrentLearningObject(
         witnesses.set(key, { id: source.ref.id, rev: source.ref.rev, type: source.type, epoch: source.accessEpoch, mode });
       }
     };
-    const access = { purpose: use, maySend, track, ...(ownerExternalRead && { ownerExternalRead }) };
+    const access = {
+      purpose: use, maySend, track,
+      ...(ownerExternalRead && { ownerExternalRead }),
+      ...(held ? { held } : {}),
+    };
     let conceptIds: readonly string[] = [];
     let title: string, original: string, hasAnswer = false, answerSlot: string | undefined;
     if (kind === 'attempt') {
@@ -98,10 +108,10 @@ export function readCurrentLearningObject(
       if (attempt.paper.questions.length === 1) answerSlot = attempt.paper.questions[0]?.id;
       hasAnswer = hasAttemptAnswerContent(attempt.answers);
     } else if (fact.type === organizerNoteType) {
-      if ((await listMemoryHolds(tx)).has(id)) return;
+      if ((held ?? await listMemoryHolds(tx)).has(id)) return;
       if ((await reader.fact(fact.ref.id, { mode: 'following' })).ref.rev !== rev) return;
       // Share open_learning's pinned read without requesting its related activity or write capabilities.
-      const note = await readWorkspaceReference(tx, sourceRef, track, maySend);
+      const note = await readWorkspaceReference(tx, sourceRef, track, maySend, undefined, 0, held);
       if (typeof note?.content !== 'string' || typeof note.title !== 'string') return;
       title = note.title;
       original = note.content;

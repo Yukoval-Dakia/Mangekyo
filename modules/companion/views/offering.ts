@@ -10,7 +10,9 @@ import { offeringIdentity } from '../facts/offering/contract.ts';
 
 export const manageOffering = 'companion.manageOffering';
 export const offeringType = offering.type;
-export type Offering = Extract<ReturnType<typeof offering.schema.parse>, { status: 'active' }>;
+export const parseOfferingRecord = (data: unknown) => offering.schema.parse(data);
+export type OfferingRecord = ReturnType<typeof offering.schema.parse>;
+export type Offering = Extract<OfferingRecord, { status: 'active' }>;
 export type ActionRef = Offering['artifact']['primary']['actions'][number];
 export type OfferingDraft = Pick<Offering, 'goal' | 'target' | 'intent' | 'validFrom' | 'expiresAt' | 'artifact' | 'placement'>;
 export type OfferingSources = {

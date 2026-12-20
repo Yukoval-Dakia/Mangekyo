@@ -36,7 +36,7 @@ export const isAssessmentReadFailure = (error: unknown) =>
 const learningUse = (use: string) => use === 'teaching' || use === 'background-research';
 
 export async function gradeAttachmentIds(
-  tx: k.ReadTransaction, attemptId: string, paperId: string, questionId?: string,
+  tx: k.ReadTransaction, attemptId: string, paperId: string, questionId?: string, held?: ReadonlySet<string>,
 ) {
   const read = factReader(tx, storagePurpose);
   const submission = await k.readAvailable(() => read.fact(k.factId(attemptId), { mode: 'following' }));
@@ -46,7 +46,7 @@ export async function gradeAttachmentIds(
   if (!attempt.questionAttachments) return new Set<string>();
   const items = questionId === undefined ? attempt.paper.assessmentRelease?.items.map(item => item.itemId) : [questionId];
   if (!items) return;
-  return boundAssessmentPhotos(tx, attempt, items, await listMemoryHolds(tx));
+  return boundAssessmentPhotos(tx, attempt, items, held ?? await listMemoryHolds(tx));
 }
 
 export async function boundAssessmentPhotos(
@@ -85,6 +85,7 @@ export async function readFormalAssessment(
   submissionRef: AssessmentRevisionRef,
   purpose: string,
   expectedEpochs?: { readonly releaseEpoch?: string; readonly submissionEpoch?: string },
+  held?: ReadonlySet<string>,
 ) {
   const slotKey = formalAssessmentSlotKey(type, releaseRef, submissionRef);
   const [status, current] = await Promise.all([
@@ -96,7 +97,7 @@ export async function readFormalAssessment(
   if (current && envelope?.kind === 'value' && envelope.value) {
     const manifest = k.parseManifest(current.manifest);
     const local = type === workbookAssessmentSlot && learningUse(purpose)
-      ? await gradeAttachmentIds(tx, submissionRef.id, releaseRef.id) : new Set<string>();
+      ? await gradeAttachmentIds(tx, submissionRef.id, releaseRef.id, undefined, held) : new Set<string>();
     const valid = local && (local.size
       ? await manifestValidFor(tx, manifest, manifest.purpose) && await gradeManifestValid(tx, manifest, purpose, local)
       : await manifestValidFor(tx, manifest, purpose));
@@ -165,6 +166,7 @@ export async function readSavedWorkbookAssessment(
   cutoff?: k.Tick,
   requiredPurpose = storagePurpose,
   maySend?: (fact: k.FactSnapshot) => boolean,
+  held?: ReadonlySet<string>,
 ) {
   if (paper.ref.id !== releaseRef.id || submission.type !== workbookAttemptType || paper.type !== workbookPaperType) return;
   const selectedPolicy = wb.workbookAssessmentPolicyFor(workbookPaper(paper.value));
@@ -215,7 +217,7 @@ export async function readSavedWorkbookAssessment(
       ),
   );
   if (learningUse(requiredPurpose)) {
-    const local = await gradeAttachmentIds(tx, submission.ref.id, releaseRef.id);
+    const local = await gradeAttachmentIds(tx, submission.ref.id, releaseRef.id, undefined, held);
     if (!local || extra.length !== local.size || extra.some(input => input.kind !== 'fact' || !local.delete(input.id))) return;
   }
   if (
@@ -242,6 +244,7 @@ export type WorkbookAssessmentReadAccess = {
   readonly maySend?: (fact: k.FactSnapshot) => boolean;
   readonly releaseEpoch?: string;
   readonly submissionEpoch?: string;
+  readonly held?: ReadonlySet<string>;
 };
 
 export async function readWorkbookAssessment(
@@ -293,13 +296,16 @@ export async function readWorkbookAssessment(
     submissionRef,
     use,
     opened ? { releaseEpoch: opened.paper.accessEpoch, submissionEpoch: opened.submission.accessEpoch } : undefined,
+    access?.held,
   );
   if (bank && 'criteria' in result && result.criteria) return { ...result, ...wb.publicBankAssessment(result) };
   if (result.state !== 'blocked' || 'derivationId' in result) return result;
   try {
     const { submission, paper } = opened ?? (await openPair());
     if (wb.sameAssessmentRef(submission.ref, submissionRef))
-      return (await readSavedWorkbookAssessment(tx, release.releaseRef, submission, paper, undefined, use, maySend)) ?? result;
+      return (await readSavedWorkbookAssessment(
+        tx, release.releaseRef, submission, paper, undefined, use, maySend, access?.held,
+      )) ?? result;
   } catch (error) {
     if (!isAssessmentReadFailure(error)) throw error;
   }

@@ -380,16 +380,21 @@ export function openFacultyArtifacts(
       const reviewed = await runArtifactEffect(
         'faculty-blind-review-v1', ctx, budget, route, audit, facts,
         {
+          runId: ctx.runId,
           draft: endpointDigest({ ...draft.input, page: { ...page, blocks: lint.blocks } } as Json),
           witnesses: endpointDigest(authoringWitnesses(facts, facts.keys()) as unknown as Json),
         },
-        (requestId, transport, signal) => runBackgroundSkill(facultyBlindRehearsalSkill, {
-          targetArtifactId: draft.id,
-          targetKind: step.targetKind === 'cheatsheet' || step.targetKind === 'living_mine' ? 'cheatsheet' : 'textbook_page',
-          artifactTitle: page.title, artifactBody: text, sources,
-          antiPatterns: context.antiPatterns, localRubricOverlays: context.localRubricOverlays,
-          ...(draft.representationPlan ? { representationPlan: draft.representationPlan } : {}),
-        }, { provider: route.provider, requestId, signal, transport }),
+        async (requestId, transport, signal) => {
+          const res = await runBackgroundSkill(facultyBlindRehearsalSkill, {
+            targetArtifactId: draft.id,
+            targetKind: step.targetKind === 'cheatsheet' || step.targetKind === 'living_mine'
+              ? 'cheatsheet' : 'textbook_page',
+            artifactTitle: page.title, artifactBody: text, sources,
+            antiPatterns: context.antiPatterns, localRubricOverlays: context.localRubricOverlays,
+            ...(draft.representationPlan ? { representationPlan: draft.representationPlan } : {}),
+          }, { provider: route.provider, requestId, signal, transport });
+          return { ...res, ranAtMs: Date.now(), runId: ctx.runId };
+        },
       );
       return { result: reviewed.output, ...(reviewed.usage.reportedModel ? { servedModel: reviewed.usage.reportedModel } : {}) };
     });
