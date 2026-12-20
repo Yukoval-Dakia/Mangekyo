@@ -218,17 +218,30 @@
     font-weight: 560; cursor: pointer; }
   .companion-history-btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  .ai-drawer-section { display: grid; gap: 8px; }
+  .ai-drawer-section { display: grid; gap: 8px; min-width: 0; }
   .ai-drawer-section-head,
   .ai-drawer-row-head,
   .ai-drawer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .ai-drawer-row-head { align-items: flex-start; min-width: 0; }
+  .ai-drawer-row-head > .m3-chip { flex: none; }
   .ai-drawer-section-head { gap: 8px; padding-inline: 2px; }
   .ai-drawer-section-head h3 { font-size: var(--type-label); font-weight: 660; color: var(--on-surface); }
-  .ai-drawer-row { padding: 11px 14px; display: grid; gap: 4px; }
-  .ai-drawer-row-head :is(a, strong) { font-size: var(--type-body-sm); font-weight: 620; color: var(--on-surface); overflow-wrap: anywhere;
-    }
+  .ai-drawer-row { padding: 11px 14px; display: grid; gap: 4px; min-width: 0; }
+  .ai-drawer-row-head :is(a, strong) {
+    flex: 1 1 auto; min-width: 0; font-size: var(--type-body-sm); font-weight: 620;
+    color: var(--on-surface); overflow-wrap: anywhere;
+  }
   .ai-drawer-row-head a:hover { color: var(--primary); text-decoration: underline; }
   .ai-drawer-meta { font-size: var(--type-meta); color: var(--on-surface-variant); line-height: 1.5; overflow-wrap: anywhere; }
+  .ai-drawer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
+  .ai-drawer-group-list { display: grid; gap: 8px; min-width: 0; }
+  .ai-drawer-group-summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+  }
+  .ai-drawer-row .katex-display { display: inline; margin: 0; padding: 0; overflow: visible; }
+  .ai-drawer-row .katex-display > .katex { display: inline-block; text-align: initial; }
+  .ai-drawer-row :is(.katex, .base) { white-space: normal; }
+  .ai-drawer-row .katex { max-width: 100%; font-size: 1.02em; }
   .ai-drawer-metric { font-size: var(--type-title-md); font-weight: 680; font-variant-numeric: tabular-nums; color: var(--primary); }
   .ai-drawer-footer { flex-wrap: wrap; }
 

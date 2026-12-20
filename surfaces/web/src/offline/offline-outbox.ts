@@ -46,8 +46,18 @@ export type PendingCommand = EntityScope & (
   | { kind: 'today-rule'; id: string; path: '/today/rules' | '/today/goal'; payload: Record<string, unknown> }
 );
 export type OutboxRow = PendingCommand & { position: number; deletionWatermark?: string };
+export type OutboxCategoryCounts = {
+  readonly total: number;
+  readonly graded: number;
+  readonly bookmarks: number;
+  readonly captures: number;
+  readonly other: number;
+};
+export type SyncFailureKind =
+  | 'retryable' | 'auth' | 'legacy' | 'watermark_unconfirmed' | 'receipt_unconfirmed';
 export type OutboxSummary = {
   readonly total: number; readonly questions: number; readonly notes: number;
+  readonly bookmarks: number; readonly other?: number;
   readonly paperIds: readonly string[]; readonly packKeys: readonly string[];
 };
 export type OutboxReplayEvent =
@@ -56,10 +66,19 @@ export type OutboxReplayEvent =
       readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly queueId: string;
       readonly result: BookmarkResult; readonly timeZone?: string;
     }
-  | { readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string; readonly paperId: string; readonly receipt: Record<string, unknown> }
+  | {
+      readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string;
+      readonly paperId: string; readonly receipt: Record<string, unknown>;
+    }
   | {
       readonly kind: 'replayed'; readonly commandKind: 'today-pack'; readonly requestId: string;
-      readonly packId: string; readonly rev: number; readonly result: 'correct' | 'incorrect'; readonly explanation: string;
+      readonly packId: string; readonly rev: number; readonly result: 'correct' | 'incorrect';
+      readonly explanation: string;
+    }
+  | {
+      readonly kind: 'discarded';
+      readonly commandKind: Exclude<PendingCommand['kind'], 'commute-bookmark' | 'memorize-encounter'>;
+      readonly requestId: string;
     };
 export type FailedOutboxItem = {
   readonly id: string; readonly kind: PendingCommand['kind']; readonly status: number; readonly code?: string;
@@ -67,7 +86,10 @@ export type FailedOutboxItem = {
 };
 export type SyncResult = {
   sent: number; removed: number; paperCaptures?: number; reason?: string; blocked?: number;
+  blockedKind?: PendingCommand['kind']; failureKind?: SyncFailureKind;
   legacy?: boolean; failed?: number; failedItems?: readonly FailedOutboxItem[];
+  sentByKind?: OutboxCategoryCounts; expired?: OutboxCategoryCounts;
+  watermarkRemoved?: OutboxCategoryCounts;
 };
 export type PaperCaptureReceipt = { readonly id: string; readonly pageCount: number; readonly deletionWatermark: string };
 
@@ -82,10 +104,40 @@ function hasForbiddenEphemeralPurpose(command: PendingCommand): boolean {
   return false;
 }
 
-async function pruneAffectedOutbox(watermark: string, tombstones: readonly LifecycleTombstone[]): Promise<number> {
-  if (typeof indexedDB === 'undefined' || !validWatermark(watermark) || BigInt(watermark) === 0n) return 0;
+type MutableCategoryCounts = {
+  total: number; graded: number; bookmarks: number; captures: number; other: number;
+};
+
+const emptyCounts = (): MutableCategoryCounts => ({ total: 0, graded: 0, bookmarks: 0, captures: 0, other: 0 });
+
+function addKindCount(counts: MutableCategoryCounts, kind: PendingCommand['kind']) {
+  counts.total++;
+  if (kind === 'commute-bookmark') counts.bookmarks++;
+  else if (kind === 'paper' || kind === 'today-pack') counts.graded++;
+  else if (kind === 'material' || kind === 'file' || kind === 'paper-capture') counts.captures++;
+  else counts.other++;
+}
+
+function mergeCounts(target: MutableCategoryCounts, delta: OutboxCategoryCounts) {
+  target.total += delta.total;
+  target.graded += delta.graded;
+  target.bookmarks += delta.bookmarks;
+  target.captures += delta.captures;
+  target.other += delta.other;
+}
+
+export function countCommandKinds(kinds: readonly PendingCommand['kind'][]): OutboxCategoryCounts {
+  const counts = emptyCounts();
+  for (const kind of kinds) addKindCount(counts, kind);
+  return counts;
+}
+
+async function pruneAffectedOutbox(
+  watermark: string, tombstones: readonly LifecycleTombstone[],
+): Promise<OutboxCategoryCounts> {
+  const counts = emptyCounts();
+  if (typeof indexedDB === 'undefined' || !validWatermark(watermark) || BigInt(watermark) === 0n) return counts;
   const current = BigInt(watermark);
-  let removed = 0;
   const db = await openClientDb();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -95,9 +147,12 @@ async function pruneAffectedOutbox(watermark: string, tombstones: readonly Lifec
         const cursor = req.result;
         if (!cursor) return;
         const row = cursor.value as OutboxRow;
-        if (validWatermark(row?.deletionWatermark) && shouldPruneForWatermark(row, BigInt(row.deletionWatermark), current, tombstones)) {
+        if (
+          validWatermark(row?.deletionWatermark) &&
+          shouldPruneForWatermark(row, BigInt(row.deletionWatermark), current, tombstones)
+        ) {
           cursor.delete();
-          removed++;
+          addKindCount(counts, row.kind);
         }
         cursor.continue();
       };
@@ -107,8 +162,8 @@ async function pruneAffectedOutbox(watermark: string, tombstones: readonly Lifec
   } finally {
     db.close();
   }
-  if (removed > 0) notifyQueueChanged();
-  return removed;
+  if (counts.total > 0) notifyQueueChanged();
+  return counts;
 }
 
 export async function listFailedOutboxItems(): Promise<readonly FailedOutboxItem[]> {
@@ -181,20 +236,30 @@ export async function enqueue(command: Exclude<PendingCommand, { kind: 'practice
 export const pendingCount = (): Promise<number> => transactStore('outbox', 'readonly', store => store.count());
 
 export async function readOutboxSummary(): Promise<OutboxSummary> {
-  if (typeof indexedDB === 'undefined') return { total: 0, questions: 0, notes: 0, paperIds: [], packKeys: [] };
+  if (typeof indexedDB === 'undefined') {
+    return { total: 0, questions: 0, notes: 0, bookmarks: 0, other: 0, paperIds: [], packKeys: [] };
+  }
   const rows = await transactStore<OutboxRow[]>('outbox', 'readonly', store => store.getAll());
   let questions = 0;
   let notes = 0;
+  let bookmarks = 0;
+  let other = 0;
   const paperIds = new Set<string>();
   const packKeys = new Set<string>();
   for (const row of Array.isArray(rows) ? rows : []) {
     if (row.kind === 'paper') { questions++; paperIds.add(row.paperId); }
     else if (row.kind === 'today-pack') { questions++; packKeys.add(`${row.packId}:${row.rev}`); }
-    else if (row.kind === 'practice' || row.kind === 'memorize-encounter') questions++;
+    else if (row.kind === 'practice') questions++;
     else if (row.kind === 'paper-capture') notes += Math.max(1, row.files?.length ?? 1);
-    else if (row.kind === 'material' || row.kind === 'file' || row.kind === 'commute-bookmark') notes++;
+    else if (row.kind === 'material' || row.kind === 'file') notes++;
+    else if (row.kind === 'commute-bookmark') bookmarks++;
+    else other++;
   }
-  return { total: Array.isArray(rows) ? rows.length : 0, questions, notes, paperIds: [...paperIds], packKeys: [...packKeys] };
+  return {
+    total: Array.isArray(rows) ? rows.length : 0,
+    questions, notes, bookmarks, other,
+    paperIds: [...paperIds], packKeys: [...packKeys],
+  };
 }
 
 export async function discardQueued(position: number): Promise<void> {
@@ -207,8 +272,15 @@ export async function discardQueued(position: number): Promise<void> {
 }
 
 async function finishQueued(row: OutboxRow, status: EncounterStatus) {
-  if (row.kind !== 'memorize-encounter') return removeQueued(row.position);
-  await reportEncounter(row, status, status === 'discarded' ? 'reported' : 'replayed', row.position);
+  if (row.kind === 'memorize-encounter') {
+    await reportEncounter(row, status, status === 'discarded' ? 'reported' : 'replayed', row.position);
+    return;
+  }
+  const detail: OutboxReplayEvent | undefined =
+    status === 'discarded' && row.kind !== 'commute-bookmark'
+      ? { kind: 'discarded', commandKind: row.kind, requestId: row.id }
+      : undefined;
+  return removeQueued(row.position, detail);
 }
 
 async function removeQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
@@ -292,10 +364,28 @@ function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' | 'commu
 export async function synchronizeQueue(allowLegacyPosition?: number): Promise<SyncResult> {
   return withClientLock('mangekyo-offline-replay', async () => {
     const result: SyncResult = { sent: 0, removed: 0 };
+    const sentByKind = emptyCounts();
+    const expired = emptyCounts();
+    const watermarkRemoved = emptyCounts();
     const failedItems: FailedOutboxItem[] = [];
     const watermarkRetries = new Map<number, number>();
+    const finalize = (extra?: Partial<SyncResult>): SyncResult => ({
+      ...result,
+      ...(sentByKind.total > 0 ? { sentByKind } : {}),
+      ...(expired.total > 0 ? { expired } : {}),
+      ...(watermarkRemoved.total > 0 ? { watermarkRemoved } : {}),
+      ...extra,
+    });
+    const recordWatermark = (delta: OutboxCategoryCounts) => {
+      mergeCounts(watermarkRemoved, delta);
+      result.removed += delta.total;
+    };
+    const recordWatermarkRow = (kind: PendingCommand['kind']) => {
+      addKindCount(watermarkRemoved, kind);
+      result.removed++;
+    };
     let lifecycle = await readLifecycleState();
-    result.removed += await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
+    recordWatermark(await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones));
 
     while (typeof navigator === 'undefined' || navigator.onLine) {
       const first = await transactStore<IDBCursorWithValue | null>('outbox', 'readonly', store => store.openCursor());
@@ -303,28 +393,42 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
       if (!row) break;
       if (row.deletionWatermark === undefined) {
         if (row.position !== allowLegacyPosition) {
-          return { ...result, blocked: row.position, legacy: true, reason: '旧设备没记下当时的删除进度。可以重新核对，或丢弃这次提交。' };
+          return finalize({
+            blocked: row.position, blockedKind: row.kind, failureKind: 'legacy', legacy: true,
+            reason: '旧设备没记下当时的删除进度。可以重新核对，或丢弃这次提交。',
+          });
         }
         row.deletionWatermark = '0';
       }
-      if (!validWatermark(row.deletionWatermark)) return { ...result, reason: '暂时无法确认这项内容是否已删除。' };
+      if (!validWatermark(row.deletionWatermark)) {
+        return finalize({
+          blockedKind: row.kind, failureKind: 'watermark_unconfirmed',
+          reason: '暂时无法确认这项内容是否已删除。',
+        });
+      }
 
       const original = BigInt(row.deletionWatermark);
       if (original > BigInt(lifecycle.watermark)) {
         lifecycle = await readLifecycleState();
-        result.removed += await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
-        if (original > BigInt(lifecycle.watermark)) return { ...result, reason: '删除记录还没同步，请稍后重试。' };
+        recordWatermark(await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones));
+        if (original > BigInt(lifecycle.watermark)) {
+          return finalize({
+            blockedKind: row.kind, failureKind: 'watermark_unconfirmed',
+            reason: '删除记录还没同步，请稍后重试。',
+          });
+        }
       }
       if (shouldPruneForWatermark(row, original, BigInt(lifecycle.watermark), lifecycle.tombstones)) {
         await removeQueued(row.position);
-        result.removed++;
+        recordWatermarkRow(row.kind);
         continue;
       }
 
       const effectiveWatermark = original < BigInt(lifecycle.watermark) ? lifecycle.watermark : row.deletionWatermark;
       if (row.kind === 'practice') {
         const item = {
-          id: row.id, kind: row.kind, status: 410, reason: '这份旧练习已下线，无法提交。', failedAt: new Date().toISOString(),
+          id: row.id, kind: row.kind, status: 410,
+          reason: '这份旧练习已下线，无法提交。', failedAt: new Date().toISOString(),
         };
         await appendFailedOutboxItem(item, lifecycle.watermark);
         await removeQueued(row.position);
@@ -338,33 +442,41 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         const denied = await readGuardedValue<string[]>(key, row.deletionWatermark);
         if (denied?.includes(bookmarkQueueId(row.payload))) {
           await finishBookmark(row, 'expired');
-          result.removed++;
+          addKindCount(expired, row.kind);
           continue;
         }
       }
       if (row.kind === 'memorize-encounter' && row.deletionWatermark !== observedDeletionWatermark()) {
         await finishQueued(row, 'expired');
-        result.removed++;
+        recordWatermarkRow(row.kind);
         continue;
       }
       const { path, init } = bodyFor(row, effectiveWatermark);
-      const response = await apiFetch(path, { ...init, emitAuth: false });
+      let response: Response;
+      try {
+        response = await apiFetch(path, { ...init, emitAuth: false });
+      } catch {
+        return finalize({
+          blocked: row.position, blockedKind: row.kind, failureKind: 'retryable',
+          reason: '网络暂时不可用，待同步内容已保留，请稍后重试。',
+        });
+      }
       if (!response.ok) {
         const error = await response.json().catch(() => null);
         const errMsg = typeof error?.error === 'string' ? error.error : '服务端未接受这项提交。';
         if (response.status === 409 && error?.code === 'deletion_watermark_stale') {
           if (row.kind === 'memorize-encounter') {
             await finishQueued(row, 'expired');
-            result.removed++;
+            recordWatermarkRow(row.kind);
             continue;
           }
           lifecycle = await readLifecycleState();
           const swept = await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
-          result.removed += swept;
+          recordWatermark(swept);
           if (shouldPruneForWatermark(row, original, BigInt(lifecycle.watermark), lifecycle.tombstones)) {
-            if (swept === 0) {
+            if (swept.total === 0) {
               await removeQueued(row.position);
-              result.removed++;
+              recordWatermarkRow(row.kind);
             }
             continue;
           }
@@ -373,23 +485,27 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
             watermarkRetries.set(row.position, attempts);
             continue;
           }
-          return { ...result, reason: '还不能确认这项内容是否已过期。' };
+          return finalize({
+            blockedKind: row.kind, failureKind: 'watermark_unconfirmed',
+            reason: '还不能确认这项内容是否已过期。',
+          });
         }
         if (response.status === 410) {
           if (row.kind === 'commute-bookmark') await finishBookmark(row, 'expired');
           else await finishQueued(row, 'expired');
-          result.removed++;
+          addKindCount(expired, row.kind);
           continue;
         }
         if (response.status === 401) {
           if (row.kind === 'memorize-encounter') await reportEncounter(row, 'login');
           notifyAuthRequired(errMsg);
-          return { ...result, blocked: row.position, reason: errMsg };
+          return finalize({ blocked: row.position, blockedKind: row.kind, failureKind: 'auth', reason: errMsg });
         }
         if (isNonRetryableClientError(response.status)) {
           const entityIds = extractEntityIds(row);
           const item: FailedOutboxItem = {
-            id: row.id, kind: row.kind, status: response.status, reason: errMsg, failedAt: new Date().toISOString(),
+            id: row.id, kind: row.kind, status: response.status, reason: errMsg,
+            failedAt: new Date().toISOString(),
             ...(typeof error?.code === 'string' ? { code: error.code } : {}),
             ...(entityIds.length ? { entityIds } : {}),
           };
@@ -401,23 +517,44 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           result.failedItems = failedItems;
           continue;
         }
-        return { ...result, blocked: row.position, reason: errMsg };
+        return finalize({ blocked: row.position, blockedKind: row.kind, failureKind: 'retryable', reason: errMsg });
       }
 
-      verifyGenerationReceipt(response, effectiveWatermark);
+      try {
+        verifyGenerationReceipt(response, effectiveWatermark);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '还不能确认删除记录是否同步，请稍后再看。';
+        return finalize({ blockedKind: row.kind, failureKind: 'watermark_unconfirmed', reason: msg });
+      }
       const receipt = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       if (row.kind === 'paper-capture') {
         const capture = paperCaptureReceipt(row, receipt, effectiveWatermark);
-        if (!capture) return { ...result, reason: '还不能确认试卷是否已保存，照片仍保留在本机。' };
+        if (!capture) {
+          return finalize({
+            blockedKind: row.kind, failureKind: 'receipt_unconfirmed',
+            reason: '还不能确认试卷是否已保存，照片仍保留在本机。',
+          });
+        }
         await removeQueued(row.position, capture);
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
       } else if (row.kind === 'commute-bookmark') {
-        if (!confirmsBookmark(receipt, row.payload.requestId)) return { ...result, reason: '书签保存结果待核对，待发命令已保留。' };
+        if (!confirmsBookmark(receipt, row.payload.requestId)) {
+          return finalize({
+            blockedKind: row.kind, failureKind: 'receipt_unconfirmed',
+            reason: '书签保存结果待核对，待发命令已保留。',
+          });
+        }
         await finishBookmark(row, 'saved');
       } else {
-        if (!isReceiptValid(row, receipt)) return { ...result, reason: '提交结果待核对，待发命令已保留。' };
+        if (!isReceiptValid(row, receipt)) {
+          return finalize({
+            blockedKind: row.kind, failureKind: 'receipt_unconfirmed',
+            reason: '提交结果待核对，待发命令已保留。',
+          });
+        }
         if (row.kind === 'memorize-encounter') {
           await finishQueued(row, 'confirmed');
+          addKindCount(sentByKind, row.kind);
           result.sent++;
           continue;
         }
@@ -425,14 +562,16 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           ? { kind: 'replayed', commandKind: 'paper', requestId: row.id, paperId: row.paperId, receipt }
           : row.kind === 'today-pack' && receipt && (receipt.result === 'correct' || receipt.result === 'incorrect')
             ? {
-                kind: 'replayed', commandKind: 'today-pack', requestId: row.id, packId: row.packId, rev: row.rev,
-                result: receipt.result, explanation: typeof receipt.explanation === 'string' ? receipt.explanation : '',
+                kind: 'replayed', commandKind: 'today-pack', requestId: row.id, packId: row.packId,
+                rev: row.rev, result: receipt.result,
+                explanation: typeof receipt.explanation === 'string' ? receipt.explanation : '',
               }
             : undefined;
         await removeQueued(row.position, replayDetail);
       }
+      addKindCount(sentByKind, row.kind);
       result.sent++;
     }
-    return result;
+    return finalize();
   });
 }
