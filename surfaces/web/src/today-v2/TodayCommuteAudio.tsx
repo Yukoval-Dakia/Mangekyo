@@ -12,6 +12,7 @@ import {
   bookmarkQueueId, commuteBookmarksKey, commuteClips, confirmsBookmark, withoutPersonalReveal,
   type CommuteBookmark, type CommuteBookmarkRequest, type CommuteClip, type CommuteMode,
 } from '../shared/commute-audio';
+import { setPendingCompanionDraft } from '../shell/desk-lens-events';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import { CommuteBookmarks } from './CommuteBookmarks';
 import type { CommuteAudioBriefing, PocketCheatSheetData } from './today-types';
@@ -561,14 +562,14 @@ export function TodayCommuteAudio({
   };
 
   const handoffBookmark = (b: CommuteBookmark) => {
-    const excerpt = b.spokenText.slice(0, 220);
-    onCompanionHandoff(
-      `通勤标记 · ${b.title}`,
-      excerpt
-        ? `通勤听讲时记下了「${b.title}」，请帮我展开讲清关键转折并给一个小例题：\n\n${excerpt}`
-        : `通勤听讲时记下了「${b.title}」，请帮我展开讲清它的关键前提与易错点。`,
-      b.title,
-    );
+    const topic = b.title.trim();
+    const title = `通勤标记 · ${topic}`;
+    const excerpt = b.spokenText.trim().slice(0, 800);
+    const draft = excerpt
+      ? `通勤听讲时记下了「${topic}」，请帮我展开讲清关键转折并给一个小例题。`
+      : `通勤听讲时记下了「${topic}」，请帮我展开讲清它的关键前提与易错点。`;
+    setPendingCompanionDraft({ title, topic, draft });
+    onCompanionHandoff(title, excerpt, topic);
   };
 
   const selectedIdx = position?.index ?? null;

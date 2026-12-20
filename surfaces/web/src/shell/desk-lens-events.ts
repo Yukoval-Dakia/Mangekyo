@@ -21,6 +21,11 @@ export type BacktraceLensPayload = {
   summary?: string | undefined; paperId?: string | undefined; itemId?: string | undefined; attemptId?: string | undefined;
   mistakeSummary?: string | undefined; anchorText?: string | undefined;
 };
+export type PendingCompanionDraft = {
+  readonly title: string;
+  readonly topic?: string | undefined;
+  readonly draft: string;
+};
 export type ScratchAskContext = {
   readonly textbookAsk?: TextbookAsk;
   readonly route: string; readonly title: string;
@@ -87,6 +92,7 @@ function createPendingSlot<T>() {
 }
 const pendingScratchSlot = createPendingSlot<ScratchAskPayload>();
 const pendingBacktraceSlot = createPendingSlot<BacktraceLensPayload>();
+const pendingDraftSlot = createPendingSlot<PendingCompanionDraft>();
 let classroomCuriosityState: ClassroomCuriosityEligibility | null = null;
 export function setClassroomCuriosityAllowed(roomKey: string, allowed: boolean | null) {
   if (allowed === null) {
@@ -104,6 +110,9 @@ export const consumePendingScratchAsk = pendingScratchSlot.consume;
 export const clearPendingScratchAsk = pendingScratchSlot.clear;
 export const consumePendingCompanionBacktrace = pendingBacktraceSlot.consume;
 export const clearPendingCompanionBacktrace = pendingBacktraceSlot.clear;
+export const setPendingCompanionDraft = pendingDraftSlot.set;
+export const consumePendingCompanionDraft = pendingDraftSlot.consume;
+export const clearPendingCompanionDraft = pendingDraftSlot.clear;
 export function openDeskLens(slot: DeskLensSlot, payload?: BacktraceLensPayload | LensExtras) {
   const detail: OpenDeskLensDetail = payload && 'title' in payload ? { slot, backtrace: payload } : { slot, ...payload };
   if (detail.scratchAsk) pendingScratchSlot.set(detail.scratchAsk);
