@@ -19,8 +19,8 @@ import {
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import {
-  eraseStudioFact, expectNoLeaks, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows, seedStudioFacts,
-  studioPgTest, type StudioFactSeed,
+  eraseStudioFact, expectNoLeaks, holdSeed, knowledgeEdge, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
+  seedStudioFacts, studioPgTest, type StudioFactSeed,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import {
@@ -28,7 +28,7 @@ import {
   verifyFacultyMlBriefingFreshness,
 } from '../ml-briefing.ts';
 import {
-  BG_GRANT as GRANT, edgePayload, publishSettledSlot, STORE_GRANT as STORAGE, withResearchPython,
+  BG_GRANT as GRANT, publishSettledSlot, STORE_GRANT as STORAGE, withResearchPython,
 } from './fixtures/research-pg.ts';
 
 const AS_OF = '2026-10-29T00:00:00.000Z';
@@ -40,7 +40,7 @@ const page = (title: string, updatedAt = '2026-10-01T00:00:00.000Z', blocks: unk
 const makeEdge = (
   kind: 'prereq_of' | 'maps_to_chapter' | 'supports' | 'contradicts',
   fromKind: 'concept' | 'source', fromId: string, toKind: 'concept' | 'chapter', toId: string,
-) => parseKnowledgeEdge(edgePayload(kind, fromKind, fromId, toKind, toId));
+) => parseKnowledgeEdge(knowledgeEdge(kind, fromKind, fromId, toKind, toId));
 const makePaper = (
   title: string, savedAt: string, questions: readonly { id: string; conceptIds: readonly string[] }[],
 ) => workbookPaper({

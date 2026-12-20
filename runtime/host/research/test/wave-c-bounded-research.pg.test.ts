@@ -17,8 +17,8 @@ import {
   mockProviderSettings, openStudioTestConfig, writeAuthorizedRoute,
 } from '../../companion/test/fixtures/studio-config.ts';
 import {
-  conceptAsset, expectNoLeaks, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows, seedStudioFacts,
-  simpleQuestionAsset, studioPgTest, type StudioFactSeed,
+  conceptAsset, expectNoLeaks, holdSeed, knowledgeEdge, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
+  seedStudioFacts, simpleQuestionAsset, studioPgTest, type StudioFactSeed,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { openCarePause } from '../../core/care-pause.ts';
@@ -43,7 +43,7 @@ import {
   listInquiryConsumptionReceipts, recordSemanticGardeningSuppression, undoSemanticGardeningAction,
   type DiscoveryCursor,
 } from '../wave-c-semantic-gardening.ts';
-import { edgePayload, STORE_GRANT as STORE, tbPage, TEACH_GRANT as TEACH } from './fixtures/research-pg.ts';
+import { STORE_GRANT as STORE, tbPage, TEACH_GRANT as TEACH } from './fixtures/research-pg.ts';
 
 const BG = ['storage', 'teaching', 'background-research'] as const;
 const id = (scope: string, key: string) => factId(stableId(`wave-c-${scope}`, key));
@@ -322,9 +322,11 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
     }, TEACH],
     [proofExplains, 'content.knowledgeEdgeEvidence', {
       method: 'trusted_source',
-      edge: edgePayload('explains', 'chapter', pRich, 'concept', extraPageConcepts[0]!, '孤页挂接讲解概念'),
+      edge: knowledgeEdge('explains', 'chapter', pRich, 'concept', extraPageConcepts[0]!, { scope: '孤页挂接讲解概念' }),
     }, TEACH, { author: 'companion' }],
-    [eWrong, 'content.knowledgeEdge', edgePayload('related_to', 'concept', cPos, 'concept', cNeg, '误建关联'), TEACH],
+    [eWrong, 'content.knowledgeEdge', knowledgeEdge(
+      'related_to', 'concept', cPos, 'concept', cNeg, { scope: '误建关联' },
+    ), TEACH],
   ]);
 
   const sizes = [2, 3, 2, 1, 16];

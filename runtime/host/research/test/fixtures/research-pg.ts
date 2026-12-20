@@ -54,14 +54,3 @@ export async function withResearchPython<T>(run: (python: ReturnType<typeof crea
     await python.close();
   }
 }
-
-export function edgePayload(
-  kind: string, fromKind: string, fromId: string, toKind: string, toId: string, scope = 's',
-) {
-  const fromUse = { id: fromId, rev: 1, accessEpoch: '0' };
-  const toUse = { id: toId, rev: 1, accessEpoch: '0' };
-  return {
-    kind, scope, from: { kind: fromKind, sourceUse: fromUse },
-    to: { kind: toKind, sourceUse: toUse }, sourceUses: [fromUse, toUse],
-  };
-}
