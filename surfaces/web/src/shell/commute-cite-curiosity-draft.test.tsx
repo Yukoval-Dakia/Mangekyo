@@ -6,12 +6,12 @@ import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } 
 import * as transport from '../api.ts';
 import type { Session } from '../api.ts';
 import { exploreCuriosity } from '../CuriosityEcho.tsx';
-import { recordNewSubmission } from '../deletion-watermark.ts';
+import { notifyAccessChange, recordNewSubmission } from '../deletion-watermark.ts';
 import { purposeCapsuleLabel } from '../intake-purpose.ts';
 import { saveBookmark } from '../offline/commute-bookmarks.ts';
 import { TodayCommuteAudio } from '../today-v2/TodayCommuteAudio.tsx';
 import type { CompanionCitationPayload } from './AppShell.tsx';
-import { clearPendingCompanionDraft } from './desk-lens-events.ts';
+import * as deskEvents from './desk-lens-events.ts';
 import { CompanionCorePane, CompanionLensSlot, UnifiedDeskLens } from './DeskLens.tsx';
 import { settings, turn } from './__tests__/companion-fixtures.ts';
 
@@ -35,7 +35,7 @@ async function seedBookmark(id: string, title: string, spokenText: string) {
     { title, spokenText, savedAt: '08:00', persisted: 'queued' });
 }
 
-const clean = () => { localStorage.clear(); sessionStorage.clear(); clearPendingCompanionDraft(); };
+const clean = () => { localStorage.clear(); sessionStorage.clear(); deskEvents.clearPendingCompanionDraft(); };
 beforeEach(() => { clean(); vi.stubGlobal('indexedDB', new IDBFactory()); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); clean(); });
 
@@ -55,7 +55,7 @@ it('MAN-414 通勤引用与默认草稿分离：四情形预览/载荷/pendingAn
       turns: [{ ...turn, answer: String(body.question ?? ''), message: '收到。' }],
     };
   });
-  function Harness({ sessionKey = 0 }: { sessionKey?: number }) {
+  function Harness({ sessionKey = 0, x }: { sessionKey?: number; x?: CompanionCitationPayload & { seq: number } }) {
     const [cite, setCite] = useState<(CompanionCitationPayload & { seq: number }) | undefined>();
     return <>
       <TodayCommuteAudio timeZone="Asia/Shanghai" offline={false} generation="0"
@@ -63,7 +63,7 @@ it('MAN-414 通勤引用与默认草稿分离：四情形预览/载荷/pendingAn
           handoffs.push([title, text, topic]);
           setCite({ title, text, ...(topic ? { topic } : {}), seq: ++seq });
         }} />
-      <CompanionLensSlot key={sessionKey} open route="/today" pageLabel="今天" {...LENS} pendingCitation={cite} />
+      <CompanionLensSlot key={sessionKey} open route="/today" pageLabel="今天" {...LENS} pendingCitation={x ?? cite} />
     </>;
   }
   await using view = scoped(await mountComponent(<Harness />));
@@ -125,6 +125,24 @@ it('MAN-414 通勤引用与默认草稿分离：四情形预览/载荷/pendingAn
     }
     expect(sent).toHaveLength(before);
   }
+  const citeB = () => ({ title: '普通引用B', text: '正文B', seq: ++seq });
+  for (const [k, switchToB, wantB] of [
+    [50, () => clickElement(view.container.querySelector('.desk-lens-toolbar-actions button')!), '今天'],
+    [51, () => view.rerender(<Harness sessionKey={51} x={citeB()} />), '正文B'],
+  ] as const) {
+    await view.rerender(<Harness sessionKey={k} />);
+    await clickElement(askBtn('能量守恒'));
+    await switchToB();
+    expect([input().value, localStorage.getItem('mangekyo:draft:drawer:new')]).toEqual(['', null]);
+    await submit();
+    const q = String(sent.at(-1)?.question ?? '');
+    expect([q.includes(wantB), q.includes(defaultDraft), q.includes('能量守恒')]).toEqual([true, false, false]);
+  }
+  await view.rerender(<Harness sessionKey={52} />);
+  await clickElement(askBtn('能量守恒'));
+  await setInputValue(input(), '我改过的追问');
+  await view.rerender(<Harness sessionKey={52} x={citeB()} />);
+  expect(input().value).toBe('我改过的追问');
 
   localStorage.setItem('mangekyo:draft:drawer:new', '未发送旧草稿');
   await view.rerender(<Harness sessionKey={99} />);
@@ -233,5 +251,31 @@ it.each([
     await leave();
     expect(view.container.textContent).not.toMatch(new RegExp(`${draft}|${topic}`));
     expect(input().value).toBe('普通侧栏既有草稿');
+  }
+  localStorage.removeItem('mangekyo:draft:drawer:new');
+  const triggers = [
+    () => window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT)),
+    () => window.dispatchEvent(new Event(transport.AUTH_RESTORED_EVENT)),
+    () => {
+      localStorage.setItem('mangekyo:lifecycle-watermark', '2');
+      window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+    },
+    notifyAccessChange,
+  ];
+  for (const fire of triggers) {
+    await act(() => exploreCuriosity({ topic: '灵感己', excerpt: '细节' }, workTitle));
+    await setInputValue(input(), '清零492');
+    await clickElement(removeBtn());
+    deskEvents.setPendingCompanionDraft({ title: '待清', draft: '清零492' });
+    await act(async () => fire());
+    const send = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect([input().value, send.disabled, deskEvents.consumePendingCompanionDraft(),
+      view.container.textContent?.includes('清零492')]).toEqual(['', true, null, false]);
+  }
+  await view.unmount();
+  for (const fire of triggers) {
+    deskEvents.setPendingCompanionDraft({ title: '未挂载', draft: '待清' });
+    fire();
+    expect(deskEvents.consumePendingCompanionDraft()).toBeNull();
   }
 });

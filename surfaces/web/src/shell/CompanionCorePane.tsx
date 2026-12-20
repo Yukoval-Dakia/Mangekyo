@@ -221,19 +221,38 @@ export function CompanionCorePane({
   }, [sessionId, chat.editDraft, draftKey, curiosity, sourceAsk]);
   const editText = useCallback((text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)),
     [edit, teaching, maxLength]);
+  const prevQuoteRef = useRef(quote);
+  const prevSuggestedDraftRef = useRef(suggestedDraft);
   useLayoutEffect(() => {
-    if (!suggestedDraft || suggestedDraft.seq === appliedSuggestedDraftRef.current) return;
-    if (sessionId && !session?.currentTurnId) return;
-    appliedSuggestedDraftRef.current = suggestedDraft.seq;
-    if (turnScoped || sourceAsk || isolated || scratchAsk || teaching) return;
+    const quoteChanged = prevQuoteRef.current !== quote;
+    const suggestedCleared = Boolean(prevSuggestedDraftRef.current && !suggestedDraft);
+    prevQuoteRef.current = quote;
+    prevSuggestedDraftRef.current = suggestedDraft;
     const current = sessionId ? chat.draft : opening;
+    const clearAutoFilled = () => {
+      if (autoFilledDraftRef.current === null || current !== autoFilledDraftRef.current) return;
+      autoFilledDraftRef.current = null;
+      if (sessionId) chat.editDraft('');
+      else setOpening('');
+    };
+    const hasNewDraft = Boolean(suggestedDraft && suggestedDraft.seq !== appliedSuggestedDraftRef.current);
+    if (!hasNewDraft) {
+      if (quoteChanged || suggestedCleared) clearAutoFilled();
+      return;
+    }
+    if (sessionId && !session?.currentTurnId) return;
+    appliedSuggestedDraftRef.current = suggestedDraft!.seq;
+    if (turnScoped || sourceAsk || isolated || scratchAsk || teaching) {
+      if (quoteChanged) clearAutoFilled();
+      return;
+    }
     const savedSessionDraft = sessionId && !curiosity ? remembered(`draft:session:${sessionId}`) : null;
     if ((current.trim() || savedSessionDraft?.trim()) && current !== autoFilledDraftRef.current) return;
-    const next = suggestedDraft.text.slice(0, maxLength);
+    const next = suggestedDraft!.text.slice(0, maxLength);
     autoFilledDraftRef.current = next;
     if (sessionId) chat.editDraft(next);
     else setOpening(next);
-  }, [suggestedDraft, sessionId, session?.currentTurnId, turnScoped, sourceAsk, isolated, scratchAsk,
+  }, [quote, suggestedDraft, sessionId, session?.currentTurnId, turnScoped, sourceAsk, isolated, scratchAsk,
       teaching, chat.draft, chat.editDraft, opening, curiosity, maxLength]);
   useEffect(() => {
     if (!scratchAsk || appliedScratchRef.current === scratchAsk.id) return;

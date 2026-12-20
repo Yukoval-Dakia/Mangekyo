@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, sessionPath, type Session, type Settings, type StudyAttachment } from '../api';
+import {
+  api, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, sessionPath, type Session, type Settings, type StudyAttachment,
+} from '../api';
 import { teachingPage, type CurrentObject } from '../current-record';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon } from '../icons';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { Banner, CalmEmptyCard, IconButton, SegmentedItem, SegmentedList, useLiveResource } from '../ui';
@@ -186,6 +189,29 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       setActiveSession(undefined);
     }
   }, [open, routePath, cite.curiosity, historyUi.show]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const reset = () => {
+      clearPendingCompanionDraft();
+      setCitationFocus(null);
+      setActiveSession(undefined);
+      setCite(prev => (
+        prev.curiosity
+          ? { seq: prev.seq + 1, quote: '' }
+          : prev.suggestedDraft
+            ? { ...prev, suggestedDraft: undefined }
+            : prev
+      ));
+    };
+    const unsubscribe = subscribeDeletionWatermark(reset, true);
+    window.addEventListener(AUTH_REQUIRED_EVENT, reset);
+    window.addEventListener(AUTH_RESTORED_EVENT, reset);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(AUTH_REQUIRED_EVENT, reset);
+      window.removeEventListener(AUTH_RESTORED_EVENT, reset);
+    };
+  }, []);
   useEffect(() => {
     setDismissedFocusKey('');
     if (prevRoutePath.current === routePath) return;
