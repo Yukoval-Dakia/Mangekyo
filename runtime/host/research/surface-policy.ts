@@ -32,6 +32,24 @@ export function todayFocusLockActive(rules: readonly PlanRule[], day: string, ti
     r.kind === 'lock' && r.date === day && (!r.warmup || r.warmup.timeZone === timeZone));
 }
 
+export type SurfaceRhythm = Awaited<ReturnType<typeof surfaceRhythm>>;
+
+export function lockedSurfaceAnchors(
+  rhythm: Pick<SurfaceRhythm, 'base' | 'todayFocusLocked'>,
+): ReadonlySet<Offering['placement']['anchor']> {
+  const locked = new Set(rhythm.base.filter(b => b.locked).map(b => b.anchor));
+  if (rhythm.todayFocusLocked) locked.add('focus');
+  return locked;
+}
+
+export function isSurfaceAnchorLocked(
+  rhythm: Pick<SurfaceRhythm, 'base' | 'todayFocusLocked'>,
+  anchor: Offering['placement']['anchor'],
+): boolean {
+  return (anchor === 'focus' && rhythm.todayFocusLocked)
+    || rhythm.base.some(b => b.locked && b.anchor === anchor);
+}
+
 export async function surfaceBase(
   tx: ReadTransaction,
   lock?: { readonly day: string; readonly timeZone: string; readonly rules: readonly PlanRule[] },
@@ -49,11 +67,12 @@ export async function surfaceRhythm(tx: ReadTransaction, now: number, explicitTi
   const day = localDay(isoNow, timeZone)!;
   const [care, ruleRows, settings, erasures] = await Promise.all([
     readCarePauseStatus(tx, now),
-    readObjectCatalog(tx, { types: [rule.type], purpose: 'storage' }),
+    readObjectCatalog(tx, { types: [rule.type], purpose: 'storage', order: 'changed_desc', limit: 512 }),
     currentResearchSettings(tx),
     listErasureRequestsRows(tx, { limit: 1 }),
   ]);
-  const rules = ruleRows.map(row => rule.schema.parse(row.data));
+  const ruleEntries = ruleRows.map(row => ({ createdTick: row.createdTick, rule: rule.schema.parse(row.data) }));
+  const rules = ruleEntries.map(entry => entry.rule);
   const taper = deriveExamTaper(rules, day);
   const todayFocusLocked = todayFocusLockActive(rules, day, timeZone);
   let tomorrowDay = '';
@@ -67,8 +86,10 @@ export async function surfaceRhythm(tx: ReadTransaction, now: number, explicitTi
   return {
     now, day, timeZone, carePaused: care.active, careRevision: care.revision, taper, base,
     researchDisabled: settings?.enabled === false,
+    dailyBudgetUsd: settings?.dailyBudgetUsd,
     todayFocusLocked,
     tomorrowLocked,
+    ruleEntries,
     watermark: erasures[0]?.generation ?? '0',
   };
 }
@@ -90,7 +111,7 @@ export async function surfaceBoundary(
     surfaceRefusals(tx, now),
     preloadedHeld ? Promise.resolve(preloadedHeld) : listMemoryHolds(tx),
   ]);
-  if (!current) return;
+  if (!current || held.has(current.id)) return;
   const { signals } = await readTodayC5Signals(tx, new Date(now).toISOString(), timeZone);
   const baseScope = signals.refusalScope ?? { targetIds: signals.refusedTopics, offerings: [], unscoped: false };
   const targetIds = new Set(baseScope.targetIds);
@@ -103,6 +124,7 @@ export async function surfaceBoundary(
   const hasRefusal = refusalScope.unscoped || refusalScope.targetIds.length > 0;
   const graph = held.size || hasRefusal ? await planningFlow(tx) : undefined;
   const effectiveHeld = graph?.held.size ? new Set([...held, ...graph.held]) : held;
+  if (effectiveHeld.has(current.id)) return;
   const local = graph && examDisciplines(graph.flowSnap);
   function excluded(id: string, value: unknown) {
     if (signals.carePaused || refusalScope.unscoped) return true;
@@ -170,9 +192,13 @@ export async function permitsOffering(
 ) {
   if (!boundary || boundary.carePaused || value.goal !== boundary.goal ||
       BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) || boundary.refused(value.intentKey)) return false;
+  const held = options?.held ?? boundary.held;
+  if (held.has(value.id) || held.has(value.goal) || held.has(value.target)) return false;
   const { facts, slots } = offeringSources(value.manifest);
   const rows = await listLiveFactRows(tx, { ids: facts.map(f => f.id), purpose: 'teaching' });
-  if (rows.length !== facts.length || rows.some(row => boundary.excluded(row.id, row.data))) return false;
+  if (rows.length !== facts.length || rows.some(row => held.has(row.id) || boundary.excluded(row.id, row.data))) {
+    return false;
+  }
   const target = rows.find(row => row.id === value.target);
   if (!target) return false;
   if (asRecord(target.data).kind === 'concept' && (value.intent === 'review' || value.intent === 'practice')) {

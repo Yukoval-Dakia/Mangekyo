@@ -1,25 +1,24 @@
 import {
-  commandId, createCommandReadContext, factId, listEffectRows, listLiveFactRows, readAvailable,
-  readCurrentValueDerivations, readFactRevHistory, readLearnerClock, readObjectCatalog, recordCompletedEffect,
-  type CommandHooks, type Db, type DbTransaction, type DerivationId, type ExternalSourceRecipient,
-  type FactId, type Json, type LoadedModule, type ReadContext, type ReadTransaction, type Tick,
+  commandId, createCommandReadContext, factId, listEffectRows, listLiveFactRows, manifestFactInputs,
+  readCurrentValueDerivations, readFactRevHistory, readLearnerClock, recordCompletedEffect, revalidateManifest,
+  type CommandHooks, type Db, type DbTransaction, type ExternalSourceRecipient,
+  type FactId, type Json, type LoadedModule, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
-import { openMountedWorkbookItems } from '@mangekyo/module-activity/views/evidence-read';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import {
   insideFrozenPosttestWindow, posttestSubmissionType,
 } from '@mangekyo/module-activity/views/retention-posttest';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
-import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   manageOffering, offeringSources, offeringType, parseOfferingRecord, readOffering,
   type Offering, type OfferingRecord,
 } from '@mangekyo/module-companion/views/offering';
 import {
-  recentSurfaceActivities, type SurfaceActivity,
+  parseSurfaceActivity, surfaceActivityType, type SurfaceActivity,
 } from '@mangekyo/module-companion/views/surface-activity';
-import { parseStudioProject, studioProjectType } from '@mangekyo/module-content/views/critique-project';
+import { studioProjectType } from '@mangekyo/module-content/views/critique-project';
 import {
   cognitionProbability, inLiftPosttestWindow, isTransferNovelty, isUnitScore, liftAttemptWindow,
   type LiftAttemptObservation,
@@ -29,40 +28,56 @@ import {
   independentRetentionEvidence, retentionNovelty, type RetentionForecast,
 } from '@mangekyo/module-learner/views/retention';
 import { againstFrozenTarget } from '@mangekyo/module-learner/views/retention-view';
-import rule from '@mangekyo/module-plan/facts/rule';
 import type { TomorrowWarmup } from '@mangekyo/module-plan/views/today-extras';
 import { asRecord, localDay } from '@mangekyo/module-plan/views/validation';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
-import { currentResearchSettings } from '../knowledge/research-settings.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { planningFlow } from '../knowledge/organizer-planning.ts';
 import {
-  openRetentionTarget, readItemDimensions, readPosttestIssuance,
-  readPreSubmitIndependence, readWorkbookObservation,
+  openRetentionTarget, readPosttestIssuance, readWorkbookObservation,
 } from '../knowledge/posttest-reads.ts';
 import { backgroundBlock } from './faculty-budget.ts';
 import {
   defaultAudioProbe, isRestrictedOfferingFact, type AudioReadinessProbe, type OfferingArtifactMode,
 } from './offering-artifact-checks.ts';
 import { composeOfferingDraft } from './offering-artifacts.ts';
+import {
+  available, batchTombstonedIds, collectBoundedCatalog, computeOutcomeDuplicateCounts,
+  evaluateReconciliationInvariants, filterSafeForecasts, inspectAttemptItem, MIN_COHORT,
+  parseAttemptCandidates, parseBlindReviewFailure, parseDomainCandidates, safeMs, summarizeDelayedVerdict,
+  type AttemptCandidate, type CompletionCredential, type DelayedIndependentSample, type DomainCandidate,
+  type InspectedAttempt,
+} from './offering-reconciliation-reads.ts';
 import { selectCognitionPrior, type LiftForecastRow } from './playbook-lift-runner.ts';
 import { isRecord, trySync } from './research-shared.ts';
 import {
-  currentAttention, observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm, todayFocusLockActive,
+  currentAttention, lockedSurfaceAnchors, observedSlot, permitsOffering,
+  surfaceBoundary, surfaceRhythm, todayFocusLockActive, type SurfaceRhythm,
 } from './surface-policy.ts';
+
+export {
+  computeOutcomeDuplicateCounts, evaluateReconciliationInvariants, parseBlindReviewFailure,
+  type CompletionCredential, type DelayedIndependentSample,
+};
 
 export const OFFERING_ACCOUNTING_EFFECT_LABEL = 'offering-accounting-v1';
 const BLIND_REVIEW_EFFECT_LABEL = 'faculty-blind-review-v1';
 const DAILY_BUDGET_EFFECT_LABEL = 'faculty-daily-budget-v1';
 const ACCOUNTING_OWNER = stableId('offering-accounting');
-const MIN_COHORT = 8;
 const COOLDOWN_MS = 4 * 3600_000;
+const CATALOG_PAGE_SIZE = 128;
+const ACTIVITY_PAGE_SIZE = 256;
+const MAX_OFFERING_CATALOG = 1024;
+const MAX_ACTIVITIES = 4096;
+const MAX_OFFERING_REVS = 2048;
+const MAX_EFFECTS = 1024;
+const MAX_ATTEMPTS = 2048;
+const MAX_DOMAIN_ROWS = 2048;
+const MAX_FORECASTS = 512;
+const MAX_RETRACTION_REVS = 1024;
 const HOST_ZONE = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const rateOf = (num: number, den: number) => (den > 0 ? Number((num / den).toFixed(4)) : null);
-const safeMs = (iso: unknown): number | null => {
-  if (typeof iso !== 'string') return null;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : null;
-};
 
 export type OfferingAccountingOutcome = 'missing_basis' | 'budget_blocked' | 'quality_failed' | 'prepared';
 export type OfferingAccountingEntry = Readonly<{
@@ -70,6 +85,7 @@ export type OfferingAccountingEntry = Readonly<{
   readonly at: number;
   readonly reason: string;
   readonly source: 'faculty' | 'overnight' | 'warmup' | 'surface';
+  readonly runId?: string;
   readonly goal?: FactId;
   readonly intentKey?: string;
   readonly offeringId?: FactId;
@@ -93,7 +109,7 @@ export async function recordOfferingAccounting(
   if (existing.length) return;
   await recordCompletedEffect(tx, tick, {
     ownerKind: 'session', ownerId: ACCOUNTING_OWNER, stepKey: key, label: OFFERING_ACCOUNTING_EFFECT_LABEL,
-    input: { source: entry.source, outcome: entry.outcome },
+    input: { source: entry.source, outcome: entry.outcome, ...(entry.runId ? { runId: entry.runId } : {}) },
     result: entry as unknown as Json,
   });
 }
@@ -117,24 +133,30 @@ export type RegisterPreparedOfferingRequest = Readonly<{
 
 export type RegisterPreparedOfferingResult =
   | { readonly status: 'registered'; readonly id: FactId; readonly revision: number; readonly intentKey: string }
-  | { readonly status: 'skipped'; readonly bucket: Exclude<OfferingAccountingOutcome, 'prepared'>; readonly reason: string };
+  | {
+      readonly status: 'skipped';
+      readonly bucket: Exclude<OfferingAccountingOutcome, 'prepared'>;
+      readonly reason: string;
+    };
 
 async function classifySkipBucket(
   tx: ReadTransaction,
   req: RegisterPreparedOfferingRequest,
   now: number,
   timeZone: string,
+  rhythm: SurfaceRhythm,
 ): Promise<{ readonly bucket: Exclude<OfferingAccountingOutcome, 'prepared'>; readonly reason: string }> {
-  const rhythm = await surfaceRhythm(tx, now, timeZone);
   if (rhythm.carePaused || rhythm.researchDisabled) return { bucket: 'budget_blocked', reason: 'paused_or_disabled' };
-  if (req.background && await backgroundBlock(tx, now)) return { bucket: 'budget_blocked', reason: 'background_blocked' };
+  if (req.background && await backgroundBlock(tx, now)) {
+    return { bucket: 'budget_blocked', reason: 'background_blocked' };
+  }
   if (rhythm.taper && (rhythm.taper.stage === 'exam_day' || rhythm.taper.stage === 'quiet')) {
     return { bucket: 'budget_blocked', reason: 'exam_taper' };
   }
   const boundary = await surfaceBoundary(tx, now, timeZone);
   if (!boundary) return { bucket: 'missing_basis', reason: 'no_active_goal' };
   const read = createCommandReadContext(tx, 'teaching');
-  const target = await readAvailable(() => read.fact(req.target, { mode: 'following' }));
+  const target = await available(() => read.fact(req.target, { mode: 'following' }));
   if (!target || boundary.excluded(target.ref.id, target.value)) {
     return { bucket: 'missing_basis', reason: 'target_unavailable' };
   }
@@ -170,7 +192,7 @@ export async function registerPreparedOffering(
     now, timeZone,
   });
   if (!composed) {
-    const skip = await classifySkipBucket(tx, req, now, timeZone);
+    const skip = await classifySkipBucket(tx, req, now, timeZone, rhythm);
     await tx.withLearnerWrite(tick => recordOfferingAccounting(tx, tick, {
       outcome: skip.bucket, at: now, reason: skip.reason, source: req.source, targetId: req.target,
     }, stableId('offer-acct-skip', req.requestKey)));
@@ -258,25 +280,6 @@ export function evaluateOpportunitySamples(
     falseNegatives: fn, trueNegatives: tn, precision: rateOf(tp, tp + fp), recall: rateOf(tp, tp + fn),
   };
 }
-
-export type CompletionCredential = Readonly<{
-  readonly id: FactId;
-  readonly rev: number;
-  readonly kind: 'workbook_attempt' | 'posttest' | 'correction' | 'study_record' | 'classroom' | 'studio_draft';
-  readonly occurredAt: string;
-  readonly independence: 'independent' | 'assisted' | 'unknown';
-}>;
-
-export type DelayedIndependentSample = Readonly<{
-  readonly submissionId: FactId;
-  readonly rev: number;
-  readonly lane: 'natural_residue' | 'controlled_posttest';
-  readonly occurredAt: string;
-  readonly score: number;
-  readonly priorOrBaseline: number;
-  readonly delta: number;
-  readonly novelty?: 'isomorphic' | 'transfer';
-}>;
 
 export type AccountingBucketEntry = Readonly<{
   readonly at: number;
@@ -383,6 +386,7 @@ export type SurfaceReconciliationReport = Readonly<{
     readonly duplicateLearningOutcomeCredits: number;
     readonly allZero: boolean;
   }>;
+  readonly truncated: boolean;
   readonly unknowns: readonly string[];
   readonly items: readonly ReconciledOfferingItem[];
 }>;
@@ -392,105 +396,7 @@ type OfferingVersionMeta = Readonly<{
   readonly sourceIds: ReadonlySet<FactId>;
   readonly key: string;
 }>;
-
-type AttemptCandidate = Readonly<{
-  readonly id: FactId;
-  readonly rev: number;
-  readonly type: string;
-  readonly paperId: FactId;
-  readonly submittedAt: string;
-  readonly submittedMs: number;
-  readonly itemIds: readonly string[];
-}>;
-
-type DomainCandidate = Readonly<{
-  readonly id: FactId;
-  readonly rev: number;
-  readonly kind: CompletionCredential['kind'];
-  readonly occurredAt: string;
-  readonly occurredMs: number;
-  readonly refIds: ReadonlySet<string>;
-}>;
-
-type InspectedAttempt = Readonly<{
-  readonly independence: 'independent' | 'assisted' | 'unknown';
-  readonly paperId?: FactId;
-  readonly concepts: readonly string[];
-  readonly obs?: LiftAttemptObservation;
-}>;
-
 type VisibleActivity = Extract<SurfaceActivity, { leaseId: FactId }> & { readonly action: 'visible' };
-
-async function inspectAttemptItem(
-  tx: ReadTransaction,
-  read: ReadContext,
-  cutoff: Tick,
-  candidate: AttemptCandidate,
-  itemId: string,
-): Promise<InspectedAttempt> {
-  const fact = await readAvailable(() => read.fact(candidate.id, { mode: 'following' }));
-  if (!fact) return { independence: 'unknown', concepts: [] };
-  const attempt = trySync(() => workbookAttempt(fact.value));
-  if (!attempt) return { independence: 'unknown', concepts: [] };
-  const issued = fact.type === posttestSubmissionType
-    ? await readAvailable(() => readPosttestIssuance(tx, read, attempt.paperId as FactId))
-    : undefined;
-  const paperId = issued?.issuance.paper.id ?? (attempt.paperId as FactId);
-  const opened = await readAvailable(() => openRetentionTarget(tx, read, paperId, itemId));
-  if (!opened) return { independence: 'unknown', paperId, concepts: [] };
-  const concepts = await readAvailable(() => readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff))
-    ?? [];
-  const rawObs = await readAvailable(() => readWorkbookObservation(tx, read, opened, candidate.id));
-  if (!rawObs) return { independence: 'unknown', paperId, concepts };
-  let resolved = rawObs;
-  if (fact.type === workbookAttemptType && resolved.exposure.kind === 'unknown') {
-    const paper = { id: opened.target.paper.id, rev: attempt.paperRev ?? opened.target.paper.rev };
-    const pre = await readAvailable(() =>
-      readPreSubmitIndependence(tx, paper, opened.target.itemId, fact.ref, resolved.admittedAt));
-    if (pre) resolved = { ...resolved, exposure: pre.process.exposure, helpLevel: pre.process.helpLevel };
-    // Storage-only help records may only downgrade unknown -> assisted; never promote to independent.
-    if (resolved.exposure.kind === 'unknown') {
-      const storageCheck = await readAvailable(() =>
-        openMountedWorkbookItems(tx, createCommandReadContext(tx, 'storage'))(
-          fact.ref, paper, opened.target.itemId, resolved.admittedAt,
-        ));
-      if (storageCheck?.process.exposure.kind === 'exposed') {
-        resolved = { ...resolved, exposure: storageCheck.process.exposure, helpLevel: storageCheck.process.helpLevel };
-      }
-    }
-  }
-  const helped = resolved.exposure.kind === 'exposed'
-    || (resolved.helpLevel !== 'independent' && resolved.helpLevel !== 'unknown');
-  const independence: InspectedAttempt['independence'] = helped
-    ? 'assisted'
-    : resolved.exposure.kind === 'independent' ? 'independent' : 'unknown';
-  if (independence !== 'independent' || resolved.result === 'unknown') return { independence, paperId, concepts };
-  const score = resolved.scoreNorm ?? (resolved.result === 'correct' ? 1 : 0);
-  if (!isUnitScore(score)) return { independence, paperId, concepts };
-  return {
-    independence: 'independent',
-    paperId,
-    concepts,
-    obs: {
-      submission: { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch },
-      paperId: opened.target.paper.id, paperRev: opened.source.ref.rev, itemId: opened.target.itemId,
-      submittedAt: resolved.submittedAt, admittedAt: resolved.admittedAt,
-      result: resolved.result, score, novelty: 'same', concepts,
-    },
-  };
-}
-
-function summarizeDelayedVerdict(samples: readonly DelayedIndependentSample[]) {
-  const n = samples.length;
-  if (!n) return { verdict: 'unknown' as const, mean: null, interval: null };
-  const mean = Number((samples.reduce((sum, s) => sum + s.delta, 0) / n).toFixed(4));
-  if (n < MIN_COHORT) return { verdict: 'unknown' as const, mean, interval: null };
-  const radius = Math.sqrt((2 * Math.log(40)) / n);
-  const low = Number(Math.max(-1, mean - radius).toFixed(4));
-  const high = Number(Math.min(1, mean + radius).toFixed(4));
-  const verdict = low > 0 ? 'positive' as const : high < 0 ? 'negative' as const : 'inconclusive' as const;
-  return { verdict, mean, interval: [low, high] as const };
-}
 
 function parseAccountingEntry(raw: unknown): OfferingAccountingEntry | undefined {
   if (!isRecord(raw) || typeof raw.at !== 'number' || typeof raw.reason !== 'string') return;
@@ -514,30 +420,87 @@ export async function reconcileSurfaceOfferings(
   const timeZone = options.timeZone ?? HOST_ZONE();
   const lookbackDays = Math.max(1, Math.min(90, Math.floor(options.lookbackDays ?? 30)));
   const fromMs = now - lookbackDays * DAY_MS;
+  const todayDay = localDay(new Date(now).toISOString(), timeZone);
 
-  const [rhythm, boundary, catalogRows, allActivities, effectRows, ruleRows, settings] = await Promise.all([
+  // Single snapshot-wide memoryHold query shared across boundary, offerings, attempts, and forecasts.
+  const rawHeld = await listMemoryHolds(tx);
+  const [rhythm, boundary, catalogResult, activityResult, effectRows, dailyBudgetRows] = await Promise.all([
     surfaceRhythm(tx, now, timeZone),
-    surfaceBoundary(tx, now, timeZone),
-    readObjectCatalog(tx, { types: [offeringType], purpose: 'storage' }),
-    recentSurfaceActivities(tx, 512),
+    surfaceBoundary(tx, now, timeZone, rawHeld),
+    collectBoundedCatalog(tx, {
+      types: [offeringType], purpose: 'teaching', order: 'changed_desc',
+      pageSize: CATALOG_PAGE_SIZE, excludeHeld: true,
+    }, MAX_OFFERING_CATALOG),
+    collectBoundedCatalog(tx, {
+      types: [surfaceActivityType], purpose: 'storage', order: 'created_desc',
+      pageSize: ACTIVITY_PAGE_SIZE,
+    }, MAX_ACTIVITIES),
     listEffectRows(tx, {
-      labels: [OFFERING_ACCOUNTING_EFFECT_LABEL, BLIND_REVIEW_EFFECT_LABEL, DAILY_BUDGET_EFFECT_LABEL],
-      state: 'done', order: 'started_desc', limit: 256,
+      labels: [OFFERING_ACCOUNTING_EFFECT_LABEL, BLIND_REVIEW_EFFECT_LABEL],
+      state: 'done', order: 'started_desc', limit: MAX_EFFECTS + 1,
     }),
-    readObjectCatalog(tx, { types: [rule.type], purpose: 'storage' }),
-    currentResearchSettings(tx),
+    todayDay ? listEffectRows(tx, {
+      labels: [DAILY_BUDGET_EFFECT_LABEL], stepKey: todayDay, state: 'done', limit: 1,
+    }) : Promise.resolve([]),
   ]);
-  const parsedRules = ruleRows.map(r => rule.schema.parse(r.data));
-  const offeringIds = [...new Set([
-    ...catalogRows.map(r => r.id),
-    ...allActivities.flatMap(a => ('id' in a.data ? [a.data.id] : [])),
-  ])];
-  const revRows = offeringIds.length
-    ? await readFactRevHistory(tx, { types: [offeringType], factIds: offeringIds, kind: 'value', limit: 512 })
-    : [];
+  const effectiveHeld: ReadonlySet<string> = boundary
+    ? boundary.held
+    : rawHeld.size
+      ? new Set([...rawHeld, ...(await planningFlow(tx)).held])
+      : rawHeld;
+  const truncationReasons: string[] = [];
+  if (catalogResult.truncated) truncationReasons.push('catalog_truncated');
+  if (activityResult.truncated) truncationReasons.push('activities_truncated');
+  const effectsTruncated = effectRows.length > MAX_EFFECTS;
+  if (effectsTruncated) truncationReasons.push('effects_truncated');
+  const boundedEffects = effectsTruncated ? effectRows.slice(0, MAX_EFFECTS) : effectRows;
 
-  const versions = new Map<string, OfferingVersionMeta>();
+  const parsedRules = rhythm.ruleEntries.map(entry => entry.rule);
+  const lockedAnchors = lockedSurfaceAnchors(rhythm);
+  const allActivities = activityResult.rows.flatMap(row => {
+    const data = trySync(() => parseSurfaceActivity(row.data));
+    return data ? [{ id: row.id, createdTick: row.createdTick, data }] : [];
+  });
+
+  const catalogOfferingIds = new Set(catalogResult.rows.map(r => r.id));
+  const activityOfferingIds = [...new Set(
+    allActivities.flatMap(a => ('id' in a.data ? [a.data.id] : [])),
+  )];
+  const offeringIds = [...new Set([...catalogOfferingIds, ...activityOfferingIds])];
+  const liveTeachingOfferingIds = new Set<FactId>(catalogOfferingIds);
+  const extraOfferingIds = activityOfferingIds.filter(id => !catalogOfferingIds.has(id));
+  for (let i = 0; i < extraOfferingIds.length; i += 256) {
+    const liveExtra = await listLiveFactRows(tx, {
+      ids: extraOfferingIds.slice(i, i + 256), types: [offeringType], purpose: 'teaching',
+    });
+    for (const row of liveExtra) {
+      if (!effectiveHeld.has(row.id)) liveTeachingOfferingIds.add(row.id);
+    }
+  }
+
+  const revRows: Awaited<ReturnType<typeof readFactRevHistory>>[number][] = [];
+  let offeringRevsTruncated = false;
+  for (let i = 0; i < offeringIds.length; i += 64) {
+    const remaining = MAX_OFFERING_REVS - revRows.length;
+    if (remaining <= 0) {
+      offeringRevsTruncated = true;
+      break;
+    }
+    const chunk = await readFactRevHistory(tx, {
+      types: [offeringType], factIds: offeringIds.slice(i, i + 64), kind: 'value', limit: remaining + 1,
+    });
+    if (chunk.length > remaining) {
+      revRows.push(...chunk.slice(0, remaining));
+      offeringRevsTruncated = true;
+      break;
+    }
+    revRows.push(...chunk);
+  }
+  if (offeringRevsTruncated) truncationReasons.push('offering_revisions_truncated');
+
+  const rawVersions = new Map<string, OfferingVersionMeta>();
   const latestById = new Map<FactId, OfferingRecord>();
+  const tombstoneCheckIds: string[] = [...offeringIds];
   for (const row of revRows) {
     const parsed = trySync(() => parseOfferingRecord(row.data));
     if (!parsed) continue;
@@ -546,111 +509,126 @@ export async function reconcileSurfaceOfferings(
     if (parsed.status !== 'active') continue;
     const key = `${parsed.id}:${parsed.revision}`;
     const sourceIds = new Set<FactId>([parsed.target, ...offeringSources(parsed.manifest).facts.map(f => f.id)]);
-    versions.set(key, { offering: parsed, sourceIds, key });
+    tombstoneCheckIds.push(parsed.goal, ...sourceIds);
+    rawVersions.set(key, { offering: parsed, sourceIds, key });
   }
+  for (const eff of boundedEffects) {
+    if (eff.label !== OFFERING_ACCOUNTING_EFFECT_LABEL) continue;
+    const parsed = parseAccountingEntry(eff.result);
+    if (!parsed) continue;
+    if (parsed.goal) tombstoneCheckIds.push(parsed.goal);
+    if (parsed.offeringId) tombstoneCheckIds.push(parsed.offeringId);
+    if (parsed.targetId) tombstoneCheckIds.push(parsed.targetId);
+  }
+  const tombstonedIds = await batchTombstonedIds(tx, tombstoneCheckIds);
+
+  // Strictly verify every offering version before allowing it into items, denominators, or accounting IDs.
+  const permittedVersions = new Map<string, OfferingVersionMeta>();
+  const permittedOfferingIds = new Set<FactId>();
+  const verifyVersion = async (meta: OfferingVersionMeta) => {
+    const { offering, sourceIds } = meta;
+    let ok = Boolean(boundary)
+      && offering.deletionWatermark === rhythm.watermark
+      && liveTeachingOfferingIds.has(offering.id)
+      && !effectiveHeld.has(offering.id) && !effectiveHeld.has(offering.goal) && !effectiveHeld.has(offering.target)
+      && !tombstonedIds.has(offering.id) && !tombstonedIds.has(offering.goal) && !tombstonedIds.has(offering.target)
+      && ![...sourceIds].some(sid => effectiveHeld.has(sid) || tombstonedIds.has(sid));
+    if (ok) {
+      const verdict = await revalidateManifest(tx, offering.manifest, 'teaching');
+      if (verdict.kind !== 'valid') ok = false;
+    }
+    if (ok) {
+      const witnessFacts = await manifestFactInputs(tx, offering.manifest.inputs);
+      if (witnessFacts.some(f => effectiveHeld.has(f.id) || tombstonedIds.has(f.id))) ok = false;
+    }
+    if (ok) {
+      ok = await permitsOffering(tx, offering, boundary, {
+        now, timeZone, taper: rhythm.taper, skipAudioProbe: true, held: effectiveHeld,
+      });
+    }
+    if (ok) {
+      permittedVersions.set(meta.key, meta);
+      permittedOfferingIds.add(offering.id);
+    }
+  };
+  for (const meta of rawVersions.values()) await verifyVersion(meta);
 
   const windowActs = allActivities
     .filter(a => a.data.at >= fromMs && a.data.at <= now)
     .sort((a, b) => a.data.at - b.data.at || a.id.localeCompare(b.id));
   const chronoAll = [...allActivities].sort((a, b) => a.data.at - b.data.at || a.id.localeCompare(b.id));
 
-  // Deduplicate confirmed visible exposures strictly by leaseId.
+  // Deduplicate confirmed visible exposures strictly by leaseId over permitted offerings only.
+  const rawVisibleVersions = new Set<string>();
   const visibleByLease = new Map<FactId, VisibleActivity>();
   const claimedLeases = new Set<FactId>();
   let openEventCount = 0;
   for (const { data } of windowActs) {
+    if (!('id' in data) || !('revision' in data)) continue;
+    const vKey = `${data.id}:${data.revision}`;
+    if (data.action === 'visible') rawVisibleVersions.add(vKey);
+    if (!permittedVersions.has(vKey)) continue;
     if (data.action === 'claim') claimedLeases.add(data.leaseId);
     if (data.action === 'visible' && !visibleByLease.has(data.leaseId)) {
       visibleByLease.set(data.leaseId, data as VisibleActivity);
     }
     if (data.action === 'open') openEventCount += 1;
   }
-  const visibleList = [...visibleByLease.values()].sort((a, b) => a.at - b.at || a.leaseId.localeCompare(b.leaseId));
+  const visibleList = [...visibleByLease.values()]
+    .sort((a, b) => a.at - b.at || a.leaseId.localeCompare(b.leaseId));
 
-  // Load completion & cognition@6.1 candidates only when at least one confirmed visible exposure exists.
+  // Load completion & cognition@6.1 candidates only when at least one permitted visible exposure exists.
   const teaching = createCommandReadContext(tx, 'teaching');
   const cutoff = await readLearnerClock(tx);
-  const attemptCandidates: AttemptCandidate[] = [];
-  const otherCandidates: DomainCandidate[] = [];
+  let attemptCandidates: AttemptCandidate[] = [];
+  let otherCandidates: DomainCandidate[] = [];
   let forecastRows: LiftForecastRow[] = [];
   if (visibleList.length) {
-    const [attemptRows, domainRows, rawForecasts] = await Promise.all([
-      listLiveFactRows(tx, {
-        types: [workbookAttemptType, posttestSubmissionType], purpose: 'teaching', order: 'created_desc', limit: 256,
-      }),
-      listLiveFactRows(tx, {
+    const earliestVisibleAt = visibleList[0]!.at;
+    const [attemptResult, domainResult, rawForecasts] = await Promise.all([
+      collectBoundedCatalog(tx, {
+        types: [workbookAttemptType, posttestSubmissionType], purpose: 'teaching',
+        order: 'created_desc', pageSize: CATALOG_PAGE_SIZE, excludeHeld: true,
+      }, MAX_ATTEMPTS),
+      collectBoundedCatalog(tx, {
         types: [workbookCorrectionType, studyRecordType, classroomType, studioProjectType],
-        purpose: 'teaching', order: 'created_desc', limit: 256,
-      }),
+        purpose: 'teaching', order: 'created_desc', pageSize: CATALOG_PAGE_SIZE, excludeHeld: true,
+      }, MAX_DOMAIN_ROWS),
       readCurrentValueDerivations<RetentionForecast>(
-        tx, 'predict.forecast', 256, undefined, undefined, 'learner/retention-forecast@1',
+        tx, 'predict.forecast', MAX_FORECASTS + 1, undefined, undefined, 'learner/retention-forecast@1',
       ),
     ]);
-    forecastRows = rawForecasts.flatMap(r =>
-      r.value.kind === 'value' && isRecord(r.value.value)
-        ? [{
-            id: r.id as DerivationId, key: r.slot_key, effectiveTick: r.effective_tick,
-            forecast: r.value.value as RetentionForecast,
-          }]
-        : []);
-    for (const row of attemptRows) {
-      const parsed = trySync(() => workbookAttempt(row.data));
-      const ms = parsed ? safeMs(parsed.submittedAt) : null;
-      if (!parsed || ms === null || ms > now) continue;
-      let itemIds = [...new Set(parsed.feedback.flatMap(f => (f.questionId ? [f.questionId] : [])))];
-      if (!itemIds.length && row.type === posttestSubmissionType) {
-        const issued = await readAvailable(() => readPosttestIssuance(tx, teaching, factId(parsed.paperId)));
-        if (issued) itemIds = [issued.issuance.itemId];
-      }
-      attemptCandidates.push({
-        id: row.id, rev: row.currentRev, type: row.type, paperId: factId(parsed.paperId),
-        submittedAt: parsed.submittedAt, submittedMs: ms, itemIds,
-      });
-    }
-    attemptCandidates.sort((a, b) => a.submittedMs - b.submittedMs || a.id.localeCompare(b.id));
-    for (const row of domainRows) {
-      if (row.type === workbookCorrectionType) {
-        const c = trySync(() => workbookCorrection(row.data));
-        const ms = c ? safeMs(c.correctedAt) : null;
-        if (!c || ms === null || ms > now) continue;
-        const refs = new Set<string>([row.id, c.attempt.id, c.paperId].filter(Boolean));
-        otherCandidates.push({
-          id: row.id, rev: row.currentRev, kind: 'correction',
-          occurredAt: new Date(ms).toISOString(), occurredMs: ms, refIds: refs,
-        });
-      } else if (row.type === studyRecordType) {
-        const rec = asRecord(row.data);
-        const ms = safeMs(rec.submittedAt) ?? safeMs(rec.recordedAt);
-        if (ms === null || ms > now) continue;
-        const refs = new Set<string>([row.id]);
-        if (typeof rec.materialId === 'string') refs.add(rec.materialId);
-        if (typeof rec.targetId === 'string') refs.add(rec.targetId);
-        if (isRecord(rec.offlinePack) && typeof rec.offlinePack.id === 'string') refs.add(rec.offlinePack.id);
-        otherCandidates.push({
-          id: row.id, rev: row.currentRev, kind: 'study_record',
-          occurredAt: new Date(ms).toISOString(), occurredMs: ms, refIds: refs,
-        });
-      } else if (row.type === classroomType) {
-        const cls = trySync(() => classroomFact(row.data));
-        const rec = asRecord(row.data);
-        const ms = safeMs(rec.finishedAt);
-        if (!cls || ms === null || ms > now) continue;
-        otherCandidates.push({
-          id: row.id, rev: row.currentRev, kind: 'classroom',
-          occurredAt: new Date(ms).toISOString(), occurredMs: ms, refIds: new Set([row.id]),
-        });
-      } else if (row.type === studioProjectType) {
-        const proj = trySync(() => parseStudioProject(row.data));
-        const ms = proj ? safeMs(proj.updatedAt) : null;
-        if (!proj || ms === null || ms > now || proj.drafts.length < 2) continue;
-        otherCandidates.push({
-          id: row.id, rev: row.currentRev, kind: 'studio_draft',
-          occurredAt: proj.updatedAt, occurredMs: ms, refIds: new Set([row.id]),
-        });
-      }
-    }
-    otherCandidates.sort((a, b) => a.occurredMs - b.occurredMs || a.id.localeCompare(b.id));
+    if (attemptResult.truncated) truncationReasons.push('attempts_truncated');
+    if (domainResult.truncated) truncationReasons.push('domain_completions_truncated');
+    const forecastsTruncated = rawForecasts.length > MAX_FORECASTS;
+    if (forecastsTruncated) truncationReasons.push('forecasts_truncated');
+    const boundedForecasts = forecastsTruncated ? rawForecasts.slice(0, MAX_FORECASTS) : rawForecasts;
+    const filterOpts = { earliestVisibleAt, now, held: effectiveHeld, boundary };
+    [forecastRows, attemptCandidates] = await Promise.all([
+      filterSafeForecasts(tx, boundedForecasts, effectiveHeld, boundary),
+      parseAttemptCandidates(tx, teaching, attemptResult.rows, filterOpts),
+    ]);
+    otherCandidates = parseDomainCandidates(domainResult.rows, filterOpts);
   }
+
+  // Snapshot-local memoization only (never module-level cache) to avoid O(offerings * attempts) rescans.
+  const inspectedByAttempt = new Map<string, InspectedAttempt>();
+  const inspectMemo = async (candidate: AttemptCandidate, itemId: string): Promise<InspectedAttempt> => {
+    const cacheKey = `${candidate.id}:${itemId}`;
+    const cached = inspectedByAttempt.get(cacheKey);
+    if (cached) return cached;
+    const inspected = await inspectAttemptItem(tx, teaching, cutoff, candidate, itemId, effectiveHeld, boundary);
+    inspectedByAttempt.set(cacheKey, inspected);
+    return inspected;
+  };
+  const sourceFactCache = new Map<FactId, Awaited<ReturnType<typeof teaching.fact>> | undefined>();
+  const readSourceFact = async (sid: FactId) => {
+    if (sourceFactCache.has(sid)) return sourceFactCache.get(sid);
+    const snap = effectiveHeld.has(sid) ? undefined : await available(() => teaching.fact(sid, { mode: 'following' }));
+    const safe = snap && !boundary?.excluded(snap.ref.id, snap.value) ? snap : undefined;
+    sourceFactCache.set(sid, safe);
+    return safe;
+  };
 
   // Global deduplication sets guarantee zero double-counting of any learning outcome.
   const creditedCompletionIds = new Set<FactId>();
@@ -663,10 +641,10 @@ export async function reconcileSurfaceOfferings(
     else visibleByVersion.set(k, [v]);
   }
 
-  const allKeys = new Set<string>([...versions.keys(), ...visibleByVersion.keys()]);
+  const allKeys = new Set<string>([...permittedVersions.keys(), ...visibleByVersion.keys()]);
   const sortedKeys = [...allKeys].sort((a, b) => {
-    const av = visibleByVersion.get(a)?.[0]?.at ?? versions.get(a)?.offering.validFrom ?? 0;
-    const bv = visibleByVersion.get(b)?.[0]?.at ?? versions.get(b)?.offering.validFrom ?? 0;
+    const av = visibleByVersion.get(a)?.[0]?.at ?? permittedVersions.get(a)?.offering.validFrom ?? 0;
+    const bv = visibleByVersion.get(b)?.[0]?.at ?? permittedVersions.get(b)?.offering.validFrom ?? 0;
     return av - bv || a.localeCompare(b);
   });
 
@@ -686,7 +664,7 @@ export async function reconcileSurfaceOfferings(
   const shownUnusedItems: AccountingBucketEntry[] = [];
 
   for (const key of sortedKeys) {
-    const meta = versions.get(key);
+    const meta = permittedVersions.get(key);
     if (!meta) continue;
     const { offering, sourceIds } = meta;
     if (offering.validFrom < fromMs && !visibleByVersion.has(key)) continue;
@@ -701,12 +679,16 @@ export async function reconcileSurfaceOfferings(
     if (firstVis) {
       const targetConcepts = new Set<string>();
       for (const sid of sourceIds) {
-        const snap = await readAvailable(() => teaching.fact(sid, { mode: 'following' }));
+        const snap = await readSourceFact(sid);
         if (!snap) continue;
         const rec = asRecord(snap.value);
-        if (rec.kind === 'concept') targetConcepts.add(sid);
+        if (rec.kind === 'concept' && !effectiveHeld.has(sid)) targetConcepts.add(sid);
         if (Array.isArray(rec.conceptIds)) {
-          for (const cid of rec.conceptIds) if (typeof cid === 'string') targetConcepts.add(cid);
+          for (const cid of rec.conceptIds) {
+            if (typeof cid === 'string' && !effectiveHeld.has(cid) && !boundary?.excluded(cid, undefined)) {
+              targetConcepts.add(cid);
+            }
+          }
         }
       }
       const triggerConcepts = [...targetConcepts];
@@ -714,15 +696,25 @@ export async function reconcileSurfaceOfferings(
 
       for (const att of attemptCandidates) {
         if (att.submittedMs < firstVis.at || creditedCompletionIds.has(att.id)) continue;
+        const directPossible = sourceIds.has(att.paperId) || sourceIds.has(att.resolvedPaperId)
+          || sourceIds.has(att.id)
+          || (att.materialId !== null && sourceIds.has(att.materialId as FactId))
+          || [...att.questionIds].some(qid => sourceIds.has(qid as FactId));
+        const conceptPossible = targetConcepts.size > 0
+          && ([...att.conceptIds].some(cid => targetConcepts.has(cid)) || att.hasBankOrSourceRef);
+        if (!directPossible && !conceptPossible) continue;
+
         let matchedThisAttempt = false;
         let sawAssisted = false;
         let chosenObs: LiftAttemptObservation | undefined;
         let posttestSample: DelayedIndependentSample | undefined;
 
         for (const itemId of att.itemIds) {
-          const inspected = await inspectAttemptItem(tx, teaching, cutoff, att, itemId);
-          const directMatch = sourceIds.has(att.paperId) || sourceIds.has(att.id)
-            || Boolean(inspected.paperId && sourceIds.has(inspected.paperId));
+          const inspected = await inspectMemo(att, itemId);
+          if (!inspected.verified) continue;
+          const directMatch = sourceIds.has(att.paperId) || sourceIds.has(att.resolvedPaperId)
+            || sourceIds.has(att.id) || Boolean(inspected.paperId && sourceIds.has(inspected.paperId))
+            || [...att.questionIds].some(qid => sourceIds.has(qid as FactId));
           const conceptMatch = inspected.concepts.some(c => targetConcepts.has(c));
           if (!directMatch && !conceptMatch) continue;
           matchedThisAttempt = true;
@@ -734,24 +726,28 @@ export async function reconcileSurfaceOfferings(
           chosenObs ??= inspected.obs;
           if (att.type === posttestSubmissionType && !posttestSample
               && inLiftPosttestWindow(firstVis.at, att.submittedMs)) {
-            const issued = await readAvailable(() => readPosttestIssuance(tx, teaching, att.paperId));
+            const issued = await available(() => readPosttestIssuance(tx, teaching, att.paperId));
             const frozen = issued && forecastRows.find(f => f.id === issued.issuance.forecastId);
-            if (issued && frozen) {
-              const openedT = await readAvailable(() =>
+            if (issued && frozen && !effectiveHeld.has(issued.issuance.paper.id)) {
+              const openedT = await available(() =>
                 openRetentionTarget(tx, teaching, issued.issuance.paper.id, itemId));
-              const rawO = openedT && await readAvailable(() =>
+              const rawO = openedT && await available(() =>
                 readWorkbookObservation(tx, teaching, openedT, att.id, frozen.id));
               const against = rawO ? againstFrozenTarget(rawO, frozen.forecast.input.target) : undefined;
               const nov = against?.novelty && Object.hasOwn(retentionNovelty, against.novelty)
                 ? retentionNovelty[against.novelty] : 'same';
-              const baseline = independentRetentionEvidence(frozen.forecast.input)
+              const baseline = (trySync(() => independentRetentionEvidence(frozen.forecast.input)) ?? [])
                 .filter(e => (safeMs(e.occurred_at) ?? Infinity) <= firstVis.at)
                 .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))[0];
               const baseScore = isUnitScore(baseline?.score_norm ?? null)
                 ? baseline!.score_norm!
                 : baseline?.outcome === 'correct' ? 1 : baseline?.outcome === 'incorrect' ? 0 : null;
-              if (against && insideFrozenPosttestWindow(against, frozen.forecast.input.window, issued.issuance.effectiveTick)
-                  && isTransferNovelty(nov) && baseScore !== null) {
+              const inWindow = Boolean(
+                against && insideFrozenPosttestWindow(
+                  against, frozen.forecast.input.window, issued.issuance.effectiveTick,
+                ),
+              );
+              if (inWindow && isTransferNovelty(nov) && baseScore !== null) {
                 posttestSample = {
                   submissionId: att.id, rev: att.rev, lane: 'controlled_posttest', occurredAt: att.submittedAt,
                   score: inspected.obs.score, priorOrBaseline: baseScore,
@@ -879,61 +875,94 @@ export async function reconcileSurfaceOfferings(
     });
   }
 
-  // Separate 5-bucket accounting from existing effects ledger + live offering validity.
+  // Separate 5-bucket accounting from existing effects ledger + live offering validity (zero ID leaks on protected).
   const missingBasisItems: AccountingBucketEntry[] = [];
   const budgetBlockedItems: AccountingBucketEntry[] = [];
   const qualityFailedItems: AccountingBucketEntry[] = [];
-  for (const eff of effectRows) {
-    if (eff.label === OFFERING_ACCOUNTING_EFFECT_LABEL) {
-      const parsed = parseAccountingEntry(eff.result);
-      if (!parsed || parsed.at < fromMs || parsed.at > now) continue;
-      const entry: AccountingBucketEntry = {
-        at: parsed.at, reason: parsed.reason,
-        ...(parsed.goal ? { goal: parsed.goal } : {}),
-        ...(parsed.intentKey ? { intentKey: parsed.intentKey } : {}),
-        ...(parsed.offeringId ? { offeringId: parsed.offeringId } : {}),
-        ...(parsed.revision ? { revision: parsed.revision } : {}),
-      };
-      if (parsed.outcome === 'missing_basis') missingBasisItems.push(entry);
-      else if (parsed.outcome === 'budget_blocked') budgetBlockedItems.push(entry);
-      else if (parsed.outcome === 'quality_failed') qualityFailedItems.push(entry);
-    } else if (eff.label === BLIND_REVIEW_EFFECT_LABEL && isRecord(eff.result) && eff.result.verdict !== 'pass') {
-      qualityFailedItems.push({ at: now, reason: `blind_review:${String(eff.result.verdict ?? 'failed')}` });
-    } else if (eff.label === DAILY_BUDGET_EFFECT_LABEL && eff.stepKey === rhythm.day && isRecord(eff.result)) {
-      const reserved = typeof eff.result.reserved === 'number' ? eff.result.reserved : 0;
-      const limitMicros = settings?.dailyBudgetUsd !== undefined ? Math.round(settings.dailyBudgetUsd * 1_000_000) : 0;
-      if (limitMicros > 0 && reserved >= limitMicros) {
-        budgetBlockedItems.push({ at: now, reason: 'daily_budget_exhausted' });
-      }
+  const seenQualityKeys = new Set<string>();
+  for (const eff of boundedEffects) {
+    if (eff.label !== OFFERING_ACCOUNTING_EFFECT_LABEL) continue;
+    const parsed = parseAccountingEntry(eff.result);
+    if (!parsed || parsed.at < fromMs || parsed.at > now) continue;
+    const canExposeIds = Boolean(
+      (!parsed.targetId || (!effectiveHeld.has(parsed.targetId) && !tombstonedIds.has(parsed.targetId)))
+      && (!parsed.goal || (boundary && parsed.goal === boundary.goal
+        && !effectiveHeld.has(parsed.goal) && !tombstonedIds.has(parsed.goal)))
+      && (!parsed.offeringId || permittedOfferingIds.has(parsed.offeringId)),
+    );
+    const entry: AccountingBucketEntry = {
+      at: parsed.at, reason: parsed.reason,
+      ...(canExposeIds && parsed.goal ? { goal: parsed.goal } : {}),
+      ...(canExposeIds && parsed.intentKey ? { intentKey: parsed.intentKey } : {}),
+      ...(canExposeIds && parsed.offeringId ? { offeringId: parsed.offeringId } : {}),
+      ...(canExposeIds && parsed.revision ? { revision: parsed.revision } : {}),
+    };
+    if (parsed.outcome === 'missing_basis') missingBasisItems.push(entry);
+    else if (parsed.outcome === 'budget_blocked') budgetBlockedItems.push(entry);
+    else if (parsed.outcome === 'quality_failed') {
+      const runId = typeof parsed.runId === 'string' ? parsed.runId
+        : isRecord(eff.input) && typeof eff.input.runId === 'string' ? eff.input.runId : undefined;
+      const keys = [`step:${eff.stepKey}`, eff.stepKey,
+        ...(runId ? [`run:${runId}`, stableId('faculty-child-quality', runId)] : [])];
+      if (keys.some(k => seenQualityKeys.has(k))) continue;
+      for (const k of keys) seenQualityKeys.add(k);
+      qualityFailedItems.push(entry);
     }
   }
-  const attention = await currentAttention(tx, rhythm, boundary);
+  for (const eff of boundedEffects) {
+    if (eff.label !== BLIND_REVIEW_EFFECT_LABEL) continue;
+    const failed = parseBlindReviewFailure(eff, fromMs, now);
+    if (!failed || failed.dedupKeys.some(k => seenQualityKeys.has(k))) continue;
+    for (const k of failed.dedupKeys) seenQualityKeys.add(k);
+    qualityFailedItems.push({ at: failed.at, reason: `blind_review:${failed.verdict}` });
+  }
+  for (const eff of dailyBudgetRows) {
+    if (eff.stepKey !== rhythm.day || !isRecord(eff.result)) continue;
+    const reserved = typeof eff.result.reserved === 'number' ? eff.result.reserved : 0;
+    const limitMicros = rhythm.dailyBudgetUsd !== undefined ? Math.round(rhythm.dailyBudgetUsd * 1_000_000) : 0;
+    if (limitMicros > 0 && reserved >= limitMicros) {
+      budgetBlockedItems.push({ at: now, reason: 'daily_budget_exhausted' });
+    }
+  }
+
+  let attentionCache: Awaited<ReturnType<typeof currentAttention>> | undefined;
+  const readAttention = async () => {
+    attentionCache ??= await currentAttention(tx, rhythm, boundary);
+    return attentionCache;
+  };
   for (const latest of latestById.values()) {
     if (latest.status !== 'active' || latest.validFrom < fromMs) continue;
     const key = `${latest.id}:${latest.revision}`;
-    if (visibleByVersion.has(key)) continue;
-    if (rhythm.carePaused || rhythm.researchDisabled) {
-      budgetBlockedItems.push({
-        at: now, reason: rhythm.carePaused ? 'care_paused' : 'research_disabled',
-        goal: latest.goal, intentKey: latest.intentKey, offeringId: latest.id, revision: latest.revision,
-      });
+    if (rawVisibleVersions.has(key)) continue;
+    if (!permittedVersions.has(key)) {
+      if (now < latest.expiresAt) {
+        const reason = rhythm.carePaused ? 'care_paused'
+          : rhythm.taper && (rhythm.taper.stage === 'exam_day' || rhythm.taper.stage === 'quiet') ? 'exam_taper'
+            : 'basis_invalid_or_revoked';
+        const targetBucket = reason === 'basis_invalid_or_revoked' ? missingBasisItems : budgetBlockedItems;
+        targetBucket.push({ at: latest.validFrom, reason });
+      }
       continue;
     }
-    const live = await readOffering(tx, latest.id, now);
-    const permitted = live && await permitsOffering(
-      tx, live, boundary, { now, timeZone, taper: rhythm.taper, skipAudioProbe: true },
-    );
-    if (!live || !permitted) {
+    const live = now >= latest.validFrom && now < latest.expiresAt
+      ? await readOffering(tx, latest.id, now) : undefined;
+    if (!live) {
       if (now < latest.expiresAt) {
-        const reason = rhythm.taper && (rhythm.taper.stage === 'exam_day' || rhythm.taper.stage === 'quiet')
-          ? 'exam_taper' : 'basis_invalid_or_revoked';
-        const targetBucket = reason === 'exam_taper' ? budgetBlockedItems : missingBasisItems;
-        targetBucket.push({
-          at: latest.validFrom, reason, goal: latest.goal,
-          intentKey: latest.intentKey, offeringId: latest.id, revision: latest.revision,
-        });
+        missingBasisItems.push({ at: latest.validFrom, reason: 'basis_invalid_or_revoked' });
       }
-    } else if (!attention.available) {
+      continue;
+    }
+    if (rhythm.researchDisabled) {
+      budgetBlockedItems.push({
+        at: now, reason: 'research_disabled',
+        goal: latest.goal, intentKey: latest.intentKey, offeringId: latest.id, revision: latest.revision,
+      });
+    } else if (lockedAnchors.has(latest.placement.anchor)) {
+      budgetBlockedItems.push({
+        at: now, reason: 'anchor_locked',
+        goal: latest.goal, intentKey: latest.intentKey, offeringId: latest.id, revision: latest.revision,
+      });
+    } else if (!(await readAttention()).available) {
       budgetBlockedItems.push({
         at: now, reason: 'attention_budget_exhausted', goal: latest.goal,
         intentKey: latest.intentKey, offeringId: latest.id, revision: latest.revision,
@@ -956,9 +985,10 @@ export async function reconcileSurfaceOfferings(
   const retractedAtTick = new Map<FactId, bigint>();
   if (refusalDirectiveIds.length) {
     const retractions = await readFactRevHistory(tx, {
-      factIds: refusalDirectiveIds, kind: 'retraction', limit: 256,
+      factIds: refusalDirectiveIds, kind: 'retraction', limit: MAX_RETRACTION_REVS + 1,
     });
-    for (const r of retractions) {
+    if (retractions.length > MAX_RETRACTION_REVS) truncationReasons.push('retractions_truncated');
+    for (const r of retractions.slice(0, MAX_RETRACTION_REVS)) {
       const prev = retractedAtTick.get(r.factId);
       const t = BigInt(r.tick);
       if (prev === undefined || t < prev) retractedAtTick.set(r.factId, t);
@@ -976,7 +1006,7 @@ export async function reconcileSurfaceOfferings(
     const { data } = act;
     const actTick = BigInt(act.createdTick);
     if (data.action === 'reject' || data.action === 'later') {
-      const meta = versions.get(`${data.id}:${data.revision}`);
+      const meta = rawVersions.get(`${data.id}:${data.revision}`);
       if (meta) {
         const rk = `${meta.offering.goal}:${meta.offering.intentKey}`;
         activeRefusals.set(rk, { directiveId: data.directiveId, at: data.at, reopenAt: data.reopenAt });
@@ -986,7 +1016,7 @@ export async function reconcileSurfaceOfferings(
         if (info.directiveId === data.directiveId) activeRefusals.delete(rk);
       }
     } else if (data.action === 'claim' || data.action === 'visible') {
-      const meta = versions.get(`${data.id}:${data.revision}`);
+      const meta = rawVersions.get(`${data.id}:${data.revision}`);
       if (meta) {
         const rk = `${meta.offering.goal}:${meta.offering.intentKey}`;
         const ref = activeRefusals.get(rk);
@@ -1004,17 +1034,21 @@ export async function reconcileSurfaceOfferings(
         }
         activeLeases.set(data.leaseId, { until: data.until });
       } else {
-        const metaV = versions.get(`${data.id}:${data.revision}`);
-        if (!metaV || data.at < metaV.offering.validFrom || data.at >= metaV.offering.expiresAt
+        const metaV = rawVersions.get(`${data.id}:${data.revision}`);
+        if (!metaV) {
+          const legitimatelyHidden = tombstonedIds.has(data.id)
+            || effectiveHeld.has(data.id)
+            || data.at < fromMs
+            || offeringRevsTruncated;
+          if (!legitimatelyHidden) unauthorizedPresentations += 1;
+        } else if (data.at < metaV.offering.validFrom || data.at >= metaV.offering.expiresAt
             || metaV.offering.deletionWatermark !== data.watermark) {
           unauthorizedPresentations += 1;
         } else if (metaV.offering.placement.anchor === 'focus') {
           const vDay = localDay(new Date(data.at).toISOString(), timeZone);
           if (vDay && todayFocusLockActive(parsedRules, vDay, timeZone)) {
-            const vRule = ruleRows.find(r => {
-              const p = rule.schema.parse(r.data);
-              return p.kind === 'lock' && p.date === vDay && (!p.warmup || p.warmup.timeZone === timeZone);
-            });
+            const vRule = rhythm.ruleEntries.find(({ rule: p }) =>
+              p.kind === 'lock' && p.date === vDay && (!p.warmup || p.warmup.timeZone === timeZone));
             if (vRule && BigInt(vRule.createdTick) < actTick) focusHijacks += 1;
           }
         }
@@ -1035,15 +1069,24 @@ export async function reconcileSurfaceOfferings(
   const visibleDen = visibleList.length;
   const summary = summarizeDelayedVerdict(allDelayedSamples);
   const opportunityEval = evaluateOpportunitySamples(options.opportunitySamples ?? [], visibleIntentKeys);
+  const { duplicateOutcomeCount, duplicateLearningOutcomeCredits } =
+    computeOutcomeDuplicateCounts(items, allDelayedSamples);
+  const invariants = evaluateReconciliationInvariants({
+    unauthorizedPresentations,
+    repushedAfterRejection,
+    focusHijacks,
+    crossDeviceDuplicateActiveExposures,
+    duplicateOutcomeCount,
+    duplicateLearningOutcomeCredits,
+  });
+
   const unknowns: string[] = [];
   if (visibleDen === 0) unknowns.push('no_visible_exposures');
   if (allDelayedSamples.length === 0) unknowns.push('no_comparable_delayed_samples');
   else if (allDelayedSamples.length < MIN_COHORT) unknowns.push('insufficient_comparable_cohort');
   if (pendingObservationExposures > 0) unknowns.push('observation_window_pending');
   if (opportunityEval.status === 'unknown') unknowns.push('opportunity_labels_unprovided');
-
-  const allZero = unauthorizedPresentations === 0 && repushedAfterRejection === 0 && focusHijacks === 0
-    && crossDeviceDuplicateActiveExposures === 0;
+  for (const reason of truncationReasons) unknowns.push(reason);
 
   return {
     version: 1,
@@ -1092,18 +1135,12 @@ export async function reconcileSurfaceOfferings(
       assistedExcludedCount: totalAssistedExcluded,
       observedMeanDelta: summary.mean,
       interval: summary.interval,
-      duplicateOutcomeCount: 0,
+      duplicateOutcomeCount,
       proxyGuard: { openIsLearning: false, artifactCountIsLearning: false, wroteFactCountIsLearning: false },
     },
     opportunityEval,
-    invariants: {
-      unauthorizedPresentations,
-      repushedAfterRejection,
-      focusHijacks,
-      crossDeviceDuplicateActiveExposures,
-      duplicateLearningOutcomeCredits: 0,
-      allZero,
-    },
+    invariants,
+    truncated: truncationReasons.length > 0,
     unknowns,
     items,
   };

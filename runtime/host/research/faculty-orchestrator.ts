@@ -904,7 +904,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             if (mandateId && mandateRev) await markMandate(tx, mandateId, mandateRev, runId, new Date(now()).toISOString());
             if (qualityFailed) {
               await tx.withLearnerWrite(tick => recordOfferingAccounting(tx, tick, {
-                outcome: 'quality_failed', at: now(), reason: `blind_review:${blind!.verdict}`, source: 'faculty',
+                outcome: 'quality_failed', at: now(), reason: `blind_review:${blind!.verdict}`,
+                source: 'faculty', runId,
               }, stableId('faculty-child-quality', runId))).catch(() => undefined);
             }
             if (refs.length) {

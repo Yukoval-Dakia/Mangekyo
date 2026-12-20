@@ -89,8 +89,10 @@ function parseViewState(value: unknown): TemporaryViewState | undefined {
   const raw = exact(value, ['selectedMode', 'order', 'folded', 'removed', 'compareRefs']);
   const compareRefs = raw.compareRefs === undefined ? undefined : idList(raw.compareRefs);
   if (compareRefs && compareRefs.length !== 2) throw invalidSurface();
+  const selectedMode = raw.selectedMode === undefined
+    ? undefined : choice(raw.selectedMode, formats) as OfferingArtifactMode;
   return {
-    ...(raw.selectedMode !== undefined ? { selectedMode: choice(raw.selectedMode, formats) as OfferingArtifactMode } : {}),
+    ...(selectedMode !== undefined ? { selectedMode } : {}),
     ...(raw.order !== undefined ? { order: idList(raw.order) } : {}),
     ...(raw.folded !== undefined ? { folded: idList(raw.folded) } : {}),
     ...(raw.removed !== undefined ? { removed: idList(raw.removed) } : {}),

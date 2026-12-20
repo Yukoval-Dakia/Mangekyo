@@ -13,7 +13,7 @@ import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from './faculty-orchestrator.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL } from './research-maintenance.ts';
 import { isRecord } from './research-shared.ts';
-import { permitsOffering, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
+import { lockedSurfaceAnchors, permitsOffering, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
 
 export { OVERNIGHT_WINDOW_MS };
 export const OVERNIGHT_DIGEST_LIMIT = 2;
@@ -195,6 +195,7 @@ async function attachOvernightOfferings(
   if (paused || !outcomes.length) return { outcomes, activeOfferingCount: 0 };
   const rhythm = await surfaceRhythm(tx, nowMs);
   if (rhythm.carePaused || rhythm.researchDisabled) return { outcomes, activeOfferingCount: 0 };
+  const lockedAnchors = lockedSurfaceAnchors(rhythm);
   const boundary = await surfaceBoundary(tx, nowMs, rhythm.timeZone);
   if (!boundary) return { outcomes, activeOfferingCount: 0 };
   let activeOfferingCount = 0;
@@ -206,8 +207,8 @@ async function attachOvernightOfferings(
     for (const intent of intents) {
       const { id } = await offeringHead(tx, boundary.goal, outcome.id, intent);
       const item = await readOffering(tx, id, nowMs);
-      if (!item || !await permitsOffering(tx, item, boundary, {
-        now: nowMs, timeZone: rhythm.timeZone, taper: rhythm.taper, skipAudioProbe: true,
+      if (!item || lockedAnchors.has(item.placement.anchor) || !await permitsOffering(tx, item, boundary, {
+        now: nowMs, timeZone: rhythm.timeZone, taper: rhythm.taper, skipAudioProbe: true, held: boundary.held,
       })) continue;
       matched = {
         id: item.id, revision: item.revision, intent: item.intent, intentKey: item.intentKey,

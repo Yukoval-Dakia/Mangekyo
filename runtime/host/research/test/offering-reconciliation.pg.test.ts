@@ -1,6 +1,7 @@
 import { expect } from 'vitest';
 import {
-  commandId, derivationId, eraseOriginal, factId, recordCompletedEffect, storeSettledValue, type FactId, type Revision,
+  commandId, derivationId, eraseOriginal, factId, recordCompletedEffect, storeSettledValue,
+  type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
 import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
@@ -8,10 +9,11 @@ import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
 import { localDay } from '@mangekyo/module-plan/views/validation';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { researchSettingsId, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { openOfferingArtifacts } from '../offering-artifacts.ts';
 import { openOvernightDigest } from '../overnight-digest.ts';
 import {
   evaluateOpportunitySamples, openSurfaceReconciliation, recordOfferingAccounting,
@@ -27,16 +29,21 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
     studioTestCommands(db, mods, 'm520c', 'background-research')];
   const [tz, t0] = [Intl.DateTimeFormat().resolvedOptions().timeZone, now - 10 * DAY_MS];
   const today = localDay(new Date(now).toISOString(), tz)!;
-  const [goal, tb, lk, p1, p2, mh, mi, aH, aI] =
-    ['g', 'tb', 'lk', 'p1', 'p2', 'mh', 'mi', 'ah', 'ai'].map(id) as FactId[];
+  const [goal, tb, lk, lkV, wk, p1, p2, pSc, mh, mi, aH, aI, aHold, aSc] = [
+    'g', 'tb', 'lk', 'lkv', 'wk', 'p1', 'p2', 'psc', 'mh', 'mi', 'ah', 'ai', 'ahold', 'asc',
+  ].map(id) as FactId[];
   await host.tx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, goal!, 'activity.studyGoal', { text: '目标', status: 'active' }, ['storage']);
     await seedStudioFact(tx, tick, mh!, 'activity.textMaterial', { title: '待暂缓', text: '文' });
     await seedStudioFact(tx, tick, mi!, 'activity.textMaterial', { title: '备好', text: '文' });
   }));
-  const tbC = await act.sendAs('content.createTextbookPage', 'tb', { id: tb, clientEditSeq: 0,
-    purpose: ['storage', 'teaching'],
-    page: { title: '昨夜', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '要点' } }] } }, 'companion');
+  const tbC = await act.sendAs('content.createTextbookPage', 'tb', {
+    id: tb, clientEditSeq: 0, purpose: ['storage', 'teaching'],
+    page: {
+      title: '昨夜',
+      blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '要点' } }],
+    },
+  }, 'companion');
   await host.tx(tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
     ownerKind: 'session', ownerId: tbC.commandId, stepKey: 'bg-tb',
     label: 'background-textbook-created-v1', input: {}, result: { at: now - 999 },
@@ -44,8 +51,11 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
   const reg = (target: FactId, anchor: 'focus' | 'note' | 'shelf', k: string, at = now, intent?: 'review' | 'resume') =>
     host.lockedTx(tx => registerPreparedOffering(db, tx, mods, hooks,
       { target, anchor, hours: 168, source: 'overnight', now: at, requestKey: k, ...(intent ? { intent } : {}) }));
-  const tbO = (await reg(tb!, 'focus', 'tb-o')) as { id: FactId };
-  expect(await openOvernightDigest({ db, learner: studioLearner, now: () => now }).read()).toMatchObject({
+  const tbO = (await reg(tb!, 'focus', 'tb-o')) as { id: FactId; intentKey: string };
+  const digest = openOvernightDigest({ db, learner: studioLearner, now: () => now });
+  const artifacts = openOfferingArtifacts(db);
+  const dev = { online: true, supports: ['reminder', 'evidence', 'compare', 'transcript'] as const };
+  expect(await digest.read()).toMatchObject({
     outcomes: [{ id: tb, offering: { id: tbO.id, anchor: 'focus' } }],
     surface: { emptyShelf: false, activeOfferingCount: 1 },
   });
@@ -83,12 +93,53 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
       (await api('POST', '/api/surface-plan/events',
         { action: 'open', previous: cl.previous, requestId: 'm520-op-1' })).status,
     ]).toEqual([200, 200, 200]);
-    expect((await api('GET', '/api/metrics/surface-reconciliation')).body).toMatchObject({
-      denominators: { confirmedVisibleExposures: 1, openedAfterVisible: 1, comparableDelayedIndependentSamples: 0 },
+
+    // S1: active focus lease must return 409 zero-leak under ordinary today lock & due warmup lock, then recover.
+    const assertLockedBlocked = async () => {
+      const lockedView = await api('POST', '/api/surface-plan/view', { previous: cl.previous });
+      expect(lockedView.status).toBe(409);
+      expect(JSON.stringify(lockedView.body)).not.toMatch(/昨夜|要点|artifact|entries|actions/);
+      expect(await digest.read()).toMatchObject({
+        outcomes: [{ id: tb }], surface: { emptyShelf: true, activeOfferingCount: 0 },
+      });
+      expect((await digest.read()).outcomes[0]?.offering).toBeUndefined();
+      expect(await artifacts.resolveOffering(tbO.id, { now, timeZone: tz, device: dev })).toBeUndefined();
+    };
+    await act.send('plan.saveRule', 'lkv1',
+      { id: lkV, expectedRev: null, data: { kind: 'lock', date: today, activityId: 'a' } });
+    await assertLockedBlocked();
+    await act.send('plan.saveRule', 'lkv2', { id: lkV, expectedRev: 1, data: null });
+    expect((await api('POST', '/api/surface-plan/view', { previous: cl.previous })).status).toBe(200);
+    await host.tx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, wk!, 'plan.rule', {
+      kind: 'lock', date: today, activityId: 'warm',
+      warmup: { timeZone: tz, open: { kind: 'activity', id: mi!, rev: 1 } },
+    }, ['storage'])));
+    await assertLockedBlocked();
+    await act.send('plan.saveRule', 'wk-off', { id: wk, expectedRev: 1, data: null });
+    expect((await api('POST', '/api/surface-plan/view', { previous: cl.previous })).status).toBe(200);
+    expect((await digest.read()).surface.activeOfferingCount).toBe(1);
+
+    // C2: selfCheck practice submission must not crash GET /api/metrics/surface-reconciliation (200) or miscount.
+    await act.send('activity.saveWorkbookPaper', 'psc', { id: pSc, data: { title: '自检卷', materialId: null,
+      savedAt: new Date(t0 - DAY_MS).toISOString(),
+      questions: [{ id: 'q1', kind: 'exact', prompt: '2+2=?', answers: ['4'], selfCheck: true }] } });
+    await act.send('activity.setWorkspaceTeaching', 'tpsc', { id: pSc, expectedRev: 1, enabled: true });
+    await act.send('activity.submitWorkbookAttempt', 'asc', { id: aSc, data: { paperId: pSc, requestId: 'm520-req-sc',
+      submittedAt: new Date(now + 1000).toISOString(), answers: { q1: '4' } } });
+    await act.send('activity.setWorkspaceTeaching', 'tasc', { id: aSc, expectedRev: 1, enabled: true });
+
+    const recResp = await api('GET', '/api/metrics/surface-reconciliation');
+    expect(recResp.status).toBe(200);
+    expect(recResp.body).toMatchObject({
+      denominators: {
+        confirmedVisibleExposures: 1, openedAfterVisible: 1,
+        domainCompletedExposures: 0, comparableDelayedIndependentSamples: 0,
+      },
       delayedIndependent: {
         verdict: 'unknown', proxyGuard: { openIsLearning: false, wroteFactCountIsLearning: false },
       },
       invariants: { allZero: true },
+      truncated: false,
     });
     expect((await api('POST', '/api/research/overnight-digest/undo', { undo_token: tbC.commandId })).status).toBe(200);
     expect((await api('POST', '/api/surface-plan/view', { previous: cl.previous })).status).toBe(409);
@@ -104,7 +155,7 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
   }
   const [o1, o2a, o2b] = [await reg(p1!, 'shelf', 'o1', t0, 'review'), await reg(p2!, 'focus', 'o2a', t0, 'review'),
     await reg(p2!, 'note', 'o2b', t0, 'resume')] as { id: FactId; intentKey: string }[];
-  await reg(mh!, 'shelf', 'oh', now, 'review');
+  const oh = (await reg(mh!, 'shelf', 'oh', now, 'review')) as { id: FactId; intentKey: string };
   const rec = (k: string, data: Record<string, unknown>) => act.send(recordSurfaceActivity, k, { id: id(k), data });
   for (const [k, oid, at, pr] of [['v1', o1!.id, t0, id('pr1')], ['v2', o2a!.id, t0 + 5 * 3600_000, id('pr2')],
     ['v3', o2b!.id, t0 + DAY_MS, id('pr3')]] as const) {
@@ -117,19 +168,54 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
     surface: 'today', id: o2b!.id, revision: 1, planRevision: id('pr3') });
   await host.tx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, id('hm'), 'companion.memoryHold', { target: mh!, held: true }, ['storage']);
-    await recordOfferingAccounting(tx, tick, { outcome: 'quality_failed', at: t0, reason: 'blind', source: 'faculty' });
+    // C1: blind review pass ignored, duplicate fail with accounting counted once, stale fail out of lookback ignored.
+    const brEff = (stepKey: string, verdict: string, ranAtMs: number, runId: string) => recordCompletedEffect(
+      tx, tick, {
+        ownerKind: 'session', ownerId: stableId('studio-endpoint-effects'), stepKey,
+        label: 'faculty-blind-review-v1', input: { runId },
+        result: { __endpointEffect: 'v1', value: { output: { verdict }, ranAtMs, runId } },
+      },
+    );
+    await brEff('br-pass', 'pass', t0, 'r-pass');
+    await brEff('br-fail-dup', 'rework', t0, 'r-dup');
+    await brEff('br-fail-old', 'rework', now - 45 * DAY_MS, 'r-old');
+    await brEff('br-fail-solo', 'reject', t0 + 5000, 'r-solo');
+    await recordOfferingAccounting(tx, tick, {
+      outcome: 'quality_failed', at: t0, reason: 'blind_review:rework', source: 'faculty', runId: 'r-dup',
+    }, stableId('faculty-child-quality', 'r-dup'));
     await recordOfferingAccounting(tx, tick, { outcome: 'budget_blocked', at: t0, reason: 'cap', source: 'faculty' });
     await storeSettledValue(tx, tick, { kind: 'publish', id: derivationId(stableId('m520-fc')), previous: null,
       key: 'm520-fc', slotType: 'predict.forecast', deriver: 'learner/retention-forecast@1', scope: { paperId: p2! },
       value: { kind: 'value', value: { method: { id: 'cognition', version: '6.1' },
         estimate: { kind: 'probabilistic', probability: 0.4 },
         input: {
-          target: { paper: { id: p2!, rev: 2 as Revision }, itemId: 'q1', condition: 'same-item', gradingVersion: 'v1' },
+          target: {
+            paper: { id: p2!, rev: 2 as Revision }, itemId: 'q1', condition: 'same-item', gradingVersion: 'v1',
+          },
           window: {
             requestedAt: new Date(t0 + DAY_MS).toISOString(), through: new Date(t0 + 20 * DAY_MS).toISOString(),
           },
           observedThrough: String(tick) } } },
       manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [] },
+    }, { async onSlotChanged() {} });
+    // S2: newer forecast witnessing held fact mh must be skipped and never pollute prior/delta.
+    await storeSettledValue(tx, tick, { kind: 'publish', id: derivationId(stableId('m520-fc-held')), previous: null,
+      key: 'm520-fc-held', slotType: 'predict.forecast', deriver: 'learner/retention-forecast@1',
+      scope: { paperId: p2! },
+      value: { kind: 'value', value: { method: { id: 'cognition', version: '6.1' },
+        estimate: { kind: 'probabilistic', probability: 0.99 },
+        input: {
+          target: {
+            paper: { id: p2!, rev: 2 as Revision }, itemId: 'q1', condition: 'same-item', gradingVersion: 'v1',
+          },
+          window: {
+            requestedAt: new Date(t0 + 2 * DAY_MS).toISOString(), through: new Date(t0 + 20 * DAY_MS).toISOString(),
+          },
+          observedThrough: String(tick) } } },
+      manifest: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [{ kind: 'fact', mode: 'following', id: mh!, rev: 1 as Revision, accessEpoch: '0' as never }],
+      },
     }, { async onSlotChanged() {} });
   }));
   await host.boundHandler(mods, hooks)({ actor: 'learner', ...helpExposureRequest(id('hl'), { kind: 'displayed',
@@ -142,29 +228,74 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
     id: id('dp'),
     data: { kind: 'question', phase: 'displayed', paper: { id: p2!, rev: 2 }, items: ['q1'], permit: id('pm') },
   });
-  for (const [k, aid, pid, dt] of [['ah', aH!, p1!, 2], ['ai', aI!, p2!, 5]] as const) {
+  for (const [k, aid, pid, dt] of [['ah', aH!, p1!, 2], ['ai', aI!, p2!, 5], ['ahold', aHold!, p2!, 6]] as const) {
     await act.send('activity.submitWorkbookAttempt', k, { id: aid, data: { paperId: pid, requestId: 'm520-req-' + k,
       submittedAt: new Date(t0 + dt * DAY_MS).toISOString(), answers: { q1: '1' } } });
     await act.send('activity.setWorkspaceTeaching', 't' + k, { id: aid, expectedRev: 1, enabled: true });
   }
-  const rep = await host.snapshot(tx => reconcileSurfaceOfferings(tx, {
+  await host.tx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, id('h-att'), 'companion.memoryHold', { target: aHold!, held: true }, ['storage'])));
+  const readRep = () => host.snapshot(tx => reconcileSurfaceOfferings(tx, {
     now: now + 5 * 3600_000, timeZone: tz, lookbackDays: 30,
     opportunitySamples: [{ goal: goal!, intentKey: o2a!.intentKey, suitable: true },
-      { goal: goal!, intentKey: o1!.intentKey, suitable: false }] }));
+      { goal: goal!, intentKey: o1!.intentKey, suitable: false }],
+  }));
+  const rep = await readRep();
   expect(rep).toMatchObject({
-    denominators: { confirmedVisibleExposures: 4, comparableDelayedIndependentSamples: 1, assistedExcludedSamples: 1 },
+    denominators: { confirmedVisibleExposures: 3, comparableDelayedIndependentSamples: 1, assistedExcludedSamples: 1 },
     delayedIndependent: { verdict: 'unknown', comparableSampleCount: 1, assistedExcludedCount: 1,
       observedMeanDelta: 0.6, duplicateOutcomeCount: 0 },
     opportunityEval: { status: 'measured', precision: 0.5, recall: 1 },
     invariants: { unauthorizedPresentations: 0, repushedAfterRejection: 0, focusHijacks: 0,
       crossDeviceDuplicateActiveExposures: 0, duplicateLearningOutcomeCredits: 0, allZero: true },
+    truncated: false,
   });
+  expect(rep.accounting.qualityFailed.count).toBe(2);
   expect([rep.rates.wrongTimingRate, rep.rates.restoreRate, evaluateOpportunitySamples([], new Set()).status])
-    .toEqual([0.25, 0.25, 'unknown']);
+    .toEqual([0.3333, 0.3333, 'unknown']);
   expect([rep.accounting.missingBasis.count, rep.accounting.budgetBlocked.count, rep.accounting.qualityFailed.count,
     rep.accounting.preparedNotShown.count, rep.accounting.shownUnused.count].every(n => n >= 1)).toBe(true);
+  const raw1 = JSON.stringify(rep);
+  for (const secret of [tb!, tbO.id, tbO.intentKey, mh!, oh.id, oh.intentKey, aHold!, aSc!]) {
+    expect(raw1).not.toContain(secret);
+  }
+
+  // S2 + C4: memoryHold on offering, revocation on target, and eraseOriginal leak zero IDs and keep allZero true.
+  await host.tx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, id('h-off'), 'companion.memoryHold', { target: o1!.id, held: true }, ['storage'])));
+  const repHeldOff = await readRep();
+  expect(repHeldOff).toMatchObject({
+    denominators: { confirmedVisibleExposures: 2, assistedExcludedSamples: 0, comparableDelayedIndependentSamples: 1 },
+    delayedIndependent: { observedMeanDelta: 0.6 },
+    invariants: { unauthorizedPresentations: 0, allZero: true },
+  });
+  for (const secret of [o1!.id, o1!.intentKey, aH!, mh!, oh.id, aHold!]) {
+    expect(JSON.stringify(repHeldOff)).not.toContain(secret);
+  }
+
+  await mutateFactAccess(db, p2!, { purpose: ['storage'] });
+  const repRevoked = await readRep();
+  expect(repRevoked).toMatchObject({
+    denominators: { confirmedVisibleExposures: 0, comparableDelayedIndependentSamples: 0 },
+    delayedIndependent: { observedMeanDelta: null },
+    invariants: { unauthorizedPresentations: 0, allZero: true },
+  });
+  for (const secret of [p2!, o2a!.id, o2a!.intentKey, o2b!.id, o2b!.intentKey, aI!]) {
+    expect(JSON.stringify(repRevoked)).not.toContain(secret);
+  }
+
   await eraseOriginal(db, { learner: studioLearner }, { actor: 'learner', confirmed: true,
-    requestId: commandId(stableId('m520-er')), root: mi!, expectedRev: 1 },
-  async () => ({ ids: [mi!], commandTypes: [], hasObject: false }), async () => {});
-  expect((await openSurfaceReconciliation(db).read()).invariants.duplicateLearningOutcomeCredits).toBe(0);
+    requestId: commandId(stableId('m520-er-off')), root: o2a!.id, expectedRev: 1 },
+  async () => ({ ids: [o2a!.id], commandTypes: [], hasObject: false }), async () => {});
+  const repErased = await openSurfaceReconciliation(db).read();
+  expect(repErased.invariants).toMatchObject({
+    unauthorizedPresentations: 0, duplicateLearningOutcomeCredits: 0, allZero: true,
+  });
+  for (const secret of [o2a!.id, o2a!.intentKey, o1!.id, p2!, mh!, oh.id, aHold!, aI!]) {
+    expect(JSON.stringify(repErased)).not.toContain(secret);
+  }
+
+  await host.tx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, id('h-goal'), 'companion.memoryHold', { target: goal!, held: true }, ['storage'])));
+  expect(JSON.stringify(await readRep())).not.toContain(goal!);
 });

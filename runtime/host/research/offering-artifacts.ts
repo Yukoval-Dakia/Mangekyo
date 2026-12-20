@@ -27,7 +27,9 @@ import {
   type OfferingFactRole, type ProjectedOfferingFact, type VerifiedMkxBlock,
 } from './offering-artifact-checks.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
-import { observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
+import {
+  isSurfaceAnchorLocked, observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm, type SurfaceRhythm,
+} from './surface-policy.ts';
 
 export type { AudioReadinessProbe, OfferingArtifactMode, OfferingFactRole, VerifiedMkxBlock };
 
@@ -180,6 +182,7 @@ export type ResolveOfferingOptions = {
   readonly manual?: boolean;
   readonly expectedRevision?: number;
   readonly expectedWatermark?: string;
+  readonly rhythm?: SurfaceRhythm;
   readonly reviewCandidate?: PlanCandidate;
   readonly maySend?: ExternalSourceRecipient;
   readonly probeAudio?: AudioReadinessProbe;
@@ -583,7 +586,7 @@ export async function resolveOfferingArtifact(
   const probeAudio = options.probeAudio ?? defaultAudioProbe;
   if (!options.device.online) return undefined;
 
-  const rhythm = await surfaceRhythm(tx, now);
+  const rhythm = options.rhythm ?? await surfaceRhythm(tx, now, timeZone);
   if (rhythm.carePaused) return undefined;
   if (options.expectedWatermark !== undefined && rhythm.watermark !== options.expectedWatermark) return undefined;
 
@@ -591,6 +594,7 @@ export async function resolveOfferingArtifact(
     ? await readOffering(tx, offeringOrId, now)
     : (isVerifiedOffering(offeringOrId, now) ? await readOffering(tx, offeringOrId.id, now) : undefined);
   if (!value) return undefined;
+  if (isSurfaceAnchorLocked(rhythm, value.placement.anchor)) return undefined;
   if (typeof offeringOrId !== 'string' && value.revision !== offeringOrId.revision) return undefined;
   if (options.expectedRevision !== undefined && value.revision !== options.expectedRevision) return undefined;
 
@@ -808,13 +812,15 @@ export function openOfferingArtifacts(
           order: 'changed_desc', limit: 32,
         });
         const held = options.held ?? (rows.length ? await readActiveMemoryHoldTargets(tx) : undefined);
+        const rhythm = options.rhythm ?? (rows.length ? await surfaceRhythm(tx, now, options.timeZone) : undefined);
         const items: ComposedOfferingArtifact[] = [];
         for (const row of rows) {
           if (items.length >= maxItems) break;
           const offering = await readOffering(tx, row.id, now);
-          if (!offering || (options.anchor && offering.placement.anchor !== options.anchor)) continue;
+          if (!offering || (options.anchor && offering.placement.anchor !== options.anchor)
+              || (rhythm && isSurfaceAnchorLocked(rhythm, offering.placement.anchor))) continue;
           const resolved = await resolveOfferingArtifact(tx, offering, {
-            probeAudio, ...options, ...(held ? { held } : {}),
+            probeAudio, ...options, ...(held ? { held } : {}), ...(rhythm ? { rhythm } : {}),
           });
           if (resolved) items.push(resolved);
         }
