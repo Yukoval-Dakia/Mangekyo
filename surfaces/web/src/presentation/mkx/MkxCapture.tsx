@@ -134,16 +134,16 @@ function Order({ items, target }: ListProps) {
   }
   function startDrag(e: PointerEvent<HTMLButtonElement>, index: number, id: string) {
     if (target.disabled || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    suppressClick.current = null;
     const prev = dragRef.current;
-    if (prev) {
-      const prevEl = itemRefs.current.get(prev.id);
-      if (prevEl) releaseCapture(prevEl, prev.pointerId);
-    }
+    const prevEl = prev ? itemRefs.current.get(prev.id) : undefined;
     dragRef.current = {
       pointerId: e.pointerId, id, from: index, startX: e.clientX, startY: e.clientY, active: false, over: index,
     };
+    suppressClick.current = null;
     setDragging(null);
+    if (prev && prevEl && (prevEl !== e.currentTarget || prev.pointerId !== e.pointerId)) {
+      releaseCapture(prevEl, prev.pointerId);
+    }
     try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
   }
   function moveDrag(e: PointerEvent<HTMLButtonElement>) {
@@ -169,9 +169,9 @@ function Order({ items, target }: ListProps) {
     const drop = findDropIndex(listRef.current, e.clientX, e.clientY);
     if (drop !== null && drop !== state.from) moveTo(state.from, drop);
   }
-  function cancelDrag(e: PointerEvent<HTMLButtonElement>) {
+  function cancelDrag(e: PointerEvent<HTMLButtonElement>, id?: string) {
     const state = dragRef.current;
-    if (!state || state.pointerId !== e.pointerId) return;
+    if (!state || state.pointerId !== e.pointerId || (id !== undefined && state.id !== id)) return;
     dragRef.current = null;
     setDragging(null);
     releaseCapture(e.currentTarget, e.pointerId);
@@ -197,7 +197,8 @@ function Order({ items, target }: ListProps) {
           <button type="button" className="mkx-order-item" disabled={target.disabled}
             ref={el => { if (el) itemRefs.current.set(id, el); else itemRefs.current.delete(id); }}
             onPointerDown={e => startDrag(e, i, id)} onPointerMove={moveDrag} onPointerUp={endDrag}
-            onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} onBlur={e => blurDrag(e, id)}
+            onPointerCancel={e => cancelDrag(e, id)} onLostPointerCapture={e => cancelDrag(e, id)}
+            onBlur={e => blurDrag(e, id)}
             onClick={() => {
               if (suppressClick.current !== null) {
                 const suppressed = suppressClick.current === id;

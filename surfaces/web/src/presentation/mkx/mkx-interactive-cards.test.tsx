@@ -296,6 +296,51 @@ it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势�
     .toBe(true);
 });
 
+it('MAN-395 旧条目 lostpointercapture 不取消新条目拖拽且不覆盖 suppressClick', async () => {
+  let latest: Record<string, MkxAnswer> = {};
+  const source = '<OrderList bindSlot="ord">' +
+    '<OrderItem value="s1">步骤 1</OrderItem>' +
+    '<OrderItem value="s2">步骤 2</OrderItem>' +
+    '<OrderItem value="s3">步骤 3</OrderItem>' +
+    '</OrderList>';
+  await using view = scoped(await mountComponent(
+    <ControlledPrompt
+      source={source}
+      fallback="排序"
+      slots={structuredSlots('ord')}
+      onChange={next => { latest = next; }}
+    />,
+  ));
+  const list = view.container.querySelector<HTMLOListElement>('ol.mkx-order')!;
+  mockRowRects(list);
+  const firstBtn = list.querySelector<HTMLButtonElement>('li:nth-child(1) .mkx-order-item')!;
+  const thirdBtn = list.querySelector<HTMLButtonElement>('li:nth-child(3) .mkx-order-item')!;
+
+  // Sync lostpointercapture during prev release must not pollute suppressClick.
+  const origRelease = firstBtn.releasePointerCapture.bind(firstBtn);
+  const releaseSpy = vi.spyOn(firstBtn, 'releasePointerCapture').mockImplementation(pid => {
+    origRelease(pid);
+    const EventCtor = globalThis.PointerEvent ?? MouseEvent;
+    firstBtn.dispatchEvent(new EventCtor('lostpointercapture', { bubbles: true, pointerId: pid }));
+  });
+  await dispatchPointer(firstBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 5, clientX: 80, clientY: 20 });
+  await dispatchPointer(firstBtn, 'pointermove', { pointerType: 'mouse', pointerId: 5, clientX: 80, clientY: 90 });
+  await dispatchPointer(thirdBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 5, clientX: 80, clientY: 136 });
+  expect(releaseSpy).toHaveBeenCalledWith(5);
+  await dispatchPointer(thirdBtn, 'pointerup', { pointerType: 'mouse', pointerId: 5, clientX: 80, clientY: 136 });
+  await clickElement(firstBtn);
+  expect(orderIds(latest.ord)).toEqual(['s1', 's2', 's3']);
+
+  // Async lostpointercapture on old item with same pointerId must not cancel new item drag.
+  await dispatchPointer(firstBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 6, clientX: 80, clientY: 20 });
+  await dispatchPointer(firstBtn, 'pointermove', { pointerType: 'mouse', pointerId: 6, clientX: 80, clientY: 90 });
+  await dispatchPointer(thirdBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 6, clientX: 80, clientY: 136 });
+  await dispatchPointer(firstBtn, 'lostpointercapture', { pointerType: 'mouse', pointerId: 6 });
+  await dispatchPointer(thirdBtn, 'pointermove', { pointerType: 'mouse', pointerId: 6, clientX: 80, clientY: 20 });
+  await dispatchPointer(thirdBtn, 'pointerup', { pointerType: 'mouse', pointerId: 6, clientX: 80, clientY: 20 });
+  expect(orderIds(latest.ord)).toEqual(['s3', 's1', 's2']);
+});
+
 it('MAN-397 富模式可见题干等价时不重复暴露隐藏段落，保留图形标签、控件语义与不完整/精简/失败回退', async () => {
   const stem = '下图中突触前膜在左侧，突触后膜在右侧。神经递质向哪侧传递？';
   const richSource = `<Stack>
