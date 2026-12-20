@@ -129,6 +129,8 @@ function StudioSession() {
   const lensSeqs = useRef(new Map<string, number>());
   const projectWriteTail = useRef<Promise<unknown>>(Promise.resolve());
   const latestCuriosity = useRef(0);
+  const echoDismissRef = useRef({ doneGen: 0, inFlight: 0, accessGen: 0 });
+  const [echoDismiss, setEchoDismiss] = useState<'idle' | 'saving' | 'saving_hidden' | 'error'>('idle');
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
@@ -136,6 +138,7 @@ function StudioSession() {
     access.current++;
     latestLoad.current++;
     latestCuriosity.current++;
+    echoDismissRef.current.inFlight = 0;
     lensSeqs.current.clear();
     if (toast.current) dismissUndoToast(toast.current);
   }, []);
@@ -157,6 +160,7 @@ function StudioSession() {
     setCreateForm(null);
     setOpenQ('');
     setCuriosityStatus(null);
+    setEchoDismiss('idle');
     setVerifying(true);
     setProjectsRead({ phase: 'failed', hasSnapshot: false });
     setCuriosityRead({ phase: 'failed', hasSnapshot: false });
@@ -164,6 +168,7 @@ function StudioSession() {
 
   const loadCuriosity = useCallback(async (project?: StudioProjectView): Promise<boolean> => {
     const load = ++latestCuriosity.current;
+    const dismissGenAtStart = echoDismissRef.current.doneGen;
     setCuriosityRead(prev => ({ ...prev, phase: 'loading' }));
     let recentTitle: string | undefined;
     if (!project) {
@@ -190,11 +195,15 @@ function StudioSession() {
       setCuriosityRead(prev => ({ ...prev, phase: 'failed' }));
       return false;
     }
+    const staleEcho = dismissGenAtStart !== echoDismissRef.current.doneGen;
+    const nextEcho = staleEcho ? null : (cRes.echo ?? null);
+    if (!staleEcho && !echoDismissRef.current.inFlight) setEchoDismiss(prev => prev === 'error' ? 'idle' : prev);
     setCuriosityRead({ phase: 'ready', hasSnapshot: true });
     setData(prev => ({
       ...prev,
       notes: cRes.notes!,
-      echo: cRes.echo ?? null,
+      echo: echoDismissRef.current.inFlight && prev.echo && nextEcho?.noteId === prev.echo.noteId
+        ? prev.echo : nextEcho,
     }));
     return true;
   }, [denyAccess]);
@@ -254,6 +263,7 @@ function StudioSession() {
       setCuriosityRead({ phase: 'loading', hasSnapshot: false });
       setStatus('');
       setCuriosityStatus(null);
+      setEchoDismiss('idle');
     }, true);
     const unsubscribe = subscribeMaterialAccess(() => void loadAll());
     return () => {
@@ -674,6 +684,40 @@ function StudioSession() {
     }
   }
 
+  function handleEchoDismiss(phase: 'saving' | 'done' | 'error') {
+    const tracker = echoDismissRef.current;
+    if (phase === 'saving') {
+      tracker.accessGen = access.current;
+      tracker.inFlight++;
+      return setEchoDismiss('saving');
+    }
+    if (tracker.accessGen !== access.current) return;
+    tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+    if (phase === 'error') return setEchoDismiss('error');
+    tracker.doneGen++;
+    setEchoDismiss('idle');
+    setData(prev => ({ ...prev, echo: null }));
+  }
+
+  function handleTabChange(nextTab: Tab) {
+    if (nextTab !== 'curiosity' && echoDismissRef.current.inFlight > 0) setEchoDismiss('saving_hidden');
+    setTab(nextTab);
+  }
+
+  function moveWrappedRadioFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!(event.target instanceof HTMLButtonElement)) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+    const index = buttons.indexOf(event.target);
+    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+    const target = index < 0 || buttons.length < 2 ? undefined
+      : step ? buttons[(index + step + buttons.length) % buttons.length]
+        : event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : undefined;
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+    target.click();
+  }
+
   if (verifying) return projectsRead.phase === 'failed'
     ? <Button onClick={() => void loadAll()}>重新核实作品访问权限</Button>
     : <p role="status">正在核实作品访问权限…</p>;
@@ -696,7 +740,7 @@ function StudioSession() {
           ariaLabel="工作区模式"
           className="sc-tabs"
           value={tab}
-          onChange={setTab}
+          onChange={handleTabChange}
           options={TAB_OPTIONS}
         />
       </header>
@@ -728,22 +772,21 @@ function StudioSession() {
                   </div>
                 )}
                 {active && (
-                  <ConnectedGroup
-                    ariaLabel="选择开放作品"
-                    size="sm"
-                    roving
-                    value={active.id}
-                    options={data.projects.map(p => ({
-                      value: p.id,
-                      label: `${p.title} · ${kindMeta(p.kind).label}` +
-                        `（${edits.has(p.id) ? '未提交' : STAGE_LABELS[p.stage]}）`,
-                      disabled: creating,
-                    }))}
-                    onChange={id => {
-                      setActiveId(id);
-                      void loadCuriosity(data.projects.find(p => p.id === id));
-                    }}
-                  />
+                  <div className="sc-project-switcher-wrap" onKeyDown={moveWrappedRadioFocus}>
+                    <ConnectedGroup
+                      ariaLabel="选择开放作品" className="sc-project-switcher" size="sm" roving value={active.id}
+                      options={data.projects.map(p => ({
+                        value: p.id,
+                        label: `${p.title} · ${kindMeta(p.kind).label}` +
+                          `（${edits.has(p.id) ? '未提交' : STAGE_LABELS[p.stage]}）`,
+                        disabled: creating,
+                      }))}
+                      onChange={id => {
+                        setActiveId(id);
+                        void loadCuriosity(data.projects.find(p => p.id === id));
+                      }}
+                    />
+                  </div>
                 )}
                 {createForm === null ? (
                   <Button size="sm" onClick={() => setCreateForm(newCreateForm())}>新建作品</Button>
@@ -944,11 +987,14 @@ function StudioSession() {
       {tab === 'curiosity' && (
         <SurfaceCard tone="low" className="sc-panel">
           <h2 className="sc-h2">好奇心抽屉</h2>
-          {data.echo && (
+          {data.echo && echoDismiss !== 'saving_hidden' && (
             <CuriosityEcho
               key={JSON.stringify([data.echo.noteId, data.echo.rev, active?.id, active?.title])}
               echo={data.echo}
               context={active ? { projectTitle: active.title } : {}}
+              dismissState={echoDismiss === 'idle' ? undefined : echoDismiss}
+              onDismissState={handleEchoDismiss}
+              onDismiss={() => handleEchoDismiss('done')}
               onArchive={(id, reason) => {
                 setData(prev => ({
                   ...prev,
@@ -962,6 +1008,7 @@ function StudioSession() {
               onRefresh={() => void refreshCuriosityList(false)}
             />
           )}
+          {echoDismiss === 'saving_hidden' && <p role="status" className="sc-muted">正在确认收起旧日回声…</p>}
           <div className="sc-row">
             <input
               className="sc-field"

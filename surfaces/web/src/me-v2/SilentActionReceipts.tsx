@@ -70,7 +70,7 @@ export function SilentActionReceipts() {
     <SurfaceCard as="section" tone="lowest" pad="compact" className="overnight-digest-note" aria-label={title}>
       <Disclosure
         variant="inline"
-        summary={paused ? pausedTitle : <><strong>{title}</strong><span>{data.totalCount} 项</span></>}
+        summary={paused ? pausedTitle : <><strong>{title}</strong>{' · '}<span>{data.totalCount} 项</span></>}
       >
         {data.receipts.length > 0 ? (
           <ol className="overnight-digest-list">

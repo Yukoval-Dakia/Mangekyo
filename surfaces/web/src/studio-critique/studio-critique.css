@@ -40,6 +40,22 @@
     color: var(--on-surface-variant);
   }
   .sc-kind-group { max-width: 100%; flex-wrap: wrap; }
+  .sc-project-switcher-wrap { min-width: 0; max-width: 100%; }
+  .sc-project-switcher {
+    display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.45rem;
+    width: 100%; max-width: 100%; overflow: visible; padding: 2px;
+  }
+  .sc-project-switcher .m3-connected-item {
+    flex: 0 1 auto; max-width: 100%; min-width: 0; height: auto; min-height: 36px;
+    padding: 0.45rem 0.85rem; border-radius: var(--shape-md);
+    white-space: normal; overflow-wrap: anywhere; word-break: break-word;
+    text-align: start; justify-content: flex-start; line-height: 1.4;
+  }
+  .sc-project-switcher .m3-connected-item > span { min-width: 0; max-width: 100%; }
+  .sc-project-switcher .m3-connected-item:first-child,
+  .sc-project-switcher .m3-connected-item:last-child,
+  .sc-project-switcher .m3-connected-item[aria-checked="true"] { border-radius: var(--shape-md); }
+  .sc-project-switcher .m3-connected-item:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   .sc-read-state {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
     gap: 0.5rem; padding: 0.7rem 0.85rem; border-radius: var(--shape-md);
@@ -58,6 +74,7 @@
     .sc-root { padding: 1rem 0.75rem; }
     .sc-field { font-size: 16px; min-height: 44px; }
     .sc-kind-group .m3-connected-item { flex: 1 1 45%; min-height: 40px; }
+    .sc-project-switcher .m3-connected-item { min-height: 44px; }
   }
 }
 

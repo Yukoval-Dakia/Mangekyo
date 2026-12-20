@@ -10,6 +10,7 @@ import {
   attemptVerdictLabel, CRAMMING_RISK_LABEL, errorStageLabel, INTERFERENCE_LABEL, recordKindLabel, relationLabel,
 } from '../learning-labels.ts';
 import { Icon } from '../icons.tsx';
+import { MathLabel } from '../math-text.tsx';
 import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
 import { BoardNotes } from '../textbook/BoardNotes';
 import { MasteryEvidence } from '../memory-overview/MasteryEvidence';
@@ -60,7 +61,12 @@ function BasisList({
   return (
     <ul className="kg-row-list">
       {evidence.map(item => {
-        const inner = <><span className="m3-chip">{item.badge}</span><span className="kg-ellipsis">{item.label}</span></>;
+        const inner = (
+          <>
+            <span className="m3-chip">{item.badge}</span>
+            <span className="kg-ellipsis"><MathLabel text={item.label} /></span>
+          </>
+        );
         return (
           <li key={item.key}>
             {item.href && onNavigate
@@ -108,7 +114,7 @@ function ResourceGroups({ node, onNavigate, onChange }: {
               return (
                 <li key={item.id}>
                   <a className="kg-row-link" href={href} onClick={e => handleInternalLinkClick(e, href, onNavigate)}>
-                    <span className="kg-resource-title">{item.title}</span>
+                    <span className="kg-resource-title"><MathLabel text={item.title} /></span>
                     <span className="kg-row-meta" data-mistake={key === 'mistakes' || undefined}>{resourceMeta(key, item)}</span>
                     <Icon name="chevron" />
                   </a>
@@ -294,7 +300,7 @@ export function ConceptDetailPanel({
 
   return (
     <div className="kg-detail-body">
-      {showTitle && <h3 className="kg-detail-title">{node.title}</h3>}
+      {showTitle && <h3 className="kg-detail-title"><MathLabel text={node.title} /></h3>}
       <div className="kg-actions">
         <Chip tone={MASTERY_TONE[node.mastery.status]} selected={expanded}
           onClick={() => setExpandedConcept(expanded ? undefined : node.id)}>{masterySummary(node)}</Chip>
@@ -322,7 +328,7 @@ export function ConceptDetailPanel({
                   <button type="button" className="kg-hop-node" data-confusable={label === '易混对比' || undefined}
                     onClick={() => onSelectNode(target.id)}>
                     <HoverPreviewCard kind="concept" id={target.id}>
-                      <span className="kg-hop-node-title">{target.title}</span>
+                      <span className="kg-hop-node-title"><MathLabel text={target.title} /></span>
                     </HoverPreviewCard>
                     <span className="kg-hop-node-meta">{pending && '待核对 · '}{masteryLabel(target.mastery.status)}</span>
                   </button>
@@ -409,7 +415,7 @@ export function ConceptDetailPanel({
             {fragments.map(item => (
               <li key={item.id}>
                 <a className="kg-row-link" href={item.href} onClick={e => handleInternalLinkClick(e, item.href, onNavigate)}>
-                  <span className="kg-resource-title">{item.title}</span>
+                  <span className="kg-resource-title"><MathLabel text={item.title} /></span>
                   <span className="kg-row-meta">
                     {item.kind} · <time dateTime={item.capturedAt}>{new Date(item.capturedAt).toLocaleString('zh-CN')}</time>
                   </span>
@@ -453,7 +459,7 @@ export function ConceptDetailPanel({
                   <li key={row.key}>
                     <a className="kg-row-link" href={row.href}>
                       {row.tag}
-                      <span className="kg-ellipsis">{row.title}</span>
+                      <span className="kg-ellipsis"><MathLabel text={row.title} /></span>
                       {row.meta && <span className="kg-row-meta">{row.meta}</span>}
                     </a>
                     {row.correction}

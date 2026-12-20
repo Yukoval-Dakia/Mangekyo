@@ -321,6 +321,27 @@ function turnReader(tx: ReadTransaction, readTeaching: ReadContext) {
   return { handoff, tool, isManifestValid };
 }
 
+const ISO_EFFECT_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const MIN_EFFECT_EPOCH_MS = 946_684_800_000;
+
+function effectOccurredAt(result: Record<string, unknown> | undefined): string | undefined {
+  if (!result) return undefined;
+  for (const key of ['occurredAt', 'completedAt', 'recordedAt', 'at'] as const) {
+    const value = result[key];
+    if (typeof value === 'string' && ISO_EFFECT_TIME_RE.test(value.trim())) {
+      const ms = Date.parse(value);
+      if (Number.isFinite(ms) && ms >= MIN_EFFECT_EPOCH_MS && ms <= 8.64e15) return new Date(ms).toISOString();
+    }
+  }
+  for (const key of ['ranAtMs', 'completedAtMs', 'recordedAtMs', 'at'] as const) {
+    const value = result[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= MIN_EFFECT_EPOCH_MS && value <= 8.64e15) {
+      return new Date(value).toISOString();
+    }
+  }
+  return undefined;
+}
+
 async function readEffectActivity(tx: ReadTransaction, readStorage: ReadContext) {
   const maintenance = new Map<string, AiHandoffItem>();
   const recentCalls = [];
@@ -329,6 +350,7 @@ async function readEffectActivity(tx: ReadTransaction, readStorage: ReadContext)
     if (row.fact_erased || row.fact_retracted) continue;
     const result = parseEffectResult(row.result);
     const served = result ? (result.servedModel ?? result.reportedModel ?? result.model) : undefined;
+    const occurredAt = effectOccurredAt(result);
     recentCalls.push({
       id: `${row.owner_kind}:${row.owner_id}:${row.step_key}:${row.label}`,
       ownerKind: row.owner_kind,
@@ -342,6 +364,7 @@ async function readEffectActivity(tx: ReadTransaction, readStorage: ReadContext)
       actualMicros: row.actual_usd_micros === null ? null : Number(row.actual_usd_micros),
       startedTick: row.started_tick,
       endedTick: row.ended_tick,
+      ...(occurredAt ? { occurredAt } : {}),
     });
     if (row.state !== 'done' || row.label !== 'knowledge-maintenance-v1') continue;
     const noteId = result?.prepNoteId;

@@ -5,6 +5,7 @@ import type { RawMistakeEntry } from '../materials-v2/types';
 import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
 import { linkResources } from './resources';
 import { Icon } from '../icons.tsx';
+import { MathLabel } from '../math-text.tsx';
 import {
   Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, ModalDialog, SideSheet, SurfaceCard, useLiveResource,
 } from '../ui';
@@ -244,7 +245,7 @@ function TreeList({
           </button>
         ) : !flat && <span className="kg-tree-caret kg-tree-caret-empty" aria-hidden="true" />}
         <button type="button" className="kg-tree-select" aria-pressed={selected} onClick={() => onSelect(node.id)}>
-          <span className="kg-tree-title">{node.title}
+          <span className="kg-tree-title"><MathLabel text={node.title} />
             {flat && <small className="kg-muted">
               活教材 {node.textbooks.length} · 题目 {node.questions.length} · 错题 {node.mistakes.length} · 原件与笔记 {node.sources.length}
             </small>}
@@ -483,8 +484,14 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
       </div>
 
       {!isDesktop && (
-        <SideSheet open={Boolean(selected)} onClose={clearSelection} title={selected?.title ?? ''}
-          subtitle={selected ? masterySummary(selected) : undefined} mobileMode="bottom-sheet">
+        <SideSheet
+          open={Boolean(selected)}
+          onClose={clearSelection}
+          title={selected ? <MathLabel text={selected.title} /> : ''}
+          ariaLabel={selected?.title}
+          subtitle={selected ? masterySummary(selected) : undefined}
+          mobileMode="bottom-sheet"
+        >
           {detailBody}
         </SideSheet>
       )}
