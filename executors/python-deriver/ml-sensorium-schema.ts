@@ -420,6 +420,9 @@ export function isMlSensoriumResult(
   if (s3.status === 'unknown' && (s3.orphan_gravity.length || s3.conflict_pairs.length || s3.merge_candidates.length)) {
     return false;
   }
+  if (edgesTruncated && (s3.orphan_gravity.length > 0 || s3.truncated !== true)) {
+    return false;
+  }
   const okOrphans = s3.orphan_gravity.every(h =>
     hasExactKeys(h, ['page_id', 'gravity_score', 'max_cosine', 'matched_mistake_ids', 'updated_at'])
     && typeof h.page_id === 'string' && pageIds.has(h.page_id)

@@ -9,6 +9,7 @@ import {
   type MlSensoriumInput,
 } from '@mangekyo/python-deriver';
 import { helpExposure, helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
+import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { materialType, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import {
   workbookAttempt, workbookAttemptType, workbookGradingVersion, workbookPaper, workbookPaperType,
@@ -20,6 +21,7 @@ import {
   assetType, parseAsset, parseTextbookPage, textbookPageType,
 } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import {
@@ -204,6 +206,29 @@ studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation', a
         }],
       },
     }, baseIn)).toBe(false);
+    const truncOrphanIn: MlSensoriumInput = {
+      ...baseIn,
+      orphan_pages: [{
+        page_id: 'p1', updated_at: '2026-10-20T00:00:00.000Z',
+        concept_ids: ['c1'], embedding_model: 'm', vector: [1, 0],
+      }],
+      recent_mistakes: [{
+        event_id: 'ev1', occurred_at: '2026-10-28T00:00:00.000Z',
+        severity: 1, concept_ids: ['c1'], embedding_model: 'm', vector: [1, 0],
+      }],
+      config: { graph_edges_truncated: true },
+    };
+    expect(isMlSensoriumResult({
+      ...validRes,
+      s2_coerror: { status: 'insufficient_data', truncated: true, basket_count: 0, clusters: [] },
+      s3_vector_radar: {
+        status: 'observed', truncated: true, conflict_pairs: [], merge_candidates: [],
+        orphan_gravity: [{
+          page_id: 'p1', gravity_score: 0.9, max_cosine: 0.95,
+          matched_mistake_ids: ['ev1'], updated_at: '2026-10-20T00:00:00.000Z',
+        }],
+      },
+    }, truncOrphanIn)).toBe(false);
   } finally {
     await python.close();
   }
@@ -220,6 +245,17 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
     const paperS1A = id('paper-s1-a'), paperS1I = id('paper-s1-i'), paperS2 = id('paper-s2');
     const paperHeld = id('paper-held'), hintAsset = id('hint-asset'), helpDisp = id('help-disp');
     const helpFu = id('help-fu'), attS1First = id('att-s1-0');
+    const studyTurnId = id('turn-s1'), icS1 = id('ic-s1');
+    const miscTurn = contribution({
+      source: { id: studyTurnId, rev: 1, accessEpoch: '0' }, origin: 'activity.studyTurn',
+      itemId: 'q1', conceptId: cS1, turnUses: ['teaching', 'background-research'],
+    });
+    const miscTurnId = contributionId(miscTurn);
+    const miscTeachOnly = contribution({
+      source: { id: studyTurnId, rev: 1, accessEpoch: '0' }, origin: 'activity.studyTurn',
+      itemId: 'q2', conceptId: cS1, turnUses: ['teaching'],
+    });
+    const miscTeachOnlyId = contributionId(miscTeachOnly);
     const pOldRel = id('page-old-rel'), pNewIrrel = id('page-new-irrel'), pLinked = id('page-linked');
     const pFuture = id('page-future'), attFuture = id('att-future');
     const fragA = id('frag-a'), fragB = id('frag-b'), srcA = id('src-a'), srcB = id('src-b');
@@ -303,9 +339,15 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       await seedStudioFact(tx, tick, id('edge-ch-m'), knowledgeEdgeType,
         makeEdge('maps_to_chapter', 'concept', cS2b, 'chapter', chMath), GRANT);
 
-      // Valid textbook pages (no illegal embedding field; future page tests C5 cutoff).
+      // Valid textbook pages with MKX + related blocks (C1) and future cutoff (C5).
       await seedStudioFact(tx, tick, pOldRel, textbookPageType, parseTextbookPage({
-        title: 'OldRel', updatedAt: '2026-10-01T00:00:00.000Z', blocks: [],
+        title: 'OldRel', updatedAt: '2026-10-01T00:00:00.000Z', blocks: [
+          { id: 'b-mkx', parentId: null, body: { kind: 'mkx', source: '<Card>移项守恒</Card>', fallback: '说明' } },
+          {
+            id: 'b-rel', parentId: null,
+            body: { kind: 'related', target: 'question', allOf: [{ field: 'condition', id: 'linear' }] },
+          },
+        ],
       }), GRANT);
       await seedStudioFact(tx, tick, pNewIrrel, textbookPageType, parseTextbookPage({
         title: 'NewIrrel', updatedAt: '2026-10-28T00:00:00.000Z', blocks: [],
@@ -361,6 +403,19 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
           submission: { id: attS1First, rev: 1 },
           target: { activityId: paperS1A, issuance: { id: paperS1A, rev: 1 }, item: { itemId: 'q1' } },
         },
+      }), GRANT);
+      // C2 + S1: studyTurn-sourced misconception with turnUses and witnessed interactiveCheck event.
+      await seedStudioFact(tx, tick, studyTurnId, 'activity.studyTurn', {
+        currentObject: { kind: 'attempt', id: attS1First, rev: 1 }, answer: 'review',
+      }, GRANT);
+      await seedStudioFact(tx, tick, miscTurnId, misconceptionType, miscTurn, GRANT);
+      await seedStudioFact(tx, tick, miscTeachOnlyId, misconceptionType, miscTeachOnly, GRANT);
+      await seedStudioFact(tx, tick, icS1, interactiveCheckType, interactiveCheck({
+        checkId: icS1, turnId: studyTurnId, conceptIds: [cS1], intent: 'diagnose',
+        promptSummary: '快速诊断',
+        response: { answers: [{ slotId: 'a', path: '', value: { kind: 'text', value: '0' } }] },
+        evidenceTier: 'independent_witnessed', outcome: 'incorrect',
+        occurredAt: '2026-10-24T12:00:00.000Z',
       }), GRANT);
       // C5: future attempt (> AS_OF) must be excluded.
       await seedStudioFact(tx, tick, attFuture, workbookAttemptType, makeAttempt(
@@ -510,20 +565,24 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
     const secrets = [
       fStorage, pageStorage, fHold, paperHeld, attViaHeldPaper, fRevoked, fErased,
       fCuriosity, fTurnOnly, cTransMid, cTransChild, attTrans, cGhostBasis, cMerged, attMerged,
-      pFuture, attFuture,
+      pFuture, attFuture, miscTeachOnlyId,
     ];
     for (const secret of secrets) expect(serialized).not.toContain(secret);
 
-    // S2: helpExposure content & display must be recorded in witnessRefs.
+    // S2 + C2: helpExposure deps and turnUses misconception must be recorded in witnessRefs.
     const witnessIds = new Set(briefing.authorization.witnessRefs.map(w => w.id));
     expect(witnessIds.has(factId(helpDisp))).toBe(true);
     expect(witnessIds.has(factId(helpFu))).toBe(true);
     expect(witnessIds.has(factId(hintAsset))).toBe(true);
+    expect(witnessIds.has(miscTurnId)).toBe(true);
+    expect(witnessIds.has(factId(studyTurnId))).toBe(true);
 
     expect(briefing.sensorium.s1_changepoint.status).toBe('observed');
-    expect(briefing.sensorium.s1_changepoint.changepoints.some(
+    const cpS1 = briefing.sensorium.s1_changepoint.changepoints.find(
       cp => cp.target_id === cS1 && cp.kind === 'false_mastery',
-    )).toBe(true);
+    );
+    expect(cpS1).toBeDefined();
+    expect(cpS1?.evidence_event_ids).toContain(icS1);
     expect(briefing.sensorium.s2_coerror.status).toBe('observed');
     expect(briefing.sensorium.s2_coerror.clusters.some(
       cl => cl.entity_ids.includes(cS2a) && cl.entity_ids.includes(cS2b)
@@ -554,8 +613,21 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
     expect(edgeTrunc.sensorium.s3_vector_radar.orphan_gravity).toEqual([]);
     expect(edgeTrunc.sensorium.s3_vector_radar.merge_candidates.every(m => m.already_linked)).toBe(true);
 
-    // S2: tamper resistance (stripped witnessRefs or future authChangedTick fails closed).
+    // S1/S2: tamper resistance (omitted attempt/interactiveCheck/mistake witness or future tick fails closed).
     expect(await host.snapshot(tx => verifyFacultyMlBriefingFreshness(tx, briefing))).toMatchObject({ valid: true });
+    const attemptEvFactId = cpS1!.evidence_event_ids.find(eid => eid.includes(':'))!.split(':')[0]!;
+    const mistakeFactId = briefing.sensorium.s3_vector_radar.orphan_gravity[0]!.matched_mistake_ids[0]!.split(':')[0]!;
+    for (const omitId of new Set([attemptEvFactId, icS1, mistakeFactId])) {
+      const omitted = {
+        ...briefing,
+        authorization: {
+          ...briefing.authorization,
+          witnessRefs: briefing.authorization.witnessRefs.filter(w => w.id !== omitId),
+        },
+      };
+      expect(await host.snapshot(tx => verifyFacultyMlBriefingFreshness(tx, omitted)))
+        .toMatchObject({ valid: false, reason: 'witness_unavailable' });
+    }
     const strippedWitness = {
       ...briefing,
       authorization: { ...briefing.authorization, witnessRefs: [] },

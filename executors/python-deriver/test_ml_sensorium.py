@@ -182,12 +182,22 @@ def test_s3_gravity_conflicts_merges_as_of_cutoff_and_dense_budget():
     assert len(s3["merge_candidates"]) == 1
     assert {s3["merge_candidates"][0]["left_id"], s3["merge_candidates"][0]["right_id"]} == {"c-dup-1", "c-dup-2"}
 
-    # C4: truncated edges must exclude unconfirmed merge candidates with already_linked=False.
+    # C3/C4: truncated edges must disable orphan_gravity and unconfirmed merge candidates.
     edge_trunc = ml_sensorium.derive(_base_payload(
+        orphan_pages=orphans, recent_mistakes=mistakes, source_fragments=fragments,
         entities=entities, config={"graph_edges_truncated": True},
     ))
     assert edge_trunc["s3_vector_radar"]["truncated"] is True
+    assert edge_trunc["s3_vector_radar"]["orphan_gravity"] == []
     assert edge_trunc["s3_vector_radar"]["merge_candidates"] == []
+    assert len(edge_trunc["s3_vector_radar"]["conflict_pairs"]) >= 1
+    orphan_only_trunc = ml_sensorium.derive(_base_payload(
+        orphan_pages=orphans, recent_mistakes=mistakes, config={"graph_edges_truncated": True},
+    ))
+    assert orphan_only_trunc["s3_vector_radar"]["status"] == "unknown"
+    assert orphan_only_trunc["s3_vector_radar"]["reason"] == "graph_edges_truncated"
+    assert orphan_only_trunc["s3_vector_radar"]["truncated"] is True
+    assert orphan_only_trunc["s3_vector_radar"]["orphan_gravity"] == []
 
     # C3: dense high-dim vectors hit deterministic work budget quickly and emit truncated=True.
     vec = [1.0 if k % 3 == 0 else 0.2 for k in range(1024)]

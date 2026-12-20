@@ -246,6 +246,8 @@ function isPrivacyAuthorizedRow(
   if (isCuriosityIsolated({ type: row.type, purpose: row.purpose, value: row.data })) return false;
   const d = asRecord(row.data);
   if (!d) return true;
+  if (row.type === misconceptionType && d.origin === 'activity.studyTurn'
+    && !asArray(d.turnUses).includes(purpose)) return false;
   if (hasRestrictedMetadataRecord(d, nowMs)) return false;
   for (const nested of [d.governance, d.metadata, d.meta, d.classification]) {
     const rec = asRecord(nested);
@@ -348,7 +350,7 @@ function collectRowDependencyInfo(row: LiveFactRow): DependencyInfo {
 
   for (const field of [
     'basis', 'sourceUses', 'sourceRefs', 'sources', 'evidence',
-    'evidence_refs', 'links', 'turnUses', 'controlledBasis',
+    'evidence_refs', 'links', 'controlledBasis',
   ] as const) addList(d[field]);
   for (const key of [
     'source', 'sourceId', 'materialId', 'originId', 'parentPageId', 'patternId',
@@ -366,8 +368,16 @@ function collectRowDependencyInfo(row: LiveFactRow): DependencyInfo {
   for (const rawBlock of asArray(d.blocks)) {
     const body = asRecord(asRecord(rawBlock)?.body);
     if (!body) continue;
-    addRef(body.source);
-    addRef(body.target);
+    if (body.kind === 'image' || body.kind === 'sharedMaterial' || body.kind === 'reference') {
+      const refId = extractRefId(body.kind === 'reference' ? body.target : body.source);
+      if (refId) deps.push(refId);
+      else hasInvalidRef = true;
+    } else if (body.kind === 'related') {
+      for (const entry of asArray(body.allOf)) {
+        const condId = typeof entry === 'string' ? entry : asRecord(entry)?.id;
+        if (typeof condId === 'string' && ulidExact.test(condId)) deps.push(condId);
+      }
+    }
   }
   addRelease(d.assessmentRelease);
 
@@ -401,7 +411,9 @@ function collectRowDependencyInfo(row: LiveFactRow): DependencyInfo {
       if (edge.verificationId) deps.push(edge.verificationId);
     }
   } else if (row.type === misconceptionType) {
-    addRef(d.conceptId);
+    addRef(d.source);
+  } else if (row.type === 'activity.studyTurn') {
+    addRef(asRecord(d.currentObject)?.id);
   }
 
   return {
@@ -502,11 +514,8 @@ function propagateClosureBlocked(closure: ClosureState): void {
         if (closure.blocked.has(mfId) && closure.mergedTargetById.get(mfId) !== id) return true;
         return false;
       });
-      if ((badDep || badMergedFrom) && !closure.provenanceBlocked.has(id)) {
+      if ((badDep || badMergedFrom) && (!closure.provenanceBlocked.has(id) || !closure.blocked.has(id))) {
         closure.provenanceBlocked.add(id);
-        closure.blocked.add(id);
-        changed = true;
-      } else if ((badDep || badMergedFrom) && !closure.blocked.has(id)) {
         closure.blocked.add(id);
         changed = true;
       }
@@ -644,20 +653,20 @@ function pausedSensoriumResult(asOf: string): MlSensoriumResult {
   };
 }
 
+function buildSensoriumConfig(config?: MlSensoriumConfig, edgesTruncated = false): MlSensoriumConfig {
+  return {
+    conflict_cosine_ceiling: DEFAULT_CONFLICT_COSINE_CEILING,
+    merge_cosine_floor: DEFAULT_NEAR_DUPLICATE_COSINE_FLOOR,
+    ...config,
+    ...(edgesTruncated ? { graph_edges_truncated: true } : {}),
+  };
+}
+
 function emptySensoriumInput(asOf: string, config?: MlSensoriumConfig): MlSensoriumInput {
   return {
-    as_of: asOf,
-    events: [],
-    entities: [],
-    graph_edges: [],
-    orphan_pages: [],
-    recent_mistakes: [],
-    source_fragments: [],
-    config: {
-      conflict_cosine_ceiling: DEFAULT_CONFLICT_COSINE_CEILING,
-      merge_cosine_floor: DEFAULT_NEAR_DUPLICATE_COSINE_FLOOR,
-      ...config,
-    },
+    as_of: asOf, events: [], entities: [], graph_edges: [],
+    orphan_pages: [], recent_mistakes: [], source_fragments: [],
+    config: buildSensoriumConfig(config),
   };
 }
 
@@ -672,8 +681,14 @@ function hasNonEmptySensoriumOutput(s: MlSensoriumResult): boolean {
     || s.s3_vector_radar.merge_candidates.length > 0;
 }
 
+function extractEventFactId(raw: string): string {
+  const colon = raw.indexOf(':');
+  const head = colon > 0 ? raw.slice(0, colon) : raw;
+  return ulidExact.test(head) ? head : raw;
+}
+
 function collectSensoriumReferencedUlids(s: MlSensoriumResult): string[] {
-  const candidates = [
+  const ulidCandidates = [
     ...s.s1_changepoint.changepoints.filter(cp => cp.target_kind === 'concept').map(cp => cp.target_id),
     ...s.s2_coerror.clusters.flatMap(cl => cl.entity_ids),
     ...s.s3_vector_radar.orphan_gravity.map(h => h.page_id),
@@ -681,8 +696,13 @@ function collectSensoriumReferencedUlids(s: MlSensoriumResult): string[] {
       c.left_id, c.right_id, c.left_source_id, c.right_source_id, ...c.shared_concept_ids,
     ]),
     ...s.s3_vector_radar.merge_candidates.flatMap(m => [m.left_id, m.right_id]),
-  ];
-  return [...new Set(candidates.filter(v => ulidExact.test(v)))];
+  ].filter(v => ulidExact.test(v));
+  const eventFactIds = [
+    ...s.s1_changepoint.changepoints.flatMap(cp => cp.evidence_event_ids),
+    ...s.s2_coerror.clusters.flatMap(cl => cl.evidence_event_ids),
+    ...s.s3_vector_radar.orphan_gravity.flatMap(h => h.matched_mistake_ids),
+  ].map(extractEventFactId);
+  return [...new Set([...ulidCandidates, ...eventFactIds])];
 }
 
 /** Gather strictly authorized, Kagami-bounded inputs for the 0-token ML sensorium. */
@@ -1021,6 +1041,11 @@ export async function gatherFacultyMlBriefingInput(
   // Project authorized S1/S2 events and S3 recent mistake vectors with strict as_of cutoff.
   const events: MlSensoriumEvent[] = [];
   const recentMistakes: MlSensoriumMistakeVector[] = [];
+  const cleanConceptIds = (raw: unknown): string[] | undefined => {
+    const ids = asArray(raw).map(nonEmptyStr).filter((v): v is string => Boolean(v));
+    const clean = ids.filter(id => ulidExact.test(id) && !isBlockedId(id));
+    return ids.length > 0 && clean.length !== ids.length ? undefined : clean;
+  };
 
   for (const row of attemptRows) {
     if (isBlockedId(row.id)) continue;
@@ -1060,9 +1085,8 @@ export async function gatherFacultyMlBriefingInput(
           return Boolean(sid && isBlockedId(sid));
         });
         if (sharedBlocked) continue;
-        const rawConceptIds = asArray(q.conceptIds).map(nonEmptyStr).filter((v): v is string => Boolean(v));
-        const conceptIds = rawConceptIds.filter(id => ulidExact.test(id) && !isBlockedId(id));
-        if (rawConceptIds.length > 0 && conceptIds.length !== rawConceptIds.length) continue;
+        const conceptIds = cleanConceptIds(q.conceptIds);
+        if (!conceptIds) continue;
         const fb = feedbackMap.get(qid);
         const correctness = extractCorrectness(fb?.result);
         if (correctness === undefined) continue;
@@ -1125,9 +1149,8 @@ export async function gatherFacultyMlBriefingInput(
       if (d.evidenceTier === 'self_report') continue;
       const correctness = extractCorrectness(d.outcome);
       if (correctness === undefined) continue;
-      const rawConcepts = asArray(d.conceptIds).map(nonEmptyStr).filter((v): v is string => Boolean(v));
-      const conceptIds = rawConcepts.filter(id => ulidExact.test(id) && !isBlockedId(id));
-      if (rawConcepts.length > 0 && conceptIds.length !== rawConcepts.length) continue;
+      const conceptIds = cleanConceptIds(d.conceptIds);
+      if (!conceptIds) continue;
       events.push({
         event_id: row.id, fact_id: row.id, fact_rev: row.currentRev, access_epoch: row.accessEpoch,
         occurred_at: new Date(occurredMs).toISOString(), concept_ids: conceptIds,
@@ -1144,32 +1167,16 @@ export async function gatherFacultyMlBriefingInput(
   const truncated = attemptsTruncated || helpTruncated || assetsTruncated
     || derivationsTruncated || edgesTruncated || closure.budgetExceeded;
   const input: MlSensoriumInput = {
-    as_of: asOf,
-    events,
-    entities,
-    graph_edges: graphEdges,
-    orphan_pages: orphanPages,
-    recent_mistakes: recentMistakes,
-    source_fragments: sourceFragments,
-    config: {
-      conflict_cosine_ceiling: DEFAULT_CONFLICT_COSINE_CEILING,
-      merge_cosine_floor: DEFAULT_NEAR_DUPLICATE_COSINE_FLOOR,
-      ...options.config,
-      ...(edgesTruncated ? { graph_edges_truncated: true } : {}),
-    },
+    as_of: asOf, events, entities, graph_edges: graphEdges,
+    orphan_pages: orphanPages, recent_mistakes: recentMistakes, source_fragments: sourceFragments,
+    config: buildSensoriumConfig(options.config, edgesTruncated),
   };
   return {
     authorization: {
-      purpose,
-      authChangedTick,
-      learnerClock,
-      asOf,
-      witnessRefs,
+      purpose, authChangedTick, learnerClock, asOf, witnessRefs,
       derivationIds: [...new Set(derivationIds)].sort(),
     },
-    input,
-    truncated,
-    carePaused: false,
+    input, truncated, carePaused: false,
   };
 }
 
@@ -1327,17 +1334,21 @@ function assembleBriefing(
   };
 }
 
+async function runGatheredBriefing(
+  gathered: GatheredBriefing,
+  python?: Pick<PythonDeriverHost, 'derive'>,
+): Promise<FacultyMlBriefing> {
+  if (gathered.carePaused) return assembleBriefing(gathered, pausedSensoriumResult(gathered.authorization.asOf), 0);
+  const { result, durationMs } = await runSensorium(gathered.input, python);
+  return assembleBriefing(gathered, result, durationMs);
+}
+
 /** Single-snapshot read-only briefing computation (never mutates facts or beliefs). */
 export async function computeFacultyMlBriefing(
   tx: ReadTransaction,
   options: FacultyMlBriefingOptions = {},
 ): Promise<FacultyMlBriefing> {
-  const gathered = await gatherFacultyMlBriefingInput(tx, options);
-  if (gathered.carePaused) {
-    return assembleBriefing(gathered, pausedSensoriumResult(gathered.authorization.asOf), 0);
-  }
-  const { result, durationMs } = await runSensorium(gathered.input, options.python);
-  return assembleBriefing(gathered, result, durationMs);
+  return runGatheredBriefing(await gatherFacultyMlBriefingInput(tx, options), options.python);
 }
 
 /**
@@ -1355,10 +1366,7 @@ export async function buildFacultyMlBriefing(
   const host = studioHost(db);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const gathered = await host.snapshot(tx => gatherFacultyMlBriefingInput(tx, options));
-    const built = gathered.carePaused
-      ? assembleBriefing(gathered, pausedSensoriumResult(gathered.authorization.asOf), 0)
-      : await runSensorium(gathered.input, options.python)
-          .then(({ result, durationMs }) => assembleBriefing(gathered, result, durationMs));
+    const built = await runGatheredBriefing(gathered, options.python);
     if (attempt === 0 && options.beforeVerify) await options.beforeVerify(built);
     const freshness = await host.snapshot(tx => verifyFacultyMlBriefingFreshness(tx, built));
     if (freshness.valid) return built;

@@ -898,74 +898,77 @@ def _detect_s3(
     conflict_ceiling = float(cfg.get("conflict_cosine_ceiling", 0.65))
     merge_floor = float(cfg.get("merge_cosine_floor", 0.88))
     s3_truncated = bool(graph_edges_truncated)
-
-    # Pre-group eligible mistakes by (embedding_model, dim) and strictly filter > as_of.
-    mistakes_by_md = defaultdict(list)
     has_vectors = False
-    if len(recent_mistakes) > 256:
-        s3_truncated = True
-    for item in recent_mistakes[:256]:
-        m_days = _parse_days(item["occurred_at"])
-        if m_days > as_of_days:
-            continue
-        vec = _normalize(item["vector"])
-        if vec is None:
-            continue
-        has_vectors = True
-        age_days = as_of_days - m_days
-        weight = float(item["severity"]) * math.exp(-age_days / 14.0)
-        mistakes_by_md[(item["embedding_model"], len(vec))].append((item["event_id"], vec, weight))
 
-    # Phase 1: Orphan gravity with (model, dim) pre-grouping, work budget, and bounded Top-K heap.
-    if len(orphan_pages) > 256:
-        s3_truncated = True
-    eligible_orphans = []
-    for page in orphan_pages[:256]:
-        if _parse_days(page["updated_at"]) > as_of_days:
-            continue
-        pvec = _normalize(page["vector"])
-        if pvec is None:
-            continue
-        has_vectors = True
-        eligible_orphans.append((page["page_id"], page["updated_at"], page["embedding_model"], len(pvec), pvec))
-    eligible_orphans.sort(key=lambda row: row[0])
+    # Phase 1: Orphan gravity is disabled when graph_edges_truncated=True because non-linkage is unverified.
+    orphan_hits = []
+    if not graph_edges_truncated:
+        mistakes_by_md = defaultdict(list)
+        if len(recent_mistakes) > 256:
+            s3_truncated = True
+        for item in recent_mistakes[:256]:
+            m_days = _parse_days(item["occurred_at"])
+            if m_days > as_of_days:
+                continue
+            vec = _normalize(item["vector"])
+            if vec is None:
+                continue
+            has_vectors = True
+            age_days = as_of_days - m_days
+            weight = float(item["severity"]) * math.exp(-age_days / 14.0)
+            mistakes_by_md[(item["embedding_model"], len(vec))].append((item["event_id"], vec, weight))
 
-    orphan_heap = []
-    phase_pairs = 0
-    phase_ops = 0
-    budget_hit = False
-    for p_idx, (page_id, updated_at, pmodel, pdim, pvec) in enumerate(eligible_orphans):
-        group_mistakes = mistakes_by_md.get((pmodel, pdim))
-        if not group_mistakes:
-            continue
-        pull_heap = []
-        for m_idx, (eid, mvec, weight) in enumerate(group_mistakes):
-            if phase_pairs >= S3_PHASE_MAX_PAIRS or phase_ops + pdim > S3_PHASE_MAX_OPS:
-                s3_truncated = True
-                budget_hit = True
+        if len(orphan_pages) > 256:
+            s3_truncated = True
+        eligible_orphans = []
+        for page in orphan_pages[:256]:
+            if _parse_days(page["updated_at"]) > as_of_days:
+                continue
+            pvec = _normalize(page["vector"])
+            if pvec is None:
+                continue
+            has_vectors = True
+            eligible_orphans.append(
+                (page["page_id"], page["updated_at"], page["embedding_model"], len(pvec), pvec)
+            )
+        eligible_orphans.sort(key=lambda row: row[0])
+
+        orphan_heap = []
+        phase_pairs = 0
+        phase_ops = 0
+        budget_hit = False
+        for p_idx, (page_id, updated_at, pmodel, pdim, pvec) in enumerate(eligible_orphans):
+            group_mistakes = mistakes_by_md.get((pmodel, pdim))
+            if not group_mistakes:
+                continue
+            pull_heap = []
+            for m_idx, (eid, mvec, weight) in enumerate(group_mistakes):
+                if phase_pairs >= S3_PHASE_MAX_PAIRS or phase_ops + pdim > S3_PHASE_MAX_OPS:
+                    s3_truncated = True
+                    budget_hit = True
+                    break
+                phase_pairs += 1
+                phase_ops += pdim
+                cos = _clamp(sum(map(mul, pvec, mvec)), 0.0, 1.0)
+                if cos > 0.0:
+                    _heap_push_top_k(pull_heap, 3, (cos * weight, cos, -m_idx, eid))
+            if pull_heap:
+                top_pulls = sorted(pull_heap, key=lambda row: (-row[0], -row[1], row[3]))
+                max_cos = max(row[1] for row in top_pulls)
+                max_pull = top_pulls[0][0]
+                mean_pull = sum(row[0] for row in top_pulls) / len(top_pulls)
+                gravity = _clamp(0.6 * max_pull + 0.4 * mean_pull, 0.0, 1.0)
+                hit = {
+                    "page_id": page_id,
+                    "gravity_score": _round6(gravity),
+                    "max_cosine": _round6(max_cos),
+                    "matched_mistake_ids": [row[3] for row in top_pulls],
+                    "updated_at": updated_at,
+                }
+                _heap_push_top_k(orphan_heap, top_k, (hit["gravity_score"], hit["max_cosine"], -p_idx, hit))
+            if budget_hit:
                 break
-            phase_pairs += 1
-            phase_ops += pdim
-            cos = _clamp(sum(map(mul, pvec, mvec)), 0.0, 1.0)
-            if cos > 0.0:
-                _heap_push_top_k(pull_heap, 3, (cos * weight, cos, -m_idx, eid))
-        if pull_heap:
-            top_pulls = sorted(pull_heap, key=lambda row: (-row[0], -row[1], row[3]))
-            max_cos = max(row[1] for row in top_pulls)
-            max_pull = top_pulls[0][0]
-            mean_pull = sum(row[0] for row in top_pulls) / len(top_pulls)
-            gravity = _clamp(0.6 * max_pull + 0.4 * mean_pull, 0.0, 1.0)
-            hit = {
-                "page_id": page_id,
-                "gravity_score": _round6(gravity),
-                "max_cosine": _round6(max_cos),
-                "matched_mistake_ids": [row[3] for row in top_pulls],
-                "updated_at": updated_at,
-            }
-            _heap_push_top_k(orphan_heap, top_k, (hit["gravity_score"], hit["max_cosine"], -p_idx, hit))
-        if budget_hit:
-            break
-    orphan_hits = [row[3] for row in sorted(orphan_heap, key=lambda row: (-row[0], -row[1], -row[2]))]
+        orphan_hits = [row[3] for row in sorted(orphan_heap, key=lambda row: (-row[0], -row[1], -row[2]))]
 
     # Phase 2: Cross-source conflict pairs pre-grouped by (model, dim) with pair caching & work budget.
     if len(source_fragments) > 256:
@@ -1118,9 +1121,10 @@ def _detect_s3(
     ]
 
     if not has_vectors:
+        reason = "graph_edges_truncated" if (graph_edges_truncated and orphan_pages) else "missing_embeddings"
         return {
             "status": "unknown",
-            "reason": "missing_embeddings",
+            "reason": reason,
             "truncated": s3_truncated,
             "orphan_gravity": [],
             "conflict_pairs": [],
