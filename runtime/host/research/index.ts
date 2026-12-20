@@ -14,3 +14,5 @@ export * from './retention.ts';
 export * from './routes.ts';
 export * from './shadow-pk.ts';
 export * from './transparency.ts';
+export * from './worker-primitives.ts';
+export * from './thin-brain-orchestrator.ts';
