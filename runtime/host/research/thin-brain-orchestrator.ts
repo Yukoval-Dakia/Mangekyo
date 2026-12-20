@@ -474,7 +474,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
           if (affectedIds.size > 0) {
             const proof = await proveAuthDisjoint(tx, hydrated.authChangedTick, [...affectedIds]);
             if (!proof.disjoint) {
-              if (proof.facts.length === 0) {
+              if (proof.facts.length === 0 || proof.selections.length > 0) {
                 throw new PreemptedRollbackError('auth_revoked');
               }
               for (const fid of proof.facts) changedAuthFacts.add(fid);
@@ -537,6 +537,8 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
               rejectedFindings += report.witnesses.length;
               verifiedReports.push({
                 ...report,
+                summary: 'witness_revoked',
+                findings: [],
                 witnesses: [],
                 verifiedClosureIds: [],
                 rejectedWitnessIds: allIds,
@@ -558,12 +560,19 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
             );
             if (closure.blockedReason) return { kind: 'blocked' as const, blocked: closure.blockedReason };
             const mergedRejected = [...new Set([...report.rejectedWitnessIds, ...closure.rejected])];
+            const revoked =
+              closure.rejected.length > 0
+              || (closure.verified.length === 0 && report.witnesses.length > 0);
             const progressOk =
-              report.progressVerified
+              !revoked
+              && report.progressVerified
               && mergedRejected.length === 0
               && (closure.verified.length > 0 || report.findings.some(f => f.sandboxPassed === true));
             verifiedReports.push({
               ...report,
+              ...(revoked
+                ? { summary: closure.failureReason ?? 'witness_revoked', findings: [] }
+                : {}),
               witnesses: closure.verified,
               verifiedClosureIds: closure.closureIds,
               deletionWatermark: closure.deletionWatermark,
@@ -571,7 +580,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
               progressVerified: progressOk,
             });
             if (closure.rejected.length > 0) rejectedFindings += closure.rejected.length;
-            if (closure.verified.length > 0 && closure.rejected.length === 0) {
+            if (!revoked && closure.verified.length > 0 && closure.rejected.length === 0) {
               const wClosure = new Set<string>([...closure.closureIds, ...closure.verified.map(w => w.id)]);
               verifiedClosureByWorker.set(report.workerId, wClosure);
               for (const id of wClosure) allVerifiedWorkerClosureIds.add(id as FactId);

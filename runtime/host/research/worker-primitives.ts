@@ -713,6 +713,7 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
       wm: string | undefined,
       cancelReason?: string,
       stillRunning = false,
+      revokedReason?: string,
     ): StructuredWorkerReport => {
       if (entry.settled) return settledReports.get(spec.workerId)!;
       entry.settled = true;
@@ -722,9 +723,13 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
         (status === 'cancelled' || status === 'auth_aborted') && abortRef !== undefined
           ? Math.max(0, Math.round(performance.now() - abortRef))
           : undefined;
-      const boundedFindings = (output.findings ?? []).slice(0, MAX_REPORT_FINDINGS);
+      const witnessRevoked = status === 'completed' && revokedReason !== undefined;
+      const boundedFindings = witnessRevoked
+        ? []
+        : (output.findings ?? []).slice(0, MAX_REPORT_FINDINGS);
       const verifiedProgress =
         status === 'completed'
+        && !witnessRevoked
         && rejected.length === 0
         && Boolean(output.progressVerified ?? (verified.length > 0 || boundedFindings.length > 0))
         && (verified.length > 0 || boundedFindings.some(f => f.sandboxPassed === true));
@@ -738,7 +743,9 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
         verifiedClosureIds: [...verifiedClosureIds],
         ...(wm !== undefined ? { deletionWatermark: wm } : {}),
         status,
-        summary: (output.summary ?? cancelReason ?? status).slice(0, 600),
+        summary: witnessRevoked
+          ? revokedReason
+          : (output.summary ?? cancelReason ?? status).slice(0, 600),
         ...(output.verdict ? { verdict: output.verdict } : {}),
         progressVerified: verifiedProgress,
         witnesses: verified,
@@ -867,6 +874,9 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
           const status = treeController.signal.aborted ? 'auth_aborted' : 'cancelled';
           return finalize(status, {}, [], [], [], closure.deletionWatermark, reason);
         }
+        const revoked =
+          closure.rejected.length > 0
+          || (closure.verified.length === 0 && claimed.length > 0);
         return finalize(
           'completed',
           output,
@@ -874,6 +884,9 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
           closure.rejected,
           closure.closureIds,
           closure.deletionWatermark,
+          undefined,
+          false,
+          revoked ? (closure.failureReason ?? 'witness_revoked') : undefined,
         );
       } catch (error) {
         const code = error instanceof RequestError ? error.responseCode : undefined;
@@ -1122,13 +1135,19 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
             },
           );
           const mergedRejected = [...new Set([...report.rejectedWitnessIds, ...closure.rejected])];
+          const revoked =
+            closure.rejected.length > 0
+            || (closure.verified.length === 0 && report.witnesses.length > 0);
           const progressVerified =
-            report.progressVerified
-            && closure.rejected.length === 0
+            !revoked
+            && report.progressVerified
             && (closure.verified.length > 0 || report.findings.some(f => f.sandboxPassed === true));
           refreshed.push(
             deepFreeze({
               ...report,
+              ...(revoked
+                ? { summary: closure.failureReason ?? 'witness_revoked', findings: [] }
+                : {}),
               witnesses: closure.verified,
               verifiedClosureIds: closure.closureIds,
               rejectedWitnessIds: mergedRejected,

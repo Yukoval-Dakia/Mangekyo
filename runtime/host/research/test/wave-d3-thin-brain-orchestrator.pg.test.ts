@@ -4,11 +4,14 @@ import {
   eraseOriginal,
   factId,
   listLiveFactRows,
+  proveAuthDisjoint,
+  readAuthChangedTick,
   type Db,
   type DbTransaction,
   type FactId,
   type Tick,
 } from '@mangekyo/kernel/host-api';
+import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
 import { workbookSelfEvaluationType } from '@mangekyo/module-learner/views/workbook-review-values';
 import { createLanePreemptionController } from '@mangekyo/temporal';
@@ -29,6 +32,7 @@ import {
   admitThreePoolBatch,
   createBoundedSnapshotGate,
   openWorkerPrimitivesRuntime,
+  resolveAdmittedSandbox,
   validateWorkerSpec,
   verifyWitnessClosure,
   type StructuredWorkerReport,
@@ -1068,6 +1072,258 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     expect(performance.now() - pStart).toBeLessThan(200);
     expect(preemptOut.status).toBe('aborted');
     releaseFg();
+  } finally {
+    await orch.dispose();
+  }
+});
+
+studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db => {
+  const fSec2 = idOf('r2', 'sec2');
+  const fSec3 = idOf('r2', 'sec3');
+  const fDrift = idOf('r2', 'drift');
+  const fIc = idOf('r2', 'ic');
+  const fMiscA = idOf('r2', 'misc-a');
+  const fMiscB = idOf('r2', 'misc-b');
+  const nowMs = Date.now();
+  await seedTx(db, async (tx, tick) => {
+    for (const [id, title] of [
+      [fSec2, 'S2'], [fSec3, 'S3'], [fDrift, 'DRIFT'], [fIc, 'IC'], [fMiscA, 'MA'], [fMiscB, 'MB'],
+    ] as const) {
+      await seedStudioFact(tx, tick, id, 'content.asset', { kind: 'concept', title }, GRANT);
+    }
+  });
+
+  // Sec-1: Production empty image with object sandbox.image MUST fail closed; locked env image cannot be overridden.
+  const spoofSandbox = {
+    mode: 'container' as const,
+    image: 'attacker/evil:latest',
+    run: async () => ({ ok: true }),
+  };
+  expect(resolveAdmittedSandbox(spoofSandbox, { NODE_ENV: 'production' })).toBeUndefined();
+  const lockedSb = resolveAdmittedSandbox(spoofSandbox, {
+    NODE_ENV: 'production',
+    MANGEKYO_CODE_SANDBOX_IMAGE: 'mangekyo/locked:v1',
+  });
+  expect(lockedSb).toMatchObject({ mode: 'container', image: 'mangekyo/locked:v1' });
+  const prodRt = openWorkerPrimitivesRuntime({
+    db,
+    parentBudgetMicros: 200,
+    sandboxEnv: { NODE_ENV: 'production' },
+    sandbox: spoofSandbox,
+    executor: async ctx => {
+      await expect(ctx.tools.run_sandbox({
+        language: 'python',
+        sourceCode: 'print(1)',
+        limits: { timeoutMs: 1_000, memoryMb: 64, maxOutputBytes: 1_024 },
+        cases: [],
+      })).rejects.toMatchObject({ responseCode: 'sandbox_unavailable' });
+      return { summary: 'denied' };
+    },
+  });
+  try {
+    await prodRt.dispatch_workers([makeSpec({ trackId: 'r2-s1', scope_fact_ids: [fSec2] })]);
+    expect(await prodRt.waitForAllSettled(2_000)).toBe(true);
+  } finally {
+    await prodRt.dispose();
+  }
+
+  // Code-2: misconceptionKey validated (<=64, non-empty, no control chars) and scoped per target/source.
+  const wA = { id: fMiscA, rev: 1, epoch: '0' as Tick, type: 'content.asset' };
+  const wB = { id: fMiscB, rev: 1, epoch: '0' as Tick, type: 'content.asset' };
+  const mkRep = (
+    id: string,
+    mode: 'shared_brief' | 'blind',
+    w: typeof wA,
+    findings: StructuredWorkerReport['findings'],
+    verdict: StructuredWorkerReport['verdict'] = 'supported',
+  ): StructuredWorkerReport => ({
+    workerId: id, trackId: id, rootBasis: id, pool: 'high_priority', context_mode: mode,
+    scopeFactIds: [w.id], verifiedClosureIds: [w.id], status: 'completed', summary: id,
+    verdict, progressVerified: true, witnesses: [w], rejectedWitnessIds: [], findings,
+    reservedMicros: 100, spentMicros: 20, releasedMicros: 80, modelCallsUsed: 1,
+    writeViolations: [], startedAtMs: nowMs, finishedAtMs: nowMs,
+  });
+  const scopedCards = consolidateWorkerReports([
+    mkRep('m-a', 'shared_brief', wA, [
+      { targetFactId: fMiscA, misconceptionKey: 'sign-err', summary: 'A符号错', conceptIds: [fMiscA] },
+      { targetFactId: fMiscA, misconceptionKey: 'bad\x00key', summary: '控制字符应拒' },
+      { targetFactId: fMiscA, misconceptionKey: 'bad\nkey', summary: '换行应拒' },
+      { targetFactId: fMiscA, misconceptionKey: 'k'.repeat(65), summary: '超长应拒' },
+      { targetFactId: fMiscA, misconceptionKey: '   ', summary: '空白应拒' },
+    ]),
+    mkRep('m-b', 'shared_brief', wB, [
+      { targetFactId: fMiscB, misconceptionKey: 'sign-err', summary: 'B符号错', conceptIds: [fMiscB] },
+    ]),
+    mkRep('m-b-refute', 'blind', wB, [
+      { targetFactId: fMiscB, misconceptionKey: 'sign-err', summary: 'B反证', verdict: 'refuted' },
+    ], 'refuted'),
+  ], nowMs);
+  expect(scopedCards).toHaveLength(1);
+  expect(scopedCards[0]!.groupKey).toBe(`misconception:${fMiscA}:sign-err`);
+  expect(scopedCards[0]!.summary).toBe('A符号错');
+  // Unrefuted different scopes sharing same misconceptionKey stay separate (never cross-merged).
+  const distinctCards = consolidateWorkerReports([
+    mkRep('m-a2', 'shared_brief', wA, [{ targetFactId: fMiscA, misconceptionKey: 'sign-err', summary: 'A' }]),
+    mkRep('m-b2', 'shared_brief', wB, [{ targetFactId: fMiscB, misconceptionKey: 'sign-err', summary: 'B' }]),
+  ], nowMs);
+  expect(distinctCards).toHaveLength(2);
+
+  // Sec-3, Sec-2, Code-1 end-to-end orchestrator checks.
+  let mode: 's3_dispatch' | 's3_harvest' | 'drift_dispatch' | 'drift_commit'
+    | 's2_dispatch' | 's2_harvest' | 's2_mixed_drift' | 'ic_dispatch' | 'harvest' = 's3_dispatch';
+  let seenBoardJson = '';
+  let preSec2Tick: Tick = '0' as Tick;
+
+  const orch = openThinBrainOrchestrator({
+    db,
+    parentBudgetMicros: 2_000,
+    now: () => nowMs,
+    workerExecutor: async ctx => {
+      const target = ctx.scopeFactIds[0]!;
+      const opened = await ctx.tools.inspect_authorized_fact(target);
+      const secret = target === fSec3 ? 'SECRET_S3_TEXT' : target === fDrift ? 'SECRET_DRIFT_TEXT' : 'OK_SUMMARY';
+      return {
+        summary: secret,
+        verdict: 'supported',
+        progressVerified: true,
+        witnesses: [opened.ref],
+        findings: [{ targetFactId: target, conceptIds: [target], title: secret, summary: `${secret}_FINDING` }],
+      };
+    },
+    decide: async ({ board, tools }) => {
+      if (mode === 's3_dispatch') {
+        await tools.dispatch_workers([
+          makeSpec({ workerId: 'w-s3', trackId: 'tr-s3', scope_fact_ids: [fSec3] }),
+        ]);
+      } else if (mode === 's3_harvest') {
+        seenBoardJson = JSON.stringify(board);
+      } else if (mode === 'drift_dispatch') {
+        await tools.dispatch_workers([
+          makeSpec({ workerId: 'w-drift', trackId: 'tr-drift', scope_fact_ids: [fDrift] }),
+        ]);
+      } else if (mode === 'drift_commit') {
+        await seedTx(db, (tx, tick) =>
+          seedStudioFact(
+            tx, tick, idOf('r2', 'hold-drift'), 'companion.memoryHold', { target: fDrift, held: true }, STORAGE,
+          ),
+        );
+      } else if (mode === 's2_dispatch') {
+        await tools.dispatch_workers([
+          makeSpec({ workerId: 'w-s2', trackId: 'tr-s2', scope_fact_ids: [fSec2] }),
+        ]);
+      } else if (mode === 's2_mixed_drift') {
+        await seedTx(db, (tx, tick) =>
+          seedStudioFact(
+            tx, tick, idOf('r2', 'hold-sec2'), 'companion.memoryHold', { target: fSec2, held: true }, STORAGE,
+          ),
+        );
+        await db.query(
+          `SELECT shadow_record(id, shadow_build, auth_changed_tick, 'coverage', 'history', 'gap',
+             auth_changed_tick::text) FROM learners WHERE id=$1`,
+          [studioLearner],
+        );
+        return {
+          continueTick: false,
+          trackUpdates: [{
+            trackId: 'tr-s2-rollback', rootBasis: 'rb', expectedVersion: 0, summaryLines: ['must-rollback'],
+          }],
+        };
+      } else if (mode === 'ic_dispatch') {
+        await tools.dispatch_workers([
+          makeSpec({ workerId: 'w-ic', trackId: 'tr-ic', scope_fact_ids: [fIc] }),
+        ]);
+      }
+      return { continueTick: false };
+    },
+  });
+
+  try {
+    // Sec-3 (part 1): Revoking witness clears summary & findings in inspect_worker_reports, board & ledger.
+    await orch.runTick({ tickId: 'r2-s3-1' });
+    expect(await orch.workers.waitForAllSettled(2_000)).toBe(true);
+    await mutateFactAccess(db, fSec3, { purpose: STORAGE, bumpEpoch: true });
+    const [redacted] = await orch.workers.inspect_worker_reports(['w-s3']);
+    expect(redacted!.summary).toBe('revoked');
+    expect(redacted!.findings).toEqual([]);
+    expect(redacted!.progressVerified).toBe(false);
+
+    mode = 's3_harvest';
+    const s3Out = await orch.runTick({ tickId: 'r2-s3-2' });
+    expect(seenBoardJson).not.toContain('SECRET_S3_TEXT');
+    expect(s3Out.consolidatedCards).toHaveLength(0);
+    const trS3 = (await orch.readTrackStates()).find(t => t.trackId === 'tr-s3');
+    expect(trS3?.summaryLines).toEqual(['revoked']);
+
+    // Sec-3 (part 2): Mid-tick drift (touchedByDrift) inside lockedTx clears summary & findings.
+    mode = 'drift_dispatch';
+    await orch.runTick({ tickId: 'r2-drift-1' });
+    expect(await orch.workers.waitForAllSettled(2_000)).toBe(true);
+    mode = 'drift_commit';
+    const driftOut = await orch.runTick({ tickId: 'r2-drift-2' });
+    expect(driftOut.consolidatedCards).toHaveLength(0);
+    const trDrift = (await orch.readTrackStates()).find(t => t.trackId === 'tr-drift');
+    expect(trDrift?.summaryLines).toEqual(['witness_revoked']);
+
+    // Code-1: Real schema-validated activity.interactiveCheck (independent_witnessed + correct) withdraws card.
+    mode = 'ic_dispatch';
+    await orch.runTick({ tickId: 'r2-ic-1' });
+    expect(await orch.workers.waitForAllSettled(2_000)).toBe(true);
+    mode = 'harvest';
+    const icReady = await orch.runTick({ tickId: 'r2-ic-2' });
+    expect(icReady.consolidatedCards).toHaveLength(1);
+
+    const assistedCheck = interactiveCheck({
+      checkId: idOf('r2', 'ic-assisted'),
+      turnId: idOf('r2', 'turn-assisted'),
+      conceptIds: [fIc],
+      intent: 'diagnose',
+      promptSummary: '提示作答',
+      response: { answers: [{ slotId: 'x', path: '', value: { kind: 'text', value: '四' } }] },
+      evidenceTier: 'assisted',
+      outcome: 'correct',
+      occurredAt: new Date(nowMs).toISOString(),
+    });
+    await seedTx(db, (tx, tick) =>
+      seedStudioFact(tx, tick, assistedCheck.checkId, interactiveCheckType, assistedCheck, GRANT),
+    );
+    const afterAssisted = await orch.runTick({ tickId: 'r2-ic-3' });
+    expect(afterAssisted.withdrawnCardIds).toHaveLength(0);
+    expect(afterAssisted.consolidatedCards).toHaveLength(1);
+
+    const indepCheck = interactiveCheck({
+      checkId: idOf('r2', 'ic-indep'),
+      turnId: idOf('r2', 'turn-indep'),
+      conceptIds: [fIc],
+      intent: 'diagnose',
+      promptSummary: '独立见证',
+      response: { answers: [{ slotId: 'x', path: '', value: { kind: 'text', value: '四' } }] },
+      evidenceTier: 'independent_witnessed',
+      outcome: 'correct',
+      occurredAt: new Date(nowMs + 10).toISOString(),
+    });
+    await seedTx(db, (tx, tick) =>
+      seedStudioFact(tx, tick, indepCheck.checkId, interactiveCheckType, indepCheck, GRANT),
+    );
+    const afterIndep = await orch.runTick({ tickId: 'r2-ic-4' });
+    expect(afterIndep.withdrawnCardIds).toHaveLength(1);
+    expect(afterIndep.consolidatedCards).toHaveLength(0);
+    expect(await orch.readLearnerCards()).toHaveLength(0);
+
+    // Sec-2: proveAuthDisjoint returning BOTH facts and selections non-empty MUST roll back!
+    mode = 's2_dispatch';
+    await orch.runTick({ tickId: 'r2-s2-1' });
+    expect(await orch.workers.waitForAllSettled(2_000)).toBe(true);
+    mode = 's2_harvest';
+    expect((await orch.runTick({ tickId: 'r2-s2-2' })).consolidatedCards).toHaveLength(1);
+    preSec2Tick = await studioHost(db).snapshot(tx => readAuthChangedTick(tx));
+    mode = 's2_mixed_drift';
+    const s2Out = await orch.runTick({ tickId: 'r2-s2-3' });
+    expect(s2Out).toMatchObject({ status: 'aborted', reason: 'auth_revoked' });
+    const proofCheck = await studioHost(db).snapshot(tx => proveAuthDisjoint(tx, preSec2Tick, [fSec2]));
+    expect(proofCheck.disjoint).toBe(false);
+    expect(proofCheck.facts).toContain(fSec2);
+    expect(proofCheck.selections.length).toBeGreaterThan(0);
+    expect((await orch.readTrackStates()).some(t => t.trackId === 'tr-s2-rollback')).toBe(false);
   } finally {
     await orch.dispose();
   }

@@ -430,12 +430,6 @@ export function resolveAdmittedSandbox(
   if (sandbox === undefined) return resolveCodeSandboxRunner(env);
   if (typeof sandbox === 'function') return resolveCodeSandboxRunner(env, sandbox);
   if (isPlainRecord(sandbox) && typeof sandbox.run === 'function') {
-    if (sandbox.mode === 'container' && typeof sandbox.image === 'string' && sandbox.image.trim()) {
-      return resolveCodeSandboxRunner(
-        { ...env, MANGEKYO_CODE_SANDBOX_IMAGE: sandbox.image.trim() },
-        sandbox.run,
-      );
-    }
     return resolveCodeSandboxRunner(env, sandbox.run);
   }
   return undefined;

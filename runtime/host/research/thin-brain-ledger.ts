@@ -406,9 +406,12 @@ export function consolidationGroupKey(
   fallbackTargetId: FactId,
 ): string {
   if (finding.sourceId && finding.chapterId) return `source:${finding.sourceId}:chapter:${finding.chapterId}`;
+  if (finding.misconceptionKey) {
+    const scopeAnchor = finding.sourceId ?? finding.targetFactId ?? fallbackTargetId;
+    return `misconception:${scopeAnchor}:${finding.misconceptionKey}`;
+  }
   if (finding.sourceId) return `source:${finding.sourceId}`;
   if (finding.chapterId) return `chapter:${finding.chapterId}`;
-  if (finding.misconceptionKey) return `misconception:${finding.misconceptionKey}`;
   if (finding.conceptIds?.length) return `concepts:${[...new Set(finding.conceptIds)].sort().join(',')}`;
   return `target:${finding.targetFactId ?? fallbackTargetId}`;
 }
@@ -486,6 +489,15 @@ function validateFindingAgainstReport(
     chapterId = trimmed;
   }
 
+  let misconceptionKey: string | undefined;
+  if (finding.misconceptionKey !== undefined) {
+    if (typeof finding.misconceptionKey !== 'string') return null;
+    if (/[\x00-\x1f\x7f]/.test(finding.misconceptionKey)) return null;
+    const trimmed = finding.misconceptionKey.trim();
+    if (!trimmed || trimmed.length > 64) return null;
+    misconceptionKey = trimmed;
+  }
+
   const conceptIds: FactId[] = [];
   if (finding.conceptIds !== undefined) {
     if (!Array.isArray(finding.conceptIds)) return null;
@@ -502,6 +514,7 @@ function validateFindingAgainstReport(
     targetRev: targetRef.rev,
     ...(sourceId ? { sourceId } : {}),
     ...(chapterId ? { chapterId } : {}),
+    ...(misconceptionKey ? { misconceptionKey } : {}),
     ...(conceptIds.length ? { conceptIds } : {}),
   };
   return {
@@ -964,8 +977,8 @@ export async function readStructuredMasteredIds(
         }
       }
     } else if (opened.type === interactiveCheckType) {
-      const passed = data.verdict === 'correct' || data.outcome === 'correct' || data.passed === true;
-      const indep = data.exposure === 'independent' || data.independent === true;
+      const passed = data.outcome === 'correct';
+      const indep = data.evidenceTier === 'independent_witnessed';
       if (passed && indep && Array.isArray(data.conceptIds)) {
         for (const cid of data.conceptIds) {
           if (typeof cid === 'string' && ulidExact.test(cid)) {
