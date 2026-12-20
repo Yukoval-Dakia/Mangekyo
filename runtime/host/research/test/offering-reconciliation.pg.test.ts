@@ -6,6 +6,7 @@ import {
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
 import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
 import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
+import { contributionId } from '@mangekyo/module-learner/views/misconception';
 import { localDay } from '@mangekyo/module-plan/views/validation';
 import {
   readVerificationContext, readyVerification, seedVerification,
@@ -19,6 +20,8 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { researchSettingsId, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import * as memoryHolds from '../../core/memory-holds.ts';
+import { readCurrentLearningObject } from '../../knowledge/current-learning-object.ts';
+import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
 import * as organizerPlanning from '../../knowledge/organizer-planning.ts';
 import { openOfferingArtifacts } from '../offering-artifacts.ts';
 import { openOvernightDigest } from '../overnight-digest.ts';
@@ -314,14 +317,24 @@ studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单�
     studioTestCommands(db, mods, 'm520mq-t', 'teaching')];
   const [tz, t0] = [Intl.DateTimeFormat().resolvedOptions().timeZone, now - 10 * DAY_MS];
   const mq = (k: string) => factId(stableId('m520mq', k));
-  const [goal, s1, s2, s3, pMulti, pSc, aMulti, aSc] = [
-    'g', 's1', 's2', 's3', 'pm', 'psc', 'am', 'asc',
+  const [goal, c1, tb, we, mat, s1, s2, s3, pMulti, pSc, aMulti, aSc, corr, turn] = [
+    'g', 'c1', 'tb', 'we', 'mat', 's1', 's2', 's3', 'pm', 'psc', 'am', 'asc', 'corr', 'turn',
   ].map(mq) as FactId[];
   await host.tx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, goal!, 'activity.studyGoal', { text: '目标', status: 'active' }, ['storage']);
+    await seedStudioFact(tx, tick, c1!, 'content.asset',
+      { kind: 'concept', title: '概念1', blocks: [], basis: [] }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, we!, 'activity.workspaceEntry',
+      { kind: 'page', title: '页1', body: '工作区笔记正文', tags: [], links: [], basis: [] }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, mat!, 'activity.textMaterial',
+      { title: '材料1', text: '阅读材料正文', savedAt: new Date(t0 - DAY_MS).toISOString() }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, mq('hold-extra'), 'companion.memoryHold',
       { target: mq('unrelated'), held: true }, ['storage']);
   }));
+  await act.sendAs('content.createTextbookPage', 'tb', {
+    id: tb, clientEditSeq: 0, purpose: ['storage', 'teaching'],
+    page: { title: '教材1', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '教材正文' } }] },
+  }, 'companion');
   for (const [qid, key, prompt] of [[s1!, 'q1', 'S1?'], [s2!, 'q2', 'S2?'], [s3!, 'q3', 'S3?']] as const) {
     await teach.send('content.saveQuestion', key, {
       id: qid, purpose: 'teaching', asset: { ...simpleQuestionAsset(key, prompt), ...questionAssessmentContract('1') },
@@ -332,12 +345,19 @@ studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单�
       db, studioLearner, qRef, vc.tick, 'content/question-verification', readyVerification(qRef, '1'), true,
     );
   }
-  const reg = (target: FactId, k: string) => host.lockedTx(tx => registerPreparedOffering(db, tx, mods, hooks, {
-    target, anchor: 'shelf', hours: 168, source: 'overnight', now: t0, timeZone: tz, requestKey: k, intent: 'review',
-  }));
-  const [o2, o3] = [await reg(s2!, 'o2'), await reg(s3!, 'o3')];
-  expect([o2.status, o3.status]).toEqual(['registered', 'registered']);
-  if (o2.status !== 'registered' || o3.status !== 'registered') throw new Error('expected registered');
+  const reg = (target: FactId, k: string, intent: 'review' | 'resume' = 'review') =>
+    host.lockedTx(tx => registerPreparedOffering(db, tx, mods, hooks, {
+      target, anchor: 'shelf', hours: 168, source: 'overnight', now: t0, timeZone: tz, requestKey: k, intent,
+    }));
+  const [o2, o3, oTb, oWe, oMat] = [
+    await reg(s2!, 'o2'), await reg(s3!, 'o3'),
+    await reg(tb!, 'otb', 'resume'), await reg(we!, 'owe'), await reg(mat!, 'omat'),
+  ];
+  expect([o2, o3, oTb, oWe, oMat].map(o => o.status)).toEqual(Array(5).fill('registered'));
+  if (o2.status !== 'registered' || o3.status !== 'registered'
+      || oTb.status !== 'registered' || oWe.status !== 'registered' || oMat.status !== 'registered') {
+    throw new Error('expected registered');
+  }
   for (const [k, oid, at] of [['v2', o2!.id, t0], ['v3', o3!.id, t0 + 5 * 3600_000]] as const) {
     await act.send(recordSurfaceActivity, k, {
       id: mq(k), data: {
@@ -346,7 +366,9 @@ studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单�
       },
     });
   }
-  const savePaper = async (pid: FactId, k: string, q2Source: FactId, q2Prompt: string, q2SelfCheck: boolean) => {
+  const savePaper = async (
+    pid: FactId, k: string, q2Source: FactId, q2Prompt: string, q2SelfCheck: boolean, q2Concepts?: FactId[],
+  ) => {
     await act.send('activity.saveWorkbookPaper', k, {
       id: pid, data: {
         title: k, materialId: null, savedAt: new Date(t0 - DAY_MS).toISOString(),
@@ -354,7 +376,7 @@ studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单�
           { id: 'q1', kind: 'exact', prompt: 'S1?', answers: ['1'], selfCheck: false,
             sourceQuestionRef: { id: s1!, rev: 1 } },
           { id: 'q2', kind: 'exact', prompt: q2Prompt, answers: ['1'], selfCheck: q2SelfCheck,
-            sourceQuestionRef: { id: q2Source, rev: 1 } },
+            sourceQuestionRef: { id: q2Source, rev: 1 }, ...(q2Concepts ? { conceptIds: q2Concepts } : {}) },
         ],
       },
     });
@@ -368,7 +390,7 @@ studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单�
       },
     });
   };
-  await savePaper(pMulti!, 'pm', s2!, 'S2?', false);
+  await savePaper(pMulti!, 'pm', s2!, 'S2?', false, [c1!]);
   await savePaper(pSc!, 'psc', s3!, 'S3?', true);
   await host.tx(tx => tx.withLearnerWrite(async tick => {
     for (const [k, pid, itemId] of [['fc1', pMulti!, 'q1'], ['fc2', pMulti!, 'q2'], ['fc3', pSc!, 'q1']] as const) {
@@ -405,11 +427,43 @@ studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单�
     });
     await act.send('activity.setWorkspaceTeaching', 't' + k, { id: aid, expectedRev: 1, enabled: true });
   }
+  const curObj = await host.snapshot(tx => readCurrentLearningObject(
+    tx, { kind: 'attempt', id: aMulti!, rev: 2, itemId: 'q2' }, () => true,
+  ));
+  expect(curObj?.basisDigest).toBeTruthy();
+  const misContribs = [
+    { origin: 'activity.workbookAttempt', source: { id: aMulti!, rev: 2 as Revision, accessEpoch: '1' as never },
+      itemId: 'q2', conceptId: c1! },
+    { origin: 'activity.workbookCorrection', source: { id: corr!, rev: 1 as Revision, accessEpoch: '0' as never },
+      itemId: 'q2', conceptId: c1! },
+    { origin: 'activity.studyTurn', source: { id: turn!, rev: 1 as Revision, accessEpoch: '0' as never },
+      itemId: 'q2', conceptId: c1!, turnUses: ['teaching'] },
+  ];
+  await host.tx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, corr!, 'activity.workbookCorrection', {
+      paperId: pMulti!, attempt: { id: aMulti!, rev: 2 }, itemId: 'q2', accessEpoch: '1',
+      correctedAt: new Date(t0 + 6 * DAY_MS).toISOString(), correctedAnswer: '1', verdict: 'incorrect',
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, turn!, 'activity.studyTurn', {
+      sessionId: mq('sess'), caseId: 'companion', answer: '原来符号看反了',
+      currentObject: { kind: 'attempt', id: aMulti!, rev: 2, itemId: 'q2', basisDigest: curObj!.basisDigest },
+    }, ['storage', 'teaching']);
+    for (const c of misContribs) {
+      await seedStudioFact(tx, tick, contributionId(c), 'learner.misconception', c, ['storage', 'teaching']);
+    }
+  }));
   using holdSpy = vi.spyOn(memoryHolds, 'listMemoryHolds');
   using flowSpy = vi.spyOn(organizerPlanning, 'planningFlow');
   const rep = await host.snapshot(tx => reconcileSurfaceOfferings(tx, { now, timeZone: tz, lookbackDays: 30 }));
   expect(holdSpy).toHaveBeenCalledTimes(1);
   expect(flowSpy.mock.calls.length).toBeLessThanOrEqual(1);
+  expect([oTb.id, oWe.id, oMat.id].every(oid => rep.items.some(i => i.offeringId === oid))).toBe(true);
+  holdSpy.mockClear();
+  const misRead = await host.snapshot(tx => readMisconceptions(tx, learnerMisconceptions(tx, new Set())));
+  expect(holdSpy).toHaveBeenCalledTimes(0);
+  expect(new Set(misRead.items.flatMap(m => m.value.evidenceRefs.map(e => e.origin)))).toEqual(
+    new Set(['activity.workbookAttempt', 'activity.workbookCorrection', 'activity.studyTurn']),
+  );
   const itemS2 = rep.items.find(i => i.offeringId === o2!.id);
   const itemS3 = rep.items.find(i => i.offeringId === o3!.id);
   expect(itemS2).toMatchObject({

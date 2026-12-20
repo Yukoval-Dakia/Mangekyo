@@ -178,6 +178,7 @@ async function authorizedAssessmentFacts(
   manifest: ReturnType<typeof parseManifest>,
   maySend: WorkspaceSourceRecipient,
   use: string,
+  held?: ReadonlySet<string>,
 ): Promise<WorkspaceAssessmentBasis['facts'] | undefined> {
   if (stale && manifest.purpose !== workbookAssessmentPurpose) return;
   const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
@@ -185,7 +186,9 @@ async function authorizedAssessmentFacts(
   return readAvailable(async () => {
     const question = optionalRecord(current.value)?.questionId;
     if (slot.slotType === workbookRubricAssessmentType && typeof question !== 'string') return;
-    const local = await gradeAttachmentIds(tx, attemptId, paperId, typeof question === 'string' ? question : undefined);
+    const local = await gradeAttachmentIds(
+      tx, attemptId, paperId, typeof question === 'string' ? question : undefined, held,
+    );
     if (!local) return;
     const storage = storageRead(tx);
     const authorized: WorkspaceAssessmentBasis['facts'] = [];
@@ -233,6 +236,7 @@ export async function workspaceAssessmentBasis(
   slot: AssessmentSlot,
   maySend: WorkspaceSourceRecipient,
   use: string = purpose,
+  held?: ReadonlySet<string>,
 ): Promise<WorkspaceAssessmentBasis | undefined> {
   if (!isWorkspaceAssessmentSlot(slot.slotType) || slot.mode !== 'following') return;
   const [current] = await readSlotDerivations(tx, {
@@ -249,7 +253,9 @@ export async function workspaceAssessmentBasis(
   const paperId = String(paper);
   const manifest = trySync(() => parseManifest(current.manifest));
   if (!manifest || manifest.learner !== tx.learner) return;
-  const facts = await authorizedAssessmentFacts(tx, slot, current, false, attemptId, paperId, manifest, maySend, use);
+  const facts = await authorizedAssessmentFacts(
+    tx, slot, current, false, attemptId, paperId, manifest, maySend, use, held,
+  );
   return facts ? { slot, facts } : undefined;
 }
 
@@ -259,6 +265,7 @@ export async function staleFormalAssessmentFacts(
   slot: AssessmentSlot,
   maySend: WorkspaceSourceRecipient,
   use: string = purpose,
+  held?: ReadonlySet<string>,
 ): Promise<WorkspaceAssessmentBasis['facts'] | undefined> {
   if (slot.slotType !== workbookFormalAssessmentType || slot.mode !== 'following') return;
   const [archived] = await readSlotDerivations(tx, {
@@ -287,7 +294,7 @@ export async function staleFormalAssessmentFacts(
       !manifest.inputs.some(input => input.kind === 'fact' && input.id === attemptId && input.mode === 'following' &&
         input.rev === submissionRef.rev && input.accessEpoch === submissionEpoch)) return undefined;
   return authorizedAssessmentFacts(
-    tx, slot, archived, true, String(attemptId), String(paperId), manifest, maySend, use,
+    tx, slot, archived, true, String(attemptId), String(paperId), manifest, maySend, use, held,
   );
 }
 
@@ -319,6 +326,7 @@ export async function readWorkspaceAttemptAssessments(
   track: (basis: WorkspaceAssessmentBasis) => void,
   trackFact: SourceTrack,
   use: 'teaching' | 'background-research' = purpose,
+  held?: ReadonlySet<string>,
 ) {
   const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact, undefined, use);
   const gradeIds = new Map<string, string>();
@@ -329,13 +337,14 @@ export async function readWorkspaceAttemptAssessments(
     evidence: [] as string[],
     ...(grade.score ? { score: grade.score } : {}),
   }));
+  const activeHeld = held ?? await listMemoryHolds(tx);
   for (const { ref, attempt: _attempt, ...assessment } of await readTeachingAttemptAssessments(tx, attempt, {
     purpose: use,
     recipientEligible: maySend(attempt),
-    held: await listMemoryHolds(tx),
+    held: activeHeld,
   })) {
     if (appeals.has(assessment.questionId)) continue;
-    const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend, use);
+    const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend, use, activeHeld);
     if (basis) {
       track(basis);
       gradeIds.set(assessment.questionId, ref.derivationId);
@@ -420,7 +429,9 @@ export async function workspaceSearch(
       for (const id of ids) {
         if (result.results.some(r => r.id === id)) continue;
         const opened: Parameters<SourceTrack>[] = [];
-        const page = await resolveSource(tx, id, { recipient: 'workspace', maySend, track: (...w) => opened.push(w) });
+        const page = await resolveSource(tx, id, {
+          recipient: 'workspace', maySend, ...(held ? { held } : {}), track: (...w) => opened.push(w),
+        });
         if (page?.kind !== 'page' || page.title !== query || opened.some(([f]) => held?.has(f.ref.id))) continue;
         opened.forEach(w => track(...w));
         namedPages.push({ id, title: page.title, rev: page.rev, open: { refs: JSON.stringify(page.sourceRef), lens: 'raw' } });
@@ -465,9 +476,9 @@ export async function workspaceRead(
 
 export async function readWorkspaceReference(
   tx: ReadTransaction, reference: string | SourceRefV1, track: SourceTrack, maySend: WorkspaceSourceRecipient,
-  trackAssessment?: (basis: WorkspaceAssessmentBasis) => void, offset = 0,
+  trackAssessment?: (basis: WorkspaceAssessmentBasis) => void, offset = 0, held?: ReadonlySet<string>,
 ): Promise<OpenedLearningRecord | undefined> {
-  const access = { recipient: 'workspace' as const, maySend };
+  const access = { recipient: 'workspace' as const, maySend, ...(held ? { held } : {}) };
   if (typeof reference !== 'string' && reference.fact.type === knowledgeEdgeType) {
     const edge = await openKnowledgeEdge(tx, reference, access);
     edge?.opened.forEach(w => track(...w));
@@ -488,8 +499,11 @@ export async function readWorkspaceReference(
   }
   if (record.scope === 'submission_only') return record;
   const assessments =
-    trackAssessment && attempt && attempt.ref.id === record.sourceRef.fact.id && record.sourceRef.anchor.kind === 'whole'
-      ? (await readWorkspaceAttemptAssessments(tx, attempt, maySend, trackAssessment, track)).assessments
+    trackAssessment && attempt && attempt.ref.id === record.sourceRef.fact.id
+    && record.sourceRef.anchor.kind === 'whole'
+      ? (await readWorkspaceAttemptAssessments(
+          tx, attempt, maySend, trackAssessment, track, undefined, held,
+        )).assessments
       : [];
   return workspaceReadRecord(record, offset, assessments);
 }

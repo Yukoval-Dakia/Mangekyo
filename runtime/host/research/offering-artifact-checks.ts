@@ -341,7 +341,7 @@ export async function projectVerifiedFact(
   if (fact.type === textbookPageType) {
     const page = trySync(() => parseTextbookPage(fact.value));
     if (!page || page.archived) return undefined;
-    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w));
+    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w), held);
     if (!checked || checked.rev !== rev) return undefined;
     const title = safeExcerpt(page.title, 120);
     if (!title) return undefined;
@@ -398,7 +398,7 @@ export async function projectVerifiedFact(
     if (raw.merged_into != null || raw.mergedInto != null) return undefined;
     const entry = trySync(() => workspaceEntry(fact.value));
     if (!entry || (entry.kind !== 'concept' && entry.kind !== 'page')) return undefined;
-    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w));
+    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w), held);
     if (!checked || checked.rev !== rev) return undefined;
     const title = safeExcerpt(entry.title, 120);
     const body = safeCompareText(entry.body);
@@ -547,7 +547,7 @@ export async function projectVerifiedFact(
   if (fact.type === materialType) {
     const mat = trySync(() => textMaterial(fact.value));
     if (!mat) return undefined;
-    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w));
+    const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w), held);
     if (!checked || checked.rev !== rev) return undefined;
     const title = safeExcerpt(mat.title, 120);
     const body = safeCompareText(mat.text);

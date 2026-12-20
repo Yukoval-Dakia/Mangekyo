@@ -130,11 +130,15 @@ export function studioWorkbookEvidence(
   const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(
     tx, id, { recipient: 'workspace', purpose: as, maySend, ...(held ? { held } : {}) },
   );
+  const readSavedAssessment: typeof readSavedWorkbookAssessment = held
+    ? (tx, releaseRef, submission, paper, cutoff, requiredPurpose, send) =>
+        readSavedWorkbookAssessment(tx, releaseRef, submission, paper, cutoff, requiredPurpose, send, held)
+    : readSavedWorkbookAssessment;
   const readEvidence = (
     tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId,
     expectedForecast?: DerivationId, cutoff?: Tick,
   ) => wer.readWorkbookEvidence(
-    tx, read, as, opened, id, resolveTarget, questionType, readSavedWorkbookAssessment, expectedForecast, cutoff,
+    tx, read, as, opened, id, resolveTarget, questionType, readSavedAssessment, expectedForecast, cutoff,
   ).catch(workbookReadFailure);
   return {
     openRetentionTarget: (tx: ReadTransaction, read: PosttestFactReader, paperId: FactId, itemId: string) =>
@@ -152,7 +156,7 @@ export function studioWorkbookEvidence(
       tx: ReadTransaction, read: PosttestFactReader, target: wer.OpenedRetentionTarget, id: FactId, cutoff: Tick,
     ) => {
       const evidence = await wer.readComparableWorkbookEvidence(
-        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedWorkbookAssessment,
+        tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readSavedAssessment,
       ).catch(workbookReadFailure);
       return { ...evidence, evidence: { ...evidence.evidence, observation: legacyObservation(evidence.evidence.observation) } };
     },

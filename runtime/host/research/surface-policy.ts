@@ -239,6 +239,7 @@ export async function permitsOffering(
 export async function currentAttention(
   tx: ReadTransaction, rhythm: Awaited<ReturnType<typeof surfaceRhythm>>,
   boundary?: Awaited<ReturnType<typeof surfaceBoundary>>,
+  held?: ReadonlySet<string>,
 ) {
   const { now, timeZone, watermark } = rhythm;
   const attention = await surfaceAttention(tx, now, timeZone);
@@ -246,11 +247,11 @@ export async function currentAttention(
   if (!lease) return attention;
   const item = lease.watermark === watermark ? await readOffering(tx, lease.id, now) : undefined;
   const activeBoundary = item && item.revision === lease.revision
-    ? (boundary ?? await surfaceBoundary(tx, now, timeZone))
+    ? (boundary ?? await surfaceBoundary(tx, now, timeZone, held))
     : undefined;
   const ok = item && item.revision === lease.revision && await permitsOffering(
     tx, item, activeBoundary,
-    { now, timeZone, taper: rhythm.taper, ...(activeBoundary ? { held: activeBoundary.held } : {}) },
+    { now, timeZone, taper: rhythm.taper, ...(activeBoundary ? { held: activeBoundary.held } : held ? { held } : {}) },
   );
   if (ok) return attention;
   return { ...attention, lease: undefined, available: remaining > 0 && now >= nextAt };

@@ -505,6 +505,7 @@ async function resolveSourceInner(
       const basis = await openWorkbookQuestionSources(tx, fact, {
         maySend: access.maySend, purpose: sourcePurpose(access), track: (...args) => questionSources.push(args),
         ...(access.ownerExternalRead && { ownerExternalRead: true }),
+        ...(access.held ? { held: access.held } : {}),
       });
       if (!basis) {
         const answer = target.kind === 'answer-slot' ? project(fact, target, 'workspace') : undefined;

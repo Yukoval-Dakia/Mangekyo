@@ -317,7 +317,7 @@ export async function memoryBasis(
   }
   return firstForPurpose<ContextBasis>(purposes, async purpose => {
     if (!purposeAllows(snapshot.purpose, purpose)) return;
-    const basis = await assertionSupport(tx, snapshot, purpose, current, input.now);
+    const basis = await assertionSupport(tx, snapshot, purpose, current, input.now, held);
     if (!basis?.length || basis.some(ref => held.has(ref.id))) return;
     const reader = readers(purpose, () => true);
     const opened = await Promise.all(basis.map(ref => readAvailable(() => reader.reopen({ ...workspaceInput(ref), type: ref.type }))));
@@ -351,6 +351,7 @@ export async function openAuthorizedWorkbookRecall(
       opened = await openWorkbookQuestionSources(tx, submission, {
         purpose,
         maySend: recallMaySend,
+        ...(held ? { held } : {}),
         track: (fact, mode) => { tracked.push({ fact, mode: mode ?? 'following' }); },
       }, targetItem);
     } catch {
@@ -653,7 +654,7 @@ export function createLearnerContextAssembler(
             ? (f: FactSnapshot) => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))
             : options.causes ?? (options.preloadedHeld ? learnerMisconceptions(tx, options.preloadedHeld) : () => true);
           const items = recall ? await recall.allCauses() : (await readMisconceptions(tx,
-            causeReader, undefined, { check: async f => input.recipientCheck(f) })).items;
+            causeReader, undefined, { check: async f => input.recipientCheck(f), held })).items;
           for (const item of items) {
             const { value } = item;
             const [fact, ...sources] = misconceptionWitnesses(item);
@@ -773,8 +774,13 @@ export type LoadAuthoringBasisInput = AuthoringBasisInput & {
 
 export const assembleTeachingContext = (
   tx: ReadTransaction, surface: ContextSurface, maySend: (fact: FactSnapshot) => boolean,
-  options: { readonly query?: string; readonly anchorIds?: readonly string[] },
-) => createLearnerContextAssembler(tx).assemble({
+  options: {
+    readonly query?: string; readonly anchorIds?: readonly string[];
+    readonly preloadedHeld?: ReadonlySet<string>;
+  },
+) => createLearnerContextAssembler(
+  tx, options.preloadedHeld ? { preloadedHeld: options.preloadedHeld } : {},
+).assemble({
   surface, privacyProfile: 'standard', purposeMask: ['teaching'],
   ...(options.query ? { query: options.query } : {}), ...(options.anchorIds?.length ? { anchorIds: options.anchorIds } : {}),
   recipientCheck: async fact => maySend(fact), now: new Date().toISOString(),
@@ -789,10 +795,13 @@ export async function loadAuthoringBasis(
   const learningAsOfMs = Date.now();
   const [{ snap, snapshots, conceptsFor }, assembledContext, { items: crystals }, craft] = await Promise.all([
     questionBankSnapshot(tx, { purpose: 'teaching', maySend, learningAsOfMs }, heldFactIds),
-    assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, { ...(input.topic ? { query: input.topic } : {}), anchorIds }),
-    readMisconceptions(tx, maySend, anchorIds),
+    assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, {
+      ...(input.topic ? { query: input.topic } : {}), anchorIds, preloadedHeld: heldFactIds,
+    }),
+    readMisconceptions(tx, maySend, anchorIds, { held: heldFactIds }),
     input.includeCraftPlaybooks
-      ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds) : Promise.resolve({ playbooks: [], facts: [] }),
+      ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds, heldFactIds)
+      : Promise.resolve({ playbooks: [], facts: [] }),
   ]);
   const recent = input.mode === 'full' && anchorIds.length ? recentFlowFragments(snap, learningAsOfMs, heldFactIds) : undefined;
   const prioritySourceIds = anchorIds.flatMap(id => recent?.get(id)?.map(item => item.id) ?? []);
@@ -848,9 +857,10 @@ export async function loadAuthoringBasis(
 }
 
 export async function collectCraftPlaybookSignals(
-  tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean, trialConcepts: readonly string[] = [],
+  tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean,
+  trialConcepts: readonly string[] = [], preloadedHeld?: ReadonlySet<string>,
 ) {
-  const held = await listMemoryHolds(tx);
+  const held = preloadedHeld ?? await listMemoryHolds(tx);
   const readers = snapshotFactReaders(tx);
   const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc', limit: 32 });
   const items: (PlaybookRecall & { id: string })[] = [];
@@ -935,7 +945,9 @@ async function oldMistake(
     return readAvailable(async () => {
       const fact = await reader.fact(factId(id), { mode: 'following' });
       if (fact.type !== workbookAttemptType) return;
-      const source = await openWorkbookQuestionSources(tx, fact, { maySend, track: (ref, mode) => basis.push(toWitness(ref, mode)) });
+      const source = await openWorkbookQuestionSources(tx, fact, {
+        maySend, ...(held ? { held } : {}), track: (ref, mode) => basis.push(toWitness(ref, mode)),
+      });
       return source && { ...source, fact, basis: [toWitness(fact, 'following'), ...basis] };
     });
   };
@@ -984,7 +996,8 @@ async function firstTurnSlots(
   { tx, readers, held }: ContextRead, { turn, submission, settings, counter, maySend, assembled, carePaused }: FirstTurnRequest,
 ) {
   const selection = submission.currentObject;
-  const current = selection && await readCurrentLearningObject(tx, selection, maySend);
+  const current = selection
+    && await readCurrentLearningObject(tx, selection, maySend, undefined, undefined, undefined, held);
   if (selection && (!current || current.basisDigest !== selection.basisDigest)) return;
   const origin = await readFactOrigin(tx, factId(turn));
   const turnTick = origin && BigInt(origin.tick);
@@ -996,7 +1009,7 @@ async function firstTurnSlots(
     const fact = await openFactWith(read, factId(root.id));
     if (fact?.type !== workbookAttemptType) return older;
     const attempt = workbookAttempt(fact.value);
-    const evidence = studioWorkbookEvidence(teachingPurpose, maySend);
+    const evidence = studioWorkbookEvidence(teachingPurpose, maySend, undefined, held);
     const tracked = readers(teachingPurpose, maySend, { onRead: (item, mode) => extraBasis.push(toWitness(item, mode)) });
     const cutoff = await readLearnerClock(tx);
     for (const itemId of new Set(attempt.feedback
@@ -1047,7 +1060,9 @@ async function firstTurnSlots(
     captured[slot] = jitExcerpt(row.id, fact.ref.rev, raw, textLimits[slot]);
   }
   if (!assembled && !carePaused && concepts.size && turnTick !== undefined) {
-    const { items } = await readMisconceptions(tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick });
+    const { items } = await readMisconceptions(
+      tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick, held },
+    );
     const hit = items.find(m => concepts.has(m.value.conceptId)) ?? items[0];
     const [root, ...sources] = hit ? misconceptionWitnesses(hit) : [];
     if (hit && root) {

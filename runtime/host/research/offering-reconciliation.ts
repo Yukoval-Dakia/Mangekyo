@@ -926,7 +926,7 @@ export async function reconcileSurfaceOfferings(
 
   let attentionCache: Awaited<ReturnType<typeof currentAttention>> | undefined;
   const readAttention = async () => {
-    attentionCache ??= await currentAttention(tx, rhythm, boundary);
+    attentionCache ??= await currentAttention(tx, rhythm, boundary, effectiveHeld);
     return attentionCache;
   };
   for (const latest of latestById.values()) {

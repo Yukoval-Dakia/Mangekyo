@@ -325,6 +325,7 @@ async function openOfferingFacts(
   maySend: ExternalSourceRecipient,
   excluded: (id: string, value: unknown) => boolean,
   nowMs: number,
+  held?: ReadonlySet<string>,
 ): Promise<{
   readonly witnesses: Map<FactId, FactSnapshot>;
   readonly projected: ProjectedOfferingFact[];
@@ -341,11 +342,13 @@ async function openOfferingFacts(
     const direct = await readAvailable(() => reader.fact(id, { mode: 'following' }));
     if (!direct || !permitted(direct)) return undefined;
     if (!DIRECT_DOMAIN_TYPES.includes(direct.type)) {
-      const opened = await openTrackedSource(tx, id, purpose, permitted, fact => witnesses.set(fact.ref.id, fact));
+      const opened = await openTrackedSource(
+        tx, id, purpose, permitted, fact => witnesses.set(fact.ref.id, fact), held,
+      );
       if (!opened || opened.rev !== direct.ref.rev) return undefined;
     }
     const item = await readAvailable(() => projectVerifiedFact(
-      tx, direct, purpose, permitted, witness => { witnesses.set(witness.ref.id, witness); }, nowMs,
+      tx, direct, purpose, permitted, witness => { witnesses.set(witness.ref.id, witness); }, nowMs, held,
     ));
     if (!item) return undefined;
     projected.push(item);
@@ -354,9 +357,10 @@ async function openOfferingFacts(
   for (const fact of witnesses.values()) {
     if (isRestrictedOfferingFact(fact, nowMs) || excluded(fact.ref.id, fact.value)) return undefined;
   }
-  await recheckFactBasis(tx, 'teaching', witnesses.values(), maySend);
+  const basisOpts = held ? { held } : undefined;
+  await recheckFactBasis(tx, 'teaching', witnesses.values(), maySend, basisOpts);
   if (purpose === researchPurpose) {
-    await recheckFactBasis(tx, researchPurpose, witnesses.values(), maySend);
+    await recheckFactBasis(tx, researchPurpose, witnesses.values(), maySend, basisOpts);
   }
   return { witnesses, projected };
 }
@@ -449,7 +453,7 @@ export async function composeOfferingDraft(
 
   const uniqueIds = [...new Set([request.target, ...(request.compareWith ?? [])])];
   if (!uniqueIds.length || uniqueIds.length > 8) return undefined;
-  const opened = await openOfferingFacts(tx, uniqueIds, purpose, maySend, boundary.excluded, now);
+  const opened = await openOfferingFacts(tx, uniqueIds, purpose, maySend, boundary.excluded, now, boundary.held);
   if (!opened) return undefined;
 
   const primaryFact = opened.projected[0]!;
@@ -653,7 +657,7 @@ export async function resolveOfferingArtifact(
     sourceSnaps.push(snap);
     if (!refIds.has(row.id)) continue;
     const item = await readAvailable(() =>
-      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, now),
+      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, now, boundary.held),
     );
     if (!item) return undefined;
     projectedById.set(row.id, item);
