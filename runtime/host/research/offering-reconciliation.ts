@@ -127,6 +127,7 @@ export type RegisterPreparedOfferingRequest = Readonly<{
   readonly timeZone?: string;
   readonly maySend?: ExternalSourceRecipient;
   readonly probeAudio?: AudioReadinessProbe;
+  readonly held?: ReadonlySet<string>;
   readonly requestKey: string;
 }>;
 
@@ -144,6 +145,7 @@ async function classifySkipBucket(
   now: number,
   timeZone: string,
   rhythm: SurfaceRhythm,
+  preloadedHeld?: ReadonlySet<string>,
 ): Promise<{ readonly bucket: Exclude<OfferingAccountingOutcome, 'prepared'>; readonly reason: string }> {
   if (rhythm.carePaused || rhythm.researchDisabled) return { bucket: 'budget_blocked', reason: 'paused_or_disabled' };
   if (req.background && await backgroundBlock(tx, now)) {
@@ -152,7 +154,7 @@ async function classifySkipBucket(
   if (rhythm.taper && (rhythm.taper.stage === 'exam_day' || rhythm.taper.stage === 'quiet')) {
     return { bucket: 'budget_blocked', reason: 'exam_taper' };
   }
-  const boundary = await surfaceBoundary(tx, now, timeZone);
+  const boundary = await surfaceBoundary(tx, now, timeZone, preloadedHeld);
   if (!boundary) return { bucket: 'missing_basis', reason: 'no_active_goal' };
   const read = createCommandReadContext(tx, 'teaching');
   const target = await available(() => read.fact(req.target, { mode: 'following' }));
@@ -175,7 +177,10 @@ export async function registerPreparedOffering(
 ): Promise<RegisterPreparedOfferingResult> {
   const now = req.now ?? Date.now();
   const timeZone = req.timeZone ?? HOST_ZONE();
-  const rhythm = await surfaceRhythm(tx, now, timeZone);
+  const [rhythm, preloadedHeld] = await Promise.all([
+    surfaceRhythm(tx, now, timeZone),
+    req.held ? Promise.resolve(req.held) : listMemoryHolds(tx),
+  ]);
   const anchor = req.anchor === 'focus' && rhythm.todayFocusLocked ? 'note' : req.anchor;
   const composed = await composeOfferingDraft(tx, {
     target: req.target,
@@ -187,11 +192,12 @@ export async function registerPreparedOffering(
     ...(req.prominence ? { prominence: req.prominence } : {}),
     ...(req.background ? { background: true } : {}),
     ...(req.maySend ? { maySend: req.maySend } : {}),
+    held: preloadedHeld,
     probeAudio: req.probeAudio ?? defaultAudioProbe,
     now, timeZone,
   });
   if (!composed) {
-    const skip = await classifySkipBucket(tx, req, now, timeZone, rhythm);
+    const skip = await classifySkipBucket(tx, req, now, timeZone, rhythm, preloadedHeld);
     await tx.withLearnerWrite(tick => recordOfferingAccounting(tx, tick, {
       outcome: skip.bucket, at: now, reason: skip.reason, source: req.source, targetId: req.target,
     }, stableId('offer-acct-skip', req.requestKey)));
@@ -681,6 +687,10 @@ export async function reconcileSurfaceOfferings(
         if (!snap) continue;
         const rec = asRecord(snap.value);
         if (rec.kind === 'concept' && !effectiveHeld.has(sid)) targetConcepts.add(sid);
+        if (typeof rec.conceptId === 'string' && !effectiveHeld.has(rec.conceptId)
+            && !boundary?.excluded(rec.conceptId, undefined)) {
+          targetConcepts.add(rec.conceptId);
+        }
         if (Array.isArray(rec.conceptIds)) {
           for (const cid of rec.conceptIds) {
             if (typeof cid === 'string' && !effectiveHeld.has(cid) && !boundary?.excluded(cid, undefined)) {

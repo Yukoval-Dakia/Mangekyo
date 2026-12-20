@@ -69,6 +69,9 @@ import {
 } from './research-shared.ts';
 import { openDirectiveActions } from './standing-mandates.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { createBoundedEvidenceReadTool, createReadOnlySandboxTool } from './wave-c-bounded-evidence.ts';
+import { consumeInquiryBacklog } from './wave-c-semantic-gardening.ts';
 
 export { resolveCruiseBudgetUsd } from './faculty-budget.ts';
 
@@ -226,8 +229,12 @@ async function withVisibleSubjects<T>(
   const candidates = rows.map(row => ({ ...row, subjects: references(row) }));
   const subjects = candidates.flatMap(r => r.subjects);
   const ids = [...new Set(subjects)].filter(id => !held.has(id) && ulidExact.test(id));
-  const live = ids.length ? await listLiveFactRows(tx, { ids, purpose: PURPOSE }, true) : [];
-  const visible = new Set<string>(live.map(row => row.id));
+  const live = ids.length ? await listLiveFactRows(tx, { ids, purpose: PURPOSE }) : [];
+  const visible = new Set<string>(
+    live
+      .filter(row => !isCuriosityIsolated({ type: row.type, purpose: row.purpose, value: row.data }))
+      .map(row => row.id),
+  );
   return candidates.filter(r => r.subjects.every(id => id === 'question-corpus' || visible.has(id)));
 }
 
@@ -681,19 +688,30 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
               db, checkDispatch, facts.values(), route.maySend,
               async () => {
                 const sources = agentSources(facts.values());
-                const completed = await schedule_agent_job.execute(db, {
-                  skillId: facultyCruiseSkill.id, sources, signal,
-                  basisDigest: stableId(beat, JSON.stringify(sources), ...batch,
-                    ...input.overview.pendingTodos.map(t => t.id), ...phase1.dueWatches.map(w => w.id)),
-                }, signal => runBackgroundSkill(facultyCruiseSkill, input, {
-                  provider: route.provider, requestId, signal,
-                  ...(input.overview.revisitCandidates.length && { discoverable: offeringTools(db, {
+                const allowedSubjectIds = [...facts.keys()];
+                const evidenceRead = facts.size > 0
+                  ? createBoundedEvidenceReadTool({
+                      db, purpose: PURPOSE, allowedFacts: facts, maySend: route.maySend, authorize,
+                    })
+                  : undefined;
+                const discoverable = [
+                  ...(input.overview.revisitCandidates.length ? offeringTools(db, {
                     run: requestId, background: true, maySend: route.maySend, authorize,
                     known: id => input.overview.revisitCandidates.some(c => c.id === id),
                     track: fact => {
                       if (!facts.has(fact.ref.id)) throw requestError(409, '教研依据变更。', 'basis_stale');
                     },
-                  }) }),
+                  }) : []),
+                  createReadOnlySandboxTool({ discoverable: true }),
+                ];
+                const completed = await schedule_agent_job.execute(db, {
+                  skillId: facultyCruiseSkill.id, sources, signal,
+                  basisDigest: stableId(beat, JSON.stringify(sources), ...batch,
+                    ...input.overview.pendingTodos.map(t => t.id), ...phase1.dueWatches.map(w => w.id)),
+                }, signal => runBackgroundSkill(facultyCruiseSkill, { ...input, allowedSubjectIds }, {
+                  provider: route.provider, requestId, signal,
+                  ...(evidenceRead ? { evidenceRead } : {}),
+                  ...(discoverable.length ? { discoverable } : {}),
                   transport: cruiseBudget(route.provider.activeProviderId, () => host.snapshot(authorize)),
                 }), result => result.output.decisions.length + result.output.inquiryProposals.length > 0);
                 return {
@@ -839,6 +857,23 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           if (decision.mandateId && application.firedInCruise.has(decision.mandateId)) continue;
           spawnedChildren += await dispatchNow(decision, resolved, dueWatches);
         }
+      }
+      if (signal.aborted) return wait();
+      if (phase1.backlogForSignals.length) {
+        const consumed = await consumeInquiryBacklog({
+          db, ...(deps.jobs ? { jobs: deps.jobs } : {}), cruiseKey,
+          entries: phase1.backlogForSignals,
+          dismissedKeys: phase1.input.overview.dismissedKeys,
+          allowLlmDispatch: allowLlmCruise,
+          maintenanceUsd: phase1.input.maintenanceUsd,
+          explorationUsd: phase1.input.explorationUsd,
+          zeroCostOnly: localZeroCost,
+          nowMs,
+          signal,
+          emit,
+        }).catch(() => ({ records: [], handedOffJobs: 0, recordedFindings: 0 }));
+        spawnedChildren += consumed.handedOffJobs;
+        advanced ||= consumed.recordedFindings > 0;
       }
       if (signal.aborted) return wait();
       return spawnedChildren > 0 || advanced ? { status: 'advanced' as const, spawnedChildren } : wait(recheckAtMs);

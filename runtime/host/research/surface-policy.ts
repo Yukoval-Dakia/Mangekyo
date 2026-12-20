@@ -136,6 +136,8 @@ export async function resolveSurfaceBoundary(
     const linked = new Set<string>();
     const concepts = asRecord(value).conceptIds;
     if (Array.isArray(concepts)) for (const key of concepts) if (typeof key === 'string') linked.add(key);
+    const singleConcept = asRecord(value).conceptId;
+    if (typeof singleConcept === 'string' && singleConcept.trim()) linked.add(singleConcept.trim());
     for (const edge of graph?.flowSnap.neighborsById.get(id) ?? []) {
       if (edge.direction === 'out' && edge.relation === 'targets_concept') linked.add(edge.targetId);
     }
