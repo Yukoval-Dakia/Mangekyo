@@ -5,7 +5,9 @@ import {
   type Revision,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
-import { isOwnWordsClaim, itemId as takeawayItemId } from '@mangekyo/module-activity/views/takeaway-values';
+import {
+  isOwnWordsClaim, itemId as takeawayItemId, ownWordsClaimTypes,
+} from '@mangekyo/module-activity/views/takeaway-values';
 import { catchUnavailable, compareAscii, openFactOrNull } from '@mangekyo/module-activity/views/validation';
 import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
 import { questionOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
@@ -128,16 +130,20 @@ function isOwnWordsLineageClaim(
 
 async function verifyClaimLineage(
   tx: ReadTransaction,
-  claimId: FactId,
+  claimFact: FactSnapshot,
   claim: StoredV1Claim,
   scope: ObjectClaimScope,
   provenance: NonNullable<Awaited<ReturnType<typeof readMemoryClaimOrigin>>>,
   isHeld: MemoryHoldChecker,
+  grantHistory: GrantHistoryFn,
 ) {
+  const claimId = claimFact.ref.id;
   if (!isOwnWordsLineageClaim(claim, scope) || await isHeld(claimId)) return false;
+  if (!await grantHistory(claimFact, 1 as Revision, '0')) return false;
   for (const hop of provenance.basis) {
     if (hop.ref.id === claimId || await isHeld(hop.ref.id)) return false;
     if (!isOwnWordsLineageClaim(parseStoredClaim(hop.value), scope)) return false;
+    if (!await grantHistory(hop, 1 as Revision, '0')) return false;
   }
   const { origin } = provenance;
   if (
@@ -294,7 +300,12 @@ export type PersonalTakeawayOptions = {
 
 export type PersonalTakeawayScopeResult =
   | { readonly matched: false }
-  | { readonly matched: true; readonly objects: readonly FactSnapshot[] | undefined };
+  | {
+      readonly matched: true;
+      readonly objects: readonly FactSnapshot[] | undefined;
+      readonly origin?: StoredV1Claim;
+      readonly lineage?: readonly FactSnapshot[];
+    };
 
 export async function openPersonalTakeawayScope(
   tx: ReadTransaction,
@@ -331,8 +342,12 @@ export async function openPersonalTakeawayScope(
     workbookGrantHistory(tx, guardedStorage, current, rev, epoch);
 
   const { scope } = claim;
+  const claimFact = await open(claimId);
+  if (!claimFact || !ownWordsClaimTypes.includes(claimFact.type)) return fail;
   const provenance = options.provenance ?? await readMemoryClaimOrigin(claim, open);
-  if (!provenance || !await verifyClaimLineage(tx, claimId, claim, scope, provenance, isHeld)) return fail;
+  if (!provenance || !await verifyClaimLineage(tx, claimFact, claim, scope, provenance, isHeld, grantHistory)) {
+    return fail;
+  }
   const { paperId, itemId } = scope.anchor;
   if (!trySync(() => takeawayItemId(itemId))) return fail;
   const { basis } = scope;
@@ -395,7 +410,12 @@ export async function openPersonalTakeawayScope(
     if (matId === paper.materialId) continue;
     if ((await open(matId))?.type !== materialType) return fail;
   }
-  return { matched: true, objects: conceptRef ? [conceptFact!, attemptFact] : [attemptFact] };
+  return {
+    matched: true,
+    objects: conceptRef ? [conceptFact!, attemptFact] : [attemptFact],
+    ...(provenance.origin.version === 1 ? { origin: provenance.origin } : {}),
+    lineage: provenance.basis,
+  };
 }
 
 // Reading the latest claim alone does not establish access to a learner's words.

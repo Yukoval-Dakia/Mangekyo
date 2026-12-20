@@ -1658,3 +1658,195 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
   async () => {});
   await check(cases.base!, false, true);
 });
+
+studioPgTest('MAN-609 手账仅在显式许可时收录本人置顶口诀，严守逐版核验、暂缓、更正与零泄密', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const setDay = (day: string) => vi.setSystemTime(new Date(`${day}T08:00:00.000Z`));
+    setDay('2026-04-01');
+    const { activity, host, workbook, question, savePaper, submit, send } = await fixture(db);
+    const [companion] = await loadStudioTestModules('companion');
+    const { externalHost, connectorId, ingest } = await selectedSource(db);
+    const takeaways = openTakeaway(db, activity), memoryManagement = openMemoryManagement(db, activity, companion);
+    const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+    const { sendAs } = studioTestCommands(db, [activity, companion], 'man609', 'storage');
+    const grantClaim = studioTestCommands(db, [activity, companion], 'man609-grant', 'storage', {
+      crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['companion.claim'] } },
+    });
+    const privC = id('m609-privc'), extC = id('m609-extc'), matId = id('m609-mat');
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, matId, 'activity.textMaterial', { title: '材料', text: '正文' }, ['storage']);
+      await seedStudioFact(tx, tick, privC, 'content.asset',
+        { kind: 'concept', title: '仅存储概念', blocks: [], basis: [] }, ['storage']);
+      await seedStudioFact(tx, tick, extC, 'content.asset', {
+        kind: 'concept', title: '外部来源概念', blocks: [],
+        basis: [{ id: ingest.id, rev: 1, epoch: '0', type: captureSourceType }],
+      }, ['storage']);
+    }));
+    const savePin = async (
+      key: string, day: string, text: string, opts: { concept?: FactId; preTeach?: boolean; materialId?: FactId } = {},
+    ) => {
+      setDay(day);
+      const paper = id('m609-p-' + key), attempt = id('m609-a-' + key);
+      await savePaper('m609-p-' + key, paper, [{ ...question, conceptIds: opts.concept ? [opts.concept] : [] }],
+        opts.materialId ? { materialId: opts.materialId } : {});
+      await submit('m609-a-' + key, paper);
+      if (opts.preTeach) await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+      const saved = await takeaways.mutate(paper, attempt, 'save', {
+        requestId: id('m609-r-' + key), attemptRev: opts.preTeach ? 2 : 1, itemId: 'q1', text,
+      }) as { id: FactId; undo_token: string };
+      return { paper, attempt, claimId: saved.id, undo: saved.undo_token, text };
+    };
+    const teachPin = await savePin('teach', '2026-04-10', '已授教学口诀', { concept: conceptId, preTeach: true });
+    await grantClaim.send('activity.setWorkspaceTeaching', 't-pin',
+      { id: teachPin.claimId, expectedRev: 1, enabled: true });
+    const priv1 = await savePin('priv1', '2026-05-11', '先配平 CO_2 系数', { concept: privC });
+    const priv2 = await savePin('priv2', '2026-05-18', '同概念第二条口诀', { concept: privC });
+    const corrOrig = await savePin('corr', '2026-05-20', '更正前旧口诀', { concept: privC });
+    const extPin = await savePin('ext', '2026-05-25', '外部来源口诀', { concept: extC, materialId: matId });
+    const noC = await savePin('noc', '2026-06-03', '无概念升版口诀');
+    for (const [rev, enabled] of [[1, true], [2, false]] as const) {
+      await workbook.setTeaching(noC.paper, noC.attempt, { paperRev: rev, attemptRev: rev, enabled });
+    }
+    await send('activity.setWorkbookResearchUse', 'noc-r', {
+      paperId: noC.paper, attemptId: noC.attempt, revision: 3, allowed: true,
+    });
+    const roundtrip = await savePin('rt', '2026-06-05', '纯授权往返口诀', { concept: conceptId, preTeach: true });
+    await workbook.setTeaching(roundtrip.paper, roundtrip.attempt, { paperRev: 2, attemptRev: 2, enabled: false });
+    await grantClaim.send('activity.setWorkspaceTeaching', 'rt-on',
+      { id: roundtrip.claimId, expectedRev: 1, enabled: true });
+    await grantClaim.send('activity.setWorkspaceTeaching', 'rt-off',
+      { id: roundtrip.claimId, expectedRev: 2, enabled: false });
+    setDay('2026-06-10');
+    const corrRes = await memoryManagement.manage(corrOrig.claimId, {
+      requestId: id('m609-corr-req'), action: 'correct', rev: 1, accessEpoch: '0', text: '更正后现口诀',
+    }) as { id: string };
+    const corrId = factId(corrRes.id);
+    const toUndo = await savePin('undo', '2026-09-01', '已撤回口诀', { concept: privC });
+    const toForget = await savePin('forget', '2026-09-02', '已遗忘口诀', { concept: privC });
+    const toErase = await savePin('erase', '2026-09-03', '已擦除口诀', { concept: privC });
+    const midMut = await savePin('midmut', '2026-09-04', '中途实改口诀', { concept: privC });
+    await takeaways.mutate(toUndo.paper, undefined, 'undo', { undo_token: toUndo.undo });
+    await memoryManagement.manage(toForget.claimId, {
+      requestId: id('m609-fgt'), action: 'forget', rev: 1, accessEpoch: '0',
+    });
+    await eraseOriginal(db, host.scope, {
+      actor: 'learner', confirmed: true, requestId: commandId(id('m609-erase')), root: toErase.claimId, expectedRev: 1,
+    }, async () => ({ ids: [toErase.claimId], commandTypes: ['activity.saveOwnWordsTakeaway'], hasObject: false }),
+    async () => {});
+    const readOwn = (fid: FactId) => host.snapshot(tx => host.read(tx, 'storage').fact(fid, { mode: 'following' }));
+    const midVal = (await readOwn(midMut.claimId)).value as JsonObject;
+    await write([{ kind: 'correct', id: midMut.claimId, expectedRev: 1 as Revision,
+      data: { ...midVal, text: '篡改一次' } }], 680);
+    await write([{ kind: 'correct', id: midMut.claimId, expectedRev: 2 as Revision, data: midVal }], 681);
+    await mutateFactAccess(db, midMut.claimId, { bumpEpoch: true });
+    await mutateFactAccess(db, midMut.claimId, { bumpEpoch: true });
+    const baseVal = (await readOwn(priv1.claimId)).value as JsonObject;
+    const badScope = { ...(baseVal.scope as JsonObject), anchor: { paperId: teachPin.paper, itemId: 'q1' } };
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('m609-note-unpin'), 'activity.organizerNote',
+        { markdown: '普通未置顶手记' }, ['storage'], { sticky: false });
+      await seedStudioFact(tx, tick, id('m609-note-pin'), 'activity.organizerNote',
+        { markdown: '仅存储置顶手记' }, ['storage'], { sticky: true });
+      await seedStudioFact(tx, tick, id('m609-nonsticky'), 'companion.claim',
+        { ...baseVal, sticky: false, text: '非置顶主张', savedAt: '2026-09-05T08:00:00.000Z' }, ['storage']);
+      await seedStudioFact(tx, tick, id('m609-turnonly'), 'companion.claim',
+        { ...baseVal, text: '仅本轮口诀', savedAt: '2026-09-06T08:00:00.000Z' }, ['storage', 'turn_only:t']);
+      await seedStudioFact(tx, tick, id('m609-temp'), 'companion.claim',
+        { ...baseVal, text: '临时口诀', savedAt: '2026-09-07T08:00:00.000Z' }, ['storage', 'temporary']);
+      await seedStudioFact(tx, tick, id('m609-comp'), 'companion.claim',
+        { ...baseVal, text: '非本人写入口诀', savedAt: '2026-09-08T08:00:00.000Z' }, ['storage'], { author: 'companion' });
+      await seedStudioFact(tx, tick, id('m609-forged'), 'companion.claim',
+        { ...baseVal, scope: badScope, text: '伪造范围口诀', savedAt: '2026-09-09T08:00:00.000Z' }, ['storage']);
+    }));
+    await using server = await startStudioHttp(db, { memoryManagement });
+    const getFolio = async (query = '') => {
+      const res = await fetch(`${server.origin}/api/export?format=folio${query}`);
+      return {
+        status: res.status, md: await res.text(),
+        cd: decodeURIComponent(res.headers.get('Content-Disposition') ?? ''),
+        wm: res.headers.get('X-Deletion-Watermark'),
+      };
+    };
+    const countOf = (md: string, needle: string) => md.split(needle).length - 1;
+    for (const q of ['', '&includePersonalTakeaways=0', '&includePersonalTakeaways=false']) {
+      const def = await getFolio(q);
+      expect(def.status).toBe(200);
+      expect(countOf(def.md, '已授教学口诀')).toBe(1);
+      expect(def.md).toContain('# 学习手账 · 2026-04-10');
+      expect(def.cd).toContain('学习手账-2026-04-10.md');
+      for (const secret of [
+        'CO\\_2', '同概念第二条口诀', '无概念升版口诀', '纯授权往返口诀', '更正后现口诀', '外部来源口诀', '2026-05', '2026-06', '2026-09',
+      ]) expect(def.md).not.toContain(secret);
+    }
+    for (const bad of ['&includePersonalTakeaways=yes', '&includePersonalTakeaways=1&includePersonalTakeaways=0']) {
+      expect((await getFolio(bad)).status).toBe(400);
+    }
+    const expectedAdmitted = [
+      '已授教学口诀', '先配平 CO\\_2 系数', '同概念第二条口诀', '无概念升版口诀', '纯授权往返口诀', '更正后现口诀', '外部来源口诀',
+    ];
+    const neverAdmitted = [
+      '更正前旧口诀', '已撤回口诀', '已遗忘口诀', '已擦除口诀', '中途实改口诀', '普通未置顶手记', '仅存储置顶手记',
+      '非置顶主张', '仅本轮口诀', '临时口诀', '非本人写入口诀', '伪造范围口诀', '2026-09',
+    ];
+    for (const q of ['&includePersonalTakeaways=1', '&includePersonalTakeaways=true']) {
+      const opt = await getFolio(q);
+      expect(opt.status).toBe(200);
+      expect(opt.md).toContain('# 学习手账 · 2026-04-10 至 2026-06-10');
+      expect(opt.cd).toContain('学习手账-2026-04-10至2026-06-10.md');
+      for (const text of expectedAdmitted) expect(countOf(opt.md, text)).toBe(1);
+      for (const bad of neverAdmitted) expect(opt.md).not.toContain(bad);
+    }
+    for (const [target, hidden] of [
+      [corrId, '更正后现口诀'], [corrOrig.claimId, '更正后现口诀'],
+      [extPin.attempt, '外部来源口诀'], [privC, '先配平 CO\\_2 系数'],
+    ] as const) {
+      await sendAs('companion.setMemoryHold', `m609-h-${target}-1`, { target, held: true });
+      const heldFolio = await getFolio('&includePersonalTakeaways=1');
+      expect(heldFolio.md).not.toContain(hidden);
+      if (target === corrId || target === corrOrig.claimId) {
+        expect(heldFolio.md).not.toContain('更正前旧口诀');
+        expect(heldFolio.md).not.toContain('2026-06-10');
+      }
+      await sendAs('companion.setMemoryHold', `m609-h-${target}-0`, { target, held: false });
+      expect((await getFolio('&includePersonalTakeaways=1')).md).toContain(hidden);
+    }
+    for (const [key, target] of [['paper', extPin.paper], ['mat', matId], ['ext', ingest.id]] as const) {
+      const holdId = id('m609-dh-' + key);
+      await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, holdId,
+        'companion.memoryHold', { target, held: true }, ['storage'])));
+      expect((await getFolio('&includePersonalTakeaways=1')).md).not.toContain('外部来源口诀');
+      await mutateFactAccess(db, holdId, { retract: true });
+      expect((await getFolio('&includePersonalTakeaways=1')).md).toContain('外部来源口诀');
+    }
+    await externalHost.mutate!(connectorId, 'revoke', {
+      requestId: 'm609-ext-rev', deletionWatermark: await host.snapshot(deletionWatermark),
+      selectionId: 'ext-sel-1', expectedEpoch: '1',
+    });
+    expect((await getFolio('&includePersonalTakeaways=1')).md).not.toContain('外部来源口诀');
+    for (const [target, rev, patch, hidden, seq] of [
+      [noC.attempt, 4, { answers: { q1: '9' } }, '无概念升版口诀', 682],
+      [roundtrip.paper, 3, { title: '改卷' }, '纯授权往返口诀', 684],
+      [privC, 1, { title: '改概念' }, '先配平 CO\\_2 系数', 686],
+    ] as [FactId, number, JsonObject, string, number][]) {
+      const val = (await readOwn(target)).value as JsonObject;
+      await write([{ kind: 'correct', id: target, expectedRev: rev as Revision, data: { ...val, ...patch } }], seq);
+      await write([{ kind: 'correct', id: target, expectedRev: (rev + 1) as Revision, data: val }], seq + 1);
+      expect((await getFolio('&includePersonalTakeaways=1')).md).not.toContain(hidden);
+    }
+    const archiveRes = await fetch(`${server.origin}/api/export`);
+    expect(archiveRes.status).toBe(200);
+    expect(archiveRes.headers.get('Content-Type')).toContain('application/json');
+    expect(archiveRes.headers.get('X-Deletion-Watermark')).toBe(await host.snapshot(deletionWatermark));
+    expect(await host.snapshot(async tx => [
+      (await currentTakeaways(tx, 'teaching')).map(r => r.id),
+      (await currentTakeaways(tx, 'background-research')).length,
+    ])).toEqual([[teachPin.claimId], 0]);
+    const copilotCtx = JSON.stringify(await previewLearnerContext(db, 'copilot'));
+    for (const secret of ['CO_2', '同概念第二条口诀', '纯授权往返口诀', '更正后现口诀']) {
+      expect(copilotCtx).not.toContain(secret);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
