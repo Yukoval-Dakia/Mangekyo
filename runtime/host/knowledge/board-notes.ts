@@ -1,5 +1,5 @@
 import {
-  factId, isFactUnavailable, listLiveFactRows, listPendingProposals, stableId,
+  factId, isFactUnavailable, listPendingProposals, readObjectCatalog, stableId,
   type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -42,7 +42,7 @@ export async function readBoardLinks(tx: ReadTransaction, id: string, maySend?: 
   const links = [];
   const seenEdges = new Set<string>();
   const candidates: Array<{ edge: KnowledgeEdge; proposalId: string; edgeId: FactId; confirmed: boolean }> = [];
-  const liveEdges = await listLiveFactRows(tx, {
+  const liveEdges = await readObjectCatalog(tx, {
     types: [knowledgeEdgeType], purpose: 'teaching', jsonField: ['scope', boardScope], order: 'changed_desc',
   });
   for (const row of liveEdges) {

@@ -1,6 +1,7 @@
 import {
   createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
-  manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest, revalidateSnapshotManifest, snapshotFactReaders,
+  manifestFactInputs, parseManifest, readEdgeDirectory, readObjectCatalog, readSlotDerivations,
+  revalidateManifest, revalidateSnapshotManifest, snapshotFactReaders,
   readFlowDirectory, type FlowDirectory, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
@@ -71,6 +72,8 @@ async function checkExternalFact(
 export type RecordFlowOptions = {
   directory?: FlowDirectory;
   includeDerivations?: readonly string[];
+  propagateHolds?: boolean;
+  snapshotRevalidate?: boolean;
   learningAsOfMs?: number;
   includePosttestEvidence?: boolean;
   workbookEvidence?: boolean | 'mastery' | 'practice' | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
@@ -208,17 +211,28 @@ async function loadRecordFlow(
   const isLegacyDir = options.directory === 'names' || options.directory === 'bank'
     || (typeof options.directory === 'object' && 'questions' in options.directory);
   const excludeHeldDir = isLegacyDir ? true : Boolean(excludedIds?.size);
-  const [liveFacts, fullDerivs] = options.directory ? [
+  const propagateHolds = Boolean(options.directory && options.propagateHolds && excludedIds?.size);
+  const [baseFacts, fullDerivs] = options.directory ? [
     await readFlowDirectory(tx, options.directory, use, { excludeHeld: excludeHeldDir }), [],
   ] as const : await Promise.all([
-    listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
+    readObjectCatalog(tx, { types: [...FLOW_FACT_TYPES], purpose: use, order: 'changed_desc' }),
     readSlotDerivations(tx, {
       slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true,
     }),
   ]);
   // A held index may predate the current grant. Use it only to suppress, never as flow evidence.
-  const heldIndexes = !options.directory && excludedIds?.size
-    ? await listLiveFactRows(tx, { types: [misconceptionType], ids: [...excludedIds] }) : [];
+  const [heldFlowRows, heldIndexes] = excludedIds?.size && (!options.directory || propagateHolds)
+    ? await Promise.all([
+      propagateHolds
+        ? listLiveFactRows(tx, { ids: [...excludedIds], types: [...FLOW_FACT_TYPES], purpose: use })
+        : Promise.resolve([]),
+      listLiveFactRows(tx, { types: [misconceptionType], ids: [...excludedIds] }),
+    ])
+    : [[], []] as const;
+  const baseIds = new Set(baseFacts.map(r => r.id));
+  const liveFacts = heldFlowRows.length
+    ? [...baseFacts, ...heldFlowRows.filter(r => !baseIds.has(r.id))]
+    : baseFacts;
   const heldAttempts: (typeof liveFacts)[number][] = [];
   const heldAttemptIds = new Set<string>();
   const heldAppealRows: (typeof liveFacts)[number][] = [];
@@ -347,7 +361,7 @@ async function loadRecordFlow(
     }
     const assessTypes = ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment']
       .filter(t => wanted.has(t));
-    if (assessTypes.length && allowed.some(r => r.type === workbookAttemptType)) {
+    if (assessTypes.length && (allowed.some(r => r.type === workbookAttemptType) || heldAttempts.length > 0)) {
       queries.push(readSlotDerivations(tx, { ...base, slotTypes: assessTypes }));
     }
     rawDerivs = queries.length ? (await Promise.all(queries)).flat() : [];
@@ -424,12 +438,55 @@ async function loadRecordFlow(
     }
     if (heldFacts.length) {
       const heldIds = new Set(heldFacts.map(f => f.id));
+      const extraHeldFacts: RawFlowFact[] = [];
+      if (options.directory) {
+        const missingPapers = new Set<string>();
+        const sourceQuestions = new Set<string>();
+        for (const attempt of heldFacts) {
+          const data = rec(attempt.data);
+          const pid = str(data.paperId);
+          if (pid && !withHeld.has(pid)) missingPapers.add(pid);
+          const qs = rec(data.paper).questions;
+          if (Array.isArray(qs)) for (const raw of qs) {
+            const qid = str(rec(rec(raw).sourceQuestionRef).id);
+            if (qid) sourceQuestions.add(qid);
+          }
+        }
+        const [paperRows, edgeRows, appealCatalog] = await Promise.all([
+          missingPapers.size
+            ? listLiveFactRows(tx, { ids: [...missingPapers], purpose: use }) : Promise.resolve([]),
+          sourceQuestions.size
+            ? readEdgeDirectory(tx, {
+              anchors: [...sourceQuestions], direction: 'out', relations: ['targets_concept'], purpose: use,
+            }) : Promise.resolve([]),
+          heldAppealRows.length
+            ? Promise.resolve([])
+            : readObjectCatalog(tx, { types: [workbookAppealGrade.type], purpose: use }),
+        ]);
+        for (const row of [...paperRows, ...edgeRows]) {
+          if (withHeld.has(row.id) || excludedIds?.has(row.id)) continue;
+          const snap = snapshotOf(row);
+          if (options.maySend && !options.maySend(snap)) continue;
+          try { await authorize(snap); } catch { continue; }
+          withHeld.set(row.id, snap);
+          extraHeldFacts.push({
+            id: row.id, type: row.type, rev: row.currentRev, author: '', createdTick: row.createdTick,
+            purpose: snap.purpose, data: row.data,
+          });
+        }
+        for (const row of appealCatalog) {
+          if (!heldAppealRows.some(r => r.id === row.id)) heldAppealRows.push(row);
+        }
+      }
       const heldAppeals: RawFlowFact[] = [];
       if (heldAppealRows.length) {
         const heldReader = createAuthorizedFactReader(
-          tx, use, fact => (!options.excludedIds?.has(fact.ref.id) || heldIds.has(fact.ref.id)) && (options.maySend?.(fact) ?? true),
+          tx, use, fact => (!options.excludedIds?.has(fact.ref.id) || heldIds.has(fact.ref.id))
+            && (options.maySend?.(fact) ?? true),
         );
-        const heldBasis = { fact: async (...args: Parameters<typeof heldReader.fact>) => authorize(await heldReader.fact(...args)) };
+        const heldBasis = {
+          fact: async (...args: Parameters<typeof heldReader.fact>) => authorize(await heldReader.fact(...args)),
+        };
         for (const row of heldAppealRows) {
           const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade.schema.parse(row.data);
           if (!heldIds.has(attemptId)) continue;
@@ -441,12 +498,24 @@ async function loadRecordFlow(
         }
       }
       const authorizedIds = new Set(derivations.map(d => d.id));
-      const assessmentDerivs = rawDerivs.filter(
+      let assessmentDerivs = rawDerivs.filter(
         d => !authorizedIds.has(d.id) && (d.slotType === 'activity.workbookRubricAssessment'
           || d.slotType === 'activity.workbookFormalAssessment'),
       );
-      const heldDerivs = assessmentDerivs.length ? await authorizedDerivations(tx, assessmentDerivs, withHeld, use, revalidate) : [];
-      const heldSnap = indexRecordFlowSnapshot([...allowed, ...heldFacts, ...heldAppeals], [...derivations, ...heldDerivs]);
+      if (options.directory && !options.includeDerivations?.some(
+        t => t === 'activity.workbookRubricAssessment' || t === 'activity.workbookFormalAssessment',
+      )) {
+        const loaded = await readSlotDerivations(tx, {
+          slotTypes: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
+          lifecycles: ['effective'], onlyLive: true, currentOnly: true,
+        });
+        assessmentDerivs = loaded.filter(d => !authorizedIds.has(d.id));
+      }
+      const heldDerivs = assessmentDerivs.length
+        ? await authorizedDerivations(tx, assessmentDerivs, withHeld, use, revalidate) : [];
+      const heldSnap = indexRecordFlowSnapshot(
+        [...allowed, ...extraHeldFacts, ...heldFacts, ...heldAppeals], [...derivations, ...heldDerivs],
+      );
       for (const attempt of heldFacts) {
         for (const id of heldAttemptConceptIds(attempt, heldSnap)) suppressedConceptIds.add(id);
       }
@@ -455,7 +524,13 @@ async function loadRecordFlow(
   // 考试范围回退只有标题，没有概念 ID。仅在学习者自己的存储视角匹配，不能把标题带入教学快照。
   const suppressedConceptTitles = new Set<string>();
   if (use === 'storage' && !options.maySend && !options.include && excludedIds?.size) {
-    for (const row of liveFacts) {
+    const known = new Set<string>(liveFacts.map(r => r.id));
+    const missingTitleIds = [...suppressedConceptIds].filter(id => !known.has(id));
+    const extraTitles = missingTitleIds.length
+      ? await listLiveFactRows(tx, {
+        ids: missingTitleIds, types: ['content.asset', 'activity.workspaceEntry'], purpose: 'storage',
+      }) : [];
+    for (const row of [...liveFacts, ...extraTitles]) {
       if (!excludedIds.has(row.id) && !suppressedConceptIds.has(row.id)) continue;
       const data = rec(row.data);
       if (data.kind !== 'concept') continue;
@@ -492,17 +567,7 @@ async function loadRecordFlow(
 }
 
 export const loadFlowDirectorySnapshot = (tx: ReadTransaction, options: FlowDirectoryOptions) =>
-  loadRecordFlow(tx, options, revalidateManifest);
+  loadRecordFlow(tx, options, options.snapshotRevalidate ? revalidateSnapshotManifest : revalidateManifest);
 
 export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: RecordFlowOptions = {}) =>
   loadRecordFlow(tx, options, revalidateManifest);
-
-export const loadRecordFlowSnapshot = async (
-  tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set(),
-) => (await loadRecordFlow(
-  tx, { purpose: 'storage', excludedIds, workbookEvidence: 'practice' }, revalidateManifest,
-)).snap;
-
-export const loadWorkspaceRecordFlowSnapshot = async (
-  tx: ReadTransaction, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,
-) => (await loadRecordFlow(tx, { excludedIds, questionLinkHolds, workbookEvidence: true }, revalidateSnapshotManifest)).snap;

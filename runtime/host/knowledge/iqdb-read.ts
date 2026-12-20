@@ -12,8 +12,9 @@ import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { addSetValue } from '@mangekyo/module-content/views/content-guard';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { questionVerificationDeriver, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
+import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, storageRead, teachingRead } from '../core/identity.ts';
-import { loadAuthorizedRecordFlowSnapshot, type RecordFlowOptions } from '../core/record-flow.ts';
+import { loadFlowDirectorySnapshot, type RecordFlowOptions } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
 export async function bankExposureCounts(tx: ReadTransaction, held: ReadonlySet<string>) {
@@ -63,7 +64,13 @@ export async function questionBankSnapshot(
   holds?: ReadonlySet<string>,
 ) {
   const held = holds ?? await listMemoryHolds(tx);
-  const flow = await loadAuthorizedRecordFlowSnapshot(tx, { ...options, excludedIds: held, questionLinkHolds: held });
+  const flow = await loadFlowDirectorySnapshot(tx, {
+    ...options,
+    directory: options.directory ?? 'catalog',
+    ...(!options.directory && { includeDerivations: FLOW_DERIVATION_SLOT_TYPES, propagateHolds: true }),
+    excludedIds: held,
+    questionLinkHolds: held,
+  });
   const links = conceptLinksFromSnap(flow.snap);
   return { ...flow, held, links, conceptsFor: questionConceptIndex(links) };
 }

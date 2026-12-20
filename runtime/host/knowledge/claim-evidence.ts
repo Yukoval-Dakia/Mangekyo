@@ -1,8 +1,8 @@
 import {
-  bindFactGrantHistory, bindFactMemoryHolds, factId, FactNotFoundError, isFactUnavailable, listLiveFactRows,
-  readAvailable, readFactOrigin, readFactRevHistory,
-  type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
-  type Revision,
+  bindFactGrantHistory, bindFactMemoryHolds, factId, FactNotFoundError, isFactUnavailable, iterateObjectCatalog,
+  readAvailable, readFactOrigin, readFactRevHistory, readSupersedingFacts,
+  type FactId, type FactReadOptions, type FactSnapshot, type Json, type LiveFactRow, type ReadContext,
+  type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import {
@@ -458,26 +458,49 @@ export async function activeClaimSupport(
 
 export async function queryCurrentMemoryClaims(
   tx: ReadTransaction,
-  options: { ownTurn?: string | undefined; management?: boolean; query?: string; before?: string; learner?: boolean; type?: string },
+  options: {
+    ownTurn?: string | undefined; management?: boolean; query?: string;
+    before?: string; learner?: boolean; type?: string;
+  },
 ) {
   const { ownTurn, management, query, before, learner, type = claimType } = options;
-  const live = await listLiveFactRows(tx, { types: [type], order: 'created_desc_id_desc' });
-  const superseded = collectSupersededClaimIds(live, { ownTurn }).get(type);
+  const limit = learner || management ? 51 : 24;
   const needle = query?.toLowerCase();
-  const filtered = live.filter(row => {
+  const kept: { id: ClaimRef['id']; tick: Tick }[] = [];
+  const flush = async (batch: LiveFactRow[]) => {
+    if (!batch.length) return;
+    const superseding = await readSupersedingFacts(tx, { types: [type], targets: batch.map(row => row.id) });
+    const superseded = collectSupersededClaimIds(superseding, { ownTurn }).get(type);
+    for (const row of batch) {
+      if (superseded?.has(row.id)) continue;
+      kept.push({ id: row.id as ClaimRef['id'], tick: row.createdTick });
+      if (kept.length >= limit) break;
+    }
+    batch.length = 0;
+  };
+  const batch: LiveFactRow[] = [];
+  for await (const row of iterateObjectCatalog(tx, {
+    types: [type],
+    order: learner ? 'id_desc' : 'created_desc_id_desc',
+    ...(before !== undefined && { beforeId: before as FactId }),
+    ...(!learner && { purpose: 'teaching' }),
+    pageSize: 64,
+  })) {
     const d = row.data as Record<string, unknown> | null;
-    if (type !== claimType && (!d || typeof d !== 'object' || !('belief' in d))) return false;
-    if (ownTurn !== undefined && claimTurn(d) === ownTurn) return false;
-    if (superseded?.has(row.id)) return false;
-    if (needle !== undefined && !String(d?.text ?? d?.quote ?? '').toLowerCase().includes(needle)) return false;
-    if (before !== undefined && !(row.id < before)) return false;
+    if (type !== claimType && (!d || typeof d !== 'object' || !('belief' in d))) continue;
+    if (ownTurn !== undefined && claimTurn(d) === ownTurn) continue;
+    if (needle !== undefined && !String(d?.text ?? d?.quote ?? '').toLowerCase().includes(needle)) continue;
     if (!learner) {
       const beliefForgotten = (d?.belief as { forgotten?: unknown } | undefined)?.forgotten;
-      if (d?.action === 'forget' || beliefForgotten === true || String(beliefForgotten) === 'true') return false;
-      if (!purposeAllows(row.purpose, 'teaching')) return false;
+      if (d?.action === 'forget' || beliefForgotten === true || String(beliefForgotten) === 'true') continue;
+      if (!purposeAllows(row.purpose, 'teaching')) continue;
     }
-    return true;
-  });
-  if (learner) filtered.sort((a, b) => compareAscii(b.id, a.id));
-  return filtered.slice(0, learner || management ? 51 : 24).map(row => ({ id: row.id as ClaimRef['id'], tick: row.createdTick }));
+    batch.push(row);
+    if (batch.length >= limit) {
+      await flush(batch);
+      if (kept.length >= limit) break;
+    }
+  }
+  if (kept.length < limit) await flush(batch);
+  return kept;
 }

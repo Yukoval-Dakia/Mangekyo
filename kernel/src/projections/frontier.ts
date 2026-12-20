@@ -2,7 +2,10 @@ import { type LiveFactRow } from '../commands/fact-queries.ts';
 import { queryRows } from '../db/insert.ts';
 import type { ReadTransaction, SqlValue } from '../db/types.ts';
 import type { FactId } from '../declarations/ids.ts';
-import { catalogCovers, reopenOrdered } from './directory.ts';
+import { catalogCovers, readObjectCatalog, reopenOrdered } from './directory.ts';
+import {
+  extendedAllowedTypes, queryExtendedCovered, queryExtendedLedger, type ExtendedFlowScope,
+} from './frontier-scopes.ts';
 import { liveHoldTargets } from './holds.ts';
 
 type Neighbor = { id: FactId; from: FactId; to: FactId; kind: string; priority: number };
@@ -263,6 +266,8 @@ export type FlowDirectory =
   | 'names'
   | 'bank'
   | 'confusable'
+  | 'catalog'
+  | ExtendedFlowScope
   | { questions: readonly string[] }
   | { textbookShelf: readonly string[] }
   | { conceptPrimer: readonly string[] };
@@ -603,12 +608,29 @@ const ledgerConceptSubgraph = (
     ${holdClause('f.id', excludeHeld)} AND ${NOT_TOMBSTONED}
   ORDER BY f.changed_tick DESC,f.id`;
 
+function isExtendedScope(scope: FlowDirectory): scope is ExtendedFlowScope {
+  if (scope === 'planning' || scope === 'memorize' || scope === 'livingMine') return true;
+  return typeof scope === 'object' && ('records' in scope || 'nearMiss' in scope || 'backtrace' in scope);
+}
+
 // Preserve changed_desc order across pages. Only reopen the current version through the live purpose/tombstone gate.
 export async function readFlowDirectory(
   tx: ReadTransaction, scope: FlowDirectory, purpose: string, options: { readonly excludeHeld?: boolean } = {},
 ) {
   if (!purpose) return [];
   const excludeHeld = options.excludeHeld ?? true;
+  if (scope === 'catalog') {
+    return readObjectCatalog(tx, { types: flowFactTypes, purpose, order: 'changed_desc', excludeHeld });
+  }
+  if (isExtendedScope(scope)) {
+    if (typeof scope === 'object' && 'records' in scope && !scope.records.length) return [];
+    const allowedTypes = extendedAllowedTypes(scope, flowFactTypes);
+    const covered = await catalogCovers(tx, { types: allowedTypes, purposes: [purpose] });
+    const rows = covered
+      ? await queryExtendedCovered(tx, scope, purpose, allowedTypes, excludeHeld)
+      : await queryExtendedLedger(tx, scope, purpose, allowedTypes, excludeHeld, ledgerEdges);
+    return reopenOrdered(tx, rows.map(r => r.id), { purpose });
+  }
   const listArg = typeof scope === 'object'
     ? ('questions' in scope ? scope.questions : 'textbookShelf' in scope ? scope.textbookShelf : scope.conceptPrimer)
     : undefined;
