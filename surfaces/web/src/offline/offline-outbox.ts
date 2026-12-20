@@ -64,7 +64,7 @@ export type OutboxReplayEvent =
   | EncounterEvent
   | {
       readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly queueId: string;
-      readonly result: BookmarkResult; readonly timeZone?: string;
+      readonly result: BookmarkResult; readonly timeZone?: string; readonly dequeued?: boolean;
     }
   | {
       readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string;
@@ -249,9 +249,7 @@ export async function readOutboxSummary(): Promise<OutboxSummary> {
   for (const row of Array.isArray(rows) ? rows : []) {
     if (row.kind === 'paper') { questions++; paperIds.add(row.paperId); }
     else if (row.kind === 'today-pack') { questions++; packKeys.add(`${row.packId}:${row.rev}`); }
-    else if (row.kind === 'practice') questions++;
-    else if (row.kind === 'paper-capture') notes += Math.max(1, row.files?.length ?? 1);
-    else if (row.kind === 'material' || row.kind === 'file') notes++;
+    else if (row.kind === 'material' || row.kind === 'file' || row.kind === 'paper-capture') notes++;
     else if (row.kind === 'commute-bookmark') bookmarks++;
     else other++;
   }

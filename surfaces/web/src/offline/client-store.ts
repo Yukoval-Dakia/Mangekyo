@@ -20,8 +20,47 @@ const LEGACY_PLAN_CACHE_KEY = 'mangekyo:today-plan-cache';
 const WATERMARK_KEY = 'mangekyo:lifecycle-watermark';
 const COMMAND_WATERMARK_PREFIX = 'mangekyo:command-watermark:';
 const WATERMARK_RE = /^(0|[1-9]\d{0,18})$/;
+const QUEUE_EVENT_MARKER = '__mangekyoQueueEvent';
+const MAX_SEEN_QUEUE_EVENTS = 256;
+
+let queueEventSeq = 0;
+const emittedQueueEventIds = new Set<string>();
+
+type QueueChangeEnvelope = {
+  readonly [QUEUE_EVENT_MARKER]: true;
+  readonly eventId: string;
+  readonly detail: unknown;
+};
 
 const isWatermark = (v: unknown): v is string => typeof v === 'string' && WATERMARK_RE.test(v);
+
+function rememberQueueEventId(set: Set<string>, id: string): boolean {
+  if (set.has(id)) return false;
+  set.add(id);
+  if (set.size > MAX_SEEN_QUEUE_EVENTS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  return true;
+}
+
+function nextQueueEventId(): string {
+  queueEventSeq += 1;
+  const nonce = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${nonce}:${queueEventSeq}`;
+}
+
+function unwrapQueuePayload(raw: unknown): { eventId: string | null; detail: unknown } {
+  if (isRecord(raw) && raw[QUEUE_EVENT_MARKER] === true && typeof raw.eventId === 'string') {
+    return { eventId: raw.eventId, detail: raw.detail };
+  }
+  if (isRecord(raw) && typeof raw.eventId === 'string') {
+    return { eventId: raw.eventId, detail: raw };
+  }
+  return { eventId: null, detail: raw };
+}
 
 function readStorageWatermark(key: string): string {
   try {
@@ -33,10 +72,15 @@ function readStorageWatermark(key: string): string {
 }
 
 export function notifyQueueChanged(detail: unknown = null) {
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(queueChanged, { detail }));
+  const eventId = nextQueueEventId();
+  rememberQueueEventId(emittedQueueEventIds, eventId);
+  const envelope: QueueChangeEnvelope = { [QUEUE_EVENT_MARKER]: true, eventId, detail };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(queueChanged, { detail: envelope }));
+  }
   try {
     const channel = new BroadcastChannel(queueChanged);
-    channel.postMessage(detail);
+    channel.postMessage(envelope);
     channel.close();
     return;
   } catch { /* 无跨页通道时仅发送失效信号，不把回执或正文放入 localStorage。 */ }
@@ -49,13 +93,22 @@ export function notifyQueueChanged(detail: unknown = null) {
 /** 全站唯一的出站队列变更订阅：同标签 CustomEvent 与跨标签 BroadcastChannel 一次收口。 */
 export function subscribeQueueChanged(change: (detail: unknown) => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  const onEvent = (event: Event) => change(event instanceof CustomEvent ? event.detail : null);
+  const seenEventIds = new Set<string>();
+  const onEvent = (event: Event) => {
+    const { eventId, detail } = unwrapQueuePayload(event instanceof CustomEvent ? event.detail : null);
+    if (eventId && !rememberQueueEventId(seenEventIds, eventId)) return;
+    change(detail);
+  };
   let channel: BroadcastChannel | undefined;
   try { channel = new BroadcastChannel(queueChanged); } catch { /* 使用 storage 事件。 */ }
   const onStorage = (event: StorageEvent) => {
     if (event.key === queueChanged && event.newValue !== null) change(null);
   };
-  const onMessage = (event: MessageEvent) => change(event.data);
+  const onMessage = (event: MessageEvent) => {
+    const { eventId, detail } = unwrapQueuePayload(event.data);
+    if (eventId && (emittedQueueEventIds.has(eventId) || !rememberQueueEventId(seenEventIds, eventId))) return;
+    change(detail);
+  };
   window.addEventListener(queueChanged, onEvent);
   window.addEventListener('storage', onStorage);
   channel?.addEventListener('message', onMessage);
@@ -319,14 +372,19 @@ export async function clearTodayPlanCache(): Promise<void> {
   if (typeof indexedDB !== 'undefined') await deleteGuardedValue(TODAY_PLAN_CACHE_KEY).catch(() => {});
 }
 
-function pruneValueCursor(store: IDBObjectStore, shouldDelete: (value: unknown) => boolean, onDelete: () => void) {
+function pruneValueCursor(
+  store: IDBObjectStore,
+  shouldDelete: (value: unknown) => boolean,
+  onDelete: (value: unknown) => void,
+) {
   const req = store.openCursor();
   req.onsuccess = () => {
     const cursor = req.result;
     if (!cursor) return;
-    if (shouldDelete(cursor.value)) {
+    const value: unknown = cursor.value;
+    if (shouldDelete(value)) {
       cursor.delete();
-      onDelete();
+      onDelete(value);
     }
     cursor.continue();
   };
@@ -370,6 +428,7 @@ export async function pruneStaleClientStore(
 
   if (typeof indexedDB === 'undefined' || current === 0n) return counts;
 
+  const prunedKinds: string[] = [];
   const db = await openClientDb();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -381,7 +440,10 @@ export async function pruneStaleClientStore(
           const rowWm = isWatermark(val.deletionWatermark) ? val.deletionWatermark : resolveOriginalWatermark(val.id);
           return isWatermark(rowWm) && shouldPruneForWatermark(val, BigInt(rowWm), current, tombstones);
         },
-        () => { counts.outbox++; },
+        (val) => {
+          counts.outbox++;
+          if (isStoredOutboxRow(val)) prunedKinds.push(val.kind);
+        },
       );
 
       const frozenStore = tx.objectStore('frozen_submissions');
@@ -410,6 +472,6 @@ export async function pruneStaleClientStore(
     db.close();
   }
 
-  if (counts.outbox > 0) notifyQueueChanged({ prunedOutbox: counts.outbox });
+  if (counts.outbox > 0) notifyQueueChanged({ prunedOutbox: counts.outbox, prunedKinds });
   return counts;
 }

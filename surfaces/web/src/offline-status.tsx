@@ -93,11 +93,31 @@ function expiredBookmarkId(detail: unknown): string | null {
     event.kind === 'replayed' &&
     event.commandKind === 'commute-bookmark' &&
     event.result === 'expired' &&
+    event.dequeued === true &&
     typeof event.queueId === 'string'
   ) {
     return event.queueId;
   }
   return null;
+}
+
+function prunedOutboxEvent(
+  detail: unknown,
+): { total: number; counts?: OutboxCategoryCounts } | null {
+  if (!detail || typeof detail !== 'object' || !('prunedOutbox' in detail)) return null;
+  const raw = detail as { prunedOutbox?: unknown; prunedKinds?: unknown };
+  if (typeof raw.prunedOutbox !== 'number' || raw.prunedOutbox <= 0) return null;
+  if (
+    Array.isArray(raw.prunedKinds) &&
+    raw.prunedKinds.length === raw.prunedOutbox &&
+    raw.prunedKinds.every((kind): kind is string => typeof kind === 'string')
+  ) {
+    return {
+      total: raw.prunedOutbox,
+      counts: countCommandKinds(raw.prunedKinds as PendingCommand['kind'][]),
+    };
+  }
+  return { total: raw.prunedOutbox };
 }
 
 export function formatOfflineOutboxCopy(summary: OutboxSummary): string {
@@ -231,8 +251,6 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
   const summaryRef = useRef<OutboxSummary>(EMPTY_SUMMARY);
   const seenDiscarded = useRef(new Set<string>());
   const seenExpired = useRef(new Set<string>());
-  const lastPruned = useRef<{ count: number; at: number } | null>(null);
-  summaryRef.current = summary;
   const count = summary.total;
 
   const clearTransient = useCallback(() => {
@@ -242,7 +260,6 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     setCrossTabExpired(undefined);
     seenDiscarded.current.clear();
     seenExpired.current.clear();
-    lastPruned.current = null;
   }, []);
 
   const reconcile = useCallback(async (allowLegacyPosition?: number, preserveLocal = false) => {
@@ -260,7 +277,6 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
         setPrunedWatermark(undefined);
         setCrossTabExpired(undefined);
         seenExpired.current.clear();
-        lastPruned.current = null;
         setSync(next);
       } else {
         setSync(prev => (prev?.blocked !== undefined || Boolean(prev?.reason) ? undefined : prev));
@@ -278,17 +294,25 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
 
   useEffect(() => {
     let active = true;
-    let revision = 0;
-    const refresh = (onUpdated?: (prev: OutboxSummary, next: OutboxSummary) => void) => {
-      const expected = ++revision;
-      const prev = summaryRef.current;
+    let refreshChain = Promise.resolve();
+    const refresh = (prunedTotal = 0) => {
       setOnline(navigator.onLine);
-      void readOutboxSummary().then((next) => {
-        if (!active || expected !== revision) return;
-        summaryRef.current = next;
-        setSummary(next);
-        onUpdated?.(prev, next);
-      }).catch(() => {});
+      refreshChain = refreshChain.then(async () => {
+        if (!active) return;
+        const prev = summaryRef.current;
+        const next = await readOutboxSummary().catch(() => null);
+        if (!active) return;
+        if (next) {
+          summaryRef.current = next;
+          setSummary(next);
+        }
+        if (prunedTotal > 0) {
+          const delta = next
+            ? inferPrunedCounts(prev, next, prunedTotal)
+            : { ...EMPTY_COUNTS, total: prunedTotal };
+          setPrunedWatermark(cur => combineCounts(cur, delta));
+        }
+      });
     };
     const reconnect = () => { refresh(); void reconcile(); };
     const onVisibility = () => { if (document.visibilityState === 'visible') reconnect(); };
@@ -298,33 +322,23 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
       if (receipt?.deletionWatermark === observedDeletionWatermark()) {
         setPaperReceipts((cur) => [...cur.filter((item) => item.id !== receipt.id), receipt]);
       }
-      const pruned = detail && typeof detail === 'object' && 'prunedOutbox' in detail
-        ? (detail as { prunedOutbox?: unknown }).prunedOutbox : undefined;
       const discardedItem = discardedEvent(detail);
       if (discardedItem && !seenDiscarded.current.has(discardedItem.id)) {
         seenDiscarded.current.add(discardedItem.id);
         setDiscarded(cur => combineCounts(cur, countCommandKinds([discardedItem.kind])));
       }
       const expiredId = !running.current ? expiredBookmarkId(detail) : null;
-      const newExpired = expiredId && !seenExpired.current.has(expiredId) ? expiredId : null;
-      if (newExpired) seenExpired.current.add(newExpired);
-      refresh((prev, next) => {
-        if (!running.current && typeof pruned === 'number' && pruned > 0) {
-          const now = Date.now();
-          const echo = lastPruned.current?.count === pruned &&
-            now - lastPruned.current.at < 100 && prev.total === next.total;
-          if (!echo) {
-            lastPruned.current = { count: pruned, at: now };
-            setPrunedWatermark(cur => combineCounts(cur, inferPrunedCounts(prev, next, pruned)));
-          }
-        }
-        const expiredDrop = (prev.bookmarks ?? 0) - (next.bookmarks ?? 0);
-        if (newExpired && expiredDrop > 0) {
-          setCrossTabExpired(cur => combineCounts(cur, {
-            ...EMPTY_COUNTS, total: expiredDrop, bookmarks: expiredDrop,
-          }));
-        }
-      });
+      if (expiredId && !seenExpired.current.has(expiredId)) {
+        seenExpired.current.add(expiredId);
+        setCrossTabExpired(cur => combineCounts(cur, {
+          ...EMPTY_COUNTS, total: 1, bookmarks: 1,
+        }));
+      }
+      const pruned = !running.current ? prunedOutboxEvent(detail) : null;
+      if (pruned?.counts) {
+        setPrunedWatermark(cur => combineCounts(cur, pruned.counts));
+      }
+      refresh(pruned && !pruned.counts ? pruned.total : 0);
     };
     const unsubscribe = subscribeDeletionWatermark(() => {
       const current = observedDeletionWatermark();
