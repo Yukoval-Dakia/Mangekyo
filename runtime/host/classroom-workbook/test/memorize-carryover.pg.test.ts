@@ -1,8 +1,9 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { importVocabDeckCommand } from '@mangekyo/module-content/views/vocab-deck';
-import { studioLearner } from '../../core/identity.ts';
+import { vocabEncounterId } from '@mangekyo/module-learner/views/vocab-encounter';
+import { clientRequest, studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { openMemorize } from '../memorize.ts';
@@ -100,4 +101,75 @@ studioPgTest('MAN-490 区分不再到期与无权读取，核验本轮巩固卡�
     ['deck', 'personal'], ['timeZone', 'UTC'], ['revisit', 'carrier'],
   ]));
   expect(personalRevoked.revisitCards).toEqual([]);
+
+  const req2 = 'man490-force-second';
+  await memorize.updateDeck(deckId, { requestId: 'man490-reenable', expectedRev: 3, enabled: true });
+  await memorize.encounter({
+    requestId: req2, key: force0.key, lang: 'en', deckId, day: initial.day,
+    signal: { outcome: 'correct', hintUsed: false, latencyMs: 200, taskMode: 'recognize', sourceOrigin: 'imported' },
+  });
+  const enc2Id = vocabEncounterId(clientRequest(req2));
+  const holdEnc = factId(id('hold-enc2'));
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, holdEnc, 'companion.memoryHold', { target: enc2Id, held: true }, ['storage'])));
+  const heldEncRes = await memorize.session(new URLSearchParams([
+    ['deck', deckId], ['timeZone', 'UTC'], ['revisit', force0.key],
+  ]));
+  expect(heldEncRes.revisitCards?.[0]?.latestEncounter).toBeUndefined();
+  await mutateFactAccess(db, holdEnc, { retract: true });
+  const unheldEncRes = await memorize.session(new URLSearchParams([
+    ['deck', deckId], ['timeZone', 'UTC'], ['revisit', force0.key],
+  ]));
+  expect(unheldEncRes.revisitCards?.[0]?.latestEncounter?.requestId).toBe(req2);
+
+  const deckB = id('other-deck');
+  await send(importVocabDeckCommand, 'import-deck-b', {
+    deckId: deckB, lang: 'en', deckKind: 'vocab', enabled: true, title: '另一本词书', media: [],
+    entries: [{ head: 'force', lang: 'en', gloss: '力', mediaKeys: [], tags: [] }],
+  });
+  const reqB = 'man490-force-deck-b';
+  await memorize.encounter({
+    requestId: reqB, key: force0.key, lang: 'en', deckId: deckB, day: initial.day,
+    signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 180, taskMode: 'recognize', sourceOrigin: 'imported' },
+  });
+  const wrongDeckRes = await memorize.session(new URLSearchParams([
+    ['deck', deckId], ['timeZone', 'UTC'], ['revisit', force0.key],
+  ]));
+  expect(wrongDeckRes.revisitCards?.[0]?.latestEncounter).toBeUndefined();
+  const rightDeckRes = await memorize.session(new URLSearchParams([
+    ['deck', deckB], ['timeZone', 'UTC'], ['revisit', force0.key],
+  ]));
+  expect(rightDeckRes.revisitCards?.[0]?.latestEncounter?.requestId).toBe(reqB);
+
+  const holdDeckB = factId(id('hold-deck-b'));
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, holdDeckB, 'companion.memoryHold', { target: factId(deckB), held: true }, ['storage'])));
+  expect((await memorize.session(new URLSearchParams([
+    ['deck', deckB], ['timeZone', 'UTC'], ['revisit', force0.key],
+  ]))).revisitCards?.[0]?.latestEncounter).toBeUndefined();
+  await mutateFactAccess(db, holdDeckB, { retract: true });
+
+  const cid = factId(id('concept-490'));
+  await memorize.encounter({
+    requestId: 'man490-force-concept', key: force0.key, lang: 'en', deckId: deckB, conceptId: cid, day: initial.day,
+    signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 180, taskMode: 'recognize', sourceOrigin: 'imported' },
+  });
+  expect((await memorize.session(new URLSearchParams([
+    ['deck', deckB], ['timeZone', 'UTC'], ['revisit', force0.key],
+  ]))).revisitCards?.[0]?.latestEncounter).toBeUndefined();
+
+  const origSnap = db.snapshot.bind(db);
+  const queriedParams: unknown[][] = [];
+  using _snap = vi.spyOn(db, 'snapshot').mockImplementation((scope, read, opts) => origSnap(scope, tx => {
+    const origQuery = tx.query;
+    vi.spyOn(tx, 'query').mockImplementation((sql, params) => {
+      if (params) queriedParams.push([...params]);
+      return origQuery(sql, params);
+    });
+    return read(tx);
+  }, opts));
+  await memorize.session(new URLSearchParams([
+    ['deck', deckId], ['timeZone', 'UTC'], ['revisit', 'unauth-probe-1'], ['revisit', 'unauth-probe-2'],
+  ]));
+  expect(queriedParams.some(p => p.includes('unauth-probe-1') || p.includes('unauth-probe-2'))).toBe(false);
 });

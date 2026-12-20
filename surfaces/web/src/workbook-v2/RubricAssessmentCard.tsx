@@ -3,9 +3,35 @@ import { assessmentNote, errorStageLabel } from '../learning-labels.ts';
 import MathText from '../math-text.tsx';
 import { Button, Chip } from '../ui';
 import type {
-  StepVerdictWire, VerifiableCheckState, WorkbookCheck, WorkbookV2Assessment, WorkbookV2Attempt,
-  WorkbookV2Critique, WorkbookV2VerifiableCheck,
+  FocusedQuestion, StepVerdictWire, VerifiableCheckState, WorkbookCheck, WorkbookReviewActions,
+  WorkbookV2Assessment, WorkbookV2Attempt, WorkbookV2Critique, WorkbookV2Feedback, WorkbookV2VerifiableCheck,
 } from './types.ts';
+
+export function formatGradingErrorMessage(order: number, message: string): string {
+  const trimmed = message.trim();
+  const prefix = trimmed.startsWith('批改未完成') || trimmed.startsWith('批注未完成') ? '' : '批改未完成。';
+  return `第 ${order + 1} 题${prefix}${trimmed}`;
+}
+
+export const isAttemptGradingQueued = (attempt?: WorkbookV2Attempt | null) =>
+  attempt?.formalAssessment?.state === 'queued' || attempt?.legacyAssessmentQueued === true;
+
+export function pendingRubricQuestionIds(
+  questions: readonly FocusedQuestion[],
+  feedbackByQuestion: ReadonlyMap<string, WorkbookV2Feedback>,
+  assessmentByQuestion: ReadonlyMap<string, WorkbookV2Assessment>,
+  appeals: WorkbookReviewActions['appeals'] | undefined,
+  formalCriteria: readonly { readonly itemId: string }[] | undefined,
+): string[] {
+  return questions.filter(q => {
+    const answer = feedbackByQuestion.get(q.id)?.answer;
+    const assessment = assessmentByQuestion.get(q.id);
+    const appeal = appeals && Object.hasOwn(appeals, q.id) ? appeals[q.id] : undefined;
+    return q.kind === 'rubric' && typeof answer === 'string' && answer.trim() &&
+      !formalCriteria?.some(c => c.itemId === q.id) && !(appeal?.status === 'resolved' && !appeal.stale) &&
+      (!assessment || (!assessment.critique && assessment.verdict === 'pending'));
+  }).map(q => q.id);
+}
 
 export { errorStageLabel };
 

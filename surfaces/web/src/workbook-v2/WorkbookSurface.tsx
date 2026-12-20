@@ -1,5 +1,6 @@
 import {
-  applyStepRepairCorrection, AssessmentChecks, AssessTrigger, resolveQuestionCorrection, type CorrectionReflection,
+  applyStepRepairCorrection, AssessmentChecks, AssessTrigger, formatGradingErrorMessage, isAttemptGradingQueued,
+  pendingRubricQuestionIds, resolveQuestionCorrection, type CorrectionReflection,
 } from './RubricAssessmentCard.tsx';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { deletedSubmission, formatLearnerError, repairStep, requestId, submissionId, type Settings } from '../api.ts';
@@ -51,12 +52,6 @@ const verdictTone = (r: string | undefined): 'correct' | 'partial' | 'incorrect'
   r === 'correct' || r === 'partial' || r === 'incorrect' || r === 'pending' ? r : undefined;
 const isMistake = (v: string | undefined) => v === 'incorrect' || v === 'partial';
 const own = <T,>(rec: Record<string, T> | undefined, id?: string) => (id && rec && Object.hasOwn(rec, id) ? rec[id] : undefined);
-
-function formatGradingErrorMessage(order: number, message: string): string {
-  const trimmed = message.trim();
-  const prefix = trimmed.startsWith('批改未完成') || trimmed.startsWith('批注未完成') ? '' : '批改未完成。';
-  return `第 ${order + 1} 题${prefix}${trimmed}`;
-}
 
 function runAbortable<T>(run: (signal: AbortSignal) => Promise<T>, onOk: (value: T) => void, onErr?: (err: unknown) => void) {
   const ac = new AbortController();
@@ -636,8 +631,6 @@ function WorkbookSession({
     setPaper(next);
     setSubmittedAttempt(prev => (prev && next.attempts?.find(a => a.id === prev.id)) ?? next.attempts?.[0] ?? null);
   }, []);
-  const isAttemptGradingQueued = (attempt?: WorkbookV2Attempt | null) =>
-    attempt?.formalAssessment?.state === 'queued' || attempt?.legacyAssessmentQueued === true;
   const waitingForGrade = isAttemptGradingQueued(submittedAttempt) ? submittedAttempt?.id : undefined;
   useEffect(() => {
     if (!waitingForGrade) return;
@@ -663,8 +656,12 @@ function WorkbookSession({
     refreshAbortRef.current?.abort();
     const controller = new AbortController();
     refreshAbortRef.current = controller;
-    const next = await loadPaper(paperId, controller.signal);
-    if (!controller.signal.aborted) applyLoadedPaper(next);
+    try {
+      const next = await loadPaper(paperId, controller.signal);
+      if (!controller.signal.aborted) applyLoadedPaper(next);
+    } catch (caught) {
+      if (!controller.signal.aborted) throw caught;
+    }
   }
   async function runReviewAction(
     kind: ReviewAction, itemId: string, task: () => Promise<void>, onError: (caught: unknown) => string,
@@ -778,7 +775,16 @@ function WorkbookSession({
     setGraduation(undefined);
     if (prevDeletionRef.current === deletionGeneration) return;
     prevDeletionRef.current = deletionGeneration;
-    if (!initialPaper && submittedAttempt) void refreshPaper().catch(() => {});
+    if (initialPaper || !submittedAttempt) return;
+    void refreshPaper().catch(caught => {
+      if (caught instanceof ApiError && [401, 403, 404, 410].includes(caught.status)) {
+        setSubmittedAttempt(null);
+        setPaper(null);
+        setLoadError(formatLearnerError(caught, '无法打开试卷。'));
+        return;
+      }
+      setActionError(formatLearnerError(caught, '隐私记录已更新，请重新打开试卷。'));
+    });
   }, [deletionGeneration]);
 
   const currentMistake = Boolean(submittedAttempt && current && isMistake(currentReviewVerdict));
@@ -817,14 +823,9 @@ function WorkbookSession({
     outcome.itemId === current?.id && ['pending', 'blocked', 'ungradable', 'insufficient-evidence'].includes(outcome.state),
   )?.reason;
   const currentAssessment = current ? assessmentByQuestion.get(current.id) : undefined;
-  const pendingIds = submittedAttempt && destination ? questions.filter(q => {
-    const answer = feedbackByQuestion.get(q.id)?.answer;
-    const assessment = assessmentByQuestion.get(q.id);
-    const appeal = own(review?.appeals, q.id);
-    return q.kind === 'rubric' && typeof answer === 'string' && answer.trim() &&
-      !formalCriteria?.some(c => c.itemId === q.id) && !(appeal?.status === 'resolved' && !appeal.stale) &&
-      (!assessment || (!assessment.critique && assessment.verdict === 'pending'));
-  }).map(q => q.id) : [];
+  const pendingIds = submittedAttempt && destination
+    ? pendingRubricQuestionIds(questions, feedbackByQuestion, assessmentByQuestion, review?.appeals, formalCriteria)
+    : [];
   const sendableIds = pendingIds.filter(id => !grading.errors.get(id)?.unknown);
   const currentAssessEligible = Boolean(current && sendableIds.includes(current.id));
   // 正式评分可判定纯照片失分，原始反馈仍可能是 pending。订正资格以宿主核验后的题位为准。

@@ -375,7 +375,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           }
           return 'done' as const;
         };
-        const status = await withIdb(() => withClientLock(snapshotKey, mergeLocked), 'no-idb' as const);
+        let status = await withIdb(() => withClientLock(snapshotKey, mergeLocked), 'no-idb' as const);
         if (status === 'refetch') {
           try {
             value = await loadRemote(requestedRevisit);
@@ -385,7 +385,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
             value = withoutRevisit;
           }
           if (ctrl.signal.aborted) return;
-          await withIdb(() => withClientLock(snapshotKey, mergeLocked), 'no-idb' as const);
+          status = await withIdb(() => withClientLock(snapshotKey, mergeLocked), 'no-idb' as const);
         }
         if (ctrl.signal.aborted) return;
         if (status === 'no-idb') {

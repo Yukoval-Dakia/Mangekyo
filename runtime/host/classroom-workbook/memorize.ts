@@ -8,6 +8,7 @@ import {
   commandId,
   eraseOriginal,
   factId,
+  isFactMemoryHeld,
   LifecycleError,
   listLiveFactRows,
   workerStorage,
@@ -329,10 +330,16 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ...(contextHits.length ? { contextHits } : {}),
         ...(plan ? { plan } : {}),
       });
+      const compression = reviewSnapshot && cards.some(card => card.conceptId) && reviewCompression(reviewSnapshot, asOf);
+      const selectedCards = compression ? compressReviewCards(cards, compression.selection) : cards;
       const revisit = revisitKeysOf(params);
       const carryover = revisit.length
         ? resolveMemorizeCarryoverCards(rows, schedules, revisit, { confusableMap })
         : [];
+      const targetByKey = new Map<string, (typeof selectedCards)[number]>();
+      for (const card of [...selectedCards, ...carryover]) {
+        if (!targetByKey.has(card.key)) targetByKey.set(card.key, card);
+      }
       const versionCache = new Map<string, string | null>();
       const factVersion = async (id: string) => {
         if (versionCache.has(id)) return versionCache.get(id) ?? null;
@@ -357,37 +364,52 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         }
         return parts.length ? parts.join('|') : undefined;
       };
+      const holdRead = storage(tx);
+      const isHeldId = (id: string) =>
+        hc.ulidExact.test(id) ? isFactMemoryHeld(holdRead, factId(id)) : Promise.resolve(true);
       const latestByKey = new Map<string, {
-        readonly day: string; readonly outcome: VocabEncounter['signal']['outcome'];
-        readonly opportunity?: string; readonly requestId?: string;
+        readonly deckId?: string; readonly conceptId?: string;
+        readonly summary: {
+          readonly day: string; readonly outcome: VocabEncounter['signal']['outcome'];
+          readonly opportunity?: string; readonly requestId?: string;
+        };
       }>();
       for (const key of revisit) {
+        const target = targetByKey.get(key);
+        if (!target) continue;
         const [latest] = await listLiveFactRows(tx, {
           types: [vocabEncounterType], purpose: 'teaching', jsonField: ['key', key],
           order: 'created_desc', limit: 1,
         });
         const enc = latest?.type === vocabEncounterType ? latest.data as VocabEncounter | undefined : undefined;
-        if (enc?.key === key && enc.signal && typeof enc.day === 'string') {
-          latestByKey.set(key, {
+        if (!latest || enc?.key !== key || !enc.signal || typeof enc.day !== 'string') continue;
+        if (enc.deckId !== target.deckId || enc.conceptId !== target.conceptId) continue;
+        if (await isFactMemoryHeld(holdRead, latest.id)) continue;
+        if (enc.conceptId && await isHeldId(enc.conceptId)) continue;
+        if (enc.deckId && await isHeldId(enc.deckId)) continue;
+        latestByKey.set(key, {
+          ...(enc.deckId ? { deckId: enc.deckId } : {}),
+          ...(enc.conceptId ? { conceptId: enc.conceptId } : {}),
+          summary: {
             day: enc.day,
             outcome: enc.signal.outcome,
             ...(enc.opportunity ? { opportunity: enc.opportunity } : {}),
             ...(enc.requestId ? { requestId: enc.requestId } : {}),
-          });
-        }
+          },
+        });
       }
       const decorate = async (list: readonly (typeof cards)[number][], includeLatest: boolean) =>
         Promise.all(list.map(async card => {
           const cardVersion = await cardVersionOf(card);
-          const latestEncounter = includeLatest ? latestByKey.get(card.key) : undefined;
+          const hit = includeLatest ? latestByKey.get(card.key) : undefined;
+          const latestEncounter = hit && hit.deckId === card.deckId && hit.conceptId === card.conceptId
+            ? hit.summary : undefined;
           return {
             ...card,
             ...(cardVersion ? { cardVersion } : {}),
             ...(latestEncounter ? { latestEncounter } : {}),
           };
         }));
-      const compression = reviewSnapshot && cards.some(card => card.conceptId) && reviewCompression(reviewSnapshot, asOf);
-      const selectedCards = compression ? compressReviewCards(cards, compression.selection) : cards;
       const decoratedCards = await decorate(selectedCards, revisit.length > 0);
       const revisitCards = revisit.length ? await decorate(carryover, true) : undefined;
       return {

@@ -412,4 +412,28 @@ it('MAN-490 撤权、换版失配、无法核验与过期缓存均中断旧卡�
   await flush();
   expect(post).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[0]![0].signal).toMatchObject({ outcome: 'incorrect', hintUsed: false, latencyMs: 240 });
+
+  const speed: api.SessionCard = {
+    key: 'en:speed', head: 'speed', lang: 'en', gloss: '速率大小', origin: 'imported', mode: 'recognize',
+    deckId: 'd1', cardVersion: 'deck:d1@1:0', distractors: ['a', 'b', 'c'], opportunity: 'opp-speed',
+  };
+  const c1Key = memorizeSessionSnapshotKey(undefined, 'd490-c1');
+  await writeGuardedValue(c1Key, {
+    cards: [oldForce], index: 0, done: false, day, recentAttempts: [],
+    progress: [[oldForce.key, {
+      outcome: 'incorrect', hintUsed: false, requeued: true, requestId: 'req-1', firstOpportunity: 'opp-0',
+    }]],
+  }, '0');
+  vi.spyOn(api, 'fetchMemorizeSession').mockImplementation(async ({ revisit }) => {
+    if (revisit?.length) {
+      vi.stubGlobal('indexedDB', { open: () => { throw new Error('idb failed on refetch'); } });
+      return { cards: [speed], revisitCards: [], day, source: { kind: 'deck', label: 'physics' } };
+    }
+    return { cards: [speed], day, source: { kind: 'deck', label: 'physics' } };
+  });
+  const c1View = await mountComponent(<MemorizePage key="c1-refetch-noidb" search="?deck=d490-c1" />);
+  onTestFinished(() => c1View.unmount());
+  await vi.waitFor(() => {
+    expect(c1View.container.querySelector('.recite-definition')?.textContent).toBe('速率大小');
+  });
 });

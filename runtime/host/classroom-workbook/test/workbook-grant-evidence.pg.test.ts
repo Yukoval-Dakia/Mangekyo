@@ -589,8 +589,8 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   await pending(4, 'q1');
 });
 
-studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓作答或订正事实时立即隐藏且恢复后重现', async db => {
-  const { workbook, submit, watermark } = await weaknessFixture(db);
+studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓原卷/作答/依据/订正事实时立即隐藏与阻断，读取无 N+1', async db => {
+  const { workbook, submit, send, savePaper, question, watermark } = await weaknessFixture(db);
   const attempt = id('hold-403');
   await submit('hold-403');
   const note = '刹车距离计算漏看初速度方向';
@@ -599,16 +599,92 @@ studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓作�
   await workbook.setTeaching(paperId, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
   expect((await detail())?.corrections?.q1?.note).toBe(note);
   const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
-  await claims.send('companion.setMemoryHold', 'hold-attempt-403', { target: attempt, held: true });
+  const hold = (key: string, target: string, held: boolean) =>
+    claims.send('companion.setMemoryHold', key, { target, held });
+  const seedHold = async (key: string, target: FactId) => {
+    const holdId = id(key);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, holdId, 'companion.memoryHold', { target, held: true }, ['storage'])));
+    return holdId;
+  };
+  await hold('hold-attempt-403', attempt, true);
   expect((await detail())?.corrections).toBeUndefined();
   expect((await detail())?.correctedItemIds).toBeUndefined();
-  await claims.send('companion.setMemoryHold', 'release-attempt-403', { target: attempt, held: false });
+  await expect(workbook.correct(paperId, attempt, { attemptRev: 2, itemId: 'q1' }, watermark))
+    .rejects.toMatchObject({ status: 409 });
+  await expect(workbook.correct(paperId, attempt, { attemptRev: 2, itemId: 'q1', note }, watermark))
+    .rejects.toMatchObject({ status: 409 });
+  await hold('release-attempt-403', attempt, false);
   expect((await detail())?.corrections?.q1?.note).toBe(note);
-  const holdCorr = id('hold-corr-403');
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, holdCorr, 'companion.memoryHold', { target: saved.id, held: true }, ['storage'])));
+  const holdPaper = await seedHold('hold-paper-403', paperId);
+  expect((await detail())?.corrections).toBeUndefined();
+  await expect(workbook.correct(paperId, attempt, { attemptRev: 2, itemId: 'q1' }, watermark))
+    .rejects.toMatchObject({ status: 409 });
+  await mutateFactAccess(db, holdPaper, { retract: true });
+  expect((await detail())?.corrections?.q1?.note).toBe(note);
+  await seedHold('hold-corr-403', saved.id);
   expect((await detail())?.corrections).toBeUndefined();
   expect((await detail())?.correctedItemIds).toBeUndefined();
+
+  const linkedPaper = id('hold-403-linked'), matId = id('hold-403-mat'), photoId = id('hold-403-photo');
+  const src = await saveSource(send, question.prompt, 'hold-403-src');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, matId, 'activity.textMaterial', { title: topic, text: topic }, ['storage']);
+    await seedStudioFact(tx, tick, photoId, 'capture.source', {
+      kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: null,
+      originals: [{ blobRef: photoId, name: 'a.png', mediaType: 'image/png', size: 8, sha256: 'a'.repeat(64) }],
+      unit: { kind: 'capture', title: '照片', blocks: [] },
+      workbookAttachment: { paperId: linkedPaper, itemId: 'q2', scope: 'inherit' },
+    }, ['storage']);
+  }));
+  const q2 = {
+    id: 'q2', kind: 'rubric', prompt: '写推导', rubric: '步骤完整',
+    rubricVersion: workbookRubricVersion, conceptIds: [conceptId],
+  };
+  await savePaper('hold-403-lp', linkedPaper, [
+    { ...question, sourceQuestionRef: { id: src.id, rev: 1 } }, q2,
+  ], { materialId: matId });
+  const sub = async (req: string) => {
+    const res = await workbook.submit(linkedPaper, {
+      requestId: id(req), paperRev: 1, answers: { q1: '1', q2: '见照片' },
+      questionAttachments: { q2: [{ originalId: photoId, rev: 1 }] },
+    });
+    const attId = factId(res.attempts.find(a => a.requestId === id(req))!.id);
+    await seedRubricAssessment(db, {
+      paperId: linkedPaper, attemptId: attId, questionId: 'q2', rubric: q2.rubric, verdict: 'partial',
+      mode: 'following', extraInputs: [{ id: photoId, rev: 1, accessEpoch: '0', mode: 'following' }],
+    });
+    await workbook.correct(linkedPaper, attId, { attemptRev: 1, itemId: 'q1', note: 'q1反思' }, watermark);
+    await workbook.correct(linkedPaper, attId, { attemptRev: 1, itemId: 'q2', note: 'q2反思' }, watermark);
+    return attId;
+  };
+  const att1 = await sub('hold-403-a1');
+  await sub('hold-403-a2');
+  for (const [label, target, itemId] of [
+    ['mat', matId, 'q1'], ['src', factId(src.id), 'q1'], ['photo', photoId, 'q2'],
+  ] as const) {
+    const holdId = await seedHold(`hold-${label}-403`, target);
+    const view = (await workbook.get(linkedPaper)).attempts.find(a => a.id === att1);
+    expect(view?.corrections?.[itemId]).toBeUndefined();
+    await expect(workbook.correct(linkedPaper, att1, { attemptRev: 1, itemId }, watermark))
+      .rejects.toMatchObject({ status: 409 });
+    await mutateFactAccess(db, holdId, { retract: true });
+  }
+  const origSnap = db.snapshot.bind(db);
+  const holdTargets: string[] = [];
+  using _snap = vi.spyOn(db, 'snapshot').mockImplementation((scope, read, opts) => origSnap(scope, tx => {
+    const origQuery = tx.query;
+    vi.spyOn(tx, 'query').mockImplementation((sql, params) => {
+      if (sql.includes("companion.memoryHold") && typeof params?.[1] === 'string') holdTargets.push(params[1]);
+      return origQuery(sql, params);
+    });
+    return read(tx);
+  }, opts));
+  const full = await workbook.get(linkedPaper);
+  expect(full.attempts).toHaveLength(2);
+  for (const target of [linkedPaper, matId, src.id, photoId]) {
+    expect(holdTargets.filter(t => t === target)).toHaveLength(1);
+  }
 });
 
 studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本人可读的学科别名排除', async db => {

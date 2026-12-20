@@ -275,4 +275,31 @@ it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无�
   await view.rerender(<WorkbookSurface key="held" paperId={paper.id} initialPaper={heldPaper} />);
   expect(toggle()).toBeNull();
   expect(view.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+
+  localStorage.removeItem(deletion.latestKey);
+  history.replaceState(history.state, '', '/');
+  try {
+    let gen = 0;
+    for (const status of [403, 404, 410]) {
+      const loadSpy = vi.spyOn(api, 'loadPaper')
+        .mockResolvedValueOnce(paper)
+        .mockRejectedValueOnce(new api.ApiError(status, '不可读取'));
+      await using live = scoped(await mountComponent(<WorkbookSurface key={`c3-${status}`} paperId={paper.id} />));
+      await vi.waitFor(() => expect(live.container.querySelector('.wbv2-correction-toggle')).toBeTruthy());
+      await clickElement(live.container.querySelector<HTMLButtonElement>('.wbv2-correction-toggle')!);
+      expect(live.container.textContent).toContain('新卷 q1 反思：漏看初速度方向');
+      localStorage.setItem(deletion.latestKey, String(++gen));
+      await act(async () => { window.dispatchEvent(new Event(deletion.latestKey)); });
+      await vi.waitFor(() => {
+        expect(loadSpy).toHaveBeenCalledTimes(2);
+        expect(live.container.textContent).not.toContain('新卷 q1 反思：漏看初速度方向');
+        expect(live.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+        expect(live.container.textContent).toContain('暂时无法打开试卷');
+      });
+      loadSpy.mockRestore();
+    }
+  } finally {
+    localStorage.removeItem(deletion.latestKey);
+    history.replaceState(history.state, '', '/');
+  }
 });
