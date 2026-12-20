@@ -2,23 +2,15 @@ import { expect, it, vi } from 'vitest';
 import { factId, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import { verifyFrozenWorkbookClaims } from '../views/retention-history.ts';
 import {
-  assertWorkbookAssessmentConsent,
-  AssessmentInputUnavailable,
-  boundedWorkbookReply,
-  readWorkbookAssessmentInputs,
+  assertWorkbookAssessmentConsent, AssessmentInputUnavailable, boundedWorkbookReply, readWorkbookAssessmentInputs,
   workbookTextEvaluator,
 } from '../views/workbook-assessment-values.ts';
 import { formalItemOutcome, workbookAttemptView } from '../views/workbook.ts';
+import { workbookStepVerdicts } from '../views/workbook-derivation.ts';
 import { gradeWorkbookCorrectionAnswer } from '../views/workbook-correction.ts';
 import {
-  gradeWorkbook,
-  workbookAssessmentConsent,
-  workbookAttempt,
-  workbookAttemptRequest,
-  workbookAttemptType,
-  workbookPaper,
-  workbookPaperType,
-  type WorkbookPaper,
+  gradeWorkbook, workbookAssessmentConsent, workbookAttempt, workbookAttemptRequest, workbookAttemptType,
+  workbookPaper, workbookPaperType, type WorkbookPaper,
 } from '../views/workbook-values.ts';
 import { scoreReleaseItem } from '../views/validation.ts';
 
@@ -194,4 +186,41 @@ it('评阅输入只含冻结作答、评分依据和本次授权，卷面授权�
   expect(input).not.toHaveProperty('effects');
   fact.mockResolvedValueOnce(submission).mockResolvedValueOnce({ ...release, accessEpoch: '3' });
   await expect(readWorkbookAssessmentInputs({ fact }, scope)).rejects.toThrow(AssessmentInputUnavailable);
+});
+
+it('MAN-620 推导首错仅依有效判据与绑定，缺证据不猜且保 MAN-273 优先', () => {
+  const criteria = ['step-1', 'step-2', 'step-3'].map(criterionId => ({
+    criterionId, evaluator: workbookTextEvaluator, maximum: 1, inputs: [{ slotId: 's', path: '' }],
+    parameters: {}, missingEvidence: 'insufficient-evidence' as const, source: { kind: 'product-rubric' as const, ref },
+  }));
+  const frozen = workbookPaper({ ...paper, assessmentRelease: { releaseRef: ref, items: [
+    { itemId: 'c', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }], criteria },
+  ] } });
+  const att = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { c: 'x+4=6\nx=3\n2x=6' }) };
+  const g = (feedback: string, checks?: unknown[]) => [{
+    id: 'g', questionId: 'c', verdict: 'partial' as const, feedback, evidence: [], assessedAt: savedAt,
+    ...(checks ? { checks } : {}),
+  }] as unknown as Parameters<typeof workbookStepVerdicts>[2];
+  const cf = [{ criterion: '第1步与第2步', status: 'unmet', stepRef: 'step-2', stepIndex: 0, evidence: 'x=3' }];
+  const s3 = { criterion: '第3步', status: 'unmet', stepRef: 'step-3', evidence: '2x=6' };
+  const amb = [
+    [...cf, s3],
+    [{ criterion: '核对', status: 'unmet', stepRef: '第1步与第2步', evidence: 'x=3' }, s3],
+    [{ criterion: '第1步与第2步', status: 'unmet', evidence: 'x=3' }, s3],
+    [{ criterion: '核对', status: 'unmet', quote: 'x', evidence: 'x' }, s3],
+  ];
+  expect([g('第 2 步并没有错'), g('上次第 1 步写错了'), g('第1步和第2步有误'), g('冲突', cf),
+    ...amb.map(checks => g('歧义', checks))]
+    .flatMap(grades => workbookStepVerdicts(att, 'c', grades))).toEqual([]);
+  expect(workbookStepVerdicts(att, 'c', g('第3步', [s3]))[2]).toMatchObject({
+    stepIndex: 2, status: 'first_divergence', tentative: false,
+  });
+  const out = (criterionId: string, earned: number, feedback?: string) =>
+    ({ itemId: 'c', criterionId, state: 'scored' as const, earned, evidence: [], ...(feedback ? { feedback } : {}) });
+  const formal = { releaseRef: ref, submissionRef: ref,
+    outcomes: [out('step-1', 1, '第 1 步有错'), out('step-2', 0, '第 2 步并没有错'), out('step-3', 1)] };
+  expect(workbookStepVerdicts(att, 'c', g('第 1 步错了'), formal)).toMatchObject([
+    { stepIndex: 0, status: 'valid' }, { stepIndex: 1, status: 'first_divergence', tentative: false },
+    { stepIndex: 2, status: 'carried_forward_valid', affectedByStep: 1 },
+  ]);
 });

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { flowFact, pkEst, pkRow } from './test/evidence.ts';
+import { isGenericStageMisconceptionLabel, projectExampleContrast } from './views/misconception.ts';
 import { buildCognitionInputsFromSnap, indexRecordFlowSnapshot, inferConceptKliProfile } from './views/record-flow.ts';
 import {
   evaluateShadowCalibrationPkFromCases as evaluate, evaluateShadowCalibrationPk,
@@ -69,4 +70,14 @@ it('MAN-673 配对 Brier 噪声与硬门禁审计缺失/污染均阻断晋级', 
   expect(project(gates)).toMatchObject({ shadowCalibrationPk: { verdict: 'shadow_wins_ready' } });
   for (const failure of [undefined, ...Object.keys(gates).map(key => ({ ...gates, [key]: 1 }))])
     expect(project(failure)).toMatchObject({ shadowCalibrationPk: { verdict: 'keep_active', hardGatePassed: false } });
+});
+
+it('MAN-620 错因对比需有效阶段、步骤与符号依据，泛化标签精确匹配', () => {
+  const ex = { title: '位移', body: '求位移', steps: [{ content: 'x = $-3$ m' }] };
+  const c = { trigger: '位移', trap: '方向相反', check: '核对符号', errorStage: 'execution' as const, strength: 1 };
+  const s = (x: object) => projectExampleContrast(ex, { ...c, ...x } as never)?.lines.join('').includes('$+3$');
+  expect([projectExampleContrast(ex, { ...c, errorStage: undefined }), projectExampleContrast({ ...ex, steps: [] }, c),
+    s({}), s({ signError: { stepIndex: 0, quantity: '3' } }),
+    isGenericStageMisconceptionLabel('常见计算与执行误区'), isGenericStageMisconceptionLabel('常见符号遗漏误区'),
+  ]).toEqual([undefined, undefined, false, true, true, false]);
 });

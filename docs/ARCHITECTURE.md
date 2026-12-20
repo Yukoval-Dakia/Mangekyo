@@ -505,7 +505,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   `modules/plan/views/exam-pacing-and-reentry.ts` 复用稳固概念与回温排序，今天仅携带两分钟教材定位，不缓存原话。
 - **首日微课（MAN-252、MAN-270、MAN-568、MAN-569）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定与讲义角色校验，备课提示词由 `executors/teaching/skills-md/classroom-prep/SKILL.md` 提供。两条路径经 `runtime/host/knowledge/classroom-prep.ts` 编排，后台巡航沿用 `runtime/host/core/faculty-model-budget.ts` 的预算限制。直开与临时备课共用受控引用解析、模板实例化与已确认调用。耐久任务保存选择和授权摘要，领取、每次实际外发和交付时复验。任务结果只回传课堂定位与就绪状态，原文由课堂读取时按授权重开。首课按三块上限保留合法顺序，口头复述在指定讲解之后单列，不计分。随堂练习按真实提交收据核对，不计独立掌握。超预算或角色缺失则退修或降级，提交前不展示评分依据。长材料保留版次、已读区间与逐字引文位置，正文和引用由原授权重开。展示、跳过和提交分别呈现。课堂事实保存讲义、步骤和首次结课时间。首课提示从可读课堂顺序、时长与讲义来源推断，不写入课堂事实。
   `runtime/host/knowledge/classroom-authority.ts` 复核课堂、原始回合与教学依据。`modules/plan/views/today-extras.ts` 仅在本地次日投影「明天验一验」，不写计划规则或离线缓存。
-- **推导复盘与单步修补**　`modules/activity/views/{workbook-operations,workbook-derivation,derivation-ecf}.ts` 仅对可订正的冻结作答投影首个分岔点。缺少逐步依据时提示从结论核对，未核验步骤保持未知。`runtime/host/classroom-workbook/workbook.ts` 复用订正命令，修补仅属 `assisted_weak`，不改写原作答。
+- **推导复盘与单步修补**　`modules/activity/views/{workbook-operations,workbook-derivation,workbook-step-checks,derivation-ecf}.ts` 仅依据有效判据、题步绑定与结构化参考比对投影首个分岔点，缺证据不猜测首错，保留 `MAN-273` 结构化优先级。`runtime/host/classroom-workbook/workbook.ts` 复用订正命令，修补仅属 `assisted_weak`，不改写原作答。
+- **背诵卡型统一（MAN-620）**　`packages/contracts/index.ts` 为 `modules/learner/views/vocab-encounter.ts` 与 `surfaces/web/src/memorize/session-model.ts` 提供唯一可核卡型与卡包分类原语（`resolveMemorizeCardKind` / `isQaMemorizeCard` / `classifyMemorizeDeck`），只按显式卡型、卡包类型与 `recall` 模式决定问答回忆，不凭字面长度、问号或公式文本猜模式，保留 `MAN-104` 完整揭晓与本人自评。
 - **原件断点续读（MAN-169）**　`surfaces/web/src/workbook-v2/reading-passage.ts` 提供段锚点，原件阅读态离开时经 `/api/materials/:id/reading-position` 保存一次位置。
   `runtime/host/knowledge/reading-position.ts` 在提交时复核原件授权、留存用途与关怀暂停。`modules/content/views/reading-position.ts` 只从存储用途读取当前书签，原件擦除一并清除书签。
 - **原卷复盘**　`executors/document-extraction/paper-ink.ts` 分离首做与红笔，`modules/capture/views/paper-process-decode.ts` 按题位核对墨迹。

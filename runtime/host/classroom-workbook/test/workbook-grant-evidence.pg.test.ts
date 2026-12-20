@@ -518,7 +518,8 @@ studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修�
   const questions = [question, { ...question, id: 'q2', sourceQuestionRef: { id: source.id, rev: 1 } }, step];
   await savePaper('mixed', target, questions);
   await submit('mixed-attempt', target, { q1: '1', q2: '1', step: 'x+4=6\nx=3' });
-  await seedRubricAssessment(db, { paperId: target, attemptId: attempt, questionId: step.id, rubric: step.rubric, verdict: 'partial' });
+  await seedRubricAssessment(db, { paperId: target, attemptId: attempt, questionId: step.id,
+    rubric: step.rubric, verdict: 'partial', feedback: '第2步（未满足）' });
   const correct = (itemId: string, answer: string) => workbook.correct(target, attempt, { attemptRev: 1, itemId, answer }, watermark);
   await correct('q1', '2');
   await correct('q2', '2');

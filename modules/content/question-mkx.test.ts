@@ -2,6 +2,9 @@ import { expect, it } from 'vitest';
 import {
   assetSummary, parseTextbookBlockBody, publicQuestionBlocks, questionAsset, type QuestionAsset,
 } from './views/asset-contract.ts';
+import {
+  attachCalcBindingsToInteractionView, requiresSandboxCalculation, verifyCalcBindingsFrozen,
+} from './views/calc-artifact-binding.ts';
 import { buildAuthoredQuestionDrafts, parseSaveQuestion, questionSkeleton } from './views/question-authoring.ts';
 import { backgroundSummary, buildQuestionStructure, type StructuredMkxBlock } from './views/question-structure.ts';
 import { projectQuestionPrompt } from './views/question-verification.ts';
@@ -102,4 +105,24 @@ it('rejects leaked or invalid blocks independently on create, direct storage, pu
   expect(() => parseSaveQuestion({ ...create, ...invalid })).toThrow();
   expect(() => publicQuestionBlocks({ ...question, ...invalid })).toThrow();
   expect(await projectQuestionPrompt(read, question, [])).toMatchObject({ kind: 'blocked' });
+});
+
+it('MAN-620 验算按工件能力与依赖触发并保留句柄摘要版本协议校验', () => {
+  type V = Parameters<typeof requiresSandboxCalculation>[0];
+  const w = (n: unknown) => ({ version: 1, sections: [{ id: 's', title: 't', layout: 'stack', nodes: [n] }] }) as V;
+  expect([
+    { kind: 'text', text: 'NE555 电平 最小二乘 线性拟合' }, { kind: 'compare', dimensions: [], items: [] },
+    { kind: 'curve', id: 'c', source: 'x', values: [1, 2] }, { kind: 'text', text: '@calc_s1' },
+    { kind: 'compare', id: 'c', verifiedCurve: { label: 'a', values: [1, 2] } },
+    { kind: 'scene', id: 's', objects: [{ kind: 'rect', x: { source: 't', values: [0, 1] } }] },
+    { kind: 'plot', id: 'p', series: [{ id: 'a', data: [[0, 1]] }] },
+  ].map(n => requiresSandboxCalculation(w(n), '拟合'))).toEqual([false, false, true, true, true, true, true]);
+  const b = { handle: '@calc_s1', artifactId: '01KFS4AAA00000000000000010' as never, artifactRev: 1 as never,
+    outputSha256: 'a'.repeat(64), producer: 'python_calculation_sandbox' as const,
+    mediaKind: 'series_json' as const, frozenAtIso: '2026-01-01T00:00:00.000Z' };
+  const v = w({ kind: 'text', text: '@calc_s1' }), bound = attachCalcBindingsToInteractionView(v, [b]);
+  const cur = [{ artifactId: b.artifactId, artifactRev: 2 as never, outputSha256: 'b'.repeat(64) }];
+  expect(verifyCalcBindingsFrozen(bound.calcBindings, cur).status).toBe('drifted_keep_frozen');
+  const bad = [[v, [{ ...b, handle: 'x' }]], [v, [{ ...b, outputSha256: '0' }]], [{ ...v, answer: 1 }, [b]]] as const;
+  for (const [view, l] of bad) expect(() => attachCalcBindingsToInteractionView(view as never, l as never)).toThrow();
 });

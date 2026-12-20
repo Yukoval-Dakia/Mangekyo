@@ -35,19 +35,69 @@ export type CalcBindingsFreezeVerification = Omit<CalcBindingsFreezeVerification
 
 const forbiddenKeySet: ReadonlySet<string> = new Set(calcSpoilerForbiddenKeys.map(k => k.toLowerCase()));
 const handleScanPattern = /(?<![A-Za-z0-9._%+-])@calc_[a-zA-Z0-9_-]+/g;
+const handlePresencePattern = /(?<![A-Za-z0-9._%+-])@calc_[a-zA-Z0-9_-]+/;
 
-const statisticalRegressionPattern = new RegExp(
-  '线性回归|曲线拟合|最小二乘|回归方程|回归直线|拟合直线|多项式拟合|指数拟合|对数拟合|散点拟合|拟合|linear[ _-]?regression|curve[ _-]?fit',
-  'i',
-);
-const electronicsPattern = /(?:\b(?:ne|lm)?555\b|三极管|晶体管|transistor)/i;
-const electronicsSignalPattern = /电平|输出|迟滞|翻转|导通|截止|饱和|引脚|output|pin|hysteresis/i;
-const directFitPattern = /最小二乘|线性拟合|拟合直线|least[ _-]?squares|linear[ _-]?fit/i;
+function isSampledPosition(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.source === 'string' && Array.isArray(row.values);
+}
 
-export function requiresSandboxCalculation(view: JsonObject, prediction: string | null): boolean {
-  const joined = JSON.stringify([view, prediction]).normalize('NFKC');
-  const electronics = electronicsPattern.test(joined) && electronicsSignalPattern.test(joined);
-  return electronics || directFitPattern.test(joined) || (/实验|测量|描点/.test(joined) && statisticalRegressionPattern.test(joined));
+function viewNodes(view: JsonObject): readonly Record<string, unknown>[] {
+  const nodes: Record<string, unknown>[] = [];
+  const pushNodes = (items: unknown) => {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) nodes.push(item as Record<string, unknown>);
+    }
+  };
+  pushNodes(view.nodes);
+  if (Array.isArray(view.sections)) {
+    for (const sec of view.sections) {
+      if (sec && typeof sec === 'object' && !Array.isArray(sec)) pushNodes((sec as Record<string, unknown>).nodes);
+    }
+  }
+  return nodes;
+}
+
+function nodeRequiresSandboxCalculation(node: Record<string, unknown>): boolean {
+  switch (node.kind) {
+    case 'curve':
+      return true;
+    case 'compare':
+      return node.verifiedCurve !== undefined || node.learnerCurve !== undefined;
+    case 'scene':
+      return Array.isArray(node.objects) && node.objects.some(obj => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        const row = obj as Record<string, unknown>;
+        return isSampledPosition(row.x) || isSampledPosition(row.y) || isSampledPosition(row.height);
+      });
+    case 'plot': {
+      const series = Array.isArray(node.series) ? node.series : [];
+      const layers = Array.isArray(node.layers) ? node.layers : [];
+      return series.some(s => {
+        if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+        const row = s as Record<string, unknown>;
+        return row.data !== undefined || row.fieldRef !== undefined || row.expr !== undefined;
+      }) || layers.some(l => Boolean(
+        l && typeof l === 'object' && !Array.isArray(l) && (l as Record<string, unknown>).role === 'verified',
+      ));
+    }
+    case 'micro_canvas':
+      return Array.isArray(node.calcHandles) && node.calcHandles.length > 0;
+    default:
+      return false;
+  }
+}
+
+export function requiresSandboxCalculation(view: JsonObject, _prediction: string | null = null): boolean {
+  if (!view || typeof view !== 'object' || Array.isArray(view)) return false;
+  if (Array.isArray(view.calcBindings) && view.calcBindings.length > 0) return true;
+  let hasHandle = false;
+  walkValue(view, '交互视图', new Set(), new Set(['calcBindings']), {
+    str: s => { if (handlePresencePattern.test(s)) hasHandle = true; },
+  });
+  return hasHandle || viewNodes(view).some(nodeRequiresSandboxCalculation);
 }
 
 function walkValue(
