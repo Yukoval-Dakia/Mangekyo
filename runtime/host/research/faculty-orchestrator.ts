@@ -31,7 +31,6 @@ import {
   zeroEffectCircuitState, type DataEntropyDimension, type DreamingNetEntropyStats, type EntropyDebtItem,
   type ZeroEffectOutcome,
 } from '@mangekyo/module-companion/views/data-entropy';
-import { dreamingOutcomeState, dreamingOutcomeType, recordDreamingOutcomeCommand } from '@mangekyo/module-companion/views/dreaming-outcome';
 import { beatBudgetSplit, type CadenceBeat } from '@mangekyo/module-companion/views/faculty-overview';
 import { inquiryBacklogEntry, inquiryBacklogEntryType, proposeInquiryCommand } from '@mangekyo/module-companion/views/inquiry-backlog';
 import {
@@ -65,13 +64,23 @@ import { recordOfferingAccounting, registerPreparedOffering } from './offering-r
 import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import {
-  listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis, trySync,
+  listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis,
 } from './research-shared.ts';
 import { openDirectiveActions } from './standing-mandates.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { createBoundedEvidenceReadTool, createReadOnlySandboxTool } from './wave-c-bounded-evidence.ts';
 import { consumeInquiryBacklog } from './wave-c-semantic-gardening.ts';
+import {
+  arbitrateDreamingProposals, DREAM_INQUIRY_PREFIX, dreamingDedupKey, executeDreamingCycle,
+  FACULTY_DREAMING_EFFECT_LABEL, selectDreamingCandidates,
+  type DreamingAdvisory, type DreamingCandidate, type DreamingCycleResult, type DreamingTerminalState,
+} from './faculty-dreaming.ts';
+
+export {
+  arbitrateDreamingProposals, dreamingDedupKey, FACULTY_DREAMING_EFFECT_LABEL, selectDreamingCandidates,
+  type DreamingAdvisory, type DreamingCandidate, type DreamingCycleResult, type DreamingTerminalState,
+};
 
 export { resolveCruiseBudgetUsd } from './faculty-budget.ts';
 
@@ -169,6 +178,7 @@ export type FacultyOrchestratorDeps = {
   readonly storeId?: string; readonly cruiseBudgetUsd?: number; readonly now?: () => number;
   readonly reserveSpend?: FacultySpendReservation;
   readonly offeringArtifacts?: OfferingArtifactAdapter;
+  readonly externalSourceGuard?: ReturnType<typeof createStudioExternalSourceGuard>;
 };
 
 const stableFactId = (...parts: string[]): FactId => factId(stableId(...parts));
@@ -220,6 +230,11 @@ const lintPrefixes = { orphan_page: 'dream-lint-orphan_page-', coverage_gap: 'dr
 function keySubjects(key: string) {
   const prefix = Object.values(lintPrefixes).find(p => key.startsWith(p));
   if (prefix) return [key.slice(prefix.length)];
+  if (key.startsWith(DREAM_INQUIRY_PREFIX)) {
+    const rest = key.slice(DREAM_INQUIRY_PREFIX.length);
+    const sep = rest.indexOf('-');
+    if (sep > 0 && rest.length > sep + 1) return [rest.slice(sep + 1)];
+  }
   return ulidExact.test(key) ? [key] : [];
 }
 
@@ -482,33 +497,48 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     return { inquiriesProposed, nowDecisions };
   }
 
+  const dreamingCtx = {
+    db, learnerKey, now, dreamingStateId, configured, isEnabled, readBudgetUsd,
+    checkAdmission: (
+      outcomes: readonly { readonly wroteFactCount: number; readonly failed: boolean; readonly atMs: number }[],
+      atMs: number,
+    ) => dreamingAdmission({ zeroEffectOutcomes: outcomes, failures: outcomes, nowMs: atMs }),
+    listBacklog: listInquiryBacklog, listDismissals: listActiveDismissals, listWatches: listPendingWatches,
+    proposeInquiries: (tx: DbTransaction, proposals: readonly FacultyInquiryProposalOutput[]) =>
+      proposeInquiries(tx, proposals, 'dreaming'),
+    emit: (tx: DbTransaction, type: string, input: unknown, requestId: string) => emit(tx, type, input, requestId),
+    ...(deps.loadProvider ? { loadProvider: deps.loadProvider } : {}),
+    ...(deps.reserveSpend ? { reserveSpend: deps.reserveSpend } : {}),
+    ...(deps.externalSourceGuard ? { externalSourceGuard: deps.externalSourceGuard } : {}),
+  };
+
   async function runDreamingCycle(
     nowMs: number, entropy: readonly EntropyDebtItem[], basis: readonly FactSnapshot[], signal: AbortSignal,
+    opts?: Readonly<{ cycleKey?: string; reduced?: boolean; dreamingBudgetUsd?: number }>,
   ) {
-    await host.lockedTx(async tx => {
-      if (signal.aborted || !(await isEnabled(tx))) return;
-      const id = dreamingStateId();
-      if ((await listMemoryHolds(tx)).has(id)) return;
-      const row = await readAvailable(() => host.read(tx, PURPOSE).fact(id, { mode: 'following' }));
-      if (row && row.type !== dreamingOutcomeType) return;
-      const outcomes = (row && trySync(() => dreamingOutcomeState(row.value).outcomes)) || [];
-      if (dreamingAdmission({ zeroEffectOutcomes: outcomes, failures: outcomes, nowMs }).status === 'skip') return;
-      await recheckFactBasis(tx, PURPOSE, basis, () => true);
-      const proposals = entropy.slice(0, 8).map(debt => {
-        const kind = debt.dimension === 'orphan_knowledge_nodes' ? 'orphan_page' : 'coverage_gap';
-        return {
-          dedupKey: lintKey(debt),
-          kind: wikiLintFindingToInquiryKind(kind), subjectIds: [debt.subjectId],
-          rationale: debt.detail.slice(0, 600), suggestedSmallBudget: 0.2,
-        };
-      });
-      // wroteFactCount tracks dreaming inquiry proposals for circuit breaking only, never delivery or learning lift.
-      const count = await proposeInquiries(tx, proposals, 'dreaming');
-      await emit(
-        tx, recordDreamingOutcomeCommand,
-        { id, record: { atMs: nowMs, failed: false, wroteFactCount: count, netReduction: 0 } },
-        `dream-outcome-${kernelStableId(String(nowMs), 's', String(count))}`,
-      ).catch(() => undefined);
+    return executeDreamingCycle(dreamingCtx, nowMs, entropy, basis, signal, opts);
+  }
+
+  async function runDreaming(opts?: Readonly<{
+    nowMs?: number; cycleKey?: string; entropy?: readonly EntropyDebtItem[];
+    reduced?: boolean; dreamingBudgetUsd?: number; signal?: AbortSignal;
+  }>): Promise<DreamingCycleResult> {
+    const at = opts?.nowMs ?? now();
+    const sig = opts?.signal ?? new AbortController().signal;
+    const loaded = await host.snapshot(async tx => {
+      const held = await listMemoryHolds(tx);
+      const entropy = opts?.entropy ?? await scanVisibleEntropy(tx, held, at);
+      const ids = [...new Set(entropy.map(d => d.subjectId).filter(s => ulidExact.test(s)))].map(s => factId(s));
+      const reader = snapshotFactReaders(tx)(PURPOSE, f => !held.has(f.ref.id));
+      if (ids.length) await reader.preloadFollowing(ids);
+      const basis = (await Promise.all(ids.map(id => readAvailable(() => reader.fact(id, { mode: 'following' })))))
+        .filter((f): f is FactSnapshot => f !== undefined);
+      return { entropy, basis };
+    });
+    return runDreamingCycle(at, loaded.entropy, loaded.basis, sig, {
+      ...(opts?.cycleKey ? { cycleKey: opts.cycleKey } : {}),
+      ...(opts?.reduced ? { reduced: true } : {}),
+      ...(opts?.dreamingBudgetUsd !== undefined ? { dreamingBudgetUsd: opts.dreamingBudgetUsd } : {}),
     });
   }
 
@@ -801,7 +831,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     }
 
     return withActivityProgressPulse(async () => {
-      if (beat !== 'fast' && phase1.entropy.length) await runDreamingCycle(nowMs, phase1.entropy, phase1.basis, signal);
+      if (beat !== 'fast' && phase1.entropy.length) {
+        await runDreamingCycle(nowMs, phase1.entropy, phase1.basis, signal, {
+          cycleKey: stableId('advance-dreaming', cruiseKey),
+        });
+      }
       const localZeroCost = configuredBudgetUsd <= 0 && await localRouteAvailable('background');
       const allowLlmCruise = configuredBudgetUsd > 0 || localZeroCost;
 
@@ -1038,7 +1072,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     return true;
   }
   return {
-    advance, ensureFacultyStarted, relayWake, wakeOnEvent, requestOrchestratorRef, scanEntropy: scanDataEntropy,
+    advance, runDreaming, ensureFacultyStarted, relayWake, wakeOnEvent,
+    requestOrchestratorRef, scanEntropy: scanDataEntropy,
     ...(deps.offeringArtifacts ? { offeringArtifacts: deps.offeringArtifacts } : {}),
     durableHandlers: { [FACULTY_CHILD_JOB_KIND]: childHandler } as Readonly<Record<string, DurableJobHandler>>,
     async runChild(executionRef: string, signal: AbortSignal): Promise<void> {

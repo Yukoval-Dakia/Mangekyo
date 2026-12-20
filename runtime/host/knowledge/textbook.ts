@@ -13,12 +13,12 @@ import {
 } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { canonicalJsonString, matchKernelError } from '@mangekyo/kernel';
 import {
-  classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
-  learnerId, listFactIds, mapKernelError, readAvailable, readEdgeDirectory, readFactRevHistory,
-  readCommandProposals, readRecordedCommand, snapshotFactReaders, stableId, workerStorage,
-  type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
-  type FactId, type FactSnapshot, type Json, type LearnerId, type LoadedModule, type ReadContext,
-  type ReadTransaction, type Revision, type Tick,
+  classifyKernelError, commandId, createCommandReadContext, deletionWatermark, factId, FactReadDeniedError,
+  isFactReadDenied, isFactUnavailable, learnerId, listFactIds, mapKernelError, readAvailable, readEdgeDirectory,
+  readFactRevHistory, readCommandProposals, readRecordedCommand, snapshotFactReaders, stableId, workerStorage,
+  type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction,
+  type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type LearnerId, type LoadedModule,
+  type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyView } from '@mangekyo/module-activity/views/organizer-note';
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
@@ -40,7 +40,9 @@ import { checkTextbookCreation, textbookConceptLimit } from '@mangekyo/module-co
 import { listMemoryHolds } from './memory-holds.ts';
 import { createTextbookCommand, reviseTextbookCommand } from './workspace-textbook.ts';
 import { assertTextbookUnheld, planLessonPage } from './textbook-evolution.ts';
-import { authorBook, prepareBook, publishBook } from './textbook-publishing.ts';
+import {
+  authorBook, createHostTextbookEvidenceAuthority, enrichAuthoringContextRevs, prepareBook, publishBook,
+} from './textbook-publishing.ts';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '@mangekyo/module-content/views/textbook-classroom-patch';
@@ -1057,7 +1059,9 @@ export function openTextbook(
         scope: 'textbook-generate', requestId: jobId ? stableId('textbook-job', requestId, jobId) : requestId,
         learner, ...(signal ? { signal } : {}), missing: '教材模型未给出确定回执。',
         prepare: async resolution => {
-          const { context, craftPlaybooks, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
+          const {
+            context, craftPlaybooks, witnesses, snapshots, watermark,
+          } = await hostFor(learner).snapshot(async tx => {
             const { context, craftPlaybooks, snapshots } = await loadAuthoringBasis(tx, {
               ...(topic ? { topic } : {}), ...(primaryConceptId ? { conceptId: primaryConceptId } : {}),
               ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), mode,
@@ -1068,7 +1072,10 @@ export function openTextbook(
               throw new RequestError(404, '部分知识点当前不可用于编书，请核对教学授权。', 'no_sufficient_basis');
             if (!context.hasSufficientBasis)
               throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
-            return { context, craftPlaybooks, snapshots, witnesses: authoringWitnesses(snapshots, context.witnessFactIds) };
+            return {
+              context, craftPlaybooks, snapshots, watermark: await deletionWatermark(tx),
+              witnesses: authoringWitnesses(snapshots, context.witnessFactIds),
+            };
           });
           if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
           prepared = { context, witnesses };
@@ -1086,7 +1093,9 @@ export function openTextbook(
                   const res = await researchFn({
                     topic: context.topic, mode,
                     mistakes: context.mistakes.map(m => m.summary).slice(0, 6),
-                    stickingPoints: context.stickingPoints.map(s => (typeof s === 'string' ? s : s.excerpt)).slice(0, 6),
+                    stickingPoints: context.stickingPoints.map(
+                      s => (typeof s === 'string' ? s : s.excerpt),
+                    ).slice(0, 6),
                     sourceTitles: context.sourceSnippets.map(s => s.title).slice(0, 6),
                     ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
                   }, {
@@ -1098,14 +1107,20 @@ export function openTextbook(
                   if (signal?.aborted) throw err;
                 }
               }
+              const authority = createHostTextbookEvidenceAuthority({
+                db, learner, purpose: teaching, maySend: resolution.maySend,
+                expectedDeletionWatermark: watermark, snapshots,
+                ...(resolution.authorize ? { authorize: resolution.authorize } : {}),
+                ...(signal ? { signal } : {}),
+              });
               return authorBook(
-                {
+                enrichAuthoringContextRevs({
                   ...context, mode, ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
                   ...(representationPlan ? { representationPlan } : {}),
-                },
+                }, snapshots),
                 {
                   provider: resolution.provider, requestId: providerEffectId, transport: authoringTransport,
-                  ...(signal ? { signal } : {}),
+                  authority, ...(signal ? { signal } : {}),
                 }, authoring?.authorTextbook,
               );
             },

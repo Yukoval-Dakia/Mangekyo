@@ -22,7 +22,21 @@ interactive 节优先用 mkx，嵌在相应论述下。mkx.title 给出唯一图
 物理、几何、过程或结构类全章，建议在核心机制节至少安排 1 处 <Stage> + <SymbolRole> 真图解。让变量改变图形的位置、方向或比例，正文用同键 <Sym> 指回图中对象。
 在推理转折处用 :mark[磁场也反向]{kind=condition} 标出容易漏看的条件，次要近似可用 :note[忽略导轨电阻] 补充。按需选用，避免每段重复标注。
 例如「向右为力的正向，垂直纸面向里为磁场正向，棒中向上为电流正向。」不要喊操作口令。
+编书从目标与获准出处目录（evidenceCatalog）起步：按章调用 read_textbook_evidence 按需展开所需片段，仅依据已读区间写作；若来源存在 omitted 未读区间或跨节注释，先按需展开核对再定稿，不得凭空补写未读内容，不得改写学生原话。
+超长表格与列表必须完整保留全部必要条件、边界与单位；必要条件在末行、末项或跨节注释时同样不得静默省略，请配合 conditionNote 保持跨段条件对应。
 {{genui}}
+
+## single-observation
+
+围绕这一处学习困难写一篇可以独立读懂的短章。只有一次独立作答，不足以推断固定弱点或确定当时的想法。材料只决定选题、难度和核对位置，正文不复述个人记录。
+
+先写一个有具体条件的问题，讲清关键一步为何成立，再用不同条件的短例子展示如何检查。对照必须能实际区分两种做法。数学题用代入或逆向运算验算，文字题回到材料中的依据。保留必要条件和中间步骤。无需安排整套课程、互动组件或额外练习。
+
+把正文控制在约 300 至 600 字。按需选用 explanation、formula、example 和 check。若来源不足以支持某个细节，省去该细节。
+
+## truncated
+
+上次成稿输出中断。放弃残缺片段，直接从头写一份可以独立阅读的完整 JSON。收拢到最关键的概念、成立条件和一个可核对的例子，保留至少两个实质 sections。只用纯文字与必要公式，省略可选字段、图解和扩展。先确保每一节和整个 JSON 闭合，不拼接旧稿。来源仍只允许使用提供的 ID。
 
 ## level
 
@@ -41,10 +55,12 @@ interactive 节优先用 mkx，嵌在相应论述下。mkx.title 给出唯一图
 {"title":string,"summary":string,"tags":[string],"sections":[{
 "heading":string,"kind":"overview"|"intuition"|"explanation"|"formula"|"interactive"|"pitfall"|"example"|"check"|"checklist"|"summary",
 "body":string,"latex":string,"bullets":[string],"table":[[string]],"steps":[string],
+"conditionNote"?:string,"learnerQuote"?:{"ref":string,"quote":string},
 "trigger"?:string,"misconception"?:string,"whyWrong"?:string,"criterion"?:string|[string]|[string,string],
 "mkx"?:{"source":string,"fallback":string,"title"?:string},"questionId"?:string,
 "sourceIds":[string]}],"sourceIds":[string]}
 至少两个实质 sections。按需选填，图解使用 mkx。全章与各节 sourceIds 只用上下文中核验过的来源 ID。
+超长表格或列表会在解析时按原顺序自动拆分并保留表头与 conditionNote，严禁静默删行、删项或删单位；引用学生原话须放进 learnerQuote 并保持逐字一致。
 
 pitfall 必须给出结构化对照。body 至多一句具体判断，已有对照可留空或省略。禁止长段文字墙，长推导放回正文。以下两种写法选一种，不重复列出。
 - 优先用 misconception 写直觉误区、whyWrong 写本质原因，各限一句。criterion 写正确判据，用单句或 1–2 条短句数组。可用 trigger 说明触发情境。
