@@ -4,11 +4,12 @@ import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
   commandId, factId, FactReadDeniedError, isFactUnavailable, isRecord, listFactsStatus, mapKernelError,
-  readCommandProposals, readEdgeDirectory, readFactCommandBirth, readFactsWithRevs, readRecordedCommand, stableId,
-  type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction,
-  type Revision,
+  readAvailable, readCommandProposals, readEdgeDirectory, readFactCommandBirth, readFactsWithRevs,
+  readRecordedCommand, stableId, type CommandHooks, type Db, type FactId, type FactSnapshot, type Json,
+  type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
+import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import {
   assertNoCanonicalSelfLoop, createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand,
   isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError, knowledgeEdgeEvidenceType,
@@ -23,7 +24,8 @@ import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-is
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { purpose, purposeReader, storageRead, studioHost, studioModule } from '../core/identity.ts';
+import { purpose, purposeReader, storageRead, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import { readOwnStudyTurn } from '../core/reading.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import {
   readKnowledgeSources, readPendingKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient,
@@ -45,6 +47,19 @@ const searchRelationAction = { tool: 'search_workspace' as const, args: {}, why:
 const isTurnOnlyFact = (fact: { readonly value: unknown; readonly purpose: readonly string[] }) =>
   (isRecord(fact.value) && fact.value.turnOnly === true) ||
   fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
+
+async function assertRelationTurnWritable(tx: ReadTransaction, turn: string) {
+  const carePauseId = factId(stableId('care-pause', studioLearner));
+  if ((await readCarePause(storageRead(tx), carePauseId)).active) {
+    throw new RequestError(403, '关怀暂停期间暂不写入或撤回知识边。', 'access_revoked');
+  }
+  if (isSourceFactId(turn)) {
+    const turnFact = await readAvailable(() => readOwnStudyTurn(tx, turn));
+    if (turnFact && isTurnOnlyFact(turnFact)) {
+      throw new RequestError(403, '仅本轮对话不支持持久化知识边。', 'access_revoked');
+    }
+  }
+}
 
 const MATCHING_EDGE_SCAN_LIMIT = 65;
 
@@ -134,6 +149,7 @@ export function openWorkspaceRelation(options: {
     try {
       const authorizeWithdraw = async (tx: ReadTransaction) => {
         await options.authorize(tx);
+        await assertRelationTurnWritable(tx, options.turn);
         const held = await listMemoryHolds(tx);
         if (held.has(edgeId)) throw new KnowledgeEdgeBasisError('待撤回的知识边已暂缓。');
         const current = await read(tx).fact(edgeId, { mode: 'following' });
@@ -285,6 +301,7 @@ export function openWorkspaceRelation(options: {
         );
       }
       const authorize = async (tx: ReadTransaction) => {
+        await assertRelationTurnWritable(tx, options.turn);
         const held = await listMemoryHolds(tx);
         const sourceIds = edge.sourceUses.map(u => u.id);
         if (sourceIds.some(sid => held.has(sid)) || (proof && held.has(proof.id))) {
@@ -485,6 +502,10 @@ export function openRelationReview(
       const receipt = await handle.decideProposal(
         { ...host.scope, id: key, type: createKnowledgeEdgeCommand, purpose, proposalId, selection: 'accept' },
         async (tx, input) => {
+          const carePauseId = factId(stableId('care-pause', studioLearner));
+          if ((await readCarePause(storageRead(tx), carePauseId)).active) {
+            throw new RequestError(409, '关怀暂停期间暂不采纳知识边提议。', 'care_paused');
+          }
           const { edge } = parseEdgeWrite(input);
           if (!await pendingDescription(tx, edge)) return null;
           await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);

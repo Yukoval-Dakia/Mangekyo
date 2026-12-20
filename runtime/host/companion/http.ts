@@ -48,9 +48,11 @@ import {
   type openRetentionComparison,
   type openStandingMandates,
 } from '../research/index.ts';
+import { decideActivityProposal } from './activity-management.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { createCompanionRoutePack } from './routes.ts';
 import type { openStudio } from './sessions.ts';
+import { decideTakeawayProposal } from './takeaway-tools.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
 
 export { compilePattern, readJsonBody, sendJson, ulidPattern };
@@ -189,6 +191,10 @@ export function serve(
       relationReview,
       organizer,
       ...opt('jobs', jobs),
+      companionProposal: (proposalId, action, commandType) =>
+        commandType === 'activity.saveOwnWordsTakeaway' || commandType === 'learner.markStudyText'
+          ? decideTakeawayProposal(db, proposalId, action)
+          : decideActivityProposal(db, proposalId, action),
       ...(jobs ? { scheduleTextbook: input => schedule_agent_job.enqueue(jobs, 'textbook_generate', input) } : {}),
       ...(maintenance ? { maintenanceShelf: empty => maintenance.shelf(empty) } : {}),
     }),

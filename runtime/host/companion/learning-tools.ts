@@ -137,6 +137,10 @@ const writeKeys: LearningTools['writeKeys'] = (name, args = {}) => {
   if (name === externalSourceReadToolName) return externalSourceReadWriteKeys();
   if (name === 'save_page') return [canonicalWriteRef(args.ref ?? args.id)].filter((x): x is string => Boolean(x));
   if (name === 'save_edge') {
+    if (args.action === 'withdraw') {
+      const target = canonicalWriteRef(args.edgeId ?? args.id);
+      return target ? [target] : [];
+    }
     const from = canonicalWriteRef(args.from);
     const to = canonicalWriteRef(args.to);
     return from && to ? [...new Set([from, to])] : [];
@@ -319,6 +323,74 @@ export function openLearningTools(options: {
     return commitPlanRule('companion-storm', step, retry, work, requestQuote, async () => ({ data, payload }));
   }
 
+  const recordActionReceipt = (
+    key: string,
+    result: { ok: boolean; data?: unknown },
+    kind: 'activity' | 'takeaway' | 'targeted',
+  ) => {
+    if (!result.ok || !result.data || typeof result.data !== 'object') return;
+    const d = result.data as Record<string, unknown>;
+    if (kind === 'targeted') {
+      if (typeof d.candidateId === 'string' && typeof d.undo_token === 'string' && typeof d.kind === 'string') {
+        workspace.recordWrite(key, {
+          id: d.candidateId,
+          rev: typeof d.rev === 'number' ? d.rev : 1,
+          title: typeof d.title === 'string' ? d.title : '靶向行动候选',
+          targeted: {
+            status: 'candidate',
+            kind: d.kind as 'micro_paper' | 'isomorphic_variant' | 'targeted_classroom',
+            undo_token: d.undo_token,
+          },
+        });
+      }
+      return;
+    }
+    if (kind === 'takeaway') {
+      const tkKind = d.kind as 'own_words_takeaway' | 'vocab_mark' | 'mnemonic';
+      const id = (typeof d.takeawayId === 'string' ? d.takeawayId : undefined) ??
+        (typeof d.markId === 'string' ? d.markId : undefined) ??
+        (typeof d.proposal_id === 'string' ? d.proposal_id : undefined);
+      if (!id) return;
+      const title = typeof d.text === 'string' ? d.text : tkKind === 'vocab_mark' ? '标词' : '口诀助记';
+      if (d.status === 'saved' && typeof d.undo_token === 'string') {
+        workspace.recordWrite(key, {
+          id, rev: typeof d.rev === 'number' ? d.rev : 1, title,
+          takeaway: { status: 'saved', undo_token: d.undo_token, kind: tkKind, autonomy: 'green', level: 1 },
+        });
+      } else if (d.status === 'proposed' && typeof d.proposal_id === 'string') {
+        workspace.recordWrite(key, {
+          id, rev: 1, title,
+          takeaway: { status: 'proposed', proposalId: d.proposal_id, kind: tkKind, autonomy: 'yellow', level: 2 },
+        });
+      }
+      return;
+    }
+    const action = typeof d.action === 'string' ? d.action : 'activity';
+    const id = (typeof d.taskId === 'string' ? d.taskId : undefined) ??
+      (typeof d.noteId === 'string' ? d.noteId : undefined) ??
+      (typeof d.ruleId === 'string' ? d.ruleId : undefined) ??
+      (typeof d.goalId === 'string' ? d.goalId : undefined) ??
+      (typeof d.proposal_id === 'string' ? d.proposal_id : undefined);
+    if (!id) return;
+    const title = (typeof d.title === 'string' ? d.title : undefined) ??
+      (typeof d.topic === 'string' ? d.topic : undefined) ??
+      (typeof d.goalText === 'string' ? d.goalText : undefined) ??
+      action;
+    if (d.status === 'saved' && typeof d.undo_token === 'string') {
+      workspace.recordWrite(key, {
+        id, rev: typeof d.rev === 'number' ? d.rev : 1, title,
+        activity: { status: 'saved', undo_token: d.undo_token, action, autonomy: 'green', level: 1 },
+      });
+    } else if (d.status === 'proposed' && typeof d.proposal_id === 'string') {
+      const level = d.level === 3 ? 3 : 2;
+      const autonomy = d.autonomy === 'red' ? 'red' : 'yellow';
+      workspace.recordWrite(key, {
+        id, rev: typeof d.expectedRev === 'number' ? d.expectedRev : 1, title,
+        activity: { status: 'proposed', proposalId: d.proposal_id, action, autonomy, level },
+      });
+    }
+  };
+
   const extendedActions = new Set([
     'create_todo', 'complete_todo', 'create_note', 'draft_exam', 'draft_goal', 'draft_lock',
   ]);
@@ -326,15 +398,20 @@ export function openLearningTools(options: {
     const { action, ...work } = args;
     if (!classroom && name === 'manage_activity' &&
         (action === 'reconcile_schoolwork' || action === 'report_overload')) {
-      return executeSchoolCopilot(action, work, step);
+      const res = await executeSchoolCopilot(action, work, step);
+      const tagged = res.ok ? { ...res, data: { ...res.data, action } } : res;
+      recordActionReceipt(`activity:${action}:${step}`, tagged, 'activity');
+      return res;
     }
     if (!classroom && name === 'manage_activity' && typeof action === 'string' && extendedActions.has(action)) {
-      return executeManageActivityExtended(
+      const res = await executeManageActivityExtended(
         db,
         action as 'create_todo' | 'complete_todo' | 'create_note' | 'draft_exam' | 'draft_goal' | 'draft_lock',
         work,
         { turn, step, maySend, authorize, known: workspace.knows, track: options.track },
       );
+      recordActionReceipt(`activity:${action}:${step}`, res, 'activity');
+      return res;
     }
     // Old in-flight calls can still reach the same mounting path. New
     // declarations only advertise mounting on the dedicated tool.
@@ -548,18 +625,22 @@ export function openLearningTools(options: {
         if (classroom) {
           return toolFailure('access_revoked', '课堂对话不支持准备靶向行动候选。', learningToolFallback('read_context'));
         }
-        return executePrepareTargetedAction(db, args, {
+        const res = await executePrepareTargetedAction(db, args, {
           turn, step, maySend, authorize, known: workspace.knows, track: options.track,
           ...(options.allowUnverifiedPractice ? { allowUnverifiedPractice: true } : {}),
         });
+        recordActionReceipt(`targeted:${step}`, res, 'targeted');
+        return res;
       }
       if (name === 'propose_takeaway') {
         if (classroom) {
           return toolFailure('access_revoked', '课堂对话不支持此口诀或标词写入。', learningToolFallback('read_context'));
         }
-        return executeProposeTakeaway(db, args, {
+        const res = await executeProposeTakeaway(db, args, {
           turn, step, maySend, authorize, known: workspace.knows, track: options.track,
         });
+        recordActionReceipt(`takeaway:${step}`, res, 'takeaway');
+        return res;
       }
       if (name === 'query_learner_model') return queryModel(name, args, context);
       if (name === 'read_context') return readContext(name, args, context);

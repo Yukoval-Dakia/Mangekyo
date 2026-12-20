@@ -852,6 +852,7 @@ export async function teach(
                   maySend,
                   authorize: authorizeLearning,
                   track: trackLearning,
+                  saved: workspace.recordWrite,
                   carePause: { paused: pausedForTurn },
                 }),
               ],

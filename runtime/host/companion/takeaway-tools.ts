@@ -36,7 +36,8 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
 import {
-  purpose, RequestError, stableId as hostStableId, storageRead, studioHost, studioLearner, studioModule, toWitness,
+  purpose, RequestError, stableId as hostStableId, storageRead, studioHost, studioLearner, studioModule,
+  teachingRead, toWitness,
 } from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -131,7 +132,7 @@ export async function verifyLearnerVerbatimQuote(
     return { ok: false, code: 'access_revoked', message: '原话来源已不可用。' };
   }
   const fact = await readAvailable(() =>
-    storageRead(tx).fact(quote.sourceId, { mode: 'following', requirePurpose: purpose }));
+    teachingRead(tx).fact(quote.sourceId, { mode: 'following' }));
   if (!fact || isCuriosityIsolated(fact) || !allowsPurpose(fact.purpose, purpose) || !maySend(fact)) {
     return { ok: false, code: 'access_revoked', message: '原话来源未获教学授权或已不可读。' };
   }
@@ -812,7 +813,7 @@ export async function decideTakeawayProposal(
         const bId = factId(b.id);
         basisIds.add(bId);
         const live = await readAvailable(() =>
-          storageRead(innerTx).fact(bId, { mode: 'following', requirePurpose: purpose }));
+          teachingRead(innerTx).fact(bId, { mode: 'following' }));
         if (
           !live ||
           live.ref.rev !== b.rev ||

@@ -399,10 +399,24 @@ export const memoryToolDefinitions = [retrieveMemoryDefinition];
 type WriteReference = { id: string; rev: number; title: string };
 type SavedObservation = { status: 'saved'; text: string; undo_token: string };
 type SavedOrProposed = { status: 'saved'; undo_token: string } | { status: 'proposed'; proposalId: string };
+type ActivityReceipt = SavedOrProposed & { action: string; autonomy: 'green' | 'yellow' | 'red'; level: 1 | 2 | 3 };
+type TakeawayReceipt = SavedOrProposed & {
+  kind: 'own_words_takeaway' | 'vocab_mark' | 'mnemonic';
+  autonomy: 'green' | 'yellow';
+  level: 1 | 2;
+};
+type TargetedReceipt = {
+  status: 'candidate';
+  kind: 'micro_paper' | 'isomorphic_variant' | 'targeted_classroom';
+  undo_token: string;
+};
 export type WorkspaceWriteReceipt = WriteReference & {
   observation?: SavedObservation;
   memory?: { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string };
   page?: SavedOrProposed; question?: SavedOrProposed; relation?: SavedOrProposed;
+  activity?: ActivityReceipt;
+  takeaway?: TakeawayReceipt;
+  targeted?: TargetedReceipt;
 };
 type ChangedWrite = { status: 'changed' } | { status: 'withdrawn' };
 export type QuestionWriteStatus = 'saved' | 'missing' | 'changed' | 'withdrawn' | 'reverted';
@@ -417,17 +431,26 @@ export function matchesQuestionReceipt(
   return isRecord(ref) && ref.learner === learner && ref.id === id && ref.rev === rev &&
     input.id === id && input.expectedRev === (rev === 1 ? undefined : rev - 1);
 }
-export type WorkspaceWriteView = Omit<WorkspaceWriteReceipt, 'observation' | 'memory' | 'page' | 'question' | 'relation'> & {
+export type WorkspaceWriteView = Omit<
+  WorkspaceWriteReceipt,
+  'observation' | 'memory' | 'page' | 'question' | 'relation' | 'activity' | 'takeaway' | 'targeted'
+> & {
   observation?: NonNullable<WorkspaceWriteReceipt['observation']> | ChangedWrite;
   memory?: NonNullable<WorkspaceWriteReceipt['memory']> | ChangedWrite;
   page?: NonNullable<WorkspaceWriteReceipt['page']> | ChangedWrite | { status: 'reverted' };
   question?: SavedOrProposed | { status: Exclude<QuestionWriteStatus, 'saved'> };
   relation?: NonNullable<WorkspaceWriteReceipt['relation']> | ChangedWrite;
+  activity?: NonNullable<WorkspaceWriteReceipt['activity']> | ChangedWrite;
+  takeaway?: NonNullable<WorkspaceWriteReceipt['takeaway']> | ChangedWrite;
+  targeted?: NonNullable<WorkspaceWriteReceipt['targeted']> | ChangedWrite;
 };
 
 export function workspaceWriteNeedsCurrentFact(write: WorkspaceWriteReceipt) {
-  return Boolean(write.observation || write.memory || write.page?.status === 'saved' ||
-    write.question?.status === 'saved' || write.relation?.status === 'saved',
+  return Boolean(
+    write.observation || write.memory || write.page?.status === 'saved' ||
+    write.question?.status === 'saved' || write.relation?.status === 'saved' ||
+    write.activity?.status === 'saved' || write.takeaway?.status === 'saved' ||
+    write.targeted?.status === 'candidate',
   );
 }
 
@@ -438,6 +461,9 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
   }
   if (write.relation?.status === 'saved') return { ...write, relation: state };
   if (write.question?.status === 'saved') return { ...write, question: state };
+  if (write.activity?.status === 'saved') return { ...write, activity: state };
+  if (write.takeaway?.status === 'saved') return { ...write, takeaway: state };
+  if (write.targeted?.status === 'candidate') return { ...write, targeted: state };
   if (write.memory) return { ...write, memory: state };
   if (write.observation) return { ...write, observation: state };
   return write;
@@ -582,7 +608,10 @@ export type WorkspaceTools = {
 export function revokedReplyWriteReceipts(writes: readonly WorkspaceWriteReceipt[]) {
   return writes.flatMap<WorkspaceWriteReceipt>(write => {
     if (write.memory) return [{ id: write.id, rev: write.rev, title: '记忆回执', memory: write.memory }];
-    if (!write.relation) return [];
-    return [{ id: write.id, rev: write.rev, title: '知识关系回执', relation: write.relation }];
+    if (write.relation) return [{ id: write.id, rev: write.rev, title: '知识关系回执', relation: write.relation }];
+    if (write.activity) return [{ id: write.id, rev: write.rev, title: '活动安排回执', activity: write.activity }];
+    if (write.takeaway) return [{ id: write.id, rev: write.rev, title: '口诀标词回执', takeaway: write.takeaway }];
+    if (write.targeted) return [{ id: write.id, rev: write.rev, title: '靶向候选回执', targeted: write.targeted }];
+    return [];
   });
 }

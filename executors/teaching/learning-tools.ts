@@ -839,7 +839,10 @@ const learningTarget = (tool: string, args: Record<string, unknown>): string => 
       return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
     }
   }
-  if (tool === 'save_edge' || tool === 'save_relation') return [args.from, args.to].map(canonicalRef).filter(Boolean).join('->');
+  if (tool === 'save_edge' || tool === 'save_relation') {
+    if (args.action === 'withdraw') return canonicalRef(args.edgeId ?? args.id);
+    return [args.from, args.to].map(canonicalRef).filter(Boolean).join('->');
+  }
   if (tool === 'mount_artifact') return '';
   for (const key of TARGET_FIELDS[tool] ?? ['query', 'conceptId', 'kind', 'ref', 'id']) {
     if (args[key] !== undefined && args[key] !== null) return canonicalRef(args[key]);

@@ -23,6 +23,7 @@ import { QuestionMetaConflict } from '@mangekyo/module-content/views/question-st
 import {
   ClaimConfirmationRequired, ClaimInputError, claimType, parseRefusalClaim,
 } from '@mangekyo/module-companion/views/claim';
+import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { listMemoryHolds } from './memory-holds.ts';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
@@ -490,6 +491,10 @@ function parseRawUseList(raw: unknown): KnowledgeSourceUse[] {
 export async function verifyGraphProposalAdmission(
   tx: ReadTransaction, type: string, input: Record<string, unknown>, purpose: string,
 ) {
+  const carePauseId = factId(stableId('care-pause', studioLearner));
+  if ((await readCarePause(storageRead(tx), carePauseId)).active) {
+    throw requestError(409, '关怀暂停期间暂不采纳图谱提议。', 'care_paused');
+  }
   const ids = collectGraphProposalIds(type, input);
   await assertUnburned(tx, 'fact', ids);
   const held = await listMemoryHolds(tx);
@@ -605,6 +610,16 @@ async function checkMergeProposal(
 }
 
 const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content', 'learner', 'plan']);
+const COMPANION_PROPOSAL_TYPES = new Set([
+  'activity.saveOwnWordsTakeaway',
+  'learner.markStudyText',
+  'activity.organizerCreateTask',
+  'activity.organizerSetTaskDone',
+  'activity.organizerCreateNote',
+  'plan.saveRule',
+  'activity.setStudyGoal',
+  'plan.setGoalStatus',
+]);
 const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
 
 export type ClassifiedDecisionError = Readonly<{
@@ -751,6 +766,7 @@ export async function handleUnifiedProposalDecision(
     canAcceptQuestionChange(tx: ReadTransaction, type: string, input: unknown, purpose: string): Promise<boolean>;
     relationReview: Record<'accept' | 'reject', (id: string) => Promise<unknown>>;
     textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection: 'accept' | { blockIds: unknown }): Promise<unknown> };
+    companionProposal?: (proposalId: string, action: 'accept' | 'reject', commandType: string) => Promise<unknown>;
   },
   proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
 ) {
@@ -768,6 +784,12 @@ export async function handleUnifiedProposalDecision(
   const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
   if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
   if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
+  if (COMPANION_PROPOSAL_TYPES.has(proposal.type)) {
+    if (!handlers.companionProposal) {
+      throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
+    }
+    return handlers.companionProposal(proposalId, action, proposal.type);
+  }
   const input = isRecord(proposal.input) ? proposal.input : {};
   if (proposal.type === 'content.reviseTextbookPage') {
     const pageId = input.id;

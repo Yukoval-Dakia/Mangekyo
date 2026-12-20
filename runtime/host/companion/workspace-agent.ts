@@ -69,6 +69,7 @@ import {
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { teachingRecipient } from '../knowledge/context-focus.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openWorkspaceTextbook } from '../knowledge/textbook.ts';
 import { readLearnerRadar, verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
@@ -168,9 +169,14 @@ async function openLearningBatch(
       (selected?.fact.type === organizerNoteType && input === selected.fact.id) ? selected : undefined;
     return { selected, current, ref: current ?? parseLearningReference(input) };
   };
-  const getFlowSnap = () => (flowSnapPromise ??= loadFlowDirectorySnapshot(tx, {
+  let heldPromise: Promise<ReadonlySet<string>> | undefined;
+  const getHeld = () => (heldPromise ??= listMemoryHolds(tx));
+  const flowMaySend = teachingRecipient(access.maySend);
+  const getFlowSnap = () => (flowSnapPromise ??= getHeld().then(held => loadFlowDirectorySnapshot(tx, {
     purpose,
-    maySend: access.maySend,
+    maySend: flowMaySend,
+    excludedIds: held,
+    propagateHolds: true,
     workbookEvidence: true,
     includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
     directory: {
@@ -179,7 +185,7 @@ async function openLearningBatch(
         return ref ? [refId(ref)] : [];
       }))],
     },
-  }));
+  })));
   const loadTrajectoryFlowSnap = async (root: FactSnapshot) => {
     const conceptIds = new Set<string>();
     if (root.type === assetType && optionalRecord(root.value)?.kind === 'concept') {
@@ -208,8 +214,10 @@ async function openLearningBatch(
       }
     }
     if (!conceptIds.size) return indexRecordFlowSnapshot([], []);
+    const held = await getHeld();
     return (await loadFlowDirectorySnapshot(tx, {
-      purpose, maySend: access.maySend, directory: { conceptPrimer: [...conceptIds] }, workbookEvidence: false,
+      purpose, maySend: flowMaySend, excludedIds: held, propagateHolds: true,
+      directory: { conceptPrimer: [...conceptIds] }, workbookEvidence: false,
     })).snap;
   };
   function authorizedFlow({ snap, snapshots }: Awaited<ReturnType<typeof getFlowSnap>>, id: string, pinnedPage: boolean) {
@@ -1150,6 +1158,9 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       return hit?.rev === rev && hit.accessEpoch === accessEpoch && excerpt !== undefined && hit.excerpt.includes(excerpt);
     },
     knows: (id: string) => sources.has(id),
+    recordWrite: (key: string, receipt: WorkspaceWriteReceipt) => {
+      receipts.set(key, receipt);
+    },
     publishedFormalArtifact: () => publishedFormalArtifact,
     reads: () => [...opened.values()],
     writes: () => [...receipts.values()],
