@@ -147,21 +147,43 @@ export const pruneTurnStream = async (
     hasKeep ? [learner, opts.keepTurnIds!] : [learner])).rowCount;
 };
 
+export type ClosedSessionEffectStep = Readonly<{
+  manifest: unknown;
+  provider: string | null;
+  digest: string | null;
+  rejection?: Readonly<{ code: string; status?: number }>;
+}>;
+
 // A missing live row is not proof that a session step was never dispatched.
 export function listSessionEffectSteps(tx: ReadTransaction, ownerId: string, label: string, prefix: string) {
-  // A stale result stays sealed. A completed call can still prove its input and match a known receipt.
+  // Stale or rejected results stay sealed; confirmed returns still prove their input without exposing body text.
   return queryRows<{
     stepKey: string; endedTick: Tick | null; result: unknown; recipientKey: string | null;
-    closed: { manifest: unknown; provider: string; digest: string } | null;
+    closed: ClosedSessionEffectStep | null;
   }>(tx, `
     SELECT step_key AS "stepKey", ended_tick::text AS "endedTick", input_basis->>'recipientKey' AS "recipientKey",
       CASE WHEN state='done' AND current_basis THEN result END AS result,
-      CASE WHEN state='done' AND NOT current_basis AND ended_tick >= started_tick AND provider_effect_id IS NOT NULL
-        AND jsonb_typeof(result)='string' AND length(result #>> '{}') > 0
-        AND input_basis ? 'manifest' AND NOT (input_basis ? 'work')
-        AND NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=$1 AND generation>started_tick)
-      THEN jsonb_build_object('manifest', input_basis->'manifest', 'provider', input->>'provider',
-        'digest', encode(sha256(convert_to(result #>> '{}', 'UTF8')), 'hex')) END AS closed
+      CASE
+        WHEN state='done' AND NOT current_basis AND ended_tick >= started_tick AND provider_effect_id IS NOT NULL
+          AND jsonb_typeof(result)='string' AND length(result #>> '{}') > 0
+          AND NOT (pg_input_is_valid(result #>> '{}', 'jsonb') AND jsonb_typeof((result #>> '{}')::jsonb)='object'
+            AND ((result #>> '{}')::jsonb ? 'rejectedHttpStatus')
+            AND jsonb_typeof(((result #>> '{}')::jsonb)->'rejectedHttpStatus')='number'
+            AND ((((result #>> '{}')::jsonb)->>'rejectedHttpStatus')::numeric >= 500))
+          AND input_basis ? 'manifest' AND NOT (input_basis ? 'work')
+          AND NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=$1 AND generation>started_tick)
+        THEN jsonb_build_object('manifest', input_basis->'manifest', 'provider', input->>'provider',
+          'digest', encode(sha256(convert_to(result #>> '{}', 'UTF8')), 'hex'))
+        WHEN state='unknown' AND ended_tick >= started_tick AND provider_effect_id IS NOT NULL
+          AND jsonb_typeof(result)='object' AND (result->'rejected')='true'::jsonb
+          AND (result->'returned')='true'::jsonb AND jsonb_typeof(result->'code')='string'
+          AND input_basis ? 'manifest' AND NOT (input_basis ? 'work')
+          AND NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=$1 AND generation>started_tick)
+        THEN jsonb_build_object('manifest', input_basis->'manifest', 'provider', input->>'provider',
+          'digest', NULL, 'rejection', jsonb_strip_nulls(jsonb_build_object(
+            'code', result->>'code',
+            'status', CASE WHEN jsonb_typeof(result->'status')='number' THEN result->'status' END)))
+      END AS closed
     FROM (SELECT *, effect_may_settle(learner_id, owner_id, started_tick, input_basis) AS current_basis
       FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label=$3 AND starts_with(step_key,$4)) steps
     UNION ALL SELECT step_key, NULL, NULL, NULL, NULL FROM erased_effect_receipts

@@ -26,8 +26,8 @@ import { startTeachingBackfill } from './knowledge/teaching-cascade.ts';
 import { refreshCatalog } from './core/catalog-recovery.ts';
 import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
 import {
-  acknowledgeStartedWork, authCleanupSlot, blockRoutedWork, ensureRoutedTodoTrigger, executeAuthCleanup,
-  finishWork, readWork, relayPending, type WorkRef,
+  acknowledgeStartedWork, authCleanupSlot, blockRoutedWork, ensureErasureFence, ensureRoutedTodoTrigger,
+  executeAuthCleanup, finishWork, readWork, relayPending, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
 import { questionVerificationType } from '@mangekyo/module-content/views/question-verification';
@@ -132,6 +132,7 @@ if (mode !== 'worker') {
   await applyKernelSchema(db);
   await ensureLearningRetrieval(db);
   await ensureRoutedTodoTrigger(db);
+  await ensureErasureFence(db);
   await prepareSessionEvents(db);
   await syncEnvModelWorkspaceAuthorization().catch(() => {});
 }

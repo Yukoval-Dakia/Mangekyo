@@ -7,9 +7,12 @@ import {
 import type { Db, DbTransaction } from '../db/types.ts';
 import { factId, learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json } from '../declarations/types.ts'; import { gatherSnapshot } from '../derivations/gather.ts';
+import { ensureErasureFence } from '../lifecycle.ts';
 import { applyKernelSchema, kernelSchemaStatements, workerStorage } from '../schema.ts';
 import { ensureSlotStateRow, resumeBlockedWork } from './demand.ts';
-import { newUlid, ulidTimePrefix } from './identity.ts'; import { emitTodo } from './todos.ts';
+import { newUlid, ulidTimePrefix } from './identity.ts';
+import { emitTodo } from './todos.ts';
+import { listSessionEffectSteps } from './work-queries.ts';
 import { acknowledgeStartedWork, blockRoutedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
@@ -176,6 +179,45 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     await expect(db.query("UPDATE effects SET result='42' WHERE learner_id=$1 AND owner_id=$2", [learner, id]))
       .rejects.toMatchObject({ code: '55000' });
     expect(send).toHaveBeenCalledTimes(1);
+
+    await ensureErasureFence(db);
+    const wb = factId(newUlid());
+    await write(async (tx, tick) => {
+      await tx.insert('facts', { learner_id: learner, id: wb, type: 'test.answer',
+        current_rev: 1, created_tick: tick, changed_tick: tick });
+      await tx.insert('fact_revs', { learner_id: learner, fact_id: wb, rev: 1, data: '{}', kind: 'value',
+        purpose: ['storage'], sticky: false, author: 'learner', command_id: 'fixture', tick });
+    });
+    const { manifest: wbM } = await gatherSnapshot(db, { learner, purpose: 'storage' }, async ({ read }) => (
+      await read.fact(wb, { mode: 'following' }), { kind: 'input', data: null, effects: [] }
+    ));
+    const base = { learner, ownerKind: 'session' as const, ownerId: wb, label: 'wb', input: { provider: 'http://m' } };
+    const bump = () => db.query('UPDATE facts SET access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2', [learner, wb]);
+    const stale = Object.assign(new Error('stale'), { status: 409, responseCode: 'basis_stale' });
+    const guard = (exp: string) => async () => {
+      const cur = await db.query<{ e: string }>('SELECT access_epoch::text AS e FROM facts WHERE id=$1', [wb]);
+      if (cur.rows[0]!.e !== exp) throw stale;
+    };
+    const at = (e: string) => ({ manifest: { ...wbM, inputs: [{ ...wbM.inputs[0]!, accessEpoch: e as Tick }] } });
+    await expect(runEffect(db, { ...base, stepKey: 'r:0' }, async () => (await bump(), 'SECRET_BODY'), guard('0'),
+      { manifest: wbM })).rejects.toBe(stale);
+    await expect(runEffect(db, { ...base, stepKey: 'r:drop' }, async () => (await bump(), Promise.reject(new Error('x'))),
+      guard('1'), at('1'))).rejects.toBe(stale);
+    const steps = await db.snapshot({ learner }, tx => listSessionEffectSteps(tx, wb, 'wb', 'r:'));
+    expect([steps.find(s => s.stepKey === 'r:0'), steps.find(s => s.stepKey === 'r:drop')]).toMatchObject([
+      { result: null, closed: { digest: null, rejection: { code: 'basis_stale', status: 409 } } },
+      { result: null, closed: null },
+    ]);
+    expect(JSON.stringify((await db.query('SELECT result FROM effects WHERE owner_id=$1', [wb])).rows))
+      .not.toContain('SECRET_BODY');
+    await expect(db.query(
+      "UPDATE effects SET state='unknown', result='{\"leak\":true}'::jsonb WHERE learner_id=$1 AND step_key='r:0'",
+      [learner],
+    )).rejects.toMatchObject({ code: '55000' });
+    await expect(runEffect(db, { ...base, stepKey: 'r:unsent', cancelUnsent: () => true }, async (_, check) => (
+      await bump(), await db.tx({ learner }, check), 'never'
+    ), undefined, at('2'))).rejects.toMatchObject({ code: 'auth_barrier_stale' });
+    expect((await db.query("SELECT 1 FROM effects WHERE owner_id=$1 AND step_key='r:unsent'", [wb])).rowCount).toBe(0);
   });
 });
 

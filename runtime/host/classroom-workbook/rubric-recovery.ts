@@ -13,8 +13,18 @@ import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { verifyPaperSources } from '../knowledge/source-read.ts';
 import { manifestValid } from './shared.ts';
 
-export const uncertainGrade = () => new RequestError(
-  409, '批改结果尚未确认，原作答已保留。请稍后刷新查看，不会重复发送。', 'grading_unknown',
+const unresolvedMessages = {
+  in_flight: '上一轮批改尚未确认结束，原作答已保留。请稍后刷新查看或核对原记录，不会重复发送。',
+  outcome_unknown: '上一轮批改缺少可核验的结束回执，原作答已保留。请核对原记录状态，不会重复发送。',
+  recipient_changed: '上一轮批改已发往其他模型账号或地址，原作答已保留。请核对当前模型设置，不会重复发送。',
+  basis_blocked: '批改依据或授权已撤回或无法核实连续性，原作答已保留，不会重复发送。',
+} as const;
+type UnresolvedReason = keyof typeof unresolvedMessages;
+
+export const uncertainGrade = (reason?: UnresolvedReason) => new RequestError(
+  409,
+  reason ? unresolvedMessages[reason] : '批改结果尚未确认，原作答已保留。请稍后刷新查看，不会重复发送。',
+  'grading_unknown',
 );
 
 // The transport writes a JSON string. Never infer a refusal from completion text or an exception.
@@ -31,6 +41,8 @@ function refusal(raw: unknown) {
   if (typeof status === 'number' && status >= 500) return 'unknown';
   return undefined;
 }
+
+export const isUncertainRubricReceipt = (raw: unknown) => refusal(raw) === 'unknown';
 
 export function checkRubricReceipt(raw: string, index: number, toolFallback: boolean) {
   const kind = refusal(raw);
@@ -112,9 +124,9 @@ type DispatchBasis = Awaited<ReturnType<typeof rubricDispatchBasis>>;
 export async function authorizeRubricDispatch(tx: k.ReadTransaction, { manifest, conceptIds }: DispatchBasis) {
   const held = await listMemoryHolds(tx);
   if (manifest.inputs.some(i => i.kind === 'fact' && held.has(i.id)) || conceptIds.some(id => held.has(id))) {
-    throw new RequestError(403, '这次批改涉及已暂缓的内容。');
+    throw new RequestError(403, '这次批改涉及已暂缓的内容。', 'rubric_memory_held');
   }
-  if (!await manifestValid(tx, manifest)) throw new RequestError(409, '批改依据已经变化。');
+  if (!await manifestValid(tx, manifest)) throw new RequestError(409, '批改依据已经变化。', 'basis_stale');
 }
 
 type RetryContext = {
@@ -131,20 +143,71 @@ const refusalDigest = (rejectedHttpStatus: number, rejectedReason?: string) =>
 const rejectedDigests = new Set([402, 429].flatMap(status =>
   [refusalDigest(status), refusalDigest(status, quotaRejectionReason(status))]));
 
-async function widenedAttempt(tx: k.ReadTransaction, id: string, before: k.Manifest, now: k.Manifest) {
-  if (before.learner !== tx.learner || before.purpose !== now.purpose || before.inputs.length !== now.inputs.length) return false;
-  const old = before.inputs.find(i => i.kind === 'fact' && i.id === id);
-  const next = now.inputs.find(i => i.kind === 'fact' && i.id === id);
-  if (old?.kind !== 'fact' || next?.kind !== 'fact' || old.mode !== 'following' || old.rev >= next.rev ||
-      !isDeepStrictEqual(before.inputs.map(i => i === old ? next : i), now.inputs)) return false;
-  const read = k.createCommandReadContext(tx, now.purpose);
-  const pinned = await read.fact(old.id, { mode: 'pinned', rev: old.rev as k.Revision });
-  return await k.revisionsOnlyChangeGrants(tx, old.id, pinned.ref.rev, next.rev as k.Revision) &&
-    !!await isPurposeWidenedContinuation(read, pinned, old.accessEpoch);
+const recoverableRejectionCodes = ['basis_stale', 'auth_barrier_stale', 'rubric_provider_changed'] as const;
+const isRecoverableRejection = (
+  rejection: { readonly code: string; readonly status?: number } | undefined,
+) => Boolean(rejection && rejection.status === 409 &&
+  (recoverableRejectionCodes as readonly string[]).includes(rejection.code));
+
+const sameManifestInputs = (before: k.Manifest, now: k.Manifest) =>
+  before.learner === now.learner && before.purpose === now.purpose && isDeepStrictEqual(before.inputs, now.inputs);
+
+const strictlyWidensPurposes = (prev: readonly string[], next: readonly string[]) =>
+  !prev.includes('all') &&
+  (next.includes('all') || (prev.every(p => next.includes(p)) && next.some(p => !prev.includes(p))));
+
+const samePurposes = (prev: readonly string[], next: readonly string[]) =>
+  prev.length === next.length && prev.every(p => next.includes(p));
+
+async function nonRevokingEdit(
+  tx: k.ReadTransaction, old: Extract<k.ManifestInput, { kind: 'fact' }>, next: Extract<k.ManifestInput, { kind: 'fact' }>,
+) {
+  const steps = next.rev - old.rev;
+  if (steps <= 0 || steps > 16) return false;
+  const revs = Array.from({ length: steps + 1 }, (_, i) => old.rev + i);
+  const history = await k.readFactRevHistory(tx, { factIds: [old.id], revs });
+  if (history.length !== revs.length) return false;
+  let wideningHops = 0;
+  for (let i = 0; i < history.length; i++) {
+    const row = history[i]!;
+    if (row.rev !== old.rev + i || row.kind !== 'value' || row.author !== 'learner' ||
+        row.accessEpoch !== next.accessEpoch) return false;
+    if (i === 0) continue;
+    const prev = history[i - 1]!;
+    if (row.correctsRev !== prev.rev) return false;
+    const sameData = isDeepStrictEqual(prev.data, row.data);
+    if (sameData && strictlyWidensPurposes(prev.purpose, row.purpose)) wideningHops++;
+    else if (!(!sameData && samePurposes(prev.purpose, row.purpose))) return false;
+  }
+  return BigInt(next.accessEpoch) - BigInt(old.accessEpoch) === BigInt(wideningHops);
 }
 
-// A pending derivation is evidence of finalization, never a grade or permission to replay the response.
-async function settledBeforeWidening(
+async function widenedBasis(
+  tx: k.ReadTransaction, paperId: string, attemptId: string, before: k.Manifest, now: k.Manifest,
+  allowAttemptEdit: boolean,
+) {
+  if (before.learner !== tx.learner || before.purpose !== now.purpose || before.inputs.length !== now.inputs.length) {
+    return false;
+  }
+  const read = k.createCommandReadContext(tx, now.purpose);
+  let changed = 0;
+  for (let i = 0; i < before.inputs.length; i++) {
+    const old = before.inputs[i]!, next = now.inputs[i]!;
+    if (isDeepStrictEqual(old, next)) continue;
+    if (old.kind !== 'fact' || next.kind !== 'fact' || old.id !== next.id ||
+        (old.id !== paperId && old.id !== attemptId) ||
+        old.mode !== 'following' || next.mode !== 'following' || old.rev >= next.rev) return false;
+    const pinned = await read.fact(old.id, { mode: 'pinned', rev: old.rev as k.Revision });
+    const widened = await k.revisionsOnlyChangeGrants(tx, old.id, pinned.ref.rev, next.rev as k.Revision) &&
+      Boolean(await isPurposeWidenedContinuation(read, pinned, old.accessEpoch));
+    if (!widened && !(allowAttemptEdit && old.id === attemptId && await nonRevokingEdit(tx, old, next))) return false;
+    changed++;
+  }
+  return changed > 0;
+}
+
+// A pending derivation or confirmed settlement rejection proves finalization, never a grade or replay permission.
+async function settledBeforeBasisChange(
   tx: k.ReadTransaction, attemptId: string, request: WorkbookAssessmentRequest, manifest: k.Manifest,
   generation: string, steps: Steps, context: RetryContext,
 ) {
@@ -152,36 +215,68 @@ async function settledBeforeWidening(
   if (!first || context.durable || !context.confirmed || request.publicSearchQuery) return false;
   const before = k.parseManifest(first.manifest);
   if (BigInt(before.gatherTick) > BigInt(manifest.gatherTick)) return false;
+  let hasRejection = false;
   for (const step of steps.values()) {
-    if (!step.closed || step.closed.provider !== request.providerBaseUrl || !isDeepStrictEqual(step.closed.manifest, before) ||
+    if (!step.closed || step.closed.provider !== request.providerBaseUrl ||
+        !isDeepStrictEqual(step.closed.manifest, before) ||
         !step.endedTick || BigInt(step.endedTick) > BigInt(manifest.gatherTick)) return false;
+    if (step.closed.rejection) {
+      if (!isRecoverableRejection(step.closed.rejection)) return false;
+      hasRejection = true;
+    }
   }
-  if (!await widenedAttempt(tx, attemptId, before, manifest)) return false;
   const base = inputGeneration(before, request);
+  if (generation !== base && !generation.startsWith(base + '~')) return false;
+  if (!await widenedBasis(tx, context.paperId, attemptId, before, manifest, hasRejection)) return false;
   const fallback = first.digest === refusalDigest(400);
   const last = steps.get(fallback ? '1' : '0')?.closed;
-  if (last && rejectedDigests.has(last.digest)) {
-    return steps.size === (fallback ? 2 : 1) && (generation === base || generation.startsWith(base + '~'));
+  if (!hasRejection && last?.digest && rejectedDigests.has(last.digest)) {
+    return steps.size === (fallback ? 2 : 1);
   }
   const assessment = { ...before, inputs: before.inputs.slice(0, context.basis.assessmentInputCount) };
   const records = await k.readSlotDerivations(tx, {
     slotTypes: [workbookRubricAssessmentType], slotKey: context.assessmentId, isShadow: false,
   });
+  let matchedAny = false;
   for (const row of records) {
     if (!row.effectiveTick || row.deriver !== workbookRubricAssessmentVersion ||
-        (row.lifecycle !== 'stale' && row.lifecycle !== 'superseded') ||
-        !isDeepStrictEqual(row.manifest, assessment) ||
-        [...steps.values()].some(s => BigInt(s.endedTick!) > BigInt(row.effectiveTick!))) continue;
-    const pending = workbookRubricAssessment(row.value);
-    if (row.id !== k.stableId('rubric-result', context.assessmentId, generation, pending.requestId)) continue;
-    const slot = k.stableId(...rubricAssessmentIdentity(k.factId(attemptId), { ...pending, id: pending.questionId }));
-    return slot === context.assessmentId && pending.paperId === context.paperId &&
-      pending.verdict === 'pending' && !pending.critique && !pending.score && pending.attemptId === attemptId &&
-      pending.questionId === request.questionId && pending.consent === request.consent && !pending.publicSearchQuery &&
-      pending.providerBaseUrl === request.providerBaseUrl && pending.providerId === context.providerId &&
-      pending.providerProtocol === context.protocol;
+        !isDeepStrictEqual(row.manifest, assessment)) continue;
+    const saved = workbookRubricAssessment(row.value);
+    if (row.id !== k.stableId('rubric-result', context.assessmentId, generation, saved.requestId)) continue;
+    matchedAny = true;
+    if ((row.lifecycle !== 'stale' && row.lifecycle !== 'superseded') ||
+        [...steps.values()].some(s => BigInt(s.endedTick!) > BigInt(row.effectiveTick!))) return false;
+    const slot = k.stableId(...rubricAssessmentIdentity(k.factId(attemptId), { ...saved, id: saved.questionId }));
+    const isPending = slot === context.assessmentId && saved.paperId === context.paperId &&
+      saved.verdict === 'pending' && !saved.critique && !saved.score && saved.attemptId === attemptId &&
+      saved.questionId === request.questionId && saved.consent === request.consent && !saved.publicSearchQuery &&
+      saved.providerBaseUrl === request.providerBaseUrl && saved.providerId === context.providerId &&
+      saved.providerProtocol === context.protocol;
+    if (!isPending) return false;
   }
-  return false;
+  return matchedAny || hasRejection;
+}
+
+function providerChangedRound(steps: Steps, manifest: k.Manifest, request: WorkbookAssessmentRequest) {
+  if (request.publicSearchQuery || !steps.has('0')) return undefined;
+  let hasProviderRejection = false;
+  let maxEnded: k.Tick | undefined;
+  for (const step of steps.values()) {
+    if (!step.endedTick) throw uncertainGrade('in_flight');
+    if (maxEnded === undefined || BigInt(step.endedTick) > BigInt(maxEnded)) maxEnded = step.endedTick;
+    if (step.closed) {
+      const rejection = step.closed.rejection;
+      if (!rejection || rejection.code !== 'rubric_provider_changed' || rejection.status !== 409) return null;
+      const before = k.parseManifest(step.closed.manifest);
+      if (step.closed.provider !== request.providerBaseUrl ||
+          BigInt(before.gatherTick) > BigInt(manifest.gatherTick) ||
+          !sameManifestInputs(before, manifest)) return null;
+      hasProviderRejection = true;
+      continue;
+    }
+    if (typeof step.result !== 'string' || refusal(step.result) === 'unknown') return null;
+  }
+  return hasProviderRejection ? maxEnded : undefined;
 }
 
 export async function rubricGeneration(
@@ -203,8 +298,10 @@ export async function rubricGeneration(
     const rounds = new Map<string, Steps>();
     for (const row of rows) {
       // Bind even a losing click, so replay after the winner settles cannot turn it into a retry.
-      if (row.recipientKey && row.recipientKey !== context.recipientKey) return 'unresolved';
-      if ((!row.closed && row.result == null) || !row.endedTick) return 'unresolved';
+      if (row.recipientKey && row.recipientKey !== context.recipientKey) return 'unresolved:recipient_changed';
+      if ((!row.closed && row.result == null) || !row.endedTick) {
+        return row.endedTick ? 'unresolved:outcome_unknown' : 'unresolved:in_flight';
+      }
       const [generation, index] = row.stepKey.slice(prefix.length).split(':');
       if (!generation || !index) throw uncertainGrade();
       const steps = rounds.get(generation) ?? new Map();
@@ -212,27 +309,37 @@ export async function rubricGeneration(
       rounds.set(generation, steps);
     }
     for (const [key, steps] of rounds) {
+      if (key === root || key.startsWith(root + '~')) continue;
       if (![...steps.values()].some(step => step.closed)) continue;
-      if (!await settledBeforeWidening(tx, attemptId, request, manifest, key, steps, context)) return 'unresolved';
+      if (!await settledBeforeBasisChange(tx, attemptId, request, manifest, key, steps, context)) {
+        return 'unresolved:basis_blocked';
+      }
       rounds.delete(key);
     }
     let generation = root;
     for (let n = 1; rounds.has(generation); n++) {
-      const ended = rejectedRound(rounds.get(generation)!);
+      const steps = rounds.get(generation)!;
+      const providerEnded = providerChangedRound(steps, manifest, request);
+      if (providerEnded === null) return 'unresolved:basis_blocked';
+      const ended = providerEnded ?? rejectedRound(steps);
       // A concurrent click that started before settlement belongs to the same attempt.
       if (!ended || BigInt(ended) > BigInt(manifest.gatherTick)) return generation;
-      if (durable) throw new RequestError(429, '模型已拒绝本次批改，请在原作答上确认后重试。');
+      if (durable) throw new RequestError(
+        providerEnded ? 409 : 429,
+        providerEnded ? '模型配置已变化，请在原作答上确认后重试。' : '模型已拒绝本次批改，请在原作答上确认后重试。',
+      );
       if (!confirmed) throw new RequestError(409, '请重新确认接收作答的模型。');
       rounds.delete(generation);
       generation = root + '~' + n;
     }
     // Changing the destination or search input cannot bypass an unresolved call.
     if (!priorId) for (const steps of rounds.values()) {
-      if (durable || !confirmed || !rejectedRound(steps)) throw uncertainGrade();
+      if (durable || !confirmed || !rejectedRound(steps)) throw uncertainGrade('basis_blocked');
     }
     return generation;
   }, tx => authorizeRubricDispatch(tx, context.basis));
   if (chosen === 'unresolved') throw uncertainGrade();
+  if (chosen.startsWith('unresolved:')) throw uncertainGrade(chosen.slice(11) as UnresolvedReason);
   if (chosen !== root && !chosen.startsWith(root + '~')) throw new RequestError(409, '批改依据已经变化，请刷新后再试。');
   return chosen;
 }

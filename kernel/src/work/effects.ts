@@ -60,13 +60,15 @@ const BY_OWNER_LABEL = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND labe
 const BY_IDENTITY = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5';
 const MAY_SETTLE = 'effect_may_settle(learner_id, owner_id, started_tick, input_basis)';
 const IDENTITY_COLS = ['learner_id', 'owner_kind', 'owner_id', 'step_key', 'label'] as const;
-const rejectionAudit = (error: unknown) => {
+const rejectionAudit = (error: unknown, returned: boolean) => {
   const value = error as { status?: unknown; responseCode?: unknown; code?: unknown; name?: unknown } | null;
   const raw = typeof value?.responseCode === 'string' ? value.responseCode
     : typeof value?.code === 'string' ? value.code
       : typeof value?.name === 'string' ? value.name : 'rejected';
   const code = raw.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64) || 'rejected';
-  return JSON.stringify({ rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code });
+  return JSON.stringify({
+    rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code, returned,
+  });
 };
 const isSettlementRejection = (error: unknown) => {
   if (error instanceof LifecycleError || isFactNotFound(error) || isFactReadDenied(error)) return true;
@@ -373,7 +375,7 @@ export async function runEffect(
     invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
   } catch (error) {
     // Cancellation may also invalidate authorize(). Release only this attempt, without publishing any result.
-    const unsent = (endpoint || (ownerKind === 'session' && !budget && !work && !!basis?.work))
+    const unsent = (endpoint || (ownerKind === 'session' && !budget && !work))
       && request.cancelUnsent?.() === true;
     if (unsent || (endpoint && request.cancellation?.signal.aborted && request.cancellation.safeToRelease())) {
       await db.tx({ learner }, tx => tx.withLearnerWrite(() => tx.query(
@@ -437,12 +439,18 @@ export async function runEffect(
     } catch (error) {
       // Close the abandoned reservation as an auditable rejection without publishing any result body.
       if (rejection?.error === error && isSettlementRejection(error)) {
-        const audit = rejectionAudit(error);
+        const audit = rejectionAudit(error, invoked !== undefined);
         await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
           const updated = await tx.query(
             `UPDATE effects SET state='unknown', result=$6, ended_tick=$7, input=input-'status'
               WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$8 AND provider_effect_id=$9
-                AND result IS NULL AND ${MAY_SETTLE}`,
+                AND result IS NULL AND ended_tick IS NULL
+                AND (${MAY_SETTLE} OR (
+                  NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=$1 AND generation>started_tick)
+                  AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=$1 AND kind='fact'
+                    AND (id=$3 OR (input_basis ? 'manifest' AND EXISTS (
+                      SELECT FROM jsonb_array_elements(input_basis->'manifest'->'inputs') i
+                      WHERE i->>'kind'='fact' AND i->>'id'=tombstones.id))))))`,
             [...identity, audit, tick, reservation.tick, reservation.providerEffectId],
           );
           if (updated.rowCount === 1) return 1;

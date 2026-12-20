@@ -61,6 +61,26 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
         IF TG_OP='UPDATE' AND (NEW.input_basis,NEW.started_tick,NEW.provider_effect_id,NEW.learner_id,NEW.owner_id)
             IS DISTINCT FROM (OLD.input_basis,OLD.started_tick,OLD.provider_effect_id,OLD.learner_id,OLD.owner_id) THEN
           RAISE EXCEPTION 'Effect input basis is immutable' USING ERRCODE='55000'; END IF;
+        IF TG_OP='UPDATE' AND OLD.state='started' AND OLD.result IS NULL AND OLD.ended_tick IS NULL
+            AND OLD.provider_effect_id IS NOT NULL
+            AND NEW.state='unknown' AND NEW.ended_tick IS NOT NULL AND NEW.ended_tick>=OLD.started_tick
+            AND (to_jsonb(NEW)-ARRAY['state','result','ended_tick','input'])
+              =(to_jsonb(OLD)-ARRAY['state','result','ended_tick','input'])
+            AND (to_jsonb(NEW)->'input' IS NOT DISTINCT FROM to_jsonb(OLD)->'input'
+              OR (jsonb_typeof(to_jsonb(OLD)->'input')='object' AND (to_jsonb(OLD)->'input') ? 'status'
+                AND to_jsonb(NEW)->'input'=(to_jsonb(OLD)->'input')-'status'))
+            AND jsonb_typeof(NEW.result)='object' AND (NEW.result->'rejected')='true'::jsonb
+            AND (NEW.result-ARRAY['rejected','status','code','returned'])='{}'::jsonb
+            AND jsonb_typeof(NEW.result->'code')='string' AND length(NEW.result->>'code') BETWEEN 1 AND 64
+            AND (NOT (NEW.result ? 'status') OR jsonb_typeof(NEW.result->'status')='number')
+            AND (NOT (NEW.result ? 'returned') OR NEW.result->'returned' IN ('true'::jsonb,'false'::jsonb))
+            AND NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=NEW.learner_id AND generation>OLD.started_tick)
+            AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=NEW.learner_id AND kind='fact'
+              AND (id=target OR (OLD.input_basis ? 'manifest' AND EXISTS (
+                SELECT FROM jsonb_array_elements(OLD.input_basis->'manifest'->'inputs') i
+                WHERE i->>'kind'='fact' AND i->>'id'=tombstones.id)))) THEN
+          RETURN NEW;
+        END IF;
         IF effect_may_settle(NEW.learner_id,target,NEW.started_tick,NEW.input_basis) IS NOT TRUE THEN
           IF NEW.input_basis IS NULL THEN RAISE EXCEPTION 'Effect reservation predates erasure' USING ERRCODE='55000'; END IF;
           RAISE EXCEPTION 'Effect inputs no longer authorized' USING ERRCODE='55000';
@@ -72,6 +92,11 @@ export async function installErasureFence(tx: DbQuery, priced: boolean, comparis
       END IF;
       RETURN NEW;
     END $$`);
+}
+
+/** Idempotently upgrades reject_erased_identity() on fresh and existing PG databases without touching frozen schema.ts. */
+export async function ensureErasureFence(db: DbQuery): Promise<void> {
+  await installErasureFence(db, true, true);
 }
 
 const lifecycleError = Symbol.for('@mangekyo/kernel.error.lifecycle.v1');

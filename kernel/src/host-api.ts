@@ -66,7 +66,9 @@ export {
   stableId, type StalenessWatermarkCheck, storeSettledValue, type StudyMethodTemplateWire, SURFACE_BLOCK_MASKS, type Tick, timingSafeEqual,
   turnOnlyPurpose, upsertTurnStreamState, withLearnerLock
 } from './index.ts';
-export { assertDeletionWatermark, assertUnburned, deletionState, deletionWatermark, eraseOriginal } from './lifecycle.ts';
+export {
+  assertDeletionWatermark, assertUnburned, deletionState, deletionWatermark, ensureErasureFence, eraseOriginal,
+} from './lifecycle.ts';
 export { type LoadedModule, loadModuleDirectory } from './loader.ts';
 export { createSseWriter } from './realtime-stream.ts';
 export { ensureLearningRetrieval } from './retrieval-learning.ts';

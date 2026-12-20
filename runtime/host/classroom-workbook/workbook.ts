@@ -1,5 +1,6 @@
 import {
-  authorizeRubricDispatch, checkRubricReceipt, rubricDispatchBasis, rubricFailure, rubricGeneration, rubricRecipientKey, uncertainGrade,
+  authorizeRubricDispatch, checkRubricReceipt, isUncertainRubricReceipt, rubricDispatchBasis, rubricFailure,
+  rubricGeneration, rubricRecipientKey, uncertainGrade,
 } from './rubric-recovery.ts';
 import { saveIntakePaper } from './intake-questions.ts';
 import { recordPracticeFeedback } from './practice-feedback.ts';
@@ -306,8 +307,8 @@ import type { WorkbookPreSubmitAuthority, WorkbookPreSubmitReadOptions } from '.
 import { readWorkbookPreSubmitPitfalls, verifyWorkbookPreSubmitRevision } from './pre-submit.ts';
 export { readWorkbookPreSubmitPitfalls, verifyWorkbookPreSubmitRevision } from './pre-submit.ts';
 
-function fail(status: number, message: string): never {
-  throw new hc.RequestError(status, message);
+function fail(status: number, message: string, code?: string): never {
+  throw new hc.RequestError(status, message, code);
 }
 
 function mapWorkbookReadFailure(error: unknown, missing: string, denied: string): never {
@@ -853,28 +854,47 @@ export function openWorkbook(
         const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey &&
           rubricRecipientKey(current) === recipientKey;
         const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
-        if (!sameProvider || (automatic && !(await canAutomaticallyGrade(current)))) fail(409, '模型配置已变化，请重新确认批改。');
-        if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
+        if (!sameProvider) fail(409, '模型配置已变化，请重新确认批改。', 'rubric_provider_changed');
+        if (automatic && !(await canAutomaticallyGrade(current))) {
+          fail(409, '自动批改授权已变化，请重新确认批改。', 'rubric_auto_grant_revoked');
+        }
+        if (step.provider === 'tool:exa_search' && !searchAuthorized) {
+          fail(409, '公开检索授权已撤回。', 'rubric_search_revoked');
+        }
         await authorizeRubricDispatch(tx, selected.basis);
         if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
-          fail(409, '原批注已变化，请刷新后再复核。');
+          fail(409, '原批注已变化，请刷新后再复核。', 'rubric_prior_changed');
         }
       };
       const { question } = selected;
+      let sent = false;
+      let cancelled = false;
       const effect = await runEffect(
         db, {
           learner: hc.studioLearner, ownerKind: 'session', ownerId: attemptId, label: 'workbook-rubric',
           stepKey: `rubric:${question.id}:${generation}:${step.index}`,
+          cancelUnsent: () => {
+            cancelled = true;
+            return !sent;
+          },
           input: {
             assessmentVersion: wb.workbookRubricAssessmentVersion, attemptId, paperId,
             questionId: question.id, rubricVersion: question.rubricVersion, consent: request.consent,
             provider: settings.baseUrl, model: step.model, requestDigest: step.requestDigest,
           },
         },
-        (id, checkDispatch) => {
+        async (id, checkDispatch) => {
           const dispatch: TeachingDispatch = send =>
-            hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
-          return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
+            hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, () => {
+              if (cancelled) throw new Error('Effect dispatch cancelled');
+              sent = true;
+              return send();
+            }, started => started);
+          const raw = await (step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch));
+          if (!step.provider.startsWith('tool:') && isUncertainRubricReceipt(raw)) {
+            throw uncertainGrade('outcome_unknown');
+          }
+          return raw;
         },
         authorize, { manifest: selected.basis.manifest, recipientKey },
       );
