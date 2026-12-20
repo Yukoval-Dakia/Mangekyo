@@ -751,15 +751,15 @@ studioPgTest('MAN-633 B2 manage_activity L1/L2/L3 分级、红灯禁直落与撤
 
   // Reject exam -> zero write; S7: memoryHold on nested data.activityId blocks lock adoption!
   await decideActivityProposal(db, examProp.data!.proposal_id as string, 'reject');
-  await decideActivityProposal(db, goalProp.data!.proposal_id as string, 'accept');
+  await decideActivityProposal(db, goalProp.data!.proposal_id as string, 'accept', { confirmed: true });
   const lockHoldId = factId(stableId('b2-act-hold-lock-target'));
   await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
     seedStudioFact(tx, tick, lockHoldId, memoryHoldType, { target: savedTask.id, held: true }, ['storage']),
   ));
-  await expect(decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept'))
+  await expect(decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept', { confirmed: true }))
     .rejects.toMatchObject({ status: 409 });
   await mutateFactAccess(db, lockHoldId, { retract: true });
-  await decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept');
+  await decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept', { confirmed: true });
   const afterConfirm = await readActivitySurface(db);
   expect(afterConfirm.goal).toMatchObject({ state: 'set', text: '两周攻克动力学' });
   expect(afterConfirm.rules.map(r => r.data.kind)).toEqual(['lock']);

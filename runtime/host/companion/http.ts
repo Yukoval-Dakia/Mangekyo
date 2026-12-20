@@ -191,10 +191,10 @@ export function serve(
       relationReview,
       organizer,
       ...opt('jobs', jobs),
-      companionProposal: (proposalId, action, commandType) =>
+      companionProposal: (proposalId, action, commandType, body) =>
         commandType === 'activity.saveOwnWordsTakeaway' || commandType === 'learner.markStudyText'
           ? decideTakeawayProposal(db, proposalId, action)
-          : decideActivityProposal(db, proposalId, action),
+          : decideActivityProposal(db, proposalId, action, body),
       ...(jobs ? { scheduleTextbook: input => schedule_agent_job.enqueue(jobs, 'textbook_generate', input) } : {}),
       ...(maintenance ? { maintenanceShelf: empty => maintenance.shelf(empty) } : {}),
     }),

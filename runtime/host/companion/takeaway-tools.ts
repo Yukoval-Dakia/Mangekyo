@@ -34,10 +34,12 @@ import { learningToolFallback, toolFailure, type LearningError } from '@mangekyo
 import { sealedAssessment } from '../classroom-workbook/sealed-practice.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
-import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
+import {
+  confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope,
+} from '../core/external-source-host.ts';
 import {
   purpose, RequestError, stableId as hostStableId, storageRead, studioHost, studioLearner, studioModule,
-  teachingRead, toWitness,
+  toWitness,
 } from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -119,6 +121,7 @@ export async function verifyLearnerVerbatimQuote(
   held: ReadonlySet<string>,
   maySend: WorkspaceSourceRecipient,
   requireTurnId?: string,
+  check?: Parameters<typeof createExternalSourceReader>[1]['check'],
 ): Promise<QuoteVerifyResult> {
   if (requireTurnId !== undefined && quote.sourceId !== requireTurnId) {
     return { ok: false, code: 'invalid_args', message: '显式要求原话必须来自当前学习者回合。' };
@@ -131,8 +134,13 @@ export async function verifyLearnerVerbatimQuote(
   } catch {
     return { ok: false, code: 'access_revoked', message: '原话来源已不可用。' };
   }
+  const reader = createExternalSourceReader(tx, {
+    purpose,
+    recipient: f => !held.has(f.ref.id) && maySend(f),
+    ...(check ? { check } : {}),
+  });
   const fact = await readAvailable(() =>
-    teachingRead(tx).fact(quote.sourceId, { mode: 'following' }));
+    reader.fact(quote.sourceId, { mode: 'following' }));
   if (!fact || isCuriosityIsolated(fact) || !allowsPurpose(fact.purpose, purpose) || !maySend(fact)) {
     return { ok: false, code: 'access_revoked', message: '原话来源未获教学授权或已不可读。' };
   }
@@ -324,10 +332,10 @@ export async function executeProposeTakeaway(
           return { fail: toolFailure('access_revoked', '封闭测评不支持自动标词。', retryTakeaway(kind)) };
         }
       }
-      const qCheck = await verifyLearnerVerbatimQuote(tx, quote, held, scope.maySend);
+      const qCheck = await verifyLearnerVerbatimQuote(tx, quote, held, scope.maySend, undefined, check);
       if (!qCheck.ok) return { fail: toolFailure(qCheck.code, qCheck.message, retryTakeaway(kind), 'quote') };
       if (canTryL1 && requestQuote) {
-        const rCheck = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn);
+        const rCheck = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn, check);
         if (!rCheck.ok) {
           return { fail: toolFailure(rCheck.code, rCheck.message, retryTakeaway(kind), 'requestQuote') };
         }
@@ -535,10 +543,10 @@ export async function executeProposeTakeaway(
     if (sealed) {
       return { fail: toolFailure('access_revoked', '封闭测评不支持写入口诀或助记。', retryTakeaway(kind)) };
     }
-    const qCheck = await verifyLearnerVerbatimQuote(tx, quote, held, scope.maySend);
+    const qCheck = await verifyLearnerVerbatimQuote(tx, quote, held, scope.maySend, undefined, check);
     if (!qCheck.ok) return { fail: toolFailure(qCheck.code, qCheck.message, retryTakeaway(kind), 'quote') };
     if (canTryL1 && requestQuote) {
-      const rCheck = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn);
+      const rCheck = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn, check);
       if (!rCheck.ok) return { fail: toolFailure(rCheck.code, rCheck.message, retryTakeaway(kind), 'requestQuote') };
     }
     const reader = createExternalSourceReader(tx, {
@@ -741,6 +749,112 @@ export async function executeProposeTakeaway(
   });
 }
 
+function takeawayRecipient(held: ReadonlySet<string>): WorkspaceSourceRecipient {
+  return fact => !held.has(fact.ref.id) && !isCuriosityIsolated(fact) &&
+    !isTurnOnlyFact(fact) && allowsPurpose(fact.purpose, purpose);
+}
+
+async function verifyTakeawayProposalAcceptInTx(
+  tx: ReadTransaction,
+  proposalType: string,
+  proposedInput: unknown,
+  check?: Parameters<typeof createExternalSourceReader>[1]['check'],
+) {
+  if ((await readCarePause(storageRead(tx), carePauseId())).active) {
+    throw new RequestError(409, '关怀暂停期间暂不采纳该提议。');
+  }
+  const held = await listMemoryHolds(tx);
+  const maySend = takeawayRecipient(held);
+  const extReader = createExternalSourceReader(tx, {
+    purpose,
+    recipient: maySend,
+    ...(check ? { check } : {}),
+  });
+  const rec = optionalRecord(proposedInput);
+  if (!rec) throw new RequestError(409, '提议载荷无效，无法采纳。');
+  const allIds = collectReferencedIds(proposedInput);
+  if ([...allIds].some(id => held.has(id))) {
+    throw new RequestError(409, '来源已暂缓，无法采纳该提议。');
+  }
+  if (allIds.size > 0) {
+    try {
+      await assertUnburned(tx, 'fact', [...allIds].map(factId));
+    } catch {
+      throw new RequestError(409, '提议引用的来源已不可用，无法采纳。');
+    }
+  }
+  if (await isRefusedInTx(tx, allIds)) {
+    throw new RequestError(403, '存在有效拒绝约束，无法采纳该提议。');
+  }
+  if (!Array.isArray(rec.basis) || rec.basis.length === 0) {
+    throw new RequestError(409, '提议缺少有效来源依据，无法采纳。');
+  }
+  const basisIds = new Set<string>();
+  for (const entry of rec.basis) {
+    const b = optionalRecord(entry);
+    if (!b || typeof b.id !== 'string' || !isUlid(b.id) || !isPositiveRevision(b.rev) || !isTick(b.accessEpoch)) {
+      throw new RequestError(409, '提议依据项格式无效或缺少授权代次，无法采纳。');
+    }
+    const bId = factId(b.id);
+    basisIds.add(bId);
+    const live = await readAvailable(() => extReader.fact(bId, { mode: 'following' }));
+    if (
+      !live ||
+      live.ref.rev !== b.rev ||
+      live.accessEpoch !== b.accessEpoch ||
+      !maySend(live)
+    ) {
+      throw new RequestError(409, '提议绑定的来源版本或教学授权已变化，无法采纳。');
+    }
+  }
+  const quoteMax = proposalType === markStudyText ? 240 : 60;
+  const quote = parseQuoteArg(rec.quote, quoteMax);
+  if (!quote) {
+    throw new RequestError(409, '提议缺少有效的学习者逐字引文，无法采纳。');
+  }
+  if (!basisIds.has(quote.sourceId)) {
+    throw new RequestError(409, '提议依据未覆盖引文来源，无法采纳。');
+  }
+  const qCheck = await verifyLearnerVerbatimQuote(tx, quote, held, maySend, undefined, check);
+  if (!qCheck.ok) {
+    throw new RequestError(409, qCheck.message);
+  }
+  if (proposalType === saveOwnWordsTakeawayCommand) {
+    const binding = optionalRecord(rec.binding);
+    const attempt = optionalRecord(binding?.attempt);
+    const concept = optionalRecord(rec.concept);
+    if (
+      typeof binding?.paperId !== 'string' ||
+      typeof attempt?.id !== 'string' ||
+      binding.text !== quote.excerpt ||
+      !basisIds.has(binding.paperId) ||
+      !basisIds.has(attempt.id) ||
+      (concept && (typeof concept.id !== 'string' || !basisIds.has(concept.id)))
+    ) {
+      throw new RequestError(409, '口诀提议绑定或依据不完整，无法采纳。');
+    }
+    const sealed = await isPracticeWorkbookTx(tx, factId(binding.paperId)) ||
+      await sealedAssessment(
+        tx, [binding.paperId, attempt.id], { includeClassroom: true, filterUlids: false },
+      );
+    if (sealed) throw new RequestError(409, '封闭测评期间无法采纳口诀提议。');
+  } else {
+    const targetId = rec.kind === 'material' ? rec.materialId : rec.paperId;
+    if (typeof targetId !== 'string' || !basisIds.has(targetId)) {
+      throw new RequestError(409, '标词提议依据未覆盖目标来源，无法采纳。');
+    }
+    if (rec.kind === 'question') {
+      if (typeof rec.attemptId === 'string' && !basisIds.has(rec.attemptId)) {
+        throw new RequestError(409, '标词提议依据未覆盖关联作答，无法采纳。');
+      }
+      const sealIds = [targetId, ...(typeof rec.attemptId === 'string' ? [rec.attemptId] : [])];
+      const sealed = await isPracticeWorkbookTx(tx, factId(targetId)) ||
+        await sealedAssessment(tx, sealIds, { includeClassroom: true, filterUlids: false });
+      if (sealed) throw new RequestError(409, '封闭测评期间无法采纳标词提议。');
+    }
+  }
+}
+
 export async function decideTakeawayProposal(
   db: Db,
   proposalId: string,
@@ -756,11 +870,15 @@ export async function decideTakeawayProposal(
   const modName = proposal.type === saveOwnWordsTakeawayCommand ? 'companion' : 'learner';
   const mod = await studioModule(modName);
   const decisionId = commandId(stableId('takeaway-proposal-decision', action, proposalId));
-  return host.lockedTx(async tx => {
+  const publish = async (
+    tx: Parameters<Parameters<typeof host.lockedTx>[0]>[0],
+    check?: Parameters<typeof createExternalSourceReader>[1]['check'],
+  ) => {
     const heldAtStart = await listMemoryHolds(tx);
     const extReader = createExternalSourceReader(tx, {
       purpose,
-      recipient: f => !heldAtStart.has(f.ref.id),
+      recipient: takeawayRecipient(heldAtStart),
+      ...(check ? { check } : {}),
     });
     const study = modName === 'learner'
       ? workbookStudyReaders(
@@ -781,95 +899,7 @@ export async function decideTakeawayProposal(
       selection: action,
     }, async (innerTx, proposedInput) => {
       if (action === 'reject') return null;
-      if ((await readCarePause(storageRead(innerTx), carePauseId())).active) {
-        throw new RequestError(409, '关怀暂停期间暂不采纳该提议。');
-      }
-      const held = await listMemoryHolds(innerTx);
-      const rec = optionalRecord(proposedInput);
-      if (!rec) throw new RequestError(409, '提议载荷无效，无法采纳。');
-      const allIds = collectReferencedIds(proposedInput);
-      if ([...allIds].some(id => held.has(id))) {
-        throw new RequestError(409, '来源已暂缓，无法采纳该提议。');
-      }
-      if (allIds.size > 0) {
-        try {
-          await assertUnburned(innerTx, 'fact', [...allIds].map(factId));
-        } catch {
-          throw new RequestError(409, '提议引用的来源已不可用，无法采纳。');
-        }
-      }
-      if (await isRefusedInTx(innerTx, allIds)) {
-        throw new RequestError(403, '存在有效拒绝约束，无法采纳该提议。');
-      }
-      if (!Array.isArray(rec.basis) || rec.basis.length === 0) {
-        throw new RequestError(409, '提议缺少有效来源依据，无法采纳。');
-      }
-      const basisIds = new Set<string>();
-      for (const entry of rec.basis) {
-        const b = optionalRecord(entry);
-        if (!b || typeof b.id !== 'string' || !isUlid(b.id) || !isPositiveRevision(b.rev) || !isTick(b.accessEpoch)) {
-          throw new RequestError(409, '提议依据项格式无效或缺少授权代次，无法采纳。');
-        }
-        const bId = factId(b.id);
-        basisIds.add(bId);
-        const live = await readAvailable(() =>
-          teachingRead(innerTx).fact(bId, { mode: 'following' }));
-        if (
-          !live ||
-          live.ref.rev !== b.rev ||
-          live.accessEpoch !== b.accessEpoch ||
-          !allowsPurpose(live.purpose, purpose) ||
-          isCuriosityIsolated(live)
-        ) {
-          throw new RequestError(409, '提议绑定的来源版本或教学授权已变化，无法采纳。');
-        }
-      }
-      const quoteMax = proposal.type === markStudyText ? 240 : 60;
-      const quote = parseQuoteArg(rec.quote, quoteMax);
-      if (!quote) {
-        throw new RequestError(409, '提议缺少有效的学习者逐字引文，无法采纳。');
-      }
-      if (!basisIds.has(quote.sourceId)) {
-        throw new RequestError(409, '提议依据未覆盖引文来源，无法采纳。');
-      }
-      const qCheck = await verifyLearnerVerbatimQuote(innerTx, quote, held, () => true);
-      if (!qCheck.ok) {
-        throw new RequestError(409, qCheck.message);
-      }
-      if (proposal.type === saveOwnWordsTakeawayCommand) {
-        const binding = optionalRecord(rec.binding);
-        const attempt = optionalRecord(binding?.attempt);
-        const concept = optionalRecord(rec.concept);
-        if (
-          typeof binding?.paperId !== 'string' ||
-          typeof attempt?.id !== 'string' ||
-          binding.text !== quote.excerpt ||
-          !basisIds.has(binding.paperId) ||
-          !basisIds.has(attempt.id) ||
-          (concept && (typeof concept.id !== 'string' || !basisIds.has(concept.id)))
-        ) {
-          throw new RequestError(409, '口诀提议绑定或依据不完整，无法采纳。');
-        }
-        const sealed = await isPracticeWorkbookTx(innerTx, factId(binding.paperId)) ||
-          await sealedAssessment(
-            innerTx, [binding.paperId, attempt.id], { includeClassroom: true, filterUlids: false },
-          );
-        if (sealed) throw new RequestError(409, '封闭测评期间无法采纳口诀提议。');
-      } else {
-        const targetId = rec.kind === 'material' ? rec.materialId : rec.paperId;
-        if (typeof targetId !== 'string' || !basisIds.has(targetId)) {
-          throw new RequestError(409, '标词提议依据未覆盖目标来源，无法采纳。');
-        }
-        if (rec.kind === 'question') {
-          if (typeof rec.attemptId === 'string' && !basisIds.has(rec.attemptId)) {
-            throw new RequestError(409, '标词提议依据未覆盖关联作答，无法采纳。');
-          }
-          const sealIds = [targetId, ...(typeof rec.attemptId === 'string' ? [rec.attemptId] : [])];
-          const sealed = await isPracticeWorkbookTx(innerTx, factId(targetId)) ||
-            await sealedAssessment(innerTx, sealIds, { includeClassroom: true, filterUlids: false });
-          if (sealed) throw new RequestError(409, '封闭测评期间无法采纳标词提议。');
-        }
-      }
+      await verifyTakeawayProposalAcceptInTx(innerTx, proposal.type, proposedInput, check);
       return proposedInput;
     });
     return {
@@ -878,7 +908,17 @@ export async function decideTakeawayProposal(
       commandType: proposal.type,
       wrote: receipt.wrote,
     };
-  });
+  };
+  if (action === 'reject') return host.lockedTx(tx => publish(tx));
+  return externalSourceReadScope(db, studioLearner).read(
+    async (tx, check) => {
+      const current = await readProposalById(tx, commandId(proposalId));
+      if (current?.state === 'pending') {
+        await verifyTakeawayProposalAcceptInTx(tx, proposal.type, current.input, check);
+      }
+    },
+    (tx, check) => publish(tx, check),
+  );
 }
 
 export async function undoTakeawayAction(db: Db, undoToken: string, requestId?: string) {

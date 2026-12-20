@@ -872,7 +872,7 @@ export async function executeRefreshLivingSlots(
             key: slotKey,
             id: settledId,
             deriver,
-            scope: { basis: basisKey },
+            scope: { basis: basisKey, ...(scope.turn ? { turnId: scope.turn } : {}) },
             manifest,
             value: wrappedValue,
           }, hooks);

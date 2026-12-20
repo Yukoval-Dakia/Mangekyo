@@ -24,7 +24,9 @@ import {
   executeEvolveGraph, executeRefreshLivingSlots, executeSaveEdge, readGraphAdjacency, readLivingSlot,
 } from '../graph-evolution.ts';
 import { currentPrompt } from '../interactions.ts';
-import { readCompanionReconciliation, type CompanionReconciliation } from '../reconciliation.ts';
+import {
+  readCompanionReconciliation, readCompanionSessionReconciliation, type CompanionReconciliation,
+} from '../reconciliation.ts';
 import { openStudio } from '../sessions.ts';
 import { prepareSessionEvents } from '../stream.ts';
 import { readTakeawaySurface } from '../takeaway-tools.ts';
@@ -261,6 +263,23 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     ]);
     expect(await readActivitySurface(db)).toMatchObject({ rules: [], goal: { state: 'empty' } });
     await expectZero(l3.sessionId, l3.afterTick, 2);
+    // S4 + C1: L3 红灯提议缺显式确认被拒(409)，带确认通过，重复采纳映射 409，accessEpoch 漂移拦截
+    const l3W = await turnWrites(l3.sessionId);
+    const l3Exam = l3W.find(x => x.activity?.status === 'proposed' && x.activity.action === 'draft_exam')!;
+    const l3ExamPid = (l3Exam.activity as { proposalId: string }).proposalId;
+    expect(await api('POST', `/api/proposals/${l3ExamPid}/accept`, {}))
+      .toMatchObject({ status: 409, body: { code: 'red_light_confirmation_required' } });
+    expect((await api('POST', `/api/proposals/${l3ExamPid}/accept`, { confirmRedLight: true })).status).toBe(200);
+    expect(await api('POST', `/api/proposals/${l3ExamPid}/reject`, {}))
+      .toMatchObject({ status: 409, body: { code: 'proposal_decided' } });
+    const examUpd = await executeManageActivityExtended(db, 'draft_exam', {
+      ruleId: l3Exam.id, expectedRev: 1, date: '2026-07-02', scope: ['力学'], learnerAuthorized: true,
+    }, { ...scope(l3.sessionId), step: 9, known: () => true, track() {} });
+    expect(examUpd.ok).toBe(true);
+    await mutateFactAccess(db, factId(l3Exam.id), { bumpEpoch: true });
+    const updPid = examUpd.ok ? (examUpd.data as { proposal_id: string }).proposal_id : '';
+    expect(await api('POST', `/api/proposals/${updPid}/accept`, { confirmed: true }))
+      .toMatchObject({ status: 409, body: { code: 'revision_conflict' } });
 
     // 路径 1：真实跨面成功（B1 → ask_learner → B2 微卷/口诀/待办 → B3 图谱/活槽 → 全表面重读）
     const quote = '先画受力再列式';
@@ -313,9 +332,15 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     expect([rec1.dimensions.read.count >= 5, rec1.dimensions.used.count >= 5]).toEqual([true, true]);
     expect(rec1).toMatchObject({
       dimensions: { proposed: { count: 3 }, accepted: { count: 3 }, undone: { count: 0 } },
-      usage: { modelCalls: 6, promptTokens: 780, completionTokens: 220, totalTokens: 1000 },
+      usage: {
+        modelCalls: 6, promptTokens: 780, completionTokens: 220, totalTokens: 1000,
+        settledMicros: '0', heldMicros: '0',
+      },
       writes: { livingSlotRefreshes: 2, undoFactWrites: 0 },
     });
+    expect([typeof rec1.usage.settledMicros, typeof rec1.usage.heldMicros]).toEqual(['string', 'string']);
+    expect(await api('POST', `/api/proposals/${propId(w1, 'takeaway')}/reject`, {}))
+      .toMatchObject({ status: 409, body: { code: 'proposal_decided' } });
     expect(rec1.writes.actionFactWrites).toBeGreaterThanOrEqual(7);
     const recent = ((await api('GET', '/api/ai/activity')).body.usage as {
       recentCalls: { ownerId: string; totalTokens: number }[];
@@ -332,6 +357,39 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     expect(await undoActivityAction(db, todoUndo)).toMatchObject({ state: 'done', replayed: true });
     await expect(undoActivityAction(db, todoUndo, 'req-2')).rejects.toMatchObject({ kind: 'command_already_undone' });
     expect((await rec(p1.sessionId, p1.afterTick)).writes.undoFactWrites).toBe(1);
+
+    // S2 + S3: 独立会话 B 的写入/撤回/活槽刷新不漏入 p1；擦除非根回合不进 turnIds；非法 ULID 404
+    const pB = await runTurn('b4-s2-iso', '独立会话写入并刷新活槽', r => [
+      step([30, 10], ...find('manage_activity', 'refresh_living_slots')),
+      step([40, 10], ['manage_activity', todoArg('会话B待办', '2026-06-19')],
+        ['refresh_living_slots', { targets: [{ kind: 'concept', id: cB! }] }]),
+      say([20, 5], '会话B完成。'),
+    ][r]!);
+    const todoUndoB = ((await turnWrites(pB.sessionId)).find(x => x.activity?.status === 'saved')?.activity as
+      { undo_token: string }).undo_token;
+    await undoActivityAction(db, todoUndoB);
+    const recP1AfterB = (await recHttp(p1.sessionId)).body;
+    expect(recP1AfterB).toMatchObject({
+      dimensions: { undone: { count: 1, ids: [todoUndo] } },
+      writes: { undoFactWrites: 1, livingSlotRefreshes: 2 },
+    });
+    expect(recP1AfterB.writes.commands.some(c => c.id === todoUndoB)).toBe(false);
+    const nonRoot = idOf('s3-sub');
+    await seedStudio(db, async (_s, tx, tick) => {
+      await seedStudioFact(tx, tick, nonRoot, 'activity.studyTurn', {
+        caseId: 'companion', sessionId: pB.sessionId, parentId: pB.sessionId, answer: '待擦除追问',
+        model: 'm', providerId: 'p', protocol: 'openai', baseUrl: 'http://localhost',
+      }, ['storage', 'teaching'], { author: 'learner' });
+    });
+    await eraseOriginal(db, { learner: studioLearner }, {
+      root: nonRoot, expectedRev: 1 as Revision, requestId: commandId(stableId('b4-er-sub')),
+      actor: 'learner', confirmed: true,
+    }, async () => ({ ids: [nonRoot], commandTypes: [] }), async () => {});
+    expect((await recHttp(pB.sessionId)).body).toMatchObject({
+      turnIds: [pB.sessionId], dimensions: { undone: { count: 1, ids: [todoUndoB] } },
+      writes: { undoFactWrites: 1, livingSlotRefreshes: 1 },
+    });
+    await expect(readCompanionSessionReconciliation(db, 'not-a-ulid')).rejects.toMatchObject({ status: 404 });
 
     // 路径 4：并发过版（rev/epoch 漂移后写入、L2 采纳与发放安全 409，零半落盘）
     const p4 = await runTurn('b4-p4-stale', '记下「并发过版口诀」并改边', (r, _log, tid) => [
@@ -379,8 +437,19 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     expect(dump5).toContain('basis_stale');
     for (const s of ['动量守恒', '力学讲义页', 'ERASE_MARK', 'ERASE_BODY']) expect(dump5).not.toContain(s);
     expect(await readLivingSlot(db, { kind: 'concept', id: cA })).toBeNull();
-    const r5a = (await recHttp(p5a.sessionId)).body.dimensions.read.ids;
-    expect([r5a.includes(pg!), r5a.includes(er!)]).toEqual([false, false]);
+    const r5a = (await recHttp(p5a.sessionId)).body.dimensions;
+    for (const dim of [r5a.read.ids, r5a.candidates.ids, r5a.used.ids]) {
+      expect([dim.includes(cA), dim.includes(pg!), dim.includes(er!)]).toEqual([false, false, false]);
+    }
+    const rP1Rev = (await recHttp(p1.sessionId)).body;
+    for (const dim of [rP1Rev.dimensions.read.ids, rP1Rev.dimensions.candidates.ids, rP1Rev.dimensions.used.ids]) {
+      expect(dim.includes(cA)).toBe(false);
+    }
+    for (const dim of [rP1Rev.dimensions.proposed.ids, rP1Rev.dimensions.accepted.ids]) {
+      expect([dim.includes(targetW.id), dim.includes(propId(w1, 'takeaway')), dim.includes(propId(w1, 'relation'))])
+        .toEqual([false, false, false]);
+    }
+    expect(rP1Rev.writes.livingSlotRefreshes).toBe(0);
     await hold('b4-hold-s', p5a.sessionId);
     expect((await recHttp(p5a.sessionId)).status).toBe(404);
 

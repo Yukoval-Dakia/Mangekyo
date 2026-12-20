@@ -6,7 +6,7 @@ import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-ov
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { organizerNote, organizerNoteType, organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
 import {
-  allowsPurpose, isPositiveRevision, isUlid, optionalRecord, tryOr,
+  allowsPurpose, isPositiveRevision, isTick, isUlid, optionalRecord, tryOr,
 } from '@mangekyo/module-activity/views/validation';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
@@ -17,7 +17,9 @@ import { planRuleType } from '@mangekyo/module-plan/views/rules';
 import { learningToolFallback, toolFailure } from '@mangekyo/teaching/learning-tools';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
-import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
+import {
+  confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope,
+} from '../core/external-source-host.ts';
 import {
   purpose, RequestError, stableId as hostStableId, storageRead, studioHost, studioLearner, studioModule, toWitness,
 } from '../core/identity.ts';
@@ -198,7 +200,12 @@ export async function executeManageActivityExtended(
         purpose: storagePurpose,
         id: cmdId,
         type: 'activity.organizerSetTaskDone',
-        input: { id: taskId, expectedRev, done: args.done } as Json,
+        input: {
+          id: taskId,
+          expectedRev,
+          expectedAccessEpoch: current.accessEpoch,
+          done: args.done,
+        } as Json,
       });
       return {
         ok: true as const,
@@ -242,23 +249,27 @@ export async function executeManageActivityExtended(
       return toolFailure('invalid_args', '材料版本号无效。', retryActivity(action), 'materialRev');
     }
 
+    let verifiedMat: { readonly rev: Revision; readonly accessEpoch: string } | undefined;
     if (materialId) {
       const matCheck = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
         await scope.authorize(tx);
         const held = await listMemoryHolds(tx);
-        if (held.has(materialId!)) return { code: 'access_revoked' as const, msg: '关联材料已暂缓。' };
+        if (held.has(materialId!)) {
+          return { ok: false as const, code: 'access_revoked' as const, msg: '关联材料已暂缓。' };
+        }
         const reader = createExternalSourceReader(tx, { purpose, recipient: scope.maySend, check });
         const mat = await readAvailable(() => reader.fact(materialId!, { mode: 'following' }));
         if (!mat || isCuriosityIsolated(mat) || !allowsPurpose(mat.purpose, purpose) || !scope.maySend(mat)) {
-          return { code: 'access_revoked' as const, msg: '关联材料未获教学授权。' };
+          return { ok: false as const, code: 'access_revoked' as const, msg: '关联材料未获教学授权。' };
         }
         if (materialRev !== undefined && mat.ref.rev !== materialRev) {
-          return { code: 'version_conflict' as const, msg: '关联材料版本已变化。' };
+          return { ok: false as const, code: 'version_conflict' as const, msg: '关联材料版本已变化。' };
         }
         scope.track(toWitness(mat, 'following'));
-        return undefined;
+        return { ok: true as const, rev: mat.ref.rev, accessEpoch: mat.accessEpoch };
       });
-      if (matCheck) return toolFailure(matCheck.code, matCheck.msg, retryActivity(action), 'materialId');
+      if (!matCheck.ok) return toolFailure(matCheck.code, matCheck.msg, retryActivity(action), 'materialId');
+      verifiedMat = { rev: matCheck.rev, accessEpoch: matCheck.accessEpoch };
     }
 
     const noteId = factId(hostStableId('organizer-note', cmdId));
@@ -268,17 +279,29 @@ export async function executeManageActivityExtended(
         tx, scope, action, materialId ? [noteId, materialId] : [noteId], args.requestQuote,
       );
       if (blocked) return blocked;
+      let liveMat: { readonly rev: Revision; readonly accessEpoch: string } | undefined;
       if (materialId) {
         const mat = await readAvailable(() =>
           storageRead(tx).fact(materialId!, { mode: 'following', requirePurpose: purpose }));
         if (!mat || isCuriosityIsolated(mat) || !allowsPurpose(mat.purpose, purpose) || !scope.maySend(mat)) {
           return toolFailure('access_revoked', '关联材料未获教学授权。', retryActivity(action), 'materialId');
         }
-        if (materialRev !== undefined && mat.ref.rev !== materialRev) {
-          return toolFailure('version_conflict', '关联材料版本已变化。', retryActivity(action), 'materialId');
+        if (
+          (materialRev !== undefined && mat.ref.rev !== materialRev) ||
+          (verifiedMat && (mat.ref.rev !== verifiedMat.rev || mat.accessEpoch !== verifiedMat.accessEpoch))
+        ) {
+          return toolFailure('version_conflict', '关联材料版本或授权代次已变化。', retryActivity(action), 'materialId');
         }
+        liveMat = { rev: mat.ref.rev, accessEpoch: mat.accessEpoch };
       }
       const cmdInput = { id: noteId, title, markdown, materialId } as Json;
+      const proposeInput = {
+        id: noteId,
+        title,
+        markdown,
+        materialId,
+        ...(liveMat ? { materialRev: liveMat.rev, materialAccessEpoch: liveMat.accessEpoch } : {}),
+      } as Json;
       if (learnerAuthorized) {
         const receipt = await host.runCommand(handle, {
           id: cmdId,
@@ -311,7 +334,7 @@ export async function executeManageActivityExtended(
         purpose: storagePurpose,
         id: cmdId,
         type: 'activity.organizerCreateNote',
-        input: cmdInput,
+        input: proposeInput,
       });
       return {
         ok: true as const,
@@ -362,6 +385,7 @@ export async function executeManageActivityExtended(
     return host.lockedCommand([planMod], createStudioCommandHooks(), async (tx, handle) => {
       const blocked = await checkTurnSafety(tx, scope, action, [ruleId], args.requestQuote);
       if (blocked) return blocked;
+      let expectedAccessEpoch: string | undefined;
       if (expectedRev !== null) {
         const cur = await readAvailable(() => storageRead(tx).fact(ruleId, { mode: 'following' }));
         if (!cur || cur.type !== planRuleType) {
@@ -371,6 +395,7 @@ export async function executeManageActivityExtended(
           return toolFailure('version_conflict', '考期版本已变化，请刷新后再起草。',
             retryActivity(action), 'expectedRev');
         }
+        expectedAccessEpoch = cur.accessEpoch;
       }
       const proposed = await handle.propose!({
         learner: studioLearner,
@@ -378,7 +403,12 @@ export async function executeManageActivityExtended(
         purpose: storagePurpose,
         id: cmdId,
         type: 'plan.saveRule',
-        input: { id: ruleId, expectedRev, data: parsedRule } as Json,
+        input: {
+          id: ruleId,
+          expectedRev,
+          ...(expectedAccessEpoch !== undefined ? { expectedAccessEpoch } : {}),
+          data: parsedRule,
+        } as Json,
       });
       return {
         ok: true as const,
@@ -430,7 +460,12 @@ export async function executeManageActivityExtended(
           purpose: storagePurpose,
           id: cmdId,
           type: 'plan.setGoalStatus',
-          input: { id: goalId, expectedRev, status } as Json,
+          input: {
+            id: goalId,
+            expectedRev,
+            expectedAccessEpoch: cur.accessEpoch,
+            status,
+          } as Json,
         });
         return {
           ok: true as const,
@@ -511,6 +546,7 @@ export async function executeManageActivityExtended(
   return host.lockedCommand([planMod], createStudioCommandHooks(), async (tx, handle) => {
     const blocked = await checkTurnSafety(tx, scope, action, checkIds, args.requestQuote);
     if (blocked) return blocked;
+    let expectedAccessEpoch: string | undefined;
     if (expectedRev !== null) {
       const cur = await readAvailable(() => storageRead(tx).fact(ruleId, { mode: 'following' }));
       if (!cur || cur.type !== planRuleType) {
@@ -520,6 +556,12 @@ export async function executeManageActivityExtended(
         return toolFailure('version_conflict', '锁定规则版本已变化，请刷新后再起草。',
           retryActivity(action), 'expectedRev');
       }
+      expectedAccessEpoch = cur.accessEpoch;
+    }
+    let activityAccessEpoch: string | undefined;
+    if (isUlid(activityIdStr)) {
+      const act = await readAvailable(() => storageRead(tx).fact(factId(activityIdStr), { mode: 'following' }));
+      if (act) activityAccessEpoch = act.accessEpoch;
     }
     const proposed = await handle.propose!({
       learner: studioLearner,
@@ -527,7 +569,13 @@ export async function executeManageActivityExtended(
       purpose: storagePurpose,
       id: cmdId,
       type: 'plan.saveRule',
-      input: { id: ruleId, expectedRev, data: parsedLock } as Json,
+      input: {
+        id: ruleId,
+        expectedRev,
+        ...(expectedAccessEpoch !== undefined ? { expectedAccessEpoch } : {}),
+        ...(activityAccessEpoch !== undefined ? { activityAccessEpoch } : {}),
+        data: parsedLock,
+      } as Json,
     });
     return {
       ok: true as const,
@@ -560,10 +608,102 @@ const modifyingActivityCommands = new Set([
   'plan.setGoalStatus',
 ]);
 
+const redLightActivityCommands = new Set([
+  'plan.saveRule',
+  'activity.setStudyGoal',
+  'plan.setGoalStatus',
+]);
+
+async function verifyActivityProposalAcceptInTx(
+  tx: ReadTransaction,
+  proposalType: string,
+  proposedInput: unknown,
+  check?: Parameters<typeof createExternalSourceReader>[1]['check'],
+) {
+  if ((await readCarePause(storageRead(tx), carePauseId())).active) {
+    throw new RequestError(409, '关怀暂停期间暂不确认活动变更。');
+  }
+  const rec = optionalRecord(proposedInput);
+  if (!rec) throw new RequestError(409, '活动提议载荷无效，无法确认。');
+  const held = await listMemoryHolds(tx);
+  const allIds = collectReferencedIds(proposedInput);
+  if ([...allIds].some(id => held.has(id))) {
+    throw new RequestError(409, '提议目标或关联对象已暂缓，无法确认。');
+  }
+  if (allIds.size > 0) {
+    try {
+      await assertUnburned(tx, 'fact', [...allIds].map(factId));
+    } catch {
+      throw new RequestError(409, '提议引用的对象已不可用，无法确认。');
+    }
+  }
+  if (await isRefusedInTx(tx, allIds)) {
+    throw new RequestError(403, '存在有效拒绝约束，无法确认提议。');
+  }
+  if (modifyingActivityCommands.has(proposalType)) {
+    if (
+      typeof rec.id !== 'string' || !isUlid(rec.id) ||
+      !isPositiveRevision(rec.expectedRev) || !isTick(rec.expectedAccessEpoch)
+    ) {
+      throw new RequestError(409, '修改已有对象的提议缺少有效版本或授权代次，无法确认。', 'revision_conflict');
+    }
+    const live = await readAvailable(() => storageRead(tx).fact(factId(rec.id as string), { mode: 'following' }));
+    if (!live || live.ref.rev !== rec.expectedRev || live.accessEpoch !== rec.expectedAccessEpoch) {
+      throw new RequestError(409, '目标版本或授权代次已变化，无法确认提议。', 'revision_conflict');
+    }
+  } else if (proposalType === 'plan.saveRule') {
+    if (typeof rec.id !== 'string' || !isUlid(rec.id)) {
+      throw new RequestError(409, '规则提议缺少有效标识，无法确认。');
+    }
+    const ruleId = factId(rec.id);
+    const live = await readAvailable(() => storageRead(tx).fact(ruleId, { mode: 'following' }));
+    if (rec.expectedRev === null) {
+      if (live) throw new RequestError(409, '目标规则已存在，无法按新建确认提议。', 'already_exists');
+    } else if (
+      !isPositiveRevision(rec.expectedRev) || !isTick(rec.expectedAccessEpoch) ||
+      !live || live.ref.rev !== rec.expectedRev || live.accessEpoch !== rec.expectedAccessEpoch
+    ) {
+      throw new RequestError(409, '规则提议版本或授权代次无效或已变化，无法确认。', 'revision_conflict');
+    }
+    if (rec.activityAccessEpoch !== undefined) {
+      const lockData = optionalRecord(rec.data);
+      const actId = typeof lockData?.activityId === 'string' && isUlid(lockData.activityId)
+        ? lockData.activityId : undefined;
+      if (!isTick(rec.activityAccessEpoch) || !actId) {
+        throw new RequestError(409, '锁定目标授权代次无效，无法确认提议。', 'revision_conflict');
+      }
+      const act = await readAvailable(() => storageRead(tx).fact(factId(actId), { mode: 'following' }));
+      if (!act || act.accessEpoch !== rec.activityAccessEpoch) {
+        throw new RequestError(409, '锁定目标授权代次已变化，无法确认提议。', 'revision_conflict');
+      }
+    }
+  } else if (proposalType === 'activity.organizerCreateNote' && typeof rec.materialId === 'string') {
+    if (!isUlid(rec.materialId) || !isPositiveRevision(rec.materialRev) || !isTick(rec.materialAccessEpoch)) {
+      throw new RequestError(409, '笔记关联材料标识、版本或授权代次无效，无法确认。', 'revision_conflict');
+    }
+    const matId = factId(rec.materialId);
+    const reader = createExternalSourceReader(tx, {
+      purpose,
+      recipient: f => !held.has(f.ref.id) && !isCuriosityIsolated(f) &&
+        !isTurnOnlyFact(f) && allowsPurpose(f.purpose, purpose),
+      ...(check ? { check } : {}),
+    });
+    const mat = await readAvailable(() => reader.fact(matId, { mode: 'following' }));
+    if (
+      !mat || isCuriosityIsolated(mat) || isTurnOnlyFact(mat) ||
+      !allowsPurpose(mat.purpose, purpose) ||
+      mat.ref.rev !== rec.materialRev || mat.accessEpoch !== rec.materialAccessEpoch
+    ) {
+      throw new RequestError(409, '笔记关联材料版本、授权或代次已变化，无法确认。', 'revision_conflict');
+    }
+  }
+}
+
 export async function decideActivityProposal(
   db: Db,
   proposalId: string,
   action: 'accept' | 'reject',
+  body: Record<string, unknown> = {},
 ) {
   if (!isUlid(proposalId)) throw new RequestError(400, '活动提议标识无效。');
   const host = studioHost(db, { actor: 'learner' });
@@ -571,74 +711,56 @@ export async function decideActivityProposal(
   if (!proposal) throw new RequestError(404, '找不到该活动提议。');
   const owner = activityProposalOwner[proposal.type];
   if (!owner) throw new RequestError(400, `不支持的活动提议类型：${proposal.type}`);
+  if (
+    action === 'accept' &&
+    redLightActivityCommands.has(proposal.type) &&
+    body.confirmRedLight !== true &&
+    body.confirmed !== true
+  ) {
+    throw new RequestError(
+      409,
+      '红灯 L3 提议（考期、学习目标或锁定任务）须学习者显式确认后方可采纳。',
+      'red_light_confirmation_required',
+    );
+  }
   const mod = await studioModule(owner);
   const decisionId = commandId(stableId('activity-proposal-decision', action, proposalId));
-  const handle = host.commandHandler([mod], createStudioCommandHooks());
-  const receipt = await handle.decideProposal({
-    learner: studioLearner,
-    id: decisionId,
-    type: proposal.type,
-    purpose: storagePurpose,
-    proposalId: commandId(proposalId),
-    selection: action,
-  }, async (tx, proposedInput) => {
-    if (action === 'reject') return null;
-    if ((await readCarePause(storageRead(tx), carePauseId())).active) {
-      throw new RequestError(409, '关怀暂停期间暂不确认活动变更。');
-    }
-    const rec = optionalRecord(proposedInput);
-    if (!rec) throw new RequestError(409, '活动提议载荷无效，无法确认。');
-    const held = await listMemoryHolds(tx);
-    const allIds = collectReferencedIds(proposedInput);
-    if ([...allIds].some(id => held.has(id))) {
-      throw new RequestError(409, '提议目标或关联对象已暂缓，无法确认。');
-    }
-    if (allIds.size > 0) {
-      try {
-        await assertUnburned(tx, 'fact', [...allIds].map(factId));
-      } catch {
-        throw new RequestError(409, '提议引用的对象已不可用，无法确认。');
-      }
-    }
-    if (await isRefusedInTx(tx, allIds)) {
-      throw new RequestError(403, '存在有效拒绝约束，无法确认提议。');
-    }
-    if (modifyingActivityCommands.has(proposal.type)) {
-      if (typeof rec.id !== 'string' || !isUlid(rec.id) || !isPositiveRevision(rec.expectedRev)) {
-        throw new RequestError(409, '修改已有对象的提议缺少有效版本号，无法确认。');
-      }
-      const live = await readAvailable(() => storageRead(tx).fact(factId(rec.id as string), { mode: 'following' }));
-      if (!live || live.ref.rev !== rec.expectedRev) {
-        throw new RequestError(409, '目标版本已变化，无法确认提议。');
-      }
-    } else if (proposal.type === 'plan.saveRule') {
-      if (typeof rec.id !== 'string' || !isUlid(rec.id)) {
-        throw new RequestError(409, '规则提议缺少有效标识，无法确认。');
-      }
-      const ruleId = factId(rec.id);
-      const live = await readAvailable(() => storageRead(tx).fact(ruleId, { mode: 'following' }));
-      if (rec.expectedRev === null) {
-        if (live) throw new RequestError(409, '目标规则已存在，无法按新建确认提议。');
-      } else if (!isPositiveRevision(rec.expectedRev) || !live || live.ref.rev !== rec.expectedRev) {
-        throw new RequestError(409, '规则提议版本号无效或已变化，无法确认。');
-      }
-    } else if (proposal.type === 'activity.organizerCreateNote' && typeof rec.materialId === 'string') {
-      if (!isUlid(rec.materialId)) throw new RequestError(409, '笔记关联材料标识无效，无法确认。');
-      const matId = factId(rec.materialId);
-      const mat = await readAvailable(() =>
-        storageRead(tx).fact(matId, { mode: 'following', requirePurpose: purpose }));
-      if (!mat || isCuriosityIsolated(mat) || !allowsPurpose(mat.purpose, purpose)) {
-        throw new RequestError(409, '笔记关联材料未获教学授权，无法确认。');
-      }
-    }
-    return proposedInput;
-  });
-  return {
-    status: action === 'accept' ? ('confirmed' as const) : ('rejected' as const),
-    proposalId,
-    commandType: proposal.type,
-    wrote: receipt.wrote,
+  const publish = async (
+    tx: Parameters<Parameters<typeof host.lockedTx>[0]>[0],
+    check?: Parameters<typeof createExternalSourceReader>[1]['check'],
+  ) => {
+    const handle = host.commandHandler([mod], createStudioCommandHooks(), tx);
+    const receipt = await handle.decideProposal({
+      learner: studioLearner,
+      id: decisionId,
+      type: proposal.type,
+      purpose: storagePurpose,
+      proposalId: commandId(proposalId),
+      selection: action,
+    }, async (innerTx, proposedInput) => {
+      if (action === 'reject') return null;
+      await verifyActivityProposalAcceptInTx(innerTx, proposal.type, proposedInput, check);
+      return proposedInput;
+    });
+    return {
+      status: action === 'accept' ? ('confirmed' as const) : ('rejected' as const),
+      proposalId,
+      commandType: proposal.type,
+      wrote: receipt.wrote,
+    };
   };
+  if (action === 'accept' && proposal.type === 'activity.organizerCreateNote') {
+    return externalSourceReadScope(db, studioLearner).read(
+      async (tx, check) => {
+        const current = await readProposalById(tx, commandId(proposalId));
+        if (current?.state === 'pending') {
+          await verifyActivityProposalAcceptInTx(tx, proposal.type, current.input, check);
+        }
+      },
+      (tx, check) => publish(tx, check),
+    );
+  }
+  return host.lockedTx(tx => publish(tx));
 }
 
 const undoableActivityCommands = [

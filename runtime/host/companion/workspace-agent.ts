@@ -207,7 +207,7 @@ async function openLearningBatch(
             type: row.type, value: row.data as FactSnapshot['value'],
             purpose: [...row.purpose], accessEpoch: row.accessEpoch,
           };
-          if (!access.maySend(snapshot)) continue;
+          if (!flowMaySend(snapshot)) continue;
           const toId = optionalRecord(optionalRecord(optionalRecord(row.data)?.to)?.sourceUse)?.id;
           if (typeof toId === 'string' && isUlid(toId)) conceptIds.add(toId);
         }

@@ -766,7 +766,12 @@ export async function handleUnifiedProposalDecision(
     canAcceptQuestionChange(tx: ReadTransaction, type: string, input: unknown, purpose: string): Promise<boolean>;
     relationReview: Record<'accept' | 'reject', (id: string) => Promise<unknown>>;
     textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection: 'accept' | { blockIds: unknown }): Promise<unknown> };
-    companionProposal?: (proposalId: string, action: 'accept' | 'reject', commandType: string) => Promise<unknown>;
+    companionProposal?: (
+      proposalId: string,
+      action: 'accept' | 'reject',
+      commandType: string,
+      body: Record<string, unknown>,
+    ) => Promise<unknown>;
   },
   proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
 ) {
@@ -788,7 +793,7 @@ export async function handleUnifiedProposalDecision(
     if (!handlers.companionProposal) {
       throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
     }
-    return handlers.companionProposal(proposalId, action, proposal.type);
+    return handlers.companionProposal(proposalId, action, proposal.type, body).catch(translateProposalError);
   }
   const input = isRecord(proposal.input) ? proposal.input : {};
   if (proposal.type === 'content.reviseTextbookPage') {

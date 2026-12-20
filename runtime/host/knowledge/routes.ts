@@ -169,6 +169,7 @@ export interface KnowledgeRouteDeps {
     proposalId: string,
     action: 'accept' | 'reject',
     commandType: string,
+    body: Record<string, unknown>,
   ) => Promise<unknown>;
 }
 const optWatermark = (input: Record<string, unknown>) => (input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined);
