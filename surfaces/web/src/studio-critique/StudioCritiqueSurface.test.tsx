@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
-import { notifyAuthRequired } from '../api';
+import { createAuthSession, isAuthRequired, notifyAuthRequired } from '../api';
 import { notifyAccessChange } from '../deletion-watermark';
 import StudioCritiqueSurface from './StudioCritiqueSurface';
 
@@ -312,5 +312,214 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     expect(view.container.textContent).not.toContain('二号未交修改');
     await act(() => { notifyAuthRequired(); });
     expect(view.container.innerHTML).toBe('');
+    if (isAuthRequired()) {
+      reply = () => json({ authenticated: true, required: false });
+      await act(async () => { await createAuthSession('reset'); });
+    }
+  });
+
+  it('MAN-491 跳过回声同步清除父层状态，防切签闪回与迟到读取复活，失败可重试且不删抽屉原题', async () => {
+    const p1 = makeProject({ id: 'p1', title: '紫藤散文', rev: 2 });
+    const p2 = makeProject({ id: 'p2', title: '电磁笔记', rev: 2 });
+    const echo1 = {
+      sourceKind: 'open_question' as const, purpose: ['curiosity'] as const,
+      noteId: '01J11111111111111111111111', rev: 1, topic: '紫藤为何向右缠绕', prompt: '旧日回声 · 紫藤为何向右缠绕',
+    };
+    const echo2 = {
+      sourceKind: 'open_question' as const, purpose: ['curiosity'] as const,
+      noteId: '01J22222222222222222222222', rev: 2, topic: '楞次定律与能量守恒', prompt: '旧日回声 · 楞次定律与能量守恒',
+    };
+    const notes = [
+      { id: echo1.noteId, topic: echo1.topic, excerpt: '观察记录' },
+      { id: echo2.noteId, topic: echo2.topic, excerpt: '' },
+    ];
+    let serverEcho: typeof echo1 | null = echo1;
+    let dismissMode: 'fail' | 'pending' | 'ok' = 'fail';
+    const pendingDismiss = Promise.withResolvers<Response>();
+    const lateWilderness = Promise.withResolvers<Response>();
+    let holdNextWilderness = false;
+    const archivedBodies: Record<string, unknown>[] = [];
+
+    reply = (url, init) => {
+      if (url.endsWith('/studio-critique/projects') && !init?.method) return json({ projects: [p1, p2] });
+      if (url.includes('/curiosity/wilderness?')) {
+        if (holdNextWilderness) {
+          holdNextWilderness = false;
+          return lateWilderness.promise;
+        }
+        return json({ notes, echo: serverEcho });
+      }
+      if (url.endsWith('/curiosity/echo/dismiss') && init?.method === 'POST') {
+        if (dismissMode === 'fail') return json({}, 503);
+        if (dismissMode === 'pending') return pendingDismiss.promise;
+        return json({ at: '2026-12-20T10:00:00.000Z' });
+      }
+      if (url.endsWith('/me/open-questions') && init?.method === 'POST') {
+        archivedBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return json({ state: 'done' }, 201);
+      }
+      return json({});
+    };
+
+    await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+    await clickElement(tabs(view.container)[1]!);
+    expect(view.container.querySelector('.curiosity-echo')).not.toBeNull();
+
+    // Failure allows retry and does not suppress echo across tab round-trip.
+    await clickElement(byText(view.container, '先留着')!);
+    expect(view.container.querySelector('.curiosity-echo [role="alert"]')).not.toBeNull();
+    await clickElement(tabs(view.container)[0]!);
+    await clickElement(tabs(view.container)[1]!);
+    expect(view.container.querySelector('.curiosity-echo [role="alert"]')).not.toBeNull();
+
+    // Start a pre-dismiss GET, then click dismiss (pending) and switch tab away & back: no flashback.
+    holdNextWilderness = true;
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    dismissMode = 'pending';
+    await clickElement(byText(view.container, '先留着')!);
+    await clickElement(tabs(view.container)[0]!);
+    await clickElement(tabs(view.container)[1]!);
+    expect(view.container.querySelector('.curiosity-echo')).toBeNull();
+
+    // Dismiss resolves -> echo stays gone across tab round-trip; original question remains in drawer.
+    serverEcho = null;
+    await act(async () => { pendingDismiss.resolve(json({ at: '2026-12-20T10:00:00.000Z' })); });
+    await flushMicrotasks(8);
+    expect(view.container.querySelector('.curiosity-echo')).toBeNull();
+    expect(view.container.textContent).toContain(echo1.topic);
+
+    // Late pre-dismiss GET arriving with old echo must NOT resurrect it.
+    await act(async () => { lateWilderness.resolve(json({ notes, echo: echo1 })); });
+    await flushMicrotasks(8);
+    expect(view.container.querySelector('.curiosity-echo')).toBeNull();
+
+    // Project switch during cooldown keeps echo hidden; after server cooldown expires, fresh echo renders.
+    await clickElement(tabs(view.container)[0]!);
+    await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[1]!);
+    await clickElement(tabs(view.container)[1]!);
+    expect(view.container.querySelector('.curiosity-echo')).toBeNull();
+
+    serverEcho = echo2;
+    await clickElement(tabs(view.container)[0]!);
+    await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[0]!);
+    await clickElement(tabs(view.container)[1]!);
+    expect(view.container.querySelector('.curiosity-echo')).not.toBeNull();
+
+    // Title opt-in resets after one turn, and independent archive removes only that note.
+    const optIn = view.container.querySelector<HTMLInputElement>('.curiosity-echo input[type="checkbox"]')!;
+    await clickElement(optIn);
+    expect(optIn.checked).toBe(true);
+    await clickElement(byText(view.container, '和同伴聊两句')!);
+    expect(optIn.checked).toBe(false);
+    await clickElement(byText(view.container, '这个问题我想通了')!);
+    expect(archivedBodies).toEqual([expect.objectContaining({ action: 'archive', id: echo2.noteId, expectedRev: 2 })]);
+    expect(view.container.textContent).toContain(echo1.topic);
+    expect(view.container.textContent).not.toContain(echo2.topic);
+  });
+
+  it('MAN-555 精修工作室长作品切换条支持多行展示、键盘可达并保留未交稿', async () => {
+    const longTitle = '关于高二物理电磁感应综合题解题框架与常见误区系统梳理以及边界条件汇总';
+    const projects = [
+      makeProject({ id: 'p1', title: '一号短题', rev: 2 }),
+      makeProject({ id: 'p2', title: longTitle, rev: 2 }),
+      makeProject({ id: 'p3', title: '三号项目', rev: 2 }),
+    ];
+    reply = (url, init) => {
+      if (url.endsWith('/studio-critique/projects') && !init?.method) return json({ projects });
+      if (url.includes('/curiosity/wilderness?')) return json({ notes: [], echo: null });
+      return json({});
+    };
+
+    await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+    const switcher = view.container.querySelector<HTMLElement>('.sc-project-switcher')!;
+    const buttons = [...switcher.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
+    expect(buttons).toHaveLength(3);
+    expect(buttons[1]!.textContent).toContain(longTitle);
+
+    await setInputValue(view.container.querySelector('#studio-editor')!, '一号未交草稿');
+    await act(async () => {
+      buttons[0]!.focus();
+      buttons[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    expect(buttons[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(buttons[1]);
+
+    await act(async () => {
+      buttons[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    });
+    expect(buttons[2]!.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => {
+      buttons[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    });
+    expect(buttons[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(buttons[0]!.textContent).toContain('未提交');
+    expect(view.container.querySelector<HTMLTextAreaElement>('#studio-editor')!.value).toBe('一号未交草稿');
+  });
+
+  it('MAN-491 跳过在途遇项目列表失效不卡死 saving/saving_hidden，旧 GET 不复活且可刷新重试', async () => {
+    const p1 = makeProject({ id: 'p1', title: '甲', rev: 1 });
+    const p2 = makeProject({ id: 'p2', title: '乙', rev: 1 });
+    const p3 = makeProject({ id: 'p3', title: '丙', rev: 1 });
+    let projects = [p1, p2, p3];
+    const mkEcho = (noteId: string, topic: string) => ({
+      sourceKind: 'open_question' as const, purpose: ['curiosity'] as const, noteId, rev: 1, topic, prompt: topic,
+    });
+    const echo1 = mkEcho('01J33333333333333333333333', '回声一');
+    const echo2 = mkEcho('01J44444444444444444444444', '回声二');
+    let serverEcho: typeof echo1 | null = echo1;
+    let dismissCalls = 0;
+    let holdGet = false;
+    const d1 = Promise.withResolvers<Response>();
+    const d2 = Promise.withResolvers<Response>();
+    const d3 = Promise.withResolvers<Response>();
+    const staleGet = Promise.withResolvers<Response>();
+    const settle = async (fn: () => void) => {
+      await act(async () => { fn(); });
+      await flushMicrotasks(8);
+    };
+    reply = (url, init) => {
+      if (url.endsWith('/studio-critique/projects') && !init?.method) return json({ projects });
+      if (url.includes('/curiosity/wilderness?')) {
+        if (!holdGet) return json({ notes: [], echo: serverEcho });
+        holdGet = false;
+        return staleGet.promise;
+      }
+      if (url.endsWith('/curiosity/echo/dismiss') && init?.method === 'POST') {
+        dismissCalls++;
+        return dismissCalls === 1 ? d1.promise : dismissCalls === 2 ? d2.promise : d3.promise;
+      }
+      return json({});
+    };
+
+    await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+    const dismissBtn = () => view.container.querySelectorAll<HTMLButtonElement>('.curiosity-echo button')[1];
+    await clickElement(tabs(view.container)[1]!);
+    await clickElement(dismissBtn()!);
+    await clickElement(tabs(view.container)[0]!); // saving_hidden
+    projects = [p1, p3];
+    holdGet = true;
+    await settle(() => { window.dispatchEvent(new Event('focus')); });
+    await clickElement(tabs(view.container)[1]!);
+    expect(view.container.querySelector('.sc-panel > [role="status"]')).toBeNull();
+    await settle(() => { d1.resolve(json({ at: '2026-12-20T10:00:00.000Z' })); });
+    await settle(() => { staleGet.resolve(json({ notes: [], echo: echo1 })); });
+    expect(view.container.querySelector('.curiosity-echo')).toBeNull();
+
+    serverEcho = echo2;
+    await settle(() => { window.dispatchEvent(new Event('focus')); });
+    expect(dismissBtn()?.disabled).toBe(false);
+    await clickElement(dismissBtn()!); // saving (no tab switch)
+    expect(dismissBtn()?.disabled).toBe(true);
+    projects = [p1];
+    await settle(() => { window.dispatchEvent(new Event('focus')); });
+    expect(dismissBtn()?.disabled).toBe(false);
+    await clickElement(dismissBtn()!); // retry while stale d2 is still in flight
+    await settle(() => { d2.resolve(json({}, 503)); });
+    expect(dismissBtn()?.disabled).toBe(true);
+    expect(view.container.querySelector('.curiosity-echo [role="alert"]')).toBeNull();
+    await settle(() => { d3.resolve(json({ at: '2026-12-20T10:05:00.000Z' })); });
+    expect(dismissCalls).toBe(3);
+    expect(view.container.querySelector('.curiosity-echo')).toBeNull();
   });
 });

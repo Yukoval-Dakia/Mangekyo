@@ -73,9 +73,84 @@ function callTokens(call: AiUsageCallItem) {
   return prompt !== null || completion !== null ? { total: (prompt ?? 0) + (completion ?? 0), prompt, completion } : null;
 }
 
+const TRUSTED_CALL_LABELS: Readonly<Record<string, string>> = {
+  "vision-ocr": "试卷视觉识题",
+  "pdf-process-vision-v2": "试卷视觉识题",
+  "workbook-rubric": "作业评阅",
+  "workbook-rubric-request": "作业评阅",
+  "workbook-assessment": "作业评阅",
+  "workbook-grade-appeal": "作业复核",
+  "teaching-model": "同伴对话",
+  "companion:session-title": "会话标题整理",
+  "intake-mineru": "云端文档提取",
+  "research-worker-v1": "后台教研执行",
+  "background-research-scout-v1": "后台教研探查",
+  "question-independent-solve": "题库独立解答",
+  "question-contract-validation": "题库格式校验",
+  "question-meta-gardening": "题库信息整理",
+  "external-source-denial": "外部来源访问拦截",
+  "external-source-request": "外部来源同步",
+  "notion-access-denial": "外部来源访问拦截",
+  "notion-request": "外部来源同步",
+  "onboarding-setup": "学习画像初始化",
+  "knowledge-maintenance-v1": "知识库巡检维护",
+  "knowledge-maintenance-call-v1": "知识库巡检维护",
+  "wave-c-bounded-maintenance-v1": "知识库巡检维护",
+  "faculty-blind-review-v1": "教研质量复核",
+  "faculty-cruise-v1": "后台教研巡航",
+};
+
+const SAFE_MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,79}$/;
+const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const INTERNAL_PREFIX_RE = /^(?:tool|turn|local|mcp|subagent|studio):/i;
+const SECRET_LIKE_RE = /(?:^|[\s:=])(?:sk-|rk-|pk_|Bearer\b|token\b|apikey|api_key|secret)/i;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const MIN_REAL_EPOCH_MS = 946_684_800_000;
+const MAX_REAL_EPOCH_MS = 8.64e15;
+
+function safeModelIdentifier(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed === "unknown" ||
+    trimmed.includes("://") ||
+    ULID_RE.test(trimmed) ||
+    INTERNAL_PREFIX_RE.test(trimmed) ||
+    SECRET_LIKE_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return SAFE_MODEL_NAME_RE.test(trimmed) ? trimmed : null;
+}
+
+export function callTaskLabel(call: AiUsageCallItem): string {
+  for (const candidate of [call.label, call.purpose]) {
+    const key = typeof candidate === "string" ? candidate.trim() : "";
+    if (key && Object.hasOwn(TRUSTED_CALL_LABELS, key)) return TRUSTED_CALL_LABELS[key]!;
+  }
+  return "模型调用";
+}
+
+export function callOccurredAtDate(call: AiUsageCallItem): Date | null {
+  if (typeof call.occurredAt !== "string") return null;
+  const trimmed = call.occurredAt.trim();
+  if (!ISO_TIMESTAMP_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms) || ms < MIN_REAL_EPOCH_MS || ms > MAX_REAL_EPOCH_MS) return null;
+  return new Date(ms);
+}
+
+export function callLocalTimeText(call: AiUsageCallItem): string | null {
+  const date = callOccurredAtDate(call);
+  if (!date) return null;
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
 export function callModelName(call: AiUsageCallItem) {
-  const name = call.model ?? call.route;
-  return typeof name === "string" && name.trim() && name !== "unknown" ? name.trim() : null;
+  return safeModelIdentifier(call.model) ?? safeModelIdentifier(call.route);
 }
 
 export function callRoutingDetails(call: AiUsageCallItem) {
@@ -83,8 +158,9 @@ export function callRoutingDetails(call: AiUsageCallItem) {
     timeout: "超时", rate_limit: "请求太频繁", upstream_5xx: "服务错误",
     capability_mismatch: "原模型不支持这项任务", provider_unavailable: "服务不可用",
   };
+  const requested = safeModelIdentifier(call.requestedModel);
   return [
-    call.fallbackHop ? `已自动切换备用模型${call.requestedModel ? `（原模型 ${call.requestedModel}）` : ""}` : null,
+    call.fallbackHop ? `已自动切换备用模型${requested ? `（原模型 ${requested}）` : ""}` : null,
     call.fallbackReason ? reasons[call.fallbackReason] ?? (call.fallbackHop ? null : "模型已切换") : null,
     typeof call.cacheHitRate === "number" && Number.isFinite(call.cacheHitRate)
       ? `已复用 ${(call.cacheHitRate * 100).toFixed(1)}%` : null,

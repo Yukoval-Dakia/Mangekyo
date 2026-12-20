@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from '../api';
+import { exploreCuriosity } from '../CuriosityEcho';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import { Button, Chip, ConnectedGroup, SurfaceCard, useLiveResource } from '../ui';
 import { CARE_PAUSE_CHANGED_EVENT } from '../shell/care-pause';
@@ -80,6 +81,104 @@ type AutonomyView = {
 };
 
 export const LAYER_LABELS: Record<string, string> = { macro: '结构', meso: '段落', micro: '字句' };
+
+export type CuriosityNoteView = { id: string; topic: string; excerpt: string };
+export type RegionRead = { readonly phase: 'loading' | 'ready' | 'failed'; readonly hasSnapshot: boolean };
+
+export function CuriosityNotesList({
+  read, notes, hasEcho, hideStaleAlert, onRetry,
+}: {
+  read: RegionRead;
+  notes: CuriosityNoteView[];
+  hasEcho: boolean;
+  hideStaleAlert: boolean;
+  onRetry: () => void;
+}) {
+  if (!read.hasSnapshot) {
+    return read.phase === 'loading' ? (
+      <p role="status" className="sc-muted">正在读取好奇心抽屉…</p>
+    ) : (
+      <div className="sc-read-state" role="alert" data-read-state="failed">
+        <span>暂时未能读取好奇心抽屉，请稍后重试。</span>
+        <Button size="sm" variant="outlined" onClick={onRetry}>重试读取灵感</Button>
+      </div>
+    );
+  }
+  return (
+    <>
+      {read.phase === 'failed' && !hideStaleAlert && (
+        <div className="sc-read-state" role="alert" data-read-state="stale">
+          <span>好奇心列表暂时未能刷新，当前保留此前读取的内容（未刷新）。</span>
+          <Button size="sm" variant="text" onClick={onRetry}>重试刷新灵感</Button>
+        </div>
+      )}
+      {notes.length > 0 ? (
+        notes.map(n => (
+          <article key={n.id} className="sc-note">
+            <strong>{n.topic}</strong>
+            {n.excerpt && <p>{n.excerpt}</p>}
+            <Button type="button" size="sm" variant="text" onClick={() => exploreCuriosity(n)}>
+              和同伴一起探索
+            </Button>
+          </article>
+        ))
+      ) : read.phase === 'ready' && !hasEcho ? (
+        <p className="sc-muted" data-empty-state="curiosity">
+          好奇心抽屉还是空的，想到什么随时记下来。
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+const STAGE_LABELS: Record<StudioProjectView['stage'], string> = {
+  brief: '开题简报',
+  spine: '已定主干',
+  draft: '正文打磨',
+};
+
+function moveWrappedRadioFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const index = buttons.indexOf(event.target);
+  const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+  const target = index < 0 || buttons.length < 2 ? undefined
+    : step ? buttons[(index + step + buttons.length) % buttons.length]
+      : event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : undefined;
+  if (!target) return;
+  event.preventDefault();
+  target.focus();
+  target.click();
+}
+
+export function ProjectSwitcher({
+  projects, activeId, edits, disabled, onSelect,
+}: {
+  projects: StudioProjectView[];
+  activeId: string;
+  edits: Map<string, ProjectEdit>;
+  disabled: boolean;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <div className="sc-project-switcher-wrap" onKeyDown={moveWrappedRadioFocus}>
+      <ConnectedGroup
+        ariaLabel="选择开放作品"
+        className="sc-project-switcher"
+        size="sm"
+        roving
+        value={activeId}
+        options={projects.map(p => ({
+          value: p.id,
+          label: `${p.title} · ${kindMeta(p.kind).label}` +
+            `（${edits.has(p.id) ? '未提交' : STAGE_LABELS[p.stage]}）`,
+          disabled,
+        }))}
+        onChange={onSelect}
+      />
+    </div>
+  );
+}
 
 function watchCarePause(reload: () => void) {
   const refresh = () => reload();

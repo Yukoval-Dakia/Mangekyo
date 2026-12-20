@@ -288,30 +288,52 @@ export function exploreCuriosity({ topic, excerpt }: Pick<Echo, 'topic' | 'excer
   });
 }
 
-export function CuriosityEcho({ echo, context, onArchive, onRefresh }: {
+export function CuriosityEcho({
+  echo, context, onArchive, onDismiss, onDismissState, dismissState, onRefresh,
+}: {
   echo: Echo;
   context: string | { projectTitle?: string };
   onArchive?: (id: string, reason?: 'archived' | 'already_archived') => void;
+  onDismiss?: (noteId: string, token?: number) => void;
+  onDismissState?: (phase: 'saving' | 'error', noteId: string, token?: number) => number | void;
+  dismissState?: 'saving' | 'error' | undefined;
   onRefresh?: () => void;
 }) {
   const [exploring, setExploring] = useState(false);
   const [includeTitle, setIncludeTitle] = useState(false);
   const projectTitle = typeof context === 'string' ? undefined : context.projectTitle;
-  const [state, setState] = useState<'visible' | 'saving' | 'hidden' | 'conflict' | 'unavailable' | 'error'>('visible');
+  const [state, setState] = useState<'visible' | 'saving' | 'hidden' | 'conflict' | 'unavailable' | 'error'>(
+    () => dismissState ?? 'visible',
+  );
   const archiveReqRef = useRef<string | undefined>(undefined);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     archiveReqRef.current = undefined;
+    setIncludeTitle(false);
     setState(prev => (prev === 'conflict' || prev === 'unavailable' || prev === 'error') ? 'visible' : prev);
   }, [echo.noteId, echo.rev]);
+
+  useEffect(() => {
+    setIncludeTitle(false);
+  }, [projectTitle]);
+
+  useEffect(() => {
+    if (dismissState === 'saving') setState(prev => prev === 'hidden' ? prev : 'saving');
+    else if (dismissState === 'error') setState(prev => (prev === 'visible' || prev === 'saving') ? 'error' : prev);
+    else setState(prev => prev === 'saving' ? 'visible' : prev);
+  }, [dismissState]);
 
   if (state === 'hidden' || echo.purpose?.length !== 1 || echo.purpose[0] !== 'curiosity') return null;
   const stale = state === 'conflict' || state === 'unavailable';
   const canArchive = exploring && !stale && echo.sourceKind === 'open_question' && echo.rev !== undefined;
 
   async function hide(archive: boolean) {
-    if (state === 'saving') return;
+    if (busyRef.current || state === 'saving' || dismissState === 'saving') return;
+    busyRef.current = true;
     setState('saving');
+    const rawToken = archive ? undefined : onDismissState?.('saving', echo.noteId);
+    const dismissToken = typeof rawToken === 'number' ? rawToken : undefined;
     try {
       if (archive) {
         const reqId = (archiveReqRef.current ??= requestId());
@@ -323,10 +345,12 @@ export function CuriosityEcho({ echo, context, onArchive, onRefresh }: {
         onArchive?.(echo.noteId, 'archived');
       } else {
         await api('/curiosity/echo/dismiss', { method: 'POST', body: {} });
+        onDismiss?.(echo.noteId, dismissToken);
       }
       setState('hidden');
     } catch (error) {
       if (!archive) {
+        onDismissState?.('error', echo.noteId, dismissToken);
         setState('error');
         return;
       }
@@ -348,6 +372,8 @@ export function CuriosityEcho({ echo, context, onArchive, onRefresh }: {
         return;
       }
       setState('error');
+    } finally {
+      busyRef.current = false;
     }
   }
 
