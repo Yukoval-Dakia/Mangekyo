@@ -1,4 +1,6 @@
-import { defineCommand, isFactMemoryHeld, readAvailable, type FactWrite, type ReadContext } from '@mangekyo/kernel';
+import {
+  defineCommand, isFactMemoryHeld, KernelCommandError, readAvailable, type FactWrite, type ReadContext,
+} from '@mangekyo/kernel';
 import { IntakeLearningConflict, isSealedIntake } from '@mangekyo/module-capture/views/intake-document';
 import intake from '@mangekyo/module-capture/facts/intake';
 import { materialType, storagePurpose } from '../views/library-values.ts';
@@ -50,7 +52,9 @@ export default defineCommand({
   schema: { parse: setWorkspaceTeachingInput },
   write: async (ctx, input): Promise<readonly FactWrite[]> => {
     const current = await ctx.read.fact(input.id, { mode: 'following' });
-    if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
+    if (current.ref.rev !== input.expectedRev) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${input.id}`);
+    }
     const { use } = input;
     const revokingTurn = !input.enabled && current.type === 'activity.studyTurn' && studyTurn(current.value).caseId === 'companion';
     const sharingAnswerDisplay = use === 'teaching' && current.type === workbookPresentationType && isWorkbookAnswerDisplay(current.value);

@@ -1,4 +1,4 @@
-import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
+import { KernelCommandError, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
 import { compact, contentConflict, contentInvalid } from '../../views/parse.ts';
 import { applyTextbookRevision } from '../../facts/textbook/revision.ts';
 import type { TextbookRevision } from '../../views/textbook-edits.ts';
@@ -9,7 +9,9 @@ import type { parseTextbookHead, parseTextbookPurpose } from './input.ts';
 
 export async function readTextbookHead(ctx: CommandContext, head: ReturnType<typeof parseTextbookHead>) {
   const snapshot = await ctx.read.fact(head.id, { mode: 'following' });
-  if (snapshot.ref.rev !== head.expectedRev) throw new Error(`Fact revision conflict: ${head.id}`);
+  if (snapshot.ref.rev !== head.expectedRev) {
+    throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${head.id}`);
+  }
   const page = textbookPageFrom(snapshot);
   if (page.archived) throw contentConflict('教材已归档。', 'page_archived');
   return { snapshot, page };
@@ -30,7 +32,9 @@ export async function writeTextbookPurpose(
 ): Promise<readonly FactWrite[]> {
   const current = await ctx.read.fact(id, { mode: 'following' });
   if (current.type !== textbookPageType) throw contentConflict('目标事实不是教材页。', 'not_textbook_page');
-  if (current.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+  if (current.ref.rev !== expectedRev) {
+    throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
+  }
   if (current.purpose.includes('all')) throw contentInvalid('请先明确教材的其他用途。');
   if (current.purpose.includes(use) === enabled) return [];
   const purpose = enabled ? [...current.purpose, use] : current.purpose.filter(value => value !== use);
@@ -43,7 +47,9 @@ export async function writeTextbookRevision(
   kind: 'correct' | 'revise',
 ): Promise<readonly FactWrite[]> {
   const current = await ctx.read.fact(input.id, { mode: 'following' });
-  if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
+  if (current.ref.rev !== input.expectedRev) {
+    throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${input.id}`);
+  }
   if (kind === 'revise' && input.edits.some(edit => edit.kind === 'learner_reflection_pin')) {
     throw contentInvalid('教材边注只能由本人确认。');
   }

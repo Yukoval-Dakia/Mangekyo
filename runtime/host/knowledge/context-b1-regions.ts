@@ -12,7 +12,6 @@ import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/
 import {
   postureFactTypes, selfEvaluationFactTypes, standingDirectiveFactType,
 } from '@mangekyo/module-activity/views/workspace';
-import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import type { MemoryRegion, RecallItem } from '@mangekyo/module-companion/views/recall-packet';
 import { standingDirective } from '@mangekyo/module-companion/views/standing-directive';
@@ -26,8 +25,8 @@ import { vocabEncounterType, type VocabEncounter } from '@mangekyo/module-learne
 import {
   silentActionCandidates, silentCompletionLabels, silentMaintenanceLabel,
 } from '@mangekyo/module-plan/views/silent-action-receipts';
-import { purpose, stableId, storageRead, toWitness } from '../core/identity.ts';
-import { permitsRecallFact } from './companion-recall.ts';
+import { purpose, toWitness } from '../core/identity.ts';
+import { isRecallCarePaused, permitsRecallFact } from './companion-recall.ts';
 import { readGradedMistakes } from './misconceptions.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
 
@@ -223,8 +222,7 @@ export function collectProposalFactIds(raw: unknown): {
 
 export async function collectProgressRegion(ctx: B1ContextAccess) {
   const { tx, held, maySend, add } = ctx;
-  const paused = (await readCarePause(storageRead(tx), factId(stableId('care-pause', tx.learner)), Date.now())).active;
-  if (paused) return;
+  if (await isRecallCarePaused(tx)) return;
   const read = snapshotFactReaders(tx)(purpose, maySend);
   const { rows: pending } = await listPendingProposals(tx, 24);
   let proposalCount = 0;

@@ -1,4 +1,4 @@
-import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, factId, KernelCommandError, type FactWrite } from '@mangekyo/kernel';
 import {
   allowRetentionReview, researchPurpose, researchRevision, retentionReviewPermission, retentionReviewPermissionType,
 } from '../views/research.ts';
@@ -18,7 +18,7 @@ export default defineCommand({
     }
     const current = await ctx.read.fact(id, { mode: 'following' });
     if (current.type !== retentionReviewPermissionType || current.ref.rev !== revision)
-      throw new Error('Fact revision conflict');
+      throw new KernelCommandError('revision_conflict', 'Fact revision conflict');
     const prior = retentionReviewPermission(current.value);
     if (prior.key !== permission.key) throw new Error('教研授权与后测不匹配。');
     if (prior.allowed === permission.allowed && prior.resultId === permission.resultId) return [];

@@ -1,4 +1,4 @@
-import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, factId, KernelCommandError, type FactWrite } from '@mangekyo/kernel';
 import { configureResearch, researchDailyBudgetUsd, researchEnabled, researchPace, researchPurpose, researchRetentionDays, researchRevision,
   researchSettings, researchSettingsType } from '../views/research.ts';
 
@@ -28,7 +28,7 @@ export default defineCommand({
     }
     const fact = await ctx.read.fact(id, { mode: 'following' });
     const prior = researchSettings(fact.value);
-    if (fact.ref.rev !== revision) throw new Error('Fact revision conflict');
+    if (fact.ref.rev !== revision) throw new KernelCommandError('revision_conflict', 'Fact revision conflict');
     const next = {
       ...prior, enabled, pace: pace ?? prior.pace, retentionDays: retentionDays ?? prior.retentionDays,
       jitPrep: jitPrep ?? prior.jitPrep, ...(dailyBudgetUsd !== undefined && { dailyBudgetUsd }),

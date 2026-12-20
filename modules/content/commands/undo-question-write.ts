@@ -1,4 +1,4 @@
-import { defineCommand } from '@mangekyo/kernel';
+import { defineCommand, KernelCommandError } from '@mangekyo/kernel';
 import { assetType, questionAsset } from '../views/asset-contract.ts';
 import { readQuestionState } from '../views/question-state.ts';
 import { parseQuestionUndo } from './question/input.ts';
@@ -10,7 +10,9 @@ export default defineCommand({
   schema: { parse: parseQuestionUndo },
   async write(ctx, { id, expectedRev, priorRev }) {
     const current = await ctx.read.fact(id, { mode: 'following' });
-    if (current.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+    if (current.ref.rev !== expectedRev) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
+    }
     if (current.type !== assetType) throw new Error('请选择题目资产。');
     questionAsset(current.value);
     if (expectedRev === 1 && priorRev === null) {

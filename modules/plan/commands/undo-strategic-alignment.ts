@@ -1,4 +1,4 @@
-import { defineCommand, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { defineCommand, KernelCommandError, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { campaignArcType } from '../views/campaign-arc.ts';
 import { subjectPostureType } from '../views/capacity-ledger.ts';
 import { alignmentDecisionType } from '../views/strategic-alignment.ts';
@@ -13,7 +13,9 @@ export default defineCommand({
   schema: { parse: (value: unknown) => target(object(value)) },
   async write(ctx, { id, expectedRev }): Promise<FactWrite[]> {
     const current = await ctx.read.fact(id, { mode: 'following' });
-    if (current.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+    if (current.ref.rev !== expectedRev) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
+    }
     if (![campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType].includes(current.type))
       throw new Error('这不是战略安排。');
     const previous = expectedRev === 1 ? undefined

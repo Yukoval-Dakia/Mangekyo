@@ -69,6 +69,19 @@ function textbookAsk(input: unknown) {
 }
 
 const accountRevisionOf = patternParser(/^[0-9a-f-]{36}$/, () => new Error('模型账户代次无效。'));
+const turnSensitivities = new Set(['none', 'low', 'normal', 'learning', 'medium', 'high', 'unknown']);
+const turnEmotionalWeights = new Set(['none', 'low', 'neutral', 'medium', 'high', 'unknown']);
+type TurnSensitivity = 'none' | 'low' | 'normal' | 'learning' | 'medium' | 'high' | 'unknown';
+type TurnEmotionalWeight = 'none' | 'low' | 'neutral' | 'medium' | 'high' | 'unknown';
+function optionalSafetyToken<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<string>,
+  label: string,
+): T | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !allowed.has(value)) throw new Error(`${label}无效。`);
+  return value as T;
+}
 const persistentTurnFields = [
   'textbookAsk', 'classroom', 'jitContextVersion', 'workspaceRevision', 'currentObject', 'memoryVersion',
   'learningToolsVersion', 'agentVersion', 'mcpGrants', 'mcpRevision',
@@ -127,6 +140,10 @@ export function studyTurn(input: unknown) {
     accountConfirmation: value.accountConfirmation === 1 && accountRevision ? 1 as const : undefined,
     providerId: optField('providerId', 100), protocol: optField('protocol', 32), mcpRevision: optField('mcpRevision', 64),
     mcpGrants: opt(value.mcpGrants, studyMcpGrants),
+    sensitivity: optionalSafetyToken<TurnSensitivity>(value.sensitivity, turnSensitivities, '记录敏感度'),
+    emotionalWeight: optionalSafetyToken<TurnEmotionalWeight>(
+      value.emotionalWeight, turnEmotionalWeights, '记录情绪权重',
+    ),
     model: field(value, 'model', 200), reasoningEffort: optField('reasoningEffort', 40), baseUrl: field(value, 'baseUrl', 2000),
   });
 }

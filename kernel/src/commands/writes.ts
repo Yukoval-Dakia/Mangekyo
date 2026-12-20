@@ -5,7 +5,7 @@ import type { FactWrite, Json } from '../declarations/types.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import { LifecycleError } from '../lifecycle.ts';
 import { canonicalJsonString } from './canonical.ts';
-import { ProtectedDraftError } from './errors.ts';
+import { KernelCommandError, ProtectedDraftError } from './errors.ts';
 import { isUneditedCompanionDraft } from './draft-state.ts';
 import type { Actor, FactChange, FactWriteTarget, WriteOptions } from './contracts.ts';
 
@@ -107,7 +107,7 @@ function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: 
 }
 
 function factRow(row: unknown, id: FactId): FactRow {
-  if (!isRecord(row)) throw new Error(`Fact does not exist: ${id}`);
+  if (!isRecord(row)) throw new KernelCommandError('not_found', `Fact does not exist: ${id}`);
   if (typeof row.type !== 'string') throw new Error('Fact type is invalid');
   if (typeof row.current_rev !== 'number' || !Number.isSafeInteger(row.current_rev) || row.current_rev < 1) throw new Error('Fact current revision is invalid');
   if (typeof row.sticky !== 'boolean') throw new Error('Fact sticky flag is invalid');
@@ -165,16 +165,22 @@ async function applyFactWritesCore(
         rows.set(write.id, row);
         continue;
       }
-      throw new Error(`Fact already exists: ${write.id}`);
+      throw new KernelCommandError('already_exists', `Fact already exists: ${write.id}`);
     }
-    if (row === null) throw new Error(`Fact does not exist: ${write.id}`);
+    if (row === null) throw new KernelCommandError('not_found', `Fact does not exist: ${write.id}`);
     const declaration = writeTarget(row!.type, write.kind);
-    if (!declaration) failWrite(`Fact type is not registry-owned: ${row!.type}`);
-    if (row!.retracted_rev !== null && write.kind !== 'restore') failWrite(`Fact is retracted: ${write.id}`);
-    if (row!.current_rev !== write.expectedRev) failWrite(`Fact revision conflict: ${write.id}`);
+    if (!declaration) {
+      throw new KernelCommandError('unowned_fact_type', `Fact type is not registry-owned: ${row!.type}`);
+    }
+    if (row!.retracted_rev !== null && write.kind !== 'restore') {
+      throw new KernelCommandError('retracted', `Fact is retracted: ${write.id}`);
+    }
+    if (row!.current_rev !== write.expectedRev) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${write.id}`);
+    }
     const learnerManagement = options.actor === 'learner' && (write.kind === 'set_purpose' || write.kind === 'retract');
     if (write.kind !== 'restore' && !learnerManagement && !row!.purpose.includes('all') && !row!.purpose.includes(options.purpose)) {
-      failWrite(`Fact purpose does not allow this write: ${write.id}`);
+      throw new KernelCommandError('purpose_write_denied', `Fact purpose does not allow this write: ${write.id}`);
     }
     if (write.kind === 'restore' && options.actor === 'companion' &&
         (!samePurposes(row!.purpose, write.purpose) || write.sticky !== row!.sticky)) {
@@ -234,7 +240,7 @@ async function applyFactWritesCore(
       continue;
     }
     const row = rows.get(write.id);
-    if (row === undefined) throw new Error(`Fact does not exist: ${write.id}`);
+    if (row === undefined) throw new KernelCommandError('not_found', `Fact does not exist: ${write.id}`);
     const purpose = write.kind === 'set_purpose' || write.kind === 'restore' ? write.purpose : row.purpose;
     const sticky = write.kind === 'restore' ? write.sticky
       : write.kind === 'correct' && options.actor === 'learner' && write.sticky === false ? false : write.kind === 'correct' || row.sticky;
@@ -274,7 +280,9 @@ async function applyFactWritesCore(
        SELECT (SELECT count(*)::int FROM touched) AS updated`,
       [tx.learner, JSON.stringify(factUpdates), JSON.stringify(factCreates)],
     );
-    if (written.rows[0]?.updated !== factUpdates.length) throw new Error('Fact update conflict');
+    if (written.rows[0]?.updated !== factUpdates.length) {
+      throw new KernelCommandError('revision_conflict', 'Fact update conflict');
+    }
   }
   const revisions = revisionRows.map(row => ({ ...row, command_id: auditedCommandId }));
   await tx.query(

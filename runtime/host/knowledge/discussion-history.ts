@@ -9,7 +9,7 @@ import { isFactUnavailable, readAvailable } from '@mangekyo/kernel';
 import { openModelRead } from '../core/outbound-read.ts';
 import { purpose, toWitness } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
-import { createRecallTimeHorizon, recallDate, studyRecollection } from './companion-recall.ts';
+import { createRecallTimeHorizon, isRecallCarePaused, recallDate, studyRecollection } from './companion-recall.ts';
 import { completedCompanionTurn, verifiedCompanionTurnInputs } from './companion-turn-reads.ts';
 import { teachingRecipient } from './context-focus.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
@@ -82,7 +82,7 @@ export async function priorDiscussionPage(
   options?: PriorDiscussionOptions,
 ): Promise<PriorDiscussionPage> {
   const empty: PriorDiscussionPage = { items: [], truncated: false, incomplete: false };
-  if (held.has(turnId) || held.has(contextId)) return empty;
+  if (held.has(turnId) || held.has(contextId) || await isRecallCarePaused(tx)) return empty;
   const { read } = await openModelRead(tx, purpose, teachingRecipient(maySend), held);
   const current = await readAvailable(() => read.fact(factId(turnId), { mode: 'following' }));
   if (current?.type !== studyTurnType) return empty;

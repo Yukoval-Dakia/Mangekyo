@@ -16,7 +16,7 @@ import { workspaceGrantChecker } from '../core/harness.ts';
 import { purpose, slotType, storageRead, teachingRead, toWitness } from '../core/identity.ts';
 import { readTeachingTurn } from '../core/reading.ts';
 import { listMemoryHolds } from './memory-holds.ts';
-import { createRecallTimeHorizon, permitsCompanionRecall } from './companion-recall.ts';
+import { createRecallTimeHorizon, permitsRecallFact } from './companion-recall.ts';
 import { teachingResultAuthority } from './source-read.ts';
 
 export async function readShadowMount(
@@ -119,11 +119,12 @@ export async function readShadowRecollection(
   const held = await listMemoryHolds(tx);
   const horizon = createRecallTimeHorizon(now, Intl.DateTimeFormat().resolvedOptions().timeZone);
   const literal = query?.trim().normalize('NFC').toLowerCase();
+  const checkedRecipient = async (fact: FactSnapshot) => permitsRecallFact(fact) && await recipient(fact);
   for (const item of await readShadowEvidence(tx, new Date(now).toISOString(), { check, held })) {
     const { evidence, fact } = item;
     if (literal && !evidence.sentence.normalize('NFC').toLowerCase().includes(literal)) continue;
-    if (!permitsCompanionRecall(fact.type, fact.value, fact.purpose, evidence.sentence)) continue;
-    const basis = await shadowContextBasis(tx, item, recipient);
+    if (!permitsRecallFact(fact)) continue;
+    const basis = await shadowContextBasis(tx, item, checkedRecipient);
     if (!basis || basis.some(b => held.has(b.id))) continue;
     const text = horizon(evidence.sentence);
     if (!text) continue;

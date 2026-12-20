@@ -1,4 +1,4 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, KernelCommandError, type FactWrite } from '@mangekyo/kernel';
 import { knowledgeEdgeType, withdrawKnowledgeEdgeCommand } from '../views/knowledge-edge.ts';
 import { fields, pageId, record, revision } from '../views/parse.ts';
 
@@ -13,7 +13,7 @@ export default defineCommand({
   async write(ctx, {id, expectedRev}): Promise<readonly FactWrite[]> {
     const current = await ctx.read.fact(id, {mode:'following'});
     if (current.ref.rev !== expectedRev || current.type !== knowledgeEdgeType) {
-      throw new Error(`Fact revision conflict: ${id}`);
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
     }
     return [{kind:'retract', id, expectedRev}];
   },

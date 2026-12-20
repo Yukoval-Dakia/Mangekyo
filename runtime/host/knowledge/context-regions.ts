@@ -32,7 +32,7 @@ import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
-import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
+import { conversationOrigin, isRecallCarePaused, permitsRecallFact } from './companion-recall.ts';
 import { priorDiscussionPage, type DiscussionCursorPoint } from './discussion-history.ts';
 import {
   collectDirectivesRegion, collectHistoryDomainRecords, collectPostureRegion, collectProgressRegion,
@@ -115,10 +115,27 @@ export async function collectRecallRegions(
   const tutoring = intent === 'tutoring';
   const filter = { management, ...(ownTurn && { ownTurn }), ...(management && query && { query }) };
   const at = new Date().toISOString();
+  const carePaused = await isRecallCarePaused(tx, Date.parse(at));
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => pushToMap(results, region, entry);
-  const canRecall = tutoring || (options.toolRead && intent !== 'management') ? teachingRecipient(maySend) : maySend;
+  const attachRecipient = (fn: (fact: FactSnapshot) => boolean): WorkspaceSourceRecipient =>
+    Object.assign(fn, maySend.recipientId ? { recipientId: maySend.recipientId } : {});
+  const recallGuard = attachRecipient(fact =>
+    maySend(fact) && permitsRecallFact(fact, { allowShortTermState: true }),
+  );
+  const citedRecallGuard = attachRecipient(fact =>
+    maySend(fact) && permitsRecallFact(fact, { allowShortTermState: true, allowCitedTurnSource: true }),
+  );
+  const canRecall = tutoring || (options.toolRead && !management)
+    ? teachingRecipient(maySend)
+    : recallGuard;
+  const citedCanRecall = tutoring || (options.toolRead && !management)
+    ? attachRecipient(fact => maySend(fact) && permitsRecallFact(fact, { allowCitedTurnSource: true }))
+    : citedRecallGuard;
   const read = readers(purpose, options.toolRead ? canRecall : maySend);
+  const rawRead = readers(purpose, maySend);
+  const citedRead = readers(purpose, citedRecallGuard);
+  const playbookSourceRead = readers(purpose, citedCanRecall);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
   const wants = (region: MemoryRegion) => requested.includes(region);
   const wantsKeypoints = wants('keypoints');
@@ -149,12 +166,15 @@ export async function collectRecallRegions(
     drop('held');
     return true;
   }
-  const open = (id: string, reportDenial = false) => readAvailable(() =>
-    read.fact(factId(id), { mode: 'following' }).catch(error => {
+  const openWith = (reader: ReturnType<ContextRead['readers']>, id: string, reportDenial = false) => readAvailable(() =>
+    reader.fact(factId(id), { mode: 'following' }).catch(error => {
       if (reportDenial) drop(isFactReadDenied(error) && error.reason === 'purpose' ? 'save_only' : 'revoked');
       throw error;
     }),
   );
+  const open = (id: string, reportDenial = false) => openWith(read, id, reportDenial);
+  const openRaw = (id: string, reportDenial = false) => openWith(rawRead, id, reportDenial);
+  const openCited = (id: string, reportDenial = false) => openWith(citedRead, id, reportDenial);
   // Only preload the bounded candidate window. Each open still checks the intended recipient.
   async function collectCandidates<T extends { id: string }>(
     rows: readonly T[], denied: 'skip' | 'revoked' | 'classify', collect: (fact: FactSnapshot, row: T) => Promise<void>,
@@ -279,7 +299,7 @@ export async function collectRecallRegions(
       if (!permitsRecallFact(fact)) return;
       const pick = await readPlaybookRecall(fact, Date.parse(at), async ref => {
         if (held.has(ref.id)) return;
-        return read.reopen({ ...ref, mode: 'following' });
+        return playbookSourceRead.reopen({ ...ref, mode: 'following' });
       }, tx);
       if (!pick?.verified || (pick.legacy && !method) || pick.antiPattern) return;
       const { title, triggers, steps, counters } = pick;
@@ -315,7 +335,10 @@ export async function collectRecallRegions(
   async function collectClaim(fact: FactSnapshot, row: { tick: string }) {
     const claim = parseStoredClaim(fact.value);
     if (!claim) return drop('revoked');
-    const opened = await openClaimBasis(tx, claim, open, scope.preference.context, management);
+    const isRefusal = claim.version === 1 && claim.category === 'refusal';
+    const opened = await openClaimBasis(
+      tx, claim, isRefusal ? openRaw : openCited, scope.preference.context, management,
+    );
     if (opened.cause) return drop(opened.cause);
     const { source, evidence, excerpt, start } = opened;
     const expiresAt = claimDeadline(claim);
@@ -327,8 +350,13 @@ export async function collectRecallRegions(
       if (expired) drop('expired');
       return;
     }
-    if (tutoring && claim.version === 1 && claim.authority !== 'directive' &&
-        (!canRecall(fact) || !canRecall(source) || !opened.basis.every(canRecall))) return;
+    if (!isRefusal) {
+      if (carePaused) return;
+      const check = claim.version === 1 && claim.authority === 'directive' ? recallGuard : canRecall;
+      const sourceCheck = claim.version === 1 && claim.authority === 'directive'
+        ? citedRecallGuard : citedCanRecall;
+      if (!check(fact) || !sourceCheck(source) || !opened.basis.every(sourceCheck)) return;
+    }
     const scopeBasis = opened.basis.map(witness);
     const origin = witness(source);
     if (heldBlocked(fact, [origin], scopeBasis)) return;
@@ -349,11 +377,13 @@ export async function collectRecallRegions(
   }
 
   async function collectHypothesis(fact: FactSnapshot) {
+    if (carePaused || !recallGuard(fact)) return;
     const data = trySync(() => extractedUnderstanding(fact.value));
     if (!data?.belief) return;
-    const evidence = await openHypothesisEvidence(tx, data, purpose, maySend);
+    const evidence = await openHypothesisEvidence(tx, data, purpose, citedRecallGuard);
     if (!evidence) return;
     const { objectBasis, sources } = evidence;
+    if (sources.some(s => !citedRecallGuard(s.fact))) return;
     if (heldBlocked(fact, data.evidence_refs, objectBasis)) return;
     add('claims', {
       value: buildHypothesisRecallValue(fact, data, sources, purpose),
@@ -368,7 +398,7 @@ export async function collectRecallRegions(
     if (!value) return drop('revoked');
     if (value.kind === 'misconception') return;
     if (value.ttl && value.ttl <= at) return drop('expired');
-    const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, canRecall);
+    const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, citedCanRecall);
     if (sources.length !== value.evidence_refs.length) return drop('revoked');
     const spec = buildUnderstandingRecallSpec(fact, value, sources, requested);
     if (!spec) return drop('basis_stale');
@@ -442,6 +472,7 @@ export async function collectRecallRegions(
 
   async function collectScopedMemory(fact: FactSnapshot, { id, type }: { id: string; type: string }) {
     if (type === learnerPreferenceType) {
+      if (!canRecall(fact)) return;
       const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
       if (text === null || heldBlocked(fact, evidence_refs)) return;
       const root = witness(fact);
@@ -477,7 +508,11 @@ export async function collectRecallRegions(
     await collectAnswer();
     if (wantsMemory || wantsCourse) await collectLinks();
     if (!wantsScopedMemory) return;
-    const types = [wantsPreferences && learnerPreferenceType, wantsMemory && memoryAssertionType].filter(t => t !== false);
+    const types = [
+      wantsPreferences && learnerPreferenceType,
+      wantsMemory && !carePaused && memoryAssertionType,
+    ].filter(t => t !== false);
+    if (!types.length) return;
     const links = [...matched.values()].map(({ link }) => link);
     const counts = new Map<string, number>();
     const rows: LiveFactRow[] = [];
@@ -502,8 +537,8 @@ export async function collectRecallRegions(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
-  const wantsChronicle = wants('chronicle') && ['history', 'execution', 'reflection'].includes(intent);
-  const wantsInventory = wants('inventory');
+  const wantsChronicle = !carePaused && wants('chronicle') && ['history', 'execution', 'reflection'].includes(intent);
+  const wantsInventory = !carePaused && wants('inventory');
   const objectId = scope.preference.context;
   let cursorMeta: RecallCursorMeta | undefined;
   let cursorError: Extract<DecodedReadCursor<unknown>, { ok: false }> | undefined;
@@ -560,40 +595,42 @@ export async function collectRecallRegions(
   if (wants('posture')) await collectPostureRegion(b1Ctx);
   if (wants('directives')) await collectDirectivesRegion(b1Ctx);
   if (wants('progress')) await collectProgressRegion(b1Ctx);
-  if ((wantsChronicle && options.section !== 'discussion' && options.section !== 'inventory') || wants('reflections')) {
-    await collectHistoryDomainRecords(
-      b1Ctx,
-      wantsChronicle && options.section !== 'discussion' && options.section !== 'inventory',
-      wants('reflections'),
-    );
+  const wantsHistoryRecords = wantsChronicle && options.section !== 'discussion' && options.section !== 'inventory';
+  const wantsReflections = !carePaused && wants('reflections');
+  if (wantsHistoryRecords || wantsReflections) {
+    await collectHistoryDomainRecords(b1Ctx, wantsHistoryRecords, wantsReflections);
   }
   if (wants('goal') || wantsKeypoints) await collectGoal();
   if (wants('scheduled_tasks') || wants('todo')) await collectTasks();
-  if (wants('experience') && isSourceFactId(scope.experienceTurn)) await collectExperience(scope.experienceTurn);
+  if (!carePaused && wants('experience') && isSourceFactId(scope.experienceTurn)) {
+    await collectExperience(scope.experienceTurn);
+  }
   if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, filter), 'revoked', collectClaim);
-  if (management && options.beliefTools) {
+  if (management && options.beliefTools && !carePaused) {
     const rows = await queryCurrentMemoryClaims(tx, { ...filter, type: memoryAssertionType });
     await collectCandidates(rows, 'skip', collectHypothesis);
   }
-  if (wantsScopedMemory || wants('verified_playbooks')) {
+  if (!carePaused && (wantsScopedMemory || wants('verified_playbooks'))) {
     const { rows } = await listScopedUnderstandingIds(tx, memoryAssertionType, scope.preference.context ?? null);
     await collectCandidates(rows, 'skip', collectUnderstanding);
   }
   if (wantsScopedMemory || wantsCourse || wantsAnswer) await collectLinkedMemory();
-  const retrieved = wantsKeypoints || (targeted && (wants('learner_model') || wants('verified_playbooks') || wantsMemory))
+  const wantsRetrieval = wantsKeypoints ||
+    (targeted && (wants('learner_model') || wants('verified_playbooks') || wantsMemory));
+  const retrieved = !carePaused && wantsRetrieval
     ? await retrieveStudioContext(tx, request, canRecall, recallStudy, hard, new Date(at), held, ownTurn) : undefined;
   const ranked = teachingFocus(request.query, request.anchors, retrieved?.packet);
   if (targeted) for (const id of ranked.related) conceptIds.add(id);
   // An expansion must resolve the same named concepts as the original multi-region read.
-  if (!automatic && (wants('learner_model') || (targeted && (wantsMemory || wants('verified_playbooks')))))
-    await collectLearnerModel();
-  if (wants('verified_playbooks') && options.toolRead) await collectPlaybooks();
-  if (wantsMemory && !management) {
+  const wantsModel = wants('learner_model') || (targeted && (wantsMemory || wants('verified_playbooks')));
+  if (!carePaused && !automatic && wantsModel) await collectLearnerModel();
+  if (!carePaused && wants('verified_playbooks') && options.toolRead) await collectPlaybooks();
+  if (!carePaused && wantsMemory && !management) {
     const items = retrieved ? await retrieved.allCauses() : (await readMisconceptions(tx, canRecall)).items;
     for (const item of items) {
       const { value } = item;
       const [fact, ...sources] = misconceptionWitnesses(item);
-      if (!fact) continue;
+      if (!fact || held.has(value.conceptId) || sources.some(s => held.has(s.ref.id) || !canRecall(s))) continue;
       if (targeted || request.anchors.length) {
         if (!conceptIds.has(value.conceptId) &&
             ranked.relevance(fact.ref.id, value.rule, value.conceptId, sources.map(s => s.ref.id)) === undefined) continue;

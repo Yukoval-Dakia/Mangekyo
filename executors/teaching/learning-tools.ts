@@ -523,9 +523,11 @@ const methodStepProperties = {
 };
 const saveMethodTemplateDefinition = toolDef(
   'save_method_template',
-  '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。' +
-  '新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。',
+  '仅在学习者本人对当前动作、templateId 与版本完成显式确认后调用。须同时提供对应 confirmationId 与本轮逐字原话 confirmedExcerpt，' +
+  '不得仅凭自然语言前缀推定确认。新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。' +
+  '教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。',
   {
+    confirmationId: textSchema,
     confirmedExcerpt: textSchema,
     templateId: textSchema,
     version: posIntSchema,
@@ -546,7 +548,10 @@ const saveMethodTemplateDefinition = toolDef(
       },
     },
   },
-  ['confirmedExcerpt', 'templateId', 'version', 'name', 'goal', 'disciplineTags', 'steps', 'observationRequirements'],
+  [
+    'confirmationId', 'confirmedExcerpt', 'templateId', 'version',
+    'name', 'goal', 'disciplineTags', 'steps', 'observationRequirements',
+  ],
 );
 
 export const queryLearnerModelDefinition = toolDef(

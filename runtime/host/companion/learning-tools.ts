@@ -378,7 +378,7 @@ export function openLearningTools(options: {
       query = saved.query;
       section = saved.section;
     }
-    if (intent !== 'management' && options.admitPersonalRecall?.() === false) return pausedRecall();
+    if (options.admitPersonalRecall?.() === false) return pausedRecall();
     const rawContext = await options.readContext(intent, step, expand, query, method, section, cursor);
     if (rawContext && 'cursorError' in rawContext) {
       return toolFailure(

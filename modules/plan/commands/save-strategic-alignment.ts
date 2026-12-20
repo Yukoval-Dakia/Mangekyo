@@ -1,4 +1,6 @@
-import { defineCommand, factId, FactNotFoundError, type FactWrite, type JsonObject, type Revision } from '@mangekyo/kernel';
+import {
+  defineCommand, factId, FactNotFoundError, KernelCommandError, type FactWrite, type JsonObject, type Revision,
+} from '@mangekyo/kernel';
 import campaignArc from '../facts/campaign-arc.ts';
 import { instant, object, oneOf, text } from '../facts/common/fields.ts';
 import { campaignArcType } from '../views/campaign-arc.ts';
@@ -36,7 +38,7 @@ export default defineCommand({
     });
     if (current && current.type !== type) throw new Error('战略安排的类型不匹配。');
     if (expectedRev !== undefined && expectedRev !== (current?.ref.rev ?? null)) {
-      throw new Error(`Fact revision conflict: ${id}`);
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
     }
     const prior = current ? object(current.value) as JsonObject : {};
     const data = validate((): JsonObject => {
