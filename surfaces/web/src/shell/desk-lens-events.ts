@@ -40,15 +40,39 @@ type LensExtras = {
 };
 export type OpenDeskLensDetail = LensExtras & { readonly slot: DeskLensSlot };
 export type SpoilerShieldState = { active: boolean; label?: string | undefined; reason?: string | undefined };
+export type ClassroomRoomIdentity = { readonly roomKey: string; readonly isPrint: boolean };
+export type ClassroomCuriosityEligibility = { readonly roomKey: string; readonly allowed: boolean };
 export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
 export const OPEN_PEN_SCRATCH_EVENT = 'mangekyo:open-pen-scratch';
 export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
+export const CLASSROOM_CURIOSITY_STATE_EVENT = 'mangekyo:classroom-curiosity-state';
 export const companionReferenceInvalidated = defineWindowEvent('mangekyo:companion-reference-invalidated');
 const openDeskLensEvent = defineWindowEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT);
 const updateSpoilerShieldEvent = defineWindowEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT);
 const openPenScratchEvent = defineWindowEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT);
 const penScratchStateEvent = defineWindowEvent<{ open: boolean; writing: boolean }>(PEN_SCRATCH_STATE_EVENT);
+const classroomCuriosityEvent = defineWindowEvent<ClassroomCuriosityEligibility | null>(
+  CLASSROOM_CURIOSITY_STATE_EVENT,
+);
+const CLASSROOM_ID_PATH_RE = /^\/classroom\/([0-9A-HJKMNP-TV-Z]{26})(\/print)?(?:\/|$)/;
+export function classroomRoomIdentity(route: string): ClassroomRoomIdentity | null {
+  const noHash = route.split('#')[0] ?? route;
+  const qIndex = noHash.indexOf('?');
+  const path = qIndex >= 0 ? noHash.slice(0, qIndex) : noHash;
+  const search = qIndex >= 0 ? noHash.slice(qIndex + 1) : '';
+  const idMatch = CLASSROOM_ID_PATH_RE.exec(path);
+  if (idMatch) return { roomKey: idMatch[1]!, isPrint: Boolean(idMatch[2]) };
+  if (path === '/classroom/session' || path.startsWith('/classroom/session/')) {
+    const id = new URLSearchParams(search).get('id')?.trim() ?? '';
+    return { roomKey: id || 'session:', isPrint: false };
+  }
+  if (path === '/classroom') {
+    const session = new URLSearchParams(search).get('session')?.trim() ?? '';
+    if (session) return { roomKey: `legacy:${session}`, isPrint: false };
+  }
+  return null;
+}
 function createPendingSlot<T>() {
   let value: T | null = null;
   return {
@@ -63,6 +87,19 @@ function createPendingSlot<T>() {
 }
 const pendingScratchSlot = createPendingSlot<ScratchAskPayload>();
 const pendingBacktraceSlot = createPendingSlot<BacktraceLensPayload>();
+let classroomCuriosityState: ClassroomCuriosityEligibility | null = null;
+export function setClassroomCuriosityAllowed(roomKey: string, allowed: boolean | null) {
+  if (allowed === null) {
+    if (classroomCuriosityState?.roomKey !== roomKey) return;
+    classroomCuriosityState = null;
+  } else {
+    classroomCuriosityState = { roomKey, allowed };
+  }
+  classroomCuriosityEvent.dispatch(classroomCuriosityState);
+}
+export function isClassroomCuriosityAllowed(roomKey: string): boolean | undefined {
+  return classroomCuriosityState?.roomKey === roomKey ? classroomCuriosityState.allowed : undefined;
+}
 export const consumePendingScratchAsk = pendingScratchSlot.consume;
 export const clearPendingScratchAsk = pendingScratchSlot.clear;
 export const consumePendingCompanionBacktrace = pendingBacktraceSlot.consume;
