@@ -113,13 +113,17 @@ export function formatInhibitionAnchor(
   };
 }
 
+const DANGLING_CLAUSE_TAIL = /(?:是否|的|与|和|及|或|并|、)$/u;
+
 function fitCheckedClause(checked: string, maxChars: number): string | undefined {
   const chars = [...checked];
-  if (chars.length <= maxChars) return checked;
+  if (chars.length <= maxChars) return DANGLING_CLAUSE_TAIL.test(checked) ? undefined : checked;
   for (let i = Math.min(maxChars, chars.length - 1); i >= 2; i -= 1) {
     if (!['、', '与', '和'].includes(chars[i]!)) continue;
     const candidate = inhibitionCheck(chars.slice(0, i).join(''));
-    if (candidate && [...candidate].length <= maxChars) return candidate;
+    if (candidate && [...candidate].length <= maxChars && !DANGLING_CLAUSE_TAIL.test(candidate)) {
+      return candidate;
+    }
   }
   return undefined;
 }
@@ -130,7 +134,10 @@ export function faultPatternCheck(rule: string) {
   for (const clause of rule.split(/[。；;：:，,！!？?\n]/u)) {
     const checked = inhibitionCheck(clause);
     if (!checked) continue;
-    if ([...checked].length <= CHECK_MAX_CHARS) return checked;
+    if ([...checked].length <= CHECK_MAX_CHARS) {
+      if (!DANGLING_CLAUSE_TAIL.test(checked)) return checked;
+      continue;
+    }
     fallback ??= fitCheckedClause(checked, CHECK_MAX_CHARS);
   }
   return fallback;

@@ -224,15 +224,18 @@ export function AppShell({
       if (!detail || !['companion', 'reference', 'backtrace'].includes(detail.slot)) return;
       const room = classroomRoomRef.current;
       if (detail.slot === 'companion' && room) {
-        const isCuriosity = Boolean(detail.backtrace?.curiosity && detail.backtrace.prompt?.trim());
+        const isCuriosity = Boolean(
+          detail.backtrace?.curiosity && detail.backtrace.prompt?.trim() && !detail.scratchAsk,
+        );
         const allowed = !room.isPrint && !careActiveRef.current
-          && isClassroomCuriosityAllowed(room.roomKey) !== false;
+          && isClassroomCuriosityAllowed(room.roomKey) === true;
         if (!isCuriosity || !allowed) {
           event.stopImmediatePropagation();
           clearPendingCompanionBacktrace();
           clearPendingScratchAsk();
           return;
         }
+        clearPendingScratchAsk();
         openLens('companion', detail.margin, room.roomKey);
         return;
       }
@@ -350,7 +353,7 @@ export function AppShell({
   const allowClassroomCuriosity = Boolean(
     classroomRoom && !classroomRoom.isPrint && !care.active
       && classroomCuriosityKey === classroomRoomKey
-      && isClassroomCuriosityAllowed(classroomRoom.roomKey) !== false,
+      && isClassroomCuriosityAllowed(classroomRoom.roomKey) === true,
   );
   useEffect(() => {
     if (onClassroomRoom && drawer === 'companion' && !allowClassroomCuriosity) {

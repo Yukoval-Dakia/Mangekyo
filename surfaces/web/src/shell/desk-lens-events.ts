@@ -57,9 +57,10 @@ const classroomCuriosityEvent = defineWindowEvent<ClassroomCuriosityEligibility 
 );
 const CLASSROOM_ID_PATH_RE = /^\/classroom\/([0-9A-HJKMNP-TV-Z]{26})(\/print)?(?:\/|$)/;
 export function classroomRoomIdentity(route: string): ClassroomRoomIdentity | null {
-  const [rawPath = '', rawTail = ''] = route.split('?');
-  const path = rawPath.split('#')[0] ?? rawPath;
-  const search = rawTail.split('#')[0] ?? '';
+  const noHash = route.split('#')[0] ?? route;
+  const qIndex = noHash.indexOf('?');
+  const path = qIndex >= 0 ? noHash.slice(0, qIndex) : noHash;
+  const search = qIndex >= 0 ? noHash.slice(qIndex + 1) : '';
   const idMatch = CLASSROOM_ID_PATH_RE.exec(path);
   if (idMatch) return { roomKey: idMatch[1]!, isPrint: Boolean(idMatch[2]) };
   if (path === '/classroom/session' || path.startsWith('/classroom/session/')) {

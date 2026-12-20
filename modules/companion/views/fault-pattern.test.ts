@@ -51,6 +51,11 @@ describe('MAN-431 fault-pattern anchor projection & complete segment selection',
     expect(inhibitionCheck(overlongChecked!)).toBe(overlongChecked);
     expect(overlongChecked).not.toContain('…');
 
+    expect(faultPatternCheck('先核对题干已知条件和受力方向、参考系、加速度是否与所求一致'))
+      .toBe('先核对题干已知条件和受力方向、参考系');
+    expect(faultPatternCheck('先核对题干已知条件受力方向参考系加速度速度是否与所求一致'))
+      .toBeUndefined();
+
     const formatted = formatInhibitionAnchor({
       lureCue: '二次函数 · 闭区间最值与含参分类讨论综合专题深度复习',
       holdOldIntuition: '先别直接套旧结论；也不要省略题目里的区间边界和隐含前提条件',
