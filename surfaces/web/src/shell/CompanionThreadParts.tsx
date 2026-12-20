@@ -100,10 +100,78 @@ const THREAD_CLASSES: Record<ThreadVariant, Record<'turn' | 'user' | 'reply', st
 export const threadClass = (variant: ThreadVariant, part: 'turn' | 'user' | 'reply') => THREAD_CLASSES[variant][part];
 
 const PIVOT_PROMPT_RE = /^【(换个视角看|微支架|温和止损|概念偏差)[^】]*】([^\n]*)(?:\n([\s\S]*))?$/;
-const QUOTE_HEADER_RE = /^【引用(?:学习项|当前页面)：([^】]+)】\n([\s\S]*)$/;
+const QUOTE_HEADER_RE = /^【引用(?:学习项|当前页面)：([^\n】]+)】(?:\n([\s\S]*))?$/;
 const FEYNMAN_PROMPT_RE = /^\[活动：我来教同伴\]\n([\s\S]*)$/;
+const sanitizeHeader = (text: string) => text.replace(/[\r\n]+/g, ' ').replace(/】/g, ' ').trim();
 type PivotFields = { readonly excerpt?: string | undefined; readonly idea?: string | undefined };
 type ParsedPivot = { readonly kind: string; readonly topic?: string | undefined } & PivotFields;
+
+export type ParsedStructuredQuote = {
+  readonly title: string;
+  readonly topic?: string | undefined;
+  readonly excerpt: string;
+  readonly userText: string;
+};
+
+export type FormattedUserBubble = {
+  readonly badge?: string | undefined;
+  readonly excerpt?: string | undefined;
+  readonly text: string;
+};
+
+export function encodeStructuredQuote(input: {
+  readonly kind: 'item' | 'page';
+  readonly title: string;
+  readonly topic?: string | undefined;
+  readonly excerpt?: string | undefined;
+}): string {
+  const label = input.kind === 'page' ? '引用当前页面' : '引用学习项';
+  const title = sanitizeHeader(input.title) || (input.kind === 'page' ? '当前页面' : '学习项');
+  const topic = input.topic ? sanitizeHeader(input.topic) : '';
+  const excerpt = (input.excerpt ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 800);
+  const lines = [`【${label}：${title}】`];
+  if (topic) lines.push(`主题：${topic}`);
+  if (excerpt) {
+    for (const line of excerpt.split('\n')) lines.push(line ? `> ${line}` : '>');
+  }
+  return lines.join('\n');
+}
+
+export function parseStructuredQuote(raw: string): ParsedStructuredQuote | undefined {
+  const match = QUOTE_HEADER_RE.exec(raw.trim());
+  if (!match) return undefined;
+  const title = match[1]!.trim();
+  const rest = match[2] ?? '';
+  if (!rest) return { title, excerpt: '', userText: '' };
+  const lines = rest.split('\n');
+  let i = 0;
+  let topic: string | undefined;
+  if (lines[i]?.startsWith('主题：')) {
+    topic = lines[i]!.slice('主题：'.length).trim() || undefined;
+    i += 1;
+  }
+  if (i >= lines.length) return { title, topic, excerpt: '', userText: '' };
+  if (lines[i] === '') {
+    return { title, topic, excerpt: '', userText: lines.slice(i + 1).join('\n').trim() };
+  }
+  if (lines[i]!.startsWith('>')) {
+    const quoted: string[] = [];
+    while (i < lines.length && lines[i]!.startsWith('>')) {
+      const line = lines[i]!;
+      quoted.push(line.startsWith('> ') ? line.slice(2) : line.slice(1));
+      i += 1;
+    }
+    if (lines[i] === '') i += 1;
+    return { title, topic, excerpt: quoted.join('\n').trim(), userText: lines.slice(i).join('\n').trim() };
+  }
+  const split = lines.slice(i).join('\n').split('\n\n');
+  return {
+    title,
+    topic,
+    excerpt: split[0]!.trim(),
+    userText: split.length > 1 ? split.slice(1).join('\n\n').trim() : '',
+  };
+}
 
 function parsePivotFields(rest: string): PivotFields {
   const excerpt: string[] = [];
@@ -144,7 +212,13 @@ function pivotSummary(kind: string, topic?: string): string {
 
 export function formatCopilotQuote(raw: string): { readonly badge?: string; readonly text: string } {
   const pivot = parsePivot(raw.trim());
-  if (!pivot) return formatUserBubbleText(raw);
+  if (!pivot) {
+    const formatted = formatUserBubbleText(raw);
+    return {
+      ...(formatted.badge ? { badge: formatted.badge } : {}),
+      text: [formatted.excerpt, formatted.text].filter(Boolean).join('\n\n'),
+    };
+  }
   const text = [
     pivotSummary(pivot.kind, pivot.topic),
     pivot.excerpt ? `题目：${pivot.excerpt}` : '',
@@ -153,11 +227,19 @@ export function formatCopilotQuote(raw: string): { readonly badge?: string; read
   return { badge: pivot.kind, text };
 }
 
-export function formatUserBubbleText(raw: string): { readonly badge?: string; readonly text: string } {
+export function formatUserBubbleText(raw: string): FormattedUserBubble {
   const trimmed = raw.trim();
   const feynman = FEYNMAN_PROMPT_RE.exec(trimmed);
   if (feynman) {
     const rest = feynman[1]!.trim();
+    const quoted = parseStructuredQuote(rest);
+    if (quoted) {
+      return {
+        badge: `我来教同伴 · 引用 · ${quoted.title}`,
+        ...(quoted.excerpt ? { excerpt: quoted.excerpt } : {}),
+        text: quoted.userText || (quoted.excerpt ? '' : '我来用自己的话讲给你听'),
+      };
+    }
     return { badge: '我来教同伴', text: rest || '我来用自己的话讲给你听' };
   }
   // 课堂把提示与本人追问用空行分隔。只摘要提示，保留追问里的段落和演算。
@@ -170,14 +252,13 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
     const text = pivot.idea ? `${summary}\n我的思路：${pivot.idea}` : summary;
     return { badge: pivot.kind, text: boundary < 0 ? text : text + source.slice(boundary) };
   }
-  const quote = QUOTE_HEADER_RE.exec(trimmed);
-  if (quote) {
-    const [, title, body = ''] = quote;
-    const split = body.split('\n\n');
-    const userNote = split.length > 1 ? split.slice(1).join('\n\n').trim() : '';
-    const snippet = split[0]!.replace(/^主题：[^\n]*\n?/, '').trim();
-    const text = userNote || (snippet.length > 140 ? `${snippet.slice(0, 140)}…` : snippet) || title!;
-    return { badge: `引用 · ${title!.trim()}`, text };
+  const quoted = parseStructuredQuote(trimmed);
+  if (quoted) {
+    return {
+      badge: `引用 · ${quoted.title}`,
+      ...(quoted.excerpt ? { excerpt: quoted.excerpt } : {}),
+      text: quoted.userText || (quoted.excerpt ? '' : quoted.title),
+    };
   }
   return { text: trimmed };
 }
@@ -185,18 +266,33 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
 export function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text?: string | undefined }) {
   if (!text) return null;
   const formatted = formatUserBubbleText(text);
+  const quoteBlock = formatted.excerpt ? (
+    <blockquote
+      className="learner-message-quote"
+      style={{
+        margin: formatted.text ? '4px 0 6px' : '4px 0 0',
+        paddingInlineStart: '10px',
+        borderInlineStart: '2px solid currentColor',
+        opacity: 0.84,
+      }}
+    >
+      {formatted.excerpt}
+    </blockquote>
+  ) : null;
   if (variant === 'drawer') {
     return (
       <div className={threadClass(variant, 'user')}>
         {formatted.badge && <span className="learner-message-badge">{formatted.badge}</span>}
-        <p>{formatted.text}</p>
+        {quoteBlock}
+        {formatted.text && <p>{formatted.text}</p>}
       </div>
     );
   }
   return (
     <div className={threadClass(variant, 'user')}>
       <span>你{formatted.badge ? ` · ${formatted.badge}` : ''}</span>
-      <p>{formatted.text}</p>
+      {quoteBlock}
+      {formatted.text && <p>{formatted.text}</p>}
     </div>
   );
 }
@@ -217,7 +313,8 @@ export const ThreadTurn = memo(function ThreadTurn({
     const label = turn.failureKind === 'length'
       ? '未完成 · 回复达到长度上限'
       : '未完成 · 本轮未能完成';
-    const partial = turn.interruptedReply?.trim() ? turn.interruptedReply : undefined;
+    const partial = turn.failureKind !== 'evidence' && turn.failureKind !== 'workspace' && turn.interruptedReply?.trim()
+      ? turn.interruptedReply : undefined;
     return (
       <li className={threadClass(variant, 'turn')} data-interrupted="true">
         <UserTurnBubble variant={variant} text={turn.answer} />

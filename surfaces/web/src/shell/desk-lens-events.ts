@@ -1,4 +1,6 @@
+import { AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT } from '../api';
 import type { CurrentObject } from '../current-record';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { defineWindowEvent } from '../ui/event-bus';
 
 export type DeskLensSlot = 'companion' | 'reference' | 'backtrace';
@@ -20,6 +22,11 @@ export type BacktraceLensPayload = {
   title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;
   summary?: string | undefined; paperId?: string | undefined; itemId?: string | undefined; attemptId?: string | undefined;
   mistakeSummary?: string | undefined; anchorText?: string | undefined;
+};
+export type PendingCompanionDraft = {
+  readonly title: string;
+  readonly topic?: string | undefined;
+  readonly draft: string;
 };
 export type ScratchAskContext = {
   readonly textbookAsk?: TextbookAsk;
@@ -87,6 +94,17 @@ function createPendingSlot<T>() {
 }
 const pendingScratchSlot = createPendingSlot<ScratchAskPayload>();
 const pendingBacktraceSlot = createPendingSlot<BacktraceLensPayload>();
+const pendingDraftSlot = createPendingSlot<PendingCompanionDraft>();
+let pendingDraftGuardWindow: Window | undefined;
+function ensurePendingDraftGuards() {
+  if (typeof window === 'undefined' || pendingDraftGuardWindow === window) return;
+  pendingDraftGuardWindow = window;
+  const clear = () => pendingDraftSlot.clear();
+  subscribeDeletionWatermark(clear, true);
+  window.addEventListener(AUTH_REQUIRED_EVENT, clear);
+  window.addEventListener(AUTH_RESTORED_EVENT, clear);
+}
+ensurePendingDraftGuards();
 let classroomCuriosityState: ClassroomCuriosityEligibility | null = null;
 export function setClassroomCuriosityAllowed(roomKey: string, allowed: boolean | null) {
   if (allowed === null) {
@@ -104,6 +122,12 @@ export const consumePendingScratchAsk = pendingScratchSlot.consume;
 export const clearPendingScratchAsk = pendingScratchSlot.clear;
 export const consumePendingCompanionBacktrace = pendingBacktraceSlot.consume;
 export const clearPendingCompanionBacktrace = pendingBacktraceSlot.clear;
+export function setPendingCompanionDraft(next: PendingCompanionDraft) {
+  ensurePendingDraftGuards();
+  pendingDraftSlot.set(next);
+}
+export const consumePendingCompanionDraft = pendingDraftSlot.consume;
+export const clearPendingCompanionDraft = pendingDraftSlot.clear;
 export function openDeskLens(slot: DeskLensSlot, payload?: BacktraceLensPayload | LensExtras) {
   const detail: OpenDeskLensDetail = payload && 'title' in payload ? { slot, backtrace: payload } : { slot, ...payload };
   if (detail.scratchAsk) pendingScratchSlot.set(detail.scratchAsk);

@@ -20,7 +20,7 @@ import { HelpSheet } from './HelpSheet';
 import { AuthGate } from './AuthGate';
 import {
   CLASSROOM_CURIOSITY_STATE_EVENT, classroomRoomIdentity, clearPendingCompanionBacktrace,
-  clearPendingScratchAsk, companionReferenceInvalidated, isClassroomCuriosityAllowed,
+  clearPendingCompanionDraft, clearPendingScratchAsk, companionReferenceInvalidated, isClassroomCuriosityAllowed,
   OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
   type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type SpoilerShieldState,
 } from './desk-lens-events';
@@ -168,6 +168,7 @@ export function AppShell({
     prevRouteRef.current = route;
     clearPendingCompanionBacktrace();
     clearPendingScratchAsk();
+    clearPendingCompanionDraft();
     if (classroomCuriosityKeyRef.current && classroomCuriosityKeyRef.current !== classroomRoomKey) {
       setClassroomCuriosityKey(null);
       setDrawer(prev => (prev === 'companion' ? 'none' : prev));
