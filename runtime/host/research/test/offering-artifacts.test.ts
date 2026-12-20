@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { commandId, eraseOriginal, factId, listLiveFactRows, type Db } from '@mangekyo/kernel/host-api';
 import { ownWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
-import { manageOffering } from '@mangekyo/module-companion/views/offering';
+import { manageOffering, readOffering } from '@mangekyo/module-companion/views/offering';
 import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
 import * as critique from '@mangekyo/module-content/views/critique-project';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
@@ -16,6 +16,7 @@ import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { learnerTtsCacheDir, putCachedSpeech } from '../../core/tts-cache.ts';
 import * as tts from '../../knowledge/tts-route.ts';
 import { openFacultyArtifacts } from '../faculty-artifacts.ts';
+import { isRestrictedOfferingFact, verifyOfferingArtifactIntegrity } from '../offering-artifact-checks.ts';
 import { openOfferingArtifacts, type TemporaryViewOperation, type TemporaryViewState } from '../offering-artifacts.ts';
 
 const withDb = (run: (db: Db) => Promise<void>) =>
@@ -84,8 +85,8 @@ it('MAN-519 考前分日边界、安全隔离、缺音频降级与失效零泄�
     const [companion, content, plan] = await loadStudioTestModules('companion', 'content', 'plan');
     const [comp, store] = [studioTestCommands(db, [companion], 'm519-tc', 'teaching'),
       studioTestCommands(db, [companion, content, plan], 'm519-sc', 'storage')];
-    const [goalId, pageId, secId, resQ, ownId, conId, ruleId, holdId] = ids(
-      'm519t', ['g', 'tp', 'sec', 'rq', 'ow', 'cn', 'ex', 'hl']);
+    const [goalId, pageId, secId, resQ, ownId, conId, ruleId, holdId, okM, ppM, d6M, prM, rvM, stM, mgC] = ids(
+      'm519t', ['g', 'tp', 'sec', 'rq', 'ow', 'cn', 'ex', 'hl', 'ok', 'pp', 'd6', 'pr', 'rv', 'st', 'mg']);
     const [t4, t2, t1, t0] = ['06', '08', '09', '10'].map(d => Date.parse(`2027-06-${d}T09:00:00Z`)) as number[];
     const [resStateId, stop] = [await questionStateId(resQ!), { action: 'stop', scope: 'all', reason: '停发' }];
     const claim = ownWordsClaim({ paperId: pageId!, attempt: { id: pageId!, rev: 1 as never }, itemId: 'q1',
@@ -102,6 +103,15 @@ it('MAN-519 考前分日边界、安全隔离、缺音频降级与失效零泄�
       await seedStudioFact(tx, tick, ownId!, 'companion.claim', claim);
       await seedStudioFact(tx, tick, conId!, 'content.asset',
         { kind: 'concept', title: '未测概念', blocks: [{ id: 'c1', parentId: null, body: { kind: 'text', text: '定义' } }] });
+      for (const [id, type, data] of [
+        [okM!, 'activity.textMaterial', { title: '常', text: '学习', privacyPreset: 'learning' }],
+        [ppM!, 'activity.textMaterial', { title: '私1', text: '仅轮', privacyPreset: 'turn_only' }],
+        [d6M!, 'activity.textMaterial', { title: '私2', text: '仅存', d06Tier: 'save_only' }],
+        [prM!, 'activity.textMaterial', { title: '私3', text: '私密', privacy: 'private' }],
+        [rvM!, 'activity.textMaterial', { title: '私4', text: '已撤', revoked: true }],
+        [stM!, 'activity.textMaterial', { title: '私5', text: '已删', status: 'deleted' }],
+        [mgC!, 'content.asset', { kind: 'concept', title: '旧概念', mergedInto: conId!, blocks: [] }],
+      ] as const) await seedStudioFact(tx, tick, id, type, data, ['storage', 'teaching']);
     }));
     const cfg = openStudioTestConfig('m519-tts-',
       { MANGEKYO_TTS_BASE_URL: 'https://tts.example.test/v1', MANGEKYO_TTS_API_KEY: 'k' });
@@ -127,8 +137,12 @@ it('MAN-519 考前分日边界、安全隔离、缺音频降级与失效零泄�
     const compAt = (target: typeof pageId, now: number, preferredMode?: 'audio' | 'practice' | 'paper') =>
       svc.composeDraft({ target: target!, anchor: 'inline', hours: 168, now, timeZone: 'UTC',
         ...(preferredMode ? { preferredMode } : {}) });
-    expect([await compAt(secId, t4!), await compAt(resQ, t4!), await compAt(resQ, t4!, 'practice'),
-      await compAt(ownId, t4!)]).toEqual([undefined, undefined, undefined, undefined]);
+    const res = (value: unknown) => isRestrictedOfferingFact({ type: 'activity.textMaterial', value });
+    expect([Boolean(await compAt(okM, t4!)), res({ status: 'revoked' }), res({ privacy: 'curiosity' }),
+      ...await Promise.all([secId, resQ, ownId, ppM, d6M, prM, rvM, stM].map(id => compAt(id, t4!))),
+      await compAt(resQ, t4!, 'practice'),
+      await svc.composeDraft({ target: pageId!, compareWith: [mgC!], anchor: 'inline', now: t4!, timeZone: 'UTC' }),
+    ]).toEqual([true, true, true, ...Array(10).fill(undefined)]);
     const [aud, cmp] = [(await compAt(pageId, t4!, 'audio'))!, (await svc.composeDraft(
       { target: pageId!, compareWith: [conId!], anchor: 'inline', hours: 168, now: t4!, timeZone: 'UTC' }))!];
     await comp.sendAs(manageOffering, 'reg-a', aud.preparedInput, 'companion');
@@ -155,11 +169,15 @@ it('MAN-519 考前分日边界、安全隔离、缺音频降级与失效零泄�
     expect([await resAt(t1!), (await resAt(t1!, { manual: true }))?.view.kind, await resAt(t0!, { manual: true })])
       .toEqual([undefined, 'transcript', undefined]);
     await store.send('plan.saveRule', 'r2', { id: ruleId, expectedRev: 1, data: exam('2027-06-20') });
-    expect([(await resAt(t1!))?.view.kind, await resAt(t1!, { expectedRevision: 9 })])
-      .toEqual(['transcript', undefined]);
+    const checkHeld = () => studioHost(db).snapshot(async tx => verifyOfferingArtifactIntegrity(tx,
+      (await readOffering(tx, aud.id, t1!))!, await listLiveFactRows(tx, { ids: [pageId!], purpose: 'teaching' }),
+      { now: t1!, timeZone: 'UTC', skipAudioProbe: true }));
+    expect([(await resAt(t1!))?.view.kind, await resAt(t1!, { expectedRevision: 9 }), await checkHeld()])
+      .toEqual(['transcript', undefined, true]);
+    await studioHost(db).tx(tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, holdId!, 'companion.memoryHold', { target: pageId!, held: true }, ['storage'])));
+    expect([await resAt(t1!), await checkHeld()]).toEqual([undefined, false]);
     for (const mutate of [
-      () => studioHost(db).tx(tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, holdId!, 'companion.memoryHold', { target: pageId!, held: true }, ['storage']))),
       async () => { await mutateFactAccess(db, holdId!, { retract: true });
         await store.send('content.reviseTextbookPage', 'rev', { id: pageId, expectedRev: 1, clientEditSeq: 1,
           edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text: '改后' } }] }); },

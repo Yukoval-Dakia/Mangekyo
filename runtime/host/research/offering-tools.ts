@@ -142,6 +142,7 @@ async function inspect(
   facts.forEach(scope.track);
   return {
     id, goal, now, sources, watermark: rhythm.watermark, canWithdraw, compareWith: allIds.slice(1),
+    held: boundary.held,
     view: {
       target, revision: root.rev, intent, basis, expectedRev, blocked, anchors: open, modes: availableModes,
       remaining: attention.remaining - Number(attention.lease?.action === 'claim'),
@@ -253,6 +254,7 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
             const composed = await composeOfferingDraft(tx, {
               target, compareWith: prepared.compareWith, intent: view.intent, preferredMode,
               anchor: position, hours, now, background: scope.background, maySend: scope.maySend,
+              held: prepared.held,
             });
             if (!composed || composed.expectedRev !== view.expectedRev) return denied();
             input = composed.preparedInput as unknown as Json;

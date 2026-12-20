@@ -1,6 +1,6 @@
 import {
-  createCommandReadContext, factId, listLiveFactRows, readAvailable, type Db, type ExternalSourceRecipient,
-  type FactId, type FactSnapshot, type ReadTransaction, type Revision,
+  createCommandReadContext, factId, listLiveFactRows, readActiveMemoryHoldTargets, readAvailable, type Db,
+  type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   isVerifiedOffering, offeringSources, offeringType, prepareOffering, readOffering,
@@ -148,6 +148,7 @@ export type ComposeOfferingRequest = {
   readonly maySend?: ExternalSourceRecipient;
   readonly reviewCandidate?: PlanCandidate;
   readonly probeAudio?: AudioReadinessProbe;
+  readonly held?: ReadonlySet<string>;
   readonly track?: (fact: FactSnapshot) => void;
 };
 
@@ -182,6 +183,7 @@ export type ResolveOfferingOptions = {
   readonly reviewCandidate?: PlanCandidate;
   readonly maySend?: ExternalSourceRecipient;
   readonly probeAudio?: AudioReadinessProbe;
+  readonly held?: ReadonlySet<string>;
   readonly state?: TemporaryViewState;
   readonly operation?: TemporaryViewOperation;
 };
@@ -438,7 +440,7 @@ export async function composeOfferingDraft(
   if (taper && (taper.stage === 'exam_day' || taper.stage === 'quiet')) return undefined;
   const t2ReadOnly = Boolean(taper && daysToExam === 2 && taper.stage === 'steady');
 
-  const boundary = await surfaceBoundary(tx, now, timeZone);
+  const boundary = await surfaceBoundary(tx, now, timeZone, request.held);
   if (!boundary) return undefined;
   if (rhythm.base.some(b => b.anchor === request.anchor && b.locked)) return undefined;
 
@@ -593,10 +595,12 @@ export async function resolveOfferingArtifact(
   if (options.expectedRevision !== undefined && value.revision !== options.expectedRevision) return undefined;
 
   const taper = timeZone === rhythm.timeZone ? rhythm.taper : await examTaper(tx, now, timeZone);
-  const boundary = await surfaceBoundary(tx, now, timeZone);
+  const boundary = await surfaceBoundary(tx, now, timeZone, options.held);
   if (
     !boundary ||
-    !await permitsOffering(tx, value, boundary, { skipAudioProbe: true, timeZone, now, taper })
+    !await permitsOffering(tx, value, boundary, {
+      skipAudioProbe: true, timeZone, now, taper, held: boundary.held,
+    })
   ) return undefined;
 
   const day = localDay(new Date(now).toISOString(), timeZone);
@@ -803,12 +807,15 @@ export function openOfferingArtifacts(
           types: [offeringType], purpose: 'teaching', jsonField: ['status', 'active'],
           order: 'changed_desc', limit: 32,
         });
+        const held = options.held ?? (rows.length ? await readActiveMemoryHoldTargets(tx) : undefined);
         const items: ComposedOfferingArtifact[] = [];
         for (const row of rows) {
           if (items.length >= maxItems) break;
           const offering = await readOffering(tx, row.id, now);
           if (!offering || (options.anchor && offering.placement.anchor !== options.anchor)) continue;
-          const resolved = await resolveOfferingArtifact(tx, offering, { probeAudio, ...options });
+          const resolved = await resolveOfferingArtifact(tx, offering, {
+            probeAudio, ...options, ...(held ? { held } : {}),
+          });
           if (resolved) items.push(resolved);
         }
         return items;

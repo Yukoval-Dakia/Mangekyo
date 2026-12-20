@@ -51,11 +51,18 @@ export async function currentSurfaceGoal(tx: ReadTransaction) {
   return undefined;
 }
 
-export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone: string) {
-  const [current, refusals, held] = await Promise.all([currentSurfaceGoal(tx), surfaceRefusals(tx, now), listMemoryHolds(tx)]);
+export async function surfaceBoundary(
+  tx: ReadTransaction, now: number, timeZone: string, preloadedHeld?: ReadonlySet<string>,
+) {
+  const [current, refusals, held] = await Promise.all([
+    currentSurfaceGoal(tx),
+    surfaceRefusals(tx, now),
+    preloadedHeld ? Promise.resolve(preloadedHeld) : listMemoryHolds(tx),
+  ]);
   if (!current) return;
   const signals = extractTodaySignalsFromC5(await assembleTodayC5(tx, new Date(now).toISOString(), timeZone));
   const graph = held.size || signals.refusedTopics.length ? await planningFlow(tx) : undefined;
+  const effectiveHeld = graph?.held.size ? new Set([...held, ...graph.held]) : held;
   const local = graph && examDisciplines(graph.flowSnap);
   const topics = local?.refused(signals.refusedTopics) ?? [];
   function excluded(id: string, value: unknown) {
@@ -68,7 +75,7 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
     return denied(id, value) || [...linked].some(key => denied(key, graph?.flowSnap.factsById.get(key)?.data));
   }
   function denied(id: string, value: unknown) {
-    if (held.has(id) || graph?.held.has(id)) return true;
+    if (effectiveHeld.has(id)) return true;
     const data = asRecord(value);
     const title = trimmedStr(data.title) || trimmedStr(data.name);
     const subject = trimmedStr(data.subject) || trimmedStr(data.topic);
@@ -76,7 +83,7 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
     return names.some(topic => matchesC5Refusal({ title, topic }, topics));
   }
   return {
-    goal: current.id, tick: current.changedTick, excluded,
+    goal: current.id, tick: current.changedTick, held: effectiveHeld, excluded,
     refused: (key: string) => refusals.some(row => row.goal === current.id && row.intentKey === key),
   };
 }
@@ -117,6 +124,7 @@ export async function permitsOffering(
   options?: {
     readonly now?: number; readonly timeZone?: string; readonly taper?: ExamTaperPolicy | null;
     readonly skipAudioProbe?: boolean; readonly probeAudio?: AudioReadinessProbe;
+    readonly held?: ReadonlySet<string>;
   },
 ) {
   if (!boundary || value.goal !== boundary.goal || BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) ||
@@ -137,6 +145,7 @@ export async function permitsOffering(
     now,
     timeZone,
     taper,
+    held: options?.held ?? boundary.held,
     ...(options?.skipAudioProbe ? { skipAudioProbe: true } : {}),
     ...(options?.probeAudio ? { probeAudio: options.probeAudio } : {}),
   });
@@ -152,8 +161,12 @@ export async function currentAttention(
   const { lease, remaining, nextAt } = attention;
   if (!lease) return attention;
   const item = lease.watermark === watermark ? await readOffering(tx, lease.id, now) : undefined;
+  const activeBoundary = item && item.revision === lease.revision
+    ? (boundary ?? await surfaceBoundary(tx, now, timeZone))
+    : undefined;
   const ok = item && item.revision === lease.revision && await permitsOffering(
-    tx, item, boundary ?? await surfaceBoundary(tx, now, timeZone), { now, timeZone, taper: rhythm.taper },
+    tx, item, activeBoundary,
+    { now, timeZone, taper: rhythm.taper, ...(activeBoundary ? { held: activeBoundary.held } : {}) },
   );
   if (ok) return attention;
   return { ...attention, lease: undefined, available: remaining > 0 && now >= nextAt };

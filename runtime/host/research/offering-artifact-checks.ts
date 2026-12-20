@@ -1,8 +1,8 @@
 import { isSpoilerMarkup } from '@mangekyo/kernel';
 import {
-  createAuthorizedFactReader, factId, listLiveFactRows, manifestFactInputs, parseManifest, readAvailable,
-  readCurrentSlotOutcome, readSlotDerivations, revalidateManifest, type ExternalSourceRecipient, type FactId,
-  type FactSnapshot, type ReadTransaction, type Revision,
+  bindFactMemoryHolds, createAuthorizedFactReader, factId, isFactMemoryHeld, listLiveFactRows, manifestFactInputs,
+  parseManifest, readAvailable, readCurrentSlotOutcome, readSlotDerivations, revalidateManifest,
+  type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { materialType, textMaterial } from '@mangekyo/module-activity/views/library-values';
@@ -36,7 +36,6 @@ import { mkxSummary, stripInline, stripMkxToFallback, validateMkxSource } from '
 import { lintTextbookBlocksPedagogy } from '@mangekyo/presentation-runtime/pedagogy-linter';
 import { teachingRead } from '../core/identity.ts';
 import { inspectQuestion } from '../knowledge/iqdb-read.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { reviewEvidence } from '../knowledge/organizer.ts';
 import { openWorkbookQuestionSources, verifyPaperSources } from '../knowledge/source-read.ts';
 import { probePreparedSpeechAudio, type PreparedSpeechProbe } from '../knowledge/tts-route.ts';
@@ -103,8 +102,11 @@ const EXPLICIT_RESTRICTED_TYPES: readonly string[] = [
 
 const RESTRICTED_PRIVACY_MARKERS: readonly string[] = [
   'save_only', 'turn_only', 'ephemeral_24h', 'save-only', 'turn-only', 'ephemeral-24h',
+  'private', 'curiosity',
 ];
-const RESTRICTED_STATUSES: readonly string[] = ['withdrawn', 'retracted', 'archived', 'held'];
+const RESTRICTED_STATUSES: readonly string[] = [
+  'withdrawn', 'retracted', 'revoked', 'deleted', 'archived', 'held',
+];
 
 const READ_ONLY_MODES: readonly OfferingArtifactMode[] = ['paper', 'audio', 'transcript'];
 const READ_ONLY_ACTIONS: readonly Offering['artifact']['primary']['actions'][number]['kind'][] = [
@@ -117,7 +119,8 @@ export const defaultAudioProbe: AudioReadinessProbe = (text, learnerId) =>
 function isRestrictedPrivacyMarker(value: unknown): boolean {
   if (typeof value !== 'string') return false;
   const normalized = value.trim().toLowerCase();
-  return RESTRICTED_PRIVACY_MARKERS.includes(normalized) || normalized.startsWith('turn-only:');
+  return RESTRICTED_PRIVACY_MARKERS.includes(normalized) ||
+    normalized.startsWith('turn-only:') || normalized.startsWith('turn_only:');
 }
 
 function isExpiredBoundary(value: unknown, nowMs: number): boolean {
@@ -144,16 +147,21 @@ export function isRestrictedOfferingFact(
   const raw = asRecord(fact.value);
   if (
     (raw.purposePreset !== undefined && raw.purposePreset !== 'learning') ||
+    (raw.privacyPreset !== undefined && raw.privacyPreset !== 'learning') ||
     (raw.privacyProfile !== undefined && raw.privacyProfile !== 'standard') ||
     (raw.privacyScope !== undefined && raw.privacyScope !== 'standard')
   ) return true;
-  const purposeValues = Array.isArray(raw.purpose) ? raw.purpose : [raw.purpose];
-  if ([raw.retention, ...purposeValues].some(isRestrictedPrivacyMarker)) return true;
+  if ([raw.retention, raw.d06Tier, raw.privacy, raw.purpose].flat().some(isRestrictedPrivacyMarker)) {
+    return true;
+  }
   if (
     raw.archived === true || raw.turnOnly === true || raw.withdrawn === true || raw.withdrawn === 'true' ||
-    raw.retracted === true || raw.deleted === true || raw.tombstoned === true || raw.held === true
+    raw.retracted === true || raw.revoked === true || raw.deleted === true ||
+    raw.tombstoned === true || raw.held === true
   ) return true;
-  if (typeof raw.status === 'string' && RESTRICTED_STATUSES.includes(raw.status)) return true;
+  if (typeof raw.status === 'string' && RESTRICTED_STATUSES.includes(raw.status.trim().toLowerCase())) {
+    return true;
+  }
   const scope = asRecord(raw.scope);
   if ([raw.valid_until, scope.validUntil, raw.expiresAt, raw.ttl].some(v => isExpiredBoundary(v, nowMs))) {
     return true;
@@ -346,7 +354,7 @@ export async function projectVerifiedFact(
   if (fact.type === assetType) {
     const raw = asRecord(fact.value);
     if (raw.kind === 'concept') {
-      if (raw.merged_into !== null && raw.merged_into !== undefined) return undefined;
+      if (raw.merged_into != null || raw.mergedInto != null) return undefined;
       const title = safeExcerpt(trimmedStr(raw.title) || trimmedStr(raw.canonicalName), 120);
       if (!title) return undefined;
       const summary = safeExcerpt(trimmedStr(raw.summary) || trimmedStr(raw.definition)) || title;
@@ -714,10 +722,11 @@ export async function verifyOfferingArtifactIntegrity(
     readonly probeAudio?: AudioReadinessProbe;
     readonly skipAudioProbe?: boolean;
     readonly maySend?: ExternalSourceRecipient;
+    readonly held?: ReadonlySet<string>;
   },
 ): Promise<boolean> {
   const byId = new Map(rows.map(r => [r.id, r]));
-  const held = await listMemoryHolds(tx);
+  const holdRead = options.held ? undefined : bindFactMemoryHolds({}, tx);
   const maySend = options.maySend ?? (() => true);
   const refIds = new Set<FactId>([
     value.target,
@@ -727,7 +736,7 @@ export async function verifyOfferingArtifactIntegrity(
   const projected = new Map<FactId, ProjectedOfferingFact>();
   const sourceSnaps: FactSnapshot[] = [];
   for (const row of rows) {
-    if (held.has(row.id)) return false;
+    if (options.held ? options.held.has(row.id) : await isFactMemoryHeld(holdRead, row.id)) return false;
     const snap: FactSnapshot = {
       ref: { learner: tx.learner, id: row.id, rev: row.currentRev as Revision },
       type: row.type,
