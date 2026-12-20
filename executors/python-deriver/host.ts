@@ -8,7 +8,7 @@ import {
 } from './long-horizon-schema.ts';
 
 export {
-  longHorizonMpcMethod,
+  isLongHorizonMpcInput, isLongHorizonMpcResult, longHorizonMpcMethod,
   type BanditActionKind, type BanditArmResult, type BanditCandidateInput,
   type BanditFeedback, type BanditObservationInput, type BanditTombstoneInput,
   type LongHorizonBanditResult, type LongHorizonCapacityResult, type LongHorizonMpcInput,

@@ -33,6 +33,12 @@ const parse = strategicValue(row => {
   const tombstoneKey = row.tombstoneKey === undefined
     ? undefined
     : boundedText(row.tombstoneKey, 200, '墓碑标识无效。');
+  const tombstoneTargetId = row.tombstoneTargetId === undefined
+    ? undefined
+    : boundedText(row.tombstoneTargetId, 200, '墓碑目标无效。');
+  const tombstoneIntentKey = row.tombstoneIntentKey === undefined
+    ? undefined
+    : boundedText(row.tombstoneIntentKey, 200, '墓碑意图无效。');
   let appliedTargets: ReturnType<typeof parseAppliedTarget>[] | undefined;
   if (row.appliedTargets !== undefined) {
     if (!Array.isArray(row.appliedTargets) || row.appliedTargets.length > 8) {
@@ -48,6 +54,8 @@ const parse = strategicValue(row => {
     ...(driftSummary ? { driftSummary } : {}),
     ...(consequencePreview ? { consequencePreview } : {}),
     ...(tombstoneKey ? { tombstoneKey } : {}),
+    ...(tombstoneTargetId ? { tombstoneTargetId } : {}),
+    ...(tombstoneIntentKey ? { tombstoneIntentKey } : {}),
     ...(appliedTargets ? { appliedTargets } : {}),
   };
 });

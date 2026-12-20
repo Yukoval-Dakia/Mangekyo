@@ -204,6 +204,7 @@ export function serve(
       ...opt('playbooks', playbooks),
       ...opt('mandates', mandates),
       ...opt('jobs', jobs),
+      ...opt('pythonHost', pythonHost),
     }),
     kit => registerBlindDropRoutes(kit, student.intake, db),
     faultPatternRoutePack(db),

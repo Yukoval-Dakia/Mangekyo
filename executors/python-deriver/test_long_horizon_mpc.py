@@ -201,6 +201,65 @@ class LongHorizonMpcTests(unittest.TestCase):
         bad_resp = worker.handle({"id": "req-2", "deriver": mpc.METHOD_VERSION, "input": bad})
         self.assertEqual(bad_resp["error"], "invalid long-horizon mpc input")
 
+    def test_c3_unknown_capacity_keeps_l2_trajectory_honest_unknown(self):
+        payload = _base_payload(
+            rolling_load={
+                "days": [_day("2026-05-08", 40, 8, 10, 0, 0), _day("2026-05-09", 45, 9, 10, 0, 0)],
+                "inactive_days": 1, "declared_weekly_hours": 12.0, "compressed": False,
+            },
+        )
+        out = mpc.derive(payload)
+        self.assertEqual(out["capacity"]["status"], "unknown")
+        traj = out["trajectories"][0]
+        self.assertEqual(traj["status"], "unknown")
+        self.assertIsNone(traj["p_on_track"])
+        self.assertEqual(traj["p_on_track_interval"], [0.15, 0.85])
+        self.assertFalse(traj["drift_detected"])
+
+    def test_c4_input_validation_dedup_and_deadline_overflow(self):
+        dup_day = _base_payload()
+        dup_day["rolling_load"]["days"] = [_day("2026-05-01"), _day("2026-05-01")]
+        self.assertFalse(mpc.is_long_horizon_input(dup_day))
+
+        bad_counts = _base_payload()
+        bad_counts["rolling_load"]["days"] = [_day("2026-05-01", 30, 8, 10, 4, 0)]
+        self.assertFalse(mpc.is_long_horizon_input(bad_counts))
+
+        null_obs = _base_payload()
+        null_obs["concepts"][0]["belief_state"] = "observed"
+        null_obs["concepts"][0]["mastery_prob"] = None
+        self.assertFalse(mpc.is_long_horizon_input(null_obs))
+
+        clean = _base_payload()
+        clean["goals"][0]["concept_ids"] = ["hub", "child1"]
+        duped = _base_payload()
+        duped["goals"][0]["concept_ids"] = ["hub", "hub", "child1", "hub"]
+        self.assertEqual(
+            mpc.derive(clean)["trajectories"][0]["required_effective_hours"],
+            mpc.derive(duped)["trajectories"][0]["required_effective_hours"],
+        )
+
+        extreme = _base_payload(as_of="0001-01-02T00:00:00.000Z")
+        extreme["goals"][0]["deadline_at"] = "0001-01-05T00:00:00.000Z"
+        self.assertIsNone(mpc.derive(extreme)["trajectories"][0]["latest_safe_start_at"])
+
+    def test_c5_wait_negative_feedback_does_not_tombstone_non_wait_actions(self):
+        payload = _base_payload(
+            bandit_observations=[
+                {"action_kind": "wait", "target_id": "hub", "intent_key": "practice:core",
+                 "context_bucket": "reentry:gap", "lift_delta": None, "feedback": "dismiss",
+                 "cost_minutes": 0, "age_days": 0.5},
+            ],
+            tombstones=[
+                {"tombstone_key": "dismiss:hub:wait", "action_kind": "wait",
+                 "target_id": "hub", "intent_key": "practice:core", "reason": "dismiss"},
+            ],
+        )
+        out = mpc.derive(payload)
+        arms = {a["candidate_id"]: a for a in out["bandit"]["arms"]}
+        self.assertFalse(arms["mp-hub"]["suppressed_by_tombstone"])
+        self.assertFalse(arms["ce-hub"]["suppressed_by_tombstone"])
+
 
 if __name__ == "__main__":
     unittest.main()

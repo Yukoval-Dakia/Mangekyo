@@ -250,24 +250,27 @@ function isRollingLoadInput(value: unknown): boolean {
   if (!Array.isArray(value.days) || value.days.length > 60) return false;
   if (!isSafeInt(value.inactive_days, 0, 3650) || typeof value.compressed !== 'boolean') return false;
   if (value.declared_weekly_hours !== null && !isBoundedNumber(value.declared_weekly_hours, 0.5, 80)) return false;
-  return value.days.every(row =>
-    hasKeys(
+  const seenDays = new Set<string>();
+  return value.days.every(row => {
+    if (!hasKeys(
       row,
       ['day', 'active_minutes', 'completed_items', 'total_items', 'skipped_items',
         'help_events', 'late_night', 'empty_session'],
       ['time_slot'],
-    )
-    && isNonEmptyString(row.day)
-    && isBoundedNumber(row.active_minutes, 0, 1440)
-    && isSafeInt(row.total_items, 0, 10_000)
-    && isSafeInt(row.completed_items, 0, row.total_items)
-    && isSafeInt(row.skipped_items, 0, row.total_items)
-    && isSafeInt(row.help_events, 0, 10_000)
-    && typeof row.late_night === 'boolean'
-    && typeof row.empty_session === 'boolean'
-    && (row.time_slot === undefined || row.time_slot === null
-      || (typeof row.time_slot === 'string' && SLOTS.has(row.time_slot))),
-  );
+    )) return false;
+    if (!isNonEmptyString(row.day) || seenDays.has(row.day)) return false;
+    seenDays.add(row.day);
+    return isBoundedNumber(row.active_minutes, 0, 1440)
+      && isSafeInt(row.total_items, 0, 10_000)
+      && isSafeInt(row.completed_items, 0, row.total_items)
+      && isSafeInt(row.skipped_items, 0, row.total_items)
+      && row.completed_items + row.skipped_items <= row.total_items
+      && isSafeInt(row.help_events, 0, 10_000)
+      && typeof row.late_night === 'boolean'
+      && typeof row.empty_session === 'boolean'
+      && (row.time_slot === undefined || row.time_slot === null
+        || (typeof row.time_slot === 'string' && SLOTS.has(row.time_slot)));
+  });
 }
 
 function isGoalsInput(value: unknown): boolean {
@@ -301,6 +304,7 @@ function isConceptsInput(value: unknown): boolean {
     seen.add(c.concept_id);
     if (typeof c.belief_state !== 'string' || !BELIEFS.has(c.belief_state)) return false;
     if (c.belief_state === 'unknown' && c.mastery_prob !== null) return false;
+    if (c.belief_state !== 'unknown' && c.mastery_prob === null) return false;
     if (c.mastery_prob !== null && !isBoundedNumber(c.mastery_prob, 0, 1)) return false;
     if (c.stability_days !== null && !isBoundedNumber(c.stability_days, 0.1, 3650)) return false;
     if (c.retrievability !== null && !isBoundedNumber(c.retrievability, 0, 1)) return false;
@@ -401,75 +405,115 @@ function isCapacityResult(value: unknown, horizonWeeks: number): boolean {
     );
 }
 
-function isTrajectoriesResult(value: unknown, expectedCount: number): boolean {
-  return Array.isArray(value) && value.length === expectedCount && value.every(t =>
-    hasExactKeys(t, [
+function isTrajectoriesResult(
+  value: unknown,
+  expectedCount: number,
+  allowedGoals?: ReadonlySet<string>,
+  allowedConcepts?: ReadonlySet<string>,
+  allowedScopes?: ReadonlySet<string>,
+): boolean {
+  if (!Array.isArray(value) || value.length !== expectedCount) return false;
+  const seenGoals = new Set<string>();
+  return value.every(t => {
+    if (!hasExactKeys(t, [
       'goal_id', 'status', 'p_on_track', 'p_on_track_interval', 'required_effective_hours',
       'available_effective_hours_median', 'capacity_shortfall_hours', 'spacing_span_days',
       'latest_safe_start_at', 'critical_path_concept_ids', 'tradeoff_sensitivity',
       'drift_detected', 'drift_reasons',
-    ])
-    && isNonEmptyString(t.goal_id)
-    && (t.status === 'observed' || t.status === 'unknown')
-    && (t.status === 'unknown' ? t.p_on_track === null : isBoundedNumber(t.p_on_track, 0, 1))
-    && isInterval(t.p_on_track_interval, 0, 1)
-    && isBoundedNumber(t.required_effective_hours, 0, 10_000)
-    && isBoundedNumber(t.available_effective_hours_median, 0, 10_000)
-    && isBoundedNumber(t.capacity_shortfall_hours, 0, 10_000)
-    && isSafeInt(t.spacing_span_days, 1, 60)
-    && (t.latest_safe_start_at === null || isNonEmptyString(t.latest_safe_start_at))
-    && Array.isArray(t.critical_path_concept_ids) && t.critical_path_concept_ids.every(isNonEmptyString)
-    && Array.isArray(t.tradeoff_sensitivity) && t.tradeoff_sensitivity.every(tr =>
-      hasExactKeys(tr, ['scope_id', 'hours_freed', 'delta_p_on_track', 'current_tier'])
-      && isNonEmptyString(tr.scope_id) && isBoundedNumber(tr.hours_freed, 0, 10_000)
-      && isBoundedNumber(tr.delta_p_on_track, 0, 1)
-      && typeof tr.current_tier === 'string' && TIERS.has(tr.current_tier))
-    && typeof t.drift_detected === 'boolean'
-    && Array.isArray(t.drift_reasons)
-    && t.drift_reasons.every(r => typeof r === 'string' && DRIFT_REASONS.has(r)),
-  );
+    ])) return false;
+    if (!isNonEmptyString(t.goal_id) || seenGoals.has(t.goal_id)) return false;
+    if (allowedGoals && !allowedGoals.has(t.goal_id)) return false;
+    seenGoals.add(t.goal_id);
+    if ((t.status !== 'observed' && t.status !== 'unknown')
+      || (t.status === 'unknown' ? t.p_on_track !== null : !isBoundedNumber(t.p_on_track, 0, 1))
+      || !isInterval(t.p_on_track_interval, 0, 1)
+      || !isBoundedNumber(t.required_effective_hours, 0, 10_000)
+      || !isBoundedNumber(t.available_effective_hours_median, 0, 10_000)
+      || !isBoundedNumber(t.capacity_shortfall_hours, 0, 10_000)
+      || !isSafeInt(t.spacing_span_days, 1, 60)
+      || (t.latest_safe_start_at !== null && !isNonEmptyString(t.latest_safe_start_at))) return false;
+    if (!Array.isArray(t.critical_path_concept_ids)) return false;
+    const seenCrit = new Set<string>();
+    for (const cid of t.critical_path_concept_ids) {
+      if (!isNonEmptyString(cid) || seenCrit.has(cid)) return false;
+      if (allowedConcepts && !allowedConcepts.has(cid)) return false;
+      seenCrit.add(cid);
+    }
+    if (!Array.isArray(t.tradeoff_sensitivity)) return false;
+    const seenScopes = new Set<string>();
+    for (const tr of t.tradeoff_sensitivity) {
+      if (!hasExactKeys(tr, ['scope_id', 'hours_freed', 'delta_p_on_track', 'current_tier'])) return false;
+      if (!isNonEmptyString(tr.scope_id) || seenScopes.has(tr.scope_id)) return false;
+      if (allowedScopes && !allowedScopes.has(tr.scope_id)) return false;
+      seenScopes.add(tr.scope_id);
+      if (!isBoundedNumber(tr.hours_freed, 0, 10_000) || !isBoundedNumber(tr.delta_p_on_track, 0, 1)
+        || typeof tr.current_tier !== 'string' || !TIERS.has(tr.current_tier)) return false;
+    }
+    return typeof t.drift_detected === 'boolean'
+      && Array.isArray(t.drift_reasons)
+      && t.drift_reasons.every(r => typeof r === 'string' && DRIFT_REASONS.has(r));
+  });
 }
 
-function isPrepRadarResult(value: unknown): boolean {
+function isPrepRadarResult(value: unknown, conceptScopes?: ReadonlyMap<string, string>): boolean {
   if (!hasExactKeys(value, ['window_days', 'prep_candidates', 'wait_transfer_probes'])) return false;
   if (!Array.isArray(value.window_days) || value.window_days[0] !== 7 || value.window_days[1] !== 21) return false;
-  if (!Array.isArray(value.prep_candidates) || !value.prep_candidates.every(p =>
-    hasExactKeys(p, [
+  const seenPrep = new Set<string>();
+  if (!Array.isArray(value.prep_candidates) || !value.prep_candidates.every(p => {
+    if (!hasExactKeys(p, [
       'concept_id', 'scope_id', 'enter_in_days', 'gaps', 'autonomy_color', 'delivery_mode', 'priority_score',
-    ])
-    && isNonEmptyString(p.concept_id) && isNonEmptyString(p.scope_id) && isSafeInt(p.enter_in_days, 7, 21)
-    && Array.isArray(p.gaps) && p.gaps.length > 0 && p.gaps.every(g => typeof g === 'string' && PREP_GAPS.has(g))
-    && p.autonomy_color === 'green'
-    && (p.delivery_mode === 'prepared' || p.delivery_mode === 'contextual_ready')
-    && isBoundedNumber(p.priority_score, 0, 100),
-  )) return false;
-  return Array.isArray(value.wait_transfer_probes) && value.wait_transfer_probes.every(w =>
-    hasExactKeys(w, [
+    ])) return false;
+    if (!isNonEmptyString(p.concept_id) || !isNonEmptyString(p.scope_id) || seenPrep.has(p.concept_id)) return false;
+    if (conceptScopes && conceptScopes.get(p.concept_id) !== p.scope_id) return false;
+    seenPrep.add(p.concept_id);
+    return isSafeInt(p.enter_in_days, 7, 21)
+      && Array.isArray(p.gaps) && p.gaps.length > 0 && p.gaps.every(g => typeof g === 'string' && PREP_GAPS.has(g))
+      && p.autonomy_color === 'green'
+      && (p.delivery_mode === 'prepared' || p.delivery_mode === 'contextual_ready')
+      && isBoundedNumber(p.priority_score, 0, 100);
+  })) return false;
+  const seenWait = new Set<string>();
+  return Array.isArray(value.wait_transfer_probes) && value.wait_transfer_probes.every(w => {
+    if (!hasExactKeys(w, [
       'concept_id', 'scope_id', 'stubborn_error_count', 'probe_delays_days',
       'inquiry_kind', 'dedup_key', 'action',
-    ])
-    && isNonEmptyString(w.concept_id) && isNonEmptyString(w.scope_id)
-    && isSafeInt(w.stubborn_error_count, 2, 10_000)
-    && Array.isArray(w.probe_delays_days) && w.probe_delays_days[0] === 7 && w.probe_delays_days[1] === 14
-    && w.inquiry_kind === 'investigate_repeatedly_failing_concept'
-    && isNonEmptyString(w.dedup_key) && w.action === 'wait',
-  );
+    ])) return false;
+    if (!isNonEmptyString(w.concept_id) || !isNonEmptyString(w.scope_id) || seenWait.has(w.concept_id)) return false;
+    if (conceptScopes && conceptScopes.get(w.concept_id) !== w.scope_id) return false;
+    seenWait.add(w.concept_id);
+    return isSafeInt(w.stubborn_error_count, 2, 10_000)
+      && Array.isArray(w.probe_delays_days) && w.probe_delays_days[0] === 7 && w.probe_delays_days[1] === 14
+      && w.inquiry_kind === 'investigate_repeatedly_failing_concept'
+      && isNonEmptyString(w.dedup_key) && w.action === 'wait';
+  });
 }
 
-function isRiskRankingResult(value: unknown, expectedCount: number): boolean {
-  return Array.isArray(value) && value.length === expectedCount && value.every(r =>
-    hasExactKeys(r, [
+function isRiskRankingResult(
+  value: unknown,
+  expectedCount: number,
+  conceptScopes?: ReadonlyMap<string, string>,
+): boolean {
+  if (!Array.isArray(value) || value.length !== expectedCount) return false;
+  const seen = new Set<string>();
+  return value.every(r => {
+    if (!hasExactKeys(r, [
       'concept_id', 'scope_id', 'belief_state', 'ppr_radius', 'target_error_prob', 'exam_weight', 'risk_score', 'role',
-    ])
-    && isNonEmptyString(r.concept_id) && isNonEmptyString(r.scope_id)
-    && typeof r.belief_state === 'string' && BELIEFS.has(r.belief_state)
-    && isBoundedNumber(r.ppr_radius, 0.5, 50) && isBoundedNumber(r.target_error_prob, 0, 1)
-    && isBoundedNumber(r.exam_weight, 0, 10) && isBoundedNumber(r.risk_score, 0, 1000)
-    && typeof r.role === 'string' && ROLES.has(r.role),
-  );
+    ])) return false;
+    if (!isNonEmptyString(r.concept_id) || !isNonEmptyString(r.scope_id) || seen.has(r.concept_id)) return false;
+    if (conceptScopes && conceptScopes.get(r.concept_id) !== r.scope_id) return false;
+    seen.add(r.concept_id);
+    return typeof r.belief_state === 'string' && BELIEFS.has(r.belief_state)
+      && isBoundedNumber(r.ppr_radius, 0.5, 50) && isBoundedNumber(r.target_error_prob, 0, 1)
+      && isBoundedNumber(r.exam_weight, 0, 10) && isBoundedNumber(r.risk_score, 0, 1000)
+      && typeof r.role === 'string' && ROLES.has(r.role);
+  });
 }
 
-function isBanditResult(value: unknown, expectedCount: number): boolean {
+function isBanditResult(
+  value: unknown,
+  expectedCount: number,
+  candidatesById?: ReadonlyMap<string, BanditCandidateInput>,
+): boolean {
   if (!hasExactKeys(value, [
     'status', 'adaptive_exploration_rate', 'cooled_tombstone_count', 'arms', 'selected_candidate_id',
   ])) return false;
@@ -477,24 +521,39 @@ function isBanditResult(value: unknown, expectedCount: number): boolean {
   if (!isBoundedNumber(value.adaptive_exploration_rate, 0, 1)
     || !isSafeInt(value.cooled_tombstone_count, 0, expectedCount)) return false;
   if (value.selected_candidate_id !== null && !isNonEmptyString(value.selected_candidate_id)) return false;
-  return Array.isArray(value.arms) && value.arms.length === expectedCount && value.arms.every(a =>
-    hasExactKeys(a, [
+  if (!Array.isArray(value.arms) || value.arms.length !== expectedCount) return false;
+  const seen = new Set<string>();
+  const eligibleIds = new Set<string>();
+  const okArms = value.arms.every(a => {
+    if (!hasExactKeys(a, [
       'candidate_id', 'action_kind', 'target_id', 'intent_key', 'context_bucket', 'status',
       'effective_samples', 'posterior_lift_mean', 'lift_interval', 'intrusion_risk',
       'thompson_sample', 'net_utility', 'suppressed_by_tombstone', 'cooled',
-    ])
-    && isNonEmptyString(a.candidate_id) && typeof a.action_kind === 'string' && ACTIONS.has(a.action_kind)
-    && isNonEmptyString(a.target_id) && isNonEmptyString(a.intent_key) && isNonEmptyString(a.context_bucket)
-    && (a.status === 'observed' || a.status === 'unknown')
-    && isBoundedNumber(a.effective_samples, 0, 10_000)
-    && isBoundedNumber(a.posterior_lift_mean, -1, 1)
-    && isInterval(a.lift_interval, -1, 1)
-    && isBoundedNumber(a.intrusion_risk, 0, 1)
-    && isBoundedNumber(a.thompson_sample, -20, 20)
-    && isBoundedNumber(a.net_utility, -1000, 20)
-    && typeof a.suppressed_by_tombstone === 'boolean'
-    && typeof a.cooled === 'boolean',
-  );
+    ])) return false;
+    if (!isNonEmptyString(a.candidate_id) || seen.has(a.candidate_id)) return false;
+    seen.add(a.candidate_id);
+    if (typeof a.action_kind !== 'string' || !ACTIONS.has(a.action_kind)) return false;
+    if (!isNonEmptyString(a.target_id) || !isNonEmptyString(a.intent_key)
+      || !isNonEmptyString(a.context_bucket)) return false;
+    if (candidatesById) {
+      const cand = candidatesById.get(a.candidate_id);
+      if (!cand || cand.action_kind !== a.action_kind || cand.target_id !== a.target_id
+        || cand.intent_key !== a.intent_key || cand.context_bucket !== a.context_bucket) return false;
+    }
+    if ((a.status !== 'observed' && a.status !== 'unknown')
+      || !isBoundedNumber(a.effective_samples, 0, 10_000)
+      || !isBoundedNumber(a.posterior_lift_mean, -1, 1)
+      || !isInterval(a.lift_interval, -1, 1)
+      || !isBoundedNumber(a.intrusion_risk, 0, 1)
+      || !isBoundedNumber(a.thompson_sample, -20, 20)
+      || !isBoundedNumber(a.net_utility, -1000, 20)
+      || typeof a.suppressed_by_tombstone !== 'boolean'
+      || typeof a.cooled !== 'boolean') return false;
+    if (!a.suppressed_by_tombstone) eligibleIds.add(a.candidate_id);
+    return true;
+  });
+  if (!okArms) return false;
+  return value.selected_candidate_id === null || eligibleIds.has(value.selected_candidate_id);
 }
 
 export function isLongHorizonMpcResult(value: unknown, input?: LongHorizonMpcInput): value is LongHorizonMpcResult {
@@ -513,9 +572,14 @@ export function isLongHorizonMpcResult(value: unknown, input?: LongHorizonMpcInp
     ?? (Array.isArray(value.risk_ranking) ? value.risk_ranking.length : 0);
   const armCount = input?.bandit_candidates.length
     ?? (value.bandit as { arms?: unknown[] })?.arms?.length ?? 0;
+  const allowedGoals = input ? new Set(input.goals.map(g => g.goal_id)) : undefined;
+  const conceptScopes = input ? new Map(input.concepts.map(c => [c.concept_id, c.scope_id])) : undefined;
+  const allowedConcepts = conceptScopes ? new Set(conceptScopes.keys()) : undefined;
+  const allowedScopes = conceptScopes ? new Set(conceptScopes.values()) : undefined;
+  const candidatesById = input ? new Map(input.bandit_candidates.map(c => [c.candidate_id, c])) : undefined;
   return isCapacityResult(value.capacity, capWeeks)
-    && isTrajectoriesResult(value.trajectories, goalCount)
-    && isPrepRadarResult(value.prep_radar)
-    && isRiskRankingResult(value.risk_ranking, conceptCount)
-    && isBanditResult(value.bandit, armCount);
+    && isTrajectoriesResult(value.trajectories, goalCount, allowedGoals, allowedConcepts, allowedScopes)
+    && isPrepRadarResult(value.prep_radar, conceptScopes)
+    && isRiskRankingResult(value.risk_ranking, conceptCount, conceptScopes)
+    && isBanditResult(value.bandit, armCount, candidatesById);
 }

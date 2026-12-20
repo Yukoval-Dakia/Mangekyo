@@ -85,14 +85,16 @@ def _valid_rolling_load(raw):
         "day", "active_minutes", "completed_items", "total_items",
         "skipped_items", "help_events", "late_night", "empty_session",
     }
+    seen_days = set()
     for row in days:
         if not isinstance(row, dict):
             return False
         extra = row.keys() - day_req
         if not day_req.issubset(row.keys()) or extra - {"time_slot"}:
             return False
-        if not _is_nonempty_str(row["day"]):
+        if not _is_nonempty_str(row["day"]) or row["day"] in seen_days:
             return False
+        seen_days.add(row["day"])
         if not _is_num(row["active_minutes"], 0.0, 1440.0):
             return False
         if not _is_int(row["total_items"], 0, 10000):
@@ -100,6 +102,8 @@ def _valid_rolling_load(raw):
         if not _is_int(row["completed_items"], 0, row["total_items"]):
             return False
         if not _is_int(row["skipped_items"], 0, row["total_items"]):
+            return False
+        if row["completed_items"] + row["skipped_items"] > row["total_items"]:
             return False
         if not _is_int(row["help_events"], 0, 10000):
             return False
@@ -157,6 +161,8 @@ def _valid_concepts(concepts):
             return False
         mp = c["mastery_prob"]
         if state == "unknown" and mp is not None:
+            return False
+        if state != "unknown" and mp is None:
             return False
         if mp is not None and not _is_num(mp, 0.0, 1.0):
             return False
@@ -481,7 +487,7 @@ def _derive_l2_trajectories(as_of_dt, goals, concepts_by_id, capacity, inactive_
     fatigue_curve = capacity["fatigue_decay_curve"]
     trajectories = []
     for goal in goals:
-        cids = [cid for cid in goal["concept_ids"] if cid in concepts_by_id]
+        cids = list(dict.fromkeys(cid for cid in goal["concept_ids"] if cid in concepts_by_id))
         target_m = goal["target_mastery"]
         deadline_dt = _parse_utc(goal["deadline_at"]) if goal["deadline_at"] else None
         days_until = max(1.0, (deadline_dt - as_of_dt).total_seconds() / 86400.0) if deadline_dt else 28.0
@@ -492,7 +498,6 @@ def _derive_l2_trajectories(as_of_dt, goals, concepts_by_id, capacity, inactive_
             if concepts_by_id[cid]["triage_tier"] not in ("capped", "parked")
         ]
         observed_count = sum(1 for c in active_concepts if c["belief_state"] == "observed")
-        observed_ratio = (observed_count / len(active_concepts)) if active_concepts else 0.0
 
         req_by_concept = [
             (c, _concept_required_hours(c, target_m, days_until))
@@ -515,8 +520,11 @@ def _derive_l2_trajectories(as_of_dt, goals, concepts_by_id, capacity, inactive_
         conservative_daily = max(0.25, (weekly_hours[0]["low"] if weekly_hours else 1.5) / 7.0)
         study_days_needed = min(3650, int((req_total / conservative_daily) + 0.999))
         if deadline_dt is not None:
-            safe_dt = deadline_dt - timedelta(days=study_days_needed + _MIN_SPACING_DAYS)
-            latest_safe_start = safe_dt.date().isoformat()
+            try:
+                safe_dt = deadline_dt - timedelta(days=study_days_needed + _MIN_SPACING_DAYS)
+                latest_safe_start = safe_dt.date().isoformat()
+            except OverflowError:
+                latest_safe_start = None
         else:
             latest_safe_start = None
 
@@ -525,7 +533,7 @@ def _derive_l2_trajectories(as_of_dt, goals, concepts_by_id, capacity, inactive_
 
         cold_unknown = (
             not active_concepts
-            or (capacity["status"] == "unknown" and observed_ratio < 0.30)
+            or capacity["status"] == "unknown"
             or (observed_count == 0 and deadline_dt is None)
         )
         if cold_unknown:
@@ -547,9 +555,6 @@ def _derive_l2_trajectories(as_of_dt, goals, concepts_by_id, capacity, inactive_
             continue
 
         prob, (ci_lo, ci_hi) = _simulate_goal_prob(req_total, weekly_hours, weeks_avail, rng, fatigue_curve)
-        if capacity["status"] == "unknown":
-            ci_lo = _round4(max(0.0, ci_lo - 0.12))
-            ci_hi = _round4(min(1.0, ci_hi + 0.12))
 
         # Capacity-squeeze trade-off sensitivity per non-focus scope
         scope_hours = {}
@@ -757,11 +762,13 @@ def _derive_s5_bandit(candidates, observations, tombstones, rng):
     exact_tomb = set()
     semantic_tomb = set()
     for t in tombstones:
+        if t["action_kind"] == "wait":
+            continue
         semantic_tomb.add((t["target_id"], t["intent_key"]))
         if t["action_kind"] != "*":
             exact_tomb.add((t["action_kind"], t["target_id"], t["intent_key"]))
     for o in observations:
-        if o["feedback"] in ("dismiss", "undo"):
+        if o["feedback"] in ("dismiss", "undo") and o["action_kind"] != "wait":
             exact_tomb.add((o["action_kind"], o["target_id"], o["intent_key"]))
             semantic_tomb.add((o["target_id"], o["intent_key"]))
 
