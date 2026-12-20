@@ -280,7 +280,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   const requireTriage = <T>(value: T | null) => value ?? (() => { throw new RequestError(404, '未找到大包划题记录。'); })();
   return kit => {
     const { get, post, offline, getOne, putOne, postOne } = kit;
-    createTtsRoutePack()(kit);
+    createTtsRoutePack({ learnerId: studioLearner })(kit);
     if (deps.db) {
       const host = studioHost(deps.db);
       getOne('/api/board-notes/:ulid', id => host.snapshot(tx => boardNotes(tx, id)));

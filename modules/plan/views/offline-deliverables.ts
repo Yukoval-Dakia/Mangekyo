@@ -2,12 +2,12 @@ import type { TodayC5MistakeCrystal } from './today-c5-signals.ts';
 
 export type OfflineReviewTopic = {
   readonly id: string; readonly title: string; readonly summary?: string;
-  readonly tag: '薄弱概念' | '已稳要点' | '自留口诀';
+  readonly tag?: '薄弱概念' | '已稳要点' | '自留口诀';
 };
 
 export type PocketCheatSheetItem = {
   readonly id: string; readonly code: string; readonly title: string; readonly detail: string;
-  readonly tag: OfflineReviewTopic['tag'] | '错因结晶' | '避坑雷区' | '学法备忘' | '考前防雷';
+  readonly tag: NonNullable<OfflineReviewTopic['tag']> | '学习回看' | '错因结晶' | '避坑雷区' | '学法备忘' | '考前防雷';
 };
 export type PocketCheatSheetPanel = { readonly panelIndex: 1 | 2 | 3; readonly heading: string; readonly items: readonly PocketCheatSheetItem[] };
 export type PocketCheatSheetData = {
@@ -150,9 +150,11 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
     ...item, id: item.id || `crystal-${i + 1}`, title: item.title || `错因 #${i + 1}`,
   }));
   const p2Raw = dedupe((input.reviewTopics ?? []).filter(c => c.title.trim()).map(c => ({
-    id: c.id, conceptId: c.id, title: c.title.trim().slice(0, 48), tag: c.tag,
+    id: c.id, conceptId: c.id, title: c.title.trim().slice(0, 48), tag: c.tag ?? '学习回看',
     detail: (c.summary?.trim() || (c.tag === '已稳要点' ? '回想一个熟悉的例子，按自己的节奏看一眼就好。'
-      : c.tag === '自留口诀' ? '这是你给自己留的提醒。' : '留意定义的适用条件和容易混淆的边界。')).slice(0, 140),
+      : c.tag === '自留口诀' ? '这是你给自己留的提醒。'
+      : c.tag === '薄弱概念' ? '留意定义的适用条件和容易混淆的边界。'
+      : '按自己的节奏回看这一条要点即可。')).slice(0, 140),
   }))).slice(0, 3);
   const pocketRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((topic, i) => ({
     id: `taper-pocket-${i + 1}`, title: topic.slice(0, 48),
@@ -395,7 +397,8 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     const topic = spokenPoint(t.title) || '这个知识点';
     const summary = spokenPhrase(t.summary ?? '') || '先回想它最核心的前提条件，再想想一个最容易混淆的边界例子';
     walkthroughs.push(makeSegment(
-      `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough', `${'tag' in t ? t.tag : '思路串讲'} · ${cleanTitle.slice(0, 18)}`,
+      `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough',
+      `${'tag' in t && t.tag ? t.tag : '思路串讲'} · ${cleanTitle.slice(0, 18)}`,
       `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
       {
         conceptId: t.id,

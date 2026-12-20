@@ -22,9 +22,11 @@ import {
 import type { RoutePack } from '../core/context.ts';
 import { RequestError, requestError, sendJson } from '../core/endpoint-kit.ts';
 import { readHttpJsonObject } from '../core/http-kit.ts';
+import { studioLearner } from '../core/identity.ts';
 import { readSpeechSettings, readWorkspaceAccess, updateSpeechSettings, workspaceGrantRevision } from '../core/settings.ts';
 import {
-  DEFAULT_TTS_CACHE_DIR, peekCachedSpeech, putCachedSpeech, rememberTtsCacheDir, takeCachedSpeech,
+  DEFAULT_TTS_CACHE_DIR, learnerTtsCacheDir, peekCachedSpeech, putCachedSpeech, rememberTtsCacheDir,
+  takeCachedSpeech,
 } from '../core/tts-cache.ts';
 
 export { purgeTtsCache } from '../core/tts-cache.ts';
@@ -92,9 +94,14 @@ export function speechCacheKey(
     readonly protocol: TtsResolvedProtocol;
   },
   text: string,
+  learnerId: string,
 ): string {
+  const scoped = learnerId.trim();
+  if (!scoped) throw new Error('speechCacheKey requires a non-empty learnerId.');
   return createHash('sha256')
-    .update(JSON.stringify([c.baseUrl, c.model, c.voice, c.speed, c.format, c.instructions, text, c.protocol]))
+    .update(JSON.stringify([
+      scoped, c.baseUrl, c.model, c.voice, c.speed, c.format, c.instructions, text, c.protocol,
+    ]))
     .digest('hex');
 }
 
@@ -111,8 +118,14 @@ export type PreparedSpeechProbe =
 /** Read-only readiness check for pre-synthesized audio bytes; never synthesizes or calls upstream TTS. */
 export async function probePreparedSpeechAudio(
   text: string,
-  options: { readonly cacheDir?: string; readonly carePaused?: () => Promise<boolean> } = {},
+  options: {
+    readonly learnerId: string;
+    readonly cacheDir?: string;
+    readonly carePaused?: () => Promise<boolean>;
+  },
 ): Promise<PreparedSpeechProbe> {
+  const learnerId = options.learnerId.trim();
+  if (!learnerId) return { ready: false };
   const clean = text.trim();
   if (!clean || clean.length > 4096) return { ready: false };
   if (await (options.carePaused ?? hostCarePaused)?.()) return { ready: false };
@@ -122,13 +135,19 @@ export async function probePreparedSpeechAudio(
   } catch {
     return { ready: false };
   }
-  const key = speechCacheKey({ ...config, protocol: config.resolvedProtocol }, clean);
+  const key = speechCacheKey({ ...config, protocol: config.resolvedProtocol }, clean, learnerId);
   const configId = voiceConfigId(config);
-  const inMemory = peekCachedSpeech(key);
-  if (inMemory?.bytes.length) {
-    return { ready: true, format: inMemory.format, bytes: inMemory.bytes.length, voiceConfigId: configId };
+  const inMemory = peekCachedSpeech(learnerId, key);
+  if (inMemory?.audio.bytes.length) {
+    return {
+      ready: true,
+      format: inMemory.audio.format,
+      bytes: inMemory.audio.bytes.length,
+      voiceConfigId: configId,
+      mtimeMs: Math.floor(inMemory.cachedAtMs),
+    };
   }
-  const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
+  const cacheDir = learnerTtsCacheDir(options.cacheDir ?? DEFAULT_TTS_CACHE_DIR, learnerId);
   const info = await stat(join(cacheDir, key)).catch(() => undefined);
   if (!info?.isFile() || info.size <= 0) return { ready: false };
   return {
@@ -178,6 +197,7 @@ export async function saveTtsSettings(input: Record<string, unknown>) {
 }
 
 type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & {
+  readonly learnerId?: string;
   readonly cacheDir?: string;
   readonly carePaused?: () => Promise<boolean>;
 };
@@ -266,8 +286,10 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
   const checkPause = async () => {
     if (await (options.carePaused ?? hostCarePaused)?.()) throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
   };
-  const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
-  rememberTtsCacheDir(cacheDir);
+  const learnerId = options.learnerId ?? studioLearner;
+  const rootCacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
+  rememberTtsCacheDir(rootCacheDir);
+  const cacheDir = learnerTtsCacheDir(rootCacheDir, learnerId);
   return kit => {
     kit.get('/api/tts/settings', getTtsSettings);
     kit.post('/api/tts/settings', saveTtsSettings);
@@ -279,13 +301,15 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
         const input = await readHttpJsonObject(req, requestError, 32_768);
         const { request, pcm, cacheable, configId } = await prepareSpeech(input, req.headers.accept, checkPause);
         res.setHeader('Vary', 'Accept');
-        const key = speechCacheKey(request, request.text);
-        let audio = cacheable ? takeCachedSpeech(key) : undefined;
+        const key = speechCacheKey(request, request.text, learnerId);
+        let audio = cacheable ? takeCachedSpeech(learnerId, key) : undefined;
         if (!audio && cacheable) {
           const cached = await readFile(join(cacheDir, key)).catch(() => undefined);
           if (cached?.length)
             audio = {
-              bytes: cached, format: speechOutputFormat(request.protocol, request.format), protocol: request.protocol,
+              bytes: cached,
+              format: speechOutputFormat(request.protocol, request.format),
+              protocol: request.protocol,
             };
         }
         const cacheHit = Boolean(audio);
@@ -320,7 +344,7 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
         if (!audio) {
           audio = await synthesizeSpeech(request, transport);
           if (cacheable) {
-            putCachedSpeech(key, audio);
+            putCachedSpeech(learnerId, key, audio);
             await mkdir(cacheDir, { recursive: true, mode: 0o700 }).catch(() => {});
             await writeFile(join(cacheDir, key), audio.bytes, { mode: 0o600 }).catch(() => {});
           }

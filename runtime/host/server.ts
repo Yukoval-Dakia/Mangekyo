@@ -296,7 +296,9 @@ runLiftBatch = async (asOf, signal) =>
     { asOf, signal },
   )).results;
 const distillPlaybook = openPlaybookDistiller(db, learner, studioHooks, facultyEnabled, facultyBudget.reserve);
-const facultyArtifacts = openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve);
+const facultyArtifacts = openFacultyArtifacts(
+  db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve,
+);
 const faculty: FacultyOrchestrator = openFacultyOrchestrator({
   db, storeId, modules: [companion, learner, content, activity], jobs: durableJobs,
   flywheel: {

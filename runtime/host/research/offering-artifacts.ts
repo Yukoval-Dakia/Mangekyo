@@ -21,10 +21,10 @@ import { studioHost, toWitness } from '../core/identity.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { backgroundBlock, examTaper } from './faculty-budget.ts';
 import {
-  authenticFactTimestamp, buildOfferingBriefing, buildOfferingPocketSheet, checkOfferingAudioReady,
-  defaultAudioProbe, examPermitsOfferingArtifact, isRestrictedOfferingFact, projectVerifiedFact,
-  validComparePair, type AudioReadinessProbe, type OfferingArtifactMode, type OfferingFactRole,
-  type ProjectedOfferingFact, type VerifiedMkxBlock,
+  checkOfferingAudioReady, computeAvailableOfferingModes, defaultAudioProbe, examPermitsOfferingArtifact,
+  isPracticeEligibleEntry, isPreparedBeforeExamT2, isRestrictedOfferingFact, latestWitnessPreparedAt,
+  projectVerifiedFact, validComparePair, type AudioReadinessProbe, type OfferingArtifactMode,
+  type OfferingFactRole, type ProjectedOfferingFact, type VerifiedMkxBlock,
 } from './offering-artifact-checks.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
 import { observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
@@ -203,7 +203,10 @@ function buildActions(mode: OfferingArtifactMode, entries: readonly ProjectedOff
   if (!first) return actions;
   if (mode === 'audio') push('play', first.ref);
   else if (mode === 'paper') push('print', first.ref);
-  else if (mode === 'practice') push('practice', first.ref);
+  else if (mode === 'practice') {
+    const practiceTarget = entries.find(isPracticeEligibleEntry);
+    if (practiceTarget) push('practice', practiceTarget.ref);
+  }
   for (const entry of entries) {
     if (entry.role === 'classroom') push('classroom', entry.ref);
     push('source', entry.ref);
@@ -224,9 +227,11 @@ function defaultIntentFor(
   if (preferredMode === 'practice') return 'practice';
   if (preferredMode === 'compare' || extras.length > 0) return 'compare';
   if (primary.role === 'textbook' || primary.role === 'classroom') return 'resume';
-  if (primary.role === 'concept' || primary.role === 'attempt' || primary.role === 'draft' ||
-      primary.role === 'note' || primary.role === 'material' || primary.role === 'paper' ||
-      primary.role === 'question') return 'review';
+  if (
+    primary.role === 'concept' || primary.role === 'attempt' || primary.role === 'draft' ||
+    primary.role === 'note' || primary.role === 'material' || primary.role === 'paper' ||
+    primary.role === 'question'
+  ) return 'review';
   return undefined;
 }
 
@@ -314,12 +319,16 @@ async function openOfferingFacts(
   purpose: string,
   maySend: ExternalSourceRecipient,
   excluded: (id: string, value: unknown) => boolean,
-): Promise<{ readonly witnesses: Map<FactId, FactSnapshot>; readonly projected: ProjectedOfferingFact[] } | undefined> {
+  nowMs: number,
+): Promise<{
+  readonly witnesses: Map<FactId, FactSnapshot>;
+  readonly projected: ProjectedOfferingFact[];
+} | undefined> {
   const witnesses = new Map<FactId, FactSnapshot>();
   const projected: ProjectedOfferingFact[] = [];
   const reader = createCommandReadContext(tx, purpose);
   const permitted = (fact: FactSnapshot) => {
-    if (!maySend(fact) || isRestrictedOfferingFact(fact) || excluded(fact.ref.id, fact.value)) return false;
+    if (!maySend(fact) || isRestrictedOfferingFact(fact, nowMs) || excluded(fact.ref.id, fact.value)) return false;
     witnesses.set(fact.ref.id, fact);
     return true;
   };
@@ -331,58 +340,20 @@ async function openOfferingFacts(
       if (!opened || opened.rev !== direct.ref.rev) return undefined;
     }
     const item = await readAvailable(() => projectVerifiedFact(
-      tx, direct, purpose, permitted, witness => { witnesses.set(witness.ref.id, witness); },
+      tx, direct, purpose, permitted, witness => { witnesses.set(witness.ref.id, witness); }, nowMs,
     ));
     if (!item) return undefined;
     projected.push(item);
   }
   if (!witnesses.size || witnesses.size > 31) return undefined;
   for (const fact of witnesses.values()) {
-    if (isRestrictedOfferingFact(fact) || excluded(fact.ref.id, fact.value)) return undefined;
+    if (isRestrictedOfferingFact(fact, nowMs) || excluded(fact.ref.id, fact.value)) return undefined;
   }
   await recheckFactBasis(tx, 'teaching', witnesses.values(), maySend);
   if (purpose === researchPurpose) {
     await recheckFactBasis(tx, researchPurpose, witnesses.values(), maySend);
   }
   return { witnesses, projected };
-}
-
-async function computeAvailableModes(
-  entries: readonly ProjectedOfferingFact[],
-  options: {
-    readonly day: string;
-    readonly now: number;
-    readonly timeZone: string;
-    readonly intent: Offering['intent'];
-    readonly readOnlyOnly: boolean;
-    readonly allowPractice: boolean;
-    readonly probeAudio: AudioReadinessProbe;
-  },
-) {
-  const modes: OfferingArtifactMode[] = [];
-  const mkxBlocks = entries.flatMap(e => e.mkxBlocks);
-  const sheet = buildOfferingPocketSheet(options.day, entries);
-  const briefing = buildOfferingBriefing(options.day, options.now, options.timeZone, entries);
-  const audio = briefing ? await checkOfferingAudioReady(briefing, options.probeAudio) : undefined;
-  const pairKind = entries.length >= 2 ? validComparePair(entries[0]!, entries[1]!) : undefined;
-  const canPractice = options.allowPractice && options.intent === 'practice' && entries.some(e =>
-    e.role === 'question' || e.role === 'paper' || e.role === 'concept',
-  );
-
-  if (options.readOnlyOnly) {
-    if (sheet) modes.push('paper');
-    if (audio) modes.push('audio');
-    if (briefing) modes.push('transcript');
-  } else {
-    if (pairKind) modes.push('compare');
-    if (mkxBlocks.length) modes.push('mkx');
-    if (canPractice) modes.push('practice');
-    if (sheet) modes.push('paper');
-    if (audio) modes.push('audio');
-    if (briefing) modes.push('transcript');
-    modes.push('evidence', 'reminder');
-  }
-  return { modes, mkxBlocks, sheet, briefing, audio, pairKind };
 }
 
 function buildViewPayload(
@@ -431,7 +402,7 @@ function buildViewPayload(
     return artifacts.briefing ? { kind: 'transcript', entries, briefing: artifacts.briefing } : undefined;
   }
   if (mode === 'practice') {
-    const first = visible.find(e => e.role === 'question' || e.role === 'paper' || e.role === 'concept');
+    const first = visible.find(isPracticeEligibleEntry);
     if (!first) return undefined;
     return {
       kind: 'practice', entries, targetKind: first.role as 'question' | 'paper' | 'concept',
@@ -441,7 +412,7 @@ function buildViewPayload(
   return undefined;
 }
 
-/** Compose a single-identity Offering draft from already-prepared cross-domain objects (zero copies, zero mutations). */
+/** Compose a single-identity Offering draft from already-prepared cross-domain objects (zero copies/mutations). */
 export async function composeOfferingDraft(
   tx: ReadTransaction,
   request: ComposeOfferingRequest,
@@ -473,7 +444,7 @@ export async function composeOfferingDraft(
 
   const uniqueIds = [...new Set([request.target, ...(request.compareWith ?? [])])];
   if (!uniqueIds.length || uniqueIds.length > 8) return undefined;
-  const opened = await openOfferingFacts(tx, uniqueIds, purpose, maySend, boundary.excluded);
+  const opened = await openOfferingFacts(tx, uniqueIds, purpose, maySend, boundary.excluded, now);
   if (!opened) return undefined;
 
   const primaryFact = opened.projected[0]!;
@@ -489,7 +460,6 @@ export async function composeOfferingDraft(
 
   const head = await offeringHead(tx, boundary.goal, request.target, intent);
   if (boundary.refused(head.intentKey)) return undefined;
-  const existing = head.canWithdraw ? await readOffering(tx, head.id, now) : undefined;
 
   const t3AllowsPractice = !taper || daysToExam !== 3 || (
     request.reviewCandidate?.open?.id === request.target &&
@@ -503,9 +473,12 @@ export async function composeOfferingDraft(
     })
   );
 
-  const computed = await computeAvailableModes(opened.projected, {
-    day, now, timeZone, intent, readOnlyOnly: t2ReadOnly,
-    allowPractice: !t2ReadOnly && t3AllowsPractice, probeAudio,
+  const computed = await computeAvailableOfferingModes(opened.projected, {
+    learnerId: tx.learner, day, now, timeZone, intent, readOnlyOnly: t2ReadOnly,
+    allowPractice: !t2ReadOnly && t3AllowsPractice,
+    taper: t2ReadOnly ? taper : null,
+    witnesses: opened.witnesses.values(),
+    probeAudio,
   });
   if (!computed.modes.length) return undefined;
 
@@ -529,21 +502,18 @@ export async function composeOfferingDraft(
   const fallbackKind = selectFallbackMode(chosen, computed.modes);
   let preparedAt: number | null;
   if (t2ReadOnly && taper) {
-    if (existing?.artifact.preparedAt !== undefined && existing.artifact.preparedAt !== null) {
-      preparedAt = existing.artifact.preparedAt;
+    const latestFactTs = latestWitnessPreparedAt(opened.witnesses.values());
+    if (!isPreparedBeforeExamT2(latestFactTs, taper, now, timeZone)) return undefined;
+    if (chosen === 'audio') {
+      const audioTs = computed.audio?.mtimeMs;
+      if (!isPreparedBeforeExamT2(audioTs, taper, now, timeZone)) return undefined;
+      preparedAt = Math.max(latestFactTs, audioTs);
     } else {
-      const timestamps = [...opened.witnesses.values()].map(authenticFactTimestamp);
-      if (timestamps.some(ts => ts === null)) return undefined;
-      const latestFactTs = Math.max(...(timestamps as number[]));
-      const audioTs = chosen === 'audio' ? computed.audio?.mtimeMs : undefined;
-      if (chosen === 'audio' && audioTs === undefined) return undefined;
-      preparedAt = audioTs !== undefined ? Math.max(latestFactTs, audioTs) : latestFactTs;
+      preparedAt = latestFactTs;
     }
-    const readyDay = localDay(new Date(preparedAt).toISOString(), timeZone);
-    if (!readyDay || dayDistance(readyDay, taper.date) < 3 || preparedAt > now) return undefined;
+    if (!isPreparedBeforeExamT2(preparedAt, taper, now, timeZone)) return undefined;
   } else {
-    preparedAt = existing?.artifact.preparedAt !== undefined && existing.artifact.preparedAt !== null &&
-      existing.artifact.preparedAt <= now ? existing.artifact.preparedAt : now;
+    preparedAt = now;
   }
 
   const hours = request.hours ?? 24;
@@ -599,7 +569,7 @@ export async function composeOfferingDraft(
   };
 }
 
-/** Re-verify an existing Offering on a live snapshot and project its recoverable temporary view (zero fallback leak). */
+/** Re-verify an existing Offering on a live snapshot and project its recoverable temporary view. */
 export async function resolveOfferingArtifact(
   tx: ReadTransaction,
   offeringOrId: VerifiedOffering | FactId,
@@ -622,10 +592,13 @@ export async function resolveOfferingArtifact(
   if (typeof offeringOrId !== 'string' && value.revision !== offeringOrId.revision) return undefined;
   if (options.expectedRevision !== undefined && value.revision !== options.expectedRevision) return undefined;
 
-  const boundary = await surfaceBoundary(tx, now, timeZone);
-  if (!boundary || !await permitsOffering(tx, value, boundary, { skipAudioProbe: true, timeZone, now })) return undefined;
-
   const taper = timeZone === rhythm.timeZone ? rhythm.taper : await examTaper(tx, now, timeZone);
+  const boundary = await surfaceBoundary(tx, now, timeZone);
+  if (
+    !boundary ||
+    !await permitsOffering(tx, value, boundary, { skipAudioProbe: true, timeZone, now, taper })
+  ) return undefined;
+
   const day = localDay(new Date(now).toISOString(), timeZone);
   if (!day) return undefined;
 
@@ -650,7 +623,13 @@ export async function resolveOfferingArtifact(
   const rows = await listLiveFactRows(tx, { ids: sourceFacts.map(f => f.id), purpose: 'teaching' });
   if (rows.length !== sourceFacts.length) return undefined;
   const rowById = new Map(rows.map(r => [r.id, r]));
+  const refIds = new Set<FactId>([
+    value.target,
+    ...value.artifact.primary.refs,
+    ...(value.artifact.fallback?.refs ?? []),
+  ]);
   const projectedById = new Map<FactId, ProjectedOfferingFact>();
+  const sourceSnaps: FactSnapshot[] = [];
   for (const basis of sourceFacts) {
     const row = rowById.get(basis.id);
     if (!row || row.currentRev !== basis.rev || row.accessEpoch !== basis.epoch) return undefined;
@@ -660,9 +639,19 @@ export async function resolveOfferingArtifact(
       type: row.type, purpose: row.purpose, accessEpoch: row.accessEpoch,
       value: row.data as FactSnapshot['value'],
     };
-    const item = await readAvailable(() => projectVerifiedFact(tx, snap, 'teaching', maySend));
+    if (isRestrictedOfferingFact(snap, now) || !snap.purpose.includes('teaching') || !maySend(snap)) {
+      return undefined;
+    }
+    sourceSnaps.push(snap);
+    if (!refIds.has(row.id)) continue;
+    const item = await readAvailable(() =>
+      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, now),
+    );
     if (!item) return undefined;
     projectedById.set(row.id, item);
+  }
+  for (const id of refIds) {
+    if (!projectedById.has(id)) return undefined;
   }
 
   // Step 2: Only after ALL sources are verified, apply device/capability readiness and temporary view operations.
@@ -671,6 +660,12 @@ export async function resolveOfferingArtifact(
     ...(value.artifact.fallback?.refs ?? []),
   ])].filter(id => projectedById.has(id));
   if (!baseRefs.length) return undefined;
+
+  const daysToExam = taper ? dayDistance(day, taper.date) : null;
+  const readOnlyOnly = Boolean(taper && (daysToExam === 2 || daysToExam === 1));
+  if (readOnlyOnly && taper && !isPreparedBeforeExamT2(latestWitnessPreparedAt(sourceSnaps), taper, now, timeZone)) {
+    return undefined;
+  }
 
   const nextState = applyTemporaryViewOperation(options.state, options.operation, baseRefs);
   const removedSet = new Set((nextState.removed ?? []).filter(id => baseRefs.includes(id)));
@@ -684,15 +679,16 @@ export async function resolveOfferingArtifact(
     .map(id => projectedById.get(id))
     .filter((e): e is ProjectedOfferingFact => Boolean(e));
 
-  const daysToExam = taper ? dayDistance(day, taper.date) : null;
-  const readOnlyOnly = Boolean(taper && (daysToExam === 2 || daysToExam === 1));
   const allEntries = baseRefs
     .map(id => projectedById.get(id))
     .filter((e): e is ProjectedOfferingFact => Boolean(e));
 
-  const computed = await computeAvailableModes(visibleEntries.length ? visibleEntries : allEntries, {
-    day, now, timeZone, intent: value.intent, readOnlyOnly,
-    allowPractice: !readOnlyOnly && value.intent === 'practice', probeAudio,
+  const computed = await computeAvailableOfferingModes(visibleEntries.length ? visibleEntries : allEntries, {
+    learnerId: tx.learner, day, now, timeZone, intent: value.intent, readOnlyOnly,
+    allowPractice: !readOnlyOnly && value.intent === 'practice',
+    taper: readOnlyOnly ? taper : null,
+    witnesses: sourceSnaps,
+    probeAudio,
   });
 
   const supportedSet = new Set(options.device.supports.filter(m => ALL_MODES.includes(m)));
@@ -783,6 +779,11 @@ export async function resolveOfferingArtifact(
   };
 }
 
+type ListEligibleOptions = ResolveOfferingOptions & {
+  readonly anchor?: Offering['placement']['anchor'];
+  readonly limit?: number;
+};
+
 export function openOfferingArtifacts(
   db: Db,
   defaults?: { readonly probeAudio?: AudioReadinessProbe },
@@ -794,7 +795,7 @@ export function openOfferingArtifacts(
       host.snapshot(tx => composeOfferingDraft(tx, { probeAudio, ...request })),
     resolveOffering: (offeringOrId: VerifiedOffering | FactId, options: ResolveOfferingOptions) =>
       host.snapshot(tx => resolveOfferingArtifact(tx, offeringOrId, { probeAudio, ...options })),
-    listEligible: (options: ResolveOfferingOptions & { readonly anchor?: Offering['placement']['anchor']; readonly limit?: number }) =>
+    listEligible: (options: ListEligibleOptions) =>
       host.snapshot(async tx => {
         const now = options.now ?? Date.now();
         const maxItems = Math.max(1, Math.min(32, options.limit ?? 16));

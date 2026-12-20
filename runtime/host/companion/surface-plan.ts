@@ -45,8 +45,11 @@ export async function projectSurface(
     const boundary = rows.length ? await surfaceBoundary(tx, now, timeZone) : undefined;
     for (const row of boundary ? rows : []) {
       const item = await readOffering(tx, row.id, now);
-      if (!item || item.placement.anchor !== anchor || (manual && item.revision !== manual.revision) ||
-          (owned && !manual && item.revision !== owned.revision) || !await permitsOffering(tx, item, boundary)) continue;
+      if (
+        !item || item.placement.anchor !== anchor || (manual && item.revision !== manual.revision) ||
+        (owned && !manual && item.revision !== owned.revision) ||
+        !await permitsOffering(tx, item, boundary, { now, timeZone, taper })
+      ) continue;
       if (manual && taper?.stage === 'quiet') {
         const [sub] = await surfaceHistory(tx, 'subscription', item.id);
         if (sub?.action === 'subscribe' && sub.revision === item.revision && sub.watermark === watermark)

@@ -16,8 +16,8 @@ import { citationSigner } from '../core/settings.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { backgroundBlock } from './faculty-budget.ts';
 import {
-  buildOfferingBriefing, buildOfferingPocketSheet, checkOfferingAudioReady, isRestrictedOfferingFact,
-  projectVerifiedFact, validComparePair, type OfferingArtifactMode, type ProjectedOfferingFact,
+  computeAvailableOfferingModes, defaultAudioProbe, isRestrictedOfferingFact, projectVerifiedFact,
+  type OfferingArtifactMode, type ProjectedOfferingFact,
 } from './offering-artifact-checks.ts';
 import { composeOfferingDraft } from './offering-artifacts.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
@@ -85,7 +85,7 @@ async function inspect(
   const facts = new Map<FactId, FactSnapshot>();
   const projected: ProjectedOfferingFact[] = [];
   const permitted = (fact: FactSnapshot) => {
-    if (!scope.maySend(fact) || isRestrictedOfferingFact(fact)) return false;
+    if (!scope.maySend(fact) || isRestrictedOfferingFact(fact, now)) return false;
     facts.set(fact.ref.id, fact);
     return true;
   };
@@ -97,7 +97,7 @@ async function inspect(
       if (!opened || opened.rev !== direct.ref.rev) return;
     }
     const item = await readAvailable(() => projectVerifiedFact(
-      tx, direct, purpose, permitted, witness => facts.set(witness.ref.id, witness),
+      tx, direct, purpose, permitted, witness => facts.set(witness.ref.id, witness), now,
     ));
     if (!item) return;
     projected.push(item);
@@ -120,30 +120,19 @@ async function inspect(
   const day = localDay(new Date(now).toISOString(), rhythm.timeZone)!;
   const days = rhythm.taper ? dayDistance(day, rhythm.taper.date) : null;
   const t2ReadOnly = Boolean(rhythm.taper && days === 2 && rhythm.taper.stage === 'steady');
+  const computed = await computeAvailableOfferingModes(projected, {
+    learnerId: tx.learner, day, now, timeZone: rhythm.timeZone, intent, readOnlyOnly: t2ReadOnly,
+    allowPractice: !t2ReadOnly && intent === 'practice',
+    taper: t2ReadOnly ? rhythm.taper : null,
+    witnesses: facts.values(),
+    probeAudio: defaultAudioProbe,
+  });
+  const availableModes = computed.modes;
   const blocked = boundary.refused(intentKey) || rhythm.carePaused ||
-    Boolean(rhythm.taper && (!t2ReadOnly || intent === 'practice'));
+    Boolean(rhythm.taper && (!t2ReadOnly || intent === 'practice')) ||
+    (t2ReadOnly && !availableModes.length);
   const attention = await currentAttention(tx, rhythm, boundary);
   const open = anchors.filter(anchor => !rhythm.base.some(b => b.anchor === anchor && b.locked));
-
-  const availableModes: OfferingArtifactMode[] = [];
-  const hasMkx = projected.some(e => e.mkxBlocks.length > 0);
-  const sheet = buildOfferingPocketSheet(day, projected);
-  const briefing = buildOfferingBriefing(day, now, rhythm.timeZone, projected);
-  const audioReady = briefing ? Boolean(await checkOfferingAudioReady(briefing)) : false;
-  if (t2ReadOnly) {
-    if (sheet) availableModes.push('paper');
-    if (audioReady) availableModes.push('audio');
-    if (briefing) availableModes.push('transcript');
-  } else {
-    if (projected.length >= 2 && validComparePair(projected[0]!, projected[1]!)) availableModes.push('compare');
-    if (hasMkx) availableModes.push('mkx');
-    if (intent === 'practice' && projected.some(e => e.role === 'question' || e.role === 'paper' || e.role === 'concept'))
-      availableModes.push('practice');
-    if (sheet) availableModes.push('paper');
-    if (audioReady) availableModes.push('audio');
-    if (briefing) availableModes.push('transcript');
-    availableModes.push('evidence', 'reminder');
-  }
 
   const sources = { facts: [...facts.values()].map(f => toWitness(f)), slots: slot ? [slot] : [] };
   const basis = citationSigner.sign(canonicalJsonString({
@@ -195,7 +184,9 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
       guidedErrors: true,
       execute: (args, ctx) => guarded(args.target, async target => {
         const keys = ['target', 'compareWith', 'mode'];
-        if (Object.keys(args).some(k => !keys.includes(k))) return guidedFailure('inspect_surface', 'invalid_args', 'arguments');
+        if (Object.keys(args).some(k => !keys.includes(k))) {
+          return guidedFailure('inspect_surface', 'invalid_args', 'arguments');
+        }
         const compareWith = parseCompareWith(args.compareWith);
         if (compareWith === 'invalid') return guidedFailure('inspect_surface', 'invalid_args', 'compareWith');
         const mode = args.mode === undefined ? undefined : modes.find(m => m === args.mode);
