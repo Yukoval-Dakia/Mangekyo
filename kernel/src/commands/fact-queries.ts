@@ -607,7 +607,7 @@ export const listPendingProposals = (
   ORDER BY p.created_tick DESC, p.command_id LIMIT $2`,
 [tx.learner, limit, types ?? null, after?.created_tick ?? null, after?.id ?? null]);
 
-export async function* iteratePendingProposals(tx: ReadTransaction, types: readonly string[]) {
+export async function* iteratePendingProposals(tx: ReadTransaction, types?: readonly string[]) {
   const size = 128;
   let after: PendingProposalCursor | undefined;
   for (;;) {

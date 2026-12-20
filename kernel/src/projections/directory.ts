@@ -30,7 +30,7 @@ export type ObjectCatalogQuery = Readonly<{
   limit?: number;
   excludeHeld?: boolean;
 }>;
-type CatalogCursor = Readonly<{ id: FactId; tick: Tick }>;
+export type CatalogCursor = Readonly<{ id: FactId; tick: Tick }>;
 
 function resolvePurposes(q: { purpose?: string; purposes?: readonly string[] }): readonly string[] | null | undefined {
   const list = q.purpose === undefined ? q.purposes : [q.purpose];
@@ -257,11 +257,11 @@ export const readObjectCatalog = (tx: ReadTransaction, query: ObjectCatalogQuery
 
 export async function* iterateObjectCatalog(
   tx: ReadTransaction,
-  query: Omit<ObjectCatalogQuery, 'limit'> & Readonly<{ pageSize?: number }>,
+  query: Omit<ObjectCatalogQuery, 'limit'> & Readonly<{ pageSize?: number; cursor?: CatalogCursor }>,
 ): AsyncGenerator<LiveFactRow> {
   const size = Math.max(1, Math.min(256, Math.floor(query.pageSize ?? 32)));
   const order = query.order ?? 'changed_desc';
-  let cursor: CatalogCursor | undefined;
+  let cursor: CatalogCursor | undefined = query.cursor;
   for (;;) {
     const rows = await queryCatalog(tx, { ...query, order, limit: size }, 'row', cursor);
     if (!rows.length) return;

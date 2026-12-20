@@ -29,6 +29,7 @@
     "./workspace-provider-grants": "./workspace-provider-grants.ts",
     "./workspace-tools": "./workspace-tools.ts",
     "./skills/assessment-skill": "./skills/assessment-skill.ts",
+    "./skills/classroom-skill": "./skills/classroom-skill.ts",
     "./skills/companion-skill": "./skills/companion-skill.ts",
     "./skills/faculty-blind-rehearsal-skill": "./skills/faculty-blind-rehearsal-skill.ts",
     "./skills/faculty-orchestrator-skill": "./skills/faculty-orchestrator-skill.ts",

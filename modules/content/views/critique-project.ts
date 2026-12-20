@@ -1,5 +1,7 @@
 import { factId, stableId } from '@mangekyo/kernel';
-import { choice, compact, isPlainObject, list, opt, record, requireIso, text, ulidPattern } from './parse.ts';
+import {
+  choice, compact, isPlainObject, jsonDeepEqual, list, opt, record, requireIso, text, ulidPattern,
+} from './parse.ts';
 
 export const studioProjectType = 'content.studioProject' as const;
 export const studioProjectId = (id: string) => factId(ulidPattern.test(id) ? id : stableId(studioProjectType, id));
@@ -164,6 +166,16 @@ export function lockStudioSpine(
   };
 }
 
+export function isUnchangedDraftSubmission(
+  project: StudioProject,
+  body: unknown,
+  codeSandbox?: CodeSandboxSplit,
+): boolean {
+  const latest = project.drafts.at(-1);
+  if (!latest || typeof body !== 'string') return false;
+  return latest.body === body && jsonDeepEqual(latest.codeSandbox ?? null, codeSandbox ?? null);
+}
+
 export function appendDraftRevision(
   project: StudioProject,
   input: {
@@ -174,9 +186,11 @@ export function appendDraftRevision(
 ): StudioProject {
   if (!project.spine?.pinned) throw new Error('写正文或敲代码前，请先锁定 pinned v0-spine 基线。');
   const createdAt = requireIso(input.nowIso, '修订时间');
+  const body = text(input.body, '作品草稿');
+  if (isUnchangedDraftSubmission(project, body, input.codeSandbox)) return project;
   const rev: StudioDraftRevision = {
     version: project.drafts.length,
-    body: text(input.body, '作品草稿'),
+    body,
     createdAt,
     annotations: [],
     ...compact({ codeSandbox: input.codeSandbox }),
@@ -363,7 +377,7 @@ export function applyStudioProjectAction(
         nowIso,
       });
     case 'draft':
-      return appendDraftRevision(current, { body: String(input.body ?? ''), nowIso });
+      return appendDraftRevision(current, { body: typeof input.body === 'string' ? input.body : '', nowIso });
     case 'critique':
       return applyLayeredCritique(current, {
         layer: (input.layer as CritiqueLayer) ?? 'macro',

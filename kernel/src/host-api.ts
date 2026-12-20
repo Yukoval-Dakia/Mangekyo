@@ -2,7 +2,7 @@ export { admitBackgroundTask } from './projections/admission.ts';
 export {
   countCatalogSubkinds, iterateObjectCatalog, listObjectCatalogHeads, readActiveMemoryHoldTargets,
   readInteractiveCheckEvidence, readObjectCatalog, readSupersedingFacts,
-  type CatalogHeadRow, type CatalogOrder, type ObjectCatalogQuery,
+  type CatalogCursor, type CatalogHeadRow, type CatalogOrder, type ObjectCatalogQuery,
 } from './projections/directory.ts';
 export {
   readEdgeDirectory, readFlowDirectory, type EdgeDirectoryQuery, type FlowDirectory,
@@ -61,7 +61,8 @@ export {
   formatSseFrame, type GatherContext, guardAccess, hasTurnStreamTable, invalidateDerivationTree, invalidateFactViewDependents,
   isExternalSourceTransientError, isExternalSourceUnconfirmed, isFactNotFound, isFactReadDenied,
   isFactUnavailable, isFactWitnessMismatch, isJson,
-  isKernelErrorKind, isRecord, type Json, type JsonObject, KernelCommandError,
+  isKernelErrorKind, isRecord, iterateEffectRows, iteratePendingProposals,
+  type EffectRowCursor, type Json, type JsonObject, KernelCommandError,
   type LearnerContextAssemblerPort, learnerId, type LearnerId, LifecycleError,
   listActiveFactsByTypes, listCompletedEffects, listCurrentSlotFacts, listEffectLabels, listEffectReceipts, listEffectRows,
   listErasureRequestsRows, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listPendingProposals,

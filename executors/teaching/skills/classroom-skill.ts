@@ -1,6 +1,14 @@
 import { isRecord } from '@mangekyo/kernel';
-import { extractJsonObject } from '@mangekyo/executor-agent-platform';
+import {
+  AgentError, cleanText, extractJsonObject, runAgent, ToolRegistry, whitelistedIds,
+  type ToolSpec,
+} from '@mangekyo/executor-agent-platform';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
+import {
+  mapAgentErrorToTeachingError, resolveBackgroundProvider,
+  type AuthoringUsage, type BackgroundSkillOptions,
+} from '../authoring-shared.ts';
+import { teachingSkillSections } from '../skill-content.ts';
 import { lessonAnswers } from './lesson-reading.ts';
 
 export type ClassroomModelEvidence = {
@@ -159,5 +167,174 @@ export function parseClassroomTurnReply<T extends { message: string; steps: read
     return handoutBlocks ? { ...generated, handout: { blocks: handoutBlocks } } : generated;
   } catch {
     throw new TeachingError('provider_response', '模型返回的课堂编排不完整。');
+  }
+}
+
+export type ClassroomPrepTriggerSource = 'learner_active' | 'background_cruise';
+export type ClassroomPrepPurpose = 'teaching' | 'background-research';
+
+/** Arbitrate required data purpose strictly from trigger source (never elevate teaching to background). */
+export function resolveClassroomPrepPurpose(triggerSource: ClassroomPrepTriggerSource): ClassroomPrepPurpose {
+  return triggerSource === 'background_cruise' ? 'background-research' : 'teaching';
+}
+
+export type BoundedClassroomEvidenceItem = Readonly<{
+  id: string;
+  rev: number;
+  kind: string;
+  title: string;
+}>;
+export type BoundedClassroomPrepInput = Readonly<{
+  triggerSource: ClassroomPrepTriggerSource;
+  topic: string;
+  minutes: number;
+  conceptId?: string;
+  rationale?: string;
+  isDay1FirstLesson?: boolean;
+  maxBlocks?: number;
+  evidenceCatalog: readonly BoundedClassroomEvidenceItem[];
+}>;
+export type BoundedClassroomPrepOutput =
+  | Readonly<{ shouldAct: false; skipReason: string; verifiedEvidenceIds: readonly string[] }>
+  | Readonly<{
+      shouldAct: true;
+      blocks: readonly Record<string, unknown>[];
+      verifiedEvidenceIds: readonly string[];
+      rationale?: string;
+    }>;
+
+const prepSections = teachingSkillSections('classroom-prep');
+const validBlockKinds = new Set(['explanation', 'question', 'mkx']);
+
+function sanitizePrepBlock(raw: unknown, idx: number): Record<string, unknown> | null {
+  if (!isRecord(raw) || typeof raw.kind !== 'string' || !validBlockKinds.has(raw.kind)) return null;
+  const title = cleanText(raw.title, 180);
+  if (!title) return null;
+  const id = typeof raw.id === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw.id) ? raw.id : `blk-${idx + 1}`;
+  if (raw.kind === 'explanation') {
+    const markdown = cleanText(raw.markdown, 8000);
+    return markdown ? { id, kind: 'explanation', title, markdown } : null;
+  }
+  if (raw.kind === 'mkx') {
+    const source = cleanText(raw.source, 16_384);
+    const fallback = cleanText(raw.fallback, 1000);
+    return source && fallback ? { id, kind: 'mkx', title, source, fallback } : null;
+  }
+  const snap = isRecord(raw.snapshot) ? raw.snapshot : null;
+  const prompt = snap ? cleanText(snap.prompt, 2400) : '';
+  const kind = snap?.kind === 'choice' || snap?.kind === 'short-answer' || snap?.kind === 'rubric'
+    ? snap.kind : 'rubric';
+  if (!prompt) return null;
+  const gradingKey = isRecord(raw.gradingKey) ? raw.gradingKey : undefined;
+  return {
+    id, kind: 'question', title,
+    snapshot: { prompt, kind, ...(Array.isArray(snap?.choices) ? { choices: snap.choices } : {}) },
+    ...(gradingKey ? { gradingKey } : {}),
+  };
+}
+
+export function parseBoundedClassroomPrepOutput(
+  extracted: Record<string, unknown>,
+  input: BoundedClassroomPrepInput,
+): BoundedClassroomPrepOutput {
+  const allowed = new Set([
+    ...input.evidenceCatalog.map(item => item.id),
+    ...(input.conceptId ? [input.conceptId] : []),
+  ]);
+  const verifiedEvidenceIds = whitelistedIds(extracted.verifiedEvidenceIds, allowed, 12);
+  if (extracted.shouldAct === false) {
+    const skipReason = cleanText(extracted.skipReason, 240) || '当前获准证据不足，跳过本次备课。';
+    return { shouldAct: false, skipReason, verifiedEvidenceIds };
+  }
+  if (!Array.isArray(extracted.blocks)) throw new AgentError('model_failed', '备课输出缺少 blocks 数组。');
+  const maxBlocks = input.isDay1FirstLesson
+    ? Math.max(2, Math.min(3, input.maxBlocks ?? 3))
+    : Math.max(2, Math.min(8, input.maxBlocks ?? 6));
+  if (extracted.blocks.length < 2 || extracted.blocks.length > maxBlocks) {
+    throw new AgentError('model_failed', `讲义块数量须在 2 到 ${maxBlocks} 之间。`);
+  }
+  const blocks: Record<string, unknown>[] = [];
+  for (const [idx, item] of extracted.blocks.entries()) {
+    const clean = sanitizePrepBlock(item, idx);
+    if (!clean) throw new AgentError('model_failed', `讲义块 ${idx} 结构无效。`);
+    blocks.push(clean);
+  }
+  if (!blocks.some(b => b.kind === 'explanation' || b.kind === 'mkx') || !blocks.some(b => b.kind === 'question')) {
+    throw new AgentError('model_failed', '讲义至少需要包含讲解与独立检验块。');
+  }
+  const rationale = cleanText(extracted.rationale, 320);
+  return {
+    shouldAct: true, blocks, verifiedEvidenceIds,
+    ...(rationale ? { rationale } : {}),
+  };
+}
+
+export async function runBoundedClassroomPrepWithAgent(
+  input: BoundedClassroomPrepInput,
+  options: BackgroundSkillOptions = {},
+): Promise<{ readonly output: BoundedClassroomPrepOutput; readonly usage: AuthoringUsage }> {
+  const { provider } = resolveBackgroundProvider(options.provider);
+  const specs: ToolSpec[] = [];
+  if (options.evidenceRead) {
+    if (options.evidenceRead.access !== 'read') throw new AgentError('invalid_input', '备课仅允许只读证据工具。');
+    specs.push(options.evidenceRead);
+  }
+  for (const tool of options.discoverable ?? []) {
+    if (tool.access !== 'read') throw new AgentError('invalid_input', '备课扩展工具必须只读。');
+    specs.push(tool);
+  }
+  const registry = specs.length
+    ? new ToolRegistry({ specs, toolSurface: { kind: 'progressive', archive: false } })
+    : undefined;
+  const prompt = [
+    prepSections(input.isDay1FirstLesson ? 'day-one' : 'standard'),
+    '可先用只读工具核对获准证据；若获准证据不足以支撑备课，返回 {"shouldAct":false,"skipReason":"...","verifiedEvidenceIds":[]}。',
+  ].join('\n');
+  const parseFinal = (text: string) => {
+    const extracted = extractJsonObject(text);
+    if (!extracted) throw new AgentError('model_failed', '备课未输出合法 JSON。');
+    return parseBoundedClassroomPrepOutput(extracted, input);
+  };
+  try {
+    const res = await runAgent({
+      id: 'classroom-prep-bounded-v1',
+      ...(registry ? { tools: () => registry } : {}),
+      maxRounds: specs.length ? 4 : 2,
+      maxModelCalls: specs.length ? 4 : 2,
+      toolCallBudget: specs.length ? 4 : 0,
+      strictToolBudget: true,
+      parallelToolCalls: false,
+      maxNudges: 0,
+      maxContinuations: 0,
+      maxMidFlowRetries: 0,
+      maxTokens: Math.min(options.maxTokens ?? 4096, 8192),
+      buildInitialMessages: () => [
+        { role: 'system', content: prompt },
+        {
+          role: 'user',
+          content: '请根据以下获准备课上下文选择证据并输出严格 JSON：\n' + JSON.stringify({
+            triggerSource: input.triggerSource,
+            topic: input.topic,
+            minutes: input.minutes,
+            ...(input.conceptId ? { conceptId: input.conceptId } : {}),
+            ...(input.rationale ? { rationale: input.rationale } : {}),
+            evidenceCatalog: input.evidenceCatalog.slice(0, 12),
+          }),
+        },
+      ],
+      wrapUpInstruction: '工具已关闭。请输出完整 JSON（可返回 shouldAct:false 显式跳过）。',
+      finalize: state => parseFinal(state.lastText),
+    }, input, {
+      provider,
+      maxRetries: 0,
+      ...(options.requestId ? { requestId: options.requestId } : {}),
+      ...(options.timeoutMs ? { ttftMs: options.timeoutMs, idleMs: options.timeoutMs } : {}),
+      ...(options.transport ? { transport: options.transport } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.now ? { now: () => options.now!().getTime() } : {}),
+    });
+    return { output: res.output, usage: res.usage };
+  } catch (error) {
+    throw mapAgentErrorToTeachingError(error);
   }
 }

@@ -12,6 +12,7 @@ import { classroomType } from '@mangekyo/module-activity/views/classroom-values'
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { studioProjectType } from '@mangekyo/module-content/views/critique-project';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
+import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
 import {
   buildCommuteAudioBriefing, type CommuteAudioBriefing, type PocketCheatSheetData,
 } from '@mangekyo/module-plan/views/offline-deliverables';
@@ -23,21 +24,22 @@ import { backgroundBlock, examTaper } from './faculty-budget.ts';
 import {
   checkOfferingAudioReady, computeAvailableOfferingModes, defaultAudioProbe, examPermitsOfferingArtifact,
   isPracticeEligibleEntry, isPreparedBeforeExamT2, isRestrictedOfferingFact, latestWitnessPreparedAt,
-  projectVerifiedFact, validComparePair, type AudioReadinessProbe, type OfferingArtifactMode,
-  type OfferingFactRole, type ProjectedOfferingFact, type VerifiedMkxBlock,
+  projectVerifiedFact, validComparePair, type AudioReadinessProbe, type OfferingArtifactClass,
+  type OfferingArtifactMode, type OfferingFactRole, type ProjectedOfferingFact, type VerifiedMkxBlock,
 } from './offering-artifact-checks.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
 import {
   isSurfaceAnchorLocked, observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm, type SurfaceRhythm,
 } from './surface-policy.ts';
 
-export type { AudioReadinessProbe, OfferingArtifactMode, OfferingFactRole, VerifiedMkxBlock };
+export type { AudioReadinessProbe, OfferingArtifactClass, OfferingArtifactMode, OfferingFactRole, VerifiedMkxBlock };
 
 export type TemporaryViewEntry = {
   readonly ref: FactId;
   readonly rev: Revision;
   readonly factType: string;
   readonly role: OfferingFactRole;
+  readonly artifactClass?: OfferingArtifactClass;
   readonly title: string;
   readonly attribution: string;
   readonly summary: string;
@@ -233,6 +235,7 @@ function defaultIntentFor(
   if (preferredMode === 'compare' || extras.length > 0) return 'compare';
   if (primary.role === 'textbook' || primary.role === 'classroom') return 'resume';
   if (
+    primary.role === 'emergency_card' || primary.role === 'surgery_plan' ||
     primary.role === 'concept' || primary.role === 'attempt' || primary.role === 'draft' ||
     primary.role === 'note' || primary.role === 'material' || primary.role === 'paper' ||
     primary.role === 'question'
@@ -315,7 +318,7 @@ export function applyTemporaryViewOperation(
 }
 
 const DIRECT_DOMAIN_TYPES: readonly string[] = [
-  studioProjectType, classroomType, workbookCorrectionType,
+  studioProjectType, classroomType, workbookCorrectionType, blackboardEntryType,
 ];
 
 async function openOfferingFacts(
@@ -379,8 +382,9 @@ function buildViewPayload(
   },
 ): TemporaryViewPayload | undefined {
   const entries: TemporaryViewEntry[] = visible.map(e => ({
-    ref: e.ref, rev: e.rev, factType: e.factType, role: e.role, title: e.title,
-    attribution: e.attribution, summary: e.summary, folded: folded.has(e.ref),
+    ref: e.ref, rev: e.rev, factType: e.factType, role: e.role,
+    ...(e.artifactClass ? { artifactClass: e.artifactClass } : {}),
+    title: e.title, attribution: e.attribution, summary: e.summary, folded: folded.has(e.ref),
     ...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
   }));
   if (mode === 'reminder') return { kind: 'reminder', entries };

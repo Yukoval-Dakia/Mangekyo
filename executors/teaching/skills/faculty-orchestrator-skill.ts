@@ -42,12 +42,19 @@ export type FacultyInquiryProposalOutput = Readonly<{
   rationale: string;
   suggestedSmallBudget: number;
 }>;
+export type FacultyEvidenceCatalogItem = Readonly<{
+  id: string;
+  rev: number;
+  kind: string;
+  title: string;
+}>;
 export type FacultyCruiseInput = Readonly<{
   beat: CadenceBeat;
   currentDate: string;
   nowMs: number;
   maintenanceUsd: number;
   explorationUsd: number;
+  allowedSubjectIds?: readonly string[];
   overview: Readonly<{
     pendingTodos: readonly Readonly<{ id: string; title: string }>[];
     revisitCandidates: readonly Readonly<{ id: string; rev: number; kind: string; title: string; openContradictionCount: number }>[];
@@ -57,6 +64,7 @@ export type FacultyCruiseInput = Readonly<{
     entropyTop: readonly Readonly<{ dimension: string; subjectId: string; detail: string; weight: number }>[];
     activeWatches: readonly Readonly<{ dedupKey: string; expiresAtMs: number }>[];
     firedWatches: readonly Readonly<{ dedupKey: string; rationale: string }>[];
+    evidenceCatalog?: readonly FacultyEvidenceCatalogItem[];
   }>;
   mandateTexts?: readonly string[];
   mandates?: readonly { id: string; text: string }[];
@@ -64,6 +72,8 @@ export type FacultyCruiseInput = Readonly<{
 export type FacultyCruiseOutput = Readonly<{
   decisions: readonly FacultyDecisionOutput[];
   inquiryProposals: readonly FacultyInquiryProposalOutput[];
+  verifiedEvidenceIds?: readonly string[];
+  noAction?: true;
   skipReason?: string;
 }>;
 
@@ -184,14 +194,21 @@ function parseDecision(raw: unknown, input: FacultyCruiseInput): FacultyDecision
   return null;
 }
 
-function parseInquiryProposal(raw: unknown): FacultyInquiryProposalOutput | null {
+function parseInquiryProposal(
+  raw: unknown,
+  allowedSubjects?: ReadonlySet<string>,
+): FacultyInquiryProposalOutput | null {
   if (!isRecord(raw)) return null;
   const dedupKey = parseKey(raw.dedupKey),
     rationale = cleanText(raw.rationale, 400);
   if (!dedupKey || !rationale || !INQUIRY_KINDS.has(String(raw.kind))) return null;
-  const subjectIds = Array.isArray(raw.subjectIds)
+  const rawSubjects = Array.isArray(raw.subjectIds)
     ? raw.subjectIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 12)
     : [];
+  const subjectIds = allowedSubjects
+    ? rawSubjects.map(id => id.trim()).filter(id => allowedSubjects.has(id))
+    : rawSubjects;
+  if (allowedSubjects && rawSubjects.length > 0 && subjectIds.length === 0) return null;
   const suggestedSmallBudget =
     typeof raw.suggestedSmallBudget === 'number' && raw.suggestedSmallBudget > 0
       ? Math.min(5, Math.round(raw.suggestedSmallBudget * 100) / 100)
@@ -253,22 +270,40 @@ export function parseFacultyCruiseOutput(extracted: Record<string, unknown>, inp
     } else decisions.push(d);
     seenKeys.add(d.dedupKey);
   }
+  const allowedSubjects = input.allowedSubjectIds ? new Set(input.allowedSubjectIds) : undefined;
   const inquiryProposals: FacultyInquiryProposalOutput[] = [],
     existingInquiries = new Set(input.overview.inquiryBacklog.map(e => e.dedupKey));
   for (const raw of Array.isArray(extracted.inquiryProposals) ? extracted.inquiryProposals : []) {
     if (inquiryProposals.length >= 3) break;
-    const p = parseInquiryProposal(raw);
+    const p = parseInquiryProposal(raw, allowedSubjects);
     if (!p || seenKeys.has(p.dedupKey) || existingInquiries.has(p.dedupKey) || suppressed.has(p.dedupKey)) continue;
     const suggestedSmallBudget = spend(p.kind === 'free_exploration' ? 'exploration' : 'maintenance', p.suggestedSmallBudget);
     if (suggestedSmallBudget <= 0) continue;
     seenKeys.add(p.dedupKey);
     inquiryProposals.push({ ...p, suggestedSmallBudget });
   }
+  const visibleIds = new Set<string>([
+    ...(input.allowedSubjectIds ?? []),
+    ...input.overview.revisitCandidates.map(c => c.id),
+    ...input.overview.entropyTop.map(e => e.subjectId),
+    ...(input.overview.evidenceCatalog?.map(e => e.id) ?? []),
+  ]);
+  const verifiedEvidenceIds = Array.isArray(extracted.verifiedEvidenceIds)
+    ? [...new Set(
+        extracted.verifiedEvidenceIds
+          .filter((id): id is string => typeof id === 'string' && visibleIds.has(id.trim()))
+          .map(id => id.trim()),
+      )].slice(0, 12)
+    : [];
+  const skipReason = typeof extracted.skipReason === 'string' && extracted.skipReason.trim()
+    ? cleanText(extracted.skipReason, 240)
+    : undefined;
+  const noAction = decisions.length === 0 && inquiryProposals.length === 0 && Boolean(skipReason);
   return {
     decisions,
     inquiryProposals,
-    ...(typeof extracted.skipReason === 'string' && extracted.skipReason.trim()
-      ? { skipReason: cleanText(extracted.skipReason, 240) }
-      : {}),
+    ...(verifiedEvidenceIds.length ? { verifiedEvidenceIds } : {}),
+    ...(noAction ? { noAction: true as const } : {}),
+    ...(skipReason ? { skipReason } : {}),
   };
 }

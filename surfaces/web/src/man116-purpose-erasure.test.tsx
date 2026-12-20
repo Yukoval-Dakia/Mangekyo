@@ -14,7 +14,8 @@ import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
 import { CompanionCorePane, CompanionLensSlot } from './shell/DeskLens.tsx';
 import { useCuriosityHandoff } from './shell/curiosity-handoff';
-import { exploreCuriosity, SaveCuriosity } from './CuriosityEcho';
+import { CuriosityEcho, exploreCuriosity, SaveCuriosity } from './CuriosityEcho';
+import { reconcilePocketCard } from './today-v2/ExamTaperCard';
 import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { QuestionBankTab } from './materials-v2/QuestionBankTab';
 import { ExamMinefieldPanel } from './textbook/ExamMinefieldPanel';
@@ -36,7 +37,7 @@ const fetchLog: { url: string; init?: RequestInit | undefined }[] = [];
 let reply: (url: string, init: RequestInit | undefined) => Response | Promise<Response> =
   () => json({ error: 'unhandled in test' }, 503);
 beforeEach(() => {
-  localStorage.clear(); fetchLog.length = 0;
+  localStorage.clear(); sessionStorage.clear(); fetchLog.length = 0;
   vi.stubGlobal('EventSource', class { constructor(public url: string) {} addEventListener() {}
     removeEventListener() {} close() {} }); vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -476,10 +477,16 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(confirm().disabled).toBe(true); await setInputValue(fields()[0]!, question); await clickElement(confirm());
     expect(fields().map(e => e.value)).toEqual([question, notes]);
     reply = () => json({}, 201); await clickElement(confirm()); expect(fields()).toHaveLength(0);
-    const expected = { action: 'add', question, notes, purpose: 'curiosity' }; expect(posted()).toEqual([expected, expected]);
+    const expected = { action: 'add', question, notes, purpose: 'curiosity' };
+    const calls = posted();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject(expected);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(typeof calls[0].requestId).toBe('string');
     expect(review.mock.calls).toEqual([[true], [false], [true], [false]]);
     await view.rerender(<SaveCuriosity text={question + notes} />); await open();
-    expect(posted().at(-1)).toEqual(expected);
+    expect(posted().at(-1)).toMatchObject(expected);
+    expect(posted().at(-1).requestId).not.toBe(calls[0].requestId);
     await view.rerender(<SaveCuriosity text={'甲'.repeat(239) + '😀' + '乙'.repeat(1199)} />); await open();
     expect(fields().map(e => e.value.length)).toEqual([239, 1201]); expect(posted()).toHaveLength(3);
   });
@@ -774,4 +781,170 @@ it('MAN-622 考前易错只按结构化 callout 归类，不按正文措辞猜�
   }} />));
   const lists = [...minefield.container.querySelectorAll('ul')].map(ul => ul.textContent);
   expect(lists).toEqual([expect.stringContaining('这里不是易错点'), expect.stringContaining('分母不能为零')]);
+});
+
+it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收敛与灵感保存幂等隔离', async () => {
+  // MAN-393: reconcilePocketCard preserves sheet timeZone and falls back safely when missing.
+  reply = url => url.includes('deletion')
+    ? json({ deletionWatermark: '0' })
+    : json({ stabilizedCount: 1, flaggedCount: 0, notesCreated: [] }, 200, { 'X-Deletion-Watermark': '0' });
+  await reconcilePocketCard({
+    version: 'v1', generatedDate: '2027-01-03', timeZone: 'Asia/Tokyo', title: '卡', totalItems: 1, panels: [],
+  }, [{ code: 'PK-01', topic: '电磁感应', mark: 'checked' }], 'req-tz-1');
+  const tzPost = fetchLog.find(c => c.url.endsWith('/today/pocket-cheatsheet/reconcile'));
+  expect(JSON.parse(String(tzPost?.init?.body)).timeZone).toBe('Asia/Tokyo');
+  await reconcilePocketCard({
+    version: 'v1', generatedDate: '2027-01-03', timeZone: '', title: '卡', totalItems: 1, panels: [],
+  }, [{ code: 'PK-01', topic: '电磁感应', mark: 'checked' }], 'req-tz-2');
+  const fallbackPost = fetchLog.filter(c => c.url.endsWith('/today/pocket-cheatsheet/reconcile')).at(-1);
+  expect(JSON.parse(String(fallbackPost?.init?.body)).timeZone).toBeTruthy();
+
+  // MAN-496: CuriosityEcho handles already_archived, revision_conflict (no auto-retry) & 500 retry.
+  const archived = vi.fn(), refreshed = vi.fn();
+  const baseEcho = {
+    sourceKind: 'open_question' as const, purpose: ['curiosity'] as const,
+    noteId: MATERIAL, rev: 1, topic: '地铁环线', prompt: '旧日回声',
+  };
+  reply = () => json({ error: 'archived', code: 'open_question_already_archived' }, 409);
+  await using echoDone = scoped(await mountComponent(
+    <CuriosityEcho echo={baseEcho} context="物理" onArchive={archived} onRefresh={refreshed} />,
+  ));
+  await clickElement(echoDone.container.querySelector('.curiosity-echo button')!);
+  await clickElement(echoDone.container.querySelector('footer button')!);
+  expect(archived).toHaveBeenCalledWith(MATERIAL, 'already_archived');
+  expect(echoDone.container.querySelector('.curiosity-echo')).toBeNull();
+
+  fetchLog.length = 0;
+  reply = () => json({ error: 'conflict', code: 'revision_conflict' }, 409);
+  await using echoConf = scoped(await mountComponent(
+    <CuriosityEcho echo={baseEcho} context="物理" onArchive={archived} onRefresh={refreshed} />,
+  ));
+  await clickElement(echoConf.container.querySelector('.curiosity-echo button')!);
+  await clickElement(echoConf.container.querySelector('footer button')!);
+  expect(fetchLog.filter(c => c.url.endsWith('/me/open-questions'))).toHaveLength(1);
+  expect(echoConf.container.querySelector('footer button')?.textContent).not.toContain('想通了');
+  // Same noteId with newer rev resets transient conflict state and allows archiving the new rev.
+  reply = () => json({ commandId: 'c-arch', state: 'done', wrote: [{ id: MATERIAL, rev: 3 }] }, 201);
+  await echoConf.rerender(
+    <CuriosityEcho echo={{ ...baseEcho, rev: 2 }} context="物理" onArchive={archived} onRefresh={refreshed} />,
+  );
+  expect(echoConf.container.querySelector('[role="alert"]')).toBeNull();
+  await clickElement(echoConf.container.querySelector('footer button')!);
+  expect(JSON.parse(String(fetchLog.at(-1)?.init?.body))).toMatchObject({
+    action: 'archive', id: MATERIAL, expectedRev: 2,
+  });
+  expect(echoConf.container.querySelector('.curiosity-echo')).toBeNull();
+
+  // MAN-442 & MAN-497: StudioCritiqueSurface unchanged draft + curiosity 503/network/in-flight/refresh.
+  fetchLog.length = 0;
+  const proj = {
+    rev: 4, id: 'p1', title: '作品一', kind: 'essay' as const, stage: 'draft' as const,
+    brief: { goal: 'g' }, spine: { thesisOrGoal: 't', structureNodes: ['a', 'b'] },
+    drafts: [{ version: 0, body: '第一稿', annotations: [] }],
+    activeLens: null, summaryMarkdown: '摘要', latestDiff: null,
+  };
+  let qPostMode: '503' | 'network' | 'ok' = '503';
+  let qGetOk = true;
+  let currentEcho: typeof baseEcho | null = null;
+  let pendingPost: Promise<Response> | null = null;
+  reply = (url, init) => {
+    if (url.endsWith('/studio-critique/projects')) return json({ projects: [proj] });
+    if (url.includes('/curiosity/wilderness?')) return qGetOk ? json({ notes: [], echo: currentEcho }) : json({}, 503);
+    if (url.endsWith('/me/open-questions') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { action?: string };
+      if (body.action === 'archive') return json({ error: 'conflict', code: 'revision_conflict' }, 409);
+      if (pendingPost) {
+        const current = pendingPost;
+        pendingPost = null;
+        return current;
+      }
+      if (qPostMode === '503') return json({ error: 'busy' }, 503);
+      if (qPostMode === 'network') return Promise.reject(new TypeError('Failed to fetch'));
+      return json({ commandId: 'c1', state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201);
+    }
+    return json({});
+  };
+  await using studio = scoped(await mountComponent(<StudioCritiqueSurface />));
+  const editor = studio.container.querySelector<HTMLTextAreaElement>('#studio-editor')!;
+  const submitDraft = () => [...studio.container.querySelectorAll('button')]
+    .find(b => b.textContent?.includes('提交新稿'))!;
+  expect(submitDraft().disabled).toBe(true);
+  await setInputValue(editor, '第一稿改');
+  expect(submitDraft().disabled).toBe(false);
+  await setInputValue(editor, '第一稿');
+  expect(submitDraft().disabled).toBe(true);
+
+  await clickElement(studio.container.querySelectorAll('.sc-tabs [role=tab]')[1]!);
+  const input = () => studio.container.querySelector<HTMLInputElement>('input[aria-label="随手灵感"]')!;
+  const saveBtn = () => [...studio.container.querySelectorAll<HTMLButtonElement>('.sc-panel button')]
+    .find(b => b.textContent === '记下来' || b.textContent === '重试确认' || b.textContent === '重新保存')!;
+  const qPosts = () => fetchLog
+    .filter(c => c.url.endsWith('/me/open-questions') && c.init?.method === 'POST')
+    .map(c => JSON.parse(String(c.init?.body)));
+
+  await setInputValue(input(), '动摩擦为什么近似恒定');
+  await clickElement(saveBtn());
+  expect(input().value).toBe('动摩擦为什么近似恒定');
+  expect(studio.container.textContent).not.toContain('作品主干');
+  qPostMode = 'network';
+  await clickElement(saveBtn());
+  expect(input().value).toBe('动摩擦为什么近似恒定');
+  expect(qPosts()[0].requestId).toBe(qPosts()[1].requestId);
+
+  // Modifying input must rotate requestId; POST ok + GET fail only reads on refresh.
+  await setInputValue(input(), '换一个新问题');
+  qPostMode = 'ok';
+  qGetOk = false;
+  await clickElement(saveBtn());
+  expect(qPosts()[2].requestId).not.toBe(qPosts()[1].requestId);
+  expect(input().value).toBe('');
+  const savedRefreshAlert = studio.container.querySelector('.sc-panel > .sc-row[role="alert"]')?.textContent ?? '';
+  const refreshBtn = () => [...studio.container.querySelectorAll('.sc-panel > .sc-row button')]
+    .find(b => b.textContent === '刷新列表')!;
+  const beforeRefreshPosts = qPosts().length;
+  currentEcho = baseEcho;
+  qGetOk = true;
+  await clickElement(refreshBtn());
+  expect(qPosts()).toHaveLength(beforeRefreshPosts);
+
+  // Pure read-only refresh failure after echo conflict must not report saved state.
+  qGetOk = false;
+  await clickElement(studio.container.querySelector('.curiosity-echo button')!);
+  await clickElement(studio.container.querySelector('.curiosity-echo footer button')!);
+  await clickElement(studio.container.querySelector('.curiosity-echo footer button')!);
+  const pureRefreshAlert = studio.container.querySelector('.sc-panel > .sc-row[role="alert"]')?.textContent ?? '';
+  expect(pureRefreshAlert).toBeTruthy();
+  expect(pureRefreshAlert).not.toBe(savedRefreshAlert);
+  expect(pureRefreshAlert).not.toContain('已保存');
+  const postsAfterConflict = qPosts().length;
+  qGetOk = true;
+  await clickElement(refreshBtn());
+  expect(qPosts()).toHaveLength(postsAfterConflict);
+
+  // Editing input while POST is in-flight must re-enable the save button on settle (success & failure).
+  const inflightOk = Promise.withResolvers<Response>();
+  pendingPost = inflightOk.promise;
+  await setInputValue(input(), '进行中草稿甲');
+  await clickElement(saveBtn());
+  expect(saveBtn().disabled).toBe(true);
+  await setInputValue(input(), '进行中改写乙');
+  await act(async () => {
+    inflightOk.resolve(json({ commandId: 'c2', state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201));
+  });
+  await flushMicrotasks(8);
+  expect(input().value).toBe('进行中改写乙');
+  expect(saveBtn().disabled).toBe(false);
+
+  const inflightErr = Promise.withResolvers<Response>();
+  pendingPost = inflightErr.promise;
+  await clickElement(saveBtn());
+  expect(saveBtn().disabled).toBe(true);
+  await setInputValue(input(), '失败中改写丙');
+  await act(async () => { inflightErr.resolve(json({ error: 'busy' }, 503)); });
+  await flushMicrotasks(8);
+  expect(input().value).toBe('失败中改写丙');
+  expect(saveBtn().disabled).toBe(false);
+  await clickElement(saveBtn());
+  expect(qPosts().at(-1)).toMatchObject({ action: 'add', question: '失败中改写丙' });
+  expect(input().value).toBe('');
 });
