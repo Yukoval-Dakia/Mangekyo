@@ -3,7 +3,7 @@ import {
   listFactsStatus, listLiveFactRows, readAvailable, revalidateManifest,
   type Manifest, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
-import { manifestFactInputs, readLocalReceiptBases } from '@mangekyo/kernel/host-api';
+import { manifestFactInputs, readLocalReceiptBases, readSupersedingFacts } from '@mangekyo/kernel/host-api';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { claimType } from '@mangekyo/module-companion/views/claim';
@@ -67,7 +67,11 @@ export async function teachingMemoryBasis(
   const memory = statuses.filter(s => s.type === claimType || s.type === memoryAssertionType || s.type === 'learner.playbook');
   const statusById = new Map(memory.map(s => [s.id, s]));
   // Superseding rows may be outside the manifest, but must have the same type as their predecessor.
-  const live = memory.length ? await listLiveFactRows(tx, { types: [...new Set(memory.map(s => s.type))] }) : [];
+  const memoryIds = memory.map(s => s.id);
+  const [live, superseding] = memory.length ? await Promise.all([
+    listLiveFactRows(tx, { ids: memoryIds }),
+    readSupersedingFacts(tx, { types: [...new Set(memory.map(s => s.type))], targets: memoryIds }),
+  ]) : [[], []];
   const liveById = new Map(live.map(row => [row.id, row]));
   const storage = storageRead(tx);
   const held = await listMemoryHolds(tx);
@@ -82,7 +86,7 @@ export async function teachingMemoryBasis(
     const row = liveById.get(id);
     if (row?.type !== claimType || asRecord(row.data)?.category !== 'refusal') return;
   }
-  const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: uniqueIds });
+  const supersededByType = collectSupersededClaimIds(superseding, { ownTurn: turn, correctionBasisIds: uniqueIds });
 
   const ids = new Set<string>();
   const objects: StudyObjectWitness[] = [];

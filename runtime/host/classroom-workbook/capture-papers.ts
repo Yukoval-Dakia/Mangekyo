@@ -555,7 +555,7 @@ function paperReviewCrop(process: PaperProcessPage, stepId: string | null) {
 }
 
 async function readNearestExamAt(tx: k.ReadTransaction, now: number): Promise<number | undefined> {
-  const rows = await k.listLiveFactRows(tx, {
+  const rows = await k.readObjectCatalog(tx, {
     types: ['plan.rule', 'plan.goal', 'activity.studyGoal'], purpose: 'storage', order: 'changed_desc',
   });
   const today = new Date(now).toISOString().slice(0, 10);

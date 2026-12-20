@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  listEffectRows, listFactsStatus, listLiveFactRows, listTombstonedIds, listWorkByFamily, listWorkRows,
-  readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
-  type FactId, type ReadTransaction, type Revision, type Tick,
+  listEffectRows, listFactsStatus, listObjectCatalogHeads, listTombstonedIds, listWorkByFamily, listWorkRows,
+  readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readObjectCatalog,
+  readSlotDerivations, type FactId, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { listCompletedCompanionTurns } from '../knowledge/companion-turn-reads.ts';
 
@@ -60,7 +60,7 @@ export async function listAiActivityEffects(tx: ReadTransaction) {
 export const readMemoryChangeCounts = async (tx: ReadTransaction, factType: string, since: string) => {
   let corrections = 0;
   let forgotten = 0;
-  for (const r of await listLiveFactRows(tx, { types: [factType] })) {
+  for (const r of await readObjectCatalog(tx, { types: [factType] })) {
     const d = asObj(r.data);
     if (typeof d?.managed_at === 'string' && d.managed_at >= since) {
       if (d.action === 'correct') corrections++;
@@ -110,9 +110,9 @@ export async function listResearchDeltas(
   goalType: string, taskType: string, purpose: string, limit: number, retentionPermissionType: string,
 ) {
   const reviewedTick = BigInt(reviewed);
-  const live = await listLiveFactRows(tx, {
+  const live = await listObjectCatalogHeads(tx, {
     types: [settingsType, attemptType, worksheetType, goalType, taskType, retentionPermissionType],
-    purpose, order: 'changed_desc',
+    purpose, afterChangedTick: reviewed, order: 'changed_desc',
   });
   const ranks = new Map<string, number>();
   const picked: { id: string; type: string; rank: number; changedTick: string }[] = [];
@@ -130,7 +130,12 @@ export async function listResearchDeltas(
 export async function listResearchReviewAttempts(
   tx: ReadTransaction, attemptType: string, purpose: string, recentLimit: number, discovery: boolean, retentionPermissionType: string,
 ) {
-  const live = await listLiveFactRows(tx, { types: [attemptType, retentionPermissionType], purpose, order: 'created_desc' });
+  const live = await readObjectCatalog(tx, {
+    types: [attemptType, retentionPermissionType],
+    purpose,
+    order: 'created_desc',
+    ...(!discovery && { limit: recentLimit }),
+  });
   const rows: { id: string; recent: boolean }[] = [];
   for (let idx = 0; idx < live.length; idx++) {
     const row = live[idx]!;

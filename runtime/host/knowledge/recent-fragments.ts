@@ -1,5 +1,5 @@
 import {
-  factId, isRecord, listLiveFactRows, readable, snapshotFactReaders,
+  factId, isRecord, listLiveFactRows, readable, readObjectCatalog, snapshotFactReaders,
   type ExternalSourceCheck, type FactId, type FactReadOptions, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { isExternalSourceData } from '@mangekyo/module-capture/views/source';
@@ -18,7 +18,9 @@ export async function conceptTeachingReader(
 ) {
   const purpose = 'teaching';
   const held = await listMemoryHolds(tx);
-  const rows = await listLiveFactRows(tx, { types: fragmentTypes, purpose, ...(sourceIds && { ids: sourceIds }) });
+  const rows = sourceIds
+    ? await listLiveFactRows(tx, { types: fragmentTypes, purpose, ids: sourceIds })
+    : await readObjectCatalog(tx, { types: fragmentTypes, purpose });
   const allowed = await permittedMaterialIds(tx, rows, asOfMs, held);
   const permitsMaterial = (fact: FactSnapshot) => !fragmentTypes.includes(fact.type) || allowed.has(fact.ref.id);
   const permitsGraphFact = (fact: FactSnapshot) => permitsMaterial(fact) ||

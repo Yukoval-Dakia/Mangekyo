@@ -1,5 +1,5 @@
 import {
-  commandId, factId, isFactUnavailable, listLiveFactRows, readFactsWithRevs,
+  commandId, factId, isFactUnavailable, readEdgeDirectory, readFactsWithRevs, readObjectCatalog,
   type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -57,7 +57,7 @@ async function edgeAllowed(tx: ReadTransaction, edge: KnowledgeEdge) {
 }
 
 async function conceptCatalog(tx: ReadTransaction, discipline?: string) {
-  const rows = await listLiveFactRows(tx, { types: [assetType], purpose, jsonField: ['kind', 'concept'], order: 'id' });
+  const rows = await readObjectCatalog(tx, { types: [assetType], subkinds: ['concept'], purpose, order: 'id' });
   const held = await listMemoryHolds(tx);
   const scopes = await conceptScopes(tx, rows, purpose, held);
   const catalog: CaptureReceiptConceptEntry[] = [];
@@ -75,9 +75,9 @@ async function conceptCatalog(tx: ReadTransaction, discipline?: string) {
 async function bookFor(tx: ReadTransaction, concept: { id: string | null; title: string }) {
   const targets = new Map<string, string | undefined>();
   if (concept.id) {
-    const edges = (await Promise.all(['explains', 'maps_to_chapter'].map(kind =>
-      listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', kind] }),
-    ))).flat();
+    const edges = await readEdgeDirectory(tx, {
+      anchors: [concept.id], direction: 'both', relations: ['explains', 'maps_to_chapter'], purpose,
+    });
     for (const { data } of edges) {
       const edge = trySync(() => parseKnowledgeEdge(data));
       if (!edge) continue;
@@ -131,9 +131,11 @@ export async function projectReceipt(
     return { receipt: { ...receipt, canUpgradeToLearning: sourceId !== document.materialId && receipt.canUpgradeToLearning } };
   }
   const concepts = await conceptCatalog(tx, document.extraction.drafts?.subject ?? undefined);
-  const [link] = await listLiveFactRows(tx, {
-    types: [knowledgeEdgeType], purpose, jsonField: ['scope', scopeFor(document.materialId)],
+  const scope = scopeFor(document.materialId);
+  const candidateLinks = await readEdgeDirectory(tx, {
+    anchors: [sourceId], direction: 'out', relations: ['related_to'], purpose, order: 'changed_desc',
   });
+  const link = candidateLinks.find(row => trySync(() => parseKnowledgeEdge(row.data))?.scope === scope);
   const edge = link && trySync(() => parseKnowledgeEdge(link.data));
   const linked = edge?.kind === 'related_to' && edge.from.kind === 'source' && edge.to.kind === 'concept'
     && edge.from.sourceUse.id === sourceId && await edgeAllowed(tx, edge)
@@ -228,7 +230,7 @@ async function boardTarget(
     const concept = concepts.find(c => c.id === conceptId);
     let book = concept && (await bookFor(tx, concept))?.book;
     if (!book) {
-      candidates ??= (await listLiveFactRows(tx, { types: [textbookPageType], purpose })).flatMap(({ id, data }) => {
+      candidates ??= (await readObjectCatalog(tx, { types: [textbookPageType], purpose })).flatMap(({ id, data }) => {
         const page = trySync(() => parseTextbookPage(data));
         return page && !page.archived ? [{ id, title: page.title }] : [];
       });

@@ -1,6 +1,6 @@
 import {
-  factId, listFactIds, listLiveFactRows, readAvailable, readCommandsLog, readFactCommandBirth, readFactRevHistory, readTurnStreamEvents,
-  type ExternalSourceCheck, type ReadTransaction,
+  factId, listFactIds, readAvailable, readCommandsLog, readFactCommandBirth, readFactRevHistory,
+  readInteractiveCheckEvidence, readTurnStreamEvents, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { classroomCommand } from '@mangekyo/module-activity/views/classroom-values';
 import { interactiveCheck, interactiveCheckType, recordInteractiveCheck } from '@mangekyo/module-activity/views/interactive-check';
@@ -49,10 +49,9 @@ async function pendingReadable(tx: ReadTransaction, turn: SessionTurnView, check
 export async function sessionInteractionReceipts(
   tx: ReadTransaction, session: string, timeline: readonly SessionTurnView[], check: ExternalSourceCheck,
 ) {
-  if (timeline.some(turn => turn.submission.turnOnly)) return [];
-  const rows = await listLiveFactRows(tx, {
-    types: [interactiveCheckType], purpose, jsonField: ['sessionId', session], order: 'created_desc',
-  });
+  if (timeline.some(turn => turn.submission.turnOnly) || !timeline.length) return [];
+  const rows = (await readInteractiveCheckEvidence(tx, timeline.map(turn => turn.id), purpose))
+    .filter(row => optionalRecord(row.data)?.sessionId === session);
   if (!rows.length) return [];
 
   // Classroom handout submissions share the same fact type, session and turn. Verify command provenance in bulk.

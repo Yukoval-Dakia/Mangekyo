@@ -8,10 +8,10 @@ import { stableId, studioHost } from '../core/identity.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import rule from '@mangekyo/module-plan/facts/rule';
 import { deriveExamTaper } from '@mangekyo/module-plan/views/exam-taper';
-import { listLiveFactRows, listWorkRows } from '@mangekyo/kernel/host-api';
+import { listWorkRows, readObjectCatalog } from '@mangekyo/kernel/host-api';
 
 export async function examTaper(tx: ReadTransaction, at: number) {
-  const rules = await listLiveFactRows(tx, { types: [rule.type], purpose: 'storage' });
+  const rules = await readObjectCatalog(tx, { types: [rule.type], purpose: 'storage' });
   const day = isoDayAt(new Date(at).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone)!;
   return deriveExamTaper(rules.map(row => rule.schema.parse(row.data)), day);
 }

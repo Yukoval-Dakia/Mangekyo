@@ -2,9 +2,9 @@ import { schedule_agent_job, quietReason } from './schedule-agent-job.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, listWorkRows, parseManifest,
-  readFactsWithRevs, revalidateManifest, stableId, type Db, type FactSnapshot,
-  type Json, type ReadTransaction, type Revision, type Tick,
+  commandId, createAuthorizedFactReader, factId, isFactUnavailable, iterateObjectCatalog, listWorkRows,
+  parseManifest, readFactsWithRevs, revalidateManifest, stableId, type Db, type FactSnapshot,
+  type Json, type LiveFactRow, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -241,18 +241,17 @@ async function existingUnderstandings(
   tx: ReadTransaction, sourceId: string, governance: Awaited<ReturnType<typeof extractionGovernance>>,
   recipient?: WorkspaceSourceRecipient,
 ) {
-  const [candidates, stickyRows] = await Promise.all([
-    listLiveFactRows(tx, { types: [memoryAssertionType], purpose: researchPurpose, order: 'changed_desc' }),
-    listLiveFactRows(tx, { types: [memoryAssertionType], stickyOnly: true }),
-  ]);
-  const stickyIds = new Set(stickyRows.map(r => r.id));
-  const rows = candidates
-    .filter(row => {
-      if (stickyIds.has(row.id) || governance.blocked.has(row.id)) return false;
-      const d = row.data as { version?: unknown; sticky?: unknown; scope?: { kind?: unknown; object?: unknown } } | null;
-      return d?.version === 2 && d?.sticky === false && (d.scope?.kind === 'general' || d.scope?.object === sourceId);
-    })
-    .slice(0, 6);
+  const rows: LiveFactRow[] = [];
+  for await (const row of iterateObjectCatalog(tx, {
+    types: [memoryAssertionType], purpose: researchPurpose, sticky: false, order: 'changed_desc', pageSize: 32,
+  })) {
+    if (governance.blocked.has(row.id)) continue;
+    const d = row.data as { version?: unknown; sticky?: unknown; scope?: { kind?: unknown; object?: unknown } } | null;
+    if (d?.version === 2 && d?.sticky === false && (d.scope?.kind === 'general' || d.scope?.object === sourceId)) {
+      rows.push(row);
+      if (rows.length === 6) break;
+    }
+  }
   const entries = [];
   for (const row of rows) {
     const fact = await whenAvailable(() =>

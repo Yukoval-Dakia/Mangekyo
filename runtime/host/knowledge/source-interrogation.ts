@@ -1,6 +1,7 @@
 import {
-  factId, readable, listFactIds, listFactsStatus, listLiveFactRows, readAvailable, snapshotFactReaders,
-  type FactId, type FactSnapshot, type ReadTransaction,
+  factId, readable, listFactIds, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
+  readObjectCatalog, snapshotFactReaders,
+  type FactId, type FactSnapshot, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { studyAttachment } from '@mangekyo/module-activity/views/turn-values';
@@ -32,19 +33,33 @@ async function openOriginal(tx: ReadTransaction, id: string) {
   return { material, facts, source: { id, title: material.title, text: material.text, grants } };
 }
 
-async function liveBooks(tx: ReadTransaction) {
-  const rows = await listLiveFactRows(tx, { types: [textbookPageType], purpose: 'teaching', order: 'changed_desc' });
+function parseLiveBooks(rows: readonly LiveFactRow[]) {
   return rows.flatMap(row => {
     const page = trySync(() => parseTextbookPage(row.data));
     return !page || page.archived || !canInterrogate([row]) ? [] : [{ id: row.id, rev: row.currentRev, page }];
   });
 }
 
+async function liveBooks(tx: ReadTransaction, pageId?: unknown) {
+  if (pageId !== undefined) {
+    const id = typeof pageId === 'string' && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(pageId) ? factId(pageId) : null;
+    if (!id) return [];
+    const rows = await listLiveFactRows(tx, { types: [textbookPageType], purpose: 'teaching', ids: [id] });
+    return parseLiveBooks(rows);
+  }
+  const rows = await readObjectCatalog(tx, { types: [textbookPageType], purpose: 'teaching', order: 'changed_desc' });
+  return parseLiveBooks(rows);
+}
+
 /** One batch for the shelf. Do not fetch or split every intake's full text. */
 export async function sourceShelf(tx: ReadTransaction, ids: readonly FactId[]) {
   if (!ids.length) return async () => ({ learningUse: false, borrowedSliceCount: 0, lastOpenedAt: null });
   const read = snapshotFactReaders(tx)('storage', fact => fact.ref.learner === tx.learner);
-  const books = await liveBooks(tx);
+  const anchors = [...ids, ...ids.map(intakeIdFor)];
+  const books = parseLiveBooks(await readEdgeDirectory(tx, {
+    anchors, direction: 'in', relations: ['basis'], state: 'structural',
+    sourceTypes: [textbookPageType], purpose: 'teaching', order: 'changed_desc',
+  }));
   const references = books.flatMap(book => book.page.basis ?? []);
   const status = await listFactsStatus(tx, [...new Set([...ids.map(intakeIdFor), ...references.map(ref => ref.id)])]);
   const byId = new Map(status.map(row => [row.id, row]));
@@ -107,7 +122,7 @@ export async function interrogateSource(tx: ReadTransaction, id: string, input: 
     ? await openReceiptSource(tx, factId(id), textFact.rev) : undefined;
   const target = receipt?.target?.book;
   const books: SourceBook[] = [];
-  for (const book of await liveBooks(tx)) {
+  for (const book of await liveBooks(tx, input.pageId)) {
     if (input.pageId !== undefined && book.id !== input.pageId) continue;
     const resolved = await readAvailable(() => resolveSource(tx, book.id, {
       recipient: 'workspace', maySend: row => row.ref.learner === tx.learner, rootType: textbookPageType,

@@ -70,6 +70,7 @@ async function checkExternalFact(
 
 export type RecordFlowOptions = {
   directory?: FlowDirectory;
+  includeDerivations?: readonly string[];
   learningAsOfMs?: number;
   includePosttestEvidence?: boolean;
   workbookEvidence?: boolean | 'mastery' | 'practice' | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
@@ -81,32 +82,47 @@ export type RecordFlowOptions = {
   sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>;
 };
 
+export type FlowDirectoryOptions = Omit<RecordFlowOptions, 'directory'> & {
+  directory: FlowDirectory;
+};
+
 async function authorizedDerivations(
   tx: ReadTransaction,
   rows: Awaited<ReturnType<typeof readSlotDerivations>>,
   snapshots: ReadonlyMap<string, FactSnapshot>,
   use: string,
   revalidate: typeof revalidateManifest,
+  verifyMissing?: (ids: readonly string[]) => Promise<ReadonlyMap<string, FactSnapshot>>,
 ) {
   const derivations: RawFlowDerivation[] = [];
+  const parsed: Array<{
+    row: Awaited<ReturnType<typeof readSlotDerivations>>[number];
+    inputs: Awaited<ReturnType<typeof manifestFactInputs>>;
+  }> = [];
+  const missingIds = new Set<string>();
   for (const row of rows) {
     try {
       const manifest = parseManifest(row.manifest);
       if ((await revalidate(tx, manifest, use)).kind !== 'valid') continue;
       if (use !== manifest.purpose && (await revalidate(tx, manifest)).kind !== 'valid') continue;
       const inputs = await manifestFactInputs(tx, manifest.inputs);
-      if (inputs.some(input => {
-        const fact = snapshots.get(input.id);
-        return !fact || fact.ref.rev !== input.rev || fact.accessEpoch !== input.accessEpoch;
-      })) continue;
-      const { id, slotType, slotKey, value, effectiveTick } = row;
-      derivations.push({
-        id, slotType, slotKey, value, manifest: row.manifest, inputFacts: inputs,
-        ...(effectiveTick !== null ? { effectiveTick } : {}),
-      });
+      for (const input of inputs) if (!snapshots.has(input.id)) missingIds.add(input.id);
+      parsed.push({ row, inputs });
     } catch {
       continue;
     }
+  }
+  const extra = verifyMissing && missingIds.size ? await verifyMissing([...missingIds]) : undefined;
+  for (const { row, inputs } of parsed) {
+    if (inputs.some(input => {
+      const fact = snapshots.get(input.id) ?? extra?.get(input.id);
+      return !fact || fact.ref.rev !== input.rev || fact.accessEpoch !== input.accessEpoch;
+    })) continue;
+    const { id, slotType, slotKey, value, effectiveTick } = row;
+    derivations.push({
+      id, slotType, slotKey, value, manifest: row.manifest, inputFacts: inputs,
+      ...(effectiveTick !== null ? { effectiveTick } : {}),
+    });
   }
   return derivations;
 }
@@ -189,11 +205,16 @@ async function loadRecordFlow(
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
   const { excludedIds } = options;
-  const [liveFacts, rawDerivs] = options.directory ? [
-    await readFlowDirectory(tx, options.directory, use), [],
+  const isLegacyDir = options.directory === 'names' || options.directory === 'bank'
+    || (typeof options.directory === 'object' && 'questions' in options.directory);
+  const excludeHeldDir = isLegacyDir ? true : Boolean(excludedIds?.size);
+  const [liveFacts, fullDerivs] = options.directory ? [
+    await readFlowDirectory(tx, options.directory, use, { excludeHeld: excludeHeldDir }), [],
   ] as const : await Promise.all([
     listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
-    readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
+    readSlotDerivations(tx, {
+      slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true,
+    }),
   ]);
   // A held index may predate the current grant. Use it only to suppress, never as flow evidence.
   const heldIndexes = !options.directory && excludedIds?.size
@@ -297,7 +318,57 @@ async function loadRecordFlow(
     for (const id of invalid) snapshots.delete(id);
     allowed = allowed.filter(row => !invalid.has(row.id));
   }
-  const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
+  let rawDerivs = fullDerivs;
+  if (options.directory && options.includeDerivations?.length) {
+    const wanted = new Set(options.includeDerivations);
+    const queries: Promise<Awaited<ReturnType<typeof readSlotDerivations>>>[] = [];
+    const base = { lifecycles: ['effective'] as const, onlyLive: true, currentOnly: true };
+    if (wanted.has('companion.turnFeedback')) {
+      const turnIds = allowed.filter(r => r.type === 'activity.studyTurn').map(r => r.id);
+      if (turnIds.length) queries.push(readSlotDerivations(tx, { ...base, slotTypes: ['companion.turnFeedback'], slotKeys: turnIds }));
+    }
+    if (wanted.has('predict.forecast')) {
+      const conceptIds = allowed
+        .filter(r => (r.type === 'content.asset' || r.type === 'activity.workspaceEntry') && str(rec(r.data).kind) === 'concept')
+        .map(r => r.id);
+      if (conceptIds.length) queries.push(readSlotDerivations(tx, { ...base, slotTypes: ['predict.forecast'], slotKeys: conceptIds }));
+    }
+    if (wanted.has('learner.cognition')) {
+      queries.push(readSlotDerivations(tx, { ...base, slotTypes: ['learner.cognition'] }));
+    }
+    const assessTypes = ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'].filter(t => wanted.has(t));
+    if (assessTypes.length && allowed.some(r => r.type === workbookAttemptType)) {
+      queries.push(readSlotDerivations(tx, { ...base, slotTypes: assessTypes }));
+    }
+    rawDerivs = queries.length ? (await Promise.all(queries)).flat() : [];
+  }
+  const verifyMissing = options.directory ? async (ids: readonly string[]) => {
+    const extra = new Map<string, FactSnapshot>();
+    const rows = await listLiveFactRows(tx, { ids, purpose: use });
+    for (const row of rows) {
+      if (excludedIds?.has(row.id)) continue;
+      if (materials && fragmentTypes.includes(row.type) && !materials.has(row.id)) continue;
+      const snap = snapshotOf(row);
+      if (options.maySend && !options.maySend(snap)) continue;
+      try {
+        await authorize(snap);
+        if (snap.type === textbookPageType) {
+          const page = textbookPageFrom(snap);
+          if (use === 'teaching') await checkQuestionTeachingSources(basis, page);
+          else await checkSharedMaterialProvenance(basis, page.basis ?? []);
+        }
+      } catch {
+        continue;
+      }
+      if (row.type === workbookAppealGrade.type) {
+        const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade.schema.parse(row.data);
+        if (!await readWorkbookAppealGrade(basis, paperId, { id: attemptId, rev: attemptRev }, itemId)) continue;
+      }
+      extra.set(row.id, snap);
+    }
+    return extra;
+  } : undefined;
+  const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate, verifyMissing);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
   const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
   const legacy = derivations.some(d => d.slotType === 'learner.cognition');
@@ -410,11 +481,14 @@ async function loadRecordFlow(
   return { snap: { ...observed, ...(unassistedRetries && { unassistedRetries }) }, snapshots };
 }
 
+export const loadFlowDirectorySnapshot = (tx: ReadTransaction, options: FlowDirectoryOptions) =>
+  loadRecordFlow(tx, options, revalidateManifest);
+
 export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: RecordFlowOptions = {}) =>
   loadRecordFlow(tx, options, revalidateManifest);
 
 export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
-  (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds, workbookEvidence: 'practice' })).snap;
+  (await loadRecordFlow(tx, { purpose: 'storage', excludedIds, workbookEvidence: 'practice' }, revalidateManifest)).snap;
 
 export const loadWorkspaceRecordFlowSnapshot = async (
   tx: ReadTransaction, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,

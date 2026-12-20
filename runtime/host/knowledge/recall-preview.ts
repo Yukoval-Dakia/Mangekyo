@@ -1,5 +1,7 @@
-import { listLiveFactRows, readFactOrigin, snapshotFactReaders,
-  type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import {
+  readFactOrigin, readSupersedingFacts, snapshotFactReaders,
+  type FactId, type FactSnapshot, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { MEMORY_TYPES, claimBlock } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { admittedActivityFragments } from '@mangekyo/module-companion/views/activity-evidence';
@@ -88,7 +90,7 @@ export async function readRecallPreview(
   } else if (MEMORY_TYPES.has(root.type)) {
     if (root.type === 'companion.claim' && claimBlock(data) !== 'B6') return;
     if (data.withdrawn || data.cognitive_state === 'resolved' || rec(data.belief).forgotten === true) return;
-    const current = await listLiveFactRows(tx, { types: [root.type] });
+    const current = await readSupersedingFacts(tx, { types: [root.type], targets: [id] });
     if (collectSupersededClaimIds(current).get(root.type)?.has(id)) return;
     const object = rec(data.scope).object;
     const currentObject = typeof object === 'string' ? { id: object, rev: 1, kind: 'object' } : undefined;

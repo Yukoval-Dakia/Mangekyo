@@ -50,7 +50,9 @@ export function openVocabCueHost(
   }
   async function readableCues(tx: k.ReadTransaction, read: FactReader) {
     const cues = [];
-    for (const { id, currentRev, data } of await k.listLiveFactRows(tx, { types: [vocabCue.type], purpose: hc.purpose, order: 'id' })) {
+    for (const { id, currentRev, data } of await k.readObjectCatalog(tx, {
+      types: [vocabCue.type], purpose: hc.purpose, order: 'id',
+    })) {
       const value = vocabCue.schema.parse(data);
       const source = await openFact(read, k.factId(value.materialId), { mode: 'pinned', rev: value.materialRev });
       if (source?.type === vcv.textMaterialType) cues.push({ ref: { id, rev: currentRev }, value });

@@ -14,7 +14,7 @@ import {
 import { canonicalJsonString, matchKernelError } from '@mangekyo/kernel';
 import {
   classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
-  learnerId, listFactIds, listLiveFactRows, mapKernelError, readAvailable, readFactRevHistory,
+  learnerId, listFactIds, mapKernelError, readAvailable, readEdgeDirectory, readFactRevHistory,
   readCommandProposals, readRecordedCommand, snapshotFactReaders, stableId, workerStorage,
   type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type Json, type LearnerId, type LoadedModule, type ReadContext,
@@ -80,7 +80,7 @@ import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/exte
 import {
   fieldError, parseField, parseRequest, purpose as teaching, studioHost, studioLearner,
 } from '../core/identity.ts';
-import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadRecordFlowSnapshot } from '../core/record-flow.ts';
+import { authoringWitnesses, loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '@mangekyo/module-content/views/textbook-receipt';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { studioWorkbookSourceResolver } from './posttest-reads.ts';
@@ -167,7 +167,7 @@ const extractConceptSummary = (value: Record<string, unknown>): string | undefin
   return typeof value.summary === 'string' ? clip(stripMkxToFallback(value.summary), 120) || undefined : undefined;
 };
 async function chapterEdges(tx: ReadTransaction, page: string, purpose: string, order: 'changed_desc' | 'id') {
-  const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order });
+  const rows = await readEdgeDirectory(tx, { anchors: [page], direction: 'both', purpose, order });
   return rows.flatMap(({ id, data, currentRev }) => {
     const edge = data as EdgeShapeLike;
     const pair = chapterConceptPair(edge, page);
@@ -352,7 +352,11 @@ async function readTransitionPrimer(
     }
   }
   if (!byId.size) return null;
-  const snap = await loadRecordFlowSnapshot(tx);
+  const { snap } = await loadFlowDirectorySnapshot(tx, {
+    purpose: STORAGE,
+    directory: { conceptPrimer: [...byId.keys()] },
+    includeDerivations: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
+  });
   const concepts: TransitionPrimerConcept[] = [];
   for (const concept of byId.values()) {
     const neighbors = snap.neighborsById.get(concept.conceptId) ?? [];
@@ -889,7 +893,13 @@ export function openTextbook(
       return runRead(learner, async (tx, check) => {
         const ids = await listFactIds(tx, { types: [textbookPageType, organizerNoteType], order: 'changed_desc' });
         const [pages, legacyNotes]: [TextbookShelfSummary[], TextbookSummary[]] = [[], []];
-        const shelfSnap = input.shelf ? (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: STORAGE })).snap : undefined;
+        const shelfSnap = input.shelf && ids.length
+          ? (await loadFlowDirectorySnapshot(tx, {
+              purpose: STORAGE,
+              directory: { textbookShelf: ids },
+              includeDerivations: ['companion.turnFeedback'],
+            })).snap
+          : undefined;
         for (let offset = 0; offset < ids.length; offset += 64) {
           const reader = snapshotFactReaders(tx)(purpose, () => true);
           const page = ids.slice(offset, offset + 64);

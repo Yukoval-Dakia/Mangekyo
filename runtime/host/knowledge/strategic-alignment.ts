@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  commandId, isKernelErrorKind, listLiveFactRows, readCurrentValueDerivations, readRecordedCommand,
+  commandId, isKernelErrorKind, readCurrentValueDerivations, readObjectCatalog, readRecordedCommand,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
@@ -264,7 +264,7 @@ function resolveExplicitDecisionWrite(input: Record<string, unknown>, singletonI
   return m.phase !== undefined ? { type: campaignArcType, id: singletonId(campaignArcType), patch: { phase: m.phase } } : null;
 }
 async function queryFacts(tx: ReadTransaction, types: readonly string[]): Promise<readonly RawStrategicFactRow[]> {
-  const rows = await listLiveFactRows(tx, { types, purpose: 'storage', order: 'changed_desc' });
+  const rows = await readObjectCatalog(tx, { types, purpose: 'storage', order: 'changed_desc' });
   return rows.map(({ id, type, data }) => ({ id, type, data: asObj(data) }));
 }
 export function openStrategicAlignment(db: Db, options: { readonly learner?: LearnerId; readonly now?: () => string } = {}) {

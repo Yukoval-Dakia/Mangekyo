@@ -1,7 +1,7 @@
 import { onboardingUndoKey, undoOnboarding } from './decisions.ts';
 import { randomUUID } from 'node:crypto';
 import {
-  listFactIds, listFactsStatus, listLiveFactRows,
+  countCatalogSubkinds, listFactIds, listFactsStatus, listLiveFactRows, listObjectCatalogHeads,
   readEffectReceipt, readFactRevHistory, recordCompletedEffect,
   type CommandHooks, type Db, type DurableJobHandler,
   type FactId, type Json, type ReadTransaction,
@@ -137,24 +137,22 @@ export function openOnboarding(
     status: async () => {
       const [counts, provider] = await Promise.all([
         host.snapshot(async tx => {
-          const [assets, goals, examIds, memoryIds] = await Promise.all([
-            listLiveFactRows(tx, { types: [assetType], purpose: 'storage', order: 'id' }),
-            listLiveFactRows(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
+          const [byKind, goalHeads, examIds, memoryIds] = await Promise.all([
+            countCatalogSubkinds(tx, assetType, ['discipline', 'concept', 'question'], 'storage'),
+            listObjectCatalogHeads(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
             listFactIds(tx, { types: [rule.type], purpose: 'storage', jsonField: ['kind', 'exam'] }),
             listFactIds(tx, { types: [learnerPreferenceType, 'companion.claim'], purpose, limit: 500 }),
           ]);
-          const byKind = { discipline: 0, concept: 0, question: 0 };
-          for (const { data: value } of assets) {
-            const k = (value as { kind?: unknown } | null)?.kind;
-            if (k === 'discipline' || k === 'concept' || k === 'question') byKind[k] += 1;
-          }
-          const goalText = (goals[0]?.data as { text?: unknown } | null)?.text;
+          const latestGoal = goalHeads[0]
+            ? (await listLiveFactRows(tx, { ids: [goalHeads[0].id], purpose: 'storage' }))[0]
+            : undefined;
+          const goalText = (latestGoal?.data as { text?: unknown } | null)?.text;
           return {
-            goals: goals.length,
+            goals: goalHeads.length,
             memories: memoryIds.length,
-            disciplines: byKind.discipline,
-            concepts: byKind.concept,
-            questions: byKind.question,
+            disciplines: byKind.discipline ?? 0,
+            concepts: byKind.concept ?? 0,
+            questions: byKind.question ?? 0,
             goalText: typeof goalText === 'string' ? goalText : '',
             upcomingExamCount: examIds.length,
           };
