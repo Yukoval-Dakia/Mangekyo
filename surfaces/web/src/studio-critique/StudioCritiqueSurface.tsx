@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, formatLearnerError, isAuthRequired } from '../api';
+import {
+  api, ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, formatLearnerError, isAuthRequired, requestId,
+} from '../api';
 import { latestKey, observedDeletionWatermark, subscribeDeletionWatermark, subscribeMaterialAccess } from '../deletion-watermark';
 import { dismissUndoToast, showUndoToast } from '../ui/UndoToast';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
-import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
+import {
+  classifyCuriositySaveError, CuriosityEcho, exploreCuriosity, readPendingCuriosity, sameCuriosityPayload,
+  writePendingCuriosity, type Echo, type PendingCuriositySave,
+} from '../CuriosityEcho';
 import MathText from '../math-text';
 import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard, useLiveResource } from '../ui';
 import { CARE_PAUSE_CHANGED_EVENT } from '../shell/care-pause';
@@ -96,8 +101,15 @@ type ProjectEdit = {
   baseRev: number;
   sourceVersion?: number | undefined;
   brief: boolean;
+  requestId?: string | undefined;
   saving?: boolean;
   conflict?: { after: number; submitted: string };
+};
+
+const STUDIO_CURIOSITY_KEY = 'mangekyo:pending-curiosity:studio';
+type CuriosityStatus = {
+  readonly phase: 'saving' | 'saved' | 'saved_refresh_failed' | 'uncertain' | 'rejected';
+  readonly message: string;
 };
 
 function DraftHistory({ project, blocked, resume }: {
@@ -172,7 +184,10 @@ export function StudioCritiqueSurface() {
   const [session, setSession] = useState(0);
   const [locked, setLocked] = useState(isAuthRequired);
   useLayoutEffect(() => {
-    const reset = () => setSession(previous => previous + 1);
+    const reset = () => {
+      writePendingCuriosity(STUDIO_CURIOSITY_KEY, null);
+      setSession(previous => previous + 1);
+    };
     const lock = () => { setLocked(true); reset(); };
     const unlock = () => { setLocked(false); reset(); };
     const clear = (event: StorageEvent) => {
@@ -201,7 +216,13 @@ function StudioSession() {
   const [title, setTitle] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [openQ, setOpenQ] = useState('');
+  const restoredCuriosity = useRef<PendingCuriositySave | null | undefined>(undefined);
+  if (restoredCuriosity.current === undefined) restoredCuriosity.current = readPendingCuriosity(STUDIO_CURIOSITY_KEY);
+  const [openQ, setOpenQ] = useState(() => restoredCuriosity.current?.question ?? '');
+  const pendingCuriosityRef = useRef<PendingCuriositySave | null>(restoredCuriosity.current);
+  const curiositySavingRef = useRef(false);
+  const curiosityDraftGen = useRef(0);
+  const [curiosityStatus, setCuriosityStatus] = useState<CuriosityStatus | null>(null);
   const [edits, setEdits] = useState(new Map<string, ProjectEdit>());
   const [verifying, setVerifying] = useState(false);
   const access = useRef(0);
@@ -225,31 +246,43 @@ function StudioSession() {
     if (toast.current) dismissUndoToast(toast.current);
   }, []);
 
+  const clearPendingCuriosity = useCallback(() => {
+    curiosityDraftGen.current++;
+    pendingCuriosityRef.current = null;
+    writePendingCuriosity(STUDIO_CURIOSITY_KEY, null);
+  }, []);
+
   const denyAccess = useCallback(() => {
     invalidate();
+    clearPendingCuriosity();
     revisions.current.clear();
     setData({ projects: [], notes: [], echo: null });
     setEdits(new Map());
     setTitle(null);
     setOpenQ('');
+    setCuriosityStatus(null);
     setVerifying(true);
     setProjectRead('failed');
-  }, [invalidate]);
+  }, [clearPendingCuriosity, invalidate]);
 
-  const loadCuriosity = useCallback(async (project?: StudioProjectView) => {
+  const loadCuriosity = useCallback(async (project?: StudioProjectView): Promise<boolean> => {
     const load = ++latestCuriosity.current;
     const shelf = project ? undefined : await safeApi<Shelf>('/textbooks', {});
-    if (load !== latestCuriosity.current) return;
+    if (load !== latestCuriosity.current) return false;
     const recent = shelf?.pages?.[0] ?? shelf?.legacyNotes?.[0];
     const keywords = project ? [project.title, project.brief.goal].join(',') : recent?.title;
     const query = new URLSearchParams(keywords ? { keywords } : { context: 'recent' });
-    const cRes = await safeApi<{ notes?: CuriosityNoteView[]; echo?: Echo }>(`/curiosity/wilderness?${query}`, {});
-    if (load !== latestCuriosity.current) return;
+    const cRes = await api<{ notes?: CuriosityNoteView[]; echo?: Echo }>(`/curiosity/wilderness?${query}`, {
+      cache: 'no-store',
+    }).catch(() => null);
+    if (load !== latestCuriosity.current) return false;
+    if (!cRes || !Array.isArray(cRes.notes)) return false;
     setData(prev => ({
       ...prev,
-      notes: Array.isArray(cRes.notes) ? cRes.notes : [],
+      notes: cRes.notes!,
       echo: cRes.echo ?? null,
     }));
+    return true;
   }, []);
 
   const loadAll = useCallback(async function refresh(): Promise<void> {
@@ -286,9 +319,11 @@ function StudioSession() {
     void loadAll();
     const revoke = subscribeDeletionWatermark(() => {
       invalidate();
+      clearPendingCuriosity();
       setVerifying(true);
       setData({ projects: [], notes: [], echo: null });
       setStatus('');
+      setCuriosityStatus(null);
     }, true);
     const unsubscribe = subscribeMaterialAccess(() => void loadAll());
     return () => {
@@ -296,7 +331,7 @@ function StudioSession() {
       unsubscribe();
       invalidate();
     };
-  }, [invalidate, loadAll]);
+  }, [clearPendingCuriosity, invalidate, loadAll]);
 
   const dirty = edits.size > 0;
   useEffect(() => {
@@ -340,12 +375,90 @@ function StudioSession() {
     const id = active.id;
     const expectedRev = reviewedRev ?? edit.baseRev;
     if (!Number.isSafeInteger(expectedRev) || expectedRev < 1) return;
-    updateEdit(id, prev => prev && { ...prev, saving: true });
+    const reqId = edit.requestId ?? requestId();
+    updateEdit(id, prev => prev && { ...prev, saving: true, requestId: reqId });
     const action = brief
       ? { op: 'lock_spine', thesis: outline[0], structureNodes: outline.slice(1) }
       : { op: 'draft', body: draftText };
-    void postAction('/studio-critique/projects', { ...action, id, expectedRev },
+    void postAction('/studio-critique/projects', { ...action, id, expectedRev, requestId: reqId },
       brief ? '已锁定作品主干，可以提交初稿。' : '已记录新稿版本。');
+  }
+
+  function handleOpenQChange(next: string) {
+    setOpenQ(next);
+    curiosityDraftGen.current++;
+    if (!sameCuriosityPayload(pendingCuriosityRef.current, { question: next.trim() })) {
+      pendingCuriosityRef.current = null;
+      writePendingCuriosity(STUDIO_CURIOSITY_KEY, null);
+    }
+    setCuriosityStatus(prev => prev?.phase === 'saving' ? prev : null);
+  }
+
+  async function refreshCuriosityList() {
+    const ok = await loadCuriosity(active ?? undefined);
+    setCuriosityStatus(ok
+      ? { phase: 'saved', message: '已刷新好奇心抽屉。' }
+      : { phase: 'saved_refresh_failed', message: '灵感已保存，但暂时未能刷新列表。请稍后再试刷新，无需重复提交。' });
+  }
+
+  async function saveCuriosityNote() {
+    const raw = openQ;
+    const trimmed = raw.trim();
+    if (!trimmed || curiositySavingRef.current) return;
+    const generation = access.current;
+    const draftGen = curiosityDraftGen.current;
+    const obsolete = () => generation !== access.current;
+    const persisted = readPendingCuriosity(STUDIO_CURIOSITY_KEY);
+    const existing = sameCuriosityPayload(pendingCuriosityRef.current, { question: trimmed })
+      ? pendingCuriosityRef.current
+      : sameCuriosityPayload(persisted, { question: trimmed })
+        ? persisted
+        : null;
+    const pending: PendingCuriositySave = existing ?? { requestId: requestId(), question: trimmed };
+    pendingCuriosityRef.current = pending;
+    writePendingCuriosity(STUDIO_CURIOSITY_KEY, pending);
+    curiositySavingRef.current = true;
+    setCuriosityStatus({ phase: 'saving', message: '正在保存灵感…' });
+    let posted = false;
+    try {
+      await api('/me/open-questions', {
+        method: 'POST',
+        body: { action: 'add', question: raw, purpose: 'curiosity', requestId: pending.requestId },
+      });
+      posted = true;
+      if (obsolete()) return;
+      if (readPendingCuriosity(STUDIO_CURIOSITY_KEY)?.requestId === pending.requestId) {
+        writePendingCuriosity(STUDIO_CURIOSITY_KEY, null);
+      }
+      if (pendingCuriosityRef.current?.requestId === pending.requestId) pendingCuriosityRef.current = null;
+      setOpenQ(q => q === raw ? '' : q);
+    } catch (error) {
+      if (obsolete()) return;
+      const classified = classifyCuriositySaveError(error);
+      if (classified.kind === 'auth') {
+        denyAccess();
+        return;
+      }
+      if (classified.rotateRequestId && pendingCuriosityRef.current?.requestId === pending.requestId) {
+        pendingCuriosityRef.current = null;
+        writePendingCuriosity(STUDIO_CURIOSITY_KEY, null);
+      }
+      if (curiosityDraftGen.current === draftGen) {
+        setCuriosityStatus({
+          phase: classified.kind === 'uncertain' ? 'uncertain' : 'rejected',
+          message: classified.message,
+        });
+      }
+      return;
+    } finally {
+      curiositySavingRef.current = false;
+    }
+    if (!posted || obsolete()) return;
+    const refreshed = await loadCuriosity(active ?? undefined);
+    if (obsolete() || curiosityDraftGen.current !== draftGen) return;
+    setCuriosityStatus(refreshed
+      ? { phase: 'saved', message: '已放进好奇心抽屉。' }
+      : { phase: 'saved_refresh_failed', message: '灵感已保存，但暂时未能刷新列表。请仅刷新列表，无需重复提交。' });
   }
 
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
@@ -360,7 +473,7 @@ function StudioSession() {
         const expectedRev = body.expectedRev ?? (body.id === active?.id
           ? Math.max(current ?? 0, active?.rev ?? 0) : 0);
         const readAtStart = latestLoad.current;
-        const result = await api<{ project?: StudioProjectView; undo_token?: string }>(path, {
+        const result = await api<{ project?: StudioProjectView; undo_token?: string; unchanged?: boolean }>(path, {
           method: 'POST', body: expectedRev ? { ...body, expectedRev } : body,
         });
         if (obsolete()) return false;
@@ -371,7 +484,7 @@ function StudioSession() {
             await loadAll();
             if (obsolete() || !revisions.current.has(project.id)) return true;
           }
-          const token = result.undo_token;
+          const token = result.unchanged ? undefined : result.undo_token;
           const deletionWatermark = observedDeletionWatermark();
           if (token) toast.current = showUndoToast({
             phase: 'success', message: okMsg, undoToken: token, undoLabel: '撤回',
@@ -409,7 +522,7 @@ function StudioSession() {
               : [...prev.projects, project],
           }));
         }
-        setStatus(project ? '' : okMsg);
+        setStatus(result?.unchanged ? '当前内容已保存，没有新的修改。' : project ? '' : okMsg);
         if (!project) await loadAll();
         return true;
       } catch (err) {
@@ -540,7 +653,7 @@ function StudioSession() {
                   {edit
                     ? <>{edit.saving ? '提交中' : '未提交'} · 起稿修订 {edit.baseRev}
                         {edit.sourceVersion !== undefined && ` · 从正文 v${edit.sourceVersion} 接写`}</>
-                    : latestDraft ? `已保存 · 正文 v${latestDraft.version}` : brief ? '填写主干' : '撰写初稿'}
+                    : latestDraft ? `当前内容已保存 · 正文 v${latestDraft.version}` : brief ? '填写主干' : '撰写初稿'}
                   {' · 当前修订 '}{active.rev}
                 </p>
                 {conflict && (
@@ -557,9 +670,17 @@ function StudioSession() {
                   disabled={brief && edit?.saving}
                   autoComplete="off"
                   value={draftText}
-                  onValue={text => updateEdit(active.id, prev => ({
-                    ...(prev ?? { baseRev: active.rev, brief, sourceVersion: latestDraft?.version }), text,
-                  }))}
+                  onValue={text => updateEdit(active.id, prev => {
+                    if (!brief && !prev?.conflict && (!prev || prev.baseRev === active.rev) &&
+                        latestDraft && text === latestDraft.body) {
+                      return undefined;
+                    }
+                    return {
+                      ...(prev ?? { baseRev: active.rev, brief, sourceVersion: latestDraft?.version }),
+                      text,
+                      requestId: undefined,
+                    };
+                  })}
                   placeholder={brief ? '首行写核心论点，再分行列出至少两个结构要点。' : '在此打磨草稿…'}
                 />
                 {conflict ? (
@@ -624,20 +745,48 @@ function StudioSession() {
         <SurfaceCard tone="low" className="sc-panel">
           <h2 className="sc-h2">好奇心抽屉</h2>
           {data.echo && (
-            <CuriosityEcho key={JSON.stringify([data.echo.noteId, active?.id, active?.title])} echo={data.echo}
+            <CuriosityEcho
+              key={JSON.stringify([data.echo.noteId, data.echo.rev, active?.id, active?.title])}
+              echo={data.echo}
               context={active ? { projectTitle: active.title } : {}}
-              onArchive={id => setData(prev => ({ ...prev, echo: null, notes: prev.notes.filter(n => n.id !== id) }))} />
+              onArchive={(id, reason) => {
+                setData(prev => ({
+                  ...prev,
+                  echo: prev.echo?.noteId === id ? null : prev.echo,
+                  notes: prev.notes.filter(n => n.id !== id),
+                }));
+                if (reason === 'already_archived') {
+                  setCuriosityStatus({ phase: 'saved', message: '这条随手灵感已在别处收好，已更新列表。' });
+                }
+              }}
+              onRefresh={() => void refreshCuriosityList()}
+            />
           )}
           <div className="sc-row">
             <input className="sc-field" aria-label="随手灵感" maxLength={240} value={openQ}
-              onChange={e => setOpenQ(e.currentTarget.value)} placeholder="写下一个想慢慢琢磨的问题…" />
-            <Button variant="tonal" size="sm" disabled={!openQ.trim()} onClick={async () => {
-              const body = { action: 'add', question: openQ, purpose: 'curiosity' };
-              if (await postAction('/me/open-questions', body, '已放进好奇心抽屉。')) {
-                setOpenQ(q => q === body.question ? '' : q);
-              }
-            }}>记下来</Button>
+              onChange={e => handleOpenQChange(e.currentTarget.value)} placeholder="写下一个想慢慢琢磨的问题…" />
+            <Button variant="tonal" size="sm"
+              loading={curiosityStatus?.phase === 'saving'}
+              disabled={!openQ.trim() || curiosityStatus?.phase === 'saving'}
+              onClick={() => void saveCuriosityNote()}>
+              {curiosityStatus?.phase === 'uncertain'
+                ? '重试确认'
+                : curiosityStatus?.phase === 'rejected'
+                  ? '重新保存'
+                  : '记下来'}
+            </Button>
           </div>
+          {curiosityStatus && (
+            <div className="sc-row" role={curiosityStatus.phase === 'saved' || curiosityStatus.phase === 'saving'
+              ? 'status' : 'alert'}>
+              <span>{curiosityStatus.message}</span>
+              {curiosityStatus.phase === 'saved_refresh_failed' && (
+                <Button type="button" size="sm" variant="text" onClick={() => void refreshCuriosityList()}>
+                  刷新列表
+                </Button>
+              )}
+            </div>
+          )}
           {data.notes.map(n => (
             <article key={n.id} className="sc-note">
               <strong>{n.topic}</strong>

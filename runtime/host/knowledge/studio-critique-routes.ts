@@ -4,8 +4,8 @@ import {
   anchoredSpan, readerLensName, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import {
-  commandId, factId, listLiveFactRows,
-  type Db, type Json, type ReadTransaction,
+  canonicalJsonString, classifyTypedKernelError, commandId, factId, isFactUnavailable, isRecord, LifecycleError,
+  listLiveFactRows, readRecordedCommand, type Db, type FactId, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { critiqueRevisionPairs } from '@mangekyo/module-activity/views/process-trace-asset';
 import { companionPersonaType, isTemporaryFullSupportActive, normalizeCompanionPersona } from '@mangekyo/module-companion/views/persona';
@@ -20,9 +20,10 @@ import {
   buildCraftFirstHelpSlice, deriveAutonomyReadiness, selectSelfCheckLensItems, soloFlightAvailability,
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
 } from '@mangekyo/module-learner/views/autonomy-fading';
+import openQuestion from '@mangekyo/module-learner/facts/open-question';
 import {
   assertCuriosityFields, assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, isCuriosityIsolated,
-  manageOpenQuestionCommand,
+  manageOpenQuestionCommand, openQuestionType,
 } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { cooldownLabel, curiosityOwner, readCuriosity, readOpenQuestions, readQuietHours } from './curiosity.ts';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
@@ -33,7 +34,9 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { undoProjectRevision } from '../core/decisions.ts';
 import { RequestError, resolveAuthorizedProvider, submittedWatermark } from '../core/endpoint-kit.ts';
-import { companionPersonaId, stableId, studioHost, studioModule, ulidExact } from '../core/identity.ts';
+import {
+  companionPersonaId, loadedCommandSchema, parseRequest, stableId, studioHost, studioModule, ulidExact,
+} from '../core/identity.ts';
 import { readHabits, readProjects, saveStudioAction } from './studio-projects.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 
@@ -251,6 +254,42 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number, time
   };
 }
 
+const unavailableOpenQuestion = () =>
+  new RequestError(404, '找不到这条随手灵感，可能已移除或当前不可用。', 'open_question_unavailable');
+const alreadyArchivedOpenQuestion = () =>
+  new RequestError(409, '这条随手灵感已在别处收好。', 'open_question_already_archived');
+const revisedOpenQuestion = () =>
+  new RequestError(409, '这条随手灵感已在别处更新，请刷新核对最新内容后再操作。', 'revision_conflict');
+const duplicateOpenQuestion = () =>
+  new RequestError(409, '这次保存的内容与之前的请求不同，请重新确认后再试。', 'duplicate_request_conflict');
+const isCuriosityPurposeInput = (purpose: unknown) =>
+  purpose === CURIOSITY_PURPOSE ||
+  (Array.isArray(purpose) && purpose.length === 1 && purpose[0] === CURIOSITY_PURPOSE);
+const withoutNow = (record: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'now'));
+
+function parseOptionalRequestId(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') throw new RequestError(400, '请求标识无效。', 'invalid_field', 'requestId');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new RequestError(400, '请求标识无效。', 'invalid_field', 'requestId');
+  }
+  return trimmed;
+}
+
+function translateOpenQuestionError(error: unknown): never {
+  if (error instanceof RequestError || error instanceof LifecycleError) throw error;
+  const { kind } = classifyTypedKernelError(error);
+  if (kind === 'not_found' || kind === 'denied' || kind === 'retracted' || kind === 'purpose_write_denied') {
+    throw unavailableOpenQuestion();
+  }
+  if (kind === 'revision_conflict') throw revisedOpenQuestion();
+  if (kind === 'duplicate_command') throw duplicateOpenQuestion();
+  if (kind === 'already_exists') throw new RequestError(409, '这条随手灵感已存在，请刷新核对。', 'already_exists');
+  throw error;
+}
+
 export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): RoutePack {
   const host = studioHost(deps.db);
   return kit => {
@@ -286,28 +325,87 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
       // 模型调用期间作品可能已更新，写入时必须在锁内重读。
       return host.lockedTx(tx => wrapProjectOp(async () => {
         const saved = await saveStudioAction(host, tx, input, normalizedInput, nowIso, reviewedRev);
-        if (!saved.project) return saved;
+        if (!('project' in saved) || !saved.project) return saved;
         return {
-          ...saved, project: enrichProject(saved.project), ...(op === 'lock_spine' ? { spine: saved.project.spine } : {}), ...skillMeta,
+          ...saved, project: enrichProject(saved.project),
+          ...(op === 'lock_spine' ? { spine: saved.project.spine } : {}), ...skillMeta,
         };
       }));
-    }, 201);
+    }, result => (result as { unchanged?: boolean })?.unchanged ? 200 : 201);
+
+    const readVerifiedOpenQuestion = async (tx: ReadTransaction, id: FactId) => {
+      let current;
+      try {
+        current = await host.read(tx, CURIOSITY_PURPOSE).fact(id, { mode: 'following' });
+      } catch (error) {
+        if (isFactUnavailable(error)) throw unavailableOpenQuestion();
+        throw error;
+      }
+      if (current.type !== openQuestionType || !isCuriosityIsolated(current) ||
+          (current.purpose && (current.purpose.length !== 1 || current.purpose[0] !== CURIOSITY_PURPOSE))) {
+        throw unavailableOpenQuestion();
+      }
+      return { current, existing: openQuestion.schema.parse(current.value) };
+    };
 
     const manageQuestion = async (input: Record<string, unknown>, now = new Date().toISOString()) => {
       const { action, question, domain, notes, tags, expectedRev } = input;
       try { assertCuriosityFields(input); }
       catch { throw new RequestError(400, '随手灵感只收下问题和摘录。'); }
-      if (input.purpose !== undefined && !isCuriosityIsolated({ value: input })) {
+      if (input.purpose !== undefined && !isCuriosityPurposeInput(input.purpose)) {
         throw new RequestError(400, '随手灵感只用于好奇心抽屉。');
       }
+      const reqId = parseOptionalRequestId(input.requestId);
       const rawId = typeof input.id === 'string' ? input.id.trim() : '';
-      if ((!rawId && action !== 'add') || (rawId && !ulidExact.test(rawId))) throw new RequestError(400, '问题标识无效。');
-      const id = factId(rawId || stableId('open-q', now, String(question ?? '')));
-      return host.boundHandler([await studioModule('learner')], createStudioCommandHooks())({
-        type: manageOpenQuestionCommand, purpose: CURIOSITY_PURPOSE,
-        id: commandId(stableId('cmd-open-q', id, String(action), now)),
-        input: Object.fromEntries(Object.entries({ action, id, now, question, domain, notes, tags, expectedRev })
-          .filter(([, value]) => value !== undefined)) as Json,
+      if ((!rawId && action !== 'add') || (rawId && !ulidExact.test(rawId))) {
+        throw new RequestError(400, '问题标识无效。');
+      }
+      const id = factId(
+        rawId || (reqId
+          ? stableId('open-q', host.learner, reqId)
+          : stableId('open-q', host.learner, now, String(question ?? ''))),
+      );
+      const cmdId = commandId(
+        reqId
+          ? stableId('cmd-open-q', host.learner, String(action), reqId)
+          : stableId('cmd-open-q', id, String(action), now),
+      );
+      const learnerMod = await studioModule('learner');
+      const commandSchema = loadedCommandSchema(learnerMod, manageOpenQuestionCommand).schema;
+      const rawPayload = Object.fromEntries(
+        Object.entries({ action, id, now, question, domain, notes, tags, expectedRev })
+          .filter(([, value]) => value !== undefined),
+      );
+      const parsedInput = parseRequest(
+        () => commandSchema.parse(rawPayload), '随手灵感格式无效。',
+      ) as Record<string, unknown>;
+      return host.lockedTx(async tx => {
+        const dispatch = (payload: Json) =>
+          host.boundHandler([learnerMod], createStudioCommandHooks(), tx)({
+            type: manageOpenQuestionCommand, purpose: CURIOSITY_PURPOSE, id: cmdId, input: payload,
+          }).catch(translateOpenQuestionError);
+        const prior = reqId ? await readRecordedCommand(tx, cmdId) : undefined;
+        if (prior) {
+          const stored = isRecord(prior.input) && isRecord(prior.input.input) ? prior.input.input : null;
+          const samePayload = !!stored &&
+            canonicalJsonString(withoutNow(stored) as Json) === canonicalJsonString(withoutNow(parsedInput) as Json);
+          if (prior.type !== manageOpenQuestionCommand || prior.state !== 'done' || !samePayload) {
+            throw duplicateOpenQuestion();
+          }
+          const { existing } = await readVerifiedOpenQuestion(tx, id);
+          if (action === 'add' && existing.status === 'archived') {
+            throw new RequestError(409, '这条随手灵感已归档，不会重新打开。', 'open_question_already_archived');
+          }
+          return dispatch(stored as Json);
+        }
+        if (action !== 'add') {
+          const { current, existing } = await readVerifiedOpenQuestion(tx, id);
+          if (action === 'archive' && existing.status === 'archived') throw alreadyArchivedOpenQuestion();
+          if (current.ref.rev !== parsedInput.expectedRev) {
+            throw existing.status === 'archived' ? alreadyArchivedOpenQuestion() : revisedOpenQuestion();
+          }
+        }
+        return dispatch(parsedInput as Json);
       });
     };
     kit.get('/api/curiosity/wilderness', (_p, { searchParams: sp }) =>
@@ -330,10 +428,16 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
     );
     kit.post('/api/curiosity/wilderness', async input => {
       const createdAt = new Date().toISOString();
-      const raw = typeof input.id === 'string' && input.id ? input.id : stableId('curiosity', createdAt, String(input.topic));
+      const reqId = parseOptionalRequestId(input.requestId);
+      const raw = typeof input.id === 'string' && input.id
+        ? input.id
+        : reqId ? stableId('open-q', host.learner, reqId) : stableId('curiosity', createdAt, String(input.topic));
       const id = ulidExact.test(raw) ? raw : stableId('curiosity', raw);
       const note = await wrapProjectOp(async () => assertCuriosityWildernessPure({ ...input, id, createdAt }));
-      await manageQuestion({ action: 'add', id, question: note.topic, notes: note.excerpt, tags: note.tags }, createdAt);
+      await manageQuestion({
+        action: 'add', id, question: note.topic, notes: note.excerpt, tags: note.tags,
+        ...(reqId ? { requestId: reqId } : {}),
+      }, createdAt);
       return { note };
     }, 201);
     kit.post('/api/curiosity/echo/dismiss', () => host.lockedTx(async tx => {
