@@ -7,8 +7,10 @@ import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { createLearningTurnAdapter } from '@mangekyo/teaching/learning-tools';
 import { openQuestionForRelease, questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { backfillCatalog, derivationId, readProposalById, storeSettledValue } from '@mangekyo/kernel/host-api';
 import { studioLearner, stableId, storageRead } from '../../core/identity.ts';
+import { loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
 import {
   conceptId, fixture, id, linkSource, paperId, saveSource,
 } from '../../classroom-workbook/test/workbook-evidence.ts';
@@ -854,4 +856,33 @@ studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保�
     maySend: () => true, track() {},
   }).execute('open_learning', { refs: [conceptId] }, 1));
   expect(afterRevoke.items[0].flow.mastery.beliefState).not.toBe('observed');
+  const miscId = id('k643-misc'), isoId = id('k643-iso');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, isoId, 'activity.textMaterial',
+      { title: '孤立材料', text: 'x' }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, miscId, misconceptionType,
+      { conceptId, source: { id: a1, rev: 1 }, itemId: 'q1', summary: '符号错' }, ['storage', 'teaching']);
+    const publish = (key: string, inputIds: readonly string[]) => storeSettledValue(tx, tick, {
+      kind: 'publish', id: derivationId(id(key)), previous: null, key, slotType: 'learner.cognition',
+      deriver: 'cognition', scope: { conceptId }, value: {},
+      manifest: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: inputIds.map(fid => ({
+          kind: 'fact' as const, id: factId(fid), rev: 1 as Revision, mode: 'pinned' as const, accessEpoch: '0' as Tick,
+        })),
+      },
+    }, { onSlotChanged: async () => {} });
+    await publish('k643-edge-deriv', [e2, q2.id, conceptId]);
+    await publish('k643-misc-deriv', [miscId]);
+  }));
+  const loadExtra = (holds: readonly string[]) => ctx.host.snapshot(tx => loadFlowDirectorySnapshot(tx, {
+    purpose: 'teaching', directory: { records: [isoId] },
+    includeDerivations: ['learner.cognition'], questionLinkHolds: new Set(holds),
+  }));
+  const cleanExtra = await loadExtra([]);
+  expect(cleanExtra.snapshots.has(e2)).toBe(true);
+  expect(cleanExtra.snapshots.has(miscId)).toBe(false);
+  expect((await loadExtra([e2])).snapshots.has(e2)).toBe(false);
+  expect((await loadExtra([q2.id])).snapshots.has(e2)).toBe(false);
+  expect((await loadExtra([conceptId])).snapshots.has(e2)).toBe(false);
 });

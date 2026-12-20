@@ -14,7 +14,9 @@ import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook
 import {
   workbookAttempt, workbookAttemptType, WorkbookSourceMismatch, type WorkbookAttempt, type WorkbookQuestion,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { conceptLinksFromSnap, unavailableQuestionConceptEdges } from '@mangekyo/module-content/views/knowledge-edge';
+import {
+  conceptLinksFromSnap, knowledgeEdgeType, unavailableQuestionConceptEdges,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import {
   checkQuestionTeachingSources,
@@ -334,10 +336,12 @@ async function loadRecordFlow(
     });
   }
   let invalidQuestionLinks: ReadonlySet<string> | undefined;
+  let questionLinkRead: Parameters<typeof unavailableQuestionConceptEdges>[1] | undefined;
   if (options.questionLinkHolds) {
     const held = options.questionLinkHolds;
     const reader = snapshotFactReaders(tx)(use, fact => !held.has(fact.ref.id) && permitted(fact));
     const read = { fact: async (...args: Parameters<typeof reader.fact>) => authorize(await reader.fact(...args)) };
+    questionLinkRead = read;
     const invalid = await unavailableQuestionConceptEdges(tx, read, snapshots, use, held);
     invalidQuestionLinks = invalid;
     for (const id of invalid) snapshots.delete(id);
@@ -381,6 +385,7 @@ async function loadRecordFlow(
     const extra = new Map<string, FactSnapshot>();
     const rows = await listLiveFactRows(tx, { ids, purpose: use });
     for (const row of rows) {
+      if (row.type === misconceptionType) continue;
       if (excludedIds?.has(row.id) || invalidQuestionLinks?.has(row.id)) continue;
       if (materials && fragmentTypes.includes(row.type) && !materials.has(row.id)) continue;
       const snap = snapshotOf(row);
@@ -400,6 +405,17 @@ async function loadRecordFlow(
         if (!await readWorkbookAppealGrade(basis, paperId, { id: attemptId, rev: attemptRev }, itemId)) continue;
       }
       extra.set(row.id, snap);
+    }
+    if (options.questionLinkHolds && questionLinkRead && [...extra.values()].some(
+      snap => snap.type === knowledgeEdgeType && rec(snap.value).kind === 'targets_concept',
+    )) {
+      const context = new Map<string, FactSnapshot>();
+      for (const [id, fact] of snapshots) if (fact.type !== knowledgeEdgeType) context.set(id, fact);
+      for (const [id, fact] of extra) context.set(id, fact);
+      const invalid = await unavailableQuestionConceptEdges(
+        tx, questionLinkRead, context, use, options.questionLinkHolds,
+      );
+      for (const id of invalid) extra.delete(id);
     }
     return extra;
   } : undefined;
