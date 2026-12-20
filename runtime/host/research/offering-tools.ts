@@ -7,6 +7,7 @@ import { classroomType } from '@mangekyo/module-activity/views/classroom-values'
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { manageOffering, type Offering } from '@mangekyo/module-companion/views/offering';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
+import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
 import { offeringHead } from '@mangekyo/module-companion/views/surface-activity';
 import { studioProjectType } from '@mangekyo/module-content/views/critique-project';
 import { dayDistance, localDay } from '@mangekyo/module-plan/views/validation';
@@ -32,7 +33,9 @@ const modes: readonly OfferingArtifactMode[] = [
   'reminder', 'evidence', 'compare', 'mkx', 'audio', 'transcript', 'paper', 'practice',
 ];
 const intents: readonly Offering['intent'][] = ['resume', 'review', 'compare', 'practice'];
-const directTypes: readonly string[] = [studioProjectType, classroomType, workbookCorrectionType];
+const directTypes: readonly string[] = [
+  studioProjectType, classroomType, workbookCorrectionType, blackboardEntryType,
+];
 const discoveryTopic = '今天页安静复习提醒与教材续读';
 const targetField = {
   type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$',
@@ -62,9 +65,12 @@ function inferIntent(primary: ProjectedOfferingFact, hasCompare: boolean, mode?:
   if (mode === 'practice') return 'practice';
   if (mode === 'compare' || hasCompare) return 'compare';
   if (primary.role === 'textbook' || primary.role === 'classroom') return 'resume';
-  if (primary.role === 'concept' || primary.role === 'attempt' || primary.role === 'draft' ||
-      primary.role === 'note' || primary.role === 'material' || primary.role === 'paper' ||
-      primary.role === 'question') return 'review';
+  if (
+    primary.role === 'emergency_card' || primary.role === 'surgery_plan' ||
+    primary.role === 'concept' || primary.role === 'attempt' || primary.role === 'draft' ||
+    primary.role === 'note' || primary.role === 'material' || primary.role === 'paper' ||
+    primary.role === 'question'
+  ) return 'review';
   return undefined;
 }
 
@@ -81,11 +87,17 @@ async function inspect(
   const allIds = [...new Set([target, ...compareWith])];
   if (allIds.some(id => !scope.known(id))) return guidedFailure('inspect_surface', 'evidence_not_opened', 'target');
   const purpose = scope.background ? researchPurpose : 'teaching';
+  const rhythm = await surfaceRhythm(tx, now);
+  const boundary = await surfaceBoundary(tx, now, rhythm.timeZone);
+  if (!boundary) return;
+  const held = boundary.held;
   const reader = createCommandReadContext(tx, purpose);
   const facts = new Map<FactId, FactSnapshot>();
   const projected: ProjectedOfferingFact[] = [];
   const permitted = (fact: FactSnapshot) => {
-    if (!scope.maySend(fact) || isRestrictedOfferingFact(fact, now)) return false;
+    if (!scope.maySend(fact) || isRestrictedOfferingFact(fact, now) || boundary.excluded(fact.ref.id, fact.value)) {
+      return false;
+    }
     facts.set(fact.ref.id, fact);
     return true;
   };
@@ -93,11 +105,11 @@ async function inspect(
     const direct = await readAvailable(() => reader.fact(id, { mode: 'following' }));
     if (!direct || !permitted(direct)) return;
     if (!directTypes.includes(direct.type)) {
-      const opened = await openTrackedSource(tx, id, purpose, permitted, fact => facts.set(fact.ref.id, fact));
+      const opened = await openTrackedSource(tx, id, purpose, permitted, fact => facts.set(fact.ref.id, fact), held);
       if (!opened || opened.rev !== direct.ref.rev) return;
     }
     const item = await readAvailable(() => projectVerifiedFact(
-      tx, direct, purpose, permitted, witness => facts.set(witness.ref.id, witness), now,
+      tx, direct, purpose, permitted, witness => facts.set(witness.ref.id, witness), now, held,
     ));
     if (!item) return;
     projected.push(item);
@@ -106,15 +118,12 @@ async function inspect(
   if (!root || facts.size > 31) return;
   const intent = inferIntent(root, projected.length > 1, requestedMode);
   if (!intent) return;
-  await recheckFactBasis(tx, 'teaching', facts.values(), scope.maySend);
-  if (purpose === researchPurpose) await recheckFactBasis(tx, researchPurpose, facts.values(), scope.maySend);
+  await recheckFactBasis(tx, 'teaching', facts.values(), scope.maySend, { held });
+  if (purpose === researchPurpose) await recheckFactBasis(tx, researchPurpose, facts.values(), scope.maySend, { held });
   const slot = root.role === 'concept' && (intent === 'review' || intent === 'practice')
     ? await observedSlot(tx, target, purpose, scope.maySend) : undefined;
   if (root.role === 'concept' && (intent === 'review' || intent === 'practice') && !slot) return;
-
-  const rhythm = await surfaceRhythm(tx, now);
-  const boundary = await surfaceBoundary(tx, now, rhythm.timeZone);
-  if (!boundary || [...facts.values()].some(f => boundary.excluded(f.ref.id, f.value))) return;
+  if ([...facts.values()].some(f => boundary.excluded(f.ref.id, f.value))) return;
   const { goal } = boundary;
   const { id, intentKey, expectedRev, canWithdraw } = await offeringHead(tx, goal, target, intent);
   const day = localDay(new Date(now).toISOString(), rhythm.timeZone)!;
@@ -131,7 +140,7 @@ async function inspect(
   const blocked = boundary.refused(intentKey) || rhythm.carePaused ||
     Boolean(rhythm.taper && (!t2ReadOnly || intent === 'practice')) ||
     (t2ReadOnly && !availableModes.length);
-  const attention = await currentAttention(tx, rhythm, boundary);
+  const attention = await currentAttention(tx, rhythm, boundary, held);
   const open = anchors.filter(anchor => !rhythm.base.some(b => b.anchor === anchor && b.locked));
 
   const sources = { facts: [...facts.values()].map(f => toWitness(f)), slots: slot ? [slot] : [] };

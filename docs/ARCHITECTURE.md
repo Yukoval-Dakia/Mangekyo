@@ -388,6 +388,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance}.ts` | 静默回执、干预与教研触发 | |
 | 活教材编书 | `runtime/host/knowledge/{textbook-publishing,textbook-job}.ts` | 交互、巡航和自动维护共用生成、引用组装与发布命令，手动页保留独立撤销回执 | |
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
+| Wave C 有界取证与整理 | `runtime/host/research/{wave-c-bounded-evidence,wave-c-semantic-gardening,wave-c-offering-eligibility}.ts` | 后台按需只读取证、受限只读子代理与沙箱自验、去 0.72 持续语义整理、六类议程消费与四类成品呈递核验 | 禁止子代理直写/联网/放大预算，禁止 0.72 字面等价推断，禁止自由探索读取好奇心私域，禁止草稿/未过盲审呈递 |
 | 事务查询绑定 | `kernel/src/db/{learner,pg,pglite,types}.ts` | `tx.withBoundQueries` 让原库查询在回调内复用持锁连接 | 禁止跨库绑定 |
 | 巡航备课 | `runtime/host/companion/classroom-jobs.ts` | 内部调度独占巡航身份、来源与额度，复用每日预留。锁外初始化，学习者锁内按原请求查重并建单 | 旧任务不得恢复为巡航 |
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
