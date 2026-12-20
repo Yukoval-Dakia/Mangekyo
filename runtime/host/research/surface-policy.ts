@@ -1,6 +1,6 @@
 import {
   createAuthorizedFactReader, manifestFactInputs, readAvailable, factId, listErasureRequestsRows, listFactIds,
-  listLiveFactRows, parseManifest, readCurrentSlotOutcome, readSlotDerivations,
+  listLiveFactRows, parseManifest, readCurrentSlotOutcome, readObjectCatalog, readSlotDerivations,
   revalidateManifest, type ExternalSourceRecipient, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { offeringSources, readOffering, type Offering } from '@mangekyo/module-companion/views/offering';
@@ -8,14 +8,18 @@ import { surfaceAttention, surfaceHistory, surfaceRefusals } from '@mangekyo/mod
 import { previewBaseChange, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
-import type { ExamTaperPolicy } from '@mangekyo/module-plan/views/exam-taper';
+import { deriveExamTaper, type ExamTaperPolicy } from '@mangekyo/module-plan/views/exam-taper';
 import goal from '@mangekyo/module-plan/facts/goal';
+import rule from '@mangekyo/module-plan/facts/rule';
+import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
+import { tomorrowWarmupDay } from '@mangekyo/module-plan/views/today-extras';
 import { asRecord, localDay, trimmedStr } from '@mangekyo/module-plan/views/validation';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { examDisciplines } from '../knowledge/exam-disciplines.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { planningFlow, readTodayC5Signals } from '../knowledge/organizer-planning.ts';
+import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { examTaper } from './faculty-budget.ts';
 import { verifyOfferingArtifactIntegrity, type AudioReadinessProbe } from './offering-artifact-checks.ts';
 
@@ -23,21 +27,48 @@ const defaults: SurfaceInput['base'] = [
   { key: 'today', anchor: 'focus', locked: false }, { key: 'library', anchor: 'shelf', locked: false },
 ];
 
-export async function surfaceBase(tx: ReadTransaction) {
-  const [saved] = await surfaceHistory(tx, 'action', 'save');
-  if (saved?.action !== 'save') return defaults;
-  const applied = previewBaseChange(defaults, saved.order, saved.pin);
-  return applied.state === 'preview' ? applied.proposed : defaults;
+export function todayFocusLockActive(rules: readonly PlanRule[], day: string, timeZone: string) {
+  return rules.some(r =>
+    r.kind === 'lock' && r.date === day && (!r.warmup || r.warmup.timeZone === timeZone));
 }
 
-export async function surfaceRhythm(tx: ReadTransaction, now: number) {
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const day = localDay(new Date(now).toISOString(), timeZone)!;
-  const [care, taper, base, erasures] = await Promise.all([
-    readCarePauseStatus(tx, now), examTaper(tx, now), surfaceBase(tx), listErasureRequestsRows(tx, { limit: 1 }),
+export async function surfaceBase(
+  tx: ReadTransaction,
+  lock?: { readonly day: string; readonly timeZone: string; readonly rules: readonly PlanRule[] },
+) {
+  const [saved] = await surfaceHistory(tx, 'action', 'save');
+  const applied = saved?.action === 'save' ? previewBaseChange(defaults, saved.order, saved.pin) : undefined;
+  const base = applied?.state === 'preview' ? applied.proposed : defaults;
+  const focusLocked = lock ? todayFocusLockActive(lock.rules, lock.day, lock.timeZone) : false;
+  return focusLocked ? base.map(item => (item.key === 'today' ? { ...item, locked: true } : item)) : base;
+}
+
+export async function surfaceRhythm(tx: ReadTransaction, now: number, explicitTimeZone?: string) {
+  const timeZone = explicitTimeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const isoNow = new Date(now).toISOString();
+  const day = localDay(isoNow, timeZone)!;
+  const [care, ruleRows, settings, erasures] = await Promise.all([
+    readCarePauseStatus(tx, now),
+    readObjectCatalog(tx, { types: [rule.type], purpose: 'storage' }),
+    currentResearchSettings(tx),
+    listErasureRequestsRows(tx, { limit: 1 }),
   ]);
+  const rules = ruleRows.map(row => rule.schema.parse(row.data));
+  const taper = deriveExamTaper(rules, day);
+  const todayFocusLocked = todayFocusLockActive(rules, day, timeZone);
+  let tomorrowDay = '';
+  try {
+    tomorrowDay = tomorrowWarmupDay(isoNow, timeZone).day;
+  } catch {
+    tomorrowDay = '';
+  }
+  const tomorrowLocked = Boolean(tomorrowDay && todayFocusLockActive(rules, tomorrowDay, timeZone));
+  const base = await surfaceBase(tx, { day, timeZone, rules });
   return {
     now, day, timeZone, carePaused: care.active, careRevision: care.revision, taper, base,
+    researchDisabled: settings?.enabled === false,
+    todayFocusLocked,
+    tomorrowLocked,
     watermark: erasures[0]?.generation ?? '0',
   };
 }

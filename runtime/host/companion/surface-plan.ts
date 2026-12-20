@@ -7,8 +7,12 @@ import { surfacePlan, type SurfaceInput } from '@mangekyo/module-companion/views
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import { stableId, studioHost } from '../core/identity.ts';
 import { resolveAuthorizedProvider } from '../core/endpoint-kit.ts';
+import { resolveOfferingArtifact } from '../research/offering-artifacts.ts';
 import { currentAttention, permitsOffering, surfaceBoundary, surfaceRhythm } from '../research/surface-policy.ts';
-import { positionToken, previousSlot, surfaceQuery, type SurfaceContext } from './surface-request.ts';
+import {
+  changedSurface, positionToken, previousSlot, surfaceQuery, surfaceViewRequest, unavailable,
+  type SurfaceContext,
+} from './surface-request.ts';
 
 export const surfacePlanPath = '/api/surface-plan';
 
@@ -24,16 +28,19 @@ export async function projectSurface(
   tx: ReadTransaction, context: SurfaceContext, rhythm: Awaited<ReturnType<typeof surfaceRhythm>>,
   requested?: { id: FactId; revision: number }, heldLease?: string,
 ) {
-  const { now, timeZone, day, watermark, taper, carePaused, base } = rhythm;
+  const { now, timeZone, day, watermark, taper, carePaused, researchDisabled, base } = rhythm;
   const { event, device, previous, anchor, surface } = context;
   const attention = await currentAttention(tx, rhythm);
   const holder = heldLease ?? previous?.leaseId;
   const lease = attention.lease;
   const owned = lease && lease.leaseId === holder && lease.surface === surface && lease.watermark === watermark ? lease : undefined;
   const safe = !context.protected.length && ['arrival', 'refresh', 'task-end'].includes(event);
-  const route = !requested && (safe || !!owned) ? await activeRoute() : undefined;
+  const route = !requested && !researchDisabled && (safe || !!owned) ? await activeRoute() : undefined;
   const modelAvailable = !!route;
-  const budgetAvailable = owned ? owned.action === 'visible' || (attention.remaining > 0 && now >= attention.nextAt) : attention.available;
+  const rawBudget = owned
+    ? owned.action === 'visible' || (attention.remaining > 0 && now >= attention.nextAt)
+    : attention.available;
+  const budgetAvailable = !researchDisabled && rawBudget;
   const candidates: VerifiedOffering[] = [];
   const subscriptions: SurfaceInput['attention']['subscriptions'][number][] = [];
   const manual = requested ?? (previous && !previous.leaseId && !safe && taper?.stage !== 'quiet'
@@ -77,7 +84,7 @@ export async function projectSurface(
   const item = first && 'item' in first ? first.item : undefined;
   const selected = item ? [first!] : projected.slots;
   const planRevision = item ? stableId('surface-v1', canonicalJsonString({
-    surface, base, selected, day, timeZone, watermark, care: rhythm.careRevision,
+    surface, base, selected, day, timeZone, watermark, care: rhythm.careRevision, disabled: researchDisabled,
     route: item.mode === 'active' ? route : null, taper: taper && [taper.date, taper.stage, taper.scope],
   })) : projected.planRevision;
   const plan = { ...projected, planRevision, slots: selected };
@@ -99,5 +106,32 @@ export function getSurfacePlan(db: Db, query: URLSearchParams) {
       ...response, previous: positionToken(context.surface, item, plan.planRevision, mode === 'active' ? owned?.leaseId : undefined),
       ...(mode === 'active' && { until: owned!.until }),
     };
+  });
+}
+
+/** Read-only temporary view resolution over verified MAN-519 prepared artifacts (zero writes/persistence). */
+export function postSurfaceView(db: Db, body: Record<string, unknown>) {
+  const { position, device, state, operation } = surfaceViewRequest(body);
+  return studioHost(db).snapshot(async tx => {
+    const rhythm = await surfaceRhythm(tx, Date.now());
+    if (rhythm.carePaused || !device.online) throw unavailable();
+    const manual = !position.leaseId;
+    if (!manual) {
+      if (rhythm.researchDisabled) throw unavailable();
+      const { lease } = await currentAttention(tx, rhythm);
+      if (!lease || lease.leaseId !== position.leaseId || lease.id !== position.id
+          || lease.revision !== position.revision || lease.planRevision !== position.planRevision
+          || lease.watermark !== rhythm.watermark) {
+        throw changedSurface();
+      }
+    }
+    const artifact = await resolveOfferingArtifact(tx, position.id, {
+      now: rhythm.now, timeZone: rhythm.timeZone, device, manual,
+      expectedRevision: position.revision, expectedWatermark: rhythm.watermark,
+      ...(state ? { state } : {}),
+      ...(operation ? { operation } : {}),
+    });
+    if (!artifact) throw unavailable();
+    return { version: 1 as const, artifact };
   });
 }

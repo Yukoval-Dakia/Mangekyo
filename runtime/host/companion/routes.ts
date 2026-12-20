@@ -14,7 +14,7 @@ import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer }
 import { respondToInteraction } from './interactions.ts';
 import { invalidSurface } from './surface-request.ts';
 import { postSurface } from './surface-actions.ts';
-import { getSurfacePlan, surfacePlanPath } from './surface-plan.ts';
+import { getSurfacePlan, postSurfaceView, surfacePlanPath } from './surface-plan.ts';
 import { authorizeInteraction, serveSessionEvents } from './stream.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
 
@@ -33,6 +33,10 @@ export type CompanionRouteDeps = {
 export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, paperRead }: CompanionRouteDeps): RoutePack {
   return ({ raw, get, post, put, getOne, putOne, postOne, offline }) => {
     get(surfacePlanPath, (_p, url) => getSurfacePlan(db, url.searchParams));
+    post(surfacePlanPath + '/view', (input, _params, req) => {
+      if (req.url?.includes('?')) throw invalidSurface();
+      return postSurfaceView(db, input);
+    });
     for (const op of ['claim', 'visible', 'release', 'feedback', 'events']) {
       post(surfacePlanPath + '/' + op, (input, _params, req) => {
         if (req.url?.includes('?')) throw invalidSurface();

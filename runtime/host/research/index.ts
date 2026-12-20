@@ -2,6 +2,7 @@ export * from '../knowledge/classroom-prep.ts';
 export { openPlaybookEffectiveness, openStandingMandates, resolveCruiseBudgetUsd } from './faculty-orchestrator.ts';
 export * from './faculty-signals.ts';
 export * from './offering-artifacts.ts';
+export * from './offering-reconciliation.ts';
 export * from './overnight-digest.ts';
 export * from './playbook-lift-runner.ts';
 export * from './research-maintenance.ts';
