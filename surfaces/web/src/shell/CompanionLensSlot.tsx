@@ -8,7 +8,9 @@ import type { ChatLink, Resource } from '../workspace';
 import type { CompanionCitationPayload } from './AppShell';
 import type { OpenExploration } from './curiosity-handoff';
 import { CompanionCorePane, type DrawerFocus, type PaneSnapshot } from './CompanionCorePane';
-import { PAPER_ROUTE, readPaperHintTarget, type PaperHintRef } from './companion-paper-hints';
+import {
+  ensureSessionHintTarget, PAPER_ROUTE, readPaperHintTarget, type PaperHintRef,
+} from './companion-paper-hints';
 import { SmBtn } from './DeskLensParts';
 import {
   clearPendingCompanionBacktrace, clearPendingScratchAsk, consumePendingCompanionBacktrace, consumePendingScratchAsk,
@@ -206,7 +208,11 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   function fullPage() {
     if (transfer.current) return;
     const id = snapshot.current?.sessionId ?? activeSession?.id;
-    if (id) return onOpenCompanion(`/companion?session=${encodeURIComponent(id)}`);
+    if (id) {
+      const current = readPaperHintTarget(cite.hintItem);
+      if (current) ensureSessionHintTarget(id, current);
+      return onOpenCompanion(`/companion?session=${encodeURIComponent(id)}`);
+    }
     if (!cite.curiosity) return onOpenCompanion('/companion');
     const supplement = snapshot.current?.supplement;
     if (!onOpenExploration || supplement === undefined || !cite.quote) return setMoveError(true);

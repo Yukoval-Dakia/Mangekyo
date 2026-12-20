@@ -82,7 +82,7 @@ studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立�
     expect(response.status).toBe(200);
     expect(Object.keys(response.body)).toEqual(['counterexampleQuestion']);
     const receipt = await api('POST', '/api/papers/' + paper.id + '/help-exposure', {
-      paperRev: 1, itemId: 'q2', level: 'hint_l1', companionPrompt: true, pressureTest,
+      paperRev: 1, itemId: 'q2', level: 'hint_l1', pressureTest,
     });
     expect(receipt.status).toBe(200);
     expect(receipt.body).toMatchObject({ recorded: true, itemId: 'q2', counterexampleQuestion: expect.stringMatching(/？$/u) });
@@ -137,11 +137,19 @@ studioPgTest('MAN-670 同伴帮助两段见证防漏记判独立，校验回合�
   const call = (body: Record<string, unknown>) => takeaways.recordHintExposure(paper.id, {
     paperRev: 1, itemId: 'q1', level: 'hint', companionPrompt: true, turnId: t2, ...body,
   });
-  for (const bad of [{}, { turnId: tCare }, { turnId: tPriv }, { turnId: tOther }, { paperRev: 2 }]) {
+  for (const level of ['hint', 'hint_l1', 'solution'] as const) {
+    await expect(takeaways.recordHintExposure(paper.id, {
+      paperRev: 1, itemId: 'q1', level, companionPrompt: true,
+    })).rejects.toMatchObject({ status: 400 });
+  }
+  await expect(call({ phase: 'opened' })).rejects.toMatchObject({ status: 409, responseCode: 'hint_not_ready' });
+  for (const bad of [{ turnId: tCare }, { turnId: tPriv }, { turnId: tOther }, { paperRev: 2 }]) {
     await expect(call({ phase: 'opened', ...bad })).rejects.toThrow();
   }
   expect(await host.snapshot(tx => listFactIds(tx, { types: [helpExposureType] }))).toEqual([]);
-  await host.lockedTx(tx => upsertTurnStreamState(tx, { turnId: t2!, phase: 'replying', message: '先看受力', manifestJson: 'null' }));
+  await host.lockedTx(tx => upsertTurnStreamState(tx, {
+    turnId: t2!, phase: 'replying', message: '先看受力', manifestJson: 'null',
+  }));
   await expect(call({ phase: 'opened', level: 'solution' })).rejects.toThrow();
   const opened = await call({ phase: 'opened', deletionWatermark: '0' });
   const displayRef = 'displayRef' in opened ? opened.displayRef : '';
@@ -154,7 +162,8 @@ studioPgTest('MAN-670 同伴帮助两段见证防漏记判独立，校验回合�
       { learner: studioLearner, id: factId(attId), rev: 1 as Revision }, (await factBirthTick(tx, factId(attId)))!)
   ).process.helpLevel);
   const first = await submit('man670-sub-1');
-  expect([first.correctCount, await helpOf(first.id, 'q1'), await helpOf(first.id, 'q2')]).toEqual([2, 'unknown', 'independent']);
+  expect([first.correctCount, await helpOf(first.id, 'q1'), await helpOf(first.id, 'q2')])
+    .toEqual([2, 'unknown', 'independent']);
   const disp = await call({ phase: 'displayed', displayRef, deletionWatermark: '0' });
   const tick1 = await host.snapshot(tx => factBirthTick(tx, factId(disp.id)));
   const replay = await call({ phase: 'displayed', displayRef, deletionWatermark: '0' });

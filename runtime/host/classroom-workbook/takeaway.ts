@@ -248,10 +248,12 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
   }
   async function preparePressureTest(paperId: string, input: Record<string, unknown>) {
     if (input.pressureTest === undefined) return;
-    if (input.level !== 'hint_l1' || input.companionPrompt !== true) throw reject(400, '请从当前作答中划选一句。');
+    if (input.level !== 'hint_l1' || input.companionPrompt !== undefined || input.phase !== undefined) {
+      throw reject(400, '请从当前作答中划选一句。');
+    }
     const snapshot = await host.snapshot(tx => readWorkbookPaperSnapshot(tx, k.factId(paperId)));
     if (snapshot.revision !== input.paperRev || !questionOf(snapshot.paper, tk.itemId(input.itemId))) {
-      throw reject(409, '本次试卷或题项不可用。');
+      throw reject(409, '本次试卷或题项不可用。', 'paper_item_unavailable');
     }
     return pressureTest({ db }, asRecord(input.pressureTest));
   }
@@ -295,9 +297,16 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
         if (phase !== undefined && phase !== 'opened' && phase !== 'displayed') {
           throw reject(400, '提示见证阶段无效，应为 opened 或 displayed。');
         }
+        if (value.companionPrompt !== undefined && typeof value.companionPrompt !== 'boolean') {
+          throw reject(400, '同伴提示标记无效。');
+        }
+        const isCompanion = value.companionPrompt === true;
         const isTwoPhase = phase !== undefined;
-        if (isTwoPhase && (value.companionPrompt !== true || value.pressureTest !== undefined)) {
+        if (isTwoPhase && (!isCompanion || value.pressureTest !== undefined)) {
           throw reject(400, '两段提示见证仅用于练习卷同伴帮助。');
+        }
+        if (isCompanion && !isTwoPhase) {
+          throw reject(400, '同伴提示必须提供阶段与回合标识。');
         }
         const deletionWatermark = parseDeletionWatermark(value.deletionWatermark);
         const question = await preparePressureTest(paperId, value);
@@ -305,7 +314,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
           if (deletionWatermark !== undefined) await k.assertDeletionWatermark(tx, deletionWatermark);
           const [pid, itemId, level] = [k.factId(paperId), tk.itemId(value.itemId), value.level];
           const allowedLevel = level === 'hint_l1' || level === 'hint_l2' || level === 'solution' ||
-            level === 'lateral_intuition' || (value.companionPrompt === true && level === 'hint');
+            (!isTwoPhase && level === 'lateral_intuition') || (isTwoPhase && level === 'hint');
           if (!allowedLevel) {
             throw reject(400, '提示阶次无效，应为 hint、hint_l1、hint_l2、solution 或 lateral_intuition。');
           }
@@ -313,21 +322,27 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
           const paperRev = value.paperRev === undefined ? (1 as k.Revision) : parseRev(value.paperRev);
           const snapshot = await readWorkbookPaperSnapshot(tx, pid);
           const item = questionOf(snapshot.paper, itemId);
-          if (!item || snapshot.revision !== paperRev || (!question && (snapshot.pending || await isPracticeWorkbookTx(tx, pid)))) {
-            throw reject(409, '本次试卷或题项不可用。');
+          if (
+            !item || snapshot.revision !== paperRev ||
+            (!question && (snapshot.pending || await isPracticeWorkbookTx(tx, pid)))
+          ) {
+            throw reject(409, '本次试卷或题项不可用。', 'paper_item_unavailable');
           }
           const content = snapshot.pending ? item.sourceQuestionRef : { id: pid, rev: paperRev };
-          if (!content) throw reject(409, '本次练习的题目已变更。');
+          if (!content) throw reject(409, '本次练习的题目已变更。', 'paper_item_unavailable');
           const order = level === 'lateral_intuition' ? intuitionOrder(value.channel) : hintOrders[level];
           const stepKey = level === 'lateral_intuition' ? `${level}:${order}` : level;
           if (isTwoPhase) {
             if (typeof value.turnId !== 'string' || !value.turnId) throw reject(400, '缺少关联的同伴回合。');
             const turnId = k.factId(value.turnId);
             await verifyCompanionHelpTurn(tx, turnId, level, phase);
+            const currentWm = deletionWatermark ?? await k.deletionWatermark(tx);
             const openId = k.factId(
               stableId('workbook-companion-open', pid, String(paperRev), itemId, stepKey, turnId),
             );
-            const expectedRef = sign({ openId, pid, paperRev, itemId, stepKey, turnId });
+            const expectedRef = sign({
+              learnerId: tx.learner, deletionWatermark: currentWm, openId, pid, paperRev, itemId, stepKey, turnId,
+            });
             const base: HelpPresentation = {
               mount: { activityId: pid, issuance: { id: pid, rev: 1 as k.Revision }, item: { itemId } },
               alsoAppliesTo: [],
@@ -370,7 +385,8 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
               itemId, level, paperRev, turnId, ...(level === 'lateral_intuition' ? { order } : {}),
             };
           }
-          const text = level === 'lateral_intuition' || value.companionPrompt === true ? undefined
+          const text = question || level === 'lateral_intuition'
+            ? undefined
             : await readHintText(tx, item.sourceQuestionRef, level as 'hint_l1' | 'hint_l2' | 'solution');
           const exposureId = k.factId(stableId('workbook-hint-exposure', pid, String(paperRev), itemId, stepKey));
           assertDone(await handleFor(tx)(helpExposureRequest(exposureId, {
@@ -412,7 +428,10 @@ async function verifyCompanionHelpTurn(
     throw error;
   }
   const submission = studyTurn(turnFact.value);
-  if (submission.caseId !== 'companion' || submission.classroom || submission.turnOnly || submission.attachment?.exploration) {
+  if (
+    submission.caseId !== 'companion' || submission.classroom ||
+    submission.turnOnly || submission.attachment?.exploration
+  ) {
     throw reject(403, '该回合不适用练习提示见证。');
   }
   let origin = submission;
@@ -425,7 +444,10 @@ async function verifyCompanionHelpTurn(
       if (k.isFactUnavailable(error)) throw reject(403, '本次同伴会话当前不可记录提示。');
       throw error;
     }
-    if (origin.caseId !== 'companion' || origin.classroom || origin.turnOnly || origin.attachment?.exploration) {
+    if (
+      origin.caseId !== 'companion' || origin.classroom ||
+      origin.turnOnly || origin.attachment?.exploration
+    ) {
       throw reject(403, '该会话不适用练习提示见证。');
     }
   }
@@ -435,16 +457,18 @@ async function verifyCompanionHelpTurn(
   const effective = await k.readEffectiveDerivation(tx, { slotType, slotKey: turnId, requireCurrent: true });
   if (effective) {
     const reply = asRecord(effective.value);
-    if (reply.action !== 'companion_reply' || reply.carePause) throw reject(409, '本轮暂无可显示的同伴提示。');
+    if (reply.action !== 'companion_reply' || reply.carePause) {
+      throw reject(409, '本轮暂无可显示的同伴提示。', 'hint_unavailable');
+    }
     const message = typeof reply.message === 'string' ? reply.message.trim() : '';
     const hasRecall = reply.studyKit !== undefined && Boolean(await readStudyKitHistory(tx, turnFact, {
       manifest: effective.manifest, derivationId: effective.id,
     }, reply.studyKit));
-    if (!message && !hasRecall) throw reject(409, '本轮暂无可显示的同伴提示。');
+    if (!message && !hasRecall) throw reject(409, '本轮暂无可显示的同伴提示。', 'hint_unavailable');
     const rung = reply.hintRung;
     const expected = rung === 3 ? 'solution' : rung === 2 ? 'hint_l2' : rung === 1 ? 'hint_l1' : 'hint';
     if (level !== expected && !(phase === 'displayed' && level === 'hint')) {
-      throw reject(409, '提示档次与本轮回复不一致。');
+      throw reject(409, '提示档次与本轮回复不一致。', 'hint_level_mismatch');
     }
     const auth = await resolveTurnAuthority(tx, turnId, submission, effective.manifest, allowed, grantCurrent);
     if (auth !== 'authorized') throw reject(403, '本次同伴提示依据已失效。');
@@ -452,12 +476,14 @@ async function verifyCompanionHelpTurn(
   }
   const [stream] = await k.readTurnStreamEvents(tx, { turnId, ifTableMissing: 'empty' });
   if (stream?.phase === 'replying' && typeof stream.message === 'string' && stream.message.trim()) {
-    if (level !== 'hint') throw reject(409, '流式提示未分级，仅允许记录一般受助。');
-    const auth = await resolveTurnAuthority(tx, turnId, submission, stream.manifest, allowed, grantCurrent, undefined, 'publish');
+    if (level !== 'hint') throw reject(409, '流式提示未分级，仅允许记录一般受助。', 'hint_level_mismatch');
+    const auth = await resolveTurnAuthority(
+      tx, turnId, submission, stream.manifest, allowed, grantCurrent, undefined, 'publish',
+    );
     if (auth !== 'authorized') throw reject(403, '本次同伴提示依据已失效。');
     return;
   }
-  throw reject(409, '本轮尚未生成可显示的同伴提示。');
+  throw reject(409, '本轮尚未生成可显示的同伴提示。', 'hint_not_ready');
 }
 function intuitionOrder(channel: unknown) {
   if (channel === 'geometric_picture' || channel === 2) return 2;

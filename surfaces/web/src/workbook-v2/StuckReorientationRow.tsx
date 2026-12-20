@@ -37,15 +37,20 @@ export function StuckReorientationRow({
         if (active.current) setState('saved');
         return;
       }
-      const result = await recordHintExposure(paperId, {
-        paperRev, itemId, level: 'hint_l1', ...(!hasHint && { companionPrompt: true }),
-      });
+      if (!hasHint) {
+        onStep();
+        setState('hidden');
+        return;
+      }
+      const result = await recordHintExposure(paperId, { paperRev, itemId, level: 'hint_l1' });
       if (!active.current) return;
-      if (!result.recorded || result.paperRev !== paperRev || result.itemId !== itemId || result.level !== 'hint_l1') throw new Error();
-      if (hasHint) {
-        if (!result.text) throw new Error();
-        setHint(result.text);
-      } else onStep();
+      if (
+        !result.recorded || result.paperRev !== paperRev ||
+        result.itemId !== itemId || result.level !== 'hint_l1' || !result.text
+      ) {
+        throw new Error();
+      }
+      setHint(result.text);
       setState('hidden');
     } catch {
       if (active.current) setState('failed');

@@ -24,12 +24,15 @@ import {
 import { materialPath, type Material } from '../workspace';
 import { useCheckCarePause } from './care-pause';
 import {
-  readPaperHintTarget, rememberScratchHintTarget, usePaperHintExposure, type PaperHintRef, type PaperHintTarget,
+  rememberScratchHintTarget, resolveSubmitPaperHintTarget, usePaperHintExposure,
+  type PaperHintRef, type PaperHintTarget,
 } from './companion-paper-hints';
 import { providerDisplayName, useCompanionRoute } from './companion-route';
 import { useCompanionSteer } from './companion-steer';
 import { CompanionMaterialFocus, materialSections } from './CompanionMaterialFocus';
-import { EMPTY_MOUNTS, HintOpenGate, mountsByTurn, PendingThreadTurn, threadClass, UserTurnBubble } from './CompanionThreadParts';
+import {
+  EMPTY_MOUNTS, HintOpenGate, mountsByTurn, PendingThreadTurn, threadClass, UserTurnBubble,
+} from './CompanionThreadParts';
 import { copySource, CoreTurnItem } from './CoreTurnItem';
 import type { BacktraceLensPayload, ScratchAskPayload, TextbookAsk } from './desk-lens-events';
 import { SmBtn } from './DeskLensParts';
@@ -258,7 +261,7 @@ export function CompanionCorePane({
         chat.reload();
       } else {
         const created = await postTurn('/sessions', { ...extra, caseId, question: text });
-        if (paperTarget) rememberScratchHintTarget(created.id, paperTarget);
+        if (paperTarget) rememberScratchHintTarget(created.id, paperTarget, created.currentTurnId ?? null);
         onSessionReady?.(created);
         onReloadChats?.();
       }
@@ -298,7 +301,9 @@ export function CompanionCorePane({
     const preferredHint = isScratchSubmit && scratchAsk
       ? { paperId: scratchAsk.context.paperId, itemId: scratchAsk.context.questionId }
       : quote && quoteHintItem ? quoteHintItem : undefined;
-    const paperTarget = !turnScoped && !isolated ? readPaperHintTarget(preferredHint) : null;
+    const paperTarget = !turnScoped && !isolated
+      ? resolveSubmitPaperHintTarget(sessionId, preferredHint)
+      : null;
     paperHint.track(paperTarget);
     let ok = false;
     if (isolated) ok = await chat.send([], route);
@@ -341,7 +346,7 @@ export function CompanionCorePane({
   const { byTurn, waiting, finish } = chat.interactions;
   const hasThread = Boolean(turns.length || pending || prompt || waiting.length || session?.pendingAnswer || interruptedReply);
   const paperHint = usePaperHintExposure(session, active, isTurnOnly, streamingReply, interruptedReply, curiosity);
-  const blockedTurn = paperHint.blockedTurn;
+  const currentGate = paperHint.gateForTurn(session?.currentTurnId ?? undefined);
   const latest = turns.at(-1);
   useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
   const allowInvite = useFeynmanInvites(active && caseId === 'companion' && !turnScoped && !isCarePauseTurn(latest));
@@ -406,8 +411,14 @@ export function CompanionCorePane({
   const disconnected = session?.status === 'pending' && reconnecting;
   const partial = disconnected ? streamingReply || interruptedReply : !pending ? interruptedReply : undefined;
   const interruptedAction = <SmBtn type="button" onClick={() => void copySource(partial!, '已复制已生成内容')}>复制已生成</SmBtn>;
+  const retryRequest = () => {
+    if (chat.retryOperation && !turnScoped && !isolated) {
+      paperHint.track(resolveSubmitPaperHintTarget(sessionId));
+    }
+    chat.retry();
+  };
   const problemAction = chat.retryOperation || chat.problem?.source === 'read'
-    ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
+    ? <SmBtn onClick={retryRequest}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
   const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
   const jump = <JumpToLatestButton visible={showJumpToLatest}
     onClick={() => scrollToBottom(!isPage)} />;
@@ -441,7 +452,7 @@ export function CompanionCorePane({
               turnOnly={isTurnOnly || Boolean(curiosity)}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
               applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
-              hintGate={blockedTurn && turn.turnId === blockedTurn.turnId ? blockedTurn : undefined}
+              hintGate={paperHint.gateForTurn(turn.turnId)}
               onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined} />
           ))}
           {!pending && session?.pendingAnswer && (
@@ -456,16 +467,20 @@ export function CompanionCorePane({
           {pending && !partial && <PendingThreadTurn variant={variant} chat={chat}
             interactions={<InteractionReceipts items={waiting} />}
             pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
-            hintGate={blockedTurn && session?.currentTurnId === blockedTurn.turnId ? blockedTurn : undefined}
+            hintGate={currentGate}
             progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
           {partial && (
             <li key="interrupted" className={isPage ? 'turn' : 'drawer-turn'}>
               <article className={isPage ? 'companion-turn' : 'companion-drawer-reply'}>
-              {blockedTurn && session?.currentTurnId === blockedTurn.turnId ? (
-                <HintOpenGate gate={blockedTurn} />
+              {currentGate ? (
+                <HintOpenGate gate={currentGate} />
               ) : (
                 <>
-                  <Banner tone="amber" {...(!disconnected && { onDismiss: chat.clearInterruptedReply })} action={interruptedAction}>
+                  <Banner
+                    tone="amber"
+                    {...(!disconnected && { onDismiss: chat.clearInterruptedReply })}
+                    action={interruptedAction}
+                  >
                     {disconnected ? '连接中断' : session?.failureKind === 'length' ? '回复达到长度上限' : '回复未完成'}，已保留已生成内容
                     {disconnected && reconnecting && '，正在重连…'}
                   </Banner>

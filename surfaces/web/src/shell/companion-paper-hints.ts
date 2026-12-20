@@ -5,8 +5,12 @@ import { recordHintExposure } from '../workbook-v2/api';
 
 export const PAPER_ROUTE = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})/;
 const STORAGE_KEY = 'mangekyo:paper-hint-witnesses:v1';
-const TERMINAL_STATUS = new Set([400, 401, 403, 404, 409, 410]);
+const TERMINAL_STATUS = new Set([400, 401, 403, 404, 410]);
+const TERMINAL_CONFLICT_CODES = new Set([
+  'deletion_watermark_stale', 'paper_item_unavailable', 'hint_unavailable',
+]);
 const SETTLE_TIMEOUT_MS = 2000;
+const WATERMARK_STALE_ERROR = '隐私或删除状态已更新，请刷新页面重新核对本题提示。';
 
 export type PaperHintLevel = 'hint' | 'hint_l1' | 'hint_l2' | 'solution';
 export type PaperHintRef = {
@@ -31,6 +35,22 @@ export type PendingPaperHintSync = {
   readonly retry: () => void;
 };
 
+type PendingSessionTarget = {
+  readonly target: PaperHintTarget;
+  readonly priorTurnId?: string | null | undefined;
+  readonly boundTurnId?: string | null | undefined;
+};
+
+type TrackedHintTarget = {
+  readonly epoch: number;
+  sessionId: string | null;
+  priorTurnId: string | null;
+  boundTurnId: string | null;
+  target: PaperHintTarget;
+  readonly hadPersisted?: boolean | undefined;
+  readonly prevPersisted?: PendingSessionTarget | undefined;
+};
+
 type WitnessEntry = {
   readonly key: string;
   readonly sessionId: string;
@@ -45,11 +65,14 @@ type WitnessEntry = {
   syncFailed?: boolean | undefined;
   openError?: string | undefined;
   terminal?: boolean | undefined;
+  notReady?: boolean | undefined;
+  notReadyToken?: string | undefined;
 };
 
 type PersistedState = {
   readonly wm: string;
-  readonly scratch: readonly [string, PaperHintTarget][];
+  readonly sessions?: readonly [string, PendingSessionTarget][];
+  readonly scratch?: readonly [string, PaperHintTarget][];
   readonly witnesses: readonly {
     readonly key: string;
     readonly sessionId: string;
@@ -62,7 +85,7 @@ type PersistedState = {
   }[];
 };
 
-const pendingScratchHintTargets = new Map<string, PaperHintTarget>();
+const pendingSessionTargets = new Map<string, PendingSessionTarget>();
 const witnesses = new Map<string, WitnessEntry>();
 const inFlightOpens = new Map<string, Promise<void>>();
 const inFlightDisplays = new Map<string, Promise<void>>();
@@ -73,7 +96,13 @@ let hydrated = false;
 let guardsInstalled = false;
 
 const witnessKey = (turnId: string, level: PaperHintLevel) => `${turnId}:${level}`;
-const isTerminalError = (error: unknown) => error instanceof ApiError && TERMINAL_STATUS.has(error.status);
+const isTerminalError = (error: unknown) =>
+  error instanceof ApiError && (
+    TERMINAL_STATUS.has(error.status) ||
+    (error.status === 409 && Boolean(error.code && TERMINAL_CONFLICT_CODES.has(error.code)))
+  );
+const isTransientConflict = (error: unknown) =>
+  error instanceof ApiError && error.status === 409 && !isTerminalError(error);
 const validRev = (rev: unknown): rev is number => typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 1;
 const validLevel = (v: unknown): v is PaperHintLevel =>
   v === 'hint' || v === 'hint_l1' || v === 'hint_l2' || v === 'solution';
@@ -81,10 +110,22 @@ const validTarget = (v: unknown): v is PaperHintTarget =>
   typeof v === 'object' && v !== null && typeof (v as PaperHintTarget).paperId === 'string' &&
   validRev((v as PaperHintTarget).paperRev) && typeof (v as PaperHintTarget).itemId === 'string' &&
   (v as PaperHintTarget).itemId.length > 0;
+const isFreshTarget = (target: PaperHintTarget | null | undefined, wm: string): target is PaperHintTarget =>
+  Boolean(target && (!target.deletionWatermark || target.deletionWatermark === wm));
+const optTurnId = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
 function emit() {
   storeVersion += 1;
   for (const fn of listeners) fn();
+}
+
+function sameTarget(a: PaperHintTarget, b: PaperHintTarget) {
+  return a.paperId === b.paperId && a.paperRev === b.paperRev && a.itemId === b.itemId;
+}
+
+function clearMatchingSessionTarget(sessionId: string, target: PaperHintTarget) {
+  const existing = pendingSessionTargets.get(sessionId);
+  if (existing && sameTarget(existing.target, target)) pendingSessionTargets.delete(sessionId);
 }
 
 function persistStore() {
@@ -94,7 +135,7 @@ function persistStore() {
     const pendingWitnesses: PersistedState['witnesses'][number][] = [];
     for (const entry of witnesses.values()) {
       if (entry.phase === 'displayed' || entry.terminal) continue;
-      if (entry.target.deletionWatermark && entry.target.deletionWatermark !== wm) continue;
+      if (!isFreshTarget(entry.target, wm)) continue;
       pendingWitnesses.push({
         key: entry.key, sessionId: entry.sessionId, turnId: entry.turnId, level: entry.level,
         target: entry.target,
@@ -103,21 +144,19 @@ function persistStore() {
         ...(entry.shown ? { shown: true } : {}),
       });
     }
-    const scratch = [...pendingScratchHintTargets.entries()].filter(
-      ([, t]) => !t.deletionWatermark || t.deletionWatermark === wm,
-    );
-    if (!pendingWitnesses.length && !scratch.length) {
+    const sessions = [...pendingSessionTargets.entries()].filter(([, item]) => isFreshTarget(item.target, wm));
+    if (!pendingWitnesses.length && !sessions.length) {
       sessionStorage.removeItem(STORAGE_KEY);
       return;
     }
-    const payload: PersistedState = { wm, scratch, witnesses: pendingWitnesses };
+    const payload: PersistedState = { wm, sessions, witnesses: pendingWitnesses };
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch { /* ignore storage quota or private-mode errors */ }
 }
 
 function clearStore(clearStorage: boolean) {
   epoch += 1;
-  pendingScratchHintTargets.clear();
+  pendingSessionTargets.clear();
   witnesses.clear();
   inFlightOpens.clear();
   inFlightDisplays.clear();
@@ -156,27 +195,49 @@ function ensureHydrated() {
       sessionStorage.removeItem(STORAGE_KEY);
       return;
     }
+    if (Array.isArray(parsed.sessions)) {
+      for (const pair of parsed.sessions) {
+        if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !pair[1] || typeof pair[1] !== 'object') {
+          continue;
+        }
+        const rawItem = pair[1] as Partial<PendingSessionTarget>;
+        if (!validTarget(rawItem.target) || !isFreshTarget(rawItem.target, wm)) continue;
+        pendingSessionTargets.set(pair[0], {
+          target: { ...rawItem.target, deletionWatermark: wm },
+          priorTurnId: optTurnId(rawItem.priorTurnId),
+          boundTurnId: optTurnId(rawItem.boundTurnId),
+        });
+      }
+    }
     if (Array.isArray(parsed.scratch)) {
       for (const pair of parsed.scratch) {
-        if (Array.isArray(pair) && typeof pair[0] === 'string' && validTarget(pair[1])) {
-          pendingScratchHintTargets.set(pair[0], pair[1]);
+        if (
+          Array.isArray(pair) && typeof pair[0] === 'string' &&
+          validTarget(pair[1]) && isFreshTarget(pair[1], wm) && !pendingSessionTargets.has(pair[0])
+        ) {
+          pendingSessionTargets.set(pair[0], {
+            target: { ...pair[1], deletionWatermark: wm }, priorTurnId: null, boundTurnId: null,
+          });
         }
       }
     }
     if (Array.isArray(parsed.witnesses)) {
       for (const item of parsed.witnesses) {
-        if (!item || typeof item.turnId !== 'string' || typeof item.sessionId !== 'string' ||
-            !validLevel(item.level) || !validTarget(item.target)) continue;
+        if (
+          !item || typeof item.turnId !== 'string' || typeof item.sessionId !== 'string' ||
+          !validLevel(item.level) || !validTarget(item.target) || !isFreshTarget(item.target, wm)
+        ) continue;
         const key = witnessKey(item.turnId, item.level);
+        const target = { ...item.target, deletionWatermark: wm };
         if (item.phase === 'opened' && typeof item.displayRef === 'string' && item.displayRef) {
           witnesses.set(key, {
-            key, sessionId: item.sessionId, turnId: item.turnId, level: item.level, target: item.target,
+            key, sessionId: item.sessionId, turnId: item.turnId, level: item.level, target,
             phase: 'opened', displayRef: item.displayRef, shown: item.shown === true,
             syncing: false, syncFailed: true,
           });
         } else {
           witnesses.set(key, {
-            key, sessionId: item.sessionId, turnId: item.turnId, level: item.level, target: item.target,
+            key, sessionId: item.sessionId, turnId: item.turnId, level: item.level, target,
             phase: 'open_failed', openError: '提示记录暂未确认，请重试（不影响正常交卷）。',
           });
         }
@@ -217,26 +278,85 @@ export function readPaperHintTarget(preferred?: PaperHintRef | null): PaperHintT
   return itemId ? { paperId, paperRev, itemId, deletionWatermark } : null;
 }
 
-export function rememberScratchHintTarget(sessionId: string, target: PaperHintTarget) {
+export function rememberSessionHintTarget(
+  sessionId: string,
+  target: PaperHintTarget,
+  options?: { readonly priorTurnId?: string | null; readonly boundTurnId?: string | null },
+) {
   ensureHydrated();
-  pendingScratchHintTargets.set(sessionId, target);
+  const wm = observedDeletionWatermark();
+  if (target.deletionWatermark && target.deletionWatermark !== wm) return;
+  pendingSessionTargets.set(sessionId, {
+    target: { ...target, deletionWatermark: wm },
+    priorTurnId: options?.priorTurnId ?? null,
+    boundTurnId: options?.boundTurnId ?? null,
+  });
   persistStore();
   emit();
 }
 
-function sameTarget(a: PaperHintTarget, b: PaperHintTarget) {
-  return a.paperId === b.paperId && a.paperRev === b.paperRev && a.itemId === b.itemId;
+export function rememberScratchHintTarget(
+  sessionId: string, target: PaperHintTarget, boundTurnId?: string | null,
+) {
+  rememberSessionHintTarget(sessionId, target, { priorTurnId: null, boundTurnId: boundTurnId ?? null });
 }
 
-function openWitness(sessionId: string, turnId: string, level: PaperHintLevel, target: PaperHintTarget) {
+export function ensureSessionHintTarget(
+  sessionId: string, target: PaperHintTarget, priorTurnId?: string | null,
+) {
+  ensureHydrated();
+  const wm = observedDeletionWatermark();
+  const existing = pendingSessionTargets.get(sessionId);
+  if (existing && isFreshTarget(existing.target, wm)) return;
+  rememberSessionHintTarget(sessionId, target, { priorTurnId: priorTurnId ?? null });
+}
+
+export function readSessionHintTarget(sessionId: string): PaperHintTarget | null {
+  ensureHydrated();
+  const wm = observedDeletionWatermark();
+  const existing = pendingSessionTargets.get(sessionId);
+  if (existing && isFreshTarget(existing.target, wm)) return existing.target;
+  for (const entry of witnesses.values()) {
+    if (entry.sessionId === sessionId && isFreshTarget(entry.target, wm)) return entry.target;
+  }
+  return null;
+}
+
+export function resolveSubmitPaperHintTarget(
+  sessionId: string | null, preferred?: PaperHintRef | null,
+): PaperHintTarget | null {
+  if (PAPER_ROUTE.test(location.pathname)) return readPaperHintTarget(preferred);
+  return sessionId ? readSessionHintTarget(sessionId) : null;
+}
+
+function openWitness(
+  sessionId: string, turnId: string, level: PaperHintLevel, target: PaperHintTarget, retryToken?: string,
+) {
   ensureHydrated();
   const key = witnessKey(turnId, level);
   if (inFlightOpens.has(key)) return;
   const existing = witnesses.get(key);
-  if (existing && (existing.phase === 'opened' || existing.phase === 'displayed')) return;
-  const wm = target.deletionWatermark ?? observedDeletionWatermark();
-  if (wm !== observedDeletionWatermark()) return;
-  const boundTarget: PaperHintTarget = { ...target, deletionWatermark: wm };
+  const liveWm = observedDeletionWatermark();
+  if (
+    existing && (existing.phase === 'opened' || existing.phase === 'displayed') &&
+    isFreshTarget(existing.target, liveWm)
+  ) return;
+  let effectiveTarget = target;
+  if (effectiveTarget.deletionWatermark && effectiveTarget.deletionWatermark !== liveWm) {
+    const refreshed = PAPER_ROUTE.test(location.pathname) ? readPaperHintTarget() : null;
+    if (refreshed && refreshed.deletionWatermark === liveWm) {
+      effectiveTarget = refreshed;
+    } else {
+      witnesses.set(key, {
+        key, sessionId, turnId, level, target: effectiveTarget, phase: 'open_failed',
+        openError: WATERMARK_STALE_ERROR,
+      });
+      emit();
+      return;
+    }
+  }
+  const wm = effectiveTarget.deletionWatermark ?? liveWm;
+  const boundTarget: PaperHintTarget = { ...effectiveTarget, deletionWatermark: wm };
   const myEpoch = epoch;
   const entry: WitnessEntry = {
     key, sessionId, turnId, level, target: boundTarget, phase: 'opening',
@@ -248,10 +368,21 @@ function openWitness(sessionId: string, turnId: string, level: PaperHintLevel, t
     paperRev: boundTarget.paperRev, itemId: boundTarget.itemId, level,
     companionPrompt: true, phase: 'opened', turnId, deletionWatermark: wm,
   }).then(result => {
-    if (myEpoch !== epoch || observedDeletionWatermark() !== wm) return;
+    if (myEpoch !== epoch) return;
+    if (observedDeletionWatermark() !== wm) {
+      const stale = witnesses.get(key);
+      if (stale && stale.phase !== 'displayed') {
+        stale.phase = 'open_failed';
+        stale.openError = WATERMARK_STALE_ERROR;
+        emit();
+      }
+      return;
+    }
     if (
-      !result.recorded || result.phase !== 'opened' || typeof result.displayRef !== 'string' || !result.displayRef ||
-      result.paperRev !== boundTarget.paperRev || result.itemId !== boundTarget.itemId || result.level !== level
+      !result.recorded || result.phase !== 'opened' ||
+      typeof result.displayRef !== 'string' || !result.displayRef ||
+      result.paperRev !== boundTarget.paperRev || result.itemId !== boundTarget.itemId ||
+      result.level !== level
     ) {
       throw new Error('提示回执不完整。');
     }
@@ -260,23 +391,39 @@ function openWitness(sessionId: string, turnId: string, level: PaperHintLevel, t
     current.phase = 'opened';
     current.displayRef = result.displayRef;
     current.openError = undefined;
+    current.notReady = false;
+    current.notReadyToken = undefined;
     current.syncing = false;
     current.syncFailed = false;
+    for (const [otherKey, other] of witnesses) {
+      if (otherKey !== key && other.turnId === turnId && other.phase === 'open_failed') {
+        witnesses.delete(otherKey);
+      }
+    }
     persistStore();
     emit();
   }).catch(error => {
-    if (myEpoch !== epoch || observedDeletionWatermark() !== wm) return;
+    if (myEpoch !== epoch) return;
     const current = witnesses.get(key);
     if (!current || current.phase === 'opened' || current.phase === 'displayed') return;
-    current.phase = 'open_failed';
-    current.terminal = isTerminalError(error);
-    current.openError = current.terminal
-      ? '本题或会话状态已变化，暂不显示这条提示（不影响交卷）。'
-      : '提示记录暂未确认，请重试（不影响正常交卷）。';
-    if (current.terminal) {
-      const scratch = pendingScratchHintTargets.get(sessionId);
-      if (scratch && sameTarget(scratch, boundTarget)) pendingScratchHintTargets.delete(sessionId);
+    if (observedDeletionWatermark() !== wm) {
+      current.phase = 'open_failed';
+      current.openError = WATERMARK_STALE_ERROR;
+      emit();
+      return;
     }
+    const terminal = isTerminalError(error);
+    const transientConflict = isTransientConflict(error);
+    current.phase = 'open_failed';
+    current.terminal = terminal;
+    current.notReady = transientConflict;
+    current.notReadyToken = transientConflict ? retryToken : undefined;
+    current.openError = terminal
+      ? '本题或会话状态已变化，暂不显示这条提示（不影响交卷）。'
+      : transientConflict
+        ? '同伴提示正在准备中，稍后将自动重试（不影响正常交卷）。'
+        : '提示记录暂未确认，请重试（不影响正常交卷）。';
+    if (terminal) clearMatchingSessionTarget(sessionId, boundTarget);
     persistStore();
     emit();
   }).finally(() => {
@@ -314,8 +461,12 @@ function confirmDisplayWitness(key: string): Promise<void> {
     current.syncing = false;
     current.syncFailed = false;
     if (current.ready) {
-      const scratch = pendingScratchHintTargets.get(current.sessionId);
-      if (scratch && sameTarget(scratch, current.target)) pendingScratchHintTargets.delete(current.sessionId);
+      const persisted = pendingSessionTargets.get(current.sessionId);
+      if (persisted && sameTarget(persisted.target, current.target)) {
+        pendingSessionTargets.set(current.sessionId, {
+          target: persisted.target, priorTurnId: current.turnId, boundTurnId: null,
+        });
+      }
     }
     persistStore();
     emit();
@@ -327,8 +478,7 @@ function confirmDisplayWitness(key: string): Promise<void> {
     if (isTerminalError(error)) {
       current.terminal = true;
       current.syncFailed = false;
-      const scratch = pendingScratchHintTargets.get(current.sessionId);
-      if (scratch && sameTarget(scratch, current.target)) pendingScratchHintTargets.delete(current.sessionId);
+      clearMatchingSessionTarget(current.sessionId, current.target);
     } else {
       current.syncFailed = true;
     }
@@ -381,7 +531,11 @@ export function usePendingPaperHintSync(
     let pending: WitnessEntry | undefined;
     for (const entry of witnesses.values()) {
       if (entry.phase !== 'opened' || !entry.shown || entry.terminal) continue;
-      if (entry.target.paperId !== paperId || entry.target.paperRev !== paperRev || entry.target.itemId !== itemId) continue;
+      if (
+        entry.target.paperId !== paperId ||
+        entry.target.paperRev !== paperRev ||
+        entry.target.itemId !== itemId
+      ) continue;
       pending = entry;
       if (entry.syncFailed) break;
     }
@@ -414,13 +568,21 @@ export function usePaperHintExposure(
   curiosity?: boolean,
 ) {
   const version = useSyncExternalStore(subscribeWitnessStore, getWitnessStoreVersion);
-  const hintTargetRef = useRef<{
-    sessionId: string | null; priorTurnId: string | null; boundTurnId: string | null; target: PaperHintTarget;
-  } | null>(null);
+  const hintTargetRef = useRef<TrackedHintTarget | null>(null);
   const turns = session?.turns ?? [];
   const last = turns.at(-1);
   const sessionId = session?.id ?? '';
   const suppressed = isTurnOnly || Boolean(curiosity);
+  const currentWm = observedDeletionWatermark();
+
+  if (
+    hintTargetRef.current &&
+    (hintTargetRef.current.epoch !== epoch || !isFreshTarget(hintTargetRef.current.target, currentWm))
+  ) {
+    hintTargetRef.current = null;
+  }
+
+  useEffect(() => subscribeDeletionWatermark(() => { hintTargetRef.current = null; }, true), []);
 
   const candidate: CandidateTurn | null = useMemo(() => {
     if (suppressed || !sessionId) return null;
@@ -434,57 +596,129 @@ export function usePaperHintExposure(
         return { sessionId, turnId: last.turnId, level: companionTurnHintLevel(last.hintRung), kind: 'ready' };
       }
     }
-    if ((session?.status === 'failed' || session?.status === 'unknown') && session.currentTurnId && interruptedReply?.trim()) {
+    if (
+      (session?.status === 'failed' || session?.status === 'unknown') &&
+      session.currentTurnId && interruptedReply?.trim()
+    ) {
       return { sessionId, turnId: session.currentTurnId, level: 'hint', kind: 'interrupted' };
     }
     return null;
   }, [suppressed, sessionId, session?.status, session?.currentTurnId, streamingReply, interruptedReply, last]);
 
+  const retryToken = !candidate ? undefined
+    : candidate.kind === 'ready' ? 'ready'
+    : candidate.kind === 'streaming' ? `streaming:${streamingReply?.trim().length ?? 0}`
+    : `interrupted:${interruptedReply?.trim().length ?? 0}`;
+
   const resolvedTarget: PaperHintTarget | null = useMemo(() => {
     if (!candidate) return null;
     const exact = witnesses.get(witnessKey(candidate.turnId, candidate.level));
-    if (exact) return exact.target;
+    if (exact && isFreshTarget(exact.target, currentWm)) return exact.target;
     const sameTurn = findWitnessForTurn(candidate.turnId);
-    if (sameTurn) return sameTurn.target;
-    const fromScratch = pendingScratchHintTargets.get(candidate.sessionId);
-    if (fromScratch) return fromScratch;
+    if (sameTurn && isFreshTarget(sameTurn.target, currentWm)) return sameTurn.target;
+    const persisted = pendingSessionTargets.get(candidate.sessionId);
+    if (persisted && isFreshTarget(persisted.target, currentWm)) {
+      if (persisted.priorTurnId === candidate.turnId) return null;
+      if (!persisted.boundTurnId || persisted.boundTurnId === candidate.turnId) {
+        return persisted.target;
+      }
+    }
     const pending = hintTargetRef.current;
     if (
       pending &&
+      pending.epoch === epoch &&
+      isFreshTarget(pending.target, currentWm) &&
       pending.priorTurnId !== candidate.turnId &&
       (!pending.sessionId || pending.sessionId === candidate.sessionId) &&
       (!pending.boundTurnId || pending.boundTurnId === candidate.turnId)
     ) {
       return pending.target;
     }
+    if (PAPER_ROUTE.test(location.pathname)) {
+      return readPaperHintTarget();
+    }
     return null;
-  }, [candidate, version]);
+  }, [candidate, version, currentWm]);
 
   const entryKey = candidate && resolvedTarget ? witnessKey(candidate.turnId, candidate.level) : null;
   const entry = entryKey ? witnesses.get(entryKey) : undefined;
+  const freshEntry = entry && isFreshTarget(entry.target, currentWm) ? entry : undefined;
 
   const blockedTurn: HintOpenGateState | null = useMemo(() => {
     if (!active || suppressed || !candidate || !resolvedTarget) return null;
-    if (entry?.phase === 'opened' || entry?.phase === 'displayed') return null;
+    if (freshEntry?.phase === 'opened' || freshEntry?.phase === 'displayed') return null;
     const target = resolvedTarget;
     return {
       turnId: candidate.turnId,
-      phase: entry?.phase === 'open_failed' ? 'open_failed' : 'opening',
-      error: entry?.openError,
-      retry: () => openWitness(candidate.sessionId, candidate.turnId, candidate.level, target),
+      phase: freshEntry?.phase === 'open_failed' ? 'open_failed' : 'opening',
+      error: freshEntry?.openError,
+      retry: () => {
+        const retryTarget = PAPER_ROUTE.test(location.pathname) ? (readPaperHintTarget() ?? target) : target;
+        openWitness(candidate.sessionId, candidate.turnId, candidate.level, retryTarget, retryToken);
+      },
     };
-  }, [active, suppressed, candidate, resolvedTarget, entry?.phase, entry?.openError]);
+  }, [active, suppressed, candidate, resolvedTarget, freshEntry?.phase, freshEntry?.openError, retryToken]);
+
+  const gateForTurn = (turnId: string | undefined): HintOpenGateState | undefined => {
+    if (!active || suppressed || !turnId) return undefined;
+    if (candidate?.turnId === turnId) return blockedTurn ?? undefined;
+    let stuck: WitnessEntry | undefined;
+    for (const item of witnesses.values()) {
+      if (item.turnId !== turnId) continue;
+      if (item.phase === 'opened' || item.phase === 'displayed') return undefined;
+      if (item.phase === 'opening' || item.phase === 'open_failed') stuck = item;
+    }
+    if (!stuck) return undefined;
+    const entryRef = stuck;
+    return {
+      turnId,
+      phase: entryRef.phase === 'open_failed' ? 'open_failed' : 'opening',
+      error: entryRef.openError,
+      retry: () => {
+        const retryTarget = PAPER_ROUTE.test(location.pathname)
+          ? (readPaperHintTarget() ?? entryRef.target) : entryRef.target;
+        openWitness(entryRef.sessionId, entryRef.turnId, entryRef.level, retryTarget);
+      },
+    };
+  };
 
   useEffect(() => {
     if (suppressed || !sessionId) return;
+    const pending = hintTargetRef.current;
+    if (pending && (pending.epoch !== epoch || !isFreshTarget(pending.target, currentWm))) {
+      hintTargetRef.current = null;
+    } else if (pending && !pending.sessionId) {
+      pending.sessionId = sessionId;
+      const boundTurnId = session?.currentTurnId && session.currentTurnId !== pending.priorTurnId
+        ? session.currentTurnId : null;
+      if (boundTurnId) pending.boundTurnId = boundTurnId;
+      rememberSessionHintTarget(sessionId, pending.target, {
+        priorTurnId: pending.priorTurnId, boundTurnId,
+      });
+    } else if (
+      pending && pending.sessionId === sessionId && !pending.boundTurnId &&
+      session?.currentTurnId && session.currentTurnId !== pending.priorTurnId
+    ) {
+      pending.boundTurnId = session.currentTurnId;
+      rememberSessionHintTarget(sessionId, pending.target, {
+        priorTurnId: pending.priorTurnId, boundTurnId: session.currentTurnId,
+      });
+    }
     if (session?.status === 'ready' && last?.turnId) {
       const displayable = last.action === 'companion_reply' && !isCarePauseTurn(last) &&
         Boolean(last.message?.trim() || last.recall);
       if (!displayable) {
-        const pending = hintTargetRef.current;
-        if (pending && pending.priorTurnId !== last.turnId) hintTargetRef.current = null;
-        if (pendingScratchHintTargets.has(sessionId)) {
-          pendingScratchHintTargets.delete(sessionId);
+        const livePending = hintTargetRef.current;
+        if (livePending && livePending.priorTurnId !== last.turnId) hintTargetRef.current = null;
+        const persisted = pendingSessionTargets.get(sessionId);
+        if (persisted && persisted.priorTurnId !== last.turnId) {
+          if (PAPER_ROUTE.test(location.pathname)) {
+            pendingSessionTargets.delete(sessionId);
+          } else {
+            pendingSessionTargets.set(sessionId, {
+              target: persisted.target, priorTurnId: last.turnId, boundTurnId: null,
+            });
+          }
           persistStore();
           emit();
         }
@@ -494,10 +728,17 @@ export function usePaperHintExposure(
     if ((session?.status === 'failed' || session?.status === 'unknown') && !interruptedReply?.trim()) {
       const turnId = session.currentTurnId;
       if (turnId && !findWitnessForTurn(turnId)) {
-        const pending = hintTargetRef.current;
-        if (pending && pending.priorTurnId !== turnId) hintTargetRef.current = null;
-        if (pendingScratchHintTargets.has(sessionId)) {
-          pendingScratchHintTargets.delete(sessionId);
+        const livePending = hintTargetRef.current;
+        if (livePending && livePending.priorTurnId !== turnId) hintTargetRef.current = null;
+        const persisted = pendingSessionTargets.get(sessionId);
+        if (persisted && persisted.priorTurnId !== turnId) {
+          if (PAPER_ROUTE.test(location.pathname)) {
+            pendingSessionTargets.delete(sessionId);
+          } else {
+            pendingSessionTargets.set(sessionId, {
+              target: persisted.target, priorTurnId: turnId, boundTurnId: null,
+            });
+          }
           persistStore();
           emit();
         }
@@ -505,15 +746,40 @@ export function usePaperHintExposure(
       return;
     }
     if (!active || !candidate || !resolvedTarget) return;
-    const pending = hintTargetRef.current;
-    if (pending && pending.priorTurnId !== candidate.turnId && sameTarget(pending.target, resolvedTarget)) {
-      pending.sessionId = candidate.sessionId;
-      pending.boundTurnId = candidate.turnId;
+    const livePending = hintTargetRef.current;
+    if (
+      livePending && livePending.priorTurnId !== candidate.turnId &&
+      sameTarget(livePending.target, resolvedTarget)
+    ) {
+      livePending.sessionId = candidate.sessionId;
+      livePending.boundTurnId = candidate.turnId;
+    }
+    const existingPersisted = pendingSessionTargets.get(candidate.sessionId);
+    if (
+      existingPersisted?.priorTurnId !== candidate.turnId && (
+        !existingPersisted || !isFreshTarget(existingPersisted.target, currentWm) ||
+        !sameTarget(existingPersisted.target, resolvedTarget) ||
+        existingPersisted.boundTurnId !== candidate.turnId
+      )
+    ) {
+      rememberSessionHintTarget(candidate.sessionId, resolvedTarget, {
+        priorTurnId: existingPersisted?.priorTurnId ?? livePending?.priorTurnId ?? null,
+        boundTurnId: candidate.turnId,
+      });
     }
     const key = witnessKey(candidate.turnId, candidate.level);
     const current = witnesses.get(key);
+    if (current && !isFreshTarget(current.target, currentWm)) {
+      witnesses.delete(key);
+      openWitness(candidate.sessionId, candidate.turnId, candidate.level, resolvedTarget, retryToken);
+      if (candidate.kind === 'ready') {
+        const created = witnesses.get(key);
+        if (created) created.ready = true;
+      }
+      return;
+    }
     if (!current) {
-      openWitness(candidate.sessionId, candidate.turnId, candidate.level, resolvedTarget);
+      openWitness(candidate.sessionId, candidate.turnId, candidate.level, resolvedTarget, retryToken);
       if (candidate.kind === 'ready') {
         const created = witnesses.get(key);
         if (created) created.ready = true;
@@ -521,16 +787,32 @@ export function usePaperHintExposure(
       return;
     }
     if (candidate.kind === 'ready') current.ready = true;
+    if (
+      current.phase === 'open_failed' && current.notReady && !current.terminal &&
+      current.notReadyToken !== retryToken
+    ) {
+      openWitness(candidate.sessionId, candidate.turnId, candidate.level, resolvedTarget, retryToken);
+      if (candidate.kind === 'ready') {
+        const updated = witnesses.get(key);
+        if (updated) updated.ready = true;
+      }
+      return;
+    }
     if (current.phase === 'displayed' && candidate.kind === 'ready') {
-      if (pending && pending.boundTurnId === candidate.turnId) hintTargetRef.current = null;
-      const scratch = pendingScratchHintTargets.get(candidate.sessionId);
-      if (scratch && sameTarget(scratch, resolvedTarget)) {
-        pendingScratchHintTargets.delete(candidate.sessionId);
+      if (livePending && livePending.boundTurnId === candidate.turnId) hintTargetRef.current = null;
+      const persisted = pendingSessionTargets.get(candidate.sessionId);
+      if (persisted && sameTarget(persisted.target, resolvedTarget) && persisted.priorTurnId !== candidate.turnId) {
+        pendingSessionTargets.set(candidate.sessionId, {
+          target: persisted.target, priorTurnId: candidate.turnId, boundTurnId: null,
+        });
         persistStore();
         emit();
       }
     }
-  }, [active, suppressed, sessionId, session?.status, session?.currentTurnId, last, interruptedReply, candidate, resolvedTarget, version]);
+  }, [
+    active, suppressed, sessionId, session?.status, session?.currentTurnId,
+    last, interruptedReply, candidate, resolvedTarget, version, currentWm, retryToken,
+  ]);
 
   useEffect(() => {
     if (!active || suppressed || !entryKey) return;
@@ -555,7 +837,10 @@ export function usePaperHintExposure(
         frame2 = requestAnimationFrame(() => {
           if (cancelled || document.visibilityState !== 'visible') return;
           const latest = witnesses.get(entryKey);
-          if (!latest || latest.phase !== 'opened' || latest.terminal || latest.syncing || latest.syncFailed) return;
+          if (
+            !latest || latest.phase !== 'opened' || latest.terminal ||
+            latest.syncing || latest.syncFailed
+          ) return;
           void confirmDisplayWitness(entryKey);
         });
       });
@@ -569,17 +854,43 @@ export function usePaperHintExposure(
       cancelAnimationFrame(frame1);
       cancelAnimationFrame(frame2);
     };
-  }, [active, suppressed, entryKey, entry?.phase, entry?.terminal]);
+  }, [active, suppressed, entryKey, freshEntry?.phase, freshEntry?.terminal]);
 
   return {
     blockedTurn,
+    gateForTurn,
     track: (paperTarget: PaperHintTarget | null) => {
+      ensureHydrated();
+      const sid = session?.id ?? null;
+      const prevPersisted = sid ? pendingSessionTargets.get(sid) : undefined;
       hintTargetRef.current = paperTarget
-        ? { sessionId: session?.id ?? null, priorTurnId: session?.currentTurnId ?? null, boundTurnId: null, target: paperTarget }
+        ? {
+            epoch,
+            sessionId: sid,
+            priorTurnId: session?.currentTurnId ?? null,
+            boundTurnId: null,
+            target: paperTarget,
+            hadPersisted: Boolean(prevPersisted),
+            prevPersisted,
+          }
         : null;
+      if (sid && paperTarget) {
+        rememberSessionHintTarget(sid, paperTarget, {
+          priorTurnId: session?.currentTurnId ?? null, boundTurnId: null,
+        });
+      }
     },
     clearUnbound: () => {
-      if (hintTargetRef.current && !hintTargetRef.current.boundTurnId) hintTargetRef.current = null;
+      const pending = hintTargetRef.current;
+      if (pending && !pending.boundTurnId) {
+        if (pending.sessionId) {
+          if (pending.prevPersisted) pendingSessionTargets.set(pending.sessionId, pending.prevPersisted);
+          else if (!pending.hadPersisted) pendingSessionTargets.delete(pending.sessionId);
+          persistStore();
+          emit();
+        }
+        hintTargetRef.current = null;
+      }
     },
   };
 }

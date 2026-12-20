@@ -246,8 +246,11 @@ export const ThreadTurn = memo(function ThreadTurn({
             {!carePause && (
               <TurnFootnote
                 turn={turn} onNavigate={onNavigate}
-                extra={turn.turnId && turn.backgroundUnderstanding
-                  ? <TurnConsentControl turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload} /> : undefined}
+                extra={turn.turnId && turn.backgroundUnderstanding ? (
+                  <TurnConsentControl
+                    turnId={turn.turnId} grant={turn.backgroundUnderstanding} reload={reload}
+                  />
+                ) : undefined}
               />
             )}
             {footer}
@@ -284,7 +287,8 @@ export function PendingThreadTurn({
         ) : (
           <InterleavedTurnBody
             message={chat.streamingReply ?? ''} mounts={pendingMounts}
-            streaming applySnapshot={chat.applySnapshot} live sessionId={chat.sessionId ?? undefined} onNavigate={onNavigate}
+            streaming applySnapshot={chat.applySnapshot} live
+            sessionId={chat.sessionId ?? undefined} onNavigate={onNavigate}
           />
         )}
       </article>
