@@ -67,7 +67,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   const [contextTitle, setContextTitle] = useState(pageLabel);
   const [activeSession, setActiveSession] = useState<Session | undefined>(undefined);
   const [historyUi, setHistoryUi] = useState({ show: false, loading: false, error: '' });
-  const lastCitationSeq = useRef(0), recordedExposureIds = useRef(new Set<string>());
+  const lastCitationSeq = useRef(0);
   const [citationFocus, setCitationFocus] = useState<DrawerFocus | null>(null);
   const [dismissedFocusKey, setDismissedFocusKey] = useState('');
   const patchHistory = (p: Partial<typeof historyUi>) => setHistoryUi(prev => ({ ...prev, ...p }));
@@ -100,11 +100,6 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     setCite(previous => previous.curiosity ? { quote: '', seq: previous.seq + 1 }
       : previous.motif ? { ...previous, quote: '', motif: undefined } : previous);
     setScratchAsk(incoming);
-    if (incoming.context.paperId && incoming.context.questionId && !recordedExposureIds.current.has(incoming.id)) {
-      recordedExposureIds.current.add(incoming.id);
-      void api(`/papers/${encodeURIComponent(incoming.context.paperId)}/help-exposure`, { method: 'POST',
-        body: { itemId: incoming.context.questionId, level: 'hint_l1' } }).catch(() => {});
-    }
   }, []);
   useLayoutEffect(() => {
     if (scratchAsk) acceptScratchAsk(scratchAsk);
@@ -146,7 +141,9 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     setCite(prev => ({
       seq: prev.curiosity ? prev.seq + 1 : prev.seq,
       quote: `【引用学习项：${pendingCitation.title.trim()}】${topic ? `\n主题：${topic}` : ''}\n${excerpt.slice(0, 800)}`,
-      hintItem: pendingCitation.itemId ? { paperId: pendingCitation.paperId, itemId: pendingCitation.itemId } : undefined,
+      hintItem: pendingCitation.itemId
+        ? { paperId: pendingCitation.paperId, paperRev: pendingCitation.paperRev, itemId: pendingCitation.itemId }
+        : undefined,
     }));
   }, [pendingCitation]);
   const routePath = route.split(/[?#]/)[0] ?? route, prevRoutePath = useRef(routePath);
@@ -229,7 +226,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     patchCite({
       motif: undefined,
       quote: `【引用当前页面：${pageLabel}】\n${(sel?.toString().trim() || contextTitle || pageLabel).slice(0, 800)}`,
-      hintItem: current ? { paperId: current.paperId, itemId: current.itemId } : undefined,
+      hintItem: current ? { paperId: current.paperId, paperRev: current.paperRev, itemId: current.itemId } : undefined,
     });
     patchHistory({ show: false });
   };

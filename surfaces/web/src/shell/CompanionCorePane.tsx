@@ -29,7 +29,7 @@ import {
 import { providerDisplayName, useCompanionRoute } from './companion-route';
 import { useCompanionSteer } from './companion-steer';
 import { CompanionMaterialFocus, materialSections } from './CompanionMaterialFocus';
-import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, threadClass, UserTurnBubble } from './CompanionThreadParts';
+import { EMPTY_MOUNTS, HintOpenGate, mountsByTurn, PendingThreadTurn, threadClass, UserTurnBubble } from './CompanionThreadParts';
 import { copySource, CoreTurnItem } from './CoreTurnItem';
 import type { BacktraceLensPayload, ScratchAskPayload, TextbookAsk } from './desk-lens-events';
 import { SmBtn } from './DeskLensParts';
@@ -298,8 +298,8 @@ export function CompanionCorePane({
     const preferredHint = isScratchSubmit && scratchAsk
       ? { paperId: scratchAsk.context.paperId, itemId: scratchAsk.context.questionId }
       : quote && quoteHintItem ? quoteHintItem : undefined;
-    const paperTarget = !turnScoped ? readPaperHintTarget(preferredHint) : null;
-    trackPaperHint(paperTarget);
+    const paperTarget = !turnScoped && !isolated ? readPaperHintTarget(preferredHint) : null;
+    paperHint.track(paperTarget);
     let ok = false;
     if (isolated) ok = await chat.send([], route);
     else if (turnScoped && (sessionId || !isTurnOnly)) {
@@ -326,6 +326,8 @@ export function CompanionCorePane({
       if (!curiosity && (quote || attachment)) onClearQuote?.(!turnScoped && !isScratchSubmit);
       if (sessionId && turnScoped) remember(`draft:session:${sessionId}`, null);
       setTurnPurpose('save_only');
+    } else {
+      paperHint.clearUnbound();
     }
     finishReview();
   }
@@ -338,7 +340,8 @@ export function CompanionCorePane({
   const turns = session?.turns ?? [];
   const { byTurn, waiting, finish } = chat.interactions;
   const hasThread = Boolean(turns.length || pending || prompt || waiting.length || session?.pendingAnswer || interruptedReply);
-  const trackPaperHint = usePaperHintExposure(session, active, isTurnOnly);
+  const paperHint = usePaperHintExposure(session, active, isTurnOnly, streamingReply, interruptedReply, curiosity);
+  const blockedTurn = paperHint.blockedTurn;
   const latest = turns.at(-1);
   useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
   const allowInvite = useFeynmanInvites(active && caseId === 'companion' && !turnScoped && !isCarePauseTurn(latest));
@@ -438,6 +441,7 @@ export function CompanionCorePane({
               turnOnly={isTurnOnly || Boolean(curiosity)}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
               applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
+              hintGate={blockedTurn && turn.turnId === blockedTurn.turnId ? blockedTurn : undefined}
               onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined} />
           ))}
           {!pending && session?.pendingAnswer && (
@@ -452,15 +456,22 @@ export function CompanionCorePane({
           {pending && !partial && <PendingThreadTurn variant={variant} chat={chat}
             interactions={<InteractionReceipts items={waiting} />}
             pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
+            hintGate={blockedTurn && session?.currentTurnId === blockedTurn.turnId ? blockedTurn : undefined}
             progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
           {partial && (
             <li key="interrupted" className={isPage ? 'turn' : 'drawer-turn'}>
               <article className={isPage ? 'companion-turn' : 'companion-drawer-reply'}>
-              <Banner tone="amber" {...(!disconnected && { onDismiss: chat.clearInterruptedReply })} action={interruptedAction}>
-                {disconnected ? '连接中断' : session?.failureKind === 'length' ? '回复达到长度上限' : '回复未完成'}，已保留已生成内容
-                {disconnected && reconnecting && '，正在重连…'}
-              </Banner>
-              <Message text={companionMarkdown(partial)} interrupted onNavigate={onNavigate} />
+              {blockedTurn && session?.currentTurnId === blockedTurn.turnId ? (
+                <HintOpenGate gate={blockedTurn} />
+              ) : (
+                <>
+                  <Banner tone="amber" {...(!disconnected && { onDismiss: chat.clearInterruptedReply })} action={interruptedAction}>
+                    {disconnected ? '连接中断' : session?.failureKind === 'length' ? '回复达到长度上限' : '回复未完成'}，已保留已生成内容
+                    {disconnected && reconnecting && '，正在重连…'}
+                  </Banner>
+                  <Message text={companionMarkdown(partial)} interrupted onNavigate={onNavigate} />
+                </>
+              )}
             </article></li>
           )}
         </ol>

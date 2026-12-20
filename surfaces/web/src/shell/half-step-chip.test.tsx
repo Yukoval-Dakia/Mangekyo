@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import { notifyAccessChange } from '../deletion-watermark';
@@ -7,12 +7,15 @@ import * as transport from '../api.ts';
 import type { Session, Turn } from '../api.ts';
 import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
-import { AppShell, openReferenceWorkslot } from './AppShell';
+import { AppShell, openReferenceWorkslot, type CompanionCitationPayload } from './AppShell';
+import { CompanionLensSlot } from './CompanionLensSlot';
+import { resetPaperHintWitnesses } from './companion-paper-hints';
 import { CompanionCorePane } from './DeskLens.tsx';
 import { resolveTurnCitations } from './inline-citations';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
 import type { Classroom, HandoutBlock } from '../classroom-contract';
 import { buildDignityPivotPrompt } from '../workbook-v2/DignityPivotBar';
+import { FocusedQuestionCard } from '../workbook-v2/FocusedQuestionCard';
 import { settings, turn } from './__tests__/companion-fixtures';
 
 function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] = 'ready') {
@@ -47,7 +50,10 @@ it.each(['page', 'lens'] as const)('MAN-429 %s 只给本轮实际引用编号，
   expect(resolveTurnCitations({ ...first, action: 'reply_unavailable' }).all).toEqual([]);
 });
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => {
+  vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear();
+  resetPaperHintWitnesses(); history.replaceState(null, '', '/');
+});
 
 function mockSessionStream(readyState?: number) {
   const stream = Object.assign(new EventTarget(), { close() {} },
@@ -415,4 +421,95 @@ it('MAN-534 异常公式安全回退，依据失效清空引用但保留本人�
   expect(quote.querySelector('img, script')).toBeNull(); const input = view.container.querySelector('textarea')!;
   await setInputValue(input, '保留我的字'); await act(async () => notifyAccessChange());
   expect(view.container.querySelector('.classroom-copilot-quote')).toBeNull(); expect(input.value).toBe('保留我的字');
+});
+
+it('MAN-670 40A/40B 快捷求助仅预填草稿，梯级提示先验回执，两段见证防流片泄露并支持同步重试', async () => {
+  const paperId = '01KFS4AAA00000000000000001';
+  history.replaceState(null, '', `/papers/${paperId}`);
+  const { emit, complete } = mockSessionStream(1);
+  const exposures: Array<Record<string, unknown>> = [];
+  let sessionReq = 0, ladderReq = 0, failOpen = false, failDisplay = false;
+  let nextTurn: Turn = { ...turn, turnId: 't-care', carePause: { triggered: true }, message: '先暂停' };
+  const base: Session = { id: 's1', caseId: 'companion', status: 'ready', currentTurnId: 't1', turns: [turn] };
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    const body = (init?.body ?? {}) as Record<string, unknown>;
+    if (path === `/papers/${paperId}/help-exposure`) {
+      exposures.push(body);
+      if (!body.companionPrompt) {
+        return ++ladderReq === 1 ? { recorded: true, paperRev: 1, itemId: 'q1', level: 'hint_l1' }
+          : { recorded: true, paperRev: 1, itemId: 'q1', level: 'hint_l1', text: '静态方向' };
+      }
+      if ((body.phase === 'opened' && failOpen) || (body.phase === 'displayed' && failDisplay)) throw new transport.ApiError(503);
+      return { recorded: true, id: 'e1', paperRev: 1, itemId: 'q1', level: body.level, phase: body.phase, displayRef: 'ref-1' };
+    }
+    if (path === '/sessions') {
+      if (++sessionReq === 1) throw new transport.ApiError(500);
+      return { id: 's-new', caseId: 'companion', status: 'pending', currentTurnId: nextTurn.turnId, turns: [] };
+    }
+    if (path === '/sessions/s1/answers' || path === '/sessions/s1') return { ...base, status: 'pending', currentTurnId: 't2' };
+    if (path === '/sessions/s-new/answers') {
+      return { id: 's-new', caseId: 'companion', status: 'pending', currentTurnId: nextTurn.turnId, turns: [] };
+    }
+    return { id: 's-new', caseId: 'companion', status: 'ready', currentTurnId: nextTurn.turnId, turns: [nextTurn] };
+  });
+  function Desk() {
+    const [cite, setCite] = useState<(CompanionCitationPayload & { seq: number }) | undefined>();
+    return (<>
+      <FocusedQuestionCard paperId={paperId} paperRev={1} index={0} total={1} submitted={false}
+        question={{ id: 'q1', kind: 'exact', prompt: '求 x', selfCheck: false }} answer="" onAnswer={vi.fn()}
+        hintLadder={{ l1: '静态方向', available: ['l2', 'solution'] }}
+        onCite={c => c.kind === 'question' && setCite({ title: c.title, text: c.excerpt,
+          paperId: c.paperId, paperRev: c.paperRev, itemId: c.itemId, seq: Date.now() })} />
+      <CompanionLensSlot open route={`/papers/${paperId}`} pageLabel="试卷" settings={settings}
+        chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()}
+        onOpenSettings={vi.fn()} pendingCitation={cite} />
+    </>);
+  }
+  await using a = scoped(await mountComponent(<Desk />));
+  const chips = [...a.container.querySelectorAll<HTMLButtonElement>('.wbv2-pivot-row button')];
+  for (const idx of [0, 1, 3]) {
+    await clickElement(chips[idx]!); expect(a.container.querySelector('.companion-quote-chip')).toBeTruthy();
+  }
+  await clickElement(a.container.querySelector('[aria-label="移除引用"]')!);
+  expect(a.container.querySelector('.companion-quote-chip')).toBeNull(); expect(exposures).toEqual([]);
+  await clickElement(chips[3]!);
+  const submitA = () => act(async () => a.container.querySelector('form')!.requestSubmit());
+  await submitA(); await clickElement(a.container.querySelector('.m3-banner-actions button')!);
+  await complete({ id: 's-new', caseId: 'companion', status: 'ready', currentTurnId: 't-care' });
+  expect(exposures).toEqual([]);
+  nextTurn = { ...turn, turnId: 't-l1', hintRung: 1, message: '只提示第一步' };
+  await clickElement(chips[3]!); await setInputValue(a.container.querySelector('textarea')!, '只要第一步');
+  await submitA(); await complete({ id: 's-new', caseId: 'companion', status: 'ready', currentTurnId: 't-l1' });
+  await vi.waitFor(() => expect(exposures.map(e => [e.phase, e.level])).toEqual([['opened', 'hint_l1'], ['displayed', 'hint_l1']]));
+  const ladderBtn = () => a.container.querySelector<HTMLButtonElement>('.wbv2-hint-ladder-actions button')!;
+  await clickElement(ladderBtn()); expect(a.container.querySelector('.wbv2-hint-rung')).toBeNull();
+  await clickElement(ladderBtn()); expect(a.container.querySelector('.wbv2-hint-rung')?.textContent).toContain('静态方向');
+  exposures.length = 0; failOpen = true; failDisplay = true; act(() => resetPaperHintWitnesses());
+  const card = (id: string) => <FocusedQuestionCard paperId={paperId} paperRev={1} index={0} total={2} submitted={false}
+    question={{ id, kind: 'numeric', prompt: id, unit: null }} answer="" onAnswer={vi.fn()} />;
+  const pair = (id: string, curiosity?: boolean) => (
+    <>{card(id)}<CompanionCorePane mode="lens" active settings={settings} initial={base} curiosity={curiosity} /></>
+  );
+  await using b = scoped(await mountComponent(pair('q1')));
+  await setInputValue(b.container.querySelector('textarea')!, '直接问本题');
+  await act(async () => b.container.querySelector('form')!.requestSubmit()); expect(exposures).toEqual([]);
+  await act(async () => {
+    emit('delta', { turnId: 't2', seq: 0, delta: '秘密提示' });
+    emit('delta', { turnId: 't2', seq: 1, delta: '二段' });
+  });
+  await vi.waitFor(() => expect(b.container.querySelector('.companion-hint-gate button')).toBeTruthy());
+  expect([exposures.length, b.container.textContent?.includes('秘密提示'), b.container.querySelector('.wbv2-hint-sync')])
+    .toEqual([1, false, null]);
+  failOpen = false; await clickElement(b.container.querySelector('.companion-hint-gate button')!);
+  await vi.waitFor(() => expect(b.container.textContent).toContain('秘密提示'));
+  await vi.waitFor(() => expect(b.container.querySelector('.wbv2-hint-sync button')).toBeTruthy());
+  await b.rerender(pair('q2'));
+  expect(b.container.querySelector('.wbv2-hint-sync')).toBeNull();
+  await act(async () => resetPaperHintWitnesses({ keepStorage: true }));
+  await b.rerender(pair('q1', true));
+  expect(b.container.querySelector('.wbv2-hint-sync button')).toBeTruthy();
+  failDisplay = false; await clickElement(b.container.querySelector('.wbv2-hint-sync button')!);
+  await vi.waitFor(() => expect(b.container.querySelector('.wbv2-hint-sync')).toBeNull());
+  expect(exposures.filter(e => e.phase === 'displayed').map(e => [e.itemId, e.level, e.turnId, e.displayRef]))
+    .toEqual([['q1', 'hint', 't2', 'ref-1'], ['q1', 'hint', 't2', 'ref-1']]);
 });
