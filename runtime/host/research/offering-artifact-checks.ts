@@ -329,6 +329,7 @@ export async function projectVerifiedFact(
   maySend: ExternalSourceRecipient,
   track?: (witness: FactSnapshot) => void,
   nowMs = Date.now(),
+  held?: ReadonlySet<string>,
 ): Promise<ProjectedOfferingFact | undefined> {
   if (!PROJECTABLE_OFFERING_FACT_TYPES.includes(fact.type)) return undefined;
   if (isRestrictedOfferingFact(fact, nowMs) || !fact.purpose.includes('teaching') || !maySend(fact)) {
@@ -420,7 +421,7 @@ export async function projectVerifiedFact(
     const paper = trySync(() => workbookPaper(fact.value));
     if (!paper || !paper.questions.length) return undefined;
     const ok = await verifyPaperSources(tx, paper, {
-      recipient: 'workspace', purpose, maySend: guardedSend, ...(track ? { track } : {}),
+      recipient: 'workspace', purpose, maySend: guardedSend, ...(track ? { track } : {}), ...(held ? { held } : {}),
     });
     if (!ok) return undefined;
     const title = safeExcerpt(paper.title, 120);
@@ -439,7 +440,7 @@ export async function projectVerifiedFact(
     const attempt = trySync(() => workbookAttempt(fact.value));
     if (!attempt) return undefined;
     const opened = await openWorkbookQuestionSources(tx, fact, {
-      purpose, maySend: guardedSend, track: w => track?.(w),
+      purpose, maySend: guardedSend, track: w => track?.(w), ...(held ? { held } : {}),
     });
     if (!opened) return undefined;
     const questions = attemptFocusQuestions(attempt);
@@ -471,7 +472,7 @@ export async function projectVerifiedFact(
       isRestrictedOfferingFact(attemptFact, nowMs) || !guardedSend(attemptFact)
     ) return undefined;
     const opened = await openWorkbookQuestionSources(tx, attemptFact, {
-      purpose, maySend: guardedSend, track: w => track?.(w),
+      purpose, maySend: guardedSend, track: w => track?.(w), ...(held ? { held } : {}),
     });
     if (!opened) return undefined;
     track?.(attemptFact);
@@ -776,7 +777,7 @@ export async function verifyOfferingArtifactIntegrity(
     sourceSnaps.push(snap);
     if (!refIds.has(row.id)) continue;
     const item = await readAvailable(() =>
-      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, options.now),
+      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, options.now, options.held),
     );
     if (!item) return false;
     projected.set(row.id, item);

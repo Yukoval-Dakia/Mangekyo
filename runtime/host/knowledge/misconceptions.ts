@@ -369,8 +369,10 @@ async function competition(
   return { output, id: slot.id, gatherTick: slot.gatherTick, sources };
 }
 
-async function misconceptionReaders(tx: ReadTransaction, recipient: Recipient, use: Use) {
-  const held = await listMemoryHolds(tx);
+async function misconceptionReaders(
+  tx: ReadTransaction, recipient: Recipient, use: Use, preloadedHeld?: ReadonlySet<string>,
+) {
+  const held = preloadedHeld ?? await listMemoryHolds(tx);
   const persistent = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
     !rec(fact.value).turnOnly && !fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
   const rootAllowed = (fact: FactSnapshot) => persistent(fact) && recipient(fact);
@@ -389,8 +391,10 @@ function misconceptionRows(live: readonly LiveFactRow[]) {
   return { live, replaced };
 }
 
-function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, use: Use) {
-  const shared = memoAsync(() => misconceptionReaders(tx, recipient, use));
+function misconceptionEvidence(
+  tx: ReadTransaction, recipient: Recipient, use: Use, preloadedHeld?: ReadonlySet<string>,
+) {
+  const shared = memoAsync(() => misconceptionReaders(tx, recipient, use, preloadedHeld));
   const ledger = memoAsync(async () => {
     const live = await listLiveFactRows(tx, { types: misconceptionRoots, order: 'changed_desc' });
     return misconceptionRows(live);
@@ -403,8 +407,8 @@ function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, use: U
 }
 
 // 本人教学视角只共享基础证据。存储复核、外部来源检查和概念筛选都留在每次读取内。
-export function learnerMisconceptions(tx: ReadTransaction) {
-  return { tx, evidence: misconceptionEvidence(tx, () => true, purpose) };
+export function learnerMisconceptions(tx: ReadTransaction, preloadedHeld?: ReadonlySet<string>) {
+  return { tx, evidence: misconceptionEvidence(tx, () => true, purpose, preloadedHeld) };
 }
 export type LearnerMisconceptions = ReturnType<typeof learnerMisconceptions>;
 

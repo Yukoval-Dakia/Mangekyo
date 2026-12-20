@@ -140,11 +140,12 @@ export function projectOrganizerCandidatesForDay(
   ];
 }
 
-export async function planningFlow(tx: ReadTransaction) {
-  const directHolds = await listMemoryHolds(tx);
+export async function planningFlow(tx: ReadTransaction, preloadedHeld?: ReadonlySet<string>) {
+  const directHolds = preloadedHeld ?? await listMemoryHolds(tx);
   const flowSnap = await loadRecordFlowSnapshot(tx, directHolds);
-  const held = flowSnap.suppressedConceptIds ? new Set([...directHolds, ...flowSnap.suppressedConceptIds]) : directHolds;
-  return { directHolds, held, flowSnap, causes: learnerMisconceptions(tx) };
+  const held = flowSnap.suppressedConceptIds
+    ? new Set([...directHolds, ...flowSnap.suppressedConceptIds]) : directHolds;
+  return { directHolds, held, flowSnap, causes: learnerMisconceptions(tx, directHolds) };
 }
 
 export const teachingConcept = (snap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, id: string) =>
@@ -174,20 +175,27 @@ export async function vocabularyConcepts(
 }
 
 export const assembleTodayC5 = (
-  tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>, causes?: LearnerMisconceptions,
+  tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>,
+  causes?: LearnerMisconceptions, preloadedHeld?: ReadonlySet<string>,
 ) =>
-  createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }), ...(causes && { causes }) }).assemble({
-    surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
+  createLearnerContextAssembler(tx, {
+    ...(suppressedConceptIds && { suppressedConceptIds }),
+    ...(causes && { causes }),
+    ...(preloadedHeld && { preloadedHeld }),
+  }).assemble({
+    surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true,
+    now: at, timeZone,
   });
 
 export async function readTodayC5Signals(
   tx: ReadTransaction, at: string, timeZone: string,
   suppressedConceptIds?: ReadonlySet<string>, causes?: LearnerMisconceptions,
+  preloadedHeld?: ReadonlySet<string>,
 ) {
   const parsedNow = Date.parse(at);
   const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
   const [assembled, care, refusals] = await Promise.all([
-    assembleTodayC5(tx, at, timeZone, suppressedConceptIds, causes),
+    assembleTodayC5(tx, at, timeZone, suppressedConceptIds, causes, preloadedHeld),
     readCarePauseStatus(tx, nowMs),
     surfaceRefusals(tx, nowMs),
   ]);
@@ -198,11 +206,12 @@ export async function readTodayC5Signals(
   )];
   const b0Ids = blockIds(['B0']);
   const b23Ids = blockIds(['B2', 'B3']);
-  const holdRead = b23Ids.length ? bindFactMemoryHolds({}, tx) : undefined;
+  const holdRead = b23Ids.length && !preloadedHeld ? bindFactMemoryHolds({}, tx) : undefined;
   const [b0Rows, b23Rows, heldFlags] = await Promise.all([
     b0Ids.length ? listLiveFactRows(tx, { ids: b0Ids }) : Promise.resolve([]),
     b23Ids.length ? listLiveFactRows(tx, { ids: b23Ids, purposes: [purpose] }) : Promise.resolve([]),
-    holdRead ? Promise.all(b23Ids.map(id => isFactMemoryHeld(holdRead, id))) : Promise.resolve([]),
+    preloadedHeld ? Promise.resolve(b23Ids.map(id => preloadedHeld.has(id)))
+      : holdRead ? Promise.all(b23Ids.map(id => isFactMemoryHeld(holdRead, id))) : Promise.resolve([]),
   ]);
   const heldB23 = new Set<string>(suppressedConceptIds ?? []);
   b23Ids.forEach((id, i) => { if (heldFlags[i]) heldB23.add(id); });

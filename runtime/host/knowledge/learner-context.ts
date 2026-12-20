@@ -23,7 +23,9 @@ import { retrieveStudioContext } from './studio-retrieval.ts';
 import { firstForPurpose, playbookTriggers, recallCandidates, relevantPlaybook, teachingFocus, teachingRecipient } from './context-focus.ts';
 import { collectCognitionB6Signals, conceptLookup } from './context-cognition.ts';
 import { shouldActivateConceptualSurgery, type TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
-import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
+import {
+  learnerMisconceptions, misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions,
+} from './misconceptions.ts';
 import { matchingCompetition } from '@mangekyo/module-learner/views/misconception';
 import { resolveTurnPacing, type TurnPacingInput } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
@@ -423,6 +425,7 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall, support: Co
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
     readonly causes?: LearnerMisconceptions;
+    readonly preloadedHeld?: ReadonlySet<string>;
     readonly suppressedConceptIds?: ReadonlySet<string>;
     readonly candidates?: readonly ContextCandidateItem[];
     readonly companionRecall?: {
@@ -440,7 +443,9 @@ export function createLearnerContextAssembler(
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
   } = {},
 ) {
-  const snapshot = async (): Promise<ContextRead> => ({ tx, held: await listMemoryHolds(tx), readers: snapshotFactReaders(tx) });
+  const snapshot = async (): Promise<ContextRead> => ({
+    tx, held: options.preloadedHeld ?? await listMemoryHolds(tx), readers: snapshotFactReaders(tx),
+  });
   const assembler = {
     async firstTurn(request: FirstTurnRequest) {
       return firstTurnSlots(await snapshot(), request);
@@ -644,9 +649,11 @@ export function createLearnerContextAssembler(
         const lookup = conceptLookup(access);
         if (effectivePurposeMask.includes('teaching') && authorized.some(r => r.type === 'learner.misconception' ||
             (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
+          const causeReader = companion
+            ? (f: FactSnapshot) => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))
+            : options.causes ?? (options.preloadedHeld ? learnerMisconceptions(tx, options.preloadedHeld) : () => true);
           const items = recall ? await recall.allCauses() : (await readMisconceptions(tx,
-            companion ? f => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f)) : options.causes ?? (() => true),
-            undefined, { check: async f => input.recipientCheck(f) })).items;
+            causeReader, undefined, { check: async f => input.recipientCheck(f) })).items;
           for (const item of items) {
             const { value } = item;
             const [fact, ...sources] = misconceptionWitnesses(item);

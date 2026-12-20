@@ -33,9 +33,8 @@ import { asRecord, localDay } from '@mangekyo/module-plan/views/validation';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { planningFlow } from '../knowledge/organizer-planning.ts';
 import {
-  openRetentionTarget, readPosttestIssuance, readWorkbookObservation,
+  readPosttestIssuance, retentionPurpose, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 import { backgroundBlock } from './faculty-budget.ts';
 import {
@@ -53,7 +52,7 @@ import { selectCognitionPrior, type LiftForecastRow } from './playbook-lift-runn
 import { isRecord, trySync } from './research-shared.ts';
 import {
   currentAttention, lockedSurfaceAnchors, observedSlot, permitsOffering,
-  surfaceBoundary, surfaceRhythm, todayFocusLockActive, type SurfaceRhythm,
+  resolveSurfaceBoundary, surfaceBoundary, surfaceRhythm, todayFocusLockActive, type SurfaceRhythm,
 } from './surface-policy.ts';
 
 export {
@@ -424,9 +423,9 @@ export async function reconcileSurfaceOfferings(
 
   // Single snapshot-wide memoryHold query shared across boundary, offerings, attempts, and forecasts.
   const rawHeld = await listMemoryHolds(tx);
-  const [rhythm, boundary, catalogResult, activityResult, effectRows, dailyBudgetRows] = await Promise.all([
+  const [rhythm, boundaryState, catalogResult, activityResult, effectRows, dailyBudgetRows] = await Promise.all([
     surfaceRhythm(tx, now, timeZone),
-    surfaceBoundary(tx, now, timeZone, rawHeld),
+    resolveSurfaceBoundary(tx, now, timeZone, { held: rawHeld, expandHeldWhenNoBoundary: true }),
     collectBoundedCatalog(tx, {
       types: [offeringType], purpose: 'teaching', order: 'changed_desc',
       pageSize: CATALOG_PAGE_SIZE, excludeHeld: true,
@@ -443,11 +442,7 @@ export async function reconcileSurfaceOfferings(
       labels: [DAILY_BUDGET_EFFECT_LABEL], stepKey: todayDay, state: 'done', limit: 1,
     }) : Promise.resolve([]),
   ]);
-  const effectiveHeld: ReadonlySet<string> = boundary
-    ? boundary.held
-    : rawHeld.size
-      ? new Set([...rawHeld, ...(await planningFlow(tx)).held])
-      : rawHeld;
+  const { boundary, held: effectiveHeld } = boundaryState;
   const truncationReasons: string[] = [];
   if (catalogResult.truncated) truncationReasons.push('catalog_truncated');
   if (activityResult.truncated) truncationReasons.push('activities_truncated');
@@ -612,12 +607,15 @@ export async function reconcileSurfaceOfferings(
   }
 
   // Snapshot-local memoization only (never module-level cache) to avoid O(offerings * attempts) rescans.
+  const evidence = studioWorkbookEvidence(retentionPurpose, () => true, undefined, rawHeld);
   const inspectedByAttempt = new Map<string, InspectedAttempt>();
   const inspectMemo = async (candidate: AttemptCandidate, itemId: string): Promise<InspectedAttempt> => {
     const cacheKey = `${candidate.id}:${itemId}`;
     const cached = inspectedByAttempt.get(cacheKey);
     if (cached) return cached;
-    const inspected = await inspectAttemptItem(tx, teaching, cutoff, candidate, itemId, effectiveHeld, boundary);
+    const inspected = await inspectAttemptItem(
+      tx, teaching, cutoff, candidate, itemId, effectiveHeld, boundary, evidence,
+    );
     inspectedByAttempt.set(cacheKey, inspected);
     return inspected;
   };
@@ -712,9 +710,10 @@ export async function reconcileSurfaceOfferings(
         for (const itemId of att.itemIds) {
           const inspected = await inspectMemo(att, itemId);
           if (!inspected.verified) continue;
+          const itemSourceQId = att.itemSourceQuestionIds.get(itemId) ?? inspected.sourceQuestionId;
           const directMatch = sourceIds.has(att.paperId) || sourceIds.has(att.resolvedPaperId)
             || sourceIds.has(att.id) || Boolean(inspected.paperId && sourceIds.has(inspected.paperId))
-            || [...att.questionIds].some(qid => sourceIds.has(qid as FactId));
+            || Boolean(itemSourceQId && sourceIds.has(itemSourceQId as FactId));
           const conceptMatch = inspected.concepts.some(c => targetConcepts.has(c));
           if (!directMatch && !conceptMatch) continue;
           matchedThisAttempt = true;
@@ -730,9 +729,9 @@ export async function reconcileSurfaceOfferings(
             const frozen = issued && forecastRows.find(f => f.id === issued.issuance.forecastId);
             if (issued && frozen && !effectiveHeld.has(issued.issuance.paper.id)) {
               const openedT = await available(() =>
-                openRetentionTarget(tx, teaching, issued.issuance.paper.id, itemId));
+                evidence.openRetentionTarget(tx, teaching, issued.issuance.paper.id, itemId));
               const rawO = openedT && await available(() =>
-                readWorkbookObservation(tx, teaching, openedT, att.id, frozen.id));
+                evidence.readWorkbookObservation(tx, teaching, openedT, att.id, frozen.id));
               const against = rawO ? againstFrozenTarget(rawO, frozen.forecast.input.target) : undefined;
               const nov = against?.novelty && Object.hasOwn(retentionNovelty, against.novelty)
                 ? retentionNovelty[against.novelty] : 'same';

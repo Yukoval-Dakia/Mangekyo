@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import {
   commandId, derivationId, eraseOriginal, factId, recordCompletedEffect, storeSettledValue,
   type FactId, type Revision,
@@ -7,12 +7,19 @@ import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposu
 import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
 import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
 import { localDay } from '@mangekyo/module-plan/views/validation';
+import {
+  readVerificationContext, readyVerification, seedVerification,
+} from '../../companion/test/fixtures/question-verification.ts';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { researchSettingsId, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import * as memoryHolds from '../../core/memory-holds.ts';
+import * as organizerPlanning from '../../knowledge/organizer-planning.ts';
 import { openOfferingArtifacts } from '../offering-artifacts.ts';
 import { openOvernightDigest } from '../overnight-digest.ts';
 import {
@@ -298,4 +305,132 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
   await host.tx(tx => tx.withLearnerWrite(tick =>
     seedStudioFact(tx, tick, id('h-goal'), 'companion.memoryHold', { target: goal!, held: true }, ['storage'])));
   expect(JSON.stringify(await readRep())).not.toContain(goal!);
+});
+
+studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单快照 listMemoryHolds 与 planningFlow 最多一次', async db => {
+  const [host, hooks, now] = [studioHost(db), createStudioCommandHooks(), Date.now()];
+  const mods = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
+  const [act, teach] = [studioTestCommands(db, mods, 'm520mq-a', 'storage'),
+    studioTestCommands(db, mods, 'm520mq-t', 'teaching')];
+  const [tz, t0] = [Intl.DateTimeFormat().resolvedOptions().timeZone, now - 10 * DAY_MS];
+  const mq = (k: string) => factId(stableId('m520mq', k));
+  const [goal, s1, s2, s3, pMulti, pSc, aMulti, aSc] = [
+    'g', 's1', 's2', 's3', 'pm', 'psc', 'am', 'asc',
+  ].map(mq) as FactId[];
+  await host.tx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, goal!, 'activity.studyGoal', { text: '目标', status: 'active' }, ['storage']);
+    await seedStudioFact(tx, tick, mq('hold-extra'), 'companion.memoryHold',
+      { target: mq('unrelated'), held: true }, ['storage']);
+  }));
+  for (const [qid, key, prompt] of [[s1!, 'q1', 'S1?'], [s2!, 'q2', 'S2?'], [s3!, 'q3', 'S3?']] as const) {
+    await teach.send('content.saveQuestion', key, {
+      id: qid, purpose: 'teaching', asset: { ...simpleQuestionAsset(key, prompt), ...questionAssessmentContract('1') },
+    });
+    const vc = await readVerificationContext(db, studioLearner, qid);
+    const qRef = { id: qid, rev: 1 as Revision, accessEpoch: '0', recheck: vc.recheck };
+    await seedVerification(
+      db, studioLearner, qRef, vc.tick, 'content/question-verification', readyVerification(qRef, '1'), true,
+    );
+  }
+  const reg = (target: FactId, k: string) => host.lockedTx(tx => registerPreparedOffering(db, tx, mods, hooks, {
+    target, anchor: 'shelf', hours: 168, source: 'overnight', now: t0, timeZone: tz, requestKey: k, intent: 'review',
+  }));
+  const [o2, o3] = [await reg(s2!, 'o2'), await reg(s3!, 'o3')];
+  expect([o2.status, o3.status]).toEqual(['registered', 'registered']);
+  if (o2.status !== 'registered' || o3.status !== 'registered') throw new Error('expected registered');
+  for (const [k, oid, at] of [['v2', o2!.id, t0], ['v3', o3!.id, t0 + 5 * 3600_000]] as const) {
+    await act.send(recordSurfaceActivity, k, {
+      id: mq(k), data: {
+        action: 'visible', at, digest: mq('d' + k), watermark: '0', surface: 'today',
+        id: oid, revision: 1, planRevision: mq('pr' + k), leaseId: mq('l' + k), until: at + 30_000, reservation: true,
+      },
+    });
+  }
+  const savePaper = async (pid: FactId, k: string, q2Source: FactId, q2Prompt: string, q2SelfCheck: boolean) => {
+    await act.send('activity.saveWorkbookPaper', k, {
+      id: pid, data: {
+        title: k, materialId: null, savedAt: new Date(t0 - DAY_MS).toISOString(),
+        questions: [
+          { id: 'q1', kind: 'exact', prompt: 'S1?', answers: ['1'], selfCheck: false,
+            sourceQuestionRef: { id: s1!, rev: 1 } },
+          { id: 'q2', kind: 'exact', prompt: q2Prompt, answers: ['1'], selfCheck: q2SelfCheck,
+            sourceQuestionRef: { id: q2Source, rev: 1 } },
+        ],
+      },
+    });
+    await act.send('activity.setWorkspaceTeaching', 't' + k, { id: pid, expectedRev: 1, enabled: true });
+    await act.send('activity.recordWorkbookPresentation', 'pm' + k, {
+      id: mq('pm' + k), data: { kind: 'question', phase: 'permit', paper: { id: pid, rev: 2 }, items: ['q1', 'q2'] },
+    });
+    await act.send('activity.recordWorkbookPresentation', 'dp' + k, {
+      id: mq('dp' + k), data: {
+        kind: 'question', phase: 'displayed', paper: { id: pid, rev: 2 }, items: ['q1', 'q2'], permit: mq('pm' + k),
+      },
+    });
+  };
+  await savePaper(pMulti!, 'pm', s2!, 'S2?', false);
+  await savePaper(pSc!, 'psc', s3!, 'S3?', true);
+  await host.tx(tx => tx.withLearnerWrite(async tick => {
+    for (const [k, pid, itemId] of [['fc1', pMulti!, 'q1'], ['fc2', pMulti!, 'q2'], ['fc3', pSc!, 'q1']] as const) {
+      await storeSettledValue(tx, tick, {
+        kind: 'publish', id: derivationId(stableId('m520mq', k)), previous: null,
+        key: 'm520mq-' + k, slotType: 'predict.forecast', deriver: 'learner/retention-forecast@1',
+        scope: { paperId: pid },
+        value: {
+          kind: 'value', value: {
+            method: { id: 'cognition', version: '6.1' }, estimate: { kind: 'probabilistic', probability: 0.4 },
+            input: {
+              target: {
+                paper: { id: pid, rev: 2 as Revision }, itemId, condition: 'same-item', gradingVersion: 'v1',
+              },
+              window: {
+                requestedAt: new Date(t0 + DAY_MS).toISOString(), through: new Date(t0 + 20 * DAY_MS).toISOString(),
+              },
+              observedThrough: String(tick),
+            },
+          },
+        },
+        manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [] },
+      }, { async onSlotChanged() {} });
+    }
+  }));
+  for (const [k, aid, pid, dt, answers] of [
+    ['am', aMulti!, pMulti!, 5, { q1: '1', q2: '999' }],
+    ['asc', aSc!, pSc!, 6, { q1: '1', q2: '1' }],
+  ] as const) {
+    await act.send('activity.submitWorkbookAttempt', k, {
+      id: aid, data: {
+        paperId: pid, requestId: 'm520mq-' + k, submittedAt: new Date(t0 + dt * DAY_MS).toISOString(), answers,
+      },
+    });
+    await act.send('activity.setWorkspaceTeaching', 't' + k, { id: aid, expectedRev: 1, enabled: true });
+  }
+  using holdSpy = vi.spyOn(memoryHolds, 'listMemoryHolds');
+  using flowSpy = vi.spyOn(organizerPlanning, 'planningFlow');
+  const rep = await host.snapshot(tx => reconcileSurfaceOfferings(tx, { now, timeZone: tz, lookbackDays: 30 }));
+  expect(holdSpy).toHaveBeenCalledTimes(1);
+  expect(flowSpy.mock.calls.length).toBeLessThanOrEqual(1);
+  const itemS2 = rep.items.find(i => i.offeringId === o2!.id);
+  const itemS3 = rep.items.find(i => i.offeringId === o3!.id);
+  expect(itemS2).toMatchObject({
+    domainCompleted: true,
+    completionCredentials: [{ id: aMulti!, independence: 'independent' }],
+    delayedIndependent: {
+      status: 'measured',
+      comparableSamples: [{ submissionId: aMulti!, score: 0, priorOrBaseline: 0.4, delta: -0.4 }],
+    },
+  });
+  expect(itemS3).toMatchObject({
+    domainCompleted: false, completionCredentials: [],
+    delayedIndependent: { comparableSamples: [], assistedExcludedCount: 0 },
+  });
+  expect(rep.invariants.allZero).toBe(true);
+
+  await host.tx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, mq('hold-goal'), 'companion.memoryHold', { target: goal!, held: true }, ['storage'])));
+  holdSpy.mockClear();
+  flowSpy.mockClear();
+  await host.snapshot(tx => reconcileSurfaceOfferings(tx, { now, timeZone: tz, lookbackDays: 30 }));
+  expect(holdSpy).toHaveBeenCalledTimes(1);
+  expect(flowSpy.mock.calls.length).toBeLessThanOrEqual(1);
 });

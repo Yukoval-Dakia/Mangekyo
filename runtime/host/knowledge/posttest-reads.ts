@@ -84,24 +84,33 @@ async function trackSource(
   reference: string | SourceRefV1,
   as: string,
   maySend: WorkspaceSourceRecipient,
+  held?: ReadonlySet<string>,
 ) {
   const opened: Parameters<SourceTrack>[] = [];
-  const source = await resolveSource(tx, reference, { recipient: 'workspace', purpose: as, maySend, track: (...w) => opened.push(w) });
+  const source = await resolveSource(tx, reference, {
+    recipient: 'workspace', purpose: as, maySend, ...(held ? { held } : {}), track: (...w) => opened.push(w),
+  });
   if (!source) throw new FactReadDeniedError('recipient', '冻结题项的来源当前不可用。');
-  for (const [fact, mode] of opened) await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
+  for (const [fact, mode] of opened) {
+    await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
+  }
   return source;
 }
 
-export function studioWorkbookSourceResolver(as: string, maySend: WorkspaceSourceRecipient): wer.WorkbookSourceResolver<ReadTransaction> {
+export function studioWorkbookSourceResolver(
+  as: string, maySend: WorkspaceSourceRecipient, held?: ReadonlySet<string>,
+): wer.WorkbookSourceResolver<ReadTransaction> {
   return async (tx, read, target) => {
     if (target.kind === 'capsule') {
       const teaching = selectedWorkbookRead(tx, retentionPurpose, createCommandReadContext(tx, retentionPurpose));
-      if (!(await reopenControlledHelpBasis(teaching, tx.learner, target.basis)) || !(await reopenControlledHelpBasis(read, tx.learner, target.basis))) {
+      const ok = await reopenControlledHelpBasis(teaching, tx.learner, target.basis)
+        && await reopenControlledHelpBasis(read, tx.learner, target.basis);
+      if (!ok) {
         throw new FactReadDeniedError('recipient', '受控帮助见证当前不可用。');
       }
       return {};
     }
-    return trackSource(tx, read, target.ref, as, maySend);
+    return trackSource(tx, read, target.ref, as, maySend, held);
   };
 }
 
@@ -115,9 +124,12 @@ export function studioWorkbookEvidence(
   as: string,
   maySend: WorkspaceSourceRecipient,
   questionType: string | readonly string[] = [workspaceEntryType, assetType],
+  held?: ReadonlySet<string>,
 ) {
-  const resolveTarget = studioWorkbookSourceResolver(as, maySend);
-  const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(tx, id, { recipient: 'workspace', purpose: as, maySend });
+  const resolveTarget = studioWorkbookSourceResolver(as, maySend, held);
+  const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(
+    tx, id, { recipient: 'workspace', purpose: as, maySend, ...(held ? { held } : {}) },
+  );
   const readEvidence = (
     tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId,
     expectedForecast?: DerivationId, cutoff?: Tick,

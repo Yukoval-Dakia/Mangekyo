@@ -103,16 +103,21 @@ export async function currentSurfaceGoal(tx: ReadTransaction) {
   return undefined;
 }
 
-export async function surfaceBoundary(
-  tx: ReadTransaction, now: number, timeZone: string, preloadedHeld?: ReadonlySet<string>,
+export async function resolveSurfaceBoundary(
+  tx: ReadTransaction, now: number, timeZone: string,
+  options?: { readonly held?: ReadonlySet<string>; readonly expandHeldWhenNoBoundary?: boolean },
 ) {
   const [current, refusals, held] = await Promise.all([
     currentSurfaceGoal(tx),
     surfaceRefusals(tx, now),
-    preloadedHeld ? Promise.resolve(preloadedHeld) : listMemoryHolds(tx),
+    options?.held ? Promise.resolve(options.held) : listMemoryHolds(tx),
   ]);
-  if (!current || held.has(current.id)) return;
-  const { signals } = await readTodayC5Signals(tx, new Date(now).toISOString(), timeZone);
+  if (!current || held.has(current.id)) {
+    const graph = options?.expandHeldWhenNoBoundary && held.size ? await planningFlow(tx, held) : undefined;
+    const effectiveHeld = graph?.held.size ? new Set([...held, ...graph.held]) : held;
+    return { boundary: undefined, held: effectiveHeld };
+  }
+  const { signals } = await readTodayC5Signals(tx, new Date(now).toISOString(), timeZone, undefined, undefined, held);
   const baseScope = signals.refusalScope ?? { targetIds: signals.refusedTopics, offerings: [], unscoped: false };
   const targetIds = new Set(baseScope.targetIds);
   let unscoped = baseScope.unscoped;
@@ -122,9 +127,9 @@ export async function surfaceBoundary(
   }
   const refusalScope = { targetIds: [...targetIds], offerings: baseScope.offerings, unscoped };
   const hasRefusal = refusalScope.unscoped || refusalScope.targetIds.length > 0;
-  const graph = held.size || hasRefusal ? await planningFlow(tx) : undefined;
+  const graph = held.size || hasRefusal ? await planningFlow(tx, held) : undefined;
   const effectiveHeld = graph?.held.size ? new Set([...held, ...graph.held]) : held;
-  if (effectiveHeld.has(current.id)) return;
+  if (effectiveHeld.has(current.id)) return { boundary: undefined, held: effectiveHeld };
   const local = graph && examDisciplines(graph.flowSnap);
   function excluded(id: string, value: unknown) {
     if (signals.carePaused || refusalScope.unscoped) return true;
@@ -144,11 +149,23 @@ export async function surfaceBoundary(
     return matchesC5Refusal({ id, disciplineIds }, refusalScope);
   }
   return {
-    goal: current.id, tick: current.changedTick, carePaused: signals.carePaused, held: effectiveHeld, excluded,
-    refused: (key: string) => signals.carePaused || refusalScope.unscoped ||
-      refusals.some(row => row.goal === current.id && row.intentKey === key) ||
-      refusalScope.offerings.some(row => row.goal === current.id && row.intentKey === key),
+    held: effectiveHeld,
+    boundary: {
+      goal: current.id, tick: current.changedTick, carePaused: signals.carePaused, held: effectiveHeld, excluded,
+      refused: (key: string) => signals.carePaused || refusalScope.unscoped ||
+        refusals.some(row => row.goal === current.id && row.intentKey === key) ||
+        refusalScope.offerings.some(row => row.goal === current.id && row.intentKey === key),
+    },
   };
+}
+
+export async function surfaceBoundary(
+  tx: ReadTransaction, now: number, timeZone: string, preloadedHeld?: ReadonlySet<string>,
+) {
+  const { boundary } = await resolveSurfaceBoundary(
+    tx, now, timeZone, preloadedHeld ? { held: preloadedHeld } : undefined,
+  );
+  return boundary;
 }
 
 // A concept review requires an actual observation. Never promote a graph prior or an absent slot.

@@ -17,7 +17,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { stableId } from '../core/identity.ts';
 import {
   openRetentionTarget, readItemDimensions, readPosttestIssuance,
-  readPreSubmitIndependence, readWorkbookObservation,
+  readPreSubmitIndependence, readWorkbookObservation, type studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 import { isRestrictedOfferingFact } from './offering-artifact-checks.ts';
 import type { LiftForecastRow } from './playbook-lift-runner.ts';
@@ -59,6 +59,7 @@ export type AttemptCandidate = Readonly<{
   readonly submittedMs: number;
   readonly itemIds: readonly string[];
   readonly questionIds: ReadonlySet<string>;
+  readonly itemSourceQuestionIds: ReadonlyMap<string, string>;
   readonly conceptIds: ReadonlySet<string>;
   readonly hasBankOrSourceRef: boolean;
 }>;
@@ -76,9 +77,19 @@ export type InspectedAttempt = Readonly<{
   readonly verified: boolean;
   readonly independence: 'independent' | 'assisted' | 'unknown';
   readonly paperId?: FactId;
+  readonly sourceQuestionId?: string;
   readonly concepts: readonly string[];
   readonly obs?: LiftAttemptObservation;
 }>;
+
+export type ReconciliationEvidenceOps = Pick<
+  ReturnType<typeof studioWorkbookEvidence>,
+  'openRetentionTarget' | 'readItemDimensions' | 'readWorkbookObservation' | 'readPreSubmitIndependence'
+>;
+
+const defaultEvidenceOps: ReconciliationEvidenceOps = {
+  openRetentionTarget, readItemDimensions, readWorkbookObservation, readPreSubmitIndependence,
+};
 
 export const safeMs = (iso: unknown): number | null => {
   if (typeof iso !== 'string') return null;
@@ -235,6 +246,7 @@ export async function inspectAttemptItem(
   itemId: string,
   held: ReadonlySet<string>,
   boundary: SurfaceBoundary,
+  evidence: ReconciliationEvidenceOps = defaultEvidenceOps,
 ): Promise<InspectedAttempt> {
   const unverified: InspectedAttempt = { verified: false, independence: 'unknown', concepts: [] };
   if (held.has(candidate.id) || held.has(candidate.paperId) || held.has(candidate.resolvedPaperId)) {
@@ -249,24 +261,25 @@ export async function inspectAttemptItem(
     : undefined;
   const paperId = issued?.issuance.paper.id ?? (attempt.paperId as FactId);
   if (held.has(paperId) || boundary?.excluded(paperId, undefined)) return unverified;
-  const opened = await available(() => openRetentionTarget(tx, read, paperId, itemId));
+  const opened = await available(() => evidence.openRetentionTarget(tx, read, paperId, itemId));
   if (!opened) return unverified;
   const sourceQId = opened.question.sourceQuestionRef?.id;
   if (
     held.has(opened.target.paper.id) || held.has(opened.source.ref.id)
-    || (sourceQId && held.has(sourceQId))
+    || (sourceQId && (held.has(sourceQId) || boundary?.excluded(sourceQId, undefined)))
     || boundary?.excluded(opened.source.ref.id, opened.source.value)
   ) return unverified;
-  const concepts = await available(() => readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff))
-    ?? [];
+  const sourceField = sourceQId ? { sourceQuestionId: sourceQId } : {};
+  const concepts = await available(() =>
+    evidence.readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff)) ?? [];
   if (concepts.some(c => held.has(c) || boundary?.excluded(c, undefined))) return unverified;
-  const rawObs = await available(() => readWorkbookObservation(tx, read, opened, candidate.id));
-  if (!rawObs) return { verified: true, independence: 'unknown', paperId, concepts };
+  const rawObs = await available(() => evidence.readWorkbookObservation(tx, read, opened, candidate.id));
+  if (!rawObs) return { verified: true, independence: 'unknown', paperId, ...sourceField, concepts };
   let resolved = rawObs;
   if (fact.type === workbookAttemptType && resolved.exposure.kind === 'unknown') {
     const paper = { id: opened.target.paper.id, rev: attempt.paperRev ?? opened.target.paper.rev };
     const pre = await available(() =>
-      readPreSubmitIndependence(tx, paper, opened.target.itemId, fact.ref, resolved.admittedAt));
+      evidence.readPreSubmitIndependence(tx, paper, opened.target.itemId, fact.ref, resolved.admittedAt));
     if (pre) resolved = { ...resolved, exposure: pre.process.exposure, helpLevel: pre.process.helpLevel };
     // Storage-only help records may only downgrade unknown -> assisted; never promote to independent.
     if (resolved.exposure.kind === 'unknown') {
@@ -285,14 +298,15 @@ export async function inspectAttemptItem(
     ? 'assisted'
     : resolved.exposure.kind === 'independent' ? 'independent' : 'unknown';
   if (independence !== 'independent' || resolved.result === 'unknown') {
-    return { verified: true, independence, paperId, concepts };
+    return { verified: true, independence, paperId, ...sourceField, concepts };
   }
   const score = resolved.scoreNorm ?? (resolved.result === 'correct' ? 1 : 0);
-  if (!isUnitScore(score)) return { verified: true, independence, paperId, concepts };
+  if (!isUnitScore(score)) return { verified: true, independence, paperId, ...sourceField, concepts };
   return {
     verified: true,
     independence: 'independent',
     paperId,
+    ...sourceField,
     concepts,
     obs: {
       submission: { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch },
@@ -421,26 +435,39 @@ export async function parseAttemptCandidates(
     const resolvedPaperId = issued?.issuance.paper.id ?? rawPaperId;
     if (held.has(resolvedPaperId) || boundary?.excluded(resolvedPaperId, undefined)) continue;
     const questionIds = new Set<string>();
+    const itemSourceQuestionIds = new Map<string, string>();
+    const allSourceQuestionIds = new Set<string>();
     const conceptIds = new Set<string>();
+    const allConceptIds = new Set<string>();
     const selfCheckItems = new Set<string>();
     let hasBankOrSourceRef = false;
     for (const q of parsed.paper.questions) {
-      if (q.kind === 'exact' && q.selfCheck) selfCheckItems.add(q.id);
+      const isSelfCheck = q.kind === 'exact' && q.selfCheck;
+      if (q.sourceQuestionRef?.id) allSourceQuestionIds.add(q.sourceQuestionRef.id);
+      for (const cid of q.conceptIds ?? []) allConceptIds.add(cid);
+      if (isSelfCheck) {
+        selfCheckItems.add(q.id);
+        continue;
+      }
       if (q.sourceQuestionRef?.id) {
         questionIds.add(q.sourceQuestionRef.id);
+        itemSourceQuestionIds.set(q.id, q.sourceQuestionRef.id);
         hasBankOrSourceRef = true;
       }
       for (const cid of q.conceptIds ?? []) conceptIds.add(cid);
     }
     for (const relItem of parsed.paper.assessmentRelease?.items ?? []) {
       for (const crit of relItem.criteria) {
-        for (const link of crit.kcLinks ?? []) conceptIds.add(link.kcId);
+        for (const link of crit.kcLinks ?? []) {
+          conceptIds.add(link.kcId);
+          allConceptIds.add(link.kcId);
+        }
       }
     }
     const materialId = parsed.paper.materialId;
     if ((materialId && (held.has(materialId) || boundary?.excluded(materialId, undefined)))
-        || [...questionIds].some(qid => held.has(qid) || boundary?.excluded(qid, undefined))
-        || [...conceptIds].some(cid => held.has(cid) || boundary?.excluded(cid, undefined))) {
+        || [...allSourceQuestionIds].some(qid => held.has(qid) || boundary?.excluded(qid, undefined))
+        || [...allConceptIds].some(cid => held.has(cid) || boundary?.excluded(cid, undefined))) {
       continue;
     }
     let itemIds = [...new Set(parsed.feedback.flatMap(f =>
@@ -452,7 +479,7 @@ export async function parseAttemptCandidates(
     out.push({
       id: row.id, rev: row.currentRev, type: row.type, paperId: rawPaperId, resolvedPaperId,
       materialId, submittedAt: parsed.submittedAt, submittedMs: ms, itemIds,
-      questionIds, conceptIds, hasBankOrSourceRef,
+      questionIds, itemSourceQuestionIds, conceptIds, hasBankOrSourceRef,
     });
   }
   out.sort((a, b) => a.submittedMs - b.submittedMs || a.id.localeCompare(b.id));
