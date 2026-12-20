@@ -63,7 +63,8 @@ import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts
 import type { openStudioEndpointHost } from '../core/endpoint-kit.ts';
 import { intakeIdFor, purpose } from '../core/identity.ts';
 import { listMemoryHolds } from './memory-holds.ts';
-import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
+import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { vocabularyMaterials, vocabularyPaperStems, vocabularyReader, vocabularyTexts, vocabularyTitleAllowed } from './source-read.ts';
@@ -142,18 +143,27 @@ export function projectOrganizerCandidatesForDay(
 
 export async function planningFlow(tx: ReadTransaction, preloadedHeld?: ReadonlySet<string>) {
   const directHolds = preloadedHeld ?? await listMemoryHolds(tx);
-  const flowSnap = await loadRecordFlowSnapshot(tx, directHolds);
+  const { snap: flowSnap } = await loadFlowDirectorySnapshot(tx, {
+    purpose: 'storage',
+    directory: 'planning',
+    includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+    propagateHolds: true,
+    excludedIds: directHolds,
+    workbookEvidence: 'practice',
+  });
   const held = flowSnap.suppressedConceptIds
     ? new Set([...directHolds, ...flowSnap.suppressedConceptIds]) : directHolds;
   return { directHolds, held, flowSnap, causes: learnerMisconceptions(tx, directHolds) };
 }
 
-export const teachingConcept = (snap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, id: string) =>
+type PlanningFlowSnap = Awaited<ReturnType<typeof planningFlow>>['flowSnap'];
+
+export const teachingConcept = (snap: PlanningFlowSnap, id: string) =>
   allowsPurpose(snap.factsById.get(id)?.purpose ?? [], purpose);
 
 /** 选词只使用今天可推荐的概念标题。首切引用标题时也要核对同一份上游材料。 */
 export async function vocabularyConcepts(
-  flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, sources: ReturnType<typeof collectGraphConceptSources>,
+  flowSnap: PlanningFlowSnap, sources: ReturnType<typeof collectGraphConceptSources>,
   read: ReturnType<typeof vocabularyReader>, permitted: ReadonlySet<string>, needCut = false,
 ) {
   const signals = [];

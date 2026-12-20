@@ -7,7 +7,9 @@ import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy 
 import * as nm from '@mangekyo/module-activity/views/near-miss-scan';
 import * as bt from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
-import { workbookAttempt, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
+import {
+  workbookAttempt, workbookPaper, workbookPaperType, type WorkbookSourceQuestionRef,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
 import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
 import { projectTransferBridge, type TransferBridgeTraceTarget } from '@mangekyo/module-plan/views/transfer-bridge';
@@ -224,14 +226,33 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
         const paperId = hc.endpointFactId(rawPaper, '试卷标识', 'paperId');
         const rawAttempt = url.searchParams.get('attemptId');
         const excludeAttemptId = rawAttempt === null ? undefined : hc.endpointFactId(rawAttempt, '排除作答标识', 'attemptId');
-        const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
+        const read = hc.createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true });
+        const conceptIds = new Set<string>();
+        const questionIds = new Set<string>();
+        const paperSnap = await k.readAvailable(() => read.fact(paperId, { mode: 'following' }));
+        if (paperSnap?.type === workbookPaperType) {
+          const parsed = hc.trySync(() => workbookPaper(paperSnap.value));
+          const q = parsed?.questions.find(item => item.id === rawItem);
+          for (const cid of q?.conceptIds ?? []) conceptIds.add(cid);
+          if (q?.sourceQuestionRef) questionIds.add(q.sourceQuestionRef.id);
+          const relItem = parsed?.assessmentRelease?.items.find(item => item.itemId === rawItem);
+          for (const c of relItem?.criteria ?? []) {
+            for (const link of c.kcLinks ?? []) conceptIds.add(link.kcId);
+          }
+        }
+        const { snap, snapshots } = await hc.loadFlowDirectorySnapshot(tx, {
           purpose: 'storage',
+          directory: {
+            backtrace: { paperId, conceptIds: [...conceptIds], questionIds: [...questionIds] },
+          },
+          includeDerivations: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
           workbookEvidence: excludeAttemptId !== undefined,
-          include: async (_, fact) => Boolean(await k.readable(() => hc.verifyExternalSourceFact(tx, fact, 'storage', check, true))),
+          include: async (_, fact) => Boolean(await k.readable(() =>
+            hc.verifyExternalSourceFact(tx, fact, 'storage', check, true))),
         });
         const { result, review } = await loadPaperItemBacktrace({
           tx,
-          read: hc.createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true }),
+          read,
           paperId,
           itemId: rawItem!,
           snap,
@@ -278,7 +299,16 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
               throw hc.requestError(409, '上次选的是另一道题，请重新选择。', 'duplicate_request_conflict');
             return nm.reopenNearMissReceipt(read, saved.result).catch(workbookReadFailure);
           }
-          const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose });
+          const { snap, snapshots } = await hc.loadFlowDirectorySnapshot(tx, {
+            purpose: hc.purpose,
+            directory: {
+              nearMiss: {
+                paperId,
+                ...(opened.sourceQuestionRef ? { sourceQuestionId: opened.sourceQuestionRef.id } : {}),
+              },
+            },
+            includeDerivations: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
+          });
           const scanned = await nm.scanNearMissVerify({
             opened,
             paperId,

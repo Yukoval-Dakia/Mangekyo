@@ -1,4 +1,4 @@
-import { listLiveFactRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { listLiveFactRows, readObjectCatalog, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
@@ -31,7 +31,7 @@ export async function readElasticSediments(
     }
   };
   const purposes = ['teaching', 'learning'];
-  const turns = await listLiveFactRows(tx, {
+  const turns = await readObjectCatalog(tx, {
     types: [studyTurnType], purposes, jsonField: ['textbookPageId', page.id], order: 'created_desc',
   });
   for (const row of turns) {

@@ -7,6 +7,7 @@ import { readStudySource, studySentence, studySlice, type StudyReaders } from '.
 /** 一处仍可读的出处。原句、题面与作答都在读取时从绑定版本取，不落进标词事实。 */
 export type StudyOccurrence = {
   readonly id: string; readonly rev: number; readonly mark: StudyMark;
+  readonly purpose: readonly string[];
   readonly title: string; readonly text: string; readonly questionId?: string; readonly questionTitle?: string;
   readonly sentence: string; readonly wordIndex: number;
   readonly answer?: SubmittedFeedback;
@@ -32,8 +33,16 @@ export async function readStudyOccurrence(tx: ReadTransaction, readers: StudyRea
   const { source, feedback } = opened;
   const excerpt = studySentence(source.text, mark.start, mark.end);
   return {
-    id: fact.ref.id, rev: fact.ref.rev, mark, title: source.title, text: source.text, ...excerpt,
-    ...(mark.kind === 'question' ? { questionId: mark.questionId, questionTitle: `第 ${mark.questionId.replace(/^q/, '')} 题` } : {}),
+    id: fact.ref.id,
+    rev: fact.ref.rev,
+    mark,
+    purpose: fact.purpose,
+    title: source.title,
+    text: source.text,
+    ...excerpt,
+    ...(mark.kind === 'question'
+      ? { questionId: mark.questionId, questionTitle: `第 ${mark.questionId.replace(/^q/, '')} 题` }
+      : {}),
     ...(feedback && { answer: feedback }),
   };
 }
@@ -69,15 +78,36 @@ export async function readPracticeStudyMarks(tx: ReadTransaction, readers: Study
   return marks;
 }
 
-export async function readStudyEntries(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader): Promise<StudyEntry[]> {
-  const ids = await listFactIds(tx, { types: [studyMarkType], purpose: 'storage', order: 'changed_desc' });
+export async function readStudyEntriesBounded(
+  tx: ReadTransaction,
+  readers: StudyReaders,
+  answer: AnswerReader,
+  options: Readonly<{ limit?: number; purpose?: string }> = {},
+): Promise<{ readonly entries: StudyEntry[]; readonly truncated: boolean }> {
+  const purpose = options.purpose ?? 'storage';
+  const limit = options.limit;
+  const ids = await listFactIds(tx, {
+    types: [studyMarkType],
+    purpose,
+    order: 'changed_desc',
+    ...(limit !== undefined ? { limit: limit + 1 } : {}),
+  });
+  const truncated = limit !== undefined && ids.length > limit;
+  const pageIds = limit !== undefined ? ids.slice(0, limit) : ids;
   const occurrences: StudyOccurrence[] = [];
-  for (const id of ids) {
+  for (const id of pageIds) {
     const occurrence = await readStudyOccurrence(tx, readers, id, answer);
     if (occurrence) occurrences.push(occurrence);
   }
-  const entries = Map.groupBy(occurrences, occurrence => occurrence.mark.key);
-  return [...entries].map(([key, marks]) => ({
+  const grouped = Map.groupBy(occurrences, occurrence => occurrence.mark.key);
+  const entries = [...grouped].map(([key, marks]) => ({
     key, language: marks[0]!.mark.language, head: marks[0]!.mark.head, occurrences: marks,
   }));
+  return { entries, truncated };
+}
+
+export async function readStudyEntries(
+  tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader,
+): Promise<StudyEntry[]> {
+  return (await readStudyEntriesBounded(tx, readers, answer)).entries;
 }

@@ -11,7 +11,7 @@ import {
 import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  commandId, factId, listFactIds, readAvailable, snapshotFactReaders,
+  commandId, factId, listFactIds, listFactsStatus, readAvailable, snapshotFactReaders,
   type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
@@ -21,7 +21,7 @@ import type { ExternalSourceRecipient } from '../core/context.ts';
 import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
-import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { authoringWitnesses, loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { collectCraftPlaybookSignals } from '../knowledge/learner-context.ts';
 import {
   readActiveMandate, type FacultyChildExecutor, type FacultyChildStepInput, type FacultyPublishPort,
@@ -243,7 +243,10 @@ export function openFacultyArtifacts(
         const { snapshots, card, overlay } = await host.snapshot(async tx => {
           await checkActive(tx, ctx.signal);
           const [{ snapshots }, stickyIds] = await Promise.all([
-            loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: route.maySend }), scanStickyFactIds(tx),
+            loadFlowDirectorySnapshot(tx, {
+              purpose, maySend: route.maySend, directory: 'livingMine',
+            }),
+            scanStickyFactIds(tx),
           ]);
           return { snapshots, ...livingMineTasks(snapshots, purpose, stickyIds) };
         });
@@ -364,7 +367,7 @@ export function openFacultyArtifacts(
       step.zeroCostOnly ? 0 : step.retainedDraftId ? step.budgetUsd : step.budgetUsd / 2, reserveSpend,
     );
     return runPulsed('assessment', ctx.signal, async (route, audit) => {
-      const { facts, context, sources } = await host.snapshot(async tx => {
+      const { facts, context, sources, targetRev } = await host.snapshot(async tx => {
         await checkActive(tx, ctx.signal);
         const basis = await openDraftBasis(tx, page, route.maySend);
         const facts = new Map<string, FactSnapshot>(basis.map(f => [f.ref.id, f]));
@@ -374,13 +377,20 @@ export function openFacultyArtifacts(
         for (const fact of context.facts) facts.set(fact.ref.id, fact);
         const mandate = await mandateForStep(tx, step, route.maySend);
         if (mandate) facts.set(mandate.ref.id, mandate);
-        return { facts, context, sources };
+        const existing = await listFactsStatus(tx, [draft.id]);
+        const currentRev = existing[0]?.currentRev ?? 0;
+        const expectedRev = typeof draft.input.expectedRev === 'number' &&
+          Number.isSafeInteger(draft.input.expectedRev) && draft.input.expectedRev > 0
+          ? draft.input.expectedRev : undefined;
+        return { facts, context, sources, targetRev: (expectedRev ?? currentRev) + 1 };
       });
       if (!sources.length) throw requestError(409, '盲审缺少可核对的原作。', 'basis_stale');
       const reviewed = await runArtifactEffect(
         'faculty-blind-review-v1', ctx, budget, route, audit, facts,
         {
           runId: ctx.runId,
+          targetArtifactId: draft.id,
+          targetRev,
           draft: endpointDigest({ ...draft.input, page: { ...page, blocks: lint.blocks } } as Json),
           witnesses: endpointDigest(authoringWitnesses(facts, facts.keys()) as unknown as Json),
         },
@@ -393,7 +403,9 @@ export function openFacultyArtifacts(
             antiPatterns: context.antiPatterns, localRubricOverlays: context.localRubricOverlays,
             ...(draft.representationPlan ? { representationPlan: draft.representationPlan } : {}),
           }, { provider: route.provider, requestId, signal, transport });
-          return { ...res, ranAtMs: Date.now(), runId: ctx.runId };
+          return {
+            ...res, targetArtifactId: draft.id, targetRev, ranAtMs: Date.now(), runId: ctx.runId,
+          };
         },
       );
       return { result: reviewed.output, ...(reviewed.usage.reportedModel ? { servedModel: reviewed.usage.reportedModel } : {}) };

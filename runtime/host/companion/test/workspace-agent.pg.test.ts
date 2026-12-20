@@ -7,9 +7,13 @@ import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { createLearningTurnAdapter } from '@mangekyo/teaching/learning-tools';
 import { openQuestionForRelease, questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
-import { readProposalById } from '@mangekyo/kernel/host-api';
+import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
+import { backfillCatalog, derivationId, readProposalById, storeSettledValue } from '@mangekyo/kernel/host-api';
 import { studioLearner, stableId, storageRead } from '../../core/identity.ts';
-import { fixture, id, paperId, conceptId } from '../../classroom-workbook/test/workbook-evidence.ts';
+import { loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
+import {
+  conceptId, fixture, id, linkSource, paperId, saveSource,
+} from '../../classroom-workbook/test/workbook-evidence.ts';
 import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
 import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
 import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
@@ -25,7 +29,9 @@ import { openLearningTools } from '../learning-tools.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
+import {
+  displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
+} from './fixtures/studio-pg.ts';
 
 studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
   const { host, workbook, firstAnswer, basisAnswer, submit, now } = await fixture(db);
@@ -288,21 +294,22 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     return result.data as Record<string, any>;
   };
   const school = await mCall('manage_activity', { action: 'reconcile_schoolwork', topic: '数学卷', minutes: 30,
-    date: '2026-12-18', timeZone: 'UTC' });
-  const stormBase = { appliesToLearner: true, date: '2026-12-18', until: '2026-12-18' };
+    date: '2026-12-18', timeZone: 'UTC', learnerAuthorized: true });
+  const stormBase = { appliesToLearner: true, date: '2026-12-18', until: '2026-12-18', learnerAuthorized: true };
   for (const [bad, field] of [
     [{ ...stormBase, sentence: '本周没有缺课' }, 'severity'],
     [{ ...stormBase, severity: 'missed_class', appliesToLearner: false, sentence: '同桌请假' }, 'appliesToLearner'],
-    [{ appliesToLearner: true, severity: 'overload', date: '2026-12-18', sentence: '作业多' }, 'until'],
-    [{ appliesToLearner: true, severity: 'missed_class', date: '2026-12-20', until: '2026-12-18', sentence: '补' },
+    [{ appliesToLearner: true, learnerAuthorized: true, severity: 'overload', date: '2026-12-18', sentence: '作业多' },
       'until'],
+    [{ appliesToLearner: true, learnerAuthorized: true, severity: 'missed_class', date: '2026-12-20',
+      until: '2026-12-18', sentence: '补' }, 'until'],
   ] as const) expect(await mRun(mTools, 'manage_activity', { action: 'report_overload', ...bad }))
     .toMatchObject({ ok: false, code: 'invalid_args', field });
   const storm = await mCall('manage_activity', {
     action: 'report_overload', ...stormBase, severity: 'overload', sentence: '今天作业太多', timeZone: 'UTC',
   });
   const makeup = await mCall('manage_activity', {
-    action: 'report_overload', appliesToLearner: true, severity: 'missed_class',
+    action: 'report_overload', appliesToLearner: true, learnerAuthorized: true, severity: 'missed_class',
     sentence: '跨日补课', date: '2026-12-18', until: '2026-12-20', timeZone: 'UTC',
   });
   expect([storm, makeup]).toMatchObject([
@@ -772,4 +779,110 @@ studioPgTest('MAN-629 定位编辑保护锚点和整棵子树，按提议顺序�
   expect((await read()).value).toMatchObject({
     blocks: [blocks[2], block('free'), block('child')], retiredBlockIds: ['box'],
   });
+});
+
+studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保留推导见证与跨题库轨迹', async db => {
+  const ctx = await fixture(db);
+  const { send, workbook, savePaper, submit, question, now } = ctx;
+  const q1 = await saveSource(send, '移项源题一', 'k643-q1');
+  const q2 = await saveSource(send, '移项源题二', 'k643-q2');
+  await linkSource(send, q1, 'k643-e1');
+  await linkSource(send, q2, 'k643-e2');
+  const e2 = id('k643-e2'), p1 = id('k643-p1'), p2 = id('k643-p2');
+  const a1 = id('k643-a1'), a2 = id('k643-a2'), studyRec = id('k643-rec');
+  const t1 = new Date(Date.parse(now) - 60_000).toISOString();
+  const bankQ = (src: typeof q1, prompt: string) => ({
+    ...question, prompt, conceptIds: [], sourceQuestionRef: { id: src.id, rev: 1 },
+  });
+  await savePaper('k643-p1', p1, [bankQ(q1, '移项源题一')]);
+  await savePaper('k643-p2', p2, [bankQ(q2, '移项源题二')]);
+  await displayPaperItems(workbook, p1, 1, ['q1']);
+  await displayPaperItems(workbook, p2, 1, ['q1']);
+  await submit('k643-a1', p1, '1', t1);
+  await submit('k643-a2', p2, '2', now);
+  await workbook.setTeaching(p1, a1, { paperRev: 1, attemptRev: 1, enabled: true });
+  await workbook.setTeaching(p2, a2, { paperRev: 1, attemptRev: 1, enabled: true });
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, studyRec, 'activity.studyRecord',
+      { submittedAt: t1, minutes: 10 }, ['storage', 'teaching']);
+    await storeSettledValue(tx, tick, {
+      kind: 'publish', id: derivationId(id('k643-fc')), previous: null, key: conceptId,
+      slotType: 'predict.forecast', deriver: 'cognition', scope: { conceptId },
+      value: {
+        method: { id: 'cognition', version: '6.1' },
+        input: {
+          target: { condition: 'same-item', dimensions: { kcId: conceptId } },
+          observedThrough: tick, window: { requestedAt: now },
+          observations: [{
+            submission: { id: studyRec, rev: 1 }, submittedAt: t1,
+            admittedAt: tick, result: 'correct', exposure: { kind: 'independent' },
+            dimensions: { kcId: conceptId },
+          }],
+        },
+        estimate: { kind: 'probabilistic', probability: 0.85, masteryProb: 0.85, controlState: { n_indep: 1 } },
+      },
+      manifest: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [
+          { kind: 'fact', id: conceptId, rev: 1, mode: 'pinned', accessEpoch: '0' as Tick },
+          { kind: 'fact', id: studyRec, rev: 1, mode: 'pinned', accessEpoch: '0' as Tick },
+        ],
+      },
+    }, { onSlotChanged: async () => {} });
+  }));
+  const runChecks = async (tag: string) => {
+    const tracked = new Set<string>();
+    const open = (args: Record<string, unknown>, step: number, deny?: string) => openWorkspaceTools({
+      db, turn: stableId('k643', tag, deny ?? 'all'), prior: [], authorize: async () => {},
+      maySend: fact => fact.ref.id !== deny, track: w => tracked.add(w.id),
+    }).execute('open_learning', args, step).then(raw => JSON.parse(raw));
+    const concept = await open({ refs: [conceptId] }, 1);
+    expect(concept.items[0].flow.mastery).toMatchObject({ beliefState: 'observed', level: 'solid' });
+    expect(tracked.has(studyRec)).toBe(true);
+    const traj = await open({ refs: a1, lens: 'trajectory', part: 'catalog' }, 2);
+    const catalogItems = (res: { items: { catalog: { items: unknown[] }[] }[] }) =>
+      res.items[0]!.catalog.flatMap(group => group.items);
+    expect(catalogItems(traj)).toHaveLength(2);
+    const filtered = await open({ refs: a1, lens: 'trajectory', part: 'catalog' }, 3, e2);
+    expect(catalogItems(filtered)).toHaveLength(1);
+  };
+  await backfillCatalog(db, { learner: studioLearner });
+  await runChecks('covered');
+  await db.query('DELETE FROM object_head WHERE learner_id=$1', [studioLearner]);
+  await runChecks('ledger');
+  await mutateFactAccess(db, studyRec, { purpose: ['storage'], bumpEpoch: true });
+  const afterRevoke = JSON.parse(await openWorkspaceTools({
+    db, turn: stableId('k643-revoked'), prior: [], authorize: async () => {},
+    maySend: () => true, track() {},
+  }).execute('open_learning', { refs: [conceptId] }, 1));
+  expect(afterRevoke.items[0].flow.mastery.beliefState).not.toBe('observed');
+  const miscId = id('k643-misc'), isoId = id('k643-iso');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, isoId, 'activity.textMaterial',
+      { title: '孤立材料', text: 'x' }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, miscId, misconceptionType,
+      { conceptId, source: { id: a1, rev: 1 }, itemId: 'q1', summary: '符号错' }, ['storage', 'teaching']);
+    const publish = (key: string, inputIds: readonly string[]) => storeSettledValue(tx, tick, {
+      kind: 'publish', id: derivationId(id(key)), previous: null, key, slotType: 'learner.cognition',
+      deriver: 'cognition', scope: { conceptId }, value: {},
+      manifest: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: inputIds.map(fid => ({
+          kind: 'fact' as const, id: factId(fid), rev: 1 as Revision, mode: 'pinned' as const, accessEpoch: '0' as Tick,
+        })),
+      },
+    }, { onSlotChanged: async () => {} });
+    await publish('k643-edge-deriv', [e2, q2.id, conceptId]);
+    await publish('k643-misc-deriv', [miscId]);
+  }));
+  const loadExtra = (holds: readonly string[]) => ctx.host.snapshot(tx => loadFlowDirectorySnapshot(tx, {
+    purpose: 'teaching', directory: { records: [isoId] },
+    includeDerivations: ['learner.cognition'], questionLinkHolds: new Set(holds),
+  }));
+  const cleanExtra = await loadExtra([]);
+  expect(cleanExtra.snapshots.has(e2)).toBe(true);
+  expect(cleanExtra.snapshots.has(miscId)).toBe(false);
+  expect((await loadExtra([e2])).snapshots.has(e2)).toBe(false);
+  expect((await loadExtra([q2.id])).snapshots.has(e2)).toBe(false);
+  expect((await loadExtra([conceptId])).snapshots.has(e2)).toBe(false);
 });

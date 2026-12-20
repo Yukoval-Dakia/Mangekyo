@@ -6,7 +6,7 @@ import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, 
 import { declareVocabCueCommand, vocabCueType } from './vocab-cue-values.ts';
 import { recordVocabEncounterCommand, vocabEncounterType, vocabStudyKey } from './vocab-encounter.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
-import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark-values.ts';
+import { markStudyText, markStudyTextL1, studyMarkType, withdrawStudyMark } from './study-mark-values.ts';
 
 type Source = { readonly id: string };
 type Question = { readonly kind?: string; readonly sourceQuestionRef?: Source; readonly sourceBasis?: readonly Source[] };
@@ -52,7 +52,13 @@ export async function memorizeErasurePlan(tx: ReadTransaction, materialId: strin
   const marks = await byField(tx, [studyMarkType], 'paperId', [...affected]);
   const rehearsals = await byField(tx, [vocabRehearsalType], 'cueId', marks);
   const ids: FactId[] = [...new Set([...direct, ...marks, ...rehearsals])];
-  return { ids, commandTypes: [declareVocabCueCommand, completeVocabRehearsal, markStudyText, withdrawStudyMark, 'learner.completeStudyMark'] as const };
+  return {
+    ids,
+    commandTypes: [
+      declareVocabCueCommand, completeVocabRehearsal, markStudyText, markStudyTextL1,
+      withdrawStudyMark, 'learner.completeStudyMark',
+    ] as const,
+  };
 }
 
 /** D06：整包删除一本导入词书。绝不触碰 learner.studyMark / vocabCue / vocabRehearsal——试卷与阅读原件的标词独立存续。 */

@@ -7,10 +7,87 @@ import {
   addSetValue, compareText, entityRedirectTarget, getOrInit, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed, pushMapValue,
 } from '@mangekyo/module-content/views/content-guard';
 import {
-  findDuplicateEntityCandidates, followEntityRedirect,
+  findDuplicateEntityCandidates, followEntityRedirect, sameDiscipline,
   type DuplicateEntityCandidate, type ResolvableEntityInput,
 } from '@mangekyo/module-content/views/entity-resolver';
 import { evolveGraphCommand } from '@mangekyo/module-content/views/graph-evolution';
+
+export type KbSemanticVerdict = 'equivalent' | 'distinct' | 'opposite';
+export type KbSemanticDuplicateInput = {
+  readonly leftId: FactId;
+  readonly rightId: FactId;
+  readonly verdict: KbSemanticVerdict;
+  readonly rationale: string;
+  readonly evidenceIds: readonly FactId[];
+  readonly confidence?: number;
+};
+export type KbRichBlockKind = 'formula' | 'table' | 'list' | 'citation' | 'mkx';
+export type KbOrphanTextbookPage = {
+  readonly pageId: FactId;
+  readonly rev?: Revision;
+  readonly title: string;
+  readonly sticky: boolean;
+  readonly hasUserAuthoredContent: boolean;
+  readonly richKinds: readonly KbRichBlockKind[];
+};
+export type KbUnattributedQuestion = {
+  readonly questionId: FactId;
+  readonly rev?: Revision;
+  readonly title: string;
+  readonly unclustered: boolean;
+  readonly sticky: boolean;
+};
+export type SemanticGardeningFamily =
+  | 'concept_alias_merge'
+  | 'question_misconception_link'
+  | 'orphan_page_explains'
+  | 'block_addresses_pitfall'
+  | 'question_targets_concept'
+  | 'withdraw_erroneous_edge';
+export type SemanticGardeningCandidate = {
+  readonly proposalKey: string;
+  readonly family: SemanticGardeningFamily;
+  readonly targetId: FactId;
+  readonly targetRev: number;
+  readonly secondaryId?: FactId;
+  readonly secondaryRev?: number;
+  readonly blockId?: string;
+  readonly alias?: string;
+  readonly edgeKind?: 'explains' | 'addresses_pitfall' | 'targets_concept' | 'related_to';
+  readonly rationale: string;
+  readonly evidenceIds: readonly FactId[];
+  readonly historicalRefs?: readonly FactId[];
+  readonly mutatesExistingEdge?: boolean;
+  readonly isSemanticMerge?: boolean;
+  readonly targetSticky?: boolean;
+  readonly targetLearnerAuthored?: boolean;
+  readonly reversibleDraft?: boolean;
+  readonly disputed?: boolean;
+};
+export type PlannedSemanticGardeningAction = {
+  readonly proposalKey: string;
+  readonly family: SemanticGardeningFamily;
+  readonly tier: 'green' | 'yellow' | 'red';
+  readonly targetId: FactId;
+  readonly targetRev: number;
+  readonly secondaryId?: FactId;
+  readonly blockId?: string;
+  readonly alias?: string;
+  readonly edgeKind?: 'explains' | 'addresses_pitfall' | 'targets_concept' | 'related_to';
+  readonly rationale: string;
+  readonly evidenceIds: readonly FactId[];
+  readonly historicalRefs: readonly FactId[];
+  readonly requiresApproval: boolean;
+  readonly reversible: boolean;
+  readonly undo_token?: string;
+  readonly blockedRule?: GardeningRedRule;
+};
+export type SemanticGardeningBatchPlan = {
+  readonly greenL1: readonly PlannedSemanticGardeningAction[];
+  readonly yellowL2: readonly PlannedSemanticGardeningAction[];
+  readonly redBlocked: readonly PlannedSemanticGardeningAction[];
+  readonly suppressedKeys: readonly string[];
+};
 
 export type KbEntityAssetInput = ResolvableEntityInput & {
   readonly sticky?: boolean; readonly updatedAt?: string; readonly learnerAuthored?: boolean; readonly hasDefinition?: boolean;
@@ -22,8 +99,11 @@ type KbAsset = {
 };
 export type KbTextbookPageInput = KbAsset & {
   readonly userAuthoredBlockIds?: readonly string[]; readonly status?: 'draft' | 'active' | 'archived';
+  readonly richKinds?: readonly KbRichBlockKind[];
 };
-export type KbQuestionInput = KbAsset & { readonly status?: 'draft' | 'active'; readonly attemptCount?: number };
+export type KbQuestionInput = KbAsset & {
+  readonly status?: 'draft' | 'active'; readonly attemptCount?: number; readonly unclustered?: boolean;
+};
 export type KbEdgeInput = {
   readonly id: FactId; readonly kind: string; readonly fromId: FactId; readonly toId: FactId;
   readonly sticky?: boolean; readonly purpose?: readonly string[]; readonly verified?: boolean;
@@ -47,6 +127,8 @@ export type KbGardeningSnapshot = {
   readonly unindexed?: ReadonlySet<FactId>;
   readonly referenceVersions?: ReadonlyMap<FactId, string>;
   readonly thresholds?: KbGardeningThresholds;
+  readonly semanticDuplicates?: readonly KbSemanticDuplicateInput[];
+  readonly suppressedKeys?: ReadonlySet<string>;
 };
 export type KbDanglingReferenceReason = KbDanglingReferenceWire['reason'];
 export type KbDanglingReference = Omit<KbDanglingReferenceWire, 'holderId' | 'targetId' | 'resolvedTargetId' | 'redirectChain'> & {
@@ -66,6 +148,8 @@ export type KbEntropyRadarReport = Pick<KbEntropyRadarWire, 'scannedAt' | 'exclu
   readonly duplicateConcepts: readonly DuplicateEntityCandidate[]; readonly danglingReferences: readonly KbDanglingReference[];
   readonly staleUnusedDrafts: readonly KbStaleUnusedDraft[]; readonly compressionCandidates: readonly KbCompressionCandidate[];
   readonly coarseConcepts: readonly KbCoarseConceptCandidate[];
+  readonly orphanTextbookPages?: readonly KbOrphanTextbookPage[];
+  readonly unattributedQuestions?: readonly KbUnattributedQuestion[];
 };
 export type GardeningGreenActionKind =
   | 'repoint_redirected_reference' | 'archive_stale_unused_draft'
@@ -154,11 +238,53 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
   let excludedCount = 0;
   for (const e of entityById.values()) if (!visible(e)) excludedCount += 1;
 
-  const duplicateConcepts = findDuplicateEntityCandidates(snapshot.entities ?? [], {
-    minScore: snapshot.thresholds?.duplicateMinScore ?? 0.72,
+  // ADR-0048: never infer semantic equivalence from literal 0.72 title/n-gram similarity.
+  // Deterministic detection admits exact normalized name/alias collisions only; non-literal
+  // equivalence requires explicit agent semantic verdicts backed by opened evidence.
+  const semanticRejects = new Set<string>();
+  const semanticPairs = new Map<string, KbSemanticDuplicateInput>();
+  const pairOf = (a: FactId, b: FactId) => (compareText(a, b) <= 0 ? `${a}::${b}` : `${b}::${a}`);
+  for (const item of snapshot.semanticDuplicates ?? []) {
+    if (item.leftId === item.rightId) continue;
+    const key = pairOf(item.leftId, item.rightId);
+    if (item.verdict === 'equivalent') {
+      if (item.evidenceIds.length > 0 && item.rationale.trim()) semanticPairs.set(key, item);
+    } else {
+      semanticRejects.add(key);
+    }
+  }
+  const exactOnly = findDuplicateEntityCandidates(snapshot.entities ?? [], {
+    minScore: 1,
     ...(requiredPurpose !== undefined ? { requiredPurpose } : {}),
     ...(snapshot.revokedIds !== undefined ? { revokedIds: snapshot.revokedIds } : {}),
-  });
+  }).filter(dup => dup.lexicalScore === 1 && !semanticRejects.has(dup.pairKey));
+  const duplicateByPair = new Map<string, DuplicateEntityCandidate>(exactOnly.map(d => [d.pairKey, d]));
+  for (const [pairKey, sem] of semanticPairs) {
+    if (semanticRejects.has(pairKey) || duplicateByPair.has(pairKey)) continue;
+    const rawL = entityById.get(sem.leftId);
+    const rawR = entityById.get(sem.rightId);
+    if (!rawL || !rawR || rawL.kind !== rawR.kind || !sameDiscipline(rawL, rawR)) continue;
+    if (entityRedirectTarget(rawL) !== null || entityRedirectTarget(rawR) !== null) continue;
+    if (!visible(rawL) || !visible(rawR)) continue;
+    const [left, right] = compareText(rawL.id, rawR.id) <= 0 ? [rawL, rawR] : [rawR, rawL];
+    const prio = (right.referenceCount ?? 0) - (left.referenceCount ?? 0) ||
+      (right.aliases?.length ?? 0) - (left.aliases?.length ?? 0) || compareText(left.id, right.id);
+    const [keep, merge] = prio <= 0 ? [left, right] : [right, left];
+    const sources = [...new Set([left.sourceKind?.trim(), right.sourceKind?.trim()].filter(Boolean) as string[])]
+      .sort(compareText);
+    const score = typeof sem.confidence === 'number' && Number.isFinite(sem.confidence)
+      ? Math.max(0.5, Math.min(1, sem.confidence))
+      : 0.9;
+    duplicateByPair.set(pairKey, {
+      pairKey, kind: left.kind, leftId: left.id, rightId: right.id,
+      leftName: left.canonicalName, rightName: right.canonicalName,
+      recommendedKeepId: keep.id, recommendedMergeId: merge.id,
+      score, lexicalScore: 0, embeddingScore: null, crossSource: sources.length > 1, sources,
+      reasons: [`语义等价核验（${sem.evidenceIds.length} 份依据）：${sem.rationale.trim().slice(0, 200)}`],
+    });
+  }
+  const duplicateConcepts = [...duplicateByPair.values()]
+    .sort((l, r) => r.score - l.score || compareText(l.pairKey, r.pairKey));
 
   const verified = new Map<string, FactId>();
   const replaceable: KbEdgeInput[] = [];
@@ -252,6 +378,29 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
   };
   for (const page of pageById.values()) inspectAsset('textbook_page', page);
   for (const q of questionById.values()) inspectAsset('question', q);
+  const orphanTextbookPages: KbOrphanTextbookPage[] = [];
+  for (const page of pageById.values()) {
+    if (!visible(page) || page.status === 'archived') continue;
+    const liveConcepts = (page.conceptIds ?? []).filter(cid => !isRevoked(cid));
+    if (liveConcepts.length > 0) continue;
+    orphanTextbookPages.push({
+      pageId: page.id, ...(page.rev !== undefined ? { rev: page.rev } : {}), title: page.title,
+      sticky: page.sticky === true, hasUserAuthoredContent: authored(page),
+      richKinds: page.richKinds ?? [],
+    });
+  }
+  orphanTextbookPages.sort((l, r) => compareText(l.pageId, r.pageId));
+  const unattributedQuestions: KbUnattributedQuestion[] = [];
+  for (const q of questionById.values()) {
+    if (!visible(q)) continue;
+    const liveConcepts = (q.conceptIds ?? []).filter(cid => !isRevoked(cid));
+    if (liveConcepts.length > 0 && q.unclustered !== true) continue;
+    unattributedQuestions.push({
+      questionId: q.id, ...(q.rev !== undefined ? { rev: q.rev } : {}), title: q.title,
+      unclustered: q.unclustered === true, sticky: q.sticky === true,
+    });
+  }
+  unattributedQuestions.sort((l, r) => compareText(l.questionId, r.questionId));
   const staleUnusedDrafts = staleCandidates.filter(d => !referenced.has(d.assetId));
   staleUnusedDrafts.sort((l, r) => r.ageDays - l.ageDays || compareText(l.assetKind, r.assetKind) || compareText(l.assetId, r.assetId));
 
@@ -269,6 +418,8 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
     scannedAt: snapshot.nowIso, duplicateConcepts,
     danglingReferences: [...danglingById.values()].sort((l, r) => compareText(l.id, r.id)),
     staleUnusedDrafts, compressionCandidates: compression.candidates, coarseConcepts,
+    ...(orphanTextbookPages.length ? { orphanTextbookPages } : {}),
+    ...(unattributedQuestions.length ? { unattributedQuestions } : {}),
     excludedCount: excludedCount + compression.excludedCount,
   };
   return { radar, verified, replaceable };
@@ -357,7 +508,10 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
   });
   const addGreen = greenActions(green);
 
+  const suppressed = snapshot.suppressedKeys;
   radar.duplicateConcepts.forEach(function planMerge(dup) {
+    const proposalId = `yellow:merge:${dup.pairKey}`;
+    if (suppressed?.has(proposalId) || suppressed?.has(dup.pairKey)) return;
     const keepEntity = ctx.entityById.get(dup.recommendedKeepId)!;
     const mergeEntity = ctx.entityById.get(dup.recommendedMergeId)!;
     if (mergeEntity.purpose && keepEntity.purpose &&
@@ -369,8 +523,13 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
       return;
     }
-    if (exactlyEquivalent(mergeEntity, keepEntity) && mergeEntity.learnerAuthored === false &&
-        keepEntity.learnerAuthored !== true) {
+    const isSemanticOnly = dup.lexicalScore === 0;
+    if (
+      !isSemanticOnly &&
+      exactlyEquivalent(mergeEntity, keepEntity) &&
+      mergeEntity.learnerAuthored === false &&
+      keepEntity.learnerAuthored !== true
+    ) {
       const addAlias = keepEntity.sticky !== true && keepEntity.learnerAuthored === false;
       addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
         addAlias ? '归并等价名称并补入别名' : '归并等价名称',
@@ -380,9 +539,11 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     }
     const protection = keepEntity.sticky === true ? '（保留侧已置顶保护）' : '';
     const targetIds: KbGardeningDuplicateTargetIds = [dup.recommendedMergeId, dup.recommendedKeepId];
-    addYellow(`yellow:merge:${dup.pairKey}`, 'merge_duplicate_concepts', `合并重复概念：「${mergeName}」→「${keepName}」`,
-      `检测到跨源/同源重复${dup.kind}（相似度 ${dup.score.toFixed(3)}），建议将「${mergeName}」并入「${keepName}」${protection}`,
-      evolveGraphCommand, targetIds, {
+    const summary = isSemanticOnly
+      ? `${dup.reasons[0] ?? '经语义核验确认等价'}，建议将「${mergeName}」并入「${keepName}」${protection}`
+      : `检测到跨源/同源重复${dup.kind}（规范名碰撞），建议将「${mergeName}」并入「${keepName}」${protection}`;
+    addYellow(proposalId, 'merge_duplicate_concepts', `合并重复概念：「${mergeName}」→「${keepName}」`,
+      summary, evolveGraphCommand, targetIds, {
         keepEntityId: dup.recommendedKeepId, mergeEntityId: dup.recommendedMergeId,
         keepEntityName: keepName, mergeEntityName: mergeName,
         similarityScore: dup.score, crossSource: dup.crossSource, sources: dup.sources,
@@ -487,4 +648,83 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       staleUnusedDraftCount: radar.staleUnusedDrafts.length, compressionCandidateCount: radar.compressionCandidates.length,
     },
   };
+}
+
+/**
+ * Gate Wave C semantic gardening candidates into strict L1 / L2 / Red tiers:
+ * - Existing edge mutations/withdrawals, semantic merges, and sticky/disputed changes stay L2 pending.
+ * - Only uncontroversial, evidence-backed, reversible draft-only actions qualify for L1 with undo_token.
+ * - Rejected, withdrawn, or already-pending same-revision keys are suppressed while preserving historical refs.
+ */
+export function planSemanticGardeningProposals(input: {
+  readonly candidates: readonly SemanticGardeningCandidate[];
+  readonly rejectedKeys?: ReadonlySet<string>;
+  readonly withdrawnKeys?: ReadonlySet<string>;
+  readonly pendingSameRevKeys?: ReadonlySet<string>;
+}): SemanticGardeningBatchPlan {
+  const greenL1: PlannedSemanticGardeningAction[] = [];
+  const yellowL2: PlannedSemanticGardeningAction[] = [];
+  const redBlocked: PlannedSemanticGardeningAction[] = [];
+  const suppressedKeys: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of input.candidates) {
+    const revKey = `${item.family}:${item.targetId}@${item.targetRev}`;
+    const isSuppressed = seen.has(item.proposalKey) ||
+      input.rejectedKeys?.has(item.proposalKey) || input.rejectedKeys?.has(revKey) ||
+      input.withdrawnKeys?.has(item.proposalKey) || input.withdrawnKeys?.has(revKey) ||
+      input.pendingSameRevKeys?.has(item.proposalKey) || input.pendingSameRevKeys?.has(revKey);
+    if (isSuppressed) {
+      suppressedKeys.push(item.proposalKey);
+      continue;
+    }
+    seen.add(item.proposalKey);
+    if (!item.evidenceIds.length || !item.rationale.trim()) {
+      suppressedKeys.push(item.proposalKey);
+      continue;
+    }
+    const historicalRefs = [...new Set([
+      ...(item.historicalRefs ?? []),
+      item.targetId,
+      ...(item.secondaryId ? [item.secondaryId] : []),
+    ])];
+    const base = {
+      proposalKey: item.proposalKey,
+      family: item.family,
+      targetId: item.targetId,
+      targetRev: item.targetRev,
+      ...(item.secondaryId ? { secondaryId: item.secondaryId } : {}),
+      ...(item.blockId ? { blockId: item.blockId } : {}),
+      ...(item.alias ? { alias: item.alias } : {}),
+      ...(item.edgeKind ? { edgeKind: item.edgeKind } : {}),
+      rationale: item.rationale.trim().slice(0, 400),
+      evidenceIds: [...new Set(item.evidenceIds)],
+      historicalRefs,
+    };
+    const isSemanticMerge = item.isSemanticMerge === true ||
+      (item.family === 'concept_alias_merge' && Boolean(item.secondaryId) && !item.alias);
+    if (item.targetSticky === true && (isSemanticMerge || item.family === 'withdraw_erroneous_edge')) {
+      redBlocked.push({
+        ...base, tier: 'red', requiresApproval: true, reversible: false, blockedRule: 'sticky_protected',
+      });
+      continue;
+    }
+    const mustYellowL2 =
+      isSemanticMerge ||
+      item.family === 'withdraw_erroneous_edge' ||
+      item.mutatesExistingEdge === true ||
+      item.targetSticky === true ||
+      item.targetLearnerAuthored === true ||
+      item.disputed === true ||
+      item.reversibleDraft !== true;
+    if (mustYellowL2) {
+      yellowL2.push({ ...base, tier: 'yellow', requiresApproval: true, reversible: true });
+      continue;
+    }
+    greenL1.push({
+      ...base, tier: 'green', requiresApproval: false, reversible: true,
+      undo_token: `undo:semantic-garden:${item.family}:${item.targetId}@${item.targetRev}:${item.proposalKey}`,
+    });
+  }
+  return { greenL1, yellowL2, redBlocked, suppressedKeys };
 }
