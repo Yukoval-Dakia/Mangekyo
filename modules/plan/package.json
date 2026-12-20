@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./module.ts",
+    "./facts/alignment-decision": "./facts/alignment-decision.ts",
     "./facts/goal": "./facts/goal.ts",
     "./facts/organizer-task": "./facts/organizer-task.ts",
     "./facts/rule": "./facts/rule.ts",
@@ -27,6 +28,7 @@
     "./views/motif-breakdown-prompt": "./views/motif-breakdown-prompt.ts",
     "./views/knowledge-graph-motif": "./views/knowledge-graph-motif.ts",
     "./views/knowledge-traversal": "./views/knowledge-traversal.ts",
+    "./views/long-horizon-alignment": "./views/long-horizon-alignment.ts",
     "./views/maintenance-policy": "./views/maintenance-policy.ts",
     "./views/metacognitive-patterns": "./views/metacognitive-patterns.ts",
     "./views/near-miss-pool": "./views/near-miss-pool.ts",
