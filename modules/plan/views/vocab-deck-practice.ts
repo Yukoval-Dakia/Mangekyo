@@ -273,6 +273,32 @@ function memorizeClozeDistractors(
   if (!context) return [];
   return collectDistractors(pool, row.key, row.lang, undefined, row, pools, context.accept);
 }
+function buildMemorizeSessionCard(
+  rows: readonly EnrichedSessionRow[],
+  row: EnrichedSessionRow,
+  schedule: SessionSchedule | undefined,
+  lapseStreak: number,
+  options: MemorizeSessionOptions | undefined,
+  getPools: () => DistractorPool,
+): EnrichedSessionCard {
+  const level = schedule?.level ?? 0;
+  const qaCard = isQaMemorizeCard(row);
+  const mode: MemorizeTaskMode = qaCard ? 'recall'
+    : level >= 4 && row.backtrace ? 'transfer'
+    : level >= 3 && row.audioKey ? 'shadow'
+    : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
+  const opportunity = memorizeOpportunity(row.key, schedule);
+  const card = { ...row, mode, opportunity, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
+  const clozeLike = mode === 'cloze' || mode === 'transfer' || mode === 'shadow'
+    || (mode === 'recognize' && !!row.cloze);
+  if (clozeLike) {
+    return { ...card, distractors: memorizeClozeDistractors(rows, row, getPools()) };
+  }
+  if (mode !== 'recognize' || !row.gloss) return card;
+  const distractors = memorizeDistractors(rows, row.key, row.lang, options?.confusableMap, row, getPools());
+  return { ...card, distractors };
+}
+
 /** 会话选卡纯逻辑：命中优先；积压态降序可提取度先救将忘、新卡 0%、深遗忘入冰盒；否则 cognition@6.1 到期 60% + 新词 40%。 */
 export function composeMemorizeSession(
   rows: readonly EnrichedSessionRow[], schedules: ReadonlyMap<string, SessionSchedule>,
@@ -280,23 +306,32 @@ export function composeMemorizeSession(
 ): readonly EnrichedSessionCard[] {
   const { chosen } = chooseWords(rows, day, size, options?.contextHits, schedules);
   let pools: DistractorPool | undefined;
-  return chosen.map(({ row, schedule, lapseStreak }) => {
-    const level = schedule?.level ?? 0;
-    const qaCard = isQaMemorizeCard(row);
-    const mode: MemorizeTaskMode = qaCard ? 'recall'
-      : level >= 4 && row.backtrace ? 'transfer'
-      : level >= 3 && row.audioKey ? 'shadow'
-      : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
-    const opportunity = memorizeOpportunity(row.key, schedule);
-    const card = { ...row, mode, opportunity, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
-    const clozeLike = mode === 'cloze' || mode === 'transfer' || mode === 'shadow'
-      || (mode === 'recognize' && !!row.cloze);
-    if (clozeLike) {
-      pools ??= buildDistractorPools(rows);
-      return { ...card, distractors: memorizeClozeDistractors(rows, row, pools) };
-    }
-    if (mode !== 'recognize' || !row.gloss) return card;
-    pools ??= buildDistractorPools(rows);
-    return { ...card, distractors: memorizeDistractors(rows, row.key, row.lang, options?.confusableMap, row, pools) };
-  });
+  const getPools = () => (pools ??= buildDistractorPools(rows));
+  return chosen.map(({ row, schedule, lapseStreak }) =>
+    buildMemorizeSessionCard(rows, row, schedule, lapseStreak, options, getPools));
+}
+
+/** 仅按当前授权可读的 rows 核验并投影本轮待巩固/待继续卡片，不把未到期旧卡塞回日程队列。 */
+export function resolveMemorizeCarryoverCards(
+  rows: readonly EnrichedSessionRow[], schedules: ReadonlyMap<string, SessionSchedule>,
+  keys: readonly string[], options?: MemorizeSessionOptions,
+): readonly EnrichedSessionCard[] {
+  if (!keys.length) return [];
+  const wanted = new Set(keys);
+  const byKey = new Map<string, EnrichedSessionRow>();
+  for (const row of rows) {
+    if (wanted.has(row.key) && !byKey.has(row.key)) byKey.set(row.key, row);
+  }
+  if (!byKey.size) return [];
+  let pools: DistractorPool | undefined;
+  const getPools = () => (pools ??= buildDistractorPools(rows));
+  const cards: EnrichedSessionCard[] = [];
+  for (const key of wanted) {
+    const row = byKey.get(key);
+    if (!row) continue;
+    const schedule = schedules.get(row.key);
+    const lapseStreak = schedule?.lapseStreak ?? 0;
+    cards.push(buildMemorizeSessionCard(rows, row, schedule, lapseStreak, options, getPools));
+  }
+  return cards;
 }
