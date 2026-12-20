@@ -10,7 +10,8 @@
     "./facade": "./facade.ts",
     "./link-before-create": "./link-before-create.ts",
     "./retrieve": "./retrieve.ts",
-    "./utilization": "./utilization.ts"
+    "./utilization": "./utilization.ts",
+    "./vector-geometry": "./vector-geometry.ts"
   },
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",

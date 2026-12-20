@@ -2,7 +2,22 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import { examTimeValueMethod, isExamPacingInput, isExamPacingResult, isExamTimeValueInput, isExamTimeValueResult } from './exam-pacing-schema.ts';
-import { isInterventionLiftInput, isInterventionLiftOutcome, isInterventionLiftV2Input, isInterventionLiftV2Outcome } from './intervention-lift-schema.ts';
+import {
+  isInterventionLiftInput, isInterventionLiftOutcome, isInterventionLiftV2Input, isInterventionLiftV2Outcome,
+} from './intervention-lift-schema.ts';
+import {
+  isMlSensoriumInput, isMlSensoriumResult, mlSensoriumDeriver, mlSensoriumMethod,
+} from './ml-sensorium-schema.ts';
+
+export {
+  isMlSensoriumInput, isMlSensoriumResult, mlSensoriumDeriver, mlSensoriumMethod,
+  type MlSensoriumConfig, type MlSensoriumEntityKind, type MlSensoriumEntityMeta,
+  type MlSensoriumEvent, type MlSensoriumGraphEdge, type MlSensoriumInput,
+  type MlSensoriumMistakeVector, type MlSensoriumOrphanPage, type MlSensoriumResult,
+  type MlSensoriumSourceFragment, type S1Changepoint, type S1Result, type S2CoerrorCluster,
+  type S2Result, type S3ConflictPair, type S3MergeCandidate, type S3OrphanGravityHit,
+  type S3Result,
+} from './ml-sensorium-schema.ts';
 
 export type DeriveOutcome =
   | { readonly kind: 'value'; readonly value: unknown }
@@ -35,8 +50,8 @@ type WorkerSlot = {
 
 const KNOWN_WORKER_ERRORS = new Set([
   'invalid request', 'invalid JSON', 'invalid intervention-lift@2 input', 'invalid exam pacing input',
-  'invalid exam time-value input', 'invalid CanonicalEvidenceSlice@v1', 'invalid cognition output',
-  'unsupported deriver',
+  'invalid exam time-value input', 'invalid ml-sensorium input', 'invalid CanonicalEvidenceSlice@v1',
+  'invalid cognition output', 'unsupported deriver',
 ]);
 
 function sanitizeWorkerError(error: string): string {
@@ -52,6 +67,9 @@ function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOu
   if (!outcome || typeof outcome !== 'object' || !('kind' in outcome) || outcome.kind !== 'value' || !('value' in outcome)) return false;
   if (methodVersion === 'plan/exam-pacing@1') return isExamPacingInput(frozenInput) && isExamPacingResult(outcome.value, frozenInput);
   if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(frozenInput) && isExamTimeValueResult(outcome.value, frozenInput);
+  if (methodVersion === mlSensoriumMethod) {
+    return isMlSensoriumInput(frozenInput) && isMlSensoriumResult(outcome.value, frozenInput);
+  }
   return isCognitionResult(outcome.value) && outcome.value.method_version === methodVersion;
 }
 
@@ -60,6 +78,9 @@ function validateInput(methodVersion: string, input: unknown): string | undefine
   if (methodVersion === 'intervention-lift@2') return isInterventionLiftV2Input(input) ? undefined : 'invalid intervention-lift@2 input';
   if (methodVersion === 'plan/exam-pacing@1') return isExamPacingInput(input) ? undefined : 'invalid exam pacing input';
   if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(input) ? undefined : 'invalid exam time-value input';
+  if (methodVersion === mlSensoriumMethod) {
+    return isMlSensoriumInput(input) ? undefined : 'invalid ml-sensorium input';
+  }
   return isCanonicalEvidenceSlice(input) ? undefined : 'invalid CanonicalEvidenceSlice@v1';
 }
 
@@ -264,7 +285,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
 
   async function derive(deriver: string, input: unknown, deriveOptions?: PythonDeriveOptions): Promise<DeriveResult> {
     const startedAt = Date.now();
-    const methodVersion = getMethodVersion(deriver);
+    const methodVersion = deriver === mlSensoriumDeriver ? mlSensoriumMethod : getMethodVersion(deriver);
     const warningDeriver = methodVersion ? deriver : 'unsupported';
     let payloadBytes = 0;
     const fail = (reason: string): DeriveResult => {
