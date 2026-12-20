@@ -19,7 +19,9 @@ import { CrisisSupportSheet } from './CrisisSupportSheet';
 import { HelpSheet } from './HelpSheet';
 import { AuthGate } from './AuthGate';
 import {
-  companionReferenceInvalidated, OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
+  CLASSROOM_CURIOSITY_STATE_EVENT, classroomRoomIdentity, clearPendingCompanionBacktrace,
+  clearPendingScratchAsk, companionReferenceInvalidated, isClassroomCuriosityAllowed,
+  OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
   type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type SpoilerShieldState,
 } from './desk-lens-events';
 import { isPenScratchRoute, PenScratchLayer } from './PenScratchLayer';
@@ -97,6 +99,15 @@ export function AppShell({
   const [lensSlot, setLensSlot] = useState<DeskLensSlot>('companion');
   const [margin, setMargin] = useState<OpenDeskLensDetail['margin']>();
   const [lensMounted, setLensMounted] = useState(false);
+  const [classroomCuriosityKey, setClassroomCuriosityKey] = useState<string | null>(null);
+  const [, setCuriosityPolicyTick] = useState(0);
+  const classroomRoom = classroomRoomIdentity(route);
+  const onClassroomRoom = classroomRoom !== null;
+  const classroomRoomKey = classroomRoom?.roomKey ?? null;
+  const classroomRoomRef = useRef(classroomRoom);
+  classroomRoomRef.current = classroomRoom;
+  const classroomCuriosityKeyRef = useRef(classroomCuriosityKey);
+  classroomCuriosityKeyRef.current = classroomCuriosityKey;
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
   useEffect(() => {
     if (!referenceRequest?.returnAnchor && !referenceRequest?.recall) return;
@@ -119,6 +130,8 @@ export function AppShell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState<'support' | 'shortcuts' | null>(null);
   const care = useShellCarePause();
+  const careActiveRef = useRef(care.active);
+  careActiveRef.current = care.active;
   useEffect(() => {
     if (!care.active) return;
     cloudAudioPlayer.setCarePaused(true);
@@ -136,14 +149,30 @@ export function AppShell({
     return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
 
-  const openLens = (slot: DeskLensSlot, target?: OpenDeskLensDetail['margin']) => {
+  const openLens = (
+    slot: DeskLensSlot,
+    target?: OpenDeskLensDetail['margin'],
+    curiosityRoomKey: string | null = null,
+  ) => {
     setMargin(() => target);
     setLensMounted(true);
     setLensSlot(slot);
     setDrawer(slot);
+    setClassroomCuriosityKey(slot === 'companion' ? curiosityRoomKey : null);
   };
 
-  useEffect(() => setExplicitSpoilerShield(undefined), [route]);
+  const prevRouteRef = useRef(route);
+  useEffect(() => {
+    setExplicitSpoilerShield(undefined);
+    if (prevRouteRef.current === route) return;
+    prevRouteRef.current = route;
+    clearPendingCompanionBacktrace();
+    clearPendingScratchAsk();
+    if (classroomCuriosityKeyRef.current && classroomCuriosityKeyRef.current !== classroomRoomKey) {
+      setClassroomCuriosityKey(null);
+      setDrawer(prev => (prev === 'companion' ? 'none' : prev));
+    }
+  }, [route, classroomRoomKey]);
 
   const openCapture = () => setCaptureOpen(true);
   useEffect(() => {
@@ -159,14 +188,16 @@ export function AppShell({
   useEffect(() => {
     if (!companionCitation || companionCitation.seq === seqs.current.propCite) return;
     seqs.current.propCite = companionCitation.seq;
+    if (onClassroomRoom) return;
     setActiveCitation({ ...companionCitation, seq: ++seqs.current.cite });
     openLens('companion');
-  }, [companionCitation]);
+  }, [companionCitation, onClassroomRoom]);
 
   useEffect(() => {
     const onCite = (event: Event) => {
       const detail = (event as CustomEvent<CompanionCitationPayload>).detail;
       if (!detail || typeof detail.title !== 'string' || typeof detail.text !== 'string') return;
+      if (classroomRoomRef.current) return;
       setActiveCitation({ ...detail, seq: ++seqs.current.cite });
       openLens('companion');
     };
@@ -191,9 +222,27 @@ export function AppShell({
     const onOpenDeskLens = (event: Event) => {
       const detail = (event as CustomEvent<OpenDeskLensDetail>).detail;
       if (!detail || !['companion', 'reference', 'backtrace'].includes(detail.slot)) return;
+      const room = classroomRoomRef.current;
+      if (detail.slot === 'companion' && room) {
+        const isCuriosity = Boolean(
+          detail.backtrace?.curiosity && detail.backtrace.prompt?.trim() && !detail.scratchAsk,
+        );
+        const allowed = !room.isPrint && !careActiveRef.current
+          && isClassroomCuriosityAllowed(room.roomKey) === true;
+        if (!isCuriosity || !allowed) {
+          event.stopImmediatePropagation();
+          clearPendingCompanionBacktrace();
+          clearPendingScratchAsk();
+          return;
+        }
+        clearPendingScratchAsk();
+        openLens('companion', detail.margin, room.roomKey);
+        return;
+      }
       if (detail.backtrace && !detail.backtrace.curiosity) setBacktracePayload(detail.backtrace);
       openLens(detail.slot, detail.margin);
     };
+    const onCuriosityState = () => setCuriosityPolicyTick(n => n + 1);
     const onSpoilerShield = (event: Event) => {
       const detail = (event as CustomEvent<SpoilerShieldState>).detail;
       if (detail && typeof detail.active === 'boolean') setExplicitSpoilerShield(detail);
@@ -234,10 +283,10 @@ export function AppShell({
     };
     const entries: readonly [string, EventListener][] = [
       [AUTH_REQUIRED_EVENT, onAuthRequired], [AUTH_RESTORED_EVENT, onAuthRestored],
-      [CITE_TO_COMPANION_EVENT, onCite], [OPEN_DESK_LENS_EVENT, onOpenDeskLens],
-      [OPEN_HELP_SHEET_EVENT, onOpenHelp], [OPEN_PEN_SCRATCH_EVENT, onOpenPenScratch],
-      [OPEN_REFERENCE_EVENT, onOpenReference], [UPDATE_SPOILER_SHIELD_EVENT, onSpoilerShield],
-      ['keydown', shortcut as EventListener],
+      [CITE_TO_COMPANION_EVENT, onCite], [CLASSROOM_CURIOSITY_STATE_EVENT, onCuriosityState],
+      [OPEN_DESK_LENS_EVENT, onOpenDeskLens], [OPEN_HELP_SHEET_EVENT, onOpenHelp],
+      [OPEN_PEN_SCRATCH_EVENT, onOpenPenScratch], [OPEN_REFERENCE_EVENT, onOpenReference],
+      [UPDATE_SPOILER_SHIELD_EVENT, onSpoilerShield], ['keydown', shortcut as EventListener],
     ];
     for (const [ev, fn] of entries) window.addEventListener(ev, fn);
     query?.addEventListener('change', syncTheme);
@@ -301,11 +350,21 @@ export function AppShell({
     typeof location !== 'undefined' && location.pathname !== '/me/memory' &&
     new URLSearchParams(location.search).get('from') === '/me/memory';
   const onCompanionPage = route === '/companion' || route.startsWith('/companion?');
-  const onClassroomRoom =
-    /^\/classroom\/(?:session|[0-9A-HJKMNP-TV-Z]{26})(?:\/|\?|$)/.test(route) || /^\/classroom\?(?:.*&)?session=/.test(route);
+  const allowClassroomCuriosity = Boolean(
+    classroomRoom && !classroomRoom.isPrint && !care.active
+      && classroomCuriosityKey === classroomRoomKey
+      && isClassroomCuriosityAllowed(classroomRoom.roomKey) === true,
+  );
   useEffect(() => {
-    if (onClassroomRoom && drawer === 'companion') setDrawer('none');
-  }, [onClassroomRoom, drawer]);
+    if (onClassroomRoom && drawer === 'companion' && !allowClassroomCuriosity) {
+      setDrawer('none');
+    }
+  }, [onClassroomRoom, drawer, allowClassroomCuriosity]);
+  useEffect(() => {
+    if (classroomCuriosityKey && (drawer !== 'companion' || !allowClassroomCuriosity)) {
+      setClassroomCuriosityKey(null);
+    }
+  }, [classroomCuriosityKey, drawer, allowClassroomCuriosity]);
   const focusBackHref = route.startsWith('/today?')
     ? '/today'
     : active === '/materials'
@@ -456,7 +515,15 @@ export function AppShell({
         {drawer === 'ai' && <AiActivityDrawer open onClose={() => setDrawer('none')} onNavigate={navigate} />}
         {(lensMounted || lensOpen) && (
           <UnifiedDeskLens onOpenExploration={exploration.open}
-            margin={margin} open={lensOpen} slot={lensSlot} onSlotChange={slot => openLens(slot)} onClose={() => setDrawer('none')}
+            margin={margin} open={lensOpen} slot={lensSlot}
+            onSlotChange={slot => {
+              if (onClassroomRoom && slot === 'companion' && !allowClassroomCuriosity) {
+                setDrawer('none');
+                return;
+              }
+              openLens(slot, undefined, slot === 'companion' ? classroomCuriosityKey : null);
+            }}
+            onClose={() => setDrawer('none')}
             route={route} pageLabel={breadcrumb.join(' / ') || '今天'} settings={settings} chats={chats} onNavigate={navigate}
             onOpenSettings={() => {
               setDrawer('none');

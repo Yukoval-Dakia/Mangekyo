@@ -125,7 +125,8 @@ export function learnerInteraction(
   const store = createAgentCheckpointStore(db, studioLearner, session);
   let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
-    name: 'ask_learner', recoveryTarget: () => '', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
+    name: 'ask_learner', recoveryTarget: () => '', label: '互动追问',
+    access: 'serial', journaled: false, maxCallsPerTurn: 2,
     description: '在当前对话即时追问，最多两次。支持轻量单选（kind="single_choice"）、带单位数值' +
       '（kind="numeric_with_unit"）或完整 MKX（promptMkx+slots）。自评、信心用 self_check。仅引用已打开的知识点。' +
       '完整 MKX 须把题干写在 Stack 内常显的 Card 纯文本中（1 至 1000 字），精简、朗读和回看共用它，请省略 fallback。' +

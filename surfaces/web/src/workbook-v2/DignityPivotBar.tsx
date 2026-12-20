@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FeynmanRibbon, feynmanSeedPrompt, useFeynmanInvites, useLensFeynman } from '../feynman-ui';
 import { openDeskLens, togglePenScratchLayer, type DeskLensSlot } from '../shell/desk-lens-events.ts';
-import { Chip } from '../ui';
 import './workbook-v2.css';
+
+const DEFAULT_DEFER_NOTE = '已记下稍后回看，先跳过保持节奏，回来再攻不扣分。';
 
 export type DignityPivotActionId =
   | 'lateral_angle' | 'one_step_scaffold' | 'defer_for_later'
@@ -61,67 +62,135 @@ export function buildDignityPivotPrompt(
 
 export type DignityPivotBarProps = Readonly<{
   context: 'workbook' | 'classroom'; itemId: string; title: string;
-  prompt?: string | undefined; draft?: string | undefined; paperId?: string | undefined; paperRev?: number | undefined;
-  disabled?: boolean | undefined; hideDefer?: boolean | undefined; hidePenScratch?: boolean | undefined;
+  prompt?: string | undefined; draft?: string | undefined;
+  paperId?: string | undefined; paperRev?: number | undefined;
+  disabled?: boolean | undefined; hideDefer?: boolean | undefined;
+  hidePenScratch?: boolean | undefined;
+  deferLabel?: string | undefined; deferPendingLabel?: string | undefined;
+  deferSuccessNote?: string | undefined;
   openLensOnPrompt?: boolean | undefined; compact?: boolean | undefined;
   onPromptCompanion?:
     | ((p: { readonly actionId: DignityPivotActionId; readonly label: string; readonly prompt: string }) => void)
     | undefined;
-  onDefer?: (() => void) | undefined; onOpenPenScratch?: (() => void) | undefined;
+  onDefer?: (() => boolean | Promise<boolean> | void) | undefined;
+  onOpenPenScratch?: (() => void) | undefined;
 }>;
 
 export function DignityPivotBar({
   context, title, prompt, draft, disabled = false, hideDefer = false,
-  hidePenScratch = false, openLensOnPrompt, compact = false, onPromptCompanion, onDefer, onOpenPenScratch,
+  hidePenScratch = false, deferLabel, deferPendingLabel, deferSuccessNote,
+  openLensOnPrompt, compact = false, onPromptCompanion, onDefer, onOpenPenScratch,
 }: DignityPivotBarProps) {
   const [activeId, setActiveId] = useState<DignityPivotActionId | null>(null);
+  const [deferring, setDeferring] = useState(false);
   const [note, setNote] = useState('');
+  const deferringRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deferringRef.current = false;
+    };
+  }, []);
   const shouldOpenLens = openLensOnPrompt ?? (context === 'workbook' || !onPromptCompanion);
   const allowed = useFeynmanInvites();
   const live = useLensFeynman(activeId === 'teach_companion');
-  const actions = DIGNITY_PIVOT_ACTIONS.map(action =>
-    context === 'classroom' && action.id === 'stoploss_retest' ? classroomExplanation : action,
-  ).filter(
+  const actions = DIGNITY_PIVOT_ACTIONS.map(action => {
+    if (context === 'classroom' && action.id === 'stoploss_retest') return classroomExplanation;
+    if (action.id === 'defer_for_later' && deferLabel) return { ...action, label: deferLabel };
+    return action;
+  }).filter(
     a => (allowed || a.id !== 'teach_companion') &&
       (!hideDefer || a.id !== 'defer_for_later') && (!hidePenScratch || a.id !== 'pen_scratch'),
   );
+  const locked = disabled || deferring;
 
   function handleAction(action: DignityPivotAction) {
-    if (disabled) return;
-    setActiveId(action.id);
+    if (locked || deferringRef.current) return;
     setNote('');
     if (action.id === 'pen_scratch') {
+      setActiveId(action.id);
       if (onOpenPenScratch) onOpenPenScratch();
       else if (typeof window !== 'undefined') togglePenScratchLayer(true);
       setNote('已打开手写草稿层，可自由演算或涂画。');
       return;
     }
     if (action.id === 'defer_for_later') {
-      onDefer?.();
-      setNote('已记下稍后回看，先跳过保持节奏，回来再攻不扣分。');
+      if (!onDefer) return;
+      const result = onDefer();
+      if (result && typeof (result as PromiseLike<boolean>).then === 'function') {
+        deferringRef.current = true;
+        setDeferring(true);
+        setActiveId(action.id);
+        void Promise.resolve(result).then(
+          ok => {
+            deferringRef.current = false;
+            if (!mountedRef.current) return;
+            setDeferring(false);
+            if (ok === false) {
+              setActiveId(prev => (prev === action.id ? null : prev));
+              setNote('');
+              return;
+            }
+            setNote(deferSuccessNote ?? DEFAULT_DEFER_NOTE);
+          },
+          () => {
+            deferringRef.current = false;
+            if (!mountedRef.current) return;
+            setDeferring(false);
+            setActiveId(prev => (prev === action.id ? null : prev));
+            setNote('');
+          },
+        );
+        return;
+      }
+      if (result === false) {
+        setActiveId(null);
+        return;
+      }
+      setActiveId(action.id);
+      setNote(deferSuccessNote ?? DEFAULT_DEFER_NOTE);
       return;
     }
+    setActiveId(action.id);
     // 点击快捷求助仅预填同伴引用草稿，不提前记录 opened 或 displayed。
     const promptText = buildDignityPivotPrompt(action.id, { title, prompt, draft });
     onPromptCompanion?.({ actionId: action.id, label: action.label, prompt: promptText });
     if (shouldOpenLens && action.deskLensSlot && typeof window !== 'undefined') {
       openDeskLens(action.deskLensSlot, !onPromptCompanion ? { title, prompt: promptText } : undefined);
     }
-    if (action.id === 'teach_companion') setNote('先讲讲你的思路，再一起看反例，最后独立做一道题。讲解不计入掌握度。');
-    else if (action.id === 'explain_now') setNote(action.hint);
-    else if (action.id === 'stoploss_retest') setNote('已将提问填入同伴草稿，发送前可编辑或取消，未自动安排次日复测。');
+    if (action.id === 'teach_companion') {
+      setNote('先讲讲你的思路，再一起看反例，最后独立做一道题。讲解不计入掌握度。');
+    } else if (action.id === 'explain_now') {
+      setNote(action.hint);
+    } else if (action.id === 'stoploss_retest') {
+      setNote('已将提问填入同伴草稿，发送前可编辑或取消，未自动安排次日复测。');
+    }
   }
 
   return (
     <section className={`wbv2-pivot-bar${compact ? ' is-compact' : ''}`} aria-label="换种方式学习">
       <div className="wbv2-pivot-row">
         <span className="wbv2-scaffold-label">换种方式试试</span>
-        {actions.map(action => (
-          <Chip key={action.id} tone={activeId === action.id ? 'sage' : 'neutral'} selected={activeId === action.id}
-            onClick={() => handleAction(action)}>
-            {action.label}
-          </Chip>
-        ))}
+        {actions.map(action => {
+          const isDeferPending = deferring && action.id === 'defer_for_later';
+          const selected = activeId === action.id && !isDeferPending;
+          return (
+            <button
+              key={action.id}
+              type="button"
+              className="m3-chip m3-chip--interactive"
+              data-tone={selected ? 'sage' : undefined}
+              aria-pressed={selected}
+              aria-busy={isDeferPending || undefined}
+              disabled={locked}
+              onClick={() => handleAction(action)}
+            >
+              {isDeferPending ? (deferPendingLabel ?? '正在跳过…') : action.label}
+            </button>
+          );
+        })}
       </div>
       {allowed && <FeynmanRibbon feynman={live} />}
       {note && <p className="wbv2-pivot-note" role="status">{note}</p>}

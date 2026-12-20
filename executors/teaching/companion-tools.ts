@@ -14,6 +14,7 @@ import { artifactMountTrace } from './artifact-trace.ts';
 import { createSimpleEffectLedger } from './authoring-shared.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages, type FirstTurnJitContext, type selectedNoteDelivery } from './first-turn-jit.ts';
+import { graphToolCallSummary, graphToolLabels, graphToolSynonyms } from './graph-tools.ts';
 import type { TeachingDependencies } from './index.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { collectAllowedCitationIds, EXACT_ULID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
@@ -60,6 +61,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   turnId?: string;
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
+  graphTools?: readonly ToolSpec[];
   offerDirective?: Parameters<typeof standingDirectiveSpec>[0];
   reflectionTool?: ToolSpec;
   motifAnswer?: string;
@@ -154,8 +156,8 @@ export type PreparedPythonAttempts =
 export type CompanionToolsConfig = Readonly<
   Pick<
     StudyAgentOptions,
-    'offerDirective' | 'reflectionTool' | 'recordFeynman' | 'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion'
-    | 'editHandoutBlocks' | 'beliefTools' | 'tools'
+    'offerDirective' | 'reflectionTool' | 'recordFeynman' | 'provider' | 'runEffect' | 'learningTools'
+    | 'graphTools' | 'memoryTools' | 'openMemoryRegion' | 'editHandoutBlocks' | 'beliefTools' | 'tools'
   >
 > & {
   readonly connections: McpTurnConnections;
@@ -221,6 +223,10 @@ const dynamicSummaries: Record<string, (a: Record<string, unknown>, o: string) =
   record_observation: a => `记录学情观察 · ${String(a.title ?? '').slice(0, 160)}`,
   save_edge: (_, o) => `提交有向知识边\n${o.slice(0, 700)}`,
   save_relation: (_, o) => `提交有向知识边\n${o.slice(0, 700)}`,
+  evolve_graph: (a, o) =>
+    `${graphToolCallSummary('evolve_graph', a) ?? graphToolLabels.evolve_graph}\n${o.slice(0, 700)}`,
+  refresh_living_slots: (a, o) =>
+    `${graphToolCallSummary('refresh_living_slots', a) ?? graphToolLabels.refresh_living_slots}\n${o.slice(0, 700)}`,
   mount_artifact: (_, o) => artifactMountTrace(o),
   save_workspace: (a, o) => `保存学习记录 · ${String(a.title)}\n${o.slice(0, 500)}`,
 };
@@ -235,6 +241,7 @@ export const companionSynonyms: readonly (readonly string[])[] = [
   ['教材', '讲义', '课本', 'textbook', 'page', 'lesson'],
   ['题目', '出题', '练习', '试卷', 'question', 'paper', 'quiz', 'exercise'],
   ['图谱', '概念', '关系', '知识边', 'graph', 'concept', 'edge', 'relation'],
+  ...graphToolSynonyms,
   ['日程', '考试', '计划', '日历', 'schedule', 'exam', 'plan', 'calendar'],
 ];
 
@@ -422,10 +429,14 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
       cfg.onResultMeta(callId, 'learning', Boolean(out.isError), out.content ?? '', out.preview, out.delivery);
     });
+    const extraGraphSpecs = (cfg.graphTools ?? []).filter(
+      spec => !learningSpecs.some(existing => existing.name === spec.name),
+    );
     return {
       skills: cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY,
       specs: [
-        ...learningSpecs, ...draftSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
+        ...learningSpecs, ...extraGraphSpecs, ...draftSpecs, ...handoutSpec,
+        ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
       ],
       residentHints: residentTaskHints,
     };

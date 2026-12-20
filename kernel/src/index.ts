@@ -18,7 +18,7 @@ export { createCommandHandler } from './commands/handle.ts';
 export {
   createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError, SlotReadError,
   openAuthorizedRead,
-  bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, isFactMemoryHeld,
+  bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, commandStorageRead, isFactMemoryHeld,
   isFactUneditedCompanionDraft, listReadableFactRefs, snapshotFactReaders, verifyGrantOnlyRevisions,
   type ReadableFactFilter, type ReadableFactRef,
   type AuthorizedFactReaderOptions,

@@ -1,7 +1,9 @@
 import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-example';
 import { WorkedExampleView } from './textbook/WorkedExampleView';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, isAuthRequired } from './api';
+import {
+  ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, formatLearnerError, isAuthRequired,
+} from './api';
 import {
   distillHandoutBlock, handoutDraftKey, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
   type Classroom, type HandoutBlock, type HandoutBlockStatus, type HandoutDocument,
@@ -21,7 +23,7 @@ import { isUlid } from './shared/safe-values';
 import { Banner, Button, Chip, SurfaceCard, useLiveResource } from './ui';
 import { loadFaultPatterns } from './workbook-v2/api';
 import { DignityPivotBar } from './workbook-v2/DignityPivotBar';
-import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
+import { InhibitionAnchorCard, resolveAnchorReminderText } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
 const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待查看', presented: '已展示', answered: '已作答', skipped: '已跳过' };
@@ -250,7 +252,9 @@ function ChoiceReviewText({ value, choices, math = false }: {
 export interface ClassroomHandoutPaneProps {
   readonly room: Classroom;
   readonly focusedBlockId: string | null;
-  readonly onFocusBlock: (block: HandoutBlock, prefillPrompt?: string) => void;
+  readonly onFocusBlock: (
+    block: HandoutBlock, prefillPrompt?: string, options?: { readonly skipPresent?: boolean },
+  ) => void;
   readonly onRoomUpdated: (next: Classroom) => void;
   readonly onArchive: () => Promise<boolean>;
   readonly archiving: boolean;
@@ -351,8 +355,10 @@ function OpeningReminder({ conceptId }: { conceptId: string }) {
   if (!Array.isArray(data?.patterns)) return null;
   const pattern = data.patterns.find(item => item?.conceptId === conceptId);
   // The projection falls back to the raw ID when the concept can no longer be opened.
-  if (!pattern?.competition || typeof pattern.conceptTitle !== 'string' || !pattern.conceptTitle.trim() ||
-      pattern.conceptTitle === conceptId || typeof pattern.anchor?.formatted !== 'string' || !pattern.anchor.formatted.trim()) {
+  if (
+    !pattern?.competition || typeof pattern.conceptTitle !== 'string' || !pattern.conceptTitle.trim() ||
+    pattern.conceptTitle === conceptId || !resolveAnchorReminderText(pattern.anchor, true)
+  ) {
     return null;
   }
   return <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={pattern} compact /></div>;
@@ -437,7 +443,13 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       return next.size === prev.size ? prev : next;
     });
   }, [handout, archived, room.id, room.sessionId]);
-  const [busyBlockId, setBusyBlockId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<{
+    blockId: string; kind: 'submit' | 'distill' | 'skip';
+  } | null>(null);
+  const busyBlockId = busyAction?.blockId ?? null;
+  const busyRef = useRef(false);
+  const archivingRef = useRef(archiving);
+  archivingRef.current = archiving;
   const [retry, setRetry] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string } | null>(null);
@@ -460,18 +472,31 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     return () => observer.disconnect();
   }, [handout.blocks.length, updateOutlineFade]);
 
-  const runBlockAction = useCallback(async (blockId: string, task: () => Promise<string | void>, fallback: string) => {
-    setBusyBlockId(blockId);
-    setNotice(null);
-    try {
-      const successText = await task();
-      if (successText) setNotice({ tone: 'sage', text: successText });
-    } catch (err) {
-      setNotice({ tone: 'danger', text: err instanceof Error ? err.message : fallback });
-    } finally {
-      setBusyBlockId(null);
-    }
-  }, []);
+  const runBlockAction = useCallback(
+    async (
+      blockId: string,
+      kind: 'submit' | 'distill' | 'skip',
+      task: () => Promise<string | void>,
+      fallback: string,
+    ): Promise<boolean> => {
+      if (busyRef.current || archivingRef.current) return false;
+      busyRef.current = true;
+      setBusyAction({ blockId, kind });
+      setNotice(null);
+      try {
+        const successText = await task();
+        if (successText) setNotice({ tone: 'sage', text: successText });
+        return true;
+      } catch (err) {
+        setNotice({ tone: 'danger', text: formatLearnerError(err, fallback) });
+        return false;
+      } finally {
+        busyRef.current = false;
+        setBusyAction(null);
+      }
+    },
+    [],
+  );
 
   const updateQuestionDraft = useCallback(
     (block: QuestionBlock, draftKey: string, value: string, choiceIndex?: number) => {
@@ -519,7 +544,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     const draftKey = handoutDraftKey(block, handout);
     const answer = draftAnswers[draftKey]?.value.trim();
     if (!answer) return setNotice({ tone: 'danger', text: '请先写下或选择你的作答后再提交。' });
-    await runBlockAction(block.id, async () => {
+    await runBlockAction(block.id, 'submit', async () => {
       try {
         const res = await submitHandoutBlock(room.id, block.id, answer);
         clearQuestionDraft(draftKey);
@@ -532,24 +557,31 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     }, '提交作答失败，请重试。');
   }, [clearQuestionDraft, draftAnswers, handout, invalidateAllDrafts, onRoomUpdated, room.id, runBlockAction]);
 
-  const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, async () => {
+  const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, 'distill', async () => {
     const receipt = await distillHandoutBlock(room.id, block.id);
     if (receipt.classroom) onRoomUpdated(receipt.classroom);
     setDistilledLinks(prev => ({ ...prev, [handoutDraftKey(block, handout)]: receipt.href }));
     return `「${block.title}」已收进你的个人活教材。`;
   }, '沉淀进教材失败，请重试。'), [handout, onRoomUpdated, room.id, runBlockAction]);
 
-  const handleSkipUnpresented = useCallback((block: HandoutBlock) => {
-    if (archived || block.status !== 'unpresented') return Promise.resolve();
-    return runBlockAction(block.id, async () => {
-      onRoomUpdated(await patchClassroomHandout(room.id, room.rev, [{ op: 'skip', targetBlockId: block.id }]));
-    }, '无法跳过该讲义块。');
+  const handleSkipUnpresented = useCallback((block: HandoutBlock): Promise<boolean> => {
+    if (archived || archivingRef.current || block.status !== 'unpresented') return Promise.resolve(false);
+    return runBlockAction(block.id, 'skip', async () => {
+      const next = await patchClassroomHandout(room.id, room.rev, [{ op: 'skip', targetBlockId: block.id }]);
+      const confirmed = next.id === room.id
+        && typeof next.rev === 'number' && next.rev >= room.rev
+        && next.handout?.blocks.some(item => item.id === block.id && item.status === 'skipped');
+      if (!confirmed) throw new Error('未能确认跳过结果，请刷新课堂后再试。');
+      onRoomUpdated(next);
+      return `「${block.title}」已跳过。`;
+    }, '无法跳过该讲义块，请重试。');
   }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction]);
 
   const shown = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
   const checks = handout.blocks.filter(b => b.kind === 'question' && b.status !== 'skipped');
   const submitted = checks.filter(b => b.status === 'answered').length;
   const retrying = retry === 'loading';
+  const blockActionsDisabled = retrying || busyBlockId !== null || archiving;
   const hasDraft = Object.values(draftAnswers).some(draft => draft.value.trim());
   useEffect(() => {
     if (archived || !hasDraft) return;
@@ -669,13 +701,17 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
           const distillHref = (archived || block.kind === 'question' ? distilledLinks[draftKey] : undefined)
             ?? (block.kind !== 'question' && block.distilledToPageId
             ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
-          const showPivotBar = !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
+          const showPivotBar =
+            !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
+          const nextBlock = handout.blocks.slice(index + 1).find(b => b.status !== 'skipped');
+          const isUnpresentedQuestion = block.status === 'unpresented';
+          const hidePivotDefer = !isUnpresentedQuestion && !nextBlock;
           const reviewMistake = !archived && block.kind === 'question' && Boolean(
             block.answerState && (block.answerState.result === 'incorrect' || block.answerState.result === 'partial'),
           );
           return (
             <li
-              key={block.id} id={`handout-block-${block.id}`} className="classroom-handout-item"
+              key={block.id} id={`handout-block-${block.id}`} tabIndex={-1} className="classroom-handout-item"
               data-kind={block.kind} data-status={block.status} data-frozen={isFrozen || undefined}
               data-ai-updated={isAiUpdated || undefined} data-focused={focusedBlockId === block.id || undefined}
             >
@@ -707,7 +743,8 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                     block={block} archived={archived} draft={draftAnswers[draftKey]?.value ?? ''}
                     selectedChoice={draftAnswers[draftKey]?.choiceIndex}
                     restored={restoredKeys.has(draftKey)}
-                    busy={busyBlockId === block.id} disabled={retrying || busyBlockId !== null}
+                    busy={busyAction?.blockId === block.id && busyAction.kind === 'submit'}
+                    disabled={blockActionsDisabled}
                     onDraftChange={(value, choiceIndex) => updateQuestionDraft(block, draftKey, value, choiceIndex)}
                     onClearDraft={() => clearQuestionDraft(draftKey)}
                     onSubmit={() => void handleSubmitQuestion(block)}
@@ -722,17 +759,25 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {showPivotBar && block.kind === 'question' && (
                   <DignityPivotBar
                     context="classroom" compact itemId={block.id} title={block.title}
-                    prompt={stripMkxToFallback(block.snapshot.prompt)} draft={draftAnswers[draftKey]?.value}
-                    disabled={busyBlockId !== null}
+                    prompt={stripMkxToFallback(block.snapshot.prompt)}
+                    draft={draftAnswers[draftKey]?.value}
+                    disabled={blockActionsDisabled}
+                    hideDefer={hidePivotDefer}
+                    deferLabel={isUnpresentedQuestion ? '先跳过' : '看下一段'}
+                    deferPendingLabel="正在跳过…"
+                    deferSuccessNote={
+                      isUnpresentedQuestion
+                        ? '本题已跳过，无需作答。'
+                        : nextBlock ? `已定位到下一段「${nextBlock.title}」。` : undefined
+                    }
                     onDefer={() => {
-                      if (block.status === 'unpresented') void handleSkipUnpresented(block);
-                      else {
-                        const next = handout.blocks[index + 1];
-                        if (next) {
-                          onFocusBlock(next);
-                          document.getElementById(`handout-block-${next.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                        }
-                      }
+                      if (isUnpresentedQuestion) return handleSkipUnpresented(block);
+                      if (!nextBlock) return false;
+                      onFocusBlock(nextBlock, undefined, { skipPresent: true });
+                      const target = document.getElementById(`handout-block-${nextBlock.id}`);
+                      target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                      target?.focus?.({ preventScroll: true });
+                      return true;
                     }}
                     onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt)}
                   />
@@ -759,13 +804,28 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                     <Button variant="text" size="sm" onClick={() => onFocusBlock(block)}>{ASK_LABEL[block.kind]}</Button>
                   )}
                   {distillHref ? (
-                    <Button variant="tonal" size="sm" href={distillHref} icon={<Icon name="document" />}>已收进 · 查看教材</Button>
+                    <Button variant="tonal" size="sm" href={distillHref} icon={<Icon name="document" />}>
+                      已收进 · 查看教材
+                    </Button>
                   ) : canDistill && (
-                    <Button variant="text" size="sm" loading={busyBlockId === block.id} disabled={busyBlockId !== null}
-                      onClick={() => void handleDistill(block)}>收进教材</Button>
+                    <Button
+                      variant="text" size="sm"
+                      loading={busyAction?.blockId === block.id && busyAction.kind === 'distill'}
+                      disabled={blockActionsDisabled}
+                      onClick={() => void handleDistill(block)}
+                    >
+                      收进教材
+                    </Button>
                   )}
                   {!archived && block.status === 'unpresented' && (
-                    <Button variant="text" size="sm" disabled={busyBlockId !== null} onClick={() => void handleSkipUnpresented(block)}>跳过此块</Button>
+                    <Button
+                      variant="text" size="sm"
+                      loading={busyAction?.blockId === block.id && busyAction.kind === 'skip'}
+                      disabled={blockActionsDisabled}
+                      onClick={() => void handleSkipUnpresented(block)}
+                    >
+                      跳过此块
+                    </Button>
                   )}
                 </footer>
               </SurfaceCard>
