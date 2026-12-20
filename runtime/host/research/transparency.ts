@@ -531,7 +531,7 @@ export function openTransparency(
         });
         const readTeaching = graphEvidenceReader(tx, readers, teachingPurpose, check);
         const overview = await readMemoryOverview(tx, asOf, {
-          graph, readStorage, readTeaching,
+          graph, readStorage, readTeaching, held,
           calmShieldActive: alignment.campaignArc.policy.calmShield,
           check, calibration, attemptEvidence: attempts, snapshots, shadowEvidence, metacognitivePatterns, weaknessSummary,
           excluded, suppressedItems,
