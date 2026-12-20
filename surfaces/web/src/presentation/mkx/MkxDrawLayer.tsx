@@ -57,12 +57,13 @@ function transformSpec(node: MkxElement, vars: Values) {
 
 function isVisibleShape(node: MkxElement, vars: Values) {
   if (!shown(node, vars)) return false;
-  return node.attrs.opacity === undefined || numeric(node.attrs.opacity, vars, 1) > 0;
+  return node.attrs.opacity === undefined || numeric(node.attrs.opacity, vars) > 0;
 }
 
 // Extract only visible, in-bounds public <Point> primitives and explicit
 // <Label at="id"> bindings. Never infer bindings by proximity or expose hidden geometry.
 export function stageReferencePoints(stage: MkxElement, vars: Values, box: Box): ReferencePoint[] {
+  if (!isVisibleShape(stage, vars)) return [];
   const explicitLabels = new Map<string, string>();
   function collectLabels(children: readonly MkxNode[]) {
     for (const child of children) {
@@ -77,7 +78,15 @@ export function stageReferencePoints(stage: MkxElement, vars: Values, box: Box):
         }
         continue;
       }
-      if (child.tag === 'Group' || child.tag === 'Axes') collectLabels(child.children);
+      if (child.tag === 'Group') {
+        collectLabels(child.children);
+        continue;
+      }
+      if (child.tag === 'Axes') {
+        const axesPlane = mathPlane(child, vars, box);
+        if (!axesPlane) continue;
+        collectLabels(child.children);
+      }
     }
   }
   collectLabels(stage.children);
@@ -97,7 +106,9 @@ export function stageReferencePoints(stage: MkxElement, vars: Values, box: Box):
         continue;
       }
       if (child.tag === 'Axes') {
-        collectPoints(child.children, ctm, mathPlane(child, vars, box));
+        const axesPlane = mathPlane(child, vars, box);
+        if (!axesPlane) continue;
+        collectPoints(child.children, ctm, axesPlane);
         continue;
       }
       if (child.tag !== 'Point') continue;

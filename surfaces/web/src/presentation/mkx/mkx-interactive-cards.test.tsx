@@ -151,8 +151,12 @@ it('MAN-384 无公开参照或隐藏几何时不枚举坐标，兼容防泄题�
       <Rect x={120} y={80} width={80} height={40} />
       <Point x={160} y={100} visible={0} label="HIDDEN_A" />
       <Point x={150} y={90} opacity={0} label="HIDDEN_B" />
+      <Point x={145} y={85} opacity={1/0} label="HIDDEN_INF" />
+      <Point x={142} y={82} opacity="0%" label="HIDDEN_PCT" />
       <Point x={140} y={80} r={0} label="HIDDEN_C" />
       <Point x={400} y={300} label="OUT_OF_BOUNDS" />
+      <Axes><Point x={60} y={60} label="AXES_NODOM" /></Axes>
+      <Axes domainX={[0, 0]} domainY={[0, 10]}><Point x={0} y={5} label="AXES_ZERO" /></Axes>
       <Drag bind="dx"><Point x={130} y={70} label="DRAG_PT" /></Drag>
       <Repeat var="i" count={2}><Point x={20 + i * 10} y={20} /></Repeat>
       <DrawLayer bindSlot="pt" tools="point" />
@@ -162,7 +166,30 @@ it('MAN-384 无公开参照或隐藏几何时不枚举坐标，兼容防泄题�
     <ControlledPrompt source={source} fallback="标出木块中心位置。" slots={structuredSlots('pt')} />,
   ));
   expect(view.container.querySelector('[aria-label="已知参照点"]')).toBeNull();
-  expect(view.container.textContent).not.toMatch(/HIDDEN_|OUT_OF_BOUNDS|DRAG_PT|160,\s*100/);
+  expect(view.container.textContent).not.toMatch(/HIDDEN_|OUT_OF_BOUNDS|AXES_|DRAG_PT|160,\s*100/);
+
+  const hiddenStage = `<Stage viewBox="0 0 320 200" opacity={0}>
+    <Point x={80} y={40} label="STAGE_HIDDEN" />
+    <DrawLayer bindSlot="pt" tools="point" />
+  </Stage>`;
+  await using hiddenView = scoped(await mountComponent(
+    <ControlledPrompt source={hiddenStage} fallback="隐藏画布。" slots={structuredSlots('pt')} />,
+  ));
+  expect(hiddenView.container.querySelector('[aria-label="已知参照点"]')).toBeNull();
+  expect(hiddenView.container.textContent).not.toContain('STAGE_HIDDEN');
+
+  const invalidAxesLabel = `<Stage viewBox="0 0 320 200">
+    <Point id="vis" x={40} y={50} />
+    <Axes><Label at="vis" text="AXES_LBL_A" /></Axes>
+    <Axes domainX={[2, 2]} domainY={[0, 10]}><Label at="vis" text="AXES_LBL_B" /></Axes>
+    <DrawLayer bindSlot="pt" tools="point" />
+  </Stage>`;
+  await using labelView = scoped(await mountComponent(
+    <ControlledPrompt source={invalidAxesLabel} fallback="无效坐标轴标签。" slots={structuredSlots('pt')} />,
+  ));
+  const buttons = [...labelView.container.querySelectorAll('[aria-label="已知参照点"] button')];
+  expect(buttons.map(b => b.textContent?.trim())).toEqual(['参照点 1 (40, 50)']);
+  expect(labelView.container.textContent).not.toMatch(/AXES_LBL_/);
 });
 
 function orderIds(answer: MkxAnswer | undefined): string[] {
@@ -172,6 +199,7 @@ function orderIds(answer: MkxAnswer | undefined): string[] {
 
 it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势不伪造重排，只读不可改且序号不拆行', async () => {
   let latest: Record<string, MkxAnswer> = {};
+  const onChange = vi.fn((next: Record<string, MkxAnswer>) => { latest = next; });
   const items = Array.from({ length: 10 }, (_, i) => `<OrderItem value="s${i + 1}">步骤 ${i + 1}</OrderItem>`).join('');
   const source = `<Stack><Card>按先后排好十个步骤。</Card><OrderList bindSlot="ord">${items}</OrderList></Stack>`;
   await using view = scoped(await mountComponent(
@@ -179,13 +207,34 @@ it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势�
       source={source}
       fallback="按先后排好十个步骤。"
       slots={structuredSlots('ord')}
-      onChange={next => { latest = next; }}
+      onChange={onChange}
     />,
   ));
   const list = view.container.querySelector<HTMLOListElement>('ol.mkx-order')!;
   const indices = [...list.querySelectorAll('.mkx-order-index')].map(el => el.textContent);
   expect(indices[9]).toBe('10.');
   expect(list.querySelectorAll('.mkx-order-controls')).toHaveLength(10);
+
+  // Pointer capture begins on pointerdown before 6px threshold and cleans up on pointercancel.
+  mockRowRects(list);
+  const thirdBtn = () => list.querySelector<HTMLButtonElement>('li:nth-child(3) .mkx-order-item')!;
+  const pendingBtn = thirdBtn();
+  await dispatchPointer(pendingBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 136 });
+  expect(pendingBtn.hasPointerCapture(9)).toBe(true);
+  await dispatchPointer(pendingBtn, 'pointercancel', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 136 });
+  expect(pendingBtn.hasPointerCapture(9)).toBe(false);
+  await dispatchPointer(pendingBtn, 'pointermove', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 20 });
+  await dispatchPointer(pendingBtn, 'pointerup', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 20 });
+  expect(onChange).not.toHaveBeenCalled();
+
+  // Out-of-bounds drag cancel on unconfirmed list swallows trailing click and never fakes confirmation.
+  await dispatchPointer(pendingBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 10, clientX: 80, clientY: 136 });
+  await dispatchPointer(pendingBtn, 'pointermove', { pointerType: 'mouse', pointerId: 10, clientX: 500, clientY: -80 });
+  await dispatchPointer(pendingBtn, 'pointerup', { pointerType: 'mouse', pointerId: 10, clientX: 500, clientY: -80 });
+  expect(pendingBtn.hasPointerCapture(10)).toBe(false);
+  await clickElement(pendingBtn);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain('尚未确认顺序');
 
   // Confirm initial order via keyboard Space.
   const initialBtn = list.querySelector<HTMLButtonElement>('li:first-child .mkx-order-item')!;
@@ -211,7 +260,6 @@ it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势�
 
   // Desktop mouse drag and mobile touch drag reorder cleanly; out-of-bounds/cancel do not fake reorder.
   mockRowRects(list);
-  const thirdBtn = () => list.querySelector<HTMLButtonElement>('li:nth-child(3) .mkx-order-item')!;
   await dispatchPointer(thirdBtn(), 'pointerdown', { pointerType: 'mouse', clientX: 80, clientY: 136 });
   await dispatchPointer(thirdBtn(), 'pointermove', { pointerType: 'mouse', clientX: 80, clientY: 20 });
   await dispatchPointer(thirdBtn(), 'pointerup', { pointerType: 'mouse', clientX: 80, clientY: 20 });
