@@ -6,7 +6,7 @@ import { playbookValidUntil, type Playbook } from './playbook-values.ts';
 import { isEph, isTomb, keepPb } from './season-molt.ts';
 
 type Source = { readonly purpose: readonly string[]; readonly value: unknown };
-type Note = Source & { author: string; text: string; recordedAt?: string };
+type Note = Source & { author: string; text: string; recordedAt?: string; personalTakeaway?: boolean };
 type Method = Source & { id: string; proposal: Playbook };
 type Directive = Source & { status: string; text: string; recordedAt?: string };
 export type StudyFolioInput = {
@@ -14,17 +14,52 @@ export type StudyFolioInput = {
   methods: readonly Method[];
   anthology: ThresholdAnthology;
   directives: readonly Directive[];
+  includePersonalTakeaways?: boolean;
 };
 
-const privateUse = /^(?:turn[-_]only|save[-_]only|ephemeral[-_]24h)(?:$|:)/i;
+const privateUse = /^(?:turn[-_]only|save[-_]only|ephemeral[-_]24h|temporary)(?:$|:)/i;
 
 // 同时检查授权集合和正文中的留存标记。解析领域对象前调用，避免解析器丢弃拒绝标记。
-export function allowsFolioSource({ purpose, value }: Source, use: 'teaching' | 'background-research' = 'teaching') {
-  if (!allows(purpose, use) || purpose.some(p => privateUse.test(p)) || isEph(purpose, value) || isTomb(value)) return false;
-  if (!isRecord(value) || value.withdrawn || value.retracted || value.deleted) return false;
+export function allowsFolioSource(
+  { purpose, value }: Source,
+  use: 'teaching' | 'background-research' | 'storage' = 'teaching',
+) {
+  if (!allows(purpose, use) || purpose.some(p => privateUse.test(p)) || isEph(purpose, value) || isTomb(value)) {
+    return false;
+  }
+  if (!isRecord(value) || value.withdrawn || value.retracted || value.deleted ||
+      value.temporary === true || value.turnOnly === true) {
+    return false;
+  }
   return ![value.purposePreset, value.retention, value.privacyScope, value.purpose].flat().some(
     p => typeof p === 'string' && privateUse.test(p),
   );
+}
+
+function isUnexpiredOrOpen(value: unknown, asOf: string) {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== 'string') return false;
+  const deadline = Date.parse(value);
+  const now = Date.parse(asOf);
+  return Number.isFinite(deadline) && Number.isFinite(now) && deadline > now;
+}
+
+// 仅在本人显式勾选导出学习手账时放行已核验的本人置顶自留口诀；不放宽普通仅存储记录或教学用途。
+export function allowsFolioPersonalTakeaway(note: Note, asOf: string) {
+  if (note.author !== 'learner' || !allowsFolioSource(note, 'storage')) return false;
+  const { value } = note;
+  if (!isRecord(value)) return false;
+  if (
+    value.version !== 1 || value.origin !== 'learner' || value.authority !== 'directive' ||
+    value.category !== 'claim' || value.sticky !== true ||
+    (value.action !== 'remember' && value.action !== 'correct') ||
+    typeof value.text !== 'string' || !value.text.trim() ||
+    !Array.isArray(value.evidence_refs) || value.evidence_refs.length !== 0
+  ) {
+    return false;
+  }
+  if (!isRecord(value.scope) || value.scope.kind !== 'object' || !isRecord(value.scope.anchor)) return false;
+  return isUnexpiredOrOpen(value.valid_until, asOf) && isUnexpiredOrOpen(value.ttl, asOf);
 }
 
 // 只排印纯文本与可验证的数学公式。无法可靠拆分的链接、标识或标记整条略去，
@@ -157,11 +192,17 @@ function section(title: string, lines: string[], empty: string) {
   return [`## ${title}`, ...(lines.length ? lines : [empty])].join('\n\n');
 }
 
-export function renderReadableStudyFolio({ notes, methods, anthology, directives }: StudyFolioInput) {
+export function renderReadableStudyFolio({
+  notes, methods, anthology, directives, includePersonalTakeaways = false,
+}: StudyFolioInput) {
   const dates: string[] = [];
   const quotes = new Set<string>();
   for (const note of notes) {
-    if (note.author !== 'learner' || !allowsFolioSource(note)) continue;
+    if (note.author !== 'learner') continue;
+    const allowed = note.personalTakeaway
+      ? Boolean(includePersonalTakeaways && allowsFolioPersonalTakeaway(note, anthology.asOf))
+      : allowsFolioSource(note);
+    if (!allowed) continue;
     const text = prose(note.text);
     if (!text) continue;
     dates.push(dateOf(note.recordedAt));

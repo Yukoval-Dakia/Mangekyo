@@ -133,4 +133,35 @@ describe('MAN-138 可读学习手账', () => {
   ])('MAN-610 内部字段、链接与脚本整体拦截：%s', text =>
     expect(renderReadableStudyFolio({ ...empty, notes: [{ ...note, text }] }))
       .toEqual(renderReadableStudyFolio(empty)));
+
+  it('MAN-609 仅显式许可时收录本人置顶自留口诀，未勾选与非法状态绝不入册也不泄日期', () => {
+    const claimVal = {
+      version: 1, authority: 'directive', category: 'claim', origin: 'learner', action: 'remember',
+      scope: { kind: 'object', object: id, anchor: { paperId: id, itemId: 'q1' }, basis: [{ id, rev: 1, accessEpoch: '0' }] },
+      evidence_refs: [], supersedes: null, sticky: true, text: '先配平 CO_2 再验 $Fe_2O_3$', valid_until: null,
+    };
+    const takeaway = {
+      purpose: ['storage'], value: claimVal, author: 'learner', personalTakeaway: true,
+      text: claimVal.text, recordedAt: '2026-05-12T00:00:00Z',
+    };
+    expect(renderReadableStudyFolio({ ...empty, notes: [takeaway] })).toEqual(renderReadableStudyFolio(empty));
+    const opted = renderReadableStudyFolio({ ...empty, includePersonalTakeaways: true, notes: [takeaway, takeaway] });
+    expect(opted.filename).toBe('学习手账-2026-05-12.md');
+    expect(opted.markdown.match(/CO\\_2 再验 \$Fe_2O_3\$/gu)).toHaveLength(1);
+    const rejected: StudyFolioInput['notes'] = [
+      { ...note, purpose: ['storage'], recordedAt: '2026-06-01T00:00:00Z' },
+      { ...takeaway, author: 'companion', recordedAt: '2026-06-02T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, sticky: false }, recordedAt: '2026-06-03T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, action: 'forget' }, recordedAt: '2026-06-04T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, origin: 'turn' }, recordedAt: '2026-06-05T00:00:00Z' },
+      { ...takeaway, purpose: ['storage', 'turn_only:x'], recordedAt: '2026-06-06T00:00:00Z' },
+      { ...takeaway, purpose: ['storage', 'temporary'], recordedAt: '2026-06-07T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, temporary: true }, recordedAt: '2026-06-08T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, valid_until: '2026-06-01T00:00:00Z' }, recordedAt: '2026-06-09T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, withdrawn: true }, recordedAt: '2026-06-10T00:00:00Z' },
+      { ...takeaway, value: { ...claimVal, scope: { kind: 'general' } }, recordedAt: '2026-06-11T00:00:00Z' },
+    ];
+    expect(renderReadableStudyFolio({ ...empty, includePersonalTakeaways: true, notes: rejected }))
+      .toEqual(renderReadableStudyFolio(empty));
+  });
 });
