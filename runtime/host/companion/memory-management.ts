@@ -69,7 +69,7 @@ import { learnerPreferenceType } from '@mangekyo/module-learner/views/understand
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, endpointCommand, openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { listMemoryHolds } from '../core/memory-holds.ts';
+import { createMemoryHoldChecker } from '../core/memory-holds.ts';
 import {
   purpose, stableId, studioHost, studioLearner, studioModule, teachingRead, ulidExact,
 } from '../core/identity.ts';
@@ -157,14 +157,14 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
       return host.readGuarded(async (tx, check) => {
         const rows = await queryCurrentMemoryClaims(tx, { learner: true, ...(before ? { before } : {}) });
         const readStorage = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true });
-        const held = await listMemoryHolds(tx);
+        const isHeld = createMemoryHoldChecker(tx);
         const items = [];
         for (const { id, tick } of rows.slice(0, 50)) {
           const fact = await openFactWith(readStorage, id);
           if (!fact) continue;
           const claim = parseStoredClaim(fact.value);
           const evidenceState = await managedClaimEvidence(tx, claim, {
-            claimId: fact.ref.id, readStorage, held, check,
+            claimId: fact.ref.id, readStorage, isHeld, check,
           });
           items.push({
             ref: claimWitness(fact),
