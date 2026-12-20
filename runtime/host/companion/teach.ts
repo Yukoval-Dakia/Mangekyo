@@ -799,7 +799,10 @@ export async function teach(
                     ? false : Promise.reject(e),
                 ),
               ...(turnMemory
-                ? { onDelivered: turnMemory.onDelivered, saveBelief: (args, step) => turnMemory.execute('save_belief', args, step) }
+                ? {
+                    onDelivered: turnMemory.onDelivered,
+                    saveBelief: (args, step) => turnMemory.execute('save_belief', args, step),
+                  }
                 : {}),
               async readContext(intent, step, expand, query, methodRef, section) {
                 const method = methodRef && methodShelf.get(methodRef);

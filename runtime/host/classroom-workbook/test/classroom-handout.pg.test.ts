@@ -1,13 +1,19 @@
 import { expect, it, vi } from 'vitest';
-import { factId, listWorkRows, type Revision } from '@mangekyo/kernel/host-api';
+import {
+  ExternalSourceUnconfirmedError, factId, listEffectRows, listWorkRows, type Revision,
+} from '@mangekyo/kernel/host-api';
+import { buildSubQuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { presentationTool } from '@mangekyo/teaching/workspace-tools';
 import { presentationCatalog } from '../../../../surfaces/shared/presentation/index.ts';
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
+import { selectedSource } from '../../companion/test/fixtures/selected-source.ts';
 import {
   localTeachingModel, questionAssessmentContract, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
+import { externalTeachingRecipients } from '../../core/settings.ts';
 import {
   readVerificationContext, readyVerification, seedVerification,
 } from '../../companion/test/fixtures/question-verification.ts';
@@ -29,7 +35,10 @@ import {
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { studioTestCommands } from '../../companion/test/modules.ts';
-import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
+import {
+  CLASSROOM_PREP_CONTEXT_LABEL, classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout,
+} from '../../knowledge/classroom-prep.ts';
+import { prepareLesson } from '../classroom-start.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
 import { readClassroomFocus } from '../classroom-focus.ts';
 import { hasUnansweredClassroomQuestion, sealedAssessment } from '../sealed-practice.ts';
@@ -558,7 +567,9 @@ studioPgTest('MAN-630 课堂按需取证、瘦身挂载、常驻讲义编辑与�
   const capturedTools: { function: { name: string } }[][] = [];
   const toolReplies: Record<string, string> = {};
   let chatRound = 0;
-  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+  const actualFetch = globalThis.fetch;
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (!String(url).startsWith(route.baseUrl)) return actualFetch(url, init);
     const req = JSON.parse(String(init?.body));
     if (!req.tools?.length) {
       return sseResponse(responseFrame({ content: validLesson }, route.model, 'stop') + 'data: [DONE]\n\n');
@@ -616,7 +627,9 @@ studioPgTest('MAN-630 课堂按需取证、瘦身挂载、常驻讲义编辑与�
     const slimDef = capturedTools[0]!.find(t => t.function.name === 'mount_artifact');
     expect(Buffer.byteLength(JSON.stringify(fullDef))).toBeGreaterThan(13_000);
     expect(Buffer.byteLength(JSON.stringify(slimDef))).toBeLessThan(3_000);
-    expect(JSON.parse(toolReplies.t1!)).toMatchObject({ ok: true, data: { tool: 'mount_artifact', example: 'stroke' } });
+    expect(JSON.parse(toolReplies.t1!)).toMatchObject({
+      ok: true, data: { tool: 'mount_artifact', example: 'stroke' },
+    });
     expect(toolReplies.t2).toContain('力学推导秘诀');
     expect(toolReplies.t2).not.toContain('绝密私有');
     expect(toolReplies.t2).not.toContain('暂缓推导');
@@ -630,12 +643,55 @@ studioPgTest('MAN-630 课堂按需取证、瘦身挂载、常驻讲义编辑与�
     expect(toolReplies.t6).not.toContain('42');
     const updated = await rooms.get(factId(room!.id));
     expect(updated.handout?.blocks.map(b => b.id).slice(0, 3)).toEqual(['b1', 'b2', 'b3']);
-    expect(updated.handout?.blocks[3]).toMatchObject({ kind: 'question', questionRef: { id: qOk, rev: 1, source: 'iqdb' } });
+    expect(updated.handout?.blocks[3]).toMatchObject({
+      kind: 'question', questionRef: { id: qOk, rev: 1, source: 'iqdb' },
+    });
     expect(updated.handout?.blocks[3]).not.toHaveProperty('gradingKey');
     expect((await getSession(db, room!.sessionId)).turns.at(-1)?.message).toBe('<Card>核验完成</Card>');
 
+    await using http = await startStudioHttp(db, {}, { sessions: { classrooms: rooms } });
+    const post = studioJsonApi(http.origin);
+    for (const src of ['iqdb', 'inline'] as const) {
+      const forged = await post('POST', `/api/classrooms/${room!.id}/handout-patch`, {
+        requestId: `m630-forge-${src}`,
+        operations: [{ op: 'insert', afterBlockId: 'b1', block: {
+          kind: 'question', title: '伪造', questionRef: { id: qBad, rev: 1, source: src },
+          snapshot: { kind: 'short-answer', prompt: '伪造题干' }, gradingKey: { expected: '假' },
+        } }],
+      });
+      expect(forged.status).toBe(400);
+    }
+    const qParent = mk('qparent'), qSub = mk('qsub');
+    await sendContent('content.saveQuestion', 'qparent', {
+      id: qParent, purpose: 'teaching',
+      asset: {
+        kind: 'question', title: '共用材料', promptBlockId: 'prompt',
+        blocks: [{ id: 'prompt', parentId: null, body: { kind: 'text', text: '共用题干材料' } }],
+      },
+    });
+    await sendContent('content.saveQuestion', 'qsub', {
+      id: qSub, purpose: 'teaching',
+      asset: {
+        ...buildSubQuestionAsset({
+          learner: studioLearner, parent: { id: qParent, rev: 1 as Revision, accessEpoch: '0' },
+          title: '子题', prompt: '求值', answer: '7',
+        }),
+        ...questionAssessmentContract('7'),
+      },
+    });
+    const subVc = await readVerificationContext(db, studioLearner, qSub);
+    const subRef = { id: qSub, rev: 1 as Revision, accessEpoch: '0', recheck: subVc.recheck };
+    await seedVerification(
+      db, studioLearner, subRef, subVc.tick, 'content/question-verification', readyVerification(subRef, '7'), true,
+    );
+    const tracked: { id: string }[] = [];
     const edit = (args: Record<string, unknown>, opts?: Parameters<typeof executeEditHandoutBlocksTool>[3]) =>
       executeEditHandoutBlocksTool(db, room!.sessionId, args, opts).then(r => JSON.parse(r));
+    expect(await edit(
+      { operations: [{ op: 'insert', afterBlockId: 'b1', questionRef: { id: qSub, rev: 1 } }] },
+      { requestId: 'm630-sub', track: w => tracked.push(w) },
+    )).toMatchObject({ ok: true });
+    expect(tracked.map(w => w.id)).toEqual(expect.arrayContaining([qSub, qParent]));
     const matrix: [Record<string, unknown>, string][] = [
       [{ operations: [{ op: 'present', targetBlockId: 'b2' }] }, 'invalid_args'],
       [{ operations: Array.from({ length: 9 }, () => ({ op: 'skip', targetBlockId: 'b2' })) }, 'limit_exceeded'],
@@ -656,7 +712,8 @@ studioPgTest('MAN-630 课堂按需取证、瘦身挂载、常驻讲义编辑与�
     await write([{ kind: 'retract', id: holdRoom, expectedRev: 1 as Revision }], 3);
     const curRev = (await rooms.get(factId(room!.id))).rev as Revision;
     await write([{ kind: 'retract', id: factId(room!.id), expectedRev: curRev }], 4);
-    expect(await edit({ operations: [{ op: 'skip', targetBlockId: 'b3' }] })).toMatchObject({ ok: false, code: 'not_found' });
+    expect(await edit({ operations: [{ op: 'skip', targetBlockId: 'b3' }] }))
+      .toMatchObject({ ok: false, code: 'not_found' });
 
     const unauth = await rooms.start({ requestId: 'm630-unauth', topic: '无授权', minutes: 10, blocks: [
       { id: 'u1', kind: 'explanation', title: '一', markdown: '旧版' },
@@ -721,17 +778,58 @@ studioPgTest('MAN-630 独立备课接入 C5 classroom_start 掩码、预算省�
     const degraded = await prepareClassroomHandout({ topic: '电磁感应', minutes: 15 }, { db });
     expect(degraded).toMatchObject({ source: 'fallback', reason: 'context_invalidated' });
     await write([{ kind: 'retract', id: holdOk, expectedRev: 1 as Revision }], 3);
-    const syncRoom = await rooms.prep({ requestId: 'm630-c5-sync', topic: '电磁感应', minutes: 15, route });
-    expect(syncRoom.mode === 'ready' && syncRoom.classroom.handout?.source).toBe('model');
-    expect(seenPrompts.at(-1)).toContain('冲刺电磁感应专题');
+    const readReceipt = (sid: string) => studioHost(db).snapshot(tx =>
+      listEffectRows(tx, { ownerKind: 'session', ownerId: sid, label: CLASSROOM_PREP_CONTEXT_LABEL }),
+    ).then(r => r.at(-1)?.result as Record<string, unknown>);
+    const ext = await selectedSource(db, (await externalTeachingRecipients())[0]!.id);
+    await write([{
+      kind: 'set_purpose', id: ext.ingest.id, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'],
+    }], 4);
+    const extSpy = vi.spyOn(ext.connector, 'confirmResourceAccess').mockResolvedValue('authorized');
+    const extOk = await prepareLesson(
+      db, 'm630-c5-ext-ok', { topic: '电磁感应', minutes: 15, conceptIds: [ext.ingest.id] }, route,
+    );
+    expect(extOk?.source).toBe('model');
+    expect((await studioHost(db).snapshot(tx =>
+      extOk!.check(tx, async () => { throw new ExternalSourceUnconfirmedError(); }),
+    )).contextValid).toBe(false);
+    extSpy.mockResolvedValue('withdrawn');
+    const beforeFail = seenPrompts.length;
+    const initFail = await prepareLesson(
+      db, 'm630-c5-init-fail', { topic: '电磁感应', minutes: 15, conceptIds: [ext.ingest.id] }, route,
+    );
+    expect(initFail).toMatchObject({ source: 'fallback', reason: 'context_invalidated' });
+    expect(seenPrompts.length).toBe(beforeFail);
+    extSpy.mockRestore();
+    const expectedReceipt = {
+      surface: 'classroom_start',
+      witnesses: expect.arrayContaining([expect.objectContaining({ id: gOk })]),
+      omissions: expect.arrayContaining([
+        expect.objectContaining({ cause: 'save_only' }), expect.objectContaining({ cause: 'held' }),
+      ]),
+    };
+    const started = await rooms.start({ requestId: 'm630-c5-start', topic: '电磁感应', minutes: 15, route });
+    expect(started.handout?.source).toBe('model');
+    expect(await readReceipt(started.sessionId)).toMatchObject({ path: 'start', outcome: 'model', ...expectedReceipt });
+    config.writeAccess({ routes: {} });
+    const noRev = await rooms.prepInBackground({ requestId: 'm630-c5-norev', topic: '失权', minutes: 15 }, ok);
+    expect(noRev.handout?.source).toBe('fallback');
+    expect(await readReceipt(noRev.sessionId)).toMatchObject({
+      path: 'prep', outcome: 'fallback', reason: 'context_invalidated', digest: ok.context!.digest,
+    });
+    configure(config, '备课C5', 'r1', 'provider');
     const jobCtx = {
       id: 'job-1', kind: 'classroom_prep', requestId: 'm630-c5-job',
       input: { topic: '电磁感应', minutes: 15 }, signal: new AbortController().signal, heartbeat: async () => {},
     } as unknown as Parameters<typeof rooms.runPreparation>[0];
-    expect(await rooms.runPreparation(jobCtx)).toMatchObject({ handoutReady: true, handoutDegraded: false });
+    const jobRes = await rooms.runPreparation(jobCtx);
+    expect(jobRes).toMatchObject({ handoutReady: true, handoutDegraded: false });
+    expect(await readReceipt((await rooms.get(factId(jobRes.id))).sessionId))
+      .toMatchObject({ path: 'prep', outcome: 'model', ...expectedReceipt });
     const fb = await rooms.prepInBackground({ requestId: 'm630-c5-fb', topic: '重备', minutes: 15 }, noDb);
     const repped = await rooms.reprepareHandout(factId(fb.id), { requestId: 'm630-c5-rep', expectedRev: fb.rev });
     expect(repped.handout?.source).toBe('model');
+    expect(await readReceipt(fb.sessionId)).toMatchObject({ path: 'reprepare', outcome: 'model', ...expectedReceipt });
     expect(seenPrompts.at(-1)).toContain('冲刺电磁感应专题');
   } finally { mock.mockRestore(); config.close(); }
 }, { timeout: 30_000 });

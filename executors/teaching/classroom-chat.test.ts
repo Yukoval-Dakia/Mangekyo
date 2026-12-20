@@ -8,7 +8,9 @@ import {
   bodyOf, deps, mockSettings, responseFrame, sseResponse, stubCompanionPorts, toolCall, watchFetch,
 } from './test/chat.ts';
 
-it('MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, native handout edit & MKX', async () => {
+it(
+  'MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, native handout edit & MKX',
+  async () => {
   const explanation = '<Card>我会在讲解中安排练习题来巩固。</Card>';
   const seenTools: { function: { name: string } }[][] = [];
   const toolReplies: Record<string, string> = {};
@@ -47,7 +49,8 @@ it('MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, 
       version: { type: 'integer', const: 1 }, drawingId: { type: 'string' },
       sections: { type: 'array', items: { type: 'object', properties: {
         nodes: { type: 'array', items: { oneOf: Array.from({ length: 12 }, (_, i) => ({
-          type: 'object', properties: { kind: { const: `n${i}` }, payload: { type: 'string', description: 'd'.repeat(120) } },
+          type: 'object',
+          properties: { kind: { const: `n${i}` }, payload: { type: 'string', description: 'd'.repeat(120) } },
         })) } },
       } } },
     },

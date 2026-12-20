@@ -544,6 +544,16 @@ export function mountArtifactDiscovery(def: ToolDefinition) {
   const fields = def.function.parameters.properties;
   const view = isRecord(fields) && isRecord(fields.view) && fields.view.properties;
   if (!(isRecord(view) && isRecord(view.drawingId))) return {};
+  if (!isRecord(view.interaction)) {
+    return {
+      outlineVariants: true as const,
+      examplesForDiscovery: { steps: artifactExamples.steps, stroke: artifactExamples.stroke },
+      summaryForDiscovery:
+        '仅在辅助讲解需要静态图时调用，无法提供作答或提交。view.version 为数字 1，每个 section 都要 title。' +
+        '逐笔画图先取 find_tools(query="mount_artifact",example="stroke")，照例改坐标，单笔调用一次。' +
+        '同一画布每笔复用 view.drawingId、view.revision、标题和宽高，不能递增版本。其他静态示例有 steps，完整约束省略 example 查询。',
+    };
+  }
   return {
     outlineVariants: { fields: ['predictionPrompt'] } as const,
     examplesForDiscovery: artifactExamples,
@@ -991,8 +1001,10 @@ export function buildLearningToolSpecs(
   const classroom = host.scope === 'classroom';
   const defs: Partial<Record<HostedTool, ToolDefinition>> = classroom
     ? host.definitions : { ...host.definitions, save_belief: saveBeliefDefinition };
-  const residentWrites = classroom ? []
-    : (defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites).flatMap(n => defs[n] ?? []);
+  const residentWrites = classroom
+    ? []
+    : (defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites)
+        .flatMap(n => defs[n] ?? []);
   const discoverables = classroom ? []
     : [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
   const emitMeta = (

@@ -8,10 +8,10 @@ import { isLocalZeroCostProvider, type BackgroundLlmTransport } from '@mangekyo/
 import { validateMkxIllustration } from '@mangekyo/presentation-runtime/mkx';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  factId, isExternalSourceUnconfirmed, isFactUnavailable, parseManifest, readAvailable, readLearnerClock,
-  revalidateManifest, snapshotFactReaders, stableId,
-  type AssembledLearnerContext, type Db, type ExternalSourceCheck, type FactSnapshot,
-  type ReadTransaction, type Revision, type StalenessWatermarkCheck,
+  factId, isExternalSourceTransientError, isFactUnavailable, parseManifest, readAvailable, readLearnerClock,
+  recordCompletedEffect, revalidateManifest, snapshotFactReaders, stableId,
+  type AssembledLearnerContext, type Db, type DbTransaction, type ExternalSourceCheck, type FactSnapshot,
+  type Json, type ReadTransaction, type Revision, type StalenessWatermarkCheck,
 } from '@mangekyo/kernel/host-api';
 import {
   buildDegradedHandoutBlocks, checkedLessonHandout, firstLessonSettings, isFirstClassroom,
@@ -23,7 +23,9 @@ import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.t
 import {
   confirmExternalSourceRead, createExternalSourceReader, externalSourceSendBasis,
 } from '../core/external-source-host.ts';
-import { purpose as teachingPurpose, RequestError, storageRead, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
+import {
+  purpose as teachingPurpose, RequestError, storageRead, studioHost, studioLearner, teachingRead,
+} from '../core/identity.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -64,13 +66,18 @@ export type PrepareClassroomHandoutOptions = {
   readonly maySend?: WorkspaceSourceRecipient;
   readonly tokenBudgetOverride?: number;
   readonly context?: AssembledLearnerContext;
-  readonly skipContextAssembly?: boolean;
 };
 
 class ContextInvalidatedError extends Error {}
 
-function projectContextReceipt(context: AssembledLearnerContext): ClassroomPrepContextReceipt {
-  const hasPersonalRecall = context.blocks.some(b => (b.id === 'B6' || b.id === 'B7') && b.renderedText.trim().length > 0);
+export const CLASSROOM_PREP_CONTEXT_LABEL = 'local:classroom-prep-context';
+
+export function projectClassroomPrepContextReceipt(
+  context: AssembledLearnerContext,
+): ClassroomPrepContextReceipt {
+  const hasPersonalRecall = context.blocks.some(
+    b => (b.id === 'B6' || b.id === 'B7') && b.renderedText.trim().length > 0,
+  );
   return {
     surface: 'classroom_start',
     digest: context.digest,
@@ -81,6 +88,41 @@ function projectContextReceipt(context: AssembledLearnerContext): ClassroomPrepC
     totalEstimatedTokens: context.totalEstimatedTokens,
     ...(hasPersonalRecall ? { hasPersonalRecall } : {}),
   };
+}
+
+export async function recordClassroomPrepContextReceipt(
+  tx: DbTransaction,
+  params: {
+    readonly ownerId: string;
+    readonly stepKey: string;
+    readonly path: 'start' | 'prep' | 'reprepare';
+    readonly outcome: 'model' | 'fallback';
+    readonly reason?: string | undefined;
+    readonly receipt?: ClassroomPrepContextReceipt | undefined;
+  },
+): Promise<void> {
+  const input = {
+    path: params.path,
+    outcome: params.outcome,
+    ...(params.reason ? { reason: params.reason } : {}),
+  } as Json;
+  const result = {
+    surface: 'classroom_start' as const,
+    ...(params.receipt ?? { witnesses: [], omissions: [] }),
+    path: params.path,
+    outcome: params.outcome,
+    ...(params.reason ? { reason: params.reason } : {}),
+  } as Json;
+  await tx.withLearnerWrite(tick =>
+    recordCompletedEffect(tx, tick, {
+      ownerKind: 'session',
+      ownerId: params.ownerId,
+      stepKey: params.stepKey,
+      label: CLASSROOM_PREP_CONTEXT_LABEL,
+      input,
+      result,
+    }),
+  );
 }
 
 export async function assembleClassroomStartContext(
@@ -165,15 +207,15 @@ export async function verifyClassroomStartContext(
   const reader = check
     ? createExternalSourceReader(tx, { purpose: teachingPurpose, base, recipient: maySend, check })
     : base;
-  for (const [i, input] of inputs.entries()) {
-    const w = context.witnesses[i]!;
-    const reopened = await readAvailable(() => reader.reopen({ ...input, type: w.type }));
-    if (!reopened || !maySend(reopened)) return false;
-  }
   try {
+    for (const [i, input] of inputs.entries()) {
+      const w = context.witnesses[i]!;
+      const reopened = await readAvailable(() => reader.reopen({ ...input, type: w.type }));
+      if (!reopened || !maySend(reopened)) return false;
+    }
     await externalSourceSendBasis(tx, context.witnesses, maySend, check);
   } catch (error) {
-    if (isExternalSourceUnconfirmed(error) || isFactUnavailable(error)) return false;
+    if (isExternalSourceTransientError(error) || isFactUnavailable(error)) return false;
     throw error;
   }
   return true;
@@ -356,7 +398,9 @@ export async function prepareClassroomHandout(
   const conceptIds = [
     ...new Set([
       ...(conceptId ? [conceptId] : []),
-      ...(Array.isArray(raw.conceptIds) ? raw.conceptIds.map(validConceptId).filter((id): id is string => Boolean(id)) : []),
+      ...(Array.isArray(raw.conceptIds)
+        ? raw.conceptIds.map(validConceptId).filter((id): id is string => Boolean(id))
+        : []),
     ]),
   ];
   const rawCurrent = isRecord(raw.currentObject) ? raw.currentObject : undefined;
@@ -378,8 +422,9 @@ export async function prepareClassroomHandout(
   let assembled: AssembledLearnerContext | undefined = options.context;
   const fallback = (reason: string): PreparedClassroomHandout => ({
     ...(receipts.length && { receipts }),
-    ...(assembled && { context: projectContextReceipt(assembled) }),
-    blocks: buildDegradedHandoutBlocks(topic, rationale, conceptId, isDay1FirstLesson), source: 'fallback', reason, ...day1Meta,
+    ...(assembled && { context: projectClassroomPrepContextReceipt(assembled) }),
+    blocks: buildDegradedHandoutBlocks(topic, rationale, conceptId, isDay1FirstLesson),
+    source: 'fallback', reason, ...day1Meta,
   });
 
   const route = options.loadProvider
@@ -393,18 +438,30 @@ export async function prepareClassroomHandout(
   if (backgroundCruise && budgetUsd <= 0 && !isLocalZeroCostProvider(route.provider)) return fallback('cruise_budget_zero');
 
   const maySend = options.maySend ?? route.maySend;
-  if (!assembled && options.db && !options.skipContextAssembly) {
-    assembled = await confirmExternalSourceRead(options.db, studioLearner, async (tx, check) => {
-      const res = await assembleClassroomStartContext(tx, {
-        topic,
-        ...(rationale ? { rationale } : {}),
-        ...(conceptIds.length ? { conceptIds } : {}),
-        ...(selectedObject ? { currentObject: selectedObject } : {}),
-        maySend,
-        ...(options.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: options.tokenBudgetOverride } : {}),
+  if (!assembled && options.db) {
+    try {
+      const checked = await confirmExternalSourceRead(options.db, studioLearner, async (tx, check) => {
+        const res = await assembleClassroomStartContext(tx, {
+          topic,
+          ...(rationale ? { rationale } : {}),
+          ...(conceptIds.length ? { conceptIds } : {}),
+          ...(selectedObject ? { currentObject: selectedObject } : {}),
+          maySend,
+          ...(options.tokenBudgetOverride !== undefined
+            ? { tokenBudgetOverride: options.tokenBudgetOverride }
+            : {}),
+        });
+        return {
+          ok: await verifyClassroomStartContext(tx, res.context, maySend, check),
+          context: res.context,
+        };
       });
-      return (await verifyClassroomStartContext(tx, res.context, maySend, check)) ? res.context : undefined;
-    }).catch(() => undefined);
+      assembled = checked.context;
+      if (!checked.ok) return fallback('context_invalidated');
+    } catch {
+      options.signal?.throwIfAborted();
+      return fallback('context_invalidated');
+    }
   }
   const hasRenderedContext = Boolean(assembled?.blocks.some(b => b.renderedText.trim().length > 0));
   const verifyContext = async () => {
@@ -463,8 +520,9 @@ export async function prepareClassroomHandout(
     );
     await verifyContext();
     return {
-      blocks, source: 'model', receipts, ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta,
-      ...(assembled && { context: projectContextReceipt(assembled) }),
+      blocks, source: 'model', receipts,
+      ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta,
+      ...(assembled && { context: projectClassroomPrepContextReceipt(assembled) }),
       ...(reading && options.material && { reading }),
     };
   } catch (error) {

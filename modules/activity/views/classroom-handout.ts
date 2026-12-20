@@ -68,7 +68,11 @@ type HandoutBlockDraft =
       readonly questionRef?: Partial<HandoutQuestionRef>; readonly snapshot: HandoutQuestionSnapshot; readonly gradingKey?: HandoutQuestionGradingKey;
     }
   | { readonly id?: string; readonly kind: 'artifact'; readonly title: string; readonly view: JsonObject; readonly mountId?: string };
-export type HandoutBankQuestionRef = { readonly id: string; readonly rev: number; readonly source?: 'iqdb' | 'work' | 'inline' };
+export type HandoutBankQuestionRef = {
+  readonly id: string;
+  readonly rev: number;
+  readonly source?: 'iqdb' | 'work' | 'inline';
+};
 export type HandoutPatchOp =
   | {
       readonly op: 'insert';

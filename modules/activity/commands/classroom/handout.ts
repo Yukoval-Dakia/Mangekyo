@@ -83,20 +83,27 @@ function resolveDraftFromOp(
   kind: 'insert' | 'replace',
   options?: ApplyHandoutPatchOptions,
 ): HandoutBlock {
+  if (op.questionRef !== undefined && !optionalRecord(op.questionRef)) {
+    throw new ClassroomValidationError('questionRef 必须是对象。');
+  }
   const opRef = optionalRecord(op.questionRef);
   const draft = optionalRecord(op.block);
+  if (draft?.questionRef !== undefined && !optionalRecord(draft.questionRef)) {
+    throw new ClassroomValidationError('questionRef 必须是对象。');
+  }
   const blockRef = draft ? optionalRecord(draft.questionRef) : undefined;
   if (opRef && blockRef) throw new ClassroomValidationError('请仅在一处提供 questionRef。');
   const ref = opRef ?? blockRef;
-  const usesBankRef = Boolean(
-    ref && (options?.strictQuestionRef || opRef || ref.source !== 'inline' && draft?.snapshot === undefined),
-  );
+  const usesBankRef = Boolean(ref && (options?.strictQuestionRef || opRef || ref.source !== 'inline'));
   if (!usesBankRef) return normalizeDraftStrict(op.block, fallbackId, kind);
   const refId = typeof ref?.id === 'string' ? ref.id.trim() : '';
   const refRev = typeof ref?.rev === 'number' && Number.isSafeInteger(ref.rev) && ref.rev >= 1 ? ref.rev : 0;
   if (!refId || !refRev) throw new ClassroomValidationError('questionRef 必须包含有效的 id 与 rev。');
   if (draft) {
-    const forbidden = ['snapshot', 'gradingKey', 'markdown', 'source', 'fallback', 'view', 'teachBack'];
+    const forbidden = [
+      'snapshot', 'gradingKey', 'markdown', 'source', 'fallback', 'view', 'teachBack',
+      'prompt', 'choices', 'conceptId', 'conceptIds',
+    ];
     if (forbidden.some(k => draft[k] !== undefined) || (draft.kind !== undefined && draft.kind !== 'question')) {
       throw new ClassroomValidationError('引用题库题目时不能改写题面或评分依据。');
     }
@@ -215,7 +222,10 @@ export function applyHandoutPatch(
       const rawDraftId = optionalRecord(op.block)?.id;
       const draftId = isNonEmptyString(rawDraftId) ? rawDraftId.trim() : undefined;
       const fallbackId = draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`;
-      const created: HandoutBlock = { ...resolveDraftFromOp(op, fallbackId, 'insert', options), updatedByAiRev: nextRev };
+      const created: HandoutBlock = {
+        ...resolveDraftFromOp(op, fallbackId, 'insert', options),
+        updatedByAiRev: nextRev,
+      };
       blocks.splice(insertAt, 0, created);
       changed.push(created.id);
       continue;
@@ -249,7 +259,9 @@ export function applyHandoutPatch(
     changed.push(target.id);
   }
   const uniqueChanged = [...new Set(changed)];
-  const handout = uniqueChanged.length ? { ...doc, rev: nextRev, blocks, ...(activeBlockId && { activeBlockId }) } : doc;
+  const handout = uniqueChanged.length
+    ? { ...doc, rev: nextRev, blocks, ...(activeBlockId && { activeBlockId }) }
+    : doc;
   return { handout, changedBlockIds: uniqueChanged };
 }
 

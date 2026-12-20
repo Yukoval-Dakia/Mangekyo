@@ -406,12 +406,18 @@ export function openLearningTools(options: {
       },
     }),
     definitions: learningHostDefinitions(
-      manageBeliefs, allowedIntents, artifact, externalReadHost ? externalSourceReadDefinition : undefined, methodTemplates,
-      sectionNames.filter(name => allowedIntents.includes(recallSections[name][0])), classroom,
+      manageBeliefs, allowedIntents, artifact,
+      externalReadHost ? externalSourceReadDefinition : undefined,
+      methodTemplates,
+      sectionNames.filter(name => allowedIntents.includes(recallSections[name][0])),
+      classroom,
     ),
     async execute(name, args, context) {
       const { step, receiveImage, priorRead } = context;
-      if (classroom && !['search_learning', 'open_learning', 'read_context', ...(artifact ? ['mount_artifact'] : [])].includes(name)) {
+      const classroomAllowed = [
+        'search_learning', 'open_learning', 'read_context', ...(artifact ? ['mount_artifact'] : []),
+      ];
+      if (classroom && !classroomAllowed.includes(name)) {
         return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
       }
       const adapt = (result: string) => adaptWorkspaceResult(result, name);

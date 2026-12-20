@@ -1,8 +1,11 @@
 import { expect } from 'vitest';
 import { factId, listLiveFactRows, readAuthChangedTick, type Db } from '@mangekyo/kernel/host-api';
 import {
-  mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  readVerificationContext, readyVerification, seedVerification,
+} from '../../companion/test/fixtures/question-verification.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
@@ -23,7 +26,8 @@ async function setup(db: Db, basis?: ReturnType<typeof source>[]) {
   const host = studioHost(db);
   const { send } = studioTestCommands(db, [content, companion, activity], 'grant', 'storage');
   for (const key of ['a', 'b']) {
-    await send('content.saveQuestion', key, { id: id(key), asset: simpleQuestionAsset(key), purpose: 'storage' });
+    const asset = { ...simpleQuestionAsset(key), ...questionAssessmentContract(key) };
+    await send('content.saveQuestion', key, { id: id(key), asset, purpose: 'storage' });
   }
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     for (const key of ['concept', 'held', 'hidden', 'gone']) {
@@ -99,7 +103,7 @@ function lessonBlocks() {
 }
 
 studioPgTest('MAN-672 · 备课与讲义题授权同事务回滚，重试只展开已授权题版', async db => {
-  const { activity, send, visible } = await setup(db);
+  const { activity, send, visible, read } = await setup(db);
   await send('content.setQuestionTeaching', 'legacy', { id: id('a'), expectedRev: 1, allowed: true });
   let fail = true;
   const rooms = openClassrooms(db, activity, createStudioCommandHooks({
@@ -116,9 +120,14 @@ studioPgTest('MAN-672 · 备课与讲义题授权同事务回滚，重试只展�
   const room = await prep();
   expect(await visible()).toEqual(['a', 'aconcept', 'concept'].map(id).sort());
   await send('content.setQuestionTeaching', 'grant-b', { id: id('b'), expectedRev: 1, allowed: true });
-  const block = { ...lessonBlocks()[1], id: 'next', questionRef: { source: 'iqdb', id: id('b'), rev: 2 } };
+  const bFact = await read('b'), vc = await readVerificationContext(db, studioLearner, id('b'));
+  const qRef = { id: id('b'), rev: bFact.ref.rev, accessEpoch: String(bFact.accessEpoch), recheck: vc.recheck };
+  await seedVerification(
+    db, studioLearner, qRef, vc.tick, 'content/question-verification', readyVerification(qRef, 'b'), true,
+  );
   await rooms.patchHandout(room.id, {
-    requestId: 'cascade-update', operations: [{ op: 'insert', afterBlockId: 'b', block }],
+    requestId: 'cascade-update',
+    operations: [{ op: 'insert', afterBlockId: 'b', questionRef: { id: id('b'), rev: 2 } }],
   });
   expect(await visible()).toEqual(['a', 'b', 'aconcept', 'bconcept', 'concept'].map(id).sort());
 });

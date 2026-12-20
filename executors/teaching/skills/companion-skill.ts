@@ -892,7 +892,8 @@ export async function executeCompanionTurn<
         initialDeliveries: restoredDeliveries,
         bindAgentState: fn => { readAgentState = fn; },
       }),
-      mkxCanary: submission.caseId === 'companion' && (!classroom || classroom.mode === 'chat') && !publishedFormalArtifact &&
+      mkxCanary:
+        submission.caseId === 'companion' && (!classroom || classroom.mode === 'chat') && !publishedFormalArtifact &&
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX !== '0'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
@@ -949,7 +950,9 @@ export async function executeCompanionTurn<
       ...(openMemoryRegion ? { openMemoryRegion } : {}),
       ...(ports.editHandoutBlocks ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
       ...(classroom
-        ? (toolsV1 ? {} : { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } })
+        ? (toolsV1
+            ? {}
+            : { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } })
         : submission.agentVersion
           ? {
               tools: {

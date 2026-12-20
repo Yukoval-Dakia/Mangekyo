@@ -108,7 +108,7 @@ function outlineVariants(
     }
     return String(s.const ?? s.type ?? '?');
   }
-  if (Array.isArray(schema.oneOf) && schema.oneOf.length >= 5 && JSON.stringify(schema).length > 4096) {
+  if (Array.isArray(schema.oneOf) && schema.oneOf.length >= 4 && JSON.stringify(schema).length > 4096) {
     const kinds = schema.oneOf.map(s => isRecord(s) && isRecord(s.properties) && isRecord(s.properties.kind)
       && Array.isArray(s.required) && s.required.includes('kind') && s.properties.kind.const);
     if (kinds.every(k => typeof k === 'string') && new Set(kinds).size === kinds.length) {
