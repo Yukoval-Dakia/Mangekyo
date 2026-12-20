@@ -98,6 +98,7 @@ export type ReadableFactFilter = {
   readonly conceptId?: FactId;
   readonly patternIds?: readonly FactId[];
   readonly includeMissingPatternId?: boolean;
+  readonly kinds?: readonly string[];
 };
 const MAX_FACT_INDEX_LIMIT = 1024;
 function requireFactIndexLimit(limit: number): number {
@@ -135,6 +136,9 @@ export function bindFactIndex<T extends object>(
           op: filter.includeMissingPatternId ? 'inOrMissing' : 'in',
           values: filter.patternIds,
         });
+      }
+      if (filter?.kinds !== undefined) {
+        clauses.push({ field: 'kind', op: 'in', values: filter.kinds });
       }
       const rows = await listLiveFactRows(tx, {
         types, purpose, order: 'changed_desc', limit: checkedLimit,
@@ -471,12 +475,20 @@ export async function openAuthorizedRead<P extends ReadPurpose>(
     },
   });
 }
+const commandStorageReadSymbol = Symbol.for('@mangekyo/kernel.command-storage-read.v1');
+type CommandStorageReader = { readonly [commandStorageReadSymbol]?: () => ReadContext };
+/** Storage-purpose read context for command-time structural invariants; never bound on authorized readers. */
+export function commandStorageRead(read: unknown): ReadContext | undefined {
+  const open = typeof read === 'object' && read !== null
+    ? (read as CommandStorageReader)[commandStorageReadSymbol] : undefined;
+  return typeof open === 'function' ? open() : undefined;
+}
 export function createCommandReadContext(tx: ReadTransaction, purpose: string, options?: CommandReadContextOptions): ReadContext {
   const checkedPurpose = requirePurpose(purpose), onRead = options?.onRead;
   const actor = { purpose: checkedPurpose, maySend: () => true };
   const factReaderOptions = onRead
     ? { onRead: (snapshot: FactSnapshot, mode: FactReadOptions['mode']) => onRead({ kind: 'fact', snapshot, mode }) } : undefined;
-  return bindFactIndex(bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory({
+  const context: ReadContext = bindFactIndex(bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory({
     fact: <Value = Json>(id: FactId, readOptions: FactReadOptions) =>
       guardAccess(tx, { ...readOptions, id }, actor, factReaderOptions) as Promise<FactSnapshot<Value>>,
     slot: async <Value = Json>(ref: SlotRef, readOptions: { readonly mode: SlotReadMode }) => {
@@ -490,6 +502,9 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
       return snapshot;
     },
   }, tx), tx), tx, checkedPurpose), tx, checkedPurpose);
+  return Object.assign(context, {
+    [commandStorageReadSymbol]: () => (checkedPurpose === 'storage' ? context : createCommandReadContext(tx, 'storage')),
+  });
 }
 type FactWitness = {
   readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode'];

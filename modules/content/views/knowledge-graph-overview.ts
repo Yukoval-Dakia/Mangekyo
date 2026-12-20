@@ -12,9 +12,9 @@ import {
 import {
   createKnowledgeEdgeCommand, hasHeldKnowledgeSource, isIsolatedGraphFact, KnowledgeEdgeCycleError,
   knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind, openOverviewEdge, parseEdgeEvidence,
-  parseKnowledgeEdge, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, withdrawKnowledgeEdgeCommand,
-  workspaceEntryType, type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge,
-  type KnowledgeSourceUse,
+  parseKnowledgeEdge, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, verifyPrerequisiteDagBounded,
+  withdrawKnowledgeEdgeCommand, workspaceEntryType, type KnowledgeEdgeKind, type KnowledgeEndpoint,
+  type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
@@ -205,6 +205,7 @@ export async function openPendingGraphProposal(
       if (isGraphRefusalBlocked(access.refused, allIds)) return;
       const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
       if (opened.some(isIsolatedGraphFact) || !await sourcesAvailable(access, opened)) return;
+      await verifyPrerequisiteDagBounded(access, edge, existingPrerequisiteEdgeIds);
       const canonicalIds: string[] = [];
       for (const source of opened) {
         if (source.type === assetType && isHubKind(knowledgeEndpointKind(source))) {

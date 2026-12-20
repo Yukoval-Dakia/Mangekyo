@@ -412,6 +412,11 @@ export async function pendingDescription(tx: ReadTransaction, edge: KnowledgeEdg
   }
   try {
     await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
+    if (isPrerequisiteDagEdgeKind(edge.kind)) {
+      await assertHostPrerequisiteDag(tx, {
+        kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id,
+      });
+    }
     return await readPendingKnowledgeSources(tx, edge);
   } catch (error) {
     if (unavailableBasis(error) || error instanceof KnowledgeEdgeCycleError) return undefined;

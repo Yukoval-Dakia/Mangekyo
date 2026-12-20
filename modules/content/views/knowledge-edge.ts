@@ -1,5 +1,5 @@
 import {
-  factId, isFactMemoryHeld, isFactUnavailable, listReadableFactRefs, revisionsOnlyChangeGrants,
+  commandStorageRead, factId, isFactMemoryHeld, isFactUnavailable, listReadableFactRefs, revisionsOnlyChangeGrants,
   verifyGrantOnlyRevisions, type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import {
@@ -577,6 +577,72 @@ export function checkPrerequisiteReachability(
   return { reachable: false, truncated: false };
 }
 
+/** Follow entity merged_into redirects without failing on stale textbook basis; loop-safe. */
+export async function resolveCanonicalEntityId(
+  read: AssetReadContext['read'],
+  id: FactId,
+  cache?: Map<FactId, FactId>,
+): Promise<FactId> {
+  const cached = cache?.get(id);
+  if (cached !== undefined) return cached;
+  let currentId = id;
+  const trail: FactId[] = [];
+  const visited = new Set<FactId>();
+  while (!visited.has(currentId)) {
+    const hit = cache?.get(currentId);
+    if (hit !== undefined) {
+      currentId = hit;
+      break;
+    }
+    visited.add(currentId);
+    trail.push(currentId);
+    let snap: FactSnapshot;
+    try {
+      snap = await read.fact(currentId, { mode: 'following' });
+    } catch (error) {
+      if (isFactUnavailable(error)) break;
+      throw error;
+    }
+    if (snap.type !== assetType) break;
+    let nextId: FactId | null = null;
+    try {
+      const asset = parseAsset(snap.value);
+      if (asset.kind === 'concept' || asset.kind === 'method' || asset.kind === 'archetype') {
+        nextId = asset.merged_into;
+      }
+    } catch {
+      const raw = isPlainObject(snap.value) ? snap.value : undefined;
+      const redirect = raw?.merged_into ?? raw?.mergedInto;
+      if (typeof redirect === 'string' && ulidPattern.test(redirect)) nextId = factId(redirect);
+    }
+    if (nextId === null) break;
+    currentId = nextId;
+  }
+  if (cache) for (const step of trail) cache.set(step, currentId);
+  return currentId;
+}
+
+export function extractPrerequisiteEdgeEndpoints(
+  value: unknown,
+): { readonly fromId: FactId; readonly toId: FactId } | 'skip' | 'invalid' {
+  try {
+    const parsed = parseKnowledgeEdge(value);
+    if (!isPrerequisiteDagEdgeKind(parsed.kind)) return 'skip';
+    return { fromId: parsed.from.sourceUse.id, toId: parsed.to.sourceUse.id };
+  } catch {
+    if (!isPlainObject(value)) return 'skip';
+    const kind = value.kind;
+    if (typeof kind !== 'string' || !prerequisiteDagEdgeKindSet.has(kind)) return 'skip';
+    const rawFrom = snapshotSourceUse(value.from)?.id;
+    const rawTo = snapshotSourceUse(value.to)?.id;
+    if (typeof rawFrom === 'string' && ulidPattern.test(rawFrom) &&
+        typeof rawTo === 'string' && ulidPattern.test(rawTo)) {
+      return { fromId: factId(rawFrom), toId: factId(rawTo) };
+    }
+    return 'invalid';
+  }
+}
+
 /** Bounded BFS over canonical prerequisite DAG edges; fails closed on cycle or limit truncation. */
 export async function verifyPrerequisiteDagBounded(
   ctx: AssetReadContext,
@@ -585,9 +651,17 @@ export async function verifyPrerequisiteDagBounded(
   excludeEdgeId?: FactId,
   limits: typeof PREREQ_DAG_BFS_LIMITS = PREREQ_DAG_BFS_LIMITS,
 ): Promise<void> {
-  const canonCache = new Map<FactId, FactId>();
-  const { fromId, toId } = await assertNoCanonicalSelfLoop(ctx, candidate, undefined, canonCache);
+  await assertNoCanonicalSelfLoop(ctx, candidate);
   if (!isPrerequisiteDagEdgeKind(candidate.kind)) return;
+  const dagRead = commandStorageRead(ctx.read) ?? ctx.read;
+  const canonCache = new Map<FactId, FactId>();
+  const [fromId, toId] = await Promise.all([
+    resolveCanonicalEntityId(dagRead, candidate.from.sourceUse.id, canonCache),
+    resolveCanonicalEntityId(dagRead, candidate.to.sourceUse.id, canonCache),
+  ]);
+  if (fromId === toId) {
+    throw new KnowledgeEdgeCycleError('知识边重定向后指向同一实体，禁止自环。');
+  }
   const edgeIds = new Set<FactId>(existingEdgeIds);
   for (const { id, rev } of candidate.sourceUses) {
     if (id === candidate.from.sourceUse.id || id === candidate.to.sourceUse.id) continue;
@@ -597,7 +671,9 @@ export async function verifyPrerequisiteDagBounded(
       if (!isFactUnavailable(error)) throw error;
     }
   }
-  const indexed = await listReadableFactRefs(ctx.read, [knowledgeEdgeType], limits.maxIndexedEdges);
+  const indexed = await listReadableFactRefs(
+    dagRead, [knowledgeEdgeType], limits.maxIndexedEdges, { kinds: prerequisiteDagEdgeKinds },
+  );
   if (indexed.length >= limits.maxIndexedEdges) {
     throw new KnowledgeEdgeCycleError('先修子图边数超出有界校验上限，已保守拒绝写入。');
   }
@@ -608,35 +684,26 @@ export async function verifyPrerequisiteDagBounded(
   for (const edgeId of edgeIds) {
     let snap: FactSnapshot;
     try {
-      snap = await ctx.read.fact(edgeId, { mode: 'following' });
+      snap = await dagRead.fact(edgeId, { mode: 'following' });
     } catch (error) {
       if (isFactUnavailable(error)) continue;
       throw error;
     }
     if (snap.type !== knowledgeEdgeType) continue;
-    let parsed: KnowledgeEdge;
-    try {
-      parsed = parseKnowledgeEdge(snap.value);
-    } catch {
-      continue;
+    const endpoints = extractPrerequisiteEdgeEndpoints(snap.value);
+    if (endpoints === 'skip') continue;
+    if (endpoints === 'invalid') {
+      throw new KnowledgeEdgeCycleError('先修子图存在无法解析的先修边，已保守拒绝写入。');
     }
-    if (!isPrerequisiteDagEdgeKind(parsed.kind)) continue;
-    let eFrom = parsed.from.sourceUse.id;
-    let eTo = parsed.to.sourceUse.id;
-    try {
-      [eFrom, eTo] = await Promise.all([
-        resolveCanonicalEndpointId(ctx, parsed.from, undefined, canonCache),
-        resolveCanonicalEndpointId(ctx, parsed.to, undefined, canonCache),
-      ]);
-    } catch (error) {
-      if (!isFactUnavailable(error) && !(error instanceof KnowledgeEdgeBasisError)) throw error;
-    }
+    const [eFrom, eTo] = await Promise.all([
+      resolveCanonicalEntityId(dagRead, endpoints.fromId, canonCache),
+      resolveCanonicalEntityId(dagRead, endpoints.toId, canonCache),
+    ]);
     pushMapValue(adjacency, eFrom, eTo);
   }
   const verdict = checkPrerequisiteReachability(adjacency, toId, fromId, limits);
   if (verdict.reachable) {
-    const chain = [fromId, ...(verdict.path ?? [toId, fromId])].join(' -> ');
-    throw new KnowledgeEdgeCycleError(`先修子图存在环路：${chain}。`);
+    throw new KnowledgeEdgeCycleError('先修子图存在有向环路，禁止写入。');
   }
   if (verdict.truncated) {
     throw new KnowledgeEdgeCycleError('先修子图环路检查超出有界上限，已保守拒绝写入。');

@@ -14,11 +14,11 @@ import {
 } from '@mangekyo/module-content/views/graph-evolution';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
-  assertNoCanonicalSelfLoop, isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError,
-  knowledgeEdgeType, parseEdgeClaim, parseEdgeWrite, parseKnowledgeEdge, prerequisiteDagEdgeKinds,
-  sourceUse as parseSourceUse, withdrawKnowledgeEdgeCommand, type KnowledgeEdgeKind, type KnowledgeSourceUse,
+  assertNoCanonicalSelfLoop, extractPrerequisiteEdgeEndpoints, isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError,
+  KnowledgeEdgeCycleError, knowledgeEdgeType, parseEdgeClaim, parseEdgeWrite, parseKnowledgeEdge,
+  PREREQ_DAG_BFS_LIMITS, prerequisiteDagEdgeKinds, resolveCanonicalEntityId, sourceUse as parseSourceUse,
+  withdrawKnowledgeEdgeCommand, type KnowledgeEdgeKind, type KnowledgeSourceUse,
 } from '@mangekyo/module-content/views/knowledge-edge';
-import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { QuestionMetaConflict } from '@mangekyo/module-content/views/question-state';
 import {
   ClaimConfirmationRequired, ClaimInputError, claimType, parseRefusalClaim,
@@ -29,7 +29,7 @@ import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/k
 import {
   assertUnburned, classifyTypedKernelError, commandId, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
   factId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, iterateObjectCatalog, LifecycleError,
-  patchEffectResult, readEdgeDirectory, readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand,
+  listReadableFactRefs, patchEffectResult, readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand,
   readSupersedingFacts, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
@@ -238,6 +238,7 @@ export const HOST_PREREQ_BFS_LIMITS = {
   maxNodes: 128,
   maxEdges: 128,
   maxDepth: 32,
+  maxIndexedEdges: PREREQ_DAG_BFS_LIMITS.maxIndexedEdges,
 } as const;
 
 export async function loadGraphRefusalState(
@@ -304,33 +305,51 @@ export async function checkHostPrerequisiteDag(
     readonly excludeEdgeId?: FactId;
   },
   limits: {
-    readonly pageLimit: number; readonly maxNodes: number; readonly maxEdges: number; readonly maxDepth: number;
+    readonly pageLimit: number; readonly maxNodes: number; readonly maxEdges: number;
+    readonly maxDepth: number; readonly maxIndexedEdges?: number;
   } = HOST_PREREQ_BFS_LIMITS,
 ): Promise<HostPrereqDagResult> {
   if (!isPrerequisiteDagEdgeKind(candidate.kind)) return { ok: true, truncated: false, edgeIds: [] };
   const read = storageRead(tx);
   const canonCache = new Map<FactId, FactId>();
-  const resolveCanon = async (id: FactId): Promise<FactId> => {
-    const cached = canonCache.get(id);
-    if (cached !== undefined) return cached;
-    let resolved = id;
-    try {
-      const fact = await read.fact(id, { mode: 'following' });
-      if (fact.type === assetType) {
-        resolved = (await openKnowledgeEntity(read, fact.ref.id)).snapshot.ref.id;
-      }
-    } catch (error) {
-      if (!isFactUnavailable(error) && !(error instanceof ContentDomainError)) throw error;
-    }
-    canonCache.set(id, resolved);
-    return resolved;
-  };
+  const resolveCanon = (id: FactId) => resolveCanonicalEntityId(read, id, canonCache);
   const [canonFrom, canonTo] = await Promise.all([resolveCanon(candidate.fromId), resolveCanon(candidate.toId)]);
   if (canonFrom === canonTo) {
     return { ok: false, reason: 'self_loop', truncated: false, edgeIds: [] };
   }
-  const visitedNodes = new Set<FactId>([candidate.toId, canonTo]);
-  let frontier: FactId[] = [...visitedNodes];
+  const indexLimit = Math.min(
+    PREREQ_DAG_BFS_LIMITS.maxIndexedEdges,
+    Math.max(1, limits.maxIndexedEdges ?? PREREQ_DAG_BFS_LIMITS.maxIndexedEdges),
+  );
+  const indexed = await listReadableFactRefs(
+    read, [knowledgeEdgeType], indexLimit, { kinds: prerequisiteDagEdgeKinds },
+  );
+  if (indexed.length >= indexLimit) {
+    return { ok: false, reason: 'truncated', truncated: true, edgeIds: [] };
+  }
+  const adjacency = new Map<FactId, { readonly edgeId: FactId; readonly to: FactId }[]>();
+  for (const ref of indexed) {
+    if (candidate.excludeEdgeId !== undefined && ref.id === candidate.excludeEdgeId) continue;
+    let snap;
+    try {
+      snap = await read.fact(ref.id, { mode: 'following' });
+    } catch (error) {
+      if (isFactUnavailable(error)) continue;
+      throw error;
+    }
+    if (snap.type !== knowledgeEdgeType) continue;
+    const endpoints = extractPrerequisiteEdgeEndpoints(snap.value);
+    if (endpoints === 'skip') continue;
+    if (endpoints === 'invalid') {
+      return { ok: false, reason: 'truncated', truncated: true, edgeIds: [] };
+    }
+    const [eFrom, eTo] = await Promise.all([resolveCanon(endpoints.fromId), resolveCanon(endpoints.toId)]);
+    const edges = adjacency.get(eFrom);
+    if (edges) edges.push({ edgeId: ref.id, to: eTo });
+    else adjacency.set(eFrom, [{ edgeId: ref.id, to: eTo }]);
+  }
+  const visitedNodes = new Set<FactId>([canonTo]);
+  let frontier: FactId[] = [canonTo];
   const visitedEdgeIds = new Set<FactId>();
   let depth = 0;
   while (frontier.length > 0) {
@@ -338,52 +357,29 @@ export async function checkHostPrerequisiteDag(
       return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
     }
     depth += 1;
-    const rows = await readEdgeDirectory(tx, {
-      anchors: frontier,
-      direction: 'out',
-      relations: prerequisiteDagEdgeKinds,
-      state: 'explicit',
-      order: 'id',
-      limit: limits.pageLimit + 1,
-    });
-    if (rows.length > limits.pageLimit) {
-      return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
-    }
+    let levelEdges = 0;
     const nextFrontier: FactId[] = [];
-    for (const row of rows) {
-      if (candidate.excludeEdgeId !== undefined && row.id === candidate.excludeEdgeId) continue;
-      if (!visitedEdgeIds.has(row.id)) {
-        if (visitedEdgeIds.size >= limits.maxEdges) {
+    for (const node of frontier) {
+      for (const { edgeId, to: canonTarget } of adjacency.get(node) ?? []) {
+        levelEdges += 1;
+        if (levelEdges > limits.pageLimit) {
           return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
         }
-        visitedEdgeIds.add(row.id);
-      }
-      let rawTo: FactId | undefined;
-      try {
-        rawTo = parseKnowledgeEdge(row.data).to.sourceUse.id;
-      } catch {
-        const fallback = isRecord(row.data) && isRecord(row.data.to) && isRecord(row.data.to.sourceUse)
-          ? row.data.to.sourceUse.id : undefined;
-        if (typeof fallback === 'string' && ulidExact.test(fallback)) rawTo = factId(fallback);
-      }
-      if (!rawTo) {
-        return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
-      }
-      const canonTarget = await resolveCanon(rawTo);
-      if (
-        rawTo === candidate.fromId || rawTo === canonFrom ||
-        canonTarget === candidate.fromId || canonTarget === canonFrom
-      ) {
-        return { ok: false, reason: 'cycle', truncated: false, edgeIds: [...visitedEdgeIds] };
-      }
-      const nextIds = canonTarget !== rawTo ? [rawTo, canonTarget] : [rawTo];
-      for (const nextId of nextIds) {
-        if (!visitedNodes.has(nextId)) {
+        if (!visitedEdgeIds.has(edgeId)) {
+          if (visitedEdgeIds.size >= limits.maxEdges) {
+            return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
+          }
+          visitedEdgeIds.add(edgeId);
+        }
+        if (canonTarget === canonFrom) {
+          return { ok: false, reason: 'cycle', truncated: false, edgeIds: [...visitedEdgeIds] };
+        }
+        if (!visitedNodes.has(canonTarget)) {
           if (visitedNodes.size >= limits.maxNodes) {
             return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
           }
-          visitedNodes.add(nextId);
-          nextFrontier.push(nextId);
+          visitedNodes.add(canonTarget);
+          nextFrontier.push(canonTarget);
         }
       }
     }

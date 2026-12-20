@@ -815,4 +815,110 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     expect(selfPreview).toBeUndefined();
     await cmds.send('companion.setMemoryHold', 'noop-check', { target: cE, held: false });
   });
+
+  studioPgTest('C1-a 命令层直接写入 teaching 先修边时扫描 storage-only 存量先修边并拒环', async db => {
+    const [content] = await loadStudioTestModules('content');
+    const cmds = studioTestCommands(db, [content], 'c1a-direct', 'teaching');
+    const cX = factId(stableId('c1a-X'));
+    const cY = factId(stableId('c1a-Y'));
+    const storagePrereqId = factId(stableId('c1a-storage-yx'));
+    const reverseEdgeId = factId(stableId('c1a-teaching-xy'));
+    await write(db, async (tx, tick) => {
+      for (const [id, title] of [[cX, '概念X'], [cY, '概念Y']] as const) {
+        await seedStudioFact(tx, tick, id, 'content.asset', {
+          kind: 'concept', title, aliases: [], blocks: [], merged_into: null,
+        }, teaching);
+      }
+      await seedStudioFact(tx, tick, storagePrereqId, 'content.knowledgeEdge', {
+        kind: 'prereq_of',
+        from: { kind: 'concept', sourceUse: { id: cY, rev: 1, accessEpoch: '0' } },
+        to: { kind: 'concept', sourceUse: { id: cX, rev: 1, accessEpoch: '0' } },
+        sourceUses: [{ id: cY, rev: 1, accessEpoch: '0' }, { id: cX, rev: 1, accessEpoch: '0' }],
+        scope: '仅存储先修边 Y->X',
+      }, storage);
+    });
+    await expect(cmds.send('content.createKnowledgeEdge', 'xy-cycle', {
+      id: reverseEdgeId,
+      purpose: 'teaching',
+      edge: {
+        kind: 'prereq_of',
+        from: { kind: 'concept', sourceUse: { id: cX, rev: 1, accessEpoch: '0' } },
+        to: { kind: 'concept', sourceUse: { id: cY, rev: 1, accessEpoch: '0' } },
+        sourceUses: [{ id: cX, rev: 1, accessEpoch: '0' }, { id: cY, rev: 1, accessEpoch: '0' }],
+        scope: '反向 teaching 先修边 X->Y',
+      },
+    })).rejects.toBeInstanceOf(KnowledgeEdgeCycleError);
+    const created = await studioHost(db).snapshot(tx => readFactsWithRevs(tx, { ids: [reverseEdgeId] }));
+    expect(created).toHaveLength(0);
+  });
+
+  studioPgTest('C1-b 宿主先修 DAG 规范化存量边 from 重定向别名并前置拒环', async db => {
+    const [content] = await loadStudioTestModules('content');
+    const host = studioHost(db);
+    const cA = factId(stableId('c1b-A'));
+    const cY = factId(stableId('c1b-Y'));
+    const cC = factId(stableId('c1b-C'));
+    const cD = factId(stableId('c1b-D'));
+    const edgeAC = factId(stableId('c1b-edge-ac'));
+    const edgeCD = factId(stableId('c1b-edge-cd'));
+    await write(db, async (tx, tick) => {
+      for (const [id, title, author] of [
+        [cA, '概念A别名', 'companion'], [cY, '概念Y规范', 'learner'],
+        [cC, '概念C', 'learner'], [cD, '概念D', 'learner'],
+      ] as const) {
+        await seedStudioFact(tx, tick, id, 'content.asset', {
+          kind: 'concept', title, aliases: [], blocks: [], merged_into: null,
+        }, teaching, { author });
+      }
+      await seedStudioFact(tx, tick, edgeAC, 'content.knowledgeEdge', {
+        kind: 'prereq_of',
+        from: { kind: 'concept', sourceUse: { id: cA, rev: 1, accessEpoch: '0' } },
+        to: { kind: 'concept', sourceUse: { id: cC, rev: 1, accessEpoch: '0' } },
+        sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }, { id: cC, rev: 1, accessEpoch: '0' }],
+        scope: '合并前先修边 A->C',
+      }, teaching);
+      await seedStudioFact(tx, tick, edgeCD, 'content.knowledgeEdge', {
+        kind: 'contrasts_with',
+        from: { kind: 'concept', sourceUse: { id: cC, rev: 1, accessEpoch: '0' } },
+        to: { kind: 'concept', sourceUse: { id: cD, rev: 1, accessEpoch: '0' } },
+        sourceUses: [{ id: cC, rev: 1, accessEpoch: '0' }, { id: cD, rev: 1, accessEpoch: '0' }],
+        scope: '待改边 C->D',
+      }, teaching);
+    });
+    const preProp = await executeSaveEdge(db, makeScope('c1b-pre-cy'), {
+      kind: 'prereq_of', from: cC, to: cY, scope: '合并前待审 C->Y',
+    }, 1);
+    expect(preProp.ok).toBe(true);
+    const prePid = String((preProp.ok ? preProp.data as Record<string, unknown> : {}).proposalId);
+
+    const mergeProp = await executeEvolveGraph(db, makeScope('c1b-merge-ay'), {
+      action: 'merge', id: cA, expectedRev: 1, into: cY, targetRev: 1,
+    }, 2);
+    expect(mergeProp.ok).toBe(true);
+    await decideGraphEvolutionProposal(
+      db, String((mergeProp.ok ? mergeProp.data as Record<string, unknown> : {}).proposalId), 'accept',
+      { targetIds: [cA, cY], targetRevisions: [1, 1] },
+    );
+
+    const hostVerdict = await host.snapshot(tx => checkHostPrerequisiteDag(tx, {
+      kind: 'prereq_of', fromId: cC, toId: cY,
+    }));
+    expect(hostVerdict).toMatchObject({ ok: false, reason: 'cycle', truncated: false });
+
+    const saveBlocked = await executeSaveEdge(db, makeScope('c1b-save-cy'), {
+      kind: 'prereq_of', from: cC, to: cY, scope: '合并后成环 C->Y',
+    }, 3);
+    expect(saveBlocked.ok).toBe(false);
+    if (!saveBlocked.ok) expect(saveBlocked.code).toBe('invalid_args');
+
+    const evolveBlocked = await executeEvolveGraph(db, makeScope('c1b-evolve-cy'), {
+      action: 'update_edge', edgeId: edgeCD, expectedRev: 1, expectedAccessEpoch: '0',
+      kind: 'prereq_of', from: cC, to: cY, scope: '改边成环 C->Y', reason: '验证宿主规范化拒环',
+    }, 4);
+    expect(evolveBlocked.ok).toBe(false);
+    if (!evolveBlocked.ok) expect(evolveBlocked.code).toBe('invalid_args');
+
+    const review = openRelationReview(db, content);
+    expect(await review.proposal(prePid)).toMatchObject({ proposalId: prePid, status: 'expired' });
+  });
 });

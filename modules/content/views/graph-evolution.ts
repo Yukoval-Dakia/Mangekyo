@@ -5,8 +5,8 @@ import { contentStableId, openKnowledgeEntity } from './knowledge-entity.ts';
 import { hasPurpose } from './parse.ts';
 import {
   isIsolatedGraphFact, KnowledgeEdgeCycleError, knowledgeEdgeLabels, knowledgeEdgeType, parseKnowledgeEdge,
-  readKnowledgeUse, verifyKnowledgeEdgeProposal, type KnowledgeEdge, type KnowledgeMotifBridge,
-  type KnowledgeSourceUse,
+  readKnowledgeUse, verifyKnowledgeEdgeProposal, verifyPrerequisiteDagBounded, type KnowledgeEdge,
+  type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 
 export class KnowledgeMergeConflict extends Error {}
@@ -239,6 +239,7 @@ export async function projectGraphEvolution(
       let opened;
       try {
         opened = await verifyKnowledgeEdgeProposal(access, change.edge, change.purpose);
+        await verifyPrerequisiteDagBounded(access, change.edge, change.existingPrerequisiteEdgeIds, change.id);
       } catch (error) {
         if (error instanceof KnowledgeEdgeCycleError) return;
         throw error;
