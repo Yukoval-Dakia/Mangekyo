@@ -10,11 +10,16 @@ export type WorkRowsQuery = Readonly<{
   states?: readonly string[]; dedupKeys?: readonly string[]; outboxState?: string;
   order?: 'requested_desc' | 'generation_desc' | 'slot_changed_desc'; limit?: number;
 }>;
+export type EffectRowCursor = Readonly<{
+  startedTick: Tick; ownerKind: 'derivation' | 'session'; ownerId: string; stepKey: string; label: string;
+}>;
 export type EffectRowsQuery = Readonly<{
   learnerId?: string; ownerKind?: 'derivation' | 'session'; ownerId?: string; ownerIds?: readonly string[];
   stepKey?: string; label?: string; labels?: readonly string[]; labelPrefix?: string; excludeLabelPrefix?: string;
   providerEffectId?: string; state?: 'started' | 'done' | 'unknown';
-  order?: 'started_asc' | 'started_desc' | 'ended_desc'; limit?: number;
+  order?: 'started_asc' | 'started_desc' | 'ended_desc';
+  after?: EffectRowCursor;
+  limit?: number;
 }>;
 export type TurnStreamRow = Readonly<{ turnId: string; phase: string; revision: number; message: string; manifest: unknown }>;
 
@@ -69,12 +74,47 @@ export function listEffectRows(tx: MaybeLearnerQuery, q: EffectRowsQuery = {}) {
   if (!b) return Promise.resolve([] as readonly Row[]);
   if (q.labelPrefix) b.where.push(`starts_with(label,$${b.params.push(q.labelPrefix)})`);
   if (q.excludeLabelPrefix) b.where.push(`NOT starts_with(label,$${b.params.push(q.excludeLabelPrefix)})`);
+  if (q.after) {
+    if (q.order !== undefined && q.order !== 'started_desc') {
+      throw new Error('Effect cursor requires started_desc order');
+    }
+    const t = `$${b.params.push(q.after.startedTick)}::bigint`;
+    const ok = `$${b.params.push(q.after.ownerKind)}`;
+    const oi = `$${b.params.push(q.after.ownerId)}`;
+    const sk = `$${b.params.push(q.after.stepKey)}`;
+    const lb = `$${b.params.push(q.after.label)}`;
+    b.where.push(
+      `(started_tick<${t} OR (started_tick=${t} AND ` +
+      `(owner_kind,owner_id,step_key,label)>(${ok},${oi},${sk},${lb})))`,
+    );
+  }
   const order = q.order === 'started_asc' ? 'started_tick ASC, step_key ASC'
-    : q.order === 'ended_desc' ? 'ended_tick DESC, step_key DESC' : 'started_tick DESC, owner_id, step_key';
+    : q.order === 'ended_desc' ? 'ended_tick DESC, step_key DESC'
+      : 'started_tick DESC, owner_kind, owner_id, step_key, label';
   return queryRows<Row>(tx, `SELECT owner_kind AS "ownerKind", owner_id AS "ownerId", step_key AS "stepKey", label, state,
     provider_effect_id AS "providerEffectId", budget_route AS "budgetRoute", reserved_usd_micros::text AS "reservedUsdMicros",
     actual_usd_micros::text AS "actualUsdMicros", started_tick::text AS "startedTick", ended_tick::text AS "endedTick", input, result
     FROM effects ${b.tail(order, q.limit)}`, b.params);
+}
+
+export async function* iterateEffectRows(
+  tx: MaybeLearnerQuery,
+  q: Omit<EffectRowsQuery, 'limit' | 'after' | 'order'> & Readonly<{ pageSize?: number }> = {},
+) {
+  const size = Math.max(1, Math.min(256, Math.floor(q.pageSize ?? 64)));
+  let after: EffectRowCursor | undefined;
+  for (;;) {
+    const rows = await listEffectRows(tx, {
+      ...q, order: 'started_desc', limit: size, ...(after ? { after } : {}),
+    });
+    yield* rows;
+    if (rows.length < size) return;
+    const last = rows.at(-1)!;
+    after = {
+      startedTick: last.startedTick, ownerKind: last.ownerKind,
+      ownerId: last.ownerId, stepKey: last.stepKey, label: last.label,
+    };
+  }
 }
 export async function deleteWorkOutboxForWork(
   tx: MaybeLearnerQuery, entries: readonly Readonly<{ workId: string; generation?: string }>[], learnerId?: string,

@@ -56,6 +56,7 @@ export type ChapterEmergencyCardResult = {
   readonly cardKind: 'chapter_emergency_card'; readonly targetChapterId?: string; readonly targetConceptId?: string;
   readonly targetPageId?: string; readonly recommendedArtifact?: 'emergency_card' | 'decision_tree';
   readonly appendOnly?: true; readonly sourceCount: number; readonly usage: AuthoringUsage;
+  readonly verifiedEvidenceIds?: readonly string[];
 };
 
 const allowedSlots = new Set<string>(ALLOWED_LIVE_REINTERPRETATION_SLOTS);
@@ -283,6 +284,7 @@ export async function compressChapterEmergencyCard(
     options,
   );
   const undoToken = `undo:kb-garden:propose_emergency_card:${targetId}:${cleanText(input.candidateKey, 200) || 'draft'}`;
+  const verifiedEvidenceIds = draft.sourceIds.filter(id => ids.has(id));
   return {
     draft,
     undoToken,
@@ -290,6 +292,7 @@ export async function compressChapterEmergencyCard(
     cardKind: 'chapter_emergency_card',
     sourceCount: ids.size,
     usage,
+    ...(verifiedEvidenceIds.length ? { verifiedEvidenceIds } : {}),
     ...(kind === 'chapter' || input.chapterId ? { targetChapterId: cleanText(input.chapterId, 200) || targetId } : {}),
     ...(kind === 'concept' || input.conceptId ? { targetConceptId: cleanText(input.conceptId, 200) || targetId } : {}),
     ...(input.existingPageId?.trim() && input.sticky !== true && input.hasUserAuthoredPage !== true

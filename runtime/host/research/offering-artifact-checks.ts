@@ -17,6 +17,7 @@ import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/vi
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import type { Offering } from '@mangekyo/module-companion/views/offering';
+import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
 import {
   assetType, publicQuestionBlocks, questionAsset, textbookPageType, type TextbookBlock,
 } from '@mangekyo/module-content/views/asset-contract';
@@ -41,6 +42,13 @@ import { reviewEvidence } from '../knowledge/organizer.ts';
 import { openWorkbookQuestionSources, verifyPaperSources } from '../knowledge/source-read.ts';
 import { probePreparedSpeechAudio, type PreparedSpeechProbe } from '../knowledge/tts-route.ts';
 import { openTrackedSource, trySync } from './research-shared.ts';
+import {
+  isDraftTextbookValue, isIneligibleClassroomValue, isRestrictedBlackboardValue,
+  verifyConceptualSurgeryPlan, verifyPreparedClassroomEligibility, verifyTextbookEligibility,
+  type OfferingArtifactClass,
+} from './wave-c-offering-eligibility.ts';
+
+export type { OfferingArtifactClass };
 
 export type OfferingArtifactMode = Offering['artifact']['primary']['kind'];
 export type AudioReadinessProbe = (text: string, learnerId: string) => Promise<PreparedSpeechProbe>;
@@ -53,14 +61,15 @@ export type VerifiedMkxBlock = {
 };
 
 export type OfferingFactRole =
-  | 'textbook' | 'concept' | 'question' | 'attempt' | 'correction'
-  | 'draft' | 'paper' | 'classroom' | 'note' | 'material';
+  | 'textbook' | 'emergency_card' | 'concept' | 'question' | 'attempt' | 'correction'
+  | 'draft' | 'paper' | 'classroom' | 'surgery_plan' | 'note' | 'material';
 
 export type ProjectedOfferingFact = {
   readonly ref: FactId;
   readonly rev: Revision;
   readonly factType: string;
   readonly role: OfferingFactRole;
+  readonly artifactClass?: OfferingArtifactClass;
   readonly title: string;
   readonly attribution: string;
   readonly summary: string;
@@ -85,6 +94,7 @@ export const PROJECTABLE_OFFERING_FACT_TYPES: readonly string[] = [
   workbookCorrectionType,
   studioProjectType,
   classroomType,
+  blackboardEntryType,
   organizerNoteType,
   materialType,
 ];
@@ -144,6 +154,9 @@ export function isRestrictedOfferingFact(
   }
   if (EXPLICIT_RESTRICTED_TYPES.includes(fact.type)) return true;
   if (fact.type === captureSourceType && isExternalSourceData(fact.value)) return true;
+  if (fact.type === textbookPageType && isDraftTextbookValue(fact.value)) return true;
+  if (fact.type === classroomType && isIneligibleClassroomValue(fact.value)) return true;
+  if (fact.type === blackboardEntryType && isRestrictedBlackboardValue(fact.value)) return true;
   if (isCuriosityIsolated(fact)) return true;
   if (Array.isArray(fact.purpose) && fact.purpose.some(isRestrictedPrivacyMarker)) return true;
   const raw = asRecord(fact.value);
@@ -252,11 +265,10 @@ export function authenticFactTimestamp(fact: FactSnapshot): number | null {
   const raw = asRecord(fact.value);
   let latest: number | null = null;
   for (const key of [
-    'updatedAt', 'submittedAt', 'correctedAt', 'savedAt', 'finishedAt', 'createdAt', 'recordedAt',
+    'updatedAt', 'submittedAt', 'correctedAt', 'savedAt', 'finishedAt', 'createdAt', 'recordedAt', 'preparedAt',
   ]) {
     const val = raw[key];
-    if (typeof val !== 'string') continue;
-    const ms = Date.parse(val);
+    const ms = typeof val === 'number' ? val : typeof val === 'string' ? Date.parse(val) : NaN;
     if (Number.isFinite(ms) && ms >= 0) latest = latest === null ? ms : Math.max(latest, ms);
   }
   return latest;
@@ -343,13 +355,18 @@ export async function projectVerifiedFact(
     if (!page || page.archived) return undefined;
     const checked = await openTrackedSource(tx, ref, purpose, guardedSend, w => track?.(w), held);
     if (!checked || checked.rev !== rev) return undefined;
+    const artifactClass = await verifyTextbookEligibility(
+      tx, fact, page, purpose, guardedSend, snap => isRestrictedOfferingFact(snap, nowMs), track, held,
+    );
+    if (!artifactClass) return undefined;
     const title = safeExcerpt(page.title, 120);
     if (!title) return undefined;
     const mkxBlocks = extractVerifiedMkxBlocks(page.blocks);
     const summary = textbookSummary(page.blocks) || title;
+    const isCard = artifactClass === 'emergency_card';
     return {
-      ref, rev, factType: fact.type, role: 'textbook', title,
-      attribution: `活教材 · ${title}`, summary, compareBody: safeCompareText(summary),
+      ref, rev, factType: fact.type, role: isCard ? 'emergency_card' : 'textbook', artifactClass, title,
+      attribution: `${isCard ? '急救卡' : '活教材'} · ${title}`, summary, compareBody: safeCompareText(summary),
       mkxBlocks, ...(page.updatedAt ? { updatedAt: page.updatedAt } : {}),
     };
   }
@@ -507,6 +524,10 @@ export async function projectVerifiedFact(
   if (fact.type === classroomType) {
     const cls = trySync(() => classroomFact(fact.value));
     if (!cls || cls.status === 'archived') return undefined;
+    const verified = await verifyPreparedClassroomEligibility(
+      tx, fact, cls, purpose, guardedSend, snap => isRestrictedOfferingFact(snap, nowMs), track, held,
+    );
+    if (!verified) return undefined;
     const title = safeExcerpt(cls.topic, 120);
     if (!title) return undefined;
     const blocks = cls.handout?.blocks ?? [];
@@ -526,9 +547,27 @@ export async function projectVerifiedFact(
     }
     const summary = safeExcerpt(parts.join('；')) || title;
     return {
-      ref, rev, factType: fact.type, role: 'classroom', title,
-      attribution: `课堂 · ${title}`, summary, compareBody: safeCompareText(summary),
-      mkxBlocks, ...(cls.finishedAt ? { updatedAt: cls.finishedAt } : {}),
+      ref, rev, factType: fact.type, role: 'classroom', artifactClass: verified.artifactClass, title,
+      attribution: `${verified.artifactClass === 'prepared_classroom' ? '预备课堂' : '课堂'} · ${title}`,
+      summary, compareBody: safeCompareText(summary), mkxBlocks,
+      ...(verified.conceptIds.length ? { conceptIds: verified.conceptIds } : {}),
+      ...(cls.finishedAt ? { updatedAt: cls.finishedAt } : {}),
+    };
+  }
+
+  if (fact.type === blackboardEntryType) {
+    const plan = await verifyConceptualSurgeryPlan(
+      tx, fact, purpose, guardedSend, snap => isRestrictedOfferingFact(snap, nowMs), track, held,
+    );
+    if (!plan) return undefined;
+    const title = safeExcerpt(plan.title, 120);
+    const summary = safeExcerpt(plan.summary);
+    const compareBody = safeCompareText(plan.detail);
+    if (!title || !summary || !compareBody) return undefined;
+    return {
+      ref, rev, factType: fact.type, role: 'surgery_plan', artifactClass: 'conceptual_surgery_plan',
+      title, attribution: `概念手术预案 · ${title}`, summary, compareBody, mkxBlocks: [],
+      ...(plan.conceptIds.length ? { conceptIds: plan.conceptIds } : {}),
     };
   }
 
