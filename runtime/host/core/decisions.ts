@@ -9,12 +9,16 @@ import { methodUndoToken, type StudyMethodTemplate } from '@mangekyo/module-cont
 import { textbookPageFrom, type TextbookReadContext } from '@mangekyo/module-content/views/textbook-page';
 
 import {
-  checkMergePurposes, evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand,
+  checkMergePurposes, evolveGraphCommand, isGraphRefusalBlocked, KnowledgeMergeConflict, mergeEntityCommand,
+  type GraphRefusalState,
 } from '@mangekyo/module-content/views/graph-evolution';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
-  KnowledgeEdgeBasisError, knowledgeEdgeType, parseEdgeWrite, parseKnowledgeEdge, withdrawKnowledgeEdgeCommand,
+  assertNoCanonicalSelfLoop, isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError,
+  knowledgeEdgeType, parseEdgeClaim, parseEdgeWrite, parseKnowledgeEdge, prerequisiteDagEdgeKinds,
+  sourceUse as parseSourceUse, withdrawKnowledgeEdgeCommand, type KnowledgeEdgeKind, type KnowledgeSourceUse,
 } from '@mangekyo/module-content/views/knowledge-edge';
+import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { QuestionMetaConflict } from '@mangekyo/module-content/views/question-state';
 import {
   ClaimConfirmationRequired, ClaimInputError, claimType, parseRefusalClaim,
@@ -23,10 +27,10 @@ import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-is
 import { listMemoryHolds } from './memory-holds.ts';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  classifyTypedKernelError, commandId, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
-  isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, LifecycleError, patchEffectResult,
-  readEffectReceipt, readFactsWithRevs, readObjectCatalog, readProposalById, readRecordedCommand, stableId,
-  undoCommand, workerStorage,
+  assertUnburned, classifyTypedKernelError, commandId, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
+  factId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, iterateObjectCatalog, LifecycleError,
+  patchEffectResult, readEdgeDirectory, readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand,
+  readSupersedingFacts, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -35,7 +39,9 @@ import { manageStandingDirectiveCommand } from '@mangekyo/module-companion/views
 import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { endpointDigest, endpointFactId, RequestError, requestError } from './endpoint-kit.ts';
-import { parseRequest, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact } from './identity.ts';
+import {
+  parseRequest, storageRead, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
+} from './identity.ts';
 import type { ManifestEntry } from './onboarding-workspace.ts';
 
 export const GARDENING_UNDO_WINDOW_MS = 7 * DAY_MS;
@@ -225,26 +231,186 @@ export function requireMergeConfirmation(
 const GRAPH_REFUSAL_INTENTS = new Set([
   'evolve_graph', 'save_edge', 'graph_evolution', 'knowledge_graph', 'withdraw_edge', 'merge_concept', 'split_concept',
 ]);
+const GRAPH_REFUSAL_SCAN_LIMIT = 512;
 
-export async function isGraphTargetsRefused(tx: ReadTransaction, targetIds: readonly string[], nowMs = Date.now()) {
-  const targets = new Set(targetIds);
-  const claims = await readObjectCatalog(tx, { types: [claimType] });
-  const replaced = new Set<string>();
-  for (const row of claims) {
-    const data = isRecord(row.data) ? row.data : undefined;
-    const prev = isRecord(data?.supersedes) ? data.supersedes.id : undefined;
-    if (typeof prev === 'string' && prev !== row.id) replaced.add(prev);
+export const HOST_PREREQ_BFS_LIMITS = {
+  pageLimit: 128,
+  maxNodes: 128,
+  maxEdges: 128,
+  maxDepth: 32,
+} as const;
+
+export async function loadGraphRefusalState(
+  tx: ReadTransaction, nowMs = Date.now(),
+): Promise<GraphRefusalState> {
+  const rows: { id: FactId; data: unknown }[] = [];
+  for await (const row of iterateObjectCatalog(tx, {
+    types: [claimType],
+    jsonField: ['category', 'refusal'],
+    pageSize: 64,
+    order: 'changed_desc',
+  })) {
+    if (rows.length >= GRAPH_REFUSAL_SCAN_LIMIT) {
+      // Bounded scan cap reached: fail closed conservatively.
+      return { all: true, ids: new Set() };
+    }
+    rows.push({ id: row.id, data: row.data });
   }
-  for (const row of claims) {
+  if (!rows.length) return { all: false, ids: new Set() };
+  const replaced = new Set<string>();
+  const markSuperseded = (data: unknown, rowId: string) => {
+    const prev = isRecord(data) && isRecord(data.supersedes) ? data.supersedes.id : undefined;
+    if (typeof prev === 'string' && prev !== rowId) replaced.add(prev);
+  };
+  for (const row of rows) markSuperseded(row.data, row.id);
+  const superseding = await readSupersedingFacts(tx, { types: [claimType], targets: rows.map(r => r.id) });
+  for (const row of superseding) markSuperseded(row.data, row.id);
+
+  let refusedAll = false;
+  const refusedIds = new Set<string>();
+  for (const row of rows) {
     if (replaced.has(row.id) || !isRecord(row.data) || row.data.category !== 'refusal') continue;
-    if (row.data.authority !== 'directive') continue;
     const parsed = parseRefusalClaim(row.data, nowMs);
     if (!parsed.active) continue;
-    if (parsed.targetIds.some(id => targets.has(id))) return true;
-    if (!parsed.targetIds.length && GRAPH_REFUSAL_INTENTS.has(parsed.intentKey)) return true;
-    if (parsed.unscoped && (parsed.goal === 'knowledge_graph' || parsed.goal === 'graph_evolution')) return true;
+    if (!parsed.targetIds.length && GRAPH_REFUSAL_INTENTS.has(parsed.intentKey)) {
+      refusedAll = true;
+      break;
+    }
+    if (parsed.unscoped && (!parsed.goal || parsed.goal === 'knowledge_graph' || parsed.goal === 'graph_evolution')) {
+      refusedAll = true;
+      break;
+    }
+    for (const tid of parsed.targetIds) refusedIds.add(tid);
   }
-  return false;
+  return { all: refusedAll, ids: refusedIds };
+}
+
+export async function isGraphTargetsRefused(tx: ReadTransaction, targetIds: readonly string[], nowMs = Date.now()) {
+  return isGraphRefusalBlocked(await loadGraphRefusalState(tx, nowMs), targetIds);
+}
+
+export type HostPrereqDagResult =
+  | Readonly<{ ok: true; truncated: false; edgeIds: readonly FactId[] }>
+  | Readonly<{
+      ok: false; reason: 'self_loop' | 'cycle' | 'truncated'; truncated: boolean; edgeIds: readonly FactId[];
+    }>;
+
+export async function checkHostPrerequisiteDag(
+  tx: ReadTransaction,
+  candidate: {
+    readonly kind: KnowledgeEdgeKind;
+    readonly fromId: FactId;
+    readonly toId: FactId;
+    readonly excludeEdgeId?: FactId;
+  },
+  limits: {
+    readonly pageLimit: number; readonly maxNodes: number; readonly maxEdges: number; readonly maxDepth: number;
+  } = HOST_PREREQ_BFS_LIMITS,
+): Promise<HostPrereqDagResult> {
+  if (!isPrerequisiteDagEdgeKind(candidate.kind)) return { ok: true, truncated: false, edgeIds: [] };
+  const read = storageRead(tx);
+  const canonCache = new Map<FactId, FactId>();
+  const resolveCanon = async (id: FactId): Promise<FactId> => {
+    const cached = canonCache.get(id);
+    if (cached !== undefined) return cached;
+    let resolved = id;
+    try {
+      const fact = await read.fact(id, { mode: 'following' });
+      if (fact.type === assetType) {
+        resolved = (await openKnowledgeEntity(read, fact.ref.id)).snapshot.ref.id;
+      }
+    } catch (error) {
+      if (!isFactUnavailable(error) && !(error instanceof ContentDomainError)) throw error;
+    }
+    canonCache.set(id, resolved);
+    return resolved;
+  };
+  const [canonFrom, canonTo] = await Promise.all([resolveCanon(candidate.fromId), resolveCanon(candidate.toId)]);
+  if (canonFrom === canonTo) {
+    return { ok: false, reason: 'self_loop', truncated: false, edgeIds: [] };
+  }
+  const visitedNodes = new Set<FactId>([candidate.toId, canonTo]);
+  let frontier: FactId[] = [...visitedNodes];
+  const visitedEdgeIds = new Set<FactId>();
+  let depth = 0;
+  while (frontier.length > 0) {
+    if (depth >= limits.maxDepth) {
+      return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
+    }
+    depth += 1;
+    const rows = await readEdgeDirectory(tx, {
+      anchors: frontier,
+      direction: 'out',
+      relations: prerequisiteDagEdgeKinds,
+      state: 'explicit',
+      order: 'id',
+      limit: limits.pageLimit + 1,
+    });
+    if (rows.length > limits.pageLimit) {
+      return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
+    }
+    const nextFrontier: FactId[] = [];
+    for (const row of rows) {
+      if (candidate.excludeEdgeId !== undefined && row.id === candidate.excludeEdgeId) continue;
+      if (!visitedEdgeIds.has(row.id)) {
+        if (visitedEdgeIds.size >= limits.maxEdges) {
+          return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
+        }
+        visitedEdgeIds.add(row.id);
+      }
+      let rawTo: FactId | undefined;
+      try {
+        rawTo = parseKnowledgeEdge(row.data).to.sourceUse.id;
+      } catch {
+        const fallback = isRecord(row.data) && isRecord(row.data.to) && isRecord(row.data.to.sourceUse)
+          ? row.data.to.sourceUse.id : undefined;
+        if (typeof fallback === 'string' && ulidExact.test(fallback)) rawTo = factId(fallback);
+      }
+      if (!rawTo) {
+        return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
+      }
+      const canonTarget = await resolveCanon(rawTo);
+      if (
+        rawTo === candidate.fromId || rawTo === canonFrom ||
+        canonTarget === candidate.fromId || canonTarget === canonFrom
+      ) {
+        return { ok: false, reason: 'cycle', truncated: false, edgeIds: [...visitedEdgeIds] };
+      }
+      const nextIds = canonTarget !== rawTo ? [rawTo, canonTarget] : [rawTo];
+      for (const nextId of nextIds) {
+        if (!visitedNodes.has(nextId)) {
+          if (visitedNodes.size >= limits.maxNodes) {
+            return { ok: false, reason: 'truncated', truncated: true, edgeIds: [...visitedEdgeIds] };
+          }
+          visitedNodes.add(nextId);
+          nextFrontier.push(nextId);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return { ok: true, truncated: false, edgeIds: [...visitedEdgeIds] };
+}
+
+export async function assertHostPrerequisiteDag(
+  tx: ReadTransaction,
+  candidate: {
+    readonly kind: KnowledgeEdgeKind;
+    readonly fromId: FactId;
+    readonly toId: FactId;
+    readonly excludeEdgeId?: FactId;
+  },
+  limits?: Parameters<typeof checkHostPrerequisiteDag>[2],
+): Promise<readonly FactId[]> {
+  const verdict = await checkHostPrerequisiteDag(tx, candidate, limits);
+  if (verdict.ok) return verdict.edgeIds;
+  if (verdict.reason === 'self_loop') {
+    throw new KnowledgeEdgeCycleError('先修有向边重定向后指向自身，禁止自环。');
+  }
+  if (verdict.reason === 'cycle') {
+    throw new KnowledgeEdgeCycleError('先修子图存在有向环路，禁止写入。');
+  }
+  throw new KnowledgeEdgeCycleError('先修子图环路检查超出有界上限，已保守拒绝写入。');
 }
 
 function isTurnOnlyRow(row: { readonly data: unknown; readonly purpose: readonly string[] }) {
@@ -252,49 +418,84 @@ function isTurnOnlyRow(row: { readonly data: unknown; readonly purpose: readonly
     row.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
 }
 
-function collectGraphProposalIds(type: string, input: Record<string, unknown>): string[] {
+const NESTED_ID_ARRAY_KEYS = new Set([
+  'sourceUses', 'candidates', 'evidence', 'existingPrerequisiteEdgeIds', 'basis',
+]);
+const NESTED_ID_OBJECT_KEYS = new Set(['sourceUse', 'verification', 'edge', 'from', 'to', 'resolution']);
+
+function collectNestedGraphIds(value: unknown, ids: Set<string>, depth = 0): void {
+  if (depth > 6 || value == null) return;
+  if (typeof value === 'string') {
+    if (ulidExact.test(value)) ids.add(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectNestedGraphIds(item, ids, depth + 1);
+    return;
+  }
+  if (!isRecord(value)) return;
+  if (typeof value.id === 'string' && ulidExact.test(value.id)) ids.add(value.id);
+  if (typeof value.into === 'string' && ulidExact.test(value.into)) ids.add(value.into);
+  if (typeof value.childId === 'string' && ulidExact.test(value.childId)) ids.add(value.childId);
+  for (const [k, v] of Object.entries(value)) {
+    if (NESTED_ID_ARRAY_KEYS.has(k) || NESTED_ID_OBJECT_KEYS.has(k) ||
+        k === 'children' || k === 'reattachments') {
+      collectNestedGraphIds(v, ids, depth + 1);
+    }
+  }
+}
+
+export function collectGraphProposalIds(_type: string, input: Record<string, unknown>): string[] {
   const ids = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value === 'string' && ulidExact.test(value)) ids.add(value);
-  };
-  add(input.id);
-  add(input.into);
-  const edge = isRecord(input.edge) ? input.edge : undefined;
-  if (edge) {
-    const from = isRecord(edge.from) && isRecord(edge.from.sourceUse) ? edge.from.sourceUse.id : undefined;
-    const to = isRecord(edge.to) && isRecord(edge.to.sourceUse) ? edge.to.sourceUse.id : undefined;
-    add(from);
-    add(to);
-    if (Array.isArray(edge.sourceUses)) {
-      for (const use of edge.sourceUses) if (isRecord(use)) add(use.id);
-    }
-  }
-  if (type === evolveGraphCommand && Array.isArray(input.children)) {
-    for (const child of input.children) {
-      if (!isRecord(child)) continue;
-      add(child.id);
-      const res = isRecord(child.resolution) ? child.resolution : undefined;
-      if (res && Array.isArray(res.sourceUses)) {
-        for (const use of res.sourceUses) if (isRecord(use)) add(use.id);
-      }
-    }
-  }
-  if (type === evolveGraphCommand && Array.isArray(input.reattachments)) {
-    for (const item of input.reattachments) {
-      if (!isRecord(item)) continue;
-      if (isRecord(item.edge)) add(item.edge.id);
-      if (Array.isArray(item.evidence)) {
-        for (const use of item.evidence) if (isRecord(use)) add(use.id);
-      }
-    }
-  }
+  collectNestedGraphIds(input, ids, 0);
   return [...ids];
+}
+
+function assertUsesLiveAndClean(
+  uses: readonly KnowledgeSourceUse[],
+  rowById: ReadonlyMap<string, {
+    readonly currentRev: number;
+    readonly accessEpoch: string;
+    readonly purpose: readonly string[];
+    readonly data: unknown;
+    readonly type: string;
+  }>,
+  purpose: string,
+  label: string,
+) {
+  for (const use of uses) {
+    const row = rowById.get(use.id);
+    if (
+      !row ||
+      row.currentRev !== use.rev ||
+      row.accessEpoch !== use.accessEpoch ||
+      (!row.purpose.includes(purpose) && !row.purpose.includes('all')) ||
+      isTurnOnlyRow(row) ||
+      isCuriosityIsolated({ ...row, value: row.data })
+    ) {
+      throw requestError(409, `${label}已变化、撤权或受隔离，无法采纳。`, 'proposal_unavailable');
+    }
+  }
+}
+
+function parseRawUseList(raw: unknown): KnowledgeSourceUse[] {
+  if (!Array.isArray(raw)) return [];
+  const out: KnowledgeSourceUse[] = [];
+  for (const entry of raw) {
+    try {
+      out.push(parseSourceUse(entry));
+    } catch {
+      throw requestError(400, '图谱提议来源见证格式无效。', 'invalid_request');
+    }
+  }
+  return out;
 }
 
 export async function verifyGraphProposalAdmission(
   tx: ReadTransaction, type: string, input: Record<string, unknown>, purpose: string,
 ) {
   const ids = collectGraphProposalIds(type, input);
+  await assertUnburned(tx, 'fact', ids);
   const held = await listMemoryHolds(tx);
   if (ids.some(id => held.has(id))) {
     throw requestError(409, '提议涉及的目标或来源已被暂缓，无法采纳。', 'proposal_unavailable');
@@ -302,8 +503,12 @@ export async function verifyGraphProposalAdmission(
   if (await isGraphTargetsRefused(tx, ids)) {
     throw requestError(409, '学习者已拒绝该图谱范围的变更，无法采纳。', 'proposal_refused');
   }
-  const existingIds = ids.filter(id => !(type === evolveGraphCommand && input.action === 'split' &&
-    Array.isArray(input.children) && input.children.some(c => isRecord(c) && c.id === id)));
+  const splitChildIds = new Set<string>(
+    type === evolveGraphCommand && input.action === 'split' && Array.isArray(input.children)
+      ? input.children.flatMap(c => (isRecord(c) && typeof c.id === 'string' ? [c.id] : []))
+      : [],
+  );
+  const existingIds = ids.filter(id => !splitChildIds.has(id));
   const rows = existingIds.length ? await readFactsWithRevs(tx, { ids: existingIds, purpose }) : [];
   const byId = new Map(rows.map(r => [r.id as string, r]));
   for (const row of rows) {
@@ -311,31 +516,81 @@ export async function verifyGraphProposalAdmission(
       throw requestError(409, '提议涉及受隔离内容，无法采纳。', 'proposal_unavailable');
     }
   }
-  if (type === withdrawKnowledgeEdgeCommand ||
-      (type === evolveGraphCommand && (input.action === 'withdraw_edge' || input.action === 'update_edge'))) {
-    const edgeRow = typeof input.id === 'string' ? byId.get(input.id) : undefined;
-    if (!edgeRow || edgeRow.type !== knowledgeEdgeType || edgeRow.currentRev !== input.expectedRev ||
-        (input.expectedAccessEpoch !== undefined && edgeRow.accessEpoch !== input.expectedAccessEpoch)) {
+  const verifyExistingEdge = async (
+    edgeId: string, expectedRev: unknown, expectedEpoch: unknown, requiredPurpose: string,
+  ) => {
+    const edgeRow = byId.get(edgeId);
+    if (!edgeRow || edgeRow.type !== knowledgeEdgeType || edgeRow.currentRev !== expectedRev ||
+        (expectedEpoch !== undefined && edgeRow.accessEpoch !== expectedEpoch)) {
       throw requestError(409, '知识边版本或授权代次已变化，请刷新后重试。', 'revision_conflict');
     }
     const existingEdge = parseKnowledgeEdge(edgeRow.data);
-    const epIds = existingEdge.sourceUses.map(u => u.id);
+    const existingUses = [
+      ...existingEdge.sourceUses,
+      ...(existingEdge.verification ? [existingEdge.verification] : []),
+    ];
+    const epIds = [...new Set(existingUses.map(u => u.id))];
+    await assertUnburned(tx, 'fact', epIds);
     if (epIds.some(id => held.has(id)) || await isGraphTargetsRefused(tx, epIds)) {
-      throw requestError(409, '知识边端点或来源已暂缓或被拒绝，无法采纳。', 'proposal_unavailable');
+      throw requestError(409, '知识边端点、来源或核验证明已暂缓或被拒绝，无法采纳。', 'proposal_unavailable');
     }
-    const epRows = await readFactsWithRevs(tx, { ids: epIds, purpose });
-    if (epRows.length !== new Set(epIds).size ||
-        epRows.some(r => isTurnOnlyRow(r) || isCuriosityIsolated({ ...r, value: r.data }))) {
-      throw requestError(409, '知识边端点或来源已失效、撤权或受隔离。', 'proposal_unavailable');
+    const epRows = await readFactsWithRevs(tx, { ids: epIds, purpose: requiredPurpose });
+    const epById = new Map(epRows.map(r => [r.id as string, r]));
+    assertUsesLiveAndClean(existingUses, epById, requiredPurpose, '知识边端点、来源或核验证明');
+  };
+
+  if (type === withdrawKnowledgeEdgeCommand ||
+      (type === evolveGraphCommand && (input.action === 'withdraw_edge' || input.action === 'update_edge'))) {
+    const edgeId = typeof input.id === 'string' ? input.id : '';
+    const edgePurpose = type === evolveGraphCommand && input.action === 'update_edge' &&
+      input.purpose === 'teaching' ? 'teaching' : purpose;
+    await verifyExistingEdge(edgeId, input.expectedRev, input.expectedAccessEpoch, edgePurpose);
+    if (type === evolveGraphCommand && input.action === 'update_edge') {
+      const nextEdge = parseEdgeClaim(input.edge);
+      assertUsesLiveAndClean(nextEdge.sourceUses, byId, edgePurpose, '新知识边来源');
+      await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, nextEdge);
+      if (isPrerequisiteDagEdgeKind(nextEdge.kind)) {
+        await assertHostPrerequisiteDag(tx, {
+          kind: nextEdge.kind,
+          fromId: nextEdge.from.sourceUse.id,
+          toId: nextEdge.to.sourceUse.id,
+          excludeEdgeId: factId(edgeId),
+        });
+      }
+    }
+  }
+  if (type === evolveGraphCommand && input.action === 'split') {
+    const splitPurpose = input.purpose === 'teaching' ? 'teaching' : purpose;
+    const parentRow = typeof input.id === 'string' ? byId.get(input.id) : undefined;
+    if (!parentRow || parentRow.currentRev !== input.expectedRev) {
+      throw requestError(409, '待拆分概念版本已变化，请刷新后重试。', 'revision_conflict');
+    }
+    const childUses: KnowledgeSourceUse[] = [];
+    if (Array.isArray(input.children)) {
+      for (const child of input.children) {
+        if (!isRecord(child) || !isRecord(child.resolution)) continue;
+        childUses.push(...parseRawUseList(child.resolution.sourceUses));
+        childUses.push(...parseRawUseList(child.resolution.candidates));
+      }
+    }
+    assertUsesLiveAndClean(childUses, byId, splitPurpose, '拆分来源或候选实体');
+    if (Array.isArray(input.reattachments)) {
+      for (const item of input.reattachments) {
+        if (!isRecord(item)) continue;
+        const edgeUse = parseSourceUse(item.edge);
+        await verifyExistingEdge(edgeUse.id, edgeUse.rev, edgeUse.accessEpoch, splitPurpose);
+        assertUsesLiveAndClean(parseRawUseList(item.evidence), byId, splitPurpose, '重挂细分依据');
+      }
     }
   }
   if (type === 'content.createKnowledgeEdge') {
     const { edge } = parseEdgeWrite(input);
-    for (const use of edge.sourceUses) {
-      const row = byId.get(use.id);
-      if (!row || row.currentRev !== use.rev || row.accessEpoch !== use.accessEpoch) {
-        throw requestError(409, '知识边来源版本或授权代次已变化。', 'revision_conflict');
-      }
+    assertUsesLiveAndClean(edge.sourceUses, byId, purpose, '知识边来源');
+    await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
+    if (isPrerequisiteDagEdgeKind(edge.kind)) {
+      await assertHostPrerequisiteDag(tx, {
+        kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id,
+      });
     }
   }
 }
@@ -396,6 +651,9 @@ export function classifyDecisionError(error: unknown): ClassifiedDecisionError |
   }
   if (error instanceof ClaimInputError) {
     return { status: 400, message: error.message, code: 'invalid_request', retryable: false };
+  }
+  if (error instanceof KnowledgeEdgeCycleError) {
+    return { status: 400, message: error.message || '知识边形成环路或自环。', code: 'invalid_input', retryable: false };
   }
   if (isFactUnavailable(error) || isFactWitnessMismatch(error) ||
       error instanceof AssetBasisError || error instanceof KnowledgeEdgeBasisError) {

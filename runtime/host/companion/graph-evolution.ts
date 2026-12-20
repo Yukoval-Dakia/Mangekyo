@@ -3,19 +3,20 @@ import {
 } from '@mangekyo/teaching/graph-tools';
 import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
-  canonicalJsonString, commandId, createPropagationHooks, derivationId, factId, FactReadDeniedError,
-  invalidateDerivationTree, isFactUnavailable, isRecord, listFactsStatus, parseManifest, readEffectiveDerivation,
-  readEdgeDirectory, readFactRevHistory, readFactsWithRevs, readLearnerClock, readSlotDerivations, stableId,
-  storeSettledValue, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
-  type ManifestInput, type ReadTransaction, type Revision,
+  assertUnburned, canonicalJsonString, commandId, createPropagationHooks, derivationId, factId, FactReadDeniedError,
+  invalidateDerivationTree, isFactUnavailable, isRecord, LifecycleError, listFactsStatus, manifestFactInputs,
+  parseManifest, readEffectiveDerivation, readEdgeDirectory, readFactRevHistory, readFactsWithRevs, readLearnerClock,
+  readSlotDerivations, revalidateManifest, stableId, storeSettledValue, type CommandHooks, type Db,
+  type DbTransaction, type FactId, type FactSnapshot, type Json, type Manifest, type ManifestInput,
+  type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   isSourceFactId, parseLearningReference, sourceReference, type SourceRefV1,
 } from '@mangekyo/module-activity/views/source-values';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import {
-  AssetBasisError, assetType, checkQuestionTeachingSources, checkTextbookBasis, parseAsset, questionAsset,
-  textbookPageFrom, textbookPageType,
+  AssetBasisError, assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, checkTextbookBasis,
+  parseAsset, questionAsset, textbookPageFrom, textbookPageType,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   conceptLivingDeriver, conceptLivingKey, conceptLivingSlotType, evolveGraphCommand, livingSlotTargetKinds,
@@ -23,8 +24,8 @@ import {
   textbookLivingSlotType, type ConceptLivingSlotValue, type LivingSlotTargetKind, type TextbookLivingSlotValue,
 } from '@mangekyo/module-content/views/graph-evolution';
 import {
-  isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError, knowledgeEdgeType,
-  knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseKnowledgeEdge, verifyKnowledgeEdge,
+  assertNoCanonicalSelfLoop, isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError,
+  knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseKnowledgeEdge, verifyKnowledgeEdge,
   type KnowledgeEdge, type KnowledgeSourceUse,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName, openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
@@ -37,7 +38,9 @@ import {
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
-import { handleUnifiedProposalDecision, isGraphTargetsRefused } from '../core/decisions.ts';
+import {
+  assertHostPrerequisiteDag, handleUnifiedProposalDecision, isGraphTargetsRefused,
+} from '../core/decisions.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import {
   purpose, purposeReader, storageRead, studioHost, studioLearner, studioModule, toWitness,
@@ -56,7 +59,8 @@ export { L1_REVERSIBLE_EDGE_KINDS };
 
 const LIVING_EDGE_PAGE_LIMIT = 64;
 const LIVING_SLOT_TARGET_LIMIT = 8;
-const PREREQ_EDGE_CHECK_LIMIT = 128;
+const EDGE_HISTORY_ID_LIMIT = 32;
+const EDGE_HISTORY_ROW_LIMIT = 256;
 const ownerAccess: SourceAccess = { recipient: 'learner' };
 
 export type GraphEvolutionScope = Readonly<{
@@ -200,19 +204,6 @@ export async function executeSaveEdge(
   const result = await run(args, step);
   if ('ok' in result && result.ok === true) return { ok: true, data: result };
   return result as GraphToolResult;
-}
-
-async function collectPrerequisiteEdgeIds(tx: ReadTransaction, fromId: FactId, toId: FactId): Promise<FactId[]> {
-  const rows = await readEdgeDirectory(tx, {
-    anchors: [fromId, toId],
-    direction: 'both',
-    relations: ['prereq_of', 'prerequisite', 'successor', 'part_of'],
-    state: 'explicit',
-    purpose,
-    order: 'id',
-    limit: PREREQ_EDGE_CHECK_LIMIT,
-  });
-  return rows.map(row => row.id);
 }
 
 export async function executeEvolveGraph(
@@ -414,9 +405,16 @@ export async function executeEvolveGraph(
         throw new RequestError(400, '目标不是知识边。', 'invalid_args');
       }
       const existingEdge = parseKnowledgeEdge(existingFact.value);
-      const existingIds = [edgeId, ...existingEdge.sourceUses.map(u => u.id)];
+      const existingUses = [
+        ...existingEdge.sourceUses,
+        ...(existingEdge.verification ? [existingEdge.verification] : []),
+      ];
+      const existingIds = [...new Set([edgeId, ...existingUses.map(u => u.id)])];
       if (existingIds.some(id => held.has(id))) {
-        throw new KnowledgeEdgeBasisError('知识边端点或来源已暂缓。');
+        throw new KnowledgeEdgeBasisError('知识边端点、来源或核验证明已暂缓。');
+      }
+      for (const use of existingUses) {
+        await loadVerified(use.id, use.rev, use.accessEpoch);
       }
       await readKnowledgeSources(tx, existingEdge, wsAccess);
       await readKnowledgeSources(tx, existingEdge, ownerAccess);
@@ -484,8 +482,14 @@ export async function executeEvolveGraph(
       }
       await readKnowledgeSources(tx, newEdge, wsAccess);
       await readKnowledgeSources(tx, newEdge, ownerAccess);
+      await assertNoCanonicalSelfLoop({ learner: tx.learner, read }, newEdge);
       const existingPrereqs = isPrerequisiteDagEdgeKind(newEdge.kind)
-        ? await collectPrerequisiteEdgeIds(tx, fromFact.ref.id, toFact.ref.id)
+        ? await assertHostPrerequisiteDag(tx, {
+            kind: newEdge.kind,
+            fromId: fromFact.ref.id,
+            toId: toFact.ref.id,
+            excludeEdgeId: edgeId,
+          })
         : undefined;
       targetId = edgeId;
       targetRev = expectedRev;
@@ -583,19 +587,79 @@ async function invalidateSlot(
   }
 }
 
+type FactWitnessEntry = Readonly<{ fact: FactSnapshot; mode: 'pinned' | 'following' }>;
+
+function createTrackingReader(
+  base: ReturnType<typeof purposeReader>,
+  held: ReadonlySet<string>,
+) {
+  const collected: FactWitnessEntry[] = [];
+  const checkClean = (snap: FactSnapshot) => {
+    if (isTurnOnlyFact(snap) || isCuriosityIsolated(snap)) {
+      throw new AssetBasisError('活槽依据受隔离保护。', 'basis_stale');
+    }
+  };
+  const read: ReturnType<typeof purposeReader> = {
+    ...base,
+    async fact(id, options) {
+      if (held.has(id)) throw new AssetBasisError('活槽依据已暂缓。', 'basis_stale');
+      const snap = await base.fact(id, options);
+      checkClean(snap);
+      collected.push({ fact: snap, mode: options.mode });
+      return snap;
+    },
+    async reopen(ref) {
+      if (held.has(ref.id)) throw new AssetBasisError('活槽依据已暂缓。', 'basis_stale');
+      const snap = await base.reopen(ref);
+      checkClean(snap);
+      collected.push({ fact: snap, mode: ref.mode });
+      return snap;
+    },
+  };
+  return { read, collected };
+}
+
 async function verifyBasisClean(
   tx: ReadTransaction,
   basis: readonly { readonly id: FactId }[] | undefined,
   held: ReadonlySet<string>,
   maySend: WorkspaceSourceRecipient,
-): Promise<boolean> {
-  if (!basis?.length) return true;
+): Promise<{ readonly ok: true; readonly entries: readonly FactWitnessEntry[] } | { readonly ok: false }> {
+  if (!basis?.length) return { ok: true, entries: [] };
+  const entries: FactWitnessEntry[] = [];
   for (const item of basis) {
     const checked = await readTeachingFact(tx, item.id, maySend, held);
-    if (!checked.ok) return false;
+    if (!checked.ok) return { ok: false };
+    entries.push({ fact: checked.fact, mode: 'following' });
   }
-  return true;
+  return { ok: true, entries };
 }
+
+async function collectMaterialWitnesses(
+  tx: ReadTransaction,
+  entries: readonly FactWitnessEntry[],
+  maySend: WorkspaceSourceRecipient,
+  held: ReadonlySet<string>,
+): Promise<readonly FactWitnessEntry[]> {
+  const seen = new Set<string>();
+  const out: FactWitnessEntry[] = [];
+  for (const { fact } of entries) {
+    if (fact.type !== 'activity.intakeDocument' && fact.type !== 'activity.workbookPaper') continue;
+    const matId = isRecord(fact.value) ? fact.value.materialId : undefined;
+    if (!isSourceFactId(matId) || seen.has(matId)) continue;
+    seen.add(matId);
+    const checked = await readTeachingFact(tx, factId(matId), maySend, held);
+    if (!checked.ok) throw new AssetBasisError('原卷材料不可用。', 'basis_stale');
+    out.push({ fact: checked.fact, mode: 'following' });
+  }
+  return out;
+}
+
+const isLivingBasisError = (error: unknown) =>
+  isFactUnavailable(error) ||
+  error instanceof AssetBasisError ||
+  error instanceof ContentDomainError ||
+  error instanceof KnowledgeEdgeBasisError;
 
 async function collectVerifiedEdgesForLivingSlot(
   tx: ReadTransaction,
@@ -616,7 +680,9 @@ async function collectVerifiedEdgesForLivingSlot(
   const truncated = dirRows.length > LIVING_EDGE_PAGE_LIMIT;
   const rows = truncated ? dirRows.slice(0, LIVING_EDGE_PAGE_LIMIT) : dirRows;
   const reader = purposeReader(tx, maySend);
-  const edges: { id: FactId; fact: FactSnapshot; edge: KnowledgeEdge; sources: readonly FactSnapshot[] }[] = [];
+  const edges: {
+    id: FactId; fact: FactSnapshot; edge: KnowledgeEdge; tracked: readonly FactWitnessEntry[];
+  }[] = [];
   let excludedCount = 0;
 
   for (const row of rows) {
@@ -632,53 +698,66 @@ async function collectVerifiedEdgesForLivingSlot(
       excludedCount += 1;
       continue;
     }
-    if (parsed.sourceUses.some(u => held.has(u.id))) {
+    const edgeUses = [...parsed.sourceUses, ...(parsed.verification ? [parsed.verification] : [])];
+    if (edgeUses.some(u => held.has(u.id))) {
       excludedCount += 1;
       continue;
     }
+    const liveEntries: FactWitnessEntry[] = [];
     let sourcesOk = true;
-    for (const use of parsed.sourceUses) {
+    for (const use of edgeUses) {
       const live = await readTeachingFact(tx, use.id, maySend, held);
       if (!live.ok || live.fact.ref.rev !== use.rev || live.fact.accessEpoch !== use.accessEpoch) {
         sourcesOk = false;
         break;
       }
+      liveEntries.push({ fact: live.fact, mode: 'following' });
     }
     if (!sourcesOk) {
       excludedCount += 1;
       continue;
     }
-    let validSources: readonly FactSnapshot[];
+    const edgeTracker = createTrackingReader(reader, held);
     try {
-      validSources = await verifyKnowledgeEdge({ learner: tx.learner, read: reader }, parsed);
+      await verifyKnowledgeEdge({ learner: tx.learner, read: edgeTracker.read }, parsed);
+      const extraMats = await collectMaterialWitnesses(tx, [...liveEntries, ...edgeTracker.collected], maySend, held);
+      edges.push({
+        id: row.id,
+        fact: openedEdge.fact,
+        edge: parsed,
+        tracked: [...liveEntries, ...edgeTracker.collected, ...extraMats],
+      });
     } catch (error) {
-      if (isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError ||
-          error instanceof AssetBasisError || error instanceof ContentDomainError) {
+      if (isLivingBasisError(error)) {
         excludedCount += 1;
         continue;
       }
       throw error;
     }
-    edges.push({ id: row.id, fact: openedEdge.fact, edge: parsed, sources: validSources });
   }
   return { edges, excludedCount, truncated };
 }
 
-function buildManifestInputs(facts: readonly FactSnapshot[]): ManifestInput[] {
-  const seen = new Map<string, ManifestInput>();
-  for (const fact of facts) {
-    const key = `${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}`;
-    if (!seen.has(key)) {
-      seen.set(key, {
-        kind: 'fact',
-        id: fact.ref.id,
-        rev: fact.ref.rev,
-        accessEpoch: fact.accessEpoch,
-        mode: 'following',
-      });
+function dedupeWitnessEntries(entries: readonly FactWitnessEntry[]): readonly FactWitnessEntry[] {
+  const seen = new Map<string, FactWitnessEntry>();
+  for (const entry of entries) {
+    const key = `${entry.fact.ref.id}:${entry.fact.ref.rev}:${entry.fact.accessEpoch}`;
+    const existing = seen.get(key);
+    if (!existing || (existing.mode === 'pinned' && entry.mode === 'following')) {
+      seen.set(key, entry);
     }
   }
   return [...seen.values()];
+}
+
+function buildManifestInputs(entries: readonly FactWitnessEntry[]): ManifestInput[] {
+  return dedupeWitnessEntries(entries).map(({ fact, mode }) => ({
+    kind: 'fact',
+    id: fact.ref.id,
+    rev: fact.ref.rev,
+    accessEpoch: fact.accessEpoch,
+    mode,
+  }));
 }
 
 export async function executeRefreshLivingSlots(
@@ -736,15 +815,16 @@ export async function executeRefreshLivingSlots(
     let anyTruncated = false;
 
     const settle = async (
-      slotType: string, slotKey: string, deriver: string, value: Json, facts: readonly FactSnapshot[],
+      slotType: string, slotKey: string, deriver: string, value: Json, entries: readonly FactWitnessEntry[],
     ) => {
+      const deduped = dedupeWitnessEntries(entries);
       const gatherTick = await readLearnerClock(tx);
       const manifest = parseManifest({
         version: 1,
         learner: tx.learner,
         purpose,
         gatherTick,
-        inputs: buildManifestInputs(facts),
+        inputs: buildManifestInputs(deduped),
       });
       const existing = await readEffectiveDerivation(tx, { slotType, slotKey, requireCurrent: true });
       const wrappedValue = { kind: 'value', value };
@@ -770,7 +850,7 @@ export async function executeRefreshLivingSlots(
           }, hooks);
         });
       }
-      for (const f of facts) trackedWitnesses.push(toWitness(f, 'following'));
+      for (const entry of deduped) trackedWitnesses.push(toWitness(entry.fact, entry.mode));
       return settledId;
     };
 
@@ -815,7 +895,9 @@ export async function executeRefreshLivingSlots(
           await failTarget(target, 'not_found', conceptLivingSlotType, slotKey, conceptLivingDeriver);
           continue;
         }
+        const targetTracker = createTrackingReader(reader, held);
         let asset;
+        let basisWitnesses: FactWitnessEntry[] = [];
         try {
           asset = parseAsset(fact.value);
           if ((asset.kind !== 'concept' && asset.kind !== 'method' && asset.kind !== 'archetype') ||
@@ -823,13 +905,17 @@ export async function executeRefreshLivingSlots(
             await failTarget(target, 'basis_stale', conceptLivingSlotType, slotKey, conceptLivingDeriver);
             continue;
           }
-          await checkTextbookBasis(reader, asset.basis ?? []);
-          if (!await verifyBasisClean(tx, asset.basis, held, scope.maySend)) {
+          await checkTextbookBasis(targetTracker.read, asset.basis ?? []);
+          if (asset.basis?.length) await checkSharedMaterialProvenance(targetTracker.read, asset.basis);
+          const clean = await verifyBasisClean(tx, asset.basis, held, scope.maySend);
+          if (!clean.ok) {
             await failTarget(target, 'basis_stale', conceptLivingSlotType, slotKey, conceptLivingDeriver);
             continue;
           }
+          const extraMats = await collectMaterialWitnesses(tx, targetTracker.collected, scope.maySend, held);
+          basisWitnesses = [...targetTracker.collected, ...clean.entries, ...extraMats];
         } catch (error) {
-          if (isFactUnavailable(error) || error instanceof AssetBasisError) {
+          if (isLivingBasisError(error)) {
             await failTarget(target, 'basis_stale', conceptLivingSlotType, slotKey, conceptLivingDeriver);
             continue;
           }
@@ -846,7 +932,11 @@ export async function executeRefreshLivingSlots(
           excludedCount: collected.excludedCount,
           truncated: collected.truncated,
         });
-        const allFacts = [fact, ...collected.edges.flatMap(e => [e.fact, ...e.sources])];
+        const allFacts: FactWitnessEntry[] = [
+          { fact, mode: 'following' },
+          ...basisWitnesses,
+          ...collected.edges.flatMap(e => [{ fact: e.fact, mode: 'following' as const }, ...e.tracked]),
+        ];
         const derivId = await settle(
           conceptLivingSlotType, slotKey, conceptLivingDeriver, value as unknown as Json, allFacts,
         );
@@ -863,20 +953,26 @@ export async function executeRefreshLivingSlots(
           await failTarget(target, 'not_found', textbookLivingSlotType, slotKey, textbookLivingDeriver);
           continue;
         }
+        const targetTracker = createTrackingReader(reader, held);
         let page;
+        let basisWitnesses: FactWitnessEntry[] = [];
         try {
           page = textbookPageFrom(fact);
           if (page.archived) {
             await failTarget(target, 'basis_stale', textbookLivingSlotType, slotKey, textbookLivingDeriver);
             continue;
           }
-          await checkTextbookBasis(reader, page.basis ?? []);
-          if (!await verifyBasisClean(tx, page.basis, held, scope.maySend)) {
+          await checkTextbookBasis(targetTracker.read, page.basis ?? []);
+          if (page.basis?.length) await checkSharedMaterialProvenance(targetTracker.read, page.basis);
+          const clean = await verifyBasisClean(tx, page.basis, held, scope.maySend);
+          if (!clean.ok) {
             await failTarget(target, 'basis_stale', textbookLivingSlotType, slotKey, textbookLivingDeriver);
             continue;
           }
+          const extraMats = await collectMaterialWitnesses(tx, targetTracker.collected, scope.maySend, held);
+          basisWitnesses = [...targetTracker.collected, ...clean.entries, ...extraMats];
         } catch (error) {
-          if (isFactUnavailable(error) || error instanceof AssetBasisError) {
+          if (isLivingBasisError(error)) {
             await failTarget(target, 'basis_stale', textbookLivingSlotType, slotKey, textbookLivingDeriver);
             continue;
           }
@@ -896,7 +992,11 @@ export async function executeRefreshLivingSlots(
           excludedCount: collected.excludedCount,
           truncated: collected.truncated,
         });
-        const allFacts = [fact, ...collected.edges.flatMap(e => [e.fact, ...e.sources])];
+        const allFacts: FactWitnessEntry[] = [
+          { fact, mode: 'following' },
+          ...basisWitnesses,
+          ...collected.edges.flatMap(e => [{ fact: e.fact, mode: 'following' as const }, ...e.tracked]),
+        ];
         const derivId = await settle(
           textbookLivingSlotType, slotKey, textbookLivingDeriver, value as unknown as Json, allFacts,
         );
@@ -912,26 +1012,33 @@ export async function executeRefreshLivingSlots(
         await failTarget(target, 'not_found', questionMetaType, slotKey, questionMetaDeriver);
         continue;
       }
+      const targetTracker = createTrackingReader(reader, held);
       let qAsset;
       let draftSnapshot: FactSnapshot;
       let draft;
+      let basisWitnesses: FactWitnessEntry[] = [];
       try {
         qAsset = questionAsset(fact.value);
-        await checkQuestionTeachingSources(reader, qAsset);
-        if (!await verifyBasisClean(tx, qAsset.basis, held, scope.maySend)) {
+        await checkQuestionTeachingSources(targetTracker.read, qAsset);
+        const qClean = await verifyBasisClean(tx, qAsset.basis, held, scope.maySend);
+        if (!qClean.ok) {
           await failTarget(target, 'basis_stale', questionMetaType, slotKey, questionMetaDeriver);
           continue;
         }
-        const openedDraft = await openQuestionMetaDraft(reader, fact.ref);
+        const openedDraft = await openQuestionMetaDraft(targetTracker.read, fact.ref);
         draftSnapshot = openedDraft.snapshot;
         draft = openedDraft.draft;
-        if (held.has(draftSnapshot.ref.id) || isTurnOnlyFact(draftSnapshot) || isCuriosityIsolated(draftSnapshot) ||
-            !await verifyBasisClean(tx, draft.basis, held, scope.maySend)) {
+        if (draft.basis.length) await checkSharedMaterialProvenance(targetTracker.read, draft.basis);
+        const dClean = await verifyBasisClean(tx, draft.basis, held, scope.maySend);
+        if (held.has(draftSnapshot.ref.id) || isTurnOnlyFact(draftSnapshot) ||
+            isCuriosityIsolated(draftSnapshot) || !dClean.ok) {
           await failTarget(target, 'basis_stale', questionMetaType, slotKey, questionMetaDeriver);
           continue;
         }
+        const extraMats = await collectMaterialWitnesses(tx, targetTracker.collected, scope.maySend, held);
+        basisWitnesses = [...targetTracker.collected, ...qClean.entries, ...dClean.entries, ...extraMats];
       } catch (error) {
-        if (isFactUnavailable(error) || error instanceof AssetBasisError || error instanceof Error) {
+        if (isLivingBasisError(error)) {
           await failTarget(target, 'basis_stale', questionMetaType, slotKey, questionMetaDeriver);
           continue;
         }
@@ -961,7 +1068,12 @@ export async function executeRefreshLivingSlots(
         excludedCount: collected.excludedCount,
         truncated: collected.truncated,
       };
-      const allFacts = [fact, draftSnapshot, ...collected.edges.flatMap(e => [e.fact, ...e.sources])];
+      const allFacts: FactWitnessEntry[] = [
+        { fact, mode: 'following' },
+        { fact: draftSnapshot, mode: 'following' },
+        ...basisWitnesses,
+        ...collected.edges.flatMap(e => [{ fact: e.fact, mode: 'following' as const }, ...e.tracked]),
+      ];
       const derivId = await settle(
         questionMetaType, slotKey, questionMetaDeriver, value as unknown as Json, allFacts,
       );
@@ -1024,9 +1136,13 @@ export async function readGraphAdjacency(
   options: {
     readonly maySend?: WorkspaceSourceRecipient;
     readonly edgeHistoryIds?: readonly FactId[];
+    readonly historyLimit?: number;
   } = {},
 ) {
   const maySend = options.maySend ?? (() => true);
+  const rowLimit = Math.max(1, Math.min(EDGE_HISTORY_ROW_LIMIT, Math.floor(
+    options.historyLimit ?? EDGE_HISTORY_ROW_LIMIT,
+  )));
   return studioHost(db).snapshot(async tx => {
     const graph = await readKnowledgeGraph(
       tx,
@@ -1041,24 +1157,33 @@ export async function readGraphAdjacency(
         hop,
       }),
     );
-    const history = options.edgeHistoryIds?.length
-      ? await readFactRevHistory(tx, { factIds: options.edgeHistoryIds, order: 'rev_asc' })
+    const uniqueHistoryIds = [...new Set(options.edgeHistoryIds ?? [])];
+    let historyTruncated = uniqueHistoryIds.length > EDGE_HISTORY_ID_LIMIT;
+    const boundedIds = uniqueHistoryIds.slice(0, EDGE_HISTORY_ID_LIMIT);
+    const rawHistory = boundedIds.length
+      ? await readFactRevHistory(tx, { factIds: boundedIds, order: 'rev_asc', limit: rowLimit + 1 })
       : [];
-    return { graph, history };
+    if (rawHistory.length > rowLimit) historyTruncated = true;
+    const history = rawHistory.length > rowLimit ? rawHistory.slice(0, rowLimit) : rawHistory;
+    const truncated = Boolean(graph?.truncated) || historyTruncated;
+    return { graph, history, truncated };
   });
 }
 
 export async function readLivingSlot(
   db: Db,
   target: LivingSlotTarget & { readonly rev?: Revision },
+  options: { readonly maySend?: WorkspaceSourceRecipient } = {},
 ) {
+  const maySend = options.maySend ?? (() => true);
   return studioHost(db).snapshot(async tx => {
     const slotType = target.kind === 'concept' ? conceptLivingSlotType
       : target.kind === 'textbook_page' ? textbookLivingSlotType : questionMetaType;
     let rev = target.rev;
     if (rev === undefined && target.kind !== 'concept') {
-      const [row] = await listFactsStatus(tx, [target.id]);
-      rev = row?.currentRev !== undefined ? parseRevision(row.currentRev) : undefined;
+      const [statusRow] = await listFactsStatus(tx, [target.id]);
+      if (!statusRow || statusRow.retractedRev !== null) return null;
+      rev = parseRevision(statusRow.currentRev);
     }
     const slotKey = target.kind === 'concept'
       ? conceptLivingKey({ id: target.id })
@@ -1067,7 +1192,46 @@ export async function readLivingSlot(
         : questionKey({ id: target.id, rev: rev ?? 1 });
     const row = await readEffectiveDerivation(tx, { slotType, slotKey, requireCurrent: true });
     if (!row) return null;
+    let manifest: Manifest;
+    try {
+      manifest = parseManifest(row.manifest);
+    } catch {
+      return null;
+    }
+    if (manifest.purpose !== purpose) return null;
+    const verdict = await revalidateManifest(tx, manifest, purpose);
+    if (verdict.kind !== 'valid' || verdict.freshness !== 'current') return null;
+    const manifestFacts = await manifestFactInputs(tx, manifest.inputs);
+    if (!manifestFacts.some(f => f.id === target.id)) return null;
+    const allIds = [...new Set<FactId>([target.id, ...manifestFacts.map(f => f.id)])];
+    try {
+      await assertUnburned(tx, 'fact', allIds);
+    } catch (error) {
+      if (error instanceof LifecycleError) return null;
+      throw error;
+    }
+    const held = await listMemoryHolds(tx);
+    if (allIds.some(id => held.has(id))) return null;
+    if (await isGraphTargetsRefused(tx, allIds)) return null;
+    const reader = purposeReader(tx, maySend);
+    for (const id of allIds) {
+      const checked = await readTeachingFact(tx, id, maySend, held);
+      if (!checked.ok) return null;
+    }
+    for (const input of manifestFacts) {
+      if (input.mode !== 'pinned') continue;
+      try {
+        const pinned = await reader.fact(input.id, {
+          mode: 'pinned', rev: parseRevision(input.rev), requirePurpose: purpose,
+        });
+        if (isTurnOnlyFact(pinned) || isCuriosityIsolated(pinned)) return null;
+      } catch (error) {
+        if (isFactUnavailable(error)) return null;
+        throw error;
+      }
+    }
     const parsed = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
+    if (parsed == null) return null;
     return {
       id: row.id,
       slotType,

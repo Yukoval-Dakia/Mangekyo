@@ -1,18 +1,16 @@
 import {
-  defineCommand, FactNotFoundError, isFactMemoryHeld, KernelCommandError, type CommandContext, type FactId,
-  type FactSnapshot, type FactWrite, type ReadContext,
+  defineCommand, isFactMemoryHeld, KernelCommandError, type CommandContext, type FactSnapshot, type FactWrite,
+  type ReadContext,
 } from '@mangekyo/kernel';
 import { parseGraphEvolution, type GraphEvolution } from '../facts/knowledge-entity/proposal.ts';
-import { assetType } from '../views/asset-contract.ts';
 import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-evolution.ts';
 import {
-  assertPrerequisiteDag, isEntityEndpoint, isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError,
-  KnowledgeEdgeCycleError, knowledgeEdgeType, knowledgeUseKey, openKnowledgeEdgeRevision,
-  parseKnowledgeEdge, readKnowledgeUse, sourceUse, verifyKnowledgeEdgeProposal,
-  type KnowledgeEndpoint, type KnowledgeSourceUse, type PrerequisiteDagEdgeInput,
+  isIsolatedGraphFact, KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeUseKey, openKnowledgeEdgeRevision,
+  parseKnowledgeEdge, readKnowledgeUse, sourceUse, verifyKnowledgeEdgeProposal, verifyPrerequisiteDagBounded,
+  type KnowledgeSourceUse,
 } from '../views/knowledge-edge.ts';
 import { openKnowledgeEntity } from '../views/knowledge-entity.ts';
-import { contentConflict, contentInvalid, dedupeBy, findFact, hasPurpose, sourceUseOf } from '../views/parse.ts';
+import { contentConflict, contentInvalid, dedupeBy, hasPurpose, sourceUseOf } from '../views/parse.ts';
 import { createKnowledgeEntity, mergeKnowledgeEntity } from './knowledge-entity/writes.ts';
 
 const uniqueUses = (uses: readonly KnowledgeSourceUse[]) => dedupeBy(uses, knowledgeUseKey);
@@ -34,11 +32,23 @@ function readForPurposes(read: ReadContext, purposes: readonly string[]): ReadCo
   };
 }
 
-async function canonicalNodeId(read: ReadContext, endpoint: KnowledgeEndpoint): Promise<FactId> {
-  if (!isEntityEndpoint(endpoint.kind)) return endpoint.sourceUse.id;
-  const current = await findFact(read, endpoint.sourceUse.id);
-  if (current?.type !== assetType) return endpoint.sourceUse.id;
-  return (await openKnowledgeEntity(read, current.ref.id)).snapshot.ref.id;
+async function verifyLiveUse(
+  ctx: CommandContext, read: ReadContext, use: KnowledgeSourceUse, requiredPurposes: readonly string[],
+): Promise<FactSnapshot> {
+  if (await isFactMemoryHeld(ctx.read, use.id)) {
+    throw new KnowledgeEdgeBasisError('知识边端点、来源或核验证明已暂缓。');
+  }
+  const live = await read.fact(use.id, { mode: 'following' });
+  if (live.ref.rev !== use.rev || live.accessEpoch !== use.accessEpoch) {
+    throw new KnowledgeEdgeBasisError('图谱演进依据版本或授权代次已变化。');
+  }
+  if (requiredPurposes.some(p => !hasPurpose(live.purpose, p))) {
+    throw new KnowledgeEdgeBasisError('图谱演进依据未覆盖所需用途。');
+  }
+  if (isIsolatedGraphFact(live)) {
+    throw new KnowledgeEdgeBasisError('图谱演进涉及受隔离内容。');
+  }
+  return live;
 }
 
 async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvolution, { action: 'split' }>) {
@@ -50,13 +60,13 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   if (redirects.length || snapshot.ref.rev !== expectedRev) {
     throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
   }
+  if (isIsolatedGraphFact(snapshot)) throw new KnowledgeEdgeBasisError('受隔离实体不能拆分。');
   if (children.some(child => child.entity.kind !== entity.kind)) throw contentInvalid('子实体须与原实体同类。');
   const parent = sourceUseOf(snapshot);
   const writes: FactWrite[] = [];
   for (const child of children) {
-    for (const src of child.sources) {
-      if (await isFactMemoryHeld(ctx.read, src.id)) throw new KnowledgeEdgeBasisError('拆分来源已暂缓。');
-    }
+    for (const src of child.sources) await verifyLiveUse(ctx, access.read, src, purposes);
+    for (const cand of child.candidates) await verifyLiveUse(ctx, access.read, cand, purposes);
     const sources = uniqueUses([parent, ...child.sources]);
     writes.push(...await createKnowledgeEntity(access, { ...child, sources }));
     const childUse = sourceUse({ id: child.id, rev: 1, accessEpoch: '0' });
@@ -75,6 +85,7 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
     if (knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(item.edge)) {
       throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${item.edge.id}`);
     }
+    if (isIsolatedGraphFact(current)) throw new KnowledgeEdgeBasisError('受隔离关系不可重挂。');
     if (current.ref.rev !== 1) throw contentConflict('关系已有修订，请保留其标注并单独审查。', 'edge_revised');
     if (current.purpose.some(p => !purposes.includes(p))) {
       throw new KnowledgeEdgeBasisError('子概念没有覆盖原关系的用途。');
@@ -83,6 +94,8 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
     const { edge: previous } = await openKnowledgeEdgeRevision(
       edgeAccess, item.edge.id, { mode: 'pinned', rev: current.ref.rev },
     );
+    const prevUses = [...previous.sourceUses, ...(previous.verification ? [previous.verification] : [])];
+    for (const prevUse of prevUses) await verifyLiveUse(ctx, edgeAccess.read, prevUse, current.purpose);
     const assignment = previous.kind === 'targets_concept' || previous.kind === 'instance_of' ||
       (previous.kind === 'related_to' && (previous.from.kind === 'work' || previous.from.kind === 'question'));
     if (!assignment || previous.to.kind !== entity.kind || previous.to.sourceUse.id !== id ||
@@ -93,8 +106,9 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
       throw contentInvalid('细分依据需要具体来源。');
     }
     for (const use of item.evidence) {
-      if (await isFactMemoryHeld(ctx.read, use.id)) throw new KnowledgeEdgeBasisError('细分依据已暂缓。');
-      await readKnowledgeUse(edgeAccess, use);
+      await verifyLiveUse(ctx, edgeAccess.read, use, current.purpose);
+      const openedEv = await readKnowledgeUse(edgeAccess, use);
+      if (isIsolatedGraphFact(openedEv)) throw new KnowledgeEdgeBasisError('细分依据受隔离保护。');
     }
     const childUse = sourceUse({ id: item.childId, rev: 1, accessEpoch: '0' });
     const { verification, ...claim } = previous;
@@ -122,40 +136,23 @@ async function updateKnowledgeEdge(ctx: CommandContext, input: Extract<GraphEvol
   ) {
     throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
   }
+  if (isIsolatedGraphFact(current)) throw new KnowledgeEdgeBasisError('受隔离知识边不可修改。');
   const previous = parseKnowledgeEdge(current.value);
-  for (const use of [...previous.sourceUses, ...edge.sourceUses]) {
-    if (await isFactMemoryHeld(ctx.read, use.id)) throw new KnowledgeEdgeBasisError('知识边端点或来源已暂缓。');
-  }
   const purposes = purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'];
   if (current.purpose.some(p => !purposes.includes(p))) {
     throw new KnowledgeEdgeBasisError('改边用途未覆盖原知识边的用途。');
   }
   const access = { ...ctx, read: readForPurposes(ctx.read, purposes) };
-  await verifyKnowledgeEdgeProposal(access, edge, purpose);
-  if (edge.kind === 'shares_motif') {
-    const [fromId, toId] = await Promise.all([
-      canonicalNodeId(access.read, edge.from),
-      canonicalNodeId(access.read, edge.to),
-    ]);
-    if (fromId === toId) throw new KnowledgeEdgeCycleError('跨域母题边重定向后指向同一实体。');
+  const prevUses = [...previous.sourceUses, ...(previous.verification ? [previous.verification] : [])];
+  for (const prevUse of prevUses) await verifyLiveUse(ctx, access.read, prevUse, purposes);
+  for (const use of edge.sourceUses) {
+    if (await isFactMemoryHeld(ctx.read, use.id)) throw new KnowledgeEdgeBasisError('知识边端点或来源已暂缓。');
   }
-  if (isPrerequisiteDagEdgeKind(edge.kind)) {
-    const candidate = {
-      kind: edge.kind,
-      fromId: await canonicalNodeId(access.read, edge.from),
-      toId: await canonicalNodeId(access.read, edge.to),
-    };
-    const existing: PrerequisiteDagEdgeInput[] = [];
-    for (const edgeId of new Set(existingPrerequisiteEdgeIds ?? [])) {
-      if (edgeId === id) continue;
-      try {
-        existing.push((await openKnowledgeEdgeRevision(access, edgeId, { mode: 'following' })).edge);
-      } catch (error) {
-        if (!(error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError)) throw error;
-      }
-    }
-    assertPrerequisiteDag(existing, candidate);
+  const verifiedNew = await verifyKnowledgeEdgeProposal(access, edge, purpose);
+  if (verifiedNew.some(isIsolatedGraphFact)) {
+    throw new KnowledgeEdgeBasisError('新知识边端点或来源受隔离保护。');
   }
+  await verifyPrerequisiteDagBounded(ctx, edge, existingPrerequisiteEdgeIds, id);
   return [{ kind: 'correct' as const, id, expectedRev, data: edge }];
 }
 
@@ -172,15 +169,25 @@ async function withdrawKnowledgeEdge(
   ) {
     throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
   }
+  if (isIsolatedGraphFact(current)) throw new KnowledgeEdgeBasisError('受隔离知识边不可撤回。');
   const edge = parseKnowledgeEdge(current.value);
-  for (const use of edge.sourceUses) {
-    if (await isFactMemoryHeld(ctx.read, use.id)) throw new KnowledgeEdgeBasisError('知识边端点或来源已暂缓。');
-  }
+  const requiredPurposes = hasPurpose(current.purpose, 'teaching') ? ['storage', 'teaching'] : ['storage'];
+  const existingUses = [...edge.sourceUses, ...(edge.verification ? [edge.verification] : [])];
+  for (const use of existingUses) await verifyLiveUse(ctx, ctx.read, use, requiredPurposes);
   return [{ kind: 'retract', id, expectedRev }];
 }
 
-const evolveGraph = (ctx: CommandContext, input: GraphEvolution): Promise<readonly FactWrite[]> => {
-  if (input.action === 'merge') return mergeKnowledgeEntity(ctx, input);
+const evolveGraph = async (ctx: CommandContext, input: GraphEvolution): Promise<readonly FactWrite[]> => {
+  if (input.action === 'merge') {
+    const [src, dst] = await Promise.all([
+      ctx.read.fact(input.id, { mode: 'following' }),
+      ctx.read.fact(input.into, { mode: 'following' }),
+    ]);
+    if (isIsolatedGraphFact(src) || isIsolatedGraphFact(dst)) {
+      throw new KnowledgeEdgeBasisError('受隔离实体不能合并。');
+    }
+    return mergeKnowledgeEntity(ctx, input);
+  }
   if (input.action === 'split') return splitKnowledgeEntity(ctx, input);
   if (input.action === 'update_edge') return updateKnowledgeEdge(ctx, input);
   return withdrawKnowledgeEdge(ctx, input);

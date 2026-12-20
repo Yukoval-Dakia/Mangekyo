@@ -1,8 +1,11 @@
 import { describe, expect } from 'vitest';
 import { findToolsSpec, ToolRegistry } from '@mangekyo/executor-agent-platform';
 import {
-  factId, readFactRevHistory, readFactsWithRevs, type Db, type FactId, type Revision,
+  commandId, eraseOriginal, factId, readFactRevHistory, readFactsWithRevs, readProposalById,
+  type Db, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { KnowledgeEdgeCycleError } from '@mangekyo/module-content/views/knowledge-edge';
+import { openPendingGraphProposal } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType,
 } from '@mangekyo/module-content/views/question-state';
@@ -11,7 +14,14 @@ import {
   decideGraphEvolutionProposal, executeEvolveGraph, executeRefreshLivingSlots, executeSaveEdge,
   openGraphEvolutionTools, readGraphAdjacency, readLivingSlot, undoEdgeWrite, type GraphEvolutionScope,
 } from '../graph-evolution.ts';
+import {
+  checkHostPrerequisiteDag, classifyDecisionError, collectGraphProposalIds, loadGraphRefusalState,
+  verifyGraphProposalAdmission,
+} from '../../core/decisions.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { openRelationReview } from '../../knowledge/organizer-relations.ts';
+import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
+import { readAiActivity } from '../../research/ai-activity.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import {
   mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
@@ -511,5 +521,298 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     }
     expect(await readLivingSlot(db, { kind: 'concept', id: conceptA })).toBeNull();
     expect(await readLivingSlot(db, { kind: 'textbook_page', id: pageId })).toBeNull();
+  });
+
+  studioPgTest('S1/C3 活槽纳入 draft.basis 且擦除/暂缓/撤权/拒绝后不调 refresh 即返回 null，意外错误不吞错', async db => {
+    const [content, companion] = await loadStudioTestModules('content', 'companion');
+    const cmds = studioTestCommands(db, [content, companion], 'b3-s1', 'storage');
+    const host = studioHost(db);
+    const questionId = factId(stableId('s1-q'));
+    const basisNoteId = factId(stableId('s1-basis-concept'));
+    const draftId = await questionMetaDraftId({ learner: studioLearner, id: questionId, rev: 1 as Revision });
+    await write(db, async (tx, tick) => {
+      await seedStudioFact(tx, tick, basisNoteId, 'content.asset', {
+        kind: 'concept', title: '依据概念', aliases: [], blocks: [], merged_into: null,
+      }, teaching);
+      await seedStudioFact(tx, tick, questionId, 'content.asset', simpleQuestionAsset('含草稿依据题'), teaching);
+      await seedStudioFact(tx, tick, await questionStateId(questionId), questionStateType, {
+        questionId, restrictions: [], last: null, recheck: 0,
+      }, teaching);
+      await seedStudioFact(tx, tick, draftId, questionMetaDraftType, {
+        id: questionId, expectedRev: 1, sticky: true,
+        basis: [
+          { id: questionId, rev: 1, epoch: '0', type: 'content.asset' },
+          { id: basisNoteId, rev: 1, epoch: '0', type: 'content.asset' },
+        ],
+        append_metadata: {
+          tags: [{ kind: 'target_skill', term: '守恒律', scope: '经典力学', source_ref: basisNoteId }],
+          solutions: [],
+        },
+      }, teaching, { sticky: true, author: 'learner' });
+    });
+
+    const refreshed = await executeRefreshLivingSlots(db, makeScope('s1-r1'), {
+      targets: [{ kind: 'question', id: questionId }],
+    }, 1);
+    expect(refreshed.ok).toBe(true);
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
+
+    // S1: Hold draft.basis -> readLivingSlot immediately returns null WITHOUT calling refresh
+    await cmds.send('companion.setMemoryHold', 'hold-basis', { target: basisNoteId, held: true });
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
+    await cmds.send('companion.setMemoryHold', 'unhold-basis', { target: basisNoteId, held: false });
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
+
+    // S1: Revoke teaching purpose on draft.basis -> readLivingSlot returns null WITHOUT refresh
+    await mutateFactAccess(db, basisNoteId, { purpose: storage });
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
+    await mutateFactAccess(db, basisNoteId, { purpose: teaching });
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
+
+    // S1: Refusal on draft.basis -> readLivingSlot returns null WITHOUT refresh
+    const refId = factId(stableId('s1-ref'));
+    await write(db, (tx, tick) =>
+      seedStudioFact(tx, tick, refId, 'companion.claim', refusalData([basisNoteId]), teaching));
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
+    await mutateFactAccess(db, refId, { retract: true });
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
+
+    // S1: Erase draft.basis -> kernel erasure tree + readLivingSlot returns null WITHOUT refresh
+    await eraseOriginal(db, host.scope, {
+      actor: 'learner', confirmed: true, requestId: commandId(stableId('s1-erase')),
+      root: basisNoteId, expectedRev: 1,
+    }, async () => ({ ids: [basisNoteId], commandTypes: [], hasObject: false }), async () => {});
+    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
+
+    // C3: Unexpected non-basis Error inside question refresh propagates instead of being swallowed
+    await expect(executeRefreshLivingSlots(db, makeScope('c3-boom', {
+      maySend: fact => {
+        if (fact.type === questionMetaDraftType) throw new TypeError('unexpected_db_boom');
+        return true;
+      },
+    }), { targets: [{ kind: 'question', id: questionId }] }, 2)).rejects.toThrow('unexpected_db_boom');
+  });
+
+  studioPgTest('S2/S3/S4/C1/C2/C4/C5 安全闭环、4 节点环、截断保守拒绝、AI 撤边预览与错误分类', async db => {
+    const [content, companion] = await loadStudioTestModules('content', 'companion');
+    const cmds = studioTestCommands(db, [content, companion], 'b3-sec', 'storage');
+    const host = studioHost(db);
+    const cA = factId(stableId('sec-A'));
+    const cB = factId(stableId('sec-B'));
+    const cC = factId(stableId('sec-C'));
+    const cD = factId(stableId('sec-D'));
+    const cE = factId(stableId('sec-E'));
+    const cDup = factId(stableId('sec-dup'));
+    const pageId = factId(stableId('sec-page'));
+    const storageEdgeId = factId(stableId('sec-storage-edge'));
+
+    await write(db, async (tx, tick) => {
+      for (const [id, title] of [
+        [cA, '概念A'], [cB, '概念B'], [cC, '概念C'], [cD, '概念D'], [cE, '概念E'], [cDup, '概念重复'],
+      ] as const) {
+        await seedStudioFact(tx, tick, id, 'content.asset', {
+          kind: 'concept', title, aliases: [], blocks: [], merged_into: null,
+        }, teaching);
+      }
+      await seedStudioFact(tx, tick, pageId, 'content.textbookPage', textbookPageData('安全测试讲义', [
+        { id: 'blk-1', text: '内容块' },
+      ]), teaching);
+      // C2: storage-only existing edge between pageId(blk-1) -> cB
+      await seedStudioFact(tx, tick, storageEdgeId, 'content.knowledgeEdge', {
+        kind: 'explains',
+        from: { kind: 'chapter', sourceUse: { id: pageId, rev: 1, accessEpoch: '0' }, blockId: 'blk-1' },
+        to: { kind: 'concept', sourceUse: { id: cB, rev: 1, accessEpoch: '0' } },
+        sourceUses: [
+          { id: pageId, rev: 1, accessEpoch: '0' },
+          { id: cB, rev: 1, accessEpoch: '0' },
+        ],
+        scope: '仅存储旧边',
+      }, storage);
+    });
+
+    // C2: storage-only duplicate edge forces Yellow L2 even when allowDirectReversibleCreate=true
+    const dupOverStorage = await executeSaveEdge(db, makeScope('c2-dup', { allowDirectReversibleCreate: true }), {
+      kind: 'explains', from: pageId, fromBlockId: 'blk-1', to: cB, scope: '试图覆写 storage 旧边',
+    }, 1);
+    expect(dupOverStorage.ok).toBe(true);
+    expect((dupOverStorage.ok ? dupOverStorage.data as Record<string, unknown> : {}).status).toBe('proposed');
+
+    // C1: 4-node cycle A -> B -> C -> D -> A blocked on both save_edge and evolve_graph update_edge
+    for (const [step, [from, to]] of ([[cA, cB], [cB, cC], [cC, cD]] as const).entries()) {
+      const p = await executeSaveEdge(db, makeScope(`c1-chain-${step}`), {
+        kind: 'prereq_of', from, to, scope: `链${step}`,
+      }, step + 1);
+      expect(p.ok).toBe(true);
+      const pid = String((p.ok ? p.data as Record<string, unknown> : {}).proposalId);
+      await decideGraphEvolutionProposal(db, pid, 'accept');
+    }
+    const cycleCreate = await executeSaveEdge(db, makeScope('c1-cycle-create'), {
+      kind: 'prereq_of', from: cD, to: cA, scope: '形成四节点环',
+    }, 10);
+    expect(cycleCreate.ok).toBe(false);
+    if (!cycleCreate.ok) expect(cycleCreate.code).toBe('invalid_args');
+
+    // Create unrelated edge D -> E, then try update_edge D -> A (prereq_of) -> blocked
+    const eDE = await executeSaveEdge(db, makeScope('c1-de', { allowDirectReversibleCreate: true }), {
+      kind: 'contrasts_with', from: cD, to: cE, scope: '对比',
+    }, 11);
+    const eDEId = savedEdgeId(eDE.ok ? eDE.data : {});
+    const cycleUpdate = await executeEvolveGraph(db, makeScope('c1-cycle-upd'), {
+      action: 'update_edge', edgeId: eDEId, expectedRev: 1, expectedAccessEpoch: '0',
+      kind: 'prereq_of', from: cD, to: cA, scope: '改边成环', reason: '测试环路阻断',
+    }, 12);
+    expect(cycleUpdate.ok).toBe(false);
+    if (!cycleUpdate.ok) expect(cycleUpdate.code).toBe('invalid_args');
+
+    // C1: Truncation in host bounded BFS fails closed
+    const truncRes = await host.snapshot(tx => checkHostPrerequisiteDag(tx, {
+      kind: 'prereq_of', fromId: cE, toId: cA,
+    }, { pageLimit: 128, maxNodes: 2, maxEdges: 128, maxDepth: 32 }));
+    expect(truncRes).toMatchObject({ ok: false, reason: 'truncated', truncated: true });
+
+    // S4: readGraphAdjacency enforces history limit and propagates truncated
+    const eHistUpd = await executeEvolveGraph(db, makeScope('s4-upd'), {
+      action: 'update_edge', edgeId: eDEId, expectedRev: 1, expectedAccessEpoch: '0',
+      kind: 'contrasts_with', from: cD, to: cE, scope: '对比第二版', reason: '产生双版本历史',
+    }, 13);
+    await decideGraphEvolutionProposal(
+      db, String((eHistUpd.ok ? eHistUpd.data as Record<string, unknown> : {}).proposalId), 'accept',
+    );
+    const adjTrunc = await readGraphAdjacency(db, {
+      conceptId: cD, hops: 1, direction: 'both', edgeKinds: ['contrasts_with'],
+    }, { edgeHistoryIds: [eDEId], historyLimit: 1 });
+    expect(adjTrunc.history).toHaveLength(1);
+    expect(adjTrunc.truncated).toBe(true);
+
+    // C4 + S3: Pending withdrawKnowledgeEdge appears in readAiActivity with reviewActions, and hides on refusal
+    const propWithdraw = await executeSaveEdge(db, makeScope('c4-w'), {
+      action: 'withdraw', edgeId: eDEId, expectedRev: 2, reason: '测试撤边进入 AI 活动页',
+    }, 14);
+    expect(propWithdraw.ok).toBe(true);
+    const wPid = String((propWithdraw.ok ? propWithdraw.data as Record<string, unknown> : {}).proposalId);
+    const activityBefore = await host.snapshot(tx => readAiActivity(tx, new Date().toISOString(), async () => {}));
+    const foundW = activityBefore.pendingProposals.find(p => p.id === wPid);
+    expect(foundW).toMatchObject({
+      commandType: 'content.withdrawKnowledgeEdge',
+      targetId: eDEId,
+      actions: {
+        accept: { method: 'POST', path: `/api/proposals/${wPid}/accept` },
+        reject: { method: 'POST', path: `/api/proposals/${wPid}/reject` },
+      },
+    });
+
+    // S3: Bumping accessEpoch of existingEdge source blocks withdraw_edge acceptance inside lock
+    await mutateFactAccess(db, cE, { bumpEpoch: true });
+    await expect(decideGraphEvolutionProposal(db, wPid, 'accept')).rejects.toThrow();
+
+    // S3: collectGraphProposalIds collects nested candidates, verification & existingPrerequisiteEdgeIds
+    const nestedIds = collectGraphProposalIds('content.evolveGraph', {
+      action: 'split', id: cA,
+      edge: { verification: { id: cB, rev: 1, accessEpoch: '0' } },
+      existingPrerequisiteEdgeIds: [cC],
+      children: [{ id: cD, resolution: { candidates: [{ id: cE, rev: 1, accessEpoch: '0' }], sourceUses: [] } }],
+    });
+    expect(nestedIds).toEqual(expect.arrayContaining([cA, cB, cC, cD, cE]));
+
+    // S3: split with a held candidate in children[].resolution.candidates is blocked in verifyGraphProposalAdmission
+    await cmds.send('companion.setMemoryHold', 'hold-cand', { target: cC, held: true });
+    await expect(host.snapshot(tx => verifyGraphProposalAdmission(tx, 'content.evolveGraph', {
+      action: 'split', id: cA, expectedRev: 1, purpose: 'teaching', reason: '拆分检验',
+      children: [
+        {
+          id: factId(stableId('split-ch-1')),
+          entity: { kind: 'concept', canonicalName: '子1', aliases: [], merged_into: null },
+          resolution: {
+            decision: 'no-match', reason: 'r',
+            candidates: [{ id: cC, rev: 1, accessEpoch: '0' }],
+            sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }],
+          },
+        },
+        {
+          id: factId(stableId('split-ch-2')),
+          entity: { kind: 'concept', canonicalName: '子2', aliases: [], merged_into: null },
+          resolution: {
+            decision: 'no-match', reason: 'r', candidates: [],
+            sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }],
+          },
+        },
+      ],
+      reattachments: [],
+    }, 'teaching'))).rejects.toThrow();
+    await cmds.send('companion.setMemoryHold', 'unhold-cand', { target: cC, held: false });
+
+    // S2: Malformed/legacy refusal (FAIL_CLOSED_REFUSAL) blocks both save_edge, evolve_graph & preview
+    const badRefId = factId(stableId('s2-bad-refusal'));
+    await write(db, (tx, tick) => seedStudioFact(tx, tick, badRefId, 'companion.claim', {
+      category: 'refusal', text: '畸形旧版无范围拒绝',
+    }, teaching));
+    const blockedSave = await executeSaveEdge(db, makeScope('s2-save'), {
+      kind: 'contrasts_with', from: cA, to: cB, scope: '应被畸形拒绝阻断',
+    }, 15);
+    expect(blockedSave.ok).toBe(false);
+    const blockedEvolve = await executeEvolveGraph(db, makeScope('s2-evolve'), {
+      action: 'merge', id: cDup, expectedRev: 1, into: cB, targetRev: 1,
+    }, 16);
+    expect(blockedEvolve.ok).toBe(false);
+    const previewHidden = await host.snapshot(async tx => {
+      const row = await readProposalById(tx, commandId(wPid));
+      const refused = await loadGraphRefusalState(tx);
+      const access = createKnowledgeGraphAccess(
+        tx, host.read(tx, 'teaching'), 'teaching', undefined, undefined, undefined, refused,
+      );
+      return row ? openPendingGraphProposal(access, { ...row, created_tick: '1' as never }) : undefined;
+    });
+    expect(previewHidden).toBeUndefined();
+    await mutateFactAccess(db, badRefId, { retract: true });
+
+    // C5: Canonical self-loop after merge rejected at proposal/preview + KnowledgeEdgeCycleError classified cleanly
+    expect(classifyDecisionError(new KnowledgeEdgeCycleError('先修环路'))).toMatchObject({
+      status: 400, code: 'invalid_input', retryable: false,
+    });
+    const preMergeProp = await executeSaveEdge(db, makeScope('c5-pre-merge'), {
+      kind: 'contrasts_with', from: cDup, to: cB, scope: '合并前提议',
+    }, 17);
+    expect(preMergeProp.ok).toBe(true);
+    const preMergePid = String((preMergeProp.ok ? preMergeProp.data as Record<string, unknown> : {}).proposalId);
+    const mergeP = await executeEvolveGraph(db, makeScope('c5-merge'), {
+      action: 'merge', id: cDup, expectedRev: 1, into: cB, targetRev: 1,
+    }, 18);
+    expect(mergeP.ok).toBe(true);
+    await decideGraphEvolutionProposal(
+      db, String((mergeP.ok ? mergeP.data as Record<string, unknown> : {}).proposalId), 'accept',
+      { targetIds: [cDup, cB], targetRevisions: [1, 1] },
+    );
+    const selfAfterMerge = await executeSaveEdge(db, makeScope('c5-self-after'), {
+      kind: 'contrasts_with', from: cDup, to: cB, scope: '合并后自环应被拒',
+    }, 19);
+    expect(selfAfterMerge.ok).toBe(false);
+    if (!selfAfterMerge.ok) expect(selfAfterMerge.code).toBe('invalid_args');
+    const review = openRelationReview(db, content);
+    expect(await review.proposal(preMergePid)).toMatchObject({ proposalId: preMergePid, status: 'expired' });
+    // C5: Even when pinned revs match current post-merge revs, preview rejects canonical self-loop
+    const selfPreview = await host.snapshot(async tx => {
+      const access = createKnowledgeGraphAccess(tx, host.read(tx, 'teaching'), 'teaching');
+      return openPendingGraphProposal(access, {
+        id: stableId('c5-self-preview'),
+        type: 'content.createKnowledgeEdge',
+        created_tick: '1' as never,
+        input: {
+          id: factId(stableId('c5-self-edge')),
+          purpose: 'teaching',
+          edge: {
+            kind: 'contrasts_with',
+            from: { kind: 'concept', sourceUse: { id: cDup, rev: 2, accessEpoch: '0' } },
+            to: { kind: 'concept', sourceUse: { id: cB, rev: 1, accessEpoch: '0' } },
+            sourceUses: [
+              { id: cDup, rev: 2, accessEpoch: '0' },
+              { id: cB, rev: 1, accessEpoch: '0' },
+            ],
+            scope: '重定向后同实体预览',
+          },
+        },
+      });
+    });
+    expect(selfPreview).toBeUndefined();
+    await cmds.send('companion.setMemoryHold', 'noop-check', { target: cE, held: false });
   });
 });

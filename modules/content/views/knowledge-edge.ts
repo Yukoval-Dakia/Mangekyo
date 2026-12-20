@@ -1,7 +1,6 @@
 import {
-  factId, isFactMemoryHeld, isFactUnavailable, revisionsOnlyChangeGrants, verifyGrantOnlyRevisions, type FactId,
-  type FactSnapshot,
-  type ReadTransaction, type Revision, type Tick,
+  factId, isFactMemoryHeld, isFactUnavailable, listReadableFactRefs, revisionsOnlyChangeGrants,
+  verifyGrantOnlyRevisions, type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import {
   AssetBasisError, assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, checkTextbookBasis,
@@ -14,7 +13,7 @@ import {
 } from './misconception-source.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
-  choice, compact, contentInvalid, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
+  choice, compact, contentInvalid, dedupeStrings, fields, findFact, hasPurpose, isPlainObject, key, list, opt, pageId,
   record, revision, sourceUseOf, text, tick, ulidPattern, unitInterval,
 } from './parse.ts';
 
@@ -87,6 +86,22 @@ export const isEntityEndpoint = (kind: KnowledgeEndpointKind) =>
 export const isMotifEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'archetype';
 export const isExplainsSourceEndpoint = (kind: KnowledgeEndpointKind) =>
   kind === 'chapter' || kind === 'note' || kind === 'source';
+
+/** Pure content-domain isolation check matching curiosity wilderness and turn-only facts. */
+export function isIsolatedGraphFact(
+  fact: { readonly type?: string; readonly purpose?: readonly string[]; readonly value?: unknown },
+): boolean {
+  if (fact.type === 'learner.openQuestion') return true;
+  if (Array.isArray(fact.purpose) && fact.purpose.some(
+    p => p === 'curiosity' || p === 'turn-only' || p.startsWith('turn-only:'),
+  )) return true;
+  if (isPlainObject(fact.value)) {
+    if (fact.value.turnOnly === true || fact.value.curiosityWilderness === true ||
+        fact.value.purpose === 'curiosity') return true;
+    if (Array.isArray(fact.value.purpose) && fact.value.purpose.includes('curiosity')) return true;
+  }
+  return false;
+}
 
 export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind | undefined {
   if (fact.type === workspaceEntryType || fact.type === assetType) {
@@ -428,6 +443,50 @@ export async function verifyKnowledgeEdge(ctx: AssetReadContext, edge: Knowledge
   return [...facts.values()];
 }
 
+async function resolveCanonicalEndpointId(
+  ctx: AssetReadContext,
+  endpoint: KnowledgeEndpoint,
+  basis?: readonly FactSnapshot[],
+  cache?: Map<FactId, FactId>,
+): Promise<FactId> {
+  const id = endpoint.sourceUse.id;
+  if (endpoint.kind === 'misconception') {
+    const fact = basis?.find(f => f.ref.id === id) ?? await ctx.read.fact(id, { mode: 'following' });
+    return (await projectKnowledgeEndpoint(ctx, endpoint, fact)).sourceUse.id;
+  }
+  if (!isEntityEndpoint(endpoint.kind)) return id;
+  const cached = cache?.get(id);
+  if (cached !== undefined) return cached;
+  const current = await findFact(ctx.read, id);
+  const resolved = current?.type === assetType
+    ? (await openKnowledgeEntity(ctx.read, current.ref.id)).snapshot.ref.id
+    : id;
+  cache?.set(id, resolved);
+  return resolved;
+}
+
+/** Reject edges that collapse into a self-loop after canonical entity/misconception redirects. */
+export async function assertNoCanonicalSelfLoop(
+  ctx: AssetReadContext,
+  edge: KnowledgeEdge,
+  basis?: readonly FactSnapshot[],
+  cache?: Map<FactId, FactId>,
+): Promise<{ readonly fromId: FactId; readonly toId: FactId }> {
+  const [fromId, toId] = await Promise.all([
+    resolveCanonicalEndpointId(ctx, edge.from, basis, cache),
+    resolveCanonicalEndpointId(ctx, edge.to, basis, cache),
+  ]);
+  if (fromId === toId) {
+    if (isPrerequisiteDagEdgeKind(edge.kind) || edge.kind === 'encompasses' || edge.kind === 'shares_motif') {
+      throw new KnowledgeEdgeCycleError('知识边重定向后指向同一实体，禁止自环。');
+    }
+    if (edge.from.blockId === edge.to.blockId) {
+      throw new KnowledgeEdgeCycleError('知识边重定向后指向同一实体与锚点，禁止自环。');
+    }
+  }
+  return { fromId, toId };
+}
+
 export async function verifyKnowledgeEdgeProposal(
   ctx: AssetReadContext, edge: KnowledgeEdge, purpose: 'storage' | 'teaching',
 ): Promise<readonly FactSnapshot[]> {
@@ -436,9 +495,14 @@ export async function verifyKnowledgeEdgeProposal(
     const current = await ctx.read.fact(use.id, {
       mode: 'following', ...(purpose === 'teaching' && { requirePurpose: purpose }),
     });
-    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
-    if (purpose === 'teaching' && !hasPurpose(current.purpose, 'teaching')) throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
+    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) {
+      throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
+    }
+    if (purpose === 'teaching' && !hasPurpose(current.purpose, 'teaching')) {
+      throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
+    }
   }
+  await assertNoCanonicalSelfLoop(ctx, edge, facts);
   return facts;
 }
 
@@ -459,6 +523,124 @@ export function parseEdgeClaim(value: unknown): KnowledgeEdge {
   const edge = parseKnowledgeEdge(value);
   if (edge.verification) throw contentInvalid('边的核验证明由确认命令填写。');
   return edge;
+}
+
+export const PREREQ_DAG_BFS_LIMITS = {
+  maxNodes: 256,
+  maxEdges: 512,
+  maxDepth: 32,
+  maxIndexedEdges: 1024,
+} as const;
+
+export function checkPrerequisiteReachability(
+  adjacency: ReadonlyMap<FactId, readonly FactId[]>,
+  start: FactId,
+  target: FactId,
+  limits: {
+    readonly maxNodes: number; readonly maxEdges: number; readonly maxDepth: number;
+  } = PREREQ_DAG_BFS_LIMITS,
+): { readonly reachable: boolean; readonly truncated: boolean; readonly path?: readonly FactId[] } {
+  if (start === target) return { reachable: true, truncated: false, path: [start] };
+  const visited = new Set<FactId>([start]);
+  const parent = new Map<FactId, FactId>();
+  let frontier: FactId[] = [start];
+  let inspectedEdges = 0;
+  let depth = 0;
+  while (frontier.length > 0) {
+    if (depth >= limits.maxDepth) return { reachable: false, truncated: true };
+    depth += 1;
+    const nextFrontier: FactId[] = [];
+    for (const node of frontier) {
+      for (const next of adjacency.get(node) ?? []) {
+        inspectedEdges += 1;
+        if (inspectedEdges > limits.maxEdges) return { reachable: false, truncated: true };
+        if (next === target) {
+          const chain: FactId[] = [target];
+          let cur: FactId | undefined = node;
+          while (cur !== undefined) {
+            chain.push(cur);
+            cur = parent.get(cur);
+          }
+          chain.reverse();
+          return { reachable: true, truncated: false, path: chain };
+        }
+        if (!visited.has(next)) {
+          if (visited.size >= limits.maxNodes) return { reachable: false, truncated: true };
+          visited.add(next);
+          parent.set(next, node);
+          nextFrontier.push(next);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return { reachable: false, truncated: false };
+}
+
+/** Bounded BFS over canonical prerequisite DAG edges; fails closed on cycle or limit truncation. */
+export async function verifyPrerequisiteDagBounded(
+  ctx: AssetReadContext,
+  candidate: KnowledgeEdge,
+  existingEdgeIds: readonly FactId[] = [],
+  excludeEdgeId?: FactId,
+  limits: typeof PREREQ_DAG_BFS_LIMITS = PREREQ_DAG_BFS_LIMITS,
+): Promise<void> {
+  const canonCache = new Map<FactId, FactId>();
+  const { fromId, toId } = await assertNoCanonicalSelfLoop(ctx, candidate, undefined, canonCache);
+  if (!isPrerequisiteDagEdgeKind(candidate.kind)) return;
+  const edgeIds = new Set<FactId>(existingEdgeIds);
+  for (const { id, rev } of candidate.sourceUses) {
+    if (id === candidate.from.sourceUse.id || id === candidate.to.sourceUse.id) continue;
+    try {
+      if ((await ctx.read.fact(id, { mode: 'pinned', rev })).type === knowledgeEdgeType) edgeIds.add(id);
+    } catch (error) {
+      if (!isFactUnavailable(error)) throw error;
+    }
+  }
+  const indexed = await listReadableFactRefs(ctx.read, [knowledgeEdgeType], limits.maxIndexedEdges);
+  if (indexed.length >= limits.maxIndexedEdges) {
+    throw new KnowledgeEdgeCycleError('先修子图边数超出有界校验上限，已保守拒绝写入。');
+  }
+  for (const ref of indexed) edgeIds.add(ref.id);
+  if (excludeEdgeId !== undefined) edgeIds.delete(excludeEdgeId);
+
+  const adjacency = new Map<FactId, FactId[]>();
+  for (const edgeId of edgeIds) {
+    let snap: FactSnapshot;
+    try {
+      snap = await ctx.read.fact(edgeId, { mode: 'following' });
+    } catch (error) {
+      if (isFactUnavailable(error)) continue;
+      throw error;
+    }
+    if (snap.type !== knowledgeEdgeType) continue;
+    let parsed: KnowledgeEdge;
+    try {
+      parsed = parseKnowledgeEdge(snap.value);
+    } catch {
+      continue;
+    }
+    if (!isPrerequisiteDagEdgeKind(parsed.kind)) continue;
+    let eFrom = parsed.from.sourceUse.id;
+    let eTo = parsed.to.sourceUse.id;
+    try {
+      [eFrom, eTo] = await Promise.all([
+        resolveCanonicalEndpointId(ctx, parsed.from, undefined, canonCache),
+        resolveCanonicalEndpointId(ctx, parsed.to, undefined, canonCache),
+      ]);
+    } catch (error) {
+      if (!isFactUnavailable(error) && !(error instanceof KnowledgeEdgeBasisError)) throw error;
+    }
+    pushMapValue(adjacency, eFrom, eTo);
+  }
+  const verdict = checkPrerequisiteReachability(adjacency, toId, fromId, limits);
+  if (verdict.reachable) {
+    const chain = [fromId, ...(verdict.path ?? [toId, fromId])].join(' -> ');
+    throw new KnowledgeEdgeCycleError(`先修子图存在环路：${chain}。`);
+  }
+  if (verdict.truncated) {
+    throw new KnowledgeEdgeCycleError('先修子图环路检查超出有界上限，已保守拒绝写入。');
+  }
 }
 
 /** Enforce strict acyclicity (no self-loops or directed cycles) on the prerequisite DAG subgraph. */

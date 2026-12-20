@@ -1,4 +1,4 @@
-import { isGraphTargetsRefused } from '../core/decisions.ts';
+import { assertHostPrerequisiteDag, isGraphTargetsRefused } from '../core/decisions.ts';
 import { propose_revision } from '../core/propose-revision.ts';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
@@ -10,9 +10,10 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import {
-  createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError,
-  knowledgeEdgeEvidenceType, KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey,
-  parseEdgeClaim, parseEdgeWrite, parseKnowledgeEdge, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
+  assertNoCanonicalSelfLoop, createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand,
+  isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError, KnowledgeEdgeCycleError, knowledgeEdgeEvidenceType,
+  KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim,
+  parseEdgeWrite, parseKnowledgeEdge, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { key as parseBlockKey, opt, revision as parseRevision, text, tick } from '@mangekyo/module-content/views/parse';
 import {
@@ -22,7 +23,7 @@ import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-is
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { purpose, purposeReader, studioHost, studioModule } from '../core/identity.ts';
+import { purpose, purposeReader, storageRead, studioHost, studioModule } from '../core/identity.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import {
   readKnowledgeSources, readPendingKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient,
@@ -45,15 +46,16 @@ const isTurnOnlyFact = (fact: { readonly value: unknown; readonly purpose: reado
   (isRecord(fact.value) && fact.value.turnOnly === true) ||
   fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
 
-async function hasMatchingActiveEdge(tx: ReadTransaction, edge: KnowledgeEdge, readPurpose: string) {
+const MATCHING_EDGE_SCAN_LIMIT = 65;
+
+async function hasMatchingActiveEdge(tx: ReadTransaction, edge: KnowledgeEdge) {
   const rows = await readEdgeDirectory(tx, {
     anchors: [edge.from.sourceUse.id],
     direction: 'out',
     relations: [edge.kind],
     state: 'explicit',
-    purpose: readPurpose,
     order: 'id',
-    limit: 65,
+    limit: MATCHING_EDGE_SCAN_LIMIT + 1,
   });
   for (const row of rows) {
     try {
@@ -71,7 +73,7 @@ async function hasMatchingActiveEdge(tx: ReadTransaction, edge: KnowledgeEdge, r
       /* ignore malformed historical rows */
     }
   }
-  return false;
+  return rows.length > MATCHING_EDGE_SCAN_LIMIT;
 }
 
 function mergeBlockId(
@@ -146,10 +148,20 @@ export function openWorkspaceRelation(options: {
           throw new KnowledgeEdgeBasisError('隔离内容不可通过图谱工具撤回。');
         }
         const edge = parseKnowledgeEdge(current.value);
-        const endpointIds = [edgeId, ...edge.sourceUses.map(u => u.id)];
+        const existingUses = [...edge.sourceUses, ...(edge.verification ? [edge.verification] : [])];
+        const endpointIds = [...new Set([edgeId, ...existingUses.map(u => u.id)])];
         if (endpointIds.some(id => held.has(id))) throw new KnowledgeEdgeBasisError('知识边端点或来源已暂缓。');
         if (await isGraphTargetsRefused(tx, endpointIds)) {
           throw new RequestError(403, '学习者已拒绝该图谱范围的变更。', 'access_revoked');
+        }
+        for (const use of existingUses) {
+          const live = await read(tx).fact(use.id, { mode: 'following' });
+          if (live.ref.rev !== use.rev || live.accessEpoch !== use.accessEpoch) {
+            throw new KnowledgeEdgeBasisError('知识边端点、来源或核验证明版本已变化。');
+          }
+          if (isTurnOnlyFact(live) || isCuriosityIsolated(live)) {
+            throw new KnowledgeEdgeBasisError('隔离内容不可通过图谱工具撤回。');
+          }
         }
         await readKnowledgeSources(tx, edge, access);
         await readKnowledgeSources(tx, edge, ownerAccess);
@@ -292,12 +304,19 @@ export function openWorkspaceRelation(options: {
         }
         await readKnowledgeSources(tx, edge, access);
         await readKnowledgeSources(tx, edge, ownerAccess);
+        await assertNoCanonicalSelfLoop({ learner: tx.learner, read: read(tx) }, edge);
+        const prereqIds = isPrerequisiteDagEdgeKind(edge.kind)
+          ? await assertHostPrerequisiteDag(tx, {
+              kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id, excludeEdgeId: id,
+            })
+          : [];
         if (proof) await read(tx).reopen({ ...proof, mode: 'pinned', type: knowledgeEdgeEvidenceType });
         await options.authorize(tx);
+        return prereqIds;
       };
-      const overwrite = await host.snapshot(async tx => {
-        await authorize(tx);
-        return hasMatchingActiveEdge(tx, edge, purpose);
+      const { overwrite, existingPrereqs } = await host.snapshot(async tx => {
+        const prereqIds = await authorize(tx);
+        return { overwrite: await hasMatchingActiveEdge(tx, edge), existingPrereqs: prereqIds };
       });
       const canDirectGreen =
         !overwrite &&
@@ -311,7 +330,7 @@ export function openWorkspaceRelation(options: {
             await options.afterFactsChanged?.(tx, writeTick, changes);
           },
         }),
-        beforeProposal: authorize,
+        beforeProposal: async tx => { await authorize(tx); },
       });
       const directL1 = canDirectGreen && !proof;
       const result = await propose_revision(handle, {
@@ -319,7 +338,13 @@ export function openWorkspaceRelation(options: {
         purpose,
         id: key,
         type: useDirectCommand ? createVerifiedKnowledgeEdgeCommand : createKnowledgeEdgeCommand,
-        input: { id, purpose, edge, ...(useDirectCommand && proof ? { verification: proof } : {}) } as unknown as Json,
+        input: {
+          id,
+          purpose,
+          edge,
+          ...(useDirectCommand && proof ? { verification: proof } : {}),
+          ...(existingPrereqs.length ? { existingPrerequisiteEdgeIds: existingPrereqs } : {}),
+        } as unknown as Json,
       }, { review: !canDirectGreen });
       const { receipt } = result;
       if (result.autonomy !== 'green') {
@@ -386,9 +411,10 @@ export async function pendingDescription(tx: ReadTransaction, edge: KnowledgeEdg
     return undefined;
   }
   try {
+    await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
     return await readPendingKnowledgeSources(tx, edge);
   } catch (error) {
-    if (unavailableBasis(error)) return undefined;
+    if (unavailableBasis(error) || error instanceof KnowledgeEdgeCycleError) return undefined;
     throw error;
   }
 }
@@ -403,7 +429,10 @@ export function openRelationReview(
   const acceptKey = (id: string) => commandId(stableId('accept-knowledge-edge', id));
 
   const translate = (error: unknown): never => {
-    if (unavailableBasis(error)) throw new RequestError(409, '知识边依据已变化或不可读。');
+    if (unavailableBasis(error)) throw new RequestError(409, '知识边依据已变化或不可读。', 'proposal_unavailable');
+    if (error instanceof KnowledgeEdgeCycleError) {
+      throw new RequestError(409, error.message || '知识边形成环路或自环，无法采纳。', 'proposal_unavailable');
+    }
     throw mapKernelError(error, {
       proposal_not_found: () => new RequestError(404, '找不到知识边提议。'),
       proposal_decided: () => new RequestError(409, '知识边状态已变化。'),
@@ -450,7 +479,17 @@ export function openRelationReview(
       const [proposalId, key] = [commandId(id), acceptKey(id)];
       const receipt = await handle.decideProposal(
         { ...host.scope, id: key, type: createKnowledgeEdgeCommand, purpose, proposalId, selection: 'accept' },
-        async (tx, input) => ((await pendingDescription(tx, parseEdgeWrite(input).edge)) ? (input as Json) : null),
+        async (tx, input) => {
+          const { edge } = parseEdgeWrite(input);
+          if (!await pendingDescription(tx, edge)) return null;
+          await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
+          if (isPrerequisiteDagEdgeKind(edge.kind)) {
+            await assertHostPrerequisiteDag(tx, {
+              kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id,
+            });
+          }
+          return input as Json;
+        },
       ).catch(translate);
       const written = receipt.wrote[0];
       return written

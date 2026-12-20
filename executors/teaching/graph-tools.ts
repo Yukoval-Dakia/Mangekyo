@@ -261,13 +261,13 @@ export function graphToolCallSummary(name: string, args: Record<string, unknown>
   return undefined;
 }
 
-export type GraphEvolutionToolPorts = Readonly<{
+export type GraphEvolutionToolHandlers = Readonly<{
   evolveGraph: (args: Record<string, unknown>, step: number) => Promise<GraphToolResult>;
   refreshLivingSlots: (args: Record<string, unknown>, step: number) => Promise<GraphToolResult>;
 }>;
 
 export function createEvolveGraphToolSpec(
-  execute: GraphEvolutionToolPorts['evolveGraph'],
+  execute: GraphEvolutionToolHandlers['evolveGraph'],
 ): ToolSpec {
   return defineToolSpec(evolveGraphDefinition, {
     access: 'serial',
@@ -288,7 +288,7 @@ export function createEvolveGraphToolSpec(
 }
 
 export function createRefreshLivingSlotsToolSpec(
-  execute: GraphEvolutionToolPorts['refreshLivingSlots'],
+  execute: GraphEvolutionToolHandlers['refreshLivingSlots'],
 ): ToolSpec {
   return defineToolSpec(refreshLivingSlotsDefinition, {
     access: 'serial',
@@ -310,9 +310,9 @@ export function createRefreshLivingSlotsToolSpec(
   });
 }
 
-export function buildGraphEvolutionToolSpecs(ports: GraphEvolutionToolPorts): readonly ToolSpec[] {
+export function buildGraphEvolutionToolSpecs(handlers: GraphEvolutionToolHandlers): readonly ToolSpec[] {
   return [
-    createEvolveGraphToolSpec(ports.evolveGraph),
-    createRefreshLivingSlotsToolSpec(ports.refreshLivingSlots),
+    createEvolveGraphToolSpec(handlers.evolveGraph),
+    createRefreshLivingSlotsToolSpec(handlers.refreshLivingSlots),
   ];
 }

@@ -108,6 +108,7 @@ import { openTextbookReference, textbookPageFrom, textbookPageType } from '@mang
 import { arr, rec as objRec } from '@mangekyo/module-learner/views/mastery';
 import { traverseKnowledgeGraph, type Traversed } from '@mangekyo/module-plan/views/knowledge-traversal';
 import { explicitTurnFocus, teachingMemoryBasis } from './teaching-memory-basis.ts';
+import type { GraphRefusalState } from '@mangekyo/module-content/views/graph-evolution';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';
 import {
   checkStudioExternalFact,
@@ -642,6 +643,7 @@ export function createKnowledgeGraphAccess(
   check?: ExternalSourceCheck,
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
   held?: ReadonlySet<string>,
+  refused?: GraphRefusalState,
 ) {
   const readHolds = memoAsync(async () => held ?? listMemoryHolds(tx));
   const basisRead: Pick<ReadContext, 'fact'> = {
@@ -662,6 +664,7 @@ export function createKnowledgeGraphAccess(
     recipient: tx.learner,
     read: boundRead,
     readHolds,
+    ...(refused ? { refused } : {}),
     isUnavailable: isFactUnavailable,
     reopenLegacyQuestion: async (ref: { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }) => {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
