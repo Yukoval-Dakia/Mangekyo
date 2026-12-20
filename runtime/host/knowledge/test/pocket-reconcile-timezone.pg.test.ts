@@ -15,8 +15,10 @@ async function seedPocketEnv(
 ) {
   const [activity, content, plan] = await loadStudioTestModules('activity', 'content', 'plan');
   const { send } = studioTestCommands(db, [activity, content, plan], `${prefix}-cmd`, 'storage');
-  const noteId = factId(stableId(`${prefix}-note`)), paperId = factId(stableId(`${prefix}-paper`));
-  const attemptId = factId(stableId(`${prefix}-attempt`)), examId = factId(stableId(`${prefix}-exam`));
+  const noteId = factId(stableId(`${prefix}-note`));
+  const paperId = factId(stableId(`${prefix}-paper`));
+  const attemptId = factId(stableId(`${prefix}-attempt`));
+  const examId = factId(stableId(`${prefix}-exam`));
   const conceptIds = concepts.map(c => factId(stableId(`${prefix}-concept-${c.key}`)));
   await send('activity.saveWorkspaceEntry', 'note', {
     id: noteId, entry: { kind: 'page', title: '电磁笔记', body: concepts.map(c => c.name).join('与'), tags: [], links: [] },

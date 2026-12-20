@@ -46,8 +46,15 @@ const mockApi = (
   return extra?.(url) ?? json({}, 404);
 });
 
-beforeEach(() => { localStorage.clear(); vi.stubGlobal('indexedDB', new IDBFactory()); setOnline(false); });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  setOnline(false);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it('MAN-413 纯书签队列按书签数量提示待同步与已保存到整理夹，不报作答或判分', async () => {
   await queueBookmark(ULID_A, 'seg-1');
@@ -99,9 +106,10 @@ it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消�
   setOnline(false);
   await queueBookmark(ULID_A, 'seg-409', '0');
   let lifecycleVersion = '0';
-  mockApi(() => lifecycleVersion, () => (
-    lifecycleVersion = '1', json({ code: 'deletion_watermark_stale', error: 'stale' }, 409, '1')
-  ));
+  mockApi(() => lifecycleVersion, () => {
+    lifecycleVersion = '1';
+    return json({ code: 'deletion_watermark_stale', error: 'stale' }, 409, '1');
+  });
   setOnline(true);
   const staleRes = await synchronizeQueue();
   expect([staleRes, staleRes.expired]).toMatchObject([
@@ -194,7 +202,10 @@ it('MAN-413 C2 跨 tab 失效按去重 queueId 精确计数，不受并发保存
   if (!rowB || rowB.kind !== 'commute-bookmark' || !rowC || rowC.kind !== 'commute-bookmark') {
     throw new Error('expected two queued bookmarks');
   }
-  await act(async () => { await finishBookmark(rowB, 'saved'); await finishBookmark(rowC, 'expired'); });
+  await act(async () => {
+    await finishBookmark(rowB, 'saved');
+    await finishBookmark(rowC, 'expired');
+  });
   await waitCopy(copy, '有 2 条书签对应的旧串讲依据已失效');
   await act(async () => { await cancelBookmarkSave(makeBookmark(ULID_A, 'seg-online-410'), 'tok-online', true); });
   await flushMicrotasks(8);
@@ -215,7 +226,10 @@ it('MAN-413 C3 延迟超过 150ms 的同 eventId BroadcastChannel 回声不双�
         for (const p of targets) if (!p.closed) p.dispatchEvent(new MessageEvent('message', { data }));
       }, 200);
     }
-    close() { this.closed = true; peers.get(this.name)?.delete(this); }
+    close() {
+      this.closed = true;
+      peers.get(this.name)?.delete(this);
+    }
   }
   vi.stubGlobal('BroadcastChannel', DelayedChannel);
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -238,7 +252,9 @@ it('MAN-413 C3 延迟超过 150ms 的同 eventId BroadcastChannel 回声不双�
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     await flushMicrotasks(8);
     expect([copy().includes('已清除 2 条旧书签'), copy().includes('已清除 3')]).toEqual([true, false]);
-  } finally { vi.useRealTimers(); }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('MAN-413 C4 多页 paper-capture 按件统计且遗留 practice 归入 other 不提示自动判分', async () => {

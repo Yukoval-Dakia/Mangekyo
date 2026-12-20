@@ -58,11 +58,14 @@ const saveButton = (root: ParentNode) =>
   [...root.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button')][0]!;
 const clickSeq = async (el: ParentNode, steps: readonly ('save' | 'clear' | [string, 'checked' | 'flagged'])[]) => {
   for (const s of steps) {
-    if (s === 'save') await clickElement(saveButton(el));
-    else if (s === 'clear') {
+    if (s === 'save') {
+      await clickElement(saveButton(el));
+    } else if (s === 'clear') {
       await clickElement([...el.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview button')]
         .find(b => b.textContent?.includes('清空'))!);
-    } else await clickElement(chip(el, s[0], s[1]));
+    } else {
+      await clickElement(chip(el, s[0], s[1]));
+    }
   }
 };
 const openCard = async () => {
@@ -74,7 +77,9 @@ const openCard = async () => {
 
 describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () => {
   it('503 丢失回执后改选撤销与调换顺序均复用同一 requestId 和规范载荷，确认后允许新保存，变化与撤权不复用', async () => {
-    let sheet = makeSheet(), postMode: '503' | '400' | 'ok' = '503', watermark = '0';
+    let sheet = makeSheet();
+    let postMode: '503' | '400' | 'ok' = '503';
+    let watermark = '0';
     reply = (url, init) => {
       if (url.endsWith('/api/lifecycle')) {
         return json({ watermark, tombstones: [] }, 200, { 'X-Deletion-Watermark': watermark });
@@ -164,20 +169,23 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
     };
     const pendingKey = 'mangekyo:pending-pocket-reconcile';
 
-    const v1 = await mountAndSave(), id1 = reconcilePosts().at(-1)!.requestId;
+    const v1 = await mountAndSave();
+    const id1 = reconcilePosts().at(-1)!.requestId;
     expect(sessionStorage.getItem(pendingKey)).toContain(id1);
     await v1.unmount();
     await act(() => { window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT)); });
     expect(sessionStorage.getItem(pendingKey)).toBeNull();
 
-    const v2 = await mountAndSave(), id2 = reconcilePosts().at(-1)!.requestId;
+    const v2 = await mountAndSave();
+    const id2 = reconcilePosts().at(-1)!.requestId;
     expect(id2).not.toBe(id1);
     await v2.unmount();
     await act(() => { window.dispatchEvent(new Event(latestKey)); });
     expect(sessionStorage.getItem(pendingKey)).toBeNull();
 
     await using v3 = scoped(await mountAndSave());
-    const id3 = reconcilePosts().at(-1)!.requestId, countBeforeError = reconcilePosts().length;
+    const id3 = reconcilePosts().at(-1)!.requestId;
+    const countBeforeError = reconcilePosts().length;
     expect(id3).not.toBe(id2);
     const getSpy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
       throw new Error('storage unavailable');

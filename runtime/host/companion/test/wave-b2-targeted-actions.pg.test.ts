@@ -38,7 +38,8 @@ import {
 import { checks, openInteraction } from './interactive-harness.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
-const STORE = ['storage'] as const, TEACH = ['storage', 'teaching'] as const;
+const STORE = ['storage'] as const;
+const TEACH = ['storage', 'teaching'] as const;
 const seedHold = (db: Db, key: string, target: string) => {
   const id = factId(stableId(key));
   return seedStudioFacts(db, [holdSeed(id, target)]).then(() => id);
@@ -106,7 +107,8 @@ async function seedTargetedFixture(db: Db) {
     preserved: ['路程时间求速度'], changed: ['数值'], spoilsNext: 'none',
   });
 
-  const paperId = factId(stableId('b2-paper')), attemptId = factId(stableId('b2-attempt'));
+  const paperId = factId(stableId('b2-paper'));
+  const attemptId = factId(stableId('b2-attempt'));
   const paperData = workbookPaper({
     title: '力学诊断卷', materialId: null, savedAt: '2026-06-15T08:00:00.000Z',
     questions: [{
@@ -120,7 +122,8 @@ async function seedTargetedFixture(db: Db) {
     data: { paperId, requestId: 'b2-anchor-att', submittedAt: '2026-06-15T08:10:00.000Z', answers: { q1: '9' } },
   });
   await sendActivity('activity.setWorkspaceTeaching', 'grant-att', { id: attemptId, expectedRev: 1, enabled: true });
-  const pRef = await readEpoch(db, paperId), aRef = await readEpoch(db, attemptId);
+  const pRef = await readEpoch(db, paperId);
+  const aRef = await readEpoch(db, attemptId);
   return {
     srcQ, varQ, peerQ, conceptId, paperId, paperRev: pRef.rev, attemptId, attemptRev: aRef.rev,
     sendActivity, activity, assessment,
@@ -176,7 +179,8 @@ studioPgTest('MAN-633 B2 靶向微卷/同构变式/靶向课堂严格分账、�
     kind: 'micro_paper', stage: 'candidate', autonomy: 'yellow', level: 2, confirmationRequired: true,
     accounting: { prepared: true, issued: false, answered: false, graded: false, corrected: false },
   }, 1]);
-  const microId = prepMicro.data!.candidateId as string, microRev = prepMicro.data!.rev as number;
+  const microId = prepMicro.data!.candidateId as string;
+  const microRev = prepMicro.data!.rev as number;
 
   const issued = await issueTargetedAction(db, { candidateId: microId, expectedRev: microRev, requestId: 'issue-m1' });
   expect(issued).toMatchObject({
@@ -297,7 +301,8 @@ studioPgTest('MAN-633 B2 靶向微卷/同构变式/靶向课堂严格分账、�
     await prep({ kind: 'micro_paper', anchor: { ...anchor, paperRev: fx.paperRev + 1 } }, 7),
   ]).toMatchObject([false, true, { ok: false, code: 'version_conflict' }]);
 
-  const [companion] = await loadStudioTestModules('companion'), care = openCarePause(db, companion);
+  const [companion] = await loadStudioTestModules('companion');
+  const care = openCarePause(db, companion);
   await care.pause('b2-care-pause');
   expect(await prep({ kind: 'micro_paper', anchor }, 8)).toMatchObject({ ok: false, code: 'access_revoked' });
   await care.resume();
@@ -388,12 +393,15 @@ studioPgTest('MAN-633 B2 ask_learner 轻量单选与带单位数值检查点，�
 
 studioPgTest('MAN-633 B2 propose_takeaway 本人逐字引文校验、黄灯 L2 采纳回读与绿灯 L1 撤回闭环', async db => {
   const fx = await seedTargetedFixture(db);
-  const learnerTurnId = stableId('b2-tk-turn'), companionNoteId = stableId('b2-tk-comp-note');
+  const learnerTurnId = stableId('b2-tk-turn');
+  const companionNoteId = stableId('b2-tk-comp-note');
   const materialId = stableId('b2-tk-mat');
   const turnText = '请帮我把先画受力图再列式记成助记，顺便把 velocity 标成生词。';
-  const mnemonicSlice = '先画受力图再列式', mStart = turnText.indexOf(mnemonicSlice);
+  const mnemonicSlice = '先画受力图再列式';
+  const mStart = turnText.indexOf(mnemonicSlice);
   const reqSlice = '请帮我把先画受力图再列式记成助记';
-  const matText = 'Average velocity equals displacement divided by time.', vStart = matText.indexOf('velocity');
+  const matText = 'Average velocity equals displacement divided by time.';
+  const vStart = matText.indexOf('velocity');
   const turnMeta = {
     caseId: 'companion', parentId: null, answer: turnText, model: 'm',
     providerId: 'p', protocol: 'openai', baseUrl: 'http://localhost',
@@ -543,7 +551,8 @@ studioPgTest('MAN-633 B2 manage_activity L1/L2/L3 分级、红灯禁直落与撤
     { ok: false, code: 'access_revoked' },
   ]);
 
-  const [companion] = await loadStudioTestModules('companion'), care = openCarePause(db, companion);
+  const [companion] = await loadStudioTestModules('companion');
+  const care = openCarePause(db, companion);
   await care.pause('b2-act-care');
   expect(await act({ ...overloadBase, learnerAuthorized: true, sentence: '暂停期过载' }, 22))
     .toMatchObject({ ok: false, code: 'access_revoked' });

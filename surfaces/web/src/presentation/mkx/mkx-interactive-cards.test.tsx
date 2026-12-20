@@ -11,8 +11,12 @@ import { MkxBlock } from './MkxBlock.tsx';
 afterEach(() => vi.restoreAllMocks());
 
 type PromptProps = {
-  source: string; fallback: string; slots: readonly MkxSlot[];
-  initial?: Record<string, MkxAnswer>; readOnly?: boolean; visualMode?: 'rich' | 'simple';
+  source: string;
+  fallback: string;
+  slots: readonly MkxSlot[];
+  initial?: Record<string, MkxAnswer>;
+  readOnly?: boolean;
+  visualMode?: 'rich' | 'simple';
   onChange?: (next: Record<string, MkxAnswer>) => void;
 };
 function ControlledPrompt(p: PromptProps) {
@@ -22,7 +26,11 @@ function ControlledPrompt(p: PromptProps) {
       mode="prompt" source={p.source} fallback={p.fallback} declaredSlots={p.slots}
       visualMode={p.visualMode} readOnly={p.readOnly ?? false} slotValues={values}
       onSlotChange={(slotId, _path, value) => {
-        setValues(prev => { const next = { ...prev, [slotId]: value }; p.onChange?.(next); return next; });
+        setValues(prev => {
+          const next = { ...prev, [slotId]: value };
+          p.onChange?.(next);
+          return next;
+        });
       }}
     />
   );
@@ -261,7 +269,10 @@ it('MAN-397 富模式可见题干等价时不重复暴露隐藏段落，保留�
     expect(group.closest('[aria-hidden="true"]')).toBeNull();
     const radios = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(radios).toHaveLength(2);
-    if (!readOnly) { await clickElement(radios[0]!); expect(radios[0]!.getAttribute('aria-checked')).toBe('true'); }
+    if (!readOnly) {
+      await clickElement(radios[0]!);
+      expect(radios[0]!.getAttribute('aria-checked')).toBe('true');
+    }
   }
 
   await using simpleView = scoped(await mountPrompt(richSource, fallbackWithFormula, 'dir', { visualMode: 'simple' }));

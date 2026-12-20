@@ -29,7 +29,8 @@ studioPgTest('MAN-490 区分不再到期与无权读取，核验本轮巩固卡�
   const id = (name: string) => stableId('man490', name);
   const mods = await loadStudioTestModules('content', 'learner', 'activity', 'companion');
   const { send } = studioTestCommands(db, mods, id, 'storage');
-  const deckId = id('physics-deck'), deckB = id('other-deck');
+  const deckId = id('physics-deck');
+  const deckB = id('other-deck');
   await send(importVocabDeckCommand, 'import-deck', {
     deckId, lang: 'en', deckKind: 'vocab', enabled: true, title: '物理核心词', media: [],
     entries: [
@@ -118,7 +119,8 @@ studioPgTest('MAN-490 区分不再到期与无权读取，核验本轮巩固卡�
   await recordEnc('man490-force-concept', deckB, 'incorrect', { conceptId: factId(id('concept-490')) });
   expect((await revisit(deckB, force0.key)).revisitCards?.[0]?.latestEncounter).toBeUndefined();
 
-  const origSnap = db.snapshot.bind(db), queriedParams: unknown[][] = [];
+  const origSnap = db.snapshot.bind(db);
+  const queriedParams: unknown[][] = [];
   using _snap = vi.spyOn(db, 'snapshot').mockImplementation((scope, read, opts) => origSnap(scope, tx => {
     const origQuery = tx.query;
     vi.spyOn(tx, 'query').mockImplementation((sql, params) => {

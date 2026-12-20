@@ -83,7 +83,10 @@ for (const scenario of [
       expect((await workbook.get(paperId)).attempts[0]?.formalAssessment)
         .toMatchObject({ state: authorized ? 'complete' : 'blocked' });
       expect(await activeDerivations(db, workbookAssessmentSlot)).toBe(authorized ? 1 : 0);
-    } finally { config.close(); await provider.close(); }
+    } finally {
+      config.close();
+      await provider.close();
+    }
   });
 }
 
@@ -111,7 +114,10 @@ studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503',
       providerBaseUrl: s.baseUrl, consent: 'send-question-answer-rubric',
     })).rejects.toThrow();
     expect([requests, await activeDerivations(db, workbookRubricAssessmentType)]).toEqual([1, 0]);
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改作答版本', async db => {
@@ -143,7 +149,12 @@ studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改�
     expect([await barrier.promise, requests, graded?.rev]).toEqual([true, 2, attempt.rev]);
     expect(graded?.assessments.map(a => [a.questionId, a.verdict]).sort())
       .toEqual([['q1', 'correct'], ['q2', 'correct']]);
-  } finally { clearTimeout(timer); barrier.resolve(false); config.close(); await provider.close(); }
+  } finally {
+    clearTimeout(timer);
+    barrier.resolve(false);
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放仍复用原回执', async db => {
@@ -177,7 +188,10 @@ studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放�
     expect((await grade('q1', 'last-retry')).attempts[0]?.assessments)
       .toMatchObject([{ questionId: 'q1', verdict: 'correct' }]);
     expect(calls).toBe(4);
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换账号和收窄再授权均不重发', async db => {
@@ -189,14 +203,18 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
   const provider = await startMockServer(async (_, res) => {
     calls++;
     if (outcome === 'rate') return void res.writeHead(429).end();
-    if (outcome === 'race') { started.resolve(); await release.promise; }
+    if (outcome === 'race') {
+      started.resolve();
+      await release.promise;
+    }
     const verdict = outcome === 'race' ? 'incorrect' : 'correct';
     sseDelta(res, { content: outcome === 'pending' ? '{}' : okDelta(verdict, '核对').content }, 'stop', model);
   });
   const config = assessmentConfig('retry-');
   try {
     for (const mode of ['grant', 'same', 'model', 'both', 'rate', 'revoked', 'linked', 'linked-rate']) {
-      const paper = mode.startsWith('linked') ? linked : independent, start = calls;
+      const paper = mode.startsWith('linked') ? linked : independent;
+      const start = calls;
       model = 'assessment-fixture';
       const id = (await workbook.submit(paper.id, {
         requestId: 'attempt-' + mode, answers: { q1: '42' }, assessmentConsent: [],
@@ -213,8 +231,12 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       });
       const grades = async () => (await workbook.get(paper.id)).attempts.find(a => a.id === id)?.assessments;
       outcome = mode === 'rate' || mode === 'linked-rate' ? 'rate' : 'pending';
-      if (outcome === 'rate') await expect(grade('initial')).rejects.toMatchObject({ status: 429 });
-      else { await grade('initial'); expect(await grades()).toMatchObject([{ verdict: 'pending' }]); }
+      if (outcome === 'rate') {
+        await expect(grade('initial')).rejects.toMatchObject({ status: 429 });
+      } else {
+        await grade('initial');
+        expect(await grades()).toMatchObject([{ verdict: 'pending' }]);
+      }
       const testHold = mode === 'grant' || mode === 'linked';
       if (testHold) await hold(id, true);
       if (mode !== 'same' && mode !== 'model') await allow(1, true);
@@ -263,8 +285,11 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       const retry = grade('retry');
       if (mode === 'grant') {
         await started.promise;
-        try { await expect(grade('competing')).rejects.toMatchObject({ responseCode: 'grading_unknown' }); }
-        finally { release.resolve(); }
+        try {
+          await expect(grade('competing')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+        } finally {
+          release.resolve();
+        }
       }
       await retry;
       await grade('retry');
@@ -273,7 +298,10 @@ studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换�
       if (mode === 'grant') await correct();
       expect(calls - start).toBe(2);
     }
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收尾、单题整卷脱困及保守拒绝', async db => {
@@ -300,7 +328,10 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
       return void sseDelta(res, { tool_calls: [{ index: 0, id: 'c1', type: 'function',
         function: { name: 'python_check', arguments: '{"expression":"6*7==42"}' } }] }, 'tool_calls', served);
     }
-    if (holdTarget > 0) { if (--holdTarget === 0) arrived.resolve(); await release.promise; }
+    if (holdTarget > 0) {
+      if (--holdTarget === 0) arrived.resolve();
+      await release.promise;
+    }
     if (mode === 'drop') return void res.destroy();
     if (mode === '503') return void res.writeHead(503).end('upstream');
     sseDelta(res, okDelta(verdict, canary), 'stop', served);
@@ -341,7 +372,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
   try {
     // 1. 只订正他题 & 保持不变（首步与后续步）：不误伤本题升版
     for (const [k, f, other] of [['o1', false, true], ['o2', true, true], ['same', false, false]] as const) {
-      followup = f; canary = 'OK';
+      followup = f;
+      canary = 'OK';
       const a = await submit('man623-' + k), start = calls, rev0 = await pRev(), { run } = await pause(a.id);
       if (other) await fix(a.id, 1, 'q1');
       release.resolve();
@@ -367,7 +399,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
         await setTeach(prev.id, prev.rev, false);
       }
       mode = k === 'drop' ? 'drop' : k === '503' ? '503' : 'ok';
-      followup = isFollow; canary = 'STALE_SECRET';
+      followup = isFollow;
+      canary = 'STALE_SECRET';
       const a = await submit('man623-' + k, isWhole ? ['q2', 'q3'] : ['q3']);
       if (k === 'revoke-teach') await setTeach(a.id, 1, true);
       const start = calls, { rows, run } = await pause(a.id, isWhole ? 2 : 1);
@@ -436,7 +469,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
         await expect(grade(a.id, 'q3', 'other-acct')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
         settings = writeRoute({ model });
       }
-      followup = false; canary = 'FINAL';
+      followup = false;
+      canary = 'FINAL';
       if (isWhole) {
         verdict = 'correct';
         await grade(a.id, 'q2', 'whole-q2');
@@ -462,5 +496,8 @@ studioPgTest('MAN-623 自动批改在途变更授权与并发边界：安全收�
         if (k === 'teach-follow') await fix(a.id, 2, 'q3');
       }
     }
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 }, { timeout: 60_000 });

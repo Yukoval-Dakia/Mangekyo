@@ -102,7 +102,8 @@ export function knowledgeEdge(
   kind: string, fromKind: string, fromId: string, toKind: string, toId: string,
   extra: Record<string, unknown> = {},
 ) {
-  const from = { id: fromId, rev: 1, accessEpoch: '0' }, to = { id: toId, rev: 1, accessEpoch: '0' };
+  const from = { id: fromId, rev: 1, accessEpoch: '0' };
+  const to = { id: toId, rev: 1, accessEpoch: '0' };
   return {
     kind, scope: 'test', from: { kind: fromKind, sourceUse: from },
     to: { kind: toKind, sourceUse: to }, sourceUses: [from, to], ...extra,

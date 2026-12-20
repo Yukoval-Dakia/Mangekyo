@@ -15,12 +15,15 @@ import { saveVerifiedQuestion } from './workbook-evidence.ts';
 
 async function setupExposureEnv(db: Db, matKey: string) {
   const [activity, content] = await loadStudioTestModules('activity', 'content');
-  const hooks = createStudioCommandHooks(), host = studioHost(db);
-  const book = openWorkbook(db, activity), rooms = openClassrooms(db, activity, hooks);
+  const hooks = createStudioCommandHooks();
+  const host = studioHost(db);
+  const book = openWorkbook(db, activity);
+  const rooms = openClassrooms(db, activity, hooks);
   const bank = openIqdb(db, false, async () => { throw Error(); }, content, hooks);
   const { send } = studioTestCommands(db, [content], 'display', 'storage');
   const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
-  const material = factId(stableId(matKey)), type = 'activity.textMaterial';
+  const material = factId(stableId(matKey));
+  const type = 'activity.textMaterial';
   await write([{
     kind: 'create', id: material, factType: type, purpose: ['storage', 'teaching'], data: { title: 'm', text: 't' },
   }], 1);
@@ -36,7 +39,8 @@ async function setupExposureEnv(db: Db, matKey: string) {
 
 studioPgTest('MAN-672 S2 仅授权且送达的题库题回写，许可、备课、暂缓与重放不增加曝光', async db => {
   const { host, book, rooms, write, material, count, records, addQ } = await setupExposureEnv(db, 'display-material');
-  const id = factId(stableId('exposure-question')), rev = 1 as Revision;
+  const id = factId(stableId('exposure-question'));
+  const rev = 1 as Revision;
   await addQ(id, 'sample', '2-1');
   const paper = await host.lockedTx(tx => book.issueBank(tx, {
     requestId: 'exposure-paper', questionRefs: [{ id, rev }],

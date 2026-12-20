@@ -11,7 +11,8 @@ const prompt = {
   promptMkx: '<InputSlot bindSlot="x" inputKind="text" placeholder="二加二等于几？"/>',
   check: { evaluator: 'discrete', criteria: answer('四') },
 };
-const concept = stableId('concept', 'addition'), checkId = stableId('interactive', 'addition');
+const concept = stableId('concept', 'addition');
+const checkId = stableId('interactive', 'addition');
 const check = {
   checkId, turnId: stableId('turn', 'addition'), promptSummary: prompt.fallback, intent: prompt.intent,
   response: { answers: answer('四') }, conceptIds: [concept], occurredAt: '2026-12-07T08:00:00Z', outcome: 'correct',
@@ -89,7 +90,8 @@ it('作答必须完全匹配槽位，禁止越权跳过，快速核验未命中�
 });
 
 it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不取独立补述或隐藏内容', () => {
-  const given = '已知两条线段等长，左端点为 O (30,50)。', task = '过 O 作一条垂线，依次输入起点和终点。';
+  const given = '已知两条线段等长，左端点为 O (30,50)。';
+  const task = '过 O 作一条垂线，依次输入起点和终点。';
   const promptMkx = `<Stack><Card title="${given}">${task}</Card><Card visible={0}>隐藏文本</Card>
     <Stage><Point x={30} y={50}/><DrawLayer bindSlot="x" tools="segment"/></Stage></Stack>`;
   const input = { promptMkx, slots: [{ ...slot, fields: [{ path: '', kind: 'structured' }] }], intent: 'probe' };
@@ -198,7 +200,9 @@ it('MAN-633 靶向行动五阶段分账（准备/发放/作答/批改/订正）�
       ReturnType<typeof factId>, ReturnType<typeof factId>, ReturnType<typeof factId>,
       ReturnType<typeof factId>, ReturnType<typeof factId>,
     ];
-  const rev1 = 1 as Revision, rev2 = 2 as Revision, ep1 = '1' as Tick;
+  const rev1 = 1 as Revision;
+  const rev2 = 2 as Revision;
+  const ep1 = '1' as Tick;
   const base: TargetedAction = {
     version: 1, kind: 'micro_paper', stage: 'candidate', title: '二次函数靶向微卷',
     anchor: {

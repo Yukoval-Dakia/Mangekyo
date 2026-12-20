@@ -16,7 +16,8 @@ import { backfillTeachingGraph, startTeachingBackfill } from '../teaching-cascad
 import { openIqdb } from '../iqdb.ts';
 
 const id = (key: string) => factId(stableId('cascade', key));
-const STORE = ['storage'] as const, TEACH = ['storage', 'teaching'] as const;
+const STORE = ['storage'] as const;
+const TEACH = ['storage', 'teaching'] as const;
 const source = (key: string, type = 'activity.textMaterial') => ({ id: id(key), type, rev: 1, epoch: '0' });
 const share = { expectedRev: 1, enabled: true };
 const backfill = (db: Db) => backfillTeachingGraph(db, createStudioCommandHooks());
@@ -86,7 +87,8 @@ const seedLesson = (db: Db, purpose: string) => seedStudioFacts(db, [[
 ]]);
 
 async function saveTakeaway({ send }: Awaited<ReturnType<typeof setup>>) {
-  const paperId = id('paper'), now = new Date().toISOString();
+  const paperId = id('paper');
+  const now = new Date().toISOString();
   const question = {
     id: 'q1', kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [id('concept')],
   };
@@ -216,7 +218,8 @@ studioPgTest('MAN-672 · 普通概念只重绑本题纯授权见证，其他私�
 
 studioPgTest('MAN-672 · 无边题及多依据题回填刷新旧材料见证，再跑不增版', async db => {
   const { send, workspace, read, grantLegacy } = await setup(db);
-  const material = source('m'), diagram = source('d', 'activity.intakeDocument');
+  const material = source('m');
+  const diagram = source('d', 'activity.intakeDocument');
   await seedStudioFacts(db, [
     [material.id, material.type, { title: 'M', text: 'M' }, STORE],
     [diagram.id, diagram.type, {}, TEACH],
@@ -239,7 +242,8 @@ studioPgTest('MAN-672 · 无边题及多依据题回填刷新旧材料见证，�
 
 studioPgTest('MAN-672 · 教材页、资产和工作区依据纯扩权后同步题版、概念和边', async db => {
   const { send, workspace, iqdb, grant, read, linkRoot } = await setup(db);
-  const page = source('page', 'content.textbookPage'), entry = source('entry', 'activity.workspaceEntry');
+  const page = source('page', 'content.textbookPage');
+  const entry = source('entry', 'activity.workspaceEntry');
   const asset = source('origin', 'content.asset');
   await seedStudioFacts(db, [
     [page.id, page.type, { title: 'P', blocks: [], basis: [] }, STORE],
@@ -279,7 +283,8 @@ studioPgTest('MAN-672 · 教材页、资产和工作区依据纯扩权后同步�
 for (const mode of ['storage', 'held', 'teaching'] as const) {
   studioPgTest('MAN-679 · 工作区题目级联递归检查教材页的材料授权 · ' + mode, async db => {
     const { workspace, read, linkRoot } = await setup(db);
-    const material = source('text'), page = source('page', 'content.textbookPage');
+    const material = source('text');
+    const page = source('page', 'content.textbookPage');
     await seedStudioFacts(db, [
       [material.id, material.type, { title: 'M', text: 'M' }, mode === 'storage' ? STORE : TEACH],
       [page.id, page.type, { title: 'P', blocks: [], basis: [material] }, TEACH],
@@ -297,7 +302,8 @@ for (const mode of ['storage', 'held', 'teaching'] as const) {
 }
 
 studioPgTest('MAN-672 · 口诀补授之前重绑拍卷概念的纯扩权材料', async db => {
-  const material = source('m'), ctx = await setup(db, [material]);
+  const material = source('m');
+  const ctx = await setup(db, [material]);
   await seedStudioFacts(db, [[material.id, material.type, { title: 'M', text: 'M' }, STORE]]);
   await saveTakeaway(ctx);
   await ctx.workspace.setTeaching(material.id, share);
@@ -308,7 +314,8 @@ studioPgTest('MAN-672 · 口诀补授之前重绑拍卷概念的纯扩权材料'
 });
 
 studioPgTest('MAN-672 · 口诀不得穿透题目依据的嵌套暂缓标记', async db => {
-  const material = source('m'), question = source('q', 'content.asset');
+  const material = source('m');
+  const question = source('q', 'content.asset');
   const ctx = await setup(db, [question]);
   await seedStudioFacts(db, [
     [material.id, material.type, { title: 'M', text: 'M' }, TEACH],
@@ -325,7 +332,8 @@ studioPgTest('MAN-672 · 口诀不得穿透题目依据的嵌套暂缓标记', a
 for (const mode of ['storage', 'deleted', 'held'] as const) {
   studioPgTest('MAN-679 · 批注上游材料授权反例 · ' + mode, async db => {
     const { workspace, read, linkRoot } = await setup(db);
-    const material = source('material'), annotation = source('annotation', 'activity.passageAnnotation');
+    const material = source('material');
+    const annotation = source('annotation', 'activity.passageAnnotation');
     await seedStudioFacts(db, [
       [material.id, material.type, { title: 'M', text: 'M' }, STORE],
       [annotation.id, annotation.type, {
@@ -345,7 +353,8 @@ for (const mode of ['storage', 'deleted', 'held'] as const) {
 for (const mode of ['storage', 'withdrawn'] as const) {
   studioPgTest('MAN-679 · 错因模式底层材料仅 storage 或已撤回时拒绝教学授权 · ' + mode, async db => {
     const { workspace, read, linkRoot } = await setup(db);
-    const material = source('material'), check = source('check', 'activity.interactiveCheck');
+    const material = source('material');
+    const check = source('check', 'activity.interactiveCheck');
     const pattern = source('pattern', 'learner.misconceptionPattern');
     const concept = source('pattern-concept', 'content.asset');
     await seedStudioFacts(db, [

@@ -119,7 +119,8 @@ describe('@mangekyo/executor-llm-transport', () => {
     [{ type: 'invalid_request_error', code: 'unsupported_parameter', param: 'reasoning_effort', message: '' }, 2],
     [{ type: 'invalid_request_error', message: 'Unsupported parameter: reasoning_effort' }, 1],
   ])('retries once without reasoning_effort only on structured param error (MAN-88/622)', async (err, expected) => {
-    const sent: Record<string, unknown>[] = [], fallbacks: string[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const fallbacks: string[] = [];
     using fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       sent.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
       return sent.length === 1 ? Response.json({ error: err }, { status: 400 }) : okOpenAi();
@@ -135,7 +136,8 @@ describe('@mangekyo/executor-llm-transport', () => {
   });
 
   it('strips Anthropic output_config on HTTP 400 param rejection and retries once', async () => {
-    const sent: Record<string, unknown>[] = [], fallbacks: string[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const fallbacks: string[] = [];
     const reject = {
       type: 'error', error: { type: 'invalid_request_error', param: 'output_config', message: 'unsupported' },
     };

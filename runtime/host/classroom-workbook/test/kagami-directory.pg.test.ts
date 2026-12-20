@@ -28,7 +28,9 @@ import { sourceShelf } from '../../knowledge/source-interrogation.ts';
 import { gatherCompressionCandidates } from '../../research/research-maintenance.ts';
 import { conceptId, fixture, id, linkedQuestion } from './workbook-evidence.ts';
 
-const scope = { learner: studioLearner }, USE = ['storage', 'teaching'] as const, STORE = ['storage'] as const;
+const scope = { learner: studioLearner };
+const USE = ['storage', 'teaching'] as const;
+const STORE = ['storage'] as const;
 const ep = (kind: string, target: FactId, blockId?: string) =>
   ({ kind, sourceUse: { id: target, rev: 1, accessEpoch: '0' }, ...(blockId && { blockId }) });
 const edgeData = (
@@ -66,7 +68,8 @@ const countTable = async (db: Db, sql: string, params: readonly string[] = [stud
   (await db.query<{ c: number }>(sql, params)).rows[0]!.c;
 
 async function checkBankDirectory(db: Db, question: FactId, edge: FactId, absent?: FactId) {
-  const purpose = 'teaching', directory = { questions: [question] };
+  const purpose = 'teaching';
+  const directory = { questions: [question] };
   const related = new Set<string>([question, edge, conceptId]);
   await db.snapshot(scope, async tx => {
     const full = await questionBankSnapshot(tx, { purpose });
@@ -86,7 +89,8 @@ async function checkBankDirectory(db: Db, question: FactId, edge: FactId, absent
 
 studioPgTest('MAN-642 题库目录和定向选题只打开获准关系，空选择、暂缓与失权不回退到完整记录流', async db => {
   await linkedQuestion(await fixture(db));
-  const question = id('source'), edge = id('target');
+  const question = id('source');
+  const edge = id('target');
   await checkBankDirectory(db, question, edge);
   await db.snapshot(scope, async tx => {
     const directory = { questions: [question] };
@@ -105,7 +109,9 @@ studioPgTest('MAN-642 题库目录和定向选题只打开获准关系，空选�
 studioPgTest('MAN-642 擦除与重建代未追平窗口回退原账本保持题库目录完整', async db => {
   const ctx = await fixture(db);
   await linkedQuestion(ctx);
-  const question = id('source'), edge = id('target'), erased = id('erased-concept');
+  const question = id('source');
+  const edge = id('target');
+  const erased = id('erased-concept');
   await ctx.createConcept('erased-concept', erased, '临时概念');
   const before = await db.snapshot(scope, tx => questionBankSnapshot(tx, { purpose: 'teaching', directory: 'names' }));
   expect(before.snapshots.has(erased)).toBe(true);
@@ -258,7 +264,8 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
 });
 
 studioPgTest('MAN-643 P6-b 扩展子图/JSON目录与撤权不复活、高扇出擦除、重建防墓碑绕过', async db => {
-  const ctx = await fixture(db), linked = await linkedQuestion(ctx);
+  const ctx = await fixture(db);
+  const linked = await linkedQuestion(ctx);
   const [q1, q2, vEdge, paper, attempt, note, bulkPage, fanoutRoot, holdTarget, pres] = mapIds([
     'source', 'variant-q', 'variant-edge', 'p6b-paper', 'p6b-attempt', 'p6b-note',
     'bulk-page', 'fanout-root', 'held-c', 'p6b-pres',

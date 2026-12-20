@@ -149,7 +149,8 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   }
   const first = await author();
   expect(await author()).toEqual(first);
-  const edit = turn('editor'), original = await edit('read_workspace', { id: first.page.id }, 1);
+  const edit = turn('editor');
+  const original = await edit('read_workspace', { id: first.page.id }, 1);
   expect(original.sourceRef).toEqual({
     v: 1, fact: { id: first.page.id, rev: 1, type: 'activity.workspaceEntry' }, anchor: { kind: 'whole' },
   });
@@ -448,7 +449,8 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
 
   const spoilerId = stableId('m628-spoiler'), badId = factId(stableId('m628-bad-ann'));
   const nowIso = new Date().toISOString();
-  const matId = stableId('m628-material'), intakeId = factId(stableId('intake-document', matId));
+  const matId = stableId('m628-material');
+  const intakeId = factId(stableId('intake-document', matId));
   const longText = `${'前'.repeat(5000)}关键尾部${'后'.repeat(100)}`;
   await seedStudioFacts(db, [
     [spoilerId, 'content.textbookPage', {
@@ -481,9 +483,14 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   let admitted = 0, reads = 0;
   const careSecret = 'MAN628照护暂停秘密';
   const pausedTools = mkTools(stableId('m628-care'), {
-    admitPersonalRecall: () => (admitted++, false),
-    readContext: async () =>
-      (reads++, { intent: 'planning', data: { todo: [{ title: careSecret }] }, omitted: [] } as never),
+    admitPersonalRecall: () => {
+      admitted++;
+      return false;
+    },
+    readContext: async () => {
+      reads++;
+      return { intent: 'planning', data: { todo: [{ title: careSecret }] }, omitted: [] } as never;
+    },
   });
   const pausedResults = await Promise.all(['planning', 'execution'].map(intent =>
     mRun(pausedTools, 'read_context', { intent })));
@@ -511,7 +518,8 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
 });
 
 studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修订并保留本人原稿', async db => {
-  const turn = stableId('man629'), source = stableId('man629-source');
+  const turn = stableId('man629');
+  const source = stableId('man629-source');
   await seedStudioFacts(db, [[source, 'content.asset', {
     kind: 'concept', title: '测量', blocks: [{ id: 'measure', parentId: null, body: { kind: 'text', text: '长度与宽度' } }],
   }, ['storage', 'teaching']]]);
@@ -522,7 +530,9 @@ studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修�
     draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
   });
   const { registry, execute } = createLearningTurnAdapter(openLearningTestTools(db, turn, { workspace }), 'local');
-  const q = 'save_question', page = 'save_page', base = { title: '量尺', prompt: '求长度。' };
+  const q = 'save_question';
+  const page = 'save_page';
+  const base = { title: '量尺', prompt: '求长度。' };
   const block = (bid: string, parentId: string | null = null) =>
     ({ id: bid, parentId, body: { kind: 'text', text: bid } });
   const blocks = [block('one'), block('child', 'one'), block('two')];
@@ -675,7 +685,8 @@ studioPgTest('MAN-629 暂缓继承的题源或题解来源后，修订及已有�
   await using http = await startStudioHttp(db, {});
   const api = studioJsonApi(http.origin);
   for (const kind of ['question', 'meta']) {
-    const source = stableId(kind, 'source'), fid = stableId(kind, 'target');
+    const source = stableId(kind, 'source');
+    const fid = stableId(kind, 'target');
     const basis = [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }];
     await send('content.saveQuestion', source, { id: source, purpose: 'teaching', asset: simpleQuestionAsset('S') });
     const asset = simpleQuestionAsset('Q');
@@ -688,7 +699,8 @@ studioPgTest('MAN-629 暂缓继承的题源或题解来源后，修订及已有�
         append_metadata: { solutions: [{ method: 'A', explanation: 'B', source_ref: source }] },
       });
     }
-    const holdId = stableId(kind, 'hold'), pins: WorkspaceWitness[] = [];
+    const holdId = stableId(kind, 'hold');
+    const pins: WorkspaceWitness[] = [];
     let interrupt = false;
     const tools = wsTools(db, stableId(kind, 'revision'), {
       async authorize(tx) {

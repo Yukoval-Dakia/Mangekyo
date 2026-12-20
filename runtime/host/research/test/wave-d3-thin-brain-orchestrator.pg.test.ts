@@ -61,7 +61,9 @@ const tickAndWait = async (orch: Orch, tickId: string) => {
 
 studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS 与 2 轮无进展退避', async db => {
   const [companion] = await loadStudioTestModules('companion');
-  const fSlow = idOf('hol', 'slow-fact'), fFast = idOf('hol', 'fast-fact'), nowMs = Date.now();
+  const fSlow = idOf('hol', 'slow-fact');
+  const fFast = idOf('hol', 'fast-fact');
+  const nowMs = Date.now();
   await seedStudioFacts(db, [assetRow(fSlow, '慢线'), assetRow(fFast, '快线')]);
 
   const mkTrack = (trackId: string, rootBasis: string, pool: 'high_priority' | 'long_horizon_prep',
@@ -104,7 +106,8 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
   ]).toEqual([true, true, true, true, true, true]);
 
   const slowRelease = Promise.withResolvers<void>();
-  let slowWorkerId = '', fastWorkerId = '';
+  let slowWorkerId = '';
+  let fastWorkerId = '';
   type Mode = 'dispatch' | 'harvest' | 'cas_same_tick' | 'no_progress' | 'harvest_only' | 'clear_wait';
   let tickMode: Mode = 'dispatch';
   const observedBoardBytes: number[] = [];
@@ -240,13 +243,18 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
         { status: 'WAIT', noProgressStreak: 2, waitUntilMs: nowMs + 60_000 }, 1,
         [{ trackId: 'stall-track', reason: 'track_in_wait_backoff' }],
       ]);
-    } finally { await fresh.dispose(); }
+    } finally {
+      await fresh.dispose();
+    }
 
     tickMode = 'clear_wait';
     await orch.runTick({ tickId: 'tick-5' });
     const cleared = (await orch.readTrackStates()).find(t => t.trackId === 'stall-track');
     expect([cleared, cleared?.waitUntilMs]).toMatchObject([{ status: 'active', version: 3 }, undefined]);
-  } finally { slowRelease.resolve(); await orch.dispose(); }
+  } finally {
+    slowRelease.resolve();
+    await orch.dispose();
+  }
 });
 
 studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图谱权限与 S4 传递闭包', async db => {
@@ -282,14 +290,20 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
   try {
     await noSandboxRt.dispatch_workers([spec('sb-deny', [allowedA])]);
     expect(await noSandboxRt.waitForAllSettled(2_000)).toBe(true);
-  } finally { await noSandboxRt.dispose(); }
+  } finally {
+    await noSandboxRt.dispose();
+  }
 
   const beforeCount = (await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).length;
-  const seenContexts: { mode: string; raw: string }[] = [], seenSandboxReqs: unknown[] = [];
+  const seenContexts: { mode: string; raw: string }[] = [];
+  const seenSandboxReqs: unknown[] = [];
 
   const runtime = openWorkerPrimitivesRuntime({
     db, parentBudgetMicros: 1_000, sandboxEnv: {}, maxWorkerSandboxCalls: 1, sandboxCallCostMicros: 15,
-    sandbox: async req => (seenSandboxReqs.push(req), { ok: true, lang: req.language }),
+    sandbox: async req => {
+      seenSandboxReqs.push(req);
+      return { ok: true, lang: req.language };
+    },
     executor: async ctx => {
       seenContexts.push({
         mode: ctx.contextMode,
@@ -361,7 +375,9 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
     expect([okLeaf.verified.length, okLeaf.closureIds]).toEqual([1, expect.arrayContaining([depLeaf, depRoot])]);
     await mutateFactAccess(db, depRoot, { purpose: STORAGE, bumpEpoch: true });
     expect(await checkClosure(depLeaf)).toMatchObject({ verified: [], rejected: [depLeaf] });
-  } finally { await runtime.dispose(); }
+  } finally {
+    await runtime.dispose();
+  }
 });
 
 studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并发互斥与 C6 顺序基线', async db => {
@@ -369,7 +385,8 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
   await openResearch(db, activity, companion).configure({
     revision: 0, enabled: true, requestId: 'd3-budget-cfg', dailyBudgetUsd: 0.01, confirmPaidResearch: true,
   });
-  const f1 = idOf('pool', 'f1'), fOther = idOf('pool', 'f-other');
+  const f1 = idOf('pool', 'f1');
+  const fOther = idOf('pool', 'f-other');
   await seedStudioFacts(db, [assetRow(f1, 'P'), assetRow(fOther, 'O')]);
 
   expect(() => openWorkerPrimitivesRuntime({
@@ -377,7 +394,8 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
   })).toThrow();
 
   const gate = createBoundedSnapshotGate();
-  let concurrent = 0, peak = 0;
+  let concurrent = 0;
+  let peak = 0;
   const unlock1 = await gate.acquire();
   peak = Math.max(peak, ++concurrent);
   const abortW2 = new AbortController();
@@ -422,7 +440,10 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
     callModel: async req => req.prompt === 'fake-zero'
       ? { output: 'bad', localZeroCost: true }
       : { output: { answer: 42 }, usage: { inputTokens: 10, outputTokens: 20 } },
-    reserveParentSpend: async (m, local) => { reserveCalls += 1; await facultyReserve(m, local); },
+    reserveParentSpend: async (m, local) => {
+      reserveCalls += 1;
+      await facultyReserve(m, local);
+    },
     executor: async ctx => {
       for (const bad of [0, Number.NaN]) expect(() => ctx.budget.chargeModelCall(bad)).toThrow();
       await expect(ctx.callModel({ prompt: 'fake-zero', maxTokens: 10 })).rejects.toMatchObject({
@@ -453,14 +474,18 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
     const [rep] = await runtime.inspect_worker_reports(['c6-next']);
     expect([seq.admitted.length, rep, (rep?.spentMicros ?? 0) > 0])
       .toMatchObject([1, { status: 'completed', modelCallsUsed: 2 }, true]);
-  } finally { await runtime.dispose(); }
+  } finally {
+    await runtime.dispose();
+  }
 });
 
 for (const trigger of ['revoke', 'memoryHold', 'carePause', 'foreground'] as const) {
   studioPgTest(`Wave D3 <200ms 整树熔断与精确微美元结算: ${trigger}`, async db => {
     const [companion] = await loadStudioTestModules('companion');
-    const care = openCarePause(db, companion), preemption = createLanePreemptionController();
-    const f1 = idOf('abort', trigger), fDep = idOf('abort-dep', trigger);
+    const care = openCarePause(db, companion);
+    const preemption = createLanePreemptionController();
+    const f1 = idOf('abort', trigger);
+    const fDep = idOf('abort-dep', trigger);
     await seedStudioFacts(db, [
       assetRow(fDep, `dep-${trigger}`), assetRow(f1, trigger, { basis: [{ id: fDep, rev: 1 }] }),
     ]);
@@ -500,12 +525,16 @@ for (const trigger of ['revoke', 'memoryHold', 'carePause', 'foreground'] as con
       for (const r of reports) {
         expect(r).toMatchObject({ status: 'auth_aborted', spentMicros: 120, releasedMicros: 280 });
       }
-    } finally { releaseFg?.(); await runtime.dispose(); }
+    } finally {
+      releaseFg?.();
+      await runtime.dispose();
+    }
   });
 }
 
 studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟账单与不丢报告', async db => {
-  const [companion] = await loadStudioTestModules('companion'), care = openCarePause(db, companion);
+  const [companion] = await loadStudioTestModules('companion');
+  const care = openCarePause(db, companion);
   const [src, conceptA, conceptB, conceptC] = mapIds(
     ['source', 'concept-a', 'concept-b', 'concept-c'], k => idOf('cons', k),
   );
@@ -514,7 +543,9 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     assetRow(src, 'S'), assetRow(conceptA, 'CA'), assetRow(conceptB, 'CB'), assetRow(conceptC, 'CC'),
   ]);
 
-  const wSrc = witnessOf(src), wA = witnessOf(conceptA), wB = witnessOf(conceptB);
+  const wSrc = witnessOf(src);
+  const wA = witnessOf(conceptA);
+  const wB = witnessOf(conceptB);
   const cards = consolidateWorkerReports([
     report('w1', nowMs, [wA, wSrc], [
       { sourceId: src, chapterId: 'ch-3', conceptIds: [conceptA], title: '第三章易错', summary: '符号漏判' },
@@ -560,12 +591,16 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     ]).toEqual([true, 0, 200]);
     lateCommitRef.commit!(180);
     expect(s10Rt.budgetSnapshot()).toMatchObject({ settledSpentMicros: 180, remainingMicros: 320 });
-  } finally { await s10Rt.dispose(); }
+  } finally {
+    await s10Rt.dispose();
+  }
 
   const preemption = createLanePreemptionController();
   type ConsMode = 'dispatch_pair' | 'pause_in_decide' | 'harvest' | 'dispatch_again'
     | 'dispatch_b' | 'dispatch_c' | 'serial_check' | 'hang_decide';
-  let mode: ConsMode = 'dispatch_pair', activeDecides = 0, peakDecides = 0;
+  let mode: ConsMode = 'dispatch_pair';
+  let activeDecides = 0;
+  let peakDecides = 0;
   const decideEntered = Promise.withResolvers<void>();
   const singleDispatch: Partial<Record<ConsMode, WorkerDispatchSpec[]>> = {
     dispatch_pair: [
@@ -596,9 +631,14 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
         if (singleDispatch[mode]) await tools.dispatch_workers(singleDispatch[mode]!);
         else if (mode === 'pause_in_decide') await care.pause('d3-c9-mid-tick');
         else if (mode === 'serial_check') await new Promise(r => setTimeout(r, 25));
-        else if (mode === 'hang_decide') { decideEntered.resolve(); await new Promise(() => undefined); }
+        else if (mode === 'hang_decide') {
+          decideEntered.resolve();
+          await new Promise(() => undefined);
+        }
         return { continueTick: false };
-      } finally { activeDecides -= 1; }
+      } finally {
+        activeDecides -= 1;
+      }
     },
   });
   const dispatchAndHarvest = async (m: ConsMode, a: string, b: string) => {
@@ -653,11 +693,14 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     mode = 'hang_decide';
     const hungTick = orch.runTick({ tickId: 'cons-preempt' });
     await decideEntered.promise;
-    const pStart = performance.now(), releaseFg = preemption.beginInteractive();
+    const pStart = performance.now();
+    const releaseFg = preemption.beginInteractive();
     const preemptOut = await hungTick;
     releaseFg();
     expect([performance.now() - pStart < 200, preemptOut.status]).toEqual([true, 'aborted']);
-  } finally { await orch.dispose(); }
+  } finally {
+    await orch.dispose();
+  }
 });
 
 studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db => {
@@ -686,9 +729,12 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
   try {
     await prodRt.dispatch_workers([spec('r2-s1', [fSec2])]);
     expect(await prodRt.waitForAllSettled(2_000)).toBe(true);
-  } finally { await prodRt.dispose(); }
+  } finally {
+    await prodRt.dispose();
+  }
 
-  const wA = witnessOf(fMiscA), wB = witnessOf(fMiscB);
+  const wA = witnessOf(fMiscA);
+  const wB = witnessOf(fMiscB);
   const scopedCards = consolidateWorkerReports([
     report('m-a', nowMs, [wA], [
       { targetFactId: fMiscA, misconceptionKey: 'sign-err', summary: 'A符号错', conceptIds: [fMiscA] },
@@ -713,7 +759,8 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
 
   type R2Mode = 's3_dispatch' | 's3_harvest' | 'drift_dispatch' | 'drift_commit'
     | 's2_dispatch' | 's2_harvest' | 's2_mixed_drift' | 'ic_dispatch' | 'harvest';
-  let mode: R2Mode = 's3_dispatch', seenBoardJson = '';
+  let mode: R2Mode = 's3_dispatch';
+  let seenBoardJson = '';
   const dispatchMap: Partial<Record<R2Mode, [string, string, FactId]>> = {
     s3_dispatch: ['w-s3', 'tr-s3', fSec3], drift_dispatch: ['w-drift', 'tr-drift', fDrift],
     s2_dispatch: ['w-s2', 'tr-s2', fSec2], ic_dispatch: ['w-ic', 'tr-ic', fIc],
@@ -802,5 +849,7 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
       mixedOut, proofCheck.disjoint, proofCheck.facts.includes(fSec2), proofCheck.selections.length > 0,
       (await orch.readTrackStates()).some(t => t.trackId === 'tr-s2-rollback'),
     ]).toMatchObject([{ status: 'aborted', reason: 'auth_revoked' }, false, true, true, false]);
-  } finally { await orch.dispose(); }
+  } finally {
+    await orch.dispose();
+  }
 });

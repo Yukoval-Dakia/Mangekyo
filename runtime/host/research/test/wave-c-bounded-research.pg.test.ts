@@ -218,7 +218,8 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
       .toEqual([['run_sandbox'], 2_000, beforeMicros - 2_000]);
 
     const rootB = createRemainingMicroBudget(0.1);
-    const childB = rootB.childScope(50_000), grandB = childB.childScope(30_000);
+    const childB = rootB.childScope(50_000);
+    const grandB = childB.childScope(30_000);
     const childT = childB.createTransport({ routeId: cloud.activeProviderId, authorize: async () => {} });
     const reqUrl = `${cloud.baseUrl}/chat/completions`;
     const body = (extra = {}) => JSON.stringify({
@@ -267,7 +268,8 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
 });
 
 studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出 L1/L2 与防静默重做', async db => {
-  const host = studioHost(db), hooks = createStudioCommandHooks();
+  const host = studioHost(db);
+  const hooks = createStudioCommandHooks();
   const [content, companion] = await loadStudioTestModules('content', 'companion');
   const [
     srcMat, pRich, pPriv, qUnattr, cLhop1, cLhop2, cPos, cNeg, cSticky, cLearner, cHeld, holdC,
@@ -325,8 +327,12 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
     [eWrong, 'content.knowledgeEdge', edgePayload('related_to', 'concept', cPos, 'concept', cNeg, '误建关联'), TEACH],
   ]);
 
-  const sizes = [2, 3, 2, 1, 16], visitedEntities = new Set<FactId>(), allOrphans = [], allUnattr = [];
-  let cursor: DiscoveryCursor | undefined, pages = 0;
+  const sizes = [2, 3, 2, 1, 16];
+  const visitedEntities = new Set<FactId>();
+  const allOrphans = [];
+  const allUnattr = [];
+  let cursor: DiscoveryCursor | undefined;
+  let pages = 0;
   for (;;) {
     const page = await host.snapshot(tx => discoverSemanticGardeningPage(tx, {
       purpose: 'teaching', pageSize: sizes[Math.min(pages, sizes.length - 1)]!, ...(cursor ? { cursor } : {}),
@@ -442,7 +448,8 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
 });
 
 studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好奇心隔离与零空单', async db => {
-  const host = studioHost(db), hooks = createStudioCommandHooks();
+  const host = studioHost(db);
+  const hooks = createStudioCommandHooks();
   const [companion] = await loadStudioTestModules('companion');
   const [cFail, mFail, examSpec, schoolRub, officialRub, pConflict, qNote, cOrphan, cExplore, curSecret] = mapIds([
     'cFail', 'mFail', 'examSpec', 'schoolRub', 'officialRub', 'pConflict', 'qNote', 'cOrphan', 'cExplore', 'curSecret',
@@ -551,12 +558,14 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
 });
 
 studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲审/待审/过期/失权拦截', async db => {
-  const host = studioHost(db), hooks = createStudioCommandHooks();
+  const host = studioHost(db);
+  const hooks = createStudioCommandHooks();
   const mods = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
   const [comp, store] = [
     studioTestCommands(db, mods, 'wc3-comp', 'teaching'), studioTestCommands(db, mods, 'wc3-store', 'storage'),
   ];
-  const now = Date.parse('2027-06-06T10:00:00Z'), updatedAt = '2027-06-05T08:00:00Z';
+  const now = Date.parse('2027-06-06T10:00:00Z');
+  const updatedAt = '2027-06-05T08:00:00Z';
   const dev = { online: true, supports: ['reminder', 'evidence', 'compare', 'mkx', 'transcript', 'paper'] as const };
   const [
     goalId, srcConcept, approvedTb, cardId, clsId, surgeryId, draftBbId, draftTbId, failReviewTbId,
@@ -741,7 +750,8 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
   }
   expect(await liveCount()).toBe(factCountBeforeView);
 
-  const leaseId = id('c3', 'lease-card'), cardOff = registered[0]!;
+  const leaseId = id('c3', 'lease-card');
+  const cardOff = registered[0]!;
   for (const [key, action, at, dg] of [
     ['act-c', 'claim', now, 'dg1'], ['act-v', 'visible', now + 1000, 'dg2'],
   ] as const) {

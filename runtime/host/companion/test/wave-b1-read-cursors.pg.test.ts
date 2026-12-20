@@ -56,14 +56,19 @@ studioPgTest('MAN-633 B1 workspace-search breaks 256 cap and fails closed on adv
   const search = (args: Record<string, unknown>, step: number) => execTool(tools, 'search_learning', args, step);
   const b1Args = (cursor?: string) => ({ kind: 'concept', tags: ['b1'], pageSize: 20, ...(cursor ? { cursor } : {}) });
   const seen = new Set<string>();
-  let cursor: string | undefined, firstCursor: string | undefined, pages = 0;
+  let cursor: string | undefined;
+  let firstCursor: string | undefined;
+  let pages = 0;
   for (let step = 1; step <= 20; step += 1) {
     const res = await search(b1Args(cursor), step);
     expect(res.ok).toBe(true);
     const data = res.data as {
       results: { id: string }[]; truncated: boolean; incomplete: boolean; nextCursor?: string;
     };
-    for (const hit of data.results) { expect(seen.has(hit.id)).toBe(false); seen.add(hit.id); }
+    for (const hit of data.results) {
+      expect(seen.has(hit.id)).toBe(false);
+      seen.add(hit.id);
+    }
     pages += 1;
     if (!firstCursor && data.nextCursor) firstCursor = data.nextCursor;
     expect([data.truncated, data.incomplete]).toEqual([Boolean(data.nextCursor), Boolean(data.nextCursor)]);
@@ -103,11 +108,13 @@ studioPgTest('MAN-633 B1 workspace-search breaks 256 cap and fails closed on adv
 });
 
 studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 edges to #65+', async db => {
-  const rootId = stableId('b1-kg-root'), privTarget = stableId('b1-kg-priv');
+  const rootId = stableId('b1-kg-root');
+  const privTarget = stableId('b1-kg-priv');
   const targetIds = Array.from({ length: 68 }, (_, i) => stableId('b1-kg-target', String(i)));
   const edgeIds = targetIds.map((_, i) => stableId('b1-kg-edge', String(i)));
   const mkEdge = (toId: string) => {
-    const fromUse = { id: rootId, rev: 1, accessEpoch: '0' }, toUse = { id: toId, rev: 1, accessEpoch: '0' };
+    const fromUse = { id: rootId, rev: 1, accessEpoch: '0' };
+    const toUse = { id: toId, rev: 1, accessEpoch: '0' };
     return {
       kind: 'prereq_of', scope: '顺序先修',
       from: { kind: 'concept', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse },
@@ -128,8 +135,10 @@ studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 e
   });
 
   const tools = openTools(db, stableId('b1-kg-turn'));
-  const seenEdges = new Set<string>(), seenNodes = new Set<string>();
-  let cursor: string | undefined, firstCursor: string | undefined;
+  const seenEdges = new Set<string>();
+  const seenNodes = new Set<string>();
+  let cursor: string | undefined;
+  let firstCursor: string | undefined;
   for (let step = 1; step <= 12; step += 1) {
     const res = await execTool(tools, 'search_learning', {
       conceptId: rootId, hops: 1, direction: 'outbound', ...(cursor ? { cursor } : {}),
@@ -138,8 +147,14 @@ studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 e
     const data = res.data as {
       results: { id: string }[]; edges: { id: string }[]; truncated: boolean; incomplete: boolean; nextCursor?: string;
     };
-    for (const e of data.edges) { expect(seenEdges.has(e.id)).toBe(false); seenEdges.add(e.id); }
-    for (const n of data.results) { expect(seenNodes.has(n.id)).toBe(false); seenNodes.add(n.id); }
+    for (const e of data.edges) {
+      expect(seenEdges.has(e.id)).toBe(false);
+      seenEdges.add(e.id);
+    }
+    for (const n of data.results) {
+      expect(seenNodes.has(n.id)).toBe(false);
+      seenNodes.add(n.id);
+    }
     if (!firstCursor && data.nextCursor) firstCursor = data.nextCursor;
     expect(data.incomplete).toBe(data.truncated);
     if (!data.nextCursor) break;
@@ -212,8 +227,12 @@ studioPgTest('MAN-633 B1 companion-inventory breaks 32/45d cap and rejects heuri
   });
 
   type InvPage = {
-    results: { id: string }[]; truncated: boolean; incomplete: boolean;
-    hasOlderWindow?: boolean; nextCursor?: string; window: { kind: string };
+    results: { id: string }[];
+    truncated: boolean;
+    incomplete: boolean;
+    hasOlderWindow?: boolean;
+    nextCursor?: string;
+    window: { kind: string };
   };
   const tools = openTools(db, stableId('b1-inv-turn'));
   const inv = (args: Record<string, unknown>, step: number) => execTool(tools, 'search_learning', args, step);
@@ -270,7 +289,9 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   const priorTurns = Array.from({ length: 8 }, (_, i) => stableId('b1-prior-turn', String(i)));
   const [turnOnlyId, privTurnId, curTurnId] = mapIds(['b1-turn-only', 'b1-priv-turn', 'b1-cur-turn'], k => stableId(k));
   for (let i = 0; i < priorTurns.length; i += 1) {
-    const tid = priorTurns[i]!, rev = i < 4 ? 1 : 2, oldObj = i < 4 ? objV1! : objV2!;
+    const tid = priorTurns[i]!;
+    const rev = i < 4 ? 1 : 2;
+    const oldObj = i < 4 ? objV1! : objV2!;
     await lockedWrite(db, async (tx, tick) => {
       await seedStudioFact(tx, tick, tid, 'activity.studyTurn', {
         ...studyTurnBase, sessionId: stableId('b1-prior-sess', String(i)), allowBackgroundUnderstanding: true,
@@ -308,7 +329,8 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   const openAtt = (lens: string, step: number, cursor?: unknown) =>
     execTool(tools, 'open_learning', { refs: attemptId, lens, part: 'catalog', ...(cursor ? { cursor } : {}) }, step);
 
-  const t1 = await openAtt('trajectory', 1), item1 = (t1.data as { items: Record<string, unknown>[] }).items[0]!;
+  const t1 = await openAtt('trajectory', 1);
+  const item1 = (t1.data as { items: Record<string, unknown>[] }).items[0]!;
   expectNoLeaks(item1, ['私密评分细则']);
   const t2 = await openAtt('trajectory', 2, item1.nextCursor);
   const item2 = (t2.data as { items: Record<string, unknown>[] }).items[0]!;
@@ -330,7 +352,9 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
     id: string; objectRev: number; currentObjectRev: number; historicalVersion: boolean; versionNote?: string;
   };
   type DiscBundle = {
-    data: { chronicle?: DiscRow[]; inventory?: unknown[] }; truncated?: boolean; nextCursor?: string;
+    data: { chronicle?: DiscRow[]; inventory?: unknown[] };
+    truncated?: boolean;
+    nextCursor?: string;
   };
   const disc = (step: number, extra: Record<string, unknown> = {}) =>
     execTool(tools, 'read_context', { intent: 'history', ...extra }, step);
@@ -338,7 +362,8 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   const b2 = (await disc(6, { section: 'discussion', cursor: b1.nextCursor })).data as DiscBundle;
   const allDisc = [...(b1.data.chronicle ?? []), ...(b2.data.chronicle ?? [])];
   const hist = allDisc.filter(d => d.objectRev === 1);
-  const h1 = (await disc(7)).data as DiscBundle, h2 = (await disc(8, { cursor: h1.nextCursor })).data as DiscBundle;
+  const h1 = (await disc(7)).data as DiscBundle;
+  const h2 = (await disc(8, { cursor: h1.nextCursor })).data as DiscBundle;
   expect([
     b1.data.chronicle?.length, b1.truncated, Boolean(b1.nextCursor), b2.data.chronicle?.length, b2.truncated,
     new Set(allDisc.map(d => d.id)).size, allDisc.some(d => d.id === turnOnlyId || d.id === privTurnId),
@@ -401,7 +426,8 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
     ]);
   });
   await lockedWrite(db, async (tx, tick) => {
-    const okPropCmd = stableId('b1-prop-ok'), privPropCmd = stableId('b1-prop-priv');
+    const okPropCmd = stableId('b1-prop-ok');
+    const privPropCmd = stableId('b1-prop-priv');
     await seedFactRows(tx, tick, [
       [corrId, 'activity.workbookCorrection', {
         paperId, attempt: { id: attemptId, rev: 1 }, itemId: 'q1',
@@ -514,7 +540,8 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
   expect(JSON.stringify((await execTool(tools, 'read_context', { intent: 'planning', section: 'posture' }, 17)).data))
     .toContain(pendAttemptId);
 
-  const nestedPropCmd = stableId('b1-prop-nested-priv'), nestedPrivPaper = stableId('b1-prop-nested-paper');
+  const nestedPropCmd = stableId('b1-prop-nested-priv');
+  const nestedPrivPaper = stableId('b1-prop-nested-paper');
   await lockedWrite(db, async (tx, tick) => {
     await seedStudioFact(tx, tick, nestedPrivPaper, 'activity.workbookPaper', paper, ['storage']);
     await tx.insert('commands', [{

@@ -14,14 +14,19 @@ import { propose_revision } from '../../core/propose-revision.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { createStudioCritiqueRoutePack } from '../studio-critique-routes.ts';
 
-const path = '/api/studio-critique/projects', openQPath = '/api/me/open-questions';
-const first = factId(stableId('essay-one')), second = factId(stableId('essay-two'));
+const path = '/api/studio-critique/projects';
+const openQPath = '/api/me/open-questions';
+const first = factId(stableId('essay-one'));
+const second = factId(stableId('essay-two'));
 
 studioPgTest('MAN-302 workshop uses commands, protects revisions, undoes and erases', async db => {
   const host = studioHost(db);
   await using server = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
   const api = studioJsonApi<{
-    undo_token: string; project: { rev: number }; projects: { id: string }[]; habits: unknown[];
+    undo_token: string;
+    project: { rev: number };
+    projects: { id: string }[];
+    habits: unknown[];
   }>(server.origin);
   const post = async (op: string, args: Record<string, unknown>) => {
     const res = await api('POST', path, { id: first, op, ...args });
@@ -94,10 +99,12 @@ studioPgTest('MAN-302 workshop uses commands, protects revisions, undoes and era
 studioPgTest('MAN-442 skips zero-change draft revisions while preserving lock & auth', async db => {
   await using server = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
   const api = studioJsonApi<{
-    unchanged?: boolean; undo_token?: string;
+    unchanged?: boolean;
+    undo_token?: string;
     project: { rev: number; drafts: { version: number; body: string; annotations: unknown[] }[] };
   }>(server.origin);
-  const id = factId(stableId('man442-proj')), v0 = 'def f():\n  return 1';
+  const id = factId(stableId('man442-proj'));
+  const v0 = 'def f():\n  return 1';
   const send = (body: object) => api('POST', path, { id, ...body });
   await send({ op: 'create', title: '代码排版', kind: 'code', goal: '保留缩进' });
   await send({ op: 'lock_spine', thesis: '主干', structureNodes: ['输入', '输出'], expectedRev: 1 });
@@ -133,7 +140,10 @@ studioPgTest('MAN-496 & MAN-497 open-question archive conflicts & requestId idem
   const host = studioHost(db);
   await using server = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
   const api = studioJsonApi<{
-    commandId?: string; wrote?: { id: string; rev: number }[]; code?: string; error?: string;
+    commandId?: string;
+    wrote?: { id: string; rev: number }[];
+    code?: string;
+    error?: string;
     questions?: { id: string; rev: number; status: string; question: string }[];
   }>(server.origin);
   const postQ = (body: object) => api('POST', openQPath, body);
@@ -213,7 +223,8 @@ studioPgTest('MAN-496 & MAN-497 open-question archive conflicts & requestId idem
 
 studioPgTest('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critique', async db => {
   const config = openStudioTestConfig('man440-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
-  let providerCalls = 0, mode: 'fail' | 'ok' = 'fail';
+  let providerCalls = 0;
+  let mode: 'fail' | 'ok' = 'fail';
   const leakedSecret = 'sk-secret-upstream-502-trace';
   const mockProvider = await startMockServer((_req, res, raw) => {
     providerCalls++;
@@ -238,12 +249,20 @@ studioPgTest('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critiq
     await using server = await startStudioHttp(db, {});
     const api = studioJsonApi<{
       project: {
-        id: string; rev: number; kind: string; brief: { goal: string; audience: string }; activeLens: string | null;
+        id: string;
+        rev: number;
+        kind: string;
+        brief: { goal: string; audience: string };
+        activeLens: string | null;
         drafts: { version: number; critiqueSource?: string; annotations: { id: string }[] }[];
       };
       projects: { id: string; kind: string; brief: { goal: string } }[];
-      skillSource?: string; degraded?: boolean; degradedCode?: string;
-      readerLensNote?: string; readerLensDraftVersion?: number; readerLens?: string;
+      skillSource?: string;
+      degraded?: boolean;
+      degradedCode?: string;
+      readerLensNote?: string;
+      readerLensDraftVersion?: number;
+      readerLens?: string;
     }>(server.origin);
     const kinds = [
       { id: factId(stableId('m441-e')), title: '快速排序', kind: 'essay', goal: '阐明分治思想' },
@@ -258,7 +277,8 @@ studioPgTest('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critiq
     }
     expect((await api('GET', path)).body.projects.map(p => [p.kind, p.brief.goal]).sort())
       .toEqual(kinds.map(k => [k.kind, k.goal]).sort());
-    const codeId = kinds[1].id, postC = (body: object) => api('POST', path, { id: codeId, ...body });
+    const codeId = kinds[1].id;
+    const postC = (body: object) => api('POST', path, { id: codeId, ...body });
     const noDraft = await postC({ op: 'lens', lens: 'future_maintainer', expectedRev: 1 });
     expect([noDraft.status, noDraft.body.readerLensNote, providerCalls]).toEqual([201, undefined, 0]);
     await postC({ op: 'lock_spine', thesis: '原地分区排序', structureNodes: ['基准选择', '空数组边界'], expectedRev: 2 });
@@ -292,5 +312,8 @@ studioPgTest('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critiq
     expect(okCrit.body).toMatchObject({ skillSource: 'llm', degraded: false });
     expect([okCrit.body.project.drafts.length, okCrit.body.project.drafts[0]!.critiqueSource,
       okCrit.body.project.drafts[0]!.annotations.length <= 3]).toEqual([1, 'llm', true]);
-  } finally { await mockProvider.close(); config.close(); }
+  } finally {
+    await mockProvider.close();
+    config.close();
+  }
 }, { timeout: 30_000 });

@@ -221,9 +221,17 @@ export async function companionHolder(db: Db) {
 }
 
 export async function seedPaperAttempt(base: Pick<WbFixture, 'savePaper' | 'workbook' | 'submit'>, opts: {
-  paperKey: string; paper?: FactId; questions: object[]; attemptKey: string;
-  answer?: string | Record<string, string>; submittedAt?: string;
-  savedAt?: string; materialId?: string; title?: string; display?: string[]; grant?: boolean;
+  paperKey: string;
+  paper?: FactId;
+  questions: object[];
+  attemptKey: string;
+  answer?: string | Record<string, string>;
+  submittedAt?: string;
+  savedAt?: string;
+  materialId?: string;
+  title?: string;
+  display?: string[];
+  grant?: boolean;
 }) {
   const paper = opts.paper ?? id(opts.paperKey);
   await base.savePaper(opts.paperKey, paper, opts.questions, {
@@ -242,7 +250,8 @@ export async function saveVerifiedQuestion(
   db: Db, send: ReturnType<typeof studioTestCommands>['send'], qid: FactId, title: string,
   opts: { prompt?: string; answer?: string; key?: string; extraAsset?: Record<string, unknown> } = {},
 ) {
-  const answer = opts.answer ?? '1', rev = 1 as Revision;
+  const answer = opts.answer ?? '1';
+  const rev = 1 as Revision;
   await send('content.saveQuestion', opts.key ?? qid, {
     id: qid, purpose: 'teaching',
     asset: { ...simpleQuestionAsset(title, opts.prompt), ...questionAssessmentContract(answer), ...opts.extraAsset },

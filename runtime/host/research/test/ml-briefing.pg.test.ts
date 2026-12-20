@@ -74,7 +74,8 @@ const makeAttempt = (
 
 studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation',
   db => withResearchPython(async python => {
-  const host = studioHost(db), id = (k: string) => stableId('man680-s34', k);
+  const host = studioHost(db);
+  const id = (k: string) => stableId('man680-s34', k);
   const briefing = await host.snapshot(tx => computeFacultyMlBriefing(tx, { python, asOf: AS_OF }));
   expect(briefing.meta).toMatchObject({ zeroLlmTokens: true, truncated: false });
   expect([
@@ -164,7 +165,8 @@ studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation',
 
 studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncation, as_of & carePause',
   db => withResearchPython(async python => {
-  const host = studioHost(db), id = (key: string) => stableId('man680-pg', key);
+  const host = studioHost(db);
+  const id = (key: string) => stableId('man680-pg', key);
     const [
       cS1, cS2a, cS2b, cLinkA, cLinkB, cDup1, cDup2, chPhys, chMath,
       paperS1A, paperS1I, paperS2, paperHeld, hintAsset, helpDisp, helpFu, attS1First, studyTurnId, icS1,
@@ -183,8 +185,10 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       source: { id: studyTurnId, rev: 1, accessEpoch: '0' }, origin: 'activity.studyTurn',
       itemId, conceptId: cS1, turnUses,
     });
-    const miscTurn = mkMisc('q1', ['teaching', 'background-research']), miscTurnId = contributionId(miscTurn);
-    const miscTeachOnly = mkMisc('q2', ['teaching']), miscTeachOnlyId = contributionId(miscTeachOnly);
+    const miscTurn = mkMisc('q1', ['teaching', 'background-research']);
+    const miscTurnId = contributionId(miscTurn);
+    const miscTeachOnly = mkMisc('q2', ['teaching']);
+    const miscTeachOnlyId = contributionId(miscTeachOnly);
     const vecA: NormalizedEmbedding = { model: 'stem-4', vector: [0.99, 0.1, 0.0, 0.0] };
     const vecB: NormalizedEmbedding = { model: 'stem-4', vector: [0.0, 0.0, 0.99, 0.1] };
     const vecIrrel: NormalizedEmbedding = { model: 'stem-4', vector: [0.0, 0.0, 0.05, 0.998] };
@@ -259,7 +263,8 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
         alsoAppliesTo: [], content: { id: hintAsset, rev: 1 }, step: { kind: 'worked-example', order: 1 },
       }), GRANT],
       ...Array.from({ length: 10 }, (_, i): StudioFactSeed => {
-        const assisted = i < 6, ts = `2026-10-${String(18 + i).padStart(2, '0')}T10:00:00.000Z`;
+        const assisted = i < 6;
+        const ts = `2026-10-${String(18 + i).padStart(2, '0')}T10:00:00.000Z`;
         return [id(`att-s1-${i}`), workbookAttemptType, makeAttempt(
           assisted ? paperS1A : paperS1I, assisted ? pS1AData : pS1IData, `req-s1-attempt-${i}`, ts,
           [{ id: 'q1', result: assisted ? 'correct' : 'incorrect', durationMs: assisted ? 10_000 : 75_000 }],
@@ -441,7 +446,10 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
     let midFlightTriggered = false;
     const recomputed = await buildFacultyMlBriefing(db, {
       python, asOf: AS_OF, embeddings,
-      async beforeVerify() { midFlightTriggered = true; await mutateFactAccess(db, cDup1, { purpose: STORAGE }); },
+      async beforeVerify() {
+        midFlightTriggered = true;
+        await mutateFactAccess(db, cDup1, { purpose: STORAGE });
+      },
     });
     expect(midFlightTriggered).toBe(true);
     expectNoLeaks(recomputed, [cDup1]);

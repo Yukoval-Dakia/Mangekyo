@@ -207,7 +207,10 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
     });
     expect((await api('POST', '/api/research/overnight-digest/undo', { undo_token: tbC.commandId })).status).toBe(200);
     expect((await api('POST', '/api/surface-plan/view', { previous: cl.previous })).status).toBe(409);
-  } finally { await srv.close(); cfg.close(); }
+  } finally {
+    await srv.close();
+    cfg.close();
+  }
 
   const savedAt = new Date(t0 - DAY_MS).toISOString();
   const baseQ = [{ id: 'q1', kind: 'exact', prompt: 'x+1=2', answers: ['1'], selfCheck: false }];

@@ -113,7 +113,8 @@ async function seedDriftScenario(db: Db, prefix: string) {
 }
 
 studioPgTest('MAN-681 冷启动诚实报 unknown 与宽区间，不编造确定性也不改写三态信念', async db => {
-  const c0 = factId(stableId('d2-cold-c0')), g0 = factId(stableId('d2-cold-g0'));
+  const c0 = factId(stableId('d2-cold-c0'));
+  const g0 = factId(stableId('d2-cold-g0'));
   await seedStudioFacts(db, [
     cRow(c0, '初识矩阵', { scopeId: 'scope-init' }),
     [g0, 'activity.studyGoal', { text: '打牢基础', status: 'active' }, STORE],

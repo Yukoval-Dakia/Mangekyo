@@ -14,7 +14,9 @@ import { openClassrooms } from '../classroom.ts';
 
 const explain = (id: string, markdown: string) => ({ id, kind: 'explanation', title: id, markdown });
 const runEnv = (fn: (ctx: {
-  db: Db; rooms: ReturnType<typeof openClassrooms>; textbook: ReturnType<typeof openTextbook>;
+  db: Db;
+  rooms: ReturnType<typeof openClassrooms>;
+  textbook: ReturnType<typeof openTextbook>;
   write: ReturnType<typeof factWriter>;
 }) => Promise<void>) => withLearnerDatabase(studioLearner, async db => {
   const hooks = createStudioCommandHooks();
@@ -27,7 +29,8 @@ const runEnv = (fn: (ctx: {
 
 it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后收回教材', () => runEnv(async ({ db, rooms, textbook, write }) => {
   const pages = () => studioHost(db).snapshot(tx => listLiveFactRows(tx, { types: ['content.textbookPage'] }));
-  const start = { minutes: 15, topic: '分数' }, conceptId = factId(stableId('fractions'));
+  const start = { minutes: 15, topic: '分数' };
+  const conceptId = factId(stableId('fractions'));
   await seedStudioFacts(db, [[conceptId, 'content.asset', {
     kind: 'concept', title: '分数', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '分数' } }],
   }, ['storage', 'teaching']]]);
@@ -78,7 +81,8 @@ it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后�
 
 it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版，拒绝超量、暂缓或仅存储的目标', () =>
   runEnv(async ({ db, rooms, textbook, write }) => {
-    const learner = studioLearner, ids = ['blk-1', ...['a', 'b'].map(s => 'x'.repeat(63) + s)];
+    const learner = studioLearner;
+    const ids = ['blk-1', ...['a', 'b'].map(s => 'x'.repeat(63) + s)];
     const prepare = async (name: string) => factId((await rooms.prepInBackground({
       topic: '平行线', requestId: 'prepare-' + name, minutes: 15, blocks: ids.map(id => explain(id, name + id)),
     })).id);
@@ -126,7 +130,8 @@ it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版�
 
 it('MAN-672 开课待生成状态就绪后直接收录首块，依据固定到包含原讲义的课堂修订', () =>
   runEnv(async ({ db, rooms, textbook }) => {
-    const sessionId = factId(stableId('pending-start')), id = factId(stableId('classroom', sessionId));
+    const sessionId = factId(stableId('pending-start'));
+    const id = factId(stableId('classroom', sessionId));
     const topic = '斜率', block = explain('slope', '纵向变化量除以横向变化量。');
     const plan = derivationId(stableId('start-plan'));
     await lockedWrite(db, async (tx, tick) => {
@@ -154,7 +159,8 @@ it('MAN-672 开课待生成状态就绪后直接收录首块，依据固定到�
     const saved = await rooms.distillBlock(id, block.id, { requestId: 'collect-slope' }, textbook);
     expect(saved.pageId).toBe(page.id);
     await studioHost(db).snapshot(async tx => {
-      const read = teachingRead(tx), head = await read.fact(saved.pageId, { mode: 'following' });
+      const read = teachingRead(tx);
+      const head = await read.fact(saved.pageId, { mode: 'following' });
       const witness = textbookPageFrom(head).basis!.find(b => b.id === id)!;
       const room = await read.fact(id, { mode: 'pinned', rev: witness.rev });
       expect(room.value).toMatchObject({

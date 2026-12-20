@@ -30,7 +30,8 @@ studioPgTest('MAN-222 题库卷按当前修订和题项逐阶交付提示，提�
     append_metadata: { tags: [], solutions: [], hint_ladder: { ...hints, source_ref: id } },
   });
   const paper = await host.lockedTx(tx => wb.issueBank(tx, { requestId: 'hint-bank-paper', questionRefs: [{ id, rev }] }));
-  const detail = await wb.get(paper.id), itemId = detail.questions[0]!.id;
+  const detail = await wb.get(paper.id);
+  const itemId = detail.questions[0]!.id;
   expectNoLeaks(detail, ['机密']);
   expect(detail).toMatchObject({ hintLadders: { [itemId]: { l1: hints.l1, available: ['l2', 'solution'] } } });
   expect(detail).not.toHaveProperty('masterFirst30s');
@@ -55,7 +56,8 @@ studioPgTest('MAN-222 题库卷按当前修订和题项逐阶交付提示，提�
 
 studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立性', async db => {
   const [activity] = await loadStudioTestModules('activity');
-  const workbook = openWorkbook(db, activity), takeaways = openTakeaway(db, activity);
+  const workbook = openWorkbook(db, activity);
+  const takeaways = openTakeaway(db, activity);
   const paper = await workbook.save({
     requestId: 'man121-rubric', title: '压测卷',
     questions: ['q1', 'q2'].map(id => rubricItem(id, '说明条件', '不应返回的评分细则', [])),
@@ -80,7 +82,9 @@ studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立�
     });
     const read = (item: string) => takeaways.read(paper.id, attempt.attempts[0]!.id, item);
     expect([await read('q1'), await read('q2')]).toMatchObject([{ helpLevel: 'unknown' }, { helpLevel: 'hinted' }]);
-  } finally { cfg.close(); }
+  } finally {
+    cfg.close();
+  }
 });
 
 studioPgTest('MAN-670 同伴帮助两段见证防漏记判独立，校验回合授权、幂等与越界拒绝', async db => {

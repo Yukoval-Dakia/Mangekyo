@@ -37,7 +37,8 @@ const TEACH = ['storage', 'teaching'] as const;
 studioPgTest('MAN-621 Part 1: recall/preview/assembly/pre-send matrix, management & carePause expiry', async db => {
   const [activity, companion] = await loadStudioTestModules('activity', 'companion');
   const { send } = studioTestCommands(db, [activity, companion], 'man621-cmd', 'teaching');
-  const carePause = openCarePause(db, companion), host = studioHost(db);
+  const carePause = openCarePause(db, companion);
+  const host = studioHost(db);
   const [
     page, authTurn, chatTurn, bareDistressTurn, unknownSensTurn, storageOnlyTurn, holdTurn,
     currentTurn, restrictedClaim, restrictedHyp,
@@ -281,7 +282,8 @@ studioPgTest('MAN-621 Part 2: study-method confirmation, hold/revoke/epoch guard
   await expect(postSave({ template: draft, confirmationId: receipt1.confirmationId }))
     .rejects.toMatchObject({ status: 403, responseCode: 'learner_confirmation_mismatch' });
 
-  const draft2 = { ...draft, templateId: 'man621_hold_flow' }, turn2 = id('t-question');
+  const draft2 = { ...draft, templateId: 'man621_hold_flow' };
+  const turn2 = id('t-question');
   const r2 = await confirm(draft2, 'confirm-req-2', turn2, '保存预测反例法');
   await seedMemoryHold(db, id('hold-sm-turn'), turn2);
   expect(await runTool(turn2, { ...draft2, confirmationId: r2.confirmationId, confirmedExcerpt: '保存预测反例法' }))
@@ -289,7 +291,8 @@ studioPgTest('MAN-621 Part 2: study-method confirmation, hold/revoke/epoch guard
   await expect(postSave({ template: draft2, confirmationId: r2.confirmationId }))
     .rejects.toMatchObject({ status: 403, responseCode: 'learner_confirmation_mismatch' });
 
-  const draft3 = { ...draft, templateId: 'man621_revoke_flow' }, turn3 = id('t-negate');
+  const draft3 = { ...draft, templateId: 'man621_revoke_flow' };
+  const turn3 = id('t-negate');
   const r3 = await confirm(draft3, 'confirm-req-3', turn3, '不要保存预测反例法');
   await mutateFactAccess(db, [turn3], { purpose: STORE });
   await expect(postSave({ template: draft3, confirmationId: r3.confirmationId }))
@@ -297,7 +300,10 @@ studioPgTest('MAN-621 Part 2: study-method confirmation, hold/revoke/epoch guard
 });
 
 studioPgTest('MAN-621 Parts 3 & 4: memory non-overwrite on PG & typed decision/undo boundaries', async db => {
-  const host = studioHost(db), oldClaim = id('old-claim'), turn = id('mem-turn'), pb = id('playbook');
+  const host = studioHost(db);
+  const oldClaim = id('old-claim');
+  const turn = id('mem-turn');
+  const pb = id('playbook');
   const vec = { model: 'fixture', vector: [1, 1, 1] };
   await seedStudioFacts(db, [
     [oldClaim, 'companion.claim', {

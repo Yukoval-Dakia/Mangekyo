@@ -21,7 +21,8 @@ describe('MAN-633 B1 read-cursor & knowledge-traversal unit contracts', () => {
       const o = (raw as Record<string, unknown>).o;
       return typeof o === 'number' && Number.isSafeInteger(o) && o >= 0 ? { o } : undefined;
     };
-    const authA = 'a'.repeat(64), authB = 'b'.repeat(64);
+    const authA = 'a'.repeat(64);
+    const authB = 'b'.repeat(64);
     const cursor = encodeReadCursor(authA, { o: 256 });
     expect(isReadCursorSyntax(cursor)).toBe(true);
     expect(decodeReadCursor(cursor, authA, parse)).toEqual({ ok: true, payload: { o: 256 } });
@@ -38,13 +39,16 @@ describe('MAN-633 B1 read-cursor & knowledge-traversal unit contracts', () => {
   });
 
   it('paginates past 64 edges to edge #65+ with exact deduplication and byte/scan caps', async () => {
-    const rootId = idOf('5000'), rootFact = snap(rootId), rootNode = node(rootId);
+    const rootId = idOf('5000');
+    const rootFact = snap(rootId);
+    const rootNode = node(rootId);
     type NodeVal = ReturnType<typeof node>;
     type Ref = { fact: { id: string; rev: number } };
     const allEdges: OpenedGraphEdge<NodeVal, { id: string; from: Ref; to: Ref }, readonly [FactSnapshot]>[] =
       Array.from({ length: 70 }, (_, i) => {
         const n = String(i + 1).padStart(3, '0');
-        const targetId = idOf('5' + n), edgeId = `01ARZ3NDEKTSV4RRFFQ69E5${n}`;
+        const targetId = idOf('5' + n);
+        const edgeId = `01ARZ3NDEKTSV4RRFFQ69E5${n}`;
         return {
           value: { id: edgeId, from: rootNode.sourceRef, to: { fact: { id: targetId, rev: 1 } } },
           from: rootNode, to: node(targetId), opened: [[rootFact], [snap(targetId)]] as const,
@@ -107,7 +111,8 @@ describe('MAN-633 B1 read-cursor & knowledge-traversal unit contracts', () => {
   });
 
   it('C4: pythonPrerequisites stops rescanning a scan-capped side on subsequent pages', async () => {
-    const rootId = idOf('5200'), conceptRef = { fact: { id: rootId, rev: 1 } };
+    const rootId = idOf('5200');
+    const conceptRef = { fact: { id: rootId, rev: 1 } };
     const mkPage = (
       resId: string, title: string, edgeId: string, truncated: boolean, nextSkipEdges?: number,
     ) => ({

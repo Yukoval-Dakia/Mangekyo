@@ -35,7 +35,9 @@ async function setup(db: Db, maximum = 50_000) {
   await openResearch(db, activity, companion).configure({
     revision: 0, enabled: true, requestId: 'research-472', dailyBudgetUsd: 1, confirmPaidResearch: true,
   });
-  const budget = openFacultyBudget(db, 0), reserve = vi.fn(budget.reserve), lanes = createLanePreemptionController();
+  const budget = openFacultyBudget(db, 0);
+  const reserve = vi.fn(budget.reserve);
+  const lanes = createLanePreemptionController();
   const openJobs = () => {
     const manager: DurableJobManager = openStudioJobs(db, {
       learner: studioLearner, handlers: classroomJobHandlers(db, rooms, () => manager, lanes, reserve),
@@ -58,10 +60,11 @@ async function setup(db: Db, maximum = 50_000) {
     dismissedKeys: [], basis: [], signal: new AbortController().signal, emit: async () => {},
     inquiryBacklog: [{ kind: 'investigate_repeatedly_failing_concept', dedupKey: 'math', rationale: '加法' }],
   });
-  return {
-    jobs, openJobs, rooms, route, model, ledger, budget, reserve, lanes, dispatch,
-    [Symbol.dispose]() { mock.mockRestore(); jobs.stop(); config.close(); },
-  };
+  return { jobs, openJobs, rooms, route, model, ledger, budget, reserve, lanes, dispatch, [Symbol.dispose]() {
+    mock.mockRestore();
+    jobs.stop();
+    config.close();
+  } };
 }
 
 studioPgTest('MAN-472 通用创建、专用备课、重试和旧任务恢复均不能自行取得巡航权限', async db => {
@@ -75,43 +78,45 @@ studioPgTest('MAN-472 通用创建、专用备课、重试和旧任务恢复均�
   const fraud = { backgroundCruise: true, budgetUsd: 10, sources: [] };
   for (const fields of [{ backgroundCruise: true }, { budgetUsd: 1 }, { sources: [] }, fraud]) {
     const input = { ...request, ...fields };
-    expect([(await create(input)).status, (await prep(input)).status]).toEqual([409, 409]);
+    expect((await create(input)).status).toBe(409);
+    expect((await prep(input)).status).toBe(409);
   }
-  expect([(await create({ ...request, ...fraud, scheduledPrep: request }, FACULTY_PREP_JOB_KIND)).status,
-    await jobs.list()]).toEqual([403, []]);
+  expect((await create({ ...request, ...fraud, scheduledPrep: request }, FACULTY_PREP_JOB_KIND)).status).toBe(403);
+  expect(await jobs.list()).toEqual([]);
   const first = (await create(request)).body.job;
-  expect([(await prep(request)).body.job.id, (await create({ ...request, ...fraud })).status]).toEqual([first.id, 409]);
+  expect((await prep(request)).body.job.id).toBe(first.id);
+  expect((await create({ ...request, ...fraud })).status).toBe(409);
   await jobs.cancel(first.id);
   const retry = { ...request, retryOf: first.id };
-  expect([
-    (await prep({ ...retry, ...fraud })).status,
-    (await create({
-      ...retry, ...fraud, prepRequestId: request.requestId,
-      requestId: stableId('classroom-prep-retry', request.requestId, first.id),
-    })).status,
-  ]).toEqual([409, 409]);
+  expect((await prep({ ...retry, ...fraud })).status).toBe(409);
+  expect((await create({ ...retry, ...fraud, prepRequestId: request.requestId,
+    requestId: stableId('classroom-prep-retry', request.requestId, first.id) })).status).toBe(409);
   const legacy = openDurableJobs(db, { learner: studioLearner, handlers: { classroom_prep: { run: async () => {} } } });
   const old = await legacy.start('classroom_prep', { ...request, requestId: 'legacy-472', ...fraud });
   legacy.stop();
-  expect([
-    await jobs.executeByExecutionRef(old.executionRef!),
-    (await prep({ ...request, requestId: old.requestId, retryOf: old.id })).status,
-    await jobs.list({ status: 'running' }), f.model.mock.calls.length, f.reserve.mock.calls.length, await f.ledger(),
-  ]).toMatchObject([{ status: 'failed', error: { status: 409 } }, 409, [], 0, 0, []]);
+  const failed = await jobs.executeByExecutionRef(old.executionRef!);
+  expect(failed).toMatchObject({ status: 'failed', error: { status: 409 } });
+  expect((await prep({ ...request, requestId: old.requestId, retryOf: old.id })).status).toBe(409);
+  expect(await jobs.list({ status: 'running' })).toEqual([]);
+  expect(f.model).not.toHaveBeenCalled();
+  expect(f.reserve).not.toHaveBeenCalled();
+  expect(await f.ledger()).toEqual([]);
   const next = (await prep(retry)).body.job;
   const bound = (await create({ ...request, requestId: 'bound-472', route })).body.job;
   expect(bound.input.binding).toBeTruthy();
   for (const job of [next, bound]) {
     expect(await jobs.executeJob(job.id)).toMatchObject({ status: 'done', result: { handoutReady: true } });
   }
-  expect([f.model.mock.calls.length, f.reserve.mock.calls.length]).toEqual([2, 0]);
+  expect(f.model).toHaveBeenCalledTimes(2);
+  expect(f.reserve).not.toHaveBeenCalled();
 });
 
 studioPgTest('MAN-472 单连接建单在锁外初始化，两类备课均唤醒原库订阅者', async parent => {
   const db = await independentPgConnection(parent);
   try {
     using f = await setup(db);
-    const channel = WORK_OUTBOX_CHANNEL + '_' + (await workerStorage(db)).toLowerCase(), wakes: string[] = [];
+    const channel = WORK_OUTBOX_CHANNEL + '_' + (await workerStorage(db)).toLowerCase();
+    const wakes: string[] = [];
     const stop = getDbNotificationBus(db).subscribe(channel, raw => wakes.push(JSON.parse(raw!).jobId));
     try {
       using queries = vi.spyOn(pg.Client.prototype, 'query');
@@ -122,34 +127,42 @@ studioPgTest('MAN-472 单连接建单在锁外初始化，两类备课均唤醒�
       expect(wakes).toEqual([first.id, second.id]);
       const sql = queries.mock.calls.map(([query]) => String(query));
       const lock = sql.findIndex(query => /FROM learners .*FOR UPDATE/i.test(query));
-      expect([lock >= 0, sql.slice(lock).filter(q => /^\s*(CREATE|ALTER|DROP)\b/i.test(q))]).toEqual([true, []]);
-      await expect(f.jobs.runAndWait('classroom_prep', { ...request, requestId: scheduled.requestId }))
-        .rejects.toMatchObject({ status: 409 });
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(sql.slice(lock).filter(query => /^\s*(CREATE|ALTER|DROP)\b/i.test(query))).toEqual([]);
+      const replay = { ...request, requestId: scheduled.requestId };
+      await expect(f.jobs.runAndWait('classroom_prep', replay)).rejects.toMatchObject({ status: 409 });
       await expect(f.jobs.runAndWait(FACULTY_PREP_JOB_KIND, request)).rejects.toMatchObject({ status: 403 });
-    } finally { stop(); }
-  } finally { await db.close(); }
+    } finally {
+      stop();
+    }
+  } finally {
+    await db.close();
+  }
 });
 
 studioPgTest('MAN-472 用户与巡航并发争用同一备课请求，只建单、调用和计费一次', async db => {
   using f = await setup(db);
-  const { jobs } = f, request = { requestId: 'race-472', topic: '加法', minutes: 20 }, scheduler = f.openJobs();
-  const conflict = (error: unknown) => (expect(error).toMatchObject({ status: 409 }), null);
+  const { jobs } = f;
+  const request = { requestId: 'race-472', topic: '加法', minutes: 20 };
+  const scheduler = f.openJobs();
+  const conflict = (error: unknown) => {
+    expect(error).toMatchObject({ status: 409 });
+    return null;
+  };
+  const scheduled = { ...request, sources: [], budgetUsd: 0.1 };
   const results = await Promise.all([
     jobs.start('classroom_prep', request).catch(conflict),
-    schedule_agent_job.enqueue(scheduler, FACULTY_PREP_JOB_KIND, { ...request, sources: [], budgetUsd: 0.1 })
-      .catch(conflict),
+    schedule_agent_job.enqueue(scheduler, FACULTY_PREP_JOB_KIND, scheduled).catch(conflict),
   ]).finally(() => scheduler.stop());
   const rows = await jobs.list();
   expect(rows).toHaveLength(1);
-  const winner = rows[0]!, faculty = winner.kind === FACULTY_PREP_JOB_KIND;
-  expect([
-    results.map(job => job?.id ?? null),
-    await jobs.executeJob(winner.id), f.model.mock.calls.length, f.reserve.mock.calls, await f.ledger(),
-  ]).toMatchObject([
-    faculty ? [null, winner.id] : [winner.id, null],
-    { status: 'done', result: { handoutReady: true } }, 1,
-    faculty ? [[50_000, false]] : [], faculty ? [{ reserved: 50_000 }] : [],
-  ]);
+  const winner = rows[0]!;
+  const faculty = winner.kind === FACULTY_PREP_JOB_KIND;
+  expect(results.map(job => job?.id ?? null)).toEqual(faculty ? [null, winner.id] : [winner.id, null]);
+  expect(await jobs.executeJob(winner.id)).toMatchObject({ status: 'done', result: { handoutReady: true } });
+  expect(f.model).toHaveBeenCalledTimes(1);
+  expect(f.reserve.mock.calls).toEqual(faculty ? [[50_000, false]] : []);
+  expect(await f.ledger()).toEqual(faculty ? [{ reserved: 50_000 }] : []);
 });
 
 for (const [name, parent, zero, cap, maximum, spent, calls] of [
@@ -162,20 +175,19 @@ for (const [name, parent, zero, cap, maximum, spent, calls] of [
 ] as const) {
   studioPgTest('MAN-472 真实巡航派发与执行 · ' + name, async db => {
     using f = await setup(db, maximum);
+    const { jobs } = f;
     if (spent) await f.budget.reserve(spent, false);
-    expect([(await f.dispatch(parent, zero)).classroomPrepDispatched, (await f.dispatch(5)).classroomPrepDispatched])
-      .toEqual([1, 0]);
-    const [job] = await f.jobs.list({ kind: FACULTY_PREP_JOB_KIND });
-    expect([
-      job?.input.budgetUsd,
-      await f.jobs.executeByExecutionRef(job!.executionRef!),
-      await f.jobs.executeByExecutionRef(job!.executionRef!),
-      f.reserve.mock.calls, f.model.mock.calls.length, await f.ledger(),
-    ]).toMatchObject([
-      cap, { status: 'done', result: calls ? { handoutReady: true } : { skipped: true } }, null,
-      calls || spent ? [[maximum, false]] : [], calls,
-      spent + calls * maximum ? [{ reserved: spent + calls * maximum }] : [],
-    ]);
+    expect((await f.dispatch(parent, zero)).classroomPrepDispatched).toBe(1);
+    expect((await f.dispatch(5)).classroomPrepDispatched).toBe(0);
+    const [job] = await jobs.list({ kind: FACULTY_PREP_JOB_KIND });
+    expect(job?.input.budgetUsd).toBe(cap);
+    const done = await jobs.executeByExecutionRef(job!.executionRef!);
+    expect(done).toMatchObject({ status: 'done', result: calls ? { handoutReady: true } : { skipped: true } });
+    expect(await jobs.executeByExecutionRef(job!.executionRef!)).toBeNull();
+    expect(f.reserve.mock.calls).toEqual(calls || spent ? [[maximum, false]] : []);
+    expect(f.model).toHaveBeenCalledTimes(calls);
+    const reserved = spent + calls * maximum;
+    expect(await f.ledger()).toEqual(reserved ? [{ reserved }] : []);
   });
 }
 
@@ -186,10 +198,9 @@ studioPgTest('MAN-472 模型已调用而任务尚未完成时丢失工作进程�
   const [job] = await jobs.list({ kind: FACULTY_PREP_JOB_KIND });
   await using http = await startStudioHttp(db, { jobs }, { sessions: { classrooms: rooms } });
   const post = studioJsonApi(http.origin);
-  expect([
-    (await post('POST', '/api/jobs', job)).status,
-    (await post('POST', '/api/classrooms/prep', { topic: job!.input.topic, requestId: job!.requestId })).status,
-  ]).toEqual([403, 409]);
+  expect((await post('POST', '/api/jobs', job)).status).toBe(403);
+  const replay = { topic: job!.input.topic, requestId: job!.requestId };
+  expect((await post('POST', '/api/classrooms/prep', replay)).status).toBe(409);
   const lost = new AbortController();
   const handler = classroomJobHandlers(db, rooms, () => jobs, lanes, reserve)[FACULTY_PREP_JOB_KIND];
   const worker = openDurableJobs(db, { learner: studioLearner, handlers: {
@@ -201,11 +212,12 @@ studioPgTest('MAN-472 模型已调用而任务尚未完成时丢失工作进程�
   } });
   try {
     await expect(worker.executeJob(job!.id, { signal: lost.signal })).rejects.toMatchObject({ name: 'AbortError' });
-  } finally { worker.stop(); }
-  expect([
-    await jobs.get(job!.id), await jobs.executeByExecutionRef(job!.executionRef!),
-    f.model.mock.calls.length, reserve.mock.calls.length, await f.ledger(),
-  ]).toMatchObject([
-    { status: 'running', checkpoint: { reservationStarted: true } }, { status: 'done' }, 1, 1, [{ reserved: 50_000 }],
-  ]);
+  } finally {
+    worker.stop();
+  }
+  expect(await jobs.get(job!.id)).toMatchObject({ status: 'running', checkpoint: { reservationStarted: true } });
+  expect(await jobs.executeByExecutionRef(job!.executionRef!)).toMatchObject({ status: 'done' });
+  expect(f.model).toHaveBeenCalledTimes(1);
+  expect(reserve).toHaveBeenCalledTimes(1);
+  expect(await f.ledger()).toEqual([{ reserved: 50_000 }]);
 });

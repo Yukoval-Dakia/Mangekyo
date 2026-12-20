@@ -14,15 +14,25 @@ export const tbPage = (title: string, text: string, extra: Record<string, unknow
 });
 
 export type SlotFactInput = {
-  kind: 'fact'; mode: 'following'; id: FactId; rev: Revision; accessEpoch: Tick;
+  kind: 'fact';
+  mode: 'following';
+  id: FactId;
+  rev: Revision;
+  accessEpoch: Tick;
 };
 
 export function publishSettledSlot(
   tx: DbTransaction,
   tick: Tick,
   opts: {
-    idSeed: readonly string[]; slotType: string; key: string; deriver: string;
-    purpose: string; value: JsonObject; inputs: readonly SlotFactInput[]; scope?: JsonObject;
+    idSeed: readonly string[];
+    slotType: string;
+    key: string;
+    deriver: string;
+    purpose: string;
+    value: JsonObject;
+    inputs: readonly SlotFactInput[];
+    scope?: JsonObject;
   },
 ) {
   return storeSettledValue(tx, tick, {
@@ -38,14 +48,18 @@ export function publishSettledSlot(
 
 export async function withResearchPython<T>(run: (python: ReturnType<typeof createPythonDeriverHost>) => Promise<T>) {
   const python = createPythonDeriverHost({ maxWorkers: 1 });
-  try { return await run(python); }
-  finally { await python.close(); }
+  try {
+    return await run(python);
+  } finally {
+    await python.close();
+  }
 }
 
 export function edgePayload(
   kind: string, fromKind: string, fromId: string, toKind: string, toId: string, scope = 's',
 ) {
-  const fromUse = { id: fromId, rev: 1, accessEpoch: '0' }, toUse = { id: toId, rev: 1, accessEpoch: '0' };
+  const fromUse = { id: fromId, rev: 1, accessEpoch: '0' };
+  const toUse = { id: toId, rev: 1, accessEpoch: '0' };
   return {
     kind, scope, from: { kind: fromKind, sourceUse: fromUse },
     to: { kind: toKind, sourceUse: toUse }, sourceUses: [fromUse, toUse],

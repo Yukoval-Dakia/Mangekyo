@@ -25,7 +25,8 @@ const purpose = 'teaching';
 studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读取模式', async db => {
   const base = await fixture(db);
   const { host, send, question, createConcept } = base;
-  const modern = id('modern'), legacy = id('legacy');
+  const modern = id('modern');
+  const legacy = id('legacy');
   await createConcept('modern', modern, '方程变形', conceptId);
   await send('activity.saveWorkspaceEntry', 'legacy', {
     id: legacy, entry: { kind: 'concept', title: '旧知识点', body: '代数', tags: [], links: [] },

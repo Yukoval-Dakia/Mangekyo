@@ -49,7 +49,10 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
   const workbook = openWorkbook(db, activity);
   const holds = studioTestCommands(db, [companion], 'man661-hold', 'storage');
   const writes = factWriter(db, { learner: studioLearner, purpose: 'storage' });
-  let writeSeq = 100, replyCorrect = false, calls = 0, seq = 0;
+  let writeSeq = 100;
+  let replyCorrect = false;
+  let calls = 0;
+  let seq = 0;
   let beforeReply: (() => Promise<void>) | undefined;
   const provider = await startMockServer(async (_req, res) => {
     calls++;
@@ -103,17 +106,19 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       expect((body.attempts as { id: string; assessments: { questionId: string; verdict: string }[] }[])
         .find(e => e.id === attemptId)?.assessments).toMatchObject([{ questionId: 'q1', verdict: 'incorrect' }]);
     };
-    const appeal = (paperId: string, attemptId: string, tag: string, evaluateNow?: boolean) => (
-      replyCorrect = true,
-      api('POST', `${appealsPath(paperId, attemptId)}/appeals`, {
+    const appeal = (paperId: string, attemptId: string, tag: string, evaluateNow?: boolean) => {
+      replyCorrect = true;
+      return api('POST', `${appealsPath(paperId, attemptId)}/appeals`, {
         requestId: fresh(`appeal-${tag}`), itemId: 'q1', reason: '这一步应得分',
         ...(evaluateNow === undefined ? {} : { evaluateNow }),
-      })
-    );
-    const retry = (paperId: string, attemptId: string, tag: string) => (
-      replyCorrect = true,
-      api('POST', `${appealsPath(paperId, attemptId)}/appeals/q1/reevaluate`, { requestId: fresh(`retry-${tag}`) })
-    );
+      });
+    };
+    const retry = (paperId: string, attemptId: string, tag: string) => {
+      replyCorrect = true;
+      return api('POST', `${appealsPath(paperId, attemptId)}/appeals/q1/reevaluate`, {
+        requestId: fresh(`retry-${tag}`),
+      });
+    };
     const freshGraded = async (tag: string, questions?: Record<string, unknown>[]) => {
       const paperId = await createPaper(fresh(`paper-${tag}`), questions);
       const attemptId = await submitAttempt(paperId, fresh(`attempt-${tag}`));
@@ -149,7 +154,8 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     };
     type Submission = Awaited<ReturnType<typeof freshGraded>>;
     const expectBlocked = async ({ paperId, attemptId }: Submission, tag: string, send = appeal) => {
-      const before = calls, res = await send(paperId, attemptId, tag);
+      const before = calls;
+      const res = await send(paperId, attemptId, tag);
       expectPending(res);
       expect(calls).toBe(before);
       return res.body;
@@ -215,7 +221,8 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       }],
     }]);
     for (const tag of ['late-grant', 'regrant'] as const) {
-      const id = factId(stableId('man661-material', tag)), teaching = ['storage', 'teaching'];
+      const id = factId(stableId('man661-material', tag));
+      const teaching = ['storage', 'teaching'];
       const init = tag === 'late-grant' ? ['storage'] : teaching;
       await seedStudioFacts(db, [[id, 'capture.source', { kind: 'text' }, init]]);
       const { paperId, attemptId } = await gradeWithMaterial(id, tag);
@@ -269,13 +276,17 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     const denied = await expectBlocked(selected, 'withdrawn');
     expect(denied.priorAssessmentSnapshot).toMatchObject({ source: 'rubric' });
     expect(access).toHaveBeenCalledWith(expect.objectContaining({ resourceId: pageId }));
-  } finally { config.close(); await provider.close(); }
+  } finally {
+    config.close();
+    await provider.close();
+  }
 });
 
 studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读取并结算', async db => {
   const [activity] = await loadStudioTestModules('activity');
   const workbook = openWorkbook(db, activity);
-  const sourceId = factId(stableId('man661-bank-source')), paperId = factId(stableId('man661-bank-paper'));
+  const sourceId = factId(stableId('man661-bank-source'));
+  const paperId = factId(stableId('man661-bank-paper'));
   const releaseRef = { id: paperId, rev: 1 as Revision };
   const release = assessmentRelease({ releaseRef, items: [{
     itemId: 'q1', promptRef: releaseRef,
