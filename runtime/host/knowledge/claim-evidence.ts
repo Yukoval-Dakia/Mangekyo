@@ -1,14 +1,23 @@
 import {
-  listLiveFactRows, readAvailable, readFactOrigin, type FactId, type FactSnapshot, type ReadTransaction,
+  factId, listLiveFactRows, readAvailable, readFactOrigin,
+  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
+import { isOwnWordsClaim, itemId as takeawayItemId } from '@mangekyo/module-activity/views/takeaway-values';
+import { compareAscii, openFactOrNull } from '@mangekyo/module-activity/views/validation';
+import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
+import { questionOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import {
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+} from '@mangekyo/module-activity/views/workbook-values';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { recallClaimEvidence } from '@mangekyo/module-companion/views/belief';
 import {
   ClaimInputError, claimType, claimValue, matchesClaimEvidence, type ClaimRef,
 } from '@mangekyo/module-companion/views/claim';
-import { teachingRead } from '../core/identity.ts';
 import { claimTurn, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
-import { compareAscii } from '@mangekyo/module-activity/views/validation';
-import { purposeAllows, type FactReader } from '../core/read-support.ts';
+import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { teachingRead } from '../core/identity.ts';
+import { purposeAllows, trySync, type FactReader } from '../core/read-support.ts';
 
 export const matchesRef = (fact: FactSnapshot | undefined, ref: { rev: number; accessEpoch: string }) =>
   Boolean(fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.accessEpoch);
@@ -72,6 +81,121 @@ export async function openClaimScope(
     }
   }
   return basis;
+}
+
+const takeawayAllowedResults = new Set(['incorrect', 'partial', 'pending', 'self-check']);
+type StoredV1Claim = Extract<ReturnType<typeof claimValue>, { readonly version: 1 }>;
+type ObjectClaimScope = Extract<StoredV1Claim['scope'], { readonly kind: 'object' }>;
+
+function sameOwnWordsScope(a: ObjectClaimScope, b: ObjectClaimScope) {
+  return a.object === b.object &&
+    'anchor' in a && 'anchor' in b &&
+    a.anchor.paperId === b.anchor.paperId && a.anchor.itemId === b.anchor.itemId &&
+    a.basis.length === b.basis.length &&
+    a.basis.every((ref, i) => {
+      const other = b.basis[i];
+      return other !== undefined &&
+        ref.id === other.id && ref.rev === other.rev && ref.accessEpoch === other.accessEpoch;
+    });
+}
+
+async function openExternalRefs(readStorage: Pick<ReadContext, 'fact'>, refs: readonly unknown[]) {
+  for (const raw of refs) {
+    const ref = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined;
+    if (ref?.type !== captureSourceType) continue;
+    const id = typeof ref.id === 'string' ? trySync(() => factId(ref.id as string)) : undefined;
+    const rev = typeof ref.rev === 'number' && Number.isInteger(ref.rev) && ref.rev >= 1 ? ref.rev : undefined;
+    if (!id || !rev) return false;
+    const opened = await openFactOrNull(readStorage, id, { mode: 'pinned', rev: rev as Revision });
+    if (opened?.type !== captureSourceType) return false;
+  }
+  return true;
+}
+
+export type PersonalTakeawayOptions = {
+  readonly claimId: FactId;
+  readonly readStorage: Pick<ReadContext, 'fact'>;
+  readonly held: ReadonlySet<string>;
+  readonly provenance?: Awaited<ReturnType<typeof readMemoryClaimOrigin>>;
+};
+
+export type PersonalTakeawayScopeResult =
+  | { readonly matched: false }
+  | { readonly matched: true; readonly objects: readonly FactSnapshot[] | undefined };
+
+export async function openPersonalTakeawayScope(
+  tx: ReadTransaction,
+  claim: ReturnType<typeof claimValue>,
+  options: PersonalTakeawayOptions,
+): Promise<PersonalTakeawayScopeResult> {
+  if (
+    claim.version !== 1 || claim.origin !== 'learner' || claim.evidence_refs.length !== 0 ||
+    claim.scope.kind !== 'object' || !('anchor' in claim.scope)
+  ) {
+    return { matched: false };
+  }
+  const fail = { matched: true as const, objects: undefined };
+  const { claimId, readStorage, held } = options;
+  if (held.has(claimId)) return fail;
+  if ((await readFactOrigin(tx, claimId, 1 as Revision))?.author !== 'learner') return fail;
+  const open = (id: FactId) => openFactWith(readStorage, id);
+  const provenance = options.provenance ?? await readMemoryClaimOrigin(claim, open);
+  if (!provenance || provenance.basis.some(fact => held.has(fact.ref.id))) return fail;
+  const originId = provenance.basis.at(-1)?.ref.id;
+  if (originId && (await readFactOrigin(tx, originId, 1 as Revision))?.author !== 'learner') return fail;
+  const { origin } = provenance;
+  if (
+    origin.version !== 1 || !isOwnWordsClaim(origin) || origin.scope.kind !== 'object' ||
+    !('anchor' in origin.scope) || !sameOwnWordsScope(claim.scope, origin.scope)
+  ) {
+    return fail;
+  }
+  const { scope } = origin;
+  const { paperId, itemId } = scope.anchor;
+  if (!trySync(() => takeawayItemId(itemId))) return fail;
+  const { basis } = scope;
+  if (basis.length !== 1 && basis.length !== 2) return fail;
+  const conceptRef = basis.length === 2 ? basis[0] : undefined;
+  const attemptRef = basis.length === 2 ? basis[1]! : basis[0]!;
+  const expectedObject = conceptRef ? conceptRef.id : attemptRef.id;
+  if (scope.object !== expectedObject || (conceptRef && conceptRef.id === attemptRef.id)) return fail;
+  if (held.has(paperId) || held.has(attemptRef.id) || (conceptRef && held.has(conceptRef.id))) return fail;
+
+  const [paperFact, attemptFact, conceptFact] = await Promise.all([
+    open(paperId),
+    open(attemptRef.id),
+    conceptRef ? open(conceptRef.id) : Promise.resolve(undefined),
+  ]);
+  if (paperFact?.type !== workbookPaperType || attemptFact?.type !== workbookAttemptType) return fail;
+  const paper = trySync(() => workbookPaper(paperFact.value));
+  const attempt = trySync(() => workbookAttempt(attemptFact.value));
+  if (!paper || !attempt || attempt.paperId !== paperId || !sameWorkbookJson(attempt.paper, paper)) return fail;
+  if (paper.materialId !== null && held.has(paper.materialId)) return fail;
+  const question = questionOf(attempt.paper, itemId);
+  if (
+    !question ||
+    question.conceptIds?.some(cid => held.has(cid)) ||
+    !attempt.feedback.some(item => item.questionId === itemId && takeawayAllowedResults.has(item.result))
+  ) {
+    return fail;
+  }
+  if (!await workbookGrantHistory(tx, readStorage, paperFact, 1, '0')) return fail;
+  if (!await workbookGrantHistory(tx, readStorage, attemptFact, attemptRef.rev, attemptRef.accessEpoch)) return fail;
+  const questionExternal: unknown[] = [
+    ...(question.sharedMaterials ?? []).map(material => material.source),
+    ...(question.kind === 'bank' ? question.sourceBasis : []),
+  ];
+  if (!await openExternalRefs(readStorage, questionExternal)) return fail;
+
+  if (conceptRef) {
+    if (conceptFact?.type !== assetType) return fail;
+    const asset = trySync(() => parseAsset(conceptFact.value));
+    if (asset?.kind !== 'concept' || asset.merged_into !== null) return fail;
+    if (!await workbookGrantHistory(tx, readStorage, conceptFact, conceptRef.rev, conceptRef.accessEpoch)) return fail;
+    if (!await openExternalRefs(readStorage, asset.basis ?? [])) return fail;
+    return { matched: true, objects: [conceptFact, attemptFact] };
+  }
+  return { matched: true, objects: [attemptFact] };
 }
 
 // Reading the latest claim alone does not establish access to a learner's words.
