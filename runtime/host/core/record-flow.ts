@@ -323,20 +323,30 @@ async function loadRecordFlow(
     const wanted = new Set(options.includeDerivations);
     const queries: Promise<Awaited<ReturnType<typeof readSlotDerivations>>>[] = [];
     const base = { lifecycles: ['effective'] as const, onlyLive: true, currentOnly: true };
-    if (wanted.has('companion.turnFeedback')) {
+    if (wanted.has('activity.teachingFeedback')) {
       const turnIds = allowed.filter(r => r.type === 'activity.studyTurn').map(r => r.id);
-      if (turnIds.length) queries.push(readSlotDerivations(tx, { ...base, slotTypes: ['companion.turnFeedback'], slotKeys: turnIds }));
+      if (turnIds.length) {
+        queries.push(readSlotDerivations(tx, {
+          ...base, slotTypes: ['activity.teachingFeedback'], slotKeys: turnIds,
+        }));
+      }
     }
     if (wanted.has('predict.forecast')) {
       const conceptIds = allowed
-        .filter(r => (r.type === 'content.asset' || r.type === 'activity.workspaceEntry') && str(rec(r.data).kind) === 'concept')
+        .filter(r => (r.type === 'content.asset' || r.type === 'activity.workspaceEntry')
+          && str(rec(r.data).kind) === 'concept')
         .map(r => r.id);
-      if (conceptIds.length) queries.push(readSlotDerivations(tx, { ...base, slotTypes: ['predict.forecast'], slotKeys: conceptIds }));
+      if (conceptIds.length) {
+        queries.push(readSlotDerivations(tx, {
+          ...base, slotTypes: ['predict.forecast'], slotKeys: conceptIds,
+        }));
+      }
     }
     if (wanted.has('learner.cognition')) {
       queries.push(readSlotDerivations(tx, { ...base, slotTypes: ['learner.cognition'] }));
     }
-    const assessTypes = ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'].filter(t => wanted.has(t));
+    const assessTypes = ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment']
+      .filter(t => wanted.has(t));
     if (assessTypes.length && allowed.some(r => r.type === workbookAttemptType)) {
       queries.push(readSlotDerivations(tx, { ...base, slotTypes: assessTypes }));
     }
@@ -487,8 +497,11 @@ export const loadFlowDirectorySnapshot = (tx: ReadTransaction, options: FlowDire
 export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: RecordFlowOptions = {}) =>
   loadRecordFlow(tx, options, revalidateManifest);
 
-export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
-  (await loadRecordFlow(tx, { purpose: 'storage', excludedIds, workbookEvidence: 'practice' }, revalidateManifest)).snap;
+export const loadRecordFlowSnapshot = async (
+  tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set(),
+) => (await loadRecordFlow(
+  tx, { purpose: 'storage', excludedIds, workbookEvidence: 'practice' }, revalidateManifest,
+)).snap;
 
 export const loadWorkspaceRecordFlowSnapshot = async (
   tx: ReadTransaction, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,

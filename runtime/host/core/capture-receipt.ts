@@ -76,7 +76,8 @@ async function bookFor(tx: ReadTransaction, concept: { id: string | null; title:
   const targets = new Map<string, string | undefined>();
   if (concept.id) {
     const edges = await readEdgeDirectory(tx, {
-      anchors: [concept.id], direction: 'both', relations: ['explains', 'maps_to_chapter'], purpose,
+      anchors: [concept.id], direction: 'both', relations: ['explains', 'maps_to_chapter'],
+      purpose, order: 'changed_desc',
     });
     for (const { data } of edges) {
       const edge = trySync(() => parseKnowledgeEdge(data));

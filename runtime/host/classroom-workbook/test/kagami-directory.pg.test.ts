@@ -1,14 +1,16 @@
 import {
-  backfillCatalog, commandId, countCatalogSubkinds, ensureLearnerRow, eraseOriginal, iterateObjectCatalog, learnerId,
-  listObjectCatalogHeads, readActiveMemoryHoldTargets, readEdgeDirectory, readInteractiveCheckEvidence,
-  readObjectCatalog, readSupersedingFacts,
+  backfillCatalog, commandId, countCatalogSubkinds, derivationId, ensureLearnerRow, eraseOriginal, iterateObjectCatalog,
+  learnerId, listObjectCatalogHeads, readActiveMemoryHoldTargets, readEdgeDirectory, readInteractiveCheckEvidence,
+  readObjectCatalog, readSupersedingFacts, storeSettledValue, type FactId, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { projectTextbookShelf } from '@mangekyo/module-learner/views/record-flow';
 import { expect } from 'vitest';
 import { studioPgTest, mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
-import { studioLearner } from '../../core/identity.ts';
+import { projectReceipt } from '../../core/capture-receipt.ts';
+import { storageRead, studioLearner } from '../../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot, loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
 import { questionBankSnapshot } from '../../knowledge/iqdb-read.ts';
+import { sourceShelf } from '../../knowledge/source-interrogation.ts';
 import { conceptId, fixture, id, linkedQuestion } from './workbook-evidence.ts';
 
 studioPgTest('MAN-642 题库目录和定向选题只打开获准关系，空选择、暂缓与失权不回退到完整记录流', async db => {
@@ -93,54 +95,105 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
   const ctx = await fixture(db);
   await linkedQuestion(ctx);
   const scope = { learner: studioLearner }, other = { learner: learnerId(id('other-learner-man643')) };
-  const matId = id('mat'), pageId = id('page'), edgeId = id('pe'), holdId = id('hold');
+  const matId = id('mat'), refMatId = id('ref-mat'), pageId = id('page'), refPageId = id('ref-page');
+  const [edgeId, edgeNew] = [id('pe'), id('pe-new')].sort() as [FactId, FactId];
+  const noteId = id('org-note'), noteEdge = id('ne'), turnEdge = id('te'), holdId = id('hold');
   const heldTarget = id('held-obj'), c1 = id('c1'), c2 = id('c2'), turnId = id('turn');
-  const chkId = id('chk'), erased = id('erased-p6');
+  const chkId = id('chk'), erased = id('erased-p6'), use = ['teaching', 'storage'];
+  const ep = (kind: string, target: FactId, blockId?: string) =>
+    ({ kind, sourceUse: { id: target, rev: 1, accessEpoch: '0' }, ...(blockId && { blockId }) });
+  const edgeData = (kind: string, from: ReturnType<typeof ep>, to: ReturnType<typeof ep>) =>
+    ({ kind, scope: 'textbook', from, to, sourceUses: [from.sourceUse, to.sourceUse] });
   await ctx.createConcept('erased-p6', erased, '待擦除概念');
   await db.tx(scope, async tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(
-      tx, tick, matId, 'activity.textMaterial', { title: '原件', text: '正交' }, ['teaching', 'storage'],
-    );
-    await seedStudioFact(tx, tick, pageId, 'content.textbookPage', {
-      title: '微积分笔记', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '定义' } }],
-      basis: [{ id: matId, rev: 1, type: 'activity.textMaterial', epoch: '0' }],
-    }, ['teaching', 'storage'], { sticky: true });
-    await seedStudioFact(tx, tick, edgeId, 'content.knowledgeEdge', {
-      kind: 'explains', scope: 'textbook',
-      from: { kind: 'chapter', sourceUse: { id: pageId, rev: 1, accessEpoch: '0' } },
-      to: { kind: 'concept', sourceUse: { id: conceptId, rev: 1, accessEpoch: '0' } },
-      sourceUses: [{ id: pageId, rev: 1, accessEpoch: '0' }, { id: conceptId, rev: 1, accessEpoch: '0' }],
-    }, ['teaching', 'storage']);
-    await seedStudioFact(tx, tick, holdId, 'companion.memoryHold', { target: heldTarget, held: true }, ['storage']);
-    await seedStudioFact(tx, tick, c1, 'companion.claim', { version: 1, text: '旧规则' }, ['teaching']);
-    await seedStudioFact(tx, tick, c2, 'companion.claim', {
-      version: 1, text: '新规则', supersedes: { id: c1 },
-    }, ['storage']);
-    await seedStudioFact(tx, tick, chkId, 'activity.interactiveCheck', {
+    const seed = (fid: FactId, type: string, data: unknown, p = use, o?: { sticky?: boolean }) =>
+      seedStudioFact(tx, tick, fid, type, data, p, o);
+    await seed(matId, 'activity.textMaterial', { title: '原件', text: '正交' });
+    await seed(refMatId, 'activity.textMaterial', { title: '引用原件', text: '摘录' });
+    await seed(pageId, 'content.textbookPage', {
+      title: '微积分笔记', blocks: [
+        { id: 'b1', parentId: null, body: { kind: 'text', text: '定义' } },
+        { id: 'b2', parentId: null, body: { kind: 'text', text: '新版定义' } },
+      ], basis: [{ id: matId, rev: 1, type: 'activity.textMaterial', epoch: '0' }],
+    }, use, { sticky: true });
+    const refTarget = {
+      fact: { learner: studioLearner, id: refMatId, rev: 1 },
+      type: 'activity.textMaterial', anchor: { kind: 'whole' },
+    };
+    await seed(refPageId, 'content.textbookPage', {
+      title: '引用页',
+      blocks: [{ id: 'r1', parentId: null, body: { kind: 'reference', role: 'citation', target: refTarget } }],
+    });
+    await seed(noteId, 'activity.organizerNote', { title: '手记', markdown: '注', materialId: null });
+    await seed(turnId, 'activity.studyTurn', { sessionId: turnId, answer: '求助' });
+    await storeSettledValue(tx, tick, {
+      kind: 'publish', id: derivationId(id('crisis-fb')), previous: null, key: turnId,
+      slotType: 'activity.teachingFeedback', deriver: 'teach', scope: { turnId }, value: { carePause: true },
+      manifest: {
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [{ kind: 'fact', id: turnId, rev: 1, mode: 'pinned', accessEpoch: '0' as Tick }],
+      },
+    }, { onSlotChanged: async () => {} });
+    const ch = (b?: string) => ep('chapter', pageId, b);
+    await seed(edgeId, 'content.knowledgeEdge', edgeData('explains', ch('b1'), ep('concept', conceptId)));
+    await seed(noteEdge, 'content.knowledgeEdge', edgeData('related_to', ch(), ep('note', noteId)));
+    await seed(turnEdge, 'content.knowledgeEdge', edgeData('related_to', ch(), ep('note', turnId)));
+    await seed(holdId, 'companion.memoryHold', { target: heldTarget, held: true }, ['storage']);
+    await seed(c1, 'companion.claim', { version: 1, text: '旧规则' }, ['teaching']);
+    await seed(c2, 'companion.claim', { version: 1, text: '新规则', supersedes: { id: c1 } }, ['storage']);
+    await seed(chkId, 'activity.interactiveCheck', {
       checkId: chkId, turnId, sessionId: turnId, occurredAt: '2026-06-01T00:00:00Z', conceptIds: [conceptId],
     }, ['teaching']);
   }));
+  const newEdge = edgeData('explains', ep('chapter', pageId, 'b2'), ep('concept', conceptId));
+  await db.tx(scope, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, edgeNew, 'content.knowledgeEdge', newEdge, use)));
+  const receiptDoc = {
+    materialId: matId, title: '方程移项讲义', purposePreset: 'learning' as const, learnerNote: '',
+    original: { name: 'a.txt', mediaType: 'text/plain' as const, size: 8, sha256: '0'.repeat(64) },
+    extraction: {
+      status: 'ok' as const, method: 'learner' as const, text: '方程移项讲义', error: null,
+      warnings: [], characterCount: 6, truncated: false, pages: null,
+    },
+  };
   await db.tx(other, async tx => {
     await ensureLearnerRow(tx, other.learner);
     await tx.withLearnerWrite(tick => seedStudioFact(
       tx, tick, id('other-hold'), 'companion.memoryHold', { target: id('other-target'), held: true }, ['storage'],
     ));
   });
-  const verify = async (hasErased: boolean) => db.snapshot(scope, async tx => {
+  const verify = async (hasErased: boolean, uncovered = false) => db.snapshot(scope, async tx => {
     const [full, shelf, primer] = await Promise.all([
       loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching' }),
-      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: { textbookShelf: [pageId] } }),
+      loadFlowDirectorySnapshot(tx, {
+        purpose: 'teaching', directory: { textbookShelf: [pageId] }, includeDerivations: ['activity.teachingFeedback'],
+      }),
       loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: { conceptPrimer: [conceptId] } }),
     ]);
-    expect(projectTextbookShelf(shelf.snap, pageId)).toEqual(projectTextbookShelf(full.snap, pageId));
-    expect(projectTextbookShelf(shelf.snap, pageId).exerciseCount).toBe(1);
+    const shelfView = projectTextbookShelf(shelf.snap, pageId);
+    expect(shelfView).toEqual(projectTextbookShelf(full.snap, pageId));
+    expect(shelfView.exerciseCount).toBe(1);
+    expect(shelfView.graphNeighbors.some(n => n.id === noteId)).toBe(true);
+    expect(shelfView.graphNeighbors.some(n => n.id === turnId)).toBe(false);
     expect(primer.snap.neighborsById.get(conceptId)?.some(n => n.targetId === pageId)).toBe(true);
-    expect((await readEdgeDirectory(tx, { anchors: [pageId], purpose: 'teaching' })).map(r => r.id)).toEqual([edgeId]);
-    const byBasis = await readEdgeDirectory(tx, {
-      anchors: [matId], direction: 'in', relations: ['basis'], state: 'structural',
-      sourceTypes: ['content.textbookPage'], purpose: 'teaching',
-    });
-    expect(byBasis.map(r => r.id)).toEqual([pageId]);
+    expect((await readEdgeDirectory(tx, { anchors: [pageId], purpose: 'teaching' })).map(r => r.id))
+      .toEqual([edgeId, edgeNew, noteEdge, turnEdge].sort());
+    const st = { state: 'structural' as const, sourceTypes: ['content.textbookPage'], purpose: 'teaching' };
+    const stIds = (q: Omit<Parameters<typeof readEdgeDirectory>[1], 'state' | 'sourceTypes' | 'purpose'>) =>
+      readEdgeDirectory(tx, { ...st, ...q }).then(r => r.map(x => x.id));
+    expect(await stIds({ anchors: [matId], direction: 'in', relations: ['basis'] })).toEqual([pageId]);
+    expect(await stIds({ anchors: [refMatId], direction: 'in', relations: ['references'] })).toEqual([refPageId]);
+    expect(await stIds({ anchors: [refPageId], direction: 'out', relations: ['references'] })).toEqual([refPageId]);
+    expect(await stIds({ anchors: [pageId], direction: 'out', relations: ['references'] })).toEqual([]);
+    expect(await stIds({ anchors: [matId, refPageId], direction: 'both', relations: ['basis', 'references'] }))
+      .toEqual([pageId, refPageId].sort());
+    if (uncovered) {
+      await expect(stIds({ anchors: [matId], direction: 'in', relations: ['redirect'] })).rejects.toThrow();
+      await expect(stIds({ anchors: [matId], direction: 'in' })).rejects.toThrow();
+    }
+    const refMatSnap = await storageRead(tx).fact(refMatId, { mode: 'following' });
+    expect((await (await sourceShelf(tx, [refMatId]))(refMatSnap)).borrowedSliceCount).toBe(1);
+    expect((await projectReceipt(tx, receiptDoc, true, matId)).target?.book.blockId).toBe('b2');
     expect(await countCatalogSubkinds(tx, 'content.asset', ['concept', 'question'], 'teaching'))
       .toEqual({ concept: hasErased ? 2 : 1, question: 1 });
     expect((await listObjectCatalogHeads(tx, { sticky: true, purpose: 'teaching' })).map(r => r.id)).toEqual([pageId]);
@@ -163,7 +216,7 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
   }, async () => ({ ids: [erased], commandTypes: [], hasObject: false }), async () => {});
   expect((await db.query<{ c: number }>('SELECT count(*)::int AS c FROM object_edge WHERE learner_id=$1',
     [studioLearner])).rows[0]!.c).toBe(0);
-  await verify(false);
+  await verify(false, true);
   await db.query('SELECT shadow_queue($1, clock) FROM learners WHERE id=$1', [studioLearner]);
   const w = (await db.query<{ id: string; generation: string }>(
     `SELECT id, generation::text FROM work WHERE learner_id=$1
@@ -176,9 +229,10 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
   await verify(false);
   await mutateFactAccess(db, pageId, { purpose: ['storage'], bumpEpoch: true });
   await db.snapshot(scope, async tx => {
-    expect(await readObjectCatalog(tx, { types: ['content.textbookPage'], purpose: 'teaching' })).toEqual([]);
+    expect((await readObjectCatalog(tx, { types: ['content.textbookPage'], purpose: 'teaching' })).map(r => r.id))
+      .toEqual([refPageId]);
     const stored = await readObjectCatalog(tx, { types: ['content.textbookPage'], purpose: 'storage' });
-    expect(stored.map(r => r.id)).toEqual([pageId]);
+    expect(stored.map(r => r.id).sort()).toEqual([pageId, refPageId].sort());
     expect(await readEdgeDirectory(tx, {
       anchors: [matId], direction: 'in', relations: ['basis'], state: 'structural',
       sourceTypes: ['content.textbookPage'], purpose: 'teaching',

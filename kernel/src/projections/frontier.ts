@@ -87,15 +87,59 @@ export async function* projectedNeighbors(
 }
 
 const ULID_SQL = `'^[0-9A-HJKMNP-TV-Z]{26}$'`;
+const STRUCTURAL_OWNER_TYPES = [
+  'content.asset', 'activity.workspaceEntry', 'content.textbookPage', 'capture.source',
+] as const;
+const SUPPORTED_STRUCTURAL_RELATIONS = new Set(['basis', 'references']);
 const edgeRecord = (alias: string) =>
   `(CASE WHEN ${alias} ? 'edge' AND jsonb_typeof(${alias}->'edge')<>'null'
     THEN ${alias}->'edge' ELSE ${alias} END)`;
+function anchorRef(value: string) {
+  return `CASE WHEN jsonb_typeof(${value})='object'
+    THEN coalesce(nullif(${value}->'sourceUse','null'::jsonb), nullif(${value}->'fact','null'::jsonb), ${value})
+    ELSE ${value} END`;
+}
 function anchorTarget(value: string) {
-  const ref = `CASE WHEN jsonb_typeof(${value})='object'
-    THEN coalesce(${value}->'sourceUse', ${value}->'fact', ${value}) ELSE ${value} END`;
+  const ref = anchorRef(value);
   return `CASE WHEN jsonb_typeof(${ref})='object' THEN ${ref}->>'id'
     WHEN jsonb_typeof(${ref})='string' THEN ${ref}#>>'{}' END`;
 }
+function anchorValid(refSql: string, targetSql: string) {
+  const epoch = `coalesce(nullif(${refSql}->'accessEpoch','null'::jsonb),nullif(${refSql}->'epoch','null'::jsonb))`;
+  const revOk = `CASE WHEN NOT (${refSql} ? 'rev') THEN true
+    WHEN jsonb_typeof(${refSql}->'rev')='number' AND (${refSql}->>'rev') ~ '^[1-9][0-9]{0,9}$'
+    THEN (${refSql}->>'rev')::bigint<=2147483647 ELSE false END`;
+  return `${targetSql} ~ ${ULID_SQL}
+    AND NOT EXISTS (SELECT FROM tombstones t WHERE t.learner_id=$1 AND t.kind='fact' AND t.id=${targetSql})
+    AND CASE WHEN jsonb_typeof(${refSql})='object' THEN (
+      (jsonb_typeof(${refSql}->'learner') IS DISTINCT FROM 'string'
+        OR char_length(${refSql}->>'learner') NOT BETWEEN 1 AND 256 OR ${refSql}->>'learner'=$1)
+      AND (${revOk})
+      AND (${epoch} IS NULL OR (jsonb_typeof(${epoch}) IN ('string','number')
+        AND (${epoch}#>>'{}') ~ '^(0|[1-9][0-9]{0,17})$'))
+    ) ELSE true END`;
+}
+const structuralBasisLinks = `SELECT parsed.to_id FROM (
+  SELECT ${anchorTarget('b.elem')} AS to_id, ${anchorRef('b.elem')} AS ref
+  FROM jsonb_array_elements(
+    CASE WHEN jsonb_typeof(r.data->'basis')='array' THEN r.data->'basis' ELSE '[]'::jsonb END
+  ) b(elem)
+) parsed WHERE ${anchorValid('parsed.ref', 'parsed.to_id')}`;
+const structuralReferenceLinks = `SELECT parsed.to_id FROM (
+  SELECT ${anchorTarget("blk.elem->'body'->'target'")} AS to_id,
+    ${anchorRef("blk.elem->'body'->'target'")} AS ref
+  FROM (
+    SELECT DISTINCT ON (raw.elem->>'id') raw.elem
+    FROM jsonb_array_elements(
+      CASE WHEN jsonb_typeof(r.data->'blocks')='array' THEN r.data->'blocks' ELSE '[]'::jsonb END
+    ) WITH ORDINALITY raw(elem, ord)
+    WHERE jsonb_typeof(raw.elem)='object'
+      AND jsonb_typeof(raw.elem->'id')='string'
+      AND char_length(raw.elem->>'id') BETWEEN 1 AND 256
+    ORDER BY raw.elem->>'id', raw.ord
+  ) blk
+  WHERE jsonb_typeof(blk.elem->'body')='object' AND blk.elem->'body'->>'kind'='reference'
+) parsed WHERE ${anchorValid('parsed.ref', 'parsed.to_id')}`;
 const edgeSide = (side: 'from' | 'to') => {
   const body = edgeRecord('r.data');
   return anchorTarget(`coalesce(${body}->'${side}_ref', ${body}->'${side}')`);
@@ -183,13 +227,26 @@ export async function readEdgeDirectory(tx: ReadTransaction, q: EdgeDirectoryQue
       WHERE ${dirSql}${relLedger} AND f.retracted_rev IS NULL AND ${NOT_TOMBSTONED} ${purposeSql}
       ORDER BY ${orderCol('f')}${limitSql}`, params);
   } else {
-    const params: SqlValue[] = [tx.learner];
-    const basisOnly = dir === 'in' && q.relations?.length === 1 && q.relations[0] === 'basis';
-    const matchSql = basisOnly ? `AND EXISTS (
-      SELECT 1 FROM jsonb_array_elements(
-        CASE WHEN jsonb_typeof(r.data->'basis')='array' THEN r.data->'basis' ELSE '[]'::jsonb END
-      ) b(elem) WHERE ${anchorTarget('b.elem')}=ANY($${params.push(anchors)}::text[]))` : '';
-    const typesRef = `$${params.push([...types])}::text[]`;
+    if (dir !== 'in' && dir !== 'out' && dir !== 'both') {
+      throw new Error(`Unsupported structural edge fallback direction: ${String(dir)}`);
+    }
+    if (!q.relations?.length || q.relations.some(rel => !SUPPORTED_STRUCTURAL_RELATIONS.has(rel))) {
+      throw new Error(`Unsupported structural edge fallback relations: ${q.relations?.join(',') ?? '<all>'}`);
+    }
+    const rels = new Set(q.relations);
+    const structuralTypes = types.filter(t => (STRUCTURAL_OWNER_TYPES as readonly string[]).includes(t));
+    if (!structuralTypes.length) return [];
+    const linkParts: string[] = [];
+    if (rels.has('basis')) linkParts.push(structuralBasisLinks);
+    if (rels.has('references')) linkParts.push(structuralReferenceLinks);
+    const linksSql = linkParts.join(' UNION ALL ');
+    const params: SqlValue[] = [tx.learner, anchors];
+    const matchSql = dir === 'out'
+      ? `AND f.id=ANY($2::text[]) AND EXISTS (SELECT 1 FROM (${linksSql}) l)`
+      : dir === 'in'
+        ? `AND EXISTS (SELECT 1 FROM (${linksSql}) l WHERE l.to_id=ANY($2::text[]))`
+        : `AND EXISTS (SELECT 1 FROM (${linksSql}) l WHERE f.id=ANY($2::text[]) OR l.to_id=ANY($2::text[]))`;
+    const typesRef = `$${params.push([...structuralTypes])}::text[]`;
     const pRef = purposes ? `$${params.push(purposes)}::text[]` : undefined;
     const limitSql = q.limit === undefined ? '' : ` LIMIT $${params.push(Math.floor(q.limit))}`;
     const purposeSql = pRef ? `AND (${LIVE_PURPOSE}) && ${pRef}` : '';
@@ -363,13 +420,15 @@ const namedTypes = ['content.asset', 'activity.workspaceEntry'] as const;
 const directoryTypes = [
   ...namedTypes, 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper',
 ] as const;
-const shelfTypes = [
-  'content.textbookPage', 'content.asset', 'activity.workspaceEntry', 'content.knowledgeEdge',
-  'capture.source', 'activity.intakeDocument', 'activity.textMaterial', 'activity.studyTurn',
-] as const;
-const primerTypes = [
-  'content.asset', 'activity.workspaceEntry', 'content.knowledgeEdge', 'content.textbookPage',
-  'activity.workbookAttempt', 'activity.workbookPaper', 'learner.workbookAppealGrade',
+const flowFactTypes = [
+  'content.asset', 'content.knowledgeEdge', 'content.textbookPage', 'activity.workspaceEntry',
+  'activity.workbookPaper', 'activity.workbookAttempt', 'activity.workbookCorrection',
+  'learner.workbookAppealGrade', 'activity.retentionPaper', 'activity.retentionPosttest',
+  'activity.retentionPosttestSubmission', 'activity.recallIssuance', 'activity.recallSubmission',
+  'activity.helpExposure', 'activity.studyTurn', 'activity.textMaterial', 'activity.intakeDocument',
+  'activity.organizerNote', 'activity.studyRecord', 'activity.studyGoal', 'learner.studyMark',
+  'learner.cognitiveRebuttal', 'plan.organizerTask', 'plan.rule', 'companion.memoryAssertion',
+  'capture.source',
 ] as const;
 
 const holdClause = (col: string, excludeHeld: boolean) =>
@@ -556,7 +615,7 @@ export async function readFlowDirectory(
   if (listArg?.length === 0) return [];
   const allowedTypes: readonly string[] = scope === 'names' ? namedTypes
     : scope === 'bank' || (typeof scope === 'object' && 'questions' in scope) ? directoryTypes
-    : typeof scope === 'object' && 'textbookShelf' in scope ? shelfTypes : primerTypes;
+    : flowFactTypes;
   const selectorCte = scope === 'names' ? namesCte
     : scope === 'bank' ? bankCte
     : scope === 'confusable' ? confusableCte

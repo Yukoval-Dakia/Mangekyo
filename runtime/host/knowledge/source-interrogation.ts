@@ -57,7 +57,7 @@ export async function sourceShelf(tx: ReadTransaction, ids: readonly FactId[]) {
   const read = snapshotFactReaders(tx)('storage', fact => fact.ref.learner === tx.learner);
   const anchors = [...ids, ...ids.map(intakeIdFor)];
   const books = parseLiveBooks(await readEdgeDirectory(tx, {
-    anchors, direction: 'in', relations: ['basis'], state: 'structural',
+    anchors, direction: 'in', relations: ['basis', 'references'], state: 'structural',
     sourceTypes: [textbookPageType], purpose: 'teaching', order: 'changed_desc',
   }));
   const references = books.flatMap(book => book.page.basis ?? []);

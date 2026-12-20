@@ -897,7 +897,7 @@ export function openTextbook(
           ? (await loadFlowDirectorySnapshot(tx, {
               purpose: STORAGE,
               directory: { textbookShelf: ids },
-              includeDerivations: ['companion.turnFeedback'],
+              includeDerivations: ['activity.teachingFeedback'],
             })).snap
           : undefined;
         for (let offset = 0; offset < ids.length; offset += 64) {
