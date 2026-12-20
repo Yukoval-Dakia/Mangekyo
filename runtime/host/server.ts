@@ -296,6 +296,7 @@ runLiftBatch = async (asOf, signal) =>
     { asOf, signal },
   )).results;
 const distillPlaybook = openPlaybookDistiller(db, learner, studioHooks, facultyEnabled, facultyBudget.reserve);
+const facultyArtifacts = openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve);
 const faculty: FacultyOrchestrator = openFacultyOrchestrator({
   db, storeId, modules: [companion, learner, content, activity], jobs: durableJobs,
   flywheel: {
@@ -303,7 +304,7 @@ const faculty: FacultyOrchestrator = openFacultyOrchestrator({
       req.entrypoint === 'intervention-lift-batch' ? (await maintenance.reviewLift(req.signal)) !== null
         : req.entrypoint === 'playbook-distiller' ? distillPlaybook(req) : false,
   },
-  ...openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve),
+  ...facultyArtifacts,
   cruiseBudgetUsd: fallbackBudgetUsd, reserveSpend: facultyBudget.reserve,
 });
 async function openWeb() {

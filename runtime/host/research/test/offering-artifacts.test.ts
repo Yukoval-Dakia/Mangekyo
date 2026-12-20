@@ -1,0 +1,135 @@
+import { expect, it, vi } from 'vitest';
+import { commandId, eraseOriginal, factId, listLiveFactRows, type Db } from '@mangekyo/kernel/host-api';
+import { manageOffering } from '@mangekyo/module-companion/views/offering';
+import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
+import { appendDraftRevision, createStudioProject, lockStudioSpine } from '@mangekyo/module-content/views/critique-project';
+import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { probePreparedSpeechAudio } from '../../knowledge/tts-route.ts';
+import { openFacultyArtifacts } from '../faculty-artifacts.ts';
+import { openOfferingArtifacts, type TemporaryViewOperation, type TemporaryViewState } from '../offering-artifacts.ts';
+
+const withDb = (run: (db: Db) => Promise<void>) =>
+  withLearnerDatabase(studioLearner, run, { postgres: Boolean(testDatabaseUrl) });
+const dev = {
+  online: true,
+  supports: ['reminder', 'evidence', 'compare', 'mkx', 'audio', 'transcript', 'paper', 'practice'] as const,
+};
+const mkPage = (title: string, updatedAt = '2027-06-06T08:00:00.000Z') => ({
+  title, basis: [], updatedAt,
+  blocks: [{ id: 'b1', parentId: null, body: { kind: 'mkx', source: '<Card>移项守恒</Card>', fallback: '说明', title } }],
+});
+const mkEssay = (id: string, title: string, body: string, at: string) => appendDraftRevision(
+  lockStudioSpine(createStudioProject({ id, title, kind: 'essay', goal: '论证', nowIso: at }),
+    { thesisOrGoal: '主线', structureNodes: ['引言', '论据'], nowIso: at }), { body, nowIso: at },
+);
+const ids = (p: string, keys: readonly string[]) => keys.map(k => factId(stableId(p, k)));
+
+it('MAN-519 跨领域组合、统一对照与可恢复临时视图', { timeout: 25_000 }, () => withDb(async db => {
+  const [activity, companion] = await loadStudioTestModules('activity', 'companion');
+  const act = studioTestCommands(db, [activity], 'm519-act', 'storage');
+  const comp = studioTestCommands(db, [companion], 'm519-comp', 'teaching');
+  const [goalId, pageId, paperId, d1, d2, a1, a2] = ids('m519', ['g', 'pg', 'pp', 'd1', 'd2', 'a1', 'a2']);
+  const now = Date.parse('2027-06-06T10:00:00.000Z');
+  await studioHost(db).tx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, goalId!, 'activity.studyGoal', { text: '目标', status: 'active' }, ['storage']);
+    await seedStudioFact(tx, tick, pageId!, 'content.textbookPage', mkPage('方程移项'));
+    await seedStudioFact(tx, tick, d1!, 'content.studioProject', mkEssay('e1', '初稿', '首\n旧', '2027-06-05T10:00:00.000Z'));
+    await seedStudioFact(tx, tick, d2!, 'content.studioProject', mkEssay('e2', '二稿', '首\n新', '2027-06-06T09:00:00.000Z'));
+  }));
+  await act.send('activity.saveWorkbookPaper', 'p1', { id: paperId, data: {
+    title: '移项错题', materialId: null, savedAt: '2027-06-05T08:00:00.000Z',
+    questions: [{ id: 'q1', kind: 'exact', prompt: 'x+3=102', answers: ['秘密答案'], selfCheck: false, explanation: '密解' }],
+  } });
+  for (const [k, id, submittedAt, ans] of [['s1', a1!, '2027-06-05T09:00:00.000Z', '48'],
+    ['s2', a2!, '2027-06-06T09:00:00.000Z', '41']] as const)
+    await act.send('activity.submitWorkbookAttempt', k, { id, data: { paperId, requestId: 'm519-req-' + k, submittedAt, answers: { q1: ans } } });
+  const svc = openOfferingArtifacts(db, { probeAudio: async () => ({ ready: false }) });
+  expect(await svc.composeDraft({ target: a1!, compareWith: [a2!], anchor: 'inline', now })).toBeUndefined();
+  for (const id of [paperId!, a1!, a2!])
+    await act.send('activity.setWorkspaceTeaching', 'g-' + id, { id, expectedRev: 1, enabled: true });
+  const drafts = [
+    ['mkx', (await svc.composeDraft({ target: pageId!, anchor: 'focus', preferredMode: 'mkx', now }))!],
+    ['att', (await svc.composeDraft({ target: a1!, compareWith: [a2!], anchor: 'inline', now }))!],
+    ['ess', (await svc.composeDraft({ target: d1!, compareWith: [d2!], anchor: 'inline', now }))!],
+  ] as const;
+  for (const [k, d] of drafts) await comp.sendAs(manageOffering, k, d.preparedInput, 'companion');
+  const before = (await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).length;
+  expect(await svc.resolveOffering(drafts[0][1].id, { now, device: { online: true, supports: ['evidence'] } }))
+    .toMatchObject({ fallbackUsed: true, view: { kind: 'evidence' } });
+  const attV = (await svc.resolveOffering(drafts[1][1].id, { now, device: dev }))!;
+  expect(attV).toMatchObject({ rendition: { refs: [a1, a2] }, view: { kind: 'compare', pairKind: 'attempt_pair' } });
+  expect(JSON.stringify(attV)).not.toMatch(/秘密答案|密解/);
+  const op = (operation: TemporaryViewOperation, state?: TemporaryViewState) =>
+    svc.resolveOffering(drafts[2][1].id, { now, device: dev, operation, ...(state ? { state } : {}) });
+  const sel = (await op({ op: 'select', mode: 'reminder' }))!;
+  const ord = (await op({ op: 'reorder', order: [d2!, d1!] }))!;
+  const fld = (await op({ op: 'fold', ref: d2! }, ord.state))!;
+  const rem = (await op({ op: 'remove', ref: d2! }, fld.state))!;
+  const res = (await op({ op: 'restore' }, rem.state))!;
+  expect([sel.view.kind, ord.state.order, fld.state.folded, rem.actions.some(a => a.ref === d2), res.view])
+    .toEqual(['reminder', [d2, d1], [d2], false, expect.objectContaining({ kind: 'compare', pairKind: 'draft_pair' })]);
+  expect((await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).length).toBe(before);
+}));
+
+it('MAN-519 考前分日边界、缺音频降级、改期零费用与失效零泄漏', { timeout: 25_000 }, () => withDb(async db => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const [companion, content, plan] = await loadStudioTestModules('companion', 'content', 'plan');
+    const comp = studioTestCommands(db, [companion], 'm519-tc', 'teaching');
+    const store = studioTestCommands(db, [companion, content, plan], 'm519-sc', 'storage');
+    const [goalId, pageId, secId, unvQ, ruleId, holdId] = ids('m519t', ['g', 'tp', 'sec', 'uq', 'ex', 'hl']);
+    const [t4, t2, t1, t0] = ['06', '08', '09', '10'].map(d => Date.parse(`2027-06-${d}T09:00:00Z`)) as number[];
+    await studioHost(db).tx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, goalId!, 'activity.studyGoal', { text: '目标', status: 'active' }, ['storage']);
+      await seedStudioFact(tx, tick, pageId!, 'content.textbookPage', mkPage('要点', '2027-06-05T08:00:00.000Z'),
+        ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, secId!, 'activity.textMaterial', { title: '私', text: '仅存' }, ['storage']);
+      await seedStudioFact(tx, tick, unvQ!, 'content.asset', { kind: 'question', title: '未验题',
+        promptBlockId: 'p1', blocks: [{ id: 'p1', parentId: null, body: { kind: 'text', text: 'x?' } }] });
+    }));
+    const exam = (date: string) => ({ kind: 'exam', date, title: '期中', scope: [], weights: [] });
+    await store.send('plan.saveRule', 'r1', { id: ruleId, expectedRev: null, data: exam('2027-06-10') });
+    let ready = true;
+    const svc = openOfferingArtifacts(db, { probeAudio: async () => ready
+      ? { ready: true, format: 'mp3', bytes: 2048, voiceConfigId: 'v1', mtimeMs: t4! - 3600_000 } : { ready: false } });
+    const fac = openFacultyArtifacts(db, content, companion, createStudioCommandHooks(), async () => true);
+    expect([typeof fac.publishChildArtifact, await probePreparedSpeechAudio('未缓存')]).toEqual(['function', { ready: false }]);
+    const compAt = (target: typeof pageId, now: number, preferredMode?: 'audio' | 'practice' | 'paper') =>
+      svc.composeDraft({ target: target!, anchor: 'inline', hours: 168, now, timeZone: 'UTC',
+        ...(preferredMode ? { preferredMode } : {}) });
+    expect([await compAt(secId, t4!), await compAt(unvQ, t4!, 'practice')]).toEqual([undefined, undefined]);
+    const aud = (await compAt(pageId, t4!, 'audio'))!;
+    await comp.sendAs(manageOffering, 'reg-a', aud.preparedInput, 'companion');
+    await store.send(recordSurfaceActivity, 'sub', { id: factId(stableId('m519-sub')), data: {
+      action: 'subscribe', at: t2!, digest: factId(stableId('m519-dg')), watermark: '0', surface: 'today',
+      id: aud.id, revision: 1, planRevision: factId(stableId('m519-pr')), subscription: aud.id,
+    } });
+    const resAt = (now: number, extra: { manual?: boolean; expectedRevision?: number } = {}) =>
+      svc.resolveOffering(aud.id, { now, timeZone: 'UTC', device: dev, ...extra });
+    ready = false;
+    const t2V = (await resAt(t2!))!;
+    expect([t2V.fallbackUsed, t2V.view.kind, t2V.actions.some(a => a.kind === 'play')]).toEqual([true, 'transcript', false]);
+    expect([await compAt(pageId, t2!, 'practice'), (await compAt(pageId, t2!, 'paper'))?.draft.artifact.primary.kind])
+      .toEqual([undefined, 'paper']);
+    expect([await resAt(t1!), (await resAt(t1!, { manual: true }))?.view.kind, await resAt(t0!, { manual: true })])
+      .toEqual([undefined, 'transcript', undefined]);
+    await store.send('plan.saveRule', 'r2', { id: ruleId, expectedRev: 1, data: exam('2027-06-20') });
+    expect([(await resAt(t1!))?.view.kind, await resAt(t1!, { expectedRevision: 9 })]).toEqual(['transcript', undefined]);
+    for (const mutate of [
+      () => studioHost(db).tx(tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, holdId!, 'companion.memoryHold', { target: pageId!, held: true }, ['storage']))),
+      async () => { await mutateFactAccess(db, holdId!, { retract: true }); await store.send('content.reviseTextbookPage',
+        'rev', { id: pageId, expectedRev: 1, clientEditSeq: 1,
+          edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text: '改后' } }] }); },
+      () => mutateFactAccess(db, pageId!, { bumpEpoch: true }),
+      () => eraseOriginal(db, { learner: studioLearner }, { actor: 'learner', confirmed: true,
+        requestId: commandId(stableId('m519-er')), root: pageId!, expectedRev: 2 },
+      async () => ({ ids: [pageId!], commandTypes: [], hasObject: false }), async () => {}),
+    ]) { await mutate(); expect(await resAt(t1!)).toBeUndefined(); }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally { fetchSpy.mockRestore(); }
+}));

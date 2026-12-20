@@ -16,6 +16,7 @@ import { examDisciplines } from '../knowledge/exam-disciplines.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { assembleTodayC5, planningFlow } from '../knowledge/organizer-planning.ts';
 import { examTaper } from './faculty-budget.ts';
+import { verifyOfferingArtifactIntegrity, type AudioReadinessProbe } from './offering-artifact-checks.ts';
 
 const defaults: SurfaceInput['base'] = [
   { key: 'today', anchor: 'focus', locked: false }, { key: 'library', anchor: 'shelf', locked: false },
@@ -112,6 +113,8 @@ export async function observedSlot(
 
 export async function permitsOffering(
   tx: ReadTransaction, value: Offering, boundary: Awaited<ReturnType<typeof surfaceBoundary>>,
+  options?: { readonly now?: number; readonly timeZone?: string; readonly skipAudioProbe?: boolean;
+    readonly probeAudio?: AudioReadinessProbe },
 ) {
   if (!boundary || value.goal !== boundary.goal || BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) ||
       boundary.refused(value.intentKey)) return false;
@@ -124,7 +127,12 @@ export async function permitsOffering(
     const witnessed = new Set(slots.map(slot => String(slot.derivationId)));
     if (!await observedSlot(tx, factId(target.id), 'teaching', undefined, witnessed)) return false;
   }
-  return true;
+  return verifyOfferingArtifactIntegrity(tx, value, rows, {
+    now: options?.now ?? Date.now(),
+    timeZone: options?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    ...(options?.skipAudioProbe ? { skipAudioProbe: true } : {}),
+    ...(options?.probeAudio ? { probeAudio: options.probeAudio } : {}),
+  });
 }
 
 // Keep settled exposures in the budget even when their offering has since been withdrawn.

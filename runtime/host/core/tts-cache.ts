@@ -11,6 +11,10 @@ export function rememberTtsCacheDir(cacheDir: string): void {
   knownCacheDirs.add(cacheDir);
 }
 
+export function peekCachedSpeech(key: string): SpeechAudio | undefined {
+  return memory.get(key);
+}
+
 export function takeCachedSpeech(key: string): SpeechAudio | undefined {
   const audio = memory.get(key);
   if (audio) {

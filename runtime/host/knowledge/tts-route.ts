@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   configureSpeechPause,
@@ -24,7 +24,7 @@ import { RequestError, requestError, sendJson } from '../core/endpoint-kit.ts';
 import { readHttpJsonObject } from '../core/http-kit.ts';
 import { readSpeechSettings, readWorkspaceAccess, updateSpeechSettings, workspaceGrantRevision } from '../core/settings.ts';
 import {
-  DEFAULT_TTS_CACHE_DIR, putCachedSpeech, rememberTtsCacheDir, takeCachedSpeech,
+  DEFAULT_TTS_CACHE_DIR, peekCachedSpeech, putCachedSpeech, rememberTtsCacheDir, takeCachedSpeech,
 } from '../core/tts-cache.ts';
 
 export { purgeTtsCache } from '../core/tts-cache.ts';
@@ -86,6 +86,59 @@ const voiceConfigId = (c: TtsRuntimeConfig) =>
   createHash('sha256')
     .update(JSON.stringify([c.resolvedProtocol, c.baseUrl, c.model, c.voice, c.speed, c.format, c.instructions]))
     .digest('hex');
+
+export function speechCacheKey(
+  c: Pick<TtsRuntimeConfig, 'baseUrl' | 'model' | 'voice' | 'speed' | 'format' | 'instructions'> & {
+    readonly protocol: TtsResolvedProtocol;
+  },
+  text: string,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([c.baseUrl, c.model, c.voice, c.speed, c.format, c.instructions, text, c.protocol]))
+    .digest('hex');
+}
+
+export type PreparedSpeechProbe =
+  | { readonly ready: false }
+  | {
+      readonly ready: true;
+      readonly format: 'mp3' | 'opus' | 'wav';
+      readonly bytes: number;
+      readonly voiceConfigId: string;
+      readonly mtimeMs?: number;
+    };
+
+/** Read-only readiness check for pre-synthesized audio bytes; never synthesizes or calls upstream TTS. */
+export async function probePreparedSpeechAudio(
+  text: string,
+  options: { readonly cacheDir?: string; readonly carePaused?: () => Promise<boolean> } = {},
+): Promise<PreparedSpeechProbe> {
+  const clean = text.trim();
+  if (!clean || clean.length > 4096) return { ready: false };
+  if (await (options.carePaused ?? hostCarePaused)?.()) return { ready: false };
+  let config: TtsRuntimeConfig;
+  try {
+    config = await resolveTtsRuntimeConfig();
+  } catch {
+    return { ready: false };
+  }
+  const key = speechCacheKey({ ...config, protocol: config.resolvedProtocol }, clean);
+  const configId = voiceConfigId(config);
+  const inMemory = peekCachedSpeech(key);
+  if (inMemory?.bytes.length) {
+    return { ready: true, format: inMemory.format, bytes: inMemory.bytes.length, voiceConfigId: configId };
+  }
+  const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
+  const info = await stat(join(cacheDir, key)).catch(() => undefined);
+  if (!info?.isFile() || info.size <= 0) return { ready: false };
+  return {
+    ready: true,
+    format: speechOutputFormat(config.resolvedProtocol, config.format),
+    bytes: info.size,
+    voiceConfigId: configId,
+    mtimeMs: Math.floor(info.mtimeMs),
+  };
+}
 
 function publicSpeech(loaded: Awaited<ReturnType<typeof readSpeechSettings>>, grantedRoutes: WorkspaceRoutes) {
   const stored = loaded.settings.tts ?? defaultTtsSettings();
@@ -226,15 +279,14 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
         const input = await readHttpJsonObject(req, requestError, 32_768);
         const { request, pcm, cacheable, configId } = await prepareSpeech(input, req.headers.accept, checkPause);
         res.setHeader('Vary', 'Accept');
-        const { baseUrl, model, voice, speed, format, instructions, text, protocol } = request;
-        const key = createHash('sha256')
-          .update(JSON.stringify([baseUrl, model, voice, speed, format, instructions, text, protocol]))
-          .digest('hex');
+        const key = speechCacheKey(request, request.text);
         let audio = cacheable ? takeCachedSpeech(key) : undefined;
         if (!audio && cacheable) {
           const cached = await readFile(join(cacheDir, key)).catch(() => undefined);
           if (cached?.length)
-            audio = { bytes: cached, format: speechOutputFormat(protocol, format), protocol };
+            audio = {
+              bytes: cached, format: speechOutputFormat(request.protocol, request.format), protocol: request.protocol,
+            };
         }
         const cacheHit = Boolean(audio);
         if (!audio) await checkPause();

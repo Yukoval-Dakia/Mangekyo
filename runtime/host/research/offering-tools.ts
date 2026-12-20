@@ -1,19 +1,25 @@
 import { defineToolSpec, guidedFailure, type ToolSpec } from '@mangekyo/executor-agent-platform';
 import {
-  canonicalJsonString, commandId, factId, readRecordedCommand,
+  canonicalJsonString, commandId, createCommandReadContext, factId, readAvailable, readRecordedCommand,
   type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
-import { manageOffering, prepareOffering, type Offering } from '@mangekyo/module-companion/views/offering';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
+import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { manageOffering, type Offering } from '@mangekyo/module-companion/views/offering';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { offeringHead } from '@mangekyo/module-companion/views/surface-activity';
-import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
-import { asRecord } from '@mangekyo/module-plan/views/validation';
+import { studioProjectType } from '@mangekyo/module-content/views/critique-project';
+import { dayDistance, localDay } from '@mangekyo/module-plan/views/validation';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { RequestError, stableId, studioHost, studioModule, toWitness, ulidExact } from '../core/identity.ts';
 import { citationSigner } from '../core/settings.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { backgroundBlock } from './faculty-budget.ts';
+import {
+  buildOfferingBriefing, buildOfferingPocketSheet, checkOfferingAudioReady, isRestrictedOfferingFact,
+  projectVerifiedFact, validComparePair, type OfferingArtifactMode, type ProjectedOfferingFact,
+} from './offering-artifact-checks.ts';
+import { composeOfferingDraft } from './offering-artifacts.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
 import { currentAttention, observedSlot, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
 
@@ -22,54 +28,137 @@ type Scope = {
   authorize(tx: ReadTransaction): Promise<void>; track(fact: FactSnapshot): void;
 };
 const anchors = ['focus', 'inline', 'shelf', 'note'] as const;
+const modes: readonly OfferingArtifactMode[] = [
+  'reminder', 'evidence', 'compare', 'mkx', 'audio', 'transcript', 'paper', 'practice',
+];
+const intents: readonly Offering['intent'][] = ['resume', 'review', 'compare', 'practice'];
+const directTypes: readonly string[] = [studioProjectType, classroomType, workbookCorrectionType];
 const discoveryTopic = '今天页安静复习提醒与教材续读';
 const targetField = {
   type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$',
-  description: '回顾用已见的概念 id，续读用教材 id。只有试卷或交卷时，先查找并打开关联概念。',
+  description: '主对象 id（已见的概念、教材、作答、草稿、题卷或课堂）。',
+};
+const compareWithField = {
+  type: 'array', maxItems: 7, items: { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$' },
+  description: '可选对照对象 id 列表（如两次作答或两稿作文），均须在本轮已打开。',
 };
 const denied = () => guidedFailure('inspect_surface', 'access_revoked', 'target');
 const invalid = (field: string) => guidedFailure('manage_offering', 'invalid_args', field);
 const success = (data: unknown) => ({ content: JSON.stringify({ ok: true, data }) });
 
-async function inspect(tx: ReadTransaction, scope: Scope, target: FactId) {
+function parseCompareWith(raw: unknown): FactId[] | 'invalid' {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 7) return 'invalid';
+  const ids: FactId[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !ulidExact.test(item)) return 'invalid';
+    ids.push(factId(item));
+  }
+  return [...new Set(ids)];
+}
+
+function inferIntent(primary: ProjectedOfferingFact, hasCompare: boolean, mode?: OfferingArtifactMode):
+  Offering['intent'] | undefined {
+  if (mode === 'practice') return 'practice';
+  if (mode === 'compare' || hasCompare) return 'compare';
+  if (primary.role === 'textbook' || primary.role === 'classroom') return 'resume';
+  if (primary.role === 'concept' || primary.role === 'attempt' || primary.role === 'draft' ||
+      primary.role === 'note' || primary.role === 'material' || primary.role === 'paper' ||
+      primary.role === 'question') return 'review';
+  return undefined;
+}
+
+async function inspect(
+  tx: ReadTransaction,
+  scope: Scope,
+  target: FactId,
+  compareWith: readonly FactId[] = [],
+  requestedMode?: OfferingArtifactMode,
+) {
   await scope.authorize(tx);
   const now = Date.now();
   if (scope.background && (await backgroundBlock(tx, now) || !(await currentResearchSettings(tx))?.enabled)) return;
-  if (!scope.known(target)) return guidedFailure('inspect_surface', 'evidence_not_opened', 'target');
+  const allIds = [...new Set([target, ...compareWith])];
+  if (allIds.some(id => !scope.known(id))) return guidedFailure('inspect_surface', 'evidence_not_opened', 'target');
   const purpose = scope.background ? researchPurpose : 'teaching';
+  const reader = createCommandReadContext(tx, purpose);
   const facts = new Map<FactId, FactSnapshot>();
+  const projected: ProjectedOfferingFact[] = [];
   const permitted = (fact: FactSnapshot) => {
-    if (!scope.maySend(fact) || (fact.type === captureSourceType && isExternalSourceData(fact.value))) return false;
+    if (!scope.maySend(fact) || isRestrictedOfferingFact(fact)) return false;
     facts.set(fact.ref.id, fact);
     return true;
   };
-  const page = await openTrackedSource(tx, target, purpose, permitted, fact => facts.set(fact.ref.id, fact));
-  const root = facts.get(target);
-  if (!page || !root || root.ref.rev !== page.rev || asRecord(root.value).archived === true || facts.size > 31) return;
-  const intent = root.type === textbookPageType ? 'resume' :
-    root.type === assetType && asRecord(root.value).kind === 'concept' ? 'review' : undefined;
+  for (const id of allIds) {
+    const direct = await readAvailable(() => reader.fact(id, { mode: 'following' }));
+    if (!direct || !permitted(direct)) return;
+    if (!directTypes.includes(direct.type)) {
+      const opened = await openTrackedSource(tx, id, purpose, permitted, fact => facts.set(fact.ref.id, fact));
+      if (!opened || opened.rev !== direct.ref.rev) return;
+    }
+    const item = await readAvailable(() => projectVerifiedFact(
+      tx, direct, purpose, permitted, witness => facts.set(witness.ref.id, witness),
+    ));
+    if (!item) return;
+    projected.push(item);
+  }
+  const root = projected[0];
+  if (!root || facts.size > 31) return;
+  const intent = inferIntent(root, projected.length > 1, requestedMode);
   if (!intent) return;
   await recheckFactBasis(tx, 'teaching', facts.values(), scope.maySend);
-  const slot = intent === 'review' ? await observedSlot(tx, target, purpose, scope.maySend) : undefined;
-  if (intent === 'review' && !slot) return;
+  if (purpose === researchPurpose) await recheckFactBasis(tx, researchPurpose, facts.values(), scope.maySend);
+  const slot = root.role === 'concept' && (intent === 'review' || intent === 'practice')
+    ? await observedSlot(tx, target, purpose, scope.maySend) : undefined;
+  if (root.role === 'concept' && (intent === 'review' || intent === 'practice') && !slot) return;
+
   const rhythm = await surfaceRhythm(tx, now);
   const boundary = await surfaceBoundary(tx, now, rhythm.timeZone);
   if (!boundary || [...facts.values()].some(f => boundary.excluded(f.ref.id, f.value))) return;
   const { goal } = boundary;
   const { id, intentKey, expectedRev, canWithdraw } = await offeringHead(tx, goal, target, intent);
-  const blocked = boundary.refused(intentKey) || rhythm.carePaused || !!rhythm.taper;
+  const day = localDay(new Date(now).toISOString(), rhythm.timeZone)!;
+  const days = rhythm.taper ? dayDistance(day, rhythm.taper.date) : null;
+  const t2ReadOnly = Boolean(rhythm.taper && days === 2 && rhythm.taper.stage === 'steady');
+  const blocked = boundary.refused(intentKey) || rhythm.carePaused ||
+    Boolean(rhythm.taper && (!t2ReadOnly || intent === 'practice'));
   const attention = await currentAttention(tx, rhythm, boundary);
   const open = anchors.filter(anchor => !rhythm.base.some(b => b.anchor === anchor && b.locked));
+
+  const availableModes: OfferingArtifactMode[] = [];
+  const hasMkx = projected.some(e => e.mkxBlocks.length > 0);
+  const sheet = buildOfferingPocketSheet(day, projected);
+  const briefing = buildOfferingBriefing(day, now, rhythm.timeZone, projected);
+  const audioReady = briefing ? Boolean(await checkOfferingAudioReady(briefing)) : false;
+  if (t2ReadOnly) {
+    if (sheet) availableModes.push('paper');
+    if (audioReady) availableModes.push('audio');
+    if (briefing) availableModes.push('transcript');
+  } else {
+    if (projected.length >= 2 && validComparePair(projected[0]!, projected[1]!)) availableModes.push('compare');
+    if (hasMkx) availableModes.push('mkx');
+    if (intent === 'practice' && projected.some(e => e.role === 'question' || e.role === 'paper' || e.role === 'concept'))
+      availableModes.push('practice');
+    if (sheet) availableModes.push('paper');
+    if (audioReady) availableModes.push('audio');
+    if (briefing) availableModes.push('transcript');
+    availableModes.push('evidence', 'reminder');
+  }
+
   const sources = { facts: [...facts.values()].map(f => toWitness(f)), slots: slot ? [slot] : [] };
   const basis = citationSigner.sign(canonicalJsonString({
-    run: scope.run, purpose, goal, goalTick: boundary.tick, target, intent, sources, expectedRev, watermark: rhythm.watermark,
+    run: scope.run, purpose, goal, goalTick: boundary.tick, target, compareWith: allIds.slice(1),
+    mode: requestedMode ?? null, intent, sources, expectedRev, watermark: rhythm.watermark,
   }));
   facts.forEach(scope.track);
   return {
-    id, goal, now, sources, watermark: rhythm.watermark, canWithdraw,
-    view: { target, revision: page.rev, intent, basis, expectedRev, blocked, anchors: open,
-      remaining: attention.remaining - Number(attention.lease?.action === 'claim'), available: !blocked && attention.available,
-      stage: rhythm.taper?.stage ?? null, paused: rhythm.carePaused } as const,
+    id, goal, now, sources, watermark: rhythm.watermark, canWithdraw, compareWith: allIds.slice(1),
+    view: {
+      target, revision: root.rev, intent, basis, expectedRev, blocked, anchors: open, modes: availableModes,
+      remaining: attention.remaining - Number(attention.lease?.action === 'claim'),
+      available: !blocked && attention.available,
+      stage: rhythm.taper?.stage ?? null, paused: rhythm.carePaused,
+    } as const,
   };
 }
 
@@ -90,23 +179,41 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
   };
   return [
     defineToolSpec({ type: 'function', function: {
-      name: 'inspect_surface', description: '查看本轮已读教材页或已观测概念的呈递锚点、节律、禁入、余量与本轮依据。',
-      parameters: { type: 'object', additionalProperties: false, properties: { target: targetField }, required: ['target'] },
+      name: 'inspect_surface',
+      description: '查看本轮已读对象的呈递锚点、可用载体、节律、禁入、余量与本轮依据。',
+      parameters: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          target: targetField,
+          compareWith: compareWithField,
+          mode: { type: 'string', enum: modes },
+        },
+        required: ['target'],
+      },
     } }, {
       label: '查看呈递资格', discoveryTopic, discoverable: true, access: 'read', journaled: false,
       guidedErrors: true,
       execute: (args, ctx) => guarded(args.target, async target => {
-        if (Object.keys(args).length !== 1) return guidedFailure('inspect_surface', 'invalid_args', 'arguments');
-        const result = await host.snapshot(tx => inspect(tx, scope, target));
+        const keys = ['target', 'compareWith', 'mode'];
+        if (Object.keys(args).some(k => !keys.includes(k))) return guidedFailure('inspect_surface', 'invalid_args', 'arguments');
+        const compareWith = parseCompareWith(args.compareWith);
+        if (compareWith === 'invalid') return guidedFailure('inspect_surface', 'invalid_args', 'compareWith');
+        const mode = args.mode === undefined ? undefined : modes.find(m => m === args.mode);
+        if (args.mode !== undefined && !mode) return guidedFailure('inspect_surface', 'invalid_args', 'mode');
+        const result = await host.snapshot(tx => inspect(tx, scope, target, compareWith, mode));
         return result && 'view' in result ? success(result.view) : result ?? denied();
       }, ctx.signal),
     }),
     defineToolSpec({ type: 'function', function: {
-      name: 'manage_offering', description: '凭 inspect_surface 结果安静登记或撤回。登记须选 anchor 与有效小时数。不会展示或执行操作。',
+      name: 'manage_offering',
+      description: '凭 inspect_surface 结果安静登记或撤回。登记须选 anchor 与有效小时数。不会展示或执行操作。',
       parameters: {
         type: 'object', additionalProperties: false, required: ['op', 'target', 'intent', 'basis', 'expectedRev'],
         properties: {
-          op: { type: 'string', enum: ['upsert', 'withdraw'] }, target: targetField, intent: { type: 'string', enum: ['resume', 'review'] },
+          op: { type: 'string', enum: ['upsert', 'withdraw'] }, target: targetField,
+          compareWith: compareWithField,
+          intent: { type: 'string', enum: intents },
+          mode: { type: 'string', enum: modes },
           expectedRev: { type: 'integer', minimum: 0 }, basis: { type: 'string' },
           anchor: { type: 'string', enum: anchors }, hours: { type: 'integer', minimum: 1, maximum: 168 },
         },
@@ -116,25 +223,29 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
       guidedErrors: true,
       execute: (args, ctx) => guarded(args.target, async target => {
         const { op, intent, expectedRev, anchor, hours } = args;
-        const keys = ['op', 'target', 'intent', 'expectedRev', 'basis'];
+        const keys = ['op', 'target', 'intent', 'expectedRev', 'basis', 'compareWith', 'mode'];
         if (op === 'upsert') keys.push('anchor', 'hours');
         if (op !== 'withdraw' && op !== 'upsert') return invalid('op');
         if (Object.keys(args).some(k => !keys.includes(k))) return invalid('arguments');
-        if (intent !== 'review' && intent !== 'resume') return invalid('intent');
+        if (!intents.includes(intent as Offering['intent'])) return invalid('intent');
         if (typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) || expectedRev < 0)
           return invalid('expectedRev');
         if (typeof args.basis !== 'string' || !args.basis) return invalid('basis');
+        const compareWith = parseCompareWith(args.compareWith);
+        if (compareWith === 'invalid') return invalid('compareWith');
+        const mode = args.mode === undefined ? undefined : modes.find(m => m === args.mode);
+        if (args.mode !== undefined && !mode) return invalid('mode');
         const command = commandId(stableId(manageOffering, scope.run, String(ctx.step)));
         return host.lockedCommand([await studioModule('companion')], createStudioCommandHooks(), async (tx, handle) => {
           ctx.signal?.throwIfAborted();
-          const prepared = await inspect(tx, scope, target);
+          const prepared = await inspect(tx, scope, target, compareWith, mode);
           if (!prepared) return denied();
           if ('content' in prepared) return prepared;
           if (prepared.view.expectedRev !== expectedRev || await readRecordedCommand(tx, command))
             return guidedFailure('inspect_surface', 'version_conflict', 'expectedRev');
           if (prepared.view.intent !== intent || prepared.view.basis !== args.basis)
             return guidedFailure('inspect_surface', 'basis_stale', 'basis');
-          const { id, goal, view, sources, now, watermark } = prepared;
+          const { id, view, now, watermark } = prepared;
           let input: Json;
           if (op === 'withdraw') {
             if (!prepared.canWithdraw) return guidedFailure('inspect_surface', 'not_found', 'target');
@@ -145,14 +256,15 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
             if (!position) return invalid('anchor');
             if (typeof hours !== 'number' || !Number.isInteger(hours) || hours < 1 || hours > 168)
               return invalid('hours');
-            const primary: Offering['artifact']['primary'] = {
-              kind: 'reminder', refs: [target], actions: [{ kind: 'source', ref: target }],
-            };
-            input = await prepareOffering(tx, {
-              goal, target, intent: view.intent, validFrom: now, expiresAt: now + hours * 3600_000,
-              artifact: { primary, fallback: null, preparedAt: now },
-              placement: { anchor: position, group: 0, order: 0, prominence: 'normal', density: 'compact' },
-            }, sources, view.expectedRev);
+            const preferredMode: OfferingArtifactMode = mode
+              ?? (view.intent === 'compare' ? 'compare'
+                : view.intent === 'practice' ? 'practice' : 'reminder');
+            const composed = await composeOfferingDraft(tx, {
+              target, compareWith: prepared.compareWith, intent: view.intent, preferredMode,
+              anchor: position, hours, now, background: scope.background, maySend: scope.maySend,
+            });
+            if (!composed || composed.expectedRev !== view.expectedRev) return denied();
+            input = composed.preparedInput as unknown as Json;
           }
           ctx.signal?.throwIfAborted();
           const receipt = await host.runCommand(handle, {
