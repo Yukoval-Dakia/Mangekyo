@@ -1,15 +1,14 @@
 import {
-  commandId, factId, readAvailable, readFactCollection, readProposalById, stableId, undoCommand,
+  assertUnburned, commandId, factId, listFactIds, readAvailable, readProposalById, stableId, undoCommand,
   type Db, type FactId, type Json, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
-import { organizerNoteType, organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
+import { organizerNote, organizerNoteType, organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
 import {
-  isPositiveRevision, isUlid, optionalRecord, tryOr,
+  allowsPurpose, isPositiveRevision, isUlid, optionalRecord, tryOr,
 } from '@mangekyo/module-activity/views/validation';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
-import { surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import goalFact from '@mangekyo/module-plan/facts/goal';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
@@ -25,6 +24,9 @@ import {
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import {
+  collectReferencedIds, isRefusedInTx, isTurnOnlyFact, verifyUndoCommandScope,
+} from './action-guards.ts';
 import { parseQuoteArg, verifyLearnerVerbatimQuote } from './takeaway-tools.ts';
 
 type ActivityScope = Readonly<{
@@ -36,6 +38,7 @@ type ActivityScope = Readonly<{
   track: (w: WorkspaceWitness) => void;
 }>;
 
+const ACTIVITY_SURFACE_LIMIT = 200;
 const carePauseId = () => factId(hostStableId('care-pause', studioLearner));
 const retryActivity = (action: string) => ({ tool: 'manage_activity', args: { action } });
 
@@ -55,27 +58,27 @@ async function checkTurnSafety(
     return toolFailure('access_revoked', '关怀暂停期间暂不执行计划变更。', retryActivity(action));
   }
   const turnFact = await readAvailable(() => readOwnStudyTurn(tx, scope.turn));
-  if (turnFact && (
-    optionalRecord(turnFact.value)?.turnOnly === true ||
-    turnFact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'))
-  )) {
+  if (isTurnOnlyFact(turnFact)) {
     return toolFailure('access_revoked', '仅本轮对话不支持持久化活动变更。', retryActivity(action));
   }
+  const parsedQuote = rawRequestQuote === undefined ? undefined : parseQuoteArg(rawRequestQuote, 240);
+  if (rawRequestQuote !== undefined && !parsedQuote) {
+    return toolFailure('invalid_args', 'requestQuote 格式无效。', retryActivity(action), 'requestQuote');
+  }
+  const guardIds = [
+    ...targetIds,
+    ...(isUlid(scope.turn) ? [scope.turn] : []),
+    ...(parsedQuote ? [parsedQuote.sourceId] : []),
+  ];
   const held = await listMemoryHolds(tx);
-  if (targetIds.some(id => held.has(id))) {
+  if (guardIds.some(id => held.has(id))) {
     return toolFailure('access_revoked', '关联对象已暂缓，未执行写入。', retryActivity(action));
   }
-  const refusals = await surfaceRefusals(tx, Date.now());
-  const set = new Set(targetIds);
-  if (refusals.some(r => r.unscoped || r.targetIds?.some(id => set.has(id)))) {
+  if (await isRefusedInTx(tx, guardIds)) {
     return toolFailure('access_revoked', '存在有效拒绝约束，未执行写入。', retryActivity(action));
   }
-  if (rawRequestQuote !== undefined) {
-    const quote = parseQuoteArg(rawRequestQuote, 240);
-    if (!quote) {
-      return toolFailure('invalid_args', 'requestQuote 格式无效。', retryActivity(action), 'requestQuote');
-    }
-    const checked = await verifyLearnerVerbatimQuote(tx, quote, held, scope.maySend, scope.turn);
+  if (parsedQuote) {
+    const checked = await verifyLearnerVerbatimQuote(tx, parsedQuote, held, scope.maySend, scope.turn);
     if (!checked.ok) {
       return toolFailure(checked.code, checked.message, retryActivity(action), 'requestQuote');
     }
@@ -109,7 +112,7 @@ export async function executeManageActivityExtended(
     const taskId = factId(hostStableId('organizer-task', cmdId));
     const planMod = await studioModule('plan');
     return host.lockedCommand([planMod], createStudioCommandHooks(), async (tx, handle) => {
-      const blocked = await checkTurnSafety(tx, scope, action, [], args.requestQuote);
+      const blocked = await checkTurnSafety(tx, scope, action, [taskId], args.requestQuote);
       if (blocked) return blocked;
       const cmdInput = { id: taskId, data: parsedTask } as Json;
       if (learnerAuthorized) {
@@ -220,8 +223,8 @@ export async function executeManageActivityExtended(
     if (!title || title.length > 240) {
       return toolFailure('invalid_args', '轻笔记标题须为 1–240 字。', retryActivity(action), 'title');
     }
-    if (!markdown || markdown.length > 16000) {
-      return toolFailure('invalid_args', '轻笔记正文无效。', retryActivity(action), 'markdown');
+    if (!markdown || markdown.length > 8000) {
+      return toolFailure('invalid_args', '轻笔记正文须为 1–8000 字。', retryActivity(action), 'markdown');
     }
     let materialId: FactId | null = null;
     if (args.materialId !== undefined) {
@@ -246,7 +249,7 @@ export async function executeManageActivityExtended(
         if (held.has(materialId!)) return { code: 'access_revoked' as const, msg: '关联材料已暂缓。' };
         const reader = createExternalSourceReader(tx, { purpose, recipient: scope.maySend, check });
         const mat = await readAvailable(() => reader.fact(materialId!, { mode: 'following' }));
-        if (!mat || isCuriosityIsolated(mat) || !scope.maySend(mat)) {
+        if (!mat || isCuriosityIsolated(mat) || !allowsPurpose(mat.purpose, purpose) || !scope.maySend(mat)) {
           return { code: 'access_revoked' as const, msg: '关联材料未获教学授权。' };
         }
         if (materialRev !== undefined && mat.ref.rev !== materialRev) {
@@ -261,8 +264,20 @@ export async function executeManageActivityExtended(
     const noteId = factId(hostStableId('organizer-note', cmdId));
     const activityMod = await studioModule('activity');
     return host.lockedCommand([activityMod], createStudioCommandHooks(), async (tx, handle) => {
-      const blocked = await checkTurnSafety(tx, scope, action, materialId ? [materialId] : [], args.requestQuote);
+      const blocked = await checkTurnSafety(
+        tx, scope, action, materialId ? [noteId, materialId] : [noteId], args.requestQuote,
+      );
       if (blocked) return blocked;
+      if (materialId) {
+        const mat = await readAvailable(() =>
+          storageRead(tx).fact(materialId!, { mode: 'following', requirePurpose: purpose }));
+        if (!mat || isCuriosityIsolated(mat) || !allowsPurpose(mat.purpose, purpose) || !scope.maySend(mat)) {
+          return toolFailure('access_revoked', '关联材料未获教学授权。', retryActivity(action), 'materialId');
+        }
+        if (materialRev !== undefined && mat.ref.rev !== materialRev) {
+          return toolFailure('version_conflict', '关联材料版本已变化。', retryActivity(action), 'materialId');
+        }
+      }
       const cmdInput = { id: noteId, title, markdown, materialId } as Json;
       if (learnerAuthorized) {
         const receipt = await host.runCommand(handle, {
@@ -345,7 +360,7 @@ export async function executeManageActivityExtended(
     const ruleId = existingId ? factId(existingId) : factId(hostStableId('plan-rule-exam', cmdId));
     const expectedRev = existingId ? (args.expectedRev as Revision) : null;
     return host.lockedCommand([planMod], createStudioCommandHooks(), async (tx, handle) => {
-      const blocked = await checkTurnSafety(tx, scope, action, existingId ? [ruleId] : [], args.requestQuote);
+      const blocked = await checkTurnSafety(tx, scope, action, [ruleId], args.requestQuote);
       if (blocked) return blocked;
       if (expectedRev !== null) {
         const cur = await readAvailable(() => storageRead(tx).fact(ruleId, { mode: 'following' }));
@@ -444,7 +459,7 @@ export async function executeManageActivityExtended(
     }
     const goalId = factId(hostStableId('study-goal', cmdId));
     return host.lockedCommand([planMod], createStudioCommandHooks(), async (tx, handle) => {
-      const blocked = await checkTurnSafety(tx, scope, action, [], args.requestQuote);
+      const blocked = await checkTurnSafety(tx, scope, action, [goalId], args.requestQuote);
       if (blocked) return blocked;
       const proposed = await handle.propose!({
         learner: studioLearner,
@@ -490,7 +505,7 @@ export async function executeManageActivityExtended(
   const expectedRev = existingId ? (args.expectedRev as Revision) : null;
   const activityIdStr = trimmed(args.activityId);
   const checkIds = [
-    ...(existingId ? [ruleId] : []),
+    ruleId,
     ...(isUlid(activityIdStr) ? [activityIdStr] : []),
   ];
   return host.lockedCommand([planMod], createStudioCommandHooks(), async (tx, handle) => {
@@ -540,6 +555,11 @@ const activityProposalOwner: Readonly<Record<string, 'plan' | 'activity'>> = {
   'plan.setGoalStatus': 'plan',
 };
 
+const modifyingActivityCommands = new Set([
+  'activity.organizerSetTaskDone',
+  'plan.setGoalStatus',
+]);
+
 export async function decideActivityProposal(
   db: Db,
   proposalId: string,
@@ -566,16 +586,49 @@ export async function decideActivityProposal(
     if ((await readCarePause(storageRead(tx), carePauseId())).active) {
       throw new RequestError(409, '关怀暂停期间暂不确认活动变更。');
     }
-    const held = await listMemoryHolds(tx);
     const rec = optionalRecord(proposedInput);
-    const ids = [rec?.id, rec?.materialId].filter((v): v is string => typeof v === 'string' && isUlid(v));
-    if (ids.some(id => held.has(id))) {
-      throw new RequestError(409, '提议目标已暂缓，无法确认。');
+    if (!rec) throw new RequestError(409, '活动提议载荷无效，无法确认。');
+    const held = await listMemoryHolds(tx);
+    const allIds = collectReferencedIds(proposedInput);
+    if ([...allIds].some(id => held.has(id))) {
+      throw new RequestError(409, '提议目标或关联对象已暂缓，无法确认。');
     }
-    if (typeof rec?.id === 'string' && isUlid(rec.id) && isPositiveRevision(rec.expectedRev)) {
+    if (allIds.size > 0) {
+      try {
+        await assertUnburned(tx, 'fact', [...allIds].map(factId));
+      } catch {
+        throw new RequestError(409, '提议引用的对象已不可用，无法确认。');
+      }
+    }
+    if (await isRefusedInTx(tx, allIds)) {
+      throw new RequestError(403, '存在有效拒绝约束，无法确认提议。');
+    }
+    if (modifyingActivityCommands.has(proposal.type)) {
+      if (typeof rec.id !== 'string' || !isUlid(rec.id) || !isPositiveRevision(rec.expectedRev)) {
+        throw new RequestError(409, '修改已有对象的提议缺少有效版本号，无法确认。');
+      }
       const live = await readAvailable(() => storageRead(tx).fact(factId(rec.id as string), { mode: 'following' }));
       if (!live || live.ref.rev !== rec.expectedRev) {
         throw new RequestError(409, '目标版本已变化，无法确认提议。');
+      }
+    } else if (proposal.type === 'plan.saveRule') {
+      if (typeof rec.id !== 'string' || !isUlid(rec.id)) {
+        throw new RequestError(409, '规则提议缺少有效标识，无法确认。');
+      }
+      const ruleId = factId(rec.id);
+      const live = await readAvailable(() => storageRead(tx).fact(ruleId, { mode: 'following' }));
+      if (rec.expectedRev === null) {
+        if (live) throw new RequestError(409, '目标规则已存在，无法按新建确认提议。');
+      } else if (!isPositiveRevision(rec.expectedRev) || !live || live.ref.rev !== rec.expectedRev) {
+        throw new RequestError(409, '规则提议版本号无效或已变化，无法确认。');
+      }
+    } else if (proposal.type === 'activity.organizerCreateNote' && typeof rec.materialId === 'string') {
+      if (!isUlid(rec.materialId)) throw new RequestError(409, '笔记关联材料标识无效，无法确认。');
+      const matId = factId(rec.materialId);
+      const mat = await readAvailable(() =>
+        storageRead(tx).fact(matId, { mode: 'following', requirePurpose: purpose }));
+      if (!mat || isCuriosityIsolated(mat) || !allowsPurpose(mat.purpose, purpose)) {
+        throw new RequestError(409, '笔记关联材料未获教学授权，无法确认。');
       }
     }
     return proposedInput;
@@ -588,8 +641,24 @@ export async function decideActivityProposal(
   };
 }
 
+const undoableActivityCommands = [
+  'activity.organizerCreateTask',
+  'activity.organizerCreateNote',
+  'plan.recordSchoolRule',
+] as const;
+
 export async function undoActivityAction(db: Db, undoToken: string, requestId?: string) {
-  const token = commandId(undoToken);
+  const token = await verifyUndoCommandScope(
+    db,
+    undoToken,
+    undoableActivityCommands,
+    (fact, cmdType) => {
+      if (cmdType === 'activity.organizerCreateTask') return fact.type === taskFact.type;
+      if (cmdType === 'activity.organizerCreateNote') return fact.type === organizerNoteType;
+      return fact.type === planRuleType;
+    },
+    '找不到可撤回的学习活动变更。',
+  );
   return undoCommand(db, {
     learner: studioLearner,
     commandId: token,
@@ -599,7 +668,11 @@ export async function undoActivityAction(db: Db, undoToken: string, requestId?: 
   });
 }
 
-export async function readActivitySurface(db: Db) {
+export async function readActivitySurface(
+  db: Db,
+  options: Readonly<{ limit?: number }> = {},
+) {
+  const cap = Math.max(1, Math.min(ACTIVITY_SURFACE_LIMIT, Math.trunc(options.limit ?? ACTIVITY_SURFACE_LIMIT)));
   return studioHost(db).snapshot(async tx => {
     const read = storageRead(tx);
     const held = await listMemoryHolds(tx);
@@ -607,24 +680,54 @@ export async function readActivitySurface(db: Db) {
       callerPurpose: storagePurpose,
       maySend: (_fact: unknown, snapshot: { ref: { id: string } }) => !held.has(snapshot.ref.id),
     };
-    const tasks = await readTasks(tx, access, null);
+    const tasks = await readTasks(tx, access, cap);
+    const tasksTruncated = tasks.state === 'partial';
     const goal = await readGoal(tx, access, read);
+
+    const noteIds = await listFactIds(tx, {
+      types: [organizerNoteType],
+      purpose: storagePurpose,
+      order: 'created_desc',
+      limit: cap + 1,
+    });
+    const notesTruncated = noteIds.length > cap;
     const notes = [];
-    for await (const current of readFactCollection(tx, read, [organizerNoteType], { newestFirst: true })) {
-      if (held.has(current.ref.id)) continue;
+    for (const id of noteIds.slice(0, cap)) {
+      if (held.has(id)) continue;
+      const current = await readAvailable(() => read.fact(id, { mode: 'following' }));
+      if (!current || current.type !== organizerNoteType) continue;
+      const parsed = tryOr(() => organizerNote(current.value));
+      if (!parsed) continue;
+      if (parsed.source && held.has(parsed.source.id)) continue;
+      const refs = collectReferencedIds(current.value);
+      if ([...refs].some(refId => held.has(refId))) continue;
       notes.push(organizerNoteView(current, []));
     }
+
+    const ruleIds = await listFactIds(tx, {
+      types: [planRuleType],
+      purpose: storagePurpose,
+      order: 'created_desc',
+      limit: cap + 1,
+    });
+    const rulesTruncated = ruleIds.length > cap;
     const rules = [];
-    for await (const current of readFactCollection(tx, read, [planRuleType], { newestFirst: true })) {
-      if (held.has(current.ref.id)) continue;
+    for (const id of ruleIds.slice(0, cap)) {
+      if (held.has(id)) continue;
+      const current = await readAvailable(() => read.fact(id, { mode: 'following' }));
+      if (!current || current.type !== planRuleType) continue;
+      const refs = collectReferencedIds(current.value);
+      if ([...refs].some(refId => held.has(refId))) continue;
       const parsed = tryOr(() => ruleFact.schema.parse(current.value));
       if (parsed) rules.push({ id: current.ref.id, rev: current.ref.rev, data: parsed });
     }
+
     return {
       tasks: 'items' in tasks ? tasks.items : [],
       notes,
       goal,
       rules,
+      truncated: tasksTruncated || notesTruncated || rulesTruncated,
     };
   });
 }

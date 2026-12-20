@@ -59,10 +59,11 @@ export type TargetedClassroomDraft = Readonly<{
   conceptIds: readonly FactId[];
   rationale?: string;
   currentObject?: Readonly<{
-    kind: 'page' | 'material' | 'paper' | 'attempt';
+    kind: 'page' | 'material' | 'attempt';
     id: FactId;
     rev: Revision;
     accessEpoch: Tick;
+    itemId?: string;
   }>;
 }>;
 
@@ -206,14 +207,18 @@ function parseClassroomDraft(value: unknown): TargetedClassroomDraft {
   if (row.currentObject !== undefined) {
     const obj = object(row.currentObject);
     const kind = obj.kind;
-    if (kind !== 'page' && kind !== 'material' && kind !== 'paper' && kind !== 'attempt') {
+    if (kind !== 'page' && kind !== 'material' && kind !== 'attempt') {
       throw new Error('课堂挂载对象类型无效。');
+    }
+    if (obj.itemId !== undefined && kind !== 'attempt') {
+      throw new Error('仅作答挂载对象可指定题位。');
     }
     currentObject = {
       kind,
       id: reqUlid(obj.id, '课堂对象'),
       rev: reqRev(obj.rev, '课堂对象'),
       accessEpoch: reqEpoch(obj.accessEpoch, '课堂对象'),
+      ...(obj.itemId === undefined ? {} : { itemId: reqItemId(obj.itemId) }),
     };
   }
   if (!conceptIds.length && !currentObject) {

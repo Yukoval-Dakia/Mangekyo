@@ -7,10 +7,10 @@ import {
   buildDegradedHandoutBlocks, seedClassroom,
 } from '@mangekyo/module-activity/views/classroom';
 import { bindClassroomRead } from '@mangekyo/module-activity/views/classroom-command-read';
-import { buildHandoutFromDrafts } from '@mangekyo/module-activity/views/classroom-handout';
-import { classroomCommand, classroomType } from '@mangekyo/module-activity/views/classroom-values';
+import { buildHandoutFromDrafts, classroomPaperId } from '@mangekyo/module-activity/views/classroom-handout';
+import { classroomCommand, classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
-import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
   projectSurfaceTargetedActions, projectTargetedActionLedger,
   type TargetedActionAccounting, type TargetedAttemptEvidence, type TargetedCorrectionEvidence,
@@ -21,7 +21,7 @@ import {
   type TargetedAction, type TargetedActionKind, type TargetedBasisRef, type TargetedCandidateItem,
   type TargetedSurfaceRef,
 } from '@mangekyo/module-activity/views/targeted-action-values';
-import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import {
   allowsPurpose, isPositiveRevision, isUlid, ITEM_ID_PATTERN, optionalRecord, tryOr,
 } from '@mangekyo/module-activity/views/validation';
@@ -32,10 +32,11 @@ import {
   sameWorkbookJson, saveWorkbookPaperCommand, workbookAttempt, workbookAttemptType,
   workbookPaper, workbookPaperType,
 } from '@mangekyo/module-activity/views/workbook-values';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
-import { surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
 import { assetType, questionAsset } from '@mangekyo/module-content/views/asset-contract';
-import { parseKnowledgeEdge, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { findUnexposedVariantInPool, type VariantPoolEdge } from '@mangekyo/module-content/views/variant-pool';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { learningToolFallback, toolFailure, type LearningError } from '@mangekyo/teaching/learning-tools';
@@ -50,9 +51,14 @@ import {
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { bindLessonConcepts } from '../knowledge/classroom-concepts.ts';
+import { readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { inspectQuestion, loadExposedQuestionIds, readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import {
+  isRefusedInTx, isTurnOnlyFact, verifyUndoCommandScope,
+} from './action-guards.ts';
+import { parseQuoteArg, verifyLearnerVerbatimQuote } from './takeaway-tools.ts';
 
 type PrepareScope = Readonly<{
   turn: string;
@@ -64,22 +70,61 @@ type PrepareScope = Readonly<{
   allowUnverifiedPractice?: boolean;
 }>;
 
+const TARGETED_LIST_LIMIT = 64;
 const carePauseId = () => factId(hostStableId('care-pause', studioLearner));
 const retryPrepare = (kind?: string) =>
   kind ? { tool: 'prepare_targeted_action', args: { kind } } : learningToolFallback('prepare_targeted_action');
-
-function refusalBlocksTargets(
-  refusals: Awaited<ReturnType<typeof surfaceRefusals>>,
-  targetIds: ReadonlySet<string>,
-): boolean {
-  return refusals.some(r =>
-    r.unscoped || (r.targetIds?.some(id => targetIds.has(id)) ?? false));
-}
 
 function surfaceHref(kind: 'paper' | 'classroom' | 'material', id: FactId): string {
   if (kind === 'paper') return `/papers/${id}`;
   if (kind === 'classroom') return `/classroom/${id}`;
   return `/materials/saved/${id}`;
+}
+
+function isValidSurfaceFact(kind: TargetedSurfaceRef['kind'], fact: FactSnapshot): boolean {
+  if (kind === 'paper') return fact.type === workbookPaperType;
+  if (kind === 'classroom') return fact.type === classroomType;
+  return fact.type === materialType || fact.type === intakeFactType || fact.type === captureSourceType;
+}
+
+function collectActionRefusalTargets(action: TargetedAction, extra: readonly string[] = []): Set<string> {
+  const ids = new Set<string>([
+    action.anchor.paperId,
+    action.anchor.attemptId,
+    action.anchor.surface.id,
+    ...(action.anchor.sourceQuestionRef ? [action.anchor.sourceQuestionRef.id] : []),
+    ...action.anchor.conceptIds,
+    ...(action.items ?? []).flatMap(item => [item.questionId, ...(item.edgeId ? [item.edgeId] : [])]),
+    ...(action.classroomDraft?.conceptIds ?? []),
+    ...(action.classroomDraft?.currentObject ? [action.classroomDraft.currentObject.id] : []),
+    ...action.basis.map(b => b.id),
+    ...extra,
+  ]);
+  return ids;
+}
+
+async function isWeakAttemptItem(
+  tx: ReadTransaction,
+  attemptFact: FactSnapshot,
+  attempt: ReturnType<typeof workbookAttempt>,
+  itemId: string,
+): Promise<boolean> {
+  const fb = feedbackOf(attempt, itemId);
+  if (!fb) return false;
+  if (fb.result === 'incorrect' || fb.result === 'partial') return true;
+  if (fb.result !== 'pending' || !attempt.paper.assessmentRelease) return false;
+  const formal = await readWorkbookAssessment(tx, attempt.paper.assessmentRelease, attemptFact.ref)
+    .catch(() => undefined);
+  const outcomes = formal && 'result' in formal ? formal.result.outcomes : undefined;
+  const scored = outcomes?.filter(o => o.itemId === itemId && o.state === 'scored') ?? [];
+  if (!scored.length) return false;
+  return scored.some(hit => {
+    if (hit.state !== 'scored') return false;
+    const max = attempt.paper.assessmentRelease?.items
+      .find(i => i.itemId === itemId)?.criteria
+      .find(c => c.criterionId === hit.criterionId)?.maximum ?? 1;
+    return hit.earned < max;
+  });
 }
 
 async function isQuestionEligibleForRelease(
@@ -88,9 +133,10 @@ async function isQuestionEligibleForRelease(
   qId: FactId,
   maySend: WorkspaceSourceRecipient,
   held: ReadonlySet<string>,
+  exposed: ReadonlySet<string>,
   allowUnverified: boolean,
 ): Promise<{ fact: FactSnapshot; prompt: string } | undefined> {
-  if (held.has(qId)) return undefined;
+  if (held.has(qId) || exposed.has(qId)) return undefined;
   const qFact = await readAvailable(() => read.fact(qId, { mode: 'following' }));
   if (!qFact || qFact.type !== assetType || !maySend(qFact) || isCuriosityIsolated(qFact)) return undefined;
   if (!allowsPurpose(qFact.purpose, purpose)) return undefined;
@@ -145,6 +191,11 @@ export async function executePrepareTargetedAction(
   )) {
     return toolFailure('invalid_args', '目标表面引用格式无效。', retryPrepare(actionKind), 'anchor');
   }
+  const requestQuote = args.requestQuote === undefined ? undefined : parseQuoteArg(args.requestQuote, 240);
+  if (args.requestQuote !== undefined && !requestQuote) {
+    return toolFailure('invalid_args', 'requestQuote 须为有效的本轮学习者逐字原话位置。',
+      retryPrepare(actionKind), 'requestQuote');
+  }
   if (actionKind === 'targeted_classroom') {
     if (args.count !== undefined || args.candidateQuestionIds !== undefined) {
       return toolFailure('invalid_args', '靶向课堂不接受题数或题号列表参数。', retryPrepare(actionKind), 'count');
@@ -171,6 +222,9 @@ export async function executePrepareTargetedAction(
         return toolFailure('invalid_args', '候选题目列表须为 1–5 个不重复的有效题目 ID。',
           retryPrepare(actionKind), 'candidateQuestionIds');
       }
+      if (typeof args.count === 'number' && args.count !== args.candidateQuestionIds.length) {
+        return toolFailure('invalid_args', '题数与候选题目列表长度不一致。', retryPrepare(actionKind), 'count');
+      }
     }
   }
   const paperId = factId(rawAnchor.paperId);
@@ -178,9 +232,13 @@ export async function executePrepareTargetedAction(
   const attemptId = factId(rawAnchor.attemptId);
   const attemptRev = rawAnchor.attemptRev as Revision;
   const itemId = rawAnchor.itemId;
-  if (!scope.known(attemptId) && !scope.known(paperId)) {
-    return toolFailure('evidence_not_opened', '请先打开该原卷或作答，再准备靶向行动候选。',
-      { tool: 'open_learning', args: { refs: attemptId } }, 'anchor');
+  if (!scope.known(attemptId) || !scope.known(paperId)) {
+    return toolFailure('evidence_not_opened', '请先打开该原卷与对应作答，再准备靶向行动候选。',
+      { tool: 'open_learning', args: { refs: !scope.known(paperId) ? paperId : attemptId } }, 'anchor');
+  }
+  if (hasSurface && !scope.known(rawAnchor.surfaceId as string)) {
+    return toolFailure('evidence_not_opened', '请先打开目标表面对象，再准备靶向行动候选。',
+      { tool: 'open_learning', args: { refs: rawAnchor.surfaceId as string } }, 'anchor');
   }
 
   const selection = await confirmExternalSourceRead<PreparedSelection>(db, studioLearner, async (tx, check) => {
@@ -189,19 +247,29 @@ export async function executePrepareTargetedAction(
       return { fail: toolFailure('access_revoked', '当前处于关怀暂停期，暂不准备靶向行动候选。', retryPrepare(actionKind)) };
     }
     const turnFact = await readAvailable(() => readOwnStudyTurn(tx, scope.turn));
-    const isTurnOnly = Boolean(turnFact && (
-      optionalRecord(turnFact.value)?.turnOnly === true ||
-      turnFact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'))
-    ));
-    if (isTurnOnly) {
+    if (isTurnOnlyFact(turnFact)) {
       return { fail: toolFailure('access_revoked', '仅本轮对话不支持持久化靶向行动候选。', retryPrepare(actionKind)) };
     }
     const held = await listMemoryHolds(tx);
-    if (held.has(paperId) || held.has(attemptId) || (hasSurface && held.has(rawAnchor.surfaceId as string))) {
+    if (
+      held.has(paperId) ||
+      held.has(attemptId) ||
+      (hasSurface && held.has(rawAnchor.surfaceId as string)) ||
+      (requestQuote && held.has(requestQuote.sourceId))
+    ) {
       return { fail: toolFailure('access_revoked', '所选题位或其来源当前不可用于生成候选。', retryPrepare(actionKind)) };
     }
+    if (requestQuote) {
+      const checked = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn);
+      if (!checked.ok) {
+        return { fail: toolFailure(checked.code, checked.message, retryPrepare(actionKind), 'requestQuote') };
+      }
+    }
+    const initialSealIds = [paperId, attemptId, ...(hasSurface ? [rawAnchor.surfaceId as string] : [])];
     const sealed = await isPracticeWorkbookTx(tx, paperId) ||
-      await sealedAssessment(tx, [paperId, attemptId], { includeClassroom: false, filterUlids: false });
+      (hasSurface && rawAnchor.surfaceKind === 'paper' && rawAnchor.surfaceId !== paperId &&
+        await isPracticeWorkbookTx(tx, factId(rawAnchor.surfaceId as string))) ||
+      await sealedAssessment(tx, initialSealIds, { includeClassroom: true, filterUlids: false });
     if (sealed) {
       return { fail: toolFailure('access_revoked', '封闭测评不支持生成靶向练习或课堂候选。', retryPrepare(actionKind)) };
     }
@@ -233,6 +301,16 @@ export async function executePrepareTargetedAction(
     if (!attempt || attempt.paperId !== paperId || !sameWorkbookJson(attempt.paper, paper) ||
         !questionOf(attempt.paper, itemId) || !feedbackOf(attempt, itemId)) {
       return { fail: toolFailure('basis_stale', '作答与当前原卷题位不匹配。', retryPrepare(actionKind), 'anchor') };
+    }
+    if (!(await isWeakAttemptItem(tx, attemptFact, attempt, itemId))) {
+      return {
+        fail: toolFailure(
+          'invalid_args',
+          '所选题位不是薄弱题位（须为错题或部分正确），无法作为靶向行动锚点。',
+          retryPrepare(actionKind),
+          'anchor',
+        ),
+      };
     }
 
     const basisMap = new Map<string, TargetedBasisRef>();
@@ -292,29 +370,22 @@ export async function executePrepareTargetedAction(
       if (conceptIds.length >= 12) break;
     }
 
-    const refusalTargets = new Set<string>([
-      paperId, attemptId, ...(sourceQuestionRef ? [sourceQuestionRef.id] : []), ...conceptIds,
-    ]);
-    if (refusalBlocksTargets(await surfaceRefusals(tx, Date.now()), refusalTargets)) {
-      return {
-        fail: toolFailure('access_revoked', '学习者已明确拒绝该主题推荐，暂不生成候选。', retryPrepare(actionKind)),
-      };
-    }
-
     let surface: TargetedSurfaceRef = {
       kind: 'paper', id: paperId, rev: paperRev, itemId, href: surfaceHref('paper', paperId),
     };
+    let surfaceFact: FactSnapshot = paperFact;
     if (hasSurface) {
       const sKind = rawAnchor.surfaceKind as 'paper' | 'classroom' | 'material';
       const sId = factId(rawAnchor.surfaceId as string);
       const sRev = rawAnchor.surfaceRev as Revision;
       const sFact = await readAvailable(() => reader.fact(sId, { mode: 'following' }));
-      if (!sFact || isCuriosityIsolated(sFact) || !scope.maySend(sFact)) {
-        return { fail: toolFailure('access_revoked', '指定的目标表面未获教学授权。', retryPrepare(actionKind)) };
+      if (!sFact || !isValidSurfaceFact(sKind, sFact) || isCuriosityIsolated(sFact) || !scope.maySend(sFact)) {
+        return { fail: toolFailure('access_revoked', '指定的目标表面类型无效或未获教学授权。', retryPrepare(actionKind)) };
       }
       if (sFact.ref.rev !== sRev) {
         return { fail: toolFailure('version_conflict', '目标表面版本已变化。', retryPrepare(actionKind), 'anchor') };
       }
+      surfaceFact = sFact;
       addBasis(sFact);
       surface = {
         kind: sKind, id: sId, rev: sRev,
@@ -336,10 +407,12 @@ export async function executePrepareTargetedAction(
     if (actionKind === 'targeted_classroom') {
       let currentObject: NonNullable<TargetedAction['classroomDraft']>['currentObject'];
       if (surface.kind === 'material') {
-        const matFact = await readAvailable(() => reader.fact(surface.id, { mode: 'following' }));
-        if (matFact) {
-          currentObject = { kind: 'material', id: surface.id, rev: matFact.ref.rev, accessEpoch: matFact.accessEpoch };
-        }
+        currentObject = {
+          kind: 'material',
+          id: surface.id,
+          rev: surfaceFact.ref.rev,
+          accessEpoch: surfaceFact.accessEpoch,
+        };
       }
       if (!conceptIds.length && !currentObject) {
         return { fail: toolFailure('not_found', '该题位没有可用的获准知识点或材料依据，无法准备靶向课堂候选。',
@@ -368,14 +441,24 @@ export async function executePrepareTargetedAction(
         createdAt: nowIso,
         ...(isUlid(scope.turn) ? { turnId: factId(scope.turn) } : {}),
       };
+      const refusalIds = collectActionRefusalTargets(
+        data, requestQuote ? [requestQuote.sourceId] : [],
+      );
+      if (await isRefusedInTx(tx, refusalIds)) {
+        return {
+          fail: toolFailure('access_revoked', '学习者已明确拒绝该主题或目标表面推荐，暂不生成候选。',
+            retryPrepare(actionKind)),
+        };
+      }
       return { ok: true, data, witnesses: [...witnessMap.values()], publicItems: [] };
     }
 
     const requestedIds = Array.isArray(args.candidateQuestionIds)
       ? (args.candidateQuestionIds as string[]).map(id => factId(id))
       : undefined;
-    const desiredCount = typeof args.count === 'number'
-      ? args.count : requestedIds ? requestedIds.length : actionKind === 'isomorphic_variant' ? 1 : 3;
+    const explicitCount = typeof args.count === 'number' ? args.count : undefined;
+    const desiredCount = explicitCount ??
+      (requestedIds ? requestedIds.length : actionKind === 'isomorphic_variant' ? 1 : 3);
     const exposed = await loadExposedQuestionIds(tx);
     const allowUnverified = scope.allowUnverifiedPractice === true;
     const chosen: TargetedCandidateItem[] = [];
@@ -413,7 +496,7 @@ export async function executePrepareTargetedAction(
         if (!pick) break;
         exclude.add(pick.questionId);
         const eligible = await isQuestionEligibleForRelease(
-          tx, reader, pick.questionId, scope.maySend, held, allowUnverified,
+          tx, reader, pick.questionId, scope.maySend, held, exposed, allowUnverified,
         );
         if (!eligible) continue;
         const eFact = edgeFacts.get(pick.edgeId);
@@ -431,7 +514,11 @@ export async function executePrepareTargetedAction(
         });
         publicItems.push({ questionId: eligible.fact.ref.id, rev: eligible.fact.ref.rev, prompt: eligible.prompt });
       }
-      if (!chosen.length || (requestedIds && chosen.length !== requestedIds.length)) {
+      if (
+        !chosen.length ||
+        (explicitCount !== undefined && chosen.length < explicitCount) ||
+        (requestedIds && chosen.length !== requestedIds.length)
+      ) {
         return { fail: toolFailure('not_found', '当前没有符合防剧透与未曝光条件的合格同构变式，未补造题目。',
           retryPrepare(actionKind)) };
       }
@@ -470,14 +557,16 @@ export async function executePrepareTargetedAction(
       }
       const orderedIds = requestedIds
         ? requestedIds
-        : [...candidatePool.keys()].sort((a, b) =>
-            Number(exposed.has(a)) - Number(exposed.has(b)) || a.localeCompare(b));
+        : [...candidatePool.keys()].filter(id => !exposed.has(id)).sort((a, b) => a.localeCompare(b));
       for (const qId of orderedIds) {
         if (chosen.length >= desiredCount) break;
+        if (exposed.has(qId)) continue;
         const meta = candidatePool.get(qId);
         if (!meta) continue;
         if (sourceQuestionRef && qId === sourceQuestionRef.id) continue;
-        const eligible = await isQuestionEligibleForRelease(tx, reader, qId, scope.maySend, held, allowUnverified);
+        const eligible = await isQuestionEligibleForRelease(
+          tx, reader, qId, scope.maySend, held, exposed, allowUnverified,
+        );
         if (!eligible) continue;
         addBasis(eligible.fact);
         if (meta.edge) addBasis(meta.edge);
@@ -492,8 +581,12 @@ export async function executePrepareTargetedAction(
         });
         publicItems.push({ questionId: eligible.fact.ref.id, rev: eligible.fact.ref.rev, prompt: eligible.prompt });
       }
-      if (!chosen.length || (requestedIds && chosen.length !== requestedIds.length)) {
-        return { fail: toolFailure('not_found', '当前没有足够的合格题库题目可组成 1–5 题微卷，未补造题目。',
+      if (
+        !chosen.length ||
+        (explicitCount !== undefined && chosen.length < explicitCount) ||
+        (requestedIds && chosen.length !== requestedIds.length)
+      ) {
+        return { fail: toolFailure('not_found', '当前没有足够的合格未曝光题库题目可组成微卷，未补造题目。',
           retryPrepare(actionKind)) };
       }
     }
@@ -515,6 +608,19 @@ export async function executePrepareTargetedAction(
       createdAt: nowIso,
       ...(isUlid(scope.turn) ? { turnId: factId(scope.turn) } : {}),
     };
+    const itemSeal = await sealedAssessment(
+      tx, chosen.map(item => item.questionId), { includeClassroom: true, filterUlids: false },
+    );
+    if (itemSeal) {
+      return { fail: toolFailure('access_revoked', '候选题目涉及封闭测评，暂不生成候选。', retryPrepare(actionKind)) };
+    }
+    const refusalIds = collectActionRefusalTargets(data, requestQuote ? [requestQuote.sourceId] : []);
+    if (await isRefusedInTx(tx, refusalIds)) {
+      return {
+        fail: toolFailure('access_revoked', '学习者已明确拒绝相关主题、题目或表面推荐，暂不生成候选。',
+          retryPrepare(actionKind)),
+      };
+    }
     return { ok: true, data, witnesses: [...witnessMap.values()], publicItems };
   });
 
@@ -523,13 +629,52 @@ export async function executePrepareTargetedAction(
   const cmdId = commandId(hostStableId('prepare-targeted-action', scope.turn, String(scope.step)));
   const candidateId = factId(hostStableId('targeted-action', cmdId));
   const activity = await studioModule('activity');
-  return host.lockedCommand([activity], createStudioCommandHooks(), async (tx, handle) => {
+  return host.lockedTx(async tx => {
     await scope.authorize(tx);
+    if ((await readCarePause(storageRead(tx), carePauseId())).active) {
+      return toolFailure('access_revoked', '当前处于关怀暂停期，未写入靶向行动。', retryPrepare(actionKind));
+    }
+    if (isTurnOnlyFact(await readAvailable(() => readOwnStudyTurn(tx, scope.turn)))) {
+      return toolFailure('access_revoked', '仅本轮对话不支持持久化靶向行动候选。', retryPrepare(actionKind));
+    }
     const held = await listMemoryHolds(tx);
-    if (selection.data.basis.some(b => held.has(b.id))) {
+    const refusalIds = collectActionRefusalTargets(
+      selection.data, requestQuote ? [requestQuote.sourceId] : [],
+    );
+    if ([...refusalIds].some(id => held.has(id))) {
       return toolFailure('access_revoked', '候选依据已暂缓，未写入靶向行动。', retryPrepare(actionKind));
     }
-    const receipt = await host.runCommand(handle, {
+    if (await isRefusedInTx(tx, refusalIds)) {
+      return toolFailure('access_revoked', '存在有效拒绝约束，未写入靶向行动。', retryPrepare(actionKind));
+    }
+    const sealIds = [
+      selection.data.anchor.paperId,
+      selection.data.anchor.attemptId,
+      selection.data.anchor.surface.id,
+      ...(selection.data.items ?? []).map(i => i.questionId),
+    ];
+    if (
+      await isPracticeWorkbookTx(tx, selection.data.anchor.paperId) ||
+      await sealedAssessment(tx, sealIds, { includeClassroom: true, filterUlids: false })
+    ) {
+      return toolFailure('access_revoked', '封闭测评状态已变化，未写入靶向行动。', retryPrepare(actionKind));
+    }
+    if (selection.data.items?.length) {
+      const exposedNow = await loadExposedQuestionIds(tx);
+      if (selection.data.items.some(item => exposedNow.has(item.questionId))) {
+        return toolFailure('not_found', '候选题目已曝光，未写入靶向行动。', retryPrepare(actionKind));
+      }
+    }
+    const surfaceClassroomId = selection.data.anchor.surface.kind === 'classroom'
+      ? selection.data.anchor.surface.id : undefined;
+    const handle = host.boundHandler([activity], createStudioCommandHooks(), tx, surfaceClassroomId ? {
+      bindCommandRead: (locked, _req, base) => ({
+        ...base,
+        fact: (id, opts) => id === surfaceClassroomId ? teachingRead(locked).fact(id, opts) : base.fact(id, opts),
+      }),
+    } : undefined);
+    const receipt = await handle({
+      actor: 'companion',
       id: cmdId,
       type: prepareTargetedActionCommand,
       purpose: storagePurpose,
@@ -584,6 +729,11 @@ async function verifyActionBasisCurrent(
     action.anchor.paperId,
     action.anchor.attemptId,
     action.anchor.surface.id,
+    ...(action.anchor.sourceQuestionRef ? [action.anchor.sourceQuestionRef.id] : []),
+    ...action.anchor.conceptIds,
+    ...(action.items ?? []).flatMap(item => [item.questionId, ...(item.edgeId ? [item.edgeId] : [])]),
+    ...(action.classroomDraft?.conceptIds ?? []),
+    ...(action.classroomDraft?.currentObject ? [action.classroomDraft.currentObject.id] : []),
     ...action.basis.map(b => b.id),
   ]);
   for (const id of ids) {
@@ -621,13 +771,18 @@ async function readTargetedActionInTx(
   let classroomProgress: { exists: boolean; answeredCount: number; gradedCount: number } | undefined;
 
   if (action.stage === 'issued' && action.issuance) {
+    const issuedAtMs = Date.parse(action.issuance.issuedAt);
     if (action.issuance.kind === 'paper') {
-      if (held.has(action.issuance.paperId)) return null;
+      const issuedPaperId = action.issuance.paperId;
+      if (held.has(issuedPaperId)) return null;
       const issuedPaper = await readAvailable(() =>
-        storageRead(tx).fact(action.issuance!.kind === 'paper' ? action.issuance!.paperId : candidateId, {
-          mode: 'following',
-        }));
-      if (issuedPaper && issuedPaper.type === workbookPaperType && !held.has(issuedPaper.ref.id)) {
+        storageRead(tx).fact(issuedPaperId, { mode: 'following' }));
+      if (
+        issuedPaper &&
+        issuedPaper.type === workbookPaperType &&
+        issuedPaper.ref.rev === action.issuance.paperRev &&
+        !held.has(issuedPaper.ref.id)
+      ) {
         issuedValid = true;
         const attemptIds = await listFactIds(tx, {
           types: [workbookAttemptType],
@@ -636,14 +791,14 @@ async function readTargetedActionInTx(
           order: 'created_desc',
           limit: 20,
         });
-        const validAttemptIds = new Set<string>([action.anchor.attemptId]);
+        const issuedAttemptIds = new Set<string>();
         for (const aId of attemptIds) {
           if (held.has(aId)) continue;
           const aFact = await readAvailable(() => storageRead(tx).fact(aId, { mode: 'following' }));
           if (!aFact || aFact.type !== workbookAttemptType) continue;
           const att = tryOr(() => workbookAttempt(aFact.value));
           if (!att || att.paperId !== issuedPaper.ref.id) continue;
-          validAttemptIds.add(aId);
+          issuedAttemptIds.add(aId);
           const formal = att.paper.assessmentRelease
             ? await readWorkbookAssessment(tx, att.paper.assessmentRelease, aFact.ref).catch(() => undefined)
             : undefined;
@@ -665,23 +820,22 @@ async function readTargetedActionInTx(
             outcomes,
           });
         }
-        const corrIds = await listFactIds(tx, {
-          types: [workbookCorrectionType],
-          purpose: storagePurpose,
-          order: 'created_desc',
-          limit: 64,
-        });
-        for (const cId of corrIds) {
-          if (held.has(cId)) continue;
-          const cFact = await readAvailable(() => storageRead(tx).fact(cId, { mode: 'following' }));
-          if (!cFact || cFact.type !== workbookCorrectionType) continue;
-          const corr = tryOr(() => workbookCorrection(cFact.value));
-          if (!corr) continue;
-          const onIssued = validAttemptIds.has(corr.attempt.id) && corr.attempt.id !== action.anchor.attemptId;
-          const onAnchor = corr.attempt.id === action.anchor.attemptId &&
-            corr.attempt.rev === action.anchor.attemptRev &&
-            corr.itemId === action.anchor.itemId;
-          if (onIssued || onAnchor) {
+        if (issuedAttemptIds.size > 0) {
+          const corrIds = await listFactIds(tx, {
+            types: [workbookCorrectionType],
+            purpose: storagePurpose,
+            jsonField: ['paperId', issuedPaper.ref.id],
+            order: 'created_desc',
+            limit: 64,
+          });
+          for (const cId of corrIds) {
+            if (held.has(cId)) continue;
+            const cFact = await readAvailable(() => storageRead(tx).fact(cId, { mode: 'following' }));
+            if (!cFact || cFact.type !== workbookCorrectionType) continue;
+            const corr = tryOr(() => workbookCorrection(cFact.value));
+            if (!corr || corr.paperId !== issuedPaper.ref.id) continue;
+            if (!issuedAttemptIds.has(corr.attempt.id)) continue;
+            if (Number.isFinite(issuedAtMs) && Date.parse(corr.correctedAt) < issuedAtMs) continue;
             corrections.push({
               correctionId: cFact.ref.id,
               attemptId: corr.attempt.id,
@@ -692,10 +846,25 @@ async function readTargetedActionInTx(
         }
       }
     } else {
-      const { classroomId, sessionId } = action.issuance;
+      const { classroomId, sessionId, classroomRev } = action.issuance;
       if (held.has(classroomId) || held.has(sessionId)) return null;
       const room = await readAvailable(() => teachingRead(tx).fact(classroomId, { mode: 'following' }));
-      if (room && room.type === classroomType && !held.has(classroomId)) {
+      const pinnedRoom = room && room.ref.rev >= classroomRev
+        ? await readAvailable(() => teachingRead(tx).fact(classroomId, { mode: 'pinned', rev: classroomRev }))
+        : undefined;
+      const turnFact = await readAvailable(() => teachingRead(tx).fact(sessionId, { mode: 'following' }));
+      const parsedRoom = room?.type === classroomType ? tryOr(() => classroomFact(room.value)) : undefined;
+      const parsedPinned = pinnedRoom?.type === classroomType
+        ? tryOr(() => classroomFact(pinnedRoom.value)) : undefined;
+      const parsedTurn = turnFact?.type === studyTurnType ? tryOr(() => studyTurn(turnFact.value)) : undefined;
+      if (
+        parsedRoom &&
+        parsedPinned &&
+        parsedTurn &&
+        parsedRoom.sessionId === sessionId &&
+        parsedPinned.sessionId === sessionId &&
+        parsedTurn.sessionId === sessionId
+      ) {
         issuedValid = true;
         const checkIds = await listFactIds(tx, {
           types: [interactiveCheckType],
@@ -703,6 +872,7 @@ async function readTargetedActionInTx(
           jsonField: ['sessionId', sessionId],
           limit: 32,
         });
+        const sessionChecks: { id: FactId; outcome: string; occurredAt: string }[] = [];
         let answeredCount = 0;
         let gradedCount = 0;
         for (const cid of checkIds) {
@@ -711,22 +881,45 @@ async function readTargetedActionInTx(
           if (!cFact) continue;
           const parsed = tryOr(() => interactiveCheck(cFact.value));
           if (!parsed || parsed.outcome === 'skipped') continue;
+          if (Number.isFinite(issuedAtMs) && Date.parse(parsed.occurredAt) < issuedAtMs) continue;
           answeredCount += 1;
-          if (parsed.outcome === 'correct' || parsed.outcome === 'incorrect') gradedCount += 1;
+          if (parsed.outcome === 'correct' || parsed.outcome === 'incorrect') {
+            gradedCount += 1;
+            sessionChecks.push({ id: cFact.ref.id, outcome: parsed.outcome, occurredAt: parsed.occurredAt });
+          }
         }
         classroomProgress = { exists: true, answeredCount, gradedCount };
-        const corrIds = await listFactIds(tx, {
-          types: [workbookCorrectionType],
-          purpose: storagePurpose,
-          jsonField: ['itemId', action.anchor.itemId],
-          limit: 32,
-        });
-        for (const cId of corrIds) {
-          if (held.has(cId)) continue;
-          const cFact = await readAvailable(() => storageRead(tx).fact(cId, { mode: 'following' }));
-          if (!cFact) continue;
-          const corr = tryOr(() => workbookCorrection(cFact.value));
-          if (corr && corr.attempt.id === action.anchor.attemptId && corr.attempt.rev === action.anchor.attemptRev) {
+        sessionChecks.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+        let sawIncorrect = false;
+        for (const chk of sessionChecks) {
+          if (chk.outcome === 'incorrect') {
+            sawIncorrect = true;
+          } else if (sawIncorrect && chk.outcome === 'correct') {
+            corrections.push({
+              correctionId: chk.id,
+              attemptId: sessionId,
+              itemId: action.anchor.itemId,
+              correctedAt: chk.occurredAt,
+            });
+          }
+        }
+        const roomPaperIds = (parsedRoom.handout?.blocks ?? [])
+          .filter(b => b.kind === 'question')
+          .map(b => classroomPaperId(classroomId, b.id));
+        for (const rpId of roomPaperIds) {
+          const corrIds = await listFactIds(tx, {
+            types: [workbookCorrectionType],
+            purpose: storagePurpose,
+            jsonField: ['paperId', rpId],
+            limit: 16,
+          });
+          for (const cId of corrIds) {
+            if (held.has(cId)) continue;
+            const cFact = await readAvailable(() => storageRead(tx).fact(cId, { mode: 'following' }));
+            if (!cFact) continue;
+            const corr = tryOr(() => workbookCorrection(cFact.value));
+            if (!corr || corr.paperId !== rpId) continue;
+            if (Number.isFinite(issuedAtMs) && Date.parse(corr.correctedAt) < issuedAtMs) continue;
             corrections.push({
               correctionId: cFact.ref.id,
               attemptId: corr.attempt.id,
@@ -790,22 +983,78 @@ export async function issueTargetedAction(
     if (held.has(candidateId) || !(await verifyActionBasisCurrent(tx, action, held, true))) {
       throw new RequestError(409, '题位版本、授权或记忆暂缓状态已变化，无法发放。');
     }
-    const refusalTargets = new Set<string>([
-      action.anchor.paperId, action.anchor.attemptId,
-      ...(action.anchor.sourceQuestionRef ? [action.anchor.sourceQuestionRef.id] : []),
-      ...action.anchor.conceptIds,
-    ]);
-    if (refusalBlocksTargets(await surfaceRefusals(tx, Date.now()), refusalTargets)) {
-      throw new RequestError(403, '该主题已设置拒绝，取消发放。');
+
+    const issueTargets: string[] = [candidateId];
+    const targetPaperId = action.kind === 'targeted_classroom'
+      ? undefined
+      : factId(stableId('workbook-paper', 'targeted', candidateId, input.requestId));
+    const targetSessionId = action.kind === 'targeted_classroom'
+      ? factId(stableId('targeted-classroom-session', candidateId, input.requestId))
+      : undefined;
+    const targetClassroomId = targetSessionId
+      ? factId(stableId('classroom', targetSessionId))
+      : undefined;
+    if (targetPaperId) issueTargets.push(targetPaperId);
+    if (targetSessionId) issueTargets.push(targetSessionId);
+    if (targetClassroomId) issueTargets.push(targetClassroomId);
+
+    const refusalIds = collectActionRefusalTargets(action, issueTargets);
+    if (await isRefusedInTx(tx, refusalIds)) {
+      throw new RequestError(403, '该主题或关联对象已设置拒绝，取消发放。');
     }
+
+    const sealIds = [
+      action.anchor.paperId,
+      action.anchor.attemptId,
+      action.anchor.surface.id,
+      ...(action.anchor.sourceQuestionRef ? [action.anchor.sourceQuestionRef.id] : []),
+      ...(action.items ?? []).map(item => item.questionId),
+      ...(action.classroomDraft?.currentObject ? [action.classroomDraft.currentObject.id] : []),
+      ...(action.turnId ? [action.turnId] : []),
+      ...issueTargets,
+    ];
+    const isPractice = await isPracticeWorkbookTx(tx, action.anchor.paperId) ||
+      (action.anchor.surface.kind === 'paper' && action.anchor.surface.id !== action.anchor.paperId &&
+        await isPracticeWorkbookTx(tx, action.anchor.surface.id));
+    if (isPractice || await sealedAssessment(tx, sealIds, { includeClassroom: true, filterUlids: false })) {
+      throw new RequestError(409, '关联原卷、作答或课堂处于封闭测评状态，取消发放。');
+    }
+    if (action.items?.length) {
+      const exposed = await loadExposedQuestionIds(tx);
+      if (action.items.some(item => exposed.has(item.questionId))) {
+        throw new RequestError(409, '候选题目已曝光，无法发放。');
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const wm = input.deletionWatermark === undefined ? {} : { deletionWatermark: input.deletionWatermark };
 
     let issuance: NonNullable<TargetedAction['issuance']>;
     if (action.kind === 'targeted_classroom') {
       const draft = action.classroomDraft!;
-      const sessionId = factId(stableId('targeted-classroom-session', candidateId, input.requestId));
-      const classroomId = factId(stableId('classroom', sessionId));
+      const sessionId = targetSessionId!;
+      const classroomId = targetClassroomId!;
+      let currentObjectSelection:
+        | { kind: 'page' | 'material' | 'attempt'; id: string; rev: number; itemId?: string }
+        | undefined;
+      let boundCurrentObject:
+        | { kind: 'page' | 'material' | 'attempt'; id: string; rev: number; itemId?: string; basisDigest: string }
+        | undefined;
+      if (draft.currentObject) {
+        currentObjectSelection = {
+          kind: draft.currentObject.kind,
+          id: draft.currentObject.id,
+          rev: draft.currentObject.rev,
+          ...(draft.currentObject.itemId ? { itemId: draft.currentObject.itemId } : {}),
+        };
+        const opened = await readCurrentLearningObject(
+          tx, currentObjectSelection, f => !held.has(f.ref.id), undefined, purpose, undefined, held,
+        );
+        if (!opened) {
+          throw new RequestError(409, '靶向课堂挂载的学习对象当前不可读取，无法发放。');
+        }
+        boundCurrentObject = { ...currentObjectSelection, basisDigest: opened.basisDigest };
+      }
       const blocks = buildDegradedHandoutBlocks(draft.topic, draft.rationale, draft.conceptIds[0], false);
       const handout = buildHandoutFromDrafts(blocks, { presentFirst: true, source: 'fallback' });
       const state = seedClassroom({
@@ -813,13 +1062,15 @@ export async function issueTargetedAction(
         minutes: draft.minutes,
         ...(draft.rationale ? { rationale: draft.rationale } : {}),
         ...(draft.conceptIds.length ? { conceptIds: [...draft.conceptIds] } : {}),
+        ...(currentObjectSelection ? { currentObject: currentObjectSelection } : {}),
       }, sessionId, undefined, handout);
       const turnData = studyTurn({
         caseId: 'companion',
         sessionId,
         parentId: null,
-        answer: draft.topic,
+        answer: draft.rationale ? `${draft.topic}\n备课说明：${draft.rationale}` : draft.topic,
         classroom: { mode: 'prepared', evidence: [] },
+        ...(boundCurrentObject ? { currentObject: boundCurrentObject } : {}),
         agentVersion: 1,
         providerId: 'local',
         protocol: 'openai',
@@ -855,7 +1106,7 @@ export async function issueTargetedAction(
         href: `/classroom/${sessionId}`,
       };
     } else {
-      const paperId = factId(stableId('workbook-paper', 'targeted', candidateId, input.requestId));
+      const paperId = targetPaperId!;
       const bankDraft = {
         title: action.title,
         materialId: null,
@@ -896,11 +1147,14 @@ export async function issueTargetedAction(
       };
     }
 
-    const issueHandle = host.boundHandler([activity], hooks, tx, issuance.kind === 'classroom' ? {
+    const teachingIds = new Set<string>([
+      ...(issuance.kind === 'classroom' ? [issuance.classroomId] : []),
+      ...(action.anchor.surface.kind === 'classroom' ? [action.anchor.surface.id] : []),
+    ]);
+    const issueHandle = host.boundHandler([activity], hooks, tx, teachingIds.size ? {
       bindCommandRead: (locked, _req, base) => ({
         ...base,
-        fact: (id, opts) =>
-          id === issuance.classroomId ? teachingRead(locked).fact(id, opts) : base.fact(id, opts),
+        fact: (id, opts) => teachingIds.has(id) ? teachingRead(locked).fact(id, opts) : base.fact(id, opts),
       }),
     } : undefined);
     const issuedReceipt = await issueHandle({
@@ -929,29 +1183,33 @@ export async function readTargetedActionStatus(
 export async function readSurfaceTargetedActions(
   db: Db,
   surface: Readonly<{ kind: 'paper' | 'classroom' | 'material'; id: string; rev?: number; itemId?: string }>,
-): Promise<readonly TargetedActionAccounting[]> {
-  if (!isUlid(surface.id)) return [];
+  limit = TARGETED_LIST_LIMIT,
+): Promise<Readonly<{ items: readonly TargetedActionAccounting[]; truncated: boolean }>> {
+  if (!isUlid(surface.id)) return { items: [], truncated: false };
   const surfaceId = factId(surface.id);
+  const cap = Math.max(1, Math.min(TARGETED_LIST_LIMIT, Math.trunc(limit)));
   return studioHost(db).snapshot(async tx => {
     const held = await listMemoryHolds(tx);
-    if (held.has(surfaceId)) return [];
+    if (held.has(surfaceId)) return { items: [], truncated: false };
     const ids = await listFactIds(tx, {
       types: [targetedActionType],
       purpose: storagePurpose,
       order: 'created_desc',
-      limit: 64,
+      limit: cap + 1,
     });
+    const truncated = ids.length > cap;
     const ledgers: TargetedActionAccounting[] = [];
-    for (const id of ids) {
+    for (const id of ids.slice(0, cap)) {
       const ledger = await readTargetedActionInTx(tx, id);
       if (ledger) ledgers.push(ledger);
     }
-    return projectSurfaceTargetedActions(ledgers, {
+    const items = projectSurfaceTargetedActions(ledgers, {
       kind: surface.kind,
       id: surfaceId,
       ...(surface.rev !== undefined ? { rev: surface.rev as Revision } : {}),
       ...(surface.itemId !== undefined ? { itemId: surface.itemId } : {}),
     });
+    return { items, truncated };
   });
 }
 
@@ -960,7 +1218,14 @@ export async function undoTargetedActionCandidate(
   undoToken: string,
   requestId?: string,
 ) {
-  const token = commandId(undoToken);
+  const token = await verifyUndoCommandScope(
+    db,
+    undoToken,
+    [prepareTargetedActionCommand],
+    fact => fact.type === targetedActionType && isTargetedActionValue(fact.value) &&
+      targetedAction(fact.value).stage === 'candidate',
+    '找不到可撤回的靶向行动候选。',
+  );
   return undoCommand(db, {
     learner: studioLearner,
     commandId: token,
@@ -974,21 +1239,25 @@ export async function listTargetedActionsForAnchor(
   tx: ReadTransaction,
   paperId: FactId,
   itemId?: string,
-): Promise<readonly TargetedActionAccounting[]> {
+  limit = TARGETED_LIST_LIMIT,
+): Promise<Readonly<{ items: readonly TargetedActionAccounting[]; truncated: boolean }>> {
   const held = await listMemoryHolds(tx);
-  if (held.has(paperId)) return [];
+  if (held.has(paperId)) return { items: [], truncated: false };
+  const cap = Math.max(1, Math.min(TARGETED_LIST_LIMIT, Math.trunc(limit)));
   const ids = await listFactIds(tx, {
     types: [targetedActionType],
     purpose: storagePurpose,
+    jsonField: [['anchor', 'paperId'], paperId],
     order: 'created_desc',
-    limit: 64,
+    limit: cap + 1,
   });
-  const rows: TargetedActionAccounting[] = [];
-  for (const id of ids) {
+  const truncated = ids.length > cap;
+  const items: TargetedActionAccounting[] = [];
+  for (const id of ids.slice(0, cap)) {
     const item = await readTargetedActionInTx(tx, id);
     if (item && item.anchor.paperId === paperId && (itemId === undefined || item.anchor.itemId === itemId)) {
-      rows.push(item);
+      items.push(item);
     }
   }
-  return rows;
+  return { items, truncated };
 }

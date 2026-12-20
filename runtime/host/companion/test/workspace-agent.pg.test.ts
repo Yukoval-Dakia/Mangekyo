@@ -288,21 +288,22 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     return result.data as Record<string, any>;
   };
   const school = await mCall('manage_activity', { action: 'reconcile_schoolwork', topic: '数学卷', minutes: 30,
-    date: '2026-12-18', timeZone: 'UTC' });
-  const stormBase = { appliesToLearner: true, date: '2026-12-18', until: '2026-12-18' };
+    date: '2026-12-18', timeZone: 'UTC', learnerAuthorized: true });
+  const stormBase = { appliesToLearner: true, date: '2026-12-18', until: '2026-12-18', learnerAuthorized: true };
   for (const [bad, field] of [
     [{ ...stormBase, sentence: '本周没有缺课' }, 'severity'],
     [{ ...stormBase, severity: 'missed_class', appliesToLearner: false, sentence: '同桌请假' }, 'appliesToLearner'],
-    [{ appliesToLearner: true, severity: 'overload', date: '2026-12-18', sentence: '作业多' }, 'until'],
-    [{ appliesToLearner: true, severity: 'missed_class', date: '2026-12-20', until: '2026-12-18', sentence: '补' },
+    [{ appliesToLearner: true, learnerAuthorized: true, severity: 'overload', date: '2026-12-18', sentence: '作业多' },
       'until'],
+    [{ appliesToLearner: true, learnerAuthorized: true, severity: 'missed_class', date: '2026-12-20',
+      until: '2026-12-18', sentence: '补' }, 'until'],
   ] as const) expect(await mRun(mTools, 'manage_activity', { action: 'report_overload', ...bad }))
     .toMatchObject({ ok: false, code: 'invalid_args', field });
   const storm = await mCall('manage_activity', {
     action: 'report_overload', ...stormBase, severity: 'overload', sentence: '今天作业太多', timeZone: 'UTC',
   });
   const makeup = await mCall('manage_activity', {
-    action: 'report_overload', appliesToLearner: true, severity: 'missed_class',
+    action: 'report_overload', appliesToLearner: true, learnerAuthorized: true, severity: 'missed_class',
     sentence: '跨日补课', date: '2026-12-18', until: '2026-12-20', timeZone: 'UTC',
   });
   expect([storm, makeup]).toMatchObject([

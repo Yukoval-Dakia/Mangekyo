@@ -11,7 +11,7 @@ import {
   recordInteractiveCheck,
 } from '@mangekyo/module-activity/views/interactive-check';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { pointer } from '@mangekyo/module-content/views/assessment';
+import { pointer, strictRecord } from '@mangekyo/module-content/views/assessment';
 import {
   isFactUnavailableOrDenied, isPlainObject, optionalRecord, REQUEST_ID_PATTERN,
 } from '@mangekyo/module-activity/views/validation';
@@ -248,10 +248,91 @@ export function witnessedColdProbe(pending: PendingTurn) {
     !state.messages.some(m => m.role === 'tool' || (m.role === 'assistant' && m.content));
 }
 
+type InteractionAuthorize = (
+  session: string,
+  turn: string,
+  options?: { readonly replay?: boolean },
+) => Promise<boolean>;
+
+function parseReplayBody(body: unknown) {
+  let row: Record<string, unknown>;
+  try {
+    row = strictRecord(body, '作答', ['answers', 'skipped', 'stopped']);
+  } catch {
+    throw new RequestError(400, '请按追问要求作答。');
+  }
+  const hasAnswers = Object.hasOwn(row, 'answers');
+  const hasSkipped = Object.hasOwn(row, 'skipped');
+  const hasStopped = Object.hasOwn(row, 'stopped');
+  if (hasStopped) {
+    if (row.stopped !== true || hasAnswers || hasSkipped) throw new RequestError(400, '请按追问要求作答。');
+    return { kind: 'stopped' as const };
+  }
+  if (hasSkipped) {
+    if (row.skipped !== true || hasAnswers) throw new RequestError(400, '请按追问要求作答。');
+    return { kind: 'skipped' as const };
+  }
+  if (!hasAnswers || !Array.isArray(row.answers)) throw new RequestError(400, '请按追问要求作答。');
+  for (const entry of row.answers) {
+    try {
+      strictRecord(entry, '作答', ['slotId', 'path', 'value']);
+    } catch {
+      throw new RequestError(400, '请按追问要求作答。');
+    }
+  }
+  return { kind: 'answers' as const, answers: row.answers };
+}
+
+async function replayInteractionResponse(
+  db: Db,
+  checkId: string,
+  cmdId: ReturnType<typeof commandId>,
+  requestId: string | undefined,
+  body: unknown,
+  authorize: InteractionAuthorize,
+) {
+  if (!requestId) throw stale();
+  const parsedBody = parseReplayBody(body);
+  const host = studioHost(db);
+  const prior = await host.snapshot(tx => readRecordedCommand(tx, cmdId));
+  const stored = prior?.type === recordInteractiveCheck && prior.state === 'done'
+    ? optionalRecord(optionalRecord(prior.input)?.input) : undefined;
+  if (
+    !stored ||
+    stored.checkId !== checkId ||
+    stored.requestId !== requestId ||
+    typeof stored.sessionId !== 'string' ||
+    typeof stored.turnId !== 'string'
+  ) {
+    throw stale();
+  }
+  const storedSessionId = stored.sessionId;
+  const storedTurnId = stored.turnId;
+  const owned = await host.snapshot(async tx => {
+    const held = await listMemoryHolds(tx);
+    if (held.has(storedSessionId) || held.has(storedTurnId)) return false;
+    const turnFact = await readAvailable(() => readOwnStudyTurn(tx, storedTurnId));
+    if (!turnFact) return false;
+    return studyTurn(turnFact.value).sessionId === storedSessionId;
+  });
+  if (!owned) throw stale();
+  const authorized = await authorize(storedSessionId, storedTurnId, { replay: true }).catch(() => false);
+  if (!authorized) throw stale();
+  const storedResp = optionalRecord(stored.response);
+  const sameSkip = parsedBody.kind === 'skipped' && storedResp?.skipped === true && storedResp?.stopped !== true;
+  const sameStop = parsedBody.kind === 'stopped' && storedResp?.stopped === true;
+  const sameAnswers = parsedBody.kind === 'answers' && Array.isArray(storedResp?.answers) &&
+    canonicalJsonString(storedResp.answers) === canonicalJsonString(parsedBody.answers);
+  if (sameSkip || sameStop || sameAnswers) {
+    return { accepted: true, turnId: storedTurnId, duplicate: true };
+  }
+  throw stale();
+}
+
 export async function respondToInteraction(
   db: Db, activity: LoadedModule, checkId: string, input: unknown,
   requeue: (tx: DbTransaction, tick: Tick, id: ReturnType<typeof factId>) => Promise<void>,
-  authorize: (session: string, turn: string) => Promise<boolean>,
+  authorize: InteractionAuthorize,
 ) {
   const host = studioHost(db);
   const raw = optionalRecord(input);
@@ -268,41 +349,7 @@ export async function respondToInteraction(
   const cmdId = commandId(stableId('record-interaction', checkId));
   const row = await host.snapshot(tx => readAgentSuspension(tx, { interactionId: checkId }));
   if (!row) {
-    if (requestId) {
-      const prior = await host.snapshot(tx => readRecordedCommand(tx, cmdId));
-      const stored = prior?.type === recordInteractiveCheck && prior.state === 'done'
-        ? optionalRecord(optionalRecord(prior.input)?.input) : undefined;
-      if (
-        stored &&
-        stored.requestId === requestId &&
-        typeof stored.sessionId === 'string' &&
-        typeof stored.turnId === 'string'
-      ) {
-        const storedSessionId = stored.sessionId;
-        const storedTurnId = stored.turnId;
-        const owned = await host.snapshot(async tx => {
-          const held = await listMemoryHolds(tx);
-          if (held.has(storedSessionId) || held.has(storedTurnId)) return false;
-          const turnFact = await readAvailable(() => readOwnStudyTurn(tx, storedTurnId));
-          if (!turnFact) return false;
-          return studyTurn(turnFact.value).sessionId === storedSessionId;
-        });
-        if (!owned) throw stale();
-        const storedResp = optionalRecord(stored.response);
-        const bodyRec = optionalRecord(body);
-        const sameSkip = bodyRec?.skipped === true && !Object.hasOwn(bodyRec, 'answers') &&
-          !Object.hasOwn(bodyRec, 'stopped') && storedResp?.skipped === true && storedResp?.stopped !== true;
-        const sameStop = bodyRec?.stopped === true && !Object.hasOwn(bodyRec, 'answers') &&
-          !Object.hasOwn(bodyRec, 'skipped') && storedResp?.stopped === true;
-        const sameAnswers = Array.isArray(bodyRec?.answers) && !Object.hasOwn(bodyRec, 'skipped') &&
-          !Object.hasOwn(bodyRec, 'stopped') && Array.isArray(storedResp?.answers) &&
-          canonicalJsonString(storedResp.answers) === canonicalJsonString(bodyRec.answers);
-        if (sameSkip || sameStop || sameAnswers) {
-          return { accepted: true, turnId: storedTurnId, duplicate: true };
-        }
-      }
-    }
-    throw stale();
+    return replayInteractionResponse(db, checkId, cmdId, requestId, body, authorize);
   }
   if (!interactiveAgents.has(row.agentId) || !await authorize(row.sessionId, row.turnId)) throw stale();
   const pending = row.payload as PendingTurn;
@@ -326,30 +373,44 @@ export async function respondToInteraction(
       : skipped && { skippedBy: 'learner', questionClosed: true }),
     ...(readable && { readableAnswers: readable.agent }),
   });
-  const hooks = createStudioCommandHooks({
-    async afterFactsChanged(tx, tick, changes) {
-      await onLearningChanges(tx, tick, changes);
-      if (!await queueAgentResponse(tx, row, { content })) throw stale();
-      await verifyConcepts(tx, conceptIds, row.sessionId);
-      await indexLearningCheck(tx, checkId);
-      await requeue(tx, tick, factId(row.turnId));
-    },
-  });
   const source = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, row.turnId)).value));
   const cold = row.agentId === 'companion' && intent === 'diagnose' && !source.parentId && !source.currentObject &&
     !source.attachment && !source.classroom &&
     conceptIds.length === 1 && prompt.check.evaluator === 'discrete' && !!prompt.check.criteria &&
     outcome !== 'skipped' && witnessedColdProbe(pending);
-  await host.boundHandler([activity], hooks)({
-    id: cmdId, purpose, type: recordInteractiveCheck,
-    input: {
-      checkId, conceptIds, intent, promptSummary: fallback, response, outcome,
-      occurredAt: new Date().toISOString(),
-      ...(requestId !== undefined && { requestId }),
-      ...(readable?.answerLabels && { answerLabels: readable.answerLabels }),
-      evidenceTier: intent === 'self_check' ? 'self_report' : cold ? 'independent_witnessed' : 'assisted',
-      turnId: row.turnId, sessionId: row.sessionId,
-    },
+
+  const outcomeState = await host.lockedTx(async tx => {
+    const currentRow = await readAgentSuspension(tx, { interactionId: checkId });
+    if (!currentRow || !interactiveAgents.has(currentRow.agentId)) {
+      return { kind: 'gone' as const };
+    }
+    if (await readRecordedCommand(tx, cmdId)) {
+      return { kind: 'gone' as const };
+    }
+    const hooks = createStudioCommandHooks({
+      async afterFactsChanged(innerTx, tick, changes) {
+        await onLearningChanges(innerTx, tick, changes);
+        if (!await queueAgentResponse(innerTx, currentRow, { content })) throw stale();
+        await verifyConcepts(innerTx, conceptIds, currentRow.sessionId);
+        await indexLearningCheck(innerTx, checkId);
+        await requeue(innerTx, tick, factId(currentRow.turnId));
+      },
+    });
+    await host.boundHandler([activity], hooks, tx)({
+      id: cmdId, purpose, type: recordInteractiveCheck,
+      input: {
+        checkId, conceptIds, intent, promptSummary: fallback, response, outcome,
+        occurredAt: new Date().toISOString(),
+        ...(requestId !== undefined && { requestId }),
+        ...(readable?.answerLabels && { answerLabels: readable.answerLabels }),
+        evidenceTier: intent === 'self_check' ? 'self_report' : cold ? 'independent_witnessed' : 'assisted',
+        turnId: currentRow.turnId, sessionId: currentRow.sessionId,
+      },
+    });
+    return { kind: 'done' as const, turnId: currentRow.turnId };
   });
-  return { accepted: true, turnId: row.turnId };
+  if (outcomeState.kind === 'gone') {
+    return replayInteractionResponse(db, checkId, cmdId, requestId, body, authorize);
+  }
+  return { accepted: true, turnId: outcomeState.turnId };
 }

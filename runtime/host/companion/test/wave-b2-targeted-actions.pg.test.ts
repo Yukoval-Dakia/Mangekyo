@@ -1,24 +1,33 @@
 import { expect } from 'vitest';
 import {
-  acknowledgeStartedWork, factId, relayPending, type Db, type FactId, type Revision, type Tick,
+  acknowledgeStartedWork, factId, relayPending,
+  type Db, type FactId, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
+import { classroomFact } from '@mangekyo/module-activity/views/classroom-values';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { recordWorkbookCorrection } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
 import {
   evaluateQuestionVerification, questionVerificationMethodVersion,
 } from '@mangekyo/module-content/views/question-state';
+import { readPracticeStudyMarks } from '@mangekyo/module-learner/views/study-mark-read';
+import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
 import { numericQuestion, localVerificationExecution } from '../../../../modules/content/samples/fixtures/question.ts';
 import { openWorkbookAssessment } from '../../classroom-workbook/workbook-assessment.ts';
 import { readCognitionEvents } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { stableId, storageRead, studioHost, studioLearner as learner } from '../../core/identity.ts';
+import {
+  stableId, storageRead, studioHost, studioLearner as learner, teachingRead,
+} from '../../core/identity.ts';
 import { saveQuestionCommand } from '../../knowledge/authoring.ts';
+import { vocabularyReader } from '../../knowledge/source-read.ts';
 import { decideActivityProposal, readActivitySurface, undoActivityAction } from '../activity-management.ts';
-import { currentPrompt } from '../interactions.ts';
+import { currentPrompt, respondToInteraction } from '../interactions.ts';
 import { openLearningTools } from '../learning-tools.ts';
 import { decideTakeawayProposal, readTakeawaySurface, undoTakeawayAction } from '../takeaway-tools.ts';
 import {
@@ -158,11 +167,40 @@ studioPgTest('MAN-633 B2 靶向微卷/同构变式/靶向课堂严格分账、�
     attemptId: fx.attemptId, attemptRev: fx.attemptRev, itemId: 'q1',
   };
 
-  // Must open anchor first.
+  // S11: must open BOTH paperId and attemptId (opening only one fails!).
   const unopened = await execTool(tools, 'prepare_targeted_action', { kind: 'micro_paper', anchor }, 1);
   expect(unopened).toMatchObject({ ok: false, code: 'evidence_not_opened' });
+  await execTool(tools, 'open_learning', { refs: [fx.paperId] }, 20);
+  expect(await execTool(tools, 'prepare_targeted_action', { kind: 'micro_paper', anchor }, 21))
+    .toMatchObject({ ok: false, code: 'evidence_not_opened' });
 
   await execTool(tools, 'open_learning', { refs: [fx.paperId, fx.attemptId] }, 2);
+
+  // S11: correct item cannot pose as a weak anchor.
+  const okAttId = factId(stableId('b2-ok-att'));
+  await fx.sendActivity('activity.submitWorkbookAttempt', 'ok-att', {
+    id: okAttId,
+    data: {
+      paperId: fx.paperId, requestId: 'b2-ok-att',
+      submittedAt: '2026-06-15T08:12:00.000Z', answers: { q1: '5' },
+    },
+  });
+  await fx.sendActivity('activity.setWorkspaceTeaching', 'grant-ok-att', {
+    id: okAttId, expectedRev: 1, enabled: true,
+  });
+  await execTool(tools, 'open_learning', { refs: [okAttId] }, 22);
+  expect(await execTool(tools, 'prepare_targeted_action', {
+    kind: 'micro_paper', anchor: { ...anchor, attemptId: okAttId, attemptRev: 2 },
+  }, 23)).toMatchObject({ ok: false, code: 'invalid_args', field: 'anchor' });
+
+  // C1: historical correction on anchor.attemptId BEFORE issuance must NOT trigger corrected!
+  await fx.sendActivity(recordWorkbookCorrection, 'pre-issue-anchor-corr', {
+    id: factId(stableId('b2-pre-corr')),
+    data: {
+      paperId: fx.paperId, attempt: { id: fx.attemptId, rev: fx.attemptRev }, itemId: 'q1',
+      correctedAnswer: '5', note: '历史订正',
+    },
+  });
 
   // 1. Isomorphic variant picks unexposed variant; undo cleanly removes candidate before issue.
   const prepVar = await execTool(tools, 'prepare_targeted_action', { kind: 'isomorphic_variant', anchor }, 3);
@@ -236,23 +274,100 @@ studioPgTest('MAN-633 B2 靶向微卷/同构变式/靶向课堂严格分账、�
   const surfaceRows = await readSurfaceTargetedActions(db, {
     kind: 'paper', id: fx.paperId, rev: fx.paperRev, itemId: 'q1',
   });
-  expect(surfaceRows.some(r => r.candidateId === microId && r.stage === 'corrected')).toBe(true);
+  expect(surfaceRows.items.some(r => r.candidateId === microId && r.stage === 'corrected')).toBe(true);
+  expect(surfaceRows.truncated).toBe(false);
 
-  // 5. Now that varQ has been issued/exposed on issuedPaperId, isomorphic_variant refuses without fabricating!
+  // S1: exposed questions rejected by both isomorphic_variant and micro_paper (including candidateQuestionIds!).
   const noVariant = await execTool(tools, 'prepare_targeted_action', { kind: 'isomorphic_variant', anchor }, 5);
   expect(noVariant).toMatchObject({ ok: false, code: 'not_found' });
+  expect(await execTool(tools, 'prepare_targeted_action', { kind: 'micro_paper', anchor }, 24))
+    .toMatchObject({ ok: false, code: 'not_found' });
+  expect(await execTool(tools, 'prepare_targeted_action', {
+    kind: 'micro_paper', anchor, candidateQuestionIds: [fx.peerQ.id],
+  }, 25)).toMatchObject({ ok: false, code: 'not_found' });
 
-  // 5. Targeted classroom candidate -> learner issues -> real activity.classroom created.
+  // C2: Material-anchored targeted classroom persists currentObject (kind=material) & prepRationale!
+  const matId = factId(stableId('b2-cls-mat'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, matId, 'activity.textMaterial', {
+      title: '运动学讲义', text: '匀速直线运动满足 s = v * t。',
+    }, ['storage', 'teaching']),
+  ));
+  await execTool(tools, 'open_learning', { refs: [matId] }, 26);
   const prepRoom = await execTool(tools, 'prepare_targeted_action', {
-    kind: 'targeted_classroom', anchor, minutes: 15, topic: '速度薄弱题位靶向课',
+    kind: 'targeted_classroom',
+    anchor: { ...anchor, surfaceKind: 'material', surfaceId: matId, surfaceRev: 1 },
+    minutes: 15, topic: '速度薄弱题位靶向课', rationale: '从速度定义切入纠偏',
   }, 6);
-  expect(prepRoom.ok).toBe(true);
+  expect(prepRoom.ok, JSON.stringify(prepRoom)).toBe(true);
   const roomIssued = await issueTargetedAction(db, {
     candidateId: prepRoom.data!.candidateId as string, expectedRev: prepRoom.data!.rev as number,
     requestId: 'issue-room-1',
   });
   expect(roomIssued.stage).toBe('issued');
+  expect(roomIssued.accounting.corrected).toBe(false);
   expect(roomIssued.issuance?.kind).toBe('classroom');
+  if (roomIssued.issuance?.kind === 'classroom') {
+    const { classroomId, sessionId } = roomIssued.issuance;
+    const saved = await studioHost(db).snapshot(async tx => ({
+      room: classroomFact((await teachingRead(tx).fact(classroomId, { mode: 'following' })).value),
+      turn: studyTurn((await teachingRead(tx).fact(sessionId, { mode: 'following' })).value),
+    }));
+    expect(saved.room.prepRationale).toBe('从速度定义切入纠偏');
+    expect(saved.room.currentObject).toEqual({ kind: 'material', id: matId, rev: 1 });
+    expect(saved.turn.currentObject).toMatchObject({ kind: 'material', id: matId, rev: 1 });
+  }
+
+  // S10: undoTargetedActionCandidate rejects arbitrary non-whitelist commandId and already-issued candidate.
+  await expect(undoTargetedActionCandidate(db, stableId('not-a-targeted-cmd'))).rejects.toThrow();
+  await expect(undoTargetedActionCandidate(db, prepRoom.data!.undo_token as string)).rejects.toThrow();
+
+  // S2 + S3: offering-scoped refusal (empty targetIds) & sealed assessment block issue/prepare!
+  const prepRefTest = await execTool(tools, 'prepare_targeted_action', {
+    kind: 'targeted_classroom', anchor, minutes: 10, topic: '待验拒绝与封卷',
+  }, 27);
+  expect(prepRefTest.ok).toBe(true);
+  const offRefId = factId(stableId('b2-offering-refusal'));
+  const offGoalId = factId(stableId('b2-ref-goal'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, offRefId, 'companion.claim', structuredClaim({
+      action: 'remember', origin: 'learner', category: 'refusal', authority: 'directive',
+      text: '别再推该知识点练习', scope: { kind: 'general' }, valid_until: null, supersedes: null,
+      refusal: {
+        goal: offGoalId,
+        intent_key: stableId('offering-intent', fx.conceptId, 'practice'),
+        reopen_condition: { kind: 'learner_request' },
+      },
+      evidence_refs: [],
+    }), ['storage', 'teaching']),
+  ));
+  expect(await execTool(tools, 'prepare_targeted_action', {
+    kind: 'targeted_classroom', anchor, minutes: 10, topic: '应被offering拒绝拦截',
+  }, 28)).toMatchObject({ ok: false, code: 'access_revoked' });
+  await expect(issueTargetedAction(db, {
+    candidateId: prepRefTest.data!.candidateId as string, expectedRev: prepRefTest.data!.rev as number,
+    requestId: 'issue-refused',
+  })).rejects.toThrow(/拒绝/);
+  await mutateFactAccess(db, offRefId, { retract: true });
+  // S3: unsubmitted retention posttest on anchor paper seals issueTargetedAction!
+  const sealId = factId(stableId('b2-seal-ret'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, sealId, 'activity.retentionPosttest', { paper: { id: fx.paperId } }, ['storage']),
+  ));
+  await expect(issueTargetedAction(db, {
+    candidateId: prepRefTest.data!.candidateId as string, expectedRev: prepRefTest.data!.rev as number,
+    requestId: 'issue-sealed',
+  })).rejects.toThrow(/封闭测评/);
+  await mutateFactAccess(db, sealId, { retract: true });
+
+  // C1: version drift on issuedPaper invalidates issuedValid.
+  await fx.sendActivity('activity.setWorkspaceTeaching', 'drift-issued-paper', {
+    id: issuedPaperId, expectedRev: 1, enabled: true,
+  });
+  expect((await readTargetedActionStatus(db, microId))?.accounting.issued).toBe(false);
+
+  // C6: surface listing propagates truncated when limit exceeded.
+  expect((await readSurfaceTargetedActions(db, { kind: 'paper', id: fx.paperId }, 1)).truncated).toBe(true);
 
   // 6. Version drift, carePause, memoryHold (zero leakage of ID/count/backlink).
   const staleVer = await execTool(tools, 'prepare_targeted_action', {
@@ -275,7 +390,8 @@ studioPgTest('MAN-633 B2 靶向微卷/同构变式/靶向课堂严格分账、�
   expect(await execTool(tools, 'prepare_targeted_action', { kind: 'micro_paper', anchor }, 9))
     .toMatchObject({ ok: false, code: 'access_revoked' });
   expect(await readTargetedActionStatus(db, microId)).toBeNull();
-  expect(await readSurfaceTargetedActions(db, { kind: 'paper', id: fx.paperId })).toEqual([]);
+  expect(await readSurfaceTargetedActions(db, { kind: 'paper', id: fx.paperId }))
+    .toEqual({ items: [], truncated: false });
 });
 
 studioPgTest('MAN-633 B2 ask_learner 轻量单选与带单位数值检查点，跳过/停问/恢复严格幂等零重复记分', async db => {
@@ -321,6 +437,11 @@ studioPgTest('MAN-633 B2 ask_learner 轻量单选与带单位数值检查点，�
   };
   expect(await respond(p1.checkId, scAns)).toMatchObject({ status: 202, body: { accepted: true } });
   expect(await respond(p1.checkId, scAns)).toMatchObject({ status: 202, body: { accepted: true, duplicate: true } });
+  // S9: replay rejects unknown extra fields (400) and unauthorized cross-session replay (409)!
+  expect((await respond(p1.checkId, { ...scAns, evilExtra: 1 })).status).toBe(400);
+  await expect(respondToInteraction(
+    db, interaction.activity, p1.checkId, scAns, async () => {}, async () => false,
+  )).rejects.toMatchObject({ status: 409 });
   expect((await respond(p1.checkId, {
     requestId: 'req-sc-idem-1',
     answers: [{ slotId: 'choice', path: '', value: { kind: 'structured', value: { kind: 'selection', ids: ['b'] } } }],
@@ -329,7 +450,7 @@ studioPgTest('MAN-633 B2 ask_learner 轻量单选与带单位数值检查点，�
   expect((await checks(db)).rows).toHaveLength(1);
   expect(await readCognitionEvents(db)).toHaveLength(1);
 
-  // 2. numeric_with_unit + tolerance + idempotent replay.
+  // 2. numeric_with_unit + tolerance + C8 concurrent same checkId+requestId race!
   askMode = 'numeric_with_unit';
   const s2 = await start('b2-nu-req', '出一道带单位数值题');
   const p2 = (await pendingCheckId(s2))!;
@@ -337,8 +458,10 @@ studioPgTest('MAN-633 B2 ask_learner 轻量单选与带单位数值检查点，�
     requestId: 'req-nu-idem-1',
     answers: [{ slotId: 'answer', path: '', value: { kind: 'numeric', value: 5.05, unit: 'm/s' } }],
   };
-  expect(await respond(p2.checkId, nuAns)).toMatchObject({ status: 202, body: { accepted: true } });
-  expect(await respond(p2.checkId, nuAns)).toMatchObject({ status: 202, body: { accepted: true, duplicate: true } });
+  const [r2a, r2b] = await Promise.all([respond(p2.checkId, nuAns), respond(p2.checkId, nuAns)]);
+  expect([r2a.status, r2b.status]).toEqual([202, 202]);
+  const dups = [r2a.body, r2b.body].map(b => (b as Record<string, unknown>).duplicate === true).sort();
+  expect(dups).toEqual([false, true]);
   await runWorker();
   expect((await checks(db)).rows).toHaveLength(2);
   expect(await readCognitionEvents(db)).toHaveLength(2);
@@ -420,21 +543,50 @@ studioPgTest('MAN-633 B2 propose_takeaway 本人逐字引文校验、黄灯 L2 �
   await decideTakeawayProposal(db, prop1.data!.proposal_id as string, 'reject');
   expect(await readOwn()).toBeNull();
 
-  // Explicit learner-requested mnemonic -> Green L1 with undo_token -> undo restores surface!
+  // C5: Explicit learner-requested mnemonic -> Green L1 with sticky=false in BOTH kernel & data -> undo restores!
   const l1Mnem = await execTool(tools, 'propose_takeaway', {
     kind: 'mnemonic', ...baseTk, quote: validQuote, learnerRequested: true, requestQuote: validReq,
   }, 6);
-  expect(l1Mnem).toMatchObject({ ok: true, data: { status: 'saved', autonomy: 'green', level: 1 } });
-  expect(await readOwn()).toMatchObject({ text: mnemonicSlice });
+  expect(l1Mnem).toMatchObject({ ok: true, data: { status: 'saved', autonomy: 'green', level: 1, sticky: false } });
+  const mnemRow = await db.query(
+    'SELECT f.sticky, r.data FROM facts f JOIN fact_revs r ' +
+      'ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.id=$1',
+    [l1Mnem.data!.takeawayId as string],
+  );
+  expect(mnemRow.rows[0]).toMatchObject({ sticky: false, data: { sticky: false } });
+  expect(await readOwn()).toMatchObject({ text: mnemonicSlice, sticky: false });
+  // S6: memoryHold on concept hides own_words takeaway on surface!
+  const cHoldId = factId(stableId('b2-tk-hold-concept'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, cHoldId, memoryHoldType, { target: fx.conceptId, held: true }, ['storage']),
+  ));
+  expect(await readOwn()).toBeNull();
+  await mutateFactAccess(db, cHoldId, { retract: true });
   await undoTakeawayAction(db, l1Mnem.data!.undo_token as string);
   expect(await readOwn()).toBeNull();
+  // S10: undoTakeawayAction rejects arbitrary non-whitelist commandId.
+  await expect(undoTakeawayAction(db, stableId('arbitrary-cmd'))).rejects.toThrow();
 
-  // Accept Yellow L2 own_words_takeaway -> reads back on original surface; stale/held adoption -> 409!
+  // Accept Yellow L2 own_words_takeaway -> reads back on original surface; S4: revoked quote teaching blocks accept!
+  const propStale = await execTool(tools, 'propose_takeaway', {
+    kind: 'own_words_takeaway', ...baseTk, quote: validQuote,
+  }, 15);
+  await mutateFactAccess(db, factId(learnerTurnId), { purpose: ['storage'] });
+  await expect(decideTakeawayProposal(db, propStale.data!.proposal_id as string, 'accept'))
+    .rejects.toMatchObject({ status: 409 });
+  await mutateFactAccess(db, factId(learnerTurnId), { purpose: ['storage', 'teaching'] });
+  // S4: malformed/missing basis on proposal fails closed with 409!
+  await db.query(
+    "UPDATE proposals SET input=jsonb_set(input, '{basis}', '[]'::jsonb) WHERE command_id=$1",
+    [propStale.data!.proposal_id as string],
+  );
+  await expect(decideTakeawayProposal(db, propStale.data!.proposal_id as string, 'accept'))
+    .rejects.toMatchObject({ status: 409 });
   const prop2 = await execTool(tools, 'propose_takeaway', {
     kind: 'own_words_takeaway', ...baseTk, quote: validQuote,
   }, 7);
   await decideTakeawayProposal(db, prop2.data!.proposal_id as string, 'accept');
-  expect(await readOwn()).toMatchObject({ text: mnemonicSlice });
+  expect(await readOwn()).toMatchObject({ text: mnemonicSlice, sticky: true });
 
   // Turn-only turn refused for persistence with zero writes.
   const turnOnlyId = stableId('b2-tk-turn-only');
@@ -464,7 +616,22 @@ studioPgTest('MAN-633 B2 propose_takeaway 本人逐字引文校验、黄灯 L2 �
     ok: true, data: { status: 'saved', autonomy: 'green', level: 1, purpose: 'storage' },
   });
   const markId = l1Mark.data!.markId as string;
-  expect(await readTakeawaySurface(db, { kind: 'vocab_mark', markId })).toMatchObject({ id: markId });
+  // C5: L1 vocab_mark has purpose=['storage'], reads back on surface, and does NOT enter teaching practice marks!
+  expect(await readTakeawaySurface(db, { kind: 'vocab_mark', markId }))
+    .toMatchObject({ id: markId, purpose: ['storage'] });
+  const practiceMarks = await studioHost(db).snapshot(tx => {
+    const study = workbookStudyReaders(tx, storageRead(tx), vocabularyReader(tx, teachingRead(tx)));
+    return readPracticeStudyMarks(tx, study, study.answer);
+  });
+  expect(practiceMarks).toHaveLength(0);
+  // S6: memoryHold on materialId hides vocab_mark completely (no title/text/sentence)!
+  const matHoldId = factId(stableId('b2-tk-hold-mat'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, matHoldId, memoryHoldType, { target: materialId, held: true }, ['storage']),
+  ));
+  expect(await readTakeawaySurface(db, { kind: 'vocab_mark', markId })).toBeNull();
+  expect(await readTakeawaySurface(db, { kind: 'vocab_mark' })).toEqual({ entries: [], truncated: false });
+  await mutateFactAccess(db, matHoldId, { retract: true });
   await undoTakeawayAction(db, l1Mark.data!.undo_token as string);
   expect(await readTakeawaySurface(db, { kind: 'vocab_mark', markId })).toBeNull();
 });
@@ -496,14 +663,35 @@ studioPgTest('MAN-633 B2 manage_activity L1/L2/L3 分级、红灯禁直落与撤
   await undoActivityAction(db, note.data!.undo_token as string);
   expect((await readActivitySurface(db)).notes.some(n => n.id === note.data!.noteId)).toBe(false);
 
-  const storm = await execTool(tools, 'manage_activity', {
+  // C7: create_note rejects markdown > 8000 chars before hitting command layer.
+  expect(await execTool(tools, 'manage_activity', {
+    action: 'create_note', title: '超长笔记', markdown: '字'.repeat(8001), learnerAuthorized: true,
+  }, 20)).toMatchObject({ ok: false, code: 'invalid_args', field: 'markdown' });
+
+  // S5: report_overload / reconcile_schoolwork require learnerAuthorized=true and enforce carePause/turn_only!
+  expect(await execTool(tools, 'manage_activity', {
     action: 'report_overload', appliesToLearner: true, severity: 'overload',
+    sentence: '未授权过载', date: '2026-06-15', until: '2026-06-15', timeZone: 'UTC',
+  }, 21)).toMatchObject({ ok: false, code: 'access_revoked', field: 'learnerAuthorized' });
+  const storm = await execTool(tools, 'manage_activity', {
+    action: 'report_overload', appliesToLearner: true, severity: 'overload', learnerAuthorized: true,
     sentence: '本周考试太多压力大', date: '2026-06-15', until: '2026-06-15', timeZone: 'UTC',
   }, 3);
   expect(storm).toMatchObject({ ok: true, data: { status: 'saved', autonomy: 'green', level: 1 } });
   expect((await readActivitySurface(db)).rules.some(r => r.id === storm.data!.ruleId)).toBe(true);
   await undoActivityAction(db, storm.data!.undo_token as string);
   expect((await readActivitySurface(db)).rules.some(r => r.id === storm.data!.ruleId)).toBe(false);
+  // S10: undoActivityAction rejects arbitrary non-whitelist commandId.
+  await expect(undoActivityAction(db, stableId('arbitrary-act-cmd'))).rejects.toThrow();
+
+  const [companion] = await loadStudioTestModules('companion');
+  const care = openCarePause(db, companion);
+  await care.pause('b2-act-care');
+  expect(await execTool(tools, 'manage_activity', {
+    action: 'report_overload', appliesToLearner: true, severity: 'overload', learnerAuthorized: true,
+    sentence: '暂停期过载', date: '2026-06-15', until: '2026-06-15', timeZone: 'UTC',
+  }, 22)).toMatchObject({ ok: false, code: 'access_revoked' });
+  await care.resume();
 
   expect(await execTool(tools, 'manage_activity', {
     action: 'reconcile_schoolwork', topic: '力学作业', learnerAuthorized: false,
@@ -524,6 +712,16 @@ studioPgTest('MAN-633 B2 manage_activity L1/L2/L3 分级、红灯禁直落与撤
     action: 'complete_todo', taskId: savedTask.id, expectedRev: savedTask.rev, done: true,
   }, 7);
   expect(doneProp).toMatchObject({ ok: true, data: { status: 'proposed', autonomy: 'yellow', level: 2 } });
+  // S7: modifying proposal missing expectedRev fails closed with 409!
+  const missingRevProp = await execTool(tools, 'manage_activity', {
+    action: 'complete_todo', taskId: savedTask.id, expectedRev: savedTask.rev, done: true,
+  }, 25);
+  await db.query(
+    "UPDATE proposals SET input=input - 'expectedRev' WHERE command_id=$1",
+    [missingRevProp.data!.proposal_id as string],
+  );
+  await expect(decideActivityProposal(db, missingRevProp.data!.proposal_id as string, 'accept'))
+    .rejects.toMatchObject({ status: 409 });
   await decideActivityProposal(db, doneProp.data!.proposal_id as string, 'accept');
   expect((await readActivitySurface(db)).tasks[0]!.done).toBe(true);
 
@@ -551,13 +749,42 @@ studioPgTest('MAN-633 B2 manage_activity L1/L2/L3 分级、红灯禁直落与撤
   expect(beforeConfirm.rules).toHaveLength(0);
   expect(beforeConfirm.goal).toEqual({ state: 'empty' });
 
-  // Reject exam -> zero write; confirm goal & lock -> lands on surface!
+  // Reject exam -> zero write; S7: memoryHold on nested data.activityId blocks lock adoption!
   await decideActivityProposal(db, examProp.data!.proposal_id as string, 'reject');
   await decideActivityProposal(db, goalProp.data!.proposal_id as string, 'accept');
+  const lockHoldId = factId(stableId('b2-act-hold-lock-target'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, lockHoldId, memoryHoldType, { target: savedTask.id, held: true }, ['storage']),
+  ));
+  await expect(decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept'))
+    .rejects.toMatchObject({ status: 409 });
+  await mutateFactAccess(db, lockHoldId, { retract: true });
   await decideActivityProposal(db, lockProp.data!.proposal_id as string, 'accept');
   const afterConfirm = await readActivitySurface(db);
   expect(afterConfirm.goal).toMatchObject({ state: 'set', text: '两周攻克动力学' });
   expect(afterConfirm.rules.map(r => r.data.kind)).toEqual(['lock']);
+
+  // S12 + C6: readActivitySurface hides notes whose source.id is held and propagates truncated!
+  const pubMat = factId(stableId('b2-act-pub-mat'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, pubMat, 'activity.textMaterial', {
+      title: '公开笔记源材料', text: '正文',
+    }, ['storage', 'teaching']),
+  ));
+  await execTool(tools, 'open_learning', { refs: [pubMat] }, 23);
+  const srcNote = await execTool(tools, 'manage_activity', {
+    action: 'create_note', title: '带来源笔记', markdown: '要点', materialId: pubMat, learnerAuthorized: true,
+  }, 24);
+  expect(srcNote.ok).toBe(true);
+  expect((await readActivitySurface(db)).notes.some(n => n.id === srcNote.data!.noteId)).toBe(true);
+  const matHoldId = factId(stableId('b2-act-hold-pub-mat'));
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, matHoldId, memoryHoldType, { target: pubMat, held: true }, ['storage']),
+  ));
+  const afterMatHold = await readActivitySurface(db);
+  expect(afterMatHold.notes.some(n => n.id === srcNote.data!.noteId)).toBe(false);
+  expect(JSON.stringify(afterMatHold)).not.toContain('公开笔记源材料');
+  await mutateFactAccess(db, matHoldId, { retract: true });
 
   // Storage-only material refused on create_note without leaking title!
   await execTool(tools, 'open_learning', { refs: privateMat }, 11);

@@ -1,33 +1,33 @@
 import {
-  assertUnburned, commandId, factId, isFactUnavailable, readAvailable, readFactRevHistory,
-  readProposalById, stableId, undoCommand,
+  assertUnburned, commandId, factId, isFactUnavailable, listFactIds, listLiveFactRows, readAvailable,
+  readFactRevHistory, readProposalById, stableId, undoCommand,
   type Db, type FactId, type FactSnapshot, type Json, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
-  isOwnWordsClaim, saveOwnWordsTakeawayCommand, text as parseTakeawayText,
+  isOwnWordsClaim, ownWordsClaimTypes, saveOwnWordsTakeawayCommand, text as parseTakeawayText,
   type OwnWordsConceptWitness,
 } from '@mangekyo/module-activity/views/takeaway-values';
 import { studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import {
-  allowsPurpose, isPositiveRevision, isUlid, ITEM_ID_PATTERN, optionalRecord, tryOr,
+  allowsPurpose, isPositiveRevision, isTick, isUlid, ITEM_ID_PATTERN, optionalRecord, tryOr,
 } from '@mangekyo/module-activity/views/validation';
 import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
 import { questionOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
-import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
-import { surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
+import { claimType } from '@mangekyo/module-companion/views/claim';
 import { saveTakeawayMnemonicCommand } from '@mangekyo/module-companion/views/takeaway-mnemonic';
 import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
-import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import studyMarkFact from '@mangekyo/module-learner/facts/study-mark';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readStudySource, studySlice, StudyMarkUnavailable } from '@mangekyo/module-learner/views/study-mark';
-import { readStudyEntries, readStudyOccurrence } from '@mangekyo/module-learner/views/study-mark-read';
+import { readStudyEntriesBounded, readStudyOccurrence } from '@mangekyo/module-learner/views/study-mark-read';
 import {
-  markStudyText, markStudyTextL1, readCurrentStudyMark, studyMarkId,
+  markStudyText, markStudyTextL1, readCurrentStudyMark, studyMarkId, studyMarkType,
 } from '@mangekyo/module-learner/views/study-mark-values';
 import { wordAt } from '@mangekyo/module-learner/views/vocab-cue';
 import { learningToolFallback, toolFailure, type LearningError } from '@mangekyo/teaching/learning-tools';
@@ -42,7 +42,9 @@ import { readOwnStudyTurn } from '../core/reading.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { claimAnchorOf, takeawayConceptReader } from '../knowledge/personal-takeaways.ts';
 import { vocabularyReader, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
+import {
+  collectReferencedIds, heldFilteringRead, isRefusedInTx, isTurnOnlyFact, verifyUndoCommandScope,
+} from './action-guards.ts';
 
 export type VerifiedLearnerQuote = Readonly<{
   fact: FactSnapshot;
@@ -62,6 +64,8 @@ type QuoteInput = Readonly<{
   excerpt: string;
 }>;
 
+const TAKEAWAY_LIST_LIMIT = 64;
+const VOCAB_SURFACE_LIMIT = 200;
 const carePauseId = () => factId(hostStableId('care-pause', studioLearner));
 const retryTakeaway = (kind?: string) =>
   kind ? { tool: 'propose_takeaway', args: { kind } } : learningToolFallback('propose_takeaway');
@@ -85,12 +89,6 @@ export function parseQuoteArg(raw: unknown, maxLen: number): QuoteInput | undefi
     end: row.end,
     excerpt: row.excerpt,
   };
-}
-
-function isTurnOnlyFact(fact: FactSnapshot | undefined): boolean {
-  if (!fact) return false;
-  return optionalRecord(fact.value)?.turnOnly === true ||
-    fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
 }
 
 function learnerQuoteBody(fact: FactSnapshot): string | undefined {
@@ -132,7 +130,8 @@ export async function verifyLearnerVerbatimQuote(
   } catch {
     return { ok: false, code: 'access_revoked', message: '原话来源已不可用。' };
   }
-  const fact = await readAvailable(() => storageRead(tx).fact(quote.sourceId, { mode: 'following' }));
+  const fact = await readAvailable(() =>
+    storageRead(tx).fact(quote.sourceId, { mode: 'following', requirePurpose: purpose }));
   if (!fact || isCuriosityIsolated(fact) || !allowsPurpose(fact.purpose, purpose) || !maySend(fact)) {
     return { ok: false, code: 'access_revoked', message: '原话来源未获教学授权或已不可读。' };
   }
@@ -164,6 +163,43 @@ export async function verifyLearnerVerbatimQuote(
       excerpt: quote.excerpt,
     },
   };
+}
+
+async function listBoundOwnWordsTakeaways(
+  tx: ReadTransaction,
+  paperId: FactId,
+  attemptId: FactId,
+  itemId: string,
+  limit = TAKEAWAY_LIST_LIMIT,
+): Promise<{ readonly rows: readonly FactSnapshot[]; readonly truncated: boolean }> {
+  const ids = await listFactIds(tx, {
+    types: ownWordsClaimTypes,
+    purpose: storagePurpose,
+    jsonField: [['scope', 'anchor', 'paperId'], paperId],
+    order: 'changed_desc',
+    limit: limit + 1,
+  });
+  const truncated = ids.length > limit;
+  const pageIds = ids.slice(0, limit);
+  if (!pageIds.length) return { rows: [], truncated };
+  const superseding = await listLiveFactRows(tx, {
+    types: [claimType],
+    jsonClauses: [{ field: ['supersedes', 'id'], op: 'in', values: pageIds }],
+    limit: TAKEAWAY_LIST_LIMIT,
+  });
+  const replaced = new Set<string>();
+  for (const row of superseding) {
+    const sup = optionalRecord(optionalRecord(row.data)?.supersedes);
+    if (typeof sup?.id === 'string') replaced.add(sup.id);
+  }
+  const rows: FactSnapshot[] = [];
+  for (const id of pageIds) {
+    if (replaced.has(id)) continue;
+    const fact = await readAvailable(() => storageRead(tx).fact(id, { mode: 'following' }));
+    if (!fact || !isOwnWordsClaim(fact.value, undefined, attemptId, paperId, itemId)) continue;
+    rows.push(fact);
+  }
+  return { rows, truncated };
 }
 
 type TakeawayScope = Readonly<{
@@ -240,37 +276,49 @@ export async function executeProposeTakeaway(
     }
     const targetFactId = factId(parsedMark.kind === 'material' ? parsedMark.materialId : parsedMark.paperId);
     const targetRev = parsedMark.kind === 'material' ? parsedMark.materialRev : parsedMark.paperRev;
-    if (!scope.known(targetFactId) &&
-        !(parsedMark.kind === 'question' && parsedMark.attemptId && scope.known(parsedMark.attemptId))) {
+    const markAttemptId = parsedMark.kind === 'question' && parsedMark.attemptId
+      ? factId(parsedMark.attemptId) : undefined;
+    if (!scope.known(targetFactId) && !(markAttemptId && scope.known(markAttemptId))) {
       return toolFailure('evidence_not_opened', '请先打开要标词的材料或试卷。',
         { tool: 'open_learning', args: { refs: targetFactId } }, 'targetKind');
     }
 
-    const precheck = await confirmExternalSourceRead<
+    const validateVocabInTx = async (
+      tx: ReadTransaction,
+      check?: Parameters<typeof createExternalSourceReader>[1]['check'],
+    ): Promise<
       | { readonly fail: LearningError }
       | {
           readonly ok: true;
           readonly witnesses: readonly WorkspaceWitness[];
           readonly hasExisting: boolean;
-          readonly basis: readonly Readonly<{ id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }>[];
+          readonly basis: readonly Readonly<{
+            id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'];
+          }>[];
+          readonly study: ReturnType<typeof workbookStudyReaders>;
         }
-    >(db, studioLearner, async (tx, check) => {
+    > => {
       await scope.authorize(tx);
       if ((await readCarePause(storageRead(tx), carePauseId())).active) {
         return { fail: toolFailure('access_revoked', '关怀暂停期间暂不写入标词。', retryTakeaway(kind)) };
       }
-      const turnFact = await readAvailable(() => readOwnStudyTurn(tx, scope.turn));
-      if (isTurnOnlyFact(turnFact)) {
+      if (isTurnOnlyFact(await readAvailable(() => readOwnStudyTurn(tx, scope.turn)))) {
         return { fail: toolFailure('access_revoked', '仅本轮对话不支持持久化标词。', retryTakeaway(kind)) };
       }
       const held = await listMemoryHolds(tx);
-      if (held.has(targetFactId) ||
-          (parsedMark.kind === 'question' && parsedMark.attemptId && held.has(parsedMark.attemptId))) {
-        return { fail: toolFailure('access_revoked', '目标来源已暂缓，无法标词。', retryTakeaway(kind)) };
+      const guardIds = [
+        targetFactId,
+        quote.sourceId,
+        ...(markAttemptId ? [markAttemptId] : []),
+        ...(requestQuote ? [requestQuote.sourceId] : []),
+      ];
+      if (guardIds.some(id => held.has(id))) {
+        return { fail: toolFailure('access_revoked', '目标来源或引文已暂缓，无法标词。', retryTakeaway(kind)) };
       }
       if (parsedMark.kind === 'question') {
+        const sealIds = [targetFactId, ...(markAttemptId ? [markAttemptId] : [])];
         const sealed = await isPracticeWorkbookTx(tx, targetFactId) ||
-          await sealedAssessment(tx, [targetFactId], { includeClassroom: false, filterUlids: false });
+          await sealedAssessment(tx, sealIds, { includeClassroom: true, filterUlids: false });
         if (sealed) {
           return { fail: toolFailure('access_revoked', '封闭测评不支持自动标词。', retryTakeaway(kind)) };
         }
@@ -279,22 +327,40 @@ export async function executeProposeTakeaway(
       if (!qCheck.ok) return { fail: toolFailure(qCheck.code, qCheck.message, retryTakeaway(kind), 'quote') };
       if (canTryL1 && requestQuote) {
         const rCheck = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn);
-        if (!rCheck.ok) return { fail: toolFailure(rCheck.code, rCheck.message, retryTakeaway(kind), 'requestQuote') };
+        if (!rCheck.ok) {
+          return { fail: toolFailure(rCheck.code, rCheck.message, retryTakeaway(kind), 'requestQuote') };
+        }
       }
-      const reader = createExternalSourceReader(tx, { purpose, recipient: scope.maySend, check });
+      const reader = createExternalSourceReader(tx, {
+        purpose,
+        recipient: f => !held.has(f.ref.id) && scope.maySend(f),
+        ...(check ? { check } : {}),
+      });
       const targetFact = await readAvailable(() => reader.fact(targetFactId, { mode: 'following' }));
-      if (!targetFact || isCuriosityIsolated(targetFact) || !scope.maySend(targetFact)) {
+      if (!targetFact || isCuriosityIsolated(targetFact) || !allowsPurpose(targetFact.purpose, purpose) ||
+          !scope.maySend(targetFact)) {
         return { fail: toolFailure('access_revoked', '标词来源未获教学授权。', retryTakeaway(kind)) };
       }
       if (targetFact.ref.rev !== targetRev) {
         return { fail: toolFailure('version_conflict', '标词来源版本已变化，请刷新后再试。',
           retryTakeaway(kind), parsedMark.kind === 'material' ? 'materialRev' : 'paperRev') };
       }
-      const refusals = await surfaceRefusals(tx, Date.now());
-      if (refusals.some(r => r.unscoped || r.targetIds?.includes(targetFactId))) {
+      let attemptFact: FactSnapshot | undefined;
+      if (markAttemptId) {
+        attemptFact = await readAvailable(() => reader.fact(markAttemptId, { mode: 'following' }));
+        if (!attemptFact || attemptFact.type !== workbookAttemptType || isCuriosityIsolated(attemptFact) ||
+            !allowsPurpose(attemptFact.purpose, purpose) || !scope.maySend(attemptFact)) {
+          return { fail: toolFailure('access_revoked', '标词关联作答未获教学授权。', retryTakeaway(kind)) };
+        }
+      }
+      if (await isRefusedInTx(tx, guardIds)) {
         return { fail: toolFailure('access_revoked', '该来源存在有效拒绝约束，未写入标词。', retryTakeaway(kind)) };
       }
-      const study = workbookStudyReaders(tx, storageRead(tx), vocabularyReader(tx, reader));
+      const study = workbookStudyReaders(
+        tx,
+        heldFilteringRead(storageRead(tx), held),
+        vocabularyReader(tx, heldFilteringRead(reader, held)),
+      );
       const source = await readStudySource({ material: reader, question: study.question }, parsedMark);
       if (!source || !studySlice(source.text, parsedMark) ||
           (parsedMark.language === 'en' && parsedMark.region !== 'option' &&
@@ -302,42 +368,49 @@ export async function executeProposeTakeaway(
         return { fail: toolFailure('invalid_args', '标词位置或词形与来源正文不匹配。', retryTakeaway(kind), 'head') };
       }
       const existing = await readCurrentStudyMark(storageRead(tx), studyMarkId(parsedMark));
-      const basis = [
-        {
-          id: qCheck.verified.sourceId,
-          rev: qCheck.verified.sourceRev,
-          accessEpoch: qCheck.verified.accessEpoch,
-        },
-        ...(targetFact.ref.id !== qCheck.verified.sourceId
-          ? [{ id: targetFact.ref.id, rev: targetFact.ref.rev, accessEpoch: targetFact.accessEpoch }]
-          : []),
-      ];
+      const basisMap = new Map<FactId, { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }>();
+      const addBasis = (fact: FactSnapshot) =>
+        basisMap.set(fact.ref.id, { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
+      addBasis(qCheck.verified.fact);
+      addBasis(targetFact);
+      if (attemptFact) addBasis(attemptFact);
       return {
         ok: true,
-        witnesses: [toWitness(qCheck.verified.fact, 'following'), toWitness(targetFact, 'following')],
+        witnesses: [
+          toWitness(qCheck.verified.fact, 'following'),
+          toWitness(targetFact, 'following'),
+          ...(attemptFact ? [toWitness(attemptFact, 'following')] : []),
+        ],
         hasExisting: Boolean(existing.current),
-        basis,
+        basis: [...basisMap.values()],
+        study,
       };
+    };
+
+    const precheck = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
+      const checked = await validateVocabInTx(tx, check);
+      if ('fail' in checked) return checked;
+      return { ok: true as const, witnesses: checked.witnesses, basis: checked.basis };
     });
     if ('fail' in precheck) return precheck.fail;
 
     const learnerMod = await studioModule('learner');
-    const useL1 = canTryL1 && !precheck.hasExisting;
     return host.lockedTx(async tx => {
-      await scope.authorize(tx);
-      const held = await listMemoryHolds(tx);
-      if (held.has(targetFactId) || held.has(quote.sourceId)) {
-        return toolFailure('access_revoked', '来源已暂缓，未写入标词。', retryTakeaway(kind));
+      const live = await validateVocabInTx(tx);
+      if ('fail' in live) return live.fail;
+      const preById = new Map(precheck.basis.map(b => [b.id, b]));
+      for (const b of live.basis) {
+        const prev = preById.get(b.id);
+        if (prev && (prev.rev !== b.rev || prev.accessEpoch !== b.accessEpoch)) {
+          return toolFailure('version_conflict', '标词来源版本或授权在写入前发生变化，请重试。',
+            retryTakeaway(kind));
+        }
       }
-      const study = workbookStudyReaders(
-        tx,
-        storageRead(tx),
-        vocabularyReader(tx, createExternalSourceReader(tx, { purpose, recipient: scope.maySend })),
-      );
+      const useL1 = canTryL1 && !live.hasExisting;
       const handle = host.commandHandler([learnerMod], createStudioCommandHooks(), tx, {
         bindCommandRead: (_inner, _req, base) => ({
           ...base,
-          questionSource: study.question.questionSource,
+          questionSource: live.study.question.questionSource,
         }),
       });
       if (useL1) {
@@ -353,7 +426,7 @@ export async function executeProposeTakeaway(
           if (receipt.state !== 'done' || !written) {
             return toolFailure('execution_failed', '标词写入未完成。', retryTakeaway(kind));
           }
-          precheck.witnesses.forEach(scope.track);
+          live.witnesses.forEach(scope.track);
           return {
             ok: true as const,
             data: {
@@ -363,6 +436,7 @@ export async function executeProposeTakeaway(
               kind: 'vocab_mark' as const,
               markId: written.id,
               rev: written.rev,
+              sticky: false,
               undo_token: cmdId,
               purpose: storagePurpose,
             },
@@ -380,9 +454,9 @@ export async function executeProposeTakeaway(
         purpose: storagePurpose,
         id: cmdId,
         type: markStudyText,
-        input: { ...parsedMark, basis: precheck.basis } as unknown as Json,
+        input: { ...parsedMark, basis: live.basis, quote } as unknown as Json,
       });
-      precheck.witnesses.forEach(scope.track);
+      live.witnesses.forEach(scope.track);
       return {
         ok: true as const,
         data: {
@@ -424,30 +498,39 @@ export async function executeProposeTakeaway(
       { tool: 'open_learning', args: { refs: attemptId } }, 'attemptId');
   }
 
-  const verified = await confirmExternalSourceRead<
+  const validateTakeawayInTx = async (
+    tx: ReadTransaction,
+    check?: Parameters<typeof createExternalSourceReader>[1]['check'],
+  ): Promise<
     | { readonly fail: LearningError }
     | {
         readonly ok: true;
         readonly quote: VerifiedLearnerQuote;
+        readonly paperFact: FactSnapshot;
+        readonly attemptFact: FactSnapshot;
         readonly concept?: OwnWordsConceptWitness;
         readonly witnesses: readonly WorkspaceWitness[];
-        readonly hasStickyTakeaway: boolean;
+        readonly hasExistingTakeaway: boolean;
       }
-  >(db, studioLearner, async (tx, check) => {
+  > => {
     await scope.authorize(tx);
     if ((await readCarePause(storageRead(tx), carePauseId())).active) {
       return { fail: toolFailure('access_revoked', '关怀暂停期间暂不提议或写入本人口诀。', retryTakeaway(kind)) };
     }
-    const turnFact = await readAvailable(() => readOwnStudyTurn(tx, scope.turn));
-    if (isTurnOnlyFact(turnFact)) {
+    if (isTurnOnlyFact(await readAvailable(() => readOwnStudyTurn(tx, scope.turn)))) {
       return { fail: toolFailure('access_revoked', '仅本轮对话不支持持久化口诀。', retryTakeaway(kind)) };
     }
     const held = await listMemoryHolds(tx);
-    if (held.has(paperId) || held.has(attemptId)) {
-      return { fail: toolFailure('access_revoked', '原卷或作答已暂缓，无法提议口诀。', retryTakeaway(kind)) };
+    if (
+      held.has(paperId) ||
+      held.has(attemptId) ||
+      held.has(quote.sourceId) ||
+      (requestQuote && held.has(requestQuote.sourceId))
+    ) {
+      return { fail: toolFailure('access_revoked', '原卷、作答或引文已暂缓，无法提议口诀。', retryTakeaway(kind)) };
     }
     const sealed = await isPracticeWorkbookTx(tx, paperId) ||
-      await sealedAssessment(tx, [paperId, attemptId], { includeClassroom: false, filterUlids: false });
+      await sealedAssessment(tx, [paperId, attemptId], { includeClassroom: true, filterUlids: false });
     if (sealed) {
       return { fail: toolFailure('access_revoked', '封闭测评不支持写入口诀或助记。', retryTakeaway(kind)) };
     }
@@ -457,10 +540,14 @@ export async function executeProposeTakeaway(
       const rCheck = await verifyLearnerVerbatimQuote(tx, requestQuote, held, scope.maySend, scope.turn);
       if (!rCheck.ok) return { fail: toolFailure(rCheck.code, rCheck.message, retryTakeaway(kind), 'requestQuote') };
     }
-    const reader = createExternalSourceReader(tx, { purpose, recipient: scope.maySend, check });
+    const reader = createExternalSourceReader(tx, {
+      purpose,
+      recipient: f => !held.has(f.ref.id) && scope.maySend(f),
+      ...(check ? { check } : {}),
+    });
     const paperFact = await readAvailable(() => reader.fact(paperId, { mode: 'following' }));
-    if (!paperFact || paperFact.type !== workbookPaperType ||
-        isCuriosityIsolated(paperFact) || !scope.maySend(paperFact)) {
+    if (!paperFact || paperFact.type !== workbookPaperType || isCuriosityIsolated(paperFact) ||
+        !allowsPurpose(paperFact.purpose, purpose) || !scope.maySend(paperFact)) {
       return { fail: toolFailure('access_revoked', '原卷未获教学授权。', retryTakeaway(kind)) };
     }
     if (paperFact.ref.rev !== paperRev) {
@@ -469,8 +556,8 @@ export async function executeProposeTakeaway(
       };
     }
     const attemptFact = await readAvailable(() => reader.fact(attemptId, { mode: 'following' }));
-    if (!attemptFact || attemptFact.type !== workbookAttemptType ||
-        isCuriosityIsolated(attemptFact) || !scope.maySend(attemptFact)) {
+    if (!attemptFact || attemptFact.type !== workbookAttemptType || isCuriosityIsolated(attemptFact) ||
+        !allowsPurpose(attemptFact.purpose, purpose) || !scope.maySend(attemptFact)) {
       return { fail: toolFailure('access_revoked', '作答未获教学授权。', retryTakeaway(kind)) };
     }
     if (attemptFact.ref.rev !== attemptRev) {
@@ -493,35 +580,52 @@ export async function executeProposeTakeaway(
         return { fail: toolFailure('access_revoked', '口诀概念锚点无效或已暂缓。', retryTakeaway(kind), 'conceptId') };
       }
       const cFact = await readAvailable(() => reader.fact(factId(rawConceptId), { mode: 'following' }));
-      if (!cFact || cFact.type !== assetType || !scope.maySend(cFact) ||
+      if (!cFact || cFact.type !== assetType || isCuriosityIsolated(cFact) ||
+          !allowsPurpose(cFact.purpose, purpose) || !scope.maySend(cFact) ||
           tryOr(() => parseAsset(cFact.value).kind) !== 'concept') {
         return { fail: toolFailure('access_revoked', '口诀概念锚点未获授权。', retryTakeaway(kind), 'conceptId') };
       }
       concept = { id: cFact.ref.id, rev: cFact.ref.rev, accessEpoch: cFact.accessEpoch };
     } else {
       const resolved = await takeawayConceptReader(tx)({ paperId, attemptId, attemptRev, itemId });
-      if (resolved && !held.has(resolved.id)) concept = resolved;
+      if (resolved && !held.has(resolved.id)) {
+        const cFact = await readAvailable(() => reader.fact(resolved.id, { mode: 'following' }));
+        if (cFact && !isCuriosityIsolated(cFact) && allowsPurpose(cFact.purpose, purpose) && scope.maySend(cFact)) {
+          concept = { id: cFact.ref.id, rev: cFact.ref.rev, accessEpoch: cFact.accessEpoch };
+        }
+      }
     }
-    const refusals = await surfaceRefusals(tx, Date.now());
-    const targetIds = new Set<string>([paperId, attemptId, ...(concept ? [concept.id] : [])]);
-    if (refusals.some(r => r.unscoped || r.targetIds?.some(id => targetIds.has(id)))) {
+    const guardIds = [
+      paperId,
+      attemptId,
+      quote.sourceId,
+      ...(requestQuote ? [requestQuote.sourceId] : []),
+      ...(concept ? [concept.id] : []),
+    ];
+    if (guardIds.some(id => held.has(id))) {
+      return { fail: toolFailure('access_revoked', '关联概念或来源已暂缓，未写入口诀。', retryTakeaway(kind)) };
+    }
+    if (await isRefusedInTx(tx, guardIds)) {
       return { fail: toolFailure('access_revoked', '存在有效拒绝约束，未提议或写入口诀。', retryTakeaway(kind)) };
     }
-    const existingRows = await currentTakeaways(tx, storagePurpose);
-    const hasStickyTakeaway = existingRows.some(row =>
-      isOwnWordsClaim(row.data, undefined, attemptId, paperId, itemId));
+    const existing = await listBoundOwnWordsTakeaways(tx, paperId, attemptId, itemId, 16);
+    const hasExistingTakeaway = existing.rows.some(row => optionalRecord(row.value)?.sticky === true);
     return {
       ok: true,
       quote: qCheck.verified,
+      paperFact,
+      attemptFact,
       ...(concept ? { concept } : {}),
       witnesses: [
         toWitness(qCheck.verified.fact, 'following'),
         toWitness(paperFact, 'following'),
         toWitness(attemptFact, 'following'),
       ],
-      hasStickyTakeaway,
+      hasExistingTakeaway,
     };
-  });
+  };
+
+  const verified = await confirmExternalSourceRead(db, studioLearner, (tx, check) => validateTakeawayInTx(tx, check));
   if ('fail' in verified) return verified.fail;
 
   const requestKey = `tk_${scope.turn.slice(-12)}_${scope.step}`;
@@ -535,14 +639,24 @@ export async function executeProposeTakeaway(
     savedAt: new Date().toISOString(),
   };
   const companionMod = await studioModule('companion');
-  const useL1 = kind === 'mnemonic' && canTryL1 && !verified.hasStickyTakeaway;
 
   return host.lockedCommand([companionMod], createStudioCommandHooks(), async (tx, handle) => {
-    await scope.authorize(tx);
-    const held = await listMemoryHolds(tx);
-    if (held.has(paperId) || held.has(attemptId) || held.has(verified.quote.sourceId)) {
-      return toolFailure('access_revoked', '来源已暂缓，未写入口诀。', retryTakeaway(kind));
+    const live = await validateTakeawayInTx(tx);
+    if ('fail' in live) return live.fail;
+    if (
+      live.quote.accessEpoch !== verified.quote.accessEpoch ||
+      live.paperFact.accessEpoch !== verified.paperFact.accessEpoch ||
+      live.attemptFact.accessEpoch !== verified.attemptFact.accessEpoch ||
+      (verified.concept && (
+        !live.concept ||
+        live.concept.id !== verified.concept.id ||
+        live.concept.rev !== verified.concept.rev ||
+        live.concept.accessEpoch !== verified.concept.accessEpoch
+      ))
+    ) {
+      return toolFailure('version_conflict', '口诀依赖的来源或授权代次已变化，请刷新后重试。', retryTakeaway(kind));
     }
+    const useL1 = kind === 'mnemonic' && canTryL1 && !live.hasExistingTakeaway;
     if (useL1) {
       const receipt = await host.runCommand(handle, {
         id: cmdId,
@@ -551,13 +665,13 @@ export async function executeProposeTakeaway(
         input: {
           id: takeawayId,
           binding,
-          ...(verified.concept ? { concept: verified.concept } : {}),
+          ...(live.concept ? { concept: live.concept } : {}),
           quoteSource: {
-            id: verified.quote.sourceId,
-            rev: verified.quote.sourceRev,
-            accessEpoch: verified.quote.accessEpoch,
-            start: verified.quote.start,
-            end: verified.quote.end,
+            id: live.quote.sourceId,
+            rev: live.quote.sourceRev,
+            accessEpoch: live.quote.accessEpoch,
+            start: live.quote.start,
+            end: live.quote.end,
           },
         } as Json,
       });
@@ -565,7 +679,7 @@ export async function executeProposeTakeaway(
       if (receipt.state !== 'done' || !written) {
         return toolFailure('execution_failed', '助记写入未完成。', retryTakeaway(kind));
       }
-      verified.witnesses.forEach(scope.track);
+      live.witnesses.forEach(scope.track);
       return {
         ok: true as const,
         data: {
@@ -576,20 +690,19 @@ export async function executeProposeTakeaway(
           takeawayId,
           rev: written.rev,
           text: takeawayText,
+          sticky: false,
           undo_token: cmdId,
           purpose: storagePurpose,
         },
       };
     }
-    const proposalBasis = [
-      { id: verified.quote.sourceId, rev: verified.quote.sourceRev, accessEpoch: verified.quote.accessEpoch },
-      ...verified.witnesses
-        .filter(w => w.id !== verified.quote.sourceId)
-        .map(w => ({ id: w.id, rev: w.rev, accessEpoch: w.epoch })),
-      ...(verified.concept
-        ? [{ id: verified.concept.id, rev: verified.concept.rev, accessEpoch: verified.concept.accessEpoch }]
-        : []),
-    ];
+    const basisMap = new Map<FactId, { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }>();
+    const addB = (id: FactId, rev: Revision, accessEpoch: FactSnapshot['accessEpoch']) =>
+      basisMap.set(id, { id, rev, accessEpoch });
+    addB(live.quote.sourceId, live.quote.sourceRev, live.quote.accessEpoch);
+    addB(live.paperFact.ref.id, live.paperFact.ref.rev, live.paperFact.accessEpoch);
+    addB(live.attemptFact.ref.id, live.attemptFact.ref.rev, live.attemptFact.accessEpoch);
+    if (live.concept) addB(live.concept.id, live.concept.rev as Revision, live.concept.accessEpoch);
     const proposalReceipt = await handle.propose!({
       learner: studioLearner,
       actor: 'companion',
@@ -599,11 +712,12 @@ export async function executeProposeTakeaway(
       input: {
         id: takeawayId,
         binding,
-        ...(verified.concept ? { concept: verified.concept } : {}),
-        basis: proposalBasis,
+        ...(live.concept ? { concept: live.concept } : {}),
+        basis: [...basisMap.values()],
+        quote,
       } as Json,
     });
-    verified.witnesses.forEach(scope.track);
+    live.witnesses.forEach(scope.track);
     return {
       ok: true as const,
       data: {
@@ -616,10 +730,10 @@ export async function executeProposeTakeaway(
         proposal_id: proposalReceipt.proposals[0] ?? cmdId,
         confirmationRequired: true,
         quote: {
-          sourceId: verified.quote.sourceId,
-          sourceRev: verified.quote.sourceRev,
-          start: verified.quote.start,
-          end: verified.quote.end,
+          sourceId: live.quote.sourceId,
+          sourceRev: live.quote.sourceRev,
+          start: live.quote.start,
+          end: live.quote.end,
         },
       },
     };
@@ -642,9 +756,17 @@ export async function decideTakeawayProposal(
   const mod = await studioModule(modName);
   const decisionId = commandId(stableId('takeaway-proposal-decision', action, proposalId));
   return host.lockedTx(async tx => {
-    const extReader = createExternalSourceReader(tx, { purpose, recipient: () => true });
+    const heldAtStart = await listMemoryHolds(tx);
+    const extReader = createExternalSourceReader(tx, {
+      purpose,
+      recipient: f => !heldAtStart.has(f.ref.id),
+    });
     const study = modName === 'learner'
-      ? workbookStudyReaders(tx, storageRead(tx), vocabularyReader(tx, extReader))
+      ? workbookStudyReaders(
+          tx,
+          heldFilteringRead(storageRead(tx), heldAtStart),
+          vocabularyReader(tx, heldFilteringRead(extReader, heldAtStart)),
+        )
       : undefined;
     const handle = host.commandHandler([mod], createStudioCommandHooks(), tx, study
       ? { bindCommandRead: (_inner, _req, base) => ({ ...base, questionSource: study.question.questionSource }) }
@@ -663,34 +785,88 @@ export async function decideTakeawayProposal(
       }
       const held = await listMemoryHolds(innerTx);
       const rec = optionalRecord(proposedInput);
-      const binding = optionalRecord(rec?.binding);
-      const attempt = optionalRecord(binding?.attempt);
-      const basisIds = Array.isArray(rec?.basis)
-        ? rec.basis.flatMap(entry => {
-            const b = optionalRecord(entry);
-            return typeof b?.id === 'string' ? [b.id] : [];
-          })
-        : [];
-      const checkIds = [
-        typeof binding?.paperId === 'string' ? binding.paperId : undefined,
-        typeof attempt?.id === 'string' ? attempt.id : undefined,
-        typeof rec?.materialId === 'string' ? rec.materialId : undefined,
-        typeof rec?.paperId === 'string' ? rec.paperId : undefined,
-        ...basisIds,
-      ].filter((id): id is string => Boolean(id));
-      if (checkIds.some(id => held.has(id))) {
+      if (!rec) throw new RequestError(409, '提议载荷无效，无法采纳。');
+      const allIds = collectReferencedIds(proposedInput);
+      if ([...allIds].some(id => held.has(id))) {
         throw new RequestError(409, '来源已暂缓，无法采纳该提议。');
       }
-      if (Array.isArray(rec?.basis)) {
-        for (const entry of rec.basis) {
-          const b = optionalRecord(entry);
-          if (!b || typeof b.id !== 'string' || !isPositiveRevision(b.rev)) continue;
-          const bId = b.id;
-          const live = await readAvailable(() => storageRead(innerTx).fact(factId(bId), { mode: 'following' }));
-          if (!live || live.ref.rev !== b.rev ||
-              (typeof b.accessEpoch === 'string' && live.accessEpoch !== b.accessEpoch)) {
-            throw new RequestError(409, '提议绑定的来源版本或授权已变化，无法采纳。');
+      if (allIds.size > 0) {
+        try {
+          await assertUnburned(innerTx, 'fact', [...allIds].map(factId));
+        } catch {
+          throw new RequestError(409, '提议引用的来源已不可用，无法采纳。');
+        }
+      }
+      if (await isRefusedInTx(innerTx, allIds)) {
+        throw new RequestError(403, '存在有效拒绝约束，无法采纳该提议。');
+      }
+      if (!Array.isArray(rec.basis) || rec.basis.length === 0) {
+        throw new RequestError(409, '提议缺少有效来源依据，无法采纳。');
+      }
+      const basisIds = new Set<string>();
+      for (const entry of rec.basis) {
+        const b = optionalRecord(entry);
+        if (!b || typeof b.id !== 'string' || !isUlid(b.id) || !isPositiveRevision(b.rev) || !isTick(b.accessEpoch)) {
+          throw new RequestError(409, '提议依据项格式无效或缺少授权代次，无法采纳。');
+        }
+        const bId = factId(b.id);
+        basisIds.add(bId);
+        const live = await readAvailable(() =>
+          storageRead(innerTx).fact(bId, { mode: 'following', requirePurpose: purpose }));
+        if (
+          !live ||
+          live.ref.rev !== b.rev ||
+          live.accessEpoch !== b.accessEpoch ||
+          !allowsPurpose(live.purpose, purpose) ||
+          isCuriosityIsolated(live)
+        ) {
+          throw new RequestError(409, '提议绑定的来源版本或教学授权已变化，无法采纳。');
+        }
+      }
+      const quoteMax = proposal.type === markStudyText ? 240 : 60;
+      const quote = parseQuoteArg(rec.quote, quoteMax);
+      if (!quote) {
+        throw new RequestError(409, '提议缺少有效的学习者逐字引文，无法采纳。');
+      }
+      if (!basisIds.has(quote.sourceId)) {
+        throw new RequestError(409, '提议依据未覆盖引文来源，无法采纳。');
+      }
+      const qCheck = await verifyLearnerVerbatimQuote(innerTx, quote, held, () => true);
+      if (!qCheck.ok) {
+        throw new RequestError(409, qCheck.message);
+      }
+      if (proposal.type === saveOwnWordsTakeawayCommand) {
+        const binding = optionalRecord(rec.binding);
+        const attempt = optionalRecord(binding?.attempt);
+        const concept = optionalRecord(rec.concept);
+        if (
+          typeof binding?.paperId !== 'string' ||
+          typeof attempt?.id !== 'string' ||
+          binding.text !== quote.excerpt ||
+          !basisIds.has(binding.paperId) ||
+          !basisIds.has(attempt.id) ||
+          (concept && (typeof concept.id !== 'string' || !basisIds.has(concept.id)))
+        ) {
+          throw new RequestError(409, '口诀提议绑定或依据不完整，无法采纳。');
+        }
+        const sealed = await isPracticeWorkbookTx(innerTx, factId(binding.paperId)) ||
+          await sealedAssessment(
+            innerTx, [binding.paperId, attempt.id], { includeClassroom: true, filterUlids: false },
+          );
+        if (sealed) throw new RequestError(409, '封闭测评期间无法采纳口诀提议。');
+      } else {
+        const targetId = rec.kind === 'material' ? rec.materialId : rec.paperId;
+        if (typeof targetId !== 'string' || !basisIds.has(targetId)) {
+          throw new RequestError(409, '标词提议依据未覆盖目标来源，无法采纳。');
+        }
+        if (rec.kind === 'question') {
+          if (typeof rec.attemptId === 'string' && !basisIds.has(rec.attemptId)) {
+            throw new RequestError(409, '标词提议依据未覆盖关联作答，无法采纳。');
           }
+          const sealIds = [targetId, ...(typeof rec.attemptId === 'string' ? [rec.attemptId] : [])];
+          const sealed = await isPracticeWorkbookTx(innerTx, factId(targetId)) ||
+            await sealedAssessment(innerTx, sealIds, { includeClassroom: true, filterUlids: false });
+          if (sealed) throw new RequestError(409, '封闭测评期间无法采纳标词提议。');
         }
       }
       return proposedInput;
@@ -705,7 +881,15 @@ export async function decideTakeawayProposal(
 }
 
 export async function undoTakeawayAction(db: Db, undoToken: string, requestId?: string) {
-  const token = commandId(undoToken);
+  const token = await verifyUndoCommandScope(
+    db,
+    undoToken,
+    [saveTakeawayMnemonicCommand, markStudyTextL1],
+    (fact, cmdType) => cmdType === saveTakeawayMnemonicCommand
+      ? fact.type === claimType && isOwnWordsClaim(fact.value)
+      : fact.type === studyMarkType,
+    '找不到可撤回的助记或标词记录。',
+  );
   return undoCommand(db, {
     learner: studioLearner,
     commandId: token,
@@ -718,8 +902,8 @@ export async function undoTakeawayAction(db: Db, undoToken: string, requestId?: 
 export async function readTakeawaySurface(
   db: Db,
   target:
-    | Readonly<{ kind: 'own_words'; paperId: string; attemptId: string; itemId: string }>
-    | Readonly<{ kind: 'vocab_mark'; markId?: string }>,
+    | Readonly<{ kind: 'own_words'; paperId: string; attemptId: string; itemId: string; takeawayId?: string }>
+    | Readonly<{ kind: 'vocab_mark'; markId?: string; limit?: number }>,
 ) {
   return studioHost(db).snapshot(async tx => {
     const held = await listMemoryHolds(tx);
@@ -730,24 +914,84 @@ export async function readTakeawaySurface(
       ) {
         return null;
       }
-      const rows = await currentTakeaways(tx, storagePurpose);
-      const match = rows.find(row =>
-        !held.has(row.id) &&
-        isOwnWordsClaim(row.data, undefined, factId(target.attemptId), factId(target.paperId), target.itemId));
-      if (!match) return null;
-      const meta = claimAnchorOf(match.data);
-      return meta ? { id: match.id, rev: match.currentRev, text: meta.text ?? '', anchor: meta } : null;
+      const pId = factId(target.paperId);
+      const aId = factId(target.attemptId);
+      const projectOwn = (fact: FactSnapshot, truncated: boolean) => {
+        if (held.has(fact.ref.id)) return null;
+        if (!isOwnWordsClaim(fact.value, undefined, aId, pId, target.itemId)) return null;
+        const refs = collectReferencedIds(fact.value);
+        if ([...refs].some(id => held.has(id))) return null;
+        const meta = claimAnchorOf(fact.value);
+        if (!meta) return null;
+        return {
+          id: fact.ref.id,
+          rev: fact.ref.rev,
+          text: meta.text ?? '',
+          anchor: meta,
+          sticky: optionalRecord(fact.value)?.sticky === true,
+          purpose: fact.purpose,
+          truncated,
+        };
+      };
+      if (target.takeawayId !== undefined) {
+        if (!isUlid(target.takeawayId) || held.has(target.takeawayId)) return null;
+        const tId = factId(target.takeawayId);
+        const sup = await listLiveFactRows(tx, {
+          types: [claimType],
+          jsonField: [['supersedes', 'id'], tId],
+          limit: 1,
+        });
+        if (sup.length > 0) return null;
+        const single = await readAvailable(() => storageRead(tx).fact(tId, { mode: 'following' }));
+        return single ? projectOwn(single, false) : null;
+      }
+      const { rows, truncated } = await listBoundOwnWordsTakeaways(tx, pId, aId, target.itemId);
+      for (const row of rows) {
+        const projected = projectOwn(row, truncated);
+        if (projected) return projected;
+      }
+      return null;
     }
-    const read = storageRead(tx);
-    const extReader = createExternalSourceReader(tx, { purpose, recipient: () => true });
-    const study = workbookStudyReaders(tx, read, vocabularyReader(tx, extReader));
+
+    const read = heldFilteringRead(storageRead(tx), held);
+    const extReader = heldFilteringRead(
+      createExternalSourceReader(tx, { purpose, recipient: f => !held.has(f.ref.id) }),
+      held,
+    );
+    const baseStudy = workbookStudyReaders(tx, read, vocabularyReader(tx, extReader));
+    const study = {
+      material: baseStudy.material,
+      question: {
+        fact: read.fact,
+        questionSource: async (pId: string, rev: Revision, qId: string, aId: string | undefined) => {
+          if (held.has(pId) || (aId && held.has(aId))) return undefined;
+          return baseStudy.question.questionSource(pId, rev, qId, aId);
+        },
+      },
+      answer: async (aId: string, qId: string) => {
+        if (held.has(aId)) return undefined;
+        return baseStudy.answer(aId, qId);
+      },
+    };
+    const isOccurrenceSafe = (occ: NonNullable<Awaited<ReturnType<typeof readStudyOccurrence>>>) => {
+      if (held.has(occ.id)) return false;
+      if (occ.mark.kind === 'material') return !held.has(occ.mark.materialId);
+      return !held.has(occ.mark.paperId) && (!occ.mark.attemptId || !held.has(occ.mark.attemptId));
+    };
     if (target.markId) {
       if (!isUlid(target.markId) || held.has(target.markId)) return null;
-      return (await readStudyOccurrence(tx, study, target.markId, study.answer)) ?? null;
+      const occ = await readStudyOccurrence(tx, study, target.markId, study.answer);
+      return occ && isOccurrenceSafe(occ) ? occ : null;
     }
-    const entries = await readStudyEntries(tx, study, study.answer);
-    return entries.map(e => ({ ...e, occurrences: e.occurrences.filter(o => !held.has(o.id)) }))
+    const cap = Math.max(1, Math.min(VOCAB_SURFACE_LIMIT, Math.trunc(target.limit ?? VOCAB_SURFACE_LIMIT)));
+    const { entries, truncated } = await readStudyEntriesBounded(tx, study, study.answer, {
+      limit: cap,
+      purpose: storagePurpose,
+    });
+    const filtered = entries
+      .map(e => ({ ...e, occurrences: e.occurrences.filter(isOccurrenceSafe) }))
       .filter(e => e.occurrences.length > 0);
+    return { entries: filtered, truncated };
   });
 }
 

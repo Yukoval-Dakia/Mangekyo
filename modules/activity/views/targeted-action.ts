@@ -122,7 +122,7 @@ export function projectTargetedActionLedger(input: Readonly<{
     answered = input.classroomProgress.answeredCount > 0;
     graded = input.classroomProgress.gradedCount > 0;
   }
-  const corrected = issued && corrections.length > 0;
+  const corrected = issued && answered && graded && corrections.length > 0;
   const stage: TargetedAccountingStage = corrected
     ? 'corrected'
     : graded
@@ -150,7 +150,7 @@ export function projectTargetedActionLedger(input: Readonly<{
     itemCount,
     ...(latestAttempt ? { latestAttempt } : {}),
     ...(gradeSummary ? { gradeSummary } : {}),
-    corrections: issued ? corrections : [],
+    corrections: corrected ? corrections : [],
   };
 }
 

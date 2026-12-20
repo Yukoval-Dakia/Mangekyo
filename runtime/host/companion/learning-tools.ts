@@ -12,12 +12,12 @@ import {
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '@mangekyo/teaching/question-read-receipts';
 import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  commandId, factId, isFactUnavailable, readFactCollection, readLearnerClock, recordLocalRead, snapshotFactReaders,
-  type Db, type FactSnapshot, type Json, type ReadTransaction,
+  commandId, factId, isFactUnavailable, readAvailable, readFactCollection, readLearnerClock, recordLocalRead,
+  snapshotFactReaders, type Db, type FactSnapshot, type Json, type JsonObject, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
-import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
-import { tryOr } from '@mangekyo/module-activity/views/validation';
+import { studyRecordType, studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { isUlid, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
@@ -48,7 +48,7 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
 import { purpose, stableId, storageRead, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
-import { readTeachingTurn } from '../core/reading.ts';
+import { readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { teachingRecipient } from '../knowledge/context-focus.ts';
@@ -58,7 +58,8 @@ import { openStudioRetrieval } from '../knowledge/studio-retrieval.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readLearningSdk } from './learning-sdk.ts';
 import { executeManageActivityExtended } from './activity-management.ts';
-import { executeProposeTakeaway } from './takeaway-tools.ts';
+import { collectReferencedIds, isRefusedInTx, isTurnOnlyFact } from './action-guards.ts';
+import { executeProposeTakeaway, parseQuoteArg, verifyLearnerVerbatimQuote } from './takeaway-tools.ts';
 import { executePrepareTargetedAction } from './targeted-actions.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
@@ -202,7 +203,9 @@ export function openLearningTools(options: {
     });
 
   async function commitPlanRule(
-    prefix: string, step: number,
+    prefix: string, step: number, retry: { tool: string; args: JsonObject },
+    work: Record<string, unknown>,
+    requestQuote: ReturnType<typeof parseQuoteArg>,
     build: (tx: ReadTransaction) => Promise<{ data: Json; payload: Record<string, unknown> }>,
   ) {
     const host = studioHost(db, { actor: 'companion' });
@@ -210,6 +213,34 @@ export function openLearningTools(options: {
     const id = factId(stableId('plan-rule', cmdId));
     return host.lockedCommand([await studioModule('plan')], createStudioCommandHooks(), async (tx, handle) => {
       await authorize(tx);
+      if ((await readCarePause(storageRead(tx), factId(stableId('care-pause', studioLearner)))).active) {
+        return toolFailure('access_revoked', '关怀暂停期间暂不写入校园安排。', retry);
+      }
+      const turnFact = await readAvailable(() => readOwnStudyTurn(tx, turn));
+      if (isTurnOnlyFact(turnFact)) {
+        return toolFailure('access_revoked', '仅本轮对话不支持持久化校园安排。', retry);
+      }
+      const turnSessionId = turnFact ? tryOr(() => studyTurn(turnFact.value).sessionId) : undefined;
+      const guardIds = new Set<string>([
+        id,
+        ...(isUlid(turn) ? [turn] : []),
+        ...(turnSessionId ? [turnSessionId] : []),
+        ...(requestQuote ? [requestQuote.sourceId] : []),
+        ...collectReferencedIds(work),
+      ]);
+      const held = await listMemoryHolds(tx);
+      if ([...guardIds].some(gid => held.has(gid))) {
+        return toolFailure('access_revoked', '当前会话或关联来源已暂缓，未写入校园安排。', retry);
+      }
+      if (await isRefusedInTx(tx, guardIds)) {
+        return toolFailure('access_revoked', '存在有效拒绝约束，未写入校园安排。', retry);
+      }
+      if (requestQuote) {
+        const checked = await verifyLearnerVerbatimQuote(tx, requestQuote, held, maySend, turn);
+        if (!checked.ok) {
+          return toolFailure(checked.code, checked.message, retry, 'requestQuote');
+        }
+      }
       const { data, payload } = await build(tx);
       const receipt = await host.runCommand(handle, {
         id: cmdId, type: 'plan.recordSchoolRule', purpose: 'storage', input: { id, expectedRev: null, data },
@@ -230,8 +261,15 @@ export function openLearningTools(options: {
     action: 'reconcile_schoolwork' | 'report_overload', work: Record<string, unknown>, step: number,
   ) {
     const retry = { tool: 'manage_activity', args: { action } };
-    if (work.learnerAuthorized === false) {
+    if (work.learnerAuthorized !== undefined && typeof work.learnerAuthorized !== 'boolean') {
+      return toolFailure('invalid_args', 'learnerAuthorized 须为布尔值。', retry, 'learnerAuthorized');
+    }
+    if (work.learnerAuthorized !== true) {
       return toolFailure('access_revoked', '未获学习者明确授权，未写入校园安排。', retry, 'learnerAuthorized');
+    }
+    const requestQuote = work.requestQuote === undefined ? undefined : parseQuoteArg(work.requestQuote, 240);
+    if (work.requestQuote !== undefined && !requestQuote) {
+      return toolFailure('invalid_args', 'requestQuote 格式无效。', retry, 'requestQuote');
     }
     const now = new Date().toISOString();
     const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo';
@@ -243,11 +281,6 @@ export function openLearningTools(options: {
       return toolFailure('invalid_args', '时区格式无效，请传合法的 IANA 时区。', retry, 'timeZone');
     }
     if (action === 'reconcile_schoolwork') {
-      const paused = await studioHost(db).snapshot(async tx =>
-        (await readCarePause(storageRead(tx), factId(stableId('care-pause', studioLearner)))).active);
-      if (paused) {
-        return toolFailure('access_revoked', '关怀暂停期间暂不写入校内作业核销。', retry);
-      }
       let parsed: ReturnType<typeof parseHomeworkTriageInput>;
       try {
         parsed = parseHomeworkTriageInput(work, fallbackDay);
@@ -255,7 +288,7 @@ export function openLearningTools(options: {
       } catch (error) {
         return toolFailure('invalid_args', error instanceof Error ? error.message : '校内作业参数无效。', retry, 'topic');
       }
-      return commitPlanRule('companion-schoolwork', step, async tx => {
+      return commitPlanRule('companion-schoolwork', step, retry, work, requestQuote, async tx => {
         const assembled = await createLearnerContextAssembler(tx).assemble({
           surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'],
           recipientCheck: async fact => maySend(fact), now, timeZone,
@@ -283,7 +316,7 @@ export function openLearningTools(options: {
       return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, field);
     }
     const { rule: data, ...payload } = storm;
-    return commitPlanRule('companion-storm', step, async () => ({ data, payload }));
+    return commitPlanRule('companion-storm', step, retry, work, requestQuote, async () => ({ data, payload }));
   }
 
   const extendedActions = new Set([

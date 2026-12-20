@@ -167,6 +167,32 @@ it('MAN-633 轻量单选与带单位数值走统一检查点校验，停问不�
   expect(evaluateResponse(nu, { answers: numAns(5.2, 'm/s') }).outcome).toBe('incorrect');
   expect(evaluateResponse(nu, { answers: numAns(5, 'km/h') }).outcome).toBe('incorrect');
   expect(() => evaluateResponse(nu, { answers: numAns(5) })).toThrow();
+
+  // C3: scaled unit conversion & cross-dimension rejection.
+  const scaled = parseLearnerPrompt({
+    kind: 'numeric_with_unit', prompt: '1 米等于多少厘米？', unit: 'cm',
+    acceptedUnits: ['cm', 'm'], expectedValue: 1, expectedUnit: 'm', intent: 'micro_check',
+  });
+  expect(evaluateResponse(scaled, { answers: numAns(100, 'cm') }).outcome).toBe('correct');
+  expect(evaluateResponse(scaled, { answers: numAns(1, 'm') }).outcome).toBe('correct');
+  expect(evaluateResponse(scaled, { answers: numAns(100, 'm') }).outcome).toBe('incorrect');
+  expect(evaluateResponse(scaled, { answers: numAns(1, 'cm') }).outcome).toBe('incorrect');
+  const speed = parseLearnerPrompt({
+    kind: 'numeric_with_unit', prompt: '求速度', unit: 'm/s',
+    acceptedUnits: ['m/s', 'km/h', 'm·s⁻¹'], expectedValue: 10, intent: 'micro_check',
+  });
+  expect(evaluateResponse(speed, { answers: numAns(36, 'km/h') }).outcome).toBe('correct');
+  expect(evaluateResponse(speed, { answers: numAns(10, 'km/h') }).outcome).toBe('incorrect');
+  expect(evaluateResponse(speed, { answers: numAns(10, 'm·s⁻¹') }).outcome).toBe('correct');
+  for (const badUnits of [
+    { unit: 'm', acceptedUnits: ['m', 's'], expectedValue: 1 },
+    { unit: 'm', expectedUnit: 'kg', expectedValue: 1 },
+    { unit: 'foo', acceptedUnits: ['foo', 'bar'], expectedValue: 1 },
+  ]) {
+    expect(() => parseLearnerPrompt({
+      kind: 'numeric_with_unit', prompt: '换算', intent: 'micro_check', ...badUnits,
+    })).toThrow();
+  }
 });
 
 it('MAN-633 靶向行动五阶段分账（准备/发放/作答/批改/订正）与原表面回读', () => {
@@ -222,6 +248,17 @@ it('MAN-633 靶向行动五阶段分账（准备/发放/作答/批改/订正）�
   });
   expect(pending.stage).toBe('answered');
   expect(pending.accounting).toMatchObject({ issued: true, answered: true, graded: false, corrected: false });
+  const ungradedWithCorr = projectTargetedActionLedger({
+    candidateId: candId, candidateRev: 2 as Revision, action: issuedAction, issuedValid: true,
+    attempts: [],
+    corrections: [{
+      correctionId: factId(stableId('ta-c0')), attemptId: a2, itemId: 'q1',
+      correctedAt: '2026-12-20T00:01:30.000Z',
+    }],
+  });
+  expect(ungradedWithCorr.stage).toBe('issued');
+  expect(ungradedWithCorr.accounting.corrected).toBe(false);
+  expect(ungradedWithCorr.corrections).toEqual([]);
   const corrected = projectTargetedActionLedger({
     candidateId: candId, candidateRev: 2 as Revision, action: issuedAction, issuedValid: true,
     attempts: [{

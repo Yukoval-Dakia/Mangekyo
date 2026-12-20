@@ -45,6 +45,7 @@ export const prepareTargetedActionDefinition = toolDef(
     topic: { type: 'string', minLength: 1, maxLength: 160 },
     minutes: { type: 'integer', minimum: 5, maximum: 90 },
     rationale: { type: 'string', minLength: 1, maxLength: 240 },
+    requestQuote: quoteRefSchema,
   },
   ['kind', 'anchor'],
 );
@@ -79,8 +80,8 @@ export const proposeTakeawayDefinition = toolDef(
 
 export const manageActivityDefinition = toolDef(
   'manage_activity',
-  '管理学习活动与校园共驾安排。L1 绿灯仅在明确授权且可撤回时直落（reconcile_schoolwork、report_overload，' +
-    '以及 learnerAuthorized=true 时的 create_todo、create_note）；未授权或修改已有待办走黄灯 L2 提议；' +
+  '管理学习活动与校园共驾安排。L1 绿灯仅在 learnerAuthorized=true 且可撤回时直落（reconcile_schoolwork、' +
+    'report_overload、create_todo、create_note）；未授权或修改已有待办走拒绝/黄灯 L2 提议；' +
     '考期（draft_exam）、学习目标（draft_goal）与锁定任务（draft_lock）一律只起草并等待红灯 L3 显式确认。',
   {
     action: {
@@ -109,7 +110,7 @@ export const manageActivityDefinition = toolDef(
     until: isoDateSchema,
     timeZone: { ...textSchema, maxLength: 64 },
     title: { type: 'string', minLength: 1, maxLength: 240 },
-    markdown: { type: 'string', minLength: 1, maxLength: 16000 },
+    markdown: { type: 'string', minLength: 1, maxLength: 8000 },
     materialId: ulidSchema,
     materialRev: posIntSchema,
     taskId: ulidSchema,

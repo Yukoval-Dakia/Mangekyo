@@ -5,6 +5,7 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import {
   absRational, choice, compareRationals, numericAnswerRational, rationalOf, subtractRationals,
+  type Rational,
 } from '@mangekyo/module-content/views/parse';
 import {
   forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, projectMkxFormula,
@@ -38,7 +39,249 @@ function boundUnit(nodes: readonly MkxNode[], slotId: string, path: string): unk
   return undefined;
 }
 
-function answersFor(slots: readonly AnswerSlot[], raw: unknown, controls?: readonly MkxNode[]) {
+type UnitSpec = Readonly<{ dimension: string; num: bigint; den: bigint }>;
+
+type UnitEntry = readonly [readonly string[], bigint, bigint];
+type UnitGroup = Readonly<{ dimension: string; units: readonly UnitEntry[] }>;
+
+const UNIT_GROUPS: readonly UnitGroup[] = [
+  {
+    dimension: 'length',
+    units: [
+      [['nm'], 1n, 1_000_000_000n],
+      [['μm', 'µm', 'um'], 1n, 1_000_000n],
+      [['mm', '毫米'], 1n, 1000n],
+      [['cm', '厘米'], 1n, 100n],
+      [['dm', '分米'], 1n, 10n],
+      [['m', '米'], 1n, 1n],
+      [['km', '千米', '公里'], 1000n, 1n],
+    ],
+  },
+  {
+    dimension: 'mass',
+    units: [
+      [['μg', 'µg', 'ug'], 1n, 1_000_000_000n],
+      [['mg', '毫克'], 1n, 1_000_000n],
+      [['g', '克'], 1n, 1000n],
+      [['kg', '千克', '公斤'], 1n, 1n],
+      [['t', '吨'], 1000n, 1n],
+    ],
+  },
+  {
+    dimension: 'time',
+    units: [
+      [['μs', 'µs', 'us'], 1n, 1_000_000n],
+      [['ms', '毫秒'], 1n, 1000n],
+      [['s', 'sec', '秒'], 1n, 1n],
+      [['min', '分钟', '分'], 60n, 1n],
+      [['h', 'hr', '小时', '时'], 3600n, 1n],
+      [['d', 'day', '天'], 86400n, 1n],
+    ],
+  },
+  {
+    dimension: 'speed',
+    units: [
+      [['mm/s', 'mm·s^-1'], 1n, 1000n],
+      [['cm/s', 'cm·s^-1', '厘米/秒'], 1n, 100n],
+      [['m/min', 'm·min^-1'], 1n, 60n],
+      [['km/h', 'km·h^-1', 'km/hr', '千米/时', '千米/小时', '公里/小时'], 5n, 18n],
+      [['m/s', 'm·s^-1', '米/秒'], 1n, 1n],
+      [['km/s', 'km·s^-1', '千米/秒'], 1000n, 1n],
+    ],
+  },
+  {
+    dimension: 'acceleration',
+    units: [
+      [['cm/s^2', 'cm·s^-2'], 1n, 100n],
+      [['m/s^2', 'm·s^-2'], 1n, 1n],
+    ],
+  },
+  {
+    dimension: 'area',
+    units: [
+      [['mm^2'], 1n, 1_000_000n],
+      [['cm^2', '平方厘米'], 1n, 10_000n],
+      [['dm^2', '平方分米'], 1n, 100n],
+      [['m^2', '平方米'], 1n, 1n],
+      [['ha', '公顷'], 10_000n, 1n],
+      [['km^2', '平方千米'], 1_000_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'volume',
+    units: [
+      [['mm^3'], 1n, 1_000_000_000n],
+      [['cm^3', 'mL', 'ml', '毫升'], 1n, 1_000_000n],
+      [['dm^3', 'L', 'l', '升'], 1n, 1000n],
+      [['m^3', '立方米'], 1n, 1n],
+    ],
+  },
+  {
+    dimension: 'force',
+    units: [
+      [['mN'], 1n, 1000n],
+      [['N', '牛', '牛顿'], 1n, 1n],
+      [['kN'], 1000n, 1n],
+      [['MN'], 1_000_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'energy',
+    units: [
+      [['mJ'], 1n, 1000n],
+      [['J', '焦', '焦耳'], 1n, 1n],
+      [['kJ'], 1000n, 1n],
+      [['MJ'], 1_000_000n, 1n],
+      [['Wh', 'W·h'], 3600n, 1n],
+      [['kWh', 'kW·h'], 3_600_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'power',
+    units: [
+      [['mW'], 1n, 1000n],
+      [['W', '瓦', '瓦特'], 1n, 1n],
+      [['kW'], 1000n, 1n],
+      [['MW'], 1_000_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'electric_current',
+    units: [
+      [['μA', 'µA', 'uA'], 1n, 1_000_000n],
+      [['mA'], 1n, 1000n],
+      [['A', '安', '安培'], 1n, 1n],
+      [['kA'], 1000n, 1n],
+    ],
+  },
+  {
+    dimension: 'electric_voltage',
+    units: [
+      [['μV', 'µV', 'uV'], 1n, 1_000_000n],
+      [['mV'], 1n, 1000n],
+      [['V', '伏', '伏特'], 1n, 1n],
+      [['kV'], 1000n, 1n],
+    ],
+  },
+  {
+    dimension: 'electric_resistance',
+    units: [
+      [['mΩ', 'mohm'], 1n, 1000n],
+      [['Ω', 'ohm', '欧', '欧姆'], 1n, 1n],
+      [['kΩ', 'kohm'], 1000n, 1n],
+      [['MΩ', 'Mohm'], 1_000_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'electric_charge',
+    units: [
+      [['μC', 'µC', 'uC'], 1n, 1_000_000n],
+      [['mC'], 1n, 1000n],
+      [['C', '库', '库仑'], 1n, 1n],
+    ],
+  },
+  {
+    dimension: 'frequency',
+    units: [
+      [['Hz', 's^-1'], 1n, 1n],
+      [['kHz'], 1000n, 1n],
+      [['MHz'], 1_000_000n, 1n],
+      [['GHz'], 1_000_000_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'pressure',
+    units: [
+      [['Pa', 'N/m^2', 'N·m^-2'], 1n, 1n],
+      [['hPa'], 100n, 1n],
+      [['kPa'], 1000n, 1n],
+      [['MPa'], 1_000_000n, 1n],
+    ],
+  },
+  {
+    dimension: 'angle_deg',
+    units: [
+      [['″', 'arcsec'], 1n, 3600n],
+      [['′', 'arcmin'], 1n, 60n],
+      [['°', 'deg', '度'], 1n, 1n],
+    ],
+  },
+  {
+    dimension: 'angle_rad',
+    units: [
+      [['mrad'], 1n, 1000n],
+      [['rad', '弧度'], 1n, 1n],
+    ],
+  },
+  {
+    dimension: 'percent',
+    units: [
+      [['‰'], 1n, 1000n],
+      [['%'], 1n, 100n],
+    ],
+  },
+];
+
+function normalizeUnitKey(raw: string): string {
+  return raw
+    .trim()
+    .replaceAll('⁻¹', '^-1')
+    .replaceAll('⁻²', '^-2')
+    .replaceAll('⁻³', '^-3')
+    .replaceAll('¹', '^1')
+    .replaceAll('²', '^2')
+    .replaceAll('³', '^3')
+    .replaceAll('−', '-')
+    .replace(/[⋅∙*×]/g, '·')
+    .replace(/\s*([/·^])\s*/g, '$1')
+    .replace(/\s+/g, '');
+}
+
+function lookupUnitSpec(unit: string): UnitSpec | undefined {
+  const key = normalizeUnitKey(unit);
+  for (const group of UNIT_GROUPS) {
+    for (const [aliases, num, den] of group.units) {
+      if (aliases.includes(key)) return { dimension: group.dimension, num, den };
+    }
+  }
+  return undefined;
+}
+
+function gcdBigInt(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1n;
+}
+
+function multiplyRationals(left: Rational, right: Rational): Rational {
+  const num = left.numerator * right.numerator;
+  const den = left.denominator * right.denominator;
+  const g = gcdBigInt(num, den);
+  return { numerator: num / g, denominator: den / g };
+}
+
+function unitConversionRatio(fromUnit: string, toUnit: string): Rational | null {
+  if (fromUnit === toUnit) return { numerator: 1n, denominator: 1n };
+  const from = lookupUnitSpec(fromUnit);
+  const to = lookupUnitSpec(toUnit);
+  if (!from || !to || from.dimension !== to.dimension) return null;
+  const num = from.num * to.den;
+  const den = from.den * to.num;
+  const g = gcdBigInt(num, den);
+  return { numerator: num / g, denominator: den / g };
+}
+
+function answersFor(
+  slots: readonly AnswerSlot[],
+  raw: unknown,
+  controls?: readonly MkxNode[],
+  acceptedUnits?: readonly string[],
+) {
   const fields = slots.flatMap(s => s.fields.map(f => ({ ...f, slotId: s.slotId })));
   if (!Array.isArray(raw) || raw.length !== fields.length) invalid();
   const answers = fields.map(({ slotId, path, kind }) => {
@@ -49,7 +292,14 @@ function answersFor(slots: readonly AnswerSlot[], raw: unknown, controls?: reado
     // learner submission or infer a unit from the prose of a question.
     if (controls && kind === 'numeric') {
       const unit = boundUnit(controls, slotId, path);
-      if (unit !== undefined && unit !== value.unit) invalid();
+      if (unit !== undefined && unit !== value.unit) {
+        const convertible = acceptedUnits !== undefined &&
+          typeof unit === 'string' &&
+          typeof value.unit === 'string' &&
+          acceptedUnits.includes(value.unit) &&
+          unitConversionRatio(value.unit, unit) !== null;
+        if (!convertible) invalid();
+      }
       if (unit === undefined && (value.unit === undefined || value.unit === '')) {
         return { slotId, path, value: answerValue({ ...value, unit: null }, kind) };
       }
@@ -264,7 +514,12 @@ function safeAcceptedUnits(raw: unknown, requiredUnit?: string): readonly string
   if (!Array.isArray(raw) || !raw.length || raw.length > 6) invalid();
   const units = raw.map(safeUnit);
   if (new Set(units).size !== units.length) invalid();
-  if (requiredUnit !== undefined && !units.includes(requiredUnit)) invalid();
+  if (requiredUnit !== undefined) {
+    if (!units.includes(requiredUnit)) invalid();
+    for (const u of units) {
+      if (unitConversionRatio(u, requiredUnit) === null) invalid();
+    }
+  }
   return units;
 }
 
@@ -393,9 +648,13 @@ export function compileLightweightPrompt(input: unknown): Record<string, unknown
   if (!hasExpected && (row.expectedUnit !== undefined || row.tolerance !== undefined)) {
     throw new LearnerPromptError('check');
   }
-  const expectedUnit = row.expectedUnit === undefined ? unit : parsePart('check', () => safeUnit(row.expectedUnit));
+  const expectedUnit = row.expectedUnit === undefined
+    ? unit : parsePart('check', () => safeUnit(row.expectedUnit));
+  const effectiveAcceptedUnits = acceptedUnits ??
+    (hasExpected && expectedUnit !== unit ? [unit, expectedUnit] : undefined);
   if (hasExpected) {
-    const allowedUnits = acceptedUnits ?? [unit];
+    if (unitConversionRatio(expectedUnit, unit) === null) throw new LearnerPromptError('check');
+    const allowedUnits = effectiveAcceptedUnits ?? [unit];
     if (!allowedUnits.includes(expectedUnit)) throw new LearnerPromptError('check');
     if (
       (typeof row.expectedValue !== 'number' && typeof row.expectedValue !== 'string') ||
@@ -417,7 +676,7 @@ export function compileLightweightPrompt(input: unknown): Record<string, unknown
           value: { kind: 'numeric', value: row.expectedValue, unit: expectedUnit },
         }],
         ...(tolerance !== undefined && { tolerance }),
-        ...(acceptedUnits && { acceptedUnits }),
+        ...(effectiveAcceptedUnits && { acceptedUnits: effectiveAcceptedUnits }),
       }
     : { evaluator: 'none' };
   return {
@@ -432,14 +691,15 @@ function promptCheck(raw: unknown, slots: readonly AnswerSlot[], controls: reado
     ? { evaluator: 'none', criteria: undefined, tolerance: undefined, acceptedUnits: undefined }
     : strictRecord(raw, '核验', ['evaluator', 'criteria', 'tolerance', 'acceptedUnits']);
   const evaluator = choice(check.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式');
-  const criteria = check.criteria === undefined ? undefined : answersFor(slots, check.criteria, controls);
+  const rawAccepted = safeAcceptedUnits(check.acceptedUnits);
+  const criteria = check.criteria === undefined ? undefined : answersFor(slots, check.criteria, controls, rawAccepted);
   const tolerance = safeTolerance(check.tolerance);
   const hasNumeric = Boolean(criteria?.some(c => c.value.kind === 'numeric'));
   if (tolerance !== undefined && !hasNumeric) invalid();
   const numericUnit = criteria?.find(c => c.value.kind === 'numeric')?.value;
   const requiredUnit = numericUnit?.kind === 'numeric' && numericUnit.unit !== null ? numericUnit.unit : undefined;
+  if (rawAccepted !== undefined && (!hasNumeric || requiredUnit === undefined)) invalid();
   const acceptedUnits = safeAcceptedUnits(check.acceptedUnits, requiredUnit);
-  if (acceptedUnits !== undefined && !hasNumeric) invalid();
   return {
     evaluator,
     ...(evaluator !== 'none' && criteria && { criteria }),
@@ -495,12 +755,22 @@ function matchesCriterion(
 ) {
   if (expected.kind === 'numeric' && actual.kind === 'numeric' &&
       (check.tolerance !== undefined || check.acceptedUnits !== undefined)) {
-    const unitOk = check.acceptedUnits
-      ? (actual.unit !== null && check.acceptedUnits.includes(actual.unit))
-      : expected.unit === actual.unit;
-    if (!unitOk) return false;
-    const [left, right] = [numericAnswerRational(expected.value), numericAnswerRational(actual.value)];
+    if (expected.unit === null || actual.unit === null) {
+      if (expected.unit !== actual.unit) return false;
+    } else {
+      const unitOk = check.acceptedUnits
+        ? check.acceptedUnits.includes(actual.unit)
+        : expected.unit === actual.unit;
+      if (!unitOk) return false;
+    }
+    const left = numericAnswerRational(expected.value);
+    let right = numericAnswerRational(actual.value);
     if (left === null || right === null) return false;
+    if (expected.unit !== null && actual.unit !== null && expected.unit !== actual.unit) {
+      const ratio = unitConversionRatio(actual.unit, expected.unit);
+      if (ratio === null) return false;
+      right = multiplyRationals(right, ratio);
+    }
     if (check.tolerance !== undefined && check.tolerance > 0) {
       const tol = rationalOf(check.tolerance);
       return tol !== null && compareRationals(absRational(subtractRationals(right, left)), tol) <= 0;
