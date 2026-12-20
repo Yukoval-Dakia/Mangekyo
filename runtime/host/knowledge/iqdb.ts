@@ -9,7 +9,8 @@ import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
   failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
-  listCompletedEffects, listFactsStatus, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
+  listCompletedEffects, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
+  readFactRevHistory, readFactsWithRevs, readLearnerClock,
   listTombstonedIds, readSlotStatus, revalidateManifest, snapshotFactReaders, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject,
   type ReadTransaction, type Revision, type Tick,
@@ -978,8 +979,8 @@ type AuthorizedAssetReader = (id: string, rev: Revision) => Promise<QuestionAsse
 
 async function loadPartOfLinks(tx: ReadTransaction, ids: readonly string[]) {
   const idSet = new Set(ids);
-  const rows = ids.length ? await listLiveFactRows(tx, {
-    types: [knowledgeEdgeType], purpose: 'teaching', jsonField: ['kind', 'part_of'], order: 'id',
+  const rows = ids.length ? await readEdgeDirectory(tx, {
+    anchors: ids, direction: 'out', relations: ['part_of'], purpose: 'teaching', order: 'id',
   }) : [];
   const links = new Map<string, QuestionRefItem & { edge: ReturnType<typeof parseKnowledgeEdge> }>();
   for (const row of rows) {

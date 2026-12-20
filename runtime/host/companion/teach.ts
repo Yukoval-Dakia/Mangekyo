@@ -19,7 +19,8 @@ import { createTurnWitnessLedger, methodLocator, type TurnContextReceipt } from 
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   bindSessionPayloadSources, derivationId, factId, failWork, finishWork, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
-  listEffectLabels, listEffectRows, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readFactOrigin,
+  iterateObjectCatalog, listEffectLabels, listEffectRows, listFactIds, parseManifest, readDerivationSlot,
+  readFactOrigin, readObjectCatalog,
   readReadyWork, readTurnStreamEvents, readWork, recordLocalRead, runEffect, type WorkRef,
   recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
@@ -99,7 +100,7 @@ const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
 
 async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Promise<boolean> {
   if (jit) return true;
-  const claims = await listLiveFactRows(tx, { types: [claimType] });
+  const claims = await readObjectCatalog(tx, { types: [claimType] });
   // Legacy refusal records can lack a version. Only a different claim can supersede them.
   const replaced = new Set<string>();
   for (const { id, data } of claims) {
@@ -118,13 +119,13 @@ async function activeRefusal(tx: ReadTransaction, jit: boolean, now: number): Pr
 
 async function reentry(tx: ReadTransaction, slotKey: string, historyLength: number, now: number): Promise<boolean> {
   if (historyLength > 0) return false;
-  const attempts = await listLiveFactRows(tx, {
-    types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
-    order: 'created_desc_id_desc',
-  });
   let latest: { id: FactId; ms: number } | undefined;
   let considered = 0;
-  for (const { id, data } of attempts) {
+  for await (const { id, data } of iterateObjectCatalog(tx, {
+    types: ['activity.workbookAttempt', 'activity.studyRecord', 'activity.retentionPosttestSubmission'],
+    order: 'created_desc_id_desc',
+    pageSize: 16,
+  })) {
     const at = asStr(optionalRecord(data)?.submittedAt);
     if (id === slotKey || at === undefined) continue;
     const ms = Date.parse(at);

@@ -1,5 +1,6 @@
 import {
-  commandId, factId, listEffectReceipts, listLiveFactRows, readRecordedCommand, stableId, type DbTransaction, type ReadTransaction,
+  commandId, factId, iterateObjectCatalog, listEffectReceipts, readObjectCatalog, readRecordedCommand, stableId,
+  type DbTransaction, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { workbookPresentation } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import type { WorkbookAttemptView, WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
@@ -69,10 +70,10 @@ function consecutiveFailures(attempts: readonly WorkbookAttemptView[], item: str
 }
 
 async function latestBypass(tx: ReadTransaction, questionId: string) {
-  const rows = await listLiveFactRows(tx, {
-    types: [bypassType, mistakeCrystalType], purpose: 'storage', jsonField: ['questionId', questionId], order: 'created_desc',
-  });
-  for (const row of rows) {
+  for await (const row of iterateObjectCatalog(tx, {
+    types: [bypassType, mistakeCrystalType], purpose: 'storage', order: 'created_desc', pageSize: 32,
+  })) {
+    if (asRecord(row.data).questionId !== questionId) continue;
     const bypass = strategicBypass(row.data);
     if (!bypass.withdrawn) return Date.parse(bypass.at);
   }
@@ -92,8 +93,9 @@ export async function readStuckContext(
   if (!local) return;
   const localHour = Number(local.slice(11, 13)) + Number(local.slice(14)) / 60;
   const care = await readCarePause(storageRead(tx), factId(stableId('care-pause', tx.learner)), now.getTime());
-  const rows = await listLiveFactRows(tx, {
-    types: [campaignArcType, triagePolicyType, planRuleType, 'plan.goal', 'activity.studyGoal'], purpose: 'storage', order: 'changed_desc',
+  const rows = await readObjectCatalog(tx, {
+    types: [campaignArcType, triagePolicyType, planRuleType, 'plan.goal', 'activity.studyGoal'],
+    purpose: 'storage', order: 'changed_desc',
   });
   const facts = rows.map(r => ({ ...r, data: asRecord(r.data) }));
   const state = extractStrategicStateFromFacts(facts, []);

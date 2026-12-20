@@ -1,4 +1,6 @@
-import { canonicalJsonString, listLiveFactRows, type Db, type FactId, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import {
+  canonicalJsonString, listLiveFactRows, readObjectCatalog, type Db, type FactId, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
 import { offeringType, readOffering, type VerifiedOffering } from '@mangekyo/module-companion/views/offering';
 import { surfaceHistory } from '@mangekyo/module-companion/views/surface-activity';
 import { surfacePlan, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
@@ -39,9 +41,10 @@ export async function projectSurface(
   const active = modelAvailable && budgetAvailable && (safe || owned?.action === 'visible');
   if (!carePaused && device.online && event !== 'restore' && (manual || active)) {
     const ids = manual ? [manual.id] : owned ? [owned.id] : undefined;
-    const rows = await listLiveFactRows(tx, {
-      types: [offeringType], purpose: 'teaching', jsonField: ['status', 'active'], ...(ids && { ids }),
-    });
+    const rows = ids
+      ? await listLiveFactRows(tx, { types: [offeringType], purpose: 'teaching', jsonField: ['status', 'active'], ids })
+      : (await readObjectCatalog(tx, { types: [offeringType], purpose: 'teaching' }))
+          .filter(row => (row.data as { status?: unknown } | null)?.status === 'active');
     const boundary = rows.length ? await surfaceBoundary(tx, now, timeZone) : undefined;
     for (const row of boundary ? rows : []) {
       const item = await readOffering(tx, row.id, now);

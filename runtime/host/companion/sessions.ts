@@ -13,8 +13,8 @@ import {
   type WorkspaceWriteReceipt, type WorkspaceWriteView,
 } from '@mangekyo/teaching/workspace-tools';
 import {
-  createAgentCheckpointStore, ensureAgentCheckpoints, ensureLearnerRow, factId, listFactsStatus, listLiveFactRows,
-  isRecord, readAvailable, readRecordedCommand,
+  createAgentCheckpointStore, ensureAgentCheckpoints, ensureLearnerRow, factId, listFactsStatus,
+  isRecord, readAvailable, readRecordedCommand, readSupersedingFacts,
   admitBackgroundTask, requestWork,
   type CommandId, type DbTransaction, type LoadedModule, type Tick,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
@@ -218,7 +218,10 @@ async function projectWrites(
     if (memoryType) memoryTypes.add(memoryType);
     return { write, fact, savedPage, current, memoryType };
   });
-  const replaced = collectSupersededClaimIds(memoryTypes.size ? await listLiveFactRows(tx, { types: [...memoryTypes] }) : []);
+  const memoryIds = pending.flatMap(entry => entry.memoryType ? [entry.write.id] : []);
+  const replaced = collectSupersededClaimIds(
+    memoryTypes.size ? await readSupersedingFacts(tx, { types: [...memoryTypes], targets: memoryIds }) : [],
+  );
   return Promise.all(
     pending.map(async ({ write, fact, savedPage, current, memoryType }) => {
       if (write.question?.status === 'saved') {

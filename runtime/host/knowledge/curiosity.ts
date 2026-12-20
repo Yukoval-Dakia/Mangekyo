@@ -1,4 +1,4 @@
-import { listEffectReceipts, listLiveFactRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { listEffectReceipts, readObjectCatalog, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import openQuestion from '@mangekyo/module-learner/facts/open-question';
 import {
   assertCuriosityFields, assertCuriosityWildernessPure, CURIOSITY_PURPOSE, isCuriosityIsolated, selectCuriosityEcho, type CuriosityNote,
@@ -16,7 +16,7 @@ export const cooldownLabel = 'curiosity-echo-dismissed';
 export async function readQuietHours(tx: ReadTransaction, now: number, timeZone?: string) {
   const [care, rows] = await Promise.all([
     readCarePauseStatus(tx, now),
-    listLiveFactRows(tx, {
+    readObjectCatalog(tx, {
       types: [campaignArcType, planRuleType, 'plan.goal', 'activity.studyGoal'], purpose: 'storage', order: 'changed_desc',
     }),
   ]);
@@ -39,7 +39,9 @@ export async function readQuietHours(tx: ReadTransaction, now: number, timeZone?
 }
 
 export async function readOpenQuestions(tx: ReadTransaction) {
-  const rows = await listLiveFactRows(tx, { types: [openQuestion.type], purpose: CURIOSITY_PURPOSE, order: 'changed_desc' });
+  const rows = await readObjectCatalog(tx, {
+    types: [openQuestion.type], purpose: CURIOSITY_PURPOSE, order: 'changed_desc',
+  });
   return rows.flatMap(row => {
     if (!isCuriosityIsolated(row) || row.purpose.length !== 1 || row.purpose[0] !== CURIOSITY_PURPOSE) return [];
     try {

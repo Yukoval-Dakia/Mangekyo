@@ -1,5 +1,12 @@
 export { admitBackgroundTask } from './projections/admission.ts';
-export { readFlowDirectory, type FlowDirectory } from './projections/frontier.ts';
+export {
+  countCatalogSubkinds, iterateObjectCatalog, listObjectCatalogHeads, readActiveMemoryHoldTargets,
+  readInteractiveCheckEvidence, readObjectCatalog, readSupersedingFacts,
+  type CatalogHeadRow, type CatalogOrder, type ObjectCatalogQuery,
+} from './projections/directory.ts';
+export {
+  readEdgeDirectory, readFlowDirectory, type EdgeDirectoryQuery, type FlowDirectory,
+} from './projections/frontier.ts';
 export { readCognitionCheckpoint, publishCognitionCheckpoint } from './projections/cognition.ts';
 export { conceptIdentities, publishConceptCheckpoints, readConceptCheckpoints } from './projections/checkpoint.ts';
 export { backfillCatalog } from './projections/catalog.ts';
@@ -66,7 +73,9 @@ export {
   stableId, type StalenessWatermarkCheck, storeSettledValue, type StudyMethodTemplateWire, SURFACE_BLOCK_MASKS, type Tick, timingSafeEqual,
   turnOnlyPurpose, upsertTurnStreamState, withLearnerLock
 } from './index.ts';
-export { assertDeletionWatermark, assertUnburned, deletionState, deletionWatermark, eraseOriginal } from './lifecycle.ts';
+export {
+  assertDeletionWatermark, assertUnburned, deletionState, deletionWatermark, ensureErasureFence, eraseOriginal,
+} from './lifecycle.ts';
 export { type LoadedModule, loadModuleDirectory } from './loader.ts';
 export { createSseWriter } from './realtime-stream.ts';
 export { ensureLearningRetrieval } from './retrieval-learning.ts';

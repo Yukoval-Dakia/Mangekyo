@@ -1,5 +1,6 @@
 import {
-  isFactUnavailable, listLiveFactRows, listRevisionProvenance, readAvailable, revisionsOnlyChangeGrants, snapshotFactReaders,
+  isFactUnavailable, listLiveFactRows, listRevisionProvenance, readAvailable, readEdgeDirectory,
+  revisionsOnlyChangeGrants, snapshotFactReaders,
   type ExternalSourceCheck, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
@@ -47,7 +48,11 @@ type Link = { pageId: FactId; conceptId: FactId; blockId?: string };
 async function teachingLinks(
   tx: ReadTransaction, read: ReturnType<typeof teachingReader>, filter: { pageId?: string; conceptIds?: Set<string> },
 ) {
-  const edges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'changed_desc' });
+  const anchors = [...(filter.pageId ? [filter.pageId] : []), ...(filter.conceptIds ? [...filter.conceptIds] : [])];
+  if (!anchors.length) return [];
+  const edges = await readEdgeDirectory(tx, {
+    anchors, direction: 'both', purpose: 'teaching', order: 'changed_desc',
+  });
   const links: Link[] = [];
   for (const row of edges) {
     const edge = tryOr(() => parseKnowledgeEdge(row.data));

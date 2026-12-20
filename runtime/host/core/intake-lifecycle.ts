@@ -5,8 +5,8 @@ import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receip
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   commandId, createCommandReadContext, deleteSessionEffects, factId, hasTurnStreamTable, isFactUnavailable, learnerId,
-  LifecycleError, listErasureRequestsRows, listFactsStatus, listLiveFactRows, readFactRevHistory, readFactsWithRevs,
-  readTurnStreamEvents,
+  LifecycleError, listErasureRequestsRows, listFactsStatus, readFactRevHistory, readFactsWithRevs,
+  readObjectCatalog, readTurnStreamEvents,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LearnerHost } from './learner-host.ts';
@@ -208,7 +208,7 @@ export const enqueueIntakeWork = (tx: DbTransaction, tick: Tick, slotType: strin
 /** Pending OCR/extraction documents are not stable reading basis until their completed revision lands. */
 export async function pendingIntakeOcrIds(tx: ReadTransaction) {
   const ids = new Set<string>();
-  for (const row of await listLiveFactRows(tx, { types: [intakeFactType], purpose: 'teaching' })) {
+  for (const row of await readObjectCatalog(tx, { types: [intakeFactType], purpose: 'teaching' })) {
     try {
       const document = intakeDocument(row.data);
       if (!isPendingLearningIntake(document)) continue;

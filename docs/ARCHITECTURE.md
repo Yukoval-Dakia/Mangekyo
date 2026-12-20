@@ -283,7 +283,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |
 | 记忆链接 | `kernel/src/retrieval-store.ts` | `queryLinkEmbeddingCandidates` 在截取候选前检查目标与双方来源 | 暂缓项不返回正文或分数，不占候选名额 |
 | 后台去重 | `kernel/src/projections/admission.ts` | 标题与策略复算复用学习者范围内的本地准入回执 | 只保留期限和状态，外部调用在锁外 |
-| 目录与邻接检索 | `kernel/src/projections/frontier.ts` | 题库、选题和名称按目录取证，图检索逐跳查双向边 | 同快照复核用途、暂缓与来源，禁止跨请求缓存 |
+| 目录与邻接检索 | `kernel/src/projections/{frontier,directory}.ts` | 题库、教材货架、概念先导、易混子图、锚点边、目录头/分页早停、交互核验与覆盖点查按 Kagami 投影取证，未覆盖时安全回退原账本 | 同快照复核用途、暂缓与来源，禁止跨请求缓存 |
 | 召回 | `executors/memory-engine/` | 今天计划、伴学与 dialectic 统一走 `facade.ts` 的 `recallStudy`，单预算、单嵌入配置、`degraded[]` 回执 | |
 | 检索 | `executors/memory-engine/{retrieve,ranking,link-before-create}.ts` | PG18 过滤 HNSW、15 步认知 PPR、时效复核。memory-engine@2 以独立偏好对校准重排，链接逐对核验主体、命题、作用域、条件与极性 | 向量相似度只筛候选。无同义确认时保留独立记忆 |
 | 工作区搜索 | `runtime/host/knowledge/workspace-read.ts`、`modules/activity/views/workspace-search.ts` | 仅融合预算内同模型、正余弦和直接事实见证匹配的向量命中 | |
@@ -441,7 +441,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 待订正推荐 | `runtime/host/knowledge/organizer-planning.ts`、`modules/plan/views/pending-corrections.ts`、`surfaces/web/src/today-v2/today-types.ts` | 逐题取最新作答，按本人可读的概念及学科来源排除拒绝项，再汇总计数、耗时与证据。今天和考前入口按同一作答与题号定位 | 拒绝仅约束推荐，不改订正状态、原卷权限或掌握证据 |
 | 评估回执 | `runtime/host/core/{command-hooks,workbook-assessment-read}.ts` | 卷面、作答或共享来源变更用途时，按原评定输入定位候选。共用命令钩子在失效传播后、同一事务内复核完整依据，只有全部满足教学用途才续用原判 | |
 | 代码评估 | `runtime/host/classroom-workbook/workbook-code-sandbox.ts` | 调用沙箱并交回评估投影 | |
-| 逐题批改 | `runtime/host/classroom-workbook/{workbook,rubric-recovery}.ts`、`kernel/src/work/{work-queries,effects}.ts`、`surfaces/web/src/workbook-v2/rubric-grading.ts` | `listSessionEffectSteps` 核对逐题回执、依据及擦除记录，`recordLocalRead` 固定请求代次。逐题外发回执记录原卷、作答、关联来源与接收账号，重试判定、发送前与落槽前均在锁内复核暂缓标记。过期回执只核对输入依据、接收端与摘要，正文保持封闭。作答逐版纯扩权、其余输入不变时，仅本人重新确认后可对明确拒单或同代次已落槽且无评分和批注的待批结果重试 | 禁止自动换代、混入成功步骤或按异常文案重发 |
+| 逐题批改 | `runtime/host/classroom-workbook/{workbook,rubric-recovery}.ts`、`kernel/src/lifecycle.ts`、`kernel/src/work/{work-queries,effects}.ts`、`surfaces/web/src/workbook-v2/rubric-grading.ts` | `listSessionEffectSteps` 核对逐题回执、依据及擦除记录，`recordLocalRead` 固定请求代次。逐题外发回执记录原卷、作答、关联来源与接收账号，重试判定、发送前与落槽前均在锁内复核暂缓标记。未进入传输前失败由 `cancelUnsent` 释放空占位；确认已返回但结算复核拒绝的 `started` 占用在不落可读正文、不越过擦除屏障的前提下通过 `reject_erased_identity`（由 `ensureErasureFence` 幂等升级）安全结束为带拒绝码与 `returned` 标记的 `unknown`。过期与拒绝回执正文保持封闭。卷面或作答逐版纯扩权、无撤权改答或同接收端模型变更导致结算拒绝时，仅本人重新确认后可单题或整卷一次重批，保留 `MAN-562` 明确拒单与 `MAN-591` 已结束记录保护 | 禁止自动换代、混入成功步骤、按年龄或异常文案重发、跳过在途/断连/撤权/擦除守卫 |
 | 正式评阅 | `runtime/host/classroom-workbook/{workbook-assessment,workbook-assessment-agent}.ts` | 原位批注及单句修改复核 | |
 | 名师阅卷 | `executors/teaching/{skills/assessment-skill,python-ast-check}.ts` | 隔离验算与正式评阅回执 | |
 

@@ -1,5 +1,5 @@
 import {
-  factId, isFactUnavailable, listLiveFactRows, parseManifest, readCurrentValueDerivations, revalidateManifest,
+  factId, isFactUnavailable, parseManifest, readCurrentValueDerivations, readObjectCatalog, revalidateManifest,
   readable, type ExternalSourceCheck, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
@@ -171,7 +171,7 @@ async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
   const pins: Array<NonNullable<AnthologyInput['pins']>[number]> = [];
   const playbooks: Array<NonNullable<AnthologyInput['playbooks']>[number]> = [];
   const notes: Array<NonNullable<AnthologyInput['notes']>[number]> = [];
-  const rows = await listLiveFactRows(tx, {
+  const rows = await readObjectCatalog(tx, {
     types: [playbookType, learnerPreferenceType], order: 'changed_desc', purpose: 'teaching',
   });
   for (const row of [...rows, ...await currentTakeaways(tx, 'teaching')]) {

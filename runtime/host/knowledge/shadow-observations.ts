@@ -1,5 +1,6 @@
 import {
-  createAuthorizedFactReader, factId, listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, readSlotStatus, stableId,
+  createAuthorizedFactReader, factId, manifestFactInputs, parseManifest, readAvailable, readObjectCatalog,
+  readSlotStatus, stableId,
   type ExternalSourceCheck, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import type { ContextWitness } from '@mangekyo/contracts';
@@ -59,7 +60,7 @@ export async function readShadowEvidence(
     readonly check: ExternalSourceCheck; readonly held?: ReadonlySet<string>; readonly forCognition?: boolean;
   },
 ) {
-  const heads = await listLiveFactRows(tx, { types: [shadowObservationType], purpose, order: 'changed_desc' });
+  const heads = await readObjectCatalog(tx, { types: [shadowObservationType], purpose, order: 'changed_desc' });
   if (!heads.length) return [];
   const held = options.held ?? await listMemoryHolds(tx);
   const read = teachingRead(tx);

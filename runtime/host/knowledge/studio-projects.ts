@@ -1,5 +1,5 @@
 import {
-  canonicalJsonString, commandId, isRecord, listLiveFactRows, readRecordedCommand,
+  canonicalJsonString, commandId, isRecord, listLiveFactRows, readObjectCatalog, readRecordedCommand,
   type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import projectFact from '@mangekyo/module-content/facts/critique-project';
@@ -13,9 +13,9 @@ import { propose_revision } from '../core/propose-revision.ts';
 
 export async function readProjects(tx: ReadTransaction, id?: string) {
   // A historical effect has no revocable fact identity. Never use one to fill a missing or erased head.
-  const rows = await listLiveFactRows(tx, {
-    types: [projectFact.type], purpose: 'teaching', ...(id ? { ids: [studioProjectId(id)] } : {}),
-  });
+  const rows = id
+    ? await listLiveFactRows(tx, { types: [projectFact.type], purpose: 'teaching', ids: [studioProjectId(id)] })
+    : await readObjectCatalog(tx, { types: [projectFact.type], purpose: 'teaching' });
   const projects = new Map<string, ReturnType<typeof projectFact.schema.parse> & { rev: number }>();
   for (const row of rows) {
     if (!isProcessTracePurposeAllowed(row.purpose)) continue;
@@ -26,7 +26,7 @@ export async function readProjects(tx: ReadTransaction, id?: string) {
 }
 
 export async function readHabits(tx: ReadTransaction, projects: ReadonlyMap<string, unknown>) {
-  const rows = await listLiveFactRows(tx, { types: [habitFact.type], purpose: 'storage' });
+  const rows = await readObjectCatalog(tx, { types: [habitFact.type], purpose: 'storage' });
   return rows.flatMap(row => {
     const data = habitFact.schema.parse(row.data);
     return data.evidenceProjectIds.every(id => projects.has(id)) ? [{ ...data, rev: row.currentRev }] : [];

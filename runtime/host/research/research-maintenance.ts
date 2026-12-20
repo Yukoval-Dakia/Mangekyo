@@ -20,7 +20,8 @@ import { PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal'
 import {
   commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId,
   isFactNotFound, isFactReadDenied, isFactUnavailable, readAvailable,
-  isUneditedCompanionDraft, LifecycleError, listEffectRows, listFactIds, listLiveFactRows, patchEffectResult, readActiveEffectStatus,
+  isUneditedCompanionDraft, LifecycleError, listEffectRows, listFactIds, listLiveFactRows, listObjectCatalogHeads,
+  patchEffectResult, readActiveEffectStatus,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
   type DurableJobHandler, type ExternalSourceRecipient, type FactSnapshot, type Json, type JsonObject, type LearnerId,
   type LoadedModule, type ReadTransaction, type Revision,
@@ -143,7 +144,7 @@ type StepFailure = (error: unknown, fallback?: string) => void;
 const isStickyFact = (stickyIds: ReadonlySet<string>, id: string, fact?: FlowSnapshotFact) => stickyIds.has(id) || fact?.sticky === true;
 
 export const scanStickyFactIds = async (tx: ReadTransaction, purpose?: string): Promise<Set<string>> =>
-  new Set((await listLiveFactRows(tx, { stickyOnly: true, ...(purpose && { purpose }) })).map(r => r.id));
+  new Set((await listObjectCatalogHeads(tx, { sticky: true, ...(purpose && { purpose }) })).map(r => r.id));
 
 export function gatherCompressionCandidates(
   snapshots: ReadonlyMap<string, FlowSnapshotFact>,
