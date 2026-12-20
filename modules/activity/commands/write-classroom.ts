@@ -45,6 +45,9 @@ type ParsedClassroomCommand =
       readonly id: FactId;
       readonly op: 'patch_handout';
       readonly expectedRev?: Revision;
+      readonly expectedHandoutRev?: Revision;
+      readonly expectedPresentedIds?: readonly string[];
+      readonly expectedAnsweredIds?: readonly string[];
       readonly operations: readonly HandoutPatchOp[];
     }
   | { readonly id: FactId; readonly op: 'present_block'; readonly blockId: string }
@@ -102,11 +105,26 @@ function parseClassroomCommand(input: unknown): ParsedClassroomCommand {
     const expectedRev = rec.expectedRev === undefined
       ? undefined
       : int32Revision(rec.expectedRev, () => new ClassroomValidationError('请指定当前课堂版本。'));
+    const expectedHandoutRev = rec.expectedHandoutRev === undefined
+      ? undefined
+      : int32Revision(rec.expectedHandoutRev, () => new ClassroomValidationError('请指定当前讲义版本。'));
+    const parseIdSet = (raw: unknown, label: string) => {
+      if (raw === undefined) return undefined;
+      if (!Array.isArray(raw) || raw.length > 32 || !raw.every(isNonEmptyString)) {
+        throw new ClassroomValidationError(`${label}无效。`);
+      }
+      return raw.map(item => item.trim());
+    };
+    const expectedPresentedIds = parseIdSet(rec.expectedPresentedIds, '已呈现块集合');
+    const expectedAnsweredIds = parseIdSet(rec.expectedAnsweredIds, '已作答块集合');
     if (!Array.isArray(rec.operations)) throw new ClassroomValidationError('请提供有效的讲义修订操作列表。');
     return {
       id,
       op,
       ...(expectedRev !== undefined ? { expectedRev } : {}),
+      ...(expectedHandoutRev !== undefined ? { expectedHandoutRev } : {}),
+      ...(expectedPresentedIds !== undefined ? { expectedPresentedIds } : {}),
+      ...(expectedAnsweredIds !== undefined ? { expectedAnsweredIds } : {}),
       operations: rec.operations as readonly HandoutPatchOp[],
     };
   }
@@ -187,12 +205,39 @@ export default defineCommand({
         return [{ kind: 'correct', id: parsed.id, expectedRev: snapshot.rev, data }];
       }
       case 'patch_handout': {
-        if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。');
+        if (snapshot.kind !== 'existing') throw new ClassroomConflict('课堂不存在。', 'not_found');
         const { rev, state } = snapshot;
+        const doc = ensureHandout(state);
         if (parsed.expectedRev !== undefined && rev !== parsed.expectedRev) {
-          throw new ClassroomConflict('课堂已更新，请刷新。');
+          throw new ClassroomConflict('课堂已更新，请刷新。', 'version_conflict');
         }
-        const patched = applyHandoutPatch(ensureHandout(state), parsed.operations, state.status);
+        const guard = snapshot.handoutGuard;
+        if (
+          (parsed.expectedHandoutRev !== undefined && doc.rev !== parsed.expectedHandoutRev) ||
+          (guard?.expectedHandoutRev !== undefined && doc.rev !== guard.expectedHandoutRev)
+        ) {
+          throw new ClassroomConflict('讲义版本已更新，请先刷新。', 'version_conflict');
+        }
+        const sameIds = (expected: readonly string[] | undefined, actual: readonly string[]) => {
+          if (!expected) return true;
+          const a = [...new Set(expected)].sort();
+          const b = [...new Set(actual)].sort();
+          return a.length === b.length && a.every((item, idx) => item === b[idx]);
+        };
+        const presentedIds = doc.blocks.filter(b => b.status === 'presented').map(b => b.id);
+        const answeredIds = doc.blocks.filter(b => b.status === 'answered').map(b => b.id);
+        if (
+          !sameIds(parsed.expectedPresentedIds, presentedIds) ||
+          !sameIds(guard?.presentedIds, presentedIds) ||
+          !sameIds(parsed.expectedAnsweredIds, answeredIds) ||
+          !sameIds(guard?.answeredIds, answeredIds)
+        ) {
+          throw new ClassroomConflict('讲义冻结状态已变更，请先刷新。', 'version_conflict');
+        }
+        const patched = applyHandoutPatch(doc, parsed.operations, state.status, {
+          resolvedQuestions: snapshot.resolvedQuestions,
+          strictQuestionRef: snapshot.strictQuestionRef,
+        });
         const bound = await snapshot.bindConcepts({ ...state, handout: patched.handout });
         // 暂缓只过滤本次读和新增绑定，不能因其他块编辑而覆盖已有题位的历史快照。
         const blocks = patched.handout.blocks.map((block, i) =>

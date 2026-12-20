@@ -68,6 +68,8 @@ import { extractedUnderstanding, type ActivityCitation } from '@mangekyo/module-
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, endpointCommand, openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
+import { createExternalSourceReader } from '../core/external-source-host.ts';
+import { createMemoryHoldChecker } from '../core/memory-holds.ts';
 import {
   purpose, stableId, studioHost, studioLearner, studioModule, teachingRead, ulidExact,
 } from '../core/identity.ts';
@@ -78,7 +80,9 @@ import { openObjectiveCitations } from '@mangekyo/module-companion/views/objecti
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import type { MemoryPacket } from '../knowledge/learner-context.ts';
-import { queryCurrentMemoryClaims, openClaimEvidence, parseStoredClaim } from '../knowledge/claim-evidence.ts';
+import {
+  openClaimEvidence, openFactWith, parseStoredClaim, queryCurrentMemoryClaims,
+} from '../knowledge/claim-evidence.ts';
 import {
   claimUndoToken,
   claimWitness,
@@ -152,12 +156,16 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
       }
       return host.readGuarded(async (tx, check) => {
         const rows = await queryCurrentMemoryClaims(tx, { learner: true, ...(before ? { before } : {}) });
+        const readStorage = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true });
+        const isHeld = createMemoryHoldChecker(tx);
         const items = [];
         for (const { id, tick } of rows.slice(0, 50)) {
-          const fact = await openClaimFact(tx, id, 'storage');
+          const fact = await openFactWith(readStorage, id);
           if (!fact) continue;
           const claim = parseStoredClaim(fact.value);
-          const evidenceState = await managedClaimEvidence(tx, claim);
+          const evidenceState = await managedClaimEvidence(tx, claim, {
+            claimId: fact.ref.id, readStorage, isHeld, check,
+          });
           items.push({
             ref: claimWitness(fact),
             recordedTick: tick,

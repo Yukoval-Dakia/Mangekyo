@@ -68,20 +68,32 @@ export async function classroomModelPrompt(question: string, load: () => Promise
 }
 
 const idStr = { type: 'string', maxLength: 64 },
-  obj = { type: 'object' };
+  obj = { type: 'object' },
+  bankQuestionRef = {
+    type: 'object',
+    required: ['id', 'rev'],
+    additionalProperties: false,
+    properties: {
+      id: idStr,
+      rev: { type: 'integer', minimum: 1 },
+    },
+  };
 export const editHandoutBlocksTool = {
   type: 'function' as const,
   function: {
     name: 'edit_handout_blocks',
     description:
-      '原地调整课堂活讲义中尚未呈现（unpresented）的后续块：支持插入针对性补讲/反例/mkx 演示块、替换未学题目、跳过已掌握的内容或删除冗余块。' +
-      '已呈现或已作答的块严格冻结，严禁触碰。不要强制塞入变式题或多余微探针。',
+      '原地调整课堂活讲义中尚未呈现（unpresented）的后续块：支持插入补讲/反例/mkx 演示块、引用已核准题面插题（questionRef）、' +
+      '替换未学内容、移动（move）、重排（reorder）、跳过或删除冗余块。已呈现或已作答的块严格冻结，严禁触碰或通过重排改变位置。' +
+      '不要强制塞入变式题或多余微探针。',
     parameters: {
       type: 'object',
       required: ['operations'],
       additionalProperties: false,
       properties: {
         summary: { type: 'string', maxLength: 200, description: '本次调整讲义的一句话说明。' },
+        expectedRev: { type: 'integer', minimum: 1, description: '可选：当前课堂版本号，用于并发冲突复验。' },
+        expectedHandoutRev: { type: 'integer', minimum: 1, description: '可选：当前讲义版本号，用于并发冲突复验。' },
         operations: {
           type: 'array',
           minItems: 1,
@@ -91,15 +103,18 @@ export const editHandoutBlocksTool = {
             required: ['op'],
             additionalProperties: false,
             properties: {
-              op: { type: 'string', enum: ['insert', 'replace', 'delete', 'skip'] },
+              op: { type: 'string', enum: ['insert', 'replace', 'delete', 'skip', 'move', 'reorder'] },
               targetBlockId: idStr,
               afterBlockId: idStr,
+              blockIds: { type: 'array', minItems: 2, maxItems: 32, items: idStr },
+              questionRef: bankQuestionRef,
               block: {
                 type: 'object',
                 properties: {
                   id: idStr,
                   kind: { type: 'string', enum: ['explanation', 'question', 'mkx'] },
                   title: { type: 'string', maxLength: 180 },
+                  questionRef: bankQuestionRef,
                   source: { type: 'string', maxLength: 16384, description: 'mkx 演示源码，不带围栏，不含判分或权威计算。' },
                   fallback: { type: 'string', maxLength: 1000, description: 'mkx 图解的纯文本摘要。' },
                   markdown: { type: 'string', maxLength: 8000 },

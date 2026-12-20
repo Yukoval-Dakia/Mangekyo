@@ -97,8 +97,15 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   const { id } = await host.lockedTx(tx => book.issueBank(tx, { requestId: 'redo-bank', questionRefs }));
   const items = (await book.get(id)).questions.map(q => q.id);
   const second = items[1]!;
+  const src = questionRefs[1]!;
+  await send('content.proposeQuestionMeta', 'redo-hint', {
+    id: src.id, expectedRev: src.rev, basis: [{ id: src.id, rev: src.rev, epoch: '0', type: 'content.asset' }],
+    append_metadata: {
+      tags: [], solutions: [], hint_ladder: { l1: '先看条件', l2: '再列式', l3: '得 1', source_ref: src.id },
+    },
+  });
   const hint = await openTakeaway(db, activity).recordHintExposure(id, {
-    paperRev: 1, itemId: second, level: 'hint_l1', companionPrompt: true,
+    paperRev: 1, itemId: second, level: 'hint_l1',
   });
   await send('activity.setWorkspaceTeaching', 'hint-authorized', {
     id: hint.id, expectedRev: 1, enabled: true,

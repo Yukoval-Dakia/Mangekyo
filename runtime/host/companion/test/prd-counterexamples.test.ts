@@ -43,31 +43,27 @@ it('PRD §9.6 distinguishes command replay from two identical real answers', asy
   }, { modules: [activity] });
 });
 
-it('MAN-378 三条错因不挤掉考前防雷主题', () => {
-  const mistakeCrystals = ['a', 'b', 'c'].map(rule => ({ factId: rule, rule }));
-  const items = examPocketNotes({ day: '2026-12-07', mistakeCrystals, examTaperTopics: { pocketTopics: ['平行'] } });
-  expect(items).toHaveLength(3);
-  expect(items.map(item => item.title)).toContain('平行');
-});
-
-it('MAN-378 独立作答覆盖不完整时保留观测，不推断掌握或薄弱', () => {
-  expect(reviewEvidence({ independentCount: 0, status: 'unknown' })).toEqual({ state: 'unknown' });
-  expect(reviewEvidence({ independentCount: 1, status: 'unknown' })).toEqual({ state: 'observed' });
-  expect(reviewEvidence({ independentCount: 1, status: 'weak' })).toEqual({ state: 'observed', condition: 'shaky' });
+it('MAN-378 考前防雷主题不挤出且观测状态独立保留', () => {
+  const items = examPocketNotes({
+    day: '2026-12-07', mistakeCrystals: ['a', 'b', 'c'].map(rule => ({ factId: rule, rule })),
+    examTaperTopics: { pocketTopics: ['平行'] },
+  });
+  expect([
+    items.length, items.map(item => item.title).includes('平行'),
+    reviewEvidence({ independentCount: 0, status: 'unknown' }),
+    reviewEvidence({ independentCount: 1, status: 'unknown' }),
+    reviewEvidence({ independentCount: 1, status: 'weak' }),
+  ]).toEqual([3, true, { state: 'unknown' }, { state: 'observed' }, { state: 'observed', condition: 'shaky' }]);
 });
 
 it('PRD §9.10 retains Today and judgments when its model effects fail', () =>
   withPrdKernel(async ({ learner, database, prepare, grade, readCurrent }) => {
     const now = '2026-11-29T00:00:00.000Z';
-    const gradeCandidate = await prepare(grade.type, () => ({ score: 1 }));
-    expect(await gradeCandidate.submit()).toMatchObject({ kind: 'effective' });
+    expect(await (await prepare(grade.type, () => ({ score: 1 }))).submit()).toMatchObject({ kind: 'effective' });
     for (const label of ['assessment', 'planning', 'teaching']) {
-      const unavailable = await runEffect(database, { learner, ownerKind: 'session', ownerId: newUlid(), stepKey: 'once', label, input: null },
-        async () => { throw new Error('provider unreachable'); });
-      expect(unavailable.kind).toBe('unknown');
+      const req = { learner, ownerKind: 'session' as const, ownerId: newUlid(), stepKey: 'once', label, input: null };
+      expect((await runEffect(database, req, async () => { throw new Error('provider unreachable'); })).kind).toBe('unknown');
     }
-    const judgment = await readCurrent(grade.type);
-    expect(judgment?.snapshot.outcome).toEqual({ kind: 'value', value: { score: 1 } });
     const plan = await loadStudioTestModule('plan');
     const scheduler = loadedDeriver<unknown, TodayInput, TodayPlan>(plan, `${planTodayDeriver}@1`, 'plan.today');
     const result = await scheduler.derive({
@@ -75,23 +71,20 @@ it('PRD §9.10 retains Today and judgments when its model effects fail', () =>
       candidates: mergePackCandidatesWithCompletion(new Set(), now.slice(0, 10)),
     });
     if (result.kind !== 'value') throw new Error('今天没有返回排程');
-    const today = result.value;
-    expect(today.items.length).toBeGreaterThan(0);
-    expect(today.items[0]?.candidate.open?.kind).toBe('pack');
+    expect([
+      (await readCurrent(grade.type))?.snapshot.outcome, result.value.items.length > 0,
+      result.value.items[0]?.candidate.open?.kind,
+    ]).toEqual([{ kind: 'value', value: { score: 1 } }, true, 'pack']);
   }));
 
 it('PRD §9.5 keeps lost provider results unknown and replays without a second charge', () =>
   withPrdKernel(async ({ learner, database }) => {
     const request = { learner, ownerKind: 'session', ownerId: newUlid(), stepKey: 'once', label: 'model', input: null } as const;
     const charges: string[] = [];
-    const send = async (providerEffectId: string) => {
-      charges.push(providerEffectId);
-      throw new Error('connection lost after charge');
-    };
+    const send = async (id: string) => { charges.push(id); throw new Error('connection lost after charge'); };
     const first = await runEffect(database, request, send);
-    expect(first).toEqual({ kind: 'unknown', providerEffectId: charges[0] });
-    expect(await runEffect(database, request, send)).toEqual(first);
-    expect(charges).toHaveLength(1);
+    expect([first, await runEffect(database, request, send), charges.length])
+      .toEqual([{ kind: 'unknown', providerEffectId: charges[0] }, first, 1]);
   }));
 
 it('PRD §9.8 keeps a learner correction and exposes a re-extraction difference as a proposal', async () => {

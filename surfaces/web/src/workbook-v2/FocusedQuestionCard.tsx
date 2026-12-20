@@ -15,6 +15,7 @@ import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { QuestionContext } from '../reading-drawer.tsx';
 import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBankAnswerRow } from '../shared/safe-values.ts';
+import { usePendingPaperHintSync } from '../shell/companion-paper-hints.ts';
 import { PEN_SCRATCH_STATE_EVENT, setDeskLensSpoilerShield, togglePenScratchLayer } from '../shell/desk-lens-events.ts';
 import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
@@ -386,7 +387,8 @@ export type FocusedQuestionCardProps = {
   scratch?: string; onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
   reviewActions?: ReviewActionsProps | undefined; onCorrect?: ((reflection: CorrectionReflection) => void) | undefined;
-  submitted: boolean; disabled?: boolean | undefined; onCite?: ((citation: CompanionCitation) => void) | undefined;
+  submitted: boolean; sealedPractice?: boolean | undefined; disabled?: boolean | undefined;
+  onCite?: ((citation: CompanionCitation) => void) | undefined;
   hideSharedMaterial?: boolean | undefined; criteria?: readonly WorkbookFormalCriterion[] | undefined;
   materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined;
   onJumpToMaterial?: ((anchor: WorkbookMaterialAnchor) => void) | undefined;
@@ -577,9 +579,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const attemptObj = submitted && attemptId && typeof attemptRev === 'number' && attemptRev > 0
     ? { currentObject: { kind: 'attempt' as const, id: attemptId, rev: attemptRev } } : {};
   const makeCite = (title: string, excerpt: string, focusLabel?: string, withAttempt = false): CompanionCitation => ({
-    kind: 'question', paperId, itemId: question.id, title, excerpt,
+    kind: 'question', paperId, ...(paperRev !== undefined ? { paperRev } : {}), itemId: question.id, title, excerpt,
     ...(focusLabel ? { focusLabel } : {}), ...(withAttempt ? attemptObj : {}),
   });
+  const hintSync = usePendingPaperHintSync(paperId, paperRev ?? 1, question.id, !submitted && !props.sealedPractice);
   const stem = excerptOf(question.prompt);
   const cite = makeCite(qLabel, stem, undefined, true);
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
@@ -866,10 +869,17 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   return (
     <article className={splitLayout ? 'wbv2-card is-split' : 'wbv2-card'} tabIndex={-1} data-wbv2-question-id={question.id}
       data-wbv2-paper-id={paperId} data-wbv2-paper-rev={paperRev}
+      data-wbv2-submitted={submitted ? 'true' : undefined} data-wbv2-sealed={props.sealedPractice ? 'true' : undefined}
       aria-label={`第 ${index + 1} 题，共 ${total} 题`} onPaste={handlePaste}>
       <header className="wbv2-qhead">
         <span className="wbv2-qnum">
           <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
+          {!submitted && hintSync && (
+            <span className="wbv2-hint-sync" role="status">
+              提示记录待同步
+              {hintSync.failed && <Button variant="text" size="sm" onClick={hintSync.retry}>重试</Button>}
+            </span>
+          )}
           {submitted && verdict && (
             <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>{verdict.label}</Chip>
           )}

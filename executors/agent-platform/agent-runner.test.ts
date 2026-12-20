@@ -16,100 +16,67 @@ function createMemoryLedger(): EffectLedgerPort {
   };
 }
 
+const baseProvider = (model: string) => ({ baseUrl: 'https://api.example.com/v1', model });
+
 describe('@mangekyo/executor-agent-platform AgentRunner', () => {
   it('supports EffectLedger replay with 0 duplicate provider calls', async () => {
     const ledger = createMemoryLedger();
-    let providerCalls = 0;
-    let toolCalls = 0;
-
-    const tools = new ToolRegistry({
-      specs: [{
-        name: 'calc',
-        description: 'compute',
-        parameters: { type: 'object', properties: { x: { type: 'number' } } },
-        access: 'serial',
-        label: '计算',
-        execute: async args => {
-          toolCalls += 1;
-          return JSON.stringify({ result: Number(args.x) * 2 });
-        },
-      }],
-    });
-
+    let providerCalls = 0, toolCalls = 0;
+    const tools = new ToolRegistry({ specs: [{
+      name: 'calc', description: 'compute', access: 'serial', label: '计算',
+      parameters: { type: 'object', properties: { x: { type: 'number' } } },
+      execute: async args => ((toolCalls += 1), JSON.stringify({ result: Number(args.x) * 2 })),
+    }] });
     const transport: CompletionTransport = async (_ep, body) => {
       providerCalls += 1;
       const parsed = JSON.parse(body) as { messages: Array<{ role: string }> };
-      if (!parsed.messages.some(m => m.role === 'tool')) {
-        return {
-          model: 'auto/deepseek-v4.1-flash',
-          usage: { prompt_tokens: 10, completion_tokens: 5 },
-          toolCalls: [{ id: 't1', type: 'function', function: { name: 'calc', arguments: '{"x":21}' } }],
-        };
-      }
-      return {
-        model: 'auto/deepseek-v4.1-flash',
-        usage: { prompt_tokens: 20, completion_tokens: 8 },
-        content: '结果是 42。',
-      };
+      return parsed.messages.some(m => m.role === 'tool')
+        ? { model: 'auto/deepseek-v4.1-flash', usage: { prompt_tokens: 20, completion_tokens: 8 }, content: '结果是 42。' }
+        : { model: 'auto/deepseek-v4.1-flash', usage: { prompt_tokens: 10, completion_tokens: 5 },
+          toolCalls: [{ id: 't1', type: 'function', function: { name: 'calc', arguments: '{"x":21}' } }] };
     };
-
     const spec: AgentSpec<string, string> = {
-      id: 'temporal-step', toolCallBudget: 1,
-      buildInitialMessages: q => [{ role: 'user', content: q }],
-      tools: () => tools,
-      finalize: s => s.lastText,
+      id: 'temporal-step', toolCallBudget: 1, tools: () => tools,
+      buildInitialMessages: q => [{ role: 'user', content: q }], finalize: s => s.lastText,
     };
-
     const options = {
-      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
-      effectLedger: ledger, transport, turnId: 'ledger-replay',
+      provider: baseProvider('auto/deepseek-v4.1-flash'), effectLedger: ledger, transport, turnId: 'ledger-replay',
     };
-    const first = await runAgent(spec, '算 21*2', options);
-    const replay = await runAgent(spec, '算 21*2', options);
-    expect(first.state.wrapUpReason).toBe('budget');
-    expect(replay.output).toBe(first.output);
-    expect(replay.state.messages).toEqual(first.state.messages);
-    expect(replay.usage.inputTokens).toBe(30);
-    expect(providerCalls).toBe(2);
-    expect(toolCalls).toBe(1);
+    const first = await runAgent(spec, '算 21*2', options), replay = await runAgent(spec, '算 21*2', options);
+    expect([first.state.wrapUpReason, replay.state.messages, providerCalls, toolCalls, replay])
+      .toMatchObject(['budget', first.state.messages, 2, 1, { output: first.output, usage: { inputTokens: 30 } }]);
   });
 
   it('trips the Doom-Loop fuse after consecutive tool errors across rounds', async () => {
-    let execCount = 0;
+    let execCount = 0, round = 0;
     const tools = new ToolRegistry({ specs: [{
       name: 'flaky_lookup', description: 'Flaky lookup', access: 'serial', label: '不稳定查询',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-      async execute() { execCount += 1; throw new Error('upstream socket reset'); },
+      async execute() {
+        execCount += 1;
+        throw new Error('upstream socket reset');
+      },
     }] });
     const payloads: Array<{ tools?: unknown[] }> = [];
-    let round = 0;
     const res = await runAgent({
       id: 'man226-consecutive-errors', maxRounds: 6, toolCallBudget: 12,
       buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
       tools: () => tools, finalize: state => state.lastText,
     }, null, {
-      provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+      provider: baseProvider('deepseek-v4.1-flash'),
       doomLoop: { maxConsecutiveToolErrors: 2, maxTripsBeforeWrapUp: 1 },
       transport: async (_endpoint, body) => {
         payloads.push(JSON.parse(body) as (typeof payloads)[number]);
         round += 1;
-        if (round <= 2) return {
-          model: 'deepseek-v4.1-flash',
-          toolCalls: [{
-            id: `e${round}`, type: 'function',
-            function: { name: 'flaky_lookup', arguments: JSON.stringify({ id: `e${round}` }) },
-          }],
-        };
-        return { model: 'deepseek-v4.1-flash', content: '连续失败，已停止调用并说明阻塞。' };
+        return round <= 2
+          ? { model: 'deepseek-v4.1-flash', toolCalls: [{ id: `e${round}`, type: 'function',
+            function: { name: 'flaky_lookup', arguments: JSON.stringify({ id: `e${round}` }) } }] }
+          : { model: 'deepseek-v4.1-flash', content: '连续失败，已停止调用并说明阻塞。' };
       },
     });
-    expect(execCount).toBe(2);
-    expect(res.state.doomLoop?.consecutiveToolErrors).toBe(2);
-    expect(res.state.doomLoop?.tripCount).toBe(1);
-    expect(res.state.wrapUpReason).toBe('doom_loop');
-    expect(res.state.toolsEnabled).toBe(false);
-    expect(payloads).toHaveLength(3);
-    expect(payloads[2]!.tools).toBeUndefined();
+    expect([execCount, payloads.length, payloads[2]!.tools, res.state]).toMatchObject([
+      2, 3, undefined, { doomLoop: { consecutiveToolErrors: 2, tripCount: 1 }, wrapUpReason: 'doom_loop', toolsEnabled: false },
+    ]);
   });
 
   const failErr = (msg: string, s?: number) => () => {

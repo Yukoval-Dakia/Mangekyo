@@ -24,16 +24,23 @@ const context = { round: 0, step: 1, callId: 'ask', priorRead: Promise.resolve()
 const slots = (path?: unknown, kind = 'text') => [{ slotId: 's', fields: [{ kind, ...(path !== undefined && { path }) }] }];
 const value = { kind: 'text', value: '私有样本' };
 const args = {
-  promptMkx: '<Stack>请给出一个例子。<InputSlot bindSlot="s" inputKind="text"/></Stack>', fallback: '请给出一个例子。', intent: 'micro_check',
-  slots: slots(), check: { evaluator: 'discrete', criteria: [{ slotId: 's', value }] },
+  promptMkx: '<Stack>请给出一个例子。<InputSlot bindSlot="s" inputKind="text"/></Stack>', fallback: '请给出一个例子。',
+  intent: 'micro_check', slots: slots(), check: { evaluator: 'discrete', criteria: [{ slotId: 's', value }] },
 };
+function assertErrorContent(result: unknown, expected: object, forbidden: string | RegExp) {
+  if (typeof result === 'string' || !result || typeof result !== 'object' || !('content' in result))
+    throw Error('Expected tool error content');
+  const content = String((result as { content: unknown }).content);
+  expect(JSON.parse(content)).toMatchObject(expected);
+  if (typeof forbidden === 'string') expect(content).not.toContain(forbidden);
+  else expect(content).not.toMatch(forbidden);
+  return { isError: (result as { isError?: boolean }).isError, content, parsed: JSON.parse(content) };
+}
 
 it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范检查点，不改写原参数', async () => {
-  const agent = interaction();
-  const { tool } = agent;
-  expect(tool.maxCallsPerTurn).toBe(2);
+  const agent = interaction(), { tool } = agent;
   const examples = tool.description.split('\n').filter(line => line.startsWith('{'));
-  expect(examples.length).toBeGreaterThan(0);
+  expect([tool.maxCallsPerTurn, examples.length > 0]).toEqual([2, true]);
   for (const line of examples) {
     const example = JSON.parse(line);
     expect(validateToolSpecArgs(tool, example)).toBeNull();
@@ -41,19 +48,18 @@ it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范�
   }
   const original = structuredClone(args);
   const poisoned = await tool.execute({ ...args, fallback: '额外结论' }, context);
-  expect(JSON.stringify(poisoned)).not.toContain('额外结论');
+  expect([JSON.stringify(poisoned).includes('额外结论'), validateToolSpecArgs(tool, args)]).toEqual([false, null]);
   expect(await tool.execute({ ...args, promptSummary: '私有样本' }, context)).toMatchObject({ isError: true });
   expect(poisoned).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: args.fallback } });
-  expect(validateToolSpecArgs(tool, args)).toBeNull();
   agent.bindState(() => ({ round: 1 }));
-  const answers = [{ slotId: 's', path: '', value }];
-  const { fallback, ...input } = args;
-  const canonical = { ...input, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers } };
+  const answers = [{ slotId: 's', path: '', value }], { fallback, ...input } = args;
+  const canonical = {
+    ...input, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers },
+  };
   expect(await tool.execute(args, context)).toEqual(expect.objectContaining({
     kind: 'suspended', checkpoint: { prompt: { ...canonical, promptSummary: fallback }, turnState: { round: 1 } },
   }));
-  expect(args).toEqual(original);
-  expect(evaluateResponse(parseLearnerPrompt(canonical), { answers }).outcome).toBe('correct');
+  expect([args, evaluateResponse(parseLearnerPrompt(canonical), { answers }).outcome]).toEqual([original, 'correct']);
 });
 
 it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进公开摘要', async () => {
@@ -64,30 +70,21 @@ it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进�
       '<Formula visible={0} expr="8"/><InputSlot bindSlot="s" inputKind="numeric"/></Stack>',
   }, context);
   expect(await ask('2^3')).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: '计算下式的值。 $2^3$' } });
-  for (const expr of ['{{PRIVATE_EXPR}}', 'x={PRIVATE_EXPR}', '2%PRIVATE_EXPR', '\\phantom{PRIVATE_EXPR}']) {
-    const result = await ask(expr);
-    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
-    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
-    expect(result.content).not.toContain('PRIVATE_EXPR');
-  }
+  for (const expr of ['{{PRIVATE_EXPR}}', 'x={PRIVATE_EXPR}', '2%PRIVATE_EXPR', '\\phantom{PRIVATE_EXPR}'])
+    assertErrorContent(await ask(expr), { code: 'invalid_args', field: 'promptMkx' }, 'PRIVATE_EXPR');
 });
 
 it('MAN-368 行内数学不能通过精简题干或回执公开隐藏参数', async () => {
   const { tool } = interaction();
   for (const source of [
-    '<Card>求值 $\\phantom{42}$。</Card>',
-    '<Card title="计算 $$\\hphantom{42}$$">写出结果。</Card>',
+    '<Card>求值 $\\phantom{42}$。</Card>', '<Card title="计算 $$\\hphantom{42}$$">写出结果。</Card>',
     '<Card>:mark[$\\color{white}{42}$]{kind=key}求值。</Card>',
-    '<Card>求值。<Metric value="$1%42$"/></Card>',
-    '<Card subtitle="$\\frac{1}{\\phantom{42}}$">求值。</Card>',
+    '<Card>求值。<Metric value="$1%42$"/></Card>', '<Card subtitle="$\\frac{1}{\\phantom{42}}$">求值。</Card>',
   ]) {
     const promptMkx = '<Stack>' + source + '<InputSlot bindSlot="s" inputKind="text"/></Stack>';
     const input = { promptMkx, intent: args.intent, slots: [{ ...slots('')[0], schemaVersion: '1' }] };
     expect(() => parseLearnerPrompt(input)).toThrow(expect.objectContaining({ issue: 'stem' }));
-    const result = await tool.execute(input, context);
-    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
-    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
-    expect(result.content).not.toContain('42');
+    assertErrorContent(await tool.execute(input, context), { code: 'invalid_args', field: 'promptMkx' }, '42');
   }
 });
 
@@ -101,30 +98,23 @@ it('MAN-368 非常显的题干条件不能静默丢失，改写为已知值后�
     '<Repeat var="i" count={2}><Row><Repeat var="j" count={1}>PRIVATE_RADIUS</Repeat></Row></Repeat><Card>求直径。</Card>',
     '<Tabs><Tab label="条件"><Card>PRIVATE_RADIUS</Card></Tab></Tabs><Card>求直径。</Card>',
     '<Card visible={1+1}>PRIVATE_RADIUS</Card><Card>求直径。</Card>',
-    '<Card>已知半径为 {2+3} cm，求直径。</Card>',
-    '<Card title={PRIVATE_RADIUS}>求直径。</Card>',
+    '<Card>已知半径为 {2+3} cm，求直径。</Card>', '<Card title={PRIVATE_RADIUS}>求直径。</Card>',
     '<Card subtitle="半径 {PRIVATE_RADIUS} cm">求直径。</Card>',
     '<Card>已知半径为 <SymVal id="PRIVATE_RADIUS"/> cm，求直径。</Card>',
     '<Card>半径 <Metric value={PRIVATE_RADIUS} unit="cm"/>，求直径。</Card>',
     '<Card>半径 <Metric value="5" unit="{PRIVATE_RADIUS}"/>，求直径。</Card>',
     '<Card>半径 <Metric value="5.432" precision={1}/>，求直径。</Card>',
-  ]) {
-    const result = await ask(card);
-    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
-    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
-    expect(result.content).not.toMatch(/PRIVATE_RADIUS|2\+3|私有样本/);
-  }
+  ]) assertErrorContent(await ask(card), { code: 'invalid_args', field: 'promptMkx' }, /PRIVATE_RADIUS|2\+3|私有样本/);
   const stem = '已知半径为 5 cm，求直径。';
   const drawing = '<Stage><Repeat var="i" count={3}><Point x={i*10} y={5}/></Repeat></Stage>';
   expect(await ask(`<Card>${stem}</Card>${drawing}`)).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: stem } });
 });
 
 it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {
-  const path = '/a~1b/~0';
+  const path = '/a~1b/~0', check = { evaluator: 'discrete', criteria: [{ slotId: 's', path, value }] };
   const promptMkx = '<Stack>请给出一个例子。<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/></Stack>';
-  const check = { evaluator: 'discrete', criteria: [{ slotId: 's', path, value }] };
-  const result = await interaction().tool.execute({ ...args, promptMkx, check, slots: slots(path) }, context);
-  expect(result).toMatchObject({ kind: 'suspended', checkpoint: { slots: slots(path), check } });
+  expect(await interaction().tool.execute({ ...args, promptMkx, check, slots: slots(path) }, context))
+    .toMatchObject({ kind: 'suspended', checkpoint: { slots: slots(path), check } });
 });
 
 it.each([
@@ -143,24 +133,24 @@ it.each([
   [{ fallback: '<Card>私有样本</Card>' }, 'fallback', /纯文本/],
   [{ conceptIds: ['私有样本'] }, 'conceptIds', /授权.*暂缓.*省略/],
 ] as const)('MAN-345 只给出可修复的脱敏提示 %#', async (changes, field, hint) => {
-  const result = await interaction().tool.execute({ ...args, ...changes }, context);
-  if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
-  expect(result.isError).toBe(true);
-  expect(JSON.parse(result.content)).toMatchObject({ ok: false, code: 'invalid_args', field, message: expect.stringMatching(hint) });
-  expect(result.content).not.toContain('私有样本');
+  const { isError } = assertErrorContent(
+    await interaction().tool.execute({ ...args, ...changes }, context),
+    { ok: false, code: 'invalid_args', field, message: expect.stringMatching(hint) }, '私有样本',
+  );
+  expect(isError).toBe(true);
 });
 
 it('MAN-367 仅暴露枚举修复，伪造标签、属性和超限输入沿用通用诊断', async () => {
   const { tool } = interaction();
   async function reject(source: string) {
     const promptMkx = '<Stack>PRIVATE_STEM' + source + args.promptMkx + '</Stack>';
-    const result = await tool.execute({ ...args, promptMkx, fallback: 'PRIVATE_TASK' }, context);
-    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
-    expect(result.isError).toBe(true);
-    expect(result.content).not.toMatch(/PRIVATE_|私有样本|criteria|discrete|stack|\.ts:\d+/i);
-    const error = JSON.parse(result.content);
-    expect(error).toEqual({ ok: false, code: 'invalid_args', field: 'promptMkx', message: expect.any(String) });
-    return error.message as string;
+    const { isError, parsed } = assertErrorContent(
+      await tool.execute({ ...args, promptMkx, fallback: 'PRIVATE_TASK' }, context),
+      { ok: false, code: 'invalid_args', field: 'promptMkx', message: expect.any(String) },
+      /PRIVATE_|私有样本|criteria|discrete|stack|\.ts:\d+/i,
+    );
+    expect([isError, Object.keys(parsed).sort()]).toEqual([true, ['code', 'field', 'message', 'ok']]);
+    return parsed.message as string;
   }
   const generic = await reject('<Unknown/>');
   for (const source of [
@@ -169,8 +159,7 @@ it('MAN-367 仅暴露枚举修复，伪造标签、属性和超限输入沿用�
   ]) expect(await reject(source)).toBe(generic);
   const color = await reject('<Line stroke="PRIVATE_RED"/>');
   expect(color).not.toBe(generic);
-  expect(await reject('<Line stroke={PRIVATE_EXPR}/>')).toBe(color);
-  expect(await reject('<Line stroke="ink"/>')).toBe(color);
+  expect([await reject('<Line stroke={PRIVATE_EXPR}/>'), await reject('<Line stroke="ink"/>')]).toEqual([color, color]);
   expect(await reject('<Circle fill="PRIVATE_RED"/>')).toMatch(/\bCircle\b.*\bfill\b/);
   expect(await reject('<Line stroke="https://PRIVATE_URL"/>')).toBe(await reject('答案：私有样本'));
 });
@@ -178,8 +167,5 @@ it('MAN-367 仅暴露枚举修复，伪造标签、属性和超限输入沿用�
 it('挂起期间的内部错误不回显原文，也不误导模型修改参数', async () => {
   const agent = interaction();
   agent.bindState(() => { throw Error('私有样本'); });
-  const result = await agent.tool.execute(args, context);
-  if (typeof result === 'string' || !('content' in result)) throw Error('Expected execution_failed');
-  expect(JSON.parse(result.content)).toMatchObject({ ok: false, code: 'execution_failed' });
-  expect(result.content).not.toContain('私有样本');
+  assertErrorContent(await agent.tool.execute(args, context), { ok: false, code: 'execution_failed' }, '私有样本');
 });

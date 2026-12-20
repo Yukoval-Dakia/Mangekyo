@@ -1,7 +1,7 @@
 import { knowledgeEntityKinds } from '@mangekyo/module-content/views/knowledge-entity';
 import {
   queryCurrentMemoryClaims, matchesRef, openFactWith, openClaimEvidence, openClaimScope, openEvidenceWith,
-  parseStoredClaim, readMemoryClaimOrigin,
+  openPersonalTakeawayScope, parseStoredClaim, readMemoryClaimOrigin, type PersonalTakeawayOptions,
 } from '../knowledge/claim-evidence.ts';
 import {
   createCommandReadContext, factId, isFactUnavailable, listLiveFactRows, parseManifest, readable,
@@ -150,6 +150,7 @@ type OverviewOptions = {
   readonly lastMirrorShownAt?: string;
   readonly attemptEvidence: readonly ConceptEvidenceRow[];
   readonly snapshots: ReadonlyMap<string, FactSnapshot>;
+  readonly held?: ReadonlySet<string>;
   readonly excluded: ReadonlySet<string>;
   readonly suppressedItems: ReadonlySet<string>;
   readonly dismissedAnthologyIds?: readonly string[];
@@ -420,12 +421,20 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
 
 async function openRuleEvidence(
   tx: ReadTransaction, parsed: NonNullable<ReturnType<typeof parseStoredClaim>>, head: RefHead,
-  { readStorage, readTeaching, check }: OverviewOptions,
+  { readStorage, readTeaching, check }: OverviewOptions, held: ReadonlySet<string>,
 ) {
   const provenance = await readMemoryClaimOrigin(parsed, sourceId => openFactWith(readStorage, sourceId));
   if (!provenance) return;
-  const objects = await openClaimScope(parsed, ref => openFactWith(readTeaching, ref),
-    obj => readable(() => verifyExternalSourceFact(tx, obj, 'storage', check, true)));
+  const personal = await openPersonalTakeawayScope(tx, parsed, {
+    claimId: head.id, readStorage, held, provenance,
+  });
+  const objects = personal.matched
+    ? personal.objects
+    : await openClaimScope(
+        parsed,
+        ref => openFactWith(readTeaching, ref),
+        obj => readable(() => verifyExternalSourceFact(tx, obj, 'storage', check, true)),
+      );
   if (!objects) return;
   const basis: MemoryBasisEntry[] = objects.map(obj => ({ kind: 'scope-object', ...claimWitness(obj), type: obj.type }));
   const revokeSources: MemoryRevokeSourceAction[] = [];
@@ -450,7 +459,7 @@ export const undoableClaimCommands = [manageClaimCommand, saveBeliefCommand, rec
 
 async function readRuleItems(
   tx: ReadTransaction, page: Awaited<ReturnType<typeof queryCurrentMemoryClaims>>, preferenceRows: readonly LiveFactRow[],
-  asOf: string, now: number, options: OverviewOptions,
+  asOf: string, now: number, options: OverviewOptions, held: ReadonlySet<string>,
 ) {
   const { readStorage } = options;
   const births = await readFactRevHistory(tx, { factIds: page.map(row => row.id), rev: 1 });
@@ -471,7 +480,7 @@ async function readRuleItems(
     const { kind: category, text, scope, sticky, ttl: validUntil } = claimUnderstanding(parsed);
     if (text === null) continue;
     const head = claimWitness(fact);
-    const opened = await openRuleEvidence(tx, parsed, head, options);
+    const opened = await openRuleEvidence(tx, parsed, head, options, held);
     if (!opened) continue;
     const { basis, revokeSources } = opened;
     const expired = validUntil !== null && Number.isFinite(now) && Date.parse(validUntil) <= now;
@@ -594,10 +603,9 @@ async function readHypotheses(tx: ReadTransaction, assertionRows: readonly LiveF
   return hypotheses;
 }
 
-async function readPlaybooks(tx: ReadTransaction) {
+async function readPlaybooks(tx: ReadTransaction, heldTargets: ReadonlySet<string>) {
   const labels = { verified: 'AI 实证推断', anti_pattern: '反面教训', candidate: '候选讲法' };
   const strings = (v: unknown) => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
-  const heldTargets = await listMemoryHolds(tx);
   const rows = await listLiveFactRows(tx, { types: [playbookType], order: 'changed_desc' });
   return rows.filter(r => {
     const withdrawn = asRecord(r.data)?.withdrawn;
@@ -655,15 +663,16 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
     listLiveFactRows(tx, { types: [learnerPreferenceType], order: 'created_desc' }),
     listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' }),
   ]);
+  const held = options.held ?? await listMemoryHolds(tx);
   // 先排除阅读偏好，避免密集折角占满最近 50 条记忆的名额。
   const visible = preferences.filter(row => asRecord(asRecord(row.data)?.scope)?.activity !== textbookDogEarActivity);
-  const categories = await readRuleItems(tx, claims.slice(0, 50), visible.slice(0, 50), asOf, now, options);
+  const categories = await readRuleItems(tx, claims.slice(0, 50), visible.slice(0, 50), asOf, now, options, held);
   const hypotheses = await readHypotheses(tx, assertions, options);
   const stickyDirectives = Object.values(categories).flat()
     .filter(item => !item.expired && (item.sticky || item.authority === 'directive'));
   stickyDirectives.sort((l, r) => cmpKey(BigInt(r.recordedTick), BigInt(l.recordedTick)) || r.id.localeCompare(l.id));
   const nowMs = now || Date.now();
-  const playbooks = await readPlaybooks(tx);
+  const playbooks = await readPlaybooks(tx, held);
   const rules = [...categories.preference, ...categories.refusal, ...categories.claim, ...categories.state.filter(s => !s.expired)].map(
     item => ({
       ...item,
@@ -692,10 +701,20 @@ export const claimWitness = (fact: FactSnapshot): ClaimRef => ({ id: fact.ref.id
 export const turnMemoryKey = (turn: string, belief: boolean) => stableId(belief ? 'turn-belief-command' : 'turn-memory-command', turn);
 export const openClaimFact = (tx: ReadTransaction, id: ClaimRef['id'], callerPurpose = teachingPurpose) =>
   openFactWith(createCommandReadContext(tx, callerPurpose), id);
-export async function managedClaimEvidence(tx: ReadTransaction, claim: ReturnType<typeof parseStoredClaim>) {
+export async function managedClaimEvidence(
+  tx: ReadTransaction,
+  claim: ReturnType<typeof parseStoredClaim>,
+  personal?: PersonalTakeawayOptions & { readonly check?: ExternalSourceCheck },
+) {
   if (!claim) return 'unknown';
   if (claim.version === 0) return 'unavailable';
-  if (!(await openClaimScope(claim, id => openClaimFact(tx, id)))) return 'unavailable';
+  const takeaway = personal ? await openPersonalTakeawayScope(tx, claim, personal) : undefined;
+  if (takeaway?.matched) return takeaway.objects ? 'unknown' : 'unavailable';
+  const check = personal?.check;
+  const allowed = check
+    ? (obj: FactSnapshot) => readable(() => verifyExternalSourceFact(tx, obj, 'storage', check, true))
+    : undefined;
+  if (!(await openClaimScope(claim, id => openClaimFact(tx, id), allowed))) return 'unavailable';
   for (const ref of claim.evidence_refs) if (!(await openClaimEvidence(tx, ref, ref.excerpt, ref.start))) return 'unavailable';
   return claim.evidence_refs.length ? 'current' : 'unknown';
 }

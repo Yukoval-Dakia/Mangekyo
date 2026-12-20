@@ -4,12 +4,7 @@ import { parseIntakeErasureRequest, parseIntakePrivacy, planIntakeErasureTarget 
 import captureIntake from './commands/intake.ts';
 import enableIntakeLearning from './commands/enable-intake-learning.ts';
 import {
-  intakeLearningInput,
-  intakePurposes,
-  IntakeLearningConflict,
-  materialType,
-  intakeFactType,
-  retainedWithoutExtraction,
+  intakeFactType, intakeLearningInput, IntakeLearningConflict, intakePurposes, materialType, retainedWithoutExtraction,
 } from './views/intake-document.ts';
 
 it('defaults to storage and gives retained turn-only input no teaching or research purpose', () => {
@@ -29,28 +24,22 @@ it('defaults to storage and gives retained turn-only input no teaching or resear
 });
 
 it('封存件逐项授权，原件不能获得文档的教研用途', async () => {
-  const matId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
-  const intakeId = factId(stableId('intake-document', matId));
+  const matId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV'), intakeId = factId(stableId('intake-document', matId));
   const sealedDoc = {
-    materialId: matId,
-    title: '【考后封存】期中物理卷',
-    purposePreset: 'save_only' as const,
+    materialId: matId, title: '【考后封存】期中物理卷', purposePreset: 'save_only' as const,
     original: { name: 'midterm.txt', mediaType: 'text/plain' as const, size: 12, sha256: 'b'.repeat(64) },
     extraction: retainedWithoutExtraction,
   };
-  const makeCtx = (purposes: readonly string[]) =>
-    ({
-      read: {
-        fact: async (id: string) =>
-          id === matId
-            ? { type: materialType, ref: { id: matId, rev: 1 }, purpose: [...purposes], value: { title: sealedDoc.title, text: 'raw' } }
-            : { type: intakeFactType, ref: { id: intakeId, rev: 1 }, purpose: [...purposes], value: sealedDoc },
-      },
-    }) as unknown as Parameters<typeof enableIntakeLearning.write>[0];
-
+  const ctx = {
+    read: {
+      fact: async (id: string) => id === matId
+        ? { type: materialType, ref: { id: matId, rev: 1 }, purpose: ['storage'], value: { title: sealedDoc.title, text: 'raw' } }
+        : { type: intakeFactType, ref: { id: intakeId, rev: 1 }, purpose: ['storage'], value: sealedDoc },
+    },
+  } as unknown as Parameters<typeof enableIntakeLearning.write>[0];
   const base = { materialId: matId, intakeId, expectedRev: 1, expectedMaterialRev: 1, unsealConfirmed: true };
   const grant = { ...base, teachingConfirmed: true, backgroundResearch: false };
-  const authorize = (data: unknown) => enableIntakeLearning.write(makeCtx(['storage']), intakeLearningInput(data), undefined);
+  const authorize = (data: unknown) => enableIntakeLearning.write(ctx, intakeLearningInput(data), undefined);
   for (const invalid of [base, { ...grant, teachingConfirmed: false }, { ...grant, backgroundResearch: 'false' },
     { ...grant, expectedMaterialRev: 2 }, { ...grant, unsealConfirmed: false }]) {
     await expect(authorize(invalid)).rejects.toThrow(IntakeLearningConflict);

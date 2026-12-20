@@ -1,10 +1,15 @@
 import * as k from '@mangekyo/kernel/host-api';
-import { isFirstClassroom } from '@mangekyo/module-activity/views/classroom';
+import {
+  buildDegradedHandoutBlocks, firstLessonSettings, isFirstClassroom,
+} from '@mangekyo/module-activity/views/classroom';
 import type * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as hc from '../core/index.ts';
 import { allowedConcepts } from '../knowledge/classroom-concepts.ts';
 import { unavailable } from '../knowledge/classroom-authority.ts';
-import { prepareClassroomHandout } from '../knowledge/classroom-prep.ts';
+import {
+  assembleClassroomStartContext, prepareClassroomHandout, projectClassroomPrepContextReceipt,
+  verifyClassroomStartContext, type ClassroomPrepContextReceipt,
+} from '../knowledge/classroom-prep.ts';
 import { readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 
 export const classroomCommandId = (requestId: string) => k.commandId(k.stableId('classroom-command', requestId));
@@ -27,8 +32,10 @@ async function classroomStartRoute(tx: k.ReadTransaction, route: Route, currentO
   const revision = await hc.workspaceRouteRevision(settings);
   const workspaceRevision = currentObject || confirmed ? revision : undefined;
   const recipient = workspaceRevision ? hc.modelRecipientId(settings, workspaceRevision) : undefined;
+  const learningTools = Boolean(workspaceRevision && confirmed);
   const extra: Record<string, unknown> = {
     ...(workspaceRevision ? { workspaceRevision, memoryVersion: 1 } : {}),
+    ...(learningTools ? { learningToolsVersion: 1 } : {}),
     ...(account?.accountRevision ? { accountRevision: account.accountRevision, accountConfirmation: 1 } : {}),
   };
   if (!currentObject) return { revision, extra };
@@ -110,24 +117,75 @@ export async function prepareLesson(
   const requested = start.conceptId ?? retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
   const conceptId = requested && await hc.studioHost(db).snapshot(async tx =>
     (await allowedConcepts(tx, [requested], sessionId))[0]);
-  const check = async (tx: k.ReadTransaction) => {
+  const maySend = hc.externalSourceRecipient(revision ? hc.modelRecipientId(settings, revision) : undefined);
+  const allConceptIds = [
+    ...new Set([...(start.conceptIds ?? []), ...(conceptId ? [conceptId] : []), ...(source?.conceptIds ?? [])]),
+  ];
+  let prepContext:
+    | { readonly context: k.AssembledLearnerContext; readonly facts: readonly k.FactSnapshot[] }
+    | undefined;
+  let contextFailedReceipt: ClassroomPrepContextReceipt | undefined;
+  let contextInvalidated = false;
+  if (revision) {
+    try {
+      const assembled = await hc.confirmExternalSourceRead(db, hc.studioLearner, async (tx, checkScope) => {
+        const res = await assembleClassroomStartContext(tx, {
+          topic: start.topic,
+          ...(start.rationale ? { rationale: start.rationale } : {}),
+          ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}),
+          ...(start.currentObject ? { currentObject: start.currentObject } : {}),
+          maySend,
+        });
+        return {
+          ok: await verifyClassroomStartContext(tx, res.context, maySend, checkScope),
+          res,
+        };
+      });
+      if (assembled.ok) {
+        prepContext = assembled.res;
+      } else {
+        contextInvalidated = true;
+        contextFailedReceipt = projectClassroomPrepContextReceipt(assembled.res.context);
+      }
+    } catch {
+      signal?.throwIfAborted();
+      contextInvalidated = true;
+    }
+  }
+  for (const fact of prepContext?.facts ?? []) facts.set(facts.size, fact);
+  const check = async (tx: k.ReadTransaction, extCheck?: k.ExternalSourceCheck) => {
     if (conceptId && !(await allowedConcepts(tx, [conceptId], sessionId)).length) throw unavailable();
     await checkRevision(tx);
     const current = await hc.loadSettings('companion');
     const resolved = await readLesson(tx, sessionId, start, route, current, retry?.state.studyMethodPlan);
     checkBinding(binding, resolved.binding);
-    return resolved;
+    const contextValid = !contextInvalidated && (
+      !prepContext || await verifyClassroomStartContext(tx, prepContext.context, maySend, extCheck)
+    );
+    return { ...resolved, contextValid };
   };
+  if (contextInvalidated) {
+    return {
+      blocks: buildDegradedHandoutBlocks(start.topic, start.rationale, conceptId, snapshot.intro),
+      source: 'fallback' as const,
+      reason: 'context_invalidated',
+      ...(snapshot.intro ? { isDay1FirstLesson: true as const, targetMinutes: firstLessonSettings.minutes } : {}),
+      ...(contextFailedReceipt ? { context: contextFailedReceipt } : {}),
+      check,
+    };
+  }
   const currentLearningObject = source ? { title: source.view.title, content: source.view.content } : undefined;
   const input = {
     topic: start.topic, minutes: start.minutes, isDay1FirstLesson: snapshot.intro,
     ...(conceptId ? { conceptId } : {}),
+    ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}),
     ...(start.rationale ? { rationale: start.rationale } : {}),
     ...(currentLearningObject ? { currentLearningObject } : {}),
     ...(snapshot.plan ? { studySteps: snapshot.plan.steps.map(step => step.title) } : {}),
   };
-  const maySend = hc.externalSourceRecipient(revision ? hc.modelRecipientId(settings, revision) : undefined);
-  const authorize = async (tx: k.ReadTransaction) => { await check(tx); };
+  const authorize = async (tx: k.ReadTransaction) => {
+    await check(tx);
+  };
   // Structured repair and protocol retries each start a new HTTP request.
   const confirm = async () => {
     signal?.throwIfAborted();
@@ -136,8 +194,10 @@ export async function prepareLesson(
   const channel = hc.authorizedFetchChannel(hc.studioHost(db), authorize, signal, fetch, confirm);
   const window = source?.reading;
   const selection = start.currentObject;
+  const contextReceipt = prepContext ? projectClassroomPrepContextReceipt(prepContext.context) : undefined;
   const prepare = (id: string) => prepareClassroomHandout(input, {
-    requestId: id, ...channel, loadProvider: async () => revision ? settings : null,
+    db, requestId: id, ...channel, maySend, loadProvider: async () => revision ? settings : null,
+    ...(prepContext ? { context: prepContext.context } : {}),
     ...(selection && window && { material: {
       window,
       expand: async locator => {
@@ -154,7 +214,10 @@ export async function prepareLesson(
   const lesson = revision ? await hc.runConfirmedEndpointEffect(db, {
     scope: retry ? 'classroom-reprepare' : backgroundBinding ? 'classroom-prep' : 'classroom-start',
     requestId, signal, facts, purpose: hc.purpose, missing: unavailable, maySend, provider: settings,
-    input: { start, route: route ?? null, revision, extra: snapshot.extra, binding } as k.Json,
+    input: {
+      start, route: route ?? null, revision, extra: snapshot.extra, binding,
+      ...(contextReceipt ? { contextReceipt } : {}),
+    } as k.Json,
     authorize,
   }, prepare) : await prepare(requestId);
   await confirm();

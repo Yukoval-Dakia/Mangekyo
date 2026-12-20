@@ -40,7 +40,14 @@ import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
 import { extractMaintenanceInputFromFlow } from '@mangekyo/module-plan/views/maintenance-policy';
 import { readMaintenanceGraph } from '../../research/research-maintenance.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
+import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
+import { openMemoryManagement } from '../../companion/memory-management.ts';
+import { selectedSource } from '../../companion/test/fixtures/selected-source.ts';
+import { previewLearnerContext } from '../../knowledge/learner-context.ts';
+import { managedClaimEvidence } from '../../research/memory-overview.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
+import * as memoryHolds from '../../core/memory-holds.ts';
 
 studioPgTest('MAN-675 题位暂缓只撤下对应作答，今天的后验信息增益随之重算', async db => {
   const { savePaper, workbook, submit, question, activity, plan, timeZone, now } = await fixture(db);
@@ -1468,3 +1475,186 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
     warn.mockRestore();
   }
 }, { timeout: 120_000 });
+
+studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且不扩大权限或恢复异常记录', async db => {
+  const { activity, host, workbook, question, savePaper, submit, send } = await fixture(db);
+  const [companion] = await loadStudioTestModules('companion');
+  const { externalHost, connectorId, ingest } = await selectedSource(db);
+  const takeaways = openTakeaway(db, activity), memoryManagement = openMemoryManagement(db, activity, companion);
+  const transparency = openTransparency(db), write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'man606', 'storage');
+  const privA = id('m606-pa'), privB = id('m606-pb'), extC = id('m606-ext');
+  const badTypeC = id('m606-bt'), badEpochC = id('m606-be');
+  const matId = id('m606-mat'), ibId = id('m606-ib'), srcQ = await saveSource(send, question.prompt, 'm606-srcq');
+  const readOwn = (fid: FactId) => host.snapshot(tx => host.read(tx, 'storage').fact(fid, { mode: 'following' }));
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    for (const mid of [matId, ibId]) {
+      await seedStudioFact(tx, tick, mid, 'activity.textMaterial', { title: '材料', text: '正文' }, ['storage']);
+    }
+    for (const [cid, basis] of [[privA, []], [privB, []],
+      [extC, [{ id: ingest.id, rev: 1, epoch: '0', type: captureSourceType }]],
+      [badTypeC, [{ id: ingest.id, rev: 1, epoch: '0', type: 'activity.textMaterial' }]],
+      [badEpochC, [{ id: ingest.id, rev: 1, epoch: '9', type: captureSourceType }]]] as const) {
+      await seedStudioFact(tx, tick, cid, 'content.asset',
+        { kind: 'concept', title: '受控概念', blocks: [], basis }, ['storage']);
+    }
+  }));
+  type Case = { key: string; paper: FactId; attempt: FactId; claimId: FactId; undo: string; text: string };
+  const cases: Record<string, Case> = {}, badCases: Case[] = [];
+  const shared = (source: JsonObject) => [{ blockId: 's', title: '共享', source, pieces: [{ blockId: 'p', text: 't' }] }];
+  const specs: readonly (readonly [string, FactId | undefined, boolean,
+    readonly (readonly [number, 't' | 'r', boolean])[], JsonObject?, FactId?])[] = [
+    ['base', conceptId, true, []], ['onlyPriv', privA, false, []], ['ext', extC, false, []],
+    ['afterSave', conceptId, false, [[1, 't', true], [2, 't', false], [3, 'r', true], [4, 'r', false]]],
+    ['beforeSave', conceptId, true, [[2, 't', false], [3, 'r', true]]],
+    ['both', privB, false, [[1, 't', true], [2, 't', false], [3, 'r', true]]],
+    ['noConcept', undefined, false, [[1, 't', true], [2, 't', false]]],
+    ['rich', privA, false, [], {
+      sourceQuestionRef: { id: srcQ.id, rev: 1 },
+      intakeBasis: [{ id: ibId, rev: 1, epoch: '0', type: 'activity.textMaterial' }],
+      sharedMaterials: shared({ id: extC, rev: 1, epoch: '0', type: 'content.asset' }),
+    }, matId],
+    ['badType', badTypeC, false, []],
+    ['badEpoch', badEpochC, false, []],
+  ];
+  for (const [key, c, pre, ops, patch, materialId] of specs) {
+    const paper = id('m606-p-' + key), attempt = id('m606-a-' + key), text = '口诀-' + key;
+    const bad = key.startsWith('bad');
+    await savePaper('m606-p-' + key, paper, [{ ...question, ...patch, conceptIds: c && !bad ? [c] : [] }],
+      materialId ? { materialId } : {});
+    await submit('m606-a-' + key, paper);
+    if (pre) await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+    const saved = await takeaways.mutate(paper, attempt, 'save', {
+      requestId: id('m606-r-' + key), attemptRev: pre ? 2 : 1, itemId: 'q1', text,
+      ...(bad && c ? { concept: { id: c, rev: 1, accessEpoch: '0' } } : {}),
+    }) as { id: FactId; undo_token: string };
+    for (const [rev, kind, on] of ops) {
+      if (kind === 't') await workbook.setTeaching(paper, attempt, { paperRev: rev, attemptRev: rev, enabled: on });
+      else await send('activity.setWorkbookResearchUse', `${key}-${rev}-${on}`,
+        { paperId: paper, attemptId: attempt, revision: rev, allowed: on });
+    }
+    const entry = { key, paper, attempt, claimId: saved.id, undo: saved.undo_token, text };
+    if (bad) badCases.push(entry);
+    else cases[key] = entry;
+  }
+  for (const [rev, p] of [[1, ['storage', 'teaching']], [2, ['storage']]] as const) {
+    await write([{ kind: 'set_purpose', id: privB, expectedRev: rev as Revision, purpose: [...p] }], 605 + rev);
+  }
+  const turnClaim = id('m606-turn-claim'), turnId = await saveTurnDirective(sendAs, turnClaim, '一般对话主张');
+  await sendAs('activity.setWorkspaceTeaching', 'm606-t-off',
+    { id: turnId, expectedRev: 1, enabled: false }, 'learner', 'storage');
+  const forged = [
+    id('m606-bad-p'), id('m606-bad-a'), id('m606-head-c'), id('m606-head-s'), id('m606-mid-drift'),
+  ] as const;
+  const baseVal = (await readOwn(cases.onlyPriv!.claimId)).value as JsonObject;
+  const drifted = { ...(baseVal.scope as JsonObject), anchor: { paperId: cases.base!.paper, itemId: 'q1' } };
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, forged[0], 'companion.claim', { ...baseVal, scope: drifted }, ['storage']);
+    await seedStudioFact(tx, tick, forged[1], 'companion.claim', baseVal, ['storage'], { author: 'companion' });
+    await seedStudioFact(tx, tick, forged[4], 'companion.claim', baseVal, ['storage']);
+    for (const [k, scope, author, head] of [
+      ['c', baseVal.scope, 'companion', forged[2]], ['s', drifted, 'learner', forged[3]],
+    ] as const) {
+      const orig = id('m606-o-' + k), mid = id('m606-m-' + k);
+      await seedStudioFact(tx, tick, orig, 'companion.claim', baseVal, ['storage']);
+      await seedStudioFact(tx, tick, mid, 'companion.claim', {
+        ...baseVal, action: 'correct', scope, supersedes: { id: orig, rev: 1, accessEpoch: '0' }, text: '中转',
+      }, ['storage'], { author });
+      await seedStudioFact(tx, tick, head, 'companion.claim', {
+        ...baseVal, action: 'correct', supersedes: { id: mid, rev: 1, accessEpoch: '0' }, text: '再改',
+      }, ['storage']);
+    }
+  }));
+  await write([{ kind: 'correct', id: forged[4], expectedRev: 1 as Revision,
+    data: { ...baseVal, scope: drifted } }], 614);
+  await write([{ kind: 'correct', id: forged[4], expectedRev: 2 as Revision, data: baseVal }], 615);
+  await using server = await startStudioHttp(db, { memoryManagement, transparency });
+  const api = studioJsonApi<Record<string, unknown>>(server.origin);
+  type Row = { ref: { id: string }; state: string; evidenceState: string; claim: JsonObject | null };
+  const readAll = async () => {
+    const [cr, or] = await Promise.all([api('GET', '/api/memory/claims'), api('GET', '/api/memory/overview')]);
+    expect([cr.status, or.status]).toEqual([200, 200]);
+    return { claims: cr.body.items as Row[], over: or.body as Awaited<ReturnType<typeof transparency.memoryOverview>> };
+  };
+  const check = async (c: Case, visible: boolean, gone = false) => {
+    const { claims, over } = await readAll();
+    const row = claims.find(i => i.ref.id === c.claimId);
+    const cat = over.categories.claim.filter(i => i.id === c.claimId);
+    const sticky = over.stickyDirectives.filter(i => i.id === c.claimId);
+    if (gone) return expect([row, cat.length, sticky.length]).toEqual([undefined, 0, 0]);
+    expect(row).toMatchObject(visible
+      ? { state: 'current', evidenceState: 'unknown', claim: { text: c.text, evidence_refs: [] } }
+      : { state: 'current', evidenceState: 'unavailable', claim: null });
+    expect([cat.length, sticky.length]).toEqual(visible ? [1, 1] : [0, 0]);
+    if (!visible) return;
+    expect(await takeaways.read(c.paper, c.attempt, 'q1')).toMatchObject({ text: c.text });
+    expect(cat[0]).toMatchObject({ id: c.claimId, text: c.text, mayTeach: false });
+    expect(cat[0]!.basis.some(b => b.kind === 'turn-quote')).toBe(false);
+  };
+  for (const c of Object.values(cases)) await check(c, true);
+  for (const c of badCases) await check(c, false);
+  {
+    using fullScan = vi.spyOn(memoryHolds, 'listMemoryHolds');
+    expect((await api('GET', '/api/memory/claims')).status).toBe(200);
+    expect(fullScan).not.toHaveBeenCalled();
+  }
+  for (const dep of [matId, srcQ.id, ibId, privA]) {
+    await mutateFactAccess(db, dep, { purpose: ['teaching'] });
+    await check(cases.rich!, false);
+    await mutateFactAccess(db, dep, { purpose: ['storage'] });
+    await check(cases.rich!, true);
+  }
+  const { claims, over } = await readAll();
+  expect(claims.find(i => i.ref.id === turnClaim)).toMatchObject({ claim: null, evidenceState: 'unavailable' });
+  expect(forged.every(f => {
+    const row = claims.find(i => i.ref.id === f);
+    return row?.claim === null && row.evidenceState === 'unavailable';
+  })).toBe(true);
+  expect(over.categories.claim.some(i => [turnClaim, ...forged].includes(i.id as FactId))).toBe(false);
+  expect(JSON.stringify([over.memoryNetwork.directives.items, over.memoryNetwork.keypoints,
+    over.thresholdAnthology, await previewLearnerContext(db, 'copilot')])).not.toContain('口诀-');
+  expect(await host.snapshot(async tx => [await managedClaimEvidence(tx, baseVal as never),
+    (await currentTakeaways(tx, 'teaching')).length, (await currentTakeaways(tx, 'background-research')).length]))
+    .toEqual(['unavailable', 0, 0]);
+  for (const target of [cases.both!.claimId, cases.both!.attempt, privB]) {
+    for (const held of [true, false]) {
+      await sendAs('companion.setMemoryHold', `h-${target}-${held}`, { target, held });
+      await check(cases.both!, !held);
+    }
+  }
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id('m606-ext-hold'),
+    'companion.memoryHold', { target: ingest.id, held: true }, ['storage'])));
+  for (const c of [cases.ext!, cases.rich!]) await check(c, false);
+  await mutateFactAccess(db, id('m606-ext-hold'), { retract: true });
+  for (const c of [cases.ext!, cases.rich!]) await check(c, true);
+  await externalHost.mutate!(connectorId, 'revoke',
+    { requestId: 'm606-ext-rev', deletionWatermark: '0', selectionId: 'ext-sel-1', expectedEpoch: '1' });
+  for (const c of [cases.ext!, cases.rich!]) await check(c, false);
+  for (const [c, target, rev, patch, bumps, seq] of [
+    [cases.afterSave!, cases.afterSave!.attempt, 5, { answers: { q1: '9' } }, 2, 608],
+    [cases.both!, privB, 3, { title: '改过' }, 0, 610],
+    [cases.beforeSave!, cases.beforeSave!.paper, 3, { title: '改卷' }, 0, 612],
+  ] as [Case, FactId, number, JsonObject, number, number][]) {
+    const val = (await readOwn(target)).value as JsonObject;
+    await write([{ kind: 'correct', id: target, expectedRev: rev as Revision, data: { ...val, ...patch } }], seq);
+    await write([{ kind: 'correct', id: target, expectedRev: (rev + 1) as Revision, data: val }], seq + 1);
+    for (let i = 0; i < bumps; i++) await mutateFactAccess(db, target, { bumpEpoch: true });
+    await check(c, false);
+  }
+  await mutateFactAccess(db, cases.noConcept!.attempt, { bumpEpoch: true });
+  await check(cases.noConcept!, false);
+  await mutateFactAccess(db, cases.onlyPriv!.paper, { purpose: ['teaching'] });
+  await check(cases.onlyPriv!, false);
+  await mutateFactAccess(db, cases.onlyPriv!.paper, { purpose: ['storage'] });
+  await mutateFactAccess(db, cases.onlyPriv!.claimId, { purpose: ['teaching'] });
+  await check(cases.onlyPriv!, false, true);
+  await mutateFactAccess(db, cases.onlyPriv!.claimId, { purpose: ['storage'] });
+  await takeaways.mutate(cases.onlyPriv!.paper, undefined, 'undo', { undo_token: cases.onlyPriv!.undo });
+  await check(cases.onlyPriv!, false, true);
+  await eraseOriginal(db, host.scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('m606-erase')),
+    root: cases.base!.claimId, expectedRev: 1,
+  }, async () => ({ ids: [cases.base!.claimId], commandTypes: ['activity.saveOwnWordsTakeaway'], hasObject: false }),
+  async () => {});
+  await check(cases.base!, false, true);
+});

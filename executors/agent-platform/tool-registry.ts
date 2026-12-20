@@ -108,7 +108,7 @@ function outlineVariants(
     }
     return String(s.const ?? s.type ?? '?');
   }
-  if (Array.isArray(schema.oneOf) && schema.oneOf.length >= 5 && JSON.stringify(schema).length > 4096) {
+  if (Array.isArray(schema.oneOf) && schema.oneOf.length >= 4 && JSON.stringify(schema).length > 4096) {
     const kinds = schema.oneOf.map(s => isRecord(s) && isRecord(s.properties) && isRecord(s.properties.kind)
       && Array.isArray(s.required) && s.required.includes('kind') && s.properties.kind.const);
     if (kinds.every(k => typeof k === 'string') && new Set(kinds).size === kinds.length) {
@@ -516,14 +516,16 @@ export class ToolRegistry {
     const progressive = this.options.toolSurface.kind === 'progressive';
     const discoverable = progressive ? this.discoverableSpecs().filter(spec => available(spec, calls)) : [];
     const canDiscover = discoverable.length > 0;
+    const lookup = this.get(findToolsSpec.name);
+    const canLookup = Boolean(lookup && available(lookup, calls) && (!progressive || canDiscover));
     return [...this.specs.values()].filter(spec => {
       if (!available(spec, calls)) return false;
       if (spec.discoverable) return activatedNames.has(spec.name);
       if (spec.name === callDiscoveredToolName || (progressive && spec.name === findToolsSpec.name)) return canDiscover;
       return true;
     }).map(spec => {
-      if (spec.name === findToolsSpec.name && canDiscover) {
-        const index = discoverable.flatMap(s => s.discoveryTopic ? [s.discoveryTopic] : []);
+      if (spec.name === findToolsSpec.name && canLookup) {
+        const index = canDiscover ? discoverable.flatMap(s => s.discoveryTopic ? [s.discoveryTopic] : []) : [];
         const topics = [...new Set(index)].slice(0, 8);
         const examples = [...this.specs.values()].some(item =>
           !item.discoverable && item.examplesForDiscovery && available(item, calls));
@@ -541,8 +543,7 @@ export class ToolRegistry {
           }),
         });
       }
-      const lookup = this.get(findToolsSpec.name);
-      if (!spec.outlineVariants || !canDiscover || !lookup || !available(lookup, calls)) return toolDefinition(spec);
+      if (!spec.outlineVariants || !canLookup) return toolDefinition(spec);
       const hints = typeof spec.outlineVariants === 'object' ? spec.outlineVariants : undefined;
       return toolDefinition({
         ...spec, description: spec.summaryForDiscovery ?? spec.description,

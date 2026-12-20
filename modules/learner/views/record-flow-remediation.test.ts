@@ -27,62 +27,49 @@ const error = (day: number) => ({ id: `error:${attemptId(day)}:q1`, status: 'obs
 
 it('MAN-311 同题独立做对后只移除活跃错因，保留作答顺序、原错因和真实掌握状态', () => {
   const snap = snapshot(right, wrong);
-  expect(flow(snap)).toMatchObject({
-    misconceptions: [], mastery: { level: 'unknown', score: null, evidenceCount: 0 },
-    attempts: [{ verdict: 'correct' }, { verdict: 'incorrect', errorStage: 'modeling' }],
-  });
-  expect(summarizeRecordFlowForList([concept.id], snap)[concept.id]).toMatchObject({ errorStageCount: 0, attemptCount: 2 });
-  expect(collectGraphConceptSources(snap)).toMatchObject([{ errorStageCount: 0, linkedAttemptCount: 2, remediated: true }]);
-  expect(projectLearnerModelFlowSignals([concept.id], snap)).toMatchObject([{ misconceptions: [], remediated: true }]);
+  expect([
+    flow(snap), summarizeRecordFlowForList([concept.id], snap)[concept.id],
+    collectGraphConceptSources(snap), projectLearnerModelFlowSignals([concept.id], snap),
+  ]).toMatchObject([
+    { misconceptions: [], mastery: { level: 'unknown', score: null, evidenceCount: 0 },
+      attempts: [{ verdict: 'correct' }, { verdict: 'incorrect', errorStage: 'modeling' }] },
+    { errorStageCount: 0, attemptCount: 2 },
+    [{ errorStageCount: 0, linkedAttemptCount: 2, remediated: true }],
+    [{ misconceptions: [], remediated: true }],
+  ]);
 });
 
 it.each([
-  ['部分正确', submit(2, 'partial')],
-  ['提示', submit(2, 'correct', { helpLevel: 'hinted' })],
+  ['部分正确', submit(2, 'partial')], ['提示', submit(2, 'correct', { helpLevel: 'hinted' })],
   ['看过答案', submit(2, 'correct', { helpLevel: 'solution_seen' })],
-  ['未知', submit(2, 'correct', { helpLevel: 'unknown' })],
-  ['题项独立性为空', submit(2, 'correct', { helpLevel: null })],
-  ['同卷不同题', submit(2, 'correct', { item: 'q2' })],
-  ['不同卷同题号', submit(2, 'correct', { paper: 'another' })],
-  ['同一时刻', submit(2, 'correct', { at: atDay(1) })],
-  ['较早提交', submit(2, 'correct', { at: atDay(0) })],
+  ['未知', submit(2, 'correct', { helpLevel: 'unknown' })], ['题项独立性为空', submit(2, 'correct', { helpLevel: null })],
+  ['同卷不同题', submit(2, 'correct', { item: 'q2' })], ['不同卷同题号', submit(2, 'correct', { paper: 'another' })],
+  ['同一时刻', submit(2, 'correct', { at: atDay(1) })], ['较早提交', submit(2, 'correct', { at: atDay(0) })],
 ])('MAN-311 %s 不会消去旧错因', (_, other) => {
   const snap = snapshot(wrong, other);
-  expect(flow(snap).misconceptions).toMatchObject([error(1)]);
-  expect(collectGraphConceptSources(snap)).toMatchObject([{ errorStageCount: 1 }]);
-  expect(projectLearnerModelFlowSignals([concept.id], snap)[0]?.remediated).toBeUndefined();
+  expect([
+    flow(snap).misconceptions, collectGraphConceptSources(snap),
+    projectLearnerModelFlowSignals([concept.id], snap)[0]?.remediated,
+  ]).toMatchObject([[error(1)], [{ errorStageCount: 1 }], undefined]);
 });
 
-it('MAN-311 连错保留两条证据，订正后再错只保留新错因，部分正确也不能宣称已稳固', () => {
-  const relapse = submit(3, 'incorrect');
-  expect(flow(snapshot(wrong, relapse)).misconceptions).toMatchObject([error(3), error(1)]);
-  expect(flow(snapshot(relapse, wrong, right)).misconceptions).toMatchObject([error(3)]);
-  const partial = snapshot(wrong, right, submit(3, 'partial'));
-  expect(projectLearnerModelFlowSignals([concept.id], partial)[0]?.remediated).toBeUndefined();
-});
-
-it('MAN-311 跨卷只匹配同一题源同一版本', () => {
-  const source = { id: 'bank', rev: 2 };
+it('MAN-311 连错、复发、跨卷同源与授权凭据闭环边界', () => {
+  const relapse = submit(3, 'incorrect'), source = { id: 'bank', rev: 2 };
   const initial = submit(1, 'incorrect', { source });
   const retry = (rev: number) => submit(2, 'correct', { paper: 'other', item: 'q2', source: { ...source, rev } });
-  expect(flow(snapshot(initial, retry(2))).misconceptions).toEqual([]);
-  expect(flow(snapshot(initial, retry(3))).misconceptions).toMatchObject([error(1)]);
-});
-
-it('MAN-311 授权凭据优先于原始字段，缺失、受助、版本或概念不符均不闭环', () => {
-  const snap = snapshot(wrong, right);
-  const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
-  const project = () => flow({ ...snap, workbookEvidence }).misconceptions;
+  expect([
+    flow(snapshot(wrong, relapse)).misconceptions, flow(snapshot(relapse, wrong, right)).misconceptions,
+    projectLearnerModelFlowSignals([concept.id], snapshot(wrong, right, submit(3, 'partial')))[0]?.remediated,
+    flow(snapshot(initial, retry(2))).misconceptions, flow(snapshot(initial, retry(3))).misconceptions,
+  ]).toMatchObject([[error(3), error(1)], [error(3)], undefined, [], [error(1)]]);
+  const snap = snapshot(wrong, right), key = `${right.id}:1:q1`;
   const witness = { helpLevel: 'independent', concepts: new Set([concept.id]) };
-  workbookEvidence.set(`${right.id}:2:q1`, witness);
-  expect(project()).toMatchObject([error(1)]);
-  const key = `${right.id}:1:q1`;
-  workbookEvidence.set(key, { ...witness, helpLevel: 'solution_seen' });
-  expect(project()).toMatchObject([error(1)]);
-  workbookEvidence.set(key, { ...witness, concepts: new Set(['other']) });
-  expect(project()).toMatchObject([error(1)]);
-  workbookEvidence.set(key, witness);
-  expect(project()).toEqual([]);
+  const projectWith = (k: string, w: typeof witness) =>
+    flow({ ...snap, workbookEvidence: new Map([[k, w]]) }).misconceptions;
+  expect([
+    projectWith(`${right.id}:2:q1`, witness), projectWith(key, { ...witness, helpLevel: 'solution_seen' }),
+    projectWith(key, { ...witness, concepts: new Set(['other']) }), projectWith(key, witness),
+  ]).toMatchObject([[error(1)], [error(1)], [error(1)], []]);
 });
 
 it('MAN-311 后一次独立作答申诉改判正确，按原提交时间闭环', () => {
@@ -94,6 +81,8 @@ it('MAN-311 后一次独立作答申诉改判正确，按原提交时间闭环',
       inputs: [{ kind: 'fact', id: second.id, rev: 1, accessEpoch: '1', mode: 'following' }],
     },
   });
-  expect(flow(snapshot(wrong, second, appeal)).misconceptions).toEqual([]);
-  expect(flow(snapshot(wrong, second, appeal, submit(3, 'incorrect'))).misconceptions).toMatchObject([error(3)]);
+  expect([
+    flow(snapshot(wrong, second, appeal)).misconceptions,
+    flow(snapshot(wrong, second, appeal, submit(3, 'incorrect'))).misconceptions,
+  ]).toMatchObject([[], [error(3)]]);
 });
