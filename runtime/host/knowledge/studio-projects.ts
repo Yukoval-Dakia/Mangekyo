@@ -4,7 +4,9 @@ import {
 } from '@mangekyo/kernel/host-api';
 import projectFact from '@mangekyo/module-content/facts/critique-project';
 import habitFact from '@mangekyo/module-content/facts/voice-habit';
-import { studioProjectId, voiceHabitId } from '@mangekyo/module-content/views/critique-project';
+import {
+  applyStudioProjectAction, isUnchangedDraftSubmission, studioProjectId, voiceHabitId,
+} from '@mangekyo/module-content/views/critique-project';
 import { isProcessTracePurposeAllowed } from '@mangekyo/module-activity/views/process-trace-asset';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { RequestError, stableId, studioModule } from '../core/identity.ts';
@@ -80,6 +82,14 @@ export async function saveStudioAction(
       id: name, trait: action.trait, guardrailNote: action.guardrailNote,
       evidenceProjectIds: action.evidenceProjectIds, observedAt: now,
     } } : { action: projectPatch(action, name), now };
+    if (!habit && action.op === 'draft' && current) {
+      if (typeof action.body !== 'string') throw new RequestError(400, '作品草稿无效。');
+      const currentProject = projectFact.schema.parse(current.data);
+      const nextProject = applyStudioProjectAction(currentProject, patch.action!, now, name);
+      if (nextProject === currentProject && isUnchangedDraftSubmission(currentProject, action.body)) {
+        return { project: { ...currentProject, rev: current.currentRev }, unchanged: true as const };
+      }
+    }
     const handle = host.boundHandler([await studioModule('content')], createStudioCommandHooks(), tx);
     const result = await propose_revision(handle, {
       actor: 'learner', type, id: key, purpose, input: { id, expectedRev: rev, digest, ...patch } as Json,

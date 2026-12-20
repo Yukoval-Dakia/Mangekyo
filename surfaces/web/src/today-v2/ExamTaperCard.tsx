@@ -44,13 +44,26 @@ export function verbalizeRecapForTts(raw: string): string {
     .replace(/\\[a-zA-Z]+|[$\\^{}`*_#]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function browserTimeZone(): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+    if (zone) {
+      new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(0);
+      return zone;
+    }
+  } catch { /* fall back to UTC */ }
+  return 'UTC';
+}
+
 export async function reconcilePocketCard(
-  { version, generatedDate, timeZone }: PocketCheatSheetData, marks: readonly PocketCardMarkPayload[], reqId = submissionId(),
+  { version, generatedDate, timeZone }: PocketCheatSheetData, marks: readonly PocketCardMarkPayload[],
+  reqId = submissionId(),
 ): Promise<PocketReconcileReceipt> {
   const deletionWatermark = bindDeletionWatermark(reqId) || observedDeletionWatermark();
+  const resolvedZone = timeZone?.trim() || browserTimeZone();
   return api<PocketReconcileReceipt>('/today/pocket-cheatsheet/reconcile', {
     method: 'POST',
-    body: { requestId: reqId, deletionWatermark, marks, version, generatedDate, timeZone },
+    body: { requestId: reqId, deletionWatermark, marks, version, generatedDate, timeZone: resolvedZone },
   });
 }
 
@@ -143,7 +156,7 @@ function PocketCardActions({ disabled }: { disabled: boolean }) {
   const [state, setState] = useState<'closed' | 'loading' | 'ready' | 'error'>('closed');
   const [card, setCard] = useState<{ sheet: PocketCheatSheetData; version: string; stale: boolean }>();
   const [recovery, setRecovery] = useState<'retained' | 'cleared'>();
-  const timeZone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const timeZone = encodeURIComponent(browserTimeZone());
   const open = state !== 'closed';
   const loading = state === 'loading' || (state === 'ready' && card?.stale);
 
