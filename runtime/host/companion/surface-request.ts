@@ -2,6 +2,9 @@ import { factId } from '@mangekyo/kernel/host-api';
 import type { SurfacePlan } from '@mangekyo/module-companion/views/surface-plan';
 import { RequestError, studioLearner, ulidExact } from '../core/identity.ts';
 import { citationSigner } from '../core/settings.ts';
+import type {
+  OfferingArtifactMode, TemporaryViewOperation, TemporaryViewState,
+} from '../research/offering-artifacts.ts';
 
 export const invalidSurface = () => new RequestError(400, '呈递请求无效。');
 export const changedSurface = () => new RequestError(409, '呈递状态已经改变，请重新读取。', 'surface_changed');
@@ -74,6 +77,72 @@ export function readPosition(value: unknown) {
   const [surface, anchor, id, revision, format, plan, lease] = parts;
   return { surface: surface!, anchor: choice(anchor, anchors), id: identity(id), revision: Number(revision),
     kind: choice(format, formats), planRevision: identity(plan), leaseId: lease === 'manual' ? undefined : identity(lease) };
+}
+
+function idList(value: unknown) {
+  if (!Array.isArray(value) || value.length > 32) throw invalidSurface();
+  return value.map(identity);
+}
+
+function parseViewState(value: unknown): TemporaryViewState | undefined {
+  if (value === undefined) return undefined;
+  const raw = exact(value, ['selectedMode', 'order', 'folded', 'removed', 'compareRefs']);
+  const compareRefs = raw.compareRefs === undefined ? undefined : idList(raw.compareRefs);
+  if (compareRefs && compareRefs.length !== 2) throw invalidSurface();
+  const selectedMode = raw.selectedMode === undefined
+    ? undefined : choice(raw.selectedMode, formats) as OfferingArtifactMode;
+  return {
+    ...(selectedMode !== undefined ? { selectedMode } : {}),
+    ...(raw.order !== undefined ? { order: idList(raw.order) } : {}),
+    ...(raw.folded !== undefined ? { folded: idList(raw.folded) } : {}),
+    ...(raw.removed !== undefined ? { removed: idList(raw.removed) } : {}),
+    ...(compareRefs ? { compareRefs: [compareRefs[0]!, compareRefs[1]!] as const } : {}),
+  };
+}
+
+function parseViewOperation(value: unknown): TemporaryViewOperation | undefined {
+  if (value === undefined) return undefined;
+  const raw = exact(value, ['op', 'mode', 'order', 'refs', 'ref', 'folded']);
+  const op = choice(raw.op, ['select', 'reorder', 'compare', 'fold', 'remove', 'restore']);
+  if (op === 'restore') {
+    exact(value, ['op']);
+    return { op };
+  }
+  if (op === 'select') {
+    exact(value, ['op', 'mode']);
+    return { op, mode: choice(raw.mode, formats) as OfferingArtifactMode };
+  }
+  if (op === 'reorder') {
+    exact(value, ['op', 'order']);
+    return { op, order: idList(raw.order) };
+  }
+  if (op === 'compare') {
+    exact(value, ['op', 'refs']);
+    const refs = idList(raw.refs);
+    if (refs.length !== 2) throw invalidSurface();
+    return { op, refs: [refs[0]!, refs[1]!] as const };
+  }
+  if (op === 'fold') {
+    exact(value, ['op', 'ref', 'folded']);
+    if (raw.folded !== undefined && typeof raw.folded !== 'boolean') throw invalidSurface();
+    return { op, ref: identity(raw.ref), ...(raw.folded !== undefined ? { folded: raw.folded } : {}) };
+  }
+  exact(value, ['op', 'ref']);
+  return { op, ref: identity(raw.ref) };
+}
+
+export function surfaceViewRequest(input: unknown) {
+  const raw = exact(input, ['previous', 'supports', 'online', 'state', 'operation']);
+  const position = readPosition(raw.previous);
+  const supports = raw.supports === undefined ? [position.kind] : list(raw.supports, formats);
+  const online = raw.online === undefined ? true
+    : typeof raw.online === 'boolean' ? raw.online : choice(raw.online, ['true', 'false']) === 'true';
+  return {
+    position,
+    device: { online, supports },
+    state: parseViewState(raw.state),
+    operation: parseViewOperation(raw.operation),
+  };
 }
 
 export function previousSlot(position: ReturnType<typeof readPosition>): SurfacePlan['slots'][number] {

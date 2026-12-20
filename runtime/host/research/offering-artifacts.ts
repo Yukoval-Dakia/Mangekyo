@@ -27,7 +27,9 @@ import {
   type OfferingFactRole, type ProjectedOfferingFact, type VerifiedMkxBlock,
 } from './offering-artifact-checks.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
-import { observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
+import {
+  isSurfaceAnchorLocked, observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm, type SurfaceRhythm,
+} from './surface-policy.ts';
 
 export type { AudioReadinessProbe, OfferingArtifactMode, OfferingFactRole, VerifiedMkxBlock };
 
@@ -180,6 +182,7 @@ export type ResolveOfferingOptions = {
   readonly manual?: boolean;
   readonly expectedRevision?: number;
   readonly expectedWatermark?: string;
+  readonly rhythm?: SurfaceRhythm;
   readonly reviewCandidate?: PlanCandidate;
   readonly maySend?: ExternalSourceRecipient;
   readonly probeAudio?: AudioReadinessProbe;
@@ -322,6 +325,7 @@ async function openOfferingFacts(
   maySend: ExternalSourceRecipient,
   excluded: (id: string, value: unknown) => boolean,
   nowMs: number,
+  held?: ReadonlySet<string>,
 ): Promise<{
   readonly witnesses: Map<FactId, FactSnapshot>;
   readonly projected: ProjectedOfferingFact[];
@@ -338,11 +342,13 @@ async function openOfferingFacts(
     const direct = await readAvailable(() => reader.fact(id, { mode: 'following' }));
     if (!direct || !permitted(direct)) return undefined;
     if (!DIRECT_DOMAIN_TYPES.includes(direct.type)) {
-      const opened = await openTrackedSource(tx, id, purpose, permitted, fact => witnesses.set(fact.ref.id, fact));
+      const opened = await openTrackedSource(
+        tx, id, purpose, permitted, fact => witnesses.set(fact.ref.id, fact), held,
+      );
       if (!opened || opened.rev !== direct.ref.rev) return undefined;
     }
     const item = await readAvailable(() => projectVerifiedFact(
-      tx, direct, purpose, permitted, witness => { witnesses.set(witness.ref.id, witness); }, nowMs,
+      tx, direct, purpose, permitted, witness => { witnesses.set(witness.ref.id, witness); }, nowMs, held,
     ));
     if (!item) return undefined;
     projected.push(item);
@@ -351,9 +357,10 @@ async function openOfferingFacts(
   for (const fact of witnesses.values()) {
     if (isRestrictedOfferingFact(fact, nowMs) || excluded(fact.ref.id, fact.value)) return undefined;
   }
-  await recheckFactBasis(tx, 'teaching', witnesses.values(), maySend);
+  const basisOpts = held ? { held } : undefined;
+  await recheckFactBasis(tx, 'teaching', witnesses.values(), maySend, basisOpts);
   if (purpose === researchPurpose) {
-    await recheckFactBasis(tx, researchPurpose, witnesses.values(), maySend);
+    await recheckFactBasis(tx, researchPurpose, witnesses.values(), maySend, basisOpts);
   }
   return { witnesses, projected };
 }
@@ -446,7 +453,7 @@ export async function composeOfferingDraft(
 
   const uniqueIds = [...new Set([request.target, ...(request.compareWith ?? [])])];
   if (!uniqueIds.length || uniqueIds.length > 8) return undefined;
-  const opened = await openOfferingFacts(tx, uniqueIds, purpose, maySend, boundary.excluded, now);
+  const opened = await openOfferingFacts(tx, uniqueIds, purpose, maySend, boundary.excluded, now, boundary.held);
   if (!opened) return undefined;
 
   const primaryFact = opened.projected[0]!;
@@ -583,7 +590,7 @@ export async function resolveOfferingArtifact(
   const probeAudio = options.probeAudio ?? defaultAudioProbe;
   if (!options.device.online) return undefined;
 
-  const rhythm = await surfaceRhythm(tx, now);
+  const rhythm = options.rhythm ?? await surfaceRhythm(tx, now, timeZone);
   if (rhythm.carePaused) return undefined;
   if (options.expectedWatermark !== undefined && rhythm.watermark !== options.expectedWatermark) return undefined;
 
@@ -591,6 +598,7 @@ export async function resolveOfferingArtifact(
     ? await readOffering(tx, offeringOrId, now)
     : (isVerifiedOffering(offeringOrId, now) ? await readOffering(tx, offeringOrId.id, now) : undefined);
   if (!value) return undefined;
+  if (isSurfaceAnchorLocked(rhythm, value.placement.anchor)) return undefined;
   if (typeof offeringOrId !== 'string' && value.revision !== offeringOrId.revision) return undefined;
   if (options.expectedRevision !== undefined && value.revision !== options.expectedRevision) return undefined;
 
@@ -649,7 +657,7 @@ export async function resolveOfferingArtifact(
     sourceSnaps.push(snap);
     if (!refIds.has(row.id)) continue;
     const item = await readAvailable(() =>
-      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, now),
+      projectVerifiedFact(tx, snap, 'teaching', maySend, undefined, now, boundary.held),
     );
     if (!item) return undefined;
     projectedById.set(row.id, item);
@@ -808,13 +816,15 @@ export function openOfferingArtifacts(
           order: 'changed_desc', limit: 32,
         });
         const held = options.held ?? (rows.length ? await readActiveMemoryHoldTargets(tx) : undefined);
+        const rhythm = options.rhythm ?? (rows.length ? await surfaceRhythm(tx, now, options.timeZone) : undefined);
         const items: ComposedOfferingArtifact[] = [];
         for (const row of rows) {
           if (items.length >= maxItems) break;
           const offering = await readOffering(tx, row.id, now);
-          if (!offering || (options.anchor && offering.placement.anchor !== options.anchor)) continue;
+          if (!offering || (options.anchor && offering.placement.anchor !== options.anchor)
+              || (rhythm && isSurfaceAnchorLocked(rhythm, offering.placement.anchor))) continue;
           const resolved = await resolveOfferingArtifact(tx, offering, {
-            probeAudio, ...options, ...(held ? { held } : {}),
+            probeAudio, ...options, ...(held ? { held } : {}), ...(rhythm ? { rhythm } : {}),
           });
           if (resolved) items.push(resolved);
         }

@@ -78,9 +78,10 @@ export async function recheckFactBasis<P extends ModelPurpose>(
   options?: {
     readonly message?: string;
     readonly check?: (read: AuthorizedReadContext<P>, current: FactSnapshot) => Promise<void>;
+    readonly held?: ReadonlySet<string>;
   },
 ) {
-  const { read } = await openModelRead(tx, purpose, maySend);
+  const { read } = await openModelRead(tx, purpose, maySend, undefined, options?.held);
   for (const original of facts) {
     const current = await readAvailable(() => reopenModelFact(read, original));
     if (!current) throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
@@ -95,7 +96,10 @@ export const openTrackedSource = (
   purpose: string,
   maySend: ExternalSourceRecipient,
   track: (fact: FactSnapshot) => void,
-) => readAvailable(() => resolveSource(tx, id, { recipient: 'workspace', purpose, maySend, track }, 'following'));
+  held?: ReadonlySet<string>,
+) => readAvailable(() => resolveSource(
+  tx, id, { recipient: 'workspace', purpose, maySend, track, ...(held ? { held } : {}) }, 'following',
+));
 
 export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly reportedModel?: string } }>(
   db: Db,

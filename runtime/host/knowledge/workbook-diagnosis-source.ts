@@ -4,7 +4,10 @@ import type { SourceRefV1 } from '@mangekyo/module-activity/views/source-values'
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import { type openWorkbookQuestionSources, resolveSource } from './source-read.ts';
 
-export async function openWorkbookDiagnosisSource(tx: k.ReadTransaction, reference: string | SourceRefV1, access: StudioDiagnosisAccess) {
+export async function openWorkbookDiagnosisSource(
+  tx: k.ReadTransaction, reference: string | SourceRefV1,
+  access: StudioDiagnosisAccess & { held?: ReadonlySet<string> },
+) {
   if (typeof reference !== 'string' && (reference.fact.type !== wb.workbookAttemptType || reference.anchor.kind !== 'whole')) return;
   const id = typeof reference === 'string' ? reference : reference.fact.id;
   let submission: k.FactSnapshot | undefined;

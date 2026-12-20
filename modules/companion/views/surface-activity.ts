@@ -14,7 +14,9 @@ export async function offeringHead(tx: ReadTransaction, goal: FactId, target: Fa
 }
 
 export const recordSurfaceActivity = 'companion.recordSurfaceActivity';
+export const surfaceActivityType = activity.type;
 export type SurfaceActivity = ReturnType<typeof activity.schema.parse>;
+export const parseSurfaceActivity = (data: unknown) => activity.schema.parse(data);
 
 export async function surfaceHistory(tx: ReadTransaction, key: string, value: string, limit = 1) {
   const rows = await listLiveFactRows(tx, {

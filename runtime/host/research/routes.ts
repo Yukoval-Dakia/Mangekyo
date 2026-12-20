@@ -5,6 +5,7 @@ import { readJsonBody, RequestError, sendJson } from '../core/endpoint-kit.ts';
 import { clientRequest, studioLearner } from '../core/identity.ts';
 import { openFacultyDraftShelf } from './faculty-artifacts.ts';
 import type { openPlaybookEffectiveness, openStandingMandates } from './faculty-orchestrator.ts';
+import { openSurfaceReconciliation } from './offering-reconciliation.ts';
 import type { openKnowledgeMaintenance } from './research-maintenance.ts';
 import type { openResearch } from './research.ts';
 import { retentionComparisonWork, type openRetention, type openRetentionComparison } from './retention.ts';
@@ -37,6 +38,8 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
     get('/api/research/overnight-digest', () => transparency.overnightDigest());
     get('/api/research/silent-receipts', () => transparency.silentActionReceipts());
     post('/api/research/overnight-digest/undo', input => transparency.undoOvernight(input));
+    const surfaceReconciliation = openSurfaceReconciliation(db);
+    get('/api/metrics/surface-reconciliation', (_p, url) => surfaceReconciliation.read(url.searchParams));
     if (deps.playbooks) {
       get('/api/research/playbooks/effectiveness', () => deps.playbooks!.read());
       kit.offline('/api/research/playbooks/govern', deps.playbooks.write);

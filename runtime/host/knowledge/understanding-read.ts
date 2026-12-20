@@ -76,7 +76,8 @@ async function learnerActivityOrigin(tx: ReadTransaction, id: string) {
 }
 
 export async function openUnderstandingActivity(
-  tx: ReadTransaction, id: string, activePurpose = researchPurpose, recipient?: WorkspaceSourceRecipient, item?: string,
+  tx: ReadTransaction, id: string, activePurpose = researchPurpose, recipient?: WorkspaceSourceRecipient,
+  item?: string, held?: ReadonlySet<string>,
 ) {
   const maySend = recipient ?? mayResearch;
   const restrict = (eligible: WorkspaceSourceRecipient) => Object.assign(
@@ -94,18 +95,24 @@ export async function openUnderstandingActivity(
       basis.push({ id: source.ref.id, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type, mode });
     }
   };
-  const access = { recipient: 'workspace' as const, purpose: activePurpose, maySend: allows, track };
+  const heldOpt = held ? { held } : {};
+  const access = { recipient: 'workspace' as const, purpose: activePurpose, maySend: allows, track, ...heldOpt };
   if (fact.type === textbookPageType && !(await resolveSource(tx, id, access, 'following'))) return null;
   const explicit = restrict(dep => dep.purpose.includes(researchPurpose));
   const opened =
-    item && recipient && fact.purpose.includes(researchPurpose) && fact.purpose.includes(activePurpose) && hasLinkedAttempt(fact)
-      ? await openWorkbookQuestionSources(tx, fact, { purpose: researchPurpose, maySend: explicit, track }, item)
+    item && recipient && fact.purpose.includes(researchPurpose) && fact.purpose.includes(activePurpose)
+    && hasLinkedAttempt(fact)
+      ? await openWorkbookQuestionSources(tx, fact, {
+          purpose: researchPurpose, maySend: explicit, track, ...heldOpt,
+        }, item)
       : undefined;
   if (item && !opened) return null;
   const dependencies = basis.slice(1);
   if (item && activePurpose !== researchPurpose) {
     basis.splice(1);
-    if (!(await openWorkbookQuestionSources(tx, fact, { purpose: activePurpose, maySend, track }, item))) return null;
+    if (!(await openWorkbookQuestionSources(tx, fact, {
+      purpose: activePurpose, maySend, track, ...heldOpt,
+    }, item))) return null;
   }
   if (dependencies.length) {
     const ids = new Set(dependencies.map(w => w.id));
@@ -309,10 +316,13 @@ export async function openUnderstandingCitations(
   refs: readonly ActivityCitation[],
   activePurpose?: string,
   maySend?: WorkspaceSourceRecipient,
+  held?: ReadonlySet<string>,
 ) {
   const recipient = maySend ?? (activePurpose === 'storage' ? () => true : undefined);
   const sources = await Promise.all(
-    refs.map(ref => openUnderstandingActivity(tx, ref.id, activePurpose, recipient, ref.question_evidence ? ref.anchor : undefined)),
+    refs.map(ref => openUnderstandingActivity(
+      tx, ref.id, activePurpose, recipient, ref.question_evidence ? ref.anchor : undefined, held,
+    )),
   );
   return sources.flatMap((source, i) => {
     const ref = refs[i]!;
