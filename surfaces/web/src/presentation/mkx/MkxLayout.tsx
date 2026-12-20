@@ -322,3 +322,115 @@ export function MkxLayout({ node, scene }: NodeProps) {
     </div>
   );
 }
+
+// Mirror MkxLayout's rich-mode non-control prose rendering so MkxBlock only
+// omits its visually-hidden fallback when the visible stem is already equivalent.
+export function visibleStemText(doc: MkxDocument, scene: Scene): string {
+  const parts: string[] = [];
+  function push(value: string) {
+    const trimmed = value.trim();
+    if (trimmed) parts.push(trimmed);
+  }
+  function symText(node: MkxElement, current: Scene) {
+    if (!sanitizeSymKey(node.attrs.id)) return '';
+    if (node.tag === 'SymVal') return symValueText(node, current);
+    const label = plainNodes(node.children, current);
+    const unit = text(node.attrs.unit, current.vars);
+    return unit ? `${label} ${unit}` : label;
+  }
+  function walkChildren(parent: MkxElement | MkxDocument, current: Scene) {
+    const inElement = 'tag' in parent;
+    let runText = '';
+    let hasRich = false;
+    const flush = () => {
+      if (hasRich || (inElement && runText.trim())) push(runText);
+      runText = '';
+      hasRich = false;
+    };
+    for (const child of parent.children) {
+      if (child.kind === 'element' && child.tag === 'SymbolRole') continue;
+      const inline = current.inline.get(child);
+      if (inline && !current.simple) {
+        hasRich = true;
+        runText += inline.filter(part => part.kind !== 'note').map(part => part.text).join('');
+      } else if (child.kind !== 'element') {
+        const value = child.kind === 'expr' ? text(child, current.vars) : child.text;
+        if (!current.simple && value.includes('$')) hasRich = true;
+        runText += value;
+      } else if ((child.tag === 'Sym' || child.tag === 'SymVal') && !(inElement && parent.tag === 'Compare')) {
+        if (shown(child, current.vars)) {
+          const sym = symText(child, current);
+          if (sym) {
+            hasRich = true;
+            runText += sym;
+          }
+        }
+      } else {
+        flush();
+        walkElement(child, current);
+      }
+    }
+    flush();
+  }
+  function walkElement(node: MkxElement, current: Scene) {
+    if (!shown(node, current.vars)) return;
+    const { tag, attrs: a } = node;
+    const { vars } = current;
+    if (binding({ node, scene: current }) &&
+        ['InputSlot', 'ChoiceGroup', 'OrderList', 'MatchBoard'].includes(tag)) return;
+    if (tag === 'Repeat') {
+      for (const local of current.repeats.get(node) ?? []) walkChildren(node, local);
+      return;
+    }
+    if (tag === 'Sym' || tag === 'SymVal') return push(symText(node, current));
+    if (['Clock', 'Sim', 'Stage', 'Slider', 'Toggle', 'Preset', 'DrawLayer', 'Drag'].includes(tag)) return;
+    if (!MKX_LAYOUT_TAGS.includes(tag)) return;
+    if (tag === 'Tabs' || tag === 'Stepper') {
+      const branch = current.branches.get(node);
+      const active = branch?.navigation?.options[branch.navigation.index];
+      if (active) walkElement(active, current);
+      return;
+    }
+    if (tag === 'PredictGate') {
+      const branch = current.branches.get(node);
+      if (!branch) return;
+      push(text(a.prompt, vars) || '先想一想，会发生什么？');
+      if (branch.revealed) {
+        push(text(a.reveal, vars));
+        walkChildren(node, current);
+      }
+      return;
+    }
+    if (tag === 'Formula') return push(formula(node, vars, true));
+    if (tag === 'Metric') {
+      push(text(a.label ?? a.title, vars));
+      const display = metricDisplay(node, vars);
+      if (display) push(display);
+      else if (node.children.length) walkChildren(node, current);
+      push(text(a.unit, vars));
+      push(text(a.delta, vars));
+      return;
+    }
+    if (tag === 'Fold') {
+      push(text(a.summary ?? a.title ?? a.label, vars) || '展开说明');
+      if (numeric(a.open, vars)) walkChildren(node, current);
+      return;
+    }
+    if (tag === 'Compare') {
+      if (a.before) push(text(a.before, vars));
+      if (a.after) push(text(a.after, vars));
+      walkChildren(node, current);
+      return;
+    }
+    if (tag === 'Card' || tag === 'Callout') {
+      if (a.title || a.label) {
+        push(text(a.icon, vars));
+        push(text(a.title ?? a.label, vars));
+      }
+      if (a.subtitle) push(text(a.subtitle, vars));
+    }
+    walkChildren(node, current);
+  }
+  walkChildren(doc, scene);
+  return parts.join(' ');
+}

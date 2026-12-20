@@ -3,14 +3,14 @@ import type {
   SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, ArtifactVisualMode,
 } from '@mangekyo/contracts/presentation';
 import {
-  hasInline, isMkxRoot, isSymRoleTone, mkxSummary, resolveMkxValues,
+  hasInline, isMkxRoot, isSymRoleTone, mapDollarMath, mkxSummary, resolveMkxValues,
   stripMkxToFallback, parseInline, parseMkx, validateMkxDocument,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord } from '../../shared/safe-values.ts';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, planScene, raw, type Scene, type Values } from './bindings.ts';
 import { renderMathRuns } from '../../math-text.tsx';
-import { renderMkxChildren } from './MkxLayout.tsx';
+import { renderMkxChildren, visibleStemText } from './MkxLayout.tsx';
 import { binding, toggleState, type CaptureProps } from './capture.ts';
 import { constrainSliders } from './MkxStage.tsx';
 import { dragBindings } from './MkxDrag.tsx';
@@ -93,11 +93,26 @@ interface BodyProps {
   scopeId: string;
   streaming: boolean;
   fallback: string;
+  heading?: string | undefined;
+  accessibleDescription?: string | undefined;
+}
+
+function compactStem(value: string) {
+  return mapDollarMath(
+    value,
+    part => part.replace(/\\\$/g, '$'),
+    span => {
+      const width = span.startsWith('$$') ? 2 : 1;
+      return span.slice(width, -width).replace(/\\\\(?=[A-Za-z])/g, '\\');
+    },
+  ).join('').replace(/\s+/g, '');
 }
 
 const EMPTY_VARS: Values = Object.freeze(Object.create(null));
 
-function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProps) {
+function Body({
+  model, scopeId, streaming, fallback, heading, accessibleDescription, capture, simple,
+}: BodyProps) {
   const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
   const baseVars = useMemo(() => (model.hasClock ? compute(model, values).vars : EMPTY_VARS), [model, values]);
   const { clocks, changeClock } = useClocks(model.declarations, baseVars, capture?.readOnly);
@@ -177,7 +192,19 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     if (mountedChoices.size !== choices.size) setChoices(mountedChoices);
   }, [choices, mountedChoices]);
   constrainSliders(model.doc.children, scene);
-  return renderMkxChildren(model.doc, scene);
+  const visible = !simple && capture
+    ? [heading, visibleStemText(model.doc, scene)].filter(Boolean).join(' ')
+    : '';
+  const target = accessibleDescription ? compactStem(accessibleDescription) : '';
+  const covered = !simple && target.length > 0 && compactStem(visible).includes(target);
+  const showDescription = Boolean(capture && accessibleDescription && (simple || !covered));
+  return <>
+    {showDescription && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>
+      {accessibleDescription}
+    </p>}
+    {model.hasClock && capture?.readOnly && capture.mode === 'prompt' && <small>图示按初始时刻显示。</small>}
+    {renderMkxChildren(model.doc, scene)}
+  </>;
 }
 
 export function MkxBlock(props: MkxBlockProps) {
@@ -195,17 +222,16 @@ export function MkxBlock(props: MkxBlockProps) {
   const description = (mode === 'prompt' ? fallback?.trim() : mkxSummary(fallback)) || heading || '（互动图解）';
   if (!model) return <p className="mkx-fallback">{description}</p>;
 
+  const accessibleDescription = capture
+    ? (mode === 'prompt' ? description : stripMkxToFallback(description))
+    : undefined;
   const body = <Body key={capture || model.hasClock ? JSON.stringify([key, source, !!capture?.readOnly]) : key}
-    scopeId={key} model={model} fallback={description}
-    streaming={streaming} capture={capture} simple={simple} />;
+    scopeId={key} model={model} fallback={description} heading={heading}
+    accessibleDescription={accessibleDescription} streaming={streaming} capture={capture} simple={simple} />;
   return (
     <article className="mkx" data-capture={capture && mode} data-measure={model.measure} data-mkx-id={id}
       data-sym-scope={key} aria-busy={streaming}>
       {heading && <h3>{renderMathRuns(heading, simple)}</h3>}
-      {capture && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>
-        {mode === 'prompt' ? description : stripMkxToFallback(description)}
-      </p>}
-      {model.hasClock && capture?.readOnly && mode === 'prompt' && <small>图示按初始时刻显示。</small>}
       {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
     </article>
   );

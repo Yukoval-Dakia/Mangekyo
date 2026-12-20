@@ -1,4 +1,6 @@
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode,
+} from 'react';
 import type { MkxElement } from '@mangekyo/contracts/presentation';
 import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
@@ -60,31 +62,134 @@ function Choices({ items, node, target }: ListProps) {
   </div>;
 }
 
+type OrderDrag = {
+  pointerId: number;
+  from: number;
+  startX: number;
+  startY: number;
+  active: boolean;
+  over: number | null;
+};
+
+function findDropIndex(list: HTMLOListElement | null, clientX: number, clientY: number): number | null {
+  if (!list) return null;
+  const rows = [...list.children].filter((el): el is HTMLLIElement => el instanceof HTMLLIElement);
+  if (!rows.length) return null;
+  const rects = rows.map(row => row.getBoundingClientRect());
+  if (rects.every(r => r.height <= 0 && r.width <= 0)) return null;
+  const left = Math.min(...rects.map(r => r.left)) - 48;
+  const right = Math.max(...rects.map(r => r.right)) + 48;
+  const top = Math.min(...rects.map(r => r.top)) - 32;
+  const bottom = Math.max(...rects.map(r => r.bottom)) + 32;
+  if (clientX < left || clientX > right || clientY < top || clientY > bottom) return null;
+  let best = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i]!;
+    if (clientY >= r.top && clientY <= r.bottom) return i;
+    const dist = Math.abs(clientY - (r.top + r.height / 2));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = i;
+    }
+  }
+  return best;
+}
+
 function Order({ items, target }: ListProps) {
   const saved = readStringList(target.data.ids, true);
   const byId = new Map(items.map(item => [item.id, item]));
   const ids = [...new Set([...saved, ...byId.keys()])].filter(id => byId.has(id));
-  function move(index: number, delta: number) {
-    const to = index + delta;
-    if (to < 0 || to >= ids.length) return;
+  const listRef = useRef<HTMLOListElement | null>(null);
+  const dragRef = useRef<OrderDrag | null>(null);
+  const suppressClick = useRef(false);
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocus = useRef<string | null>(null);
+  const [dragging, setDragging] = useState<{ from: number; over: number | null } | null>(null);
+  const orderKey = ids.join('\0');
+  useLayoutEffect(() => {
+    const id = pendingFocus.current;
+    if (!id) return;
+    pendingFocus.current = null;
+    itemRefs.current.get(id)?.focus();
+  }, [orderKey]);
+  function moveTo(from: number, to: number) {
+    if (target.disabled || from < 0 || from >= ids.length || to < 0 || to >= ids.length) return;
     const next = [...ids];
-    next.splice(to, 0, ...next.splice(index, 1));
+    next.splice(to, 0, ...next.splice(from, 1));
     target.structured({ kind: 'order', ids: next });
   }
+  function move(index: number, delta: number, keepFocusId?: string) {
+    const to = index + delta;
+    if (target.disabled || to < 0 || to >= ids.length) return;
+    if (keepFocusId) pendingFocus.current = keepFocusId;
+    moveTo(index, to);
+  }
+  function startDrag(e: PointerEvent<HTMLButtonElement>, index: number) {
+    if (target.disabled || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    dragRef.current = {
+      pointerId: e.pointerId, from: index, startX: e.clientX, startY: e.clientY, active: false, over: index,
+    };
+  }
+  function moveDrag(e: PointerEvent<HTMLButtonElement>) {
+    const state = dragRef.current;
+    if (!state || state.pointerId !== e.pointerId || target.disabled) return;
+    if (!state.active) {
+      if (Math.hypot(e.clientX - state.startX, e.clientY - state.startY) < 6) return;
+      state.active = true;
+      try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
+    }
+    const over = findDropIndex(listRef.current, e.clientX, e.clientY);
+    state.over = over;
+    setDragging(prev => prev?.from === state.from && prev.over === over ? prev : { from: state.from, over });
+  }
+  function endDrag(e: PointerEvent<HTMLButtonElement>) {
+    const state = dragRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    setDragging(null);
+    if (!state.active) return;
+    suppressClick.current = true;
+    queueMicrotask(() => { suppressClick.current = false; });
+    const drop = findDropIndex(listRef.current, e.clientX, e.clientY);
+    if (drop !== null && drop !== state.from) moveTo(state.from, drop);
+  }
+  function cancelDrag(e: PointerEvent<HTMLButtonElement>) {
+    if (dragRef.current?.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    setDragging(null);
+  }
   return <div className="mkx-node" role="group" aria-label={target.label} onKeyDown={navigate}>
-    <small>用方向键调整顺序。按空格或回车确认当前顺序。</small>
-    <ol aria-live="polite" className="mkx-order">
+    <small>可点按 ↑ / ↓ 按钮、拖动条目或用方向键调整顺序；点按条目、按空格或回车确认当前顺序。</small>
+    <ol ref={listRef} aria-live="polite" className="mkx-order">
       {ids.map((id, i) => {
         const { body, text } = byId.get(id)!;
-        return <li key={id}>
-          <button type="button" disabled={target.disabled} onClick={() => move(i, 0)} onKeyDown={e => {
-            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-            e.preventDefault();
-            move(i, e.key === 'ArrowUp' ? -1 : 1);
-          }}>{i + 1}. {body}</button>
-          <button type="button" disabled={target.disabled || !i} aria-label={'上移 ' + text} onClick={() => move(i, -1)}>↑</button>
-          <button type="button" disabled={target.disabled || i === ids.length - 1}
-            aria-label={'下移 ' + text} onClick={() => move(i, 1)}>↓</button>
+        const isDragging = dragging?.from === i;
+        const isTarget = dragging !== null && dragging.over === i && dragging.from !== i;
+        return <li key={id} data-dragging={isDragging ? 'true' : undefined}
+          data-drop-target={isTarget ? 'true' : undefined}>
+          <button type="button" className="mkx-order-item" disabled={target.disabled}
+            ref={el => { if (el) itemRefs.current.set(id, el); else itemRefs.current.delete(id); }}
+            onPointerDown={e => startDrag(e, i)} onPointerMove={moveDrag} onPointerUp={endDrag}
+            onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
+            onClick={() => {
+              if (suppressClick.current) { suppressClick.current = false; return; }
+              move(i, 0);
+            }}
+            onKeyDown={e => {
+              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+              e.preventDefault();
+              move(i, e.key === 'ArrowUp' ? -1 : 1, id);
+            }}>
+            <span className="mkx-order-index">{i + 1}.</span>{' '}
+            <span className="mkx-order-body">{body}</span>
+          </button>
+          <span className="mkx-order-controls">
+            <button type="button" disabled={target.disabled || !i} aria-label={'上移 ' + text}
+              onClick={() => move(i, -1)}>↑</button>
+            <button type="button" disabled={target.disabled || i === ids.length - 1}
+              aria-label={'下移 ' + text} onClick={() => move(i, 1)}>↓</button>
+          </span>
         </li>;
       })}
     </ol>
