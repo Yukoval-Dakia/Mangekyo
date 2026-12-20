@@ -90,7 +90,7 @@ import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/modul
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
   AssetBasisError, assetBlockText, assetBodyReference, assetType, checkQuestionTeachingSources,
-  isPurposeWidenedContinuation, parseAsset, questionPrompt, type Asset, type QuestionAsset,
+  isPurposeWidenedContinuation, openAssetReference, parseAsset, questionPrompt, type Asset, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   hasHeldKnowledgeSource,
@@ -108,6 +108,7 @@ import { openTextbookReference, textbookPageFrom, textbookPageType } from '@mang
 import { arr, rec as objRec } from '@mangekyo/module-learner/views/mastery';
 import { traverseKnowledgeGraph, type Traversed } from '@mangekyo/module-plan/views/knowledge-traversal';
 import { explicitTurnFocus, teachingMemoryBasis } from './teaching-memory-basis.ts';
+import type { GraphRefusalState } from '@mangekyo/module-content/views/graph-evolution';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';
 import {
   checkStudioExternalFact,
@@ -182,7 +183,8 @@ const withWidened = <T extends Parameters<typeof applyWidenedBasisEpochs>[0]>(ra
   applyWidenedBasisEpochs(raw, widenedBasis.getStore() ?? new Map()) as T;
 const parseAssetFact = (fact: FactSnapshot) => withWidened(parseAsset(fact.value));
 
-const isNamedConcept = (asset: Asset) => asset.kind === 'concept' && !!asset.title.trim();
+const isNamedKnowledgeEntity = (asset: Asset) =>
+  (asset.kind === 'concept' || asset.kind === 'method' || asset.kind === 'archetype') && !!asset.title.trim();
 
 type SourceReader = ReturnType<typeof createAuthorizedFactReader>;
 const sourceReader = (readers: ReturnType<typeof snapshotFactReaders>, access: SourceAccess) =>
@@ -213,7 +215,7 @@ async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: Sou
     const asset = parseAssetFact(original);
     return asset.kind === 'question' && !!questionPrompt(asset);
   }
-  if (anchor.kind === 'whole' && isNamedConcept(parseAssetFact(original))) return true;
+  if (anchor.kind === 'whole' && isNamedKnowledgeEntity(parseAssetFact(original))) return true;
   return !!(await openArithmeticPractice(reader, original.ref.id, original));
 }
 
@@ -223,14 +225,14 @@ async function projectAsset(
   if (anchor.kind !== 'whole' && !questionAnchor(anchor)) return;
   const rawTags = optionalRecord(fact.value)?.tags;
   const tags = Array.isArray(rawTags) ? rawTags.filter((t): t is string => typeof t === 'string') : [];
-  if (anchor.kind === 'whole' && isNamedConcept(asset)) {
+  if (anchor.kind === 'whole' && isNamedKnowledgeEntity(asset)) {
     const content = asset.blocks
       .map(({ body }) => assetBlockText(body))
       .filter(Boolean)
       .join('\n\n');
     return {
       projection: {
-        kind: 'concept', title: asset.title, content: content || asset.title,
+        kind: asset.kind, title: asset.title, content: content || asset.title,
         ...(tags.length ? { tags } : {}),
       },
     };
@@ -641,6 +643,7 @@ export function createKnowledgeGraphAccess(
   check?: ExternalSourceCheck,
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
   held?: ReadonlySet<string>,
+  refused?: GraphRefusalState,
 ) {
   const readHolds = memoAsync(async () => held ?? listMemoryHolds(tx));
   const basisRead: Pick<ReadContext, 'fact'> = {
@@ -661,6 +664,7 @@ export function createKnowledgeGraphAccess(
     recipient: tx.learner,
     read: boundRead,
     readHolds,
+    ...(refused ? { refused } : {}),
     isUnavailable: isFactUnavailable,
     reopenLegacyQuestion: async (ref: { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }) => {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
@@ -802,10 +806,25 @@ export async function readKnowledgeSources(
     }
   }
   const sources = new Map<string, ResolvedWorkspaceSource>();
+  const snapshots = new Map<string, FactSnapshot>();
   const [opened, external]: [Parameters<SourceTrack>[], SourceRefV1[]] = [[], []];
+  const heldSet = access.recipient === 'workspace'
+    ? (access.held ?? (await reads.teachingBasis()).held)
+    : undefined;
   for (const use of edge.sourceUses) {
+    if (heldSet?.has(use.id)) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
     const snapshot = await reads.reader.reopen({ ...use, mode: 'pinned' });
-    if (access.readExternalWitness && snapshot.type === captureSourceType && isExternalSourceData(sourceEnvelope(snapshot.value))) {
+    if (access.recipient === 'workspace') {
+      const turnOnly = objRec(snapshot.value).turnOnly === true ||
+        snapshot.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
+      if (turnOnly || isCuriosityIsolated(snapshot)) {
+        throw new KnowledgeEdgeBasisError('隔离内容不可作为图谱关系依据。');
+      }
+    }
+    const key = knowledgeUseKey(use);
+    snapshots.set(key, snapshot);
+    if (access.readExternalWitness && snapshot.type === captureSourceType &&
+        isExternalSourceData(sourceEnvelope(snapshot.value))) {
       const auth = await access.readExternalWitness(snapshot);
       if (auth.ref.id !== use.id || auth.ref.rev !== use.rev || auth.accessEpoch !== use.accessEpoch)
         throw new KnowledgeEdgeBasisError('外部来源关系依据已变化。');
@@ -814,35 +833,53 @@ export async function readKnowledgeSources(
       continue;
     }
     const asset = access.recipient === 'learner' && snapshot.type === assetType ? parseAssetFact(snapshot) : undefined;
-    const key = knowledgeUseKey(use);
     const anchor = asset?.kind === 'question' ? await verifiedQuestionAnchor(reads, edge, key, asset) : whole;
     const ref = sourceReference(snapshot, anchor);
-    const resolved = asset && isNamedConcept(asset)
+    const resolved = asset && isNamedKnowledgeEntity(asset)
       ? await graphSource(tx, ref, { ...access, rootType: assetType }, reads.reader)
       : await reads.source(ref);
     opened.push(...resolved.opened);
     if (!resolved.source) throw new KnowledgeEdgeBasisError('来源或其依据当前不可用。');
     sources.set(key, resolved.source);
   }
-  const endpoint = ({ sourceUse, kind }: KnowledgeEdge['from']) => {
-    const source = sources.get(knowledgeUseKey(sourceUse));
+  const verifyEndpoint = async (ep: KnowledgeEdge['from']) => {
+    const key = knowledgeUseKey(ep.sourceUse);
+    const source = sources.get(key);
+    const snapshot = snapshots.get(key);
     const type = source?.sourceRef.fact.type;
     const board = boardLink &&
-      ((type === intakeFactType && kind === 'source') || (type === textbookPageType && kind === 'chapter'));
-    const chapter = type === textbookPageType && kind === 'chapter';
-    if (!source || (!board && !chapter && (!isEndpointType(type ?? '') || source.kind !== kind)))
+      ((type === intakeFactType && ep.kind === 'source') || (type === textbookPageType && ep.kind === 'chapter'));
+    const chapter = type === textbookPageType && ep.kind === 'chapter';
+    if (!source || !snapshot || (!board && !chapter && (!isEndpointType(type ?? '') || source.kind !== ep.kind)))
       throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
+    if (ep.blockId !== undefined) {
+      try {
+        await openAssetReference(reads.reader, {
+          fact: snapshot.ref, type: snapshot.type, anchor: { kind: 'block', blockId: ep.blockId },
+        });
+      } catch (error) {
+        if (error instanceof AssetBasisError) throw new KnowledgeEdgeBasisError(error.message);
+        throw error;
+      }
+    }
     return source;
   };
+  const [from, to] = await Promise.all([verifyEndpoint(edge.from), verifyEndpoint(edge.to)]);
   const refs = Array.from(sources.values(), s => s.sourceRef);
-  return { from: endpoint(edge.from), to: endpoint(edge.to), sources: [...refs, ...external], opened, boardLink };
+  return { from, to, sources: [...refs, ...external], opened, boardLink };
 }
 
-function edgeProjection(fact: FactSnapshot, edge: KnowledgeEdge, refs: Awaited<ReturnType<typeof readKnowledgeSources>>) {
+function edgeProjection(
+  fact: FactSnapshot, edge: KnowledgeEdge, refs: Awaited<ReturnType<typeof readKnowledgeSources>>,
+) {
   return {
     id: fact.ref.id, rev: fact.ref.rev, sourceRef: sourceReference(fact, whole),
     kind: edge.kind, scope: edge.scope, from: refs.from.sourceRef, to: refs.to.sourceRef,
-    sources: refs.sources, ...(edge.variant ? { variant: edge.variant } : {}),
+    sources: refs.sources,
+    ...(edge.from.blockId !== undefined ? { fromBlockId: edge.from.blockId } : {}),
+    ...(edge.to.blockId !== undefined ? { toBlockId: edge.to.blockId } : {}),
+    ...(edge.variant ? { variant: edge.variant } : {}),
+    ...(edge.motifBridge ? { motifBridge: edge.motifBridge } : {}),
   };
 }
 

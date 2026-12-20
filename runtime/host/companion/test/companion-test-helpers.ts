@@ -1,9 +1,39 @@
 import type { Db, DbTransaction, Tick } from '@mangekyo/kernel/host-api';
 import { studioLearner } from '../../core/identity.ts';
+import { openLearningTools } from '../learning-tools.ts';
+import { openWorkspaceTools } from '../workspace-agent.ts';
 import { seedStudioFact } from './fixtures/studio-pg.ts';
 import type { studioTestCommands } from './modules.ts';
 
 export const hooks = { onFactsChanged: async () => {} };
+export const maySendAll = () => true;
+export const authorizeAll = async () => {};
+
+export function openLearningTestTools(
+  db: Db, turn: string, extra?: Partial<Parameters<typeof openLearningTools>[0]>,
+) {
+  const authorize = extra?.authorize ?? authorizeAll;
+  const track = extra?.track ?? (() => {});
+  const maySend = extra?.maySend ?? maySendAll;
+  const workspace = extra?.workspace ?? openWorkspaceTools({ db, turn, prior: [], authorize, track, maySend });
+  return openLearningTools({
+    db, turn, workspace, manageBeliefs: false, maySend, authorize,
+    authorizeRemote: async () => true, track, trackRetention() {}, readContext: async () => undefined,
+    ...extra,
+  });
+}
+
+export async function execLearningTool(
+  tools: ReturnType<typeof openLearningTools>,
+  name: Parameters<ReturnType<typeof openLearningTools>['execute']>[0],
+  args: Record<string, unknown>,
+  step: number,
+) {
+  const res = await tools.execute(name, args, {
+    step, handles: {}, receiveImage: () => {}, priorRead: Promise.resolve(),
+  });
+  return res as { ok: boolean; data?: Record<string, unknown>; code?: string; field?: string };
+}
 export const numericQ = {
   id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: null,
 };
