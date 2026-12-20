@@ -42,8 +42,11 @@ import {
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { recordFlowAttempts } from '@mangekyo/module-learner/views/record-flow';
+import { disciplineLookup } from '@mangekyo/module-plan/views/exam-taper';
 import type { PlanCandidate } from '@mangekyo/module-plan/views/today';
-import { matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
+import {
+  matchesC5Refusal, normalizeRefusalScope, type TodayRefusalScope,
+} from '@mangekyo/module-plan/views/today-c5-signals';
 import { asRecord, trimmedStr } from '@mangekyo/module-plan/views/validation';
 
 export const graphEvidenceReader = (
@@ -309,9 +312,11 @@ async function readQuestion(
 }
 
 export async function projectInterleavedDiscriminationCandidate(
-  tx: ReadTransaction, context: InterleavedContext, refusedTopics: readonly string[], held: ReadonlySet<string>,
+  tx: ReadTransaction, context: InterleavedContext,
+  refused: TodayRefusalScope | readonly string[], held: ReadonlySet<string>,
 ) {
-  if (interleavedQuiet(context)) return null;
+  const refusalScope = normalizeRefusalScope(refused);
+  if (interleavedQuiet(context) || refusalScope.unscoped) return null;
   const possible = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', 'confusable'], limit: 1 });
   if (!possible.length) return null;
   const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
@@ -338,12 +343,14 @@ export async function projectInterleavedDiscriminationCandidate(
     const chapter = asRecord(snapshots.get(edge.to.sourceUse.id)?.value);
     if (!chapter.archived && trimmedStr(chapter.title)) chapters.set(edge.from.sourceUse.id, trimmedStr(chapter.title));
   }
+  const disciplines = refusalScope.targetIds.length ? disciplineLookup(snap) : undefined;
   for (const id of new Set(edges.flatMap(e => [e.from, e.to]))) {
     const concept = snapshots.get(id);
     const mastery = snap.masteryByConcept?.get(id);
     const subject = extractDiscipline(concept?.value);
     if (!concept || !subject || mastery?.beliefState !== 'observed') continue;
-    if (matchesC5Refusal({ title: trimmedStr(asRecord(concept.value).title), topic: subject }, refusedTopics)) continue;
+    const disciplineIds = disciplines ? [...disciplines.refusalDisciplineIds(id, subject)] : [];
+    if (matchesC5Refusal({ id, conceptId: id, disciplineIds }, refusalScope)) continue;
     concepts.push({
       id, subject, purpose: concept.purpose, beliefState: mastery.beliefState, stabilityDays: mastery.stabilityDays ?? null,
       lastAttemptAt: recordFlowAttempts(id, snap).find(a => a.verdict !== 'unanswered')?.occurredAt ?? null,

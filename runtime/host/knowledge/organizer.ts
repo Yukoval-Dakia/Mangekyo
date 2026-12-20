@@ -27,7 +27,7 @@ import { buildPocketCheatSheetData, distinctMistakeCrystals } from '@mangekyo/mo
 import { openPack } from '@mangekyo/module-plan/views/offline-pack';
 import { hasAnxiousSession, mergePackCandidatesWithCompletion, mergeStableTopics } from '@mangekyo/module-plan/views/organizer-slice';
 import { TomorrowWarmupConflict } from '@mangekyo/module-plan/views/rules';
-import { extractTodaySignalsFromC5, matchesC5Refusal, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
+import { matchesC5Refusal, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
   buildTodayContinuity, projectTodayCopilotExtras, projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview,
   tomorrowWarmupDay, type TodayHostView,
@@ -52,7 +52,9 @@ import { projectInterleavedDiscriminationCandidate, readMasterySnapshot } from '
 import { readTodayRecoveryRhythm } from './recovery-rhythm.ts';
 import { readShadowWarmup } from './shadow-observations.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
-import { planningFlow, assembleTodayC5, teachingConcept, openPlanningDay, vocabularyConcepts } from './organizer-planning.ts';
+import {
+  planningFlow, readTodayC5Signals, teachingConcept, openPlanningDay, vocabularyConcepts,
+} from './organizer-planning.ts';
 import {
   validate, parseOfflinePackSubmit, type OfflineSnapshot, openOrganizerReview,
 } from './organizer-offline.ts';
@@ -60,33 +62,36 @@ import {
 export { openRelationReview, openWorkspaceRelation, type OpenedRelationSource } from './organizer-relations.ts';
 export { readVocabSchedules, projectOrganizerCandidatesForDay } from './organizer-planning.ts';
 
+type PlanningGraphSource = ReturnType<typeof collectGraphConceptSources>[number] & {
+  readonly disciplineIds?: readonly string[];
+};
+
 async function planningConcepts(
   tx: ReadTransaction, { flowSnap, held, causes }: Awaited<ReturnType<typeof planningFlow>>,
   now: string, timeZone: string, goalId?: string,
 ) {
   const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
   const disciplines = examDisciplines(flowSnap, allowed);
-  const assembled = await assembleTodayC5(tx, now, timeZone, flowSnap.suppressedConceptIds, causes);
-  const signals = extractTodaySignalsFromC5(assembled);
-  // 展示只用唯一且获准教学的学科。拒绝过滤还要逐一核对本人可读的上游学科。
-  const local = signals.refusedTopics.length ? examDisciplines(flowSnap) : undefined;
-  const topics = new Set(disciplines.refused(signals.refusedTopics));
-  for (const topic of local?.refused(signals.refusedTopics) ?? []) topics.add(topic);
-  const c5Signals = { ...signals, refusedTopics: [...topics] };
+  const { assembled, signals } = await readTodayC5Signals(tx, now, timeZone, flowSnap.suppressedConceptIds, causes);
+  const refusalScope = signals.refusalScope ?? { targetIds: signals.refusedTopics, offerings: [], unscoped: false };
+  const hasRefusal = refusalScope.unscoped || refusalScope.targetIds.length > 0;
+  // 展示只用唯一且获准教学的学科。拒绝过滤按稳定身份核对本人可读概念及上游学科。
+  const local = hasRefusal ? examDisciplines(flowSnap) : undefined;
   const refused = new Set<string>();
-  const graphSources = collectGraphConceptSources(flowSnap, goalId).flatMap(source => {
+  const graphSources: PlanningGraphSource[] = collectGraphConceptSources(flowSnap, goalId).flatMap(source => {
     const display = allowed(source.id) ? disciplines.concept(source) : undefined;
     if (local) {
-      // 仅本人可读的概念也能排除关联题位，不能用于展示。
-      const names = [display?.subject ?? '', ...local.refusalSubjects(source.id, source.subject)];
-      if (names.some(topic => matchesC5Refusal({ title: source.title, topic }, c5Signals.refusedTopics))) {
+      const disciplineIds = [...local.refusalDisciplineIds(source.id, source.subject)];
+      if (matchesC5Refusal({ id: source.id, conceptId: source.id, disciplineIds }, refusalScope)) {
         refused.add(source.id);
         return [];
       }
     }
-    return display ? [display] : [];
+    if (!display) return [];
+    const visibleDisciplineIds = [...disciplines.refusalDisciplineIds(source.id, display.subject)];
+    return [visibleDisciplineIds.length ? { ...display, disciplineIds: visibleDisciplineIds } : display];
   });
-  return { disciplines, local, assembled, c5Signals, refused, graphSources };
+  return { disciplines, local, assembled, c5Signals: signals, refused, graphSources };
 }
 
 export async function todayVocabularyTitles(
@@ -203,13 +208,14 @@ export function openOrganizer(
 
   async function dailyMistakeCrystals(
     causes: LearnerMisconceptions, check: ExternalSourceCheck, signals: TodayC5Signals,
-    graph: ReturnType<typeof collectGraphConceptSources>, paused: boolean,
+    graph: Awaited<ReturnType<typeof planningConcepts>>['graphSources'], paused: boolean,
   ) {
     if (!graph.length || !signals.mistakeCrystals.length || signals.carePaused || paused) return [];
     const { items } = await checkedMisconceptions(causes, check);
     // C5 uses the licensed witness. Several concepts may share a submission.
     const byFact = Map.groupBy(items, item => misconceptionWitnesses(item)[0]?.ref.id as string | undefined);
     const concepts = new Map(graph.map(source => [source.id, source]));
+    const refusalScope = signals.refusalScope ?? signals.refusedTopics;
     return signals.mistakeCrystals.flatMap(({ factId, rule }) => {
       const matches = byFact.get(factId);
       const index = matches?.findIndex(item => item.value.rule.trim() === rule) ?? -1;
@@ -217,7 +223,10 @@ export function openOrganizer(
       const { value } = matches.splice(index, 1)[0]!;
       // 错因正文也受概念的教学授权、暂缓与拒绝约束。
       const concept = concepts.get(value.conceptId);
-      if (!concept || matchesC5Refusal({ title: concept.title, topic: concept.subject ?? '' }, signals.refusedTopics)) return [];
+      if (!concept || matchesC5Refusal({
+        id: value.conceptId, conceptId: value.conceptId,
+        ...(concept.disciplineIds ? { disciplineIds: concept.disciplineIds } : {}),
+      }, refusalScope)) return [];
       return [reviewCrystal(value.id, value, concept.title)];
     });
   }
@@ -250,7 +259,7 @@ export function openOrganizer(
     type Goal = NonNullable<TodayInput['goal']> & { rev: number };
     let goal: Goal | null = null;
     let hostView!: TodayHostView;
-    let assembled!: Awaited<ReturnType<typeof assembleTodayC5>>;
+    let assembled!: Awaited<ReturnType<typeof readTodayC5Signals>>['assembled'];
     let c5Signals!: TodayC5Signals;
     let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
     let stableExamTopics: readonly string[] = [];
@@ -258,7 +267,7 @@ export function openOrganizer(
     const examSubjects = new Map<string, string>();
     let reviewConcepts: readonly SteadyStateConcept[] | undefined;
     const reviewSourceIds = new Set<string>();
-    let graphSources!: ReturnType<typeof collectGraphConceptSources>;
+    let graphSources!: Awaited<ReturnType<typeof planningConcepts>>['graphSources'];
     const day = dayOf(restSettings.now);
     const planning = openPlanningDay(host, tx, flow, settings, {
       day, paused, offline: Boolean(offline), tomorrowTarget,
@@ -303,16 +312,21 @@ export function openOrganizer(
         read, gatheredRules, snapshotTick, graphSources, hostView, goal, examSubjects, refused,
       );
       const rollingLoad = c5Signals.carePaused ? undefined : planning.rollingLoadFor(gatheredRules, hostView, params);
+      const refusalScope = c5Signals.refusalScope ?? c5Signals.refusedTopics;
       if (!offline && !paused) {
+        const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+        const restDay = (c5Signals.restWeekdays?.includes(weekday) ?? false) || gatheredRules.some(
+          r => (r.kind === 'rest_weekday' && r.weekday === weekday) || (r.kind === 'rest' && r.date === day),
+        );
         const strategy = await projectInterleavedDiscriminationCandidate(tx, {
           day, now: restSettings.now, mode: rawMode, rules: gatheredRules,
           daysToExam: hostView.campaignState.daysToExam, carePaused: c5Signals.carePaused,
           lightDay: Boolean(rollingLoad?.compressed || c5Signals.fatigue || params.get('reducedPressure') === '1'),
-          restDay: c5Signals.restWeekdays?.includes(new Date(day).getUTCDay()) ?? false,
+          restDay,
           returned: hostView.reentryPlan.triggered || params.get('reentryWeek') === '1',
           activityDays: planning.activityDays(),
           ...(lastInterleavedAt && { lastInterleavedAt }),
-        }, c5Signals.refusedTopics, held);
+        }, refusalScope, held);
         if (strategy) todayCandidates.push(strategy);
       }
       const useBuiltinPacks = (
@@ -336,15 +350,20 @@ export function openOrganizer(
           causes, held, suppressedConcepts: flowSnap.suppressedConceptIds,
         });
         const subjects = new Map(graphSources.map(s => [s.id, s.subject]));
+        const disciplineIdsByConcept = new Map(graphSources.map(s => [s.id, s.disciplineIds]));
         const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && subjects.has(node.id));
         const concepts = available.map(({ id, title, discipline }) => {
           const reading = snapshot.mastery.get(id);
           const subject = subjects.get(id) ?? discipline;
-          return { conceptId: id, title, ...(subject ? { subject } : {}), ...reviewEvidence(reading) };
+          const disciplineIds = disciplineIdsByConcept.get(id);
+          return {
+            conceptId: id, title, ...(subject ? { subject } : {}),
+            ...(disciplineIds?.length ? { disciplineIds } : {}), ...reviewEvidence(reading),
+          };
         });
         const visibleAttempts = snapshot.attempts.filter(a => !held.has(a.submission.id) && !held.has(a.conceptId));
         const review = reviewWindow && projectExamReview(
-          reviewWindow, todayCandidates, c5Signals.refusedTopics, concepts, visibleAttempts,
+          reviewWindow, todayCandidates, refusalScope, concepts, visibleAttempts,
         );
         examPocketTopics = review?.pocketTopics;
         if (review) {
@@ -372,7 +391,7 @@ export function openOrganizer(
             for (const ref of row.basisRefs) reviewSourceIds.add(ref.id);
           }
         }
-        if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, reviewConcepts, c5Signals.refusedTopics);
+        if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, reviewConcepts, refusalScope);
       }
       const mistakeCrystals = examCrystals ?? await dailyMistakeCrystals(causes, check, c5Signals, graphSources, paused);
       c5Signals = { ...c5Signals, mistakeCrystals: mistakeCrystals.filter(c => !c.conceptId || !refused.has(c.conceptId)) };

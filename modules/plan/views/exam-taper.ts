@@ -2,7 +2,7 @@ import { examScopeTitle } from '@mangekyo/contracts';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { asRecord, trimmedStr } from './validation.ts';
-import { matchesC5Refusal } from './today-c5-signals.ts';
+import { matchesC5Refusal, type TodayRefusalScope } from './today-c5-signals.ts';
 import type { PlanRule } from './rules.ts';
 import type { PlanCandidate } from './today.ts';
 import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts';
@@ -65,7 +65,31 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
     if (fallback) names.add(resolve(fallback));
     return names;
   }
-  return { resolve, subject, refusalSubjects, sourceIds };
+  function refusalDisciplineIds(id: string, fallback?: string) {
+    if (allowed && !allowed(id)) return new Set<string>();
+    const ids = new Set<string>();
+    if (titles.has(id)) {
+      ids.add(id);
+      sourceIds.add(id);
+    }
+    for (const link of snap.upstreamById.get(id) ?? []) {
+      if (!titles.has(link.targetId)) continue;
+      ids.add(link.targetId);
+      sourceIds.add(link.targetId);
+      if (link.edgeFactId) sourceIds.add(link.edgeFactId);
+    }
+    for (const value of [directSubject(id), fallback]) {
+      const key = value ? trimmedStr(value).toLowerCase() : '';
+      const alias = key ? aliases.get(key) : undefined;
+      if (!alias) continue;
+      for (const discId of alias.ids) {
+        ids.add(discId);
+        sourceIds.add(discId);
+      }
+    }
+    return ids;
+  }
+  return { resolve, subject, refusalSubjects, refusalDisciplineIds, sourceIds };
 }
 
 const stages = {
@@ -132,19 +156,19 @@ function inScope(policy: ExamTaperPolicy, title: string, subject?: string) {
 
 /** Only labels from the authorized graph and unresolved items, independent of today's time or input limits. */
 export function projectExamReview(
-  policy: ExamTaperPolicy, candidates: readonly PlanCandidate[], refusedTopics: readonly string[],
+  policy: ExamTaperPolicy, candidates: readonly PlanCandidate[], refused: TodayRefusalScope | readonly string[],
   graph: readonly SteadyStateConcept[], attempts: readonly ExamAttempt[],
 ) {
-  const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
-  const concepts = graph.filter(({ title, subject }) =>
-    inScope(policy, title, subject) && !matchesC5Refusal({ title, topic: examScopeTitle(subject ?? '') }, refusals));
+  const concepts = graph.filter(({ conceptId, title, subject, disciplineIds }) =>
+    inScope(policy, title, subject) &&
+    !matchesC5Refusal({ id: conceptId, conceptId, ...(disciplineIds ? { disciplineIds } : {}) }, refused));
   const label = reviewTopicLabels(concepts);
   const titles = new Map(concepts.map(c => [c.conceptId, label(c)]));
   const byAttempt = Map.groupBy(attempts, row => row.submission.id);
   const pending = candidates.flatMap(candidate => {
     const correction = candidate.pendingCorrection;
     if (!correction || candidate.refused || !candidate.evidence.length) return [];
-    if (matchesC5Refusal({ title: candidate.title, topic: examScopeTitle(candidate.topic) }, refusals)) return [];
+    if (matchesC5Refusal(candidate, refused)) return [];
     const targets = correction.itemAttempts ??
       correction.itemIds.map(itemId => ({ itemId, attemptId: correction.attemptId, attemptRev: correction.attemptRev }));
     const linked = targets.flatMap(target => (byAttempt.get(target.attemptId) ?? []).filter(row =>
@@ -177,11 +201,15 @@ export function examTaperReviewTopics(
 }
 
 export function stableExamAssetTopics(
-  policy: ExamTaperPolicy, assets: readonly SteadyStateConcept[], refusedTopics: readonly string[] = [],
+  policy: ExamTaperPolicy, assets: readonly SteadyStateConcept[], refused: TodayRefusalScope | readonly string[] = [],
 ) {
-  const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
-  const visible = assets.filter(asset => inScope(policy, asset.title, asset.subject) &&
-    !matchesC5Refusal({ title: asset.title, topic: examScopeTitle(asset.subject ?? '') }, refusals));
+  const visible = assets.filter(asset => inScope(policy, asset.title, asset.subject) && !matchesC5Refusal(
+    {
+      id: asset.conceptId, conceptId: asset.conceptId,
+      ...(asset.disciplineIds ? { disciplineIds: asset.disciplineIds } : {}),
+    },
+    refused,
+  ));
   return [...new Set(visible.filter(asset => asset.state === 'observed' && asset.condition === 'steady')
     .map(reviewTopicLabels(visible)))];
 }

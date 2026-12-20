@@ -105,16 +105,26 @@ export function turnClaimData(args: Record<string, unknown>, input: {
   if (valid_until && valid_until <= now) throw new ClaimInputError('有效期须晚于当前时刻。');
   if (action === 'remember' && args.kind === undefined) throw new ClaimInputError('新主权规则须指定 kind。');
   const category = args.kind ?? previous?.category ?? 'preference';
-  const boundary = ['goal', 'intent_key', 'reopen_condition'].some(k => Object.hasOwn(args, k));
+  const boundary = ['goal', 'intent_key', 'reopen_condition', 'target_ids'].some(k => Object.hasOwn(args, k));
   if (boundary && category !== 'refusal') throw new ClaimInputError('拒绝边界仅用于 refusal。');
+  if (Object.hasOwn(args, 'signals') && category !== 'preference') {
+    throw new ClaimInputError('计划偏好信号仅用于 preference。');
+  }
   if (args.text !== undefined && args.text !== quote.excerpt) throw new ClaimInputError('主权规则须保留逐字原话。');
-  const refusal = boundary ? { goal: args.goal, intent_key: args.intent_key, reopen_condition: args.reopen_condition } : previous?.refusal;
+  const targetIds = Object.hasOwn(args, 'target_ids') ? args.target_ids : previous?.refusal?.target_ids;
+  const refusal = boundary
+    ? {
+        goal: args.goal, intent_key: args.intent_key, reopen_condition: args.reopen_condition,
+        ...(targetIds !== undefined ? { target_ids: targetIds } : {}),
+      }
+    : previous?.refusal;
+  const signals = Object.hasOwn(args, 'signals') ? args.signals : previous?.signals;
   if (category === 'state' && valid_until && Date.parse(valid_until) - Date.parse(now) > stateClaimTtlMs) {
     throw new ClaimInputError('短期状态有效期不能超过 24 小时。');
   }
   const data = structuredClaim({
     action: action === 'update' || (action === 'remember' && supersedes) ? 'correct' : action,
-    category, text: quote.excerpt, authority: 'directive', refusal,
+    category, text: quote.excerpt, authority: 'directive', refusal, ...(signals !== undefined ? { signals } : {}),
     origin: 'turn', scope: scopeInput, valid_until, evidence_refs: [quote], supersedes,
     conclusion_tier: linkGuard?.decision === 'dispute' ? 'contradiction' : 'explicit',
     source_ids: linkedSourceIds([quote.id], linkGuard),
@@ -255,7 +265,12 @@ export function turnMemoryAction(name: string, args: Record<string, unknown>, _e
   if (action !== 'remember' && action !== 'update' && action !== 'forget') throw new ClaimInputError('记忆操作无效。');
   if (category !== 'directive' && category !== 'hypothesis') throw new ClaimInputError('category 须为 directive 或 hypothesis。');
   if (count >= 12) throw new ClaimInputError('每轮最多保存 12 项 Belief。');
-  if (category !== 'hypothesis') beliefFields(args, ['text', 'scope', 'valid_until', 'quote_excerpt', 'supersedes', 'kind', 'goal', 'intent_key', 'reopen_condition']);
+  if (category !== 'hypothesis') {
+    beliefFields(args, [
+      'text', 'scope', 'valid_until', 'quote_excerpt', 'supersedes', 'kind',
+      'goal', 'intent_key', 'reopen_condition', 'target_ids', 'signals',
+    ]);
+  }
   return { action, hypothesis: category === 'hypothesis' };
 }
 

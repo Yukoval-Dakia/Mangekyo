@@ -101,7 +101,10 @@ export function openOrganizerReview(
           ...[...latest.values()].flatMap(entry => [entry.anchor.id, entry.attemptId, entry.paperId]),
         ],
         day, ...settings, ...gathered.c5Signals, ownWordsByConcept, examTaperTopics: { pocketTopics },
-        reviewTopics: projectOfflineTopics(concepts, gathered.c5Signals.refusedTopics, ownWordsByConcept, pocketTopics),
+        reviewTopics: projectOfflineTopics(
+          concepts, gathered.c5Signals.refusalScope ?? gathered.c5Signals.refusedTopics,
+          ownWordsByConcept, pocketTopics,
+        ),
       };
     };
 

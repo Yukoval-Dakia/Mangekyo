@@ -1,7 +1,7 @@
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import { learnerMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import {
-  readFactCollection, createCommandReadContext, factId, readable, snapshotFactReaders,
+  readFactCollection, createCommandReadContext, factId, listLiveFactRows, readable, snapshotFactReaders,
   type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
@@ -45,6 +45,7 @@ import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/
 import ruleFact from '@mangekyo/module-plan/facts/rule';
 import { planRuleType, revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { emptyRollingLoadDay, isLateNightInstant, projectRollingLoadSignal } from '@mangekyo/module-plan/views/rolling-load';
+import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import { collectTrackCompletionFromFact, type tomorrowWarmupDay, type TodayHostView } from '@mangekyo/module-plan/views/today-extras';
 import {
   projectFreshMaterialCandidates, projectPendingCorrectionCandidates, type PlanCandidate, type TodayInput,
@@ -52,6 +53,7 @@ import {
 import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import type { todaySettings } from '../core/activity-requests.ts';
+import { readCarePauseStatus } from '../core/care-pause.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import type { openStudioEndpointHost } from '../core/endpoint-kit.ts';
 import { intakeIdFor, purpose } from '../core/identity.ts';
@@ -172,6 +174,29 @@ export const assembleTodayC5 = (
   createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }), ...(causes && { causes }) }).assemble({
     surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
   });
+
+export async function readTodayC5Signals(
+  tx: ReadTransaction, at: string, timeZone: string,
+  suppressedConceptIds?: ReadonlySet<string>, causes?: LearnerMisconceptions,
+) {
+  const nowMs = Date.parse(at);
+  const [assembled, care] = await Promise.all([
+    assembleTodayC5(tx, at, timeZone, suppressedConceptIds, causes),
+    readCarePauseStatus(tx, Number.isFinite(nowMs) ? nowMs : Date.now()),
+  ]);
+  const ids = [...new Set(
+    assembled.blocks
+      .filter(b => b.id === 'B0' || b.id === 'B2' || b.id === 'B3')
+      .flatMap(b => b.items.flatMap(item => (item.factId ? [factId(item.factId)] : []))),
+  )];
+  const rows = ids.length ? await listLiveFactRows(tx, { ids }) : [];
+  const verifiedFacts = rows.map(row => ({ factId: row.id, rev: row.currentRev, type: row.type, data: row.data }));
+  const extracted = extractTodaySignalsFromC5(
+    assembled, verifiedFacts, Number.isFinite(nowMs) ? { nowMs } : {},
+  );
+  const signals = care.active && !extracted.carePaused ? { ...extracted, carePaused: true } : extracted;
+  return { assembled, signals };
+}
 
 type PlanningDay = {
   day: string;

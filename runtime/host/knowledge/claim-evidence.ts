@@ -77,7 +77,7 @@ export async function openClaimScope(
 // Reading the latest claim alone does not establish access to a learner's words.
 export async function openClaimBasis(
   tx: ReadTransaction, claim: ReturnType<typeof claimValue>, open: (id: FactId) => Promise<FactSnapshot | undefined>,
-  currentObject?: string | undefined, management = false,
+  currentObject?: string | undefined, management = false, allRefusalObjects = false,
 ) {
   const lineage = await readMemoryClaimOrigin(claim, open);
   if (!lineage) return { cause: 'basis_stale' } as const;
@@ -85,8 +85,11 @@ export async function openClaimBasis(
   if (!evidence || !excerpt) return { cause: 'revoked' } as const;
   const source = await openClaimEvidence(tx, evidence, excerpt, start);
   if (!source) return { cause: 'revoked' } as const;
-  if (!management && claim.version === 1 && claim.scope.kind === 'object' && currentObject !== claim.scope.object)
+  const allowObjectRefusal = allRefusalObjects && claim.version === 1 && claim.category === 'refusal';
+  if (!management && !allowObjectRefusal && claim.version === 1 && claim.scope.kind === 'object' &&
+      currentObject !== claim.scope.object) {
     return { cause: 'basis_stale' } as const;
+  }
   const basis = await openClaimScope(claim, open);
   if (!basis) return { cause: 'basis_stale' } as const;
   basis.push(...lineage.basis);
@@ -95,13 +98,14 @@ export async function openClaimBasis(
 
 export async function activeClaimSupport(
   tx: ReadTransaction, fact: FactSnapshot, now: number, currentObject: string | undefined, held: ReadonlySet<string>,
+  allRefusalObjects = false,
 ) {
   const claim = parseStoredClaim(fact.value);
   if (!claim || claim.version !== 1 || claim.action === 'forget') return;
   const deadline = claimDeadline(claim);
   if (deadline && Date.parse(deadline) <= now) return;
   const read = teachingRead(tx);
-  const basis = await openClaimBasis(tx, claim, id => openFactWith(read, id), currentObject);
+  const basis = await openClaimBasis(tx, claim, id => openFactWith(read, id), currentObject, false, allRefusalObjects);
   if (basis.cause) return;
   const support = [basis.source, ...basis.basis];
   return support.some(item => held.has(item.ref.id)) ? undefined : support;

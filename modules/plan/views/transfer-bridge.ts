@@ -174,6 +174,7 @@ export function selectTransitionPrimer(input: TransitionPrimerInput): Transition
 
 export type SteadyStateConcept = {
   readonly subject?: string;
+  readonly disciplineIds?: readonly string[];
   readonly conceptId: string;
   readonly title: string;
   readonly state: 'observed' | 'prior_belief' | 'unknown';

@@ -5,8 +5,12 @@ import { createToolResultArchive, validateToolSpecArgs } from '@mangekyo/executo
 import { offeringTools } from '../../research/offering-tools.ts';
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { manageOffering, prepareOffering, readOffering } from '@mangekyo/module-companion/views/offering';
+import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { surfacePlan, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
-import { studioHost, teachingRead, toWitness } from '../../core/identity.ts';
+import { studioHost, studioLearner, teachingRead, toWitness } from '../../core/identity.ts';
+import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
+import { openOrganizer } from '../../knowledge/organizer.ts';
+import { permitsOffering, surfaceBoundary } from '../../research/surface-policy.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
@@ -122,4 +126,61 @@ studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可
   await mutateFactAccess(db, target, { bumpEpoch: true });
   expect(await read()).toBeUndefined();
   expect(surfacePlan({ ...options, previous, protected: ['reading'] }).slots).toEqual([{ anchor: 'focus', exit: 'unavailable' }]);
+});
+
+studioPgTest('MAN-619 节奏文本不变性及今天与呈递策略对结构化与遗留拒绝/暂停一致', async db => {
+  const host = studioHost(db);
+  const [activity, plan, companion] = await loadStudioTestModules('activity', 'plan', 'companion');
+  const now = '2026-12-18T12:00:00.000Z', nowMs = Date.parse(now), both = ['storage', 'teaching'];
+  const id = (k: string) => factId(stableId('m619', k));
+  const [goal, turn, cA, cB] = [id('g'), id('t'), id('a'), id('b')];
+  const seed = (fid: ReturnType<typeof factId>, type: string, data: Record<string, unknown>, p = both) =>
+    host.tx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, fid, type, data, p)));
+  const concept = (title: string) => ({ kind: 'concept', title, body: title, tags: [], links: [], basis: [] });
+  await seed(goal, 'activity.studyGoal', { text: '目标' }, ['storage']);
+  await seed(turn, 'activity.studyTurn',
+    { sessionId: turn, caseId: 'companion', memoryVersion: 1, workspaceRevision: 'w1', answer: '不要推A' }, ['teaching']);
+  await seed(cA, 'activity.workspaceEntry', concept('力学基础'));
+  await seed(cB, 'activity.workspaceEntry', concept('力学基础拓展'));
+  const pace = (query: string, entry?: 'curiosity_drawer') => host.snapshot(tx => createLearnerContextAssembler(tx, {
+    pacing: { carePaused: false, sameProblemStuckRounds: 0, ...(entry ? { explorationEntry: entry } : {}) },
+  }).assemble({ surface: 'copilot', privacyProfile: 'standard', purposeMask: ['teaching'],
+    query, recipientCheck: async () => true, now, timeZone: 'UTC' }));
+  const qs = ['为什么月亮会变圆？', '【好奇心旷野】为什么月亮会变圆？', '【标题】「我不是看不懂」What if?'];
+  expect((await Promise.all(qs.map(q => pace(q)))).map(r => r.dialoguePacing))
+    .toEqual(['gentle_probe', 'gentle_probe', 'gentle_probe']);
+  expect((await pace(qs[0]!, 'curiosity_drawer')).dialoguePacing).toBe('free_coexplore');
+  const mkOffer = async (t: ReturnType<typeof factId>) => {
+    const input = await host.snapshot(async tx => prepareOffering(tx, {
+      goal, target: t, intent: 'resume', validFrom: 0, expiresAt: nowMs + 60_000,
+      artifact: { primary: { kind: 'evidence', refs: [t], actions: [] }, fallback: null, preparedAt: 0 },
+      placement: { anchor: 'focus', group: 0, order: 0, prominence: 'high', density: 'compact' },
+    }, { facts: [toWitness(await teachingRead(tx).fact(t, { mode: 'following' }))], slots: [] }, 0));
+    const cmd = studioTestCommands(db, [companion], `m619-${t}`, 'teaching');
+    await cmd.sendAs(manageOffering, 'create', input, 'companion');
+    return (await host.snapshot(tx => readOffering(tx, input.value.id, nowMs)))!;
+  };
+  const [offA, offB] = [await mkOffer(cA), await mkOffer(cB)];
+  const org = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
+  const check = () => Promise.all([org.today(new URLSearchParams({ timeZone: 'UTC' })), host.snapshot(async tx => {
+    const b = await surfaceBoundary(tx, nowMs, 'UTC');
+    return [await permitsOffering(tx, offA, b), await permitsOffering(tx, offB, b)] as const;
+  })]);
+  const claim = (refusal: Record<string, unknown>) => structuredClaim({
+    action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text: '不要推A',
+    scope: { kind: 'general' }, valid_until: null, supersedes: null,
+    refusal: { reopen_condition: { kind: 'learner_request' }, ...refusal },
+    evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: '不要推A' }],
+  });
+  await seed(factId(stableId('m619-s')), 'companion.claim', claim({ goal: 'g', intent_key: 'k', target_ids: [cA] }));
+  const [t1, p1] = await check();
+  expect([p1, t1.items.map(i => i.candidate.open?.id)]).toEqual([[false, true], [cB]]);
+  const rLegacy = factId(stableId('m619-legacy'));
+  await seed(rLegacy, 'companion.claim', claim({ goal: '不要推A', intent_key: 'legacy-skip' }));
+  const [t2, p2] = await check();
+  expect([p2, t2.items]).toEqual([[false, false], []]);
+  await mutateFactAccess(db, rLegacy, { retract: true });
+  await seed(factId(stableId('care-pause', studioLearner)), 'companion.carePause', { reason: '遗留暂停' }, ['storage']);
+  const [t3, p3] = await check();
+  expect([p3, t3.paused, t3.items]).toEqual([[false, false], true, []]);
 });

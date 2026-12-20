@@ -33,7 +33,9 @@ import { examClock } from '@mangekyo/module-plan/views/campaign-and-micro';
 import { orderedExams } from '@mangekyo/module-plan/views/exam-taper';
 import { emptyRollingLoadDay, projectRollingLoadSignal } from '@mangekyo/module-plan/views/rolling-load';
 import { planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
-import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '@mangekyo/module-plan/views/school-copilot';
+import {
+  buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration, StormDeclarationError,
+} from '@mangekyo/module-plan/views/school-copilot';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
 import { DAY_MS } from '@mangekyo/module-plan/views/validation';
@@ -242,14 +244,13 @@ export function openLearningTools(options: {
         };
       });
     }
-    const sentence = typeof work.sentence === 'string' ? work.sentence : typeof work.note === 'string' ? work.note : '';
-    const day = trimmedText(work.date) || fallbackDay;
     let storm: ReturnType<typeof parseStormDeclaration>;
     try {
-      storm = parseStormDeclaration(sentence, day);
+      storm = parseStormDeclaration(work);
       rule.schema.parse(storm.rule);
     } catch (error) {
-      return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, 'sentence');
+      const field = error instanceof StormDeclarationError ? error.field : 'sentence';
+      return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, field);
     }
     const { rule: data, ...payload } = storm;
     return commitPlanRule('companion-storm', step, async () => ({ data, payload }));

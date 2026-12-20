@@ -25,7 +25,7 @@ import { collectCognitionB6Signals, conceptLookup } from './context-cognition.ts
 import { shouldActivateConceptualSurgery, type TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
 import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { matchingCompetition } from '@mangekyo/module-learner/views/misconception';
-import { resolveTurnPacing } from '../core/dialogue-pacing.ts';
+import { resolveTurnPacing, type TurnPacingInput } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
@@ -40,7 +40,7 @@ import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learn
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { assertionSupport } from './assertion-evidence.ts';
 import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
-import { activeClaimSupport, openFactWith } from './claim-evidence.ts';
+import { activeClaimSupport, claimDeadline, openClaimScope, openFactWith, parseStoredClaim } from './claim-evidence.ts';
 import { purpose as teachingPurpose, studioLearner, toWitness, ulidExact, purposeReader } from '../core/identity.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import { companionOriginalTypes, companionProfile, readCompanionInventory, type TrackGrade } from './companion-inventory.ts';
@@ -154,7 +154,7 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
       });
     }
     case 'companion.claim': {
-      const text = asStr(d.text);
+      const text = asStr(d.text) || (blockId === 'B0' ? '既有拒绝边界' : '');
       if (blockId === 'B0') return mk('learner_declared', text, '明确拒绝边界', 2, { conclusionTier: 'explicit' });
       if (blockId === 'B2') return mk('turn_confirmed', text, '对话指令', 14, { conclusionTier: 'explicit', isStyleOnly: false });
       return mk('system_inferred', text, '认知假设', 35, { conclusionTier: 'inductive' });
@@ -277,7 +277,10 @@ function rawEvidenceText(row: LiveFactRow) {
 
 export async function memoryBasis(
   tx: ReadTransaction, snapshot: FactSnapshot,
-  input: Pick<AssembleLearnerContextInput, 'currentObject' | 'now' | 'recipientCheck'>, nowMs: number,
+  input: Pick<AssembleLearnerContextInput, 'currentObject' | 'now' | 'recipientCheck'> & {
+    readonly surface?: ContextSurface;
+  },
+  nowMs: number,
   purposes: readonly string[], held: ReadonlySet<string>, readers: FactReaders,
   allowRecall?: (fact: FactSnapshot) => boolean,
 ) {
@@ -285,9 +288,26 @@ export async function memoryBasis(
   const accepted = async (facts: readonly (FactSnapshot | undefined)[]) =>
     (await Promise.all(facts.map(f => f && (!allowRecall || allowRecall(f)) && input.recipientCheck(f)))).every(Boolean);
   if (snapshot.type === 'companion.claim') {
-    const support = await activeClaimSupport(tx, snapshot, nowMs, current, held);
-    if (!support || !purposes.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p)))) return;
-    if (await accepted(support)) return support.map(f => toWitness(f, 'following'));
+    const todaySurface = input.surface === 'today';
+    const support = await activeClaimSupport(tx, snapshot, nowMs, current, held, todaySurface);
+    if (support) {
+      if (!purposes.some(p => [snapshot, ...support].every(f => purposeAllows(f.purpose, p)))) return;
+      return await accepted(support) ? support.map(f => toWitness(f, 'following')) : undefined;
+    }
+    const raw = asRec(snapshot.value);
+    if (!todaySurface || raw.category !== 'refusal' || raw.action === 'forget' || held.has(snapshot.ref.id) ||
+        !purposes.some(p => purposeAllows(snapshot.purpose, p))) return;
+    const parsed = parseStoredClaim(snapshot.value);
+    if (!parsed) return isExpired(raw, nowMs) ? undefined : [];
+    if (parsed.version === 1 && parsed.origin === 'learner' && parsed.supersedes === null &&
+        parsed.category === 'refusal' && parsed.action !== 'forget') {
+      const deadline = claimDeadline(parsed);
+      if (deadline && Date.parse(deadline) <= nowMs) return;
+      const scopeBasis = await openClaimScope(parsed, id => openFactWith(readers(teachingPurpose, () => true), id));
+      if (!scopeBasis || scopeBasis.some(f => held.has(f.ref.id)) ||
+          !purposes.some(p => [snapshot, ...scopeBasis].every(f => purposeAllows(f.purpose, p)))) return;
+      return await accepted(scopeBasis) ? scopeBasis.map(f => toWitness(f, 'following')) : undefined;
+    }
     return;
   }
   return firstForPurpose<ContextBasis>(purposes, async purpose => {
@@ -410,7 +430,10 @@ export function createLearnerContextAssembler(
       readonly concepts?: readonly string[];
       readonly trackGrade?: TrackGrade;
     };
-    readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number; readonly exploration?: boolean };
+    readonly pacing?: Pick<
+      TurnPacingInput,
+      'carePaused' | 'sameProblemStuckRounds' | 'explorationEntry' | 'questionType' | 'frustrationSignal'
+    >;
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
   } = {},
 ) {
@@ -677,7 +700,7 @@ export function createLearnerContextAssembler(
       const pacing = options.pacing && !input.blindRehearsal && !SURFACE_BLOCK_MASKS[input.surface].stripPersona
         ? resolveTurnPacing({
             ...options.pacing, nowMs, timeZone: input.timeZone, hoursToExam, consecutiveFailures, overriddenByLearner,
-          }, question)
+          })
         : undefined;
       const visible = soften ? unique.flatMap(item => {
         if (!isRecallBlock(item.blockId)) return [item];

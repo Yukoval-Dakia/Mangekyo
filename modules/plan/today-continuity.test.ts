@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { planToday } from './derivers/today/schedule.ts';
 import { projectFirstWeekArc, type FirstWeekTrace } from './views/first-week-arc.ts';
 import { binaryEntropy, practicePosterior } from './views/practice-value.ts';
+import { isRoamModeActive, parseStormDeclaration, StormDeclarationError } from './views/school-copilot.ts';
 import { projectPendingCorrectionCandidates, type PlanCandidate } from './views/today.ts';
+import {
+  extractTodaySignalsFromC5, filterCandidatesByC5Refusals, matchesC5Refusal,
+} from './views/today-c5-signals.ts';
 import { buildTodayContinuity, resolveTodayHostView } from './views/today-extras.ts';
 
 const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>): PlanCandidate => ({
@@ -184,5 +189,83 @@ describe('7–14d zero-debt re-entry (MAN-34)', () => {
     // When the protected item honestly consumes the budget, zero extras appear (never debt-masked).
     const exhausted = planToday({ ...base, candidates: [{ ...mkReentry('w2', 'review', 28), state: 'in-progress' as const }, short] });
     expect(exhausted.items).toHaveLength(0);
+  });
+});
+
+describe('MAN-619 structured C5 signals and storm verification', () => {
+  const ids = [1, 2, 3, 4, 5, 6, 7].map(n => `01KFS4AAA0000000000000000${n}`);
+  const [pId, rId, cA, cB, dId, ruleId, careId] = ids as string[];
+  const mkC5 = (blocks: AssembledLearnerContext['blocks']): AssembledLearnerContext => ({
+    version: 1, surface: 'today', privacyProfile: 'standard', blocks, witnesses: [],
+    omissions: [], staleFallbackUsed: false, watermark: [], digest: 'd', totalEstimatedTokens: 0,
+  });
+  const blk = (id: 'B0' | 'B2' | 'B3', items: [string, string, string][]) => ({
+    id, cache: 'dynamic' as const, provenance: 'learner_declared' as const, renderedText: '', estimatedTokens: 0,
+    items: items.map(([factId, text, sourceLabel]) => ({
+      factId, rev: 1, text, sourceLabel, surfacesVisible: ['today' as const],
+    })),
+  });
+  const refClaim = (refusal: Record<string, unknown>) => ({
+    version: 1, category: 'refusal', authority: 'directive', action: 'remember', scope: { kind: 'general' }, refusal,
+  });
+  it('enforces verified B0/B2/B3 signals, stable IDs, conservative fallbacks, and MAN-73 rest days', () => {
+    const prose = extractTodaySignalsFromC5(
+      mkC5([blk('B2', [[pId!, '每周六彻底休息，只听不考，音频，21点截止，40分钟止损', '学习偏好']])]),
+      [{ factId: pId!, rev: 1, type: 'learner.preference', data: { text: '每周六休息', tags: [], scope: {} } }],
+    );
+    expect(prose).toMatchObject({
+      preferredFormat: null, preferRoam: false, eveningCutoffHour: null, optimalStopMinutes: null, restWeekdays: [],
+    });
+    const ok = extractTodaySignalsFromC5(mkC5([
+      blk('B0', [[rId!, '不要推关怀暂停示例', '明确拒绝边界']]),
+      blk('B2', [[pId!, '偏好', '学习偏好']]),
+      blk('B3', [[ruleId!, '每周休整日：周六', '计划规则']]),
+    ]), [
+      { factId: rId!, rev: 1, type: 'companion.claim',
+        data: refClaim({ goal: 'g', intent_key: 'k', target_ids: [cA, dId] }) },
+      { factId: pId!, rev: 1, type: 'learner.preference', data: { text: '偏好', tags: [], scope: {},
+        signals: { preferredFormat: 'audio', preferRoam: true, eveningCutoffHour: 21, optimalStopMinutes: 40 } } },
+      { factId: ruleId!, rev: 1, type: 'plan.rule', data: { kind: 'rest_weekday', weekday: 6 } },
+    ]);
+    expect(ok).toMatchObject({
+      carePaused: false, preferredFormat: 'audio', preferRoam: true,
+      eveningCutoffHour: 21, optimalStopMinutes: 40, restWeekdays: [6],
+    });
+    expect(isRoamModeActive([], '2026-12-19', null, ok)).toMatchObject({ active: false, suggested: true });
+    expect(planToday({
+      now: '2026-12-19T08:00:00Z', timeZone: 'UTC', includeBuiltinPacks: false,
+      rules: [{ kind: 'rest_weekday', weekday: 6 }], candidates: [mk(cB!, 'review', 10)],
+      constraints: { budget_min: 30, locks: [], deadlines: [] },
+    })).toMatchObject({ resting: true, budgetMinutes: 0 });
+    const [candA, candB] = [cA!, cB!].map(id => mk(id, 'review', 10, { title: '同名', topic: '物理', conceptIds: [id] }));
+    const scope = ok.refusalScope!;
+    expect([candA!, candB!, mk('x', 'review', 10, { disciplineIds: [dId!] })].map(c => matchesC5Refusal(c, scope)))
+      .toEqual([true, false, true]);
+    const legacy = extractTodaySignalsFromC5(
+      mkC5([blk('B0', [[rId!, '不要推物理', '明确拒绝边界'], [careId!, '歇会儿', '关怀暂停']])]),
+      [
+        { factId: rId!, rev: 1, type: 'companion.claim', data: refClaim({ goal: '不要推物理', intent_key: 'skip' }) },
+        { factId: careId!, rev: 1, type: 'companion.carePause', data: { reason: '歇会儿' } },
+      ],
+    );
+    expect(legacy).toMatchObject({ carePaused: true, refusalScope: { unscoped: true } });
+    const kept = filterCandidatesByC5Refusals([{ ...candB!, state: 'in-progress' }, candA!], legacy);
+    expect(kept.map(c => c.id)).toEqual([cB]);
+  });
+  it('rejects ambiguous storm inputs and commits only verified explicit ranges', () => {
+    const base = {
+      appliesToLearner: true, severity: 'overload', date: '2026-12-18', until: '2026-12-18', sentence: '作业多',
+    };
+    for (const [bad, field] of [
+      [{ ...base, severity: undefined, sentence: '本周没有缺课' }, 'severity'],
+      [{ ...base, appliesToLearner: false, severity: 'missed_class', sentence: '同桌请假' }, 'appliesToLearner'],
+      [{ ...base, date: undefined }, 'date'], [{ ...base, until: undefined }, 'until'],
+      [{ ...base, date: '2026-12-20', until: '2026-12-18' }, 'until'], [{ ...base, note: '冲突说明' }, 'sentence'],
+    ] as const) expect(() => parseStormDeclaration(bad)).toThrow(expect.objectContaining({ field }));
+    expect(StormDeclarationError).toBeDefined();
+    expect(parseStormDeclaration({ ...base, sentence: '本周缺课三天但只是今天作业多' }).rule)
+      .toMatchObject({ kind: 'storm', severity: 'overload', date: '2026-12-18', until: '2026-12-18' });
+    expect(parseStormDeclaration({ ...base, severity: 'missed_class', until: '2026-12-20', sentence: '跨日补课' }).rule)
+      .toMatchObject({ kind: 'storm', severity: 'missed_class', date: '2026-12-18', until: '2026-12-20' });
   });
 });

@@ -32,7 +32,8 @@ export type PlanCandidate = {
   minutes: number; durationBasis: string; input: 'tap' | 'voice' | 'write';
   open: { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number } | null;
   reason: string; evidence: readonly string[]; delayImpact: string;
-  goalId?: string; retention?: number; information?: number; uncertainty?: CandidateUncertainty;
+  goalId?: string; conceptIds?: readonly string[]; disciplineIds?: readonly string[];
+  retention?: number; information?: number; uncertainty?: CandidateUncertainty;
   excludedFromProbePool?: boolean; highConfidenceWrong?: boolean; refused?: boolean;
   state?: 'in-progress' | 'completed'; date?: string; draftRef?: string;
   returnProbeResult?: 'correct' | 'incorrect' | 'unknown';
@@ -80,6 +81,7 @@ export function projectTodayCandidates(
   source: readonly PlanCandidate[], view: TodayHostView, rules: readonly PlanRule[], day: string, mode: string | null,
   signals: TodayC5Signals, alignment: Pick<StrategicAlignmentSnapshot, 'campaignArc' | 'triagePolicy' | 'schoolPulse'> | null,
 ) {
+  if (signals.carePaused) return { candidates: [], roamMode: false };
   const roamMode = isRoamModeActive(rules, day, mode, signals).active;
   // 微时段先保留现场、当日锁定和有效热身。拒绝与战略减负仍然独立生效。
   const micro = applyMicroFilter(source, view, rules);
