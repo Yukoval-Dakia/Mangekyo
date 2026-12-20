@@ -48,7 +48,8 @@ import { readRecoveryGuard, readRecoveryRhythms } from '../knowledge/recovery-rh
 import { RequestError } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { readGrowthHolds, withMirrorAnswers } from './threshold-anthology.ts';
 import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
@@ -511,8 +512,9 @@ export function openTransparency(
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         // 管理视图保留暂缓项的恢复入口。成长线只取过滤后的见证。
-        const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-          purpose: 'storage', includePosttestEvidence: true,
+        const { snap, snapshots } = await loadFlowDirectorySnapshot(tx, {
+          purpose: 'storage', directory: 'planning',
+          includeDerivations: FLOW_DERIVATION_SLOT_TYPES, includePosttestEvidence: true,
           include: async (scope, fact) =>
             (fact.type !== 'content.knowledgeEdge' || graph.visibleEdgeIds.has(fact.ref.id)) && include(scope, fact),
           workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },

@@ -30,7 +30,7 @@ export function studyMcpGrants(input: unknown) {
 
 export function studyCurrentObjectSelection(input: unknown) {
   const { kind, id, rev, itemId } = object(input);
-  if ((kind !== 'attempt' && kind !== 'page') || !isSourceFactId(id) || !isInt32Revision(rev)) {
+  if ((kind !== 'attempt' && kind !== 'page' && kind !== 'material') || !isSourceFactId(id) || !isInt32Revision(rev)) {
     throw new Error('当前学习对象须包含类型、ID 和版本。');
   }
   if (itemId !== undefined && (kind !== 'attempt' || typeof itemId !== 'string' || !itemId.trim() || itemId.length > 200)) {

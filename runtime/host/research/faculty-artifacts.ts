@@ -21,7 +21,7 @@ import type { ExternalSourceRecipient } from '../core/context.ts';
 import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
-import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { authoringWitnesses, loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { collectCraftPlaybookSignals } from '../knowledge/learner-context.ts';
 import {
   readActiveMandate, type FacultyChildExecutor, type FacultyChildStepInput, type FacultyPublishPort,
@@ -243,7 +243,10 @@ export function openFacultyArtifacts(
         const { snapshots, card, overlay } = await host.snapshot(async tx => {
           await checkActive(tx, ctx.signal);
           const [{ snapshots }, stickyIds] = await Promise.all([
-            loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: route.maySend }), scanStickyFactIds(tx),
+            loadFlowDirectorySnapshot(tx, {
+              purpose, maySend: route.maySend, directory: 'livingMine',
+            }),
+            scanStickyFactIds(tx),
           ]);
           return { snapshots, ...livingMineTasks(snapshots, purpose, stickyIds) };
         });

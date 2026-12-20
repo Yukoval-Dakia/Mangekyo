@@ -19,7 +19,7 @@ import {
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
 import { intakeIdFor, loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
-import { loadRecordFlowSnapshot } from '../../core/record-flow.ts';
+import { planningFlow } from '../../knowledge/organizer-planning.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
@@ -112,7 +112,7 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   const answers = { essay: '两边同减', q1: '2', edge: '1', unseen: '1' };
   await submit('answer', target, answers);
   const practice = (held = new Set<string>()) => db.snapshot({ learner: studioLearner }, async tx =>
-    (await loadRecordFlowSnapshot(tx, held)).practice?.get(conceptId));
+    (await planningFlow(tx, held)).flowSnap.practice?.get(conceptId));
   expect(await practice()).toMatchObject({ correct: 1, total: 2 });
   expect(await practice(new Set([attemptId]))).toBeUndefined();
   const overview = openTransparency(db).memoryOverview;

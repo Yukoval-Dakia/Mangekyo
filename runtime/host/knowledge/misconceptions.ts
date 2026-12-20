@@ -1,6 +1,6 @@
 import {
-  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readSlotDerivations,
-  revalidateManifest, snapshotFactReaders, type FactId, type FactSnapshot, type LiveFactRow,
+  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readObjectCatalog,
+  readSlotDerivations, revalidateManifest, snapshotFactReaders, type FactId, type FactSnapshot, type LiveFactRow,
   type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
@@ -408,7 +408,7 @@ function misconceptionEvidence(
 ) {
   const shared = memoAsync(() => misconceptionReaders(tx, recipient, use, preloadedHeld));
   const ledger = memoAsync(async () => {
-    const live = await listLiveFactRows(tx, { types: misconceptionRoots, order: 'changed_desc' });
+    const live = await readObjectCatalog(tx, { types: misconceptionRoots, order: 'changed_desc' });
     return misconceptionRows(live);
   });
   return async (checkpoint?: Awaited<ReturnType<typeof readMisconceptionCheckpoint>>) => {

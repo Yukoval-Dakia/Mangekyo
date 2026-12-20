@@ -1,7 +1,7 @@
 import {
-  canonicalJsonString, commandId, deleteSessionEffects, isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows,
-  readAvailable, readRecordedCommand, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject,
-  type Revision,
+  canonicalJsonString, commandId, deleteSessionEffects, isFactUnavailable, isKernelErrorKind, listEffectRows,
+  readAvailable, readObjectCatalog, readRecordedCommand, type Db, type DbTransaction, type FactId, type FactSnapshot,
+  type Json, type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
 import { memoAsync, REQUEST_ID_PATTERN, tryOr } from '@mangekyo/module-activity/views/validation';
@@ -158,7 +158,7 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
   if (!ulidExact.test(sourceId)) return { ...HIDDEN_NOT_FOUND, items: [] };
   return runAnnotationTx(db, async tx => {
     const ann = await openAnnotations(db, tx, sourceId as FactId);
-    const rows = await listLiveFactRows(tx, {
+    const rows = await readObjectCatalog(tx, {
       types: [annotationFact.type], purpose: 'storage', jsonField: ['sourceId', sourceId], order: 'changed_desc',
     });
     const openAnchor = memoAsync(ann.readAnchor);

@@ -15,7 +15,7 @@ import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactReadDenied,
   isFactUnavailable, isFactWitnessMismatch, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable,
-  recordLocalRead, stableId, type Db,
+  readEdgeDirectory, recordLocalRead, stableId, type Db,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -27,7 +27,9 @@ import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 
 import { catchUnavailable, isUlid, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
-import { workbookAttemptType, workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import {
+  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { projectOpenedLearning, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
 import {
@@ -45,7 +47,9 @@ import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { checkQuestionRevisionSources } from '../knowledge/question-meta-review.ts';
 import { buildWorkspaceQuestionCommands } from '../knowledge/authoring.ts';
 import { pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
-import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
+import {
+  FLOW_DERIVATION_SLOT_TYPES, indexRecordFlowSnapshot, projectAgentRecordFlow,
+} from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
 import task from '@mangekyo/module-plan/facts/organizer-task';
 import { presentationCatalog } from '../../../surfaces/shared/presentation/index.ts';
@@ -56,7 +60,7 @@ import { confirmExternalSourceRead, createExternalSourceReader } from '../core/e
 import { purpose, studioHost, studioLearner, studioModule, teachingRead, toWitness } from '../core/identity.ts';
 import { openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { intakeTextOf, readOwnStudyTurn } from '../core/reading.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { openObjectiveActivity } from '@mangekyo/module-companion/views/objective-evidence';
 import { readBoardLinks } from '../knowledge/board-notes.ts';
 import {
@@ -157,10 +161,57 @@ async function openLearningBatch(
   },
   read: (ref: string | SourceRefV1, track: SourceTrack) => Promise<OpenedLearningRecord | undefined>,
 ) {
-  let flowSnapPromise: ReturnType<typeof loadAuthorizedRecordFlowSnapshot> | undefined;
-  const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose, maySend: access.maySend, workbookEvidence: args.lens !== 'trajectory',
+  let flowSnapPromise: ReturnType<typeof loadFlowDirectorySnapshot> | undefined;
+  const resolveRef = (input: string) => {
+    const selected = access.currentObject?.sourceRef;
+    const current = access.currentObject?.alias === input ||
+      (selected?.fact.type === organizerNoteType && input === selected.fact.id) ? selected : undefined;
+    return { selected, current, ref: current ?? parseLearningReference(input) };
+  };
+  const getFlowSnap = () => (flowSnapPromise ??= loadFlowDirectorySnapshot(tx, {
+    purpose,
+    maySend: access.maySend,
+    workbookEvidence: true,
+    includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+    directory: {
+      records: [...new Set(args.refs.flatMap(input => {
+        const { ref } = resolveRef(input);
+        return ref ? [refId(ref)] : [];
+      }))],
+    },
   }));
+  const loadTrajectoryFlowSnap = async (root: FactSnapshot) => {
+    const conceptIds = new Set<string>();
+    if (root.type === assetType && optionalRecord(root.value)?.kind === 'concept') {
+      conceptIds.add(root.ref.id);
+    } else if (root.type === workbookAttemptType) {
+      const attempt = trySync(() => workbookAttempt(root.value));
+      const sourceQuestions: string[] = [];
+      for (const q of attempt?.paper.questions ?? []) {
+        q.conceptIds?.forEach(cid => conceptIds.add(cid));
+        if (q.sourceQuestionRef?.id) sourceQuestions.push(q.sourceQuestionRef.id);
+      }
+      if (sourceQuestions.length) {
+        const edges = await readEdgeDirectory(tx, {
+          anchors: sourceQuestions, direction: 'out', relations: ['targets_concept'], purpose,
+        });
+        for (const row of edges) {
+          const snapshot: FactSnapshot = {
+            ref: { learner: tx.learner, id: factId(row.id), rev: row.currentRev as Revision },
+            type: row.type, value: row.data as FactSnapshot['value'],
+            purpose: [...row.purpose], accessEpoch: row.accessEpoch,
+          };
+          if (!access.maySend(snapshot)) continue;
+          const toId = optionalRecord(optionalRecord(optionalRecord(row.data)?.to)?.sourceUse)?.id;
+          if (typeof toId === 'string' && isUlid(toId)) conceptIds.add(toId);
+        }
+      }
+    }
+    if (!conceptIds.size) return indexRecordFlowSnapshot([], []);
+    return (await loadFlowDirectorySnapshot(tx, {
+      purpose, maySend: access.maySend, directory: { conceptPrimer: [...conceptIds] }, workbookEvidence: false,
+    })).snap;
+  };
   function authorizedFlow({ snap, snapshots }: Awaited<ReturnType<typeof getFlowSnap>>, id: string, pinnedPage: boolean) {
     const projection = projectAgentRecordFlow(id, snap);
     if (!projection || !projection.witnessFactIds.every(fid => snapshots.has(fid))) return;
@@ -169,12 +220,9 @@ async function openLearningBatch(
     return flow;
   }
   const openOne = async (input: string) => {
-    const selected = access.currentObject?.sourceRef;
-    const current = access.currentObject?.alias === input ||
-      (selected?.fact.type === organizerNoteType && input === selected.fact.id) ? selected : undefined;
+    const { selected, current, ref } = resolveRef(input);
     if ((input === 'current_attempt' || input === 'current_page') && !current)
       return learningToolError('not_found', 'refs', '本轮没有绑定这个当前学习对象。', openLearningSearchNext);
-    const ref = current ?? parseLearningReference(input);
     if (!ref) return learningToolError('invalid_args', 'refs', '请使用 id 或 sourceRef。', openLearningSearchNext);
     const id = refId(ref);
     if (selected?.fact.type === organizerNoteType && id === selected.fact.id &&
@@ -236,7 +284,7 @@ async function openLearningBatch(
     }
     if (args.lens === 'trajectory') {
       const history = root && await readPracticeHistory(
-        tx, root, (await getFlowSnap()).snap, { ...access, track }, args.selection, args.cursor,
+        tx, root, await loadTrajectoryFlowSnap(root), { ...access, track }, args.selection, args.cursor,
       );
       if (history && 'cursorError' in history) {
         return learningToolError(

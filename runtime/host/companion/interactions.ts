@@ -1,17 +1,22 @@
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import { type PendingTurn, type ToolSpec } from '@mangekyo/executor-agent-platform';
 import {
-  commandId, createAgentCheckpointStore, factId, indexLearningCheck, queueAgentResponse, readAgentSuspension,
+  canonicalJsonString, commandId, createAgentCheckpointStore, factId, indexLearningCheck, queueAgentResponse,
+  readAgentSuspension, readAvailable, readRecordedCommand,
   type Db, type DbTransaction, type LoadedModule, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { InteractionPrompt } from '@mangekyo/presentation-runtime/mkx';
 import {
-  evaluateResponse, intents, LearnerPromptError, parseLearnerPrompt, recordInteractiveCheck,
+  compileLightweightPrompt, evaluateResponse, intents, LearnerPromptError, parseLearnerPrompt,
+  recordInteractiveCheck,
 } from '@mangekyo/module-activity/views/interactive-check';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { pointer } from '@mangekyo/module-content/views/assessment';
-import { isFactUnavailableOrDenied, isPlainObject, optionalRecord } from '@mangekyo/module-activity/views/validation';
+import { pointer, strictRecord } from '@mangekyo/module-content/views/assessment';
+import {
+  isFactUnavailableOrDenied, isPlainObject, optionalRecord, REQUEST_ID_PATTERN,
+} from '@mangekyo/module-activity/views/validation';
 import { allowedConcepts, interactionConcepts } from '../knowledge/classroom-concepts.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner } from '../core/identity.ts';
@@ -54,9 +59,10 @@ function withPaths(items: unknown, issue: 'fieldPath' | 'criterionPath') {
 }
 
 function normalizePrompt(args: Record<string, unknown>) {
-  const { slots, check } = args;
+  const compiled = compileLightweightPrompt(args) ?? args;
+  const { slots, check } = compiled;
   return {
-    ...args,
+    ...compiled,
     slots: Array.isArray(slots) ? slots.map((slot: unknown) => isPlainObject(slot) ? {
       ...slot, schemaVersion: slot.schemaVersion === undefined ? '1' : slot.schemaVersion,
       fields: withPaths(slot.fields, 'fieldPath'),
@@ -120,20 +126,35 @@ export function learnerInteraction(
   let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
     name: 'ask_learner', recoveryTarget: () => '', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
-    description: '在当前对话即时追问，最多两次。自评、信心用 self_check。仅引用已打开的知识点。' +
-      '把完整题干写在 Stack 内常显的 Card 纯文本中（共 1 至 1000 字），精简、朗读和回看共用它，请省略 fallback。' +
+    description: '在当前对话即时追问，最多两次。支持轻量单选（kind="single_choice"）、带单位数值' +
+      '（kind="numeric_with_unit"）或完整 MKX（promptMkx+slots）。自评、信心用 self_check。仅引用已打开的知识点。' +
+      '完整 MKX 须把题干写在 Stack 内常显的 Card 纯文本中（1 至 1000 字），精简、朗读和回看共用它，请省略 fallback。' +
       '不看图也能独立作答：写清已知条件、参照物、单位、操作和任务。画图给出坐标系、已知点坐标和输入方法。' +
       '保留题设明确给定的信息，待推断关系、结论、提示和判据不得写入公开文字、图形、标签或初值。' +
-      '按题意用 GenUI 4.5 图题合一。<Stage> 内用 <Axes>、<Curve>、<Repeat>、<Label>、<Arrow>、<Drag>、<DrawLayer>，' +
-      '搭配 <Formula> 或 <Clock>。作答控件都写 bindSlot。structured 用 <ChoiceGroup>（Choice value）、<OrderList>（OrderItem value）、' +
-      '<MatchBoard>（MatchItem id 和 side）、<DrawLayer>、二维 <Drag bindSlot>、<Toggle bindSlot>、<Sim bindSlot>（须 captureKeys）。' +
-      'numeric 用 <Slider bindSlot>、单轴或角度 Drag。<InputSlot inputKind="numeric|expr|code|text"> 仅 numeric 用 numeric，其余用 text。' +
       '可省略 check，直接读 readableAnswers 点评续讲。none 不判，discrete 核对对错，fast_pass 仅确认命中。' +
       '私有 check.criteria 按 slots 字段顺序提供。fields 和 criteria 的 path 与 bindPath 一致，未写时省略或传 ""。示例\n' +
       examples.map(example => JSON.stringify(example)).join('\n'),
     parameters: {
-      type: 'object', additionalProperties: false, required: ['promptMkx', 'intent', 'slots'],
+      type: 'object', additionalProperties: false, required: ['intent'],
       properties: {
+        kind: { type: 'string', enum: ['single_choice', 'numeric_with_unit'] },
+        prompt: text,
+        options: {
+          type: 'array', minItems: 2, maxItems: 6,
+          items: {
+            type: 'object', additionalProperties: false, required: ['id', 'label'],
+            properties: { id: text, label: text },
+          },
+        },
+        slotId: text,
+        expectedOptionId: text,
+        unit: text,
+        acceptedUnits: { type: 'array', minItems: 1, maxItems: 6, items: text },
+        label: text,
+        expectedValue: { anyOf: [{ type: 'number' }, text] },
+        expectedUnit: text,
+        tolerance: { type: 'number', minimum: 0 },
+        evaluator: { type: 'string', enum: ['discrete', 'fast_pass', 'none'] },
         promptMkx: text, fallback: { ...text, description: '旧调用兼容字段，请省略。' },
         intent: { type: 'string', enum: intents }, skippable: { type: 'boolean' },
         conceptIds: { type: 'array', maxItems: 4, items: text },
@@ -149,6 +170,8 @@ export function learnerInteraction(
         } },
         check: { type: 'object', required: ['evaluator'], properties: {
           evaluator: { type: 'string', enum: ['discrete', 'fast_pass', 'none'] },
+          tolerance: { type: 'number', minimum: 0 },
+          acceptedUnits: { type: 'array', minItems: 1, maxItems: 6, items: text },
           criteria: { type: 'array', items: {
             type: 'object', required: ['slotId', 'value'],
             properties: { slotId: text, path: pathSchema, value: { type: 'object' } },
@@ -225,52 +248,169 @@ export function witnessedColdProbe(pending: PendingTurn) {
     !state.messages.some(m => m.role === 'tool' || (m.role === 'assistant' && m.content));
 }
 
+type InteractionAuthorize = (
+  session: string,
+  turn: string,
+  options?: { readonly replay?: boolean },
+) => Promise<boolean>;
+
+function parseReplayBody(body: unknown) {
+  let row: Record<string, unknown>;
+  try {
+    row = strictRecord(body, '作答', ['answers', 'skipped', 'stopped']);
+  } catch {
+    throw new RequestError(400, '请按追问要求作答。');
+  }
+  const hasAnswers = Object.hasOwn(row, 'answers');
+  const hasSkipped = Object.hasOwn(row, 'skipped');
+  const hasStopped = Object.hasOwn(row, 'stopped');
+  if (hasStopped) {
+    if (row.stopped !== true || hasAnswers || hasSkipped) throw new RequestError(400, '请按追问要求作答。');
+    return { kind: 'stopped' as const };
+  }
+  if (hasSkipped) {
+    if (row.skipped !== true || hasAnswers) throw new RequestError(400, '请按追问要求作答。');
+    return { kind: 'skipped' as const };
+  }
+  if (!hasAnswers || !Array.isArray(row.answers)) throw new RequestError(400, '请按追问要求作答。');
+  for (const entry of row.answers) {
+    try {
+      strictRecord(entry, '作答', ['slotId', 'path', 'value']);
+    } catch {
+      throw new RequestError(400, '请按追问要求作答。');
+    }
+  }
+  return { kind: 'answers' as const, answers: row.answers };
+}
+
+async function replayInteractionResponse(
+  db: Db,
+  checkId: string,
+  cmdId: ReturnType<typeof commandId>,
+  requestId: string | undefined,
+  body: unknown,
+  authorize: InteractionAuthorize,
+) {
+  if (!requestId) throw stale();
+  const parsedBody = parseReplayBody(body);
+  const host = studioHost(db);
+  const prior = await host.snapshot(tx => readRecordedCommand(tx, cmdId));
+  const stored = prior?.type === recordInteractiveCheck && prior.state === 'done'
+    ? optionalRecord(optionalRecord(prior.input)?.input) : undefined;
+  if (
+    !stored ||
+    stored.checkId !== checkId ||
+    stored.requestId !== requestId ||
+    typeof stored.sessionId !== 'string' ||
+    typeof stored.turnId !== 'string'
+  ) {
+    throw stale();
+  }
+  const storedSessionId = stored.sessionId;
+  const storedTurnId = stored.turnId;
+  const owned = await host.snapshot(async tx => {
+    const held = await listMemoryHolds(tx);
+    if (held.has(storedSessionId) || held.has(storedTurnId)) return false;
+    const turnFact = await readAvailable(() => readOwnStudyTurn(tx, storedTurnId));
+    if (!turnFact) return false;
+    return studyTurn(turnFact.value).sessionId === storedSessionId;
+  });
+  if (!owned) throw stale();
+  const authorized = await authorize(storedSessionId, storedTurnId, { replay: true }).catch(() => false);
+  if (!authorized) throw stale();
+  const storedResp = optionalRecord(stored.response);
+  const sameSkip = parsedBody.kind === 'skipped' && storedResp?.skipped === true && storedResp?.stopped !== true;
+  const sameStop = parsedBody.kind === 'stopped' && storedResp?.stopped === true;
+  const sameAnswers = parsedBody.kind === 'answers' && Array.isArray(storedResp?.answers) &&
+    canonicalJsonString(storedResp.answers) === canonicalJsonString(parsedBody.answers);
+  if (sameSkip || sameStop || sameAnswers) {
+    return { accepted: true, turnId: storedTurnId, duplicate: true };
+  }
+  throw stale();
+}
+
 export async function respondToInteraction(
   db: Db, activity: LoadedModule, checkId: string, input: unknown,
   requeue: (tx: DbTransaction, tick: Tick, id: ReturnType<typeof factId>) => Promise<void>,
-  authorize: (session: string, turn: string) => Promise<boolean>,
+  authorize: InteractionAuthorize,
 ) {
   const host = studioHost(db);
+  const raw = optionalRecord(input);
+  let requestId: string | undefined;
+  let body: unknown = input;
+  if (raw && Object.hasOwn(raw, 'requestId')) {
+    if (typeof raw.requestId !== 'string' || !REQUEST_ID_PATTERN.test(raw.requestId)) {
+      throw new RequestError(400, '请求标识无效。');
+    }
+    requestId = raw.requestId;
+    const { requestId: _, ...rest } = raw;
+    body = rest;
+  }
+  const cmdId = commandId(stableId('record-interaction', checkId));
   const row = await host.snapshot(tx => readAgentSuspension(tx, { interactionId: checkId }));
-  if (!row || !interactiveAgents.has(row.agentId) || !await authorize(row.sessionId, row.turnId)) throw stale();
+  if (!row) {
+    return replayInteractionResponse(db, checkId, cmdId, requestId, body, authorize);
+  }
+  if (!interactiveAgents.has(row.agentId) || !await authorize(row.sessionId, row.turnId)) throw stale();
   const pending = row.payload as PendingTurn;
   const prompt = storedPrompt(pending.request.checkpoint);
   const { conceptIds, intent, fallback } = prompt;
   let result;
   try {
-    result = evaluateResponse(prompt, input);
+    result = evaluateResponse(prompt, body);
   } catch {
     throw new RequestError(400, '请按追问要求作答。');
   }
   const { response, outcome } = result;
-  const readable = response.answers && readableAnswers(prompt.promptMkx, response.answers);
+  const stopped = 'stopped' in response && response.stopped === true;
+  const skipped = 'skipped' in response && response.skipped === true;
+  const readable = 'answers' in response && response.answers
+    ? readableAnswers(prompt.promptMkx, response.answers) : undefined;
   const content = JSON.stringify({
     ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }),
-    ...(response.skipped && { skippedBy: 'learner', questionClosed: true }),
+    ...(stopped
+      ? { stoppedBy: 'learner', stopQuestions: true, questionClosed: true }
+      : skipped && { skippedBy: 'learner', questionClosed: true }),
     ...(readable && { readableAnswers: readable.agent }),
-  });
-  const hooks = createStudioCommandHooks({
-    async afterFactsChanged(tx, tick, changes) {
-      await onLearningChanges(tx, tick, changes);
-      if (!await queueAgentResponse(tx, row, { content })) throw stale();
-      await verifyConcepts(tx, conceptIds, row.sessionId);
-      await indexLearningCheck(tx, checkId);
-      await requeue(tx, tick, factId(row.turnId));
-    },
   });
   const source = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, row.turnId)).value));
   const cold = row.agentId === 'companion' && intent === 'diagnose' && !source.parentId && !source.currentObject &&
     !source.attachment && !source.classroom &&
-    conceptIds.length === 1 && prompt.check.evaluator === 'discrete' && !!prompt.check.criteria && outcome !== 'skipped' &&
-    witnessedColdProbe(pending);
-  await host.boundHandler([activity], hooks)({
-    id: commandId(stableId('record-interaction', checkId)), purpose, type: recordInteractiveCheck,
-    input: {
-      checkId, conceptIds, intent, promptSummary: fallback, response, outcome, occurredAt: new Date().toISOString(),
-      ...(readable?.answerLabels && { answerLabels: readable.answerLabels }),
-      evidenceTier: intent === 'self_check' ? 'self_report' : cold ? 'independent_witnessed' : 'assisted',
-      turnId: row.turnId, sessionId: row.sessionId,
-    },
+    conceptIds.length === 1 && prompt.check.evaluator === 'discrete' && !!prompt.check.criteria &&
+    outcome !== 'skipped' && witnessedColdProbe(pending);
+
+  const outcomeState = await host.lockedTx(async tx => {
+    const currentRow = await readAgentSuspension(tx, { interactionId: checkId });
+    if (!currentRow || !interactiveAgents.has(currentRow.agentId)) {
+      return { kind: 'gone' as const };
+    }
+    if (await readRecordedCommand(tx, cmdId)) {
+      return { kind: 'gone' as const };
+    }
+    const hooks = createStudioCommandHooks({
+      async afterFactsChanged(innerTx, tick, changes) {
+        await onLearningChanges(innerTx, tick, changes);
+        if (!await queueAgentResponse(innerTx, currentRow, { content })) throw stale();
+        await verifyConcepts(innerTx, conceptIds, currentRow.sessionId);
+        await indexLearningCheck(innerTx, checkId);
+        await requeue(innerTx, tick, factId(currentRow.turnId));
+      },
+    });
+    await host.boundHandler([activity], hooks, tx)({
+      id: cmdId, purpose, type: recordInteractiveCheck,
+      input: {
+        checkId, conceptIds, intent, promptSummary: fallback, response, outcome,
+        occurredAt: new Date().toISOString(),
+        ...(requestId !== undefined && { requestId }),
+        ...(readable?.answerLabels && { answerLabels: readable.answerLabels }),
+        evidenceTier: intent === 'self_check' ? 'self_report' : cold ? 'independent_witnessed' : 'assisted',
+        turnId: currentRow.turnId, sessionId: currentRow.sessionId,
+      },
+    });
+    return { kind: 'done' as const, turnId: currentRow.turnId };
   });
-  return { accepted: true, turnId: row.turnId };
+  if (outcomeState.kind === 'gone') {
+    return replayInteractionResponse(db, checkId, cmdId, requestId, body, authorize);
+  }
+  return { accepted: true, turnId: outcomeState.turnId };
 }

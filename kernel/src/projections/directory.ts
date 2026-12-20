@@ -11,7 +11,7 @@ const LIVE_PURPOSE = `CASE WHEN f.purpose=r.purpose OR 'all'=ANY(r.purpose) THEN
   ELSE ARRAY(SELECT p FROM unnest(f.purpose) p WHERE p=ANY(r.purpose)) END`;
 const SUBKIND_TYPES = new Set(['content.asset', 'activity.workspaceEntry', 'content.knowledgeEdge']);
 
-export type CatalogOrder = 'id' | 'changed_desc' | 'created_desc' | 'created_desc_id_desc';
+export type CatalogOrder = 'id' | 'id_desc' | 'changed_desc' | 'created_desc' | 'created_desc_id_desc';
 export type CatalogHeadRow = Readonly<{
   id: FactId; type: string; subkind: string; currentRev: number;
   accessEpoch: Tick; sticky: boolean; createdTick: Tick; changedTick: Tick;
@@ -22,7 +22,10 @@ export type ObjectCatalogQuery = Readonly<{
   sticky?: boolean;
   purpose?: string;
   purposes?: readonly string[];
+  jsonField?: readonly [string | readonly [string, ...string[]], string];
   afterChangedTick?: Tick;
+  beforeChangedTick?: Tick;
+  beforeId?: FactId;
   order?: CatalogOrder;
   limit?: number;
   excludeHeld?: boolean;
@@ -80,8 +83,8 @@ export async function reopenOrdered(
   const scope = filter.purpose !== undefined
     ? { purpose: filter.purpose }
     : filter.purposes !== undefined ? { purposes: filter.purposes } : {};
-  for (let i = 0; i < unique.length; i += 256) {
-    const batch = unique.slice(i, i + 256);
+  for (let i = 0; i < unique.length; i += 2048) {
+    const batch = unique.slice(i, i + 2048);
     for (const row of await listLiveFactRows(tx, { ids: batch, ...scope })) byId.set(row.id, row);
   }
   return unique.flatMap(id => {
@@ -93,6 +96,7 @@ export async function reopenOrdered(
 function orderSql(order: CatalogOrder, prefix: 'h' | 'f') {
   const idCol = prefix === 'h' ? 'h.object_id' : 'f.id';
   if (order === 'id') return idCol;
+  if (order === 'id_desc') return `${idCol} DESC`;
   if (order === 'created_desc') return `${prefix}.created_tick DESC,${idCol}`;
   if (order === 'created_desc_id_desc') return `${prefix}.created_tick DESC,${idCol} DESC`;
   return `${prefix}.changed_tick DESC,${idCol}`;
@@ -102,24 +106,46 @@ function cursorClause(order: CatalogOrder, prefix: 'h' | 'f', cursor: CatalogCur
   const idCol = prefix === 'h' ? 'h.object_id' : 'f.id';
   const idRef = `$${params.push(cursor.id)}`;
   if (order === 'id') return `${idCol}>${idRef}`;
+  if (order === 'id_desc') return `${idCol}<${idRef}`;
   const tickCol = order === 'changed_desc' ? `${prefix}.changed_tick` : `${prefix}.created_tick`;
   const tickRef = `$${params.push(cursor.tick)}::bigint`;
   const idCmp = order === 'created_desc_id_desc' ? '<' : '>';
   return `(${tickCol}<${tickRef} OR (${tickCol}=${tickRef} AND ${idCol}${idCmp}${idRef}))`;
 }
 
-async function queryCatalogHeads(
-  tx: ReadTransaction, q: ObjectCatalogQuery, cursor?: CatalogCursor,
-): Promise<readonly CatalogHeadRow[]> {
+function jsonFieldClause(
+  field: NonNullable<ObjectCatalogQuery['jsonField']>, params: SqlValue[],
+) {
+  const [key, value] = field;
+  const expr = typeof key === 'string'
+    ? `r.data->>$${params.push(key)}`
+    : `r.data#>>$${params.push([...key])}::text[]`;
+  return `${expr}=$${params.push(value)}`;
+}
+
+const LIVE_FACT_COLS = `f.id, f.type, f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch",
+  ${LIVE_PURPOSE} AS purpose, f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick", r.data`;
+
+function queryCatalog(
+  tx: ReadTransaction, q: ObjectCatalogQuery, mode: 'head', cursor?: CatalogCursor,
+): Promise<readonly CatalogHeadRow[]>;
+function queryCatalog(
+  tx: ReadTransaction, q: ObjectCatalogQuery, mode: 'row', cursor?: CatalogCursor,
+): Promise<readonly LiveFactRow[]>;
+async function queryCatalog<T extends CatalogHeadRow | LiveFactRow>(
+  tx: ReadTransaction, q: ObjectCatalogQuery, mode: 'head' | 'row', cursor?: CatalogCursor,
+): Promise<readonly T[]> {
   if (q.types && !q.types.length) return [];
   if (q.subkinds && !q.subkinds.length) return [];
+  if (q.jsonField && Array.isArray(q.jsonField[0]) && !q.jsonField[0].length) return [];
   if (q.limit !== undefined && (!Number.isFinite(q.limit) || q.limit <= 0)) return [];
   const purposes = resolvePurposes(q);
   if (purposes === null) return [];
   const order = q.order ?? 'changed_desc';
   const useSubkindCol = !q.subkinds || (Boolean(q.types?.length) && q.types!.every(t => SUBKIND_TYPES.has(t)));
   const rawPurposes = q.purpose !== undefined ? [q.purpose] : q.purposes;
-  const covered = useSubkindCol && await catalogCovers(tx, {
+  const needCatalog = mode === 'head' || q.subkinds !== undefined || q.sticky !== undefined;
+  const covered = needCatalog && useSubkindCol && await catalogCovers(tx, {
     ...(q.types && { types: q.types }),
     ...(rawPurposes && { purposes: rawPurposes }),
     ...(q.sticky !== undefined && { sticky: q.sticky }),
@@ -134,22 +160,36 @@ async function queryCatalogHeads(
     if (q.subkinds) clauses.push(`h.subkind=ANY($${params.push([...q.subkinds])}::text[])`);
     if (q.sticky !== undefined) clauses.push(`h.sticky=$${params.push(q.sticky)}`);
     if (q.afterChangedTick !== undefined) clauses.push(`h.changed_tick>$${params.push(q.afterChangedTick)}::bigint`);
+    if (q.beforeChangedTick !== undefined) clauses.push(`h.changed_tick<$${params.push(q.beforeChangedTick)}::bigint`);
+    if (q.beforeId !== undefined) clauses.push(`h.object_id<$${params.push(q.beforeId)}`);
+    const joinRev = mode === 'row' || Boolean(q.jsonField);
+    if (q.jsonField) clauses.push("r.kind='value'", jsonFieldClause(q.jsonField, params));
     if (purposes) {
       const pRef = `$${params.push([...purposes])}::text[]`;
-      clauses.push(`f.purpose && ${pRef}`, `EXISTS (SELECT 1 FROM fact_revs r
-        WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-          AND r.kind='value' AND (${LIVE_PURPOSE}) && ${pRef})`);
+      clauses.push(`f.purpose && ${pRef}`);
+      if (joinRev) {
+        clauses.push("r.kind='value'", `(${LIVE_PURPOSE}) && ${pRef}`);
+      } else {
+        clauses.push(`EXISTS (SELECT 1 FROM fact_revs r
+          WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+            AND r.kind='value' AND (${LIVE_PURPOSE}) && ${pRef})`);
+      }
     }
     if (q.excludeHeld) clauses.push(`NOT (ARRAY[h.object_id] && ${liveHoldTargets})`);
     if (cursor) clauses.push(cursorClause(order, 'h', cursor, params));
-    return queryRows<CatalogHeadRow>(tx, `
-      SELECT h.object_id AS id, h.kind AS type, h.subkind, h.current_rev::int AS "currentRev",
-        h.access_epoch::text AS "accessEpoch", h.sticky, h.created_tick::text AS "createdTick",
-        h.changed_tick::text AS "changedTick"
+    const revJoinSql = joinRev
+      ? 'JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)' : '';
+    const selectCols = mode === 'row' ? LIVE_FACT_COLS : `
+      h.object_id AS id, h.kind AS type, h.subkind, h.current_rev::int AS "currentRev",
+      h.access_epoch::text AS "accessEpoch", h.sticky, h.created_tick::text AS "createdTick",
+      h.changed_tick::text AS "changedTick"`;
+    return queryRows<T>(tx, `
+      SELECT ${selectCols}
       FROM learners l
       JOIN object_head h ON h.learner_id=l.id AND h.build_id=l.shadow_build
       JOIN facts f ON (f.learner_id,f.id,f.current_rev,f.access_epoch,f.changed_tick,f.type,f.sticky)
                      =(h.learner_id,h.object_id,h.current_rev,h.access_epoch,h.changed_tick,h.fact_type,h.sticky)
+      ${revJoinSql}
       WHERE l.id=$1 AND ${clauses.join(' AND ')}
       ORDER BY ${orderSql(order, 'h')}${limitSql}`, params);
   }
@@ -158,22 +198,27 @@ async function queryCatalogHeads(
   if (q.subkinds) clauses.push(`r.kind='value'`, `r.data->>'kind'=ANY($${params.push([...q.subkinds])}::text[])`);
   if (q.sticky !== undefined) clauses.push(`f.sticky=$${params.push(q.sticky)}`);
   if (q.afterChangedTick !== undefined) clauses.push(`f.changed_tick>$${params.push(q.afterChangedTick)}::bigint`);
+  if (q.beforeChangedTick !== undefined) clauses.push(`f.changed_tick<$${params.push(q.beforeChangedTick)}::bigint`);
+  if (q.beforeId !== undefined) clauses.push(`f.id<$${params.push(q.beforeId)}`);
+  if (q.jsonField) clauses.push("r.kind='value'", jsonFieldClause(q.jsonField, params));
   if (purposes) clauses.push("r.kind='value'", `(${LIVE_PURPOSE}) && $${params.push([...purposes])}::text[]`);
   if (q.excludeHeld) clauses.push(`NOT (ARRAY[f.id] && ${liveHoldTargets})`);
   if (cursor) clauses.push(cursorClause(order, 'f', cursor, params));
-  return queryRows<CatalogHeadRow>(tx, `
-    SELECT f.id, f.type,
-      CASE WHEN f.type IN ('content.asset','activity.workspaceEntry','content.knowledgeEdge')
-        AND jsonb_typeof(r.data->'kind')='string' THEN r.data->>'kind' ELSE f.type END AS subkind,
-      f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch", f.sticky,
-      f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick"
+  const selectCols = mode === 'row' ? LIVE_FACT_COLS : `
+    f.id, f.type,
+    CASE WHEN f.type IN ('content.asset','activity.workspaceEntry','content.knowledgeEdge')
+      AND jsonb_typeof(r.data->'kind')='string' THEN r.data->>'kind' ELSE f.type END AS subkind,
+    f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch", f.sticky,
+    f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick"`;
+  return queryRows<T>(tx, `
+    SELECT ${selectCols}
     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
     WHERE ${clauses.join(' AND ')}
     ORDER BY ${orderSql(order, 'f')}${limitSql}`, params);
 }
 
 export const listObjectCatalogHeads = (tx: ReadTransaction, query: ObjectCatalogQuery) =>
-  queryCatalogHeads(tx, query);
+  queryCatalog(tx, query, 'head');
 
 export async function countCatalogSubkinds(
   tx: ReadTransaction, type: string, subkinds: readonly string[], purpose: string,
@@ -207,15 +252,8 @@ export async function countCatalogSubkinds(
   return counts;
 }
 
-export async function readObjectCatalog(
-  tx: ReadTransaction, query: ObjectCatalogQuery,
-): Promise<readonly LiveFactRow[]> {
-  const heads = await queryCatalogHeads(tx, query);
-  const scope = query.purpose !== undefined
-    ? { purpose: query.purpose }
-    : query.purposes !== undefined ? { purposes: query.purposes } : {};
-  return reopenOrdered(tx, heads.map(h => h.id), scope);
-}
+export const readObjectCatalog = (tx: ReadTransaction, query: ObjectCatalogQuery): Promise<readonly LiveFactRow[]> =>
+  queryCatalog(tx, query, 'row');
 
 export async function* iterateObjectCatalog(
   tx: ReadTransaction,
@@ -223,16 +261,13 @@ export async function* iterateObjectCatalog(
 ): AsyncGenerator<LiveFactRow> {
   const size = Math.max(1, Math.min(256, Math.floor(query.pageSize ?? 32)));
   const order = query.order ?? 'changed_desc';
-  const scope = query.purpose !== undefined
-    ? { purpose: query.purpose }
-    : query.purposes !== undefined ? { purposes: query.purposes } : {};
   let cursor: CatalogCursor | undefined;
   for (;;) {
-    const heads = await queryCatalogHeads(tx, { ...query, order, limit: size }, cursor);
-    if (!heads.length) return;
-    for (const row of await reopenOrdered(tx, heads.map(h => h.id), scope)) yield row;
-    if (heads.length < size) return;
-    const last = heads.at(-1)!;
+    const rows = await queryCatalog(tx, { ...query, order, limit: size }, 'row', cursor);
+    if (!rows.length) return;
+    for (const row of rows) yield row;
+    if (rows.length < size) return;
+    const last = rows.at(-1)!;
     cursor = { id: last.id, tick: order === 'changed_desc' ? last.changedTick : last.createdTick };
   }
 }
@@ -292,26 +327,12 @@ export async function readSupersedingFacts(
 ): Promise<readonly LiveFactRow[]> {
   if (!query.types.length || !query.targets.length) return [];
   const targets = [...new Set(query.targets)];
-  const covered = await catalogCovers(tx, { types: query.types });
-  const rows = covered
-    ? await queryRows<{ id: FactId }>(tx, `
-        SELECT h.object_id AS id
-        FROM learners l
-        JOIN object_head h ON h.learner_id=l.id AND h.build_id=l.shadow_build
-        JOIN facts f ON (f.learner_id,f.id,f.current_rev,f.access_epoch,f.changed_tick,f.type)
-                       =(h.learner_id,h.object_id,h.current_rev,h.access_epoch,h.changed_tick,h.fact_type)
-        JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-        WHERE l.id=$1 AND h.kind=ANY($2::text[]) AND h.extractor_version=2 AND h.lifecycle='indexed'
-          AND f.retracted_rev IS NULL AND ${NOT_TOMBSTONED} AND r.kind='value'
-          AND (r.data->'supersedes'->>'id'=ANY($3::text[])
-               OR r.data->'belief'->'supersedes'->>'id'=ANY($3::text[]))
-        ORDER BY h.object_id`, [tx.learner, [...query.types], targets])
-    : await queryRows<{ id: FactId }>(tx, `
-        SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-        WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL AND ${NOT_TOMBSTONED}
-          AND r.kind='value'
-          AND (r.data->'supersedes'->>'id'=ANY($3::text[])
-               OR r.data->'belief'->'supersedes'->>'id'=ANY($3::text[]))
-        ORDER BY f.id`, [tx.learner, [...query.types], targets]);
-  return reopenOrdered(tx, rows.map(r => r.id));
+  return queryRows<LiveFactRow>(tx, `
+    SELECT ${LIVE_FACT_COLS}
+    FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+    WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL AND ${NOT_TOMBSTONED}
+      AND r.kind='value'
+      AND (r.data->'supersedes'->>'id'=ANY($3::text[])
+           OR r.data->'belief'->'supersedes'->>'id'=ANY($3::text[]))
+    ORDER BY f.id`, [tx.learner, [...query.types], targets]);
 }

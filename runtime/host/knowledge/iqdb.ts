@@ -10,7 +10,7 @@ import {
   failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
   listCompletedEffects, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
-  readFactRevHistory, readFactsWithRevs, readLearnerClock,
+  readFactRevHistory, readFactsWithRevs, readLearnerClock, readObjectCatalog,
   listTombstonedIds, readSlotStatus, revalidateManifest, snapshotFactReaders, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject,
   type ReadTransaction, type Revision, type Tick,
@@ -179,7 +179,7 @@ export function parseAuthorRequest(raw: Record<string, unknown>) {
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
   const held = await listMemoryHolds(tx);
   const [teachingRows, assessmentPapers, counts] = await Promise.all([
-    listLiveFactRows(tx, { types: EXPOSED_TEACHING_TYPES, purpose: 'teaching' }),
+    readObjectCatalog(tx, { types: EXPOSED_TEACHING_TYPES, purpose: 'teaching', order: 'changed_desc' }),
     readFactsWithRevs(tx, { types: ['activity.workbookPaper'], purpose: 'workbook-assessment' }),
     bankExposureCounts(tx, held),
   ]);

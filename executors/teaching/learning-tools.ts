@@ -1,3 +1,6 @@
+import {
+  manageActivityDefinition, prepareTargetedActionDefinition, proposeTakeawayDefinition,
+} from './action-tools.ts';
 import { saveQuestionDefinition } from './question-tool.ts';
 import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
@@ -190,7 +193,13 @@ export function feynmanProgressSpec(
 
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
-export const onDemandTools = ['external_source_read', 'save_method_template', 'query_learner_model'] as const;
+export const onDemandTools = [
+  'external_source_read',
+  'save_method_template',
+  'query_learner_model',
+  'prepare_targeted_action',
+  'propose_takeaway',
+] as const;
 
 export type HostedRead = (typeof hostedReads)[number];
 export type HostedWrite = (typeof hostedWrites)[number];
@@ -666,42 +675,10 @@ export function learningHostDefinitions(
     save_edge: renamed('save_edge'),
     save_question: saveQuestionDefinition,
     query_learner_model: queryLearnerModelDefinition,
+    prepare_targeted_action: prepareTargetedActionDefinition,
+    propose_takeaway: proposeTakeawayDefinition,
     ...(methodTemplates ? { save_method_template: saveMethodTemplateDefinition } : {}),
-    manage_activity: toolDef(
-      'manage_activity',
-      '管理学习活动与校园共驾安排。action="reconcile_schoolwork" 记录今日校内作业（传 topic，可选 minutes、stuckPrompt），' +
-        '自动免除同主题课外重复刷题并返回防剧透 1 句启动思路；action="report_overload" 仅在学习者本人明确确认过载或' +
-        '缺课及起止日期后调用（必填 appliesToLearner=true、severity、date、until、sentence），未发生或转述他人情况不得调用。',
-      {
-        action: {
-          type: 'string',
-          enum: ['reconcile_schoolwork', 'report_overload'],
-        },
-        topic: { ...textSchema, maxLength: 160, description: '校内作业主题（reconcile_schoolwork 必填）。' },
-        minutes: { type: 'integer', minimum: 5, maximum: 240, description: '校内作业预计分钟数，默认 30。' },
-        stuckPrompt: { ...textSchema, maxLength: 240, description: '可选：卡在哪一步，返回防剧透 1 句启动思路。' },
-        appliesToLearner: {
-          type: 'boolean', const: true,
-          description: 'report_overload 必填，须为 true（仅限学习者本人情况，转述他人请假不得调用）。',
-        },
-        severity: {
-          type: 'string', enum: ['overload', 'missed_class'],
-          description: 'report_overload 必填：overload（作业过载）或 missed_class（本人缺课补位）。',
-        },
-        sentence: { ...textSchema, maxLength: 240, description: '过载或缺课简短说明（report_overload 必填，仅作展示备注）。' },
-        note: { ...textSchema, maxLength: 240, description: '可选：与 sentence 等价的简短说明。' },
-        date: {
-          type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', maxLength: 10,
-          description: '生效开始日期 YYYY-MM-DD（report_overload 必填；reconcile_schoolwork 可选）。',
-        },
-        until: {
-          type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', maxLength: 10,
-          description: '生效结束日期 YYYY-MM-DD，含当日（report_overload 必填且不得早于 date；仅当天过载时等于 date）。',
-        },
-        timeZone: { ...textSchema, maxLength: 64, description: '可选：IANA 时区。' },
-      },
-      ['action'],
-    ),
+    manage_activity: manageActivityDefinition,
     ...(externalSourceRead ? { external_source_read: nameTool(externalSourceRead, 'external_source_read') } : {}),
   };
 }
@@ -720,7 +697,17 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   query_learner_model: ['辩证', '推理链', '深挖', '认知模型', '错因溯源', 'query_learner_model', 'dialectic'],
   manage_activity: [
     '校内作业', '作业核销', '核销', '过载', '缺课', '突发减压',
-    'reconcile_schoolwork', 'report_overload',
+    '待办', '轻笔记', '考期', '学习目标', '锁定任务',
+    'reconcile_schoolwork', 'report_overload', 'create_todo', 'create_note',
+    'draft_exam', 'draft_goal', 'draft_lock',
+  ],
+  prepare_targeted_action: [
+    '微卷', '同构变式', '变式', '靶向课堂', '靶向练习', '薄弱题位',
+    'prepare_targeted_action', 'micro_paper', 'isomorphic_variant', 'targeted_classroom',
+  ],
+  propose_takeaway: [
+    '口诀', '自留口诀', '标词', '助记', '逐字原话',
+    'propose_takeaway', 'own_words_takeaway', 'vocab_mark', 'mnemonic',
   ],
   mount_artifact: [
     '挂载',
@@ -758,6 +745,8 @@ const toolLabels: Record<string, string> = {
   mount_artifact: '生成交互图解组件',
   edit_handout_blocks: '调整后续活讲义',
   manage_activity: '调整学习与校园共驾安排',
+  prepare_targeted_action: '准备靶向练习或课堂候选',
+  propose_takeaway: '提议本人口诀或标词助记',
   save_page: '整理学习讲义',
   save_belief: '记录学习观察',
   save_question: '生成练习题草稿',
@@ -825,7 +814,9 @@ const TARGET_FIELDS: Record<string, readonly string[]> = {
   query_learner_model: ['question'],
   external_source_read: ['source_id'],
   open_tool_result: ['handle'],
-  manage_activity: ['topic', 'sentence', 'action'],
+  manage_activity: ['taskId', 'goalId', 'ruleId', 'topic', 'title', 'sentence', 'action'],
+  prepare_targeted_action: ['kind'],
+  propose_takeaway: ['kind', 'paperId', 'materialId'],
 };
 const learningTarget = (tool: string, args: Record<string, unknown>): string => {
   if (tool === 'open_learning') {

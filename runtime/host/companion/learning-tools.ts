@@ -12,15 +12,16 @@ import {
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '@mangekyo/teaching/question-read-receipts';
 import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  commandId, factId, isFactUnavailable, readFactCollection, readLearnerClock, recordLocalRead, snapshotFactReaders,
-  type Db, type FactSnapshot, type Json, type ReadTransaction,
+  commandId, factId, isFactUnavailable, readAvailable, readFactCollection, readLearnerClock, recordLocalRead,
+  snapshotFactReaders, type Db, type FactSnapshot, type Json, type JsonObject, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
-import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
-import { tryOr } from '@mangekyo/module-activity/views/validation';
+import { studyRecordType, studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { isUlid, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
+import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import { truncateCodepoints } from '@mangekyo/module-companion/views/recall-budget';
@@ -47,7 +48,7 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
 import { purpose, stableId, storageRead, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
-import { readTeachingTurn } from '../core/reading.ts';
+import { readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { teachingRecipient } from '../knowledge/context-focus.ts';
@@ -56,6 +57,10 @@ import { verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-
 import { openStudioRetrieval } from '../knowledge/studio-retrieval.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readLearningSdk } from './learning-sdk.ts';
+import { executeManageActivityExtended } from './activity-management.ts';
+import { collectReferencedIds, isRefusedInTx, isTurnOnlyFact } from './action-guards.ts';
+import { executeProposeTakeaway, parseQuoteArg, verifyLearnerVerbatimQuote } from './takeaway-tools.ts';
+import { executePrepareTargetedAction } from './targeted-actions.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];
@@ -144,13 +149,16 @@ const writeKeys: LearningTools['writeKeys'] = (name, args = {}) => {
   }
   if (name === 'manage_activity' && args.action === 'reconcile_schoolwork') return ['plan:rule:schoolwork'];
   if (name === 'manage_activity' && args.action === 'report_overload') return ['plan:rule:storm'];
+  if (name === 'manage_activity' && typeof args.action === 'string') return [`activity:${args.action}`];
+  if (name === 'prepare_targeted_action') return ['activity:targeted-action'];
+  if (name === 'propose_takeaway') return ['companion:takeaway'];
   const templateId = name === 'save_method_template' && trimmedText(args.templateId);
   return templateId ? [`method:${templateId}`] : [];
 };
 
 export function openLearningTools(options: {
   db: Db; turn: string; manageBeliefs: boolean; methodTemplates?: boolean;
-  classroom?: boolean; allowMount?: boolean;
+  classroom?: boolean; allowMount?: boolean; allowUnverifiedPractice?: boolean;
   workspace: ReturnType<typeof openWorkspaceTools>; maySend: WorkspaceSourceRecipient;
   authorize(tx: ReadTransaction): Promise<void>; authorizeRemote(): Promise<boolean>;
   track(witness: WorkspaceWitness): void; trackRetention(basis: RetentionBasis): void;
@@ -195,7 +203,9 @@ export function openLearningTools(options: {
     });
 
   async function commitPlanRule(
-    prefix: string, step: number,
+    prefix: string, step: number, retry: { tool: string; args: JsonObject },
+    work: Record<string, unknown>,
+    requestQuote: ReturnType<typeof parseQuoteArg>,
     build: (tx: ReadTransaction) => Promise<{ data: Json; payload: Record<string, unknown> }>,
   ) {
     const host = studioHost(db, { actor: 'companion' });
@@ -203,23 +213,67 @@ export function openLearningTools(options: {
     const id = factId(stableId('plan-rule', cmdId));
     return host.lockedCommand([await studioModule('plan')], createStudioCommandHooks(), async (tx, handle) => {
       await authorize(tx);
+      if ((await readCarePause(storageRead(tx), factId(stableId('care-pause', studioLearner)))).active) {
+        return toolFailure('access_revoked', '关怀暂停期间暂不写入校园安排。', retry);
+      }
+      const turnFact = await readAvailable(() => readOwnStudyTurn(tx, turn));
+      if (isTurnOnlyFact(turnFact)) {
+        return toolFailure('access_revoked', '仅本轮对话不支持持久化校园安排。', retry);
+      }
+      const turnSessionId = turnFact ? tryOr(() => studyTurn(turnFact.value).sessionId) : undefined;
+      const guardIds = new Set<string>([
+        id,
+        ...(isUlid(turn) ? [turn] : []),
+        ...(turnSessionId ? [turnSessionId] : []),
+        ...(requestQuote ? [requestQuote.sourceId] : []),
+        ...collectReferencedIds(work),
+      ]);
+      const held = await listMemoryHolds(tx);
+      if ([...guardIds].some(gid => held.has(gid))) {
+        return toolFailure('access_revoked', '当前会话或关联来源已暂缓，未写入校园安排。', retry);
+      }
+      if (await isRefusedInTx(tx, guardIds)) {
+        return toolFailure('access_revoked', '存在有效拒绝约束，未写入校园安排。', retry);
+      }
+      if (requestQuote) {
+        const checked = await verifyLearnerVerbatimQuote(tx, requestQuote, held, maySend, turn);
+        if (!checked.ok) {
+          return toolFailure(checked.code, checked.message, retry, 'requestQuote');
+        }
+      }
       const { data, payload } = await build(tx);
       const receipt = await host.runCommand(handle, {
         id: cmdId, type: 'plan.recordSchoolRule', purpose: 'storage', input: { id, expectedRev: null, data },
       });
       const written = receipt.wrote[0];
       if (receipt.state !== 'done' || written?.id !== id) throw new Error('校园安排未写入。');
-      return { ok: true as const, data: { status: 'saved', ruleId: written.id, rev: written.rev, undo_token: cmdId, ...payload } };
+      return {
+        ok: true as const,
+        data: {
+          status: 'saved', autonomy: 'green' as const, level: 1 as const,
+          ruleId: written.id, rev: written.rev, undo_token: cmdId, ...payload,
+        },
+      };
     });
   }
 
   async function executeSchoolCopilot(
     action: 'reconcile_schoolwork' | 'report_overload', work: Record<string, unknown>, step: number,
   ) {
+    const retry = { tool: 'manage_activity', args: { action } };
+    if (work.learnerAuthorized !== undefined && typeof work.learnerAuthorized !== 'boolean') {
+      return toolFailure('invalid_args', 'learnerAuthorized 须为布尔值。', retry, 'learnerAuthorized');
+    }
+    if (work.learnerAuthorized !== true) {
+      return toolFailure('access_revoked', '未获学习者明确授权，未写入校园安排。', retry, 'learnerAuthorized');
+    }
+    const requestQuote = work.requestQuote === undefined ? undefined : parseQuoteArg(work.requestQuote, 240);
+    if (work.requestQuote !== undefined && !requestQuote) {
+      return toolFailure('invalid_args', 'requestQuote 格式无效。', retry, 'requestQuote');
+    }
     const now = new Date().toISOString();
     const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo';
     const timeZone = trimmedText(work.timeZone) || defaultZone;
-    const retry = { tool: 'manage_activity', args: { action } };
     let fallbackDay: string;
     try {
       fallbackDay = todaySettings(new URLSearchParams({ timeZone }), now).dayOf(now);
@@ -234,7 +288,7 @@ export function openLearningTools(options: {
       } catch (error) {
         return toolFailure('invalid_args', error instanceof Error ? error.message : '校内作业参数无效。', retry, 'topic');
       }
-      return commitPlanRule('companion-schoolwork', step, async tx => {
+      return commitPlanRule('companion-schoolwork', step, retry, work, requestQuote, async tx => {
         const assembled = await createLearnerContextAssembler(tx).assemble({
           surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'],
           recipientCheck: async fact => maySend(fact), now, timeZone,
@@ -262,19 +316,33 @@ export function openLearningTools(options: {
       return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, field);
     }
     const { rule: data, ...payload } = storm;
-    return commitPlanRule('companion-storm', step, async () => ({ data, payload }));
+    return commitPlanRule('companion-storm', step, retry, work, requestQuote, async () => ({ data, payload }));
   }
 
+  const extendedActions = new Set([
+    'create_todo', 'complete_todo', 'create_note', 'draft_exam', 'draft_goal', 'draft_lock',
+  ]);
   const executeActivity: LearningTools['execute'] = async (name, args, { step }) => {
     const { action, ...work } = args;
-    if (name === 'manage_activity' && (action === 'reconcile_schoolwork' || action === 'report_overload')) {
+    if (!classroom && name === 'manage_activity' &&
+        (action === 'reconcile_schoolwork' || action === 'report_overload')) {
       return executeSchoolCopilot(action, work, step);
+    }
+    if (!classroom && name === 'manage_activity' && typeof action === 'string' && extendedActions.has(action)) {
+      return executeManageActivityExtended(
+        db,
+        action as 'create_todo' | 'complete_todo' | 'create_note' | 'draft_exam' | 'draft_goal' | 'draft_lock',
+        work,
+        { turn, step, maySend, authorize, known: workspace.knows, track: options.track },
+      );
     }
     // Old in-flight calls can still reach the same mounting path. New
     // declarations only advertise mounting on the dedicated tool.
     if (!artifact || (name === 'manage_activity' && action !== 'mount_artifact'))
       return toolFailure(
-        'invalid_args', '请使用已提供的学习活动，校内作业用 reconcile_schoolwork，过载用 report_overload。', learningToolFallback(name),
+        'invalid_args',
+        '请使用已提供的学习活动动作（校内作业、过载保护、待办、轻笔记或考期/目标/锁定起草）。',
+        learningToolFallback(name),
       );
     const mount = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
     return adaptWorkspaceResult(await workspace.execute('mount_artifact', mount, step), name);
@@ -476,6 +544,23 @@ export function openLearningTools(options: {
       if (name === 'save_question')
         return workspace.saveQuestion?.(args, step) ?? toolFailure('not_found', '当前回合没有题库写入绑定。', learningToolFallback(name));
       if (name === 'manage_activity' || name === 'mount_artifact') return executeActivity(name, args, context);
+      if (name === 'prepare_targeted_action') {
+        if (classroom) {
+          return toolFailure('access_revoked', '课堂对话不支持准备靶向行动候选。', learningToolFallback('read_context'));
+        }
+        return executePrepareTargetedAction(db, args, {
+          turn, step, maySend, authorize, known: workspace.knows, track: options.track,
+          ...(options.allowUnverifiedPractice ? { allowUnverifiedPractice: true } : {}),
+        });
+      }
+      if (name === 'propose_takeaway') {
+        if (classroom) {
+          return toolFailure('access_revoked', '课堂对话不支持此口诀或标词写入。', learningToolFallback('read_context'));
+        }
+        return executeProposeTakeaway(db, args, {
+          turn, step, maySend, authorize, known: workspace.knows, track: options.track,
+        });
+      }
       if (name === 'query_learner_model') return queryModel(name, args, context);
       if (name === 'read_context') return readContext(name, args, context);
       return toolFailure('not_found', '本轮没有此按需工具。', learningToolFallback(name));
