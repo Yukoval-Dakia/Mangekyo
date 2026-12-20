@@ -10,7 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice
 
 _CONTROL_WS = re.compile(r"[\x00-\x1f\x7f]+")
-_EXTRA_DERIVERS = {"faculty/long-horizon-mpc@1": "faculty/long-horizon-mpc@1"}
+_EXTRA_DERIVERS = {
+    "faculty/ml-sensorium@1": "faculty/ml-sensorium@1",
+    "faculty/long-horizon-mpc@1": "faculty/long-horizon-mpc@1",
+}
 
 
 def _safe_error_detail(exc):
@@ -22,7 +25,11 @@ def handle(request):
         return {"id": None, "error": "invalid request"}
     request_id = request["id"]
     deriver = request.get("deriver")
-    version = (DERIVERS.get(deriver) or _EXTRA_DERIVERS.get(deriver)) if isinstance(deriver, str) else None
+    version = (
+        DERIVERS.get(deriver) or _EXTRA_DERIVERS.get(deriver)
+        if isinstance(deriver, str)
+        else None
+    )
     extra_keys = request.keys() - {"id", "deriver", "input"}
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
     replay = request.get("replay")
@@ -57,6 +64,12 @@ def handle(request):
             if not exam_pacing.is_time_value_input(evidence):
                 return {"id": request_id, "error": "invalid exam time-value input"}
             return {"id": request_id, "value": {"kind": "value", "value": exam_pacing.derive_time_value(evidence)}}
+        if version == "faculty/ml-sensorium@1":
+            import ml_sensorium
+            if not ml_sensorium.is_sensorium_input(evidence):
+                return {"id": request_id, "error": "invalid ml-sensorium input"}
+            result = ml_sensorium.derive(evidence, method_version=version)
+            return {"id": request_id, "value": {"kind": "value", "value": result}}
         if version == "faculty/long-horizon-mpc@1":
             import long_horizon_mpc
             if not long_horizon_mpc.is_long_horizon_input(evidence):
