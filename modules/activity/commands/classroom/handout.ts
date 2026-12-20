@@ -7,7 +7,7 @@ import {
 import { isNonEmptyString, optionalRecord, textValue } from '../../views/validation.ts';
 
 
-const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present']);
+const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present', 'move', 'reorder']);
 const bounded = (value: unknown, limit: number, preserveWhitespace = false): string =>
   textValue(value, () => new Error('讲义块文本无效。'), { limit, preserveWhitespace, storable: false });
 const replaceBlock = (doc: HandoutDocument, idx: number, next: HandoutBlock): HandoutDocument => ({
@@ -72,8 +72,139 @@ function editableBlock<K extends HandoutBlock['kind']>(
   return { idx, current: current as Extract<HandoutBlock, { kind: K }> };
 }
 
+export type ApplyHandoutPatchOptions = {
+  readonly resolvedQuestions?: ReadonlyMap<string, Record<string, unknown>> | undefined;
+  readonly strictQuestionRef?: boolean | undefined;
+};
+
+function resolveDraftFromOp(
+  op: Record<string, unknown>,
+  fallbackId: string,
+  kind: 'insert' | 'replace',
+  options?: ApplyHandoutPatchOptions,
+): HandoutBlock {
+  if (op.questionRef !== undefined && !optionalRecord(op.questionRef)) {
+    throw new ClassroomValidationError('questionRef 必须是对象。');
+  }
+  const opRef = optionalRecord(op.questionRef);
+  const draft = optionalRecord(op.block);
+  if (draft?.questionRef !== undefined && !optionalRecord(draft.questionRef)) {
+    throw new ClassroomValidationError('questionRef 必须是对象。');
+  }
+  const blockRef = draft ? optionalRecord(draft.questionRef) : undefined;
+  if (opRef && blockRef) throw new ClassroomValidationError('请仅在一处提供 questionRef。');
+  const ref = opRef ?? blockRef;
+  const usesBankRef = Boolean(ref && (options?.strictQuestionRef || opRef || ref.source !== 'inline'));
+  if (!usesBankRef) return normalizeDraftStrict(op.block, fallbackId, kind);
+  const refId = typeof ref?.id === 'string' ? ref.id.trim() : '';
+  const refRev = typeof ref?.rev === 'number' && Number.isSafeInteger(ref.rev) && ref.rev >= 1 ? ref.rev : 0;
+  if (!refId || !refRev) throw new ClassroomValidationError('questionRef 必须包含有效的 id 与 rev。');
+  if (draft) {
+    const forbidden = [
+      'snapshot', 'gradingKey', 'markdown', 'source', 'fallback', 'view', 'teachBack',
+      'prompt', 'choices', 'conceptId', 'conceptIds',
+    ];
+    if (forbidden.some(k => draft[k] !== undefined) || (draft.kind !== undefined && draft.kind !== 'question')) {
+      throw new ClassroomValidationError('引用题库题目时不能改写题面或评分依据。');
+    }
+  }
+  const approved = options?.resolvedQuestions?.get(`${refId}:${refRev}`);
+  if (!approved) throw new ClassroomConflict('只能引用已核准且可读的题库题面。', 'access_revoked');
+  const customTitle = draft && isNonEmptyString(draft.title) ? draft.title.trim() : undefined;
+  return normalizeDraftStrict(
+    { ...approved, ...(customTitle ? { title: customTitle } : {}), id: fallbackId },
+    fallbackId,
+    kind,
+  );
+}
+
+function applyMoveOp(
+  blocks: HandoutBlock[],
+  op: Record<string, unknown>,
+  nextRev: number,
+  changed: string[],
+) {
+  if (!isNonEmptyString(op.targetBlockId)) throw new ClassroomValidationError('move 操作必须提供有效的 targetBlockId。');
+  const idx = findBlockIndex(blocks, op.targetBlockId, `找不到目标讲义块：${op.targetBlockId}`);
+  const target = blocks[idx]!;
+  if (target.status !== 'unpresented') {
+    throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可移动。`, 'access_revoked');
+  }
+  const frozenEnd = blocks.findLastIndex(wasPresented);
+  if (idx <= frozenEnd) {
+    throw new ClassroomConflict('不能移动位于已呈现或已作答冻结块之前的讲义块。', 'access_revoked');
+  }
+  if (op.afterBlockId !== undefined) {
+    if (!isNonEmptyString(op.afterBlockId)) throw new ClassroomValidationError('move 操作的 afterBlockId 必须是非空字符串。');
+    if (op.afterBlockId === op.targetBlockId) throw new ClassroomValidationError('不能将讲义块移动到自身之后。');
+    findBlockIndex(blocks, op.afterBlockId, `找不到移动锚点块：${op.afterBlockId}`);
+  }
+  const remaining = blocks.filter((_, k) => k !== idx);
+  const dest = op.afterBlockId === undefined
+    ? remaining.length
+    : findBlockIndex(remaining, op.afterBlockId as string, `找不到移动锚点块：${op.afterBlockId}`) + 1;
+  if (remaining.findLastIndex(wasPresented) >= dest) {
+    throw new ClassroomConflict('不能将讲义块移动到已呈现或已作答的冻结块之前。', 'access_revoked');
+  }
+  if (dest === idx) return;
+  blocks.splice(idx, 1);
+  blocks.splice(dest, 0, { ...target, updatedByAiRev: nextRev });
+  changed.push(target.id);
+}
+
+function applyReorderOp(
+  blocks: HandoutBlock[],
+  op: Record<string, unknown>,
+  nextRev: number,
+  changed: string[],
+) {
+  const rawIds = op.blockIds;
+  if (!Array.isArray(rawIds) || rawIds.length < 2 || rawIds.length > 32 || !rawIds.every(isNonEmptyString)) {
+    throw new ClassroomValidationError('reorder 操作必须提供 2 到 32 个有效块标识。');
+  }
+  const ids = rawIds.map(id => id.trim());
+  if (new Set(ids).size !== ids.length) throw new ClassroomValidationError('reorder 操作不能包含重复的块标识。');
+  const indices = ids.map(id => findBlockIndex(blocks, id, `找不到目标讲义块：${id}`));
+  const frozenEnd = blocks.findLastIndex(wasPresented);
+  const isPinned = (block: HandoutBlock, index: number) => block.status !== 'unpresented' || index <= frozenEnd;
+  if (ids.length === blocks.length) {
+    for (let k = 0; k < blocks.length; k++) {
+      if (isPinned(blocks[k]!, k) && ids[k] !== blocks[k]!.id) {
+        throw new ClassroomConflict('不能通过重排改变已呈现、已作答或已冻结讲义块的位置。', 'access_revoked');
+      }
+    }
+    const byId = new Map(blocks.map(b => [b.id, b]));
+    for (let k = 0; k < blocks.length; k++) {
+      const nextBlock = byId.get(ids[k]!)!;
+      if (nextBlock.id !== blocks[k]!.id) {
+        blocks[k] = { ...nextBlock, updatedByAiRev: nextRev };
+        changed.push(nextBlock.id);
+      }
+    }
+    return;
+  }
+  for (const idx of indices) {
+    if (isPinned(blocks[idx]!, idx)) {
+      throw new ClassroomConflict('不能通过重排改变已呈现、已作答或已冻结的讲义块。', 'access_revoked');
+    }
+  }
+  const slots = [...indices].sort((a, b) => a - b);
+  const byId = new Map(ids.map((id, k) => [id, blocks[indices[k]!]!]));
+  for (let k = 0; k < slots.length; k++) {
+    const slot = slots[k]!;
+    const nextBlock = byId.get(ids[k]!)!;
+    if (blocks[slot]!.id !== nextBlock.id) {
+      blocks[slot] = { ...nextBlock, updatedByAiRev: nextRev };
+      changed.push(nextBlock.id);
+    }
+  }
+}
+
 export function applyHandoutPatch(
-  doc: HandoutDocument, ops: readonly HandoutPatchOp[], classroomStatus: 'active' | 'finished' | 'archived',
+  doc: HandoutDocument,
+  ops: readonly HandoutPatchOp[],
+  classroomStatus: 'active' | 'finished' | 'archived',
+  options?: ApplyHandoutPatchOptions,
 ): { readonly handout: HandoutDocument; readonly changedBlockIds: readonly string[] } {
   if (classroomStatus !== 'active' || doc.archivedSnapshot)
     throw new ClassroomConflict('已结课或已归档的课堂讲义已冻结，不可再修改。', 'access_revoked');
@@ -91,9 +222,20 @@ export function applyHandoutPatch(
       const rawDraftId = optionalRecord(op.block)?.id;
       const draftId = isNonEmptyString(rawDraftId) ? rawDraftId.trim() : undefined;
       const fallbackId = draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`;
-      const created: HandoutBlock = { ...normalizeDraftStrict(op.block, fallbackId, 'insert'), updatedByAiRev: nextRev };
+      const created: HandoutBlock = {
+        ...resolveDraftFromOp(op, fallbackId, 'insert', options),
+        updatedByAiRev: nextRev,
+      };
       blocks.splice(insertAt, 0, created);
       changed.push(created.id);
+      continue;
+    }
+    if (op.op === 'move') {
+      applyMoveOp(blocks, op, nextRev, changed);
+      continue;
+    }
+    if (op.op === 'reorder') {
+      applyReorderOp(blocks, op, nextRev, changed);
       continue;
     }
     if (!isNonEmptyString(op.targetBlockId)) throw new ClassroomValidationError(`${op.op} 操作必须提供有效的 targetBlockId。`);
@@ -112,12 +254,15 @@ export function applyHandoutPatch(
     } else if (op.op === 'skip') {
       blocks[idx] = { ...target, status: 'skipped', updatedByAiRev: nextRev };
     } else {
-      blocks[idx] = { ...normalizeDraftStrict(op.block, target.id, 'replace'), updatedByAiRev: nextRev };
+      blocks[idx] = { ...resolveDraftFromOp(op, target.id, 'replace', options), updatedByAiRev: nextRev };
     }
     changed.push(target.id);
   }
-  const handout = changed.length ? { ...doc, rev: nextRev, blocks, ...(activeBlockId && { activeBlockId }) } : doc;
-  return { handout, changedBlockIds: changed };
+  const uniqueChanged = [...new Set(changed)];
+  const handout = uniqueChanged.length
+    ? { ...doc, rev: nextRev, blocks, ...(activeBlockId && { activeBlockId }) }
+    : doc;
+  return { handout, changedBlockIds: uniqueChanged };
 }
 
 export function presentHandoutBlock(

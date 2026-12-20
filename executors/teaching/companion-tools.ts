@@ -2,8 +2,9 @@ import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  assembleCompletionRequest, createMcpToolSpecs, defineToolSpec, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
-  type AgentCheckpointStore, type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
+  assembleCompletionRequest, createMcpToolSpecs, defineToolSpec, findToolsSpec, formatCurrentDatePrompt,
+  PromptComposer, type SkillRegistry, type AgentCheckpointStore, type AgentTurnMessage, type EffectLedgerPort,
+  type McpPort, type ToolDefinition, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
   invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel,
@@ -17,9 +18,9 @@ import type { TeachingDependencies } from './index.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { collectAllowedCitationIds, EXACT_ULID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
 import {
-  adaptWorkspaceResult, buildLearningToolSpecs, feynmanProgressSpec, sandboxSpec, narrowWorkspaceDefinitions, residentTaskHints,
-  saveBeliefDefinition, standingDirectiveSpec, toolCallSummary, toolDisplayLabel,
-  type DeliveredToolRange, type FeynmanTurnMeta, type LearningTools,
+  adaptWorkspaceResult, buildLearningToolSpecs, feynmanProgressSpec, mountArtifactDiscovery, sandboxSpec,
+  narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition, standingDirectiveSpec, toolCallSummary,
+  toolDisplayLabel, type DeliveredToolRange, type FeynmanTurnMeta, type LearningTools,
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import {
@@ -82,7 +83,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   prepareMemorySend?: (messages: readonly AgentTurnMessage[]) => PreparedRecall | void;
   acceptMemorySend?: (messages: readonly AgentTurnMessage[]) => void;
   openMemoryRegion?: (input: Record<string, unknown>, step: number) => Promise<string>;
-  editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
+  editHandoutBlocks?: (args: Record<string, unknown>, step?: number) => Promise<string>;
   maxCompletionTokens?: number;
   toolCallBudget?: number;
   turnTimeoutMs?: number;
@@ -403,9 +404,11 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const handoutSpec: ToolSpec[] = cfg.editHandoutBlocks
     ? [
         specFromDef(editHandoutBlocksTool, {
-          discoverable: true, guidedErrors: true, label: '调整后续活讲义',
+          discoverable: false, guidedErrors: true, label: '调整后续活讲义',
         }, async (args, ctx) =>
-          publishTool(ctx, 'edit_handout_blocks', await cfg.editHandoutBlocks!(args), '调整未呈现活讲义块'),
+          publishTool(
+            ctx, 'edit_handout_blocks', await cfg.editHandoutBlocks!(args, ctx.step), '调整未呈现活讲义块',
+          ),
         ),
       ]
     : [];
@@ -445,6 +448,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       d,
       {
         access: workspace?.executeRead && parallelReadOnlyWorkspace.has(d.function.name) ? 'read' : 'serial',
+        ...(workspace?.presentationOnly && d.function.name === 'mount_artifact' ? mountArtifactDiscovery(d) : {}),
         summarizeArgs: a => toolCallSummary(d.function.name, a),
       },
       async (args, ctx) => {
@@ -496,9 +500,13 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
         },
       ]
     : [];
+  const lookupSpec = nativeSpecs.some(s => Boolean(s.outlineVariants)) ? [findToolsSpec] : [];
   return {
-    specs: [...builtinSpecs, ...draftSpecs, ...nativeSpecs, ...handoutSpec, ...openMemSpec, ...memSpecs, ...mcpSpecs],
-    residentHints: undefined,
+    specs: [
+      ...builtinSpecs, ...draftSpecs, ...lookupSpec, ...nativeSpecs, ...handoutSpec, ...openMemSpec, ...memSpecs,
+      ...mcpSpecs,
+    ],
+    residentHints: lookupSpec.length ? residentTaskHints : undefined,
   };
 }
 
@@ -601,9 +609,11 @@ export function planCompanionTurn(
   const toolsOpen = unified || Boolean(workspace || deps.memoryTools);
   const hasCurrentObject = Boolean(deps.currentLearningObject || jitContext?.slots.anchor || deps.teachingCraft?.hasCurrentObject);
   const hasContextMaterial = Boolean(material?.trim() || deps.learningMemory?.trim() || deps.classroomEvidence?.trim());
+  const classroomLearning = deps.learningTools?.scope === 'classroom';
   const inferred = inferTeachingCraftSignals({
     question, publicHistory, jitSlots: jitContext?.slots, hasLearningTools: unified,
-    hasWriteTools: unified || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
+    hasWriteTools:
+      (unified && !classroomLearning) || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
     hasCurrentObject, hasContextMaterial, override: deps.teachingCraft,
   });
   const stopQuestions = stopCompanionQuestions(inferred);
@@ -621,7 +631,7 @@ export function planCompanionTurn(
   const dynamicCraft = composeCompanionDynamicPrompt({
     signals: inferred, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
   });
-  const useMkx = deps.mkxCanary !== false && (unified || workspace) && chat && !deps.classroomChat &&
+  const useMkx = deps.mkxCanary !== false && (unified || workspace) && chat &&
     !stopQuestions && deps.provider.visualMode !== 'simple';
   const rebuttal = deps.skillRegistry?.get('feynman-rebuttal') ?? DEFAULT_TEACHING_SKILL_REGISTRY.get('feynman-rebuttal');
   const craft = [
@@ -651,10 +661,13 @@ export function planCompanionTurn(
       'observations 已逐题核对原答、时间、是否独立和判定来源，逐条引用 id。缺什么再补什么，无须换入口核对相同内容。' +
       '用篇名、题序和当时写下的话说明出处，省去字段、链接和机器标签。样本里没看到不等于从未发生。只见结果就保留可能解释，找一个能区分它们的检查。' +
       '有具体疑点时用 read_context 的 tutoring 视点，将要核对的概念放入 query。独立作答和受助表现分开看，先验、未知或缺项都不能用来断言能力。' +
-      '学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context' +
-      (deps.offerDirective ? '、propose_standing_directive' : '') +
-      '、find_tools 是常驻工具。先看 remainingToolCalls。按 find_tools 的目录选一个主题，可同时取回关联步骤。' +
-      discoveryText('native-discovery'),
+      (classroomLearning
+        ? '本轮常驻只读与验算工具：search_learning、open_learning、read_context、run_sandbox' +
+          (deps.editHandoutBlocks ? '、edit_handout_blocks' : '') + '、find_tools。先看 remainingToolCalls。'
+        : '学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、' +
+          'open_learning、read_context' + (deps.offerDirective ? '、propose_standing_directive' : '') +
+          '、find_tools 是常驻工具。先看 remainingToolCalls。按 find_tools 的目录选一个主题，可同时取回关联步骤。' +
+          discoveryText('native-discovery')),
     )] : []),
     sys(toolsOpen
       ? companionToolDiscipline

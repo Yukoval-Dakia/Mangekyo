@@ -227,8 +227,10 @@ export type PersistedCalcArtifact = Readonly<{
   previewSummary?: string;
 }>;
 export type LearningTools = {
+  readonly scope?: 'classroom';
   readonly discoverable?: readonly ToolSpec[];
-  definitions: Definitions<HostedRead | Exclude<HostedWrite, 'save_belief'>> & Partial<Definitions<OnDemandTool | 'mount_artifact'>>;
+  definitions: Definitions<HostedRead> &
+    Partial<Definitions<Exclude<HostedWrite, 'save_belief'> | OnDemandTool | 'mount_artifact'>>;
   execute(
     name: HostedTool,
     args: ToolArgs,
@@ -557,6 +559,31 @@ export const queryLearnerModelDefinition = toolDef(
   ['question'],
 );
 
+export function mountArtifactDiscovery(def: ToolDefinition) {
+  const fields = def.function.parameters.properties;
+  const view = isRecord(fields) && isRecord(fields.view) && fields.view.properties;
+  if (!(isRecord(view) && isRecord(view.drawingId))) return {};
+  if (!isRecord(view.interaction)) {
+    return {
+      outlineVariants: true as const,
+      examplesForDiscovery: { steps: artifactExamples.steps, stroke: artifactExamples.stroke },
+      summaryForDiscovery:
+        '仅在辅助讲解需要静态图时调用，无法提供作答或提交。view.version 为数字 1，每个 section 都要 title。' +
+        '逐笔画图先取 find_tools(query="mount_artifact",example="stroke")，照例改坐标，单笔调用一次。' +
+        '同一画布每笔复用 view.drawingId、view.revision、标题和宽高，不能递增版本。其他静态示例有 steps，完整约束省略 example 查询。',
+    };
+  }
+  return {
+    outlineVariants: { fields: ['predictionPrompt'] } as const,
+    examplesForDiscovery: artifactExamples,
+    summaryForDiscovery:
+      '挂载独立作品。view.version 为数字 1，每个 section 都要 title。仅公开内容，不含答案或评分依据。' +
+      '逐笔画图先取 find_tools(query="mount_artifact",example="stroke")，照例改坐标，单笔调用一次。' +
+      '同一画布每笔复用 view.drawingId、view.revision、标题和宽高，不能递增版本。' +
+      '其他示例有 steps、curve、shadow。断句或计算绑定等先省略 example 查完整约束。',
+  };
+}
+
 export function learningHostDefinitions(
   manageBeliefs: boolean,
   allowedIntents: readonly string[],
@@ -564,8 +591,9 @@ export function learningHostDefinitions(
   externalSourceRead?: ToolDefinition,
   methodTemplates?: boolean,
   sections?: readonly string[],
+  classroom?: boolean,
 ): LearningTools['definitions'] {
-  return {
+  const reads = {
     search_learning: renamed('search_learning'),
     open_learning: renamed('open_learning'),
     read_context: toolDef(
@@ -618,6 +646,11 @@ export function learningHostDefinitions(
       },
       ['intent'],
     ),
+    ...(artifact ? { mount_artifact: nameTool(artifact, 'mount_artifact') } : {}),
+  };
+  if (classroom) return reads;
+  return {
+    ...reads,
     save_page: renamed('save_page'),
     save_edge: renamed('save_edge'),
     save_question: saveQuestionDefinition,
@@ -658,7 +691,6 @@ export function learningHostDefinitions(
       },
       ['action'],
     ),
-    ...(artifact ? { mount_artifact: nameTool(artifact, 'mount_artifact') } : {}),
     ...(externalSourceRead ? { external_source_read: nameTool(externalSourceRead, 'external_source_read') } : {}),
   };
 }
@@ -697,6 +729,7 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
     'chart',
   ],
   run_sandbox: ['计算', '验算', 'python', 'calculation'],
+  edit_handout_blocks: ['讲义', '调整讲义', '后续块', '重排', '插题', 'handout', 'edit_handout_blocks'],
 };
 
 const toolLabels: Record<string, string> = {
@@ -712,6 +745,7 @@ const toolLabels: Record<string, string> = {
   retrieve_memory: '检索长期记忆',
   open_memory_region: '展开更多记忆片段',
   mount_artifact: '生成交互图解组件',
+  edit_handout_blocks: '调整后续活讲义',
   manage_activity: '调整学习与校园共驾安排',
   save_page: '整理学习讲义',
   save_belief: '记录学习观察',
@@ -1001,9 +1035,15 @@ export function buildLearningToolSpecs(
   model: string,
   onMeta?: (callId: string, out: { content?: string; preview?: string; delivery?: DeliveredToolRange; isError?: boolean }) => void,
 ): ToolSpec[] {
-  const defs = { ...host.definitions, save_belief: saveBeliefDefinition };
-  const residentWrites = defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites;
-  const discoverables = [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
+  const classroom = host.scope === 'classroom';
+  const defs: Partial<Record<HostedTool, ToolDefinition>> = classroom
+    ? host.definitions : { ...host.definitions, save_belief: saveBeliefDefinition };
+  const residentWrites = classroom
+    ? []
+    : (defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites)
+        .flatMap(n => defs[n] ?? []);
+  const discoverables = classroom ? []
+    : [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
   const emitMeta = (
     callId: string,
     pub: {
@@ -1022,9 +1062,6 @@ export function buildLearningToolSpecs(
   const wrapHosted = (def: ToolDefinition, discoverable: boolean): ToolSpec => {
     const name = def.function.name as HostedTool;
     const isRead = (hostedReads as readonly string[]).includes(name) || name === 'query_learner_model';
-    const fields = def.function.parameters.properties;
-    const view = isRecord(fields) && isRecord(fields.view) && fields.view.properties;
-    const canDraw = isRecord(view) && isRecord(view.drawingId);
     const access: ToolSpec['access'] = isRead
       ? 'read'
       : name === 'external_source_read'
@@ -1035,14 +1072,7 @@ export function buildLearningToolSpecs(
       access, discoverable, journaled: false, label: toolDisplayLabel(name),
       ...(name === 'search_learning' && { independentRead: true }),
       ...((name === 'save_page' || name === 'save_question') && { outlineVariants: true }),
-      ...(name === 'mount_artifact' && canDraw && {
-        outlineVariants: { fields: ['predictionPrompt'] },
-        examplesForDiscovery: artifactExamples,
-        summaryForDiscovery: '挂载独立作品。view.version 为数字 1，每个 section 都要 title。仅公开内容，不含答案或评分依据。' +
-          '逐笔画图先取 find_tools(query="mount_artifact",example="stroke")，照例改坐标，单笔调用一次。' +
-          '同一画布每笔复用 view.drawingId、view.revision、标题和宽高，不能递增版本。' +
-          '其他示例有 steps、curve、shadow。断句或计算绑定等先省略 example 查完整约束。',
-      }),
+      ...(name === 'mount_artifact' ? mountArtifactDiscovery(def) : {}),
       summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),
       async execute(args, ctx) {
         const refs = name === 'save_page'
@@ -1097,15 +1127,21 @@ export function buildLearningToolSpecs(
       return teachingToolResult(opened.content, { ...opened, summary: '读取工具结果' });
     },
   };
+  const reads = hostedReads.flatMap(n => defs[n] ? [wrapHosted(defs[n], false)] : []);
+  const writes = residentWrites.map(d => wrapHosted(d, false));
+  const mounted = defs.mount_artifact ? [wrapHosted(defs.mount_artifact, false)] : [];
+  const sandbox = sandboxSpec(model, host, undefined, undefined, emitMeta);
+  const needsLookup = discoverables.length > 0 || (!classroom && (host.discoverable?.length ?? 0) > 0) ||
+    [...writes, ...mounted, sandbox].some(spec => Boolean(spec.outlineVariants));
   return [
-    ...hostedReads.map(n => wrapHosted(defs[n], false)),
-    ...(discoverables.length || host.discoverable?.length ? [findToolsSpec] : []),
-    ...residentWrites.map(n => wrapHosted(defs[n], false)),
-    ...(defs.mount_artifact ? [wrapHosted(defs.mount_artifact, false)] : []),
-    sandboxSpec(model, host, undefined, undefined, emitMeta),
+    ...reads,
+    ...(needsLookup ? [findToolsSpec] : []),
+    ...writes,
+    ...mounted,
+    sandbox,
     openResultSpec,
     ...discoverables.map(d => wrapHosted(d, true)),
-    ...host.discoverable?.filter(tool => tool.discoverable) ?? [],
+    ...(classroom ? [] : host.discoverable?.filter(tool => tool.discoverable) ?? []),
   ];
 }
 
