@@ -1,8 +1,8 @@
 import { citationSigner } from '../core/settings.ts';
 import {
   canonicalJsonString, isFactUnavailable, isSpoilerBlockId, listLiveFactRows, listRevisionProvenance, readAvailable,
-  readFactsWithRevs, snapshotFactReaders, withoutSpoilerBlocks, type Db, type FactId, type FactSnapshot, type Json,
-  type ReadTransaction, type Revision,
+  readEdgeDirectory, readFactsWithRevs, snapshotFactReaders, withoutSpoilerBlocks, type Db, type FactId,
+  type FactSnapshot, type Json, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   conceptForecastSignals, latestReadingEvidence, readConceptAttemptEvidence, type ConceptEvidenceRow,
@@ -301,7 +301,6 @@ export async function readReadingAids(
       const maySend = busRecipient(await listMemoryHolds(tx));
       const allowed = (fact: FactSnapshot) => maySend(fact) && objVal(fact.value).archived !== true;
       const read = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', allowed) });
-      const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
         kinds: readonly string[],
         endpoint: 'to' | 'either',
@@ -309,14 +308,23 @@ export async function readReadingAids(
         acceptEdge: (edge: KnowledgeEdge) => boolean,
         block?: string,
       ) => {
+        if (!ids.length || !kinds.length) return [];
         const wanted = new Set<string>(ids);
-        const hits = (endpoint: unknown) => {
-          const value = objVal(endpoint);
+        const hits = (target: unknown) => {
+          const value = objVal(target);
           const id = objVal(value.sourceUse).id;
           return typeof id === 'string' && wanted.has(id) && (block === undefined || value.blockId === block);
         };
+        const rows = await readEdgeDirectory(tx, {
+          anchors: ids,
+          direction: endpoint === 'to' ? 'in' : 'both',
+          relations: kinds,
+          purpose: 'teaching',
+          order: 'id',
+          ...(block === undefined && { limit: 129 }),
+        });
         const matched: FactId[] = [];
-        for (const { id, data } of allEdges) {
+        for (const { id, data } of rows) {
           const value = objVal(data);
           if (typeof value.kind !== 'string' || !kinds.includes(value.kind)) continue;
           if ((endpoint === 'either' && hits(value.from)) || hits(value.to)) matched.push(id);

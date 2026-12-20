@@ -317,6 +317,8 @@ export function AppShell({
   }, [lensOpen]);
   const showPenScratchToggle = isPenScratchRoute(route) && !/^\/papers\//.test(route);
   const themeLabel = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
+  const focusBackLabel = breadcrumb[0] ? `返回${breadcrumb[0]}` : '返回';
+  const hasParentLink = breadcrumb.length > 1 && destinations.some(d => d.path === active);
 
   const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
@@ -363,14 +365,31 @@ export function AppShell({
       <div className="shell-body">
         <header className="app-top-bar">
           <div className="top-left">
-            {focusingPaper && <a className="focus-back" href={focusBackHref}>‹ 返回{breadcrumb[0]}</a>}
-            <nav className="breadcrumb" aria-label="当前位置">
-              {breadcrumb.map((item, index) => (
-                <span key={item + index}>
-                  {index > 0 && <i className="breadcrumb-sep" aria-hidden="true">/</i>}
-                  {index === 0 && breadcrumb.length > 1 && destinations.some(d => d.path === active) ? <a href={active}>{item}</a> : item}
-                </span>
-              ))}
+            {focusingPaper && (
+              <a className="focus-back" href={focusBackHref} aria-label={focusBackLabel}>
+                <span className="back-chevron" aria-hidden="true">‹</span>
+                <span className="focus-back-label">{focusBackLabel}</span>
+              </a>
+            )}
+            <nav className="breadcrumb" data-has-parent={hasParentLink ? 'true' : undefined} aria-label="当前位置">
+              {breadcrumb.map((item, index) => {
+                const isLast = index === breadcrumb.length - 1;
+                const isParentLink = index === 0 && hasParentLink;
+                const itemClass = isLast ? 'breadcrumb-item breadcrumb-current' : 'breadcrumb-item';
+                return (
+                  <span key={`${index}-${item}`} className={itemClass}>
+                    {index > 0 && <i className="breadcrumb-sep" aria-hidden="true">/</i>}
+                    {isParentLink ? (
+                      <a className="breadcrumb-parent" href={active} aria-label={`返回${item}`} title={item}>
+                        <span className="back-chevron breadcrumb-parent-chevron" aria-hidden="true">‹</span>
+                        <span className="breadcrumb-label">{item}</span>
+                      </a>
+                    ) : (
+                      <span className="breadcrumb-label">{item}</span>
+                    )}
+                  </span>
+                );
+              })}
             </nav>
           </div>
           <div className="top-actions">

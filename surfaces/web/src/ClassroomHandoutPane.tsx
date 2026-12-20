@@ -41,7 +41,54 @@ const VERDICT_LABEL: Record<string, { label: string; tone: 'sage' | 'amber' | 'n
 };
 
 type QuestionBlock = Extract<HandoutBlock, { kind: 'question' }>;
-type AnswerDrafts = { active: Record<string, { value: string; typed: boolean }>; previous: string[] };
+type AnswerDraft = { value: string; typed: boolean; choiceIndex?: number };
+type AnswerDrafts = { active: Record<string, AnswerDraft>; previous: string[] };
+
+const CHOICE_PREFIX = /^(?:\(([A-Za-z])\)|（([A-Za-z])）|([A-Za-z])[.．、:：)）])\s*/;
+const PARTS_PREFIX = /^(?:\(([A-Za-z]|\d+)\)|（([A-Za-z]|\d+)）|([A-Za-z]|\d+)[.．、:：)）])\s*/;
+const choicePosition = (value: string) => {
+  if (/^[A-Za-z]$/.test(value)) return value.toUpperCase().charCodeAt(0) - 65;
+  return /^[1-9]\d*$/.test(value) ? Number(value) - 1 : undefined;
+};
+const choiceParts = (raw: string): { body: string; position?: number } => {
+  const text = raw.trim();
+  if (/^\d+[.．]\d/.test(text)) return { body: text };
+  const match = PARTS_PREFIX.exec(text);
+  if (!match) return { body: text };
+  const label = match[1] ?? match[2] ?? match[3]!;
+  return { body: text.slice(match[0].length), position: choicePosition(label) ?? -1 };
+};
+function choiceOption(choice: string, index: number) {
+  const letter = String.fromCharCode(65 + index);
+  const match = CHOICE_PREFIX.exec(choice.trim());
+  return { letter, body: match ? choice.trim().slice(match[0].length) : choice };
+}
+function matchChoiceIndex(value: string, choices: readonly string[]) {
+  const options = choices.map(choiceParts);
+  if (options.some(({ body, position }, i) => !body || (position !== undefined && position !== i))) return undefined;
+  const parsed = choiceParts(value);
+  const ordinal = parsed.position === undefined ? choicePosition(parsed.body) : undefined;
+  let found: number | undefined;
+  for (const [i, option] of options.entries()) {
+    if (option.body !== parsed.body && ordinal !== i) continue;
+    if (found !== undefined || (parsed.position !== undefined && parsed.position !== i)) return undefined;
+    found = i;
+  }
+  return found;
+}
+function ChoiceReviewText({ value, choices, math = false }: {
+  value: string; choices: readonly string[] | undefined; math?: boolean;
+}) {
+  const index = choices?.length ? matchChoiceIndex(value, choices) : undefined;
+  if (index === undefined) {
+    return math ? <MathText text={stripMkxToFallback(value)} /> : <span>{value}</span>;
+  }
+  const { letter, body } = choiceOption(choices![index]!, index);
+  return <>
+    <span className="classroom-choice-key">{letter}.</span>{' '}
+    <MathText text={stripMkxToFallback(stripInline(body), { preserveSymbols: true })} />
+  </>;
+}
 
 export interface ClassroomHandoutPaneProps {
   readonly room: Classroom;
@@ -52,10 +99,10 @@ export interface ClassroomHandoutPaneProps {
   readonly archiving: boolean;
 }
 
-function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftChange, onSubmit,
+function HandoutQuestionBody({ block, archived, draft, selectedChoice, busy, disabled, onDraftChange, onSubmit,
 }: {
-  block: QuestionBlock; archived: boolean; draft: string; busy: boolean; disabled: boolean;
-  onDraftChange: (value: string) => void; onSubmit: () => void;
+  block: QuestionBlock; archived: boolean; draft: string; selectedChoice?: number | undefined; busy: boolean;
+  disabled: boolean; onDraftChange: (value: string, choiceIndex?: number) => void; onSubmit: () => void;
 }) {
   const verdict = block.answerState ? VERDICT_LABEL[block.answerState.result] : undefined;
   return (
@@ -69,31 +116,43 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
         <div className="classroom-question-input">
           {block.snapshot.choices?.length ? (
             <div className="classroom-choice-group" role="radiogroup" aria-label="题目选项">
-              {block.snapshot.choices.map(choice => (
-                <button key={choice} type="button" className="classroom-choice-btn" disabled={disabled}
-                  data-selected={draft === choice || undefined} onClick={() => onDraftChange(choice)}>
-                  <MathText text={stripMkxToFallback(stripInline(choice), { preserveSymbols: true })} />
-                </button>
-              ))}
+              {block.snapshot.choices.map((choice, index) => {
+                const { letter, body } = choiceOption(choice, index);
+                const selected = selectedChoice === index;
+                return (
+                  <label key={index} className="classroom-choice-btn" data-selected={selected || undefined}>
+                    <input type="radio" name={`classroom-choice-${block.id}`} value={index}
+                      checked={selected} disabled={disabled}
+                      onChange={() => { if (!disabled) onDraftChange(choice, index); }} />
+                    <span className="classroom-choice-key">{letter}.</span>{' '}
+                    <span className="classroom-choice-text">
+                      <MathText text={stripMkxToFallback(stripInline(body), { preserveSymbols: true })} />
+                    </span>
+                  </label>
+                );
+              })}
             </div>
           ) : (
             <textarea rows={3} maxLength={4000} value={draft} disabled={disabled}
               placeholder="写下你的思路或答案，随堂作答不计入独立掌握度。" onChange={e => onDraftChange(e.target.value)} />
           )}
           <div className="classroom-question-submit-row">
-            <Button variant="filled" size="sm" loading={busy} disabled={disabled} onClick={onSubmit}>提交作答</Button>
+            <Button variant="filled" size="sm" loading={busy} disabled={disabled || !draft.trim()} onClick={onSubmit}>
+              提交作答
+            </Button>
           </div>
         </div>
       ) : block.answerState ? (
         <div className="classroom-question-review">
           <small>随堂检验 · 不计入独立掌握度</small>
           <div className="classroom-review-row">
-            <strong>你的作答：</strong><span>{block.answerState.answer}</span>
+            <strong>你的作答：</strong><ChoiceReviewText value={block.answerState.answer} choices={block.snapshot.choices} />
             {verdict && <Chip tone={verdict.tone}>{verdict.label}</Chip>}
           </div>
           {block.answerState.expected && (
             <div className="classroom-review-row">
-              <strong>参考答案：</strong><MathText text={stripMkxToFallback(block.answerState.expected)} />
+              <strong>参考答案：</strong>
+              <ChoiceReviewText value={block.answerState.expected} choices={block.snapshot.choices} math />
             </div>
           )}
           <MasterCraftPanel cleanSolution={block.answerState.explanation ? stripMkxToFallback(block.answerState.explanation) : null}
@@ -365,9 +424,14 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {block.kind === 'question' && (
                   <HandoutQuestionBody
                     block={block} archived={archived} draft={draftAnswers[draftKey]?.value ?? ''}
+                    selectedChoice={draftAnswers[draftKey]?.choiceIndex}
                     busy={busyBlockId === block.id} disabled={retrying || busyBlockId !== null}
-                    onDraftChange={value => setAnswers(prev => ({
-                      ...prev, active: { ...prev.active, [draftKey]: { value, typed: !block.snapshot.choices?.length } },
+                    onDraftChange={(value, choiceIndex) => setAnswers(prev => ({
+                      ...prev,
+                      active: { ...prev.active, [draftKey]: {
+                        value, typed: !block.snapshot.choices?.length,
+                        ...(choiceIndex === undefined ? {} : { choiceIndex }),
+                      } },
                     }))}
                     onSubmit={() => void handleSubmitQuestion(block)}
                   />

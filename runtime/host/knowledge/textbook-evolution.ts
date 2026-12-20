@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  commandId, factId, FactReadDeniedError, listLiveFactRows, readRecordedCommand, stableId,
+  commandId, factId, FactReadDeniedError, listLiveFactRows, readObjectCatalog, readRecordedCommand, stableId,
   type CommandReceipt, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { handoutBlockToTextbookBlock, type HandoutBlock } from '@mangekyo/module-activity/views/classroom-handout';
@@ -68,10 +68,9 @@ export async function planLessonPage(tx: ReadTransaction, input: {
   const linked = new Set(graph ? graph.results.filter(f => f.type === textbookPageType).map(f => f.ref.id) : []);
   const name = normalizeKnowledgeName(topic);
   const specified = original?.id ?? target;
-  const rows = await listLiveFactRows(tx, {
-    types: [textbookPageType], purpose: 'teaching', order: 'changed_desc',
-    ...(specified && { ids: [factId(specified)] }),
-  });
+  const rows = specified
+    ? await listLiveFactRows(tx, { types: [textbookPageType], purpose: 'teaching', ids: [factId(specified)] })
+    : await readObjectCatalog(tx, { types: [textbookPageType], purpose: 'teaching', order: 'changed_desc' });
   const matches = rows.flatMap(row => {
     if (held.has(row.id)) return [];
     const page = parseTextbookPage(row.data);

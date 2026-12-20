@@ -60,19 +60,21 @@ const BY_OWNER_LABEL = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND labe
 const BY_IDENTITY = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5';
 const MAY_SETTLE = 'effect_may_settle(learner_id, owner_id, started_tick, input_basis)';
 const IDENTITY_COLS = ['learner_id', 'owner_kind', 'owner_id', 'step_key', 'label'] as const;
-const rejectionAudit = (error: unknown) => {
+const rejectionAudit = (error: unknown, returned: boolean) => {
   const value = error as { status?: unknown; responseCode?: unknown; code?: unknown; name?: unknown } | null;
   const raw = typeof value?.responseCode === 'string' ? value.responseCode
     : typeof value?.code === 'string' ? value.code
       : typeof value?.name === 'string' ? value.name : 'rejected';
   const code = raw.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64) || 'rejected';
-  return JSON.stringify({ rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code });
+  const status = value?.status;
+  const validStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599;
+  return JSON.stringify({ rejected: true, ...(validStatus ? { status } : {}), code, returned });
 };
 const isSettlementRejection = (error: unknown) => {
   if (error instanceof LifecycleError || isFactNotFound(error) || isFactReadDenied(error)) return true;
   if (!error || typeof error !== 'object') return false;
   const status = (error as { status?: unknown }).status;
-  return (typeof status === 'number' && status >= 400 && status < 500)
+  return (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500)
     || (error as { code?: unknown }).code === '55000';
 };
 const hashJson = (value: unknown) => createHash('sha256').update(canonicalJsonString(value)).digest('hex');
@@ -373,7 +375,7 @@ export async function runEffect(
     invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
   } catch (error) {
     // Cancellation may also invalidate authorize(). Release only this attempt, without publishing any result.
-    const unsent = (endpoint || (ownerKind === 'session' && !budget && !work && !!basis?.work))
+    const unsent = (endpoint || (ownerKind === 'session' && !budget && !work))
       && request.cancelUnsent?.() === true;
     if (unsent || (endpoint && request.cancellation?.signal.aborted && request.cancellation.safeToRelease())) {
       await db.tx({ learner }, tx => tx.withLearnerWrite(() => tx.query(
@@ -437,12 +439,18 @@ export async function runEffect(
     } catch (error) {
       // Close the abandoned reservation as an auditable rejection without publishing any result body.
       if (rejection?.error === error && isSettlementRejection(error)) {
-        const audit = rejectionAudit(error);
+        const audit = rejectionAudit(error, invoked !== undefined);
         await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
           const updated = await tx.query(
             `UPDATE effects SET state='unknown', result=$6, ended_tick=$7, input=input-'status'
               WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$8 AND provider_effect_id=$9
-                AND result IS NULL AND ${MAY_SETTLE}`,
+                AND result IS NULL AND ended_tick IS NULL
+                AND (${MAY_SETTLE} OR (
+                  NOT EXISTS (SELECT FROM erasure_requests WHERE learner_id=$1 AND generation>started_tick)
+                  AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=$1 AND kind='fact'
+                    AND (id=$3 OR (input_basis ? 'manifest' AND EXISTS (
+                      SELECT FROM jsonb_array_elements(input_basis->'manifest'->'inputs') i
+                      WHERE i->>'kind'='fact' AND i->>'id'=tombstones.id))))))`,
             [...identity, audit, tick, reservation.tick, reservation.providerEffectId],
           );
           if (updated.rowCount === 1) return 1;
@@ -459,7 +467,15 @@ export async function runEffect(
             owner_kind: ownerKind, step_key: stepKey, label,
           });
           return 1;
-        })).catch(() => {});
+        })).catch((cleanupError: unknown) => {
+          const pgCode = cleanupError && typeof cleanupError === 'object'
+            ? (cleanupError as { code?: unknown }).code : undefined;
+          if (pgCode === '40001' || pgCode === '40P01' || pgCode === '23505') return;
+          console.warn('[kernel/effects] failed to close rejected reservation', {
+            ownerKind, label, stepKey, pgCode: typeof pgCode === 'string' ? pgCode : undefined,
+            message: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+          });
+        });
       }
       throw error;
     }

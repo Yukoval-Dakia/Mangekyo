@@ -409,31 +409,56 @@
     color: var(--on-surface-variant); }
   .wbv2-l0 .hint-text { margin-top: 6px; color: var(--on-surface); }
 
-  .wbv2-time-value { display: grid; gap: 6px; }
+  .wbv2-time-value { display: grid; gap: 8px; min-width: 0; }
   .wbv2-time-value-total { font-size: var(--type-meta); font-weight: 680; color: var(--primary); white-space: nowrap; }
-  .wbv2-time-value-track { display: flex; align-items: stretch; gap: 3px; padding: 3px; border-radius: var(--shape-lg);
-    background: var(--surface-container); overflow-x: auto; scrollbar-width: none; }
+  .wbv2-time-ratio-bar {
+    position: relative; width: 100%; min-width: 0; height: 12px; border-radius: var(--shape-xs);
+    background: var(--surface-container-lowest); overflow: hidden; box-shadow: 0 0 0 1px var(--outline-variant);
+  }
+  .wbv2-time-ratio-seg { position: absolute; inset-block: 0; min-width: 0; border: 0; padding: 0; }
+  .wbv2-time-ratio-seg.is-focused { z-index: 2; box-shadow: inset 0 0 0 2px var(--primary); }
+  .wbv2-time-value-track {
+    display: flex; align-items: stretch; gap: 4px; padding: 5px; border-radius: var(--shape-lg);
+    min-width: 0; max-width: 100%; background: var(--surface-container); overflow-x: auto; scrollbar-width: none;
+  }
   .wbv2-time-segment {
-    flex: 0 1 auto; min-width: 34px; min-height: 36px; border: 0; border-radius: 6px; padding: 0 4px;
+    flex: 0 0 auto; min-width: 34px; min-height: 36px; border: 0; border-radius: 6px; padding: 0 6px;
     font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
   }
-  .wbv2-time-segment:first-child { border-start-start-radius: var(--shape-md); border-end-start-radius: var(--shape-md); }
-  .wbv2-time-segment:last-child { border-start-end-radius: var(--shape-md); border-end-end-radius: var(--shape-md); }
-  .wbv2-time-segment.is-steady, .wbv2-time-legend.is-steady i { background: var(--secondary-container);
-    color: var(--on-secondary-container); }
-  .wbv2-time-segment.is-recovered-skip, .wbv2-time-legend.is-recovered-skip i { background: var(--info-container);
-    color: var(--on-info-container); }
-  .wbv2-time-segment.is-time-sink, .wbv2-time-legend.is-time-sink i { background: var(--tertiary-container);
-    color: var(--on-tertiary-container); }
-  .wbv2-time-segment.is-fast-slip, .wbv2-time-legend.is-fast-slip i { background: var(--error-container); color: var(--on-error-container);
-    }
-  .wbv2-time-segment.is-unknown, .wbv2-time-legend.is-unknown i { background: var(--surface-container-highest);
-    color: var(--on-surface-variant); }
+  .wbv2-time-segment:first-child {
+    border-start-start-radius: var(--shape-md); border-end-start-radius: var(--shape-md);
+  }
+  .wbv2-time-segment:last-child {
+    border-start-end-radius: var(--shape-md); border-end-end-radius: var(--shape-md);
+  }
+  .wbv2-time-segment.is-steady { background: var(--secondary-container); color: var(--on-secondary-container); }
+  .wbv2-time-segment.is-recovered-skip { background: var(--info-container); color: var(--on-info-container); }
+  .wbv2-time-segment.is-time-sink { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+  .wbv2-time-segment.is-fast-slip { background: var(--error-container); color: var(--on-error-container); }
+  .wbv2-time-segment.is-unknown { background: var(--surface-container-highest); color: var(--on-surface-variant); }
+  .wbv2-time-ratio-seg.is-steady, .wbv2-time-legend.is-steady i {
+    background: color-mix(in srgb, var(--secondary) 32%, var(--secondary-container));
+  }
+  .wbv2-time-ratio-seg.is-recovered-skip, .wbv2-time-legend.is-recovered-skip i {
+    background: color-mix(in srgb, var(--ink-sky) 36%, var(--info-container));
+  }
+  .wbv2-time-ratio-seg.is-time-sink, .wbv2-time-legend.is-time-sink i {
+    background: color-mix(in srgb, var(--tertiary) 36%, var(--tertiary-container));
+  }
+  .wbv2-time-ratio-seg.is-fast-slip, .wbv2-time-legend.is-fast-slip i {
+    background: color-mix(in srgb, var(--error) 36%, var(--error-container));
+  }
+  .wbv2-time-ratio-seg.is-unknown, .wbv2-time-legend.is-unknown i {
+    background: color-mix(in srgb, var(--outline) 30%, var(--surface-container-highest));
+  }
   .wbv2-time-segment.is-focused { box-shadow: inset 0 0 0 2px var(--primary); }
+  .wbv2-time-segment:focus-visible { outline: 2.5px solid var(--primary); outline-offset: 1px; }
   .wbv2-time-focus-readout strong { color: var(--on-surface); }
   .wbv2-time-value-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; }
-  .wbv2-time-legend { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--on-surface-variant); }
+  .wbv2-time-legend {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--on-surface-variant);
+  }
   .wbv2-time-legend i { width: 9px; height: 9px; border-radius: 3px; }
 
   /* 6. 复盘反馈、高手视角、抑制锚、口诀、自评申诉与历史对照 */

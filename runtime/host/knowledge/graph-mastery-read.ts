@@ -1,6 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
-  createBusScope, factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock, snapshotFactReaders, stableId,
+  createBusScope, factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock,
+  readObjectCatalog, snapshotFactReaders, stableId,
   readCognitionCheckpoint, type publishCognitionCheckpoint,
   type FactSnapshot, type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -39,7 +40,7 @@ import {
   buildInterleavedDiscriminationPack, interleavedQuiet, permitsInterleaving,
   type InterleavedConcept, type InterleavedContext, type InterleavedQuestion,
 } from '@mangekyo/module-plan/views/interleaved-discrimination';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { recordFlowAttempts } from '@mangekyo/module-learner/views/record-flow';
 import type { PlanCandidate } from '@mangekyo/module-plan/views/today';
@@ -79,7 +80,7 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
   const notes: { id: string; edgeId: string; text: string }[] = [];
   if (!pairs.length) return notes;
   const eligible = new Set(pairs.flatMap(pair => pair.edgeIds));
-  const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeEvidenceType], purpose, order: 'created_desc' });
+  const rows = await readObjectCatalog(tx, { types: [knowledgeEdgeEvidenceType], purpose, order: 'created_desc' });
   for (const row of rows) {
     const { edge, motifNote } = parseEdgeEvidence(row.data);
     if (!motifNote || !eligible.has(motifNote.edgeRef.id)) continue;
@@ -314,8 +315,15 @@ export async function projectInterleavedDiscriminationCandidate(
   if (interleavedQuiet(context)) return null;
   const possible = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', 'confusable'], limit: 1 });
   if (!possible.length) return null;
-  const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose, excludedIds: held, include: async (_, fact) => eligibleFact(fact),
+  const { snapshots, snap } = await loadFlowDirectorySnapshot(tx, {
+    purpose,
+    directory: 'confusable',
+    excludedIds: held,
+    include: async (_, fact) => eligibleFact(fact),
+    includeDerivations: [
+      'predict.forecast', 'learner.cognition',
+      'activity.workbookRubricAssessment', 'activity.workbookFormalAssessment',
+    ],
   });
   const read = strategyReader(tx);
   const relations: KnowledgeEdge[] = [];

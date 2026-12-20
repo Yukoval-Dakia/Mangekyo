@@ -3,7 +3,7 @@ import { ApiError, api, requestId, type Settings } from './api';
 import { rememberRoom, roomPath, writeRoom } from './classroom-contract';
 import type { IntakeQuestionCard } from './intake';
 import type { AnswerEdit } from './original-answer';
-import MathText from './math-text';
+import MathText, { MathLabel } from './math-text';
 import { chatRoute } from './model-route';
 import { normalizeConceptTags } from './shared/safe-values';
 import { Banner, Button, Chip, ConnectedGroup, FloatingToolbar, isImeComposing, type ConnectedOption } from './ui';
@@ -344,6 +344,7 @@ export function IntakeQuestionCards({
               card.historicalGrade?.basis !== 'verified-question' &&
               !card.sharedMaterial && !card.parts?.length && CONFIRMABLE_KINDS.has(card.kind),
             );
+            const preview = card.stem.replace(/\s+/g, ' ').trim();
             return (
               <li key={card.draftId} className={`m3-card intake-card-item${selected ? ' selected' : ''}`}>
                 <header className="intake-card-head">
@@ -366,7 +367,7 @@ export function IntakeQuestionCards({
                 {!expanded ? (
                   <button type="button" className="intake-card-compact-preview"
                     onClick={() => setExpMap(cur => ({ ...cur, [card.draftId]: true }))}>
-                    <span>{card.stem.replace(/\s+/g, ' ').trim().slice(0, 72) || '点击展开查看完整题干与作答'}</span>
+                    <span>{preview ? <MathLabel text={preview} /> : '点击展开查看完整题干与作答'}</span>
                   </button>
                 ) : (
                   <div className="intake-card-copy">

@@ -12,13 +12,13 @@ import {
   listCompletedEffects,
   listEffectRows,
   listErasureRequestsRows,
-  listLiveFactRows,
   listSlotStates,
   parseManifest,
   readable,
   readCommandsLog,
   readFactOrigin,
   readFactRevHistory,
+  readObjectCatalog,
   revisionsOnlyChangeGrants,
   snapshotFactReaders,
   turnOnlyPurpose,
@@ -1080,7 +1080,7 @@ export async function workbookQuestionReader(tx: ReadTransaction, submission: Fa
 
 export async function vocabularyMaterials(tx: ReadTransaction, holds?: ReadonlySet<string>, asOfMs = Date.now()) {
   const [rows, held] = await Promise.all([
-    listLiveFactRows(tx, { types: [materialType, intakeFactType], purpose: teachingPurpose }),
+    readObjectCatalog(tx, { types: [materialType, intakeFactType], purpose: teachingPurpose }),
     holds ?? listMemoryHolds(tx),
   ]);
   const permitted = await permittedMaterialIds(tx, rows, asOfMs, held);

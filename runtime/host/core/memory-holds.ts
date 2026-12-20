@@ -1,10 +1,6 @@
 import {
-  bindFactMemoryHolds, isFactMemoryHeld, listLiveFactRows, type FactId, type ReadTransaction,
-} from '@mangekyo/kernel';
-import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
-
-const asObject = (value: unknown) =>
-  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  bindFactMemoryHolds, isFactMemoryHeld, readActiveMemoryHoldTargets, type FactId, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
 
 export type MemoryHoldChecker = (id: FactId) => Promise<boolean> | boolean;
 
@@ -25,13 +21,5 @@ export function createMemoryHoldChecker(
   };
 }
 
-export async function listMemoryHolds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
-  return new Set(
-    (await listLiveFactRows(tx, { types: [memoryHoldType] }))
-      .flatMap(row =>
-        asObject(row.data)?.held === true && typeof asObject(row.data)?.target === 'string'
-          ? [asObject(row.data)!.target as string]
-          : [],
-      ),
-  );
-}
+export const listMemoryHolds = (tx: ReadTransaction): Promise<ReadonlySet<string>> =>
+  readActiveMemoryHoldTargets(tx);
