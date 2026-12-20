@@ -30,6 +30,7 @@ import {
   livingMineTasks, saveLiveOverlays, scanStickyFactIds,
 } from './research-maintenance.ts';
 import { facultyModelBudget, isRecord, listLiveFacts, openTrackedSource, runBudgetedFacultyEffect } from './research-shared.ts';
+import { openOfferingArtifacts } from './offering-artifacts.ts';
 
 const purpose = 'background-research';
 const rawSourceTypes = ['activity.organizerNote', 'activity.textMaterial', 'capture.source'];
@@ -394,5 +395,6 @@ export function openFacultyArtifacts(
     });
   };
 
-  return { childExecutor, reviewChildArtifact, publishChildArtifact, retainChildDraft };
+  const offeringArtifacts = openOfferingArtifacts(db);
+  return { childExecutor, reviewChildArtifact, publishChildArtifact, retainChildDraft, offeringArtifacts };
 }

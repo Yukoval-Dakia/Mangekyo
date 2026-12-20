@@ -58,10 +58,9 @@ studioPgTest('MAN-632 offering errors disclose no targets and guide only a read'
 
 studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可见与并发撤销', async db => {
   const host = studioHost(db);
-  const target = factId(stableId('source'));
-  await host.tx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, target, 'activity.submission', {})));
-  const goal = factId(stableId('goal'));
+  const [target, goal] = [factId(stableId('source')), factId(stableId('goal'))];
   await host.tx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, target, 'activity.textMaterial', { title: '复习材料', text: '要点' });
     await seedStudioFact(tx, tick, goal, 'activity.studyGoal', { text: '复习' }, ['storage']);
     await seedStudioFact(tx, tick, stableId('assertion'), 'companion.memoryAssertion', { scope: { object: target } }, ['storage']);
     await seedStudioFact(tx, tick, stableId('hold'), 'companion.memoryHold', { held: true, target: stableId('assertion') });

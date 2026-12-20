@@ -8,6 +8,7 @@ import { surfaceAttention, surfaceHistory, surfaceRefusals } from '@mangekyo/mod
 import { previewBaseChange, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import type { ExamTaperPolicy } from '@mangekyo/module-plan/views/exam-taper';
 import goal from '@mangekyo/module-plan/facts/goal';
 import { matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
 import { asRecord, localDay, trimmedStr } from '@mangekyo/module-plan/views/validation';
@@ -16,6 +17,7 @@ import { examDisciplines } from '../knowledge/exam-disciplines.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { planningFlow, readTodayC5Signals } from '../knowledge/organizer-planning.ts';
 import { examTaper } from './faculty-budget.ts';
+import { verifyOfferingArtifactIntegrity, type AudioReadinessProbe } from './offering-artifact-checks.ts';
 
 const defaults: SurfaceInput['base'] = [
   { key: 'today', anchor: 'focus', locked: false }, { key: 'library', anchor: 'shelf', locked: false },
@@ -49,8 +51,14 @@ export async function currentSurfaceGoal(tx: ReadTransaction) {
   return undefined;
 }
 
-export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone: string) {
-  const [current, refusals, held] = await Promise.all([currentSurfaceGoal(tx), surfaceRefusals(tx, now), listMemoryHolds(tx)]);
+export async function surfaceBoundary(
+  tx: ReadTransaction, now: number, timeZone: string, preloadedHeld?: ReadonlySet<string>,
+) {
+  const [current, refusals, held] = await Promise.all([
+    currentSurfaceGoal(tx),
+    surfaceRefusals(tx, now),
+    preloadedHeld ? Promise.resolve(preloadedHeld) : listMemoryHolds(tx),
+  ]);
   if (!current) return;
   const { signals } = await readTodayC5Signals(tx, new Date(now).toISOString(), timeZone);
   const baseScope = signals.refusalScope ?? { targetIds: signals.refusedTopics, offerings: [], unscoped: false };
@@ -63,6 +71,7 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
   const refusalScope = { targetIds: [...targetIds], offerings: baseScope.offerings, unscoped };
   const hasRefusal = refusalScope.unscoped || refusalScope.targetIds.length > 0;
   const graph = held.size || hasRefusal ? await planningFlow(tx) : undefined;
+  const effectiveHeld = graph?.held.size ? new Set([...held, ...graph.held]) : held;
   const local = graph && examDisciplines(graph.flowSnap);
   function excluded(id: string, value: unknown) {
     if (signals.carePaused || refusalScope.unscoped) return true;
@@ -75,14 +84,14 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
     return denied(id, value) || [...linked].some(key => denied(key, graph?.flowSnap.factsById.get(key)?.data));
   }
   function denied(id: string, value: unknown) {
-    if (held.has(id) || graph?.held.has(id)) return true;
+    if (effectiveHeld.has(id)) return true;
     const data = asRecord(value);
     const subject = trimmedStr(data.subject) || trimmedStr(data.topic);
     const disciplineIds = local ? [...local.refusalDisciplineIds(id, subject)] : [];
     return matchesC5Refusal({ id, disciplineIds }, refusalScope);
   }
   return {
-    goal: current.id, tick: current.changedTick, carePaused: signals.carePaused, excluded,
+    goal: current.id, tick: current.changedTick, carePaused: signals.carePaused, held: effectiveHeld, excluded,
     refused: (key: string) => signals.carePaused || refusalScope.unscoped ||
       refusals.some(row => row.goal === current.id && row.intentKey === key) ||
       refusalScope.offerings.some(row => row.goal === current.id && row.intentKey === key),
@@ -122,6 +131,11 @@ export async function observedSlot(
 
 export async function permitsOffering(
   tx: ReadTransaction, value: Offering, boundary: Awaited<ReturnType<typeof surfaceBoundary>>,
+  options?: {
+    readonly now?: number; readonly timeZone?: string; readonly taper?: ExamTaperPolicy | null;
+    readonly skipAudioProbe?: boolean; readonly probeAudio?: AudioReadinessProbe;
+    readonly held?: ReadonlySet<string>;
+  },
 ) {
   if (!boundary || boundary.carePaused || value.goal !== boundary.goal ||
       BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) || boundary.refused(value.intentKey)) return false;
@@ -134,7 +148,17 @@ export async function permitsOffering(
     const witnessed = new Set(slots.map(slot => String(slot.derivationId)));
     if (!await observedSlot(tx, factId(target.id), 'teaching', undefined, witnessed)) return false;
   }
-  return true;
+  const now = options?.now ?? Date.now();
+  const timeZone = options?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const taper = options?.taper !== undefined ? options.taper : await examTaper(tx, now, timeZone);
+  return verifyOfferingArtifactIntegrity(tx, value, rows, {
+    now,
+    timeZone,
+    taper,
+    held: options?.held ?? boundary.held,
+    ...(options?.skipAudioProbe ? { skipAudioProbe: true } : {}),
+    ...(options?.probeAudio ? { probeAudio: options.probeAudio } : {}),
+  });
 }
 
 // Keep settled exposures in the budget even when their offering has since been withdrawn.
@@ -147,7 +171,13 @@ export async function currentAttention(
   const { lease, remaining, nextAt } = attention;
   if (!lease) return attention;
   const item = lease.watermark === watermark ? await readOffering(tx, lease.id, now) : undefined;
-  if (item && item.revision === lease.revision &&
-      await permitsOffering(tx, item, boundary ?? await surfaceBoundary(tx, now, timeZone))) return attention;
+  const activeBoundary = item && item.revision === lease.revision
+    ? (boundary ?? await surfaceBoundary(tx, now, timeZone))
+    : undefined;
+  const ok = item && item.revision === lease.revision && await permitsOffering(
+    tx, item, activeBoundary,
+    { now, timeZone, taper: rhythm.taper, ...(activeBoundary ? { held: activeBoundary.held } : {}) },
+  );
+  if (ok) return attention;
   return { ...attention, lease: undefined, available: remaining > 0 && now >= nextAt };
 }
