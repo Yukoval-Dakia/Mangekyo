@@ -1,6 +1,8 @@
 import { normalizeKnowledgeName, parseKnowledgeEntity } from '../../views/knowledge-entity.ts';
-import { sourceUse } from '../../views/knowledge-edge.ts';
-import { choice, compact, contentInvalid, fields, list, pageId, record, revision, text } from '../../views/parse.ts';
+import { parseEdgeClaim, sourceUse } from '../../views/knowledge-edge.ts';
+import {
+  choice, compact, contentInvalid, fields, list, opt, pageId, record, revision, text, tick,
+} from '../../views/parse.ts';
 
 export function parseCreateKnowledgeEntity(input: unknown) {
   const value = record(input);
@@ -42,15 +44,51 @@ function parseReattachment(input: unknown) {
   return { edge: sourceUse(value.edge), childId: pageId(value.childId), evidence };
 }
 
+function parseReason(raw: unknown, label: string, maxLength = 1000): string {
+  const cleaned = text(raw, label).trim();
+  if (cleaned.length > maxLength) throw contentInvalid(`${label}过长。`);
+  return cleaned;
+}
+
 export function parseGraphEvolution(input: unknown) {
   const { action, ...change } = record(input);
   if (action === 'merge') return { action, ...parseMergeKnowledgeEntity(change) } as const;
-  if (action !== 'split') throw contentInvalid('请选择合并或拆分知识实体。');
+  if (action === 'update_edge') {
+    fields(
+      change, 'id', 'expectedRev', 'expectedAccessEpoch', 'purpose', 'edge', 'reason', 'existingPrerequisiteEdgeIds',
+    );
+    const id = pageId(change.id);
+    const expectedRev = revision(change.expectedRev);
+    const purpose = choice(change.purpose ?? 'storage', ['storage', 'teaching'] as const, '图谱改边用途');
+    const edge = parseEdgeClaim(change.edge);
+    const reason = parseReason(change.reason, '改边依据', 500);
+    const existingPrerequisiteEdgeIds = opt(change.existingPrerequisiteEdgeIds, raw => list(raw).map(pageId));
+    if (existingPrerequisiteEdgeIds && existingPrerequisiteEdgeIds.length > 128) {
+      throw contentInvalid('已有先修边校验集合超过上限。');
+    }
+    return {
+      action, id, expectedRev, purpose, edge, reason,
+      ...compact({
+        expectedAccessEpoch: opt(change.expectedAccessEpoch, tick),
+        existingPrerequisiteEdgeIds,
+      }),
+    } as const;
+  }
+  if (action === 'withdraw_edge') {
+    fields(change, 'id', 'expectedRev', 'expectedAccessEpoch', 'reason');
+    return {
+      action,
+      id: pageId(change.id),
+      expectedRev: revision(change.expectedRev),
+      reason: parseReason(change.reason, '撤边依据', 500),
+      ...compact({ expectedAccessEpoch: opt(change.expectedAccessEpoch, tick) }),
+    } as const;
+  }
+  if (action !== 'split') throw contentInvalid('请选择合并、拆分、改边或撤边操作。');
   fields(change, 'id', 'expectedRev', 'purpose', 'children', 'reattachments', 'reason');
   const id = pageId(change.id);
   const purpose = choice(change.purpose ?? 'storage', ['storage', 'teaching'] as const, '图谱演化用途');
-  const reason = text(change.reason, '拆分依据').trim();
-  if (reason.length > 1000) throw contentInvalid('拆分依据过长。');
+  const reason = parseReason(change.reason, '拆分依据', 1000);
   const children = list(change.children).map(entry => {
     const child = record(entry);
     fields(child, 'id', 'entity', 'resolution');

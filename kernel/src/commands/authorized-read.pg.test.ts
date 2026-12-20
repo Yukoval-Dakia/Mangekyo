@@ -9,7 +9,7 @@ import {
 import { authorizedReadBrand } from '../declarations/types.ts';
 import { eraseOriginal } from '../lifecycle.ts';
 import { newUlid } from '../work/identity.ts';
-import { createCommandReadContext, FactNotFoundError, FactReadDeniedError } from './reads.ts';
+import { commandStorageRead, createCommandReadContext, FactNotFoundError, FactReadDeniedError } from './reads.ts';
 
 const pg = it.skipIf(!testDatabaseUrl);
 const learner = learnerId(newUlid());
@@ -53,7 +53,11 @@ pg('binds purpose and recipient to an epoch and proves every expansion before re
       });
       expect((await local.fact(id, first)).ref.rev).toBe(3);
       expect((await local.fact(id, { ...first, allowPureGrantContinuation: false })).ref.rev).toBe(1);
-      expect((await createCommandReadContext(tx, 'storage').fact(id, first)).ref.rev).toBe(1);
+      const cmdRead = createCommandReadContext(tx, 'storage');
+      expect((await cmdRead.fact(id, first)).ref.rev).toBe(1);
+      expect(commandStorageRead(read)).toBeUndefined();
+      expect(commandStorageRead(cmdRead)).toBeUndefined();
+      expect(commandStorageRead({ ...cmdRead })).toBeUndefined();
     });
   }));
 

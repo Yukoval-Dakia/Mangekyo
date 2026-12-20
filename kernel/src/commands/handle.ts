@@ -11,7 +11,9 @@ import { canonicalJsonString } from './canonical.ts';
 import type { CommandRequest, CommandRuntimeOptions, FactChange, FactWriteTarget } from './contracts.ts';
 import { KernelCommandError } from './errors.ts';
 import { listFactsStatus } from './fact-queries.ts';
-import { createCommandReadContext, FactNotFoundError, FactReadDeniedError, guardAccess } from './reads.ts';
+import {
+  createCommandReadContext, FactNotFoundError, FactReadDeniedError, guardAccess, withCommandStorageRead,
+} from './reads.ts';
 import { applyFactWritesNextTick } from './writes.ts';
 
 type StoredCommand = { readonly type: string; readonly input: unknown; readonly state: CommandReceipt['state']; readonly receipt: unknown };
@@ -206,11 +208,17 @@ export const readRecordedCommand = (tx: ReadTransaction, id: CommandId) => findS
 export { UNDO_COMMAND_TYPE, undoCommand, type UndoCommandInput, type UndoCommandReceipt } from './undo.ts';
 
 async function declaredWrites(
-  tx: DbTransaction, request: CommandRequest, command: CommandModule, input: Json, bindRead: CommandRuntimeOptions['bindCommandRead'],
+  tx: DbTransaction, request: CommandRequest, command: CommandModule, input: Json,
+  bindRead: CommandRuntimeOptions['bindCommandRead'],
 ) {
-  const parsedInput = command.declaration.schema.parse(input), base = createCommandReadContext(tx, request.purpose);
-  const context: CommandContext = { learner: request.learner, read: bindRead ? bindRead(tx, request, base) : base };
-  return await command.declaration.write(context, parsedInput, await command.declaration.read?.(context)) as readonly FactWrite[];
+  const parsedInput = command.declaration.schema.parse(input);
+  const base = createCommandReadContext(tx, request.purpose);
+  const read = bindRead ? bindRead(tx, request, base) : base;
+  const context: CommandContext = { learner: request.learner, read };
+  return withCommandStorageRead(read, tx, async () => {
+    const readResult = await command.declaration.read?.(context);
+    return await command.declaration.write(context, parsedInput, readResult) as readonly FactWrite[];
+  });
 }
 async function commitCommand(
   tx: DbTransaction, request: CommandRequest, options: CommandRuntimeOptions, writes: readonly FactWrite[],

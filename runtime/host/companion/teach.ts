@@ -66,6 +66,7 @@ import {
   isWorkspaceAssessmentSlot, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
 } from '../knowledge/workspace-read.ts';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
+import { openGraphEvolutionTools } from './graph-evolution.ts';
 import { openLearningTools } from './learning-tools.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
 import { teachingMemoryBasis } from '../knowledge/teaching-memory-basis.ts';
@@ -785,8 +786,12 @@ export async function teach(
             await localRead('replying', companionReplyTrackingLabel, {},
               async tx => ((await hasTeachingModelEffectHost(tx, slotKey)) ? 'unknown' : 'tracked'), authorizeLearning);
           },
-          openLearningTools: ({ workspace, turnMemory, manageBeliefs, methodTemplates, classroom, allowMount }) =>
-            openLearningTools({
+          openLearningTools: ({ workspace, turnMemory, manageBeliefs, methodTemplates, classroom, allowMount }) => {
+            const trackLearning = (w: WorkspaceWitness) => {
+              ledger.keepLearningBasis(w);
+              ledger.trackWorkspace(w, true);
+            };
+            const base = openLearningTools({
               db, turn: slotKey, workspace, maySend,
               manageBeliefs: !classroom && manageBeliefs,
               methodTemplates: !classroom && methodTemplates,
@@ -799,17 +804,15 @@ export async function teach(
               },
               trackRetention: ledger.trackRetention,
               ...(!classroom && externalSources ? { externalSources } : {}),
-              track: w => {
-                ledger.keepLearningBasis(w);
-                ledger.trackWorkspace(w, true);
-              },
+              track: trackLearning,
               authorizeRemote: () =>
                 confirmExternalSourceRead(db, learner, async (tx, check) => {
                   await authorizeLearning(tx);
                   await externalSourceSendBasis(tx, ledger.externalWitnesses.values(), maySend, check);
                   return true;
                 }).catch(e =>
-                  e instanceof ChangedEvidence || e instanceof TeachingError || isFactUnavailable(e) || e instanceof LifecycleError
+                  e instanceof ChangedEvidence || e instanceof TeachingError || isFactUnavailable(e) ||
+                    e instanceof LifecycleError
                     ? false : Promise.reject(e),
                 ),
               ...(turnMemory
@@ -828,7 +831,8 @@ export async function teach(
                   ...(intent === 'tutoring' && {
                     ...(assembled && { methodCatalog: true }), ...(method && { method }),
                     toolRead: true, scene: memoryScene, retrievalQuery: query ?? submission.answer ?? '',
-                    retrievalAnchors: jit?.concepts ?? currentObject?.basis.filter(w => w.type === 'content.asset').map(w => w.id) ?? [],
+                    retrievalAnchors: jit?.concepts ?? currentObject?.basis.filter(w => w.type === 'content.asset')
+                      .map(w => w.id) ?? [],
                   }),
                 }, false);
                 if (!packet) return;
@@ -837,7 +841,22 @@ export async function teach(
                 packet.receipt.basis.forEach(ledger.keepLearningBasis);
                 return packet.bundle;
               },
-            }),
+            });
+            if (classroom) return base;
+            return {
+              ...base,
+              discoverable: [
+                ...(base.discoverable ?? []),
+                ...openGraphEvolutionTools(db, {
+                  turn: slotKey,
+                  maySend,
+                  authorize: authorizeLearning,
+                  track: trackLearning,
+                  carePause: { paused: pausedForTurn },
+                }),
+              ],
+            };
+          },
           ...(handoutBaseline
             ? {
                 editHandoutBlocks: async (args, step) => {

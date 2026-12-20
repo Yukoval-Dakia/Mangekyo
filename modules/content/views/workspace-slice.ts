@@ -28,7 +28,7 @@ export function projectWorkspacePreview<
 
 type RelationRefLike = {
   readonly fact: { readonly id: string; readonly rev: number; readonly type: string };
-  readonly anchor: { readonly kind: string };
+  readonly anchor: { readonly kind: string; readonly blockId?: string };
   readonly textFact?: unknown;
 };
 export type RelationPickedItem<TWitness extends { readonly id: string; readonly rev: number; readonly epoch: string }> = {
@@ -36,7 +36,9 @@ export type RelationPickedItem<TWitness extends { readonly id: string; readonly 
   readonly witness: TWitness;
 };
 
-export function resolveOpenedRelationInputs<TWitness extends { readonly id: string; readonly rev: number; readonly epoch: string }>(
+export function resolveOpenedRelationInputs<
+  TWitness extends { readonly id: string; readonly rev: number; readonly epoch: string },
+>(
   parsedInputs: readonly { readonly field: string; readonly ref: string | RelationRefLike | undefined }[],
   opened: ReadonlyMap<string, RelationPickedItem<TWitness>>,
   limit: number,
@@ -49,20 +51,32 @@ export function resolveOpenedRelationInputs<TWitness extends { readonly id: stri
     code: C, field: string, message: string, reopenRefs: string,
   ) => ({ ok: false as const, code, field, message, retryKind: 'reopen' as const, reopenRefs });
   const picked: RelationPickedItem<TWitness>[] = [];
+  const blockIds: (string | undefined)[] = [];
   for (const { field, ref } of parsedInputs) {
-    if (!ref || (typeof ref !== 'string' && ref.anchor.kind !== 'whole')) {
-      return failRetry('invalid_args', field, '请传整份记录的 id 或固定 sourceRef。');
+    const isEndpoint = field === 'from' || field === 'to';
+    const isBlockAnchor = typeof ref !== 'string' && ref?.anchor.kind === 'block' &&
+      typeof ref.anchor.blockId === 'string' && ref.anchor.blockId.length > 0;
+    const validAnchor = typeof ref === 'string' || ref?.anchor.kind === 'whole' || (isEndpoint && isBlockAnchor);
+    if (!ref || !validAnchor) {
+      return failRetry(
+        'invalid_args', field,
+        isEndpoint ? '请传整份记录或块级锚点的 id 或固定 sourceRef。' : '请传整份记录的 id 或固定 sourceRef。',
+      );
     }
     const id = typeof ref === 'string' ? ref : ref.fact.id;
     const versions = [...opened.values()].filter(item => item.ref.fact.id === id);
     const source = typeof ref === 'string' ? versions.at(-1) : opened.get(`${ref.fact.id}:${ref.fact.rev}`);
     const refMismatch =
       typeof ref !== 'string' &&
-      (source?.ref.fact.type !== ref.fact.type || JSON.stringify(source?.ref.textFact) !== JSON.stringify(ref.textFact));
+      (source?.ref.fact.type !== ref.fact.type ||
+        JSON.stringify(source?.ref.textFact) !== JSON.stringify(ref.textFact));
     if (!source || refMismatch) {
       return versions.length
         ? failReopen('version_conflict', field, '引用版本与本轮打开的版本不符。', id)
-        : failReopen('evidence_not_opened', field, '请先打开本轮要引用的记录。', typeof ref === 'string' ? ref : JSON.stringify(ref));
+        : failReopen(
+            'evidence_not_opened', field, '请先打开本轮要引用的记录。',
+            typeof ref === 'string' ? ref : JSON.stringify(ref),
+          );
     }
     if (source.ref.textFact) {
       const reopen = JSON.stringify({ v: 1, fact: source.ref.textFact, anchor: wholeAnchor });
@@ -71,13 +85,24 @@ export function resolveOpenedRelationInputs<TWitness extends { readonly id: stri
     if ((field === 'verification') !== (source.ref.fact.type === knowledgeEdgeEvidenceType)) {
       return failRetry('invalid_args', field, '核验证明只接受已打开的专用证明事实。');
     }
+    const resolvedBlock = isEndpoint
+      ? (isBlockAnchor ? ref.anchor.blockId
+        : source.ref.anchor.kind === 'block' ? source.ref.anchor.blockId : undefined)
+      : undefined;
+    if (isEndpoint && isBlockAnchor && source.ref.anchor.kind === 'block' &&
+        source.ref.anchor.blockId !== ref.anchor.blockId) {
+      return failReopen(
+        'evidence_not_opened', field, '请先打开本轮要引用的教材块。', JSON.stringify(ref),
+      );
+    }
     picked.push(source);
+    blockIds.push(resolvedBlock);
   }
   const refs = [...new Set(picked.map(({ ref }) => ref.fact.id))].slice(0, limit);
   const uses = picked.map(({ witness: w }) => sourceUse({ id: w.id, rev: w.rev, accessEpoch: w.epoch }));
   const proof = hasVerification ? uses.pop()! : undefined;
   uses.push(...modelBasis.map(({ id, rev, epoch }) => sourceUse({ id, rev, accessEpoch: epoch })));
-  return { ok: true as const, picked, refs, uses, proof };
+  return { ok: true as const, picked, blockIds, refs, uses, proof };
 }
 
 export const projectConfirmedRelationState = (

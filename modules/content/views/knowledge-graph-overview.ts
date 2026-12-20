@@ -6,17 +6,21 @@ import { type AssetBasis, AssetBasisError, assetSummary, assetType, checkTextboo
 import { addSetValue, getOrInit } from './content-guard.ts';
 import { parseCreateKnowledgeEntity } from '../facts/knowledge-entity/proposal.ts';
 import {
-  evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand, projectGraphEvolution,
+  evolveGraphCommand, isGraphRefusalBlocked, KnowledgeMergeConflict, mergeEntityCommand, projectGraphEvolution,
+  type GraphRefusalState,
 } from './graph-evolution.ts';
 import {
-  createKnowledgeEdgeCommand, hasHeldKnowledgeSource, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
-  openOverviewEdge, parseEdgeEvidence, parseKnowledgeEdge, parseEdgeWrite,
-  readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
-  type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
+  createKnowledgeEdgeCommand, hasHeldKnowledgeSource, isIsolatedGraphFact, KnowledgeEdgeCycleError,
+  knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind, openOverviewEdge, parseEdgeEvidence,
+  parseKnowledgeEdge, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, verifyPrerequisiteDagBounded,
+  withdrawKnowledgeEdgeCommand, workspaceEntryType, type KnowledgeEdgeKind, type KnowledgeEndpoint,
+  type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
-import { compact, ContentDomainError, isPlainObject, record, ulidPattern } from './parse.ts';
+import {
+  compact, ContentDomainError, isPlainObject, opt, pageId, record, revision, tick, ulidPattern,
+} from './parse.ts';
 import { materialType } from './text-material.ts';
 import { isTextbookLinkKind } from './textbook-mastery-pulse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
@@ -26,6 +30,7 @@ export type ContentReadScope = ReadTransaction;
 export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
   readonly read: KnowledgeReadAccess['read'] & { readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void> };
   readonly readHolds: () => Promise<ReadonlySet<string>>;
+  readonly refused?: GraphRefusalState;
   readonly evolutionEvidence?: boolean;
   readonly motifEvidence?: boolean;
   readonly verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
@@ -94,7 +99,9 @@ export type KnowledgeGraphResponse = {
 };
 
 const createEntityCommand = 'content.createKnowledgeEntity';
-export const graphProposalCommands = [createKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand] as const;
+export const graphProposalCommands = [
+  createKnowledgeEdgeCommand, withdrawKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand,
+] as const;
 
 const defaultUnknownMastery: KnowledgeGraphMastery = { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [], reason: 'no-independent-evidence' };
 const hubKindSet: ReadonlySet<string> = new Set(knowledgeEntityKinds);
@@ -190,16 +197,26 @@ export async function openPendingGraphProposal(
   const { id: proposalId, type: commandType, input, created_tick: createdTick } = row;
   const base = { proposalId, commandType, status: 'pending' as const, createdTick };
   try {
+    const held = await access.readHolds();
     if (commandType === createKnowledgeEdgeCommand) {
-      const { edge, purpose } = parseEdgeWrite(input);
-      if (hasHeldKnowledgeSource(edge, await access.readHolds())) return;
+      const { edge, purpose, existingPrerequisiteEdgeIds } = parseEdgeWrite(input);
+      const allIds = [...new Set([...edge.sourceUses.map(u => u.id), ...(existingPrerequisiteEdgeIds ?? [])])];
+      if (hasHeldKnowledgeSource(edge, held) || allIds.some(id => held.has(id))) return;
+      if (isGraphRefusalBlocked(access.refused, allIds)) return;
       const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
-      if (!await sourcesAvailable(access, opened)) return;
+      if (opened.some(isIsolatedGraphFact) || !await sourcesAvailable(access, opened)) return;
+      await verifyPrerequisiteDagBounded(access, edge, existingPrerequisiteEdgeIds, {
+        useCommandStorageScope: false,
+      });
+      const canonicalIds: string[] = [];
       for (const source of opened) {
         if (source.type === assetType && isHubKind(knowledgeEndpointKind(source))) {
-          await openKnowledgeEntity(access.read, source.ref.id);
+          const resolved = await openKnowledgeEntity(access.read, source.ref.id);
+          if (held.has(resolved.snapshot.ref.id) || isIsolatedGraphFact(resolved.snapshot)) return;
+          canonicalIds.push(resolved.snapshot.ref.id);
         }
       }
+      if (canonicalIds.length && isGraphRefusalBlocked(access.refused, canonicalIds)) return;
       const lookup = (use: KnowledgeSourceUse) => opened.find(f => f.ref.id === use.id && f.ref.rev === use.rev)
         ?? opened.find(f => f.ref.id === use.id && f.ref.rev > use.rev);
       const [fromFact, toFact] = [lookup(edge.from.sourceUse), lookup(edge.to.sourceUse)];
@@ -212,15 +229,52 @@ export async function openPendingGraphProposal(
         summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
       };
     }
+    if (commandType === withdrawKnowledgeEdgeCommand) {
+      const rec = record(input);
+      const id = pageId(rec.id);
+      const expectedRev = revision(rec.expectedRev);
+      const expectedEpoch = opt(rec.expectedAccessEpoch, tick);
+      if (held.has(id)) return;
+      const current = await access.read.fact(id, { mode: 'following' });
+      if (
+        current.type !== knowledgeEdgeType ||
+        current.ref.rev !== expectedRev ||
+        (expectedEpoch !== undefined && current.accessEpoch !== expectedEpoch) ||
+        isIsolatedGraphFact(current)
+      ) return;
+      const edge = parseKnowledgeEdge(current.value);
+      const uses = [...edge.sourceUses, ...(edge.verification ? [edge.verification] : [])];
+      const allIds = [...new Set([id, ...uses.map(u => u.id)])];
+      if (hasHeldKnowledgeSource(edge, held) || allIds.some(fid => held.has(fid))) return;
+      if (isGraphRefusalBlocked(access.refused, allIds)) return;
+      const opened: FactSnapshot[] = [];
+      for (const use of uses) {
+        const live = await access.read.fact(use.id, { mode: 'following' });
+        if (live.ref.rev !== use.rev || live.accessEpoch !== use.accessEpoch || isIsolatedGraphFact(live)) return;
+        opened.push(live);
+      }
+      if (!await sourcesAvailable(access, opened)) return;
+      return {
+        ...base,
+        edgeKind: edge.kind,
+        scope: edge.scope,
+        targetId: id,
+        summary: `撤回图谱关系（${knowledgeEdgeLabels[edge.kind]}）`,
+      };
+    }
     if (commandType === createEntityCommand) {
-      const { id, sources, entity } = parseCreateKnowledgeEntity(input);
-      if (!await sourcesAvailable(access, await Promise.all(sources.map(use => readKnowledgeUse(access, use))))) return;
+      const { id, sources, candidates, entity } = parseCreateKnowledgeEntity(input);
+      const allIds = [...new Set([id, ...sources.map(u => u.id), ...candidates.map(u => u.id)])];
+      if (allIds.some(fid => held.has(fid))) return;
+      if (isGraphRefusalBlocked(access.refused, allIds)) return;
+      const opened = await Promise.all([...sources, ...candidates].map(use => readKnowledgeUse(access, use)));
+      if (opened.some(isIsolatedGraphFact) || !await sourcesAvailable(access, opened)) return;
       return { ...base, targetId: id, summary: `新建概念：${entity.canonicalName}` };
     }
     const proposal = await projectGraphEvolution(access, commandType, input);
     return proposal ? { ...base, ...proposal } : undefined;
   } catch (error) {
-    if (isKnowledgeUnavailable(access, error)) return;
+    if (isKnowledgeUnavailable(access, error) || error instanceof KnowledgeEdgeCycleError) return;
     throw error;
   }
 }
@@ -532,6 +586,7 @@ export async function readAuthorizedKnowledgeGraph(
     error instanceof ContentDomainError
     || error instanceof KnowledgeMergeConflict
     || error instanceof AssetBasisError
+    || error instanceof KnowledgeEdgeCycleError
   ));
 
   const nodes = Array.from(nodeMap.values(), ({ resources, ...node }) => {

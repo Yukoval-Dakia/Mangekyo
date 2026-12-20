@@ -17,6 +17,7 @@ import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowl
 import { graphMasteryConceptGraph } from '@mangekyo/module-learner/views/graph-mastery';
 import { busWitnessKey } from '@mangekyo/module-learner/views/memory-evidence';
 import { checkStudioExternalFact, createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { loadGraphRefusalState } from '../core/decisions.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { groundedMotifPairs } from '@mangekyo/module-plan/views/motif-breakdown-prompt';
 import { purpose, ulidExact } from '../core/identity.ts';
@@ -109,10 +110,13 @@ export async function readMasterySnapshot(
     causes?: LearnerMisconceptions;
   } = {},
 ) {
-  const held = currentHolds ?? await listMemoryHolds(tx);
+  const [held, refused] = await Promise.all([
+    currentHolds ?? listMemoryHolds(tx),
+    loadGraphRefusalState(tx),
+  ]);
   // Shared papers need item-level suppression before dropping held targets (see readGrowthHolds).
   const read = graphEvidenceReader(tx, readers, use, check, permits);
-  const access = createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing, held);
+  const access = createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing, held, refused);
   const graphRaw = await readAuthorizedKnowledgeGraph(tx, access);
   const { byConcept: paperQuestionsByConcept, selected: paperCandidates } = await readPaperConceptQuestions(
     tx, read, isFactUnavailable, use, graphRaw, held,
