@@ -907,6 +907,7 @@ async function readTargetedActionInTx(
           .filter(b => b.kind === 'question')
           .map(b => classroomPaperId(classroomId, b.id));
         for (const rpId of roomPaperIds) {
+          if (held.has(rpId)) continue;
           const corrIds = await listFactIds(tx, {
             types: [workbookCorrectionType],
             purpose: storagePurpose,
@@ -918,7 +919,7 @@ async function readTargetedActionInTx(
             const cFact = await readAvailable(() => storageRead(tx).fact(cId, { mode: 'following' }));
             if (!cFact) continue;
             const corr = tryOr(() => workbookCorrection(cFact.value));
-            if (!corr || corr.paperId !== rpId) continue;
+            if (!corr || corr.paperId !== rpId || held.has(corr.attempt.id)) continue;
             if (Number.isFinite(issuedAtMs) && Date.parse(corr.correctedAt) < issuedAtMs) continue;
             corrections.push({
               correctionId: cFact.ref.id,

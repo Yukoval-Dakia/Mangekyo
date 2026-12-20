@@ -193,6 +193,15 @@ it('MAN-633 轻量单选与带单位数值走统一检查点校验，停问不�
       kind: 'numeric_with_unit', prompt: '换算', intent: 'micro_check', ...badUnits,
     })).toThrow();
   }
+  expect(() => parseLearnerPrompt({
+    promptMkx: scaled.promptMkx, slots: scaled.slots, intent: 'micro_check',
+    check: { evaluator: 'discrete', criteria: scaled.check.criteria, acceptedUnits: ['m', 'km'] },
+  })).toThrow(expect.objectContaining({ issue: 'check' }));
+  for (const badSlot of [
+    { kind: 'single_choice', prompt: '题', slotId: true, intent: 'probe',
+      options: [{ id: 'a', label: '1' }, { id: 'b', label: '2' }] },
+    { kind: 'numeric_with_unit', prompt: '题', slotId: null, unit: 'm', intent: 'probe' },
+  ]) expect(() => parseLearnerPrompt(badSlot)).toThrow(expect.objectContaining({ issue: 'slots' }));
 });
 
 it('MAN-633 靶向行动五阶段分账（准备/发放/作答/批改/订正）与原表面回读', () => {

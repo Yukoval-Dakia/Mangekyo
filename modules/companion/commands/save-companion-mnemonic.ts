@@ -17,14 +17,15 @@ function assertTeachingUnisolated(fact: FactSnapshot, message: string): void {
   }
 }
 
-function sourceQuoteText(type: string, value: unknown): string | undefined {
-  if (type === studyTurnType) {
-    const turn = studyTurn(value);
+function sourceQuoteText(fact: FactSnapshot): string | undefined {
+  if (fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'))) return undefined;
+  if (fact.type === studyTurnType) {
+    const turn = studyTurn(fact.value);
     if (turn.turnOnly) return undefined;
     return typeof turn.answer === 'string' ? turn.answer : undefined;
   }
-  if (type === 'activity.organizerNote' && value && typeof value === 'object') {
-    const rec = value as Record<string, unknown>;
+  if (fact.type === 'activity.organizerNote' && fact.value && typeof fact.value === 'object') {
+    const rec = fact.value as Record<string, unknown>;
     return typeof rec.markdown === 'string' ? rec.markdown : undefined;
   }
   return undefined;
@@ -44,7 +45,7 @@ export default defineCommand({
       throw new Error('原话来源版本或授权已变化。');
     }
     assertTeachingUnisolated(quoteFact, '原话来源未获教学授权或处于好奇隔离。');
-    const text = sourceQuoteText(quoteFact.type, quoteFact.value);
+    const text = sourceQuoteText(quoteFact);
     if (!text || text.slice(quoteSource.start, quoteSource.end) !== binding.text) {
       throw new Error('助记必须逐字匹配学习者原话。');
     }

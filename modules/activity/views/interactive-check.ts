@@ -292,6 +292,9 @@ function answersFor(
     // learner submission or infer a unit from the prose of a question.
     if (controls && kind === 'numeric') {
       const unit = boundUnit(controls, slotId, path);
+      if (unit !== undefined && acceptedUnits !== undefined) {
+        if (typeof unit !== 'string' || !acceptedUnits.includes(unit)) invalid();
+      }
       if (unit !== undefined && unit !== value.unit) {
         const convertible = acceptedUnits !== undefined &&
           typeof unit === 'string' &&
@@ -572,8 +575,9 @@ export function compileLightweightPrompt(input: unknown): Record<string, unknown
       assertPlainMkxText(text);
       return text;
     });
-    const slotId = row.slotId === undefined ? 'choice' : String(row.slotId);
-    if (typeof slotId !== 'string' || !SAFE_SLOT_ID.test(slotId)) throw new LearnerPromptError('slots');
+    if (row.slotId !== undefined && typeof row.slotId !== 'string') throw new LearnerPromptError('slots');
+    const slotId = row.slotId ?? 'choice';
+    if (!SAFE_SLOT_ID.test(slotId)) throw new LearnerPromptError('slots');
     const options = parsePart('markup', () => {
       if (!Array.isArray(row.options) || row.options.length < 2 || row.options.length > 6) invalid();
       const ids = new Set<string>();
@@ -628,8 +632,9 @@ export function compileLightweightPrompt(input: unknown): Record<string, unknown
     assertPlainMkxText(text);
     return text;
   });
-  const slotId = row.slotId === undefined ? 'answer' : String(row.slotId);
-  if (typeof slotId !== 'string' || !SAFE_SLOT_ID.test(slotId)) throw new LearnerPromptError('slots');
+  if (row.slotId !== undefined && typeof row.slotId !== 'string') throw new LearnerPromptError('slots');
+  const slotId = row.slotId ?? 'answer';
+  if (!SAFE_SLOT_ID.test(slotId)) throw new LearnerPromptError('slots');
   const unit = parsePart('markup', () => safeUnit(row.unit));
   const acceptedUnits = parsePart('check', () => safeAcceptedUnits(row.acceptedUnits, unit));
   const label = row.label === undefined ? undefined : parsePart('markup', () => {
@@ -655,7 +660,7 @@ export function compileLightweightPrompt(input: unknown): Record<string, unknown
   if (hasExpected) {
     if (unitConversionRatio(expectedUnit, unit) === null) throw new LearnerPromptError('check');
     const allowedUnits = effectiveAcceptedUnits ?? [unit];
-    if (!allowedUnits.includes(expectedUnit)) throw new LearnerPromptError('check');
+    if (!allowedUnits.includes(expectedUnit) || !allowedUnits.includes(unit)) throw new LearnerPromptError('check');
     if (
       (typeof row.expectedValue !== 'number' && typeof row.expectedValue !== 'string') ||
       numericAnswerRational(row.expectedValue) === null
