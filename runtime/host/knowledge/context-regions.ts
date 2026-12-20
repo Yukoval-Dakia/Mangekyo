@@ -32,7 +32,7 @@ import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
-import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
+import { conversationOrigin, isRecallCarePaused, permitsRecallFact } from './companion-recall.ts';
 import { priorDiscussion } from './discussion-history.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
 import { queryCurrentMemoryClaims, claimDeadline, openClaimBasis, parseStoredClaim } from './claim-evidence.ts';
@@ -103,9 +103,14 @@ export async function collectRecallRegions(
   const tutoring = intent === 'tutoring';
   const filter = { management, ...(ownTurn && { ownTurn }), ...(management && query && { query }) };
   const at = new Date().toISOString();
+  const carePaused = !management && await isRecallCarePaused(tx, Date.parse(at));
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => pushToMap(results, region, entry);
-  const canRecall = tutoring || (options.toolRead && intent !== 'management') ? teachingRecipient(maySend) : maySend;
+  const recallGuard = (fact: FactSnapshot) =>
+    maySend(fact) && permitsRecallFact(fact, { allowShortTermState: true });
+  const canRecall = tutoring || (options.toolRead && !management)
+    ? teachingRecipient(maySend)
+    : Object.assign(recallGuard, maySend.recipientId ? { recipientId: maySend.recipientId } : {});
   const read = readers(purpose, options.toolRead ? canRecall : maySend);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
   const wants = (region: MemoryRegion) => requested.includes(region);
@@ -315,8 +320,12 @@ export async function collectRecallRegions(
       if (expired) drop('expired');
       return;
     }
-    if (tutoring && claim.version === 1 && claim.authority !== 'directive' &&
-        (!canRecall(fact) || !canRecall(source) || !opened.basis.every(canRecall))) return;
+    const isRefusal = claim.version === 1 && claim.category === 'refusal';
+    if (!management && !isRefusal) {
+      if (carePaused) return;
+      const check = claim.version === 1 && claim.authority === 'directive' ? recallGuard : canRecall;
+      if (!check(fact) || !check(source) || !opened.basis.every(check)) return;
+    }
     const scopeBasis = opened.basis.map(witness);
     const origin = witness(source);
     if (heldBlocked(fact, [origin], scopeBasis)) return;
@@ -430,6 +439,7 @@ export async function collectRecallRegions(
 
   async function collectScopedMemory(fact: FactSnapshot, { id, type }: { id: string; type: string }) {
     if (type === learnerPreferenceType) {
+      if (!canRecall(fact)) return;
       const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
       if (text === null || heldBlocked(fact, evidence_refs)) return;
       const root = witness(fact);
@@ -465,7 +475,11 @@ export async function collectRecallRegions(
     await collectAnswer();
     if (wantsMemory || wantsCourse) await collectLinks();
     if (!wantsScopedMemory) return;
-    const types = [wantsPreferences && learnerPreferenceType, wantsMemory && memoryAssertionType].filter(t => t !== false);
+    const types = [
+      wantsPreferences && learnerPreferenceType,
+      wantsMemory && !carePaused && memoryAssertionType,
+    ].filter(t => t !== false);
+    if (!types.length) return;
     const links = [...matched.values()].map(({ link }) => link);
     const counts = new Map<string, number>();
     const rows: LiveFactRow[] = [];
@@ -490,8 +504,8 @@ export async function collectRecallRegions(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
-  const wantsChronicle = wants('chronicle') && ['history', 'execution', 'reflection'].includes(intent);
-  const wantsInventory = wants('inventory');
+  const wantsChronicle = !carePaused && wants('chronicle') && ['history', 'execution', 'reflection'].includes(intent);
+  const wantsInventory = !carePaused && wants('inventory');
   const objectId = scope.preference.context;
   if (wantsChronicle && options.section !== 'inventory' && objectId && options.toolRead && options.owner.kind === 'session') {
     const prior = await priorDiscussion(tx, options.owner.id, objectId, held, maySend, query ? focus.matches : undefined);
@@ -515,31 +529,33 @@ export async function collectRecallRegions(
   }
   if (wants('goal') || wantsKeypoints) await collectGoal();
   if (wants('scheduled_tasks') || wants('todo')) await collectTasks();
-  if (wants('experience') && isSourceFactId(scope.experienceTurn)) await collectExperience(scope.experienceTurn);
+  if (!carePaused && wants('experience') && isSourceFactId(scope.experienceTurn)) {
+    await collectExperience(scope.experienceTurn);
+  }
   if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, filter), 'revoked', collectClaim);
   if (management && options.beliefTools) {
     const rows = await queryCurrentMemoryClaims(tx, { ...filter, type: memoryAssertionType });
     await collectCandidates(rows, 'skip', collectHypothesis);
   }
-  if (wantsScopedMemory || wants('verified_playbooks')) {
+  if (!carePaused && (wantsScopedMemory || wants('verified_playbooks'))) {
     const { rows } = await listScopedUnderstandingIds(tx, memoryAssertionType, scope.preference.context ?? null);
     await collectCandidates(rows, 'skip', collectUnderstanding);
   }
   if (wantsScopedMemory || wantsCourse || wantsAnswer) await collectLinkedMemory();
-  const retrieved = wantsKeypoints || (targeted && (wants('learner_model') || wants('verified_playbooks') || wantsMemory))
+  const retrieved = !carePaused && (wantsKeypoints || (targeted && (wants('learner_model') || wants('verified_playbooks') || wantsMemory)))
     ? await retrieveStudioContext(tx, request, canRecall, recallStudy, hard, new Date(at), held, ownTurn) : undefined;
   const ranked = teachingFocus(request.query, request.anchors, retrieved?.packet);
   if (targeted) for (const id of ranked.related) conceptIds.add(id);
   // An expansion must resolve the same named concepts as the original multi-region read.
-  if (!automatic && (wants('learner_model') || (targeted && (wantsMemory || wants('verified_playbooks')))))
+  if (!carePaused && !automatic && (wants('learner_model') || (targeted && (wantsMemory || wants('verified_playbooks')))))
     await collectLearnerModel();
-  if (wants('verified_playbooks') && options.toolRead) await collectPlaybooks();
-  if (wantsMemory && !management) {
+  if (!carePaused && wants('verified_playbooks') && options.toolRead) await collectPlaybooks();
+  if (!carePaused && wantsMemory && !management) {
     const items = retrieved ? await retrieved.allCauses() : (await readMisconceptions(tx, canRecall)).items;
     for (const item of items) {
       const { value } = item;
       const [fact, ...sources] = misconceptionWitnesses(item);
-      if (!fact) continue;
+      if (!fact || held.has(value.conceptId) || sources.some(s => held.has(s.ref.id) || !canRecall(s))) continue;
       if (targeted || request.anchors.length) {
         if (!conceptIds.has(value.conceptId) &&
             ranked.relevance(fact.ref.id, value.rule, value.conceptId, sources.map(s => s.ref.id)) === undefined) continue;

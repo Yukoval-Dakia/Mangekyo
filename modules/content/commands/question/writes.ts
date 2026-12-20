@@ -1,4 +1,6 @@
-import type { CommandContext, FactId, FactSnapshot, FactWrite, Revision } from '@mangekyo/kernel';
+import {
+  KernelCommandError, type CommandContext, type FactId, type FactSnapshot, type FactWrite, type Revision,
+} from '@mangekyo/kernel';
 import { arithmeticPractice, arithmeticQuestionId, openArithmeticPractice } from '../../views/arithmetic-practice.ts';
 import {
   assetBodyReference, assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment,
@@ -51,7 +53,9 @@ export async function writeQuestion(ctx: CommandContext, input: ReturnType<typeo
   const { id } = input;
   if ('expectedRev' in input) {
     const current = await ctx.read.fact(id, { mode: 'following' });
-    if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+    if (current.ref.rev !== input.expectedRev) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
+    }
     if (current.type !== assetType) throw new Error('请选择题目资产。');
     const old = questionAsset(current.value);
     if ((await readQuestionState(ctx.read, id)).state.arithmeticPractice) throw new Error('封闭练习题版固定，请新建更正后的练习题。');

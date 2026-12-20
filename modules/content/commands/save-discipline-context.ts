@@ -1,4 +1,4 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, KernelCommandError, type FactWrite } from '@mangekyo/kernel';
 import { assetType, parseAsset } from '../views/asset-contract.ts';
 import { fields, pageId, purposeList, record, revision } from '../views/parse.ts';
 
@@ -22,7 +22,9 @@ export default defineCommand({
     const current = await ctx.read.fact(input.id, { mode: 'following' });
     const asset = current.type === assetType ? parseAsset(current.value) : null;
     if (asset?.kind !== 'discipline') throw new Error('目标事实不是学科语境。');
-    if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
+    if (current.ref.rev !== input.expectedRev) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${input.id}`);
+    }
     return [{ kind: 'correct', id: input.id, expectedRev: input.expectedRev, data: { ...asset, title: input.asset.title, discipline_context: input.asset.discipline_context } }];
   },
 });

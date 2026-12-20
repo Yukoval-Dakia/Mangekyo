@@ -12,11 +12,15 @@ import {
   checkMergePurposes, evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand,
 } from '@mangekyo/module-content/views/graph-evolution';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
+import { KnowledgeEdgeBasisError } from '@mangekyo/module-content/views/knowledge-edge';
+import { QuestionMetaConflict } from '@mangekyo/module-content/views/question-state';
+import { ClaimConfirmationRequired, ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  classifyKernelError, commandId, isFactUnavailable, isFactWitnessMismatch, isJson, isKernelErrorKind, isRecord,
-  mapKernelError, patchEffectResult, readEffectReceipt, readFactsWithRevs,
-  readProposalById, readRecordedCommand, stableId, undoCommand, workerStorage,
+  classifyTypedKernelError, commandId, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
+  isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, LifecycleError, patchEffectResult,
+  readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand, stableId, undoCommand,
+  workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type LearnerId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -83,7 +87,7 @@ export async function undoDirective(db: Db, raw: unknown, deletionWatermark: str
   if (recorded?.type !== manageStandingDirectiveCommand || !isRecord(envelope) || envelope.actor !== 'learner' ||
       envelope.purpose !== 'storage' || !isRecord(envelope.input) || envelope.input.action === 'mark_fired')
     throw requestError(404, '找不到对应的嘱托操作。');
-  return undoLearnerCommand(db, token, ['undo-directive'], { deletionWatermark, hooks });
+  return undoLearnerCommand(db, token, ['undo-directive'], { deletionWatermark, hooks }).catch(translateProposalError);
 }
 
 export async function undoOvernight(
@@ -96,9 +100,14 @@ export async function undoOvernight(
   requireWindow(now(), Date.parse(item.changedAt) + OVERNIGHT_WINDOW_MS, '这条后台成果已超过 24 小时撤回期。');
   const requestId = typeof input.requestId === 'string' ? input.requestId : '';
   const receipt = await undoLearnerCommand(db, token, ['overnight-undo'], { learner, requestId }).catch(error => {
-    const { kind } = classifyKernelError(error);
-    if (kind === 'revision_conflict' || kind === 'command_already_undone' || kind === 'command_not_undoable')
+    const { kind } = classifyTypedKernelError(error);
+    if (kind === 'revision_conflict' || kind === 'command_already_undone' ||
+        kind === 'command_not_undoable' || kind === 'duplicate_command' || kind === 'protected_draft') {
       throw requestError(409, '这条成果已有后续变化，无法整体撤回。', kind);
+    }
+    if (kind === 'command_not_found') {
+      throw requestError(404, '找不到这条仍在 24 小时内的后台成果。', kind);
+    }
     throw error;
   });
   return { status: 'undone' as const, commandId: receipt.commandId, ref: receipt.wrote[0] };
@@ -222,29 +231,102 @@ async function checkMergeProposal(
 
 const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content', 'learner', 'plan']);
 const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
-function translateProposalError(error: unknown): never {
-  if (error instanceof RequestError) throw error;
-  if (error instanceof KnowledgeMergeConflict) throw requestError(409, error.message, 'proposal_conflict');
-  if (isFactUnavailable(error) || isFactWitnessMismatch(error) || error instanceof AssetBasisError)
-    throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
-  throw mapKernelError(error, {
-    proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
-    proposal_decided: () => requestError(409, '提议已被处理。', 'proposal_decided'),
-    revision_conflict: () => requestError(409, '目标事实版本已变化，请刷新后重试。', 'revision_conflict'),
-    duplicate_command: () => requestError(409, '同一审批请求已用于不同操作。', 'duplicate_command'),
-    retracted: () => requestError(409, '提议目标已撤回。', 'proposal_unavailable'),
-    otherwise: () => {
-      if (error instanceof ContentDomainError) {
-        if (error.reason === 'revision_conflict' || error.reason === 'state_conflict') {
-          return requestError(409, error.message, error.code ?? 'proposal_conflict');
-        }
-        if (error.reason === 'invalid_input') return requestError(400, error.message, error.code ?? 'invalid_request');
-        if (error.reason === 'access_denied') return requestError(403, error.message, error.code ?? 'access_denied');
-        return requestError(404, error.message, error.code ?? 'not_found');
-      }
-      return error;
-    },
-  });
+
+export type ClassifiedDecisionError = Readonly<{
+  status: number;
+  message: string;
+  code: string;
+  retryable: false;
+}>;
+
+const defaultDecisionCode = (status: number) =>
+  status === 400 ? 'invalid_request'
+    : status === 403 ? 'access_denied'
+    : status === 404 ? 'not_found'
+    : status === 409 ? 'proposal_conflict'
+    : status === 503 ? 'source_unavailable'
+    : 'request_error';
+
+/** Classify approval and undo errors strictly by typed class and stable kind/code, never by wording. */
+export function classifyDecisionError(error: unknown): ClassifiedDecisionError | undefined {
+  if (error instanceof RequestError) {
+    return {
+      status: error.status, message: error.message,
+      code: error.responseCode ?? defaultDecisionCode(error.status), retryable: false,
+    };
+  }
+  if (error instanceof LifecycleError) {
+    return {
+      status: error.status, message: error.message,
+      code: error.code ?? (error.status === 410 ? 'erased' : 'deletion_watermark_stale'), retryable: false,
+    };
+  }
+  if (error instanceof ExternalSourceUncheckedError || error instanceof ExternalSourceTemporaryError) {
+    return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'source_unavailable', retryable: false };
+  }
+  if (error instanceof KnowledgeMergeConflict || error instanceof QuestionMetaConflict) {
+    return { status: 409, message: error.message, code: 'proposal_conflict', retryable: false };
+  }
+  if (error instanceof ClaimConfirmationRequired) {
+    return { status: 403, message: error.message, code: 'learner_confirmation_required', retryable: false };
+  }
+  if (error instanceof ClaimInputError) {
+    return { status: 400, message: error.message, code: 'invalid_request', retryable: false };
+  }
+  if (isFactUnavailable(error) || isFactWitnessMismatch(error) ||
+      error instanceof AssetBasisError || error instanceof KnowledgeEdgeBasisError) {
+    return { status: 409, message: '提议目标或依据已不可用。', code: 'proposal_unavailable', retryable: false };
+  }
+  if (error instanceof ContentDomainError) {
+    if (error.reason === 'revision_conflict' || error.reason === 'state_conflict') {
+      return { status: 409, message: error.message, code: error.code ?? 'proposal_conflict', retryable: false };
+    }
+    if (error.reason === 'invalid_input') {
+      return { status: 400, message: error.message, code: error.code ?? 'invalid_request', retryable: false };
+    }
+    if (error.reason === 'access_denied') {
+      return { status: 403, message: error.message, code: error.code ?? 'access_denied', retryable: false };
+    }
+    return { status: 404, message: error.message, code: error.code ?? 'not_found', retryable: false };
+  }
+  const { kind } = classifyTypedKernelError(error);
+  switch (kind) {
+    case 'proposal_not_found':
+      return { status: 404, message: '找不到该提议。', code: 'proposal_not_found', retryable: false };
+    case 'command_not_found':
+      return { status: 404, message: '找不到可撤回的记录。', code: 'command_not_found', retryable: false };
+    case 'proposal_decided':
+      return { status: 409, message: '提议已被处理。', code: 'proposal_decided', retryable: false };
+    case 'revision_conflict':
+      return { status: 409, message: '目标事实版本已变化，请刷新后重试。', code: 'revision_conflict', retryable: false };
+    case 'duplicate_command':
+      return { status: 409, message: '同一审批请求已用于不同操作。', code: 'duplicate_command', retryable: false };
+    case 'already_exists':
+      return { status: 409, message: '目标记录已存在，请刷新后重试。', code: 'already_exists', retryable: false };
+    case 'retracted':
+    case 'not_found':
+      return { status: 409, message: '提议目标或依据已不可用。', code: 'proposal_unavailable', retryable: false };
+    case 'command_already_undone':
+      return { status: 409, message: '这次改动已经撤回。', code: 'command_already_undone', retryable: false };
+    case 'command_not_undoable':
+      return { status: 409, message: '这条记录当前状态不可撤回。', code: 'command_not_undoable', retryable: false };
+    case 'protected_draft':
+      return { status: 409, message: '目标草稿已受保护，无法直接覆盖。', code: 'protected_draft', retryable: false };
+    case 'purpose_write_denied':
+      return { status: 403, message: '当前用途无权执行该写入。', code: 'purpose_write_denied', retryable: false };
+    case 'unknown_command':
+    case 'unowned_fact_type':
+      return { status: 400, message: '不支持该类审批或写入操作。', code: kind, retryable: false };
+    default:
+      return undefined;
+  }
+}
+
+export function translateProposalError(error: unknown): never {
+  if (error instanceof RequestError || error instanceof LifecycleError) throw error;
+  const classified = classifyDecisionError(error);
+  if (classified) throw requestError(classified.status, classified.message, classified.code);
+  throw error;
 }
 async function retirePlaybook(db: Db, proposalId: string, id: CommandId, body: Record<string, unknown>) {
   const rest = proposalId.slice(RETIRE_PLAYBOOK_PREFIX.length);
@@ -261,10 +343,23 @@ async function retirePlaybook(db: Db, proposalId: string, id: CommandId, body: R
     const data = isRecord(row.data) ? row.data : {};
     if (row.sticky || (isRecord(data.governance) && data.governance.sticky === true))
       throw requestError(403, '该策略已设置 sticky 保护，严禁自动退场。', 'red_guardrail');
-    const parsedRev = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : row.currentRev;
+    let parsedRev = row.currentRev;
+    if (parts[1] !== undefined && parts[1] !== '') {
+      const value = /^[1-9]\d*$/.test(parts[1]) ? Number(parts[1]) : NaN;
+      if (!Number.isSafeInteger(value)) throw requestError(400, '策略版本格式无效。', 'invalid_request', 'expectedRev');
+      parsedRev = value;
+    }
+    if (body.expectedRev !== undefined &&
+        (typeof body.expectedRev !== 'number' || !Number.isSafeInteger(body.expectedRev) || body.expectedRev < 1)) {
+      throw requestError(400, '策略版本格式无效。', 'invalid_request', 'expectedRev');
+    }
     const expectedRev = typeof body.expectedRev === 'number' ? body.expectedRev : parsedRev;
     if (expectedRev !== row.currentRev) throw requestError(409, '策略版本已变化，请刷新后重试。', 'revision_conflict');
     const liftId = parts[2] || (typeof body.liftId === 'string' ? body.liftId : undefined);
+    if (body.version !== undefined &&
+        (typeof body.version !== 'number' || !Number.isSafeInteger(body.version) || body.version < 1)) {
+      throw requestError(400, '策略版本号无效。', 'invalid_request', 'version');
+    }
     const version = typeof body.version === 'number' ? body.version : typeof data.version === 'number' ? data.version : 1;
     return host.boundHandler([await studioModule('learner')], createStudioCommandHooks(), tx)({
       actor: 'learner', purpose: liftId ? 'background-research' : 'storage', type: 'learner.retirePlaybook', id,
@@ -359,9 +454,13 @@ export async function undoClassroomPatch(
     return (change.edits ?? []).map(edit => edit.blockId).filter(id => typeof id === 'string');
   });
   const receipt = await undoLearnerCommand(db, token, ['textbook-distill-undo', learner, page], { learner, hooks }).catch(error => {
-    if (isKernelErrorKind(error, 'command_already_undone')) {
-      throw requestError(409, '该课堂沉淀已撤回。', 'command_already_undone');
+    const { kind } = classifyTypedKernelError(error);
+    if (kind === 'command_already_undone') throw requestError(409, '该课堂沉淀已撤回。', kind);
+    if (kind === 'revision_conflict' || kind === 'command_not_undoable' ||
+        kind === 'duplicate_command' || kind === 'protected_draft') {
+      throw requestError(409, '该课堂沉淀已有后续变化，无法撤回。', kind);
     }
+    if (kind === 'command_not_found') throw requestError(404, '找不到可撤回的课堂沉淀。', kind);
     throw error;
   });
   return { status: 'reverted' as const, ref: receipt.wrote[0]!, restoredBlockIds };

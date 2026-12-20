@@ -1,4 +1,4 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, KernelCommandError, type FactWrite } from '@mangekyo/kernel';
 import annotation from '../facts/passage-annotation.ts';
 import { positiveRevision, recordParser } from '../views/validation.ts';
 
@@ -20,7 +20,9 @@ export default defineCommand({
     const id = data.annotationId;
     for (const w of data.basis) {
       const source = await ctx.read.fact(w.id, { mode: 'following' });
-      if (source.ref.rev !== w.rev || source.accessEpoch !== w.epoch) throw new Error(`Fact revision conflict: ${w.id}`);
+      if (source.ref.rev !== w.rev || source.accessEpoch !== w.epoch) {
+        throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${w.id}`);
+      }
     }
     if (expectedRev === null) return [{ kind: 'create', id, factType: annotation.type, data, purpose: ['storage'] }];
     const current = await ctx.read.fact(id, { mode: 'following' });

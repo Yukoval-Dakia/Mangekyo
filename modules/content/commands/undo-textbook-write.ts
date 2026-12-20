@@ -1,4 +1,4 @@
-import { defineCommand, type CommandContext, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { defineCommand, KernelCommandError, type CommandContext, type FactWrite, type Revision } from '@mangekyo/kernel';
 import {
   compact, contentConflict, contentInvalid, fields, jsonDeepEqual, key, list, opt, pageId, record, revision,
 } from '../views/parse.ts';
@@ -48,7 +48,9 @@ async function undoTextbookWrite(ctx: CommandContext, {
   id, expectedRev, priorRev, appliedRev = expectedRev, blockIds, moveBlockIds = [], pruneGroupBasis,
 }: ReturnType<typeof parseUndo>): Promise<readonly FactWrite[]> {
   const snapshot = await ctx.read.fact(id, { mode: 'following' });
-  if (snapshot.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+  if (snapshot.ref.rev !== expectedRev) {
+    throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
+  }
   const page = textbookPageFrom(snapshot);
   const wholePage = !blockIds && appliedRev === expectedRev;
   if (page.archived && (!wholePage || priorRev === null || page.mergedInto || page.movedBlocks?.length)) {

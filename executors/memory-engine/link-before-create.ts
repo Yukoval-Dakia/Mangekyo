@@ -76,10 +76,26 @@ export function classifyLinkCandidate(input: {
     if (!verdict || (opposite && verdict !== 'opposite')) return [];
     return [{ row, verdict }];
   });
+  const hasEquivalent = links.some(link => link.verdict === 'equivalent');
+  const hasOpposite = links.some(link => link.verdict === 'opposite');
+  if (hasEquivalent && hasOpposite) {
+    const conflict = links.find(link => link.verdict === 'opposite')!;
+    return {
+      decision: 'dispute',
+      targetId: conflict.row.id,
+      targetRev: conflict.row.rev,
+      similarity: conflict.row.similarity,
+      cognitiveState: 'disputed',
+      conclusionTier: 'contradiction',
+    };
+  }
   const selected = links[0];
   if (!selected) return {
     decision: 'create', similarity: sorted[0]?.similarity ?? 0, conclusionTier: input.incomingTier,
   };
+  if (selected.verdict === 'equivalent' && links.length > 1 && links[1]!.row.similarity === selected.row.similarity) {
+    return { decision: 'create', similarity: selected.row.similarity, conclusionTier: input.incomingTier };
+  }
   const best = selected.row;
   if (selected.verdict === 'equivalent') {
     const mergedSourceIds = [...new Set([...(best.sourceIds ?? []), ...(input.incomingSourceIds ?? [])])];
@@ -118,10 +134,12 @@ function exactStatement(value: unknown, type: string, preference: boolean) {
   if (!isRecord(value)) return;
   const steps = value.strategy_steps;
   if (type === 'learner.playbook' && Array.isArray(steps) && steps.length === 1 &&
-      !value.scope && !value.polarity && !value.condition) return steps[0];
+      !value.scope && !value.polarity && !value.condition &&
+      value.withdrawn !== true && value.status !== 'retired' && value.status !== 'disputed') return steps[0];
   if (preference && type === 'companion.claim' && value.category === 'preference' &&
-      value.authority === 'directive' && isRecord(value.scope) && value.scope.kind === 'general' &&
-      !value.valid_until && !value.refusal) return value.text;
+      value.authority === 'directive' && value.action !== 'forget' && value.sticky !== true &&
+      isRecord(value.scope) && value.scope.kind === 'general' &&
+      !value.valid_until && !value.refusal && value.signals === undefined) return value.text;
 }
 
 /**

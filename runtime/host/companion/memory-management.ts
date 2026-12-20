@@ -461,7 +461,9 @@ export function openTurnMemory(options: {
   function previousDirective(
     args: Record<string, unknown>, target: Candidate | undefined, guard: Awaited<ReturnType<typeof runLinkGuard>>,
   ) {
-    const linkable = guard?.decision === 'supersede_win' || guard?.decision === 'merge';
+    // Without an explicit learner/agent-selected target, only exact verbatim dedup (`merge`) may link;
+    // conflicting candidates stay separate (`dispute`) and never silently supersede/overwrite an existing claim.
+    const linkable = guard?.decision === 'merge';
     const id = target?.id ?? (linkable && guard.targetId);
     if (!id) return;
     const read = host.snapshot(async tx => {
@@ -477,9 +479,10 @@ export function openTurnMemory(options: {
       if (await managedClaimEvidence(tx, parseStoredClaim(fact.value)) !== 'current') return;
       return tryOr(() => {
         const previous = editableTurnDirective(fact.value, args.kind);
+        if (previous.signals !== undefined || args.signals !== undefined) return;
         const { scope } = previous;
         if (
-          guard?.decision === 'merge' && scope.kind === 'object' && args.scope !== undefined &&
+          scope.kind === 'object' && args.scope !== undefined &&
           !(args.scope === 'current_object' && scope.object === object?.id)
         ) return;
         return { previous, supersedes: claimRef(claimWitness(fact)) };
@@ -504,11 +507,17 @@ export function openTurnMemory(options: {
       const { excerpt, start } = quoteFromTurn(answer, args.quote_excerpt);
       const target = directiveTarget(args, candidates, targets);
       validateDirectiveScope(args.scope, !!object);
-      const general = args.kind === 'preference' && args.scope === 'general' && args.valid_until == null;
+      const general = args.kind === 'preference' && args.scope === 'general' &&
+        args.valid_until == null && args.signals === undefined;
       const linkGuard = !target && excerpt
         ? await runLinkGuard(excerpt, [claimType, learnerPreferenceType], 'explicit', [turn], general) : null;
       const linked = await previousDirective(args, target, linkGuard);
       if (!target && linked) targets.add(linked.supersedes.id);
+      const effectiveLinkGuard = linked && linkGuard
+        ? linkGuard
+        : !target && (linkGuard?.decision === 'dispute' || linkGuard?.decision === 'supersede_win')
+          ? { decision: 'dispute' as const, targetId: linkGuard.targetId }
+          : undefined;
       const data = turnClaimData(args, {
         explicit: true,
         now: new Date().toISOString(),
@@ -516,7 +525,7 @@ export function openTurnMemory(options: {
         ...(linked && { previous: linked.previous }),
         quote: { id: turn, ...source, excerpt, start },
         supersedes: linked?.supersedes ?? null,
-        ...(linked && linkGuard ? { linkGuard } : {}),
+        ...(effectiveLinkGuard ? { linkGuard: effectiveLinkGuard } : {}),
       });
       pending.push({ id: factId(stableId('turn-memory-entry', turn, String(step))), data });
       if (target) targets.add(target.id);

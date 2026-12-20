@@ -14,6 +14,7 @@ import { dedupeWitnesses } from '@mangekyo/module-companion/views/recall-budget'
 import { claimDeadline, parseStoredClaim } from './claim-evidence.ts';
 import { slotType, storageRead } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
+import { isRecallCarePaused, permitsCompanionRecall } from './companion-recall.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { playbookPolicy } from './context-playbooks.ts';
 import { playbookTriggers } from './context-focus.ts';
@@ -76,6 +77,7 @@ export async function teachingMemoryBasis(
   const storage = storageRead(tx);
   const held = await listMemoryHolds(tx);
   if (auto.some(refs => refs?.some(({ id }) => held.has(id))) || recalled.some(ids => ids.some(id => held.has(id)))) return;
+  if (recalled.some(ids => ids.length > 0) && await isRecallCarePaused(tx)) return;
   for (const id of uniqueIds) {
     if (!held.has(id) || explicit?.ids?.has(id)) continue;
     if (explicit?.sessionId && statusByAllId.get(id)?.type === studyTurnType) {
@@ -90,17 +92,38 @@ export async function teachingMemoryBasis(
 
   const ids = new Set<string>();
   const objects: StudyObjectWitness[] = [];
+  const recallManifest = manifest.purpose === 'teaching' || manifest.purpose === 'background-research';
   for (const input of uniquePairs) {
     const status = statusById.get(input.id);
-    if (!status) continue;
+    if (!status) {
+      const info = statusByAllId.get(input.id);
+      if (!recallManifest || !info || info.type === 'companion.carePause' ||
+          input.id === turn || explicit?.ids?.has(input.id)) continue;
+      const stored = await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision }));
+      if (!stored) return;
+      if (info.type === studyTurnType && explicit?.sessionId && asRecord(stored.value)?.sessionId === explicit.sessionId) {
+        continue;
+      }
+      if (!permitsCompanionRecall(info.type, stored.value, stored.purpose, {
+        allowShortTermState: true,
+        requiredPurposes: [manifest.purpose],
+      })) return;
+      continue;
+    }
     if (supersededByType.get(status.type)?.has(input.id)) return;
     ids.add(input.id);
     const liveRow = liveById.get(input.id);
-    const data =
-      liveRow && liveRow.currentRev === input.rev
-        ? liveRow.data
-        : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
+    const pinned = liveRow && liveRow.currentRev === input.rev
+      ? undefined
+      : await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision }));
+    const data = liveRow && liveRow.currentRev === input.rev ? liveRow.data : pinned?.value;
+    const rowPurpose = liveRow && liveRow.currentRev === input.rev ? liveRow.purpose : pinned?.purpose;
     const obj = asRecord(data);
+    const isRefusal = status.type === claimType && obj?.category === 'refusal';
+    if (!isRefusal && (!rowPurpose || !permitsCompanionRecall(status.type, data, rowPurpose, {
+      allowShortTermState: true,
+      requiredPurposes: [manifest.purpose],
+    }))) return;
     if (status.type === 'learner.playbook') {
       if (!obj || !playbookPolicy(obj, Date.now()) || playbookTriggers(obj).some(id => held.has(id))) return;
       continue;

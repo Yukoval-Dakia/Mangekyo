@@ -31,12 +31,35 @@ export class ProtectedDraftError extends Error {
   }
 }
 
-export function classifyKernelError(cause: unknown): KernelError {
+const commandErrorMarker = Symbol.for('@mangekyo/kernel.command-error.v1');
+export class KernelCommandError extends Error {
+  readonly kind: KernelErrorKind;
+  readonly [commandErrorMarker] = true;
+  constructor(kind: KernelErrorKind, message: string) {
+    super(message);
+    this.name = 'KernelCommandError';
+    this.kind = kind;
+  }
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return super[Symbol.hasInstance](value)
+      || matchesMarkedError(this, KernelCommandError, commandErrorMarker, value);
+  }
+}
+
+/** Classify only explicitly typed kernel errors, never matching free-form exception messages. */
+export function classifyTypedKernelError(cause: unknown): KernelError {
+  if (cause instanceof KernelCommandError) return { kind: cause.kind, cause };
   if (cause instanceof ProtectedDraftError) return { kind: 'protected_draft', cause };
   if (cause instanceof FactNotFoundError) return { kind: 'not_found', cause };
   if (cause instanceof FactReadDeniedError) return { kind: 'denied', reason: cause.reason, cause };
-  if (cause instanceof Error) for (const [pattern, kind] of stringRules) if (pattern.test(cause.message)) return { kind, cause };
   return { kind: 'unknown', cause };
+}
+
+export function classifyKernelError(cause: unknown): KernelError {
+  const typed = classifyTypedKernelError(cause);
+  if (typed.kind !== 'unknown') return typed;
+  if (cause instanceof Error) for (const [pattern, kind] of stringRules) if (pattern.test(cause.message)) return { kind, cause };
+  return typed;
 }
 export const isKernelErrorKind = (cause: unknown, kind: KernelErrorKind) => classifyKernelError(cause).kind === kind;
 export const isFactNotFound = (cause: unknown): cause is FactNotFoundError => cause instanceof FactNotFoundError;

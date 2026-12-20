@@ -1,4 +1,6 @@
-import { defineCommand, type CommandContext, type FactSnapshot, type FactWrite, type ReadContext } from '@mangekyo/kernel';
+import {
+  defineCommand, KernelCommandError, type CommandContext, type FactSnapshot, type FactWrite, type ReadContext,
+} from '@mangekyo/kernel';
 import { parseGraphEvolution, type GraphEvolution } from '../facts/knowledge-entity/proposal.ts';
 import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-evolution.ts';
 import {
@@ -31,7 +33,9 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   const purposes = purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'];
   const access = { ...ctx, read: readForPurposes(ctx.read, purposes) };
   const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
-  if (redirects.length || snapshot.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
+  if (redirects.length || snapshot.ref.rev !== expectedRev) {
+    throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
+  }
   if (children.some(child => child.entity.kind !== entity.kind)) throw contentInvalid('子实体须与原实体同类。');
   const parent = sourceUseOf(snapshot);
   const writes: FactWrite[] = [];
@@ -49,7 +53,9 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   }
   for (const item of reattachments) {
     const current = await ctx.read.fact(item.edge.id, { mode: 'following' });
-    if (knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(item.edge)) throw new Error(`Fact revision conflict: ${item.edge.id}`);
+    if (knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(item.edge)) {
+      throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${item.edge.id}`);
+    }
     if (current.ref.rev !== 1) throw contentConflict('关系已有修订，请保留其标注并单独审查。', 'edge_revised');
     if (current.purpose.some(p => !purposes.includes(p))) throw new KnowledgeEdgeBasisError('子概念没有覆盖原关系的用途。');
     const edgeAccess = { ...ctx, read: readForPurposes(ctx.read, current.purpose) };

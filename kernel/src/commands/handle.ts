@@ -9,6 +9,7 @@ import { LifecycleError, assertDeletionWatermark, assertUnburned } from '../life
 import type { LoadedModule } from '../loader.ts';
 import { canonicalJsonString } from './canonical.ts';
 import type { CommandRequest, CommandRuntimeOptions, FactChange, FactWriteTarget } from './contracts.ts';
+import { KernelCommandError } from './errors.ts';
 import { listFactsStatus } from './fact-queries.ts';
 import { createCommandReadContext, FactNotFoundError, FactReadDeniedError, guardAccess } from './reads.ts';
 import { applyFactWritesNextTick } from './writes.ts';
@@ -73,7 +74,7 @@ function validateRequest(request: CommandRequest): void {
 }
 function checkReplay(command: StoredCommand, request: CommandRequest): CommandReceipt {
   if (command.type !== request.type || canonicalJsonString(command.input) !== canonicalJsonString(inputEnvelope(request))) {
-    throw new Error('Command ID already used with a different command identity');
+    throw new KernelCommandError('duplicate_command', 'Command ID already used with a different command identity');
   }
   const receipt = command.receipt;
   if (typeof receipt !== 'object' || receipt === null || (receipt as CommandReceipt).commandId !== request.id ||
@@ -101,7 +102,9 @@ async function beginCommand(tx: DbTransaction, request: CommandRequest, declarat
   }
   if (state.type !== null) return checkReplay(state, request);
   if (declaration.requiredPurpose !== undefined && request.purpose !== declaration.requiredPurpose) {
-    throw new Error(`Command ${request.type} requires purpose ${declaration.requiredPurpose}`);
+    throw new KernelCommandError(
+      'purpose_write_denied', `Command ${request.type} requires purpose ${declaration.requiredPurpose}`,
+    );
   }
   return null;
 }
@@ -252,7 +255,7 @@ export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
         await checkLifetime(tx, request);
         const recorded = await findStoredCommand(tx, tx.learner, request.id);
         if (recorded) return checkReplay(recorded, request);
-        throw new Error(`Unknown command: ${request.type}`);
+        throw new KernelCommandError('unknown_command', `Unknown command: ${request.type}`);
       });
     }
     if (requireProposal || (request.actor === 'companion' && command.declaration.destructive)) {
@@ -284,11 +287,11 @@ export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
       validateRequest(request);
       commandId(proposalId);
       const command = commands.get(request.type);
-      if (!command) throw new Error('Command does not support proposals');
+      if (!command) throw new KernelCommandError('unknown_command', 'Command does not support proposals');
       return runInTx(request, command.declaration, async tx => {
         const [proposal] = await readCommandProposals(tx, request.type, {}, proposalId);
-        if (!proposal) throw new Error('Proposal not found');
-        if (proposal.state !== 'pending') throw new Error('Proposal already decided');
+        if (!proposal) throw new KernelCommandError('proposal_not_found', 'Proposal not found');
+        if (proposal.state !== 'pending') throw new KernelCommandError('proposal_decided', 'Proposal already decided');
         const input = await select(tx, proposal.input);
         if (input !== null) await validateProposalBasis(tx, { ...request, input });
         const writes = input === null ? [] : await declaredWrites(tx, request, command, input, options.bindCommandRead);

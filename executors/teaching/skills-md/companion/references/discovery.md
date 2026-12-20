@@ -5,8 +5,8 @@ find_tools 查到工具后，下一轮按已声明的名称直接调用。兼容
 
 ## method-discovery
 
-共同拟定具名学法时先核对名称与步骤。请学习者用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，
-用 find_tools 查找 save_method_template，下一轮再调用。
+共同拟定具名学法时先核对动作、名称、步骤与版本。须取得学习者本人对当前动作、对象和版本的显式确认凭据 `confirmationId`
+及本轮逐字原话 `confirmedExcerpt` 后，再用 find_tools 查找 save_method_template 并在下一轮调用；不得按自由文本前缀推定确认。
 
 ## handout-discovery
 

@@ -43,8 +43,9 @@ export {
   deriveDeclarationSurface, type DeclarationSurface, type DeclarationSurfaceCatalog, type DeclarationToolEntry,
 } from './declarations/surface.ts';
 export {
-  classifyKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable, isFactWitnessMismatch, isKernelErrorKind,
-  mapKernelError, matchKernelError, ProtectedDraftError, readAvailable,
+  classifyKernelError, classifyTypedKernelError, isFactNotFound, isFactReadDenied, isFactUnavailable,
+  isFactWitnessMismatch, isKernelErrorKind, KernelCommandError, mapKernelError, matchKernelError,
+  ProtectedDraftError, readAvailable,
   type KernelError, type KernelErrorHandlers, type KernelErrorKind, type OptionalKernelErrorHandlers,
 } from './commands/errors.ts';
 export * from './commands/fact-queries.ts';

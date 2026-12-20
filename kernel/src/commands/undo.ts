@@ -7,6 +7,7 @@ import type { CommandReceipt, Json, JsonObject } from '../declarations/types.ts'
 import { assertDeletionWatermark, assertUnburned } from '../lifecycle.ts';
 import { canonicalJsonString } from './canonical.ts';
 import type { Actor, CommandHooks, FactChange } from './contracts.ts';
+import { KernelCommandError } from './errors.ts';
 import { applyFactWrites } from './writes.ts';
 
 export const UNDO_COMMAND_TYPE = 'kernel.undoCommand';
@@ -30,7 +31,9 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
   const learner = input.learner !== undefined ? learnerId(input.learner) : await (async () => {
     const rows = await queryRows<{ learner_id: string }>(db, 'SELECT learner_id FROM commands WHERE id=$1 LIMIT 2', [targetId]);
     if (rows.length !== 1) {
-      throw new Error(rows.length ? `Learner ID is required to undo command: ${targetId}` : `Command not found: ${targetId}`);
+      throw rows.length
+        ? new Error(`Learner ID is required to undo command: ${targetId}`)
+        : new KernelCommandError('command_not_found', `Command not found: ${targetId}`);
     }
     return learnerId(rows[0]!.learner_id);
   })();
@@ -47,17 +50,23 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
     );
     if (existing) {
       if (existing.type !== UNDO_COMMAND_TYPE || canonicalJsonString(existing.input) !== canonicalEnvelope) {
-        throw new Error('Command ID already used with a different command identity');
+        throw new KernelCommandError('duplicate_command', 'Command ID already used with a different command identity');
       }
       return { ...(existing.receipt as CommandReceipt), undoneCommandId: targetId, undoCommandId: undoId, replayed: true, ...reasonPart };
     }
     const target = await queryOne<{ type: string; state: string; receipt: unknown; undo_command_id: string | null }>(
       tx, 'SELECT type, state, receipt, undo_command_id FROM commands WHERE learner_id=$1 AND id=$2', [learner, targetId],
     );
-    if (!target) throw new Error(`Command not found: ${targetId}`);
-    if (target.type === UNDO_COMMAND_TYPE) throw new Error(`Cannot undo an undo command: ${targetId}`);
-    if (target.state === 'undone' || target.undo_command_id !== null) throw new Error(`Command already undone: ${targetId}`);
-    if (target.state !== 'done') throw new Error(`Command is not undoable in state ${target.state}: ${targetId}`);
+    if (!target) throw new KernelCommandError('command_not_found', `Command not found: ${targetId}`);
+    if (target.type === UNDO_COMMAND_TYPE) {
+      throw new KernelCommandError('command_not_undoable', `Cannot undo an undo command: ${targetId}`);
+    }
+    if (target.state === 'undone' || target.undo_command_id !== null) {
+      throw new KernelCommandError('command_already_undone', `Command already undone: ${targetId}`);
+    }
+    if (target.state !== 'done') {
+      throw new KernelCommandError('command_not_undoable', `Command is not undoable in state ${target.state}: ${targetId}`);
+    }
     const rawWrote = (target.receipt as { wrote?: readonly { id?: unknown }[] } | null)?.wrote;
     const receiptIds = Array.isArray(rawWrote) ? rawWrote.map(e => e?.id).filter((v): v is string => typeof v === 'string') : [];
     const written = await queryRows<UndoRevRow>(
@@ -73,19 +82,21 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
     await assertUnburned(tx, 'fact', [...new Set([...receiptIds, ...written.map(row => row.fact_id)])]);
     const writtenIds = new Set<string>(written.map(row => row.fact_id));
     const missingId = receiptIds.find(id => !writtenIds.has(id));
-    if (missingId) throw new Error(`Fact does not exist: ${missingId}`);
+    if (missingId) throw new KernelCommandError('not_found', `Fact does not exist: ${missingId}`);
     const grouped = new Map<FactId, { hi: UndoRevRow; lo: UndoRevRow }>();
     for (const row of written) {
       if (input.actor === 'companion') {
-        if (row.sticky) throw new Error(`Companion cannot undo sticky fact: ${row.fact_id}`);
-        if (row.author !== 'companion') throw new Error(`Companion cannot undo another author's revision: ${row.fact_id}`);
+        if (row.sticky) throw new KernelCommandError('protected_draft', `Companion cannot undo sticky fact: ${row.fact_id}`);
+        if (row.author !== 'companion') {
+          throw new KernelCommandError('protected_draft', `Companion cannot undo another author's revision: ${row.fact_id}`);
+        }
       }
       const entry = grouped.get(row.fact_id);
       if (entry) entry.lo = row;
       else grouped.set(row.fact_id, { hi: row, lo: row });
     }
     const plans = [...grouped.entries()].map(([id, { hi, lo }]) => {
-      if (hi.current_rev !== hi.rev) throw new Error(`Fact revision conflict: ${id}`);
+      if (hi.current_rev !== hi.rev) throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${id}`);
       const base = { id, factType: hi.fact_type, expectedRev: hi.current_rev };
       if (lo.rev === 1) {
         return {
@@ -110,7 +121,7 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
         const [change] = await applyFactWrites(tx, tick, [write], {
           actor: input.actor, purpose: plan.purpose[0] ?? 'storage', commandId: undoId,
         }, target);
-        if (!change) throw new Error(`Fact revision conflict: ${plan.id}`);
+        if (!change) throw new KernelCommandError('revision_conflict', `Fact revision conflict: ${plan.id}`);
         changes.push({ ...change, kind: plan.changeKind });
       }
       const receipt: CommandReceipt = {
@@ -125,7 +136,9 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
         "UPDATE commands SET state='undone', undo_command_id=$3 WHERE learner_id=$1 AND id=$2 AND state='done' AND undo_command_id IS NULL",
         [learner, targetId, undoId],
       );
-      if (updated.rowCount !== 1) throw new Error(`Command already undone: ${targetId}`);
+      if (updated.rowCount !== 1) {
+        throw new KernelCommandError('command_already_undone', `Command already undone: ${targetId}`);
+      }
       await input.hooks?.onFactsChanged(tx, tick, changes);
       return { ...receipt, undoneCommandId: targetId, undoCommandId: undoId, replayed: false, ...reasonPart };
     });

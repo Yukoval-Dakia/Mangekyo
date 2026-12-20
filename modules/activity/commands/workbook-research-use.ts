@@ -1,4 +1,4 @@
-import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, factId, KernelCommandError, type FactWrite } from '@mangekyo/kernel';
 import { isPositiveRevision } from '../views/validation.ts';
 import { setWorkbookResearchUse, workbookAttempt, workbookResearchPurpose } from '../views/workbook-values.ts';
 
@@ -14,7 +14,7 @@ export default defineCommand({
   async write(ctx, { paperId, attemptId, revision, allowed }): Promise<readonly FactWrite[]> {
     const attempt = await ctx.read.fact(attemptId, { mode: 'following' });
     if (workbookAttempt(attempt.value).paperId !== paperId) throw new Error('原作不属于这份试卷。');
-    if (attempt.ref.rev !== revision) throw new Error('Fact revision conflict');
+    if (attempt.ref.rev !== revision) throw new KernelCommandError('revision_conflict', 'Fact revision conflict');
     if (attempt.purpose.includes(workbookResearchPurpose) === allowed) return [];
     const purposes = attempt.purpose.filter(p => p !== workbookResearchPurpose);
     if (allowed) purposes.push(workbookResearchPurpose);
