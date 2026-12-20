@@ -216,3 +216,43 @@ it('仅保存链接详情页支持改为学习使用并刷新状态后读取链�
   expect(view.container.textContent).toContain('仅本轮对话可用，未读取网页。');
   expect(button('改为学习使用')).toBeUndefined();
 });
+
+it('MAN-500 · 折叠预览完整渲染跨 72 字公式并安全回退，展开不改勾选', async () => {
+  const base = { kind: 'calculation', options: [], isRedPenError: true,
+    studentAnswer: { status: 'present', text: 'ANS_SECRET' },
+    redPenMark: { verdict: 'wrong', marks: ['RED_NOTE'], correction: 'CORR_SECRET' } };
+  const cross = `${'小车在平直轨道上运动并经过光电门且间距已知，'.repeat(3)}$v_0=12\\text{ m/s},a=2\\text{ m/s}^2$`;
+  const cards = [
+    { ...base, draftId: 'm1', number: '1', pageNumber: 1, stem: `${cross}，求位移。` },
+    { ...base, draftId: 'm2', number: '2', stem: '热量 \\[Q=mc\\Delta t\\]' },
+    { ...base, draftId: 'm3', number: '3', stem: '纯文字题干' }, { ...base, draftId: 'm4', number: '4', stem: '   ' },
+    { ...base, draftId: 'm5', number: '5', stem: '坏 $\\frac{1$ 式' },
+  ];
+  vi.mocked(fetch).mockImplementation(async url => url === '/api/lifecycle'
+    ? json({ watermark: '0', tombstones: [] })
+    : json({ materialId: id, materialRev: 1, intakeRev: 1, questionCards: cards }));
+  await view.rerender(<IntakeQuestionCards materialId={id} materialRev={1} materialTitle="物理" initialCards={[]} />);
+  await flushMicrotasks();
+  const items = [...view.container.querySelectorAll('.intake-card-item')];
+  const [p0, p1, p2, p3, p4] = items.map(el => el.querySelector<HTMLButtonElement>('.intake-card-compact-preview')!);
+  const vis = (el: Element) => {
+    const c = el.cloneNode(true) as Element; c.querySelectorAll('.katex-mathml').forEach(n => n.remove());
+    return (c.textContent ?? '').replace(/[\s\u200b]/g, '');
+  };
+  expect([cross.indexOf('$') < 72, cross.lastIndexOf('$') > 72]).toEqual([true, true]);
+  expect([p0!.querySelector('p, .katex-error'), Boolean(p0!.querySelector('.katex'))]).toEqual([null, true]);
+  expect(vis(p0!)).toContain('12m/s,a=2m/s2');
+  expect(vis(p0!)).not.toMatch(/\$|\\text|ANS_SECRET|RED_NOTE|CORR_SECRET/);
+  expect([Boolean(p1!.querySelector('.katex')), /\\\[|\\\]|\$/.test(vis(p1!))]).toEqual([true, false]);
+  expect([p2!.querySelector('.katex'), p2!.textContent]).toEqual([null, '纯文字题干']);
+  expect([p3!.querySelector('.katex'), Boolean(p3!.textContent?.trim())]).toEqual([null, true]);
+  expect(p4!.querySelector('.katex-error')).toBeTruthy();
+  const check = items[0]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const before = check.checked;
+  await clickElement(p0!);
+  expect([check.checked, items[0]!.textContent?.includes('P1')]).toEqual([before, true]);
+  const copy = items[0]!.querySelector('.intake-card-copy')?.textContent ?? '';
+  expect(copy).toMatch(/ANS_SECRET[\s\S]*RED_NOTE[\s\S]*CORR_SECRET/);
+  await clickElement(items[0]!.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')!);
+  expect(check.checked).toBe(before);
+});

@@ -86,8 +86,9 @@
   .intake-card-title { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
   .intake-card-title strong { font-size: var(--type-title-md); font-weight: 660; }
   .intake-card-compact-preview {
-    display: block; width: 100%; margin-top: 6px; padding: 0; border: 0; background: transparent; color: var(--on-surface-variant);
-    font-size: var(--type-body-sm); line-height: 1.5; text-align: start; cursor: pointer; overflow: hidden; text-overflow: ellipsis;
+    position: relative; display: block; width: 100%; max-width: 100%; min-width: 0; margin-top: 6px; padding: 0.15em 0;
+    border: 0; background: transparent; color: var(--on-surface-variant); font-size: var(--type-body-sm);
+    line-height: 1.5; text-align: start; cursor: pointer; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap;
   }
   .intake-card-copy { display: grid; gap: 12px; margin-top: 12px; min-width: 0; }
@@ -151,4 +152,12 @@
       grid-column: 2; grid-row: 1 / span 6; position: sticky; top: calc(var(--top-bar-height) + 14px); margin-top: 0;
     }
   }
+}
+
+@layer overrides {
+  .intake-card-compact-preview .katex-display { display: inline; margin: 0; padding: 0; overflow: visible; }
+  .intake-card-compact-preview .katex-display > .katex {
+    display: inline; width: auto; max-width: none; margin: 0; padding: 0; font-size: 1.05em; line-height: inherit;
+  }
+  .intake-card-compact-preview .katex { max-width: none; font-size: 1.05em; }
 }
