@@ -188,6 +188,22 @@ studioPgTest('MAN-459 pocket replay ignores mark order, rejects mutated set & al
   expect(second.notesCreated[0]!.id).not.toBe(saved.notesCreated[0]!.id);
   expect((await organizer.snapshot()).notes).toHaveLength(4);
 
+  // Lowercase & padded code/topic canonicalize consistently across fresh write and replay.
+  const messyReqId = stableId('man459-messy');
+  const messyMarks = [
+    { code: ` ${i1.code.toLowerCase()} `, topic: ` ${i1.title} `, mark: 'flagged' as const },
+    { code: ` ${i0.code.toLowerCase()} `, topic: ` ${i0.title} `, mark: 'checked' as const },
+  ];
+  const messySaved = await organizer.reconcilePocketCheatsheet({
+    ...base, requestId: messyReqId, marks: messyMarks,
+  }, '0');
+  expect(messySaved.notesCreated[0]).toMatchObject({ code: i1.code, topic: i1.title });
+  const messyReplay = await organizer.reconcilePocketCheatsheet({
+    ...base, requestId: messyReqId, marks: firstMarks,
+  }, '0');
+  expect(messyReplay).toEqual(messySaved);
+  expect((await organizer.snapshot()).notes).toHaveLength(6);
+
   // Authority bump rejects stale uncommitted version; erasure watermark rejects stale watermark replay.
   await mutateFactAccess(db, conceptA, { bumpEpoch: true });
   await expect(organizer.reconcilePocketCheatsheet({

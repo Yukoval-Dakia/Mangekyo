@@ -164,4 +164,59 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
     expect(reconcilePosts()).toHaveLength(countBeforeAuth);
     expect(view.container.querySelector('.tv2-cheatsheet-preview')).toBeNull();
   });
+
+  it('S1/S2: 卸载期间撤权与水位事件清空待确认缓存，存储异常时 fail-closed 不复用 requestId', async () => {
+    const sheet = makeSheet('PK3-VER-001', '2027-01-03');
+    let postMode: '503' | 'ok' = '503';
+    reply = (url, init) => {
+      if (url.includes('/today/pocket-cheatsheet?')) return json(sheet);
+      if (url.endsWith('/today/pocket-cheatsheet/reconcile') && init?.method === 'POST') {
+        if (postMode === '503') return json({ error: 'gateway' }, 503);
+        return json({
+          stabilizedCount: 0, flaggedCount: 1,
+          notesCreated: [{ id: 'note-2', rev: 1, code: 'PK-04', topic: '安培力方向' }],
+        }, 200, { 'X-Deletion-Watermark': '0' });
+      }
+      return json({});
+    };
+    const mountAndSave = async () => {
+      const view = await mountComponent(<ExamTaperCard data={cardData} />);
+      const toggle = [...view.container.querySelectorAll<HTMLButtonElement>('button')]
+        .find(b => b.getAttribute('aria-expanded') !== null)!;
+      await clickElement(toggle);
+      await clickElement(chip(view.container, 'PK-04', 'flagged'));
+      await clickElement(saveButton(view.container));
+      return view;
+    };
+
+    const v1 = await mountAndSave();
+    const id1 = reconcilePosts().at(-1)!.requestId;
+    expect(sessionStorage.getItem('mangekyo:pending-pocket-reconcile')).toContain(id1);
+    await v1.unmount();
+    await act(() => { window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT)); });
+    expect(sessionStorage.getItem('mangekyo:pending-pocket-reconcile')).toBeNull();
+
+    const v2 = await mountAndSave();
+    const id2 = reconcilePosts().at(-1)!.requestId;
+    expect(id2).not.toBe(id1);
+    await v2.unmount();
+    await act(() => { window.dispatchEvent(new Event(latestKey)); });
+    expect(sessionStorage.getItem('mangekyo:pending-pocket-reconcile')).toBeNull();
+
+    await using v3 = scoped(await mountAndSave());
+    const id3 = reconcilePosts().at(-1)!.requestId;
+    expect(id3).not.toBe(id2);
+    const countBeforeError = reconcilePosts().length;
+    const getSpy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+    await clickElement(saveButton(v3.container));
+    expect(reconcilePosts()).toHaveLength(countBeforeError);
+    expect(v3.container.querySelector('[data-save-state="rejected"]')).not.toBeNull();
+    expect(sessionStorage.getItem('mangekyo:pending-pocket-reconcile')).toBeNull();
+    getSpy.mockRestore();
+    postMode = 'ok';
+    await clickElement(saveButton(v3.container));
+    expect(reconcilePosts().at(-1)!.requestId).not.toBe(id3);
+  });
 });

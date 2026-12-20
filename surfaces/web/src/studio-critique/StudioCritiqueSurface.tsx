@@ -227,7 +227,9 @@ function StudioSession() {
     setVerifying(false);
     setEdits(prev => new Map([...prev].filter(([id]) => visible.has(id))));
     setLensFeedbacks(prev => new Map([...prev].filter(([id]) => visible.has(id))));
-    setCritiqueMetas(prev => new Map([...prev].filter(([id]) => visible.has(id))));
+    setCritiqueMetas(prev => new Map(
+      [...prev].filter(([id, meta]) => visible.get(id) === meta.projectRev),
+    ));
     setActiveId(id => visible.has(id) ? id : projects[0]?.id ?? '');
     setData(prev => ({ ...prev, projects }));
     if (options.refreshCuriosity) {
@@ -292,15 +294,18 @@ function StudioSession() {
     rawLensFeedback.lens === active.activeLens
     ? rawLensFeedback
     : null;
+  const persistedCritiqueSource = latestDraft?.critiqueSource;
   const rawCritiqueMeta = active ? critiqueMetas.get(active.id) : undefined;
   const matchedCritiqueMeta = active && latestDraft && rawCritiqueMeta &&
     rawCritiqueMeta.projectId === active.id &&
+    rawCritiqueMeta.projectRev === active.rev &&
     rawCritiqueMeta.draftVersion === latestDraft.version &&
-    rawCritiqueMeta.layer === currentCritiqueLayer
+    rawCritiqueMeta.layer === currentCritiqueLayer &&
+    (!persistedCritiqueSource || rawCritiqueMeta.source === persistedCritiqueSource)
     ? rawCritiqueMeta
     : null;
   const effectiveCritiqueSource = latestDraft?.annotations.length
-    ? (matchedCritiqueMeta?.source ?? inferCritiqueSource(latestDraft))
+    ? (persistedCritiqueSource ?? matchedCritiqueMeta?.source ?? inferCritiqueSource(latestDraft))
     : null;
   const canReevaluateCritique = Boolean(
     active && latestDraft && currentCritiqueLayer && effectiveCritiqueSource === 'fallback',
@@ -558,6 +563,7 @@ function StudioSession() {
                 const next = new Map(prev);
                 next.set(project.id, {
                   projectId: project.id,
+                  projectRev: project.rev,
                   draftVersion: latest.version,
                   layer,
                   source: result.skillSource === 'llm' && !result.degraded ? 'llm' : 'fallback',
@@ -802,7 +808,9 @@ function StudioSession() {
                       </p>
                     ) : null}
                     {brief && outline.length < 3 && (
-                      <p className="sc-muted" id="studio-spine-hint">{activeKind.spineHint}</p>
+                      <p className="sc-muted" id="studio-spine-hint" data-project-kind={activeKind.value}>
+                        {activeKind.spineHint}
+                      </p>
                     )}
                     {latestDraft && (
                       <DraftHistory
@@ -840,6 +848,7 @@ function StudioSession() {
                       key={active.id}
                       scope={active.stage}
                       projectKind={active.kind}
+                      data-project-kind={activeKind.value}
                       id="studio-editor"
                       className="sc-field"
                       aria-label={brief ? activeKind.spineLabel : activeKind.draftLabel}

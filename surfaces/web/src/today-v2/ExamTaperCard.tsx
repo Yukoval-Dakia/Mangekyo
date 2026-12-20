@@ -122,7 +122,7 @@ function isPendingEntryValid(entry: PendingPocketEntry): boolean {
   try {
     return localStorage.getItem(COMMAND_WATERMARK_PREFIX + entry.requestId) === entry.deletionWatermark;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -136,6 +136,7 @@ function writePendingPocketStore(entries: PendingPocketEntry[]): void {
 }
 
 function readPendingPocketStore(): PendingPocketEntry[] {
+  ensurePendingPocketGuards();
   let raw: PendingPocketEntry[] = memoryPendingPocket;
   try {
     const stored = sessionStorage.getItem(PENDING_POCKET_STORAGE_KEY);
@@ -162,6 +163,22 @@ function readPendingPocketStore(): PendingPocketEntry[] {
 function clearPendingPocketStore(): void {
   writePendingPocketStore([]);
 }
+
+let pendingPocketGuardsInstalled = false;
+
+function ensurePendingPocketGuards(): void {
+  if (typeof window === 'undefined' || pendingPocketGuardsInstalled) return;
+  pendingPocketGuardsInstalled = true;
+  const clear = () => clearPendingPocketStore();
+  subscribeDeletionWatermark(clear, true);
+  window.addEventListener(AUTH_REQUIRED_EVENT, clear);
+  window.addEventListener(AUTH_RESTORED_EVENT, clear);
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === null || (event.key === latestKey && event.newValue === null)) clear();
+  });
+}
+
+ensurePendingPocketGuards();
 
 function pocketCardFingerprint(sheet: PocketCheatSheetData, resolvedZone: string): string {
   const items = sheet.panels.flatMap(panel =>

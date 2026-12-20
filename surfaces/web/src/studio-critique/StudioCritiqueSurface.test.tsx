@@ -87,14 +87,15 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
         }
         if (body.op === 'critique') {
           target.rev += 1;
+          const layer = typeof body.layer === 'string' ? body.layer : 'macro';
           const isLlm = critiqueMode === 'llm';
           const ann = {
-            id: isLlm ? 'llm-1' : 'fallback-macro-1', layer: 'macro',
+            id: isLlm ? `llm-${layer}-1` : `fallback-${layer}-1`, layer,
             quote: '第一段正文。', observation: isLlm ? '模型观察' : '本地观察', promptQuestion: '追问？',
           };
           target.drafts = [{
             ...target.drafts[0]!,
-            critiqueLayer: 'macro',
+            critiqueLayer: layer,
             critiqueSource: isLlm ? 'llm' : 'fallback',
             annotations: [ann],
           }];
@@ -147,6 +148,28 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     await clickElement(byText(view.container, '重评结构批注')!);
     expect(view.container.querySelector('[data-critique-source="llm"]')).not.toBeNull();
     expect(p1.drafts).toHaveLength(1);
+
+    // Server refresh updating critiqueSource to 'llm' overrides stale local 'fallback' cache.
+    critiqueMode = 'unauth';
+    await clickElement(byText(view.container, '请求段落批注')!);
+    expect(view.container.querySelector('[data-critique-source="fallback"]')).not.toBeNull();
+    expect(view.container.querySelector('a[href="/me?section=models"]')).not.toBeNull();
+    p1.rev += 1;
+    p1.drafts = [{
+      ...p1.drafts[0]!,
+      critiqueLayer: 'meso',
+      critiqueSource: 'llm',
+      annotations: [{
+        id: 'llm-meso-remote', layer: 'meso',
+        quote: '第一段正文。', observation: '远端模型观察', promptQuestion: '追问？',
+      }],
+    }];
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await flushMicrotasks(8);
+    expect(view.container.querySelector('[data-critique-source="llm"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-critique-source="fallback"]')).toBeNull();
+    expect(view.container.querySelector('a[href="/me?section=models"]')).toBeNull();
+    expect(byText(view.container, '重评段落批注')).toBeUndefined();
   });
 
   it('MAN-441 支持四类作品与可编辑目标，不按标题猜类，取消/IME 不误写，同题写作与代码引导分轨', async () => {
@@ -188,24 +211,33 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
 
     // Create essay then code with identical title and custom goal.
     await clickElement(byText(view.container, '新建作品')!);
+    const essayDefaultGoal = goalInput().value;
+    expect(essayDefaultGoal.length).toBeGreaterThan(0);
     await setInputValue(titleInput(), '分治策略');
     await clickElement(byText(view.container, '确认创建')!);
     await clickElement(byText(view.container, '新建作品')!);
     await clickElement(kindBtn('代码'));
-    expect(goalInput().value).not.toBe('聚焦核心论点与结构张力');
+    expect(goalInput().value).not.toBe(essayDefaultGoal);
     await setInputValue(titleInput(), '分治策略');
     await setInputValue(goalInput(), '控制递归栈深度与边界');
     await clickElement(byText(view.container, '确认创建')!);
 
     expect(posts().map(p => ({ title: p.title, kind: p.kind, goal: p.goal }))).toEqual([
-      { title: '分治策略', kind: 'essay', goal: '聚焦核心论点与结构张力' },
+      { title: '分治策略', kind: 'essay', goal: essayDefaultGoal },
       { title: '分治策略', kind: 'code', goal: '控制递归栈深度与边界' },
     ]);
-    // Active is code project -> spine editor uses code guidance, not essay thesis; switching back keeps essay.
-    expect(view.container.querySelector('#studio-editor')?.getAttribute('aria-label')).toBe('模块主干');
-    expect(view.container.querySelector('#studio-spine-hint')?.textContent).not.toContain('核心论点');
+    // Active is code project -> spine editor & hint bind to code kind; switching back binds to essay.
+    const editor = () => view.container.querySelector('#studio-editor');
+    const spineHint = () => view.container.querySelector('#studio-spine-hint');
+    const codeLabel = editor()?.getAttribute('aria-label');
+    const codeHint = spineHint()?.textContent;
+    expect(editor()?.getAttribute('data-project-kind')).toBe('code');
+    expect(spineHint()?.getAttribute('data-project-kind')).toBe('code');
     await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[0]!);
-    expect(view.container.querySelector('#studio-editor')?.getAttribute('aria-label')).toBe('作品主干');
+    expect(editor()?.getAttribute('data-project-kind')).toBe('essay');
+    expect(spineHint()?.getAttribute('data-project-kind')).toBe('essay');
+    expect(editor()?.getAttribute('aria-label')).not.toBe(codeLabel);
+    expect(spineHint()?.textContent).not.toBe(codeHint);
   });
 
   it('MAN-443 区分加载/真空态/首错/刷新失败并独立重试，保护未交稿、409 重读失败与撤权清态', async () => {

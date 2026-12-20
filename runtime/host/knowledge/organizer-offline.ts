@@ -264,7 +264,7 @@ export function openOrganizerReview(
         const current = calendar(params);
         const titles = new Map(sheet.panels.flatMap(panel => panel.items.map(row => [row.code, row.title] as const)));
         if (current.dayOf(current.now) !== sheet.generatedDate || sheet.version !== input.version ||
-            sheet.generatedDate !== input.generatedDate || marks.some(m => titles.get(m.code) !== m.topic))
+            sheet.generatedDate !== input.generatedDate || canonicalMarks.some(m => titles.get(m.code) !== m.topic))
           throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
         const save = (suffix: string, title: string, markdown: string) =>
           saveNote(tx, stableId('pocket-note', reqId, suffix), {

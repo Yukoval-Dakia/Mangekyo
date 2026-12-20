@@ -61,6 +61,7 @@ export type ReaderLensFeedback = {
 
 export type CritiqueFeedbackMeta = {
   readonly projectId: string;
+  readonly projectRev: number;
   readonly draftVersion: number;
   readonly layer: string;
   readonly source: 'llm' | 'fallback';
