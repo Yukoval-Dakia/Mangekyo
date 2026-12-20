@@ -3,7 +3,7 @@ import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { readCognitionEvents } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { expect, vi } from 'vitest';
-import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
+import { createToolResultArchive, globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
 import { blockWorkForSlot, createAgentCheckpointStore, openDurableJobs, readLearnerClock, requestWork } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse } from '../../../../executors/teaching/test/chat.ts';
@@ -11,6 +11,7 @@ import {
   confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner,
 } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { registerActiveTurn } from '../../core/session-effects.ts';
 import { getSession, sessionMountPermissions, unavailableReplyMessage } from '../sessions.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, startTeachingClock, studioPgTest } from './fixtures/studio-pg.ts';
@@ -725,3 +726,294 @@ studioPgTest('MAN-568 跨预览边界引文展开建课且重开不插入伪省�
   expect(seen[0]).not.toContain(quote);
   expect((await start()).material).toEqual(room.material);
 });
+
+studioPgTest('MAN-402 续讲成功后历史按轮保留仍获准的原问与中断草稿，撤权与清理不泄露', async db => {
+  const brokenStream = (text: string) => {
+    let sent = false;
+    return new Response(new ReadableStream({
+      pull(ctrl) {
+        if (!sent) {
+          sent = true;
+          ctrl.enqueue(new TextEncoder().encode(responseFrame({ content: text }, 'm-context', null)));
+        } else ctrl.error(new Error('socket closed'));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  let step = 0;
+  const lenFrame = (content: string) =>
+    sseResponse(responseFrame({ content }, 'm-context', 'length') + 'data: [DONE]\n\n');
+  await using interaction = await openInteraction(db, () => {
+    const cur = step++;
+    if (cur === 0) return lenFrame('先画受力图 $a=');
+    if (cur === 1) return brokenStream('传输中断草稿');
+    if (cur === 2) return '最终加速度结论';
+    if (cur === 3) return lenFrame('附件截断草稿');
+    return '附件续讲结论';
+  }, true);
+  const { api, route, runWorker, start } = interaction;
+  const sid = await start('man402-s1', '求斜面加速度');
+  const path = '/api/sessions/' + sid;
+  const firstFail = (await api('GET', path)).body;
+  expect(firstFail).toMatchObject({
+    status: 'failed', failureKind: 'length', pendingAnswer: '求斜面加速度', interruptedReply: '先画受力图 $a=', turns: [],
+  });
+  const second = await api('POST', path + '/answers', {
+    parentId: firstFail.currentTurnId, requestId: 'man402-t2', answer: '算加速度', route,
+  });
+  expect(second.status).toBe(202);
+  await runWorker();
+  const secondFail = (await api('GET', path)).body;
+  expect(secondFail).toMatchObject({
+    status: 'unknown', failureKind: 'transport', pendingAnswer: '算加速度', interruptedReply: '传输中断草稿',
+  });
+  const third = await api('POST', path + '/answers', {
+    parentId: secondFail.currentTurnId, requestId: 'man402-t3', answer: '给出结论', route,
+  });
+  expect(third.status).toBe(202);
+  await runWorker();
+  for (let i = 0; i < 2; i++) {
+    const view = await interaction.session(sid);
+    expect(view).toMatchObject({ status: 'ready', currentTurnId: third.body.currentTurnId });
+    expect(view).not.toHaveProperty('failureKind');
+    expect(view).not.toHaveProperty('interruptedReply');
+    expect(view.turns).toMatchObject([
+      {
+        turnId: firstFail.currentTurnId, answer: '求斜面加速度', action: 'reply_unavailable', message: '',
+        interrupted: true, failureKind: 'length', interruptedReply: '先画受力图 $a=', artifacts: [],
+      },
+      {
+        turnId: secondFail.currentTurnId, answer: '算加速度', action: 'reply_unavailable', message: '',
+        interrupted: true, failureKind: 'transport', interruptedReply: '传输中断草稿', artifacts: [],
+      },
+      { turnId: third.body.currentTurnId, answer: '给出结论', action: 'companion_reply', message: '最终加速度结论' },
+    ]);
+  }
+  await db.query('DELETE FROM studio_turn_stream WHERE turn_id=$1', [firstFail.currentTurnId]);
+  const cleaned = await interaction.session(sid);
+  expect(cleaned.turns[0]).toMatchObject({ answer: '求斜面加速度', interrupted: true, message: '' });
+  expect(cleaned.turns[0]).not.toHaveProperty('interruptedReply');
+
+  const matId = stableId('material', 'man402-att');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(
+      tx, tick, matId, 'activity.textMaterial', { title: '材料', text: '附件内容' }, ['storage', 'teaching'],
+    )));
+  const attStart = await api('POST', '/api/sessions', {
+    caseId: 'companion', requestId: 'man402-att1', question: '讲解附件', attachment: { id: matId, mode: 'ask' }, route,
+  });
+  expect(attStart.status).toBe(202);
+  await runWorker();
+  const attFollow = await api('POST', '/api/sessions/' + attStart.body.id + '/answers', {
+    parentId: attStart.body.currentTurnId, requestId: 'man402-att2', answer: '继续讲', route,
+  });
+  expect(attFollow.status).toBe(202);
+  await runWorker();
+  const beforeRevoke = await interaction.session(attStart.body.id);
+  expect(beforeRevoke.turns[0]).toMatchObject({ interrupted: true, interruptedReply: '附件截断草稿' });
+  await mutateFactAccess(db, matId, { purpose: ['storage'], bumpEpoch: true });
+  const afterRevoke = await interaction.session(attStart.body.id);
+  expect(afterRevoke.turns[0]).not.toHaveProperty('interruptedReply');
+  expect(afterRevoke.turns[1]).toMatchObject({ action: 'reply_unavailable' });
+  expect(JSON.stringify(afterRevoke)).not.toMatch(/附件截断草稿|附件续讲结论/);
+}, { timeout: 25000 });
+
+studioPgTest('MAN-532 课堂普通追问按权限与命令来源恢复原问，开课种子与撤权不泄露', async db => {
+  let step = 0;
+  await using interaction = await openInteraction(db, () => {
+    const cur = step++;
+    if (cur === 2) return prompt;
+    return `讲师答复-${cur}`;
+  }, true);
+  const { api, runWorker, respond, route } = interaction;
+  const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
+  const prepped = await rooms.prepInBackground({
+    requestId: 'man532-prep', topic: '力学复习', minutes: 15,
+    blocks: [
+      { id: 'e1', kind: 'explanation', title: '受力', markdown: '先画受力图。' },
+      {
+        id: 'q1', kind: 'question', title: '随堂题',
+        snapshot: { prompt: '求加速度', kind: 'short-answer' }, gradingKey: { expected: '5' },
+      },
+    ],
+  });
+  const chat = async (requestId: string, message: string, blockId?: string) => {
+    const res = await api('POST', '/api/classrooms/' + prepped.id + '/chat', {
+      requestId, message, ...(blockId && { blockId }),
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    await runWorker('pending');
+    return (res.body as unknown as { turnId: string }).turnId;
+  };
+  const c1 = await chat('man532-c1', '第一条普通追问', 'q1');
+  const c2 = await chat('man532-c2', '第二条普通追问');
+  const c3 = await chat('man532-c3', '第三条互动追问');
+  const card = await studioHost(db).snapshot(tx => currentPrompt(tx, c3));
+  expect((await respond(card!.checkId, { answers })).status).toBe(202);
+  await runWorker('pending');
+  await rooms.submitBlock(prepped.id, 'q1', { requestId: 'man532-sub', answer: '5' });
+
+  const view = await interaction.session(prepped.sessionId);
+  expect(view.turns.map(t => ({ turnId: t.turnId, answer: t.answer }))).toEqual([
+    { turnId: c1, answer: '第一条普通追问' },
+    { turnId: c2, answer: '第二条普通追问' },
+    { turnId: c3, answer: '第三条互动追问' },
+  ]);
+  expect(view.interactionReceipts).toHaveLength(1);
+  expect(view.interactionReceipts![0]!.turnId).toBe(c3);
+  expect(JSON.stringify(view)).not.toMatch(/防剧透护栏|当前聚焦讲义块|gradingKey/);
+
+  const started = await api('POST', '/api/classrooms', {
+    requestId: 'man532-start', topic: '开场课', minutes: 10, route,
+    blocks: [{ id: 'e1', kind: 'explanation', title: '开场', markdown: '欢迎。' }],
+  });
+  expect(started.status, JSON.stringify(started.body)).toBe(202);
+  await runWorker('pending');
+  const startSessionId = (started.body as unknown as { sessionId: string }).sessionId;
+  const startView = await interaction.session(startSessionId);
+  expect(startView.turns.every(t => t.answer === undefined)).toBe(true);
+
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(
+      tx, tick, stableId('man532-hold'), 'companion.memoryHold', { target: c1, held: true }, ['storage'],
+    )));
+  const heldView = await interaction.session(prepped.sessionId);
+  expect(heldView.turns[0]!.answer).toBeUndefined();
+  expect(heldView.turns[1]!.answer).toBe('第二条普通追问');
+
+  const { send } = studioTestCommands(db, [interaction.activity], 'man532-revoke', 'teaching');
+  await send('activity.setWorkspaceTeaching', 'revoke-c2', { id: c2, expectedRev: 1, enabled: false });
+  const revokedTurn = await interaction.session(prepped.sessionId);
+  expect(revokedTurn.turns[1]).toMatchObject({ action: 'reply_unavailable' });
+  expect(revokedTurn.turns[1]!.answer).toBeUndefined();
+
+  await mutateFactAccess(db, prepped.id, { purpose: ['storage'], bumpEpoch: true });
+  const revokedRoom = await interaction.session(prepped.sessionId);
+  expect(revokedRoom.turns.every(t => t.answer === undefined)).toBe(true);
+  expect((await api('GET', '/api/sessions/' + prepped.sessionId)).status).toBe(200);
+}, { timeout: 25000 });
+
+studioPgTest('MAN-579 自动解挂中性归因并与停止、跳过、迟到请求及课堂入口隔离', async db => {
+  let wantPrompt = true;
+  await using interaction = await openInteraction(db, () => (wantPrompt ? prompt : '续跑完成'), true);
+  const { api, route, runWorker, start, respond } = interaction;
+  const s1 = await start('man579-pagehide', '考考我1');
+  const ab1 = await api('POST', '/api/sessions/' + s1 + '/abandon', { turnId: s1, reason: 'pagehide' });
+  expect(ab1.body).toEqual({ abandoned: true });
+  const dup = await api('POST', '/api/sessions/' + s1 + '/abandon', { turnId: s1, reason: 'pagehide' });
+  expect(dup.body).toEqual({ abandoned: false });
+  const v1 = await interaction.session(s1);
+  expect(v1.status).toBe('ready');
+  expect(v1.interactionReceipts).toBeUndefined();
+  expect(v1.turns[0]!.message + v1.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+  expect(await createAgentCheckpointStore(db, studioLearner, s1).status(s1)).toBe('abandoned');
+  wantPrompt = false;
+  const next1 = await api('POST', '/api/sessions/' + s1 + '/answers', {
+    parentId: s1, requestId: 'man579-follow1', answer: '新问题', route,
+  });
+  expect(next1.status).toBe(202);
+  await runWorker();
+  expect((await api('POST', '/api/sessions/' + s1 + '/abandon', { turnId: s1 })).body).toEqual({ abandoned: false });
+
+  wantPrompt = true;
+  const s2 = await start('man579-topic', '考考我2');
+  wantPrompt = false;
+  const topic = await api('POST', '/api/sessions/' + s2 + '/answers', {
+    parentId: s2, requestId: 'man579-newtopic', answer: '换个话题', route,
+  });
+  expect(topic.status).toBe(202);
+  await runWorker();
+  const v2 = await interaction.session(s2);
+  expect(v2.turns[0]!.message + v2.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+
+  wantPrompt = true;
+  const s3 = await start('man579-cancel', '考考我3');
+  const cancelled = await api('POST', '/api/sessions/' + s3 + '/cancel');
+  expect(cancelled.body).toMatchObject({ cancelled: true });
+  const v3 = await interaction.session(s3);
+  expect(v3.turns[0]!.rationale).toContain('停止生成');
+
+  wantPrompt = true;
+  const s4 = await start('man579-skip', '考考我4');
+  wantPrompt = false;
+  const card4 = await studioHost(db).snapshot(tx => currentPrompt(tx, s4));
+  expect((await respond(card4!.checkId, { skipped: true })).status).toBe(202);
+  await runWorker();
+  expect((await api('POST', '/api/sessions/' + s4 + '/abandon', { turnId: s4 })).body).toEqual({ abandoned: false });
+  const v4 = await interaction.session(s4);
+  expect(v4.interactionReceipts).toMatchObject([{ checkId: card4!.checkId, state: 'skipped' }]);
+  expect(v4.turns[0]!.message).toBe('续跑完成');
+
+  await db.query(
+    `UPDATE derivations SET value = jsonb_build_object(
+       'action','companion_reply','rationale','已按你的要求停止生成。',
+       'message','已停止生成。你可以修改问题或继续追问。',
+       'reads','[]'::jsonb,'evidenceIds','[]'::jsonb,'model','m-context'
+     ) WHERE learner_id=$1 AND slot_key=$2`,
+    [studioLearner, s1],
+  );
+  const legacy = await interaction.session(s1);
+  expect(legacy.turns[0]!.message + legacy.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成/);
+
+  const { send } = studioTestCommands(db, [interaction.activity], 'man579-revoke', 'teaching');
+  await send('activity.setWorkspaceTeaching', 'revoke-s2', { id: s2, expectedRev: 1, enabled: false });
+  const revokedAuto = await interaction.session(s2);
+  expect(revokedAuto.turns[0]).toMatchObject({ action: 'reply_unavailable' });
+
+  const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
+  const room = await rooms.prepInBackground({
+    requestId: 'man579-room', topic: '课堂互动', minutes: 10,
+    blocks: [{ id: 'e1', kind: 'explanation', title: '讲解', markdown: '内容' }],
+  });
+  wantPrompt = true;
+  const rc1 = await api('POST', '/api/classrooms/' + room.id + '/chat', {
+    requestId: 'man579-rc1', message: '课堂提问一',
+  });
+  expect(rc1.status).toBe(202);
+  await runWorker('pending');
+  wantPrompt = false;
+  const rc2 = await api('POST', '/api/classrooms/' + room.id + '/chat', {
+    requestId: 'man579-rc2', message: '课堂换话题',
+  });
+  expect(rc2.status).toBe(202);
+  await runWorker('pending');
+  const rv = await interaction.session(room.sessionId);
+  expect(rv.turns[0]!.message + rv.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+
+  expect((registerActiveTurn(s1).signal.reason as Error).message).toBe('interaction_ended');
+  expect((registerActiveTurn(s3).signal.reason as Error).message).toBe('user_cancelled');
+
+  wantPrompt = true;
+  const s5 = await start('man579-crash-abandon', '考考我5');
+  expect(await createAgentCheckpointStore(db, studioLearner, s5).abandon(s5)).toBe(true);
+  const ab5 = () => api('POST', '/api/sessions/' + s5 + '/abandon', { turnId: s5 });
+  expect((await ab5()).body).toEqual({ abandoned: true });
+  expect((await ab5()).body).toEqual({ abandoned: false });
+  const v5 = await interaction.session(s5);
+  expect(v5.status).toBe('ready');
+  expect(v5.turns[0]!.message + v5.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+
+  const s6 = await start('man579-race-cancel', '考考我6');
+  expect(await createAgentCheckpointStore(db, studioLearner, s6).abandon(s6)).toBe(true);
+  const cancel6 = () => api('POST', '/api/sessions/' + s6 + '/cancel');
+  expect((await cancel6()).body).toMatchObject({ cancelled: true });
+  expect((await cancel6()).body).toMatchObject({ cancelled: false });
+  const v6 = await interaction.session(s6);
+  expect(v6.status).toBe('ready');
+  expect(v6.turns[0]!.message + v6.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
+  expect((registerActiveTurn(s6).signal.reason as Error).message).toBe('interaction_ended');
+
+  const s7 = await start('man579-race-answer', '考考我7');
+  expect(await createAgentCheckpointStore(db, studioLearner, s7).abandon(s7)).toBe(true);
+  await db.query("UPDATE work SET state='satisfied' WHERE slot_key=$1", [s7]);
+  wantPrompt = false;
+  const ans7 = await api('POST', '/api/sessions/' + s7 + '/answers', {
+    parentId: s7, requestId: 'man579-follow7', answer: '并发后继续', route,
+  });
+  expect(ans7.status).toBe(202);
+  expect(ans7.body.currentTurnId).not.toBe(s7);
+  expect(await globalTurnSteeringRegistry.channelFor(s7).pollSteer()).toEqual([]);
+  await runWorker();
+  const v7 = await interaction.session(s7);
+  expect(v7.status).toBe('ready');
+  expect(v7.turns.at(-1)).toMatchObject({ turnId: ans7.body.currentTurnId, message: '续跑完成' });
+}, { timeout: 30000 });
