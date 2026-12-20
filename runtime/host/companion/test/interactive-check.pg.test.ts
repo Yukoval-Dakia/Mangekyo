@@ -3,7 +3,7 @@ import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { readCognitionEvents } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { expect, vi } from 'vitest';
-import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
+import { createToolResultArchive, globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
 import { blockWorkForSlot, createAgentCheckpointStore, openDurableJobs, readLearnerClock, requestWork } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse } from '../../../../executors/teaching/test/chat.ts';
@@ -1001,4 +1001,19 @@ studioPgTest('MAN-579 自动解挂中性归因并与停止、跳过、迟到请�
   expect(v6.status).toBe('ready');
   expect(v6.turns[0]!.message + v6.turns[0]!.rationale).not.toMatch(/按你的要求|停止生成|跳过/);
   expect((registerActiveTurn(s6).signal.reason as Error).message).toBe('interaction_ended');
+
+  const s7 = await start('man579-race-answer', '考考我7');
+  expect(await createAgentCheckpointStore(db, studioLearner, s7).abandon(s7)).toBe(true);
+  await db.query("UPDATE work SET state='satisfied' WHERE slot_key=$1", [s7]);
+  wantPrompt = false;
+  const ans7 = await api('POST', '/api/sessions/' + s7 + '/answers', {
+    parentId: s7, requestId: 'man579-follow7', answer: '并发后继续', route,
+  });
+  expect(ans7.status).toBe(202);
+  expect(ans7.body.currentTurnId).not.toBe(s7);
+  expect(await globalTurnSteeringRegistry.channelFor(s7).pollSteer()).toEqual([]);
+  await runWorker();
+  const v7 = await interaction.session(s7);
+  expect(v7.status).toBe('ready');
+  expect(v7.turns.at(-1)).toMatchObject({ turnId: ans7.body.currentTurnId, message: '续跑完成' });
 }, { timeout: 30000 });

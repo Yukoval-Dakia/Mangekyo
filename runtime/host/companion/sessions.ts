@@ -727,8 +727,12 @@ export async function openStudio(
       const req = buildTurnRequest(reqId, session, parent, text, rest);
       const prior = await replay(req);
       if (prior) return prior;
-      const last = await lastTurn(session, parent);
-      const abandoned = await abandonInteraction(session, parent, 'interaction_ended');
+      let last = await lastTurn(session, parent);
+      const abandonOutcome = await tryAbandonInteraction(session, parent, 'interaction_ended');
+      const abandoned = abandonOutcome !== 'not_abandoned';
+      if (abandonOutcome === 'not_abandoned' && last.status === 'pending') {
+        last = await lastTurn(session, parent);
+      }
       if (abandoned || last.status !== 'pending') {
         return submitOrReplay(req, last.submission.caseId, rest);
       }
