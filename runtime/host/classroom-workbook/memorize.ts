@@ -265,8 +265,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const reviewSnapshot = !deckId || deckId === 'personal'
         ? (await hc.loadFlowDirectorySnapshot(tx, {
           purpose: hc.purpose,
-          directory: 'memorize',
-          includeDerivations: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
+          directory: 'planning',
+          includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
         })).snap : undefined;
       const permitted = reviewSnapshot && await permittedMaterialIds(
         tx, reviewSnapshot.factsById.values(), Date.parse(asOf), await listMemoryHolds(tx),

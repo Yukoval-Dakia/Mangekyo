@@ -628,7 +628,7 @@ export async function readFlowDirectory(
     const covered = await catalogCovers(tx, { types: allowedTypes, purposes: [purpose] });
     const rows = covered
       ? await queryExtendedCovered(tx, scope, purpose, allowedTypes, excludeHeld)
-      : await queryExtendedLedger(tx, scope, allowedTypes, excludeHeld, ledgerEdges, ledgerBasisLinks);
+      : await queryExtendedLedger(tx, scope, purpose, allowedTypes, excludeHeld, ledgerEdges);
     return reopenOrdered(tx, rows.map(r => r.id), { purpose });
   }
   const listArg = typeof scope === 'object'
