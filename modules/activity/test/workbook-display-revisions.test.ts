@@ -48,22 +48,17 @@ it('同卷多题共用一次授权链验证，展示许可仍须可读', async (
 it('授权链不连续时拒绝旧展示，新快照须重新验证', async () => {
   grantsOnly.mockResolvedValueOnce(false);
   const item = openItems();
-  expect(await item('a')).toBe('unknown');
-  expect(await item('b')).toBe('unknown');
-  expect(permit).not.toHaveBeenCalled();
-  expect(await openItems()('a')).toBe('independent');
+  expect([await item('a'), await item('b'), permit.mock.calls.length, await openItems()('a')])
+    .toEqual(['unknown', 'unknown', 0, 'independent']);
   expect(grantsOnly).toHaveBeenCalledTimes(2);
 });
 
 it.each([undefined, '2', 0, -1, 1.5, 4])('拒绝无效或未来的展示版本 %s', async rev => {
   row = display(rev);
-  expect(await openItems()('a')).toBe('unknown');
-  expect(grantsOnly).not.toHaveBeenCalled();
-  expect(permit).not.toHaveBeenCalled();
+  expect([await openItems()('a'), grantsOnly.mock.calls.length, permit.mock.calls.length]).toEqual(['unknown', 0, 0]);
 });
 
 it('同版展示无需查询授权链', async () => {
   row = display(3);
-  expect(await openItems()('a')).toBe('independent');
-  expect(grantsOnly).not.toHaveBeenCalled();
+  expect([await openItems()('a'), grantsOnly.mock.calls.length]).toEqual(['independent', 0]);
 });

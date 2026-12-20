@@ -22,60 +22,43 @@ async function scratchSchema(pool: pg.Pool, label: string) {
 
 async function catalog(db: Db, schema: string) {
   const rows = async (sql: string) => (await db.query<Record<string, unknown>>(sql, [schema])).rows;
-  const normalize = <T>(value: T): T => JSON.parse(JSON.stringify(value).split(schema).join('<schema>')) as T;
+  const queries = {
+    tables: `SELECT c.relname AS table_name, c.relkind::text AS kind, a.attnum, a.attname,
+      format_type(a.atttypid, a.atttypmod) AS data_type, a.attnotnull, pg_get_expr(d.adbin, d.adrelid) AS default_expr
+      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+      ORDER BY c.relname, a.attnum`,
+    constraints: `SELECT c.relname AS table_name, con.conname, con.contype::text AS kind,
+      pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con
+      JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 ORDER BY c.relname, con.conname`,
+    indexes: 'SELECT tablename AS table_name, indexname, indexdef AS definition FROM pg_indexes WHERE schemaname = $1 ORDER BY tablename, indexname',
+    triggers: `SELECT c.relname AS table_name, t.tgname, pg_get_triggerdef(t.oid) AS definition FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND NOT t.tgisinternal ORDER BY c.relname, t.tgname`,
+    functions: `SELECT p.proname, pg_get_functiondef(p.oid) AS definition FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = $1 ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)`,
+    views: `SELECT c.relname AS view_name, c.relkind::text AS kind, pg_get_viewdef(c.oid, true) AS definition
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY c.relname`,
+    enums: `SELECT t.typname, e.enumlabel, e.enumsortorder FROM pg_type t
+      JOIN pg_enum e ON e.enumtypid = t.oid JOIN pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = $1 ORDER BY t.typname, e.enumsortorder`,
+    sequences: `SELECT sequencename, start_value, min_value, max_value, increment_by, cycle, cache_size
+      FROM pg_sequences WHERE schemaname = $1 ORDER BY sequencename`,
+  };
+  const entries = await Promise.all(Object.entries(queries).map(async ([k, sql]) => [k, await rows(sql)] as const));
+  return JSON.parse(JSON.stringify(Object.fromEntries(entries)).split(schema).join('<schema>'));
+}
 
-  const tables = await rows(`
-    SELECT c.relname AS table_name, c.relkind::text AS kind, a.attnum, a.attname,
-           format_type(a.atttypid, a.atttypmod) AS data_type, a.attnotnull,
-           pg_get_expr(d.adbin, d.adrelid) AS default_expr
-    FROM pg_attribute a
-    JOIN pg_class c ON c.oid = a.attrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-    WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
-    ORDER BY c.relname, a.attnum`);
-  const constraints = await rows(`
-    SELECT c.relname AS table_name, con.conname, con.contype::text AS kind,
-           pg_get_constraintdef(con.oid) AS definition
-    FROM pg_constraint con
-    JOIN pg_class c ON c.oid = con.conrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = $1
-    ORDER BY c.relname, con.conname`);
-  const indexes = await rows(`
-    SELECT tablename AS table_name, indexname, indexdef AS definition
-    FROM pg_indexes WHERE schemaname = $1 ORDER BY tablename, indexname`);
-  const triggers = await rows(`
-    SELECT c.relname AS table_name, t.tgname, pg_get_triggerdef(t.oid) AS definition
-    FROM pg_trigger t
-    JOIN pg_class c ON c.oid = t.tgrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = $1 AND NOT t.tgisinternal
-    ORDER BY c.relname, t.tgname`);
-  const functions = await rows(`
-    SELECT p.proname, pg_get_functiondef(p.oid) AS definition
-    FROM pg_proc p
-    JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = $1
-    ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)`);
-  const views = await rows(`
-    SELECT c.relname AS view_name, c.relkind::text AS kind, pg_get_viewdef(c.oid, true) AS definition
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = $1 AND c.relkind IN ('v', 'm')
-    ORDER BY c.relname`);
-  const enums = await rows(`
-    SELECT t.typname, e.enumlabel, e.enumsortorder
-    FROM pg_type t
-    JOIN pg_enum e ON e.enumtypid = t.oid
-    JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE n.nspname = $1
-    ORDER BY t.typname, e.enumsortorder`);
-  const sequences = await rows(`
-    SELECT sequencename, start_value, min_value, max_value, increment_by, cycle, cache_size
-    FROM pg_sequences WHERE schemaname = $1 ORDER BY sequencename`);
-
-  return normalize({ tables, constraints, indexes, triggers, functions, views, enums, sequences });
+async function seedAtMigration(db: Db, version: number, body: string) {
+  await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
+  await db.query(`CREATE FUNCTION seed_v${version}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NULL; END $$`);
+  await db.query(`CREATE TRIGGER seed_legacy AFTER INSERT ON kernel_schema_migrations
+    FOR EACH ROW WHEN (NEW.version=${version}) EXECUTE FUNCTION seed_v${version}()`);
+  await applyKernelSchema(db);
 }
 
 suite('kernel schema migrations', () => {
@@ -91,19 +74,12 @@ suite('kernel schema migrations', () => {
     const { db, schema } = await scratchSchema(pool, 'schema_v24');
     schemas.push(schema);
     // Seed at the real v24 boundary without duplicating the old schema or exposing a partial migration API.
-    await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
-    await db.query(`CREATE FUNCTION seed_v24() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN
-        INSERT INTO learners(id,clock) VALUES('legacy',4),('empty',0);
-        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,created_tick,changed_tick)
-          VALUES('legacy','old','note.entry',1,5,4,4);
-        INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick)
-          VALUES('legacy','old',1,'{"text":"original"}','{storage}',false,'value','learner','first',4);
-        RETURN NULL;
-      END $$`);
-    await db.query(`CREATE TRIGGER seed_legacy AFTER INSERT ON kernel_schema_migrations
-      FOR EACH ROW WHEN (NEW.version=24) EXECUTE FUNCTION seed_v24()`);
-    await applyKernelSchema(db);
+    await seedAtMigration(db, 24, `
+      INSERT INTO learners(id,clock) VALUES('legacy',4),('empty',0);
+      INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,created_tick,changed_tick)
+        VALUES('legacy','old','note.entry',1,5,4,4);
+      INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick)
+        VALUES('legacy','old',1,'{"text":"original"}','{storage}',false,'value','learner','first',4);`);
     expect((await db.query('SELECT learner_id,tick,change_kind FROM change_set')).rows).toEqual([
       { learner_id: 'legacy', tick: '4', change_kind: 'gap' },
     ]);
@@ -126,28 +102,21 @@ suite('kernel schema migrations', () => {
   it('upgrades a populated v25 database without advancing projection authority watermarks', async () => {
     const { db, schema } = await scratchSchema(pool, 'schema_v25');
     schemas.push(schema);
-    await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
-    await db.query(`CREATE FUNCTION seed_v25() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN
-        INSERT INTO learners(id,clock,shadow_build,auth_changed_tick) VALUES('legacy',5,1,5);
-        INSERT INTO tombstones(learner_id,id,kind,generation) VALUES('legacy','gone','fact',3);
-        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,retracted_rev,created_tick,changed_tick)
-          VALUES('legacy','old','note.entry',1,0,'{storage}',NULL,5,5),
-            ('legacy','retired','note.entry',1,0,'{storage}',1,5,5);
-        INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick,write_kind)
-          VALUES('legacy','old',1,'{"text":"kept","basis":[{"id":"gone","rev":1,"epoch":"0"},{"id":"kept","rev":1,"epoch":"0"}]}','{storage}',false,'value','learner','first',5,'create'),
-            ('legacy','retired',1,'{"text":"retired","basis":[{"id":"kept","rev":1,"epoch":"0"}]}','{storage}',false,'value','learner','first',5,'create');
-        INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,
-          gather_tick,effective_tick,manifest,is_shadow)
-          VALUES('legacy','derived','note.entry','k','note/v1','{}'::jsonb,'{"kind":"value","value":1}','effective',
-            'current',5,5,'{"version":1,"learner":"legacy","purpose":"storage","gatherTick":5,"inputs":[{"kind":"fact","id":"old","rev":1,"accessEpoch":"0","mode":"following"}]}'::jsonb,false);
-        INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,changed_tick,scope_keys,evidence_eligible)
-          VALUES('legacy','note.entry','k','derived',5,'{}'::jsonb,true);
-        RETURN NULL;
-      END $$`);
-    await db.query(`CREATE TRIGGER seed_legacy AFTER INSERT ON kernel_schema_migrations
-      FOR EACH ROW WHEN (NEW.version=25) EXECUTE FUNCTION seed_v25()`);
-    await applyKernelSchema(db);
+    await seedAtMigration(db, 25, `
+      INSERT INTO learners(id,clock,shadow_build,auth_changed_tick) VALUES('legacy',5,1,5);
+      INSERT INTO tombstones(learner_id,id,kind,generation) VALUES('legacy','gone','fact',3);
+      INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,retracted_rev,created_tick,changed_tick)
+        VALUES('legacy','old','note.entry',1,0,'{storage}',NULL,5,5),
+          ('legacy','retired','note.entry',1,0,'{storage}',1,5,5);
+      INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick,write_kind)
+        VALUES('legacy','old',1,'{"text":"kept","basis":[{"id":"gone","rev":1,"epoch":"0"},{"id":"kept","rev":1,"epoch":"0"}]}','{storage}',false,'value','learner','first',5,'create'),
+          ('legacy','retired',1,'{"text":"retired","basis":[{"id":"kept","rev":1,"epoch":"0"}]}','{storage}',false,'value','learner','first',5,'create');
+      INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,
+        gather_tick,effective_tick,manifest,is_shadow)
+        VALUES('legacy','derived','note.entry','k','note/v1','{}'::jsonb,'{"kind":"value","value":1}','effective',
+          'current',5,5,'{"version":1,"learner":"legacy","purpose":"storage","gatherTick":5,"inputs":[{"kind":"fact","id":"old","rev":1,"accessEpoch":"0","mode":"following"}]}'::jsonb,false);
+      INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,changed_tick,scope_keys,evidence_eligible)
+        VALUES('legacy','note.entry','k','derived',5,'{}'::jsonb,true);`);
     expect((await db.query(`SELECT output_kind, input_kind, input_key, role FROM dependency
       WHERE learner_id='legacy' AND output_key='derived' ORDER BY role`)).rows).toEqual([
       { output_kind: 'derivation', input_kind: 'fact', input_key: 'old', role: 'access' },

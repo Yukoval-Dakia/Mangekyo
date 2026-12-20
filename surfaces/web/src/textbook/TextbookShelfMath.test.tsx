@@ -37,44 +37,33 @@ it('MAN-588 书架标题、知识点与摘要排版公式，保留导航、未�
     linkedConceptCount: 5, blockCount: 6, interactiveCount: 2, form: 'full',
   }]);
   const card = view.container.querySelector<HTMLAnchorElement>('.tb-book-card')!;
-  expect(card.tagName).toBe('A');
-  expect(card.getAttribute('href')).toBe('/textbooks/page#textbook=page-1');
+  expect([card.tagName, card.getAttribute('href')]).toEqual(['A', '/textbooks/page#textbook=page-1']);
   expect(card.querySelectorAll('a, button, input, select, textarea, [role="button"], [tabindex]')).toHaveLength(0);
   expect(card.querySelector('[role="img"][aria-label="未读更新"]')).not.toBeNull();
-  const titleEl = card.querySelector('.tb-book-title')!;
-  expect(visibleMath(titleEl)).toEqual(['an=Sn−Sn−1', 'n=2']);
+  expect(visibleMath(card.querySelector('.tb-book-title')!)).toEqual(['an=Sn−Sn−1', 'n=2']);
   const chips = [...card.querySelectorAll('.tb-book-concept-chip')];
   expect(visibleMath(chips[0]!)).toEqual(['2an=an−1+an+1']);
-  expect(chips[1]!.textContent).toBe('预算 $100 与 $200');
-  expect(visibleMath(chips[1]!)).toEqual([]);
-  expect(chips[2]!.textContent).toBe('残缺 $x_1');
-  expect(visibleMath(chips[2]!)).toEqual([]);
-  expect(chips[3]!.textContent).toBe('+2');
+  expect(chips.slice(1).map(el => [el.textContent, visibleMath(el)])).toEqual([
+    ['预算 $100 与 $200', []], ['残缺 $x_1', []], ['+2', []],
+  ]);
   expect(visibleMath(card.querySelector('.tb-book-excerpt')!)).toEqual(['an−an−1=d']);
 });
 
 it('MAN-588 纯文本、金额、未闭合公式与长标题在书架与考前速览安全回落', async () => {
-  const longTitle =
-    '预算 $100 与 $200 的长期规划，含未闭合 $a_n=S_n 与很长的章节名称用于检查换行';
-  await using shelf = await mountShelf([
-    { id: 'page-1', title: longTitle, rev: 1, linkedConceptTitles: ['$100 预算'] },
-  ]);
-  const titleEl = shelf.container.querySelector('.tb-book-title')!;
-  expect(visibleMath(titleEl)).toEqual([]);
-  expect(titleEl.textContent).toBe(longTitle);
-  const chip = shelf.container.querySelector('.tb-book-concept-chip')!;
-  expect(visibleMath(chip)).toEqual([]);
-  expect(chip.textContent).toBe('$100 预算');
+  const longTitle = '预算 $100 与 $200 的长期规划，含未闭合 $a_n=S_n 与很长的章节名称用于检查换行';
+  await using shelf = await mountShelf([{ id: 'page-1', title: longTitle, rev: 1, linkedConceptTitles: ['$100 预算'] }]);
+  expect(['.tb-book-title', '.tb-book-concept-chip'].map(sel => {
+    const el = shelf.container.querySelector(sel)!;
+    return [visibleMath(el), el.textContent];
+  })).toEqual([[[], longTitle], [[], '$100 预算']]);
 
   const mathTitle = '等比数列 $a_n=a_1q^{n-1}$ 与 $n=2$';
   await using panel = scoped(await mountComponent(<ExamMinefieldPanel page={page(mathTitle)} />));
   const heading = panel.container.querySelector('header strong')!;
-  expect(visibleMath(heading)).toEqual(['an=a1qn−1', 'n=2']);
-  expect(heading.textContent).toContain('考前速览 · ');
-  expect(panel.container.querySelector('strong a, strong button')).toBeNull();
+  expect([visibleMath(heading), heading.textContent?.includes('考前速览 · '),
+    panel.container.querySelector('strong a, strong button')]).toEqual([['an=a1qn−1', 'n=2'], true, null]);
 
   await using plain = scoped(await mountComponent(<ExamMinefieldPanel page={page(longTitle)} />));
   const plainHeading = plain.container.querySelector('header strong')!;
-  expect(visibleMath(plainHeading)).toEqual([]);
-  expect(plainHeading.textContent).toBe(`考前速览 · ${longTitle}`);
+  expect([visibleMath(plainHeading), plainHeading.textContent]).toEqual([[], `考前速览 · ${longTitle}`]);
 });

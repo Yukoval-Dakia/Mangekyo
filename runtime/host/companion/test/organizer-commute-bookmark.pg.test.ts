@@ -13,16 +13,25 @@ import { conceptId } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { seedStudio } from './companion-test-helpers.ts';
 import { commute, instrumentStudioHost, paused } from './organizer-commute-harness.ts';
 
+const eraseNote = (db: Parameters<typeof eraseOriginal>[0], key: string, root: ReturnType<typeof factId>) =>
+  eraseOriginal(db, { learner: studioLearner }, {
+    actor: 'learner', confirmed: true, requestId: commandId(stableId(key)), root, expectedRev: 1,
+  }, async () => ({ ids: [root], commandTypes: [], hasObject: false }), async () => {});
+const seedTempNote = (db: Parameters<typeof seedStudio>[0], key: string) => {
+  const id = factId(stableId(key));
+  return seedStudio(db, seed =>
+    seed(id, 'activity.organizerNote', { title: '临时', markdown: '临时', source: null }, ['storage'])).then(() => id);
+};
+
 studioPgTest('MAN-663 通勤书签锁外准备仅装配一次且不阻塞并发轻写', async db => {
-  const { organizer, bookmark } = await commute(db);   const request = await bookmark();
-  const originalPlanning = planning.planningFlow;
-  let counting = false, reopens = 0;
+  const { organizer, bookmark } = await commute(db), request = await bookmark();
+  const originalPlanning = planning.planningFlow, durations: number[] = [];
+  let counting = false, reopens = 0, lightWrite: Promise<unknown> | undefined, lightWait = 0;
   using planningSpy = vi.spyOn(planning, 'planningFlow').mockImplementation(async tx => {
     if (counting) { reopens += 1; await paused(); }
     return originalPlanning(tx);
   });
-  const durations: number[] = [];   const host = instrumentStudioHost({ lockDurations: durations });
-  let lightWrite: Promise<unknown> | undefined, lightWait = 0;
+  const host = instrumentStudioHost({ lockDurations: durations });
   try {
     host.start();
     host.armOnLock(() => {
@@ -32,22 +41,20 @@ studioPgTest('MAN-663 通勤书签锁外准备仅装配一次且不阻塞并发�
         data: { kind: 'exam', date: '2027-01-08', title: '并发轻写', scope: [], weights: [] },
       }).then(() => { lightWait = performance.now() - started; });
     });
-    counting = true; const started = performance.now();
-    const saved = await organizer.note(request, request.deletionWatermark);
-    const elapsed = performance.now() - started;     counting = false;
+    counting = true;
+    const started = performance.now(), saved = await organizer.note(request, request.deletionWatermark);
+    const elapsed = performance.now() - started;
+    counting = false;
     await lightWrite;
-    expect(saved).toMatchObject({ id: expect.any(String), rev: 1, requestId: request.requestId });
-    expect(reopens).toBe(1); expect(elapsed).toBeGreaterThanOrEqual(400);
-    expect(durations[0]).toBeLessThan(250); expect(lightWait).toBeLessThan(250);
+    expect([saved, reopens, elapsed >= 400, durations[0]! < 250, lightWait < 250])
+      .toMatchObject([{ id: expect.any(String), rev: 1, requestId: request.requestId }, 1, true, true, true]);
   } finally { counting = false; host.stop(); host.spy.mockRestore(); }
 });
 
 studioPgTest('MAN-663 通勤书签并发变更锁外重算并以专用冲突码拒绝', async db => {
-  const { base, organizer, bookmark } = await commute(db);
-  const [companion] = await loadStudioTestModules('companion');
+  const { base, organizer, bookmark } = await commute(db), [companion] = await loadStudioTestModules('companion');
   const claims = studioTestCommands(db, [companion], 'man663-claims', 'storage');
-  const host = instrumentStudioHost({ lockDurations: [] });
-  const originalPlanning = planning.planningFlow;
+  const host = instrumentStudioHost({ lockDurations: [] }), originalPlanning = planning.planningFlow;
   let counting = false, reopens = 0;
   using planningSpy = vi.spyOn(planning, 'planningFlow').mockImplementation(async tx => {
     if (counting) reopens += 1;
@@ -58,52 +65,40 @@ studioPgTest('MAN-663 通勤书签并发变更锁外重算并以专用冲突码�
     host.armBeforeLock(mutate);
     host.start();
     counting = true;
-    try {
-      return await organizer.note(request, request.deletionWatermark);
-    } finally { counting = false; host.stop(); }
+    try { return await organizer.note(request, request.deletionWatermark); }
+    finally { counting = false; host.stop(); }
   };
   try {
     const grant = (purpose: string[]) => mutateFactAccess(db, conceptId, { purpose, bumpEpoch: true });
     const restore = () => grant(['storage', 'teaching']);
     await expect(saveWith(() => grant(['storage']))).rejects.toMatchObject({ status: 410 });
     await restore();
+    await expect(saveWith(async () => { await grant(['storage']); await restore(); })).rejects.toMatchObject({ status: 410 });
     await expect(saveWith(async () => {
-      await grant(['storage']);
-      await restore();
-    })).rejects.toMatchObject({ status: 410 });
-    await expect(saveWith(async () => {
-      const receipt = await claims.send('companion.setMemoryHold', 'hold-concept', { target: conceptId, held: true });
-      expect(receipt.state).toBe('done');
+      expect((await claims.send('companion.setMemoryHold', 'hold-concept', { target: conceptId, held: true })).state)
+        .toBe('done');
     })).rejects.toMatchObject({ status: 410 });
     await claims.send('companion.setMemoryHold', 'release-concept', { target: conceptId, held: false });
     reopens = 0;
     await expect(saveWith(async () => {
-      const receipt = await base.send('activity.setStudyGoal', 'man663-goal', {
+      expect((await base.send('activity.setStudyGoal', 'man663-goal', {
         id: stableId('man663-goal'), data: { text: '新的学习目标', status: 'active' },
-      });
-      expect(receipt.state).toBe('done');
+      })).state).toBe('done');
     })).resolves.toMatchObject({ rev: 1 });
     expect(reopens).toBe(2);
-    const temp = factId(stableId('man663-temp-note'));
-    await seedStudio(db, (seed) =>
-      seed(temp, 'activity.organizerNote', { title: '临时', markdown: '临时', source: null }, ['storage']));
-    await expect(saveWith(async () => {
-      await eraseOriginal(db, { learner: studioLearner }, {
-        actor: 'learner', confirmed: true, requestId: commandId(stableId('man663-erase-temp')), root: temp, expectedRev: 1,
-      }, async () => ({ ids: [temp], commandTypes: [], hasObject: false }), async () => {});
-    })).rejects.toMatchObject({ status: 409, code: 'deletion_watermark_stale' });
+    const temp = await seedTempNote(db, 'man663-temp-note');
+    await expect(saveWith(async () => { await eraseNote(db, 'man663-erase-temp', temp); }))
+      .rejects.toMatchObject({ status: 409, code: 'deletion_watermark_stale' });
     const request = await bookmark();
     host.armBeforeLock(() => db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async () => {})), true);
     host.start();
     await expect(organizer.note(request, request.deletionWatermark))
       .rejects.toMatchObject({ status: 409, responseCode: 'commute_bookmark_stale' });
-    host.stop();
   } finally { host.stop(); host.spy.mockRestore(); }
 });
 
 studioPgTest('MAN-663 通勤书签幂等重试保留编辑并拒绝已撤回笔记', async db => {
-  const { organizer, bookmark, advanceDay } = await commute(db);
-  const request = await bookmark();
+  const { organizer, bookmark, advanceDay } = await commute(db), request = await bookmark();
   const dayIn = (zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, dateStyle: 'short' })
     .format(new Date(request.commute.at));
   const otherZone = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'].find(zone => dayIn(zone) !== dayIn(request.commute.timeZone))!;
@@ -112,20 +107,18 @@ studioPgTest('MAN-663 通勤书签幂等重试保留编辑并拒绝已撤回笔�
   )).rejects.toMatchObject({ status: 410 });
   const first = await organizer.note(request, request.deletionWatermark);
   const edited = await organizer.note({
-    requestId: 'man663-edit', id: first.id, rev: first.rev, title: '用户修改', markdown: '保留用户后续编辑' });
-  expect(edited.rev).toBe(2);
+    requestId: 'man663-edit', id: first.id, rev: first.rev, title: '用户修改', markdown: '保留用户后续编辑',
+  });
   advanceDay();
-  await expect(organizer.note(request, request.deletionWatermark)).resolves.toEqual(first);
-  expect((await organizer.snapshot()).notes.find(note => note.id === first.id))
-    .toMatchObject({ title: '用户修改', markdown: '保留用户后续编辑' });
+  expect([edited.rev, await organizer.note(request, request.deletionWatermark),
+    (await organizer.snapshot()).notes.find(note => note.id === first.id)])
+    .toMatchObject([2, first, { title: '用户修改', markdown: '保留用户后续编辑' }]);
   await db.query('UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2', [studioLearner, factId(first.id)]);
   await expect(organizer.note(request, request.deletionWatermark)).rejects.toMatchObject({ status: 410 });
 });
 
 studioPgTest('MAN-663 preparedWrite 重试外源未核验错误后收敛为删除水位冲突', async db => {
-  const root = factId(stableId('man663-unchecked-root'));
-  await seedStudio(db, (seed) =>
-    seed(root, 'activity.organizerNote', { title: '临时', markdown: '临时', source: null }, ['storage']));
+  const root = await seedTempNote(db, 'man663-unchecked-root');
   let attempts = 0;
   const guard = {
     readScope: () => ({
@@ -136,9 +129,7 @@ studioPgTest('MAN-663 preparedWrite 重试外源未核验错误后收敛为删�
         attempts += 1;
         const prepared = await db.snapshot({ learner: studioLearner }, tx => project(tx, async () => {}));
         if (attempts === 1) {
-          await eraseOriginal(db, { learner: studioLearner }, {
-            actor: 'learner', confirmed: true, requestId: commandId(stableId('man663-unchecked-erase')), root, expectedRev: 1,
-          }, async () => ({ ids: [root], commandTypes: [], hasObject: false }), async () => {});
+          await eraseNote(db, 'man663-unchecked-erase', root);
           throw new ExternalSourceUncheckedError('selection epoch changed');
         }
         return db.tx({ learner: studioLearner }, tx => publish(tx, prepared.value));

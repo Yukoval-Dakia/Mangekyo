@@ -11,19 +11,10 @@ import {
 import { buildTodayContinuity, resolveTodayHostView } from './views/today-extras.ts';
 
 const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>): PlanCandidate => ({
-  id,
-  title: id,
-  topic: `topic-${id}`,
-  kind,
-  minutes,
-  durationBasis: '估算',
-  input: 'tap',
-  open: { kind: 'activity', id, rev: 1 },
-  reason: 'r',
-  evidence: ['e1'],
-  delayImpact: 'd',
-  ...extra,
+  id, title: id, topic: `topic-${id}`, kind, minutes, durationBasis: '估算', input: 'tap',
+  open: { kind: 'activity', id, rev: 1 }, reason: 'r', evidence: ['e1'], delayImpact: 'd', ...extra,
 });
+const constraints = (budget_min: number | null, locks: string[] = []) => ({ budget_min, locks, deadlines: [] });
 
 describe('today builtin start and next-day continuity', () => {
   it('MAN-675 ranks by posterior information, forecast risk and spacing after hard exclusions', () => {
@@ -31,164 +22,135 @@ describe('today builtin start and next-day continuity', () => {
     const recent = { correct: 1, total: 2, lastAtMs: Date.parse(now) };
     const precise = { ...recent, correct: 50, total: 100 };
     const old = { ...recent, lastAtMs: Date.parse('2026-12-01') };
-    const prior = practicePosterior({ ...recent, correct: 0, total: 0 });
-    expect(prior.gain).toBeCloseTo(1 - 0.5 / Math.LN2, 10);
+    expect(practicePosterior({ ...recent, correct: 0, total: 0 }).gain).toBeCloseTo(1 - 0.5 / Math.LN2, 10);
     expect(binaryEntropy(0) + binaryEntropy(1)).toBe(0);
     expect(practicePosterior(precise).variance).toBeLessThan(practicePosterior(recent).variance);
     const first = (a: typeof recent, b: typeof recent, retention = 0.8) => planToday({
-      now, timeZone: 'UTC', includeBuiltinPacks: false,
-      constraints: { budget_min: 5, locks: [], deadlines: [] },
-      practice: { a, b },
+      now, timeZone: 'UTC', includeBuiltinPacks: false, constraints: constraints(5), practice: { a, b },
       candidates: [
         mk('a', 'review', 5, { retention: 0.8 }), mk('b', 'review', 5, { retention }),
         mk('excluded', 'review', 5, { refused: true, information: 1, retention: 0 }),
       ],
     }).items.map(item => item.candidate.id);
-    expect(first(precise, recent)).toEqual(['b']);
-    expect(first(recent, precise)).toEqual(['a']);
-    expect(first(recent, recent, 0.2)).toEqual(['b']);
-    expect(first(recent, old)).toEqual(['b']);
+    expect([first(precise, recent), first(recent, precise), first(recent, recent, 0.2), first(recent, old)])
+      .toEqual([['b'], ['a'], ['b'], ['b']]);
   });
 
   it('MAN-375 boosts only the exact available day-two action and keeps unrelated reasons and order', () => {
     const clock = { now: '2026-12-15T04:00:00Z', timeZone: 'Asia/Shanghai' };
     const source = { kind: 'workbook', paperId: 'p', attemptId: 'a', itemId: 'q' } as const;
-    const trace: FirstWeekTrace = { id: 'a:q', at: '2026-12-14T04:00:00Z', title: '速度', outcome: 'partial',
-      conceptId: 'c', source, minutes: 7 };
+    const trace: FirstWeekTrace = {
+      id: 'a:q', at: '2026-12-14T04:00:00Z', title: '速度', outcome: 'partial', conceptId: 'c', source, minutes: 7,
+    };
     const arc = (record: FirstWeekTrace) => projectFirstWeekArc({ ...clock, accountAgeDays: 1, traces: [record] });
-    const [review] = projectPendingCorrectionCandidates([{ paperId: 'p', paperRev: 1, attemptId: 'a', attemptRev: 1,
-      submittedAt: trace.at, title: '速度练习', items: [{ itemId: 'q', outcome: 'partial', corrected: false, source: 'attempt', evidenceRef: 'a@1' }] }]);
+    const [review] = projectPendingCorrectionCandidates([{
+      paperId: 'p', paperRev: 1, attemptId: 'a', attemptRev: 1, submittedAt: trace.at, title: '速度练习',
+      items: [{ itemId: 'q', outcome: 'partial', corrected: false, source: 'attempt', evidenceRef: 'a@1' }],
+    }]);
     const concept = mk('concept:c@1', 'review', 6, { title: '速度', linkedQuestionCount: 2, open: { kind: 'activity', id: 'c', rev: 1 } });
     const other = mk('concept:d@1', 'review', 5, { title: '平均速度', open: { kind: 'activity', id: 'd', rev: 1 }, information: 1 });
-    const base = { ...clock, candidates: [concept, other, review!], includeBuiltinPacks: false,
-      constraints: { budget_min: 15, locks: [], deadlines: [] } };
+    const base = {
+      ...clock, candidates: [concept, other, review!], includeBuiltinPacks: false, constraints: constraints(15),
+    };
     const firstWeekArc = arc(trace);
     const items = planToday({ ...base, firstWeekArc }).items;
-    expect(items.map(i => i.candidate.id)).toEqual([review!.id, other.id, concept.id]);
-    expect(firstWeekArc.active && firstWeekArc.day2?.workMinutes).toBe(trace.minutes);
-    expect(items[0]!.candidate.minutes).toBe(3);
-    expect(items.slice(1).every(i => i.why[0] === i.candidate.reason)).toBe(true);
-    const noMatch = { ...base, candidates: [other, mk('p', 'review', 3), { ...concept, open: { kind: 'pack' as const, id: 'c', rev: 1 } }] };
-    for (const record of [trace, { id: 'missing', at: trace.at, title: trace.title, outcome: 'incorrect' as const }]) {
+    expect([
+      items.map(i => i.candidate.id), firstWeekArc.active && firstWeekArc.day2?.workMinutes,
+      items[0]!.candidate.minutes, items.slice(1).every(i => i.why[0] === i.candidate.reason),
+    ]).toEqual([[review!.id, other.id, concept.id], trace.minutes, 3, true]);
+    const noMatch = { ...base,
+      candidates: [other, mk('p', 'review', 3), { ...concept, open: { kind: 'pack' as const, id: 'c', rev: 1 } }] };
+    for (const record of [trace, { id: 'missing', at: trace.at, title: trace.title, outcome: 'incorrect' as const }])
       expect(planToday({ ...noMatch, firstWeekArc: arc(record) }).items).toEqual(planToday(noMatch).items);
-    }
     const conceptOnly = arc({ id: 'x', at: trace.at, title: trace.title, conceptId: 'c', outcome: 'incorrect' });
-    const practice = planToday({ ...base, firstWeekArc: conceptOnly }).items[0]!;
-    expect(practice.candidate.id).toBe(concept.id);
-    expect(practice.candidate.minutes).toBe(concept.minutes);
-    expect(conceptOnly.active && conceptOnly.day2?.workMinutes).toBeUndefined();
-    expect(planToday({ ...base, firstWeekArc: arc({ ...trace, purpose: ['storage'] }) }).items).toEqual(planToday(base).items);
-    const constrained = planToday({ ...base, firstWeekArc, constraints: { ...base.constraints, budget_min: 5 },
-      rules: [{ kind: 'defer', until: '2026-12-16', activityId: review!.id }] });
-    expect(constrained.items.map(i => i.candidate.id)).toEqual([other.id]);
-    expect(constrained.items[0]?.why[0]).toBe(other.reason);
-    const locked = planToday({ ...base, firstWeekArc, constraints: { ...base.constraints, locks: [review!.id] } });
-    expect(locked.protectedItems).toEqual([review]);
+    const constrained = planToday({
+      ...base, firstWeekArc, constraints: constraints(5),
+      rules: [{ kind: 'defer', until: '2026-12-16', activityId: review!.id }],
+    });
+    const locked = planToday({ ...base, firstWeekArc, constraints: constraints(15, [review!.id]) });
     const win = { ...trace, id: 'win', outcome: 'correct' as const, at: '2026-12-15T01:00:00Z' };
     const later = (accountAgeDays: number, now: string) =>
       projectFirstWeekArc({ ...clock, now, accountAgeDays, traces: [trace, win] });
-    expect(later(3, '2026-12-17T04:00:00Z')).toMatchObject({ day2: null, day4: { day: 4 } });
-    expect(later(6, '2026-12-20T04:00:00Z')).toMatchObject({ day2: null, day7: { day: 7 } });
+    expect([
+      planToday({ ...base, firstWeekArc: conceptOnly }).items[0]?.candidate,
+      conceptOnly.active && conceptOnly.day2?.workMinutes,
+      planToday({ ...base, firstWeekArc: arc({ ...trace, purpose: ['storage'] }) }).items,
+      constrained.items.map(i => [i.candidate.id, i.why[0]]), locked.protectedItems,
+      later(3, '2026-12-17T04:00:00Z'), later(6, '2026-12-20T04:00:00Z'),
+    ]).toMatchObject([
+      { id: concept.id, minutes: concept.minutes }, undefined, planToday(base).items,
+      [[other.id, other.reason]], [review], { day2: null, day4: { day: 4 } }, { day2: null, day7: { day: 7 } },
+    ]);
   });
 
   it('keeps balanced budgets with or without a goal and gives personal settings priority', () => {
     const settings = { now: '2026-12-14T01:00:00Z' };
     const goals = [{ id: 'g', text: '我的学习目标', status: 'active' as const }];
     const base = resolveTodayHostView(settings, [], [], []).asymmetricRecipe;
-    expect(base.totalBudgetMinutes).toBe(45);
-    expect(base.tracks.map(t => [t.track, t.maxMinutes])).toEqual([
-      ['memory', 10], ['fluency', 15], ['construction', 15], ['context_input', 10],
-    ]);
-    const active = resolveTodayHostView(settings, [], goals, []).asymmetricRecipe;
-    expect(active).toMatchObject({ tracks: base.tracks, totalBudgetMinutes: 45, subjectLabel: expect.stringContaining(goals[0]!.text) });
     const recipe = { ...base, recipeId: 'mine', subjectLabel: '个人配置', totalBudgetMinutes: 30 };
-    expect(resolveTodayHostView(settings, [{ kind: 'recipe', recipe }], goals, []).asymmetricRecipe).toEqual(recipe);
+    expect([
+      base.totalBudgetMinutes, base.tracks.map(t => [t.track, t.maxMinutes]),
+      resolveTodayHostView(settings, [], goals, []).asymmetricRecipe,
+      resolveTodayHostView(settings, [{ kind: 'recipe', recipe }], goals, []).asymmetricRecipe,
+    ]).toMatchObject([
+      45, [['memory', 10], ['fluency', 15], ['construction', 15], ['context_input', 10]],
+      { tracks: base.tracks, totalBudgetMinutes: 45, subjectLabel: expect.stringContaining(goals[0]!.text) }, recipe,
+    ]);
   });
 
   it('summarizes yesterday and the next task only inside the one-to-twenty-day window', () => {
     const completion = { submittedAt: '2026-11-30T12:00:00.000Z', title: '昨天的复习卷' };
-    expect(buildTodayContinuity(1, [completion], '今天的摸底')).toEqual({ completedTitle: '昨天的复习卷', nextTitle: '今天的摸底' });
-    expect(buildTodayContinuity(0, [completion], '今天的摸底')).toBeNull();
-    expect(buildTodayContinuity(21, [completion], '今天的摸底')).toBeNull();
-    expect(buildTodayContinuity(1, [], '今天的摸底')).toBeNull();
-    expect(buildTodayContinuity(1, [completion], undefined)).toBeNull();
+    expect(buildTodayContinuity(1, [completion], '今天的摸底'))
+      .toEqual({ completedTitle: '昨天的复习卷', nextTitle: '今天的摸底' });
+    for (const [days, list, next] of [[0, [completion], '今天的摸底'], [21, [completion], '今天的摸底'],
+      [1, [], '今天的摸底'], [1, [completion], undefined]] as const)
+      expect(buildTodayContinuity(days, list, next)).toBeNull();
   });
 
   it('keeps an expired 19:30 window closed by default, but breaks through when learner explicitly picks duration', () => {
-    const candidate = mk('adhoc-12', 'review', 12);
     const base = {
-      now: '2026-12-03T11:35:00.000Z',
-      timeZone: 'Asia/Shanghai',
-      includeBuiltinPacks: false,
-      constraints: { budget_min: null, locks: [], deadlines: [] },
+      now: '2026-12-03T11:35:00.000Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: constraints(null), candidates: [mk('adhoc-12', 'review', 12)],
       rules: [{ kind: 'window' as const, weekday: null, start: 1110, end: 1170 }],
-      candidates: [candidate],
     };
-    for (const preset of [{}, { mode: 'one-hand' as const }]) {
+    for (const preset of [{}, { mode: 'one-hand' as const }])
       expect(planToday({ ...base, ...preset })).toMatchObject({ budgetMinutes: 0, items: [] });
-    }
     const adhoc = planToday({ ...base, duration: '15min' });
-    expect(adhoc.budgetMinutes).toBe(15);
-    expect(adhoc.items.map(i => i.candidate.id)).toEqual(['adhoc-12']);
-    expect(adhoc.budgetBasis).toContain('临时加练');
-
-    const rested = planToday({
-      ...base,
-      duration: '15min',
-      rules: [...base.rules, { kind: 'rest' as const, date: '2026-12-03' }],
-    });
-    expect(rested).toMatchObject({ budgetMinutes: 0, items: [] });
+    const rested = planToday({ ...base, duration: '15min', rules: [...base.rules, { kind: 'rest' as const, date: '2026-12-03' }] });
+    expect([adhoc, adhoc.items.map(i => i.candidate.id), rested]).toMatchObject([
+      { budgetMinutes: 15, budgetBasis: expect.stringContaining('临时加练') }, ['adhoc-12'], { budgetMinutes: 0, items: [] },
+    ]);
   });
 });
 
 describe('7–14d zero-debt re-entry (MAN-34)', () => {
-  const mkReentry = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>): PlanCandidate =>
+  const mkReentry = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>) =>
     mk(id, kind, minutes, { topic: '力学', ...extra });
   const base = {
-    now: '2026-12-10T08:00:00.000Z',
-    timeZone: 'UTC',
-    includeBuiltinPacks: false,
-    constraints: { budget_min: 30, locks: [], deadlines: [] },
-    lastOpenedAt: '2026-11-30T08:00:00.000Z',
+    now: '2026-12-10T08:00:00.000Z', timeZone: 'UTC', includeBuiltinPacks: false,
+    constraints: constraints(30), lastOpenedAt: '2026-11-30T08:00:00.000Z',
   };
   it('triggers at 7+ days and constrains the first normal day to at most 1 actionable ≤8min extra item with one-tap rest', () => {
-    const short = mkReentry('s1', 'review', 6);
-    const long = mkReentry('l1', 'review', 20);
-    const probe = mkReentry('p1', 'probe', 3);
+    const [short, long, probe] = [mkReentry('s1', 'review', 6), mkReentry('l1', 'review', 20), mkReentry('p1', 'probe', 3)];
     const plan = planToday({ ...base, candidates: [short, long, probe] });
-    expect(plan.returning).toBe(true);
-    expect(plan.reentryConstraint).toMatchObject({
-      active: true,
-      maxExtraItems: 1,
-      maxMinutes: 8,
-      restOffered: true,
-      suppressedOverdueCount: 0,
-    });
-    expect(plan.items).toHaveLength(1);
-    expect(plan.items[0]?.candidate.id).toBe('s1');
-    expect(plan.items[0]?.candidate.minutes).toBeLessThanOrEqual(8);
     const brief = planToday({ ...base, candidates: [mkReentry('fallback', 'review', 9)], reducedPressure: true });
-    expect([brief.items, brief.manualItems[0]?.candidate.minutes, brief.reentryConstraint?.maxMinutes]).toEqual([[], 9, 9]);
-    // Probe never becomes the forced first-day item without explicit opt-in.
-    const probeOnly = planToday({ ...base, candidates: [probe, long] });
-    expect(probeOnly.items.every(i => i.candidate.kind !== 'probe')).toBe(true);
-    // 6 days: not yet returning, regular multi-item scheduling resumes.
     const normal = planToday({
-      ...base,
-      lastOpenedAt: '2026-12-05T08:00:00.000Z',
-      candidates: [short, { ...mkReentry('s2', 'review', 6), topic: '电磁' }, { ...mkReentry('s3', 'review', 6), topic: '热学' }],
+      ...base, lastOpenedAt: '2026-12-05T08:00:00.000Z',
+      candidates: [short, mkReentry('s2', 'review', 6, { topic: '电磁' }), mkReentry('s3', 'review', 6, { topic: '热学' })],
     });
-    expect(normal.returning).toBe(false);
-    expect(normal.reentryConstraint).toBeNull();
-    expect(normal.items.length).toBeGreaterThan(1);
-    // Hard locks / in-progress stay protected above the cap.
-    const lockedPlan = planToday({ ...base, candidates: [{ ...mkReentry('w1', 'review', 15), state: 'in-progress' as const }, short] });
-    expect(lockedPlan.protectedItems.map(c => c.id)).toContain('w1');
-    expect(lockedPlan.items).toHaveLength(1);
-    expect(lockedPlan.items[0]?.candidate.id).toBe('s1');
-    // When the protected item honestly consumes the budget, zero extras appear (never debt-masked).
-    const exhausted = planToday({ ...base, candidates: [{ ...mkReentry('w2', 'review', 28), state: 'in-progress' as const }, short] });
-    expect(exhausted.items).toHaveLength(0);
+    const lockedPlan = planToday({ ...base, candidates: [mkReentry('w1', 'review', 15, { state: 'in-progress' }), short] });
+    const exhausted = planToday({ ...base, candidates: [mkReentry('w2', 'review', 28, { state: 'in-progress' }), short] });
+    expect([
+      plan, plan.items.length, plan.items[0]?.candidate.id, (plan.items[0]?.candidate.minutes ?? 99) <= 8,
+      brief.items, brief.manualItems[0]?.candidate.minutes, brief.reentryConstraint?.maxMinutes,
+      planToday({ ...base, candidates: [probe, long] }).items.every(i => i.candidate.kind !== 'probe'),
+      normal, normal.items.length > 1, lockedPlan.protectedItems.map(c => c.id).includes('w1'),
+      lockedPlan.items.map(i => i.candidate.id), exhausted.items.length,
+    ]).toMatchObject([
+      { returning: true, reentryConstraint: { active: true, maxExtraItems: 1, maxMinutes: 8,
+        restOffered: true, suppressedOverdueCount: 0 } },
+      1, 's1', true, [], 9, 9, true, { returning: false, reentryConstraint: null }, true, true, ['s1'], 0,
+    ]);
   });
 });
 

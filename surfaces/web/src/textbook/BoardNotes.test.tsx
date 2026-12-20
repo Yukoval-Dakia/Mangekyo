@@ -40,8 +40,7 @@ it.each(['accept', 'reject'])('MAN-109 · 边注轨安静呈现提议，处理 %
     await flushMicrotasks();
   };
   const rail = view.container.querySelector('aside[aria-label="本章脉络"]')!;
-  expect(rail.querySelectorAll('.board-notes')).toHaveLength(1);
-  expect(view.container.querySelector('dialog')).toBeNull();
+  expect([rail.querySelectorAll('.board-notes').length, view.container.querySelector('dialog')]).toEqual([1, null]);
   await click(decision === 'accept' ? '采纳' : '忽略');
   expect(actions).toEqual(['/api/proposals/p/' + decision]);
   expect(view.container.textContent).not.toContain('待确认');
@@ -49,24 +48,19 @@ it.each(['accept', 'reject'])('MAN-109 · 边注轨安静呈现提议，处理 %
   expect(view.container.querySelector('a')?.getAttribute('href')).toBe('/materials/saved/photo');
   await click('红笔');
   expect(view.container.querySelector('img')?.getAttribute('src')).toBe('/api/papers/blind-drop/photo/diagram/board-1-0');
-  const trace = await mountComponent(<BacktraceSlotView payload={{ title: '数列', conceptId: 'page' }}
-    onNavigate={vi.fn()} onAskCompanion={vi.fn()} />);
+  await using trace = scoped(await mountComponent(<BacktraceSlotView payload={{ title: '数列', conceptId: 'page' }}
+    onNavigate={vi.fn()} onAskCompanion={vi.fn()} />));
   expect(trace.container.textContent).toContain('公差');
-  await trace.unmount();
-  const material = await mountComponent(<BoardNotes id="photo" mode="material" />);
+  await using material = scoped(await mountComponent(<BoardNotes id="photo" mode="material" />));
   expect(material.container.querySelector('a')?.getAttribute('href')).toBe('/textbooks/page#textbook=page');
-  await material.unmount();
   await click('撤销关联');
-  expect(actions.at(-1)).toBe('/api/workspace/relations/edge/undo');
-  expect(view.container.querySelector('img')).toBeNull();
+  expect([actions.at(-1), view.container.querySelector('img')]).toEqual(['/api/workspace/relations/edge/undo', null]);
 });
 
 it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目标的待确认提议', async () => {
   vi.useFakeTimers();
-  const proposal = {
-    title: '课堂板书', materialId: 'photo', targetId: 'page', targetKind: 'chapter', targetTitle: '数列', proposalId: 'p2',
-    anchors: [{ id: 'board-1-0', page: 1, summary: '边界条件' }],
-  };
+  const proposal = { title: '课堂板书', materialId: 'photo', targetId: 'page', targetKind: 'chapter',
+    targetTitle: '数列', proposalId: 'p2', anchors: [{ id: 'board-1-0', page: 1, summary: '边界条件' }] };
   let items: object[] = [];
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(items)));
   try {
@@ -77,8 +71,7 @@ it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目�
     await flushMicrotasks();
     expect(rail.container.textContent).toContain('待确认');
     await using concept = scoped(await mountComponent(<BoardNotes id="concept-1" mode="concept" />));
-    expect(concept.container.textContent).toContain('待确认');
-    expect(concept.container.textContent).toContain('数列');
+    for (const part of ['待确认', '数列']) expect(concept.container.textContent).toContain(part);
   } finally {
     vi.useRealTimers();
   }

@@ -13,13 +13,10 @@ import { createPropagationHooks } from './propagation.ts';
 import { readCurrentSlotOutcome } from './revalidate.ts';
 import { storeSettledValue } from './settled-value.ts';
 
-const learner = learnerId(newUlid());
-const scope = { learner, purpose: 'storage' };
-const options = { learnerId: learner, keepRecentPerSlot: 1 };
-const source = factId(newUlid());
-const slotType = 'test.grade';
-const deriver = 'grade/v1';
-const hooks = createPropagationHooks([]);
+const learner = learnerId(newUlid()), scope = { learner, purpose: 'storage' };
+const options = { learnerId: learner, keepRecentPerSlot: 1 }, source = factId(newUlid());
+const slotType = 'test.grade', deriver = 'grade/v1', hooks = createPropagationHooks([]);
+const pruned = (n: number, keptActive: number) => ({ prunedDerivations: n, prunedDependencies: 2 * n, keptActive });
 const input = (id = source) => ({ kind: 'fact', id, rev: 1, accessEpoch: '0', mode: 'following' });
 const note = (id = source) => ({
   kind: 'create', id, factType: 'note.entry', data: { text: id }, purpose: ['storage'],
@@ -60,37 +57,28 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
         actor: 'learner', root: erased, expectedRev: 1, requestId: commandId(newUlid()), confirmed: true,
       }, async () => ({ ids: [erased], commandTypes: [] }), async () => {});
       await write([{ kind: 'retract', id: withdrawn, expectedRev: 1 as Revision }], 2);
-      const grades = await publish(db, 'a', 5);
-      const other = await publish(db, 'b', 2);
-      const before = await read(db, 'a');
+      const grades = await publish(db, 'a', 5), other = await publish(db, 'b', 2), before = await read(db, 'a');
       expect(before).toMatchObject({ id: grades[4], outcome: { value: 4 } });
       const heads = async () => (await db.query('SELECT * FROM projection_head ORDER BY slot_key')).rows;
       const slots = async () => (await db.query('SELECT * FROM slot_state ORDER BY slot_type,slot_key')).rows;
-      const original = [await heads(), await slots()];
-      const watermark = await db.snapshot(scope, deletionWatermark);
-      const compact = () => compactSupersededDerivations(db, { ...options, batchLimit: 2 });
+      const original = [await heads(), await slots()], watermark = await db.snapshot(scope, deletionWatermark);
       for (const n of [2, 1, 0]) {
-        expect(await compact()).toEqual({ prunedDerivations: n, prunedDependencies: 2 * n, keptActive: 3 });
+        expect(await compactSupersededDerivations(db, { ...options, batchLimit: 2 })).toEqual(pruned(n, 3));
       }
-      expect(await history(db, 'a')).toEqual(grades.slice(-2));
-      expect(await history(db, 'b')).toEqual(other);
-      expect([await heads(), await slots()]).toEqual(original);
-      expect(await read(db, 'a')).toEqual(before);
+      expect([await history(db, 'a'), await history(db, 'b'), [await heads(), await slots()], await read(db, 'a')])
+        .toEqual([grades.slice(-2), other, original, before]);
       const edges = async () => (await db.query(`SELECT output_key,role,input_key FROM dependency
         WHERE build_id=(SELECT shadow_build FROM learners WHERE id=$1) ORDER BY output_key,role`, [learner])).rows;
       const retained = await edges();
       expect(retained).toHaveLength(8);
       await rebuild(db);
-      expect(await edges()).toEqual(retained);
-      expect(await read(db, 'a')).toEqual(before);
-      expect(await read(db, erased)).toBeUndefined();
-      expect(await db.snapshot(scope, deletionWatermark)).toBe(watermark);
-      expect((await db.query('SELECT id FROM tombstones WHERE kind=\'fact\'')).rows).toEqual([{ id: erased }]);
+      expect([
+        await edges(), await read(db, 'a'), await read(db, erased), await db.snapshot(scope, deletionWatermark),
+        (await db.query("SELECT id FROM tombstones WHERE kind='fact'")).rows,
+      ]).toEqual([retained, before, undefined, watermark, [{ id: erased }]]);
       const rebuilt = (await db.query(`SELECT slot_key,derivation_id FROM projection_head
         WHERE build_id=(SELECT shadow_build FROM learners WHERE id=$1) ORDER BY slot_key`, [learner])).rows;
-      expect(rebuilt).toEqual([
-        { slot_key: 'a', derivation_id: grades[4] }, { slot_key: 'b', derivation_id: other[1] },
-      ]);
+      expect(rebuilt).toEqual([{ slot_key: 'a', derivation_id: grades[4] }, { slot_key: 'b', derivation_id: other[1] }]);
       expect((await db.query(`SELECT object_id,lifecycle FROM object_head
         WHERE object_id IN ($1,$2) AND build_id=(SELECT shadow_build FROM learners WHERE id=$3)`,
       [erased, withdrawn, learner])).rows).toEqual([{ object_id: withdrawn, lifecycle: 'retracted' }]);
@@ -103,18 +91,18 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
     withLearnerDatabase(learner, async db => {
       await factWriter(db, scope)([note()], 1);
       const [head] = await publish(db, 'a', 1);
-      await rebuild(db); // The rebuilt head has its own scope and survives later publications.
+      await rebuild(db);
       const ids = await publish(db, 'a', 12, [input()], head);
       const [seal, member, started, unknown, proposed, pinned, factPin, dead] = ids;
-      const pin = { kind: 'slot', slotType, slotKey: 'a', mode: 'pinned', derivationId: pinned };
-      const [consumer] = await publish(db, 'consumer', 1, [pin]);
+      const [consumer] = await publish(db, 'consumer', 1, [
+        { kind: 'slot', slotType, slotKey: 'a', mode: 'pinned', derivationId: pinned },
+      ]);
       const receipt = note(factId(newUlid()));
       await factWriter(db, scope)([{ ...receipt, data: { extraction: { derivationId: factPin! } } }], 2);
       await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
         await tx.query('DELETE FROM dependency WHERE learner_id=$1 AND output_key=$2', [learner, consumer!]);
         const work = await requestWork(tx, tick, { slotType, slotKey: 'a', deriver });
-        const range = { kind: 'range', slotType, scope: {}, watermark: tick,
-          members: [{ slotKey: 'a', derivationId: member }] };
+        const range = { kind: 'range', slotType, scope: {}, watermark: tick, members: [{ slotKey: 'a', derivationId: member }] };
         await tx.query('UPDATE work SET gather=$2,gather_manifest=$3 WHERE id=$1', [
           work.workId, JSON.stringify({ id: seal }), JSON.stringify({ ...scope, inputs: [range] }),
         ]);
@@ -131,28 +119,23 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
           state: 'pending', created_tick: tick,
         });
       }));
-      expect(await compactSupersededDerivations(db, { learnerId: learner }))
-        .toEqual({ prunedDerivations: 1, prunedDependencies: 2, keptActive: 10 });
+      expect(await compactSupersededDerivations(db, { learnerId: learner })).toEqual(pruned(1, 10));
       expect(await history(db, 'a')).toEqual([head, ...ids.filter(id => id !== dead)]);
       expect(await read(db, 'consumer')).toMatchObject({ id: consumer });
     }));
 
   it('limits failed history per learner and rolls back a batch if a new work reference wins the lock', () =>
     withLearnerDatabase(learner, async db => {
-      const other = learnerId(newUlid());
-      const ids = Array.from({ length: 5 }, () => newUlid());
+      const other = learnerId(newUlid()), ids = Array.from({ length: 5 }, () => newUlid());
       await db.query('INSERT INTO learners(id) VALUES ($1)', [other]);
       for (const owner of [learner, other]) {
         await db.tx({ learner: owner }, async tx => {
           for (const id of ids) {
-            await tx.withLearnerWrite(async tick => {
-              await tx.insert('derivations', {
-                learner_id: owner, id, slot_type: slotType, slot_key: 'failed', scope_keys: '{}', deriver,
-                lifecycle: 'failed', freshness: 'current', gather_tick: tick, is_shadow: id === ids[4],
-                manifest: JSON.stringify({ version: 1, learner: owner, purpose: 'storage', gatherTick: tick,
-                  inputs: [input()] }),
-              });
-            });
+            await tx.withLearnerWrite(tick => tx.insert('derivations', {
+              learner_id: owner, id, slot_type: slotType, slot_key: 'failed', scope_keys: '{}', deriver,
+              lifecycle: 'failed', freshness: 'current', gather_tick: tick, is_shadow: id === ids[4],
+              manifest: JSON.stringify({ version: 1, learner: owner, purpose: 'storage', gatherTick: tick, inputs: [input()] }),
+            }));
           }
           await tx.withLearnerWrite(async tick => {
             await tx.insert('slot_state', {
@@ -172,13 +155,15 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
       };
       await expect(compactSupersededDerivations(race, options)).rejects.toThrow();
       expect(await history(db, 'failed')).toEqual(ids);
-      expect(await compactSupersededDerivations(db, options))
-        .toEqual({ prunedDerivations: 1, prunedDependencies: 2, keptActive: 2 });
-      expect(await history(db, 'failed')).toEqual([ids[0], ...ids.slice(2)]);
-      expect((await db.query('SELECT id FROM derivations WHERE learner_id=$1', [other])).rowCount).toBe(5);
-      expect((await db.query('SELECT 1 FROM dependency WHERE learner_id=$1', [other])).rowCount).toBe(8);
-      await expect(compactSupersededDerivations(db, { ...options, batchLimit: 513 })).rejects.toThrow(RangeError);
-      await expect(compactSupersededDerivations(db, { ...options, keepRecentPerSlot: 0 })).rejects.toThrow(RangeError);
+      expect(await compactSupersededDerivations(db, options)).toEqual(pruned(1, 2));
+      expect([
+        await history(db, 'failed'),
+        (await db.query('SELECT id FROM derivations WHERE learner_id=$1', [other])).rowCount,
+        (await db.query('SELECT 1 FROM dependency WHERE learner_id=$1', [other])).rowCount,
+      ]).toEqual([[ids[0], ...ids.slice(2)], 5, 8]);
+      for (const bad of [{ batchLimit: 513 }, { keepRecentPerSlot: 0 }]) {
+        await expect(compactSupersededDerivations(db, { ...options, ...bad })).rejects.toThrow(RangeError);
+      }
     }));
 
   it('rolls back both deletes and the replay floor, and refuses a concurrent shadow build', () =>
@@ -194,9 +179,8 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
         await compactSupersededDerivations(withinLearnerTransaction(db, tx), options);
         throw Error('abort');
       })).rejects.toThrow('abort');
-      expect(await history(db, 'a')).toEqual(ids);
-      expect((await db.query('SELECT projection_floor FROM learners')).rows).toEqual([{ projection_floor: '0' }]);
-      expect(await compactSupersededDerivations(db, options))
-        .toEqual({ prunedDerivations: 1, prunedDependencies: 2, keptActive: 1 });
+      expect([await history(db, 'a'), (await db.query('SELECT projection_floor FROM learners')).rows])
+        .toEqual([ids, [{ projection_floor: '0' }]]);
+      expect(await compactSupersededDerivations(db, options)).toEqual(pruned(1, 1));
     }));
 });
