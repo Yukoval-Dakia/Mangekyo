@@ -1,4 +1,5 @@
 import {
+  alignMemorizeEntryKind,
   classifyMemorizeDeck as classifySharedMemorizeDeck,
   isQaMemorizeCard as isSharedQaMemorizeCard,
   resolveMemorizeCardKind,
@@ -37,10 +38,13 @@ export function classifyMemorizeDeck(
   return classifySharedMemorizeDeck(entries, declaredDeckKind);
 }
 
+export { alignMemorizeEntryKind };
+
 export function resolvedCardKind(
   card: Pick<SessionCard, 'kind' | 'origin' | 'mode'> & { readonly deckKind?: MemorizeDeckKind },
+  deckKind?: MemorizeDeckKind,
 ): MemorizeCardKind {
-  return resolveMemorizeCardKind(card);
+  return resolveMemorizeCardKind(card, deckKind);
 }
 
 export type TodayMemorizeSummary = {

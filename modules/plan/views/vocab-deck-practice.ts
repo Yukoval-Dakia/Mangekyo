@@ -152,7 +152,7 @@ export function projectVocabDeckPractice(input: {
   const { chosen: selection, count, backlog } = chooseWords(input.words, input.day, 8, input.contextHits);
   const chosen = selection.map(c => c.row);
   if (chosen.length < 3) return undefined;
-  const qaWords = chosen.filter(w => w.deckKind === 'qa' || isQaMemorizeCard(w, w.deckKind));
+  const qaWords = chosen.filter(w => isQaMemorizeCard(w, w.deckKind));
   const isQa = qaWords.length > 0;
   const qaTitles = [...new Set(qaWords.map(w => w.deckTitle?.trim()).filter((t): t is string => Boolean(t)))];
   const action = `${isQa ? '复习' : '背'} ${chosen.length} `;

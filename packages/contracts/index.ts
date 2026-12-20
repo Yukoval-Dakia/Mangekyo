@@ -86,6 +86,16 @@ export function parseMemorizeDeckKind(value: unknown): MemorizeDeckKind | undefi
     : undefined;
 }
 
+export function alignMemorizeEntryKind(
+  entryKind: MemorizeCardKind | string | undefined,
+  deckKind: MemorizeDeckKind,
+): MemorizeCardKind | undefined {
+  const explicit = parseMemorizeCardKind(entryKind);
+  if (deckKind === 'mixed') return explicit;
+  if (deckKind === 'qa') return explicit === 'formula' ? 'formula' : 'fact';
+  return explicit === 'concept_pair' ? 'concept_pair' : 'vocab';
+}
+
 export function resolveMemorizeCardKind(
   card: MemorizeCardKindInput,
   deckKind?: MemorizeDeckKind,
@@ -100,11 +110,7 @@ export function resolveMemorizeCardKind(
 export function isQaMemorizeCard(card: MemorizeCardKindInput, deckKind?: MemorizeDeckKind): boolean {
   if (card.mode === 'recall') return true;
   const kind = resolveMemorizeCardKind(card, deckKind);
-  const resolvedDeck = parseMemorizeDeckKind(card.deckKind) ?? parseMemorizeDeckKind(deckKind);
-  if (kind === 'formula' || kind === 'fact') {
-    return card.origin !== 'personal' || resolvedDeck === 'qa';
-  }
-  return false;
+  return kind === 'formula' || kind === 'fact';
 }
 
 export function classifyMemorizeDeck(
@@ -112,17 +118,13 @@ export function classifyMemorizeDeck(
   declaredDeckKind?: MemorizeDeckKind,
 ): MemorizeDeckKind {
   const declared = parseMemorizeDeckKind(declaredDeckKind);
-  if (declared) return declared;
-  if (!entries.length) return 'vocab';
+  if (!entries.length) return declared ?? 'vocab';
   let qaCount = 0;
   let vocabCount = 0;
   for (const entry of entries) {
-    const kind = parseMemorizeCardKind(entry.kind);
-    const entryDeck = parseMemorizeDeckKind(entry.deckKind);
-    if (kind === 'formula' || kind === 'fact' || entryDeck === 'qa') qaCount += 1;
-    else if (kind === 'vocab' || kind === 'concept_pair' || entryDeck === 'vocab') vocabCount += 1;
+    if (isQaMemorizeCard(entry, declared)) qaCount += 1;
+    else vocabCount += 1;
   }
-  if (qaCount > 0 && vocabCount === 0 && qaCount === entries.length) return 'qa';
-  if (qaCount > 0) return 'mixed';
-  return 'vocab';
+  if (qaCount > 0 && vocabCount > 0) return 'mixed';
+  return qaCount > 0 ? 'qa' : 'vocab';
 }

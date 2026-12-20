@@ -202,8 +202,19 @@ it('MAN-620 推导首错仅依有效判据与绑定，缺证据不猜且保 MAN-
     ...(checks ? { checks } : {}),
   }] as unknown as Parameters<typeof workbookStepVerdicts>[2];
   const cf = [{ criterion: '第1步与第2步', status: 'unmet', stepRef: 'step-2', stepIndex: 0, evidence: 'x=3' }];
-  expect([g('第 2 步并没有错'), g('上次第 1 步写错了'), g('第1步和第2步有误'), g('冲突', cf)]
+  const s3 = { criterion: '第3步', status: 'unmet', stepRef: 'step-3', evidence: '2x=6' };
+  const amb = [
+    [...cf, s3],
+    [{ criterion: '核对', status: 'unmet', stepRef: '第1步与第2步', evidence: 'x=3' }, s3],
+    [{ criterion: '第1步与第2步', status: 'unmet', evidence: 'x=3' }, s3],
+    [{ criterion: '核对', status: 'unmet', quote: 'x', evidence: 'x' }, s3],
+  ];
+  expect([g('第 2 步并没有错'), g('上次第 1 步写错了'), g('第1步和第2步有误'), g('冲突', cf),
+    ...amb.map(checks => g('歧义', checks))]
     .flatMap(grades => workbookStepVerdicts(att, 'c', grades))).toEqual([]);
+  expect(workbookStepVerdicts(att, 'c', g('第3步', [s3]))[2]).toMatchObject({
+    stepIndex: 2, status: 'first_divergence', tentative: false,
+  });
   const out = (criterionId: string, earned: number, feedback?: string) =>
     ({ itemId: 'c', criterionId, state: 'scored' as const, earned, evidence: [], ...(feedback ? { feedback } : {}) });
   const formal = { releaseRef: ref, submissionRef: ref,

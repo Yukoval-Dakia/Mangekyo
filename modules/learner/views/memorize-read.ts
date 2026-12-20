@@ -10,7 +10,7 @@ import {
 import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
 import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './retention.ts';
 import {
-  addDays, classifyMemorizeCardKind, classifyMemorizeDeck, isVocabScheduleDue, memorizeOpportunity,
+  addDays, classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, memorizeOpportunity,
   vocabEncounterType, vocabStudyKey, type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext,
   type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
 } from './vocab-encounter.ts';
@@ -216,7 +216,7 @@ export async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day
     let dueCount = 0;
     for (const e of entries) {
       const s = schedules.get(vocabStudyKey(e.lang, e.head));
-      if ((s?.level ?? 0) >= (deckKind === 'qa' ? 2 : 1)) learned += 1;
+      if ((s?.level ?? 0) >= (isQaMemorizeCard(e, deck.deckKind) ? 2 : 1)) learned += 1;
       if (!s || isVocabScheduleDue(s, day)) dueCount += 1;
     }
     return {
@@ -235,13 +235,15 @@ export async function readVocabPracticeWords(
   const words = new Map<string, Word>();
   for (const mark of await readPracticeStudyMarks(tx, readers, answer)) {
     const key = vocabStudyKey(mark.language, mark.key);
-    if (!words.has(key)) words.set(key, { key, head: mark.head, lang: mark.language, origin: 'personal' });
+    if (!words.has(key)) {
+      words.set(key, { key, head: mark.head, lang: mark.language, origin: 'personal', kind: 'vocab' });
+    }
   }
   for (const { deck, entries } of await readVocabDeckBlocks(tx, read, 'enabled')) {
     const deckKind = classifyMemorizeDeck(entries, deck.deckKind);
     for (const entry of entries) {
       const key = vocabStudyKey(entry.lang, entry.head);
-      const kind = classifyMemorizeCardKind(entry, deckKind);
+      const kind = classifyMemorizeCardKind(entry, deck.deckKind);
       if (!words.has(key)) {
         words.set(key, {
           key, head: entry.head, lang: entry.lang, origin: 'imported', deckKind, deckTitle: deck.title, kind,
@@ -278,12 +280,13 @@ export async function readMemorizeSessionRows(
         ? { label: first.title || '原题出处', href: `/papers/${first.mark.paperId}` }
         : { label: first.title || '学习材料', href: `/materials/records/${first.mark.materialId}` },
     };
-    rows.set(key, { key, head: entry.head, lang: entry.language, origin: 'personal', gloss: '', ...source });
+    rows.set(key, {
+      key, head: entry.head, lang: entry.language, origin: 'personal', kind: 'vocab', gloss: '', ...source,
+    });
   }
 
   blocks.forEach(block => {
     const audio = new Set(block.deck.mediaManifest.filter(m => m.kind === 'audio').map(m => m.key));
-    const deckKind = classifyMemorizeDeck(block.entries, block.deck.deckKind);
     for (const entry of block.entries) {
       const key = vocabStudyKey(entry.lang, entry.head);
       const prev = rows.get(key);
@@ -291,7 +294,9 @@ export async function readMemorizeSessionRows(
       const backtrace = prev?.backtrace ?? backtraces.get(key);
       const phonetic = entry.phonetic ?? prev?.phonetic;
       const example = entry.example ?? prev?.example;
-      const kind = prev?.kind ?? classifyMemorizeCardKind(entry, deckKind);
+      const kind = prev?.origin === 'imported' && prev.kind
+        ? prev.kind
+        : classifyMemorizeCardKind(entry, block.deck.deckKind);
       rows.set(key, {
         key, head: prev?.head ?? entry.head, lang: entry.lang, gloss: entry.gloss || prev?.gloss || '',
         origin: 'imported', deckId: block.id, kind,

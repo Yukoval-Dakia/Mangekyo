@@ -60,7 +60,10 @@ export function workbookStepVerdicts(
   const explanation = feedback?.explanation;
   if (explanation && hasCalculations(submittedSteps(explanation))) solutions.push(explanation);
   const reference = closestReference(steps, solutions);
-  const { reviewed, hasChecks, numbered, structured } = reviewedSteps(steps, itemId, grade, formal, item?.criteria);
+  const { reviewed, hasChecks, numbered, structured, blocked } = reviewedSteps(
+    steps, itemId, grade, formal, item?.criteria,
+  );
+  if (blocked) return [];
   const failed = steps.findIndex((_, i) => reviewed.get(i) === false);
   if (failed < 0 && hasChecks) return [];
   if (!isTrace && !hasCalculations(steps) && !hasCalculations(reference) && !numbered && failed < 0) return [];

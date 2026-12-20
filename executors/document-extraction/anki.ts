@@ -646,8 +646,9 @@ function deriveDeckKind(entries: readonly ParsedVocabEntry[], schemaDeckKind?: P
     if (entry.kind === 'formula' || entry.kind === 'fact') qaCount += 1;
     else if (entry.kind === 'vocab' || entry.kind === 'concept_pair') vocabCount += 1;
   }
-  if (qaCount > 0 && vocabCount === 0 && qaCount === entries.length) return 'qa';
-  if (qaCount > 0) return 'mixed';
+  if (qaCount > 0 && vocabCount > 0) return 'mixed';
+  if (qaCount > 0) return 'qa';
+  if (vocabCount > 0) return 'vocab';
   return schemaDeckKind ?? 'vocab';
 }
 

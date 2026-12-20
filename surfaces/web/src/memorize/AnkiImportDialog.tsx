@@ -7,7 +7,7 @@ import {
   type ImportCommitResult, type ImportPreview, type MemorizeDeckKind,
 } from './api';
 import { FormulaText } from './FormulaText';
-import { classifyMemorizeDeck } from './session-model';
+import { alignMemorizeEntryKind, classifyMemorizeDeck, resolvedCardKind } from './session-model';
 
 const STAGE_LINES = ['正在上传与读取文件…', '正在读取卡片…', '正在整理卡片和图片、音频…'];
 const formatBytes = (bytes: number) =>
@@ -64,7 +64,7 @@ export function AnkiImportDialog({
     return runBusy(async () => {
       const preview = await previewVocabImport(picked);
       setTitle(preview.deckName);
-      setDeckKind(preview.deckKind ?? classifyMemorizeDeck(preview.sample));
+      setDeckKind(preview.deckKind === 'mixed' ? 'mixed' : classifyMemorizeDeck(preview.sample, preview.deckKind));
       setStep({ kind: 'preview', preview });
     }, '暂时无法识别这个文件。');
   };
@@ -83,12 +83,22 @@ export function AnkiImportDialog({
     void analyze(picked);
   }
 
-  const previewKind = step.kind === 'preview' ? deckKind : 'vocab';
+  const alignedSample = step.kind === 'preview'
+    ? step.preview.sample.map(card => ({
+      ...card,
+      kind: alignMemorizeEntryKind(card.kind, deckKind)
+        ?? resolvedCardKind({ ...card, origin: 'imported', mode: 'recognize' }, deckKind),
+    }))
+    : [];
+  const previewKind = step.kind === 'preview'
+    ? (deckKind === 'mixed' ? 'mixed' : classifyMemorizeDeck(alignedSample, deckKind))
+    : 'vocab';
   const previewIsQa = previewKind !== 'vocab';
   const commit = () =>
     step.kind === 'preview' && !busy && runBusy(async () => {
       const result = await commitVocabImport({
-        previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled, deckKind,
+        previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled,
+        deckKind: previewKind,
       });
       setStep({ kind: 'done', result, warnings: step.preview.warnings, isQa: previewIsQa });
       onImported();
@@ -185,8 +195,8 @@ export function AnkiImportDialog({
             </ul>
           )}
           <ul className="vocab-sample">
-            {step.preview.sample.map((card, at) => (
-              <li key={at} className="m3-card">
+            {alignedSample.map((card, at) => (
+              <li key={at} className="m3-card" data-card-kind={card.kind}>
                 <strong lang={step.preview.lang}><FormulaText text={card.head} /></strong>
                 <span><FormulaText text={card.gloss} /></span>
                 {card.example && <small lang={step.preview.lang}><FormulaText text={card.example.slice(0, 80)} /></small>}

@@ -358,7 +358,10 @@ studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调�
 
   const conceptId = factId(stableId('man675-new'));
   await write(db, (tx, tick) => seedConcept(tx, tick, conceptId, '速度'));
-  const question = { conceptId, prompt: '2+2 等于多少？', answer: '4', explanation: '相加', rationale: '检查' };
+  const question = {
+    conceptId, prompt: '2+2 等于多少？', answer: '4', explanation: '相加', rationale: '检查',
+    completeness: { answerable: true, requiresDiagram: false, referents: [] },
+  };
   const verifyQuestion = vi.fn(async () => ({
     status: 'verified' as const, method: 'dual_solve' as const, solverAnswers: ['4', '4'], pythonChecked: false,
   }));

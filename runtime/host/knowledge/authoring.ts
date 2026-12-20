@@ -1,6 +1,6 @@
 import { validateBankItem } from '@mangekyo/module-activity/views/question-assessment';
 import { isFactUnavailable, type FactSnapshot, type JsonObject, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { hasNonEmptyPromptBody, isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
+import { isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
 import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { buildAuthoredQuestionDrafts } from '@mangekyo/module-content/views/question-authoring';
 import { buildAuthoredTextbookDraft, buildCompanionTextbookRevisionDraft } from '@mangekyo/module-content/views/textbook-authoring';
@@ -62,21 +62,14 @@ export function buildWorkspaceQuestionCommands(...args: Parameters<typeof buildW
   return { commands };
 }
 
-const dualSolveVerified = (verification?: { readonly status: string; readonly method?: string }) =>
-  verification?.status === 'verified' &&
-  (verification.method === 'dual_solve' || verification.method === 'dual_solve_and_python');
-
 export async function buildAuthoredQuestionCommands(input: Parameters<typeof buildAuthoredQuestionDrafts>[0]) {
   const { questions, drafts } = await buildAuthoredQuestionDrafts(input);
-  for (const { prompt, draftIndex, partIndex } of questions) {
+  for (const { prompt, draftIndex, partIndex } of drafts) {
     const draft = input.drafts[draftIndex];
     const part = partIndex !== undefined ? draft?.parts?.[partIndex] : undefined;
-    const completeness = part?.completeness ?? draft?.completeness;
-    const visual = draft?.interaction ?? draft?.mkx;
-    const confirmed = completeness !== undefined
-      ? isSelfContainedPrompt(prompt, visual, completeness)
-      : hasNonEmptyPromptBody(prompt) && dualSolveVerified(draft?.verification);
-    if (!confirmed) {
+    const completeness = partIndex !== undefined ? part?.completeness : draft?.completeness;
+    const visual = partIndex !== undefined ? undefined : (draft?.interaction ?? draft?.mkx);
+    if (!isSelfContainedPrompt(prompt, visual, completeness)) {
       throw new RequestError(422, '题目无法确认完整可答，或缺少共用题干、指代前件或图示，请补齐后重试。', 'invalid_args');
     }
   }

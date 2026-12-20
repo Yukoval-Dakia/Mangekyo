@@ -245,6 +245,10 @@ export type AuthoredQuestionDraftInput = {
 };
 type AuthoredQuestionDraft = {
   readonly key: string;
+  readonly prompt: string;
+  readonly draftIndex: number;
+  readonly partIndex?: number;
+  readonly isParent?: true;
   readonly question: JsonObject;
   readonly mkxRelease?: ReturnType<typeof freezeQuestionAssessment>;
   readonly parentEdge?: JsonObject;
@@ -540,6 +544,7 @@ export async function buildAuthoredQuestionDrafts(input: {
             explanation: part.explanation === undefined ? draft.explanation : authoredText(part.explanation, 'parts.explanation', 4000),
             hints: value.hints === undefined ? draft.hints : authoredHints(value.hints, 3),
             rubric: opt(part.rubric, v => rubricText(v, 'parts.rubric')),
+            completeness: value.completeness,
           }),
         };
         const childId = await contentStableId('content.authoredQuestionPart', id, String(order));
@@ -625,7 +630,7 @@ export async function buildAuthoredQuestionDrafts(input: {
     const { question, basis, concepts, mkxRelease } = prepareQuestion(item);
     const edges: AuthoredQuestionDraft['edges'] = [];
     if ('isParent' in item) {
-      projected.push({ key, question, edges });
+      projected.push({ key, prompt: item.prompt, draftIndex: item.draftIndex, isParent: true, question, edges });
       continue;
     }
     const questionUse = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
@@ -639,11 +644,15 @@ export async function buildAuthoredQuestionDrafts(input: {
     };
     const parentEdge = 'parent' in item ? await relation('part_of', 'question', item.parent, `question-part:${item.order}`) : undefined;
     const meta = questionMetadataDraft({ id }, draft, { purpose, questionEpoch, basis, concepts });
-    projected.push({ key, question, ...compact({ parentEdge, mkxRelease }), meta, edges });
     // The authoring receipt has no material resolver. Keep the pinned reference on the asset, expand only the receipt.
     const prompt = 'parent' in item ? formatQuestionPromptWithSharedMaterials({
       prompt: item.prompt, sharedMaterials: [{ pieces: [{ text: drafts[item.draftIndex]!.prompt }] }],
     }) : item.prompt;
+    projected.push({
+      key, prompt, draftIndex: item.draftIndex,
+      ...('partIndex' in item ? { partIndex: item.partIndex } : {}),
+      question, ...compact({ parentEdge, mkxRelease }), meta, edges,
+    });
     questions.push({
       id, prompt, draftIndex: item.draftIndex,
       ...('partIndex' in item ? { partIndex: item.partIndex } : {}),
