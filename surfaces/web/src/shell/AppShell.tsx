@@ -153,7 +153,7 @@ export function AppShell({
   const [activeCitation, setActiveCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
   const [activeSelection, setActiveSelection] = useState<CompanionSelectionPayload | undefined>(undefined);
   const [companionFocusSeq, setCompanionFocusSeq] = useState(0);
-  const pendingButtonSelectionRef = useRef<{ readonly text: string; readonly at: number } | null>(null);
+  const pendingButtonSelectionRef = useRef<{ readonly text: string | null; readonly at: number } | null>(null);
   const pageLabel = breadcrumb.join(' / ') || '今天';
   const onCompanionPage = isCompanionRoute(route);
   const shellNavRef = useRef({ route, pageLabel, onCompanionPage });
@@ -194,7 +194,7 @@ export function AppShell({
       setHelp(null);
       setCaptureOpen(false);
       if (!room.isPrint) {
-        const quote = cachedSelection ?? captureSafePageSelection(nav.route);
+        const quote = cachedSelection !== undefined ? cachedSelection : captureSafePageSelection(nav.route);
         focusClassroomCopilot(quote ? { quote } : {});
       }
       return;
@@ -203,7 +203,7 @@ export function AppShell({
       setDrawer('none');
       return;
     }
-    const selectedText = cachedSelection ?? captureSafePageSelection(nav.route);
+    const selectedText = cachedSelection !== undefined ? cachedSelection : captureSafePageSelection(nav.route);
     if (selectedText) {
       setActiveSelection({ title: nav.pageLabel, text: selectedText, seq: ++seqs.current.sel });
     }
@@ -260,6 +260,10 @@ export function AppShell({
     const clearTransientSelection = () => {
       setActiveSelection(undefined);
       pendingButtonSelectionRef.current = null;
+    };
+    const onWatermarkChange = () => {
+      clearTransientSelection();
+      setPaletteOpen(false);
     };
     const onAuthRequired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
@@ -359,7 +363,7 @@ export function AppShell({
       [OPEN_PEN_SCRATCH_EVENT, onOpenPenScratch], [OPEN_REFERENCE_EVENT, onOpenReference],
       [UPDATE_SPOILER_SHIELD_EVENT, onSpoilerShield], ['keydown', shortcut as EventListener],
     ];
-    const unsubscribeWatermark = subscribeDeletionWatermark(clearTransientSelection, true);
+    const unsubscribeWatermark = subscribeDeletionWatermark(onWatermarkChange, true);
     for (const [ev, fn] of entries) window.addEventListener(ev, fn);
     query?.addEventListener('change', syncTheme);
     return () => {
@@ -556,12 +560,12 @@ export function AppShell({
                 title="学习同伴 / Copilot（⌘J）"
                 onMouseDown={() => {
                   const text = captureSafePageSelection(route);
-                  pendingButtonSelectionRef.current = text ? { text, at: Date.now() } : null;
+                  pendingButtonSelectionRef.current = { text, at: Date.now() };
                 }}
                 onClick={() => {
                   const cached = pendingButtonSelectionRef.current;
                   pendingButtonSelectionRef.current = null;
-                  const text = cached && Date.now() - cached.at < 1500 ? cached.text : null;
+                  const text = cached && Date.now() - cached.at < 1500 ? cached.text : undefined;
                   invokeCopilot(text);
                 }}
               >

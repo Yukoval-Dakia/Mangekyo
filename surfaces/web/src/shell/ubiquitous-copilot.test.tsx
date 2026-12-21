@@ -9,11 +9,13 @@ import type { Classroom, HandoutBlock } from '../classroom-contract.ts';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane.tsx';
 import { notifyAccessChange } from '../deletion-watermark.ts';
 import { AppShell, citeToCompanionDrawer } from './AppShell.tsx';
+import { AuthGate } from './AuthGate.tsx';
 import { CompanionLensSlot } from './CompanionLensSlot.tsx';
-import { MAX_SELECTION_CAPTURE_LENGTH } from './copilot-context.ts';
+import { captureSafePageSelection, MAX_SELECTION_CAPTURE_LENGTH } from './copilot-context.ts';
 import {
-  clearPendingCompanionDraft, consumeDirectPendingCompanionDraft, FOCUS_CLASSROOM_COPILOT_EVENT,
-  FOCUS_COMPANION_COMPOSER_EVENT, openDeskLens, setClassroomCuriosityAllowed, setPendingCompanionDraft,
+  clearPendingCompanionDraft, consumeDirectPendingCompanionDraft, consumePendingCompanionDraft,
+  FOCUS_CLASSROOM_COPILOT_EVENT, FOCUS_COMPANION_COMPOSER_EVENT, focusClassroomCopilot, openDeskLens,
+  setClassroomCuriosityAllowed, setPendingCompanionDraft,
 } from './desk-lens-events.ts';
 import { CompanionCorePane } from './DeskLens.tsx';
 import { settings, turn } from './__tests__/companion-fixtures.ts';
@@ -26,12 +28,27 @@ const noop = vi.fn();
 const mockStream = () => vi.spyOn(transport, 'sessionEvents')
   .mockReturnValue(Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource);
 
-function stubSelection(text: string, node: Node | null) {
+function makeRange(text: string, node: Node | null, overrides: Partial<Range> = {}): Range {
+  const fragment = document.createDocumentFragment();
+  if (node) fragment.appendChild(node.cloneNode(true));
+  return {
+    startContainer: node,
+    endContainer: node,
+    commonAncestorContainer: node,
+    cloneContents: () => fragment,
+    toString: () => text,
+    ...overrides,
+  } as unknown as Range;
+}
+
+function stubSelection(text: string, node: Node | null, ranges?: readonly Range[]) {
+  const list = ranges ?? [makeRange(text, node)];
   vi.spyOn(window, 'getSelection').mockReturnValue({
     isCollapsed: false,
-    rangeCount: 0,
+    rangeCount: list.length,
     anchorNode: node,
     focusNode: node,
+    getRangeAt: (index: number) => list[index]!,
     toString: () => text,
   } as unknown as Selection);
 }
@@ -316,4 +333,141 @@ it('全站路由展示对应语境与 1-Tap 意图芯片，点击即填输入框
   await flushMicrotasks(6);
   expect(String(sent.at(-1)?.question ?? '')).toContain('【引用当前页面：今天】');
   expect(String(sent.at(-1)?.question ?? '')).toContain('重新排一下今天的学习安排');
+});
+
+it('安全回归 S1–S4：AuthGate 排除、多 Range fail-closed、顶栏按钮防焦点绕过与水位关闭 ⌘K', async () => {
+  await using gate = scoped(await mountComponent(
+    <div>
+      <AuthGate onUnlocked={noop} />
+      <div aria-labelledby="auth-gate-title"><p id="fallback-gate">兜底提示</p></div>
+      <div id="mix"><p id="safe-a">安全段A</p><span data-secret="1" id="sec">绝密</span><p id="safe-b">安全段B</p></div>
+    </div>,
+  ));
+  expect(gate.container.querySelector('.m3-scrim.auth-gate')).toBeTruthy();
+  gate.container.querySelector<HTMLInputElement>('input')?.blur();
+  const gateText = gate.container.querySelector('.auth-gate .field-help')!.firstChild!;
+  stubSelection('配对提示', gateText);
+  expect(captureSafePageSelection('/today')).toBeNull();
+  stubSelection('兜底提示', gate.container.querySelector('#fallback-gate')!.firstChild!);
+  expect(captureSafePageSelection('/today')).toBeNull();
+
+  const safeA = gate.container.querySelector('#safe-a')!.firstChild!;
+  const safeB = gate.container.querySelector('#safe-b')!.firstChild!;
+  const secNode = gate.container.querySelector('#sec')!.firstChild!;
+  stubSelection('safe + secret', safeA, [makeRange('安全段A', safeA), makeRange('绝密', secNode)]);
+  expect(captureSafePageSelection('/today')).toBeNull();
+  stubSelection('throws', safeA, [makeRange('安全段A', safeA, {
+    cloneContents: () => { throw new Error('clone failed'); },
+  })]);
+  expect(captureSafePageSelection('/today')).toBeNull();
+  const spanning = document.createRange();
+  spanning.setStart(safeA, 0);
+  spanning.setEnd(safeB, 2);
+  stubSelection('spanning', safeA, [spanning]);
+  expect(captureSafePageSelection('/today')).toBeNull();
+  stubSelection('raw-sel-ignored', safeA, [makeRange('安全段A', safeA), makeRange('安全段B', safeB)]);
+  expect(captureSafePageSelection('/today')).toBe('安全段A\n安全段B');
+
+  await using view = scoped(await mountComponent(renderShell(
+    '/materials', '/materials', ['材料'],
+    <div><p id="s3-safe">安全引用内容</p><input id="s3-pw" type="password" defaultValue="secret" /></div>,
+  )));
+  const pw = view.container.querySelector<HTMLInputElement>('#s3-pw')!;
+  const btn = view.container.querySelector<HTMLButtonElement>('.drawer-switch')!;
+  const safeNode = view.container.querySelector('#s3-safe')!.firstChild!;
+  pw.focus();
+  stubSelection('安全引用内容', safeNode);
+  await act(async () => { btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+  pw.blur();
+  btn.focus();
+  await clickElement(btn);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flushMicrotasks(6);
+  expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('companion');
+  expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
+
+  await clickElement(btn);
+  await flushMicrotasks(4);
+  expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+  await clickElement(btn);
+  await flushMicrotasks(6);
+  expect(view.container.querySelector('.companion-quote-chip')?.textContent).toContain('安全引用内容');
+
+  await pressKey(window, 'k', { metaKey: true });
+  expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
+  await act(async () => notifyAccessChange());
+  expect(view.container.querySelector('.cmd-palette')).toBeNull();
+  await pressKey(window, 'k', { metaKey: true });
+  expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
+  await act(async () => {
+    localStorage.setItem('mangekyo:lifecycle-watermark', '99');
+    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+  });
+  expect(view.container.querySelector('.cmd-palette')).toBeNull();
+});
+
+it('行为回归 C1–C3：课堂无变化聚焦保错、direct 草稿隔离、锁定态保护 suggestedDraft.force', async () => {
+  const block: HandoutBlock = { id: 'b-c1', kind: 'explanation', title: '例题', status: 'presented', markdown: '推导' };
+  const room: Classroom = {
+    id: ROOM_ID, sessionId: 'sess-c1', topic: '力学', status: 'active', rev: 1, minutes: 10,
+    activeStepId: null, steps: [], handout: { version: 2, rev: 1, blocks: [block] },
+  };
+  vi.spyOn(transport, 'api').mockImplementation(async (_path, init) => {
+    if (init?.method === 'POST') throw new Error('网络发送失败');
+    return { id: room.sessionId, status: 'ready', turns: [] };
+  });
+  await using cls = scoped(await mountComponent(
+    <ClassroomCopilotPane room={room} focusedBlock={block} onClearFocus={noop} onHandoutUpdated={noop} />,
+  ));
+  await act(async () => focusClassroomCopilot({ quote: '已有引用' }));
+  await act(async () => cls.container.querySelector('form')!.requestSubmit());
+  await flushMicrotasks(6);
+  expect(cls.container.textContent).toContain('网络发送失败');
+  await act(async () => focusClassroomCopilot({ quote: '不会生效的新引用' }));
+  expect(cls.container.textContent).toContain('网络发送失败');
+
+  setPendingCompanionDraft({ title: '材料', topic: '/materials', draft: '直达问题', direct: true });
+  await using lens = scoped(await mountComponent(
+    <CompanionLensSlot
+      open route="/materials" pageLabel="材料" settings={settings} chats={CHATS}
+      onOpenCompanion={noop} onOpenSettings={noop}
+      pendingCitation={{ title: '材料', topic: '/materials', text: '显式引用内容', seq: 1 }}
+    />,
+  ));
+  expect(lens.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!.value).toBe('');
+  expect(consumeDirectPendingCompanionDraft()?.draft).toBe('直达问题');
+
+  setPendingCompanionDraft({ title: '普通', draft: '上下文草稿' });
+  setPendingCompanionDraft({ title: '直达', draft: '直达草稿', direct: true });
+  expect(consumePendingCompanionDraft()?.draft).toBe('上下文草稿');
+  expect(consumeDirectPendingCompanionDraft()?.draft).toBe('直达草稿');
+  setPendingCompanionDraft({ title: '普通2', draft: '上下文2' });
+  setPendingCompanionDraft({ title: '直达2', draft: '直达2', direct: true });
+  await act(async () => notifyAccessChange());
+  expect(consumePendingCompanionDraft()).toBeNull();
+  expect(consumeDirectPendingCompanionDraft()).toBeNull();
+
+  localStorage.setItem('mangekyo:draft:drawer:new', '锁定前草稿');
+  await using pane = scoped(await mountComponent(
+    <CompanionCorePane
+      mode="lens" active settings={undefined}
+      suggestedDraft={{ text: '锁定时不应写入', seq: 1, force: true }}
+    />,
+  ));
+  const ta = () => pane.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
+  expect(ta().value).toBe('锁定前草稿');
+  await pane.rerender(
+    <CompanionCorePane
+      mode="lens" active settings={settings}
+      suggestedDraft={{ text: '锁定时不应写入', seq: 1, force: true }}
+    />,
+  );
+  expect(ta().value).toBe('锁定前草稿');
+  await pane.rerender(
+    <CompanionCorePane
+      mode="lens" active settings={settings}
+      suggestedDraft={{ text: '解锁后直达', seq: 2, force: true }}
+    />,
+  );
+  expect(ta().value).toBe('锁定前草稿\n解锁后直达');
 });

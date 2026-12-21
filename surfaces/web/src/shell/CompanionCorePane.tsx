@@ -229,6 +229,21 @@ export function CompanionCorePane({
   }, [sessionId, chat.editDraft, draftKey, curiosity, sourceAsk]);
   const editText = useCallback((text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)),
     [edit, teaching, maxLength]);
+  const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
+    api<Session>(path, {
+      method: 'POST', body: { requestId: reqId, route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg, ...body },
+    });
+  const { canSteer, steer, editSteer, submitSteer } = useCompanionSteer({
+    mode: caseId,
+    pending: pending && !curiosity && !binding && !isolated && !sourceAsk,
+    sessionId,
+    sessionStatus: session?.status,
+    currentTurnId: session?.currentTurnId,
+    unavailable,
+    cancelling: chat.cancelling,
+    hasRetry: Boolean(chat.retryOperation),
+  }, postTurn, chat.reload, pinToBottom);
+  const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const prevQuoteRef = useRef(quote);
   const prevSuggestedDraftRef = useRef(suggestedDraft);
   useLayoutEffect(() => {
@@ -256,6 +271,7 @@ export function CompanionCorePane({
     }
     const next = suggestedDraft!.text.slice(0, maxLength);
     if (suggestedDraft!.force) {
+      if (inputLocked) return;
       const hasCustomDraft = Boolean(current.trim() && current !== autoFilledDraftRef.current);
       const combined = (hasCustomDraft ? `${current.trim()}\n${next}` : next).slice(0, maxLength);
       autoFilledDraftRef.current = hasCustomDraft ? null : combined;
@@ -270,7 +286,7 @@ export function CompanionCorePane({
     if (sessionId) chat.editDraft(next);
     else setOpening(next);
   }, [quote, suggestedDraft, sessionId, session?.currentTurnId, turnScoped, sourceAsk, isolated, scratchAsk,
-      teaching, chat.draft, chat.editDraft, opening, curiosity, maxLength]);
+      teaching, inputLocked, chat.draft, chat.editDraft, opening, curiosity, maxLength]);
   useEffect(() => {
     if (!scratchAsk || appliedScratchRef.current === scratchAsk.id) return;
     appliedScratchRef.current = scratchAsk.id;
@@ -300,20 +316,6 @@ export function CompanionCorePane({
     : attachment || turnScoped ? Boolean(trimmedValue)
     : Boolean(trimmedValue || pickedItems.length > 0 || quote || scratchAsk);
   const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
-  const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
-    api<Session>(path, {
-      method: 'POST', body: { requestId: reqId, route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg, ...body },
-    });
-  const { canSteer, steer, editSteer, submitSteer } = useCompanionSteer({
-    mode: caseId,
-    pending: pending && !curiosity && !binding && !isolated && !sourceAsk,
-    sessionId,
-    sessionStatus: session?.status,
-    currentTurnId: session?.currentTurnId,
-    unavailable,
-    cancelling: chat.cancelling,
-    hasRetry: Boolean(chat.retryOperation),
-  }, postTurn, chat.reload, pinToBottom);
 
   const textbookAsk = turnPurpose === 'learning' && !turnScoped && !attachment && !source && !pickedItems.length
     ? activeFocus?.textbookAsk : undefined;
@@ -463,7 +465,6 @@ export function CompanionCorePane({
   useLayoutEffect(() => {
     if (isPage && exploring && quote && opening === supplement) onReceived?.();
   }, [isPage, exploring, quote, opening, supplement, onReceived]);
-  const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const lastFocusSeqRef = useRef(0);
   const valueRef = useRef(value);
   valueRef.current = value;

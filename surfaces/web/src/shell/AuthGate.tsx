@@ -34,8 +34,8 @@ export function AuthGate({ hint, onUnlocked }: AuthGateProps) {
   }
 
   return (
-    <div className="m3-scrim" data-open="true" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title"
-      style={{ zIndex: 1400, display: 'grid', placeItems: 'center', padding: 16 }}>
+    <div className="m3-scrim auth-gate" data-open="true" role="dialog" aria-modal="true"
+      aria-labelledby="auth-gate-title" style={{ zIndex: 1400, display: 'grid', placeItems: 'center', padding: 16 }}>
       <form className="m3-card" data-tone="lowest" data-pad="comfortable"
         style={{ width: 'min(440px, 100%)', display: 'grid', gap: 14 }} onSubmit={e => void handleSubmit(e)}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

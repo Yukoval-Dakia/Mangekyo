@@ -210,6 +210,7 @@ function CopilotSession({
           const nextInput = prompt
             ? (existing.input.trim() ? `${existing.input.trim()}\n${prompt}` : prompt).slice(0, 2000)
             : existing.input;
+          if (nextQuote === existing.quote && nextInput === existing.input) return prev;
           const edited = { ...existing, error: '', quote: nextQuote, input: nextInput };
           if (existing.error) delete edited.attempt;
           return new Map(prev).set(scope, edited);

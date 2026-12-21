@@ -99,7 +99,6 @@ function createPendingSlot<T>() {
   let value: T | null = null;
   return {
     set: (next: T) => { value = next; },
-    peek: () => value,
     consume: () => {
       const next = value;
       value = null;
@@ -111,11 +110,15 @@ function createPendingSlot<T>() {
 const pendingScratchSlot = createPendingSlot<ScratchAskPayload>();
 const pendingBacktraceSlot = createPendingSlot<BacktraceLensPayload>();
 const pendingDraftSlot = createPendingSlot<PendingCompanionDraft>();
+const pendingDirectDraftSlot = createPendingSlot<PendingCompanionDraft>();
 let pendingDraftGuardWindow: Window | undefined;
 function ensurePendingDraftGuards() {
   if (typeof window === 'undefined' || pendingDraftGuardWindow === window) return;
   pendingDraftGuardWindow = window;
-  const clear = () => pendingDraftSlot.clear();
+  const clear = () => {
+    pendingDraftSlot.clear();
+    pendingDirectDraftSlot.clear();
+  };
   subscribeDeletionWatermark(clear, true);
   window.addEventListener(AUTH_REQUIRED_EVENT, clear);
   window.addEventListener(AUTH_RESTORED_EVENT, clear);
@@ -140,13 +143,15 @@ export const consumePendingCompanionBacktrace = pendingBacktraceSlot.consume;
 export const clearPendingCompanionBacktrace = pendingBacktraceSlot.clear;
 export function setPendingCompanionDraft(next: PendingCompanionDraft) {
   ensurePendingDraftGuards();
-  pendingDraftSlot.set(next);
+  if (next.direct) pendingDirectDraftSlot.set(next);
+  else pendingDraftSlot.set(next);
 }
 export const consumePendingCompanionDraft = pendingDraftSlot.consume;
-export function consumeDirectPendingCompanionDraft(): PendingCompanionDraft | null {
-  return pendingDraftSlot.peek()?.direct ? pendingDraftSlot.consume() : null;
+export const consumeDirectPendingCompanionDraft = pendingDirectDraftSlot.consume;
+export function clearPendingCompanionDraft() {
+  pendingDraftSlot.clear();
+  pendingDirectDraftSlot.clear();
 }
-export const clearPendingCompanionDraft = pendingDraftSlot.clear;
 export function openDeskLens(slot: DeskLensSlot, payload?: BacktraceLensPayload | LensExtras) {
   const detail: OpenDeskLensDetail = payload && 'title' in payload ? { slot, backtrace: payload } : { slot, ...payload };
   if (detail.scratchAsk) pendingScratchSlot.set(detail.scratchAsk);

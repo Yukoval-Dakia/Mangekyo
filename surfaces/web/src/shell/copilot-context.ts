@@ -32,6 +32,7 @@ const SENSITIVE_SELECTOR = [
   '[data-secret]',
   '[data-sensitive]',
   '.auth-gate',
+  '[aria-labelledby="auth-gate-title"]',
   '.settings-secret-row',
   '.exam-taper-worry-field',
   '[data-ask-scope][data-source-id]',
@@ -69,6 +70,12 @@ function isExcludedElement(el: Element | null): boolean {
   return isSensitiveElement(el) || Boolean(el.closest(COPILOT_SURFACE_SELECTOR));
 }
 
+function isExcludedNode(node: Node | null | undefined): boolean {
+  if (!node) return false;
+  const el = node instanceof Element ? node : node.parentElement;
+  return isExcludedElement(el);
+}
+
 function isVisibleActiveElement(el: Element): boolean {
   return !el.closest('[hidden],[inert],[aria-hidden="true"]');
 }
@@ -82,31 +89,33 @@ export function captureSafePageSelection(route?: string): string | null {
     if (isVisibleActiveElement(active) && active.closest(COPILOT_SURFACE_SELECTOR)) return null;
   }
   const sel = window.getSelection?.();
-  if (!sel || sel.isCollapsed === true) return null;
-  const nodes: Array<Node | null | undefined> = [sel.anchorNode, sel.focusNode];
-  let range: Range | null = null;
-  if (sel.rangeCount > 0) {
+  if (!sel || sel.isCollapsed === true || !(sel.rangeCount > 0)) return null;
+  if (isExcludedNode(sel.anchorNode) || isExcludedNode(sel.focusNode)) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < sel.rangeCount; i++) {
+    let range: Range;
     try {
-      range = sel.getRangeAt(0);
-      nodes.push(range.commonAncestorContainer);
+      range = sel.getRangeAt(i);
     } catch {
-      range = null;
+      return null;
     }
-  }
-  for (const node of nodes) {
-    if (!node) continue;
-    const el = node instanceof Element ? node : node.parentElement;
-    if (isExcludedElement(el)) return null;
-  }
-  if (range) {
+    if (
+      isExcludedNode(range.startContainer)
+      || isExcludedNode(range.endContainer)
+      || isExcludedNode(range.commonAncestorContainer)
+    ) {
+      return null;
+    }
     try {
       const fragment = range.cloneContents();
       if (fragment.querySelector(EXCLUDED_SELECTION_SELECTOR)) return null;
+      const text = range.toString();
+      if (text) parts.push(text);
     } catch {
-      // Ignore synthetic ranges without full DOM clone support.
+      return null;
     }
   }
-  const normalized = sel.toString()
+  const normalized = parts.join('\n')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
