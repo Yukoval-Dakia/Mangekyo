@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { requestId } from '../api';
+import { citeToCompanionDrawer } from '../shell/AppShell';
+import { openDeskLens, setPendingCompanionDraft } from '../shell/desk-lens-events';
 import { Button, SurfaceCard } from '../ui';
 import { useMemoryTask } from './KeypointsPreviewCard';
 import { postMemoryPreference } from './memory-overview-data';
@@ -95,9 +97,32 @@ export function GoalsPrefsSection({ directives, composeDirectiveSignal = 0, onCo
   const refusals = directives.items.filter(item => item.kind === 'refusal');
   const rowHandlers = { onCorrect, onForget, onChanged, onToggleHold };
 
+  function handoffToCopilot() {
+    const title = '调整目标与学习偏好';
+    const topic = '我的目标与偏好';
+    const summaryParts = [
+      directives.goal?.text ? `当前目标：${directives.goal.text}` : '当前尚未设定目标',
+      preferences.length
+        ? `学习偏好：${preferences.slice(0, 5).map(item => item.text).join('；')}`
+        : '',
+      refusals.length
+        ? `不想用的做法：${refusals.slice(0, 5).map(item => item.text).join('；')}`
+        : '',
+    ].filter(Boolean);
+    const draftBody = '我想调整一下目前的学习目标或学习偏好，请先结合我已保存的条目和我确认要改或删的内容。';
+    setPendingCompanionDraft({ title, topic, draft: draftBody });
+    citeToCompanionDrawer({ title, topic, text: summaryParts.join('\n') });
+    openDeskLens('companion');
+  }
+
   return (
     <section className="mn-goals" aria-labelledby="mn-goals-title">
-      <div className="mn-section-head"><h2 id="mn-goals-title">我的目标与偏好</h2></div>
+      <div className="mn-section-head">
+        <h2 id="mn-goals-title">我的目标与偏好</h2>
+        <Button type="button" variant="tonal" size="sm" onClick={handoffToCopilot}>
+          和 Copilot 说一句来调整
+        </Button>
+      </div>
       <div className="mn-goals-grid">
         <SurfaceCard className="mn-goal-cell" id={directives.goal ? `mn-node-${directives.goal.witnessId}` : undefined}>
           <h3>当前目标</h3>

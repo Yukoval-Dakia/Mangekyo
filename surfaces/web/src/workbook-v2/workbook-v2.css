@@ -24,6 +24,50 @@
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .wbv2-back-link { display: inline-flex; align-items: center; min-height: 36px; }
+  .wbv2-author-intent {
+    display: grid; gap: 12px; margin-bottom: 16px;
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--outline-variant));
+  }
+  .wbv2-author-intent-head { display: grid; gap: 4px; }
+  .wbv2-author-intent-head h2 {
+    margin: 0; font-size: var(--type-title-lg); font-weight: 680;
+    letter-spacing: var(--type-title-lg-tracking);
+  }
+  .wbv2-author-intent-sub {
+    margin: 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); line-height: 1.55;
+  }
+  .wbv2-author-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .wbv2-author-prompt-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .wbv2-author-prompt-input {
+    flex: 1 1 240px; min-width: 0; min-height: 44px; padding: 0 14px;
+    border-radius: var(--shape-full); border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low); color: var(--on-surface); font: inherit;
+    font-size: var(--type-body);
+  }
+  .wbv2-author-prompt-input:focus {
+    outline: none; border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+  }
+  .wbv2-author-context {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    font-size: var(--type-meta); color: var(--on-surface-variant);
+  }
+  .wbv2-manual-editor {
+    margin-bottom: 16px; border-radius: var(--shape-lg-inc);
+    background: var(--surface-container-low);
+    border: 1px solid var(--outline-variant);
+  }
+  .wbv2-manual-summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 14px 18px; min-height: 48px; cursor: pointer; font-weight: 640;
+    font-size: var(--type-body); color: var(--on-surface); list-style: none;
+  }
+  .wbv2-manual-summary::-webkit-details-marker { display: none; }
+  .wbv2-manual-meta { font-size: var(--type-meta); font-weight: 500; color: var(--on-surface-variant); }
+  .wbv2-manual-editor[open] > .wbv2-manual-summary {
+    border-bottom: 1px solid var(--outline-variant);
+  }
+  .wbv2-manual-body { padding: 14px 18px 18px; }
   .wbv2 {
     color: var(--on-surface); font-size: var(--type-body); line-height: var(--type-body-leading);
     max-width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 18px; padding-bottom: 18px;
