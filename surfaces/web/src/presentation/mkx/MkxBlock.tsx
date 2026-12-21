@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
-  SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, ArtifactVisualMode,
+  SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, MkxSlot, ArtifactVisualMode,
 } from '@mangekyo/contracts/presentation';
 import {
   hasInline, isMkxRoot, isSymRoleTone, mapDollarMath, mkxSummary, resolveMkxValues,
@@ -119,17 +119,55 @@ function compactStem(value: string) {
 
 const EMPTY_VARS: Values = Object.freeze(Object.create(null));
 
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+function declaredSlotsSignature(slots: readonly MkxSlot[] | undefined) {
+  if (!slots) return null;
+  return slots.map(slot => [
+    slot.slotId,
+    slot.schemaVersion ?? '',
+    slot.fields
+      .map(f => [f.path, f.kind, f.hostTextFallback === true] as const)
+      .sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]) || Number(a[2]) - Number(b[2])),
+  ] as const).sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]));
+}
+
+function implicitDefaultState(model: Model, name: string) {
+  const decl = model.declarations.get(name);
+  return decl?.tag === 'State' && decl.attrs.initial === undefined && decl.attrs.value === undefined;
+}
+
 function Body({
   model, scopeId, streaming, fallback, heading, accessibleDescription, capture, simple,
 }: BodyProps) {
   const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
-  const baseVars = useMemo(() => (model.hasClock ? compute(model, values).vars : EMPTY_VARS), [model, values]);
+  const userEditedRef = useRef(new Set<string>());
+  const autoDefaultsRef = useRef(new Map<string, SymValue>());
+  const effectiveValues = useMemo(() => {
+    if (!autoDefaultsRef.current.size) return values;
+    let filtered: Record<string, SymValue> | undefined;
+    for (const [name, autoVal] of autoDefaultsRef.current) {
+      if (
+        !userEditedRef.current.has(name) &&
+        implicitDefaultState(model, name) &&
+        Object.is(values[name], autoVal)
+      ) {
+        filtered ??= { ...values };
+        delete filtered[name];
+      }
+    }
+    return filtered ?? values;
+  }, [model, values]);
+  const baseVars = useMemo(
+    () => (model.hasClock ? compute(model, effectiveValues).vars : EMPTY_VARS),
+    [model, effectiveValues],
+  );
   const { clocks, changeClock } = useClocks(model.declarations, baseVars, capture?.readOnly);
   useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
   const initialVars = useMemo(() => compute(model, {}).vars, [model]);
   const { vars, display } = useMemo(() => {
-    if (!capture) return compute(model, values, clocks);
-    const controlled = { ...values };
+    if (!capture) return compute(model, effectiveValues, clocks);
+    const controlled = { ...effectiveValues };
     for (const node of model.captures) {
       const target = binding({ node, scene: { capture, vars: initialVars } });
       if (!target) continue;
@@ -156,22 +194,49 @@ function Body({
       }
     }
     return compute(model, controlled, clocks);
-  }, [model, values, capture, clocks, initialVars]);
+  }, [model, effectiveValues, capture, clocks, initialVars]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);
   useLayoutEffect(() => {
+    const liveValues = store.getSnapshot(scopeId).values;
+    for (const [key, autoVal] of autoDefaultsRef.current) {
+      if (userEditedRef.current.has(key) || !Object.is(liveValues[key], autoVal)) {
+        autoDefaultsRef.current.delete(key);
+      }
+    }
     // Don't echo unrelated bus changes or fight another diagram publishing a same-named result.
     const patch: Record<string, SymValue> = Object.create(null);
     for (const [key, value] of Object.entries(display)) {
-      if (values[key] === undefined || (value !== published.current[key] && values[key] !== value)) patch[key] = value;
+      const prior = Object.hasOwn(published.current, key) ? published.current[key] : undefined;
+      if (liveValues[key] === undefined || (prior !== undefined && value !== prior && liveValues[key] !== value)) {
+        patch[key] = value;
+      }
     }
+    if (!Object.keys(patch).length) {
+      published.current = display;
+      if (!streaming) autoDefaultsRef.current.clear();
+      return;
+    }
+    if (publishing.current) return;
     published.current = display;
-    if (!Object.keys(patch).length || publishing.current) return;
+    if (!streaming) {
+      autoDefaultsRef.current.clear();
+    } else {
+      for (const [key, value] of Object.entries(patch)) {
+        if (
+          implicitDefaultState(model, key) &&
+          !userEditedRef.current.has(key) &&
+          (liveValues[key] === undefined || autoDefaultsRef.current.has(key))
+        ) {
+          autoDefaultsRef.current.set(key, value);
+        }
+      }
+    }
     // Two sibling diagrams can accidentally derive each other's inputs. Break synchronous feedback.
     publishing.current = true;
     queueMicrotask(() => { publishing.current = false; });
     setSymValues(patch);
-  }, [display, values, setSymValues]);
+  }, [display, values, setSymValues, store, scopeId, model, streaming]);
 
   const transition = usePresetTransition(patch => {
     const next = { ...store.getSnapshot(scopeId).values, ...patch };
@@ -182,7 +247,11 @@ function Body({
     if (capture?.readOnly) return;
     const next: Values = Object.create(null);
     for (const [name, value] of Object.entries(patch)) {
-      if (model.declarations.get(name)?.tag === 'State' && Number.isFinite(value)) next[name] = value;
+      if (model.declarations.get(name)?.tag === 'State' && Number.isFinite(value)) {
+        next[name] = value;
+        userEditedRef.current.add(name);
+        autoDefaultsRef.current.delete(name);
+      }
     }
     transition.apply(vars, next, ms);
   }
@@ -226,7 +295,8 @@ export function MkxBlock(props: MkxBlockProps) {
   const scope = usePageDocScope();
   const local = useId();
   const key = scopeId || scope?.scopeId || local;
-  const blockIdentity = JSON.stringify([key, id ?? '', mode]);
+  const slotsSignature = useMemo(() => declaredSlotsSignature(declaredSlots), [declaredSlots]);
+  const blockIdentity = JSON.stringify([key, id ?? '', mode, slotsSignature]);
   const parsedModel = useMemo(
     () => simple && mode === 'presentation'
       ? undefined
@@ -234,29 +304,30 @@ export function MkxBlock(props: MkxBlockProps) {
     [simple, source, streaming, mode, declaredSlots],
   );
   const lastGoodModelRef = useRef<{ identity: string; model: Model } | undefined>(undefined);
-  const lastGood = lastGoodModelRef.current?.identity === blockIdentity
+  const committedRef = useRef({ identity: blockIdentity, source, streaming, epoch: 0 });
+  const committed = committedRef.current;
+  const identityChanged = committed.identity !== blockIdentity;
+  const nonStreamingSwitch = !streaming && !committed.streaming && !identityChanged && committed.source !== source;
+  const streamRestart = streaming && !committed.streaming && !identityChanged && !source.startsWith(committed.source);
+  const epoch = identityChanged || nonStreamingSwitch || streamRestart ? committed.epoch + 1 : committed.epoch;
+  const lastGood = !identityChanged && !streamRestart && lastGoodModelRef.current?.identity === blockIdentity
     ? lastGoodModelRef.current.model
     : undefined;
   const model = simple && mode === 'presentation'
     ? undefined
     : parsedModel ?? (streaming ? lastGood : undefined);
 
-  const committedRef = useRef({ identity: blockIdentity, source, streaming, epoch: 0 });
-  const committed = committedRef.current;
-  const identityChanged = committed.identity !== blockIdentity;
-  const nonStreamingSwitch = !streaming && !committed.streaming && !identityChanged && committed.source !== source;
-  const epoch = identityChanged || nonStreamingSwitch ? committed.epoch + 1 : committed.epoch;
-
   useLayoutEffect(() => {
-    if (parsedModel) {
+    if (streaming && parsedModel && !(simple && mode === 'presentation')) {
       lastGoodModelRef.current = { identity: blockIdentity, model: parsedModel };
     } else if (
-      !streaming || (simple && mode === 'presentation') || lastGoodModelRef.current?.identity !== blockIdentity
+      !streaming || streamRestart || (simple && mode === 'presentation') ||
+      lastGoodModelRef.current?.identity !== blockIdentity
     ) {
       lastGoodModelRef.current = undefined;
     }
     committedRef.current = { identity: blockIdentity, source, streaming, epoch };
-  }, [blockIdentity, parsedModel, source, streaming, simple, mode, epoch]);
+  }, [blockIdentity, parsedModel, source, streaming, streamRestart, simple, mode, epoch]);
 
   const heading = mkxSummary(title);
   // Prompt summaries are already projected from the visible stem. Metadata

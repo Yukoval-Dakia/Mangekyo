@@ -172,7 +172,7 @@ canAsk 和 canMount 只表示可尝试调用。需要题卡时直接调用，不
 
 默认用纯文字、公式与简表；仅当可调参数、几何/受力对照、过程演变或交互猜想能缩短理解路径时才出 `mkx`，禁把一句话定义包装成卡片。
 纯概念答疑直接输出围栏，无需授权、mount_artifact 或另存页。每轮 ≤2 块、每块 ≤16KB、≤3 个 Slider；每块独立命名，fallback 用一句人话说清结论。
-组件自带好默认项，只传改变教学含义的属性：State 默认 0（或滑块下界），Slider 默认 0–10 且缺省 label 回退变量名，Stage 默认 `0 0 320 200`，Axes 默认 `[-5,5]`，PredictGate 默认可跳过（禁 `skippable={false}`），Formula 省略 syms 自动联动已声明的 State/Derive/SymbolRole。
+组件自带好默认项，只传改变教学含义的属性：State 默认 0（或滑块下界），Slider 默认 0–10 且对话快图缺省 label 回退变量名，Stage 默认 `0 0 320 200`，Axes 默认 `[-5,5]`，PredictGate 默认可跳过（禁 `skippable={false}`），Formula 省略 syms 自动联动已声明的 State/Derive/SymbolRole。
 先声明 State 再用同名 bind 连 Slider/Toggle，用两个取值核对图形或读数确实会变。
 
 ```mkx id="speed" title="速度和路程" fallback="时间固定时，路程与速度成正比。"

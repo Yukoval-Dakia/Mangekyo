@@ -1,6 +1,7 @@
 import { checkFunction, checkWitness } from './flash-claims.mjs';
 import {
-  MKX_MAX_BLOCKS, mkxSummary, parseMkx, splitMkxSegments, validateMkxIllustration, validateMkxSource,
+  MKX_LAYOUT_TAGS, MKX_MAX_BLOCKS, mkxSummary, parseMkx, splitMkxSegments, validateMkxIllustration,
+  validateMkxSource,
 } from '../../packages/presentation-runtime/mkx/index.ts';
 
 // MAN-30 eval — deterministic tier-1/2 graders + suite stats.
@@ -28,7 +29,12 @@ const visible = txt;
 const rxHits = (patterns, text) => arr(patterns).filter(p => new RegExp(p, 'u').test(text));
 const verdict = (pass, detail) => ({ pass, detail });
 const faultCorpus = o => arr(o?.faults).map(f => `${f?.kind ?? ''} ${f?.note ?? ''}`).join('\n');
-const RAW_MKX_TAG_RE = /<(?:Stack|Stage|Slider|PredictGate|Compare|Metric|Axes|Curve|State|Derive)\b/u;
+const PROSE_SAFE_MKX_TAGS = new Set(['Sym', 'SymVal']);
+const RAW_MKX_TAGS = [
+  ...MKX_LAYOUT_TAGS.filter(tag => !PROSE_SAFE_MKX_TAGS.has(tag)),
+  'State', 'Derive', 'Stage', 'Axes', 'Curve', 'Sim', 'Repeat', 'Drag', 'SymbolRole',
+];
+const RAW_MKX_TAG_RE = new RegExp(`<(?:${RAW_MKX_TAGS.join('|')})\\b`, 'u');
 const MKX_DECL_TAGS = new Set(['State', 'Derive', 'Clock', 'SymbolRole']);
 
 function collectMkxElements(nodes, out = []) {

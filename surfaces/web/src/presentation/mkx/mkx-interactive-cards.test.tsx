@@ -5,6 +5,7 @@ import type { MkxSlot } from '@mangekyo/contracts/presentation';
 import {
   clickElement, mountComponent, pressKey, scoped, setInputValue,
 } from '../../__tests__/dom-harness.ts';
+import { PageDocStateProvider } from '../page-doc-state.ts';
 import type { MkxAnswer } from './capture.ts';
 import { MkxBlock } from './MkxBlock.tsx';
 
@@ -387,4 +388,92 @@ it('零属性默认项可直接渲染 PredictGate/State/Slider/Stage/Axes/Formul
   await using expView = scoped(await mountComponent(<MkxBlock source={explicit} fallback="显式联动" />));
   expect(expView.container.querySelector('.mkx-Formula [data-sym="s"]')).toBeTruthy();
   expect(expView.container.querySelector('.mkx-Formula [data-sym="v"]')).toBeNull();
+});
+
+it('S1/C2/C3 回归：declaredSlots 收紧清缓存、false→true 不串用旧快照、流式后到 Slider 收敛默认值且拖动不回弹', async () => {
+  // S1: tightening declaredSlots during streaming clears lastGoodModelRef and falls back immediately
+  const slotsAB: readonly MkxSlot[] = [
+    { slotId: 'a', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] },
+    { slotId: 'b', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] },
+  ];
+  const slotsA: readonly MkxSlot[] = [slotsAB[0]!];
+  const twoInputs = '<Stack><InputSlot bindSlot="a" inputKind="numeric"/>' +
+    '<InputSlot bindSlot="b" inputKind="numeric"/></Stack>';
+  await using s1 = scoped(await mountComponent(
+    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级" declaredSlots={slotsAB} streaming />,
+  ));
+  expect(s1.container.querySelectorAll('input')).toHaveLength(2);
+  await s1.rerender(
+    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级"
+      declaredSlots={[slotsAB[1]!, slotsAB[0]!]} streaming />,
+  );
+  expect(s1.container.querySelectorAll('input')).toHaveLength(2);
+  await s1.rerender(
+    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级" declaredSlots={slotsA} streaming />,
+  );
+  expect(s1.container.querySelector('.mkx-fallback')?.textContent).toBe('槽位降级');
+  expect(s1.container.querySelectorAll('input')).toHaveLength(0);
+
+  // C2: false -> true reuse with unrelated source clears cached model and resets Body state
+  const doneA = '<State name="v" initial={2}/><Stack><Slider bind="v" label="旧速" min={1} max={10}/>' +
+    '<Fold summary="旧折">旧内容</Fold></Stack>';
+  await using c2 = scoped(await mountComponent(
+    <MkxBlock id="c2-reuse" source={doneA} fallback="新流回退" streaming={false} />,
+  ));
+  await setInputValue(c2.container.querySelector<HTMLInputElement>('input[type="range"]')!, '8');
+  const oldDetails = c2.container.querySelector<HTMLDetailsElement>('.mkx-Fold details')!;
+  await act(async () => {
+    oldDetails.open = true;
+    oldDetails.dispatchEvent(new Event('toggle'));
+  });
+  await c2.rerender(
+    <MkxBlock id="c2-reuse" source="<Compare><Card>残缺</Card></Compare>" fallback="新流回退" streaming />,
+  );
+  expect(c2.container.querySelector('.mkx-fallback')?.textContent).toBe('新流回退');
+  expect(c2.container.textContent).not.toContain('旧内容');
+  const newB = '<State name="v" initial={3}/><Stack><Slider bind="v" label="新速" min={1} max={10}/>' +
+    '<Fold summary="新折">新内容</Fold></Stack>';
+  await c2.rerender(<MkxBlock id="c2-reuse" source={newB} fallback="新流回退" streaming />);
+  expect(c2.container.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe('3');
+  expect(c2.container.querySelector<HTMLDetailsElement>('.mkx-Fold details')?.open).toBe(false);
+
+  // C3: streaming State before Slider(min=2,max=8) converges to 2, syncs SymVal, and locks after user drag
+  const peerSrc = '<Stack><SymVal id="v" fallback="-"/>/<SymVal id="s" fallback="-"/></Stack>';
+  const chunk1 = '<State name="v"/><Derive name="s" expr={3*v}/><Stack><Card>当前 {v}</Card>';
+  const chunk2 = chunk1 + '<Slider bind="v" min={2} max={8}/></Stack>';
+  const chunk3 = chunk1 + '<Slider bind="v" min={2} max={8}/><Card>补充</Card></Stack>';
+  const renderPair = (src: string, streaming: boolean) => (
+    <PageDocStateProvider scopeId="c3-scope">
+      <MkxBlock scopeId="c3-scope" id="c3-main" source={src} fallback="流式状态" streaming={streaming} />
+      <MkxBlock scopeId="c3-scope" id="c3-peer" source={peerSrc} fallback="同步" />
+    </PageDocStateProvider>
+  );
+  await using c3 = scoped(await mountComponent(renderPair(chunk1, true)));
+  const peerText = () => c3.container.querySelector('[data-mkx-id="c3-peer"]')?.textContent?.trim();
+  expect(peerText()).toBe('0/0');
+
+  await c3.rerender(renderPair(chunk2, true));
+  const c3Slider = c3.container.querySelector<HTMLInputElement>('input[type="range"]')!;
+  expect([c3Slider.value, peerText()]).toEqual(['2', '2/6']);
+
+  await setInputValue(c3Slider, '6');
+  expect([c3Slider.value, peerText()]).toEqual(['6', '6/18']);
+
+  await c3.rerender(renderPair(chunk3, false));
+  expect([c3.container.querySelector<HTMLInputElement>('input[type="range"]')?.value, peerText()]).toEqual([
+    '6', '6/18',
+  ]);
+
+  // C3 shared scope: pre-existing sibling value is never clobbered by a streaming implicit-default State
+  const holder = '<State name="v" initial={5}/><Stack><Slider bind="v" min={0} max={10}/></Stack>';
+  const renderShared = (src: string, streaming: boolean) => (
+    <PageDocStateProvider scopeId="c3-shared">
+      <MkxBlock scopeId="c3-shared" id="holder" source={holder} fallback="已有" />
+      <MkxBlock scopeId="c3-shared" id="late" source={src} fallback="后到" streaming={streaming} />
+    </PageDocStateProvider>
+  );
+  await using shared = scoped(await mountComponent(renderShared(chunk1, true)));
+  await shared.rerender(renderShared(chunk2, false));
+  const lateSlider = shared.container.querySelector<HTMLInputElement>('[data-mkx-id="late"] input[type="range"]')!;
+  expect(lateSlider.value).toBe('5');
 });

@@ -8,6 +8,7 @@ import { evaluateGates } from './report.mjs';
 import { adaptiveSummary, compareStudio, studioSummary } from './agent-report.mjs';
 import { reviewDocument } from './review-document.mjs';
 import { checkFunction, checkWitness } from './flash-claims.mjs';
+import { graders } from './scorers.mjs';
 import { compileAssessmentMathExpr } from '../../packages/presentation-runtime/math-expr.ts';
 
 it('核对保留输入、反例有效域及边注预测，拒绝未声明运算', () => {
@@ -129,4 +130,19 @@ it('distinguishes source coverage from a grounded blocker on the same manuscript
     reviewSourcesCovered({ sourcesCovered: false }, [source], checked),
     reviewSourcesCovered({ sourcesCovered: true }, [source], []),
   ]).toEqual([false, false, true]);
+});
+
+it('catches leaked raw MKX layout tags while allowing prose Sym/SymVal in mkx_judgment', () => {
+  const restraint = { shouldEmitMkx: false };
+  for (const leaked of [
+    '<Card title="欧姆定律">I=U/R</Card>',
+    '<Fold summary="展开">推导</Fold>',
+    '<Formula expr="s=3v"/>',
+    '<Tabs><Tab value="a">1</Tab></Tabs>',
+    '<Callout>提示</Callout>',
+  ]) {
+    expect(graders.mkx_judgment({ text: leaked }, restraint).pass, leaked).toBe(false);
+  }
+  expect(graders.mkx_judgment({ text: '纯文允许 <Sym id="v">速度</Sym> 与 <SymVal id="v" fallback="2"/>。' }, restraint).pass)
+    .toBe(true);
 });

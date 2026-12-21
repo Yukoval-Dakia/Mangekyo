@@ -29,12 +29,15 @@ function inferFormulaSyms(expr: string, keys: readonly string[]): Record<string,
   const map: Record<string, string> = Object.create(null);
   for (const key of keys) {
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key) || Object.hasOwn(map, key)) continue;
+    const subMatch = /^([A-Za-z])_?(\d+)$/.exec(key);
     if (GREEK_SYMS.has(key) && new RegExp(`\\\\${key}(?![A-Za-z])`).test(expr)) {
       map[key] = '\\' + key;
-    } else if (/^[A-Za-z]\d+$/.test(key)) {
-      const sub = `${key[0]}_${key.slice(1)}`;
-      const bare = new RegExp(`(?<![A-Za-z0-9_])${key}(?![A-Za-z0-9_])`);
-      map[key] = !bare.test(expr) && expr.includes(sub) ? sub : key;
+    } else if (subMatch) {
+      const sub = `${subMatch[1]}_${subMatch[2]}`;
+      const braced = `${subMatch[1]}_{${subMatch[2]}}`;
+      const bare = new RegExp(`(?<![A-Za-z_\\\\])${key}(?![A-Za-z0-9_])`);
+      const subRe = new RegExp(`(?<![A-Za-z_\\\\])${sub}(?![A-Za-z0-9_])`);
+      map[key] = bare.test(expr) ? key : expr.includes(braced) ? braced : subRe.test(expr) ? sub : key;
     } else {
       map[key] = key;
     }

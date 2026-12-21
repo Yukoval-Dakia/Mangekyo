@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { artifactLimits, type MkxElement } from '@mangekyo/contracts/presentation';
 import {
-  parseMkx, resolveMkxValues, sliderSettings, splitMkxSegments, validateMkxIllustration, validateMkxSource,
+  parseMkx, projectMkxFormula, resolveMkxValues, sliderSettings, splitMkxSegments,
+  validateMkxIllustration, validateMkxSource,
 } from './mkx/index.ts';
 import { checkBudget } from './validator.ts';
 
@@ -102,5 +103,20 @@ describe('mkx intelligent-ui defaults and streaming', () => {
       expect(block.closed).toBe(true);
       expect(validateMkxIllustration(block.source).ok).toBe(true);
     }
+  });
+
+  it('skips opaque TeX commands with nested braces and checks symbol boundaries in projectMkxFormula', () => {
+    const ann = (k: string, t: string) => `<${k}:${t}>`;
+    const run = (expr: string, syms: Record<string, string>) => projectMkxFormula(expr, syms, () => undefined, ann);
+
+    expect(run('\\begin{cases} a & x > 0 \\\\ 0 & x \\le 0 \\end{cases}', { a: 'a', e: 'e', s: 's' }))
+      .toBe('\\begin{cases} <a:a> & x > 0 \\\\ 0 & x \\le 0 \\end{cases}');
+    expect(run('v = 3\\,\\mathrm{m/s}', { m: 'm', s: 's', v: 'v' })).toBe('<v:v> = 3\\,\\mathrm{m/s}');
+    expect(run('v_1 + v_{10} + v_10', { v1: 'v_1' })).toBe('<v1:v_1> + v_{10} + v_10');
+    expect(run('\\text{a {b} c} + a', { a: 'a', b: 'b' })).toBe('\\text{a {b} c} + <a:a>');
+    expect(run('3v + vel + v_1 + r\\omega + \\cos\\theta', { v: 'v', omega: '\\omega', theta: '\\theta' }))
+      .toBe('3<v:v> + vel + v_1 + r<omega:\\omega> + \\cos<theta:\\theta>');
+    expect(run('\\textcolor{red}{a} + \\htmlData{sym=a}{a}', { a: 'a', r: 'r', e: 'e', d: 'd' }))
+      .toBe('\\textcolor{red}{<a:a>} + \\htmlData{sym=a}{a}');
   });
 });

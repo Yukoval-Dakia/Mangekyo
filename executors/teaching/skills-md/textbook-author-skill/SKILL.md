@@ -87,7 +87,7 @@ check 节只引用 candidateQuestions 中与本节匹配的题，原样填写 qu
 默认用纯文字、公式与简表讲清道理；仅当可调参数、空间几何/受力对照、过程演变或交互猜想能真正缩短理解路径时才出 `mkx`，禁止为了“丰富”把一句话定义包装成交互卡片。
 GenUI 4.5 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引号和换行，单块 ≤16 KiB、最多 3 个 <Slider>。
 组件自带好默认项，只传能改变教学含义的属性：`State` 省略 `initial` 默认取 0（或绑定滑块的下界）；`Slider` 省略范围默认 0–10 与合理步长；`Stage` 省略 `viewBox` 默认 `0 0 320 200`；`Axes` 省略 `domainX`/`domainY` 默认 `[-5, 5]`；`PredictGate` 默认可跳过（无需写 `skippable`，禁设 `skippable={false}`）；`Formula` 省略 `syms` 自动按已声明的 `State`/`Derive`/`SymbolRole` 联动。
-每个 <Slider> 必填中文 label，写明所调的量，有单位时用 unit 标明。禁止漏写 label 或只写单字母、变量名。
+活教材出版规范为保障独立阅读质量，仍要求每个 <Slider> 写清中文 label（写明所调的量，有单位时用 unit 标明；禁止漏写或只写单字母、变量名；仅对话快图可省略 label 回退变量名）。
 fallback 必填，用一句纯文本讲清结论（≤1000 字），供朗读、搜索和精简模式使用。title 可选（≤180 字），两者均不得含标签或答案。
 按知识关系排布。只改变一项有意义的条件，写清其他固定条件，让变化量和不变量在同一视野中可比。读数标明方向、单位与符号，图后用一句话解释原因。
 用 <Split ratio="3:2"> 左图右控或左式右演，<Compare> 并置同口径的两个对象，<Grid> 配合 <Metric surface="flat"> 对齐多项读数。
