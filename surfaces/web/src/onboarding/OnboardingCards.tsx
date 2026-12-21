@@ -191,7 +191,7 @@ export function OfflineStarterCard({
         {onOpenSettings ? (
           <Button variant="filled" icon={<Icon name="settings" />} onClick={onOpenSettings}>去设置连接模型</Button>
         ) : (
-          <Button variant="filled" icon={<Icon name="settings" />} href="/me?section=privacy" onNavigate={onNavigate}>
+          <Button variant="filled" icon={<Icon name="settings" />} href="/me?section=models" onNavigate={onNavigate}>
             去设置连接模型
           </Button>
         )}

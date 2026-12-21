@@ -89,9 +89,11 @@ function disciplineCore(title: string) {
 
 /** 同一优先级有多个候选时停止，避免用学科顺序消歧。 */
 export function resolveOnboardingDiscipline<T extends { key: string; title: string }>(
-  disciplines: readonly T[], subject: string,
+  disciplines: readonly T[],
+  subject: string,
+  options: { allowSingleFallback?: boolean } = {},
 ): T | undefined {
-  if (disciplines.length === 1) return disciplines[0];
+  if (options.allowSingleFallback !== false && disciplines.length === 1) return disciplines[0];
   const value = subject.trim();
   if (!value) return undefined;
   const key = value.toLowerCase();
@@ -252,7 +254,7 @@ function alignDisciplinesToConfirmed(
     return key;
   };
   for (const [i, title] of confirmedSubjects.entries()) {
-    const matched = resolveOnboardingDiscipline(rawDisciplines, title);
+    const matched = resolveOnboardingDiscipline(rawDisciplines, title, { allowSingleFallback: false });
     if (matched && !usedKeys.has(matched.key.toLowerCase())) {
       usedKeys.add(matched.key.toLowerCase());
       disciplines.push(matched);
@@ -339,11 +341,17 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
       rationale: cleanText(e.rationale, 200) || '先修依赖',
     }))
     .filter(e => e.fromKey !== e.toKey && conceptSubjects.has(e.fromKey) && conceptSubjects.has(e.toKey));
+  const keptByKey = new Map(disciplines.map(d => [d.key, d]));
+  const resolveQuestionDiscipline = (subject: string) => {
+    const fromRaw = resolveOnboardingDiscipline(parsedDisciplines, subject, { allowSingleFallback: false });
+    if (fromRaw) return keptByKey.get(fromRaw.key);
+    return resolveOnboardingDiscipline(disciplines, subject, { allowSingleFallback: false });
+  };
   const starterQuestions = (Array.isArray(raw.starterQuestions) ? raw.starterQuestions : [])
     .filter(isRecord)
     .slice(0, 6)
     .map((q, i) => ({
-      discipline: resolveOnboardingDiscipline(disciplines, cleanText(q.subject, 60)),
+      discipline: resolveQuestionDiscipline(cleanText(q.subject, 60)),
       rigor: q.rigor,
       key: cleanText(q.key, 40) || `q${i}`,
       title: cleanText(q.title, 100),
@@ -467,50 +475,124 @@ export function parseOnboardingInterviewOutput(raw: Record<string, unknown>): On
   return { ready, reply, suggestions, ...(draft ? { draft } : {}) };
 }
 
+const JSON_STRING_ESCAPES: Readonly<Record<string, string>> = {
+  '"': '"',
+  '\\': '\\',
+  '/': '/',
+  b: '\b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  t: '\t',
+};
+const MAX_REPLY_HEADER_BUFFER = 8_192;
+const REPLY_HEADER_TAIL = 128;
+const MAX_STREAM_REPLY_CHARS = 2_000;
+const REPLY_FIELD_START_RE = /"reply"\s*:\s*"/;
+const STREAM_CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+const HEX_DIGIT_RE = /^[0-9a-fA-F]$/;
+
 function createReplyFieldStreamer(onDelta: (delta: string) => void | Promise<void>) {
-  let raw = '';
+  let state: 'searching' | 'value' | 'escape' | 'unicode' | 'closed' = 'searching';
+  let headerBuf = '';
+  let unicodeBuf = '';
+  let pendingCr = false;
   let emitted = 0;
-  let valueStart = -1;
-  let closed = false;
+
   return async (chunk: string) => {
-    if (closed || !chunk) return;
-    raw += chunk;
-    if (valueStart < 0) {
-      const match = /"reply"\s*:\s*"/.exec(raw);
-      if (!match) return;
-      valueStart = match.index + match[0].length;
-    }
-    let decoded = '';
-    for (let i = valueStart; i < raw.length; i += 1) {
-      const ch = raw[i]!;
-      if (ch === '"') {
-        closed = true;
-        break;
+    if (state === 'closed' || !chunk) return;
+    let out = '';
+    const appendDecoded = (ch: string): boolean => {
+      if (state === 'closed' || emitted >= MAX_STREAM_REPLY_CHARS) {
+        state = 'closed';
+        return false;
       }
-      if (ch !== '\\') {
-        decoded += ch;
-        continue;
+      let mapped: string;
+      if (ch === '\r') {
+        pendingCr = true;
+        mapped = '\n';
+      } else if (ch === '\n') {
+        if (pendingCr) {
+          pendingCr = false;
+          return true;
+        }
+        mapped = '\n';
+      } else {
+        pendingCr = false;
+        mapped = ch === '\t' ? '\t' : STREAM_CONTROL_CHAR_RE.test(ch) ? ' ' : ch;
       }
-      if (i + 1 >= raw.length) break;
-      const next = raw[i + 1]!;
-      if (next === 'u') {
-        if (i + 5 >= raw.length) break;
-        const hex = raw.slice(i + 2, i + 6);
-        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-          decoded += String.fromCharCode(parseInt(hex, 16));
-          i += 5;
+      const code = mapped.charCodeAt(0);
+      if (emitted === MAX_STREAM_REPLY_CHARS - 1 && code >= 0xd800 && code <= 0xdbff) {
+        state = 'closed';
+        return false;
+      }
+      out += mapped;
+      emitted += 1;
+      if (emitted >= MAX_STREAM_REPLY_CHARS) {
+        state = 'closed';
+        return false;
+      }
+      return true;
+    };
+
+    const consumeValue = (text: string) => {
+      for (let i = 0; i < text.length && state !== 'closed'; i += 1) {
+        const ch = text[i]!;
+        if (state === 'unicode') {
+          if (HEX_DIGIT_RE.test(ch)) {
+            unicodeBuf += ch;
+            if (unicodeBuf.length === 4) {
+              const keep = appendDecoded(String.fromCharCode(parseInt(unicodeBuf, 16)));
+              unicodeBuf = '';
+              if (keep) state = 'value';
+            }
+            continue;
+          }
+          let keep = appendDecoded('u');
+          for (const h of unicodeBuf) keep = keep && appendDecoded(h);
+          unicodeBuf = '';
+          if (!keep) break;
+          state = 'value';
+        }
+        if (state === 'escape') {
+          if (ch === 'u') {
+            state = 'unicode';
+            unicodeBuf = '';
+          } else {
+            const keep = appendDecoded(JSON_STRING_ESCAPES[ch] ?? ch);
+            if (keep) state = 'value';
+          }
           continue;
         }
+        if (ch === '"') {
+          state = 'closed';
+          break;
+        }
+        if (ch === '\\') {
+          state = 'escape';
+          continue;
+        }
+        appendDecoded(ch);
       }
-      const escapes: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', n: '\n', r: '\r', t: '\t' };
-      decoded += escapes[next] ?? next;
-      i += 1;
+    };
+
+    if (state === 'searching') {
+      headerBuf += chunk;
+      const match = REPLY_FIELD_START_RE.exec(headerBuf);
+      if (!match) {
+        if (headerBuf.length > MAX_REPLY_HEADER_BUFFER) {
+          headerBuf = headerBuf.slice(-REPLY_HEADER_TAIL);
+        }
+        return;
+      }
+      const remainder = headerBuf.slice(match.index + match[0].length);
+      headerBuf = '';
+      state = 'value';
+      consumeValue(remainder);
+    } else {
+      consumeValue(chunk);
     }
-    if (decoded.length > emitted) {
-      const delta = decoded.slice(emitted);
-      emitted = decoded.length;
-      await onDelta(delta);
-    }
+    if (out) await onDelta(out);
   };
 }
 
@@ -525,6 +607,8 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
         allowSearch: input.allowSearch === true,
         ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}),
         searchDesc: PUBLIC_SEARCH_DESC,
+        enforcePublicQuery: true,
+        privateSources: [input.profileText],
       })],
       toolSurface: { kind: 'resident', archive: false },
     }),
@@ -562,6 +646,13 @@ export const OnboardingInterviewSkill: AgentSpec<
         allowSearch: input.allowSearch === true,
         ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}),
         searchDesc: PUBLIC_SEARCH_DESC,
+        enforcePublicQuery: true,
+        privateSources: [
+          ...input.messages.map(m => m.content),
+          ...(input.context?.existingGoal ? [input.context.existingGoal] : []),
+          ...(input.context?.currentDraft?.profileSummary ? [input.context.currentDraft.profileSummary] : []),
+          ...(input.context?.currentDraft?.goalText ? [input.context.currentDraft.goalText] : []),
+        ],
       }),
       toolSurface: { kind: 'resident', archive: false },
     }),

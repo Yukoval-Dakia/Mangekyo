@@ -6,7 +6,7 @@ import { HttpValidationError, readBoundedText, withBoundedFetch } from '@mangeky
 import { isRecord } from '@mangekyo/kernel';
 import { randomUUID } from 'node:crypto';
 import { sdkMethods, type PythonRead } from './python-sdk.ts';
-import { pinPublicSearchArgs, textSchema, toolDef } from './tool-input.ts';
+import { isRejectedPublicSearchQuery, pinPublicSearchArgs, textSchema, toolDef } from './tool-input.ts';
 import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
 
 const MAX_CODE_CHARS = 20_000, MAX_PYTHON_INPUT_BYTES = 256 * 1024;
@@ -412,6 +412,7 @@ export function studyToolDefinition(
 
 export function buildSearchSpecs(opts: {
   allowSearch?: boolean; exaApiKey?: string; pinnedQuery?: string; searchDesc: string;
+  enforcePublicQuery?: boolean; privateSources?: readonly string[];
   publishArchive?: boolean; summarizeResult?: (name: string, args: Record<string, unknown>, output: string) => string;
 }): ToolSpec[] {
   if (!opts.allowSearch) return [];
@@ -419,10 +420,21 @@ export function buildSearchSpecs(opts: {
   const name = 'exa_search';
   return [defineToolSpec(studyToolDefinition(name, opts.searchDesc), {
     access: 'serial', label: '搜索公开参考资料',
-    ...(opts.summarizeResult ? { summarizeResult: (a: Record<string, unknown>, o: string) => opts.summarizeResult!(name, a, o) } : {}),
+    ...(opts.summarizeResult
+      ? { summarizeResult: (a: Record<string, unknown>, o: string) => opts.summarizeResult!(name, a, o) }
+      : {}),
     async execute(args, ctx) {
-      const out = await study.execute(name, pinPublicSearchArgs(name, args, opts.pinnedQuery));
-      return teachingToolResult(out, {}, opts.publishArchive ? { archive: ctx.archive, name, step: ctx.step } : undefined);
+      const effectiveArgs = pinPublicSearchArgs(name, args, opts.pinnedQuery);
+      if (opts.enforcePublicQuery && isRejectedPublicSearchQuery(effectiveArgs.query, opts.privateSources)) {
+        const content = JSON.stringify(
+          learningToolError('invalid_args', 'query', '请改用去个人化的公开考试或考纲关键词。'),
+        );
+        return teachingToolResult(content, { summary: '公开检索 · 查询未发送' });
+      }
+      const out = await study.execute(name, effectiveArgs);
+      return teachingToolResult(
+        out, {}, opts.publishArchive ? { archive: ctx.archive, name, step: ctx.step } : undefined,
+      );
     },
   })];
 }

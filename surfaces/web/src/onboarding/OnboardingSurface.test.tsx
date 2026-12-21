@@ -1,14 +1,21 @@
 // @vitest-environment happy-dom
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
 } from '../__tests__/dom-harness.ts';
-import type { OnboardingInterviewDraft, OnboardingRunResult } from '../api.ts';
+import {
+  AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, type OnboardingInterviewDraft, type OnboardingInterviewResponse,
+  type OnboardingRunResult,
+} from '../api.ts';
+import { latestKey } from '../deletion-watermark.ts';
+import { dismissUndoToast, UndoToastHost } from '../ui/UndoToast.tsx';
 import { OnboardingSurface } from './OnboardingSurface.tsx';
 
 const state = vi.hoisted(() => ({
   interview: vi.fn(),
   runJob: vi.fn(),
+  cancelJob: vi.fn(),
   undo: vi.fn(),
 }));
 
@@ -18,6 +25,7 @@ vi.mock('../api', async importOriginal => {
     ...actual,
     runOnboardingInterviewStream: state.interview,
     runDurableJob: state.runJob,
+    cancelDurableJob: state.cancelJob,
     undoOnboarding: state.undo,
   };
 });
@@ -45,7 +53,9 @@ describe('OnboardingSurface conversational Agent flow', () => {
   afterEach(() => {
     state.interview.mockReset();
     state.runJob.mockReset();
+    state.cancelJob.mockReset();
     state.undo.mockReset();
+    dismissUndoToast();
   });
 
   it('runs chip follow-up -> draft preview -> confirm durable job -> undo without form controls', async () => {
@@ -140,5 +150,157 @@ describe('OnboardingSurface conversational Agent flow', () => {
     await clickElement(settingsBtn!);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector<HTMLTextAreaElement>('.ob-composer textarea')?.disabled).toBe(true);
+
+    // Fallback link points to /me?section=models when onOpenSettings is absent (C4).
+    await view.rerender(<OnboardingSurface hasModel={false} />);
+    expect(view.container.querySelector('a[href="/me?section=models"]')).not.toBeNull();
+  });
+
+  it('aborts in-flight requests and clears drafts on deletion watermark and AUTH_REQUIRED_EVENT', async () => {
+    const signals: AbortSignal[] = [];
+    let resolvePending!: (value: OnboardingInterviewResponse) => void;
+    state.interview
+      .mockResolvedValueOnce({ ready: true, reply: '方案已整理', suggestions: [], draft: draftV1 })
+      .mockImplementationOnce((_req, opts) => {
+        if (opts?.signal) signals.push(opts.signal);
+        return new Promise<OnboardingInterviewResponse>(resolve => { resolvePending = resolve; });
+      });
+    await using view = scoped(await mountComponent(<OnboardingSurface hasModel={true} />));
+    const input = view.container.querySelector<HTMLTextAreaElement>('.ob-composer textarea')!;
+    await setInputValue(input, '物理和数学');
+    await pressKey(input, 'Enter');
+    await flushMicrotasks();
+    expect(view.container.querySelector('.ob-draft-card')).not.toBeNull();
+
+    // Trigger deletion watermark: draft and turns must be wiped immediately.
+    await act(async () => {
+      window.dispatchEvent(new Event(latestKey));
+    });
+    await flushMicrotasks();
+    expect(view.container.querySelector('.ob-draft-card')).toBeNull();
+    expect(view.container.querySelectorAll('.ob-bubble--user').length).toBe(0);
+
+    // Start an in-flight interview, then trigger AUTH_REQUIRED_EVENT.
+    await setInputValue(input, '继续学物理');
+    await pressKey(input, 'Enter');
+    await flushMicrotasks();
+    expect(signals[0]?.aborted).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
+    });
+    await flushMicrotasks();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(view.container.querySelectorAll('.ob-bubble--user').length).toBe(0);
+
+    // Late resolution from aborted request must not write back stale turns/draft.
+    await act(async () => {
+      resolvePending({ ready: true, reply: '迟到回复', suggestions: [], draft: draftV1 });
+    });
+    await flushMicrotasks();
+    expect(view.container.querySelector('.ob-draft-card')).toBeNull();
+    expect(view.container.textContent).not.toContain('迟到回复');
+
+    // AUTH_RESTORED_EVENT also resets conversation state cleanly.
+    state.interview.mockResolvedValueOnce({ ready: true, reply: '恢复后新方案', suggestions: [], draft: draftV1 });
+    await setInputValue(input, '重新规划');
+    await pressKey(input, 'Enter');
+    await flushMicrotasks();
+    expect(view.container.querySelector('.ob-draft-card')).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(AUTH_RESTORED_EVENT));
+    });
+    await flushMicrotasks();
+    expect(view.container.querySelector('.ob-draft-card')).toBeNull();
+  });
+
+  it('preserves a new request when stopping and resending immediately (requestSeq guard)', async () => {
+    let settleFirst!: (value: OnboardingInterviewResponse) => void;
+    let settleSecond!: (value: OnboardingInterviewResponse) => void;
+    let secondDelta: ((d: string) => void) | undefined;
+    state.interview
+      .mockImplementationOnce(() => new Promise<OnboardingInterviewResponse>(resolve => { settleFirst = resolve; }))
+      .mockImplementationOnce((_req, opts) => {
+        secondDelta = opts?.onDelta;
+        return new Promise<OnboardingInterviewResponse>(resolve => { settleSecond = resolve; });
+      });
+    await using view = scoped(await mountComponent(<OnboardingSurface hasModel={true} />));
+    const input = view.container.querySelector<HTMLTextAreaElement>('.ob-composer textarea')!;
+    await setInputValue(input, '第一句');
+    await pressKey(input, 'Enter');
+    await flushMicrotasks();
+
+    const stopBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => b.textContent?.includes('停止生成'))!;
+    await clickElement(stopBtn);
+    await flushMicrotasks();
+
+    await setInputValue(input, '第二句');
+    await pressKey(input, 'Enter');
+    await flushMicrotasks();
+    await act(async () => {
+      secondDelta?.('第二轮流式预览');
+    });
+    await flushMicrotasks();
+
+    // First request settles late; must NOT clear second request's interviewing or streaming preview.
+    await act(async () => {
+      settleFirst({ ready: false, reply: '过期回复', suggestions: [] });
+    });
+    await flushMicrotasks();
+    expect(view.container.querySelector('.ob-stream-preview')?.textContent).toContain('第二轮流式预览');
+
+    await act(async () => {
+      settleSecond({ ready: false, reply: '第二轮完成', suggestions: [] });
+    });
+    await flushMicrotasks();
+    expect(view.container.textContent).toContain('第二轮完成');
+    expect(view.container.textContent).not.toContain('过期回复');
+  });
+
+  it('aborts only client commit stream on unmount and allows global UndoToast undo after leaving', async () => {
+    let commitSignal: AbortSignal | undefined;
+    state.interview.mockResolvedValueOnce({ ready: true, reply: '初版方案', suggestions: [], draft: draftV1 });
+    state.runJob.mockImplementationOnce((_k, _id, _p, opts) => {
+      commitSignal = opts?.signal;
+      return new Promise(() => {});
+    });
+    const firstView = await mountComponent(<OnboardingSurface hasModel={true} />);
+    const input = firstView.container.querySelector<HTMLTextAreaElement>('.ob-composer textarea')!;
+    await setInputValue(input, '学物理');
+    await pressKey(input, 'Enter');
+    await flushMicrotasks();
+    const confirm1 = Array.from(firstView.container.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => b.textContent?.includes('确认并开始建档'))!;
+    await clickElement(confirm1);
+    await flushMicrotasks();
+    expect(commitSignal?.aborted).toBe(false);
+    await firstView.unmount();
+    expect(commitSignal?.aborted).toBe(true);
+    expect(state.cancelJob).not.toHaveBeenCalled();
+
+    // Global undo toast remains operable even after unmounting OnboardingSurface.
+    state.interview.mockResolvedValueOnce({ ready: true, reply: '初版方案', suggestions: [], draft: draftV1 });
+    state.runJob.mockResolvedValueOnce({ ...setupResult, expiresAtMs: Date.now() + 10_000 });
+    state.undo.mockResolvedValueOnce({ ok: true, status: 'undone', revertedCount: 8 });
+    const onApplied = vi.fn();
+    await using toastView = scoped(await mountComponent(<UndoToastHost />));
+    const pageView = await mountComponent(<OnboardingSurface hasModel={true} onApplied={onApplied} />);
+    const input2 = pageView.container.querySelector<HTMLTextAreaElement>('.ob-composer textarea')!;
+    await setInputValue(input2, '学物理');
+    await pressKey(input2, 'Enter');
+    await flushMicrotasks();
+    const confirm2 = Array.from(pageView.container.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => b.textContent?.includes('确认并开始建档'))!;
+    await clickElement(confirm2);
+    await flushMicrotasks();
+    await pageView.unmount();
+    await flushMicrotasks();
+
+    const toastUndoBtn = toastView.container.querySelector<HTMLButtonElement>('.m3-toast-undo');
+    expect(toastUndoBtn).not.toBeNull();
+    await clickElement(toastUndoBtn!);
+    await flushMicrotasks();
+    expect(state.undo).toHaveBeenCalledWith('undo-ob-1');
+    expect(onApplied).toHaveBeenCalledTimes(2);
   });
 });

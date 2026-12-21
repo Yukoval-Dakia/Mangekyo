@@ -18,11 +18,15 @@ import { learnerPreferenceType } from '@mangekyo/module-learner/views/understand
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import goal from '@mangekyo/module-plan/facts/goal';
 import rule from '@mangekyo/module-plan/facts/rule';
+import { readCarePauseStatus } from './care-pause.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { RoutePack } from './context.ts';
 import { authoringTransport, clientRequest, readJsonBody, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, studioHost } from './identity.ts';
-import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } from './settings.ts';
+import {
+  loadSettings, readWorkspaceAccess, syncWorkspaceRouteAuthorization, workspaceGrantRevision,
+  type ProviderSettings,
+} from './settings.ts';
 import { prepareWorkspace, type ManifestEntry, type OnboardingModules } from './onboarding-workspace.ts';
 
 type Options = {
@@ -35,8 +39,13 @@ type Options = {
 
 const undoOnboardingCommand = 'plan.undoOnboardingWorkspace';
 const unavailableMessage = '请先在设置里连接一个可用的 AI 模型。';
+const unauthorizedMessage = '此模型尚未获准访问学习记录，请先在设置中授权。';
 const retryMessage = '暂时没能准备好学习计划。可以再试一次。';
 const interviewRetryMessage = '教研团暂时没能回复，可以再试一次。';
+const EXISTING_RECORD_FACT_TYPES = [
+  learnerPreferenceType, 'companion.claim', rule.type,
+  'activity.material', 'capture.source', 'activity.studyTurn', 'activity.workspaceEntry',
+] as const;
 type OnboardingResult = {
   applied: { goalId: FactId; disciplineCount: number; conceptCount: number; questionCount: number };
   undoToken: string; expiresAtMs: number; honestyNote: string;
@@ -164,28 +173,56 @@ export function openOnboarding(
       },
     ): Promise<OnboardingInterviewOutput> => {
       const tz = resolveTimeZone(raw.timeZone);
-      const existing = await host.snapshot(async tx => {
-        const [byKind, goalHeads] = await Promise.all([
-          countCatalogSubkinds(tx, assetType, ['discipline', 'concept'], 'storage'),
-          listObjectCatalogHeads(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
-        ]);
-        const latestGoal = goalHeads[0]
-          ? (await listLiveFactRows(tx, { ids: [goalHeads[0].id], purpose: 'storage' }))[0]
-          : undefined;
-        const goalText = (latestGoal?.data as { text?: unknown } | null)?.text;
-        return {
-          ...(typeof goalText === 'string' && goalText.trim() ? { existingGoal: goalText.trim() } : {}),
-          ...(byKind.discipline ? { existingDisciplineCount: byKind.discipline } : {}),
-          ...(byKind.concept ? { existingConceptCount: byKind.concept } : {}),
-        };
-      });
-      const input = parseRequest(
-        () => parseOnboardingInterviewInput(raw, day(now(), tz), tz, existing),
+      const currentDate = day(now(), tz);
+      const baseInput = parseRequest(
+        () => parseOnboardingInterviewInput(raw, currentDate, tz),
         '请检查建档对话内容。',
       );
       const requestId = raw.requestId === undefined ? `onboard-iv-${randomUUID()}` : clientRequest(raw.requestId);
       const provider = await loadProvider().catch(() => undefined);
       if (!hasConfiguredModel(provider)) throw new RequestError(503, unavailableMessage, 'model_unavailable');
+      const access = await readWorkspaceAccess().catch(() => undefined);
+      if (!access) throw new RequestError(403, unauthorizedMessage, 'provider_not_authorized');
+      const active = provider!.providers.find(p => p.id === provider!.activeProviderId);
+      const storedRoute = access.routes[provider!.activeProviderId];
+      const authorized = Boolean(active && workspaceGrantRevision(access.routes, active));
+      if (!authorized && storedRoute !== undefined) {
+        throw new RequestError(403, unauthorizedMessage, 'provider_not_authorized');
+      }
+      const existing = await host.snapshot(async tx => {
+        if (authorized) {
+          const carePause = await readCarePauseStatus(tx, now().getTime());
+          if (carePause.active) return {};
+          const [byKind, goalHeads] = await Promise.all([
+            countCatalogSubkinds(tx, assetType, ['discipline', 'concept'], 'storage'),
+            listObjectCatalogHeads(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
+          ]);
+          const latestGoal = goalHeads[0]
+            ? (await listLiveFactRows(tx, { ids: [goalHeads[0].id], purpose: 'storage' }))[0]
+            : undefined;
+          const goalText = (latestGoal?.data as { text?: unknown } | null)?.text;
+          return {
+            ...(typeof goalText === 'string' && goalText.trim() ? { existingGoal: goalText.trim() } : {}),
+            ...(byKind.discipline ? { existingDisciplineCount: byKind.discipline } : {}),
+            ...(byKind.concept ? { existingConceptCount: byKind.concept } : {}),
+          };
+        }
+        const [byKind, goalHeads, extraIds] = await Promise.all([
+          countCatalogSubkinds(tx, assetType, ['discipline', 'concept', 'question'], 'storage'),
+          listObjectCatalogHeads(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
+          listFactIds(tx, { types: [...EXISTING_RECORD_FACT_TYPES], purpose: 'storage', limit: 1 }),
+        ]);
+        const hasRecords = goalHeads.length > 0
+          || extraIds.length > 0
+          || (byKind.discipline ?? 0) > 0
+          || (byKind.concept ?? 0) > 0
+          || (byKind.question ?? 0) > 0;
+        if (hasRecords) throw new RequestError(403, unauthorizedMessage, 'provider_not_authorized');
+        return {};
+      });
+      const input = Object.keys(existing).length
+        ? parseRequest(() => parseOnboardingInterviewInput(raw, currentDate, tz, existing), '请检查建档对话内容。')
+        : baseInput;
       const effort = provider!.routeEfforts?.onboarding;
       const onboardingProvider = {
         ...provider!,
@@ -417,7 +454,7 @@ export function onboardingInterviewRoutePack(onboarding: ReturnType<typeof openO
               error: message,
               code,
               status,
-              ...(code === 'model_unavailable' ? { next: 'settings' } : {}),
+              ...(code === 'model_unavailable' || code === 'provider_not_authorized' ? { next: 'settings' } : {}),
             },
           });
           writer.end();

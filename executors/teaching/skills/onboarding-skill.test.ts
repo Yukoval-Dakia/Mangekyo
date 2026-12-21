@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import {
   MAX_INTERVIEW_MESSAGE_CHARS, MAX_INTERVIEW_MESSAGES, OnboardingInterviewSkill, OnboardingSkill,
   parseOnboardingInput, parseOnboardingInterviewInput, parseOnboardingInterviewOutput, runOnboardingInterview,
 } from './onboarding-skill.ts';
+import { isPublicStudyQuery } from '../tool-input.ts';
 import { mockSettings, model } from '../test/chat.ts';
 
 const baseDraft = {
@@ -155,5 +156,127 @@ describe('onboarding agent budgets, tools, and protocol', () => {
     expect(plan.campaign).toBe('recovery');
     expect(plan.restWeekdays).toEqual([6]);
     expect(plan.exams).toEqual(baseDraft.exams);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('blocks PII and private-source exa_search queries with zero network calls', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const planTools = await OnboardingSkill.tools!({
+      profileText: '姓名：林小满，学校：海淀实验中学，想备考物理',
+      currentDate: '2026-04-20',
+      timeZone: 'Asia/Shanghai',
+      allowSearch: true,
+      exaApiKey: 'exa-test-key',
+    });
+    const ivTools = await OnboardingInterviewSkill.tools!({
+      messages: [{ role: 'user', content: '我叫陈默，在南山中学读高二，想看高考日期' }],
+      currentDate: '2026-04-20',
+      timeZone: 'Asia/Shanghai',
+      context: { existingGoal: '学号：20260988 目标物理冲刺' },
+      allowSearch: true,
+      exaApiKey: 'exa-test-key',
+    });
+    const ctx = {
+      callId: 'c1', step: 1, round: 1, priorRead: Promise.resolve(),
+      signal: new AbortController().signal, archive: {} as never,
+    };
+    const planSearch = planTools.get('exa_search')!;
+    const ivSearch = ivTools.get('exa_search')!;
+    const badQueries = [
+      'alice@school.edu.cn 高考',
+      '13800138000 物理',
+      '01ARZ3NDEKTSV4RRFFQ69G5FAV 考纲',
+      '11010120080101123X 考试',
+      '姓名：林小满 物理',
+      '学校：海淀实验中学 期中',
+      '"高二物理"',
+      '高考物理\n时间',
+      '林小满 物理考纲',
+      '海淀实验中学 期中时间',
+    ];
+    for (const query of badQueries) {
+      const res = await planSearch.execute({ query }, ctx);
+      expect(res).toMatchObject({ isError: true });
+    }
+    for (const query of ['陈默 高考', '南山中学 物理期中', '20260988 冲刺']) {
+      const res = await ivSearch.execute({ query }, ctx);
+      expect(res).toMatchObject({ isError: true });
+    }
+    expect(isPublicStudyQuery('2026年全国高考物理时间')).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('never misaligns single-discipline quickPrefs or attaches dropped-subject starter questions', async () => {
+    const mathInput = parseOnboardingInput({
+      profileText: '系统学数学',
+      mode: 'llm',
+      quickPrefs: { subjects: ['数学'] },
+    }, '2026-04-20', 'Asia/Shanghai');
+    const mathPlan = await OnboardingSkill.finalize({
+      lastText: JSON.stringify({
+        goalText: '物理冲刺',
+        disciplines: [{ key: 'phy', title: '物理' }],
+        concepts: [{ key: 'c1', subject: 'phy', title: '电磁感应', summary: '核心' }],
+        starterQuestions: [{
+          key: 'q_phy', subject: 'phy', title: '物理摸底', prompt: '求安培力',
+          answer: 'F=BIL', rubric: '列公式', conceptKeys: ['c1'], difficulty: 'foundation',
+          rigor: { verified: true, check: 'formula' },
+        }],
+      }),
+    } as never, mathInput);
+    expect(mathPlan.disciplines.map(d => d.title)).toEqual(['数学']);
+    expect(mathPlan.concepts.every(c => c.subject === mathPlan.disciplines[0]!.key)).toBe(true);
+    expect(mathPlan.starterQuestions.every(q => q.title !== '物理摸底')).toBe(true);
+
+    const phyInput = parseOnboardingInput({
+      profileText: '只学物理',
+      mode: 'llm',
+      quickPrefs: { subjects: ['物理'] },
+    }, '2026-04-20', 'Asia/Shanghai');
+    const phyPlan = await OnboardingSkill.finalize({
+      lastText: JSON.stringify({
+        goalText: '物理冲刺',
+        disciplines: [{ key: 'phy', title: '物理' }, { key: 'chem', title: '化学' }],
+        concepts: [
+          { key: 'c1', subject: 'phy', title: '牛顿定律', summary: '力学' },
+          { key: 'c2', subject: 'chem', title: '氧化还原', summary: '化学' },
+        ],
+        starterQuestions: [{
+          key: 'q_chem', subject: 'chem', title: '化学配平', prompt: '写出氧化还原反应配平步骤',
+          answer: '按电子守恒配平', rubric: '电子守恒', conceptKeys: ['c2'], difficulty: 'foundation',
+          rigor: { verified: true, check: 'conceptual' },
+        }],
+      }),
+    } as never, phyInput);
+    expect(phyPlan.disciplines.map(d => d.title)).toEqual(['物理']);
+    expect(phyPlan.starterQuestions.some(q => q.title === '化学配平')).toBe(false);
+    expect(phyPlan.starterQuestions.every(q => q.subject === 'phy')).toBe(true);
+  });
+
+  it('incrementally decodes split \\b, \\f, \\r\\n, and \\uXXXX escapes to match cleanBody', async () => {
+    const deltas: string[] = [];
+    const transport: CompletionTransport = async (_ep, _b, _k, _id, hooks) => {
+      const prefix = JSON.stringify({ meta: 'x'.repeat(9000) }).slice(0, -1);
+      const payload = `${prefix},"reply":"A\\bB\\fC\\r\\nD\\u4f60好","ready":false,"suggestions":[]}`;
+      for (let i = 0; i < payload.length; i += 2) {
+        await hooks.content?.(payload.slice(i, i + 2));
+      }
+      return { content: payload, finishReason: 'stop', model };
+    };
+    const input = parseOnboardingInterviewInput(
+      { messages: [{ role: 'user', content: '学物理' }] },
+      '2026-04-20',
+      'Asia/Shanghai',
+    );
+    const { result } = await runOnboardingInterview(input, {
+      provider: mockSettings(),
+      transport,
+      onDelta: delta => { deltas.push(delta); },
+    });
+    expect(deltas.join('')).toBe('A B C\nD你好');
+    expect(result.reply).toBe('A B C\nD你好');
   });
 });

@@ -1,14 +1,18 @@
 import './onboarding.css';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  ApiError, cancelDurableJob, formatLearnerError, requestId, runDurableJob, runOnboardingInterviewStream,
-  undoOnboarding, type DurableJobRecord, type OnboardingInterviewDraft, type OnboardingInterviewMessage,
-  type OnboardingRunResult, type OnboardingStatus,
+  ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, cancelDurableJob, formatLearnerError, requestId,
+  runDurableJob, runOnboardingInterviewStream, undoOnboarding, type DurableJobRecord,
+  type OnboardingInterviewDraft, type OnboardingInterviewMessage, type OnboardingRunResult, type OnboardingStatus,
 } from '../api';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon, Mark } from '../icons';
 import MathText from '../math-text';
 import { formatLocalDate } from '../shared/format-time';
-import { Banner, Button, Chip, DurableJobProgressBar, isImeComposing, LoadingIndicator, showUndoToast } from '../ui';
+import {
+  Banner, Button, Chip, DurableJobProgressBar, isImeComposing, LoadingIndicator, showUndoToast,
+} from '../ui';
+import { dismissUndoToast } from '../ui/UndoToast';
 import { DraftPreviewCard, OfflineStarterCard, SetupSuccessCard } from './OnboardingCards';
 
 export type OnboardingSurfaceProps = {
@@ -42,6 +46,8 @@ const RETURNING_STARTERS = [
   '想换一个全新的学习目标，重新规划起步方案',
 ] as const;
 
+const DEFAULT_STAGE_LABEL = '教研团正在了解你的学习情况';
+
 const FIRST_GREETING =
   '嗨，我是你的私人教研团。直接聊聊你最近想学什么、有没有要准备的考试或卡壳的地方吧——不用填表，像平时聊天一样说就行。';
 
@@ -73,7 +79,7 @@ export function OnboardingSurface({
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [inputText, setInputText] = useState('');
   const [interviewing, setInterviewing] = useState(false);
-  const [stageLabel, setStageLabel] = useState('教研团正在了解你的学习情况');
+  const [stageLabel, setStageLabel] = useState(DEFAULT_STAGE_LABEL);
   const [streamingReply, setStreamingReply] = useState('');
   const [draft, setDraft] = useState<OnboardingInterviewDraft | null>(null);
   const [job, setJob] = useState<DurableJobRecord<OnboardingRunResult>>();
@@ -85,12 +91,74 @@ export function OnboardingSurface({
   const [errorNeedsSettings, setErrorNeedsSettings] = useState(false);
   const [notice, setNotice] = useState('');
 
+  const mountedRef = useRef(true);
+  const interviewSeq = useRef(0);
   const interviewAbort = useRef<AbortController | null>(null);
+  const commitSeq = useRef(0);
+  const commitAbort = useRef<AbortController | null>(null);
   const commitRequest = useRef<{ key: string; id: string } | null>(null);
+  const undoToastId = useRef<string | undefined>(undefined);
+  const undoInFlight = useRef(false);
+  const onAppliedRef = useRef(onApplied);
+  onAppliedRef.current = onApplied;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => () => interviewAbort.current?.abort(), []);
+  const stopInterview = useCallback(() => {
+    interviewSeq.current += 1;
+    interviewAbort.current?.abort();
+    interviewAbort.current = null;
+    setInterviewing(false);
+    setStreamingReply('');
+    setStageLabel(DEFAULT_STAGE_LABEL);
+  }, []);
+
+  const resetConversation = useCallback(() => {
+    stopInterview();
+    commitSeq.current += 1;
+    commitAbort.current?.abort();
+    commitAbort.current = null;
+    commitRequest.current = null;
+    if (undoToastId.current) {
+      dismissUndoToast(undoToastId.current);
+      undoToastId.current = undefined;
+    }
+    setTurns([]);
+    setDraft(null);
+    setApplied(null);
+    setJob(undefined);
+    setCommitting(false);
+    setUndoing(false);
+    setUndoSecondsLeft(0);
+    setError('');
+    setErrorNeedsSettings(false);
+    setNotice('');
+    setInputText('');
+  }, [stopInterview]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      interviewSeq.current += 1;
+      interviewAbort.current?.abort();
+      interviewAbort.current = null;
+      commitSeq.current += 1;
+      commitAbort.current?.abort();
+      commitAbort.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribeWatermark = subscribeDeletionWatermark(resetConversation, true);
+    window.addEventListener(AUTH_REQUIRED_EVENT, resetConversation);
+    window.addEventListener(AUTH_RESTORED_EVENT, resetConversation);
+    return () => {
+      unsubscribeWatermark();
+      window.removeEventListener(AUTH_REQUIRED_EVENT, resetConversation);
+      window.removeEventListener(AUTH_RESTORED_EVENT, resetConversation);
+    };
+  }, [resetConversation]);
 
   useEffect(() => {
     if (!applied) {
@@ -139,9 +207,11 @@ export function OnboardingSurface({
     const nextTurns = [...turns, userTurn];
     setTurns(nextTurns);
     setInterviewing(true);
-    setStageLabel('教研团正在了解你的学习情况');
+    setStageLabel(DEFAULT_STAGE_LABEL);
     setStreamingReply('');
 
+    const seq = ++interviewSeq.current;
+    interviewAbort.current?.abort();
     const controller = new AbortController();
     interviewAbort.current = controller;
     const messages: OnboardingInterviewMessage[] = nextTurns.map(t => ({ role: t.role, content: t.content }));
@@ -157,11 +227,17 @@ export function OnboardingSurface({
         },
         {
           signal: controller.signal,
-          onStage: stage => setStageLabel(stage.label),
-          onDelta: delta => setStreamingReply(prev => prev + delta),
+          onStage: stage => {
+            if (!mountedRef.current || interviewSeq.current !== seq) return;
+            setStageLabel(stage.label);
+          },
+          onDelta: delta => {
+            if (!mountedRef.current || interviewSeq.current !== seq) return;
+            setStreamingReply(prev => prev + delta);
+          },
         },
       );
-      if (controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted || interviewSeq.current !== seq) return;
       const assistantTurn: ChatTurn = {
         id: `a-${Date.now()}-${nextTurns.length}`,
         role: 'assistant',
@@ -172,35 +248,50 @@ export function OnboardingSurface({
       setTurns(prev => [...prev, assistantTurn]);
       if (res.ready && res.draft) setDraft(res.draft);
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted || interviewSeq.current !== seq) return;
       const needsSettings = failure instanceof ApiError
-        && (failure.status === 503 || failure.code === 'model_unavailable' || failure.next === 'settings');
+        && (
+          failure.status === 503
+          || failure.code === 'model_unavailable'
+          || failure.code === 'provider_not_authorized'
+          || failure.next === 'settings'
+        );
       setErrorNeedsSettings(needsSettings);
       setError(formatLearnerError(failure, '教研团暂时没能回复，可以再试一次。'));
     } finally {
-      if (interviewAbort.current === controller) interviewAbort.current = null;
-      setInterviewing(false);
-      setStreamingReply('');
+      if (mountedRef.current && interviewSeq.current === seq) {
+        if (interviewAbort.current === controller) interviewAbort.current = null;
+        setInterviewing(false);
+        setStreamingReply('');
+        setStageLabel(DEFAULT_STAGE_LABEL);
+      }
     }
   }
 
-  function stopInterview() {
-    interviewAbort.current?.abort();
-    interviewAbort.current = null;
-    setInterviewing(false);
-    setStreamingReply('');
-  }
-
-  function resetConversation() {
-    stopInterview();
-    setTurns([]);
-    setDraft(null);
-    setApplied(null);
-    setError('');
-    setErrorNeedsSettings(false);
-    setNotice('');
-    setInputText('');
-    commitRequest.current = null;
+  async function executeUndo(token: string) {
+    if (!token || undoInFlight.current) return;
+    undoInFlight.current = true;
+    if (mountedRef.current) {
+      setUndoing(true);
+      setError('');
+    }
+    try {
+      await undoOnboarding(token);
+      undoToastId.current = undefined;
+      if (mountedRef.current) {
+        setApplied(prev => (prev?.undoToken === token ? null : prev));
+        setNotice('已撤回刚才的建档，你可以继续调整方案或重新确认。');
+      }
+      showUndoToast({ phase: 'success', message: '已撤回刚才的起步建档。' });
+      onAppliedRef.current?.();
+    } catch (failure) {
+      const msg = formatLearnerError(failure, '暂时未能撤回，可能已超过 10 秒撤回窗口。');
+      if (mountedRef.current) setError(msg);
+      showUndoToast({ phase: 'error', message: msg });
+    } finally {
+      undoInFlight.current = false;
+      if (mountedRef.current) setUndoing(false);
+    }
   }
 
   async function runSetupJob(payload: Record<string, unknown>, dedupeKey: string) {
@@ -211,31 +302,63 @@ export function OnboardingSurface({
     if (commitRequest.current?.key !== dedupeKey) {
       commitRequest.current = { key: dedupeKey, id: requestId() };
     }
+    const seq = ++commitSeq.current;
+    commitAbort.current?.abort();
+    const controller = new AbortController();
+    commitAbort.current = controller;
     setCommitting(true);
     try {
-      const result = await runDurableJob<OnboardingRunResult>('onboarding', commitRequest.current.id, payload, {
-        onJob: started => {
-          setJob({ ...started, stage: null });
-          if (started.status === 'failed' || started.status === 'cancelled') commitRequest.current = null;
+      const result = await runDurableJob<OnboardingRunResult>(
+        'onboarding',
+        commitRequest.current.id,
+        payload,
+        {
+          signal: controller.signal,
+          onJob: started => {
+            if (!mountedRef.current || commitSeq.current !== seq) return;
+            setJob({ ...started, stage: null });
+            if (started.status === 'failed' || started.status === 'cancelled') commitRequest.current = null;
+          },
+          onEvent: ev => {
+            if (!mountedRef.current || commitSeq.current !== seq) return;
+            if (ev.event === 'error') commitRequest.current = null;
+            if (ev.event !== 'stage' || !ev.data || typeof ev.data !== 'object' || !('label' in ev.data)) return;
+            const label = String(ev.data.label);
+            setJob(prev => (prev ? { ...prev, stage: label } : prev));
+          },
         },
-        onEvent: ev => {
-          if (ev.event === 'error') commitRequest.current = null;
-          if (ev.event !== 'stage' || !ev.data || typeof ev.data !== 'object' || !('label' in ev.data)) return;
-          const label = String(ev.data.label);
-          setJob(prev => (prev ? { ...prev, stage: label } : prev));
-        },
-      });
+      );
+      if (!mountedRef.current || controller.signal.aborted || commitSeq.current !== seq) return;
       commitRequest.current = null;
       setApplied(result);
-      onApplied?.();
+      const token = result.undoToken;
+      const durationMs = Math.max(1_000, result.expiresAtMs - Date.now());
+      undoToastId.current = showUndoToast({
+        phase: 'success',
+        message: `起步学习空间已建好（${result.applied.disciplineCount} 门学科 · ${result.applied.conceptCount} 个概念）`,
+        durationMs,
+        undoToken: token,
+        undoLabel: '撤回建档',
+        onUndo: () => executeUndo(token),
+      });
+      onAppliedRef.current?.();
     } catch (failure) {
+      if (!mountedRef.current || controller.signal.aborted || commitSeq.current !== seq) return;
       const needsSettings = failure instanceof ApiError
-        && (failure.status === 503 || failure.code === 'model_unavailable' || failure.next === 'settings');
+        && (
+          failure.status === 503
+          || failure.code === 'model_unavailable'
+          || failure.code === 'provider_not_authorized'
+          || failure.next === 'settings'
+        );
       setErrorNeedsSettings(needsSettings);
       setError(formatLearnerError(failure, '建档还没有完成，可以稍后再试。'));
     } finally {
-      setJob(undefined);
-      setCommitting(false);
+      if (mountedRef.current && commitSeq.current === seq) {
+        if (commitAbort.current === controller) commitAbort.current = null;
+        setJob(undefined);
+        setCommitting(false);
+      }
     }
   }
 
@@ -264,20 +387,8 @@ export function OnboardingSurface({
   }
 
   async function handleUndo() {
-    if (!applied || undoing) return;
-    setUndoing(true);
-    setError('');
-    try {
-      await undoOnboarding(applied.undoToken);
-      setApplied(null);
-      setNotice('已撤回刚才的建档，你可以继续调整方案或重新确认。');
-      showUndoToast({ phase: 'success', message: '已撤回刚才的起步建档。' });
-      onApplied?.();
-    } catch (failure) {
-      setError(formatLearnerError(failure, '暂时未能撤回，可能已超过 10 秒撤回窗口。'));
-    } finally {
-      setUndoing(false);
-    }
+    if (!applied) return;
+    await executeUndo(applied.undoToken);
   }
 
   function onComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
