@@ -100,13 +100,13 @@ export function GoalsPrefsSection({ directives, composeDirectiveSignal = 0, onCo
   function handoffToCopilot() {
     const title = '调整目标与学习偏好';
     const topic = '我的目标与偏好';
+    const activePreferences = directives.items
+      .filter(item => !item.held && item.kind === 'preference')
+      .slice(0, 5);
     const summaryParts = [
       directives.goal?.text ? `当前目标：${directives.goal.text}` : '当前尚未设定目标',
-      preferences.length
-        ? `学习偏好：${preferences.slice(0, 5).map(item => item.text).join('；')}`
-        : '',
-      refusals.length
-        ? `不想用的做法：${refusals.slice(0, 5).map(item => item.text).join('；')}`
+      activePreferences.length
+        ? `学习偏好：${activePreferences.map(item => item.text).join('；')}`
         : '',
     ].filter(Boolean);
     const draftBody = '我想调整一下目前的学习目标或学习偏好，请先结合我已保存的条目和我确认要改或删的内容。';

@@ -171,6 +171,14 @@ export function PaperAuthorPage({
       [next[index], next[target]] = [next[target]!, next[index]!];
       return { ...cur, questions: next };
     });
+  const removeQuestion = (index: number) =>
+    setDraft(cur => ({ ...cur, questions: cur.questions.filter((_, i) => i !== index) }));
+  const detachQuestionRef = (index: number) => mapQuestion(index, item => {
+    const { sourceQuestionRef: _ref, ...copy } = item;
+    return copy;
+  });
+  const changeQuestionKind = (index: number, kind: string) =>
+    mapQuestion(index, () => makeQuestion(kind as EditorQuestion['kind']));
 
   function handoffToCopilot(intent: string) {
     const clean = intent.trim() || '围绕我最近的薄弱点出一套 3 题微卷';
@@ -307,10 +315,14 @@ export function PaperAuthorPage({
               <p className="field-help">数值题允许一定误差，精确题逐字核对。主观题交卷后可以点「批改」。</p>
             </section>
             <section className="workbook-editor-block">
-              <div className="subhead"><h2>题目</h2><span className="workbook-count">{draft.questions.length} 题</span></div>
+              <div className="subhead">
+                <h2>题目</h2>
+                <span className="workbook-count">{draft.questions.length} 题</span>
+              </div>
               {!draft.questions.length && <p className="workbook-empty-inline">先添加第一道题。</p>}
               {draft.questions.map((question, index) => {
-                const locked = busy || Boolean(question.sourceQuestionRef);
+                const sourceRef = question.sourceQuestionRef;
+                const locked = busy || Boolean(sourceRef);
                 return (
                   <article key={index} className="workbook-editor-question">
                     <header className="workbook-question-head">
@@ -321,29 +333,36 @@ export function PaperAuthorPage({
                         <button type="button" className="text-button" disabled={index === draft.questions.length - 1}
                           onClick={() => moveQuestion(index, 1)}>下移</button>
                         <button type="button" className="text-button" disabled={busy}
-                          onClick={() => setDraft(c => ({ ...c, questions: c.questions.filter((_, i) => i !== index) }))}>
+                          onClick={() => removeQuestion(index)}>
                           删除
                         </button>
                       </div>
                     </header>
-                    {question.sourceQuestionRef && (
+                    {sourceRef && (
                       <>
                         <p className="workbook-source-note">
                           <a href={fixedLink({
-                            v: 1, fact: { ...question.sourceQuestionRef, type: 'activity.workspaceEntry' },
+                            v: 1, fact: { ...sourceRef, type: 'activity.workspaceEntry' },
                             anchor: { kind: 'question', itemId: 'question' },
                           })}>查看引用题面</a>
-                          {' · '}<a href={'/materials/records/' + encodeURIComponent(question.sourceQuestionRef.id)}>查看当前记录</a>
+                          {' · '}
+                          <a href={'/materials/records/' + encodeURIComponent(sourceRef.id)}>
+                            查看当前记录
+                          </a>
                         </p>
-                        <button type="button" className="text-button" disabled={busy} onClick={() => mapQuestion(index, item => {
-                          const { sourceQuestionRef: _ref, ...copy } = item;
-                          return copy;
-                        })}>解除引用，转为可编辑副本</button>
+                        <button
+                          type="button" className="text-button" disabled={busy}
+                          onClick={() => detachQuestionRef(index)}
+                        >
+                          解除引用，转为可编辑副本
+                        </button>
                       </>
                     )}
                     <Field label="题型">
-                      <select disabled={locked} value={question.kind}
-                        onChange={e => mapQuestion(index, () => makeQuestion(e.target.value as EditorQuestion['kind']))}>
+                      <select
+                        disabled={locked} value={question.kind}
+                        onChange={e => changeQuestionKind(index, e.target.value)}
+                      >
                         {QUESTION_KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                       </select>
                     </Field>

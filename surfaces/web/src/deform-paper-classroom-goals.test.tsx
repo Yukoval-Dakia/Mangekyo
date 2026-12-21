@@ -301,4 +301,47 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     expect(prefPosts[0]).toMatchObject({ text: '讲解时多举反例' });
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
+
+  it('GoalsPrefsSection 呼出 Copilot 时严禁泄漏 held 偏好与 refusal 条目', async () => {
+    const heldPref = 'SENTINEL_HELD_PREF_NEVER_SEND';
+    const refusalText = 'SENTINEL_REFUSAL_NEVER_SEND';
+    const heldRefusal = 'SENTINEL_HELD_REFUSAL_NEVER_SEND';
+    const activePref = 'SENTINEL_ACTIVE_PREF_ONLY';
+    const goalText = 'SENTINEL_GOAL_ONLY';
+    const items = [
+      ...Array.from({ length: 5 }, (_, idx) => ({
+        id: `hp${idx}`, rev: 1, accessEpoch: '0', kind: 'preference' as const,
+        text: `${heldPref}_${idx}`, held: true,
+      })),
+      { id: 'r1', rev: 1, accessEpoch: '0', kind: 'refusal' as const, text: refusalText, held: false },
+      { id: 'r2', rev: 1, accessEpoch: '0', kind: 'refusal' as const, text: heldRefusal, held: true },
+      { id: 'p1', rev: 1, accessEpoch: '0', kind: 'preference' as const, text: activePref, held: false },
+    ];
+
+    await using view = scoped(await mountComponent(
+      <GoalsPrefsSection
+        directives={{ goal: { text: goalText, witnessId: 'g2' }, items }}
+        onCorrect={vi.fn(async () => {})}
+        onForget={vi.fn(async () => {})}
+        onChanged={vi.fn()}
+        onToggleHold={vi.fn(async () => {})}
+      />,
+    ));
+
+    const copilotBtn = view.container.querySelector<HTMLButtonElement>('.mn-section-head button')!;
+    await clickElement(copilotBtn);
+    const citeText = cites.at(-1)?.text ?? '';
+    const draft = consumePendingCompanionDraft();
+    const serializedCites = JSON.stringify(cites);
+    const serializedDraft = JSON.stringify(draft);
+
+    expect(cites).toHaveLength(1);
+    expect(draft).not.toBeNull();
+    expect(citeText).toContain(goalText);
+    expect(citeText).toContain(activePref);
+    for (const secret of [heldPref, refusalText, heldRefusal]) {
+      expect(serializedCites).not.toContain(secret);
+      expect(serializedDraft).not.toContain(secret);
+    }
+  });
 });
