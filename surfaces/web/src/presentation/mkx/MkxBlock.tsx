@@ -34,6 +34,8 @@ function prepare(source: string, options: MkxOptions) {
   const count = { marks: 0, notes: 0 };
   const roles: [string, SymRoleTone][] = [];
   const declarations = new Map<string, MkxElement>();
+  const sliders = new Map<string, MkxElement>();
+  const formulaSymSet = new Set<string>();
   let stageTransition: MkxElement['attrs'][string] | undefined;
   let hasClock = false;
   function visit(nodes: MkxNode[]) {
@@ -45,6 +47,11 @@ function prepare(source: string, options: MkxOptions) {
       if (n.attrs.bindSlot) captures.push(n);
       if (n.tag === 'SymbolRole' && typeof n.attrs.sym === 'string' && isSymRoleTone(n.attrs.tone)) {
         roles.push([n.attrs.sym, n.attrs.tone]);
+        if (sanitizeSymKey(n.attrs.sym) === n.attrs.sym) formulaSymSet.add(n.attrs.sym);
+      }
+      if (n.tag === 'Slider') {
+        const bind = raw(n.attrs.bind);
+        if (bind && !sliders.has(bind)) sliders.set(bind, n);
       }
       if (n.tag === 'Stage') stageTransition ??= n.attrs.transition;
       if (n.tag === 'State' || n.tag === 'Derive' || n.tag === 'Clock') {
@@ -52,6 +59,7 @@ function prepare(source: string, options: MkxOptions) {
         const name = raw(n.attrs.name ?? n.attrs.id);
         if (!sanitizeSymKey(name) || declarations.has(name)) doc.errors.push('Invalid state declaration');
         declarations.set(name, n);
+        if (n.tag !== 'Clock' && sanitizeSymKey(name) === name) formulaSymSet.add(name);
       }
       // Drop only the annotation on invalid macros. The remaining TeX still passes the full validator.
       if (n.tag === 'Formula' && typeof n.attrs.expr === 'string') {
@@ -68,13 +76,14 @@ function prepare(source: string, options: MkxOptions) {
   const measure = roots.some(n => n.attrs.measure === 'wide') ? 'wide' :
     roots.some(n => n.attrs.measure === 'text') ? 'text' : undefined;
   if (!roots.length && !roles.length && !captures.length) return;
-  return { doc, declarations, roles, measure, inline, captures, stageTransition, hasClock };
+  const formulaSyms = [...formulaSymSet];
+  return { doc, declarations, sliders, formulaSyms, roles, measure, inline, captures, stageTransition, hasClock };
 }
 
 type Model = NonNullable<ReturnType<typeof prepare>>;
 
 function compute(model: Model, values: Readonly<Record<string, SymValue>>, clocks?: Clocks) {
-  const { vars, pending } = resolveMkxValues(model.declarations, values, clocks);
+  const { vars, pending } = resolveMkxValues(model.declarations, values, clocks, model.sliders);
   const display: Record<string, SymValue> = { ...vars };
   for (const [name, node] of model.declarations) {
     const value = values[name];
@@ -167,7 +176,7 @@ function Body({
   const transition = usePresetTransition(patch => {
     const next = { ...store.getSnapshot(scopeId).values, ...patch };
     setSymValues(compute(model, next, clocks).display);
-  }, model);
+  }, scopeId);
 
   function update(patch: Values, ms?: number) {
     if (capture?.readOnly) return;
@@ -182,7 +191,8 @@ function Body({
   const scene: Scene = {
     repeats: new Map(), branches: new Map(), sliderRanges: new Map(), initialVars,
     clocks, changeClock, stageTransition: numeric(model.stageTransition, vars), cancelTransition: transition.cancel,
-    inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
+    inline: model.inline, formulaSyms: model.formulaSyms, vars, values, symRoles, activeSym, setActiveSym, update,
+    scopeId, streaming, fallback, capture, simple,
   };
   const mountedChoices = planScene(model.doc.children, scene, choices, (key, value) => {
     setChoices(previous => new Map(previous).set(key, value));
@@ -208,14 +218,46 @@ function Body({
 }
 
 export function MkxBlock(props: MkxBlockProps) {
-  const { source, id, title, fallback, streaming = false, scopeId, visualMode, mode = 'presentation', declaredSlots } = props;
+  const {
+    source, id, title, fallback, streaming = false, scopeId, visualMode, mode = 'presentation', declaredSlots,
+  } = props;
   const capture = mode === 'assessment' || mode === 'prompt' ? props : undefined;
   const simple = visualMode === 'simple' || !!props.textOnly;
   const scope = usePageDocScope();
   const local = useId();
   const key = scopeId || scope?.scopeId || local;
-  const model = useMemo(() => simple && mode === 'presentation' ? undefined :
-    prepare(source, { streaming, mode, ...(declaredSlots && { declaredSlots }) }), [simple, source, streaming, mode, declaredSlots]);
+  const blockIdentity = JSON.stringify([key, id ?? '', mode]);
+  const parsedModel = useMemo(
+    () => simple && mode === 'presentation'
+      ? undefined
+      : prepare(source, { streaming, mode, ...(declaredSlots && { declaredSlots }) }),
+    [simple, source, streaming, mode, declaredSlots],
+  );
+  const lastGoodModelRef = useRef<{ identity: string; model: Model } | undefined>(undefined);
+  const lastGood = lastGoodModelRef.current?.identity === blockIdentity
+    ? lastGoodModelRef.current.model
+    : undefined;
+  const model = simple && mode === 'presentation'
+    ? undefined
+    : parsedModel ?? (streaming ? lastGood : undefined);
+
+  const committedRef = useRef({ identity: blockIdentity, source, streaming, epoch: 0 });
+  const committed = committedRef.current;
+  const identityChanged = committed.identity !== blockIdentity;
+  const nonStreamingSwitch = !streaming && !committed.streaming && !identityChanged && committed.source !== source;
+  const epoch = identityChanged || nonStreamingSwitch ? committed.epoch + 1 : committed.epoch;
+
+  useLayoutEffect(() => {
+    if (parsedModel) {
+      lastGoodModelRef.current = { identity: blockIdentity, model: parsedModel };
+    } else if (
+      !streaming || (simple && mode === 'presentation') || lastGoodModelRef.current?.identity !== blockIdentity
+    ) {
+      lastGoodModelRef.current = undefined;
+    }
+    committedRef.current = { identity: blockIdentity, source, streaming, epoch };
+  }, [blockIdentity, parsedModel, source, streaming, simple, mode, epoch]);
+
   const heading = mkxSummary(title);
   // Prompt summaries are already projected from the visible stem. Metadata
   // filtering would drop valid math, and re-parsing could expand folded notes.
@@ -225,14 +267,15 @@ export function MkxBlock(props: MkxBlockProps) {
   const accessibleDescription = capture
     ? (mode === 'prompt' ? description : stripMkxToFallback(description))
     : undefined;
-  const body = <Body key={capture || model.hasClock ? JSON.stringify([key, source, !!capture?.readOnly]) : key}
+  const bodyKey = JSON.stringify([key, id ?? '', mode, !!capture?.readOnly, epoch]);
+  const body = <Body key={bodyKey}
     scopeId={key} model={model} fallback={description} heading={heading}
     accessibleDescription={accessibleDescription} streaming={streaming} capture={capture} simple={simple} />;
   return (
     <article className="mkx" data-capture={capture && mode} data-measure={model.measure} data-mkx-id={id}
       data-sym-scope={key} aria-busy={streaming}>
       {heading && <h3>{renderMathRuns(heading, simple)}</h3>}
-      {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
+      {scope || scopeId ? body : <PageDocStateProvider key={epoch} scopeId={key}>{body}</PageDocStateProvider>}
     </article>
   );
 }

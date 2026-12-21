@@ -19,8 +19,35 @@ function annotate(key: string, tex: string) {
   return sanitizeSymKey(key) === key ? `\\htmlData{sym=${key}}{${tex}}` : tex;
 }
 
-function formula({ attrs }: MkxElement, vars: Values, plain = false) {
-  const result = projectMkxFormula(raw(attrs.expr), parseMkxSyms(raw(attrs.syms)) ?? {}, expr => {
+const GREEK_SYMS = new Set([
+  'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa',
+  'lambda', 'mu', 'nu', 'xi', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
+  'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega',
+]);
+
+function inferFormulaSyms(expr: string, keys: readonly string[]): Record<string, string> {
+  const map: Record<string, string> = Object.create(null);
+  for (const key of keys) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key) || Object.hasOwn(map, key)) continue;
+    if (GREEK_SYMS.has(key) && new RegExp(`\\\\${key}(?![A-Za-z])`).test(expr)) {
+      map[key] = '\\' + key;
+    } else if (/^[A-Za-z]\d+$/.test(key)) {
+      const sub = `${key[0]}_${key.slice(1)}`;
+      const bare = new RegExp(`(?<![A-Za-z0-9_])${key}(?![A-Za-z0-9_])`);
+      map[key] = !bare.test(expr) && expr.includes(sub) ? sub : key;
+    } else {
+      map[key] = key;
+    }
+  }
+  return map;
+}
+
+function formula({ attrs }: MkxElement, vars: Values, plain = false, autoSyms: readonly string[] = []) {
+  const source = raw(attrs.expr);
+  const syms = attrs.syms !== undefined
+    ? parseMkxSyms(raw(attrs.syms)) ?? {}
+    : inferFormulaSyms(source, autoSyms);
+  const result = projectMkxFormula(source, syms, expr => {
     const value = numeric(expr, vars, NaN);
     return Number.isFinite(value) ? format(value) : undefined;
   }, plain ? undefined : annotate);
@@ -184,7 +211,8 @@ function Control({ node, scene }: NodeProps) {
   const bind = raw(a.bind);
   const target = binding({ node, scene });
   const fallback = tag === 'Toggle' && /^[a-z]$/i.test(bind) ? '开关选项'
-    : tag === 'Slider' && /^[a-z]$/i.test(bind) ? `参数 ${bind}` : bind;
+    : tag === 'Slider' && /^[a-z]$/i.test(bind) ? `参数 ${bind}`
+    : bind || (tag === 'Slider' ? '数值调节' : '');
   const label = target?.label || caption(node, vars) || fallback;
   const disabled = target?.disabled ?? scene.capture?.readOnly;
   const limits = scene.sliderRanges.get(bind);
@@ -259,7 +287,7 @@ function body({ node, scene }: NodeProps): ReactNode {
     case 'Slider':
     case 'Preset': return <Control node={node} scene={scene} />;
     case 'Formula': {
-      const expr = formula(node, vars);
+      const expr = formula(node, vars, false, scene.formulaSyms);
       const markdown = a.display === undefined || numeric(a.display, vars) ? `$$\n${expr}\n$$` : `$${expr}$`;
       return <MathText text={markdown} symScopeId={scene.scopeId} />;
     }
@@ -274,10 +302,17 @@ function body({ node, scene }: NodeProps): ReactNode {
         {a.delta && <small>{renderMathRuns(text(a.delta, vars))}</small>}
       </>;
     }
-    case 'Fold': return <details open={!!numeric(a.open, vars)}>
-      <summary>{renderMathRuns(text(a.summary ?? a.title ?? a.label, vars) || '展开说明')}</summary>
-      <InlineNotesOnly>{renderMkxChildren(node, scene)}</InlineNotesOnly>
-    </details>;
+    case 'Fold': {
+      const branch = scene.branches.get(node);
+      const open = branch?.open ?? Boolean(numeric(a.open, vars));
+      return <details open={open} onToggle={e => {
+        const next = e.currentTarget.open;
+        if (branch && next !== open) branch.pick(next ? 'open' : 'closed');
+      }}>
+        <summary>{renderMathRuns(text(a.summary ?? a.title ?? a.label, vars) || '展开说明')}</summary>
+        <InlineNotesOnly>{renderMkxChildren(node, scene)}</InlineNotesOnly>
+      </details>;
+    }
     case 'Compare': return <>
       {a.before && <div>{renderMathRuns(text(a.before, vars))}</div>}
       {a.after && <div>{renderMathRuns(text(a.after, vars))}</div>}
@@ -413,7 +448,8 @@ export function visibleStemText(doc: MkxDocument, scene: Scene): string {
     }
     if (tag === 'Fold') {
       push(text(a.summary ?? a.title ?? a.label, vars) || '展开说明');
-      if (numeric(a.open, vars)) walkChildren(node, current);
+      const open = current.branches.get(node)?.open ?? Boolean(numeric(a.open, vars));
+      if (open) walkChildren(node, current);
       return;
     }
     if (tag === 'Compare') {

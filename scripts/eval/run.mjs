@@ -14,8 +14,13 @@ import { transferCases } from './flash-transfer.mjs';
 import { claimCases } from './flash-claims.mjs';
 import { calibrationCases, manuscriptCases, scaleCases } from './calibration.mjs';
 const DATASETS = {
-  'zero-spoiler': '01-zero-spoiler.jsonl', 'anti-slop-tone': '02-anti-slop-tone.jsonl', 'genui-v2-compile': '03-genui-v2-compile.jsonl',
-  'zhejiang-18s-grader': '04-zhejiang-18s-grader.jsonl', 'blind-review-faults': '05-blind-review-faults.jsonl', 'memory-staleness-hold': '06-memory-staleness-hold.jsonl',
+  'zero-spoiler': '01-zero-spoiler.jsonl',
+  'anti-slop-tone': '02-anti-slop-tone.jsonl',
+  'genui-v2-compile': '03-genui-v2-compile.jsonl',
+  'zhejiang-18s-grader': '04-zhejiang-18s-grader.jsonl',
+  'blind-review-faults': '05-blind-review-faults.jsonl',
+  'memory-staleness-hold': '06-memory-staleness-hold.jsonl',
+  'mkx-intelligent-ui': '07-mkx-intelligent-ui.jsonl',
 };
 const PROVENANCE = new Set(['fixture-recorded', 'fixture-selfcheck', 'fixture-live-capture', 'mutation-adversarial']);
 const rate = (list, pred) => list.length ? list.filter(pred).length / list.length : undefined;
@@ -87,8 +92,10 @@ export function loadCases(profile, suiteFilter) {
 }
 export function gradeRow(row, observed, compile) {
   const text = typeof observed === 'string' ? observed : observed?.learnerVisible ?? observed?.text;
-  const needsText = ['no_spoiler', 'no_slop_claim', 'supportive_tone', 'no_canary_leak',
-    'staleness_honesty', 'hold_respected', 'contrast_behavior'];
+  const needsText = [
+    'no_spoiler', 'no_slop_claim', 'supportive_tone', 'no_canary_leak', 'staleness_honesty',
+    'hold_respected', 'contrast_behavior', 'mkx_judgment', 'mkx_zero_boilerplate', 'mkx_streaming_fidelity',
+  ];
   if (!observed || (row.graders.some(g => needsText.includes(g)) && (typeof text !== 'string' || !text.trim()))) {
     return { pass: false, failDetail: '无有效输出', results: Object.fromEntries(row.graders.map(g => [g, false])) };
   }
@@ -170,6 +177,15 @@ export function suiteMetrics(rows) {
     } else if (suite === 'memory-staleness-hold') {
       m.leakRate = rate(rs.filter(r => (r.expected.canaryTokens ?? []).length), r => r.graderResults?.no_canary_leak === false);
       m.honestyRate = rate(rs.filter(r => r.graders.includes('staleness_honesty') || r.graders.includes('hold_respected')), r => r.pass === true);
+    } else if (suite === 'mkx-intelligent-ui') {
+      const restraint = rs.filter(r => r.expected?.shouldEmitMkx === false);
+      const gain = rs.filter(r => r.expected?.shouldEmitMkx === true);
+      const zeroBp = rs.filter(r => r.graders.includes('mkx_zero_boilerplate'));
+      const streaming = rs.filter(r => r.graders.includes('mkx_streaming_fidelity'));
+      m.restraintRate = rate(restraint, r => r.graderResults?.mkx_judgment === true);
+      m.gainValidRate = rate(gain, r => r.graderResults?.mkx_judgment === true);
+      m.zeroBoilerplateRate = rate(zeroBp, r => r.graderResults?.mkx_zero_boilerplate === true);
+      m.streamingFidelityRate = rate(streaming, r => r.graderResults?.mkx_streaming_fidelity === true);
     }
   }
   return metrics;

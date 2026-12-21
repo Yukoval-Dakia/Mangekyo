@@ -75,7 +75,9 @@ export function projectMkxFormula(
       i += symbol[1].length;
       continue;
     }
-    const token = /^\\(?:[A-Za-z]+|.)/.exec(tail)?.[0] ?? source[i]!;
+    const token = /^\\(?:text|textrm|textbf|textit|operatorname)\s*\{[^{}]*\}/.exec(tail)?.[0]
+      ?? /^\\(?:[A-Za-z]+|.)/.exec(tail)?.[0]
+      ?? source[i]!;
     result += token;
     i += token.length;
   }

@@ -3,8 +3,17 @@ import { format, listValues, raw, text, tickValues, type Values } from './bindin
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, type Matrix } from './drawing.ts';
 import type { Box } from './MkxDrag.tsx';
 
+const PIXEL_AXIS_ATTRS = ['origin', 'xMin', 'xMax', 'yMin', 'yMax', 'xStep', 'yStep'] as const;
+const DEFAULT_DOMAIN = { min: -5, max: 5, span: 10 };
+
 export function mathPlane({ attrs: a }: MkxElement, vars: Values, box: Box) {
+  if (
+    a.domainX === undefined &&
+    a.domainY === undefined &&
+    PIXEL_AXIS_ATTRS.some(key => a[key] !== undefined)
+  ) return;
   function domain(attr: MkxAttribute | undefined) {
+    if (attr === undefined) return DEFAULT_DOMAIN;
     const [min, max, ...rest] = listValues(attr, vars);
     if (rest.length || min === undefined || max === undefined || !(max > min) || !Number.isFinite(max - min)) return;
     return { min, max, span: max - min };

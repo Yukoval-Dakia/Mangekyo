@@ -232,8 +232,11 @@ export function scanMkx(
     while (pos < source.length && source[pos] !== '>' && source[pos] !== '/') {
       if (!/\s/.test(source[pos - 1]!)) return stop('Missing attribute separator');
       const key = name();
-      if (!key || Object.hasOwn(attrs, key)) return stop('Invalid or duplicate attribute');
+      if (!key) return stop('Invalid or duplicate attribute');
+      if (streaming && pos === source.length) return stopTag('Unclosed tag');
+      if (Object.hasOwn(attrs, key)) return stop('Invalid or duplicate attribute');
       skipSpace();
+      if (pos === source.length) return stopTag('Unclosed tag');
       if (source[pos] === '=') {
         pos++;
         skipSpace();

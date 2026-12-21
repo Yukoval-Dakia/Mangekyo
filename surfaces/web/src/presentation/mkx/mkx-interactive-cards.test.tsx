@@ -121,7 +121,7 @@ it('MAN-384 无公开参照或隐藏几何时不枚举坐标，兼容防泄题�
     <Point x={160} y={100} visible={0} label="HIDDEN_A" /><Point x={150} y={90} opacity={0} label="HIDDEN_B" />
     <Point x={145} y={85} opacity={1/0} label="HIDDEN_INF" /><Point x={142} y={82} opacity="0%" label="HIDDEN_PCT" />
     <Point x={140} y={80} r={0} label="HIDDEN_C" /><Point x={400} y={300} label="OUT_OF_BOUNDS" />
-    <Axes><Point x={60} y={60} label="AXES_NODOM" /></Axes>
+    <Axes origin={[160, 100]}><Point x={60} y={60} label="AXES_NODOM" /></Axes>
     <Axes domainX={[0, 0]} domainY={[0, 10]}><Point x={0} y={5} label="AXES_ZERO" /></Axes>
     <Drag bind="dx"><Point x={130} y={70} label="DRAG_PT" /></Drag>
     <Repeat var="i" count={2}><Point x={20 + i * 10} y={20} /></Repeat>
@@ -138,7 +138,7 @@ it('MAN-384 无公开参照或隐藏几何时不枚举坐标，兼容防泄题�
     expect(v.container.textContent).not.toMatch(pat);
   }
   const invalidAxesLabel = '<Stage viewBox="0 0 320 200"><Point id="vis" x={40} y={50} />' +
-    '<Axes><Label at="vis" text="AXES_LBL_A" /></Axes>' +
+    '<Axes origin={[160, 100]}><Label at="vis" text="AXES_LBL_A" /></Axes>' +
     '<Axes domainX={[2, 2]} domainY={[0, 10]}><Label at="vis" text="AXES_LBL_B" /></Axes>' +
     '<DrawLayer bindSlot="pt" tools="point" /></Stage>';
   await using lv = scoped(await mountPrompt(invalidAxesLabel, '无效坐标轴标签。', 'pt'));
@@ -292,4 +292,99 @@ it('MAN-397 富模式可见题干等价时不重复暴露隐藏段落，保留�
     <MkxBlock mode="prompt" source="<Stack><Card>未闭合" fallback="解析失败回退题干" />,
   ));
   expect(brokenView.container.querySelector('.mkx-fallback')?.textContent).toBe('解析失败回退题干');
+});
+
+it('流式增量更新与滑块拖动保留 Fold/Tabs/Slider/Clock 交互态且半截无效快照不闪退 fallback', async () => {
+  const prefix = [
+    '<State name="v" initial={2}/>',
+    '<Clock name="t" from={0} to={10} controls/>',
+    '<Stack>',
+    '  <Slider bind="v" label="速度" min={1} max={10}/>',
+    '  <Tabs><Tab value="a" label="甲"><Fold summary="分支内折叠">细节</Fold></Tab><Tab value="b" label="乙">方案乙</Tab></Tabs>',
+    '  <Fold summary="展开推导">隐藏推导</Fold>',
+    '  <Compare><Card>左栏</Card>',
+  ].join('\n');
+  const full = prefix + '\n    <Card>右栏</Card></Compare></Stack>';
+  const brokenMid = prefix + '\n    <Card unsupported="1">';
+
+  await using view = scoped(await mountComponent(
+    <MkxBlock id="stream-keep" source={prefix} fallback="流式回退" streaming />,
+  ));
+  const slider = view.container.querySelector<HTMLInputElement>('label input[type="range"]')!;
+  const clockRange = view.container.querySelector<HTMLInputElement>('.mkx-Clock input[type="range"]')!;
+  const outerDetails = [...view.container.querySelectorAll<HTMLDetailsElement>('.mkx-Fold details')].at(-1)!;
+  const tabBtns = () => [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-Tabs button')];
+  const innerDetails = view.container.querySelector<HTMLDetailsElement>('.mkx-Tabs .mkx-Fold details')!;
+
+  await setInputValue(slider, '7');
+  await setInputValue(clockRange, '4');
+  await act(async () => {
+    innerDetails.open = true;
+    innerDetails.dispatchEvent(new Event('toggle'));
+    outerDetails.open = true;
+    outerDetails.dispatchEvent(new Event('toggle'));
+  });
+  await clickElement(tabBtns()[1]!);
+  await clickElement(tabBtns()[0]!);
+  expect(view.container.querySelector<HTMLDetailsElement>('.mkx-Tabs .mkx-Fold details')?.open).toBe(false);
+  await clickElement(tabBtns()[1]!);
+  await setInputValue(slider, '8');
+  expect([slider.value, clockRange.value, outerDetails.open, tabBtns()[1]!.getAttribute('aria-pressed')]).toEqual([
+    '8', '4', true, 'true',
+  ]);
+
+  await view.rerender(<MkxBlock id="stream-keep" source={brokenMid} fallback="流式回退" streaming />);
+  expect(view.container.querySelector('.mkx-fallback')).toBeNull();
+  expect(view.container.querySelector('label input[type="range"]')).toBe(slider);
+  expect([slider.value, clockRange.value, outerDetails.open, view.container.textContent?.includes('左栏')]).toEqual([
+    '8', '4', true, true,
+  ]);
+
+  await view.rerender(<MkxBlock id="stream-keep" source={full} fallback="流式回退" streaming />);
+  await view.rerender(<MkxBlock id="stream-keep" source={full} fallback="流式回退" streaming={false} />);
+  expect(view.container.querySelector('label input[type="range"]')).toBe(slider);
+  expect([slider.value, clockRange.value, outerDetails.open, view.container.textContent?.includes('右栏')]).toEqual([
+    '8', '4', true, true,
+  ]);
+
+  const other = '<State name="v" initial={3}/><Stack><Slider bind="v" label="新题" min={1} max={10}/>' +
+    '<Fold summary="新推导">新内容</Fold></Stack>';
+  await view.rerender(<MkxBlock id="stream-keep" source={other} fallback="新回退" streaming={false} />);
+  expect(view.container.querySelector<HTMLInputElement>('label input[type="range"]')?.value).toBe('3');
+  expect(view.container.querySelector<HTMLDetailsElement>('.mkx-Fold details')?.open).toBe(false);
+
+  await view.rerender(<MkxBlock id="stream-keep" source="<Compare><Card>仅左</Card></Compare>" fallback="终态回退" />);
+  expect(view.container.querySelector('.mkx-fallback')?.textContent).toBe('终态回退');
+});
+
+it('零属性默认项可直接渲染 PredictGate/State/Slider/Stage/Axes/Formula 且显式 syms 优先', async () => {
+  const src = [
+    '<State name="v"/><State name="u"/><Derive name="s" expr={3*v}/>',
+    '<Stack>',
+    '  <Slider bind="v"/><Slider bind="u" min={2} max={8}/>',
+    '  <Formula expr="s = 3v = {{s}}"/>',
+    '  <PredictGate prompt="先猜变化">揭示结论</PredictGate>',
+    '  <Stage><Axes><Curve expr="x*x"/></Axes></Stage>',
+    '</Stack>',
+  ].join('\n');
+  await using view = scoped(await mountComponent(<MkxBlock source={src} fallback="零样板演示" />));
+  const [sliderV, sliderU] = [...view.container.querySelectorAll<HTMLInputElement>('input[type="range"]')];
+  expect([sliderV?.min, sliderV?.max, sliderV?.step, sliderV?.value]).toEqual(['0', '10', '1', '0']);
+  expect(sliderV?.closest('label')?.textContent).toContain('v');
+  expect(sliderU?.value).toBe('2');
+  expect(view.container.querySelector('.mkx-Formula [data-sym="s"]')).toBeTruthy();
+  expect(view.container.querySelector('.mkx-Formula [data-sym="v"]')).toBeTruthy();
+  const skip = [...view.container.querySelectorAll('button')].find(b => b.textContent?.trim() === '跳过')!;
+  await clickElement(skip);
+  expect(view.container.textContent).toContain('揭示结论');
+  const svg = view.container.querySelector('svg.mkx-Stage')!;
+  expect(svg.getAttribute('viewBox')).toBe('0 0 320 200');
+  expect(svg.querySelector('.mkx-axes')).toBeTruthy();
+  expect(svg.querySelector('path[d^="M"]')).toBeTruthy();
+
+  const explicit = '<State name="v"/><Derive name="s" expr={3*v}/>' +
+    '<Formula expr="s = 3v" syms={{s:"s"}}/>';
+  await using expView = scoped(await mountComponent(<MkxBlock source={explicit} fallback="显式联动" />));
+  expect(expView.container.querySelector('.mkx-Formula [data-sym="s"]')).toBeTruthy();
+  expect(expView.container.querySelector('.mkx-Formula [data-sym="v"]')).toBeNull();
 });

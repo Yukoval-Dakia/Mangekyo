@@ -16,6 +16,7 @@ export interface Scene extends ReturnType<typeof useClocks> {
   readonly initialVars: Values;
   values: Readonly<Record<string, SymValue>>;
   inline: ReadonlyMap<MkxNode, InlineNode[]>;
+  formulaSyms: readonly string[];
   symRoles: Readonly<Record<string, SymRoleTone>>;
   streaming: boolean;
   fallback: string;
@@ -125,11 +126,16 @@ interface Branch {
   pick: (value: string) => void;
   navigation?: { options: MkxElement[]; values: string[]; index: number };
   revealed?: boolean;
+  open?: boolean;
 }
 
 function branch(node: MkxElement, vars: Values, picked: string | undefined, pick: Branch['pick']): Branch {
   if (node.tag === 'PredictGate') {
     return { revealed: !!picked, children: picked ? node.children : [], pick };
+  }
+  if (node.tag === 'Fold') {
+    const open = picked !== undefined ? picked === 'open' : Boolean(numeric(node.attrs.open, vars));
+    return { open, children: node.children, pick };
   }
   const tag = node.tag === 'Stepper' ? 'Step' : 'Tab';
   const options = node.children.filter((n): n is MkxElement => n.kind === 'element' && n.tag === tag && shown(n, vars));
@@ -166,7 +172,7 @@ export function planScene(
           return;
         }
         let mounted = node.children;
-        if (!scene.simple && ['Tabs', 'Stepper', 'PredictGate'].includes(node.tag)) {
+        if (!scene.simple && ['Tabs', 'Stepper', 'PredictGate', 'Fold'].includes(node.tag)) {
           const key = path + ':' + node.tag;
           const picked = choices.get(key);
           if (picked !== undefined) mountedChoices.set(key, picked);
