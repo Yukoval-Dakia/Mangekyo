@@ -52,8 +52,11 @@ RUN apt-get update \
 COPY --from=docker:27.5.1-cli /usr/local/bin/docker /usr/local/bin/docker
 RUN python3 --version && docker --version
 COPY --from=build /app .
-# 数据目录：原件/配置/会话文件与容器内自更新 release store，compose 中挂载为持久卷。
-RUN mkdir -p /data/intake /data/config /data/releases && chmod 700 /data /data/intake /data/config && chown -R node:node /data /app
+# 数据目录：原件/配置/会话文件与容器内自更新 release store，compose 中挂载为持久卷；同时校验启动 loader 存在。
+RUN test -f /app/node_modules/tsx/dist/loader.mjs \
+  && mkdir -p /data/intake /data/config /data/releases \
+  && chmod 700 /data /data/intake /data/config \
+  && chown -R node:node /data /app
 VOLUME ["/data"]
 EXPOSE 4317
 USER node
@@ -61,4 +64,4 @@ USER node
 ENV MANGEKYO_CONTAINER_SUPERVISOR=1 \
     MANGEKYO_RELEASE_STORE=/data/releases \
     MANGEKYO_BOOTSTRAP_DIR=/app
-CMD ["node", "--import", "/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs", "ops/release-updater/main.ts"]
+CMD ["node", "--import", "/app/node_modules/tsx/dist/loader.mjs", "ops/release-updater/main.ts"]

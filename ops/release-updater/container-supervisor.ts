@@ -7,7 +7,8 @@ import {
   type SignedReleaseManifest,
 } from './bundle.ts';
 import {
-  compareVersions, defaultReleaseStore, fetchVersion, isCommitSha, ReleaseError, rollbackCompatibility, sha256,
+  compareVersions, defaultReleaseStore, fetchVersion, isCommitSha, ReleaseError, resolveTsxLoader,
+  rollbackCompatibility, sha256,
 } from './manifest.ts';
 import {
   emptyRegistry, publicRegistry, readRegistry, readUpdateState, reconcileImageAuthority, releaseDirFor, socketPath,
@@ -127,7 +128,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     const logFile = path.join(store, 'logs', `studio-${Date.now()}-${Math.random().toString(16).slice(2)}.log`);
     const env = childEnv(releaseDir, port, { MANGEKYO_RELEASE_STORE: store });
     const out = fsSyncOpen(logFile, 'a');
-    const child = spawn(process.execPath, ['--import', '/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs', 'server.ts'], {
+    const child = spawn(process.execPath, ['--import', resolveTsxLoader(releaseDir), 'server.ts'], {
       cwd: path.join(releaseDir, 'runtime/host'),
       env,
       detached: true,
