@@ -107,11 +107,19 @@ function manifestProblem(value: unknown): string | null {
 
 const schemaVersions = new Map<string, number | null>();
 const run = promisify(execFile);
-/** The probe's TypeScript loader: the release's own studio tooling first, then this build's, never the probe cwd's. */
-const loaderFrom = (root: string) => {
-  try { return path.join(path.dirname(createRequire(path.join(root, 'runtime/host/package.json')).resolve('tsx/package.json')), 'dist/loader.mjs'); } catch { return null; }
+const loaderFrom = (root: string): string | null => {
+  try {
+    const req = createRequire(path.join(root, 'runtime/host/package.json'));
+    return path.join(path.dirname(req.resolve('tsx/package.json')), 'dist/loader.mjs');
+  } catch {
+    return null;
+  }
 };
-const tsxLoader = loaderFrom(moduleRepoRoot) ?? 'tsx';
+
+/** Resolve tsx's ESM loader from the release's runtime/host first, then this build, then bare 'tsx'. */
+export function resolveTsxLoader(releaseDir: string): string {
+  return loaderFrom(releaseDir) ?? loaderFrom(moduleRepoRoot) ?? 'tsx';
+}
 /**
  * The highest installed kernel schema a build starts on is its own migration count: `workerStorage()` refuses any
  * lower installed version. Probed through that public check (so kernel/ needs no extra export) and cached per
@@ -129,8 +137,11 @@ let low = 1; while (low < high) { const mid = (low + high) >> 1; if (await accep
 console.log(low);`;
   let version: number | null = null;
   try {
-    const { stdout } = await run(process.execPath, ['--import', loaderFrom(releaseDir) ?? tsxLoader, '--input-type=module', '-e', script],
-      { cwd: path.join(releaseDir, 'runtime/host'), encoding: 'utf8', timeout: 30_000 });
+    const { stdout } = await run(
+      process.execPath,
+      ['--import', resolveTsxLoader(releaseDir), '--input-type=module', '-e', script],
+      { cwd: path.join(releaseDir, 'runtime/host'), encoding: 'utf8', timeout: 30_000 },
+    );
     const parsed = Number(stdout.trim());
     if (Number.isInteger(parsed) && parsed > 0) version = parsed;
   } catch { version = null; }

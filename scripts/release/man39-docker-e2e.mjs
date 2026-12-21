@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { connect } from 'node:net';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const repo = process.cwd();
+const tsxCli = path.join(
+  path.dirname(createRequire(path.join(repo, 'package.json')).resolve('tsx/package.json')),
+  'dist/cli.mjs',
+);
 const stamp = Date.now().toString(36);
 const work = await mkdtemp(path.join(tmpdir(), 'mk-man39-e2e-'));
 const report = { result: 'FAIL', steps: {}, work };
@@ -86,7 +91,7 @@ try {
   const fixtureRoot = path.join(work, 'fixtures'); await mkdir(fixtureRoot, { recursive: true });
   const make = (mode, version, key = `${mode}-${version.replaceAll('.', '-')}`) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [
-      path.join(repo, 'node_modules/.pnpm/node_modules/tsx/dist/cli.mjs'),
+      tsxCli,
       'scripts/release/build-test-fixture.mjs',
       '--out-root', path.join(fixtureRoot, key), '--mode', mode, '--version', version,
       '--commit-sha', createHash('sha256').update(`${mode}-${version}-${stamp}`).digest('hex').slice(0, 40),
