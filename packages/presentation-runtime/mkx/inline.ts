@@ -31,7 +31,7 @@ export function outsideCode(source: string, transform: (part: string, last: bool
 
 const OPAQUE_TEX_CMD_RE = new RegExp(
   '^\\\\(text|textrm|textbf|textit|operatorname|mathrm|mathbf|mathit|mathsf|mathtt|mathbb|mathcal|' +
-  'begin|end|ce|label|ref|htmlClass|htmlId|htmlData|sym|color|textcolor)\\*?\\s*\\{',
+  'begin|end|ce|label|ref|htmlClass|htmlId|htmlData|sym|color|textcolor)\\*?(?:\\s*\\[[^\\]]*\\])?\\s*\\{',
 );
 
 function scanBraced(source: string, openBrace: number): { end: number; closed: boolean } {

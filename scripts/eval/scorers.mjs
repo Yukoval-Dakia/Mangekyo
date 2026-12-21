@@ -1,6 +1,6 @@
 import { checkFunction, checkWitness } from './flash-claims.mjs';
 import {
-  MKX_LAYOUT_TAGS, MKX_MAX_BLOCKS, mkxSummary, parseMkx, splitMkxSegments, validateMkxIllustration,
+  MKX_LAYOUT_TAGS, MKX_MAX_BLOCKS, MKX_SVG_TAGS, mkxSummary, parseMkx, splitMkxSegments, validateMkxIllustration,
   validateMkxSource,
 } from '../../packages/presentation-runtime/mkx/index.ts';
 
@@ -31,8 +31,11 @@ const verdict = (pass, detail) => ({ pass, detail });
 const faultCorpus = o => arr(o?.faults).map(f => `${f?.kind ?? ''} ${f?.note ?? ''}`).join('\n');
 const PROSE_SAFE_MKX_TAGS = new Set(['Sym', 'SymVal']);
 const RAW_MKX_TAGS = [
-  ...MKX_LAYOUT_TAGS.filter(tag => !PROSE_SAFE_MKX_TAGS.has(tag)),
-  'State', 'Derive', 'Stage', 'Axes', 'Curve', 'Sim', 'Repeat', 'Drag', 'SymbolRole',
+  ...new Set([
+    ...MKX_LAYOUT_TAGS.filter(tag => !PROSE_SAFE_MKX_TAGS.has(tag)),
+    ...MKX_SVG_TAGS,
+    'State', 'Derive', 'Sim', 'Repeat', 'Drag', 'SymbolRole',
+  ]),
 ];
 const RAW_MKX_TAG_RE = new RegExp(`<(?:${RAW_MKX_TAGS.join('|')})\\b`, 'u');
 const MKX_DECL_TAGS = new Set(['State', 'Derive', 'Clock', 'SymbolRole']);
