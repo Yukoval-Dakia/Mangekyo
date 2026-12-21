@@ -324,9 +324,11 @@ export function CreateProjectFormPanel({
   onSubmit: () => void;
   onCancel: () => void;
 }) {
-  const [extraOpen, setExtraOpen] = useState(false);
+  const [extraOpen, setExtraOpen] = useState(() => !form.goal.trim());
   const meta = kindMeta(form.kind);
-  const showExtra = extraOpen || !form.goal.trim();
+  const goalEmpty = !form.goal.trim();
+  if (goalEmpty && !extraOpen) setExtraOpen(true);
+  const showExtra = extraOpen || goalEmpty;
   const defaultLenses = [meta.lensLabels.reviewer, meta.lensLabels.layperson, meta.lensLabels.future_maintainer];
 
   function askCopilot() {
@@ -380,33 +382,48 @@ export function CreateProjectFormPanel({
           ))}
         </div>
       </div>
-      <details
-        className="sc-create-extra"
-        open={showExtra}
-        onToggle={event => setExtraOpen(event.currentTarget.open)}
-      >
-        <summary>
-          补充批改要求（选填）
-          {form.goal.trim() && <span className="sc-muted"> · {form.goal.trim()}</span>}
-        </summary>
-        <label className="sc-create-field">
-          <span>作品目标</span>
-          <input
-            className="sc-field"
-            aria-label="作品目标"
-            placeholder={meta.goalPlaceholder}
-            value={form.goal}
-            disabled={creating}
-            onChange={event => onGoalChange(event.currentTarget.value)}
-            onCompositionStart={onCompositionStart}
-            onCompositionEnd={onCompositionEnd}
-            onKeyDown={onKeyDown}
-          />
-        </label>
-        {!form.goal.trim() && (
-          <p className="sc-muted">请填写作品目标，或切换作品类型使用默认目标。</p>
+      <div className="sc-create-extra">
+        <div className="sc-create-extra-head">
+          <Button
+            type="button"
+            variant="text"
+            size="sm"
+            className="sc-create-extra-toggle"
+            disabled={creating || goalEmpty}
+            aria-expanded={showExtra}
+            onClick={() => { if (!goalEmpty) setExtraOpen(open => !open); }}
+          >
+            {showExtra && !goalEmpty ? '收起批改要求' : '补充批改要求（选填）'}
+          </Button>
+          {!showExtra && form.goal.trim() && (
+            <span className="sc-muted sc-create-extra-preview">· {form.goal.trim()}</span>
+          )}
+        </div>
+        {showExtra && (
+          <>
+            <label className="sc-create-field">
+              <span>作品目标</span>
+              <input
+                className="sc-field"
+                aria-label="作品目标"
+                placeholder={meta.goalPlaceholder}
+                value={form.goal}
+                disabled={creating}
+                onChange={event => {
+                  if (!extraOpen) setExtraOpen(true);
+                  onGoalChange(event.currentTarget.value);
+                }}
+                onCompositionStart={onCompositionStart}
+                onCompositionEnd={onCompositionEnd}
+                onKeyDown={onKeyDown}
+              />
+            </label>
+            {goalEmpty && (
+              <p className="sc-muted">请填写作品目标，或切换作品类型使用默认目标。</p>
+            )}
+          </>
         )}
-      </details>
+      </div>
       <div className="sc-row">
         <Button type="submit" size="sm" loading={creating} disabled={!canSubmit || composing}>
           确认创建并开改

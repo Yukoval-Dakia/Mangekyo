@@ -10,7 +10,7 @@ import MathText, { MathLabel } from '../math-text';
 import { GreenLightInkBadge, useOvernightDigest } from '../today-v2/OvernightDigestNote';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import { openDeskLens, setPendingCompanionDraft } from '../shell/desk-lens-events';
-import { Banner, Button, Chip, ConnectedGroup, EmptyState } from '../ui';
+import { Banner, Button, ConnectedGroup, EmptyState } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { link, seenKey } from './contract';
 import { TextbookWorkspace } from './TextbookWorkspace';
@@ -333,10 +333,11 @@ export default function StudioTextbooks({
   const recommendedTopics = shelf?.recommendedTopics?.slice(0, 4) ?? [];
 
   function selectShape(next: 'full' | 'cheatsheet' | 'note') {
+    if (busy) return;
     setError(null);
+    if (next !== 'full') setSelectedConceptId(undefined);
     if (next === 'note') {
       setTab('note');
-      setSelectedConceptId(undefined);
     } else {
       setTab('generate');
       setMode(next);
@@ -344,6 +345,7 @@ export default function StudioTextbooks({
   }
 
   function pickRecommendedTopic(item: { id: string; title: string }) {
+    if (busy) return;
     setError(null);
     setTab('generate');
     setMode('full');
@@ -353,6 +355,7 @@ export default function StudioTextbooks({
   }
 
   function pickQuickIntent(preset: QuickTextbookIntent) {
+    if (busy) return;
     setError(null);
     setTab(preset.kind);
     setMode(preset.mode);
@@ -421,26 +424,34 @@ export default function StudioTextbooks({
           />
           <div className="tb-intent-chips" role="group" aria-label="常见主题芯片">
             {recommendedTopics.map(item => (
-              <Chip
+              <button
                 key={item.id}
-                tone="sage"
-                selected={selectedConceptId === item.id}
+                type="button"
+                className={`m3-chip m3-chip--interactive${busy ? ' tb-intent-chip--disabled' : ''}`}
+                data-tone="sage"
+                aria-pressed={selectedConceptId === item.id}
+                disabled={busy}
+                aria-disabled={busy || undefined}
                 onClick={() => pickRecommendedTopic(item)}
               >
                 {item.title}
-              </Chip>
+              </button>
             ))}
             {QUICK_TEXTBOOK_INTENTS.map(preset => {
               const presetShape = preset.kind === 'note' ? 'note' : preset.mode;
               const isSelected = !selectedConceptId && title === preset.topic && createShape === presetShape;
               return (
-                <Chip
+                <button
                   key={preset.label}
-                  selected={isSelected}
+                  type="button"
+                  className={`m3-chip m3-chip--interactive${busy ? ' tb-intent-chip--disabled' : ''}`}
+                  aria-pressed={isSelected}
+                  disabled={busy}
+                  aria-disabled={busy || undefined}
                   onClick={() => pickQuickIntent(preset)}
                 >
                   {preset.label}
-                </Chip>
+                </button>
               );
             })}
           </div>
@@ -451,9 +462,9 @@ export default function StudioTextbooks({
               value={createShape}
               onChange={selectShape}
               options={[
-                { value: 'full', label: '精讲' },
-                { value: 'cheatsheet', label: '考前速查' },
-                { value: 'note', label: '空白随记' },
+                { value: 'full', label: '精讲', disabled: busy },
+                { value: 'cheatsheet', label: '考前速查', disabled: busy },
+                { value: 'note', label: '空白随记', disabled: busy },
               ]}
             />
             <div className="tb-intent-actions">

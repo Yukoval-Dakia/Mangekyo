@@ -47,10 +47,11 @@
     display: grid; gap: 0.5rem; padding-top: 0.25rem;
     border-top: 1px dashed var(--outline-variant);
   }
-  .sc-create-extra summary {
-    cursor: pointer; font-size: var(--type-body-sm); color: var(--primary);
-    padding-block: 0.2rem; overflow-wrap: anywhere;
+  .sc-create-extra-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; min-width: 0;
   }
+  .sc-create-extra-toggle { padding-inline: 0.25rem; }
+  .sc-create-extra-preview { min-width: 0; overflow-wrap: anywhere; }
   .sc-create-field {
     display: grid; gap: 0.25rem; min-width: 0; font-size: var(--type-body-sm);
     color: var(--on-surface-variant);

@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from './__tests__/dom-harness.ts';
+import {
+  clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
+} from './__tests__/dom-harness.ts';
 import { SaveCuriosity } from './CuriosityEcho';
 import { ConceptEvolutionCard } from './knowledge-graph/ConceptEvolutionCard';
 import type { ConceptEvolutionCompression } from './knowledge-graph/types';
@@ -37,6 +39,7 @@ function captureCompanionEvents() {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  history.replaceState(null, '', '/');
   clearPendingCompanionDraft();
   fetchLog.length = 0;
   reply = () => json({});
@@ -168,6 +171,101 @@ describe('Wave 3 去表单化交互行为', () => {
     } finally {
       events.dispose();
     }
+  });
+
+  it('StudioTextbooks 推荐主题切考前速查提交 cheatsheet，busy 态禁用主题芯片与形态切换', async () => {
+    const generated: Record<string, unknown>[] = [];
+    const pendingGen = Promise.withResolvers<Response>();
+    reply = (url, init) => {
+      if (url.includes('/textbooks?shelf=1')) {
+        return json({ pages: [], enabled: true, recommendedTopics: [{ id: 'c-1', title: '拉格朗日中值定理' }] });
+      }
+      if (url.endsWith('/jobs') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { input?: Record<string, unknown> };
+        if (body.input) generated.push(body.input);
+        return pendingGen.promise;
+      }
+      return json({});
+    };
+    await using view = scoped(await mountComponent(<StudioTextbooks editor={false} active={false} />));
+    await flushMicrotasks(6);
+    const input = view.container.querySelector<HTMLInputElement>('.tb-intent-input')!;
+    const chips = () => [...view.container.querySelectorAll<HTMLButtonElement>('.tb-intent-chips button')];
+    const shapes = () => [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="章节形态"] button')];
+    await clickElement(chips()[0]!);
+    expect(input.value).toBe('拉格朗日中值定理');
+    await clickElement(shapes()[1]!);
+    expect(shapes()[1]!.getAttribute('aria-checked')).toBe('true');
+
+    const submitBtn = view.container.querySelector<HTMLButtonElement>('.tb-intent-actions button[type="submit"]')!;
+    await clickElement(submitBtn);
+    await flushMicrotasks(6);
+    expect(generated).toHaveLength(1);
+    expect(generated[0]).toMatchObject({ topic: '拉格朗日中值定理', mode: 'cheatsheet' });
+    expect(generated[0]?.conceptId).toBeUndefined();
+
+    expect(chips().every(btn => btn.disabled && btn.getAttribute('aria-disabled') === 'true')).toBe(true);
+    expect(shapes().every(btn => btn.disabled)).toBe(true);
+    await clickElement(chips()[1]!);
+    await clickElement(shapes()[0]!);
+    expect(input.value).toBe('拉格朗日中值定理');
+    expect(shapes()[1]!.getAttribute('aria-checked')).toBe('true');
+
+    pendingGen.resolve(json({ error: 'cancelled' }, 400));
+    await flushMicrotasks(6);
+  });
+
+  it('Organizer 保护数字正负号首句、标签取消保留空行缩进，且 IME 组合态 ⌘+Enter 不误提交', async () => {
+    const saved: Record<string, unknown>[] = [];
+    reply = (url, init) => {
+      if (url.endsWith('/organizer') && !init?.method) return json({ notes: [] });
+      if (url.endsWith('/organizer/notes') && init?.method === 'POST') {
+        saved.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return json({ id: 'note-c', rev: 1 }, 201);
+      }
+      return json({});
+    };
+    await using view = scoped(await mountComponent(<Organizer materials={[]} />));
+    await flushMicrotasks(6);
+    const box = view.container.querySelector<HTMLTextAreaElement>('.organizer-quick-input')!;
+    const metaChips = () => [...view.container.querySelectorAll<HTMLButtonElement>('.organizer-meta-chips .m3-chip')];
+    const titleToggle = metaChips().find(b => b.textContent?.includes('自定义标题'))!;
+    await clickElement(titleToggle);
+    const titleInput = view.container.querySelector<HTMLInputElement>('input[aria-label="笔记标题"]')!;
+
+    const cases: readonly [string, string][] = [
+      ['2026年高考压轴题', '2026年高考压轴题'],
+      ['-3.5 < x < 2', '-3.5 < x < 2'],
+      ['+5V 供电不稳定', '+5V 供电不稳定'],
+      ['3.14159 是圆周率', '3.14159 是圆周率'],
+      ['## > - 1. 嵌套标题', '嵌套标题'],
+    ];
+    for (const [md, expected] of cases) {
+      await setInputValue(box, md);
+      expect(titleInput.placeholder).toBe(expected);
+    }
+
+    const indented = '首段说明\n\n    const x = -3.5;\n      return x;';
+    await setInputValue(box, indented);
+    await clickElement(metaChips()[0]!);
+    expect(box.value).toBe(`${indented}\n#易错点`);
+    await clickElement(metaChips()[0]!);
+    expect(box.value).toBe(indented);
+
+    await setInputValue(box, '  - 含标签行 #易错点\n\n    keepIndent();');
+    await clickElement(metaChips()[0]!);
+    expect(box.value).toBe('  - 含标签行\n\n    keepIndent();');
+
+    await setInputValue(box, '-3.5 < x < 2\n\n    verify();');
+    await pressKey(box, 'Enter', { metaKey: true, isComposing: true });
+    await pressKey(box, 'Enter', { ctrlKey: true, keyCode: 229 });
+    await flushMicrotasks(4);
+    expect(saved).toHaveLength(0);
+
+    await pressKey(box, 'Enter', { metaKey: true });
+    await flushMicrotasks(6);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ title: '-3.5 < x < 2' });
   });
 
   it('ConceptEvolutionCard 快捷演进芯片支持直达 Copilot 与微调框起手填充', async () => {

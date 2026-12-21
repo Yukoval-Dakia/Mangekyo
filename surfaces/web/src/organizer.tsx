@@ -9,7 +9,8 @@ import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import { openDeskLens, setPendingCompanionDraft } from './shell/desk-lens-events';
 import {
-  Banner, Chip, DialogHost, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem,
+  Banner, Chip, DialogHost, EmptyState, isImeComposing, StudyObjectChips, StudyObjectPickerTrigger,
+  type StudyObjectItem,
 } from './ui';
 import type { StudyObjectKind } from './ui/StudyObjectPicker';
 import { PageTitle, ReadState, useResource } from './workspace';
@@ -46,7 +47,7 @@ const QUICK_TAGS = ['#易错点', '#概念辨析', '#解题关键'] as const;
 function deriveNoteTitle(markdown: string, fallback = '速记笔记'): string {
   const firstLine = markdown
     .split(/\r?\n/)
-    .map(line => line.replace(/^[#>*\-+\d.\s]+/, '').trim())
+    .map(line => line.trimStart().replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, '').trim())
     .find(Boolean);
   if (!firstLine) return fallback;
   const chars = [...firstLine];
@@ -59,11 +60,20 @@ function hasQuickTag(markdown: string, tag: string): boolean {
 
 function toggleQuickTag(markdown: string, tag: string): string {
   if (hasQuickTag(markdown, tag)) {
-    return markdown
-      .split(/\r?\n/)
-      .map(line => line.split(/\s+/).filter(token => token !== tag).join(' ').trim())
-      .filter(Boolean)
-      .join('\n');
+    const nextLines: string[] = [];
+    for (const line of markdown.split(/\r?\n/)) {
+      const tokens = line.split(/\s+/).filter(Boolean);
+      if (!tokens.includes(tag)) {
+        nextLines.push(line);
+        continue;
+      }
+      const remaining = tokens.filter(token => token !== tag);
+      if (remaining.length > 0) {
+        const indent = line.match(/^\s*/)?.[0] ?? '';
+        nextLines.push(`${indent}${remaining.join(' ')}`);
+      }
+    }
+    return nextLines.join('\n');
   }
   const base = markdown.trimEnd();
   return base ? `${base}\n${tag}` : `${tag} `;
@@ -492,7 +502,10 @@ function NoteEditor({
           value={markdown}
           onChange={e => edit({ markdown: e.target.value })}
           onKeyDown={e => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && markdown.trim() && !preview && !busy) {
+            if (
+              !isImeComposing(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter' &&
+              markdown.trim() && !preview && !busy
+            ) {
               e.preventDefault();
               void write();
             }

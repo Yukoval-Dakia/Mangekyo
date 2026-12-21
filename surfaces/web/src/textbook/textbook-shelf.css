@@ -22,6 +22,12 @@
   }
   .tb-intent-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
   .tb-intent-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .tb-intent-chips .m3-chip:disabled,
+  .tb-intent-chips .tb-intent-chip--disabled,
+  .tb-intent-chips .tb-intent-chip--disabled:hover,
+  .tb-intent-chips .tb-intent-chip--disabled:active {
+    opacity: 0.52; cursor: not-allowed; box-shadow: none; transform: none;
+  }
   .tb-intent-foot {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
   }

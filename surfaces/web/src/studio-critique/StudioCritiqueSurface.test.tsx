@@ -9,6 +9,7 @@ import {
   clearPendingCompanionDraft, consumePendingCompanionDraft, OPEN_DESK_LENS_EVENT, type OpenDeskLensDetail,
 } from '../shell/desk-lens-events';
 import StudioCritiqueSurface from './StudioCritiqueSurface';
+import { CreateProjectFormPanel, type CreateProjectForm } from './StudioCritiquePanels';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -215,12 +216,14 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
 
     // Create essay then code with identical title and custom goal.
     await clickElement(byText(view.container, '新建作品')!);
+    await clickElement(view.container.querySelector('.sc-create-extra-toggle')!);
     const essayDefaultGoal = goalInput().value;
     expect(essayDefaultGoal.length).toBeGreaterThan(0);
     await setInputValue(titleInput(), '分治策略');
     await clickElement(byText(view.container, '确认创建')!);
     await clickElement(byText(view.container, '新建作品')!);
     await clickElement(kindBtn('代码'));
+    await clickElement(view.container.querySelector('.sc-create-extra-toggle')!);
     expect(goalInput().value).not.toBe(essayDefaultGoal);
     await setInputValue(titleInput(), '分治策略');
     await setInputValue(goalInput(), '控制递归栈深度与边界');
@@ -543,8 +546,9 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     try {
       await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
       await clickElement(byText(view.container, '新建作品')!);
-      const extra = view.container.querySelector<HTMLDetailsElement>('.sc-create-extra')!;
-      expect(extra.open).toBe(false);
+      const extraToggle = () => view.container.querySelector<HTMLButtonElement>('.sc-create-extra-toggle')!;
+      expect(extraToggle().getAttribute('aria-expanded')).toBe('false');
+      expect(view.container.querySelector('input[aria-label="作品目标"]')).toBeNull();
       const kindBtns = [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="作品类型"] button')];
       expect(kindBtns.map(b => b.textContent)).toEqual(['写作', '代码', '研究', '项目']);
       const perspective = () => view.container.querySelector('.sc-create-perspective')?.textContent ?? '';
@@ -554,6 +558,16 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
       expect(perspective()).not.toBe(essayLens);
       await clickElement(kindBtns[2]!);
       expect(kindBtns[2]!.getAttribute('aria-checked')).toBe('true');
+
+      await clickElement(extraToggle());
+      expect(extraToggle().getAttribute('aria-expanded')).toBe('true');
+      const goalInput = () => view.container.querySelector<HTMLInputElement>('input[aria-label="作品目标"]');
+      expect(goalInput()).not.toBeNull();
+      await setInputValue(goalInput()!, '');
+      expect(extraToggle().getAttribute('aria-expanded')).toBe('true');
+      await setInputValue(goalInput()!, '聚');
+      expect(goalInput()?.value).toBe('聚');
+      expect(extraToggle().getAttribute('aria-expanded')).toBe('true');
 
       const titleInput = view.container.querySelector<HTMLInputElement>('input[aria-label="作品标题"]')!;
       await setInputValue(titleInput, '热力学第二定律反例辨析');
@@ -569,5 +583,37 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
       window.removeEventListener(OPEN_DESK_LENS_EVENT, onOpen);
       clearPendingCompanionDraft();
     }
+
+    let formState: CreateProjectForm = { title: '热力学', kind: 'essay', goal: '默认目标', goalTouched: false };
+    const noop = () => undefined;
+    const renderPanel = (form: CreateProjectForm) => (
+      <CreateProjectFormPanel
+        form={form}
+        creating={false}
+        composing={false}
+        canSubmit={Boolean(form.title.trim() && form.goal.trim())}
+        onKindChange={noop}
+        onTitleChange={noop}
+        onGoalChange={goal => { formState = { ...formState, goal, goalTouched: true }; }}
+        onCompositionStart={noop}
+        onCompositionEnd={noop}
+        onKeyDown={noop}
+        onSubmit={noop}
+        onCancel={noop}
+      />
+    );
+    await using panel = scoped(await mountComponent(renderPanel(formState)));
+    const toggle = () => panel.container.querySelector<HTMLButtonElement>('.sc-create-extra-toggle')!;
+    const input = () => panel.container.querySelector<HTMLInputElement>('input[aria-label="作品目标"]');
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(input()).toBeNull();
+    formState = { ...formState, goal: '' };
+    await panel.rerender(renderPanel(formState));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(input()).not.toBeNull();
+    await setInputValue(input()!, '聚');
+    await panel.rerender(renderPanel(formState));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(input()?.value).toBe('聚');
   });
 });
