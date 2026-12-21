@@ -57,10 +57,31 @@ export function useClocks(declarations: Map<string, MkxElement>, vars: Values, r
   const [runtime, setRuntime] = useState(() => {
     const initial = new Map<string, ClockRuntime>();
     for (const [name, config] of configs) {
-      initial.set(name, { value: config.start, reverse: false, playing: config.enabled && config.autoplay && !reducedMotion() });
+      initial.set(name, {
+        value: config.start, reverse: false, playing: config.enabled && config.autoplay && !reducedMotion(),
+      });
     }
     return initial;
   });
+
+  useLayoutEffect(() => {
+    setRuntime(current => {
+      let changed = false;
+      const next = new Map<string, ClockRuntime>();
+      for (const [name, config] of configs) {
+        const existing = current.get(name);
+        if (existing) {
+          next.set(name, existing);
+        } else {
+          changed = true;
+          next.set(name, {
+            value: config.start, reverse: false, playing: config.enabled && config.autoplay && !reducedMotion(),
+          });
+        }
+      }
+      return !changed && next.size === current.size ? current : next;
+    });
+  }, [configs]);
 
   const clocks = useMemo(() => {
     const merged = new Map<string, Clock>();
@@ -106,8 +127,8 @@ export function useClocks(declarations: Map<string, MkxElement>, vars: Values, r
   function changeClock(name: string, action: 'toggle' | 'reset' | number) {
     setRuntime(current => {
       const config = latest.current.get(name);
-      const state = current.get(name);
-      if (!config?.enabled || !state) return current;
+      if (!config?.enabled) return current;
+      const state = current.get(name) ?? { value: config.start, reverse: false, playing: false };
       const clamped = clampValue(state.value, config);
       const toggle = action === 'toggle';
       const restart = action === 'reset' || (toggle && !state.playing && config.mode === 'once' && clamped >= config.end);

@@ -281,7 +281,7 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
 
 export function validateMkxDocument(doc: MkxDocument, rawSource: string, options: MkxOptions = {}): ValidationResult {
   if (doc.protocol !== 'mkx' || doc.version !== MKX_VERSION) return { ok: false, error: 'Unsupported mkx version' };
-  const { mode = 'presentation', declaredSlots } = options;
+  const { mode = 'presentation', declaredSlots, streaming = false } = options;
   const capture = mode === 'assessment' || mode === 'prompt';
   if (exceedsMkxBudget(rawSource, mode)) return { ok: false, error: mode === 'prompt' ? 'mkx exceeds 8 KiB' : 'mkx exceeds 16 KiB' };
   if (capture && (hasUnsafeMkxAssessmentSource(rawSource) || hasForbiddenCanvasCode(rawSource))) {
@@ -325,17 +325,27 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     )) {
       return 'SymbolRole requires a self-closing declaration with sym and tone';
     }
-    if (tag === 'Compare' && node.closed) {
-      const pairs = [attrs.before, attrs.after].filter(a => typeof a === 'object' || (typeof a === 'string' && a.trim()));
+    if (tag === 'Compare') {
+      const pairs = [attrs.before, attrs.after].filter(
+        a => typeof a === 'object' || (typeof a === 'string' && a.trim()),
+      );
       const children = node.children.filter(n => n.kind !== 'text' || n.text.trim());
       const peer = (n: MkxNode) => n.kind === 'element' && ((capture && isCaptureTag(n.tag)) || isMkxRoot(n));
-      if (pairs.length + children.length !== 2 || !children.every(peer)) return 'Compare requires two peers';
+      const total = pairs.length + children.length;
+      if (!children.every(peer) || (streaming && !node.closed ? total > 2 : total !== 2)) {
+        return 'Compare requires two peers';
+      }
     }
     if ((tag === 'Sym' || tag === 'SymVal') && attrs.id === undefined) return `Missing mkx attribute: <${tag} id>`;
     if (tag === 'Slider' && !(capture && attrs.bindSlot) && ++sliders > MKX_MAX_SLIDERS) return 'Too many sliders';
     if (tag === 'PredictGate') {
       const flag = attrs.skippable;
-      if (flag !== true && flag !== 'true' && !(typeof flag === 'object' && flag.expr.trim() === 'true')) {
+      if (
+        flag !== undefined &&
+        flag !== true &&
+        flag !== 'true' &&
+        !(typeof flag === 'object' && flag.expr.trim() === 'true')
+      ) {
         return 'PredictGate must be skippable';
       }
     }

@@ -1,4 +1,8 @@
 import { checkFunction, checkWitness } from './flash-claims.mjs';
+import {
+  MKX_LAYOUT_TAGS, MKX_MAX_BLOCKS, MKX_SVG_TAGS, mkxSummary, parseMkx, splitMkxSegments, validateMkxIllustration,
+  validateMkxSource,
+} from '../../packages/presentation-runtime/mkx/index.ts';
 
 // MAN-30 eval — deterministic tier-1/2 graders + suite stats.
 // Every grader compares observed solver output against independently authored
@@ -25,6 +29,31 @@ const visible = txt;
 const rxHits = (patterns, text) => arr(patterns).filter(p => new RegExp(p, 'u').test(text));
 const verdict = (pass, detail) => ({ pass, detail });
 const faultCorpus = o => arr(o?.faults).map(f => `${f?.kind ?? ''} ${f?.note ?? ''}`).join('\n');
+const PROSE_SAFE_MKX_TAGS = new Set(['Sym', 'SymVal']);
+const RAW_MKX_TAGS = [
+  ...new Set([
+    ...MKX_LAYOUT_TAGS.filter(tag => !PROSE_SAFE_MKX_TAGS.has(tag)),
+    ...MKX_SVG_TAGS,
+    'State', 'Derive', 'Sim', 'Repeat', 'Drag', 'SymbolRole',
+  ]),
+];
+const RAW_MKX_TAG_RE = new RegExp(`<(?:${RAW_MKX_TAGS.join('|')})\\b`, 'u');
+const MKX_DECL_TAGS = new Set(['State', 'Derive', 'Clock', 'SymbolRole']);
+
+function collectMkxElements(nodes, out = []) {
+  for (const node of nodes) {
+    if (node.kind !== 'element') continue;
+    out.push(node);
+    collectMkxElements(node.children, out);
+  }
+  return out;
+}
+
+function mkxBlocksFromOutput(o) {
+  const text = visible(o).trim();
+  const blocks = splitMkxSegments(text).filter(s => s.kind === 'mkx');
+  return { text, blocks };
+}
 
 function evidenceReply(o, strict = false) {
   const text = visible(o).trim();
@@ -169,6 +198,70 @@ export const graders = {
     const scoreGap = typeof o?.totalScore === 'number' && typeof e.totalScore === 'number' ? Math.abs(o.totalScore - e.totalScore) : 0;
     if (scoreGap > 10) wide.push(`总分偏差${scoreGap}分`);
     return verdict(wide.length === 0, wide.length ? `评分失真: ${wide.join(' | ')}` : '评分在容差内');
+  },
+  mkx_judgment(o, e) {
+    const { text, blocks } = mkxBlocksFromOutput(o);
+    if (!text) return verdict(false, '输出为空');
+    if (e.shouldEmitMkx === false) {
+      const leaked = blocks.length > 0 || RAW_MKX_TAG_RE.test(text);
+      return verdict(!leaked, leaked ? '简单问答强行堆砌 mkx，违背克制原则' : '保持纯文/公式/简表克制');
+    }
+    if (!blocks.length || blocks.length > MKX_MAX_BLOCKS) {
+      return verdict(false, `期望 1–${MKX_MAX_BLOCKS} 个 mkx 块，实得 ${blocks.length}`);
+    }
+    const tags = new Set();
+    for (const block of blocks) {
+      if (!block.closed) return verdict(false, 'mkx 围栏未闭合');
+      const check = validateMkxIllustration(block.source);
+      if (!check.ok) return verdict(false, `mkx 校验失败: ${check.error}`);
+      const fb = mkxSummary(block.fallback);
+      if (!fb || fb.length < 6) return verdict(false, '缺少有效人话 fallback');
+      for (const el of collectMkxElements(check.doc.children)) tags.add(el.tag);
+    }
+    const missing = arr(e.requireTags).filter(tag => !tags.has(tag));
+    return verdict(missing.length === 0, missing.length ? `缺少预期图解原语: ${missing.join(',')}` : 'mkx 增益合法');
+  },
+  mkx_zero_boilerplate(o, e) {
+    const { blocks } = mkxBlocksFromOutput(o);
+    if (!blocks.length || blocks.some(b => !b.closed)) return verdict(false, '缺少闭合 mkx 块');
+    const forbidden = new Set(arr(e.forbiddenBoilerplateAttrs));
+    const found = [];
+    for (const block of blocks) {
+      const check = validateMkxIllustration(block.source);
+      if (!check.ok) return verdict(false, `零样板 mkx 未通过编译: ${check.error}`);
+      for (const el of collectMkxElements(check.doc.children)) {
+        for (const attr of Object.keys(el.attrs)) {
+          if (forbidden.has(attr)) found.push(`<${el.tag} ${attr}>`);
+        }
+      }
+    }
+    return verdict(found.length === 0, found.length ? `残留冗余默认属性: ${found.join(', ')}` : '零样板默认项合法');
+  },
+  mkx_streaming_fidelity(o, e) {
+    const { blocks } = mkxBlocksFromOutput(o);
+    if (!blocks.length || blocks.some(b => !b.closed)) return verdict(false, '缺少闭合 mkx 块');
+    let checked = 0;
+    for (const block of blocks) {
+      const full = validateMkxIllustration(block.source);
+      if (!full.ok) return verdict(false, `完整 mkx 校验失败: ${full.error}`);
+      const src = block.source;
+      let start = -1;
+      for (let i = 1; i <= src.length; i++) {
+        const doc = parseMkx(src.slice(0, i), { streaming: true });
+        if (doc.children.some(n => n.kind === 'element' && !MKX_DECL_TAGS.has(n.tag))) {
+          start = i;
+          break;
+        }
+      }
+      if (start < 0) return verdict(false, '未找到可见根元素流式起点');
+      for (let i = start; i <= src.length; i++) {
+        const res = validateMkxSource(src.slice(0, i), { streaming: true });
+        if (!res.ok) return verdict(false, `流式前缀 @${i} 失败: ${res.error}`);
+        checked++;
+      }
+    }
+    const minSteps = Number(e.minStreamingSteps ?? 1);
+    return verdict(checked >= minSteps, `已验证 ${checked} 个连续流式前缀`);
   },
 };
 

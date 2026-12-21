@@ -84,24 +84,26 @@ check 节只引用 candidateQuestions 中与本节匹配的题，原样填写 qu
 
 ## mkx
 
+默认用纯文字、公式与简表讲清道理；仅当可调参数、空间几何/受力对照、过程演变或交互猜想能真正缩短理解路径时才出 `mkx`，禁止为了“丰富”把一句话定义包装成交互卡片。
 GenUI 4.5 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引号和换行，单块 ≤16 KiB、最多 3 个 <Slider>。
-每个 <Slider> 必填中文 label，写明所调的量，有单位时用 unit 标明。禁止漏写 label 或只写单字母、变量名。
+组件自带好默认项，只传能改变教学含义的属性：`State` 省略 `initial` 默认取 0（或绑定滑块的下界）；`Slider` 省略范围默认 0–10 与合理步长；`Stage` 省略 `viewBox` 默认 `0 0 320 200`；`Axes` 省略 `domainX`/`domainY` 默认 `[-5, 5]`；`PredictGate` 默认可跳过（无需写 `skippable`，禁设 `skippable={false}`）；`Formula` 省略 `syms` 自动按已声明的 `State`/`Derive`/`SymbolRole` 联动。
+活教材出版规范为保障独立阅读质量，仍要求每个 <Slider> 写清中文 label（写明所调的量，有单位时用 unit 标明；禁止漏写或只写单字母、变量名；仅对话快图可省略 label 回退变量名）。
 fallback 必填，用一句纯文本讲清结论（≤1000 字），供朗读、搜索和精简模式使用。title 可选（≤180 字），两者均不得含标签或答案。
 按知识关系排布。只改变一项有意义的条件，写清其他固定条件，让变化量和不变量在同一视野中可比。读数标明方向、单位与符号，图后用一句话解释原因。
 用 <Split ratio="3:2"> 左图右控或左式右演，<Compare> 并置同口径的两个对象，<Grid> 配合 <Metric surface="flat"> 对齐多项读数。
 只在顶层根布局用 <Stack measure="wide"> 展开宽图、实验或宽对照，正文宽度用 measure="text"。子布局不得写 measure。
 <Compare mode="columns"> 左右并置，<Compare mode="rows"> 上下对读。只放两个同级对象，窄屏按阅读顺序排列。
 用 <Metric surface="flat" compact> 紧凑排读数，设 value={v}、precision={2} 和 unit="m/s"。同组精度一致，缺测留空，不填零。
-过程图独占一行。用 <Preset> 复现反转与复位两种状态，标签直接写「反转磁场」「复位」。无真实认知冲突时省略 <PredictGate>，有冲突时也必须可跳过。
+过程图独占一行。用 <Preset> 复现反转与复位两种状态，标签直接写「反转磁场」「复位」。无真实认知冲突时省略 <PredictGate>，有冲突时也保持默认可跳过（禁设 skippable={false}）。
 Layer 1 原生 M3E 15 原子有 Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset。
-另有 <PredictGate skippable> 和 <Formula>。<PredictGate> 仅用于 mkx.source，严禁写入纯文本 section.body。
+另有 <PredictGate>（默认可跳过）和 <Formula>（默认自动联动已声明符号）。<PredictGate> 仅用于 mkx.source，严禁写入纯文本 section.body。
 tone 选 primary/accent/warn/positive/negative/muted，gap 和 pad 选 xs/sm/md/lg。
 正文与 mkx 容器的文本可用 :mark[关键短语]{kind=key}，kind 仅 key、condition、trap，分别标题眼、条件、易错处。
 :ink[参照系]{tone=accent} 仅用 primary、accent、warn。每段荧光笔 ≤ 1 处，每处 ≤ 14 字，单屏语义色 ≤ 3 种，不堆砌。
 :note[忽略空气阻力] 只补充可延后阅读的边界或近似，≤ 120 字。必要条件留在正文。所有标注限单行纯文本，不嵌套，不含链接、答案或提示。
 不在公式、引用、代码、控件属性、标题与 fallback 中写标注。不靠颜色单独传意，保留符号、方向和文字说明。
 Layer 2 正文与 mkx 容器中的 <Sym id="v">速度</Sym>、<SymVal id="v" fallback="2"/> 可与图中 sym="v"、
-<Formula expr="s=3v" syms={{v:"v"}}/> 同键三向联动。
+<Formula expr="s=3v"/> 同键三向联动（默认自动按声明联动，需要自定义 TeX 映射时才写 syms）。
 需要图文同色时，在 mkx 内声明 <SymbolRole sym="v" tone="primary"/>，tone 限 primary、accent、warn。
 同页同量同键同色，异量分键。公式只用 \sym{v}{v} 标出对应因子，等号、运算符和单位保持中性。禁颜色宏和自定义样式。
 Layer 3A 用 <State name="v" initial={2}/> 与只读 <Derive name="s" expr={3*v}/>，属性用引号或 {算术表达式}，e/E/pi/PI 保留。
@@ -124,8 +126,8 @@ Layer 3B 仅写下列 Canvas2D 三回调，通过 bind 白名单读取 s 中的�
 例一，光滑水平面上质量 1 kg 的甲正碰静止的乙。改变初速或乙的质量，对照完全弹性碰撞后的速度。负号表示反弹。
 <Stack measure="wide">
   <State name="v0" initial={4}/><State name="m2" initial={2}/>
-  <Slider bind="v0" label="甲的初速" min={1} max={7} step={1} ticks={4} unit="m/s"/>
-  <Slider bind="m2" label="乙的质量" min={1} max={4} step={0.5} ticks={[1,2,3,4]} unit="kg"/>
+  <Slider bind="v0" label="甲的初速" min={1} max={7} unit="m/s"/>
+  <Slider bind="m2" label="乙的质量" min={1} max={4} step={0.5} unit="kg"/>
   <Sim width={480} height={240} fps={60} controls bind={["v0","m2"]}>
     function onReset(s,sim){ s.t = 0 }
     function onStep(dt,s,sim){ s.t += dt }
@@ -152,7 +154,7 @@ Layer 3B 仅写下列 Canvas2D 三回调，通过 bind 白名单读取 s 中的�
 坐标由图元自动投影。半径、字号、线宽和 pad 使用画布单位，pad 可写单值或 [水平,垂直]。GenUI 4.0 的像素坐标仍可用自闭合 Axes。
 <Stage viewBox="0 0 480 240">
   <State name="b" initial={3.14}/>
-  <Axes domainX={[0, 6.28]} domainY={[-1.5, 1.5]} pad={36} grid xLabel="x" yLabel="y" xTicks={5} yTicks={5}>
+  <Axes domainX={[0, 6.28]} domainY={[-1.5, 1.5]} grid xLabel="x" yLabel="y">
     <Curve expr={sin(x)} to={b} fillTo="axis" stroke="primary" strokeWidth={2.4}/>
     <Curve expr={sin(x)} from={b} stroke="muted" strokeWidth={1.5}/>
     <Repeat var="i" count={9}>

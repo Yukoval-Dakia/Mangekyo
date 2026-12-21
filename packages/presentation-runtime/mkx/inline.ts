@@ -29,6 +29,39 @@ export function outsideCode(source: string, transform: (part: string, last: bool
   return result + transform(source.slice(start), true);
 }
 
+const OPAQUE_TEX_CMD_RE = new RegExp(
+  '^\\\\(text|textrm|textbf|textit|operatorname|mathrm|mathbf|mathit|mathsf|mathtt|mathbb|mathcal|' +
+  'begin|end|ce|label|ref|htmlClass|htmlId|htmlData|sym|color|textcolor)\\*?(?:\\s*\\[[^\\]]*\\])?\\s*\\{',
+);
+
+function scanBraced(source: string, openBrace: number): { end: number; closed: boolean } {
+  let depth = 1;
+  let i = openBrace + 1;
+  while (i < source.length && depth > 0) {
+    if (source[i] === '\\') {
+      i += 2;
+      continue;
+    }
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}') depth--;
+    i++;
+  }
+  return { end: Math.min(i, source.length), closed: depth === 0 };
+}
+
+function matchesSymbolAt(source: string, index: number, body: string): boolean {
+  if (!source.startsWith(body, index)) return false;
+  const prev = index > 0 ? source[index - 1]! : '';
+  const next = source[index + body.length] ?? '';
+  if (body.startsWith('\\')) {
+    if (prev === '_') return false;
+  } else if (/[A-Za-z_\\]/.test(prev)) {
+    return false;
+  }
+  if (/[A-Za-z0-9_]/.test(body[body.length - 1]!) && /[A-Za-z0-9_]/.test(next)) return false;
+  return true;
+}
+
 // Both the renderer and the static receipt must consume the entire symbol
 // annotation. Only the renderer can resolve live values or attach symbol keys.
 export function projectMkxFormula(
@@ -48,16 +81,10 @@ export function projectMkxFormula(
     const macro = /^\\sym\s*\{([^{}]*)\}\s*\{/.exec(tail);
     if (macro) {
       const start = i + macro[0].length;
-      let depth = 1;
-      i = start;
-      while (i < source.length && depth) {
-        if (source[i] === '\\') i++;
-        else if (source[i] === '{') depth++;
-        else if (source[i] === '}') depth--;
-        i++;
-      }
-      const body = source.slice(start, depth ? i : i - 1);
+      const { end, closed } = scanBraced(source, start - 1);
+      const body = source.slice(start, closed ? end - 1 : end);
       result += annotate ? annotate(macro[1]!, body) : body;
+      i = end;
       continue;
     }
     const dynamic = /^\{\{([^{}]+)\}\}/.exec(tail) ??
@@ -68,8 +95,20 @@ export function projectMkxFormula(
       i += dynamic[0].length;
       continue;
     }
-    const symbol = symbols.find(([, body]) => tail.startsWith(body) &&
-      !(/^\\[A-Za-z]+$/.test(body) && /[A-Za-z]/.test(tail[body.length] ?? '')));
+    const opaque = OPAQUE_TEX_CMD_RE.exec(tail);
+    if (opaque) {
+      let { end } = scanBraced(source, i + opaque[0].length - 1);
+      if (opaque[1] === 'htmlData') {
+        const second = /^\s*\{/.exec(source.slice(end));
+        if (second) end = scanBraced(source, end + second[0].length - 1).end;
+      }
+      const token = source.slice(i, end);
+      const exact = symbols.find(([, body]) => body === token);
+      result += exact ? (annotate ? annotate(exact[0], exact[1]) : exact[1]) : token;
+      i = end;
+      continue;
+    }
+    const symbol = symbols.find(([, body]) => matchesSymbolAt(source, i, body));
     if (symbol) {
       result += annotate ? annotate(symbol[0], symbol[1]) : symbol[1];
       i += symbol[1].length;

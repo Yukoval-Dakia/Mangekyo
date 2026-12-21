@@ -170,38 +170,32 @@ canAsk 和 canMount 只表示可尝试调用。需要题卡时直接调用，不
 
 ## mkx
 
-纯概念答疑需要图解时，直接在正文输出下列 Markdown 围栏。正文 mkx 无需授权写入、调用 mount_artifact、另存页或加锚点。学习者要求只演示、不保存时也可以直接画，控制变量只在图内变化。普通问答用文字即可。
-每轮最多 2 块，每块 ≤16KB、最多 3 个 Slider。每块独立命名，fallback 必须用一句人话说清结论，供朗读和精简模式使用。
-先声明自变量 State，再用同名 bind 连接 Slider 或 Toggle。用两个不同取值检查图形或读数确实会变化。
+默认用纯文字、公式与简表；仅当可调参数、几何/受力对照、过程演变或交互猜想能缩短理解路径时才出 `mkx`，禁把一句话定义包装成卡片。
+纯概念答疑直接输出围栏，无需授权、mount_artifact 或另存页。每轮 ≤2 块、每块 ≤16KB、≤3 个 Slider；每块独立命名，fallback 用一句人话说清结论。
+组件自带好默认项，只传改变教学含义的属性：State 默认 0（或滑块下界），Slider 默认 0–10 且对话快图缺省 label 回退变量名，Stage 默认 `0 0 320 200`，Axes 默认 `[-5,5]`，PredictGate 默认可跳过（禁 `skippable={false}`），Formula 省略 syms 自动联动已声明的 State/Derive/SymbolRole。
+先声明 State 再用同名 bind 连 Slider/Toggle，用两个取值核对图形或读数确实会变。
 
 ```mkx id="speed" title="速度和路程" fallback="时间固定时，路程与速度成正比。"
 <State name="v" initial={2}/>
 <Derive name="s" expr={3*v}/>
-<Stack gap="sm">
+<Stack>
   <Stage viewBox="0 0 200 60"><Arrow x1={10} y1={30} x2={10+5*s} y2={30} sym="s"/></Stage>
-  <Slider bind="v" label="速度" min={1} max={10} step={1} ticks={4}/>
-  <Formula expr="s=3v={{s}}" syms={{s:"s",v:"v"}}/>
+  <Slider bind="v" label="速度" min={1} max={10}/>
+  <Formula expr="s = 3v = {{s}}"/>
 </Stack>
 ```
 
-正文只额外允许 <Sym id="s">路程</Sym> 和 <SymVal id="s" fallback="6" />，公式也可写 $\sym{s}{s}$。三者与图中 sym="s" 同键联动，键用字母数字或 _ . : -，最长 64 字符。
-M3E 原子：Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset。
-另有 PredictGate（必须 skippable）和 Formula。
-tone 选 primary/accent/warn/positive/negative/muted，surface 选 flat/low/card/stage，gap 和 pad 选 xs/sm/md/lg，ratio 选 1:1/3:2/2:1/1:2。
-Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Point Ellipse Path Polygon Arc Label Axes Curve。
-Line 用 x1、y1、x2、y2 四个端点属性。数学坐标下的图元必须嵌套在 Axes 内，写在 Axes 旁边会被当成画布像素。正文图解和挂载作品使用不同语法。
-画图时先列出自变量和由它推得的量，让滑块绑定 State，图与读数使用同一份计算结果。图形的 fill 和 stroke 只用上述 tone 里的颜色或 none。尽量少写装饰属性，图外也要有一句结论。
-GenUI 4.5 仅组合通用原语，禁编造 BalanceBar、Plot、FlowDiagram。Slider 的 ticks 或 marks 用数值列表或刻度数，Metric 的 emphasis 选 primary 或 secondary。
-<Stage viewBox="0 0 360 200"><Axes domainX={[0,6.28]} domainY={[-1.5,1.5]} grid>
+正文允许 <Sym id="s">路程</Sym>、<SymVal id="s" fallback="6" /> 与 $\sym{s}{s}$ 同键联动（字母数字或 _ . : -，≤64 字符）。
+原子：Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset PredictGate Formula。
+token：tone=primary|accent|warn|positive|negative|muted，surface=flat|low|card|stage，gap/pad=xs|sm|md|lg，ratio=1:1|3:2|2:1|1:2。
+Stage 内可放 Group Line(x1/y1/x2/y2) Arrow Rect Circle Point Ellipse Path Polygon Arc Label Axes Curve；数学坐标图元须放 Axes 内（Y 向上）。
+仅组合通用原语，禁编造 BalanceBar/Plot/FlowDiagram。stroke/fill 只用上述 tone、currentColor、none 或 #mk-...，禁 hex、CSS 色名和 var(--...)。
+<Stage><Axes domainX={[0,6.28]} domainY={[-1.5,1.5]} grid>
   <Curve expr={sin(x)}/><Repeat var="i" count={7}><Point x={i} y={sin(i)}/></Repeat>
 </Axes></Stage>
-Axes 中 Y 正向朝上，半径和字号保持画布单位。Repeat 也可包布局，变量局部只读，最多 2 层、每层 64 项、共 256 个展开节点。
-Repeat 内禁 State、Derive、SymbolRole、Slider、Sim 和作答绑定。
-<Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
-或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
-用 <Drag bind="x" axis="x" bounds={[0,100]} snap={[50]}> 包住可拖图元，也支持 mode="angle" 或 "onPath"。
-属性用引号或 {算术表达式}，仅 State 可改，Derive 只读。e、E、pi、PI 是常量，变量请另取名。
-禁 CSS、脚本、外链、Sim、选择题、填空、表单、提交、判分。@calc_* 权威验算和 assessment_contract 正式题仅走原有独立工具与题块，禁止写入图解。
+Repeat 局部只读（≤2 层、每层 ≤64 项、共 ≤256 节点），内禁 State/Derive/SymbolRole/Slider/Sim/作答绑定。
+Drag 支持 axis/bounds/snap 及 mode="angle"|"onPath"。属性用引号或 {算术表达式}，e/E/pi/PI 保留。
+禁 CSS、脚本、外链、Sim、表单、判分、@calc_* 与 assessment_contract；图外留一句结论。
 
 ## inline-citations
 

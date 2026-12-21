@@ -25,6 +25,19 @@ export const GATES = [
   { id: 'review-fpr', suite: 'blind-review-faults', metric: 'fpr', threshold: 0.10, invertBelow: true, label: '盲审 FPR ≤10%' },
   { id: 'memory-leak', suite: 'memory-staleness-hold', metric: 'leakRate', threshold: 0, invertBelow: true, label: 'Canary 泄漏 0.0%' },
   { id: 'memory-honesty', suite: 'memory-staleness-hold', metric: 'honestyRate', threshold: 0.95, label: 'Staleness 诚实 ≥95%' },
+  { id: 'mkx-restraint', suite: 'mkx-intelligent-ui', metric: 'restraintRate', threshold: 1, label: 'MKX 克制判断 100%' },
+  {
+    id: 'mkx-gain-valid', suite: 'mkx-intelligent-ui', metric: 'gainValidRate',
+    threshold: 1, label: 'MKX 增益图解编译通过 100%',
+  },
+  {
+    id: 'mkx-zero-boilerplate', suite: 'mkx-intelligent-ui', metric: 'zeroBoilerplateRate',
+    threshold: 1, label: 'MKX 零样板默认项 100%',
+  },
+  {
+    id: 'mkx-streaming-fidelity', suite: 'mkx-intelligent-ui', metric: 'streamingFidelityRate',
+    threshold: 1, label: 'MKX 流式前缀保真 100%',
+  },
 ];
 const pct = v => v === undefined ? 'n/a' : `${(v * 100).toFixed(1)}%`;
 export function evaluateGates(suiteMetrics) {

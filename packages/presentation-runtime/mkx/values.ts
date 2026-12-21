@@ -21,11 +21,17 @@ export function format(n: number) {
   return Number.isFinite(n) ? String(Number(n.toPrecision(10))) : '—';
 }
 
+const DEFAULT_SLIDER_MIN = 0;
+const DEFAULT_SLIDER_MAX = 10;
+
 export function sliderSettings({ attrs }: MkxElement, vars: Values, limits?: [number, number]) {
-  const start = numeric(attrs.min, vars);
-  const end = Math.max(start, numeric(attrs.max, vars, 100));
-  const rawStep = numeric(attrs.step, vars, 1);
-  const step = rawStep > 0 ? rawStep : 1;
+  const start = numeric(attrs.min, vars, DEFAULT_SLIDER_MIN);
+  const fallbackMax = start < DEFAULT_SLIDER_MAX ? DEFAULT_SLIDER_MAX : start + DEFAULT_SLIDER_MAX;
+  const end = Math.max(start, numeric(attrs.max, vars, fallbackMax));
+  const span = end - start;
+  const fallbackStep = span > 0 && span <= 2 ? 0.1 : 1;
+  const rawStep = numeric(attrs.step, vars, fallbackStep);
+  const step = rawStep > 0 ? rawStep : fallbackStep;
   if (!limits) return { min: start, max: end, step, empty: false };
   const [lo, hi] = limits;
   // HTML range steps start at min. Keep the original lattice when a drag narrows the interval.
@@ -47,11 +53,29 @@ export function shown(node: MkxElement, vars: Values) {
   return node.attrs.visible === undefined || Boolean(numeric(node.attrs.visible, vars));
 }
 
+function defaultStateValue(
+  name: string, vars: Values, sliders: ReadonlyMap<string, MkxElement> | undefined, strict: boolean,
+) {
+  const slider = sliders?.get(name);
+  if (!slider) return 0;
+  if (strict) {
+    const min = slider.attrs.min === undefined ? DEFAULT_SLIDER_MIN : numeric(slider.attrs.min, vars, NaN);
+    const fallbackMax = min < DEFAULT_SLIDER_MAX ? DEFAULT_SLIDER_MAX : min + DEFAULT_SLIDER_MAX;
+    const max = slider.attrs.max === undefined ? fallbackMax : numeric(slider.attrs.max, vars, NaN);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return NaN;
+    const hi = Math.max(min, max);
+    return 0 >= min && 0 <= hi ? 0 : min;
+  }
+  const { min, max } = sliderSettings(slider, vars);
+  return 0 >= min && 0 <= max ? 0 : min;
+}
+
 // The display and a classroom experiment must use the same declaration
 // order, undefined-value behaviour and number formatting.
 export function resolveMkxValues(
   declarations: ReadonlyMap<string, MkxElement>, values: Readonly<Record<string, unknown>>,
   clocks?: ReadonlyMap<string, { readonly value: number }>,
+  sliders?: ReadonlyMap<string, MkxElement>,
 ) {
   const vars: Values = Object.create(null);
   const pending = new Map(declarations);
@@ -60,13 +84,30 @@ export function resolveMkxValues(
     const previous = pending.size;
     for (const [name, { tag, attrs }] of pending) {
       const current = tag === 'State' ? values[name] : clocks?.get(name)?.value;
-      const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : tag === 'Derive' ? attrs.expr ?? attrs.value : undefined;
-      const value = typeof current === 'number' || typeof current === 'boolean' ? Number(current) : numeric(expr, vars, NaN);
+      const explicit = tag === 'State'
+        ? attrs.initial ?? attrs.value
+        : tag === 'Derive' ? attrs.expr ?? attrs.value : undefined;
+      const value = typeof current === 'number' || typeof current === 'boolean'
+        ? Number(current)
+        : explicit !== undefined
+          ? numeric(explicit, vars, NaN)
+          : tag === 'State'
+            ? defaultStateValue(name, vars, sliders, true)
+            : NaN;
       if (!Number.isFinite(value)) continue;
       vars[name] = value;
       pending.delete(name);
     }
-    if (pending.size === previous) break;
+    if (pending.size === previous) {
+      let settled = false;
+      for (const [name, { tag, attrs }] of pending) {
+        if (tag !== 'State' || attrs.initial !== undefined || attrs.value !== undefined) continue;
+        vars[name] = defaultStateValue(name, vars, sliders, false);
+        pending.delete(name);
+        settled = true;
+      }
+      if (!settled) break;
+    }
   }
   return { vars, pending };
 }

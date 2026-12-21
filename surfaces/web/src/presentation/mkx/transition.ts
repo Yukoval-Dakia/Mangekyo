@@ -17,7 +17,7 @@ function ease(progress: number) {
   return lo * lo * (3 - 2 * lo);
 }
 
-export function usePresetTransition(commit: (patch: Values) => void, source: object) {
+export function usePresetTransition(commit: (patch: Values) => void, source: unknown) {
   const latest = useRef(commit);
   useLayoutEffect(() => { latest.current = commit; });
   const pending = useRef<(() => void) | undefined>(undefined);

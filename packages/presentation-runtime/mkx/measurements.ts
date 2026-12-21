@@ -31,7 +31,7 @@ export function sampleMkxMetrics(doc: MkxDocument, trial?: MkxTrial) {
     return node.children.every(include);
   }
   if (doc.errors.length || !doc.children.every(include) || !metrics.length || !sliders.size) return;
-  const initial = resolveMkxValues(declarations, Object.create(null));
+  const initial = resolveMkxValues(declarations, Object.create(null), undefined, sliders);
   if (initial.pending.size) return;
   const controls = [];
   for (const [name, slider] of sliders) {
