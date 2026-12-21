@@ -1,7 +1,7 @@
-import { teachingSkillBody } from '../skill-content.ts';
+import { teachingSkillSections } from '../skill-content.ts';
 import {
-  AgentBudgets, cleanText, extractJsonObject, formatCurrentDatePrompt, isRecord, runAgent, stringList, ToolRegistry,
-  type AgentSpec, type AgentUsage,
+  AgentBudgets, cleanBody, cleanText, extractJsonObject, formatCurrentDatePrompt, isRecord, runAgent, stringList,
+  ToolRegistry, type AgentSpec, type AgentTurnMessage, type AgentUsage, type StreamEventSink,
 } from '@mangekyo/executor-agent-platform';
 import { type CompletionTransport, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 import { sandboxSpec } from '../learning-tools.ts';
@@ -9,7 +9,13 @@ import { buildSearchSpecs } from '../agent-tools.ts';
 import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import { passesRigorCheck, rigorSelfCheck } from './question-rigor.ts';
 
-const onboardingPrompt = teachingSkillBody('onboarding-skill').replace('{{rigor}}', rigorSelfCheck);
+const onboardingSections = teachingSkillSections('onboarding-skill');
+const onboardingPrompt = onboardingSections('plan').replace('{{rigor}}', rigorSelfCheck);
+const interviewPrompt = onboardingSections('interview');
+const PUBLIC_SEARCH_DESC = '通过 Exa 仅检索公开考试时间或考纲（严禁包含学习者姓名、学校、联系方式或个人身份信息）。';
+
+export const MAX_INTERVIEW_MESSAGES = 24;
+export const MAX_INTERVIEW_MESSAGE_CHARS = 4000;
 
 export type OnboardingMode = 'llm' | 'offline_manual' | 'auto';
 export type OnboardingQuickPrefs = {
@@ -47,6 +53,36 @@ export type OnboardingPlan = {
   source: Exclude<OnboardingMode, 'auto'>;
 };
 
+export type OnboardingInterviewMessage = { role: 'user' | 'assistant'; content: string };
+export type OnboardingInterviewDraft = {
+  profileSummary: string;
+  goalText: string;
+  campaign: 'steady' | 'sprint' | 'recovery';
+  dailyMinutes: number;
+  subjects: string[];
+  exams: OnboardingExam[];
+  restWeekdays: number[];
+  honestyNote: string;
+};
+export type OnboardingInterviewContext = {
+  existingGoal?: string;
+  existingDisciplineCount?: number;
+  existingConceptCount?: number;
+  currentDraft?: OnboardingInterviewDraft;
+};
+export type OnboardingInterviewInput = {
+  messages: OnboardingInterviewMessage[];
+  currentDate: string;
+  timeZone: string;
+  context?: OnboardingInterviewContext;
+};
+export type OnboardingInterviewOutput = {
+  ready: boolean;
+  reply: string;
+  suggestions: string[];
+  draft?: OnboardingInterviewDraft;
+};
+
 function disciplineCore(title: string) {
   return title.replace(/\s+/gu, '').replace(/(?:[（(][^（）()]*[）)])+$/u, '');
 }
@@ -73,8 +109,10 @@ export function resolveOnboardingDiscipline<T extends { key: string; title: stri
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_CAMPAIGNS = new Set(['steady', 'sprint', 'recovery']);
-const clampMins = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(480, Math.max(10, Math.round(v))) : undefined);
-const pickCampaign = (v: unknown) => (typeof v === 'string' && VALID_CAMPAIGNS.has(v) ? (v as OnboardingPlan['campaign']) : undefined);
+const clampMins = (v: unknown) =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(480, Math.max(10, Math.round(v))) : undefined;
+const pickCampaign = (v: unknown) =>
+  typeof v === 'string' && VALID_CAMPAIGNS.has(v) ? (v as OnboardingPlan['campaign']) : undefined;
 
 function validIsoDate(raw: string): string | null {
   if (!ISO_DAY_RE.test(raw)) return null;
@@ -89,20 +127,34 @@ function weekdays(value: unknown) {
   return [...new Set(days)].sort((a, b) => a - b);
 }
 
+function parseExams(value: unknown, fallbackSubjects: readonly string[] = []): OnboardingExam[] {
+  return (Array.isArray(value) ? value : []).slice(0, 6).flatMap(row => {
+    if (!isRecord(row) || typeof row.date !== 'string') return [];
+    const iso = validIsoDate(row.date.trim());
+    if (!iso) return [];
+    const subs = [...new Set(stringList(row.subjects, 6, 60))];
+    return [{
+      date: iso,
+      title: cleanText(row.title, 60) || '阶段考试',
+      subjects: subs.length ? subs : [...fallbackSubjects],
+    }];
+  });
+}
+
 export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone: string): OnboardingInput {
   if (!isRecord(raw)) throw new Error('请求格式无效。');
   const profileText = cleanText(raw.profileText, 6000);
   if (profileText.length < 2) throw new Error('请填写至少 2 个字的学习背景。');
   const qp = isRecord(raw.quickPrefs) ? raw.quickPrefs : undefined;
-  const dm = clampMins(qp?.dailyMinutes),
-    campaign = pickCampaign(qp?.campaign);
-  const stage = cleanText(qp?.stage, 40),
-    teachingStyle = cleanText(qp?.teachingStyle, 80);
-  const subjects = [...new Set(stringList(qp?.subjects, 4, 60))];
-  const exams = (Array.isArray(qp?.exams) ? qp.exams : []).slice(0, 6).flatMap(row => {
-    if (!isRecord(row) || typeof row.date !== 'string' || !validIsoDate(row.date)) return [];
-    return [{ date: row.date, title: cleanText(row.title, 60) || '阶段考试', subjects: stringList(row.subjects, 6, 60) }];
-  });
+  const dm = clampMins(qp?.dailyMinutes);
+  const campaign = pickCampaign(qp?.campaign);
+  const stage = cleanText(qp?.stage, 40);
+  const teachingStyle = cleanText(qp?.teachingStyle, 80);
+  const subjects = [...new Set(stringList(qp?.subjects, 16, 60))].slice(0, 4);
+  const hasExams = Array.isArray(qp?.exams);
+  const exams = hasExams ? parseExams(qp.exams) : [];
+  const hasRestWeekdays = Array.isArray(qp?.restWeekdays);
+  const restWeekdays = hasRestWeekdays ? weekdays(qp.restWeekdays) : [];
   return {
     profileText,
     currentDate,
@@ -110,7 +162,9 @@ export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone
     mode: raw.mode === 'manual' || raw.mode === 'offline_manual' ? 'offline_manual'
       : raw.mode === 'smart' || raw.mode === 'llm' ? 'llm' : 'auto',
     quickPrefs: {
-      subjects, exams, restWeekdays: weekdays(qp?.restWeekdays),
+      ...(subjects.length ? { subjects } : {}),
+      ...(hasExams ? { exams } : {}),
+      ...(hasRestWeekdays ? { restWeekdays } : {}),
       ...(stage ? { stage } : {}),
       ...(dm !== undefined ? { dailyMinutes: dm } : {}),
       ...(campaign ? { campaign } : {}),
@@ -138,9 +192,9 @@ function manualQuestions(disciplines: OnboardingPlan['disciplines'], concepts: O
 export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPlan {
   const subjects = input.quickPrefs?.subjects ?? [];
   const picked = subjects.length ? subjects : ['核心学科'];
-  const stage = input.quickPrefs?.stage || '当前阶段',
-    dailyMinutes = input.quickPrefs?.dailyMinutes ?? 45,
-    campaign = input.quickPrefs?.campaign ?? 'steady';
+  const stage = input.quickPrefs?.stage || '当前阶段';
+  const dailyMinutes = input.quickPrefs?.dailyMinutes ?? 45;
+  const campaign = input.quickPrefs?.campaign ?? 'steady';
   const exams = input.quickPrefs?.exams ?? [];
   const restWeekdays = input.quickPrefs?.restWeekdays ?? [];
   const disciplines = picked.map((title, i) => ({
@@ -180,12 +234,61 @@ function learnerHonestyNote(value: unknown): string {
   const note = cleanText(value, 240);
   // 先匹配完整链接，保留域名、路径和查询参数中的原文。
   return note.replace(/(?:https?:\/\/|www\.)[^\s，。！？；、（）「」<>]+|\brubrics?\b/gi,
-    word => /^rubrics?$/i.test(word) ? '参考要点' : word);
+    word => (/^rubrics?$/i.test(word) ? '参考要点' : word));
+}
+
+function alignDisciplinesToConfirmed(
+  rawDisciplines: OnboardingPlan['disciplines'],
+  rawConcepts: OnboardingPlan['concepts'],
+  confirmedSubjects: readonly string[],
+  stage: string,
+) {
+  const disciplines: OnboardingPlan['disciplines'] = [];
+  const usedKeys = new Set<string>();
+  const ensureKey = (base: string) => {
+    let key = base;
+    for (let n = 1; usedKeys.has(key.toLowerCase()); n += 1) key = `${base}_${n}`;
+    usedKeys.add(key.toLowerCase());
+    return key;
+  };
+  for (const [i, title] of confirmedSubjects.entries()) {
+    const matched = resolveOnboardingDiscipline(rawDisciplines, title);
+    if (matched && !usedKeys.has(matched.key.toLowerCase())) {
+      usedKeys.add(matched.key.toLowerCase());
+      disciplines.push(matched);
+    } else {
+      disciplines.push({
+        key: ensureKey(`d_pref_${i}`),
+        title,
+        learningScope: `${stage}${title}主线内容`,
+        mastery: '独立完成基础到中档题并能自检错因',
+        assessment: ['摸底自测', '错因复盘'],
+        boundaries: ['暂不提前超纲扩展'],
+      });
+    }
+  }
+  const keptKeys = new Set(disciplines.map(d => d.key));
+  const concepts = rawConcepts.filter(c => keptKeys.has(c.subject));
+  const usedConceptKeys = new Set(concepts.map(c => c.key));
+  for (const [i, d] of disciplines.entries()) {
+    if (concepts.some(c => c.subject === d.key)) continue;
+    let key = `c_pref_${i}`;
+    for (let n = 1; usedConceptKeys.has(key); n += 1) key = `c_pref_${i}_${n}`;
+    usedConceptKeys.add(key);
+    concepts.push({
+      key,
+      subject: d.key,
+      title: `${d.title}核心概念起步`,
+      summary: `${stage}${d.title}首轮聚焦起点`,
+      semesterTag: stage,
+    });
+  }
+  return { disciplines, concepts };
 }
 
 function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInput): OnboardingPlan {
   const fallback = buildManualOnboardingPlan(input);
-  const disciplines = (Array.isArray(raw.disciplines) ? raw.disciplines : [])
+  const parsedDisciplines = (Array.isArray(raw.disciplines) ? raw.disciplines : [])
     .filter(isRecord)
     .slice(0, 6)
     .map((d, i) => ({
@@ -198,10 +301,10 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
       ...(typeof d.calculatorAllowed === 'boolean' ? { calculatorAllowed: d.calculatorAllowed } : {}),
     }))
     .filter(d => d.title);
-  if (new Set(disciplines.map(d => d.key.toLowerCase())).size !== disciplines.length) {
+  if (new Set(parsedDisciplines.map(d => d.key.toLowerCase())).size !== parsedDisciplines.length) {
     throw new Error('学习计划中的学科标识重复。');
   }
-  const concepts = (Array.isArray(raw.concepts) ? raw.concepts : [])
+  const parsedConcepts = (Array.isArray(raw.concepts) ? raw.concepts : [])
     .filter(isRecord)
     .slice(0, 12)
     .map((c, i) => ({
@@ -213,10 +316,17 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
     }))
     .filter(c => c.title)
     .map(c => {
-      const discipline = resolveOnboardingDiscipline(disciplines, c.subject);
+      const discipline = resolveOnboardingDiscipline(parsedDisciplines, c.subject);
       if (!discipline) throw new Error('无法唯一确定知识点所属的学科。');
       return { ...c, subject: discipline.key };
     });
+  const confirmedSubjects = input.quickPrefs?.subjects ?? [];
+  const aligned = confirmedSubjects.length
+    ? alignDisciplinesToConfirmed(
+      parsedDisciplines, parsedConcepts, confirmedSubjects, input.quickPrefs?.stage || '当前阶段',
+    )
+    : { disciplines: parsedDisciplines, concepts: parsedConcepts };
+  const { disciplines, concepts } = aligned;
   if (!disciplines.length || !concepts.length) throw new Error('学习计划还缺少学科或知识点。');
   const conceptSubjects = new Map(concepts.map(c => [c.key, c.subject]));
   const edges = (Array.isArray(raw.edges) ? raw.edges : [])
@@ -249,24 +359,25 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
     .flatMap(({ discipline, rigor, conceptKeys, ...q }) => {
       if (!discipline || !q.title || !q.prompt || !q.answer) return [];
       if (!passesRigorCheck(rigor, q.prompt, discipline.calculatorAllowed)) return [];
-      return [{ ...q, subject: discipline.key, conceptKeys: conceptKeys.filter(k => conceptSubjects.get(k) === discipline.key) }];
+      return [{
+        ...q,
+        subject: discipline.key,
+        conceptKeys: conceptKeys.filter(k => conceptSubjects.get(k) === discipline.key),
+      }];
     });
   const disciplineTitles = disciplines.map(d => d.title);
-  const rawExams: OnboardingExam[] = (Array.isArray(raw.exams) ? raw.exams : [])
-    .filter(isRecord)
-    .slice(0, 6)
-    .map(e => {
-      const iso = typeof e.date === 'string' ? validIsoDate(e.date.trim()) : null;
-      const subs = stringList(e.subjects, 6, 60);
-      return iso ? { title: cleanText(e.title, 60) || '阶段考试', date: iso, subjects: subs.length ? subs : disciplineTitles } : null;
-    })
-    .filter((e): e is OnboardingExam => e !== null);
-  const exams = rawExams.length ? rawExams : fallback.exams ?? [];
-  const restWeekdays = weekdays([...(fallback.restWeekdays ?? []), ...weekdays(raw.restWeekdays)]);
+  const rawExams = parseExams(raw.exams, disciplineTitles);
+  const confirmedExams = input.quickPrefs?.exams;
+  const exams = confirmedExams !== undefined
+    ? confirmedExams.map(e => ({ ...e, subjects: e.subjects.length ? e.subjects : disciplineTitles }))
+    : rawExams;
+  const restWeekdays = input.quickPrefs?.restWeekdays !== undefined
+    ? input.quickPrefs.restWeekdays
+    : weekdays(raw.restWeekdays);
   return {
     goalText: cleanText(raw.goalText, 320) || fallback.goalText,
-    campaign: pickCampaign(raw.campaign) ?? fallback.campaign,
-    dailyMinutes: clampMins(raw.dailyMinutes) ?? fallback.dailyMinutes,
+    campaign: input.quickPrefs?.campaign ?? pickCampaign(raw.campaign) ?? fallback.campaign,
+    dailyMinutes: input.quickPrefs?.dailyMinutes ?? clampMins(raw.dailyMinutes) ?? fallback.dailyMinutes,
     ...(exams.length ? { exams } : {}),
     ...(restWeekdays.length ? { restWeekdays } : {}),
     companionMemo: cleanText(raw.companionMemo, 780) || fallback.companionMemo,
@@ -279,9 +390,133 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
   };
 }
 
+function sanitizeInterviewDraft(raw: unknown): OnboardingInterviewDraft | undefined {
+  if (!isRecord(raw)) return undefined;
+  const subjects = [...new Set(stringList(raw.subjects, 16, 60))].slice(0, 4);
+  const goalText = cleanText(raw.goalText, 200);
+  if (!subjects.length || goalText.length < 2) return undefined;
+  const campaign = pickCampaign(raw.campaign) ?? 'steady';
+  const dailyMinutes = clampMins(raw.dailyMinutes) ?? 45;
+  const exams = parseExams(raw.exams, subjects);
+  const restWeekdays = weekdays(raw.restWeekdays);
+  const rawSummary = cleanText(raw.profileSummary, 4000);
+  const profileSummary = rawSummary.length >= 2
+    ? rawSummary
+    : `${goalText}。主要学科：${subjects.join('、')}；每日约 ${dailyMinutes} 分钟。`;
+  const honestyNote = learnerHonestyNote(raw.honestyNote)
+    || '方案由教研团根据对话整理，确认后才会写入学习空间，且 10 秒内可一键撤回。';
+  return { profileSummary, goalText, campaign, dailyMinutes, subjects, exams, restWeekdays, honestyNote };
+}
+
+export function parseOnboardingInterviewInput(
+  raw: unknown,
+  currentDate: string,
+  timeZone: string,
+  serverContext?: Pick<OnboardingInterviewContext, 'existingGoal' | 'existingDisciplineCount' | 'existingConceptCount'>,
+): OnboardingInterviewInput {
+  if (!isRecord(raw)) throw new Error('请求格式无效。');
+  if (!Array.isArray(raw.messages) || raw.messages.length === 0) throw new Error('请先发一句话开始建档对话。');
+  if (raw.messages.length > MAX_INTERVIEW_MESSAGES) {
+    throw new Error(`单次建档对话最多支持 ${MAX_INTERVIEW_MESSAGES} 条消息。`);
+  }
+  const messages: OnboardingInterviewMessage[] = [];
+  for (const item of raw.messages) {
+    if (!isRecord(item)) throw new Error('对话消息格式无效。');
+    if (item.role !== 'user' && item.role !== 'assistant') throw new Error('对话角色不在允许范围内。');
+    if (typeof item.content !== 'string') throw new Error('对话内容必须为文本。');
+    if (item.content.length > MAX_INTERVIEW_MESSAGE_CHARS) {
+      throw new Error(`单条消息不能超过 ${MAX_INTERVIEW_MESSAGE_CHARS} 个字符。`);
+    }
+    const content = cleanBody(item.content, MAX_INTERVIEW_MESSAGE_CHARS);
+    if (!content) throw new Error('消息内容不能为空。');
+    messages.push({ role: item.role, content });
+  }
+  if (!messages.some(m => m.role === 'user') || messages[messages.length - 1]?.role !== 'user') {
+    throw new Error('请先发送你的回复。');
+  }
+  const currentDraft = sanitizeInterviewDraft(raw.currentDraft);
+  const existingGoal = cleanText(serverContext?.existingGoal, 200);
+  const existingDisciplineCount = typeof serverContext?.existingDisciplineCount === 'number'
+    && Number.isInteger(serverContext.existingDisciplineCount) && serverContext.existingDisciplineCount > 0
+    ? serverContext.existingDisciplineCount : undefined;
+  const existingConceptCount = typeof serverContext?.existingConceptCount === 'number'
+    && Number.isInteger(serverContext.existingConceptCount) && serverContext.existingConceptCount > 0
+    ? serverContext.existingConceptCount : undefined;
+  const context: OnboardingInterviewContext = {
+    ...(existingGoal ? { existingGoal } : {}),
+    ...(existingDisciplineCount !== undefined ? { existingDisciplineCount } : {}),
+    ...(existingConceptCount !== undefined ? { existingConceptCount } : {}),
+    ...(currentDraft ? { currentDraft } : {}),
+  };
+  return {
+    messages,
+    currentDate,
+    timeZone,
+    ...(Object.keys(context).length ? { context } : {}),
+  };
+}
+
+export function parseOnboardingInterviewOutput(raw: Record<string, unknown>): OnboardingInterviewOutput {
+  const readyFlag = raw.ready === true;
+  const draft = readyFlag ? sanitizeInterviewDraft(raw.draft) : undefined;
+  const ready = Boolean(readyFlag && draft);
+  const suggestions = [...new Set(stringList(raw.suggestions, 16, 60))].slice(0, 4);
+  const rawReply = cleanBody(raw.reply, 2000);
+  const reply = rawReply || (draft ? `我按你说的整理好了这份起步学习方案（${draft.subjects.join('、')}），看看合不合心意？` : '');
+  if (!reply) throw new Error('暂时没能整理出建档回复，请再试一次。');
+  return { ready, reply, suggestions, ...(draft ? { draft } : {}) };
+}
+
+function createReplyFieldStreamer(onDelta: (delta: string) => void | Promise<void>) {
+  let raw = '';
+  let emitted = 0;
+  let valueStart = -1;
+  let closed = false;
+  return async (chunk: string) => {
+    if (closed || !chunk) return;
+    raw += chunk;
+    if (valueStart < 0) {
+      const match = /"reply"\s*:\s*"/.exec(raw);
+      if (!match) return;
+      valueStart = match.index + match[0].length;
+    }
+    let decoded = '';
+    for (let i = valueStart; i < raw.length; i += 1) {
+      const ch = raw[i]!;
+      if (ch === '"') {
+        closed = true;
+        break;
+      }
+      if (ch !== '\\') {
+        decoded += ch;
+        continue;
+      }
+      if (i + 1 >= raw.length) break;
+      const next = raw[i + 1]!;
+      if (next === 'u') {
+        if (i + 5 >= raw.length) break;
+        const hex = raw.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          decoded += String.fromCharCode(parseInt(hex, 16));
+          i += 5;
+          continue;
+        }
+      }
+      const escapes: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', n: '\n', r: '\r', t: '\t' };
+      decoded += escapes[next] ?? next;
+      i += 1;
+    }
+    if (decoded.length > emitted) {
+      const delta = decoded.slice(emitted);
+      emitted = decoded.length;
+      await onDelta(delta);
+    }
+  };
+}
+
 export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolean; exaApiKey?: string }, OnboardingPlan> = {
   id: 'onboarding',
-  ...AgentBudgets.singleShot,
+  ...AgentBudgets.brief,
   verifyModelFamily: true,
   parallelToolCalls: false,
   tools: input =>
@@ -289,15 +524,13 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
       specs: [sandboxSpec(), ...buildSearchSpecs({
         allowSearch: input.allowSearch === true,
         ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}),
-        searchDesc: '通过 Exa 核对公开考试时间或考纲（不得包含个人身份）。',
+        searchDesc: PUBLIC_SEARCH_DESC,
       })],
       toolSurface: { kind: 'resident', archive: false },
     }),
   buildInitialMessages: input => [
-    {
-      role: 'system',
-      content: `${formatCurrentDatePrompt()}\n${onboardingPrompt}`,
-    },
+    { role: 'system', content: onboardingPrompt, cache: 'static' },
+    { role: 'system', content: formatCurrentDatePrompt(), cache: 'dynamic' },
     {
       role: 'user',
       content: JSON.stringify({
@@ -312,6 +545,49 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
     const parsed = extractJsonObject(state.lastText);
     if (!parsed) throw new Error('暂时没能生成学习计划，请再试一次。');
     return parseOnboardingPlan(parsed, input);
+  },
+};
+
+export const OnboardingInterviewSkill: AgentSpec<
+  OnboardingInterviewInput & { allowSearch?: boolean; exaApiKey?: string },
+  OnboardingInterviewOutput
+> = {
+  id: 'onboarding-interview',
+  ...AgentBudgets.brief,
+  verifyModelFamily: true,
+  parallelToolCalls: false,
+  tools: input =>
+    new ToolRegistry({
+      specs: buildSearchSpecs({
+        allowSearch: input.allowSearch === true,
+        ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}),
+        searchDesc: PUBLIC_SEARCH_DESC,
+      }),
+      toolSurface: { kind: 'resident', archive: false },
+    }),
+  buildInitialMessages: input => {
+    const firstUserIdx = input.messages.findIndex(m => m.role === 'user');
+    const history: AgentTurnMessage[] = (firstUserIdx >= 0 ? input.messages.slice(firstUserIdx) : input.messages)
+      .map(m => ({ role: m.role, content: m.content }));
+    const dynamicContext = {
+      currentDate: input.currentDate,
+      timeZone: input.timeZone,
+      ...(input.context ? { context: input.context } : {}),
+    };
+    return [
+      { role: 'system', content: interviewPrompt, cache: 'static' },
+      {
+        role: 'system',
+        content: `${formatCurrentDatePrompt()}\n当前建档上下文：${JSON.stringify(dynamicContext)}`,
+        cache: 'dynamic',
+      },
+      ...history,
+    ];
+  },
+  finalize(state) {
+    const parsed = extractJsonObject(state.lastText);
+    if (!parsed) throw new Error('暂时没能整理出建档回复，请再试一次。');
+    return parseOnboardingInterviewOutput(parsed);
   },
 };
 
@@ -332,6 +608,12 @@ export async function runOnboardingSkill(
   if (!options?.provider?.baseUrl?.trim()) throw new Error('请先在设置里连接 AI 模型，或离线手动制定计划。');
   try {
     await options.onStage?.('planning_curriculum', '正在构建学科主干、核心知识点与起步题');
+    const sink: StreamEventSink | undefined = options.onStage ? {
+      onToolStart: async info => {
+        if (info.name === 'exa_search') await options.onStage?.('searching_syllabus', '正在核对公开考试时间与考纲');
+        else if (info.name === 'run_sandbox') await options.onStage?.('verifying_questions', '正在验算摸底题与参考答案');
+      },
+    } : undefined;
     const res = await runAgent(
       OnboardingSkill,
       {
@@ -344,9 +626,70 @@ export async function runOnboardingSkill(
         ...(options.transport ? { transport: options.transport } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.requestId ? { requestId: options.requestId } : {}),
+        ...(sink ? { sink } : {}),
       },
     );
     return { plan: res.output, usage: res.usage };
+  } catch (err) {
+    throw mapAgentErrorToTeachingError(err);
+  }
+}
+
+export async function runOnboardingInterview(
+  input: OnboardingInterviewInput,
+  options?: {
+    provider?: TeachingProvider;
+    allowSearch?: boolean;
+    exaApiKey?: string;
+    transport?: CompletionTransport;
+    signal?: AbortSignal;
+    requestId?: string;
+    onStage?: (stage: string, label: string) => void | Promise<void>;
+    onDelta?: (delta: string) => void | Promise<void>;
+  },
+): Promise<{ result: OnboardingInterviewOutput; usage?: AgentUsage }> {
+  if (!options?.provider?.baseUrl?.trim()) throw new Error('请先在设置里连接一个可用的 AI 模型。');
+  await options.onStage?.('thinking', '教研团正在了解你的学习情况');
+  let reportedDrafting = false;
+  let streamReply = options.onDelta ? createReplyFieldStreamer(options.onDelta) : undefined;
+  const sink: StreamEventSink | undefined = options.onStage || options.onDelta ? {
+    onToolStart: async info => {
+      if (options.onDelta) streamReply = createReplyFieldStreamer(options.onDelta);
+      if (info.name === 'exa_search') {
+        await options.onStage?.('searching_syllabus', '正在查公开考试日期与考纲');
+      } else {
+        await options.onStage?.('tool', info.label || '正在核对资料');
+      }
+    },
+    onToolEnd: async () => {
+      reportedDrafting = true;
+      await options.onStage?.('drafting_plan', '正在整理你的起步方案');
+    },
+    onProgress: async progress => {
+      if (progress.phase === 'replying' && !reportedDrafting) {
+        reportedDrafting = true;
+        await options.onStage?.('drafting_plan', '正在整理回复与方案');
+      }
+    },
+    ...(options.onDelta ? { onTextDelta: async delta => { await streamReply?.(delta); } } : {}),
+  } : undefined;
+  try {
+    const res = await runAgent(
+      OnboardingInterviewSkill,
+      {
+        ...input,
+        ...(options.allowSearch !== undefined ? { allowSearch: options.allowSearch } : {}),
+        ...(options.exaApiKey ? { exaApiKey: options.exaApiKey } : {}),
+      },
+      {
+        provider: options.provider,
+        ...(options.transport ? { transport: options.transport } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.requestId ? { requestId: options.requestId } : {}),
+        ...(sink ? { sink } : {}),
+      },
+    );
+    return { result: res.output, usage: res.usage };
   } catch (err) {
     throw mapAgentErrorToTeachingError(err);
   }

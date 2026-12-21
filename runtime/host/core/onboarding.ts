@@ -1,15 +1,17 @@
 import { onboardingUndoKey, undoOnboarding } from './decisions.ts';
 import { randomUUID } from 'node:crypto';
 import {
-  countCatalogSubkinds, listFactIds, listFactsStatus, listLiveFactRows, listObjectCatalogHeads,
+  countCatalogSubkinds, createSseWriter, listFactIds, listFactsStatus, listLiveFactRows, listObjectCatalogHeads,
   readEffectReceipt, readFactRevHistory, recordCompletedEffect,
   type CommandHooks, type Db, type DurableJobHandler,
   type FactId, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
+import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
-  buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill,
+  buildManualOnboardingPlan, parseOnboardingInput, parseOnboardingInterviewInput,
+  runOnboardingInterview, runOnboardingSkill, type OnboardingInterviewOutput,
 } from '@mangekyo/teaching/skills/onboarding-skill';
 import { researchSettingsType } from '@mangekyo/module-companion/views/research';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
@@ -17,7 +19,8 @@ import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import goal from '@mangekyo/module-plan/facts/goal';
 import rule from '@mangekyo/module-plan/facts/rule';
 import { createStudioCommandHooks } from './command-hooks.ts';
-import { authoringTransport, clientRequest, RequestError } from './endpoint-kit.ts';
+import type { RoutePack } from './context.ts';
+import { authoringTransport, clientRequest, readJsonBody, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, studioHost } from './identity.ts';
 import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } from './settings.ts';
 import { prepareWorkspace, type ManifestEntry, type OnboardingModules } from './onboarding-workspace.ts';
@@ -27,11 +30,13 @@ type Options = {
   loadProvider?: () => Promise<ProviderSettings>;
   now?: () => Date;
   authorizeModel?: () => Promise<void>;
+  transport?: CompletionTransport;
 };
 
 const undoOnboardingCommand = 'plan.undoOnboardingWorkspace';
 const unavailableMessage = '请先在设置里连接一个可用的 AI 模型。';
 const retryMessage = '暂时没能准备好学习计划。可以再试一次。';
+const interviewRetryMessage = '教研团暂时没能回复，可以再试一次。';
 type OnboardingResult = {
   applied: { goalId: FactId; disciplineCount: number; conceptCount: number; questionCount: number };
   undoToken: string; expiresAtMs: number; honestyNote: string;
@@ -64,6 +69,20 @@ async function undoItems(tx: ReadTransaction, manifest: ManifestEntry[]) {
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 const day = (now: Date, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
+function resolveTimeZone(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const candidate = raw.trim();
+    if (candidate.length > 0 && candidate.length <= 64) {
+      try {
+        new Intl.DateTimeFormat('en-CA', { timeZone: candidate }).format(new Date());
+        return candidate;
+      } catch {
+        // Ignore invalid timezone strings and fall back to host timezone.
+      }
+    }
+  }
+  return zone();
+}
 
 const hasConfiguredModel = (p: ProviderSettings | undefined) =>
   Boolean(
@@ -107,6 +126,7 @@ export function openOnboarding(
   const onboardingUndoWrites = { [undoOnboardingCommand]: { retract: onboardingUndoFacts, restore: onboardingUndoFacts } };
   const loadProvider = options.loadProvider ?? (() => loadSettings('onboarding'));
   const now = options.now ?? (() => new Date());
+  const transport = options.transport ?? authoringTransport;
   const authorize =
     options.authorizeModel ??
     (async () => {
@@ -121,7 +141,7 @@ export function openOnboarding(
     });
 
   const prepare = async (raw: Record<string, unknown>, autoRequested = false) => {
-    const tz = zone();
+    const tz = resolveTimeZone(raw.timeZone);
     const input = parseRequest(() => parseOnboardingInput(raw, day(now(), tz), tz), '请检查初次设置的内容。');
     const provider = await loadProvider().catch(() => undefined);
     const configured = hasConfiguredModel(provider);
@@ -134,6 +154,62 @@ export function openOnboarding(
   };
 
   return {
+    interview: async (
+      raw: Record<string, unknown>,
+      opts?: {
+        signal?: AbortSignal;
+        onBeforeRun?: () => void | Promise<void>;
+        onStage?: (stage: string, label: string) => void | Promise<void>;
+        onDelta?: (delta: string) => void | Promise<void>;
+      },
+    ): Promise<OnboardingInterviewOutput> => {
+      const tz = resolveTimeZone(raw.timeZone);
+      const existing = await host.snapshot(async tx => {
+        const [byKind, goalHeads] = await Promise.all([
+          countCatalogSubkinds(tx, assetType, ['discipline', 'concept'], 'storage'),
+          listObjectCatalogHeads(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
+        ]);
+        const latestGoal = goalHeads[0]
+          ? (await listLiveFactRows(tx, { ids: [goalHeads[0].id], purpose: 'storage' }))[0]
+          : undefined;
+        const goalText = (latestGoal?.data as { text?: unknown } | null)?.text;
+        return {
+          ...(typeof goalText === 'string' && goalText.trim() ? { existingGoal: goalText.trim() } : {}),
+          ...(byKind.discipline ? { existingDisciplineCount: byKind.discipline } : {}),
+          ...(byKind.concept ? { existingConceptCount: byKind.concept } : {}),
+        };
+      });
+      const input = parseRequest(
+        () => parseOnboardingInterviewInput(raw, day(now(), tz), tz, existing),
+        '请检查建档对话内容。',
+      );
+      const requestId = raw.requestId === undefined ? `onboard-iv-${randomUUID()}` : clientRequest(raw.requestId);
+      const provider = await loadProvider().catch(() => undefined);
+      if (!hasConfiguredModel(provider)) throw new RequestError(503, unavailableMessage, 'model_unavailable');
+      const effort = provider!.routeEfforts?.onboarding;
+      const onboardingProvider = {
+        ...provider!,
+        reasoningEffort: effortForTask('onboarding', effort ?? provider!.reasoningEffort, effort !== undefined),
+      };
+      await opts?.onBeforeRun?.();
+      try {
+        const { result } = await runOnboardingInterview(input, {
+          provider: onboardingProvider,
+          allowSearch: provider!.allowSearch === true,
+          ...(provider!.exaApiKey ? { exaApiKey: provider!.exaApiKey } : {}),
+          transport,
+          requestId,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+          ...(opts?.onStage ? { onStage: opts.onStage } : {}),
+          ...(opts?.onDelta ? { onDelta: opts.onDelta } : {}),
+        });
+        return result;
+      } catch (error) {
+        if (opts?.signal?.aborted) throw error;
+        if (error instanceof RequestError) throw error;
+        throw new RequestError(502, interviewRetryMessage, 'model_failed');
+      }
+    },
     status: async () => {
       const [counts, provider] = await Promise.all([
         host.snapshot(async tx => {
@@ -203,7 +279,12 @@ export function openOnboarding(
             input.mode === 'offline_manual'
               ? { plan: buildManualOnboardingPlan(input), usage: undefined }
               : await runOnboardingSkill(input, {
-                  provider: onboardingProvider!, signal: ctx.signal, requestId, allowSearch: false, transport: authoringTransport,
+                  provider: onboardingProvider!,
+                  signal: ctx.signal,
+                  requestId,
+                  allowSearch: provider?.allowSearch === true,
+                  ...(provider?.exaApiKey ? { exaApiKey: provider.exaApiKey } : {}),
+                  transport,
                   onStage: (stage, label) => reportStage(stage, label),
                 });
           await reportStage('writing_workspace', '正在准备学习档案与起步题');
@@ -274,5 +355,74 @@ export function openOnboarding(
           actor: 'learner', purpose: 'storage', type: undoOnboardingCommand, id, input: { items },
         });
       })),
+  };
+}
+
+export function onboardingInterviewRoutePack(onboarding: ReturnType<typeof openOnboarding>): RoutePack {
+  return kit => {
+    kit.raw('POST', '/api/onboarding/interview', async (req, res) => {
+      const input = await readJsonBody(req);
+      const wantsSse = (req.headers.accept ?? '').toLowerCase().includes('text/event-stream');
+      if (!wantsSse) {
+        await kit.runAbortable(res, signal => onboarding.interview(input, { signal }));
+        return;
+      }
+      const controller = new AbortController();
+      res.once('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
+      let writer: ReturnType<typeof createSseWriter> | undefined;
+      const openStream = () => {
+        if (!writer) {
+          writer = createSseWriter(undefined, res, {
+            headers: { 'Cache-Control': 'no-store, no-transform' },
+            keepaliveMs: 15_000,
+            onClose: () => controller.abort(),
+          });
+        }
+        return writer;
+      };
+      try {
+        const result = await onboarding.interview(input, {
+          signal: controller.signal,
+          onBeforeRun: () => {
+            openStream();
+          },
+          onStage: async (stage, label) => {
+            const sse = openStream();
+            if (!sse.isClosed()) await sse.writeFrame({ event: 'stage', data: { stage, label } });
+          },
+          onDelta: async delta => {
+            const sse = openStream();
+            if (!sse.isClosed()) await sse.writeFrame({ event: 'delta', data: { delta } });
+          },
+        });
+        if (!controller.signal.aborted) {
+          const sse = openStream();
+          if (!sse.isClosed()) {
+            await sse.writeFrame({ event: 'result', data: result });
+            sse.end();
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (!writer) throw error;
+        if (!writer.isClosed()) {
+          const status = error instanceof RequestError ? error.status : 502;
+          const code = error instanceof RequestError ? error.responseCode ?? 'model_failed' : 'model_failed';
+          const message = error instanceof RequestError ? error.message : interviewRetryMessage;
+          await writer.writeFrame({
+            event: 'error',
+            data: {
+              error: message,
+              code,
+              status,
+              ...(code === 'model_unavailable' ? { next: 'settings' } : {}),
+            },
+          });
+          writer.end();
+        }
+      }
+    });
   };
 }

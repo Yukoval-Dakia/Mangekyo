@@ -377,6 +377,7 @@ function App() {
       <OnboardingSurface
         key="onboarding" onNavigate={navigate} onOpenSettings={() => open('settings')}
         hasModel={onboarding.data?.hasModel}
+        status={onboarding.data}
         onApplied={refreshOverview}
       />
     );

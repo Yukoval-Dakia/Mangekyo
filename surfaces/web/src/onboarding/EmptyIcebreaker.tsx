@@ -208,7 +208,14 @@ export function EmptyIcebreaker({
 
   return (
     <SurfaceCard as="section" tone="lowest" className="tv2-icebreaker" aria-label="开始学习">
-      <h2>{recovering ? '继续完善初始化' : '今天从一份材料，或一句目标开始'}</h2>
+      <div className="tv2-icebreaker-head">
+        <h2>{recovering ? '继续完善初始化' : '今天从一份材料，或一句目标开始'}</h2>
+        {!receipt && (
+          <Button variant="tonal" size="sm" href="/onboarding" onNavigate={onNavigate}>
+            和教研团聊两句，自动建档
+          </Button>
+        )}
+      </div>
       {recovering && <p className="tv2-muted">学习目标已保存，学科和知识点还没准备好。可以沿用下面的目标继续。</p>}
       {!receipt ? (
         <form

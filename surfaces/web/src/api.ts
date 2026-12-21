@@ -694,6 +694,91 @@ export interface OnboardingRunResult {
   applied: { goalId: string; disciplineCount: number; conceptCount: number; questionCount: number };
   undoToken: string; expiresAtMs: number; honestyNote: string; links: { today: string; graph: string; bank: string };
 }
+export interface OnboardingInterviewMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+export interface OnboardingInterviewExam {
+  title: string;
+  date: string;
+  subjects: string[];
+}
+export interface OnboardingInterviewDraft {
+  profileSummary: string;
+  goalText: string;
+  campaign: 'steady' | 'sprint' | 'recovery';
+  dailyMinutes: number;
+  subjects: string[];
+  exams: OnboardingInterviewExam[];
+  restWeekdays: number[];
+  honestyNote: string;
+}
+export interface OnboardingInterviewResponse {
+  ready: boolean;
+  reply: string;
+  suggestions: string[];
+  draft?: OnboardingInterviewDraft;
+}
+export interface OnboardingInterviewRequest {
+  requestId?: string;
+  messages: OnboardingInterviewMessage[];
+  timeZone?: string;
+  currentDraft?: OnboardingInterviewDraft;
+}
+export async function runOnboardingInterviewStream(
+  input: OnboardingInterviewRequest,
+  options: {
+    signal?: AbortSignal;
+    onStage?: (stage: { stage: string; label: string }) => void;
+    onDelta?: (delta: string) => void;
+  } = {},
+): Promise<OnboardingInterviewResponse> {
+  const response = await apiFetch('/api/onboarding/interview', {
+    emitAuth: false,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(input),
+    ...optSignal(options.signal),
+  });
+  if (!response.ok) throw await readApiError(response, '教研团暂时没能回复，可以稍后重试。');
+  if (response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
+    return response.json() as Promise<OnboardingInterviewResponse>;
+  }
+  let finalResult: OnboardingInterviewResponse | undefined;
+  let streamError: ApiError | undefined;
+  await readSseFrames(response, (frame: SseFrame) => {
+    let payload: unknown;
+    try { payload = JSON.parse(frame.data); } catch { return; }
+    if (!payload || typeof payload !== 'object') return;
+    const obj = payload as Record<string, unknown>;
+    if (frame.event === 'stage' && typeof obj.label === 'string') {
+      options.onStage?.({ stage: typeof obj.stage === 'string' ? obj.stage : 'working', label: obj.label });
+      return;
+    }
+    if (frame.event === 'delta' && typeof obj.delta === 'string') {
+      options.onDelta?.(obj.delta);
+      return;
+    }
+    if (frame.event === 'result') {
+      finalResult = payload as OnboardingInterviewResponse;
+      return true;
+    }
+    if (frame.event === 'error') {
+      const status = typeof obj.status === 'number' && obj.status >= 400 && obj.status < 600 ? obj.status : 502;
+      streamError = new ApiError(
+        status,
+        nonEmptyStr(obj.error) ?? '教研团暂时没能回复，可以再试一次。',
+        nonEmptyStr(obj.code),
+        nonEmptyStr(obj.next),
+      );
+      return true;
+    }
+    return;
+  }, optSignal(options.signal));
+  if (streamError) throw streamError;
+  if (finalResult) return finalResult;
+  throw new ApiError(502, '建档对话连接中断，请再试一次。', 'model_failed');
+}
 export interface ResearchMaintenanceRunResponse {
   ran: boolean; reason: string; rationale?: string; proposedEdges: number; prepNoteId?: string | null;
 }
