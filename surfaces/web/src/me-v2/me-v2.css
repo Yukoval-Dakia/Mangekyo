@@ -16,7 +16,10 @@
   .me-v2-stack,
   .me-v2-card,
   .me-v2-subcard,
-  .me-v2-persona-form { display: grid; gap: 14px; min-width: 0; }
+  .me-v2-persona-form,
+  .me-v2-persona-custom { display: grid; gap: 14px; min-width: 0; }
+  .me-v2-persona-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .me-v2-persona-custom .field { margin-top: 0; }
   .me-v2-stack { gap: 20px; }
   .me-v2-card-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; }
   .me-v2-card-head :is(h2, h3) {

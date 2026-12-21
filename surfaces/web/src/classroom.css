@@ -63,17 +63,55 @@
   .classroom-room-copy strong { font-size: var(--type-body); font-weight: 640; overflow-wrap: anywhere; }
   .classroom-room-copy span { font-size: var(--type-meta); color: var(--on-surface-variant); overflow-wrap: anywhere; }
 
-  /* 临时约课弹窗表单 */
+  /* 轻量开课意图入口与弹窗细节折叠 */
+  .classroom-quick-entry {
+    display: grid; gap: 12px; min-width: 0;
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--outline-variant));
+  }
+  .classroom-quick-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  }
+  .classroom-quick-head h2 {
+    margin: 0; font-size: var(--type-title-md); font-weight: 680; color: var(--on-surface);
+  }
+  .classroom-quick-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .classroom-quick-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .classroom-quick-input {
+    flex: 1 1 240px; min-width: 0; min-height: 44px; padding: 0 14px;
+    border-radius: var(--shape-full); border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low); color: var(--on-surface);
+    font: inherit; font-size: var(--type-body);
+  }
+  .classroom-quick-input:focus {
+    border-color: color-mix(in srgb, var(--primary) 65%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent); outline: none;
+  }
   .classroom-custom-dialog { width: min(92vw, 36rem); }
   .classroom-modal-form { display: grid; gap: 12px; min-width: 0; }
+  .classroom-modal-input-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .classroom-modal-input {
-    width: 100%; min-width: 0; box-sizing: border-box; min-height: 88px; padding: 12px 14px; border-radius: var(--shape-lg);
-    border: 1px solid var(--outline-variant); background: var(--surface-container-lowest); color: var(--on-surface);
-    font: inherit; font-size: var(--type-body); line-height: 1.6; resize: vertical;
+    flex: 1 1 220px; width: 100%; min-width: 0; box-sizing: border-box; min-height: 46px;
+    padding: 10px 14px; border-radius: var(--shape-lg);
+    border: 1px solid var(--outline-variant); background: var(--surface-container-lowest);
+    color: var(--on-surface); font: inherit; font-size: var(--type-body); line-height: 1.5;
+    resize: vertical;
   }
   .classroom-modal-input:focus {
     border-color: color-mix(in srgb, var(--primary) 65%, transparent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent); outline: none;
+  }
+  .classroom-modal-copilot-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+  .classroom-modal-details {
+    border-radius: var(--shape-md); background: var(--surface-container-low);
+    border: 1px solid var(--outline-variant);
+  }
+  .classroom-modal-details-summary {
+    padding: 10px 14px; cursor: pointer; font-size: var(--type-body-sm); font-weight: 600;
+    color: var(--on-surface-variant); list-style: none;
+  }
+  .classroom-modal-details-summary::-webkit-details-marker { display: none; }
+  .classroom-modal-details-body {
+    display: grid; gap: 10px; padding: 0 14px 12px;
   }
   .classroom-modal-tools, .classroom-modal-presets, .classroom-modal-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .classroom-modal-foot {

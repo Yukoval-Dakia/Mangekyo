@@ -6,7 +6,9 @@ import { Icon } from './icons';
 import type { IntakeMetadata } from './intake';
 import { SourceOutline } from './materials-v2/SourceOutline';
 import { MaterialReadingPosition, ReadingResumeHint, ReadingText, readingScope } from './reading-position';
-import { DialogHost, useLiveResource } from './ui';
+import { citeToCompanionDrawer } from './shell/AppShell';
+import { openDeskLens, setPendingCompanionDraft } from './shell/desk-lens-events';
+import { Button, Chip, DialogHost, Disclosure, useLiveResource } from './ui';
 
 const MaterialOriginal = lazy(() => import('./intake').then(m => ({ default: m.MaterialOriginal })));
 const VocabCuePanel = lazy(() => import('./materials-v2/VocabCuePanel').then(m => ({ default: m.VocabCuePanel })));
@@ -376,6 +378,25 @@ export function SavedMaterial({
   );
 }
 
+const GOAL_INTENT_CHIPS = [
+  {
+    label: '延长备考周期',
+    draft: '我想把当前学习目标的备考周期适当拉长，请结合我最近的进度帮我重新拆解重点并确认落库。',
+  },
+  {
+    label: '切换冲刺/平稳节奏',
+    draft: '我想在冲刺和平稳节奏之间切换当前学习目标，请和我聊两句确认合适节奏后再更新目标。',
+  },
+  {
+    label: '增加薄弱科比重',
+    draft: '我想提高薄弱科与易错知识点的比重，请结合我的学情帮我调整当前学习目标并确认落库。',
+  },
+  {
+    label: '聚焦本周核心突破点',
+    draft: '我想把目标收窄到本周最值得先拿下的 1–2 个核心突破点，请帮我一起收口确认。',
+  },
+] as const;
+
 export function EditDialog({
   currentGoal,
   close,
@@ -386,9 +407,24 @@ export function EditDialog({
   saved: () => void;
 }) {
   const [text, setText] = useState(currentGoal);
+  const [manualOpen, setManualOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pendingIntent = useRef<string | null>(null);
+
+  function handoffGoalToCopilot(customDraft?: string) {
+    const current = currentGoal.trim();
+    const title = '调整学习目标';
+    const topic = '当前学习目标';
+    const contextText = current ? `当前目标：${current}` : '当前尚未设定学习目标';
+    const draftBody = customDraft ?? (current
+      ? `我想调整当前学习目标（目前是「${current.slice(0, 80)}」），请和我聊两句确认新方向后再更新落库。`
+      : '我想设定一个清晰的近期学习目标，请和我聊两句帮我一起拟定并确认落库。');
+    setPendingCompanionDraft({ title, topic, draft: draftBody });
+    citeToCompanionDrawer({ title, topic, text: contextText });
+    openDeskLens('companion');
+    close();
+  }
 
   async function submitGoal(event: FormEvent) {
     event.preventDefault();
@@ -425,30 +461,69 @@ export function EditDialog({
       variant="modal"
       dismissible={!busy}
       onClose={close}
-      title="当前学习目标"
+      title="调整学习目标"
       className="settings-dialog entry-dialog"
       footer={
         <div className="dialog-actions">
           <button type="button" disabled={busy} className="text-button" onClick={close}>
             取消
           </button>
-          <button className="primary-button" type="submit" form="goal-edit-form" disabled={busy}>
-            {busy ? '保存中…' : '保存'}
-          </button>
+          {manualOpen && (
+            <button className="primary-button" type="submit" form="goal-edit-form" disabled={busy}>
+              {busy ? '保存中…' : '保存'}
+            </button>
+          )}
         </div>
       }
     >
-      <form id="goal-edit-form" onSubmit={e => void submitGoal(e)}>
-        <label className="field">
-          <span>我希望弄懂</span>
-          <textarea autoFocus disabled={busy} maxLength={4000} rows={5} value={text} onChange={e => setText(e.target.value)} />
-        </label>
-        {error && (
-          <p className="error-text" role="alert">
-            {error}
-          </p>
+      <div className="goal-dialog-intents" style={{ display: 'grid', gap: 12, marginBottom: 14 }}>
+        {currentGoal.trim() && (
+          <p className="field-help">当前目标：{currentGoal.trim()}</p>
         )}
-      </form>
+        <p className="field-help">选一个调整方向，或直接让 Copilot 结合学情和你确认后落库。</p>
+        <div className="study-actions" role="group" aria-label="快捷目标调整意图">
+          {GOAL_INTENT_CHIPS.map(chip => (
+            <Chip key={chip.label} onClick={() => handoffGoalToCopilot(chip.draft)}>
+              {chip.label}
+            </Chip>
+          ))}
+        </div>
+        <div className="study-actions">
+          <Button
+            type="button"
+            variant="filled"
+            size="sm"
+            disabled={busy}
+            onClick={() => handoffGoalToCopilot()}
+          >
+            让 Copilot 帮我一起调目标
+          </Button>
+        </div>
+      </div>
+      <Disclosure
+        variant="inline"
+        open={manualOpen}
+        onOpenChange={setManualOpen}
+        summary="手动改写文字"
+      >
+        <form id="goal-edit-form" onSubmit={e => void submitGoal(e)}>
+          <label className="field">
+            <span>我希望弄懂</span>
+            <textarea
+              disabled={busy}
+              maxLength={4000}
+              rows={5}
+              value={text}
+              onChange={e => setText(e.target.value)}
+            />
+          </label>
+          {error && (
+            <p className="error-text" role="alert">
+              {error}
+            </p>
+          )}
+        </form>
+      </Disclosure>
     </DialogHost>
   );
 }

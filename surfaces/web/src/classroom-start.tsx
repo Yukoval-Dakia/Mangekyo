@@ -13,6 +13,8 @@ import { MathLabel } from './math-text';
 import { Icon } from './icons';
 import { chatRoute } from './model-route';
 import { navigateSpa } from './shared/safe-navigation';
+import { citeToCompanionDrawer } from './shell/AppShell';
+import { openDeskLens, setPendingCompanionDraft } from './shell/desk-lens-events';
 import {
   CLASSROOM_DURATION_PRESETS, inferDefaultRhythmIntent, resolveRhythmPresetTemplate, RHYTHM_INTENT_PRESETS,
   snapDurationBudget, studyMethodPath, type ClassroomDurationValue, type RhythmIntentId, type StudyMethodTemplate,
@@ -55,6 +57,32 @@ const prepLabels: Record<Preparation['status'], string> = {
 };
 
 const TOPIC_DRAFT = 'draft:classroom-start:topic';
+const CLASSROOM_FALLBACK_INTENTS = [
+  {
+    key: 'intent:weak',
+    label: '讲透我最近最容易错的概念',
+    topic: '针对我最近最容易错的概念做一节拆解微课',
+    minutes: '15' as const,
+  },
+  {
+    key: 'intent:intuition',
+    label: '先用生活例子把难点讲通',
+    topic: '用直观生活例子入门当前核心难点',
+    minutes: '15' as const,
+  },
+  {
+    key: 'intent:outline',
+    label: '15 分钟梳理本章知识脉络',
+    topic: '15 分钟梳理本章核心脉络与前置联系',
+    minutes: '15' as const,
+  },
+  {
+    key: 'intent:preview',
+    label: '快速预习下节课重点',
+    topic: '快速预习下节课的重点概念与典型例题',
+    minutes: '15' as const,
+  },
+] as const;
 const cleanTopicLabel = (raw?: string) =>
   (raw ?? '').replace(/^(?:摸底自测|巩固练习|复习回顾|专项练习|梳理)[:：]\s*/u, '').replace(/（\d+\s*题）$/u, '').trim();
 const normTopicKey = (raw: string) => cleanTopicLabel(raw).toLowerCase().replace(/\s+/g, '');
@@ -182,7 +210,12 @@ export function ClassroomStart({
   const [launchError, setLaunchError] = useState<{ key?: string | undefined; message: string }>();
   const [topicOnlyCourse, setTopicOnlyCourse] = useState<string>();
   const [skipMethod, setSkipMethod] = useState(false);
-  const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic || (attempt && !direct)));
+  const [customOpen, setCustomOpen] = useState(
+    () => Boolean(currentObject || initialTopic || (attempt && !direct)),
+  );
+  const [detailsOpen, setDetailsOpen] = useState(
+    () => Boolean(currentObject || (attempt?.selectedItems?.length ?? 0) > 0),
+  );
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
   const [cardPreps, setCardPreps] = useState<Record<string, CardPrep>>({});
   const [sessionLinkState, setSessionLinkState] = useState<'idle' | 'loading' | 'failed'>(sessionParam ? 'loading' : 'idle');
@@ -238,6 +271,7 @@ export function ClassroomStart({
   useLayoutEffect(() => {
     activeSearch.current = search;
     if (currentObject || initialTopic) setCustomOpen(true);
+    if (currentObject) setDetailsOpen(true);
     setLaunchError(undefined);
     return () => { activeSearch.current = null; };
   }, [search, currentObject, initialTopic]);
@@ -315,6 +349,75 @@ export function ClassroomStart({
 
   const readyCourseCount = courseEntries.filter(e => e.state === 'ready').length;
   const filteredCourses = filter === 'all' ? courseEntries : courseEntries.filter(e => (filter === 'ready') === (e.state === 'ready'));
+  const quickIntents = useMemo(() => {
+    const items: Array<{
+      key: string;
+      label: string;
+      topic: string;
+      minutes?: string;
+      tone?: 'amber' | 'sage' | 'neutral';
+    }> = [];
+    const seen = new Set<string>();
+    for (const { course } of courseEntries) {
+      if (items.length >= 3) break;
+      const key = normTopicKey(course.title);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        key: course.key,
+        label: course.title,
+        topic: course.title,
+        minutes: course.minutes,
+        tone: course.sourceKind === 'mistake' ? 'amber' : 'sage',
+      });
+    }
+    for (const fallback of CLASSROOM_FALLBACK_INTENTS) {
+      if (items.length >= 4) break;
+      const key = normTopicKey(fallback.label);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        key: fallback.key,
+        label: fallback.label,
+        topic: fallback.topic,
+        minutes: fallback.minutes,
+        tone: 'neutral',
+      });
+    }
+    return items;
+  }, [courseEntries]);
+  const rhythmLabel = RHYTHM_INTENT_PRESETS.find(p => p.value === rhythmIntent)?.label ?? '默认节奏';
+
+  function applyQuickIntent(intentTopic: string, intentMinutes?: string) {
+    if (locked) return;
+    setTopic(intentTopic.slice(0, 300));
+    if (intentMinutes) {
+      const snapped = snapDurationBudget(Number(intentMinutes));
+      setChosenDuration(snapped);
+    }
+  }
+
+  function handoffClassroomToCopilot(overrideTopic?: string) {
+    const focusTopic = (overrideTopic ?? composedTopic).trim();
+    const title = '课前备课协同';
+    const topicLabel = focusTopic || '临时约课';
+    const contextParts = [
+      focusTopic ? `想学方向：${focusTopic}` : '',
+      currentObject ? `随课材料：${recordLabel(currentObject)}` : '',
+      selectedItems.length ? `已选学习项：${selectedItems.map(i => i.title).join('、')}` : '',
+    ].filter(Boolean);
+    const contextText = contextParts.join(' · ') || '从课堂页发起备课讨论';
+    const draftBody = focusTopic
+      ? `我想开一节关于「${focusTopic}」的课，先和你聊两句定一下讲课重点和节奏（约 ${effectiveMinutes} 分钟）。`
+      : '我准备开一节新课，先和你聊两句帮我挑个最值得现在突破的知识点和讲课节奏吧。';
+    setPendingCompanionDraft({ title, topic: topicLabel, draft: draftBody });
+    citeToCompanionDrawer({ title, topic: topicLabel, text: contextText });
+    openDeskLens('companion');
+    if (!busy) {
+      setCustomOpen(false);
+      setSkipMethod(false);
+    }
+  }
   const historyRooms = useMemo<ClassroomRow[]>(() => {
     const activeIds = new Set(active.map(r => r.id));
     const serverItems = serverHistory.data?.items;
@@ -538,6 +641,52 @@ export function ClassroomStart({
       {!customOpen && preparations.items.filter(item => !item.collapsed).map(prepReceipt)}
       {!customOpen && busy && <SurfaceCard tone="low" pad="compact">{launchProgressBar}</SurfaceCard>}
 
+      <SurfaceCard as="section" tone="lowest" pad="comfortable" className="classroom-quick-entry"
+        aria-labelledby="classroom-quick-entry-title">
+        <div className="classroom-quick-head">
+          <h2 id="classroom-quick-entry-title">选一个想学方向，或直接说一句开始上课</h2>
+          <Button type="button" variant="tonal" size="sm" onClick={() => handoffClassroomToCopilot()}>
+            先和 Copilot 聊两句备课
+          </Button>
+        </div>
+        <div className="classroom-quick-chips" role="group" aria-label="快捷开课意图">
+          {quickIntents.map(intent => (
+            <Chip
+              key={intent.key}
+              tone={intent.tone}
+              selected={topic.trim() === intent.topic}
+              onClick={() => applyQuickIntent(intent.topic, intent.minutes)}
+            >
+              {intent.label}
+            </Chip>
+          ))}
+        </div>
+        <form
+          className="classroom-quick-form"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (canSubmit) void launchTopic(composedTopic, effectiveMinutes, undefined, true);
+          }}
+        >
+          <input
+            type="text"
+            className="classroom-quick-input"
+            aria-label="直接说一句开始上课"
+            maxLength={300}
+            value={topic}
+            disabled={locked}
+            onChange={e => setTopic(e.target.value)}
+            placeholder="例如：讲清贝叶斯定理的直觉，或者帮我拆解刚才那道错题…"
+          />
+          <Button type="submit" variant="filled" size="sm" loading={busy && !direct} disabled={!canSubmit}>
+            {busy && !direct ? '正在开课…' : '开始上课'}
+          </Button>
+          <Button type="button" variant="text" size="sm" onClick={() => setCustomOpen(true)}>
+            补充细节
+          </Button>
+        </form>
+      </SurfaceCard>
+
       <section className="classroom-shelf" aria-label="进行中的课堂">
         <div className="classroom-section-head">
           <h2>进行中的课堂</h2>
@@ -702,7 +851,9 @@ export function ClassroomStart({
       )}
 
       <ModalDialog open={customOpen} onClose={() => { if (!busy) { setCustomOpen(false); setSkipMethod(false); } }}
-        title="临时约课" subtitle="写下想学的内容，轻触选好节奏与时长即可开课" className="classroom-custom-dialog">
+        title="选一个想学方向，或直接说一句开始上课"
+        subtitle="点选方向或一句话描述即可开课，关联材料与节奏按需展开"
+        className="classroom-custom-dialog">
         <form className="classroom-modal-form" onSubmit={(e: FormEvent) => {
           e.preventDefault();
           if (canSubmit) void launchTopic(composedTopic, effectiveMinutes, undefined, true);
@@ -716,35 +867,67 @@ export function ClassroomStart({
             <StudyObjectChips items={selectedItems} disabled={locked}
               onRemove={item => setSelectedItems(prev => prev.filter(p => studyObjectKey(p) !== studyObjectKey(item)))} />
           )}
-          <textarea
-            className="classroom-modal-input" aria-label="这节课想学什么" required={selectedItems.length === 0}
-            maxLength={300} rows={3} value={topic} disabled={locked} onChange={e => setTopic(e.target.value)}
-            onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-            placeholder={selectedItems.length > 0
-              ? `已选 ${selectedItems.length} 项，可直接点击「开始上课」，或补充一句想重点讲的地方…`
-              : '写下想学的知识点、题目或困惑，或点下方「选学习项」快速带入…'}
-          />
-          <div className="classroom-modal-tools">
-            <StudyObjectPickerTrigger selected={selectedItems} onChange={setSelectedItems} label="选学习项"
-              title="选择要加入本节课的学习项" confirmLabel="加入本课" disabled={locked} />
+          <div className="classroom-quick-chips" role="group" aria-label="快捷开课方向">
+            {quickIntents.map(intent => (
+              <Chip
+                key={intent.key}
+                tone={intent.tone}
+                selected={topic.trim() === intent.topic}
+                onClick={() => applyQuickIntent(intent.topic, intent.minutes)}
+              >
+                {intent.label}
+              </Chip>
+            ))}
+          </div>
+          <div className="classroom-modal-input-row">
+            <textarea
+              className="classroom-modal-input" aria-label="这节课想学什么" required={selectedItems.length === 0}
+              maxLength={300} rows={1} value={topic} disabled={locked} onChange={e => setTopic(e.target.value)}
+              onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+                const submitKey = e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey);
+                if (submitKey && !isImeComposing(e)) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={selectedItems.length > 0
+                ? `已选 ${selectedItems.length} 项，可直接点击「开始上课」，或补充一句想重点讲的地方…`
+                : '直接说一句想学的知识点、题目或困惑…'}
+            />
             {!locked && <Dictation compact append={spoken => setTopic(prev => (prev + spoken).slice(0, 300))} />}
           </div>
-          <div className="classroom-modal-presets">
-            <ConnectedGroup
-              size="sm" ariaLabel="本课节奏意图" value={rhythmIntent} onChange={selectRhythmIntent}
-              options={RHYTHM_INTENT_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
-            />
-            <ConnectedGroup
-              size="sm" ariaLabel="本课预计时长" value={effectiveMinutes} onChange={setChosenDuration}
-              options={CLASSROOM_DURATION_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
-            />
+          <div className="classroom-modal-copilot-row">
+            <Button type="button" variant="tonal" size="sm" onClick={() => handoffClassroomToCopilot()}>
+              先和 Copilot 聊两句备课
+            </Button>
+            <span className="classroom-inline-hint">不确定讲什么？让教研团先帮你定焦点</span>
           </div>
-          <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
+          <details
+            className="classroom-modal-details"
+            open={detailsOpen}
+            onToggle={e => setDetailsOpen(e.currentTarget.open)}
+          >
+            <summary className="classroom-modal-details-summary">
+              补充细节（选学习项 · {rhythmLabel} · {effectiveMinutes} 分钟）
+            </summary>
+            <div className="classroom-modal-details-body">
+              <div className="classroom-modal-tools">
+                <StudyObjectPickerTrigger selected={selectedItems} onChange={setSelectedItems} label="选学习项"
+                  title="选择要加入本节课的学习项" confirmLabel="加入本课" disabled={locked} />
+              </div>
+              <div className="classroom-modal-presets">
+                <ConnectedGroup
+                  size="sm" ariaLabel="本课节奏意图" value={rhythmIntent} onChange={selectRhythmIntent}
+                  options={RHYTHM_INTENT_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
+                />
+                <ConnectedGroup
+                  size="sm" ariaLabel="本课预计时长" value={effectiveMinutes} onChange={setChosenDuration}
+                  options={CLASSROOM_DURATION_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
+                />
+              </div>
+              <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
+            </div>
+          </details>
           {incomplete && <Banner tone="amber">
             每次只能带一份可读取的材料或作答。请保留一份，或移除全部关联后仅按主题备课。
           </Banner>}
