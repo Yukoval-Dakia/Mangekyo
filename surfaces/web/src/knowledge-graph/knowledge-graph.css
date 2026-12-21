@@ -58,6 +58,7 @@
   .kg-evolution { overflow-wrap: anywhere; }
   .kg-evolution .kg-idea { margin: 0 0 6px; font-size: var(--type-body); line-height: 1.65; }
   .kg-evolution input { width: 100%; min-width: 0; padding: 10px; font: inherit; }
+  .kg-evolution-intents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .kg-evolution .kg-step {
     display: grid; gap: 5px; padding: 6px 12px; border-inline-start: 1px solid var(--outline-variant);
     font-size: var(--type-body-sm);

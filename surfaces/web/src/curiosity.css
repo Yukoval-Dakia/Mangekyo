@@ -2,6 +2,13 @@
   .curiosity-review { white-space: normal; font: 400 var(--type-body-sm) / 1.6 var(--font-sans); }
   .curiosity-review .dialog-actions { margin-top: 8px; }
   .curiosity-review .field textarea { resize: vertical; }
+  .curiosity-review .curiosity-question-input { min-height: 2.65rem; }
+  .curiosity-review .curiosity-notes-bar { margin-top: 4px; }
+  .curiosity-review .curiosity-notes-section { display: grid; gap: 4px; margin-top: 8px; }
+  .curiosity-review .curiosity-notes-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .curiosity-review .curiosity-notes-label { font-size: var(--type-meta); color: var(--on-surface-variant); }
   .curiosity-review .field:has([aria-invalid="true"]), .curiosity-review [role="alert"] { color: var(--error); }
   .curiosity-review .field [aria-invalid="true"] { border-color: var(--error); }
   .curiosity-echo {

@@ -140,6 +140,7 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errorInfo, setErrorInfo] = useState<{ kind: CuriositySaveErrorKind; message: string } | null>(null);
   const [draft, setDraft] = useState<Draft>();
+  const [notesOpen, setNotesOpen] = useState(false);
   const pendingRef = useRef<PendingCuriositySave | null>(readPendingCuriosity(slotKey));
   const savingRef = useRef(false);
   const attemptRef = useRef(0);
@@ -174,6 +175,7 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
     clearPending();
     setErrorInfo(null);
     setState(next);
+    setNotesOpen(false);
     setDraft(undefined);
     if (draft) onReviewChange?.(false);
   }
@@ -182,6 +184,7 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
     attemptRef.current++;
     const normalized = { question: next.question.trim(), notes: next.notes.trim() };
     if (!sameCuriosityPayload(pendingRef.current, normalized)) clearPending();
+    if (normalized.notes) setNotesOpen(true);
     setErrorInfo(null);
     setState(prev => prev === 'error' ? 'idle' : prev);
     setDraft(next);
@@ -226,11 +229,15 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
 
   function start() {
     if (!needsReview) return void save(parts);
+    const initial = reviewDraft(content);
     onReviewChange?.(true);
     setErrorInfo(null);
     setState('idle');
-    setDraft(reviewDraft(content));
+    setNotesOpen(Boolean(initial.notes.trim()));
+    setDraft(initial);
   }
+
+  const showNotes = Boolean(draft && (notesOpen || draft.notes.trim()));
 
   const triggerLabel = state === 'saved'
     ? success
@@ -257,23 +264,88 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
             </Button>
           </div>
         </>}>
-        <p>两栏无法直接放下原文，请选留要收藏的内容。每栏首尾空白会去掉，部分表情占两格。原文不变。</p>
+        <p>请精炼成一句想记住的问题，超出部分可按需留作补充。原文不变。</p>
         <label className="field">问题 · {ready.question.length} / {questionLimit}
-          <textarea rows={3} value={draft.question} disabled={saving}
+          <textarea
+            rows={1}
+            className="curiosity-question-input"
+            value={draft.question}
+            disabled={saving}
             aria-invalid={!ready.question || ready.question.length > questionLimit}
-            onChange={e => updateDraft({ ...draft, question: e.target.value })} />
+            onChange={e => updateDraft({ ...draft, question: e.target.value })}
+          />
         </label>
-        <label className="field">补充（选填） · {ready.notes.length} / {notesLimit}
-          <textarea rows={7} value={draft.notes} disabled={saving}
-            aria-invalid={ready.notes.length > notesLimit}
-            onChange={e => updateDraft({ ...draft, notes: e.target.value })} />
-        </label>
+        {showNotes ? (
+          <div className="curiosity-notes-section">
+            <div className="curiosity-notes-head">
+              <span className="curiosity-notes-label">
+                补充背景或摘录（选填） · {ready.notes.length} / {notesLimit}
+              </span>
+              {!draft.notes.trim() && (
+                <Button
+                  type="button"
+                  variant="text"
+                  size="sm"
+                  disabled={saving}
+                  aria-expanded={true}
+                  onClick={() => setNotesOpen(false)}
+                >
+                  收起
+                </Button>
+              )}
+            </div>
+            <label className="field">
+              <textarea
+                rows={4}
+                aria-label="补充背景或摘录（选填）"
+                value={draft.notes}
+                disabled={saving}
+                aria-invalid={ready.notes.length > notesLimit}
+                onChange={e => updateDraft({ ...draft, notes: e.target.value })}
+              />
+            </label>
+          </div>
+        ) : (
+          <div className="curiosity-notes-bar">
+            <Button
+              type="button"
+              variant="text"
+              size="sm"
+              className="curiosity-notes-toggle"
+              disabled={saving}
+              aria-expanded={false}
+              onClick={() => setNotesOpen(true)}
+            >
+              补充背景或摘录（选填）
+            </Button>
+          </div>
+        )}
         <div className="dialog-actions">
-          <Button type="button" variant="text" disabled={saving} onClick={() => updateDraft(reviewDraft(content))}>
+          <Button
+            type="button"
+            variant="text"
+            disabled={saving}
+            onClick={() => {
+              const reset = reviewDraft(content);
+              setNotesOpen(Boolean(reset.notes.trim()));
+              updateDraft(reset);
+            }}
+          >
             重置为原文
           </Button>
-          <Button type="button" variant="tonal" disabled={saving || !draft.notes}
-            onClick={() => updateDraft({ ...draft, notes: '' })}>清空补充</Button>
+          {draft.notes && (
+            <Button
+              type="button"
+              variant="tonal"
+              disabled={saving}
+              onClick={() => {
+                setNotesOpen(false);
+                updateDraft({ ...draft, notes: '' });
+              }}
+            >
+              清空补充
+            </Button>
+          )}
         </div>
       </DialogHost>
     </div>}

@@ -8,7 +8,9 @@ import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import MathText, { MathLabel } from '../math-text';
 import { GreenLightInkBadge, useOvernightDigest } from '../today-v2/OvernightDigestNote';
-import { Banner, Button, ConnectedGroup, EmptyState, SideSheet } from '../ui';
+import { citeToCompanionDrawer } from '../shell/AppShell';
+import { openDeskLens, setPendingCompanionDraft } from '../shell/desk-lens-events';
+import { Banner, Button, ConnectedGroup, EmptyState } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { link, seenKey } from './contract';
 import { TextbookWorkspace } from './TextbookWorkspace';
@@ -19,6 +21,18 @@ export const TEXTBOOK_POLL_TIMEOUT_MS = 90_000;
 const POLL_PAUSED_MESSAGE = '后台生成暂时响应较慢或服务未就绪，已停止自动刷新，可稍后手动重试。';
 const SOURCES = { goal: '按目标起草', mistakes: '根据错题补充', material: '随课堂整理' } as const;
 const FORMS = { full: '精讲', cheatsheet: '考前速查', note: '笔记' } as const;
+type QuickTextbookIntent = {
+  readonly label: string;
+  readonly topic: string;
+  readonly kind: 'generate' | 'note';
+  readonly mode: 'full' | 'cheatsheet';
+};
+const QUICK_TEXTBOOK_INTENTS: readonly QuickTextbookIntent[] = [
+  { label: '核心概念精讲', topic: '核心概念与易混边界梳理', kind: 'generate', mode: 'full' },
+  { label: '高频错题考前速查', topic: '近期高频错题与考前速查', kind: 'generate', mode: 'cheatsheet' },
+  { label: '关键推导与反例', topic: '关键推导步骤与常见反例对照', kind: 'generate', mode: 'full' },
+  { label: '一页速记框架', topic: '个人知识框架随记', kind: 'note', mode: 'full' },
+];
 
 type UpdateSource = keyof typeof SOURCES;
 type ShelfPage = {
@@ -111,8 +125,8 @@ export default function StudioTextbooks({
 }: { editor: boolean; openAccess?: () => void; embedded?: boolean; openGoal?: () => void; active?: boolean }) {
   const index = useResource<Shelf>(editor ? '/textbooks' : '/textbooks?shelf=1');
   const overnight = useOvernightDigest(active && !editor);
-  const [sheet, setSheet] = useState(false);
   const [title, setTitle] = useState('');
+  const [selectedConceptId, setSelectedConceptId] = useState<string | undefined>(undefined);
   const [filter, setFilter] = useState('');
   const [tab, setTab] = useState<'generate' | 'note'>('generate');
   const [busy, setBusy] = useState(false);
@@ -123,6 +137,7 @@ export default function StudioTextbooks({
   const [jobCheckSeq, setJobCheckSeq] = useState(0);
   const [bootstrapRetry, setBootstrapRetry] = useState<'idle' | 'pending' | 'failed'>('idle');
   const [bootstrapJob, setBootstrapJob] = useState<string>();
+  const intentInputRef = useRef<HTMLInputElement>(null);
   const intent = useRef<{ key: string; id: string } | null>(null);
   const submitAbort = useRef<AbortController | null>(null);
   const hadProgressRef = useRef(false);
@@ -314,6 +329,57 @@ export default function StudioTextbooks({
     </article>
   );
 
+  const createShape: 'full' | 'cheatsheet' | 'note' = tab === 'note' ? 'note' : mode;
+  const recommendedTopics = shelf?.recommendedTopics?.slice(0, 4) ?? [];
+
+  function selectShape(next: 'full' | 'cheatsheet' | 'note') {
+    if (busy) return;
+    setError(null);
+    if (next !== 'full') setSelectedConceptId(undefined);
+    if (next === 'note') {
+      setTab('note');
+    } else {
+      setTab('generate');
+      setMode(next);
+    }
+  }
+
+  function pickRecommendedTopic(item: { id: string; title: string }) {
+    if (busy) return;
+    setError(null);
+    setTab('generate');
+    setMode('full');
+    setTitle(item.title);
+    setSelectedConceptId(item.id);
+    intentInputRef.current?.focus();
+  }
+
+  function pickQuickIntent(preset: QuickTextbookIntent) {
+    if (busy) return;
+    setError(null);
+    setTab(preset.kind);
+    setMode(preset.mode);
+    setTitle(preset.topic);
+    setSelectedConceptId(undefined);
+    intentInputRef.current?.focus();
+  }
+
+  function askCopilotOutline() {
+    const topic = title.trim();
+    const label = topic ? `活教材定目录 · ${topic}` : '活教材定目录';
+    const formLabel = tab === 'note' ? '个人随记' : mode === 'cheatsheet' ? '考前速查' : '精讲活教材';
+    const draft = topic
+      ? `我想把「${topic}」编成一章${formLabel}，先帮我拟一版 3–5 节的目录骨架，并标出最容易混淆的前提。`
+      : `我想新编一章${formLabel}，先和我聊聊我最近卡壳的知识点，帮我一起定一版目录骨架。`;
+    setPendingCompanionDraft({ title: label, ...(topic ? { topic } : {}), draft });
+    citeToCompanionDrawer({
+      title: label,
+      text: topic ? `计划形态：${formLabel}` : '',
+      ...(topic ? { topic } : {}),
+    });
+    openDeskLens('companion');
+  }
+
   return (
     <>
       <header className="tb-shelf-head">
@@ -327,10 +393,93 @@ export default function StudioTextbooks({
             />
           )}
         </div>
-        <button type="button" className="m3-btn m3-btn--tonal" onClick={() => { setError(null); setSheet(true); }}>
+        <button
+          type="button"
+          className="m3-btn m3-btn--tonal"
+          onClick={() => { setError(null); intentInputRef.current?.focus(); }}
+        >
           <Icon name="plus" />新建一章
         </button>
       </header>
+      <section className="m3-card tb-intent-card" aria-label="快速编一章活教材">
+        <form
+          className="tb-intent-form"
+          onSubmit={e => {
+            e.preventDefault();
+            void submit(tab, title.trim(), tab === 'generate' ? selectedConceptId : undefined);
+          }}
+        >
+          <input
+            ref={intentInputRef}
+            className="tb-intent-input"
+            aria-label="想把哪块知识编成一本活教材"
+            maxLength={240}
+            placeholder="想把哪块知识编成一本活教材？说一句主题、困惑或章节范围…"
+            value={title}
+            disabled={busy}
+            onChange={e => {
+              setTitle(e.target.value);
+              setSelectedConceptId(undefined);
+            }}
+          />
+          <div className="tb-intent-chips" role="group" aria-label="常见主题芯片">
+            {recommendedTopics.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className={`m3-chip m3-chip--interactive${busy ? ' tb-intent-chip--disabled' : ''}`}
+                data-tone="sage"
+                aria-pressed={selectedConceptId === item.id}
+                disabled={busy}
+                aria-disabled={busy || undefined}
+                onClick={() => pickRecommendedTopic(item)}
+              >
+                {item.title}
+              </button>
+            ))}
+            {QUICK_TEXTBOOK_INTENTS.map(preset => {
+              const presetShape = preset.kind === 'note' ? 'note' : preset.mode;
+              const isSelected = !selectedConceptId && title === preset.topic && createShape === presetShape;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className={`m3-chip m3-chip--interactive${busy ? ' tb-intent-chip--disabled' : ''}`}
+                  aria-pressed={isSelected}
+                  disabled={busy}
+                  aria-disabled={busy || undefined}
+                  onClick={() => pickQuickIntent(preset)}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="tb-intent-foot">
+            <ConnectedGroup
+              size="sm"
+              ariaLabel="章节形态"
+              value={createShape}
+              onChange={selectShape}
+              options={[
+                { value: 'full', label: '精讲', disabled: busy },
+                { value: 'cheatsheet', label: '考前速查', disabled: busy },
+                { value: 'note', label: '空白随记', disabled: busy },
+              ]}
+            />
+            <div className="tb-intent-actions">
+              <Button type="submit" size="sm" loading={busy} disabled={busy || !title.trim()}>
+                {busy ? '处理中…' : tab === 'note' ? '创建空白随记' : '一键生成'}
+              </Button>
+              <Button type="button" variant="tonal" size="sm" disabled={busy} onClick={askCopilotOutline}>
+                交给 Copilot 一起定目录
+              </Button>
+            </div>
+          </div>
+          {busy && <p role="status" className="tb-shelf-status">正在生成个人活教材…</p>}
+          {error && <AuthoringFeedback error={error} className="tb-ai-create-error" linkClassName="text-button" />}
+        </form>
+      </section>
       {!pollPaused && <ReadState resource={index} />}
       {pollPaused && (
         <Banner tone="amber" action={<Button type="button" variant="tonal" size="sm" onClick={retryBackgroundSync}>手动重试</Button>}>
@@ -409,26 +558,6 @@ export default function StudioTextbooks({
           } />
         )
       )}
-      {!sheet && busy && <p role="status" className="tb-shelf-status">正在生成个人活教材…</p>}
-      {!sheet && error && <AuthoringFeedback error={error} className="tb-ai-create-error" linkClassName="text-button" />}
-      <SideSheet open={sheet} onClose={() => setSheet(false)} title="新建一章" mobileMode="bottom-sheet">
-        <ConnectedGroup size="sm" ariaLabel="新建方式" value={tab} onChange={v => { setTab(v); setError(null); }}
-          options={[{ value: 'generate', label: 'AI 生成活教材' }, { value: 'note', label: '空白随记' }]} />
-        <form className="tb-new-form" onSubmit={e => { e.preventDefault(); void submit(tab, title.trim()); }}>
-          <label className="field">
-            {tab === 'generate' ? '章节主题' : '随记标题'}
-            <input required maxLength={240} value={title} disabled={busy} onChange={e => setTitle(e.target.value)} />
-          </label>
-          {tab === 'generate' && (
-            <ConnectedGroup size="sm" ariaLabel="章节形态" value={mode} onChange={setMode}
-              options={[{ value: 'full', label: '精讲' }, { value: 'cheatsheet', label: '考前速查' }]} />
-          )}
-          <button type="submit" className="primary-button" disabled={busy || !title.trim()}>
-            {busy ? '处理中…' : tab === 'generate' ? '生成章节' : '创建空白随记'}
-          </button>
-          {error && <AuthoringFeedback error={error} className="tb-ai-create-error" linkClassName="text-button" />}
-        </form>
-      </SideSheet>
     </>
   );
 }
