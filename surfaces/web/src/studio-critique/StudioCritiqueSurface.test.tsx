@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import { createAuthSession, isAuthRequired, notifyAuthRequired } from '../api';
 import { notifyAccessChange } from '../deletion-watermark';
+import { CITE_TO_COMPANION_EVENT, type CompanionCitationPayload } from '../shell/AppShell';
+import {
+  clearPendingCompanionDraft, consumePendingCompanionDraft, OPEN_DESK_LENS_EVENT, type OpenDeskLensDetail,
+} from '../shell/desk-lens-events';
 import StudioCritiqueSurface from './StudioCritiqueSurface';
 
 const json = (body: unknown, status = 200) =>
@@ -521,5 +525,49 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     await settle(() => { d3.resolve(json({ at: '2026-12-20T10:05:00.000Z' })); });
     expect(dismissCalls).toBe(3);
     expect(view.container.querySelector('.curiosity-echo')).toBeNull();
+  });
+
+  it('新建作品保留三类芯片、折叠补充要求并支持一键呼出 Copilot 理思路', async () => {
+    clearPendingCompanionDraft();
+    reply = (url, init) => {
+      if (url.endsWith('/studio-critique/projects') && !init?.method) return json({ projects: [] });
+      if (url.includes('/curiosity/wilderness?')) return json({ notes: [], echo: null });
+      return json({});
+    };
+    const cited: CompanionCitationPayload[] = [];
+    const opened: OpenDeskLensDetail[] = [];
+    const onCite = (e: Event) => cited.push((e as CustomEvent<CompanionCitationPayload>).detail);
+    const onOpen = (e: Event) => opened.push((e as CustomEvent<OpenDeskLensDetail>).detail);
+    window.addEventListener(CITE_TO_COMPANION_EVENT, onCite);
+    window.addEventListener(OPEN_DESK_LENS_EVENT, onOpen);
+    try {
+      await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+      await clickElement(byText(view.container, '新建作品')!);
+      const extra = view.container.querySelector<HTMLDetailsElement>('.sc-create-extra')!;
+      expect(extra.open).toBe(false);
+      const kindBtns = [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="作品类型"] button')];
+      expect(kindBtns.map(b => b.textContent)).toEqual(['写作', '代码', '研究', '项目']);
+      const perspective = () => view.container.querySelector('.sc-create-perspective')?.textContent ?? '';
+      const essayLens = perspective();
+      await clickElement(kindBtns[1]!);
+      expect(kindBtns[1]!.getAttribute('aria-checked')).toBe('true');
+      expect(perspective()).not.toBe(essayLens);
+      await clickElement(kindBtns[2]!);
+      expect(kindBtns[2]!.getAttribute('aria-checked')).toBe('true');
+
+      const titleInput = view.container.querySelector<HTMLInputElement>('input[aria-label="作品标题"]')!;
+      await setInputValue(titleInput, '热力学第二定律反例辨析');
+      await clickElement(byText(view.container, 'Copilot')!);
+      const draft = consumePendingCompanionDraft();
+      expect(draft?.topic).toBe('热力学第二定律反例辨析');
+      expect(draft?.draft).toContain('热力学第二定律反例辨析');
+      expect(cited.at(-1)).toMatchObject({ title: draft?.title, topic: '热力学第二定律反例辨析' });
+      expect(opened.at(-1)?.slot).toBe('companion');
+      expect(posts()).toHaveLength(0);
+    } finally {
+      window.removeEventListener(CITE_TO_COMPANION_EVENT, onCite);
+      window.removeEventListener(OPEN_DESK_LENS_EVENT, onOpen);
+      clearPendingCompanionDraft();
+    }
   });
 });

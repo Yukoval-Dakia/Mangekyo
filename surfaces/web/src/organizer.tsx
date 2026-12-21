@@ -7,7 +7,10 @@ import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletio
 import { creationDigest, keepDraft, noteDraftPrefix, openNoteDrafts, sameContent, type NoteDraft } from './organizer-drafts';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
-import { Banner, DialogHost, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from './ui';
+import { openDeskLens, setPendingCompanionDraft } from './shell/desk-lens-events';
+import {
+  Banner, Chip, DialogHost, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem,
+} from './ui';
 import type { StudyObjectKind } from './ui/StudyObjectPicker';
 import { PageTitle, ReadState, useResource } from './workspace';
 import './organizer.css';
@@ -38,6 +41,54 @@ const CREATED_STATUS = '已创建笔记。';
 const DRAFT_WRITE_ERROR = '暂时无法在本标签页保留草稿，请先不要离开。';
 const DRAFT_CLEAN_ERROR = '暂时无法清理本标签页的旧草稿，再次提交前请核对已有笔记。';
 const MATERIAL_ONLY: readonly StudyObjectKind[] = ['material'];
+const QUICK_TAGS = ['#易错点', '#概念辨析', '#解题关键'] as const;
+
+function deriveNoteTitle(markdown: string, fallback = '速记笔记'): string {
+  const firstLine = markdown
+    .split(/\r?\n/)
+    .map(line => line.replace(/^[#>*\-+\d.\s]+/, '').trim())
+    .find(Boolean);
+  if (!firstLine) return fallback;
+  const chars = [...firstLine];
+  return chars.length > 48 ? chars.slice(0, 48).join('') : firstLine;
+}
+
+function hasQuickTag(markdown: string, tag: string): boolean {
+  return markdown.split(/\s+/).includes(tag);
+}
+
+function toggleQuickTag(markdown: string, tag: string): string {
+  if (hasQuickTag(markdown, tag)) {
+    return markdown
+      .split(/\r?\n/)
+      .map(line => line.split(/\s+/).filter(token => token !== tag).join(' ').trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+  const base = markdown.trimEnd();
+  return base ? `${base}\n${tag}` : `${tag} `;
+}
+
+function openMnemonicCopilot(
+  rawTitle: string,
+  rawMarkdown: string,
+  currentObject?: { kind: 'page'; id: string; rev: number },
+) {
+  const topic = rawTitle.trim() || deriveNoteTitle(rawMarkdown, '笔记速记');
+  const title = `口诀提炼 · ${topic}`;
+  const excerpt = rawMarkdown.trim().slice(0, 800);
+  const draft = excerpt
+    ? '请把这段笔记整理成好记、准确的 2–4 句口诀，并标出最容易记反的边界条件。'
+    : `我想把「${topic}」整理成好记的口诀，请先问我最容易混淆的一步，再一起提炼。`;
+  setPendingCompanionDraft({ title, topic, draft });
+  citeToCompanionDrawer({
+    title,
+    text: excerpt || topic,
+    topic,
+    ...(currentObject ? { currentObject } : {}),
+  });
+  openDeskLens('companion');
+}
 
 type EditorProps = {
   note: OrganizerNote | null;
@@ -93,6 +144,8 @@ function NoteEditor({
   const retryRequest = useMemo(() => !note && active && creation && creationDigest(active) === creation.digest
     ? creation.request : undefined, [note, active, creation]);
   const [editing, setEditing] = useState(!note || Boolean(active));
+  const [showMeta, setShowMeta] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
   const [selection, setPreview] = useState<OrganizerNoteVersion | null>(null);
   // A refresh replaces version objects. A confirmation belongs to the exact snapshot shown.
   const preview = selection && note?.versions.includes(selection) ? selection : null;
@@ -183,7 +236,10 @@ function NoteEditor({
     setError('');
     onEdit();
     try {
-      const fields = version ? { restoreRev: version.rev } : { title, markdown, materialId: sourceId || null };
+      const resolvedTitle = title.trim() || deriveNoteTitle(markdown);
+      const fields = version
+        ? { restoreRev: version.rev }
+        : { title: resolvedTitle, markdown, materialId: sourceId || null };
       const payload = note ? { id: note.id, expectedRev, ...fields } : fields;
       const data = JSON.stringify(payload);
       if (!note) {
@@ -253,7 +309,7 @@ function NoteEditor({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (title.trim() && markdown.trim() && !preview) void write();
+    if (markdown.trim() && !preview) void write();
   }
 
   const recovery = note && kept.length > 0 && (
@@ -366,10 +422,25 @@ function NoteEditor({
             type="button"
             className="primary-button"
             onClick={() =>
-              citeToCompanionDrawer({ title: note.title, text: note.title, currentObject: { kind: 'page', id: note.id, rev: note.rev } })
+              citeToCompanionDrawer({
+                title: note.title,
+                text: note.title,
+                currentObject: { kind: 'page', id: note.id, rev: note.rev },
+              })
             }
           >
             问同伴
+          </button>
+          <button
+            type="button"
+            className="tonal-button"
+            onClick={() => openMnemonicCopilot(
+              note.title,
+              note.markdown,
+              { kind: 'page', id: note.id, rev: note.rev },
+            )}
+          >
+            让 Copilot 帮我整理成口诀
           </button>
           <button type="button" className="text-button" disabled={busy} onClick={() => setEditing(true)}>
             编辑笔记
@@ -389,12 +460,14 @@ function NoteEditor({
     );
   }
 
+  const derivedTitle = markdown.trim() ? deriveNoteTitle(markdown) : '';
+
   return (
     <section className="m3-card organizer-card organizer-editor">
       <div className="organizer-editor-heading">
         <div>
-          <h2>{note ? '编辑笔记' : '新建笔记'}</h2>
-          <p>{note ? '编辑后可保存新版本。' : '使用 Markdown 写下理解、疑问和摘录。'}</p>
+          <h2>{note ? '编辑速记' : '一句话速记'}</h2>
+          <p>{note ? '改完直接保存新版本，历史版本都会保留。' : '写下一句理解、易错点或摘录，直接输入即可保存。'}</p>
         </div>
         {note && (
           <button className="text-button" type="button" disabled={busy} onClick={() => setEditing(false)}>
@@ -408,49 +481,99 @@ function NoteEditor({
         <Banner tone="sage">这份草稿已尝试创建笔记，请先核对列表。原样重试会沿用上一次请求。</Banner>
       )}
       <form className="organizer-editor-form" onSubmit={submit}>
-        <label className="field">
-          <span>标题</span>
-          <input disabled={busy} maxLength={240} required value={title} onChange={e => edit({ title: e.target.value })} />
-        </label>
-        <div className="field">
-          <span>关联材料</span>
-          <div className="study-actions">
-            <StudyObjectPickerTrigger
-              selected={linkedMaterial ? [linkedMaterial] : []}
-              onChange={next => edit({ sourceId: next[0]?.id ?? '' })}
-              allowedKinds={MATERIAL_ONLY} multiple={false}
-              label={linkedMaterial?.title ?? '选择材料'}
-              title="选择这份笔记关联的材料"
-              extraItems={materialItems}
-              disabled={busy || !materials.length}
+        <textarea
+          className="organizer-quick-input"
+          aria-label="一句话速记"
+          disabled={busy}
+          maxLength={8000}
+          required
+          rows={5}
+          placeholder="写下一句理解、易错点或摘录，支持 Markdown 与公式（Ctrl/⌘+Enter 直接保存）"
+          value={markdown}
+          onChange={e => edit({ markdown: e.target.value })}
+          onKeyDown={e => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && markdown.trim() && !preview && !busy) {
+              e.preventDefault();
+              void write();
+            }
+          }}
+        />
+        <div className="organizer-meta-chips" role="group" aria-label="笔记快捷属性">
+          {QUICK_TAGS.map(tag => (
+            <Chip
+              key={tag}
+              selected={hasQuickTag(markdown, tag)}
+              onClick={() => { if (!busy) edit({ markdown: toggleQuickTag(markdown, tag) }); }}
+            >
+              {tag}
+            </Chip>
+          ))}
+          <Chip
+            selected={showMeta || Boolean(title.trim())}
+            onClick={() => setShowMeta(v => !v)}
+          >
+            {title.trim() ? `标题：${title.trim()}` : '自定义标题（选填）'}
+          </Chip>
+          <StudyObjectPickerTrigger
+            selected={linkedMaterial ? [linkedMaterial] : []}
+            onChange={next => edit({ sourceId: next[0]?.id ?? '' })}
+            allowedKinds={MATERIAL_ONLY}
+            multiple={false}
+            label={linkedMaterial?.title ?? '关联材料'}
+            title="选择这份笔记关联的材料"
+            extraItems={materialItems}
+            disabled={busy || !materials.length}
+          />
+          {linkedMaterial && (
+            <StudyObjectChips
+              items={[linkedMaterial]}
+              disabled={busy}
+              onRemove={() => edit({ sourceId: '' })}
             />
-            {linkedMaterial && (
-              <StudyObjectChips items={[linkedMaterial]} disabled={busy}
-                onRemove={() => edit({ sourceId: '' })} />
-            )}
-          </div>
+          )}
+          <Chip selected={showPreview} onClick={() => setShowPreview(v => !v)}>
+            排版预览
+          </Chip>
         </div>
+        {showMeta && (
+          <label className="field organizer-meta-field">
+            <span>标题（留空则自动取首句）</span>
+            <input
+              aria-label="笔记标题"
+              disabled={busy}
+              maxLength={240}
+              placeholder={derivedTitle || '留空将自动从速记首句生成'}
+              value={title}
+              onChange={e => edit({ title: e.target.value })}
+            />
+          </label>
+        )}
         {error && <Banner tone="danger">{error}</Banner>}
         {draftError && <Banner tone="danger">{draftError}</Banner>}
         {sending && <Banner tone="info">正在保存…</Banner>}
         {draftBanner}
         {savedStatus}
-        <div className="organizer-editor-grid">
-          <label className="field">
-            <span>Markdown</span>
-            <textarea
-              disabled={busy} maxLength={8000} required rows={16}
-              value={markdown} onChange={e => edit({ markdown: e.target.value })}
-            />
-          </label>
+        {showPreview && (
           <div className="organizer-preview">
             <span>{dirty ? '预览（未提交草稿）' : '预览'}</span>
             {markdown.trim() ? <MathText text={markdown} /> : <p className="muted">开始写后这里会显示排版效果。</p>}
           </div>
-        </div>
+        )}
         <div className="organizer-editor-actions">
-          <button className="primary-button" disabled={busy || !title.trim() || !markdown.trim()}>
-            {busy ? '保存中…' : note ? '保存新版本' : '创建笔记'}
+          <button
+            className="tonal-button"
+            type="button"
+            disabled={busy}
+            onClick={() => openMnemonicCopilot(
+              title,
+              markdown,
+              note ? { kind: 'page', id: note.id, rev: note.rev } : undefined,
+            )}
+          >
+            让 Copilot 帮我整理成口诀
+          </button>
+          <button className="primary-button" type="submit" disabled={busy || !markdown.trim()}>
+            {busy ? '保存中…' : note ? '保存新版本' : '直接保存'}
           </button>
         </div>
       </form>

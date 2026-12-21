@@ -9,6 +9,23 @@
     margin: 14px 0 0; padding: 10px 14px; border-radius: var(--shape-lg); font-size: var(--type-body-sm);
     background: var(--surface-container-low); border: 1px solid var(--surface-card-ring); color: var(--on-surface-variant);
   }
+  .tb-intent-card {
+    margin-top: 16px; padding: 16px 18px; border-radius: var(--shape-xl);
+    background: var(--surface-container-low); border: 1px solid var(--surface-card-ring);
+  }
+  .tb-intent-form { display: grid; gap: 12px; min-width: 0; }
+  .tb-intent-input {
+    width: 100%; min-width: 0; box-sizing: border-box; padding: 11px 14px;
+    border-radius: var(--shape-lg); border: 1px solid var(--outline);
+    background: var(--surface-container-lowest); color: var(--on-surface);
+    font: inherit; font-size: var(--type-body);
+  }
+  .tb-intent-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+  .tb-intent-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .tb-intent-foot {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .tb-intent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .tb-shelf-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
   .tb-shelf-sections { display: grid; gap: 26px; margin-top: 20px; }
   .tb-subject-shelf { display: grid; gap: 14px; }

@@ -4,7 +4,8 @@ import { exploreCuriosity } from '../CuriosityEcho';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import { Button, Chip, ConnectedGroup, SurfaceCard, useLiveResource } from '../ui';
 import { CARE_PAUSE_CHANGED_EVENT } from '../shell/care-pause';
-import { openDeskLens } from '../shell/desk-lens-events';
+import { citeToCompanionDrawer } from '../shell/AppShell';
+import { openDeskLens, setPendingCompanionDraft } from '../shell/desk-lens-events';
 import {
   degradedGuidance, kindMeta, lensLabel, STUDIO_KIND_OPTIONS,
   type ReaderLens, type StudioDegradedCode, type StudioProjectKind,
@@ -323,7 +324,24 @@ export function CreateProjectFormPanel({
   onSubmit: () => void;
   onCancel: () => void;
 }) {
+  const [extraOpen, setExtraOpen] = useState(false);
   const meta = kindMeta(form.kind);
+  const showExtra = extraOpen || !form.goal.trim();
+  const defaultLenses = [meta.lensLabels.reviewer, meta.lensLabels.layperson, meta.lensLabels.future_maintainer];
+
+  function askCopilot() {
+    const topic = form.title.trim();
+    const title = topic ? `精修开题 · ${topic}` : `精修开题 · ${meta.label}`;
+    const goalText = form.goal.trim();
+    const excerpt = goalText ? `批改重点：${goalText}` : '';
+    const draft = topic
+      ? `我想打磨一件${meta.label}作品「${topic}」，先别代写，帮我理清核心论点、主干结构与批改重点。`
+      : `我想新开一件${meta.label}作品，先别代写，帮我一起把想法收敛成清晰的主干结构。`;
+    setPendingCompanionDraft({ title, ...(topic ? { topic } : {}), draft });
+    citeToCompanionDrawer({ title, text: excerpt, ...(topic ? { topic } : {}) });
+    openDeskLens('companion');
+  }
+
   return (
     <form
       className="sc-create-form"
@@ -333,8 +351,19 @@ export function CreateProjectFormPanel({
         onSubmit();
       }}
     >
-      <div className="sc-create-field">
-        <span>作品类型</span>
+      <input
+        autoFocus
+        className="sc-field sc-create-prompt"
+        aria-label="作品标题"
+        placeholder={`贴入一句主题或草稿片段（${meta.titlePlaceholder}）`}
+        value={form.title}
+        disabled={creating}
+        onChange={event => onTitleChange(event.currentTarget.value)}
+        onCompositionStart={onCompositionStart}
+        onCompositionEnd={onCompositionEnd}
+        onKeyDown={onKeyDown}
+      />
+      <div className="sc-create-strip">
         <ConnectedGroup
           role="radiogroup"
           size="sm"
@@ -344,42 +373,46 @@ export function CreateProjectFormPanel({
           options={STUDIO_KIND_OPTIONS}
           onChange={onKindChange}
         />
+        <div className="sc-create-perspective" aria-label="默认批改视角">
+          <span className="sc-muted">默认视角</span>
+          {defaultLenses.map(label => (
+            <Chip key={label}>{label}</Chip>
+          ))}
+        </div>
       </div>
-      <label className="sc-create-field">
-        <span>作品标题</span>
-        <input
-          autoFocus
-          className="sc-field"
-          aria-label="作品标题"
-          placeholder={meta.titlePlaceholder}
-          value={form.title}
-          disabled={creating}
-          onChange={event => onTitleChange(event.currentTarget.value)}
-          onCompositionStart={onCompositionStart}
-          onCompositionEnd={onCompositionEnd}
-          onKeyDown={onKeyDown}
-        />
-      </label>
-      <label className="sc-create-field">
-        <span>作品目标</span>
-        <input
-          className="sc-field"
-          aria-label="作品目标"
-          placeholder={meta.goalPlaceholder}
-          value={form.goal}
-          disabled={creating}
-          onChange={event => onGoalChange(event.currentTarget.value)}
-          onCompositionStart={onCompositionStart}
-          onCompositionEnd={onCompositionEnd}
-          onKeyDown={onKeyDown}
-        />
-      </label>
-      {!form.goal.trim() && (
-        <p className="sc-muted">请填写作品目标，或切换作品类型使用默认目标。</p>
-      )}
+      <details
+        className="sc-create-extra"
+        open={showExtra}
+        onToggle={event => setExtraOpen(event.currentTarget.open)}
+      >
+        <summary>
+          补充批改要求（选填）
+          {form.goal.trim() && <span className="sc-muted"> · {form.goal.trim()}</span>}
+        </summary>
+        <label className="sc-create-field">
+          <span>作品目标</span>
+          <input
+            className="sc-field"
+            aria-label="作品目标"
+            placeholder={meta.goalPlaceholder}
+            value={form.goal}
+            disabled={creating}
+            onChange={event => onGoalChange(event.currentTarget.value)}
+            onCompositionStart={onCompositionStart}
+            onCompositionEnd={onCompositionEnd}
+            onKeyDown={onKeyDown}
+          />
+        </label>
+        {!form.goal.trim() && (
+          <p className="sc-muted">请填写作品目标，或切换作品类型使用默认目标。</p>
+        )}
+      </details>
       <div className="sc-row">
         <Button type="submit" size="sm" loading={creating} disabled={!canSubmit || composing}>
-          确认创建
+          确认创建并开改
+        </Button>
+        <Button type="button" size="sm" variant="tonal" disabled={creating} onClick={askCopilot}>
+          先让 Copilot 帮我理思路
         </Button>
         <Button type="button" size="sm" variant="text" disabled={creating} onClick={onCancel}>
           取消

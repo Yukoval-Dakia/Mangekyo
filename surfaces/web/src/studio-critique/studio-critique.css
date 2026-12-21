@@ -31,9 +31,25 @@
     background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); }
   .sc-note blockquote { margin: 0.2rem 0; padding: 0.65rem; background: var(--surface-container-low); color: var(--on-surface-variant); }
   .sc-create-form {
-    display: grid; gap: 0.6rem; min-width: 0; max-width: 100%; padding: 0.75rem;
-    border-radius: var(--shape-md); background: var(--surface-container-lowest);
+    display: grid; gap: 0.7rem; min-width: 0; max-width: 100%; padding: 0.9rem;
+    border-radius: var(--shape-lg); background: var(--surface-container-lowest);
     border: 1px solid var(--outline-variant);
+  }
+  .sc-create-prompt { font-size: var(--type-body); padding: 0.65rem 0.85rem; }
+  .sc-create-strip {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 0.5rem 0.75rem; min-width: 0;
+  }
+  .sc-create-perspective {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; min-width: 0;
+  }
+  .sc-create-extra {
+    display: grid; gap: 0.5rem; padding-top: 0.25rem;
+    border-top: 1px dashed var(--outline-variant);
+  }
+  .sc-create-extra summary {
+    cursor: pointer; font-size: var(--type-body-sm); color: var(--primary);
+    padding-block: 0.2rem; overflow-wrap: anywhere;
   }
   .sc-create-field {
     display: grid; gap: 0.25rem; min-width: 0; font-size: var(--type-body-sm);
