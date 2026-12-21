@@ -31,10 +31,15 @@ import { providerDisplayName, useCompanionRoute } from './companion-route';
 import { useCompanionSteer } from './companion-steer';
 import { CompanionMaterialFocus, materialSections } from './CompanionMaterialFocus';
 import {
-  EMPTY_MOUNTS, HintOpenGate, mountsByTurn, parseStructuredQuote, PendingThreadTurn, threadClass, UserTurnBubble,
+  EMPTY_MOUNTS, encodeStructuredQuote, HintOpenGate, mountsByTurn, parseStructuredQuote, PendingThreadTurn,
+  threadClass, UserTurnBubble,
 } from './CompanionThreadParts';
+import type { CopilotIntentChip } from './copilot-context';
 import { copySource, CoreTurnItem } from './CoreTurnItem';
-import type { BacktraceLensPayload, ScratchAskPayload, TextbookAsk } from './desk-lens-events';
+import {
+  FOCUS_COMPANION_COMPOSER_EVENT,
+  type BacktraceLensPayload, type FocusCompanionComposerDetail, type ScratchAskPayload, type TextbookAsk,
+} from './desk-lens-events';
 import { SmBtn } from './DeskLensParts';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
 import { isTurnOnlySession, usePrivateTurn } from './private-turn';
@@ -74,7 +79,10 @@ export interface CompanionCorePaneProps {
   quote?: string | undefined;
   quoteHintItem?: PaperHintRef | undefined;
   attachment?: StudyAttachment | undefined;
-  suggestedDraft?: { readonly text: string; readonly seq: number } | undefined;
+  suggestedDraft?: { readonly text: string; readonly seq: number; readonly force?: boolean | undefined } | undefined;
+  focusComposerSeq?: number | undefined;
+  intentChips?: readonly CopilotIntentChip[] | undefined;
+  pageContext?: { readonly label: string; readonly summary: string } | undefined;
   onClearQuote?: ((sent?: boolean, keepPrivateDraft?: boolean) => void) | undefined;
   scratchAsk?: ScratchAskPayload | null | undefined;
   onClearScratch?: (() => void) | undefined;
@@ -89,7 +97,7 @@ export interface CompanionCorePaneProps {
 export function CompanionCorePane({
   mode, startWithReading = false, active = true, caseId = 'companion', initial, settings: allSettings, source,
   prepare = false, entry, curiosity, supplement, snapshot, onDraftChange, onReceived, motif, quote = '',
-  quoteHintItem, attachment, suggestedDraft, onClearQuote, scratchAsk,
+  quoteHintItem, attachment, suggestedDraft, focusComposerSeq, intentChips, pageContext, onClearQuote, scratchAsk,
   onClearScratch, onSessionReady, activeFocus, onOpenSettings,
   onNavigate, onSessionCreated, onReloadChats,
 }: CompanionCorePaneProps) {
@@ -246,9 +254,18 @@ export function CompanionCorePane({
       if (quoteChanged) clearAutoFilled();
       return;
     }
+    const next = suggestedDraft!.text.slice(0, maxLength);
+    if (suggestedDraft!.force) {
+      const hasCustomDraft = Boolean(current.trim() && current !== autoFilledDraftRef.current);
+      const combined = (hasCustomDraft ? `${current.trim()}\n${next}` : next).slice(0, maxLength);
+      autoFilledDraftRef.current = hasCustomDraft ? null : combined;
+      if (sessionId) chat.editDraft(combined);
+      else setOpening(combined);
+      if (textarea.current && !textarea.current.disabled) textarea.current.focus();
+      return;
+    }
     const savedSessionDraft = sessionId && !curiosity ? remembered(`draft:session:${sessionId}`) : null;
     if ((current.trim() || savedSessionDraft?.trim()) && current !== autoFilledDraftRef.current) return;
-    const next = suggestedDraft!.text.slice(0, maxLength);
     autoFilledDraftRef.current = next;
     if (sessionId) chat.editDraft(next);
     else setOpening(next);
@@ -265,7 +282,13 @@ export function CompanionCorePane({
   const trimmedValue = value.trim();
   const bodyWithItems = pickedItems.length > 0
     ? formatStudyObjectCompanionContext(pickedItems, trimmedValue) : trimmedValue;
-  const composedPayload = (teaching ? teachCompanionMarker : '') + [quote, bodyWithItems].filter(Boolean).join('\n\n');
+  const autoPageQuote = !isPage && !sessionId && !quote && !attachment && !scratchAsk
+    && !turnScoped && !isolated && !curiosity && !teaching && pageContext
+    && (trimmedValue || pickedItems.length > 0)
+    ? encodeStructuredQuote({ kind: 'page', title: pageContext.label, excerpt: pageContext.summary })
+    : '';
+  const composedPayload = (teaching ? teachCompanionMarker : '')
+    + [quote || autoPageQuote, bodyWithItems].filter(Boolean).join('\n\n');
   const exploring = Boolean(curiosity && !sessionId && quote.trim());
   const detachedTurnOnly = Boolean(curiosity && !sessionId && !quote.trim());
   const privateText = exploring ? [quote, value].filter(Boolean).join('\n\n') : value;
@@ -441,6 +464,59 @@ export function CompanionCorePane({
     if (isPage && exploring && quote && opening === supplement) onReceived?.();
   }, [isPage, exploring, quote, opening, supplement, onReceived]);
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
+  const lastFocusSeqRef = useRef(0);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  useEffect(() => {
+    if (!active || inputLocked || !focusComposerSeq || focusComposerSeq === lastFocusSeqRef.current) return;
+    lastFocusSeqRef.current = focusComposerSeq;
+    const focusNow = () => {
+      const el = textarea.current;
+      if (el && !el.disabled) el.focus();
+    };
+    focusNow();
+    if (mode !== 'lens' || typeof requestAnimationFrame !== 'function') return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        const el = textarea.current;
+        const activeEl = document.activeElement;
+        const sheet = el?.closest('.desk-lens-sheet');
+        if (!el || el.disabled || !sheet) return;
+        const insideSheet = !activeEl || activeEl === document.body || sheet.contains(activeEl);
+        const inField = activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
+        if (insideSheet && activeEl !== el && !inField) {
+          el.focus();
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      if (inner) cancelAnimationFrame(inner);
+    };
+  }, [active, inputLocked, focusComposerSeq, mode]);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !active) return;
+    const onFocusComposer = (event: Event) => {
+      const detail = (event as CustomEvent<FocusCompanionComposerDetail | undefined>).detail;
+      if (detail?.target && detail.target !== 'any' && detail.target !== mode) return;
+      const promptText = detail?.prompt?.trim();
+      if (promptText && !inputLocked && !turnScoped && !sourceAsk && !isolated) {
+        const current = valueRef.current;
+        const next = current.trim() && current !== autoFilledDraftRef.current
+          ? `${current.trim()}\n${promptText}`
+          : promptText;
+        editText(next);
+      }
+      const el = textarea.current;
+      if (el && !el.disabled) {
+        el.scrollIntoView?.({ block: 'nearest' });
+        el.focus();
+      }
+    };
+    window.addEventListener(FOCUS_COMPANION_COMPOSER_EVENT, onFocusComposer);
+    return () => window.removeEventListener(FOCUS_COMPANION_COMPOSER_EVENT, onFocusComposer);
+  }, [active, mode, inputLocked, turnScoped, sourceAsk, isolated, editText]);
   const activeValue = canSteer ? steer.draft : value;
   const pacing = useLeaveSpaceGate(draftKey, Boolean(activeValue.trim()));
   const activeEdit = (text: string) => {
@@ -698,6 +774,25 @@ export function CompanionCorePane({
         <StudyObjectChips items={pickedItems} disabled={toolbarLocked}
           onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />
       )}
+      {!isPage && !curiosity && !isolated && !sourceAsk && !turnScoped && !pending && !value.trim()
+        && Boolean(intentChips?.length) && (
+        <div className="copilot-intent-chips" role="group" aria-label="快捷意图">
+          {intentChips!.map(chip => (
+            <button
+              key={chip.id}
+              type="button"
+              className="m3-chip m3-chip--interactive copilot-intent-chip"
+              disabled={inputLocked}
+              onClick={() => {
+                editText(chip.prompt);
+                textarea.current?.focus();
+              }}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      )}
       <textarea ref={textarea} aria-label={canSteer ? '中途插话给同伴' : '给同伴的话'} rows={isPage ? 3 : 2}
         maxLength={canSteer ? 4000 : maxLength} value={activeValue} disabled={inputLocked}
         placeholder={canSteer ? '同伴正在生成中，输入补充或新方向按发送可实时转向…' : !route ? '配置模型后即可直接在这里提问'
@@ -711,7 +806,13 @@ export function CompanionCorePane({
         disabled={inputLocked} leading={isPage && jump} send={sendControl} />
     </form>
   );
-  if (isPage) return <section className="personal-chat" aria-label="学习同伴">{threadContent}{composerForm}</section>;
+  if (isPage) {
+    return (
+      <section className="personal-chat" aria-label="学习同伴" data-copilot-surface="companion-page">
+        {threadContent}{composerForm}
+      </section>
+    );
+  }
   return <><div ref={scrollRef} className="companion-sheet-scroll">{threadContent}</div>
     <footer className="m3-sheet-footer">{composerForm}</footer></>;
 }

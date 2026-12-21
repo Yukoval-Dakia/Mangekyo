@@ -8,8 +8,9 @@ import { Icon } from '../icons';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { Banner, CalmEmptyCard, IconButton, SegmentedItem, SegmentedList, useLiveResource } from '../ui';
 import type { ChatLink, Resource } from '../workspace';
-import type { CompanionCitationPayload } from './AppShell';
+import type { CompanionCitationPayload, CompanionSelectionPayload } from './AppShell';
 import type { OpenExploration } from './curiosity-handoff';
+import { resolveCopilotRouteContext } from './copilot-context';
 import { CompanionCorePane, type DrawerFocus, type PaneSnapshot } from './CompanionCorePane';
 import { encodeStructuredQuote } from './CompanionThreadParts';
 import {
@@ -18,9 +19,9 @@ import {
 import { SmBtn } from './DeskLensParts';
 import {
   classroomRoomIdentity, clearPendingCompanionBacktrace, clearPendingCompanionDraft, clearPendingScratchAsk,
-  consumePendingCompanionBacktrace, consumePendingCompanionDraft, consumePendingScratchAsk,
-  OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type OpenDeskLensDetail,
-  type ScratchAskPayload,
+  consumeDirectPendingCompanionDraft, consumePendingCompanionBacktrace, consumePendingCompanionDraft,
+  consumePendingScratchAsk, OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type OpenDeskLensDetail,
+  type PendingCompanionDraft, type ScratchAskPayload,
 } from './desk-lens-events';
 
 const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
@@ -46,6 +47,8 @@ export interface CompanionLensSlotProps {
   onOpenExploration?: OpenExploration;
   onOpenSettings: () => void;
   pendingCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
+  pendingSelection?: CompanionSelectionPayload | undefined;
+  focusComposerSeq?: number | undefined;
 }
 
 function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
@@ -61,15 +64,16 @@ function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
 }
 
 export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onOpenCompanion, onOpenExploration,
-  onOpenSettings, pendingCitation }: CompanionLensSlotProps) {
+  onOpenSettings, pendingCitation, pendingSelection, focusComposerSeq }: CompanionLensSlotProps) {
   const [cite, setCite] = useState<{
     curiosity?: boolean | undefined;
     motif?: BacktraceLensPayload['motif'];
     quote: string;
+    source?: 'explicit' | 'selection' | undefined;
     attachment?: StudyAttachment | undefined;
     seq: number;
     hintItem?: PaperHintRef | undefined;
-    suggestedDraft?: { readonly text: string; readonly seq: number } | undefined;
+    suggestedDraft?: { readonly text: string; readonly seq: number; readonly force?: boolean | undefined } | undefined;
   }>({ quote: '', seq: 0 });
   const draftSeqRef = useRef(0);
   const classroomRoom = classroomRoomIdentity(route);
@@ -82,14 +86,27 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     }
     return consumePendingScratchAsk();
   });
+  const scratchAskRef = useRef(scratchAsk);
+  scratchAskRef.current = scratchAsk;
   const [contextTitle, setContextTitle] = useState(pageLabel);
   const [activeSession, setActiveSession] = useState<Session | undefined>(undefined);
   const [historyUi, setHistoryUi] = useState({ show: false, loading: false, error: '' });
   const lastCitationSeq = useRef(0);
+  const lastSelectionSeq = useRef(0);
   const [citationFocus, setCitationFocus] = useState<DrawerFocus | null>(null);
   const [dismissedFocusKey, setDismissedFocusKey] = useState('');
+  const [dismissedContextRoute, setDismissedContextRoute] = useState('');
   const patchHistory = (p: Partial<typeof historyUi>) => setHistoryUi(prev => ({ ...prev, ...p }));
   const patchCite = (p: Partial<typeof cite>) => setCite(prev => ({ ...prev, ...p }));
+  const acceptDirectDraft = useCallback((incoming: PendingCompanionDraft) => {
+    const text = incoming.draft.trim();
+    if (!text) return;
+    patchHistory({ show: false });
+    setCite(prev => ({
+      ...(prev.curiosity ? { quote: '', seq: prev.seq + 1 } : prev),
+      suggestedDraft: { text, seq: ++draftSeqRef.current, force: true },
+    }));
+  }, []);
   const acceptBacktrace = useCallback((incoming: BacktraceLensPayload) => {
     clearPendingCompanionDraft();
     setDismissedFocusKey('');
@@ -106,7 +123,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       ...(incoming.teachingAnchor && { teaching: { teachingAnchor: incoming.teachingAnchor, prompt: incoming.prompt } }),
     });
     setCite(previous => ({
-      curiosity: incoming.curiosity, attachment: undefined, motif: incoming.motif,
+      curiosity: incoming.curiosity, attachment: undefined, motif: incoming.motif, source: 'explicit',
       quote: incoming.sourceAsk ? '' : formatBacktraceCompanionQuote(incoming),
       seq: incoming.sourceAsk || incoming.motif || incoming.curiosity || previous.curiosity ? previous.seq + 1 : previous.seq,
       hintItem: incoming.itemId ? { paperId: incoming.paperId, itemId: incoming.itemId } : undefined,
@@ -119,7 +136,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     patchHistory({ show: false });
     setCitationFocus({ label: incoming.context.title, textbookAsk: incoming.context.textbookAsk });
     setCite(previous => previous.curiosity ? { quote: '', seq: previous.seq + 1 }
-      : previous.motif ? { ...previous, quote: '', motif: undefined, suggestedDraft: undefined }
+      : previous.motif ? { ...previous, quote: '', source: undefined, motif: undefined, suggestedDraft: undefined }
         : { ...previous, suggestedDraft: undefined });
     setScratchAsk(incoming);
   }, []);
@@ -127,6 +144,10 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     if (scratchAsk) acceptScratchAsk(scratchAsk);
     const pendingBacktrace = consumePendingCompanionBacktrace();
     if (pendingBacktrace) acceptBacktrace(pendingBacktrace);
+    else if (open && !classroomRoomRef.current && !pendingCitation) {
+      const pendingDirect = consumeDirectPendingCompanionDraft();
+      if (pendingDirect) acceptDirectDraft(pendingDirect);
+    }
   }, []);
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -140,11 +161,14 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       } else if (detail.backtrace) {
         clearPendingCompanionBacktrace();
         acceptBacktrace(detail.backtrace);
+      } else if (!classroomRoomRef.current) {
+        const pendingDirect = consumeDirectPendingCompanionDraft();
+        if (pendingDirect) acceptDirectDraft(pendingDirect);
       }
     };
     window.addEventListener(OPEN_DESK_LENS_EVENT, onOpenLens);
     return () => window.removeEventListener(OPEN_DESK_LENS_EVENT, onOpenLens);
-  }, [acceptScratchAsk, acceptBacktrace]);
+  }, [acceptScratchAsk, acceptBacktrace, acceptDirectDraft]);
   useEffect(() => { if (open) setContextTitle(document.querySelector<HTMLHeadingElement>(
     '#main-content h1, #main-content h2')?.textContent?.trim() || pageLabel); }, [open, route, pageLabel]);
   useLayoutEffect(() => {
@@ -156,7 +180,9 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       clearPendingCompanionDraft();
       setActiveSession(undefined);
       setCitationFocus({ label: pendingCitation.title });
-      return setCite(prev => ({ quote: '', attachment: pendingCitation.attachment, seq: prev.seq + 1 }));
+      return setCite(prev => ({
+        quote: '', source: 'explicit', attachment: pendingCitation.attachment, seq: prev.seq + 1,
+      }));
     }
     const pendingDraft = consumePendingCompanionDraft();
     const matchedDraft = pendingDraft
@@ -171,6 +197,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     setCitationFocus(obj || label ? { label: label || '这条学习记录', ...(obj ? { currentObject: obj } : {}) } : null);
     setCite(prev => ({
       seq: prev.curiosity ? prev.seq + 1 : prev.seq,
+      source: 'explicit',
       quote: encodeStructuredQuote({ kind: 'item', title: pendingCitation.title, topic, excerpt }),
       hintItem: pendingCitation.itemId
         ? { paperId: pendingCitation.paperId, paperRev: pendingCitation.paperRev, itemId: pendingCitation.itemId }
@@ -178,6 +205,29 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       suggestedDraft: matchedDraft ? { text: matchedDraft, seq: ++draftSeqRef.current } : undefined,
     }));
   }, [pendingCitation]);
+  useLayoutEffect(() => {
+    if (!pendingSelection || pendingSelection.seq === lastSelectionSeq.current) return;
+    lastSelectionSeq.current = pendingSelection.seq;
+    if (classroomRoomRef.current || SAVED_ROUTE.test(route) || scratchAskRef.current) return;
+    patchHistory({ show: false });
+    setCite(prev => {
+      if (prev.curiosity || prev.attachment || (prev.quote && prev.source !== 'selection')) return prev;
+      const current = readPaperHintTarget();
+      return {
+        ...prev,
+        motif: undefined,
+        source: 'selection',
+        quote: encodeStructuredQuote({
+          kind: 'page',
+          title: pendingSelection.title,
+          excerpt: pendingSelection.text,
+        }),
+        hintItem: current
+          ? { paperId: current.paperId, paperRev: current.paperRev, itemId: current.itemId }
+          : prev.hintItem,
+      };
+    });
+  }, [pendingSelection, route]);
   const routePath = classroomRoom
     ? `classroom:${classroomRoom.roomKey}`
     : (route.split(/[?#]/)[0] ?? route);
@@ -195,12 +245,15 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       clearPendingCompanionDraft();
       setCitationFocus(null);
       setActiveSession(undefined);
+      setDismissedContextRoute('');
       setCite(prev => (
         prev.curiosity
           ? { seq: prev.seq + 1, quote: '' }
-          : prev.suggestedDraft
-            ? { ...prev, suggestedDraft: undefined }
-            : prev
+          : prev.source === 'selection'
+            ? { ...prev, quote: '', source: undefined, hintItem: undefined, suggestedDraft: undefined }
+            : prev.suggestedDraft
+              ? { ...prev, suggestedDraft: undefined }
+              : prev
       ));
     };
     const unsubscribe = subscribeDeletionWatermark(reset, true);
@@ -249,6 +302,15 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     } catch { patchHistory({ loading: false, error: '暂时无法读取这段历史对话。' }); }
   }
   const recentChats = useMemo(() => (chats.data ?? []).filter(i => isCompanionCase(i.caseId)).slice(0, 6), [chats.data]);
+  const routeContext = useMemo(() => resolveCopilotRouteContext(route, pageLabel), [route, pageLabel]);
+  const showRouteContext = !classroomRoom && !detachedCuriosity && !cite.curiosity && !historyUi.show;
+  const contextCarryActive = showRouteContext && routeContext.carryInChat && dismissedContextRoute !== routePath;
+  const contextDetail = contextTitle && contextTitle !== routeContext.badge && contextTitle !== pageLabel
+    ? `${contextTitle} · ${routeContext.summary}`
+    : routeContext.summary;
+  const effectivePageContext = contextCarryActive
+    ? { label: routeContext.badge, summary: contextDetail }
+    : undefined;
   const focusLabelText = detachedCuriosity ? '仅本轮临时草稿' : shownFocus ? shownFocus.label : contextTitle;
   const snapshot = useRef<PaneSnapshot>(null);
   const transfer = useRef<AbortController | null>(null);
@@ -298,6 +360,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     const current = readPaperHintTarget();
     patchCite({
       motif: undefined,
+      source: 'explicit',
       suggestedDraft: undefined,
       quote: encodeStructuredQuote({
         kind: 'page',
@@ -309,7 +372,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     patchHistory({ show: false });
   };
   return (
-    <div className="desk-lens-companion-wrap">
+    <div className="desk-lens-companion-wrap" data-copilot-surface="companion-lens">
       <div className="desk-lens-toolbar">
         <div className="companion-focus-bar">
           <span className={`drawer-focus-dot${shownFocus?.currentObject ? ' drawer-focus-dot--bound' : ''}`} aria-hidden="true" />
@@ -338,6 +401,22 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
           <SmBtn disabled={moving} onClick={fullPage}>完整页</SmBtn>
         </div>
       </div>
+      {showRouteContext && (
+        <div className="copilot-context-strip" data-context-route={routeContext.id}>
+          <span className="copilot-context-badge">{routeContext.badge}</span>
+          <span className="copilot-context-summary" title={contextDetail}>{contextDetail}</span>
+          {routeContext.carryInChat && (
+            <button
+              type="button"
+              className="copilot-context-toggle"
+              aria-pressed={contextCarryActive}
+              onClick={() => setDismissedContextRoute(prev => (prev === routePath ? '' : routePath))}
+            >
+              {contextCarryActive ? '已带入语境' : '带入语境'}
+            </button>
+          )}
+        </div>
+      )}
       {(moving || moveError) && <Banner tone="amber" action={<SmBtn onClick={cancelMove}>取消</SmBtn>}>
         {moving ? '正在打开完整页，原稿还在这里。' : '暂时无法交接，请留在侧栏继续编辑或稍后重试。'}
       </Banner>}
@@ -356,6 +435,9 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
           mode="lens" active={open} initial={activeSession} settings={settings}
           curiosity={cite.curiosity} motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem}
           attachment={cite.attachment} suggestedDraft={cite.suggestedDraft}
+          focusComposerSeq={focusComposerSeq}
+          intentChips={showRouteContext ? routeContext.chips : undefined}
+          pageContext={effectivePageContext}
           onClearQuote={(sent, keepPrivateDraft) => {
             if (!sent && citationFocus?.textbookAsk) setCitationFocus(null);
             if (cite.curiosity) {
@@ -369,6 +451,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
             } else {
               patchCite({
                 quote: '',
+                source: undefined,
                 attachment: undefined,
                 hintItem: undefined,
                 suggestedDraft: undefined,

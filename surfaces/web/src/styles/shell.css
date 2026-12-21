@@ -135,6 +135,13 @@
 .drawer-switch[aria-pressed="true"] {
   background: var(--secondary-container); color: var(--on-secondary-container);
 }
+.drawer-switch-kbd {
+  display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: var(--shape-sm);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 620; line-height: 1.3;
+  color: inherit; opacity: 0.85;
+}
 .app-top-bar .icon-button { width: 38px; min-height: 38px; color: var(--on-surface-variant); }
 .app-top-bar .icon-button:hover {
   color: var(--on-surface); background: color-mix(in srgb, var(--on-surface) var(--state-hover), transparent);
@@ -470,8 +477,11 @@ a.mk-cite-badge:hover { background: var(--primary); color: var(--on-primary); }
   .app-top-bar .top-mobile-search, .app-top-bar .top-mobile-theme {
     display: inline-flex; align-items: center; justify-content: center;
   }
-  .drawer-switch { min-width: 44px; min-height: 44px; padding: 0 12px; gap: 5px; justify-content: center; }
-  .drawer-switch-label { display: none; }
+  .drawer-switch {
+    display: inline-flex; min-width: 44px; min-height: 44px; padding: 0 12px; gap: 5px; justify-content: center;
+  }
+  .drawer-switch-label, .drawer-switch-kbd { display: none; }
+  .product-shell[data-focus] .drawer-switch-label { display: inline; }
   .app-top-bar .icon-button { width: 44px; min-height: 44px; }
   .breadcrumb[data-has-parent] { gap: 2px; }
   .breadcrumb[data-has-parent] .breadcrumb-parent {

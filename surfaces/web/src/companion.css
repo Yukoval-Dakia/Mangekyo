@@ -192,6 +192,33 @@
   .companion-focus-bar { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--type-meta);
     color: var(--on-surface-variant); }
   .companion-focus-bar-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .copilot-context-strip {
+    flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 16px;
+    border-bottom: 1px solid var(--surface-card-ring); background: var(--surface-container-lowest);
+    font-size: var(--type-meta); color: var(--on-surface-variant); min-width: 0;
+  }
+  .copilot-context-badge {
+    flex: none; padding: 1px 8px; border-radius: var(--shape-full);
+    background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 640;
+  }
+  .copilot-context-summary {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .copilot-context-toggle {
+    flex: none; border: 0; border-radius: var(--shape-full); padding: 2px 8px; background: transparent;
+    color: var(--primary); font-size: var(--type-meta); font-weight: 600; cursor: pointer;
+  }
+  .copilot-context-toggle:hover { background: var(--surface-container); }
+  .copilot-context-toggle[aria-pressed="false"] { color: var(--on-surface-variant); }
+  .copilot-intent-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 2px; }
+  .copilot-intent-chip {
+    border: 1px solid var(--outline-variant); background: var(--surface-container-lowest);
+    color: var(--on-surface); font-size: var(--type-meta); cursor: pointer;
+  }
+  .copilot-intent-chip:hover:not(:disabled) {
+    background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent;
+  }
+  .copilot-intent-chip:disabled { opacity: 0.48; cursor: default; }
   .companion-quote-chip {
     display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--shape-md);
     background: var(--surface-container-low); border: 1px solid var(--surface-card-ring); font-size: var(--type-meta); line-height: 1.5;

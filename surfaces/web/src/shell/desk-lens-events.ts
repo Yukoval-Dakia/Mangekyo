@@ -27,6 +27,17 @@ export type PendingCompanionDraft = {
   readonly title: string;
   readonly topic?: string | undefined;
   readonly draft: string;
+  readonly direct?: boolean | undefined;
+};
+export type FocusCompanionComposerDetail = {
+  readonly prompt?: string | undefined;
+  readonly quote?: string | undefined;
+  readonly quoteTitle?: string | undefined;
+  readonly target?: 'page' | 'lens' | 'any' | undefined;
+};
+export type FocusClassroomCopilotDetail = {
+  readonly prompt?: string | undefined;
+  readonly quote?: string | undefined;
 };
 export type ScratchAskContext = {
   readonly textbookAsk?: TextbookAsk;
@@ -50,12 +61,16 @@ export type SpoilerShieldState = { active: boolean; label?: string | undefined; 
 export type ClassroomRoomIdentity = { readonly roomKey: string; readonly isPrint: boolean };
 export type ClassroomCuriosityEligibility = { readonly roomKey: string; readonly allowed: boolean };
 export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
+export const FOCUS_COMPANION_COMPOSER_EVENT = 'mangekyo:focus-companion-composer';
+export const FOCUS_CLASSROOM_COPILOT_EVENT = 'mangekyo:focus-classroom-copilot';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
 export const OPEN_PEN_SCRATCH_EVENT = 'mangekyo:open-pen-scratch';
 export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
 export const CLASSROOM_CURIOSITY_STATE_EVENT = 'mangekyo:classroom-curiosity-state';
 export const companionReferenceInvalidated = defineWindowEvent('mangekyo:companion-reference-invalidated');
 const openDeskLensEvent = defineWindowEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT);
+const focusCompanionComposerEvent = defineWindowEvent<FocusCompanionComposerDetail>(FOCUS_COMPANION_COMPOSER_EVENT);
+const focusClassroomCopilotEvent = defineWindowEvent<FocusClassroomCopilotDetail>(FOCUS_CLASSROOM_COPILOT_EVENT);
 const updateSpoilerShieldEvent = defineWindowEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT);
 const openPenScratchEvent = defineWindowEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT);
 const penScratchStateEvent = defineWindowEvent<{ open: boolean; writing: boolean }>(PEN_SCRATCH_STATE_EVENT);
@@ -84,6 +99,7 @@ function createPendingSlot<T>() {
   let value: T | null = null;
   return {
     set: (next: T) => { value = next; },
+    peek: () => value,
     consume: () => {
       const next = value;
       value = null;
@@ -127,6 +143,9 @@ export function setPendingCompanionDraft(next: PendingCompanionDraft) {
   pendingDraftSlot.set(next);
 }
 export const consumePendingCompanionDraft = pendingDraftSlot.consume;
+export function consumeDirectPendingCompanionDraft(): PendingCompanionDraft | null {
+  return pendingDraftSlot.peek()?.direct ? pendingDraftSlot.consume() : null;
+}
 export const clearPendingCompanionDraft = pendingDraftSlot.clear;
 export function openDeskLens(slot: DeskLensSlot, payload?: BacktraceLensPayload | LensExtras) {
   const detail: OpenDeskLensDetail = payload && 'title' in payload ? { slot, backtrace: payload } : { slot, ...payload };
@@ -134,6 +153,10 @@ export function openDeskLens(slot: DeskLensSlot, payload?: BacktraceLensPayload 
   if (slot === 'companion' && detail.backtrace) pendingBacktraceSlot.set(detail.backtrace);
   openDeskLensEvent.dispatch(detail);
 }
+export const focusCompanionComposer = (detail: FocusCompanionComposerDetail = {}) =>
+  focusCompanionComposerEvent.dispatch(detail);
+export const focusClassroomCopilot = (detail: FocusClassroomCopilotDetail = {}) =>
+  focusClassroomCopilotEvent.dispatch(detail);
 export const setDeskLensSpoilerShield = (state: SpoilerShieldState) =>
   updateSpoilerShieldEvent.dispatch(state);
 export const togglePenScratchLayer = (open?: boolean) =>
