@@ -30,7 +30,7 @@ import {
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionMarker, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { teachingSkillSections } from './skill-content.ts';
-import { pinPublicSearchArgs } from './tool-input.ts';
+import { containsPrivateField, isPublicStudyQuery, pinPublicSearchArgs } from './tool-input.ts';
 import { learningToolError } from './tool-error.ts';
 import { methodLocator, type PreparedRecall, type TurnWorkspaceWitness } from './turn-witness.ts';
 import {
@@ -175,8 +175,6 @@ export type CompanionToolsConfig = Readonly<
   ) => void;
 };
 
-const privateIdentifier = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[\s()-]*){8,}|\b[0-9A-HJKMNP-TV-Z]{26}\b/iu;
-const labeledIdentity = /(?:姓名|学号|身份证号|手机号)\s*[:：]\s*\S+/u;
 const parallelReadOnlyWorkspace = new Set(['open_learning', 'search_workspace', 'read_workspace', 'read_learner_radar']);
 const descriptions: Record<StudyToolName, [string, Record<string, string>]> = {
   read_file: ['从本次任务的文件区读文本。', { name: '本次任务中的文件名' }],
@@ -187,24 +185,6 @@ const descriptions: Record<StudyToolName, [string, Record<string, string>]> = {
   ],
 };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-
-function isPublicStudyQuery(query: string) {
-  const normalized = query.normalize('NFKC').replace(/\p{Cf}/gu, '');
-  return Boolean(normalized.trim()) && normalized.length <= 500 &&
-    !privateIdentifier.test(normalized) && !labeledIdentity.test(normalized) && !/["“”「」『』\r\n]/u.test(normalized);
-}
-
-// Only explicitly labelled private fields are protected by source matching. Topic overlap is expected.
-function containsPrivateField(query: string, sources: readonly string[]) {
-  const normalized = query.normalize('NFKC').toLowerCase();
-  for (const source of sources) {
-    const fields = source.normalize('NFKC').matchAll(/(?:姓名|学号|身份证号|手机号)\s*:\s*([^()。，,;\s]+)/gu);
-    for (const [, field] of fields) {
-      if (field && normalized.includes(field.toLowerCase())) return true;
-    }
-  }
-  return false;
-}
 
 const staticSummaries: Record<string, string> = {
   read_learner_radar: '读取学情雷达',

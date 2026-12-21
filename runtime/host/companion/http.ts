@@ -27,7 +27,7 @@ import type { ExternalSourceHost } from '../core/external-source-host.ts';
 import { createLocalSpaHttpServer, type SpaServerOptions } from '../core/http-kit.ts';
 import { ulidPattern } from '../core/identity.ts';
 import { handleIntakeRequest, type openIntake } from '../core/intake.ts';
-import type { openOnboarding } from '../core/onboarding.ts';
+import { onboardingInterviewRoutePack, type openOnboarding } from '../core/onboarding.ts';
 import { createExportRoutePack } from '../research/study-folio.ts';
 import { createHostCoreRoutePack } from '../core/routes.ts';
 import {
@@ -184,6 +184,7 @@ export function serve(
       ...opt('jobs', jobs),
       ...opt('onboarding', onboarding),
     }),
+    ...(onboarding ? [onboardingInterviewRoutePack(onboarding)] : []),
     createKnowledgeRoutePack({
       db,
       iqdb,

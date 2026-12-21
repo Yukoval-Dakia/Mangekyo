@@ -81,6 +81,9 @@
     font-size: var(--type-body-sm);
   }
   .tv2-icebreaker { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; }
+  .tv2-icebreaker-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px;
+  }
   .tv2-icebreaker .tv2-focus-actions > .m3-btn { width: auto; max-width: 100%; height: auto; white-space: normal; }
   .tv2-icebreaker .m3-chip { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
   .tv2-icebreaker .tv2-input { width: 100%; box-sizing: border-box; }

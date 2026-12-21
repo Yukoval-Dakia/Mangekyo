@@ -1,0 +1,486 @@
+/* ==========================================================================
+ * 独立对话式 Agent 建档页（M3E Expressive）
+ * 完全独立于 .tv2，提供宽裕留白、自然气泡层次与方案预览卡。
+ * ========================================================================== */
+@layer surfaces {
+  .ob-page {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    width: min(100%, 780px);
+    margin-inline: auto;
+    padding-top: clamp(8px, 2vw, 22px);
+    padding-bottom: 24px;
+    min-width: 0;
+    color: var(--on-surface);
+  }
+
+  .ob-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px 20px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent);
+  }
+
+  .ob-hero {
+    display: grid;
+    gap: 8px;
+    flex: 1 1 320px;
+    min-width: 0;
+  }
+
+  .ob-hero-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .ob-avatar-badge {
+    width: 38px;
+    height: 38px;
+    border-radius: var(--shape-md);
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+  }
+
+  .ob-avatar-badge .mark {
+    width: 21px;
+    height: 21px;
+  }
+
+  .ob-hero h1 {
+    margin: 0;
+    font-size: var(--type-display);
+    font-weight: 700;
+    letter-spacing: var(--type-display-tracking);
+    line-height: var(--type-display-leading);
+  }
+
+  .ob-subtitle {
+    margin: 0;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body);
+    line-height: var(--type-body-leading);
+    max-width: 58ch;
+  }
+
+  .ob-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .ob-context-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 12px 16px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-low);
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    line-height: 1.5;
+  }
+
+  .ob-context-goal {
+    color: var(--on-surface);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  /* 对话流 */
+  .ob-thread {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .ob-turn-faculty {
+    display: grid;
+    gap: 10px;
+    justify-items: start;
+    min-width: 0;
+  }
+
+  .ob-speaker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: var(--type-meta);
+    font-weight: 640;
+    color: var(--on-surface-variant);
+    padding-inline: 2px;
+  }
+
+  .ob-speaker-mark {
+    width: 15px;
+    height: 15px;
+  }
+
+  .ob-bubble {
+    max-width: min(100%, 44rem);
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--type-body-lg);
+    line-height: var(--type-body-lg-leading);
+  }
+
+  .ob-bubble--assistant {
+    padding: 16px 20px;
+    border-radius: var(--shape-xs) var(--shape-lg-inc) var(--shape-lg-inc) var(--shape-lg-inc);
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--surface-card-ring);
+    box-shadow: var(--elevation-1);
+    color: var(--on-surface);
+  }
+
+  .ob-bubble--assistant p {
+    margin: 0;
+  }
+
+  .ob-bubble--assistant p + p {
+    margin-top: 10px;
+  }
+
+  .ob-bubble--pending {
+    display: grid;
+    gap: 10px;
+    background: var(--surface-container-low);
+    border-style: dashed;
+  }
+
+  .ob-stream-preview {
+    color: var(--on-surface);
+    font-size: var(--type-body);
+    line-height: 1.65;
+  }
+
+  .ob-bubble--user {
+    justify-self: end;
+    max-width: min(88%, 36rem);
+    padding: 12px 18px;
+    border-radius: var(--shape-lg-inc) var(--shape-lg-inc) var(--shape-xs) var(--shape-lg-inc);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font-size: var(--type-body);
+    line-height: 1.65;
+    white-space: pre-wrap;
+  }
+
+  /* 快捷回复芯片 */
+  .ob-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-width: 100%;
+  }
+
+  .ob-chips .m3-chip {
+    height: auto;
+    min-height: 36px;
+    padding: 7px 14px;
+    white-space: normal;
+    text-align: left;
+    line-height: 1.45;
+  }
+
+  /* 方案预览卡 */
+  .ob-draft-card {
+    display: grid;
+    gap: 16px;
+    width: 100%;
+    min-width: 0;
+    border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--outline-variant));
+  }
+
+  .ob-draft-head {
+    display: grid;
+    gap: 10px;
+  }
+
+  .ob-draft-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+
+  .ob-draft-card h2 {
+    margin: 0;
+    font-size: var(--type-headline);
+    font-weight: 700;
+    letter-spacing: var(--type-headline-tracking);
+    line-height: var(--type-headline-leading);
+  }
+
+  .ob-draft-goal {
+    margin: 0;
+    font-size: var(--type-body-lg);
+    line-height: 1.65;
+    color: var(--on-surface);
+    font-weight: 560;
+    overflow-wrap: anywhere;
+  }
+
+  .ob-draft-grid {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  }
+
+  .ob-draft-cell {
+    display: grid;
+    gap: 6px;
+    align-content: start;
+    padding: 13px 15px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--surface-card-ring);
+  }
+
+  .ob-draft-label {
+    font-size: var(--type-meta);
+    font-weight: 640;
+    color: var(--on-surface-variant);
+  }
+
+  .ob-draft-value {
+    font-size: var(--type-body);
+    font-weight: 620;
+    color: var(--on-surface);
+    line-height: 1.45;
+  }
+
+  .ob-draft-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ob-exam-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+
+  .ob-exam-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 10px 14px;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--surface-card-ring);
+  }
+
+  .ob-exam-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+  }
+
+  .ob-exam-meta strong {
+    color: var(--on-surface);
+    font-weight: 650;
+  }
+
+  .ob-draft-note {
+    margin: 0;
+    font-size: var(--type-body-sm);
+    line-height: 1.58;
+    color: var(--on-surface-variant);
+  }
+
+  .ob-draft-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+  }
+
+  .ob-draft-hint {
+    margin: 0;
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+    line-height: 1.5;
+  }
+
+  /* 建档完成卡 */
+  .ob-success-card {
+    display: grid;
+    gap: 16px;
+    border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--outline-variant));
+    box-shadow: var(--elevation-2);
+  }
+
+  .ob-success-card h2 {
+    margin: 0;
+    font-size: var(--type-headline);
+    font-weight: 700;
+    letter-spacing: var(--type-headline-tracking);
+  }
+
+  .ob-success-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ob-success-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .ob-undo-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--outline-variant);
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+  }
+
+  /* 无模型温和引导与离线起步 */
+  .ob-nomodel-card {
+    display: grid;
+    gap: 14px;
+  }
+
+  .ob-nomodel-copy {
+    display: grid;
+    gap: 6px;
+  }
+
+  .ob-nomodel-copy h2 {
+    margin: 0;
+    font-size: var(--type-title-lg);
+    font-weight: 680;
+  }
+
+  .ob-nomodel-copy p {
+    margin: 0;
+    font-size: var(--type-body-sm);
+    color: var(--on-surface-variant);
+    line-height: 1.6;
+  }
+
+  .ob-offline-form {
+    display: grid;
+    gap: 10px;
+    padding-top: 10px;
+  }
+
+  .ob-offline-input {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 68px;
+    padding: 12px 14px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    font: inherit;
+    font-size: var(--type-body);
+    line-height: 1.55;
+    resize: vertical;
+  }
+
+  /* 底部对话输入框 */
+  .ob-composer {
+    position: sticky;
+    bottom: calc(14px + max(var(--shell-bottom-nav-h), env(safe-area-inset-bottom)));
+    z-index: 10;
+    margin-top: auto;
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 68%, transparent);
+    border-radius: var(--shape-xl);
+    background: var(--surface-container-lowest);
+    box-shadow: var(--elevation-2);
+    padding: 12px 16px;
+    display: grid;
+    gap: 10px;
+    transition:
+      border-color var(--dur-effects-fast) var(--motion-effects-fast),
+      box-shadow var(--dur-effects-default) var(--motion-effects-default);
+  }
+
+  .ob-composer:focus-within {
+    border-color: color-mix(in srgb, var(--primary) 52%, transparent);
+    box-shadow: var(--elevation-3), 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+  }
+
+  .ob-composer textarea {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--on-surface);
+    font: inherit;
+    font-size: var(--type-body);
+    line-height: 1.6;
+    padding: 4px 2px;
+    min-height: 48px;
+    max-height: 168px;
+    resize: none;
+    outline: none;
+  }
+
+  .ob-composer textarea::placeholder {
+    color: var(--outline);
+  }
+
+  .ob-composer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .ob-composer-hint {
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .ob-composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-inline-start: auto;
+  }
+
+  @media (max-width: 600px) {
+    .ob-page {
+      gap: 16px;
+      padding-top: 4px;
+    }
+
+    .ob-bubble--assistant {
+      padding: 14px 16px;
+    }
+
+    .ob-composer {
+      padding: 10px 12px;
+      border-radius: var(--shape-lg-inc);
+    }
+  }
+}
