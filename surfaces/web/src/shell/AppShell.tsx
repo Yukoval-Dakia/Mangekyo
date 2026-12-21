@@ -20,10 +20,12 @@ import { HelpSheet } from './HelpSheet';
 import { AuthGate } from './AuthGate';
 import {
   CLASSROOM_CURIOSITY_STATE_EVENT, classroomRoomIdentity, clearPendingCompanionBacktrace,
-  clearPendingCompanionDraft, clearPendingScratchAsk, companionReferenceInvalidated, isClassroomCuriosityAllowed,
-  OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
+  clearPendingCompanionDraft, clearPendingScratchAsk, companionReferenceInvalidated, focusClassroomCopilot,
+  focusCompanionComposer, isClassroomCuriosityAllowed, OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT,
+  UPDATE_SPOILER_SHIELD_EVENT,
   type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type SpoilerShieldState,
 } from './desk-lens-events';
+import { captureSafePageSelection, isCompanionRoute } from './copilot-context';
 import { isPenScratchRoute, PenScratchLayer } from './PenScratchLayer';
 import { useCuriosityHandoff } from './curiosity-handoff';
 import { busy, useUpdates } from './update-signal';
@@ -47,6 +49,12 @@ export type CompanionCitationPayload = {
   title: string; text: string; attachment?: StudyAttachment; topic?: string;
   currentObject?: CurrentObject | undefined; focusLabel?: string | undefined;
   paperId?: string | undefined; paperRev?: number | undefined; itemId?: string | undefined;
+};
+
+export type CompanionSelectionPayload = {
+  readonly title: string;
+  readonly text: string;
+  readonly seq: number;
 };
 
 export const OPEN_REFERENCE_EVENT = 'mangekyo:open-reference';
@@ -139,10 +147,17 @@ export function AppShell({
   }, [care.active]);
   const [authRequired, setAuthRequired] = useState(() => isAuthRequired());
   const [authHint, setAuthHint] = useState<string | undefined>(undefined);
-  const layersRef = useRef({ penScratchOpen, paletteOpen, help, captureOpen, drawer });
-  layersRef.current = { penScratchOpen, paletteOpen, help, captureOpen, drawer };
-  const seqs = useRef({ ai: 0, cite: 0, propCite: 0 });
+  const layersRef = useRef({ penScratchOpen, paletteOpen, help, captureOpen, drawer, authRequired });
+  layersRef.current = { penScratchOpen, paletteOpen, help, captureOpen, drawer, authRequired };
+  const seqs = useRef({ ai: 0, cite: 0, propCite: 0, sel: 0 });
   const [activeCitation, setActiveCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
+  const [activeSelection, setActiveSelection] = useState<CompanionSelectionPayload | undefined>(undefined);
+  const [companionFocusSeq, setCompanionFocusSeq] = useState(0);
+  const pendingButtonSelectionRef = useRef<{ readonly text: string | null; readonly at: number } | null>(null);
+  const pageLabel = breadcrumb.join(' / ') || '今天';
+  const onCompanionPage = isCompanionRoute(route);
+  const shellNavRef = useRef({ route, pageLabel, onCompanionPage });
+  shellNavRef.current = { route, pageLabel, onCompanionPage };
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = remembered('theme');
     if (saved === 'light' || saved === 'dark') return saved;
@@ -159,6 +174,43 @@ export function AppShell({
     setLensSlot(slot);
     setDrawer(slot);
     setClassroomCuriosityKey(slot === 'companion' ? curiosityRoomKey : null);
+    if (slot === 'companion') setCompanionFocusSeq(n => n + 1);
+  };
+
+  const invokeCopilot = (cachedSelection?: string | null) => {
+    const layers = layersRef.current;
+    if (layers.authRequired) return;
+    const nav = shellNavRef.current;
+    const room = classroomRoomRef.current;
+    if (nav.onCompanionPage) {
+      setPaletteOpen(false);
+      setHelp(null);
+      setCaptureOpen(false);
+      focusCompanionComposer({ target: 'page' });
+      return;
+    }
+    if (room) {
+      setPaletteOpen(false);
+      setHelp(null);
+      setCaptureOpen(false);
+      if (!room.isPrint) {
+        const quote = cachedSelection !== undefined ? cachedSelection : captureSafePageSelection(nav.route);
+        focusClassroomCopilot(quote ? { quote } : {});
+      }
+      return;
+    }
+    if (layers.drawer === 'companion' && !layers.paletteOpen && !layers.help && !layers.captureOpen) {
+      setDrawer('none');
+      return;
+    }
+    const selectedText = cachedSelection !== undefined ? cachedSelection : captureSafePageSelection(nav.route);
+    if (selectedText) {
+      setActiveSelection({ title: nav.pageLabel, text: selectedText, seq: ++seqs.current.sel });
+    }
+    setPaletteOpen(false);
+    setHelp(null);
+    setCaptureOpen(false);
+    openLens('companion');
   };
 
   const prevRouteRef = useRef(route);
@@ -166,6 +218,8 @@ export function AppShell({
     setExplicitSpoilerShield(undefined);
     if (prevRouteRef.current === route) return;
     prevRouteRef.current = route;
+    setActiveSelection(undefined);
+    pendingButtonSelectionRef.current = null;
     clearPendingCompanionBacktrace();
     clearPendingScratchAsk();
     clearPendingCompanionDraft();
@@ -203,12 +257,23 @@ export function AppShell({
       openLens('companion');
     };
     const onOpenHelp = () => setHelp('support');
+    const clearTransientSelection = () => {
+      setActiveSelection(undefined);
+      pendingButtonSelectionRef.current = null;
+    };
+    const onWatermarkChange = () => {
+      clearTransientSelection();
+      setPaletteOpen(false);
+    };
     const onAuthRequired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
       if (detail?.message) setAuthHint(detail.message);
+      clearTransientSelection();
+      setPaletteOpen(false);
       setAuthRequired(true);
     };
     const onAuthRestored = () => {
+      clearTransientSelection();
       setAuthRequired(false);
       setAuthHint(undefined);
     };
@@ -255,11 +320,20 @@ export function AppShell({
     const shortcut = (event: KeyboardEvent) => {
       if (isImeComposing(event) || event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (layersRef.current.authRequired) return;
         event.preventDefault();
         setDrawer('none');
         setHelp(null);
         setCaptureOpen(false);
         setPaletteOpen(open => !open);
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+        && (event.key.toLowerCase() === 'j' || event.code === 'KeyJ')
+      ) {
+        event.preventDefault();
+        invokeCopilot();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key === '/' || (!event.shiftKey && event.code === 'Slash'))) {
@@ -289,9 +363,11 @@ export function AppShell({
       [OPEN_PEN_SCRATCH_EVENT, onOpenPenScratch], [OPEN_REFERENCE_EVENT, onOpenReference],
       [UPDATE_SPOILER_SHIELD_EVENT, onSpoilerShield], ['keydown', shortcut as EventListener],
     ];
+    const unsubscribeWatermark = subscribeDeletionWatermark(onWatermarkChange, true);
     for (const [ev, fn] of entries) window.addEventListener(ev, fn);
     query?.addEventListener('change', syncTheme);
     return () => {
+      unsubscribeWatermark();
       for (const [ev, fn] of entries) window.removeEventListener(ev, fn);
       query?.removeEventListener('change', syncTheme);
     };
@@ -350,7 +426,6 @@ export function AppShell({
   const showMemoryReturn =
     typeof location !== 'undefined' && location.pathname !== '/me/memory' &&
     new URLSearchParams(location.search).get('from') === '/me/memory';
-  const onCompanionPage = route === '/companion' || route.startsWith('/companion?');
   const allowClassroomCuriosity = Boolean(
     classroomRoom && !classroomRoom.isPrint && !care.active
       && classroomCuriosityKey === classroomRoomKey
@@ -477,9 +552,26 @@ export function AppShell({
               </button>
             )}
             {!onCompanionPage && !onClassroomRoom && (
-              <button className="drawer-switch" type="button" aria-pressed={lensOpen} aria-label="学习同伴"
-                onClick={() => (lensOpen ? setDrawer('none') : openLens(lensSlot))}>
-                <Icon name="chat" /><span className="drawer-switch-label">同伴</span>
+              <button
+                className="drawer-switch"
+                type="button"
+                aria-pressed={drawer === 'companion'}
+                aria-label="呼出学习同伴（⌘J）"
+                title="学习同伴 / Copilot（⌘J）"
+                onMouseDown={() => {
+                  const text = captureSafePageSelection(route);
+                  pendingButtonSelectionRef.current = { text, at: Date.now() };
+                }}
+                onClick={() => {
+                  const cached = pendingButtonSelectionRef.current;
+                  pendingButtonSelectionRef.current = null;
+                  const text = cached && Date.now() - cached.at < 1500 ? cached.text : undefined;
+                  invokeCopilot(text);
+                }}
+              >
+                <Icon name="chat" />
+                <span className="drawer-switch-label">同伴</span>
+                <kbd className="drawer-switch-kbd" aria-hidden="true">⌘J</kbd>
               </button>
             )}
             {!focusingPaper && (
@@ -525,12 +617,13 @@ export function AppShell({
               openLens(slot, undefined, slot === 'companion' ? classroomCuriosityKey : null);
             }}
             onClose={() => setDrawer('none')}
-            route={route} pageLabel={breadcrumb.join(' / ') || '今天'} settings={settings} chats={chats} onNavigate={navigate}
+            route={route} pageLabel={pageLabel} settings={settings} chats={chats} onNavigate={navigate}
             onOpenSettings={() => {
               setDrawer('none');
               onOpenSettings();
             }}
-            pendingCitation={activeCitation} referenceRequest={referenceRequest}
+            pendingCitation={activeCitation} pendingSelection={activeSelection} focusComposerSeq={companionFocusSeq}
+            referenceRequest={referenceRequest}
             onNavigateOriginal={openReadingOriginal} onReturnNavigate={navigateReference} backtrace={backtracePayload}
             onAskFromBacktrace={payload => {
               const text = [payload.mistakeSummary, payload.anchorText, payload.prompt, payload.summary].filter(Boolean).join('\n');
@@ -557,7 +650,16 @@ export function AppShell({
           />
         )}
       </Suspense>
-      {paletteOpen && <CommandPalette open onClose={() => setPaletteOpen(false)} onNavigate={navigate} onHelp={setHelp} />}
+      {paletteOpen && (
+        <CommandPalette
+          open
+          route={route}
+          pageLabel={pageLabel}
+          onClose={() => setPaletteOpen(false)}
+          onNavigate={navigate}
+          onHelp={setHelp}
+        />
+      )}
       {help === 'shortcuts' && <HelpSheet onClose={() => setHelp(null)} />}
       {help === 'support' && <CrisisSupportSheet onClose={() => setHelp(null)} />}
       <UndoToastHost />

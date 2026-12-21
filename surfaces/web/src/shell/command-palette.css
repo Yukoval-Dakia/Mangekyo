@@ -35,10 +35,19 @@
   .cmd-palette-item.is-active, .cmd-palette-item:hover {
     background: color-mix(in srgb, var(--secondary-container) 72%, var(--surface-container-low));
   }
+  .cmd-palette-item--copilot {
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+    background: color-mix(in srgb, var(--primary-container) 24%, transparent);
+  }
+  .cmd-palette-item--copilot.is-active, .cmd-palette-item--copilot:hover {
+    background: color-mix(in srgb, var(--primary-container) 56%, var(--surface-container-low));
+    border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  }
   .cmd-palette-kind {
     flex: none; min-width: 42px; text-align: center; padding: 2px 8px; border-radius: var(--shape-full);
     background: var(--surface-container); color: var(--on-surface-variant); font-size: var(--type-meta); font-weight: 600;
   }
+  .cmd-palette-kind--copilot { background: var(--primary-container); color: var(--on-primary-container); }
   .cmd-palette-copy { min-width: 0; display: grid; gap: 2px; }
   .cmd-palette-copy :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cmd-palette-copy strong { font-size: var(--type-body); font-weight: 600; color: var(--on-surface); }

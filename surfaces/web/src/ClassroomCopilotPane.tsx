@@ -11,7 +11,9 @@ import type { useConversation } from './conversation';
 import type { ApplySnapshot } from './presentation/TurnArtifact';
 import { EMPTY_MOUNTS, formatCopilotQuote, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
 import MathText from './math-text';
-import type { SpoilerShieldState } from './shell/desk-lens-events';
+import {
+  FOCUS_CLASSROOM_COPILOT_EVENT, type FocusClassroomCopilotDetail, type SpoilerShieldState,
+} from './shell/desk-lens-events';
 import { SpoilerShieldBanner } from './shell/DeskLens';
 import {
   applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText, upsertToolStep,
@@ -115,6 +117,7 @@ function CopilotSession({
   const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
   const sending = Boolean(draft.attempt && !error);
   const sent = useRef(0);
+  const paneRef = useRef<HTMLElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const latestLoadedTurnRef = useRef<string | undefined>(undefined);
@@ -190,6 +193,34 @@ function CopilotSession({
     cite(prefillPrompt);
     onClearPrefill?.();
   }, [archived, cite, focusedBlock, prefillPrompt, onClearPrefill]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onFocusCopilot = (event: Event) => {
+      const detail = (event as CustomEvent<FocusClassroomCopilotDetail | undefined>).detail;
+      paneRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      if (archived) return;
+      const prompt = detail?.prompt?.trim();
+      const quoteText = detail?.quote?.trim();
+      if (prompt || quoteText) {
+        setDrafts(prev => {
+          const existing = prev.get(scope) ?? { ...emptyDraft, id: ++sequence.current };
+          if (existing.attempt && !existing.error) return prev;
+          const nextQuote = !existing.quote && quoteText ? quoteText.slice(0, 600) : existing.quote;
+          const nextInput = prompt
+            ? (existing.input.trim() ? `${existing.input.trim()}\n${prompt}` : prompt).slice(0, 2000)
+            : existing.input;
+          if (nextQuote === existing.quote && nextInput === existing.input) return prev;
+          const edited = { ...existing, error: '', quote: nextQuote, input: nextInput };
+          if (existing.error) delete edited.attempt;
+          return new Map(prev).set(scope, edited);
+        });
+      }
+      composerRef.current?.focus();
+    };
+    window.addEventListener(FOCUS_CLASSROOM_COPILOT_EVENT, onFocusCopilot);
+    return () => window.removeEventListener(FOCUS_CLASSROOM_COPILOT_EVENT, onFocusCopilot);
+  }, [archived, scope]);
 
   const loadTurns = useCallback(async (signal?: AbortSignal, acknowledged?: string) => {
     const request = ++readNumber.current;
@@ -425,7 +456,8 @@ function CopilotSession({
     ? { active: true, label: '答题前只给提示，不直接透答案' } : { active: false };
 
   return (
-    <aside className="classroom-copilot-pane" aria-label="随堂 AI 讲师" data-spoiler-shield={spoilerShield.active ? 'true' : undefined}>
+    <aside ref={paneRef} className="classroom-copilot-pane" aria-label="随堂 AI 讲师"
+      data-copilot-surface="classroom" data-spoiler-shield={spoilerShield.active ? 'true' : undefined}>
       <SurfaceCard tone="low" pad="compact" className="classroom-copilot-card">
         <div className="desk-lens-copilot-top">
           <header className="classroom-copilot-head desk-lens-copilot-head">
