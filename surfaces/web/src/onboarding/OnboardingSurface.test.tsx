@@ -78,7 +78,9 @@ describe('OnboardingSurface conversational Agent flow', () => {
     expect(state.runJob.mock.calls[0]?.[0]).toBe('onboarding');
     expect(state.runJob.mock.calls[0]?.[2]).toMatchObject({
       profileText: draftV1.profileSummary, mode: 'llm',
-      quickPrefs: { subjects: ['物理', '数学'], exams: draftV1.exams, restWeekdays: [6], dailyMinutes: 60, campaign: 'sprint' },
+      quickPrefs: {
+        subjects: ['物理', '数学'], exams: draftV1.exams, restWeekdays: [6], dailyMinutes: 60, campaign: 'sprint',
+      },
     });
     expect(onApplied).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector('.ob-success-card')?.textContent).toContain('2 门学科');

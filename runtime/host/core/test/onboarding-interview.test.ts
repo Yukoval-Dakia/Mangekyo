@@ -95,8 +95,9 @@ describe('openOnboarding.interview', () => {
   });
 
   it('blocks revoked or unauthorized providers with 403 and isolates existingGoal during carePause', async () => {
+    const okReply = JSON.stringify({ reply: '收到', ready: false, suggestions: [] });
     const transport = vi.fn<CompletionTransport>(async () => ({
-      content: JSON.stringify({ reply: '收到', ready: false, suggestions: [] }), finishReason: 'stop', model: 'test-model',
+      content: okReply, finishReason: 'stop', model: 'test-model',
     }));
     const run = (db: ReturnType<typeof fakeDb>, text: string) =>
       openOnboarding(db as never, {} as never, { loadProvider: async () => provider(), transport })

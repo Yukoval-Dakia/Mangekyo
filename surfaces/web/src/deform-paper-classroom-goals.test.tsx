@@ -157,9 +157,11 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     expect(consumePendingCompanionDraft()?.topic).toBe('当前学习目标');
     expect(close).toHaveBeenCalledTimes(1);
 
-    await using manual = scoped(await mountComponent(<EditDialog currentGoal="掌握特征值与对角化" close={vi.fn()} saved={saved} />));
+    const manualEl = <EditDialog currentGoal="掌握特征值与对角化" close={vi.fn()} saved={saved} />;
+    await using manual = scoped(await mountComponent(manualEl));
     await clickElement(manual.container.querySelector<HTMLButtonElement>('.m3e-disclosure-trigger')!);
-    await setInputValue(manual.container.querySelector<HTMLTextAreaElement>('#goal-edit-form textarea')!, '两周内拿下特征值应用题');
+    const goalBox = manual.container.querySelector<HTMLTextAreaElement>('#goal-edit-form textarea')!;
+    await setInputValue(goalBox, '两周内拿下特征值应用题');
     await clickElement(manual.container.querySelector<HTMLButtonElement>('button[form="goal-edit-form"]')!);
     await flushMicrotasks(6);
     expect(posted).toHaveLength(1);
@@ -194,7 +196,8 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     expect(chips).toHaveLength(4);
     await clickElement(chips[0]!);
     await flushMicrotasks(6);
-    expect(puts[0]).toEqual({ persona: { addressAs: '你', tone: 'direct', strictness: 'rigorous', hintPacing: 'direct' } });
+    const directPersona = { addressAs: '你', tone: 'direct', strictness: 'rigorous', hintPacing: 'direct' };
+    expect(puts[0]).toEqual({ persona: directPersona });
     expect(chips[0]!.getAttribute('aria-pressed')).toBe('true');
 
     await clickElement(view.container.querySelector<HTMLButtonElement>('.me-v2-card-head button')!);
@@ -202,12 +205,11 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     expect(consumePendingCompanionDraft()?.topic).toBe('同伴表达风格');
 
     await clickElement(view.container.querySelector<HTMLButtonElement>('.m3e-disclosure-trigger')!);
-    await setInputValue(view.container.querySelector<HTMLTextAreaElement>('.me-v2-persona-custom textarea')!, '遇到几何题先帮我画辅助线直觉');
+    const noteBox = view.container.querySelector<HTMLTextAreaElement>('.me-v2-persona-custom textarea')!;
+    await setInputValue(noteBox, '遇到几何题先帮我画辅助线直觉');
     await clickElement(view.container.querySelector<HTMLButtonElement>('.me-v2-persona-custom button')!);
     await flushMicrotasks(6);
-    expect(puts[1]).toEqual({
-      persona: { addressAs: '你', tone: 'direct', strictness: 'rigorous', hintPacing: 'direct', note: '遇到几何题先帮我画辅助线直觉' },
-    });
+    expect(puts[1]).toEqual({ persona: { ...directPersona, note: '遇到几何题先帮我画辅助线直觉' } });
   });
 
   it('GoalsPrefsSection 支持一键呼出 Copilot、保留新增偏好并严禁泄漏 held 与 refusal 条目', async () => {
@@ -250,7 +252,8 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
       expect(JSON.stringify(draft)).not.toContain(secret);
     }
 
-    await clickElement(view.container.querySelector<HTMLButtonElement>('.mn-goal-cell:nth-child(2) button.m3-btn--tonal')!);
+    const addPrefBtn = view.container.querySelector<HTMLButtonElement>('.mn-goal-cell:nth-child(2) .m3-btn--tonal')!;
+    await clickElement(addPrefBtn);
     const prefInput = view.container.querySelector<HTMLInputElement>('.mn-inline-edit input')!;
     await setInputValue(prefInput, '讲解时多举反例');
     await act(async () => { prefInput.form!.requestSubmit(); });

@@ -173,7 +173,7 @@ describe('McpTransport & ConnectorRegistry', () => {
     resetMcpCircuitBreakers();
   });
 
-  it('allows Fake-IP (198.18.0.0/15) for resolved public domains while blocking literal Fake-IP and private IPs', async () => {
+  it('allows Fake-IP (198.18.0.0/15) for resolved domains while blocking literal Fake-IP & private IPs', async () => {
     resetMcpCircuitBreakers();
     expect(isPrivateIp('198.18.18.185')).toBe(true);
     expect(isPrivateIp('::ffff:198.18.18.185')).toBe(true);

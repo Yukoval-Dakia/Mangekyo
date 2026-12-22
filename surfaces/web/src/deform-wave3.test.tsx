@@ -187,7 +187,10 @@ describe('Wave 3 去表单化交互行为', () => {
   it('ConceptEvolutionCard 快捷演进芯片支持直达 Copilot 与微调框起手填充', async () => {
     const card: Extract<ConceptEvolutionCompression, { mode: 'compressed' }> = {
       mode: 'compressed',
-      idea: { text: null, canEditInPlace: true, target: { id: 'tb-1', title: '极值与拐点', kind: 'textbook', blockId: 'b-1', rev: 1 } },
+      idea: {
+        text: null, canEditInPlace: true,
+        target: { id: 'tb-1', title: '极值与拐点', kind: 'textbook', blockId: 'b-1', rev: 1 },
+      },
       steps: [{ kind: 'scope', month: '2026-12', text: '注意闭区间端点', refs: [] }],
       active: [], settled: [],
     };
