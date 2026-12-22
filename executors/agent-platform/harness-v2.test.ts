@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createRecoveryGuard, resumeAgent, runStructuredSkill, runAgent, runSubagent, ToolRegistry, validateToolSpecArgs,
-  type AgentSpec, type SuspendableOptions, type ToolSpec,
+  createLlmContextCompactor, createRecoveryGuard, manageCommittedContextWindow, resumeAgent, runStructuredSkill,
+  runAgent, runSubagent, ToolRegistry, validateToolSpecArgs,
+  type AgentSpec, type ContextMessageLike, type EffectLedgerPort, type SuspendableOptions, type ToolSpec,
 } from './index.ts';
 
 const provider = { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' };
@@ -237,5 +238,67 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     });
     expect(result.state.activeDiscoveredTools).toEqual([]); expect(execute).not.toHaveBeenCalled();
     expect(result.telemetry.flatMap(r => r.toolCalls.map(t => t.errorCode))).toEqual(Array(3).fill('tool_unavailable'));
+  });
+
+  it('preserves in-window transcripts, compacts incrementally with atomic tool pairs, and degrades cleanly', async () => {
+    const base: ContextMessageLike[] = [
+      { role: 'system', content: 'sys' }, { role: 'user', content: 'goal-1 ' + 'a'.repeat(800) },
+      { role: 'assistant', content: null, tool_calls: [fnCall('c1', 'read', { id: '1' })] },
+      { role: 'tool', tool_call_id: 'c1', name: 'read', content: 'x'.repeat(2_000) },
+      { role: 'user', content: 'turn-2 ' + 'b'.repeat(800) },
+      { role: 'assistant', content: null, tool_calls: [fnCall('c2', 'read', { id: '2' })] },
+      { role: 'tool', tool_call_id: 'c2', name: 'read', content: 'recent-tool-result' },
+    ];
+    const spy = vi.fn(async (m: readonly ContextMessageLike[], _: number, prev?: string) =>
+      `${prev ? 'UPD:' : 'NEW:'}${m.length}`);
+    const inWin = await manageCommittedContextWindow(base, {
+      capabilities: { contextWindow: 128_000, maxOutputTokens: 8_192 }, round: 0, compactor: spy,
+    });
+    const small = { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 900 };
+    const r1 = await manageCommittedContextWindow(base, { capabilities: small, round: 1, compactor: spy });
+    const pairOk = r1.messages.filter(m => m.role === 'tool').every(t => r1.messages.some(m =>
+      m.role === 'assistant' && m.tool_calls?.some(c => (c as { id?: string }).id === t.tool_call_id)));
+    const next: ContextMessageLike[] = [...base, { role: 'user', content: 't3 ' + 'c'.repeat(1_200) },
+      { role: 'assistant', content: 'a3 ' + 'd'.repeat(1_200) }, { role: 'user', content: 'latest' }];
+    const r2 = await manageCommittedContextWindow(next, {
+      capabilities: small, checkpoint: r1.checkpoint!, round: 2, compactor: spy,
+    });
+    const failing = createLlmContextCompactor({
+      provider, timeoutMs: 500, transport: async () => { throw new Error('boom'); },
+    });
+    const r3 = await manageCommittedContextWindow(next, {
+      capabilities: small, checkpoint: r1.checkpoint!, round: 3, compactor: failing,
+    });
+    expect([inWin.compactedMessages, inWin.prunedToolMessages, inWin.messages, spy.mock.calls.length,
+      spy.mock.calls[0]![2], r1.checkpoint?.strategy, pairOk, spy.mock.calls[1]![2],
+      spy.mock.calls[1]![0].includes(base[1]!), r3.checkpoint?.strategy, r3.checkpoint?.summary.includes('NEW:')])
+      .toEqual([0, 0, base, 2, undefined, 'llm', true, r1.checkpoint!.summary, false, 'deterministic', true]);
+  });
+
+  it('force-compacts once on upstream context_length_exceeded using a distinct ledger index', async () => {
+    const indices: number[] = [], seenCounts: number[] = [];
+    const ledger: EffectLedgerPort = {
+      runEffect: (req, invoke) => (indices.push(req.index), invoke(`req-${req.index}`)),
+    };
+    let mainCalls = 0;
+    const res = await runAgent({
+      id: 'overflow-retry', maxRounds: 2, finalize: s => s.lastText,
+      buildInitialMessages: () => [
+        { role: 'system', content: 'sys' }, { role: 'user', content: 'u1 ' + 'a'.repeat(400) },
+        { role: 'assistant', content: 'a1 ' + 'b'.repeat(400) }, { role: 'user', content: 'u2 ' + 'c'.repeat(400) },
+        { role: 'assistant', content: 'a2 ' + 'd'.repeat(400) }, { role: 'user', content: 'u3 final' },
+      ],
+    }, null, {
+      provider, effectLedger: ledger,
+      transport: async (_ep, body) => {
+        const msgs = (JSON.parse(body) as { messages: Array<{ content: string }> }).messages;
+        if (msgs.length === 2 && msgs[1]!.content.includes('<messages>')) return reply('anchored-summary-ok');
+        seenCounts.push(msgs.length);
+        return ++mainCalls === 1
+          ? { rejectedHttpStatus: 400, rejectedReason: 'context_length_exceeded' } : reply('recovered');
+      },
+    });
+    expect([res.output, indices, seenCounts[1]! < seenCounts[0]!, res.state.compaction?.strategy,
+      res.state.roundTelemetry?.[0]?.compacted]).toEqual(['recovered', [0, 40_000, 1], true, 'llm', true]);
   });
 });

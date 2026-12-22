@@ -1,4 +1,5 @@
 export * from './context-manager.ts';
+export * from './compactor.ts';
 export * from './completion-request.ts';
 export * from './json-repair.ts';
 export * from './sanitize-kit.ts';

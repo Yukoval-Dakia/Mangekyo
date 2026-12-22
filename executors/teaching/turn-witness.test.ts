@@ -1,7 +1,11 @@
 import { expect, it, vi } from 'vitest';
-import { createTurnWitnessLedger, exposeRecalledItems } from './turn-witness.ts';
+import type { FactId, Tick } from '@mangekyo/kernel';
+import { carePauseSignal } from './crisis-support.ts';
+import { createTurnWitnessLedger, exposeRecalledItems, type TurnWorkspaceWitness } from './turn-witness.ts';
 import { checkQuotations, recalledEvidence } from './recall-evidence.ts';
 import { lessonFocus, lessonQuotations, quoteLessonReply } from './skills/lesson-reading.ts';
+import { walkCompanionHistory, type GuardableTurn, type HistoryReply, type SessionCompactionCheckpoint } from './turn-context.ts';
+import { mockSettings } from './test/chat.ts';
 
 it('MAN-674 only sent primary memory text is eligible for citation', () => {
   const item = { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 1, epoch: '0', type: 'companion.memoryAssertion' };
@@ -72,4 +76,67 @@ it('MAN-203 only a complete admitted packet in this request counts after checkpo
     resumed.exposeDeliveredRead(content, expose);
   }
   expect(expose).toHaveBeenCalledTimes(1);
+});
+
+it('reuses verified session compaction on overflow and discards checkpoints across privacy cuts', async () => {
+  const settings = mockSettings({
+    baseUrl: 'u', model: 'm', activeProviderId: 'default',
+    capabilities: { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 900 },
+  });
+  const grant = { id: 'mcp1', url: 'https://mcp.test', allowedTools: ['read'] };
+  const runWalk = async (pad: number, ckpt?: SessionCompactionCheckpoint,
+    cut?: 'workspace' | 'mcp' | 'digest' | 'care' | 'memory') => {
+    const body = (tag: string) => `${tag} ${'z'.repeat(pad)}`;
+    const turn = (answer: string, parentId?: string, extra: Partial<GuardableTurn> = {}): GuardableTurn => ({
+      caseId: 'companion', sessionId: 's', answer, parentId, baseUrl: 'u', model: 'm',
+      workspaceRevision: 'rev-2', mcpGrants: [grant], mcpRevision: 'mr-2', ...extra,
+    });
+    const turns: Record<string, GuardableTurn> = {
+      t1: turn(body('secret-t1'), undefined,
+        cut === 'workspace' ? { workspaceRevision: 'rev-1' } : cut === 'mcp' ? { mcpRevision: 'mr-1' } : {}),
+      t2: turn(body('turn-t2'), 't1'), t3: turn(body('turn-t3'), 't2'),
+      t4: turn(body('turn-t4'), 't3'), t5: turn('now', 't4'),
+    };
+    const mk = (id: string, msg: string, extra: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = {}) => ({
+      id, manifest: { inputs: [] }, memoryBasis: { ids: new Set<string>(), objects: [] },
+      value: { action: 'companion_reply', message: msg, learningMemoryDigest: 'd-2', reads: [], ...extra },
+    });
+    const t1Val: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = cut === 'digest'
+      ? { learningMemoryDigest: 'd-1' }
+      : cut === 'care' ? { carePause: carePauseSignal } : cut === 'memory' ? { memoryManagement: true } : {};
+    const replies: Record<string, HistoryReply<TurnWorkspaceWitness>> = {
+      t1: mk('r1', body('ans-t1'), t1Val), t2: mk('r2', body('ans-t2')), t3: mk('r3', body('ans-t3')),
+      t4: mk('r4', body('ans-t4'), ckpt ? { contextCompaction: ckpt } : {}),
+    };
+    const tracked: string[] = [], noop = vi.fn();
+    const res = await walkCompanionHistory(
+      { submission: turns.t5!, settings, grants: [grant], learningMemoryDigest: 'd-2', slotType: 'reply' },
+      {
+        readPriorTurn: async id => ({ ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: turns[id]! }),
+        readReply: async id => replies[id], savedExternalWitnesses: async () => [],
+        isAssessmentSlot: () => false, isRetentionSlot: () => false, confirmExternalSend: async () => undefined,
+        readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
+        proofKey: w => w.id, trackFact: id => tracked.push(id),
+        trackAssessment: noop, trackRetention: noop, trackExternal: noop, trackFeedback: noop,
+      },
+    );
+    res.retain.forEach(fn => fn());
+    return { res, tracked };
+  };
+  const ckptT2: SessionCompactionCheckpoint = { summary: 'SUM-T2', compactedThroughTurnId: 't2', strategy: 'llm' };
+  const ckptT1: SessionCompactionCheckpoint = { summary: 'SUM-T1', compactedThroughTurnId: 't1', strategy: 'llm' };
+  const [under, reused, delta] = await Promise.all([runWalk(10), runWalk(320, ckptT2), runWalk(320, ckptT1)]);
+  expect([under.res.messages.length, under.res.overflowMessages.length, under.res.reusedCompaction,
+    reused.res.reusedCompaction, reused.res.overflowMessages, reused.res.messages.length, reused.tracked]).toEqual([
+    8, 0, undefined, ckptT2, [], 4, ['t4', 't3', 't2', 't1'],
+  ]);
+  expect([delta.res.reusedCompaction, delta.res.priorCompaction, delta.res.overflowThroughTurnId,
+    delta.res.overflowMessages.map(m => m.content.slice(0, 7))]).toEqual([
+    undefined, ckptT1, 't2', ['turn-t2', 'ans-t2 '],
+  ]);
+  for (const cut of ['workspace', 'mcp', 'digest', 'care', 'memory'] as const) {
+    const b = await runWalk(320, ckptT2, cut);
+    expect([b.res.reusedCompaction, b.res.priorCompaction, b.tracked.includes('t1'),
+      JSON.stringify(b.res.overflowMessages).includes('secret-t1')]).toEqual([undefined, undefined, false, false]);
+  }
 });

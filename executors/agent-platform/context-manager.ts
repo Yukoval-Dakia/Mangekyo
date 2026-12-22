@@ -18,7 +18,11 @@ export type ContextMessageLike = {
   readonly name?: string; readonly tool_call_id?: string; readonly tool_calls?: readonly unknown[];
   readonly [key: string]: unknown;
 };
-export type ContextCompactor = (messages: readonly ContextMessageLike[], maxTokens: number) => Promise<string | null>;
+export type ContextCompactor = (
+  messages: readonly ContextMessageLike[],
+  maxTokens: number,
+  previousSummary?: string,
+) => Promise<string | null>;
 export type ManagedContextResult<T extends ContextMessageLike> = Readonly<{
   messages: T[]; prunedToolMessages: number; compactedMessages: number; estimatedTokens: number; checkpoint?: CompactionCheckpoint;
 }>;
@@ -28,16 +32,19 @@ export const estimateTokens = estimateTokenCount;
 export function computeContextBudget(capabilities?: Partial<ModelCapabilities>): ContextBudget {
   const contextWindow = Math.max(4_096, Math.floor(capabilities?.contextWindow ?? 128_000));
   const maxOutputTokens = Math.max(512, Math.floor(capabilities?.maxOutputTokens ?? 8_192));
-  const reservedOutputTokens = Math.min(maxOutputTokens, Math.max(2_048, Math.min(32_768, Math.floor(contextWindow * 0.12))));
+  const reservedOutputTokens = Math.min(
+    maxOutputTokens,
+    Math.max(Math.min(4_096, Math.floor(contextWindow * 0.25)), Math.min(20_000, Math.floor(contextWindow * 0.12))),
+  );
   const usableInputTokens = Math.max(2_048, contextWindow - reservedOutputTokens);
   const autoCompactTokenLimit = capabilities?.autoCompactTokenLimit
-    ? Math.max(2_048, Math.min(usableInputTokens - 512, Math.floor(capabilities.autoCompactTokenLimit)))
+    ? Math.max(512, Math.min(usableInputTokens - 256, Math.floor(capabilities.autoCompactTokenLimit)))
     : Math.floor(usableInputTokens * 0.85);
   return {
     contextWindow, maxOutputTokens, reservedOutputTokens, usableInputTokens, autoCompactTokenLimit,
     historyTokenBudget: Math.floor(autoCompactTokenLimit * 0.72),
     pruneTriggerTokens: Math.floor(autoCompactTokenLimit * 0.76),
-    keepRecentTokens: Math.max(512, Math.min(48_000, Math.floor(usableInputTokens * 0.20))),
+    keepRecentTokens: Math.max(512, Math.min(24_000, Math.floor(usableInputTokens * 0.20))),
   };
 }
 
@@ -63,6 +70,15 @@ function headEndOf(messages: readonly ContextMessageLike[]): number {
   return i;
 }
 
+function toolCallIdsOf(msg: ContextMessageLike): string[] {
+  if (msg.role !== 'assistant' || !Array.isArray(msg.tool_calls)) return [];
+  const ids: string[] = [];
+  for (const call of msg.tool_calls) {
+    if (isRecord(call) && typeof call.id === 'string' && call.id) ids.push(call.id);
+  }
+  return ids;
+}
+
 function findKeepFrom(messages: readonly ContextMessageLike[], start: number, keepRecentTokens: number): number {
   let kept = 0, keepFrom = messages.length;
   for (let i = messages.length - 1; i >= start; i -= 1) {
@@ -71,7 +87,31 @@ function findKeepFrom(messages: readonly ContextMessageLike[], start: number, ke
     kept += t;
     keepFrom = i;
   }
-  while (keepFrom > start && messages[keepFrom]!.role === 'tool') keepFrom -= 1;
+  // Never split assistant(tool_calls) from matching tool results, and never leave a leading orphan tool message.
+  let changed = true;
+  while (changed && keepFrom > start) {
+    changed = false;
+    while (keepFrom > start && messages[keepFrom]?.role === 'tool') {
+      keepFrom -= 1;
+      changed = true;
+    }
+    const tailToolIds = new Set<string>();
+    for (let i = keepFrom; i < messages.length; i += 1) {
+      const m = messages[i]!;
+      if (m.role === 'tool' && typeof m.tool_call_id === 'string' && m.tool_call_id) {
+        tailToolIds.add(m.tool_call_id);
+      }
+    }
+    if (tailToolIds.size > 0) {
+      for (let i = start; i < keepFrom; i += 1) {
+        if (toolCallIdsOf(messages[i]!).some(id => tailToolIds.has(id))) {
+          keepFrom = i;
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
   return keepFrom;
 }
 
@@ -97,29 +137,60 @@ function truncateToolContent(text: string, label: string, maxTokens: number): st
 function pruneOversizedTools<T extends ContextMessageLike>(working: T[], limit: number): { pruned: number; total: number } {
   let pruned = 0, total = sumTokens(working);
   if (total <= limit) return { pruned, total };
-  const indices: number[] = [];
-  let fixed = 0;
+  const candidates: Array<{ idx: number; tokens: number }> = [];
   for (let i = 0; i < working.length; i += 1) {
     const m = working[i]!;
-    if (m.role === 'tool' && typeof m.content === 'string' && estimateTokens(m.content) > 5) {
-      indices.push(i);
-      fixed += 6;
-    } else fixed += messageTokens(m);
+    if (m.role !== 'tool' || typeof m.content !== 'string') continue;
+    const tokens = estimateTokens(m.content);
+    if (tokens > 5) candidates.push({ idx: i, tokens });
   }
-  if (indices.length > 0) {
-    const perTool = Math.max(0, Math.floor((limit - fixed) / indices.length));
-    for (const idx of indices) {
-      const msg = working[idx]!, content = msg.content as string;
-      if (estimateTokens(content) <= perTool) continue;
-      const next = truncateToolContent(content, typeof msg.name === 'string' && msg.name ? msg.name : 'tool', perTool);
-      if (next !== content) {
-        working[idx] = { ...msg, content: next };
-        pruned += 1;
-      }
+  // Last-resort safeguard: shrink only the largest oversized tool payloads until within budget.
+  candidates.sort((a, b) => b.tokens - a.tokens);
+  for (const { idx, tokens } of candidates) {
+    if (total <= limit) break;
+    const excess = total - limit;
+    const targetTokens = Math.max(0, tokens - excess);
+    const msg = working[idx]!, content = msg.content as string;
+    const label = typeof msg.name === 'string' && msg.name ? msg.name : 'tool';
+    const next = truncateToolContent(content, label, targetTokens);
+    if (next !== content) {
+      const oldMsgTokens = messageTokens(msg);
+      working[idx] = { ...msg, content: next };
+      total -= Math.max(0, oldMsgTokens - messageTokens(working[idx]!));
+      pruned += 1;
     }
-    total = sumTokens(working);
   }
-  return { pruned, total };
+  return { pruned, total: sumTokens(working) };
+}
+
+const COMMITTED_HEADER = '[Committed context summary]';
+const DETERMINISTIC_HEADER = '[上下文自动压缩摘要 · 已提交结构化检查点]';
+
+function stripSummaryHeader(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith(COMMITTED_HEADER)) return trimmed.slice(COMMITTED_HEADER.length).trim();
+  if (trimmed.startsWith(DETERMINISTIC_HEADER)) return trimmed.slice(DETERMINISTIC_HEADER.length).trim();
+  return trimmed;
+}
+
+export function formatCommittedCompactionSummary(rawText: string): string {
+  const body = stripSummaryHeader(rawText);
+  return body ? `${COMMITTED_HEADER}\n${body}` : '';
+}
+
+export function buildAnchoredDeterministicSummary(
+  messages: readonly ContextMessageLike[],
+  maxChars = 2_400,
+  previousSummary?: string,
+): string {
+  const prevBody = previousSummary ? stripSummaryHeader(previousSummary) : '';
+  if (!prevBody) return buildDeterministicCompactionSummary(messages, maxChars);
+  const prevBudget = Math.max(120, Math.floor(maxChars * 0.55));
+  const clippedPrev = prevBody.length <= prevBudget ? prevBody : `${prevBody.slice(0, prevBudget - 1)}…`;
+  const deltaBudget = Math.max(120, maxChars - clippedPrev.length - 48);
+  const deltaBody = stripSummaryHeader(buildDeterministicCompactionSummary(messages, deltaBudget));
+  const merged = `${DETERMINISTIC_HEADER}\n先前锚定摘要：\n${clippedPrev}\n新增增量进展：\n${deltaBody}`;
+  return merged.length <= maxChars ? merged : `${merged.slice(0, maxChars - 1)}…`;
 }
 
 export function applyCompactionCheckpoint<T extends ContextMessageLike>(
@@ -138,31 +209,70 @@ function summaryBudgetTokens(messages: readonly ContextMessageLike[], headEnd: n
 
 export async function manageCommittedContextWindow<T extends ContextMessageLike>(
   messages: readonly T[],
-  options: { readonly capabilities?: Partial<ModelCapabilities>; readonly checkpoint?: CompactionCheckpoint; readonly round: number; readonly compactor?: ContextCompactor },
+  options: {
+    readonly capabilities?: Partial<ModelCapabilities>;
+    readonly checkpoint?: CompactionCheckpoint;
+    readonly round: number;
+    readonly compactor?: ContextCompactor;
+    readonly forceCompact?: boolean;
+    readonly maxInputTokens?: number;
+  },
 ): Promise<ManagedContextResult<T>> {
   const budget = computeContextBudget(options.capabilities);
   let working = applyCompactionCheckpoint(messages, options.checkpoint);
   const initialTokens = sumTokens(working);
-  if (initialTokens <= budget.autoCompactTokenLimit) {
+  const effectiveLimit = options.maxInputTokens !== undefined
+    ? Math.min(budget.autoCompactTokenLimit, Math.max(2_048, Math.floor(options.maxInputTokens)))
+    : options.forceCompact
+      ? Math.min(budget.autoCompactTokenLimit, Math.max(2_048, Math.floor(initialTokens * 0.70)))
+      : budget.autoCompactTokenLimit;
+  if (!options.forceCompact && initialTokens <= effectiveLimit) {
     return {
       messages: working, prunedToolMessages: 0, compactedMessages: 0, estimatedTokens: initialTokens,
       ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
     };
   }
-  const headEnd = headEndOf(messages), keepFromRaw = findKeepFrom(messages, headEnd, budget.keepRecentTokens);
+  const headEnd = headEndOf(messages);
+  const prevCount = options.checkpoint
+    ? Math.min(Math.max(0, messages.length - headEnd), Math.max(0, options.checkpoint.compactedCount))
+    : 0;
+  const tailBudget = options.forceCompact
+    ? Math.min(
+        budget.keepRecentTokens,
+        Math.floor(effectiveLimit * 0.20),
+        Math.floor(sumTokens(messages.slice(headEnd + prevCount)) * 0.35),
+      )
+    : budget.keepRecentTokens;
+  const keepFromRaw = findKeepFrom(messages, headEnd, tailBudget);
   let checkpoint = options.checkpoint, compactedMessages = 0;
-  if (keepFromRaw > headEnd + 1) {
-    const toFold = messages.slice(headEnd, keepFromRaw);
-    const maxSummaryTokens = summaryBudgetTokens(messages, headEnd, budget.autoCompactTokenLimit);
-    const llmText = options.compactor ? await options.compactor(toFold, maxSummaryTokens).catch(() => null) : null;
-    const summary = llmText?.trim()
-      ? `[Committed context summary]\n${llmText.trim()}`
-      : buildDeterministicCompactionSummary(toFold, Math.max(80, Math.floor(maxSummaryTokens / 1.5)));
-    checkpoint = { compactedCount: keepFromRaw - headEnd, summary, committedAtRound: options.round, strategy: llmText?.trim() ? 'llm' : 'deterministic' };
+  const targetCount = keepFromRaw - headEnd;
+  const maxSummaryTokens = summaryBudgetTokens(messages, headEnd, effectiveLimit);
+  const shouldCompact = prevCount > 0
+    ? targetCount > prevCount
+    : targetCount > 1 || (targetCount === 1 && (options.forceCompact || messageTokens(messages[headEnd]!) > maxSummaryTokens));
+  if (shouldCompact) {
+    const deltaMessages = messages.slice(headEnd + prevCount, keepFromRaw);
+    const previousSummary = prevCount > 0 ? options.checkpoint?.summary : undefined;
+    const llmText = options.compactor
+      ? await options.compactor(deltaMessages, maxSummaryTokens, previousSummary).catch(() => null)
+      : null;
+    const formattedLlm = llmText?.trim() ? formatCommittedCompactionSummary(llmText) : '';
+    const summary = formattedLlm
+      ? formattedLlm
+      : buildAnchoredDeterministicSummary(deltaMessages, Math.max(240, Math.floor(maxSummaryTokens * 2.5)), previousSummary);
+    checkpoint = {
+      compactedCount: targetCount,
+      summary,
+      committedAtRound: options.round,
+      strategy: formattedLlm ? 'llm' : 'deterministic',
+    };
     working = applyCompactionCheckpoint(messages, checkpoint);
-    compactedMessages = toFold.length;
+    compactedMessages = deltaMessages.length;
   }
-  const trimmed = pruneOversizedTools(working, budget.autoCompactTokenLimit);
+  const postCompactTokens = sumTokens(working);
+  const trimmed = postCompactTokens > effectiveLimit
+    ? pruneOversizedTools(working, effectiveLimit)
+    : { pruned: 0, total: postCompactTokens };
   return {
     messages: working, prunedToolMessages: trimmed.pruned, compactedMessages, estimatedTokens: trimmed.total,
     ...(checkpoint ? { checkpoint } : {}),

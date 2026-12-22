@@ -152,6 +152,12 @@ export function createOpenMemoryRegionHandler<TExpand extends { region: string; 
 export const shouldForwardCompanionProgress = (progress: TeachingProgress, suppressedReply: boolean): boolean =>
   progress.phase !== 'replying' || !suppressedReply;
 
+export type SessionCompactionCheckpoint = Readonly<{
+  summary: string;
+  compactedThroughTurnId: string;
+  strategy: 'llm' | 'deterministic';
+}>;
+
 export function assembleCompanionFeedback<TResult extends Record<string, unknown>, TWrite, TWitness extends TurnWorkspaceWitness>(p: {
   result: TResult;
   generated?: { message: string; steps: string[]; handout?: { readonly blocks: readonly unknown[] } } | undefined;
@@ -160,6 +166,7 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
   historyNotice: string;
   learningMemoryDigest?: string | undefined;
   expandedMemoryDigest?: string | undefined;
+  contextCompaction?: SessionCompactionCheckpoint | undefined;
   writes: TWrite[];
   memoryManagement: boolean;
   workspaceBasis?: TWitness[] | undefined;
@@ -190,6 +197,7 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
             : p.learningMemoryDigest,
         }
       : {}),
+    ...(p.contextCompaction ? { contextCompaction: p.contextCompaction } : {}),
     ...(p.writes.length ? { writes: p.writes } : {}),
     ...(p.memoryManagement ? { memoryManagement: true as const } : {}),
     ...(p.workspaceBasis?.length ? { workspaceBasis: p.workspaceBasis } : {}),
@@ -310,9 +318,39 @@ export type HistoryReply<TWitness extends TurnWorkspaceWitness> = TurnTrackedRep
     memoryManagement?: true;
     carePause?: unknown;
     learningMemoryDigest?: string;
+    contextCompaction?: SessionCompactionCheckpoint;
     workspaceBasis?: readonly TWitness[];
     reads: readonly { id: string; text: string }[];
   };
+};
+
+function validSessionCompaction(value: unknown): SessionCompactionCheckpoint | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.summary === 'string' && v.summary.trim().length > 0 &&
+    typeof v.compactedThroughTurnId === 'string' && v.compactedThroughTurnId.trim().length > 0 &&
+    (v.strategy === 'llm' || v.strategy === 'deterministic')
+  ) {
+    return {
+      summary: v.summary.trim(),
+      compactedThroughTurnId: v.compactedThroughTurnId,
+      strategy: v.strategy,
+    };
+  }
+  return undefined;
+}
+
+export type WalkCompanionHistoryResult<TWitness extends TurnWorkspaceWitness> = {
+  messages: CompanionMessage[];
+  historyNotice: string;
+  retain: (() => void)[];
+  priorBasis: Map<string, TWitness>;
+  focusId: string | undefined;
+  overflowMessages: CompanionMessage[];
+  overflowThroughTurnId?: string;
+  priorCompaction?: SessionCompactionCheckpoint;
+  reusedCompaction?: SessionCompactionCheckpoint;
 };
 
 export async function walkCompanionHistory<
@@ -349,17 +387,26 @@ export async function walkCompanionHistory<
     trackExternal: (witness: TWitness) => void;
     trackFeedback: (id: string, reply: TReply) => void;
   },
-) {
+): Promise<WalkCompanionHistoryResult<TWitness>> {
   const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
   let focusId: string | undefined;
   let historyNotice = '',
     previousId = submission.parentId,
     historyTokens = 0;
+  let inOverflow = false,
+    cutOccurred = false,
+    sawCarePause = false,
+    reachedCandidateCheckpoint = false;
+  let candidateCompaction: SessionCompactionCheckpoint | undefined;
+  let overflowThroughTurnId: string | undefined;
   const priorBasis = new Map<string, TWitness>(),
     retain: (() => void)[] = [],
-    messages: CompanionMessage[] = [];
+    messages: CompanionMessage[] = [],
+    allOverflowMessages: CompanionMessage[] = [],
+    deltaOverflowMessages: CompanionMessage[] = [];
   const coveredReplies = new Set<string>(),
-    seenTurns = new Set<string>();
+    seenTurns = new Set<string>(),
+    inBudgetTurnIds = new Set<string>();
   const ctxBudget = computeContextBudget(settings.capabilities);
   const retainSlots = async <T>(
     slots: readonly TurnSlotInput[],
@@ -378,10 +425,16 @@ export async function walkCompanionHistory<
     const prior = await ports.readPriorTurn(previousId);
     if (!prior) {
       historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
+      cutOccurred = true;
       break;
     }
     const previous = prior.data,
       priorRetainIndex = retain.length;
+    const stopWithCut = (notice?: string) => {
+      if (notice) historyNotice = notice;
+      cutOccurred = true;
+      if (inOverflow) retain.splice(priorRetainIndex);
+    };
     retain.push(() => ports.trackFact(prior.ref.id, prior));
     if (
       previous.sessionId !== submission.sessionId ||
@@ -392,7 +445,7 @@ export async function walkCompanionHistory<
       throw new ChangedEvidence();
     }
     if (previous.workspaceRevision && previous.workspaceRevision !== submission.workspaceRevision) {
-      historyNotice = '工作区授权已变更，本轮省略了使用旧授权的对话。';
+      stopWithCut('工作区授权已变更，本轮省略了使用旧授权的对话。');
       break;
     }
     if (
@@ -401,35 +454,50 @@ export async function walkCompanionHistory<
         previous.mcpRevision !== submission.mcpRevision ||
         JSON.stringify(previous.mcpGrants) !== JSON.stringify(grants))
     ) {
-      historyNotice = '本轮的工具授权已变化，旧工具回复已省略。';
+      stopWithCut('本轮的工具授权已变化，旧工具回复已省略。');
       break;
     }
     const reply = await ports.readReply(previousId, previous);
     if (!reply) {
-      historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
+      stopWithCut('旧回复的依据已变更，本轮从当前消息继续。');
       break;
     }
     const { value: response, manifest } = reply;
     if (response.carePause || evaluateCrisisSupport(previous.answer)) {
-      retain.splice(priorRetainIndex, 1);
+      retain.splice(priorRetainIndex);
+      sawCarePause = true;
+      if (inOverflow) {
+        cutOccurred = true;
+        break;
+      }
       previousId = previous.parentId;
       continue;
     }
     if (response.memoryManagement) {
-      historyNotice = '记忆管理已结束，本轮使用当前获准的记忆。';
+      stopWithCut('记忆管理已结束，本轮使用当前获准的记忆。');
       break;
     }
     if (response.action === 'memory_claim') {
       previousId = previous.parentId;
       continue;
     }
-    historyTokens += estimateTokens(previous.answer) + estimateTokens(response.message) + 12;
-    if (count > 0 && historyTokens > ctxBudget.historyTokenBudget) {
-      if (!historyNotice) historyNotice = '较早的对话已超出当前模型上下文预算，可按需重新检索历史记录。';
+    const turnTokens = estimateTokens(previous.answer) + estimateTokens(response.message) + 12;
+    const enteringOverflow = !inOverflow && messages.length > 0 && historyTokens + turnTokens > ctxBudget.historyTokenBudget;
+    if (enteringOverflow) {
+      if (sawCarePause) {
+        retain.splice(priorRetainIndex);
+        cutOccurred = true;
+        break;
+      }
+      inOverflow = true;
+    }
+    if (!inOverflow) historyTokens += turnTokens;
+
+    const priorMemory = memoryId ? response.reads.find(item => item.id === memoryId) : undefined;
+    if (priorMemory && priorMemory.text !== preference) {
+      stopWithCut();
       break;
     }
-    const priorMemory = memoryId ? response.reads.find(item => item.id === memoryId) : undefined;
-    if (priorMemory && priorMemory.text !== preference) break;
     const retrievalChanged = response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest;
     const previousInputs = manifest.inputs;
     const assessmentSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isAssessmentSlot(i.slotType));
@@ -437,7 +505,7 @@ export async function walkCompanionHistory<
     const external = await ports.savedExternalWitnesses(reply);
     if (response.workspaceBasis?.length || assessmentSlots.length || retentionSlots.length || external.length) {
       if (!submission.workspaceRevision || previous.workspaceRevision !== submission.workspaceRevision) {
-        historyNotice = '工作区授权已变更，本轮省略了使用旧授权的对话。';
+        stopWithCut('工作区授权已变更，本轮省略了使用旧授权的对话。');
         break;
       }
       const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...external];
@@ -446,7 +514,7 @@ export async function walkCompanionHistory<
       try {
         await ports.confirmExternalSend(witnesses);
       } catch {
-        historyNotice = '选源或接收人授权已变化，本轮省略了旧回复。';
+        stopWithCut('选源或接收人授权已变化，本轮省略了旧回复。');
         break;
       }
       retain.push(() => witnesses.forEach(ports.trackExternal));
@@ -463,7 +531,7 @@ export async function walkCompanionHistory<
       }
     }
     if (retrievalChanged) {
-      historyNotice = '记忆范围或依据已变更，本轮从当前学习记录继续。';
+      stopWithCut('记忆范围或依据已变更，本轮从当前学习记录继续。');
       break;
     }
     if (!coveredReplies.has(reply.id)) retain.push(() => ports.trackFeedback(prior.ref.id, reply));
@@ -471,12 +539,83 @@ export async function walkCompanionHistory<
       if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') coveredReplies.add(input.derivationId);
     }
     const request: CompanionMessage = { role: 'user', content: previous.answer };
-    if (count === 0 && response.action === 'companion_reply') {
-      const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
-      focusId = previous.currentObject?.id ?? (refs?.length === 1 ? refs[0]!.id : undefined);
+    const assistantMsg: CompanionMessage = { role: 'assistant', content: response.message };
+    if (!inOverflow) {
+      if (!candidateCompaction && !sawCarePause) {
+        candidateCompaction = validSessionCompaction(response.contextCompaction);
+      }
+      inBudgetTurnIds.add(previousId);
+      if (count === 0 && response.action === 'companion_reply') {
+        const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
+        focusId = previous.currentObject?.id ?? (refs?.length === 1 ? refs[0]!.id : undefined);
+      }
+      messages.unshift(request, assistantMsg);
+    } else {
+      if (!overflowThroughTurnId) overflowThroughTurnId = previousId;
+      allOverflowMessages.unshift(request, assistantMsg);
+      if (candidateCompaction && previousId === candidateCompaction.compactedThroughTurnId) {
+        reachedCandidateCheckpoint = true;
+      } else if (!reachedCandidateCheckpoint) {
+        deltaOverflowMessages.unshift(request, assistantMsg);
+      }
+      if (!candidateCompaction && !sawCarePause) {
+        candidateCompaction = validSessionCompaction(response.contextCompaction);
+      }
     }
-    messages.unshift(request, { role: 'assistant', content: response.message });
     previousId = previous.parentId;
   }
-  return { messages, historyNotice, retain, priorBasis, focusId };
+
+  if (!inOverflow) {
+    return {
+      messages,
+      historyNotice,
+      retain,
+      priorBasis,
+      focusId,
+      overflowMessages: [] as CompanionMessage[],
+    };
+  }
+  const checkpointValid = Boolean(
+    candidateCompaction &&
+    reachedCandidateCheckpoint &&
+    !cutOccurred &&
+    !sawCarePause &&
+    !inBudgetTurnIds.has(candidateCompaction.compactedThroughTurnId),
+  );
+  if (checkpointValid && candidateCompaction) {
+    if (!historyNotice) historyNotice = '较早的对话已压缩为上下文摘要，可按需重新检索历史记录。';
+    return deltaOverflowMessages.length === 0
+      ? {
+          messages,
+          historyNotice,
+          retain,
+          priorBasis,
+          focusId,
+          overflowMessages: [] as CompanionMessage[],
+          reusedCompaction: candidateCompaction,
+          priorCompaction: candidateCompaction,
+        }
+      : {
+          messages,
+          historyNotice,
+          retain,
+          priorBasis,
+          focusId,
+          overflowMessages: deltaOverflowMessages,
+          ...(overflowThroughTurnId ? { overflowThroughTurnId } : {}),
+          priorCompaction: candidateCompaction,
+        };
+  }
+  if (allOverflowMessages.length > 0 && !historyNotice) {
+    historyNotice = '较早的对话已压缩为上下文摘要，可按需重新检索历史记录。';
+  }
+  return {
+    messages,
+    historyNotice,
+    retain,
+    priorBasis,
+    focusId,
+    overflowMessages: allOverflowMessages,
+    ...(allOverflowMessages.length > 0 && overflowThroughTurnId ? { overflowThroughTurnId } : {}),
+  };
 }

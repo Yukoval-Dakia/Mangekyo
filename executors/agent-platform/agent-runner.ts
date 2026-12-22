@@ -14,6 +14,7 @@ import {
   type ProviderTurn, type StructuredProviderError, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { manageCommittedContextWindow, type ContextCompactor } from './context-manager.ts';
+import { createLlmContextCompactor } from './compactor.ts';
 import { assembleCompletionRequest } from './completion-request.ts';
 import {
   AgentError, definedProps, isRecord, mapTransportErrorToAgentError, normalizeRequestId,
@@ -151,7 +152,7 @@ export type AgentSpec<TInput, TOutput> = {
   readonly maxNudges?: number; readonly maxMidFlowRetries?: number; readonly maxContinuations?: number;
   readonly fallbackToJsonOnTool400?: boolean; readonly toollessSystemAppend?: string;
   readonly verifyModelFamily?: boolean; readonly parallelToolCalls?: boolean;
-  readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor; readonly hooks?: AgentHarnessHooks;
+  readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor | false; readonly hooks?: AgentHarnessHooks;
   readonly skills?: SkillRegistry | ((input: TInput) => SkillRegistry | Promise<SkillRegistry>);
   readonly buildInitialMessages: (input: TInput) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
   readonly tools?: (input: TInput) => ToolRegistry | Promise<ToolRegistry>;
@@ -184,7 +185,7 @@ export type AgentRunOptions = {
   readonly maxTokens?: number; readonly maxReplyChars?: number; readonly maxContinuations?: number;
   readonly maxRetries?: number;
   readonly useRecoveryGuard?: boolean; readonly validateToolArgs?: boolean;
-  readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor; readonly hooks?: AgentHarnessHooks;
+  readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor | false; readonly hooks?: AgentHarnessHooks;
   readonly thinkingConfig?: { readonly maxTotalChars?: number; readonly flushChars?: number; readonly flushIntervalMs?: number };
   readonly sink?: StreamEventSink; readonly onCheckpoint?: (state: AgentTurnState) => void | Promise<void>;
   readonly now?: () => number;
@@ -281,6 +282,34 @@ function parseToolOutcomeMeta(content: string, explicitError?: boolean): { reado
   return explicitError ? { status: 'error', errorCode: 'tool_error' } : { status: 'done' };
 }
 
+const CONTEXT_OVERFLOW_RE =
+  /context_length_exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long|exceeds the context/i;
+
+function isContextOverflowRejection(error: unknown): boolean {
+  const transport = error instanceof ProviderTransportFailure
+    ? error
+    : error instanceof AgentError && error.cause instanceof ProviderTransportFailure
+      ? error.cause
+      : undefined;
+  const httpStatus = transport?.httpStatus
+    ?? (typeof (error as { httpStatus?: unknown })?.httpStatus === 'number'
+      ? (error as { httpStatus: number }).httpStatus
+      : undefined);
+  if (httpStatus !== 400 && httpStatus !== 413) return false;
+  const providerError: StructuredProviderError | undefined = transport?.providerError
+    ?? (isRecord(error) && isRecord(error.providerError)
+      ? extractStructuredProviderError(error.providerError)
+      : undefined);
+  if (transport?.fatalKind || classifyFatalProviderErrorKind(httpStatus, providerError)) return false;
+  const fields = [
+    error instanceof Error ? error.message : '',
+    isRecord(error) && typeof error.rejectedReason === 'string' ? error.rejectedReason : '',
+    providerError?.code ?? '',
+    providerError?.type ?? '',
+  ];
+  return fields.some(text => text.length > 0 && CONTEXT_OVERFLOW_RE.test(text));
+}
+
 const hasFatalToolCode = (error: unknown): boolean => {
   const code = isRecord(error) ? error.code : undefined;
   return code === 'evidence_scope' || code === 'access_revoked';
@@ -341,7 +370,23 @@ async function runLoop<TInput, TOutput>(
   const maxContinuations = options.maxContinuations ?? spec.maxContinuations ?? 0;
   const maxReplyChars = options.maxReplyChars ?? 64_000;
   const doomLoopCfg = options.doomLoop !== undefined ? options.doomLoop : spec.doomLoop;
-  const compactor = options.compactor ?? spec.compactor;
+  const configuredCompactor = options.compactor !== undefined ? options.compactor : spec.compactor;
+  let lazyCompactor: ContextCompactor | undefined;
+  const compactor: ContextCompactor | undefined = configuredCompactor === false
+    ? undefined
+    : configuredCompactor ?? ((msgs, maxTokens, previousSummary) => {
+        lazyCompactor ??= createLlmContextCompactor({
+          provider: options.provider,
+          effectBaseIndex: 40_000,
+          ...(options.transport ? { transport: options.transport } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(options.requireDispatch !== undefined ? { requireDispatch: options.requireDispatch } : {}),
+          ...(options.effectLedger
+            ? { runEffect: (req, invoke) => options.effectLedger!.runEffect({ ...req, ...(options.effectMetadata ?? {}) }, invoke) }
+            : {}),
+        });
+        return lazyCompactor(msgs, maxTokens, previousSummary);
+      });
   const hookList = [spec.hooks, options.hooks].filter((h): h is AgentHarnessHooks => Boolean(h));
 
   const state: AgentTurnState = stateInput
@@ -431,183 +476,231 @@ async function runLoop<TInput, TOutput>(
   };
 
   const invokeModelRound = async (
-    roundBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>, requestTag: string,
+    initialBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>,
+    requestTag: string, bumpBase: () => number,
   ) => {
-    if (spec.maxModelCalls !== undefined) {
-      if ((state.modelCalls ?? 0) >= spec.maxModelCalls) throw new AgentError('budget_exceeded', 'Model call budget exceeded.');
-      state.modelCalls = (state.modelCalls ?? 0) + 1;
-    }
-    const roundStartedAt = now();
-    let firstActivityAt: number | undefined;
-    const markActivity = () => { if (firstActivityAt === undefined) firstActivityAt = now(); };
-
     const prepared = spec.transformContext
       ? await spec.transformContext([...state.messages], state, allowTools ? definitions.map(d => d.function.name) : [])
       : [...state.messages];
-    const committed = await manageCommittedContextWindow(prepared, {
-      capabilities, round: state.round, ...definedProps({ checkpoint: state.compaction, compactor }),
-    });
-    const compactedThisRound = committed.compactedMessages > 0 && committed.checkpoint !== undefined;
-    if (compactedThisRound && committed.checkpoint) {
-      state.compaction = committed.checkpoint;
-      for (const h of hookList) await h.onCompaction?.({ round: state.round, checkpoint: committed.checkpoint, compactedMessages: committed.compactedMessages, state });
-    }
-    const managed = committed.messages;
-    for (const h of hookList) await h.beforeModelCall?.({ round: state.round, messages: managed, state });
 
-    const wrapUpReason = !allowTools && state.usedTools ? (state.wrapUpReason ?? 'final_round') : undefined;
-    const wireMessages = wireMessagesFor(managed, protocol, wrapUpReason, spec.wrapUpInstruction);
-    const explicitCap = spec.resolveMaxTokens?.(state, input) ?? options.maxTokens ?? spec.maxTokens;
-    const body = assembleCompletionRequest({
-      provider: options.provider, messages: wireMessages,
-      ...(explicitCap !== undefined ? { explicitMaxTokens: explicitCap } : {}),
-      ...(profile.reasoningEffort !== 'default' ? { reasoningEffort: profile.reasoningEffort } : {}),
-      ...(spec.cacheTtl ? { cacheTtl: spec.cacheTtl } : {}),
-      ...(allowTools ? { tools: definitions, parallelToolCalls: spec.parallelToolCalls } : {}),
-    });
+    let overflowRetried = false;
+    let effectIndex = initialBase;
+    let activeTag = requestTag;
+    let compactOverride: { readonly forceCompact: true; readonly maxInputTokens: number } | undefined;
+    let lastOverflowError: unknown;
+    let lastEstimatedTokens = 0;
 
-    const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
-      if (options.requireDispatch && !dispatch) throw new AgentError('model_unavailable', 'Host dispatch authorization required.');
-      const dispatchEachRequest = options.requireDispatch === 'each-request' && !options.transport;
-      let emittedDelta = '', lastProgressText = '', lastProgressAt = 0, sawTools = false;
-      let roundReportedModel: string | undefined;
-      thinkingFlusher.beginRound();
-      const hooks: ProviderHooks = {
-        allowTools,
+    for (;;) {
+      const committed = await manageCommittedContextWindow(prepared, {
+        capabilities, round: state.round,
         ...definedProps({
-          strictCompletion: spec.strictCompletion,
-          dispatchRequest: dispatchEachRequest && dispatch ? dispatch : undefined,
-          maxRetries: options.maxRetries, ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
+          checkpoint: state.compaction, compactor,
+          forceCompact: compactOverride?.forceCompact, maxInputTokens: compactOverride?.maxInputTokens,
         }),
-        onActivity: markActivity,
-        model: reported => {
-          const valid = spec.verifyModelFamily
-            ? verifyTeachingModel(reported, options.provider.apiKey, profile.model)
-            : providerIdentifier(reported, options.provider.apiKey);
-          if (valid && valid !== roundReportedModel) {
-            roundReportedModel = valid;
-            void options.sink?.onModel?.(valid);
-          }
-        },
-        thinking: delta => { markActivity(); return thinkingFlusher.push(delta); },
-        toolCallsStart: async info => {
-          markActivity();
-          await thinkingFlusher.flush();
-          if (!sawTools) {
-            sawTools = true;
-            await options.sink?.onProgress?.({ phase: 'reading' });
-          }
-          if (info?.id && info?.name) {
-            const visible = definitions.some(d => d.function.name === info.name);
-            await options.sink?.onToolStart?.({
-              id: `${state.round}:${info.id}`, name: info.name,
-              label: (visible && toolRegistry?.get(info.name)?.label) || `Tool · ${info.name}`,
-            });
-          }
-        },
-        ...(options.sink?.onToolCallDelta ? {
-          toolCallDelta: info => {
-            sawTools = true;
-            markActivity();
-            return options.sink!.onToolCallDelta!({ id: `${state.round}:${info.id}`, name: info.name, arguments: info.arguments });
-          },
-        } : {}),
-        content: async rawText => {
-          if (sawTools) return;
-          markActivity();
-          await thinkingFlusher.flush();
-          const cleaned = sanitizeProtocolMarkup(rawText).trimStart();
-          const visible = spec.transformStreamText ? spec.transformStreamText(cleaned) : cleaned;
-          if (options.sink?.onProgress && Date.now() - lastProgressAt >= 80 && visible !== lastProgressText && visible.trim() && visible.length <= maxReplyChars) {
-            lastProgressText = visible;
-            lastProgressAt = Date.now();
-            await options.sink.onProgress({ phase: 'replying', message: visible });
-          }
-          if (options.sink?.onTextDelta && visible.length > emittedDelta.length && visible.length <= maxReplyChars && visible.startsWith(emittedDelta)) {
-            const delta = visible.slice(emittedDelta.length);
-            emittedDelta = visible;
-            await options.sink.onTextDelta(delta);
-          }
-        },
-      };
-
-      const send = () => {
-        let turnSignal = options.signal;
-        if (options.turnTimeoutMs !== undefined) {
-          const remaining = state.startedAtMs + options.turnTimeoutMs - now();
-          if (remaining <= 0) throw new AgentError('timeout', 'Agent turn timed out.');
-          const deadline = AbortSignal.timeout(remaining);
-          turnSignal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+      });
+      lastEstimatedTokens = committed.estimatedTokens;
+      const compactedThisRound = committed.compactedMessages > 0 && committed.checkpoint !== undefined;
+      if (compactedThisRound && committed.checkpoint) {
+        state.compaction = committed.checkpoint;
+        for (const h of hookList) {
+          await h.onCompaction?.({
+            round: state.round, checkpoint: committed.checkpoint, compactedMessages: committed.compactedMessages, state,
+          });
         }
-        return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, 'Model');
+      }
+      if (compactOverride && committed.compactedMessages === 0 && committed.prunedToolMessages === 0) {
+        throw lastOverflowError;
+      }
+      if (spec.maxModelCalls !== undefined) {
+        if ((state.modelCalls ?? 0) >= spec.maxModelCalls) throw new AgentError('budget_exceeded', 'Model call budget exceeded.');
+        state.modelCalls = (state.modelCalls ?? 0) + 1;
+      }
+      const roundStartedAt = now();
+      let firstActivityAt: number | undefined;
+      const markActivity = () => { if (firstActivityAt === undefined) firstActivityAt = now(); };
+
+      const managed = committed.messages;
+      for (const h of hookList) await h.beforeModelCall?.({ round: state.round, messages: managed, state });
+
+      const wrapUpReason = !allowTools && state.usedTools ? (state.wrapUpReason ?? 'final_round') : undefined;
+      const wireMessages = wireMessagesFor(managed, protocol, wrapUpReason, spec.wrapUpInstruction);
+      const explicitCap = spec.resolveMaxTokens?.(state, input) ?? options.maxTokens ?? spec.maxTokens;
+      const body = assembleCompletionRequest({
+        provider: options.provider, messages: wireMessages,
+        ...(explicitCap !== undefined ? { explicitMaxTokens: explicitCap } : {}),
+        ...(profile.reasoningEffort !== 'default' ? { reasoningEffort: profile.reasoningEffort } : {}),
+        ...(spec.cacheTtl ? { cacheTtl: spec.cacheTtl } : {}),
+        ...(allowTools ? { tools: definitions, parallelToolCalls: spec.parallelToolCalls } : {}),
+      });
+
+      const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
+        if (options.requireDispatch && !dispatch) throw new AgentError('model_unavailable', 'Host dispatch authorization required.');
+        const dispatchEachRequest = options.requireDispatch === 'each-request' && !options.transport;
+        let emittedDelta = '', lastProgressText = '', lastProgressAt = 0, sawTools = false;
+        let roundReportedModel: string | undefined;
+        thinkingFlusher.beginRound();
+        const hooks: ProviderHooks = {
+          allowTools,
+          ...definedProps({
+            strictCompletion: spec.strictCompletion,
+            dispatchRequest: dispatchEachRequest && dispatch ? dispatch : undefined,
+            maxRetries: options.maxRetries, ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
+          }),
+          onActivity: markActivity,
+          model: reported => {
+            const valid = spec.verifyModelFamily
+              ? verifyTeachingModel(reported, options.provider.apiKey, profile.model)
+              : providerIdentifier(reported, options.provider.apiKey);
+            if (valid && valid !== roundReportedModel) {
+              roundReportedModel = valid;
+              void options.sink?.onModel?.(valid);
+            }
+          },
+          thinking: delta => { markActivity(); return thinkingFlusher.push(delta); },
+          toolCallsStart: async info => {
+            markActivity();
+            await thinkingFlusher.flush();
+            if (!sawTools) {
+              sawTools = true;
+              await options.sink?.onProgress?.({ phase: 'reading' });
+            }
+            if (info?.id && info?.name) {
+              const visible = definitions.some(d => d.function.name === info.name);
+              await options.sink?.onToolStart?.({
+                id: `${state.round}:${info.id}`, name: info.name,
+                label: (visible && toolRegistry?.get(info.name)?.label) || `Tool · ${info.name}`,
+              });
+            }
+          },
+          ...(options.sink?.onToolCallDelta ? {
+            toolCallDelta: info => {
+              sawTools = true;
+              markActivity();
+              return options.sink!.onToolCallDelta!({ id: `${state.round}:${info.id}`, name: info.name, arguments: info.arguments });
+            },
+          } : {}),
+          content: async rawText => {
+            if (sawTools) return;
+            markActivity();
+            await thinkingFlusher.flush();
+            const cleaned = sanitizeProtocolMarkup(rawText).trimStart();
+            const visible = spec.transformStreamText ? spec.transformStreamText(cleaned) : cleaned;
+            const pushProgress = Boolean(
+              options.sink?.onProgress && Date.now() - lastProgressAt >= 80 && visible !== lastProgressText
+              && visible.trim() && visible.length <= maxReplyChars,
+            );
+            if (pushProgress) {
+              lastProgressText = visible;
+              lastProgressAt = Date.now();
+              await options.sink!.onProgress!({ phase: 'replying', message: visible });
+            }
+            const pushDelta = Boolean(
+              options.sink?.onTextDelta && visible.length > emittedDelta.length
+              && visible.length <= maxReplyChars && visible.startsWith(emittedDelta),
+            );
+            if (pushDelta) {
+              const delta = visible.slice(emittedDelta.length);
+              emittedDelta = visible;
+              await options.sink!.onTextDelta!(delta);
+            }
+          },
+        };
+
+        const send = () => {
+          let turnSignal = options.signal;
+          if (options.turnTimeoutMs !== undefined) {
+            const remaining = state.startedAtMs + options.turnTimeoutMs - now();
+            if (remaining <= 0) throw new AgentError('timeout', 'Agent turn timed out.');
+            const deadline = AbortSignal.timeout(remaining);
+            turnSignal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+          }
+          return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, 'Model');
+        };
+        const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
+        await thinkingFlusher.flush();
+        if ('rejectedHttpStatus' in rawResult) return JSON.stringify(rawResult);
+        const completion = rawResult as Completion;
+        roundReportedModel ??= providerIdentifier(completion.model, options.provider.apiKey);
+        const rawProviderText = 'content' in completion && typeof completion.content === 'string' ? completion.content : '';
+        const rawContent = sanitizeProtocolMarkup(rawProviderText).trim();
+        const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
+        const sharedMeta = definedProps({
+          reportedModel: roundReportedModel,
+          reasoningContent: completion.reasoningContent,
+          usage: completion.usage,
+        });
+        if ('truncated' in completion && completion.truncated) {
+          // The final length frame (or a non-streamed completion) can contain additional visible text.
+          if (rawProviderText && options.sink?.onTextDelta) await hooks.content?.(rawProviderText);
+          return JSON.stringify({ truncated: true, ...(content ? { content } : {}), ...sharedMeta });
+        }
+        const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
+        const protocolSwallowed = !toolCalls.length && rawProviderText.trim().length > 0 && content.trim().length === 0;
+        if (!toolCalls.length && options.sink?.onTextDelta && content.length > emittedDelta.length && content.startsWith(emittedDelta)) {
+          const tail = content.slice(emittedDelta.length);
+          emittedDelta = content;
+          await options.sink.onTextDelta(tail);
+        }
+        return JSON.stringify({
+          ...sharedMeta,
+          ...(toolCalls.length ? { toolCalls } : { content }),
+          ...(protocolSwallowed ? { protocolSwallowed: true } : {}),
+          ...(completion.providerTurn ? { providerTurn: completion.providerTurn } : {}),
+        });
       };
-      const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
-      await thinkingFlusher.flush();
-      if ('rejectedHttpStatus' in rawResult) return JSON.stringify(rawResult);
-      const completion = rawResult as Completion;
-      roundReportedModel ??= providerIdentifier(completion.model, options.provider.apiKey);
-      const rawProviderText = 'content' in completion && typeof completion.content === 'string' ? completion.content : '';
-      const rawContent = sanitizeProtocolMarkup(rawProviderText).trim();
-      const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
-      const sharedMeta = definedProps({
-        reportedModel: roundReportedModel,
-        reasoningContent: completion.reasoningContent,
-        usage: completion.usage,
-      });
-      if ('truncated' in completion && completion.truncated) {
-        // The final length frame (or a non-streamed completion) can contain additional visible text.
-        if (rawProviderText && options.sink?.onTextDelta) await hooks.content?.(rawProviderText);
-        return JSON.stringify({ truncated: true, ...(content ? { content } : {}), ...sharedMeta });
-      }
-      const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
-      const protocolSwallowed = !toolCalls.length && rawProviderText.trim().length > 0 && content.trim().length === 0;
-      if (!toolCalls.length && options.sink?.onTextDelta && content.length > emittedDelta.length && content.startsWith(emittedDelta)) {
-        const tail = content.slice(emittedDelta.length);
-        emittedDelta = content;
-        await options.sink.onTextDelta(tail);
-      }
-      return JSON.stringify({
-        ...sharedMeta,
-        ...(toolCalls.length ? { toolCalls } : { content }),
-        ...(protocolSwallowed ? { protocolSwallowed: true } : {}),
-        ...(completion.providerTurn ? { providerTurn: completion.providerTurn } : {}),
-      });
-    };
 
-    const requestDigest = sha256Hex(JSON.stringify({ endpoint, body }));
-    const raw = options.effectLedger
-      ? await options.effectLedger.runEffect({ index: roundBase, provider: endpoint, model: profile.model, requestDigest, ...(options.effectMetadata ?? {}) }, executeInvoke)
-      : await executeInvoke(`${baseRequestId}-${requestTag}`);
+      try {
+        const requestDigest = sha256Hex(JSON.stringify({ endpoint, body }));
+        const raw = options.effectLedger
+          ? await options.effectLedger.runEffect(
+              { index: effectIndex, provider: endpoint, model: profile.model, requestDigest, ...(options.effectMetadata ?? {}) },
+              executeInvoke,
+            )
+          : await executeInvoke(`${baseRequestId}-${activeTag}`);
 
-    const parsed = JSON.parse(raw) as {
-      rejectedHttpStatus?: number; rejectedReason?: string; truncated?: boolean; reportedModel?: string;
-      usage?: Completion['usage']; toolCalls?: FunctionCall[]; calls?: FunctionCall[];
-      content?: string; message?: string; protocolSwallowed?: boolean; providerTurn?: ProviderTurn; reasoningContent?: string;
-    };
-    if (parsed.rejectedHttpStatus !== undefined) {
-      try { checkProviderOutcome(parsed); } catch (outcomeErr) {
-        if (outcomeErr instanceof Error) (outcomeErr as Error & { httpStatus?: number }).httpStatus = parsed.rejectedHttpStatus;
-        throw outcomeErr;
+        const parsed = JSON.parse(raw) as {
+          rejectedHttpStatus?: number; rejectedReason?: string; truncated?: boolean; reportedModel?: string;
+          usage?: Completion['usage']; toolCalls?: FunctionCall[]; calls?: FunctionCall[];
+          content?: string; message?: string; protocolSwallowed?: boolean; providerTurn?: ProviderTurn; reasoningContent?: string;
+        };
+        if (parsed.rejectedHttpStatus !== undefined) {
+          try { checkProviderOutcome(parsed); } catch (outcomeErr) {
+            if (outcomeErr instanceof Error) (outcomeErr as Error & { httpStatus?: number }).httpStatus = parsed.rejectedHttpStatus;
+            throw outcomeErr;
+          }
+        }
+        if (spec.verifyModelFamily && parsed.reportedModel) {
+          verifyTeachingModel(parsed.reportedModel, options.provider.apiKey, profile.model);
+        }
+        const receipt = { model: parsed.reportedModel, ...(parsed.usage ? { usage: parsed.usage } : {}) };
+        usage.add(receipt);
+        syncUsageToState();
+        await spec.onModelAccepted?.(managed, state, receipt);
+        const totalIn = parsed.usage?.cache_total_input_tokens ?? parsed.usage?.prompt_tokens;
+        const cacheRead = parsed.usage?.cache_read_input_tokens;
+        return {
+          truncated: parsed.truncated === true, content: parsed.content ?? parsed.message ?? '',
+          protocolSwallowed: parsed.protocolSwallowed === true,
+          toolCalls: parsed.toolCalls ?? parsed.calls ?? [],
+          providerTurn: parsed.providerTurn, reasoningContent: parsed.reasoningContent,
+          roundMeta: {
+            startedAtMs: roundStartedAt,
+            ttftMs: firstActivityAt !== undefined ? Math.max(0, firstActivityAt - roundStartedAt) : undefined,
+            inputTokens: parsed.usage?.prompt_tokens, outputTokens: parsed.usage?.completion_tokens,
+            cacheReadTokens: cacheRead, cacheCreationTokens: parsed.usage?.cache_creation_input_tokens,
+            cacheHitRate: totalIn && totalIn > 0 && cacheRead !== undefined ? cacheRead / totalIn : undefined,
+            compacted: compactedThisRound, prunedTools: committed.prunedToolMessages,
+          },
+        };
+      } catch (error) {
+        if (overflowRetried || !isContextOverflowRejection(error) || options.signal?.aborted) throw error;
+        overflowRetried = true;
+        lastOverflowError = error;
+        effectIndex = bumpBase();
+        activeTag = `${requestTag}-compact`;
+        compactOverride = { forceCompact: true, maxInputTokens: Math.max(2_048, Math.floor(lastEstimatedTokens * 0.70)) };
       }
     }
-    if (spec.verifyModelFamily && parsed.reportedModel) verifyTeachingModel(parsed.reportedModel, options.provider.apiKey, profile.model);
-    const receipt = { model: parsed.reportedModel, ...(parsed.usage ? { usage: parsed.usage } : {}) };
-    usage.add(receipt);
-    syncUsageToState();
-    await spec.onModelAccepted?.(managed, state, receipt);
-    const totalIn = parsed.usage?.cache_total_input_tokens ?? parsed.usage?.prompt_tokens, cacheRead = parsed.usage?.cache_read_input_tokens;
-    return {
-      truncated: parsed.truncated === true, content: parsed.content ?? parsed.message ?? '',
-      protocolSwallowed: parsed.protocolSwallowed === true,
-      toolCalls: parsed.toolCalls ?? parsed.calls ?? [], providerTurn: parsed.providerTurn, reasoningContent: parsed.reasoningContent,
-      roundMeta: {
-        startedAtMs: roundStartedAt, ttftMs: firstActivityAt !== undefined ? Math.max(0, firstActivityAt - roundStartedAt) : undefined,
-        inputTokens: parsed.usage?.prompt_tokens, outputTokens: parsed.usage?.completion_tokens,
-        cacheReadTokens: cacheRead, cacheCreationTokens: parsed.usage?.cache_creation_input_tokens,
-        cacheHitRate: totalIn && totalIn > 0 && cacheRead !== undefined ? cacheRead / totalIn : undefined,
-        compacted: compactedThisRound, prunedTools: committed.prunedToolMessages,
-      },
-    };
   };
 
   const recordRoundTelemetry = async (
@@ -673,9 +766,14 @@ async function runLoop<TInput, TOutput>(
       const allowTools = state.toolsEnabled && !finalWrapUp && definitions.length > 0 && state.toolCallCount < toolCallBudget;
 
       let turn: Awaited<ReturnType<typeof invokeModelRound>>;
+      const bumpBase = () => {
+        roundBase += 1;
+        state.effectBase = roundBase;
+        return roundBase;
+      };
       try {
         turn = replay ? replay.pending.turn as typeof turn
-          : await invokeModelRound(roundBase, allowTools, definitions, round === 0 ? 'init' : `step-${round}`);
+          : await invokeModelRound(roundBase, allowTools, definitions, round === 0 ? 'init' : `step-${round}`, bumpBase);
       } catch (rawError) {
         const err = mapTransportErrorToAgentError(rawError);
         const transport = rawError instanceof ProviderTransportFailure
@@ -706,7 +804,7 @@ async function runLoop<TInput, TOutput>(
           }
           roundBase += 1;
           state.effectBase = roundBase;
-          turn = await invokeModelRound(roundBase, false, [], 'init-notools');
+          turn = await invokeModelRound(roundBase, false, [], 'init-notools', bumpBase);
         } else if (state.usedTools && state.midFlowRetries < maxMidFlowRetries && !options.signal?.aborted &&
             (isTrustedTransientUnavailable || isTrustedTransientFailure)) {
           state.midFlowRetries += 1;

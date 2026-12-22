@@ -4,7 +4,8 @@ import {
 } from '@mangekyo/presentation-runtime/mkx';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  AgentBudgets, globalTurnSteeringRegistry, runAgent, ToolRegistry,
+  AgentBudgets, buildAnchoredDeterministicSummary, computeContextBudget, createLlmContextCompactor,
+  formatCommittedCompactionSummary, globalTurnSteeringRegistry, runAgent, ToolRegistry,
   type AgentRunOptions, type AgentSpec, type AgentTurnMessage,
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
@@ -38,7 +39,7 @@ import {
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
   shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
-  type GuardableTurn, type HistoryReply,
+  type GuardableTurn, type HistoryReply, type SessionCompactionCheckpoint,
 } from '../turn-context.ts';
 import { ChangedEvidence } from '../turn-errors.ts';
 import { exposeRecalledItems, type TurnMemoryRead } from '../turn-witness.ts';
@@ -47,7 +48,6 @@ import type {
   ObservedClassroomItem, TurnFactWitness, TurnMemoryPacket, TurnSlotBasis, TurnSlotInput, TurnWitnessLedger, TurnWorkspaceWitness,
 } from '../turn-witness.ts';
 import { createMountGuard } from '../mount-guard.ts';
-import { projectWorkspaceContext } from '../workspace-context.ts';
 import { classroomModelPrompt, parseClassroomTurnReply } from './classroom-skill.ts';
 import { lessonFocus, lessonQuotations, quoteLessonReply } from './lesson-reading.ts';
 
@@ -287,7 +287,7 @@ export async function runCompanionAgent(
       ...(registry.definitions().length ? { tools: () => registry } : {}),
       transformContext(ctx, state, tools) {
         activeCitations = sources();
-        const messages = projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000);
+        const messages = [...ctx];
         const capabilities = mountGuard.capabilities(tools, Boolean(options.stopQuestions));
         const decision = teachingDecision(options.signals ?? {}, capabilities);
         checkPrediction = false;
@@ -670,6 +670,31 @@ export async function executeCompanionTurn<
   history.priorBasis.forEach((w, k) => inherited.set(k, w));
   if (inherited.size) ledger.markWorkspaceDispatch();
   await onProgress({ phase: 'thinking' });
+  let activeCompaction: SessionCompactionCheckpoint | undefined = history.reusedCompaction;
+  if (!activeCompaction && history.overflowMessages.length > 0 && history.overflowThroughTurnId) {
+    const budget = computeContextBudget(settings.capabilities);
+    const maxSummaryTokens = Math.min(1_500, Math.max(256, Math.floor(budget.historyTokenBudget * 0.15)));
+    const compact = createLlmContextCompactor({
+      provider: settings,
+      runEffect,
+      effectBaseIndex: 45_000,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    const llmText = await compact(history.overflowMessages, maxSummaryTokens, history.priorCompaction?.summary);
+    const formatted = llmText?.trim() ? formatCommittedCompactionSummary(llmText) : '';
+    activeCompaction = {
+      summary: formatted || buildAnchoredDeterministicSummary(
+        history.overflowMessages,
+        Math.max(240, Math.floor(maxSummaryTokens * 2.5)),
+        history.priorCompaction?.summary,
+      ),
+      compactedThroughTurnId: history.overflowThroughTurnId,
+      strategy: formatted ? 'llm' : 'deterministic',
+    };
+  }
+  const historyMessages: CompanionMessage[] = activeCompaction
+    ? [{ role: 'user', content: activeCompaction.summary }, ...history.messages]
+    : history.messages;
   const material = composeCompanionMaterial({ attachment });
   const hostCraft = await ports.loadTeachingCraft?.({
     historyLength: history.messages.length,
@@ -875,7 +900,7 @@ export async function executeCompanionTurn<
     (submitted === words || submitted?.endsWith('\n\n' + words));
   const { savedTurnState, ...result } = await runCompanionTurn(
     answer,
-    history.messages,
+    historyMessages,
     material,
     {
       turnId: slotKey,
@@ -1006,6 +1031,7 @@ export async function executeCompanionTurn<
     },
     generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
     historyNotice: history.historyNotice,
+    ...(activeCompaction && !result.carePause ? { contextCompaction: activeCompaction } : {}),
     learningMemoryDigest: learningMemory?.context ? learningMemory.receipt.digest : undefined,
     expandedMemoryDigest: expandedMemory?.receipt.digest,
     writes: [...(workspace?.writes() ?? []), ...memoryWrites],
