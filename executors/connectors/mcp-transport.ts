@@ -98,10 +98,11 @@ function assertNoCredentialLeak(payload: unknown, token: string | undefined): vo
 
 async function sendMcpPost(
   url: URL, allowLoopback: boolean, lookup: DnsLookup | undefined,
-  headers: Headers | Record<string, string>, body: string, signal: AbortSignal, dispatch?: McpDispatch,
+  headers: Headers | Record<string, string>, body: string, signal: AbortSignal,
+  dispatch?: McpDispatch, skipDnsCheck = false,
 ): Promise<Response> {
   checkCircuit(url.href);
-  await verifyMcpNetwork(url, allowLoopback, lookup);
+  if (!skipDnsCheck) await verifyMcpNetwork(url, allowLoopback, lookup);
   const send = async () => {
     try { return await fetch(url.href, { method: 'POST', headers, body, redirect: 'error', signal }); }
     catch (error) {
@@ -355,10 +356,13 @@ export async function callStatelessMcpTool(
   options: McpCallOptions & {
     readonly maxResponseBytes?: number; readonly allowSearch?: boolean;
     readonly allowLoopbackHttp?: boolean; readonly lookup?: DnsLookup;
+    readonly trustedPublicEndpoint?: boolean;
   } = {},
 ): Promise<unknown> {
-  const allowLoopback = options.allowLoopbackHttp ?? true;
+  const trustedPublic = options.trustedPublicEndpoint === true;
+  const allowLoopback = trustedPublic ? false : (options.allowLoopbackHttp ?? true);
   const validated = parseMcpEndpoint(url, allowLoopback, options.allowSearch ?? true);
+  if (trustedPublic && isLiteralIp(normalizeHost(validated.hostname))) throw ssrfError();
   const maxBytes = options.maxResponseBytes ?? defaultMaxResponseBytes;
   const deadline = createDeadline(options.timeoutMs ?? defaultTimeoutMs, options.signal);
   try {
@@ -366,7 +370,7 @@ export async function callStatelessMcpTool(
       validated, allowLoopback, options.lookup,
       { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      deadline.signal, options.dispatch,
+      deadline.signal, options.dispatch, trustedPublic,
     );
     return await readRpcResult(response, 1, deadline.signal, maxBytes, Math.min(maxBytes, defaultMaxEventBytes));
   } finally { deadline.dispose(); }

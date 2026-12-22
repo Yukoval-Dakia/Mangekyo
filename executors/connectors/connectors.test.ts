@@ -3,8 +3,9 @@ import { createServer } from 'node:http'; import type { AddressInfo } from 'node
 import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  assertPublicUrl, assertSafeEndpointUrl, boundedFetch, callMcpTool,
-  createCredentialVault, isPrivateIp, McpTransport, readBoundedBytes, resetMcpCircuitBreakers, withBoundedFetch,
+  assertPublicUrl, assertSafeEndpointUrl, boundedFetch, callMcpTool, callStatelessMcpTool,
+  createCredentialVault, isPrivateIp, McpTransport, readBoundedBytes, resetMcpCircuitBreakers,
+  withBoundedFetch, type McpDispatch,
 } from './index.ts';
 
 const tempDir = async (prefix: string) => {
@@ -170,5 +171,39 @@ describe('McpTransport & ConnectorRegistry', () => {
       expect(degraded.message).toContain(message);
     }
     resetMcpCircuitBreakers();
+  });
+
+  it('enforces Fake-IP SSRF by default in callStatelessMcpTool and gates trustedPublicEndpoint strictly', async () => {
+    resetMcpCircuitBreakers();
+    const exaUrl = 'https://mcp.exa.ai/mcp?tools=web_search_exa';
+    const fakeIpLookup = vi.fn(async () => [{ address: '198.18.18.185' }]);
+    const okJson = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'exa-ok' }] } });
+    const mockDispatch = vi.fn(async () =>
+      new Response(okJson, { status: 200, headers: { 'content-type': 'application/json' } }));
+    const dispatch = mockDispatch as unknown as McpDispatch;
+
+    await expect(callStatelessMcpTool(exaUrl, 'web_search_exa', { query: 'test' }, {
+      lookup: fakeIpLookup, dispatch,
+    })).rejects.toMatchObject({ code: 'ssrf_blocked' });
+    expect(fakeIpLookup).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).not.toHaveBeenCalled();
+
+    for (const unsafeUrl of [
+      'http://mcp.exa.ai/mcp', 'http://127.0.0.1:8080/mcp', 'https://localhost/mcp',
+      'https://198.18.18.185/mcp', 'https://10.0.0.1/mcp', 'https://[::1]/mcp', 'https://93.184.216.34/mcp',
+    ]) {
+      await expect(callStatelessMcpTool(unsafeUrl, 'web_search_exa', { query: 'test' }, {
+        allowLoopbackHttp: true, trustedPublicEndpoint: true, dispatch,
+      })).rejects.toThrow();
+    }
+    expect(mockDispatch).not.toHaveBeenCalled();
+
+    fakeIpLookup.mockClear();
+    const result = await callStatelessMcpTool(exaUrl, 'web_search_exa', { query: 'test' }, {
+      lookup: fakeIpLookup, trustedPublicEndpoint: true, dispatch,
+    });
+    expect(result).toEqual({ content: [{ type: 'text', text: 'exa-ok' }] });
+    expect(fakeIpLookup).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
   });
 });

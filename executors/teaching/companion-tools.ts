@@ -2,13 +2,11 @@ import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  assembleCompletionRequest, createMcpToolSpecs, defineToolSpec, findToolsSpec, formatCurrentDatePrompt,
+  createMcpToolSpecs, defineToolSpec, findToolsSpec, formatCurrentDatePrompt,
   PromptComposer, type SkillRegistry, type AgentCheckpointStore, type AgentTurnMessage, type EffectLedgerPort,
   type McpPort, type ToolDefinition, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
-import {
-  invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel,
-} from '@mangekyo/executor-llm-transport';
+import { profileFor, TeachingError } from '@mangekyo/executor-llm-transport';
 import { createStudyTools, studyToolDefinition, type PythonAttemptsRead, type StudyToolName } from './agent-tools.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
 import { createSimpleEffectLedger } from './authoring-shared.ts';
@@ -30,8 +28,7 @@ import {
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionMarker, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { teachingSkillSections } from './skill-content.ts';
-import { containsPrivateField, isPublicStudyQuery, pinPublicSearchArgs } from './tool-input.ts';
-import { learningToolError } from './tool-error.ts';
+import { pinPublicSearchArgs } from './tool-input.ts';
 import { methodLocator, type PreparedRecall, type TurnWorkspaceWitness } from './turn-witness.ts';
 import {
   editHandoutBlocksTool, modelWriteOutput, retrieveMemoryDefinition, legacyWorkspaceDefinitions, workspaceToolResult,
@@ -95,7 +92,6 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
     allowSearch?: boolean;
     exaApiKey?: string;
     publicSearchQuery?: string;
-    checkPublicQuery?: boolean;
     mcpServers?: McpServer[];
     workspace?: StudyWorkspaceTools;
   };
@@ -161,7 +157,6 @@ export type CompanionToolsConfig = Readonly<
   >
 > & {
   readonly connections: McpTurnConnections;
-  readonly privateSources?: () => string[];
   readonly learnerTexts?: () => readonly string[];
   readonly discoverTools?: boolean;
   readonly skillRegistry?: SkillRegistry;
@@ -227,7 +222,6 @@ export const companionSynonyms: readonly (readonly string[])[] = [
 
 export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const { model } = profileFor(cfg.provider);
-  const endpoint = providerEndpoint(cfg.provider);
   const tools = cfg.tools && createStudyTools(cfg.tools);
   const workspace = cfg.tools?.workspace;
   const pinnedQuery = cfg.tools?.publicSearchQuery?.trim();
@@ -323,33 +317,6 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     },
   }));
 
-  async function publicQueryRejected(name: string, args: Record<string, unknown>, step: number) {
-    if (name !== 'exa_search' || !cfg.tools?.checkPublicQuery) return false;
-    if (typeof args.query !== 'string' || !isPublicStudyQuery(args.query)) return true;
-    if (containsPrivateField(args.query, cfg.privateSources?.() ?? [])) return true;
-    const body = assembleCompletionRequest({
-      provider: cfg.provider,
-      explicitMaxTokens: 1024,
-      messages: [
-        { role: 'system', content: companionText('search-privacy') },
-        { role: 'user', content: JSON.stringify({ query: args.query }) },
-      ],
-    });
-    const raw = await cfg.runEffect({ index: 1000 + step, model, provider: endpoint, requestDigest: hash(body) }, async reqId => {
-      const reply = await invokeWatchedCompletion(endpoint, body, cfg.provider, reqId, {}, undefined, AbortSignal.timeout(8_000)).catch(
-        e =>
-          e instanceof TeachingError && ['provider_unavailable', 'provider_timeout', 'provider_response'].includes(e.code)
-            ? null
-            : Promise.reject(e),
-      );
-      if (!reply || 'truncated' in reply || 'rejectedHttpStatus' in reply || !reply.model || typeof reply.content !== 'string')
-        return 'DENY';
-      verifyTeachingModel(reply.model, cfg.provider.apiKey, model);
-      return publicAssistantContent(reply.content).trim() === 'ALLOW' ? 'ALLOW' : 'DENY';
-    });
-    return raw !== 'ALLOW';
-  }
-
   const builtinSpecs = studyDefs.map(def => {
     const name = def.function.name;
     return defineToolSpec(def, {
@@ -360,11 +327,6 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       summarizeArgs: a => (name === 'exa_search' ? undefined : toolCallSummary(name, a)),
       async execute(rawArgs, ctx) {
         const args = pinPublicSearchArgs(name, rawArgs, pinnedQuery);
-        if (await publicQueryRejected(name, args, ctx.step)) {
-          const content = JSON.stringify(learningToolError('invalid_args', 'query', '请改用去个人化的公开知识关键词。'));
-          cfg.onResultMeta(ctx.callId, name, true, content);
-          return teachingToolResult(content, { summary: '公开检索 · 查询未发送' });
-        }
         if (name === 'read_file' || name === 'write_file') {
           const v = await tools!.execute(name, args);
           const content = typeof v === 'string' ? v : JSON.stringify(v);

@@ -1,10 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import {
   MAX_INTERVIEW_MESSAGE_CHARS, MAX_INTERVIEW_MESSAGES, OnboardingInterviewSkill, OnboardingSkill,
   parseOnboardingInput, parseOnboardingInterviewInput, parseOnboardingInterviewOutput, runOnboardingInterview,
 } from './onboarding-skill.ts';
-import { isPublicStudyQuery } from '../tool-input.ts';
 import { mockSettings, model } from '../test/chat.ts';
 
 const baseDraft = {
@@ -156,57 +155,6 @@ describe('onboarding agent budgets, tools, and protocol', () => {
     expect(plan.campaign).toBe('recovery');
     expect(plan.restWeekdays).toEqual([6]);
     expect(plan.exams).toEqual(baseDraft.exams);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('blocks PII and private-source exa_search queries with zero network calls', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const planTools = await OnboardingSkill.tools!({
-      profileText: '姓名：林小满，学校：海淀实验中学，想备考物理',
-      currentDate: '2026-04-20',
-      timeZone: 'Asia/Shanghai',
-      allowSearch: true,
-      exaApiKey: 'exa-test-key',
-    });
-    const ivTools = await OnboardingInterviewSkill.tools!({
-      messages: [{ role: 'user', content: '我叫陈默，在南山中学读高二，想看高考日期' }],
-      currentDate: '2026-04-20',
-      timeZone: 'Asia/Shanghai',
-      context: { existingGoal: '学号：20260988 目标物理冲刺' },
-      allowSearch: true,
-      exaApiKey: 'exa-test-key',
-    });
-    const ctx = {
-      callId: 'c1', step: 1, round: 1, priorRead: Promise.resolve(),
-      signal: new AbortController().signal, archive: {} as never,
-    };
-    const planSearch = planTools.get('exa_search')!;
-    const ivSearch = ivTools.get('exa_search')!;
-    const badQueries = [
-      'alice@school.edu.cn 高考',
-      '13800138000 物理',
-      '01ARZ3NDEKTSV4RRFFQ69G5FAV 考纲',
-      '11010120080101123X 考试',
-      '姓名：林小满 物理',
-      '学校：海淀实验中学 期中',
-      '"高二物理"',
-      '高考物理\n时间',
-      '林小满 物理考纲',
-      '海淀实验中学 期中时间',
-    ];
-    for (const query of badQueries) {
-      const res = await planSearch.execute({ query }, ctx);
-      expect(res).toMatchObject({ isError: true });
-    }
-    for (const query of ['陈默 高考', '南山中学 物理期中', '20260988 冲刺']) {
-      const res = await ivSearch.execute({ query }, ctx);
-      expect(res).toMatchObject({ isError: true });
-    }
-    expect(isPublicStudyQuery('2026年全国高考物理时间')).toBe(true);
-    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('never misaligns single-discipline quickPrefs or attaches dropped-subject starter questions', async () => {
