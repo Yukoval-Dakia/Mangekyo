@@ -32,26 +32,23 @@ function makeRange(text: string, node: Node | null, overrides: Partial<Range> = 
   const fragment = document.createDocumentFragment();
   if (node) fragment.appendChild(node.cloneNode(true));
   return {
-    startContainer: node,
-    endContainer: node,
-    commonAncestorContainer: node,
-    cloneContents: () => fragment,
-    toString: () => text,
-    ...overrides,
+    startContainer: node, endContainer: node, commonAncestorContainer: node,
+    cloneContents: () => fragment, toString: () => text, ...overrides,
   } as unknown as Range;
 }
 
 function stubSelection(text: string, node: Node | null, ranges?: readonly Range[]) {
   const list = ranges ?? [makeRange(text, node)];
   vi.spyOn(window, 'getSelection').mockReturnValue({
-    isCollapsed: false,
-    rangeCount: list.length,
-    anchorNode: node,
-    focusNode: node,
-    getRangeAt: (index: number) => list[index]!,
-    toString: () => text,
+    isCollapsed: false, rangeCount: list.length, anchorNode: node, focusNode: node,
+    getRangeAt: (index: number) => list[index]!, toString: () => text,
   } as unknown as Selection);
 }
+
+const makeRoom = (sessionId: string, block: HandoutBlock): Classroom => ({
+  id: ROOM_ID, sessionId, topic: '力学', status: 'active', rev: 1, minutes: 10,
+  activeStepId: null, steps: [], handout: { version: 2, rev: 1, blocks: [block] },
+});
 
 function renderShell(route: string, active: string, breadcrumb: string[], children?: ReactNode) {
   return (
@@ -65,20 +62,15 @@ function renderShell(route: string, active: string, breadcrumb: string[], childr
 }
 
 beforeEach(() => {
-  localStorage.clear();
-  sessionStorage.clear();
-  clearPendingCompanionDraft();
+  localStorage.clear(); sessionStorage.clear(); clearPendingCompanionDraft();
   setClassroomCuriosityAllowed(ROOM_ID, null);
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [] }))));
   mockStream();
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-  localStorage.clear();
-  sessionStorage.clear();
-  clearPendingCompanionDraft();
+  vi.unstubAllGlobals(); vi.restoreAllMocks();
+  localStorage.clear(); sessionStorage.clear(); clearPendingCompanionDraft();
   setClassroomCuriosityAllowed(ROOM_ID, null);
 });
 
@@ -128,13 +120,9 @@ it('⌘J 在 /companion 聚焦主页输入框，在活跃课堂派发聚焦事�
 
   const block: HandoutBlock = {
     id: 'b1', kind: 'question', title: '牛顿第二定律', status: 'unpresented',
-    questionRef: { id: 'q1', rev: 1, source: 'inline' },
-    snapshot: { prompt: '求加速度', kind: 'short-answer' },
+    questionRef: { id: 'q1', rev: 1, source: 'inline' }, snapshot: { prompt: '求加速度', kind: 'short-answer' },
   };
-  const room: Classroom = {
-    id: ROOM_ID, sessionId: 'sess-room', topic: '力学', status: 'active', rev: 1, minutes: 15,
-    activeStepId: null, steps: [], handout: { version: 2, rev: 1, blocks: [block] },
-  };
+  const room = makeRoom('sess-room', block);
   vi.spyOn(transport, 'api').mockResolvedValue({ id: room.sessionId, status: 'ready', turns: [] });
   const onRoomFocus = vi.fn();
   window.addEventListener(FOCUS_CLASSROOM_COPILOT_EVENT, onRoomFocus);
@@ -185,10 +173,7 @@ it('⌘K Omnibox 空查询置顶呼出项，任意无匹配指令回车直达 Co
   const block: HandoutBlock = {
     id: 'b2', kind: 'explanation', title: '讲解', status: 'presented', markdown: '先看受力。',
   };
-  const room: Classroom = {
-    id: ROOM_ID, sessionId: 'sess-omni', topic: '力学', status: 'active', rev: 1, minutes: 10,
-    activeStepId: null, steps: [], handout: { version: 2, rev: 1, blocks: [block] },
-  };
+  const room = makeRoom('sess-omni', block);
   vi.spyOn(transport, 'api').mockResolvedValue({ id: room.sessionId, status: 'ready', turns: [] });
   await using cls = scoped(await mountComponent(renderShell(
     `/classroom/${ROOM_ID}`, '/classroom', ['课堂'],
@@ -292,16 +277,11 @@ it('全站路由展示对应语境与 1-Tap 意图芯片，点击即填输入框
     return {};
   });
   const cases: readonly [string, string, string][] = [
-    ['/today', '今天', '帮我重排今天计划'],
-    ['/materials', '材料', '针对薄弱点出一套微卷'],
-    ['/textbooks/page', '活教材', '从材料写一章活教材'],
-    ['/classroom', '课堂', '帮我备一节新课'],
-    ['/me', '我', '更新目标与同伴风格'],
-    ['/me/memory', '记忆网络', '更新目标与同伴风格'],
-    ['/studio-critique', '精修工作室', '帮我压测当前稿件'],
-    ['/review', '错题回看', '给我讲清最早走偏的一步'],
-    [`/papers/${PAPER_ID}`, '试卷', '给我讲清最早走偏的一步'],
-    ['/onboarding', '开始建档', '一句话帮我建档开局'],
+    ['/today', '今天', '帮我重排今天计划'], ['/materials', '材料', '针对薄弱点出一套微卷'],
+    ['/textbooks/page', '活教材', '从材料写一章活教材'], ['/classroom', '课堂', '帮我备一节新课'],
+    ['/me', '我', '更新目标与同伴风格'], ['/me/memory', '记忆网络', '更新目标与同伴风格'],
+    ['/studio-critique', '精修工作室', '帮我压测当前稿件'], ['/review', '错题回看', '给我讲清最早走偏的一步'],
+    [`/papers/${PAPER_ID}`, '试卷', '给我讲清最早走偏的一步'], ['/onboarding', '开始建档', '一句话帮我建档开局'],
   ];
   await using view = scoped(await mountComponent(
     <CompanionLensSlot open route="/today" pageLabel="今天" settings={settings} chats={CHATS}
@@ -393,25 +373,23 @@ it('安全回归 S1–S4：AuthGate 排除、多 Range fail-closed、顶栏按�
   await flushMicrotasks(6);
   expect(view.container.querySelector('.companion-quote-chip')?.textContent).toContain('安全引用内容');
 
+  const fireWatermark = (v: string) => {
+    localStorage.setItem('mangekyo:lifecycle-watermark', v);
+    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+  };
   await pressKey(window, 'k', { metaKey: true });
   expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
   await act(async () => notifyAccessChange());
   expect(view.container.querySelector('.cmd-palette')).toBeNull();
   await pressKey(window, 'k', { metaKey: true });
   expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
-  await act(async () => {
-    localStorage.setItem('mangekyo:lifecycle-watermark', '99');
-    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
-  });
+  await act(async () => fireWatermark('99'));
   expect(view.container.querySelector('.cmd-palette')).toBeNull();
 });
 
 it('行为回归 C1–C3：课堂无变化聚焦保错、direct 草稿隔离、锁定态保护 suggestedDraft.force', async () => {
   const block: HandoutBlock = { id: 'b-c1', kind: 'explanation', title: '例题', status: 'presented', markdown: '推导' };
-  const room: Classroom = {
-    id: ROOM_ID, sessionId: 'sess-c1', topic: '力学', status: 'active', rev: 1, minutes: 10,
-    activeStepId: null, steps: [], handout: { version: 2, rev: 1, blocks: [block] },
-  };
+  const room = makeRoom('sess-c1', block);
   vi.spyOn(transport, 'api').mockImplementation(async (_path, init) => {
     if (init?.method === 'POST') throw new Error('网络发送失败');
     return { id: room.sessionId, status: 'ready', turns: [] };
@@ -448,26 +426,14 @@ it('行为回归 C1–C3：课堂无变化聚焦保错、direct 草稿隔离、�
   expect(consumeDirectPendingCompanionDraft()).toBeNull();
 
   localStorage.setItem('mangekyo:draft:drawer:new', '锁定前草稿');
-  await using pane = scoped(await mountComponent(
-    <CompanionCorePane
-      mode="lens" active settings={undefined}
-      suggestedDraft={{ text: '锁定时不应写入', seq: 1, force: true }}
-    />,
-  ));
+  const paneEl = (s: typeof settings | undefined, text: string, seq: number) => (
+    <CompanionCorePane mode="lens" active settings={s} suggestedDraft={{ text, seq, force: true }} />
+  );
+  await using pane = scoped(await mountComponent(paneEl(undefined, '锁定时不应写入', 1)));
   const ta = () => pane.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
   expect(ta().value).toBe('锁定前草稿');
-  await pane.rerender(
-    <CompanionCorePane
-      mode="lens" active settings={settings}
-      suggestedDraft={{ text: '锁定时不应写入', seq: 1, force: true }}
-    />,
-  );
+  await pane.rerender(paneEl(settings, '锁定时不应写入', 1));
   expect(ta().value).toBe('锁定前草稿');
-  await pane.rerender(
-    <CompanionCorePane
-      mode="lens" active settings={settings}
-      suggestedDraft={{ text: '解锁后直达', seq: 2, force: true }}
-    />,
-  );
+  await pane.rerender(paneEl(settings, '解锁后直达', 2));
   expect(ta().value).toBe('锁定前草稿\n解锁后直达');
 });

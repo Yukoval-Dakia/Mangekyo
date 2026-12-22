@@ -191,7 +191,6 @@ export async function runCompanionAgent(
     const built = await buildCompanionSpecs({
       ...options,
       connections,
-      privateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
       learnerTexts: () => [...(options.learnerMessages ?? []), ...extractLearnerUtterances(liveMessages)],
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
@@ -982,7 +981,6 @@ export async function executeCompanionTurn<
           ? {
               tools: {
                 exaApiKey: settings.exaApiKey,
-                checkPublicQuery: true,
                 mcpServers,
                 ...(agentWorkspace ? { workspace: agentWorkspace } : {}),
                 allowSearch: submission.allowSearch === true && settings.allowSearch,

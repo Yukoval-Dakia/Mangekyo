@@ -6,7 +6,7 @@ import { HttpValidationError, readBoundedText, withBoundedFetch } from '@mangeky
 import { isRecord } from '@mangekyo/kernel';
 import { randomUUID } from 'node:crypto';
 import { sdkMethods, type PythonRead } from './python-sdk.ts';
-import { isRejectedPublicSearchQuery, pinPublicSearchArgs, textSchema, toolDef } from './tool-input.ts';
+import { pinPublicSearchArgs, textSchema, toolDef } from './tool-input.ts';
 import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
 
 const MAX_CODE_CHARS = 20_000, MAX_PYTHON_INPUT_BYTES = 256 * 1024;
@@ -16,6 +16,7 @@ const PYTHON_TIMEOUT_MS = 8_000, SEARCH_TIMEOUT_MS = 8_000;
 const calculationImage = 'mangekyo-calculation:1';
 const MAX_QUERY_CHARS = 500, MAX_SEARCH_RESPONSE_BYTES = 64 * 1024, MAX_SEARCH_RESULT_CHARS = 12_000;
 const EXA_ENDPOINT = 'https://api.exa.ai/search';
+const EXA_MCP_ENDPOINT = 'https://mcp.exa.ai/mcp?tools=web_search_exa';
 const baseNames = ['read_file', 'write_file'] as const;
 const INVALID_FILENAME_MSG = '请输入一个不含路径或控制字符的文件名（可含中文、字母、数字、空格和常见符号，120 字以内）。';
 const unsafeFilenameCharacter = /[\\/\u0000-\u001f\u007f-\u009f\ufffd-\uffff]/u;
@@ -344,7 +345,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     try {
       if (!exaApiKey) {
         try {
-          const raw = await callStatelessMcpTool('https://mcp.exa.ai/mcp?tools=web_search_exa', 'web_search_exa', { query, numResults: 2 }, {
+          const raw = await callStatelessMcpTool(EXA_MCP_ENDPOINT, 'web_search_exa', { query, numResults: 2 }, {
             timeoutMs: SEARCH_TIMEOUT_MS, maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES, ...(dispatch ? { dispatch } : {}),
           });
           const result = isRecord(raw) ? raw as { isError?: boolean; content?: unknown } : undefined;
@@ -412,7 +413,6 @@ export function studyToolDefinition(
 
 export function buildSearchSpecs(opts: {
   allowSearch?: boolean; exaApiKey?: string; pinnedQuery?: string; searchDesc: string;
-  enforcePublicQuery?: boolean; privateSources?: readonly string[];
   publishArchive?: boolean; summarizeResult?: (name: string, args: Record<string, unknown>, output: string) => string;
 }): ToolSpec[] {
   if (!opts.allowSearch) return [];
@@ -425,12 +425,6 @@ export function buildSearchSpecs(opts: {
       : {}),
     async execute(args, ctx) {
       const effectiveArgs = pinPublicSearchArgs(name, args, opts.pinnedQuery);
-      if (opts.enforcePublicQuery && isRejectedPublicSearchQuery(effectiveArgs.query, opts.privateSources)) {
-        const content = JSON.stringify(
-          learningToolError('invalid_args', 'query', '请改用去个人化的公开考试或考纲关键词。'),
-        );
-        return teachingToolResult(content, { summary: '公开检索 · 查询未发送' });
-      }
       const out = await study.execute(name, effectiveArgs);
       return teachingToolResult(
         out, {}, opts.publishArchive ? { archive: ctx.archive, name, step: ctx.step } : undefined,

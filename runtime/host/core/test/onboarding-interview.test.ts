@@ -48,27 +48,12 @@ function fakeDb(opts: { existingGoal?: string; carePaused?: boolean } = {}) {
 }
 
 function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
-  const profile = {
-    id: 'p1',
-    label: '测试模型',
-    baseUrl: 'https://llm.example.test/v1',
-    model: 'test-model',
-    protocol: 'openai' as const,
-    reasoningEffort: 'medium',
-    apiKey: 'sk-test-1234',
-    credentialRevision: 'rev-1',
+  const p = {
+    id: 'p1', label: '测试模型', baseUrl: 'https://llm.example.test/v1', model: 'test-model',
+    protocol: 'openai' as const, reasoningEffort: 'medium', apiKey: 'sk-test-1234', credentialRevision: 'rev-1',
   };
   return {
-    baseUrl: profile.baseUrl,
-    model: profile.model,
-    protocol: profile.protocol,
-    reasoningEffort: profile.reasoningEffort,
-    apiKey: profile.apiKey,
-    activeProviderId: profile.id,
-    providers: [profile],
-    mcpServers: [],
-    exaApiKey: 'exa-secret',
-    allowSearch: true,
+    ...p, activeProviderId: p.id, providers: [p], mcpServers: [], exaApiKey: 'exa-secret', allowSearch: true,
     ...overrides,
   };
 }
@@ -76,10 +61,11 @@ function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
 let tempDir = '';
 let accessPath = '';
 let prevAccessEnv: string | undefined;
-
-function writeAccess(routes: Record<string, unknown>) {
+const grant = (enabled: boolean, credentialRevision = 'rev-1', revision = 'g1') => ({
+  p1: { enabled, baseUrl: 'https://llm.example.test/v1', protocol: 'openai', credentialRevision, revision },
+});
+const writeAccess = (routes: Record<string, unknown>) =>
   writeFileSync(accessPath, JSON.stringify({ version: 1, routes }));
-}
 
 describe('openOnboarding.interview', () => {
   beforeEach(() => {
@@ -109,86 +95,39 @@ describe('openOnboarding.interview', () => {
   });
 
   it('blocks revoked or unauthorized providers with 403 and isolates existingGoal during carePause', async () => {
+    const okReply = JSON.stringify({ reply: '收到', ready: false, suggestions: [] });
     const transport = vi.fn<CompletionTransport>(async () => ({
-      content: JSON.stringify({ reply: '收到', ready: false, suggestions: [] }),
-      finishReason: 'stop',
-      model: 'test-model',
+      content: okReply, finishReason: 'stop', model: 'test-model',
     }));
+    const run = (db: ReturnType<typeof fakeDb>, text: string) =>
+      openOnboarding(db as never, {} as never, { loadProvider: async () => provider(), transport })
+        .interview({ messages: [{ role: 'user', content: text }] });
 
-    // 1. Explicitly revoked provider (enabled: false) rejected on cold start with zero DB/model calls.
-    writeAccess({
-      p1: {
-        enabled: false, baseUrl: 'https://llm.example.test/v1', protocol: 'openai',
-        credentialRevision: 'rev-1', revision: 'g1',
-      },
-    });
+    writeAccess(grant(false, 'rev-1', 'g1'));
     const coldDb = fakeDb();
-    const revokedOb = openOnboarding(coldDb as never, {} as never, {
-      loadProvider: async () => provider(),
-      transport,
-    });
-    await expect(revokedOb.interview({ messages: [{ role: 'user', content: '想学物理' }] }))
-      .rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
+    await expect(run(coldDb, '想学物理')).rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
     expect(coldDb.snapshot).not.toHaveBeenCalled();
     expect(transport).not.toHaveBeenCalled();
 
-    // 2. Unauthorized provider (empty routes) rejected when existing learner records exist.
     writeAccess({});
-    const existingDb = fakeDb({ existingGoal: '私密历史目标-不可外发' });
-    const unauthOb = openOnboarding(existingDb as never, {} as never, {
-      loadProvider: async () => provider(),
-      transport,
-    });
-    await expect(unauthOb.interview({ messages: [{ role: 'user', content: '更新计划' }] }))
+    await expect(run(fakeDb({ existingGoal: '私密历史目标-不可外发' }), '更新计划'))
       .rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
     expect(transport).not.toHaveBeenCalled();
 
-    // 3. Authorized provider under active carePause must NOT read or forward existingGoal.
-    writeAccess({
-      p1: {
-        enabled: true, baseUrl: 'https://llm.example.test/v1', protocol: 'openai',
-        credentialRevision: 'rev-1', revision: 'g2',
-      },
-    });
+    writeAccess(grant(true, 'rev-1', 'g2'));
     const pausedDb = fakeDb({ existingGoal: '私密历史目标-暂停期间禁止外发', carePaused: true });
-    const pausedOb = openOnboarding(pausedDb as never, {} as never, {
-      loadProvider: async () => provider(),
-      transport,
-    });
-    await pausedOb.interview({ messages: [{ role: 'user', content: '慢慢来' }] });
+    await run(pausedDb, '慢慢来');
     expect(pausedDb._tx.query).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0]?.[1]).not.toContain('私密历史目标');
 
-    // 4. Stale grant (credentialRevision mismatch) is rejected with 403 before DB or model access.
-    writeAccess({
-      p1: {
-        enabled: true, baseUrl: 'https://llm.example.test/v1', protocol: 'openai',
-        credentialRevision: 'rev-old', revision: 'g3',
-      },
-    });
+    writeAccess(grant(true, 'rev-old', 'g3'));
     const staleDb = fakeDb();
-    const staleOb = openOnboarding(staleDb as never, {} as never, {
-      loadProvider: async () => provider(),
-      transport,
-    });
-    await expect(staleOb.interview({ messages: [{ role: 'user', content: '学物理' }] }))
-      .rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
+    await expect(run(staleDb, '学物理')).rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
     expect(staleDb.snapshot).not.toHaveBeenCalled();
 
-    // 5. Authorized provider without carePause forwards existingGoal normally.
-    writeAccess({
-      p1: {
-        enabled: true, baseUrl: 'https://llm.example.test/v1', protocol: 'openai',
-        credentialRevision: 'rev-1', revision: 'g2',
-      },
-    });
-    const normalDb = fakeDb({ existingGoal: '高二物理冲刺目标' });
-    const normalOb = openOnboarding(normalDb as never, {} as never, {
-      loadProvider: async () => provider(),
-      transport,
-    });
-    await normalOb.interview({ messages: [{ role: 'user', content: '加一门数学' }] });
+    writeAccess(grant(true, 'rev-1', 'g2'));
+    await run(fakeDb({ existingGoal: '高二物理冲刺目标' }), '加一门数学');
     expect(transport).toHaveBeenCalledTimes(2);
     expect(transport.mock.calls[1]?.[1]).toContain('高二物理冲刺目标');
   });
