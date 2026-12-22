@@ -31,11 +31,26 @@ function parseIpv4Octets(raw: string): readonly [number, number, number, number]
   if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
   return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
 }
+function isFakeIpIpv4Octets([a, b]: readonly [number, number, number, number]): boolean {
+  return a === 198 && (b === 18 || b === 19);
+}
 function isPrivateIpv4Octets([a, b]: readonly [number, number, number, number]): boolean {
   return a === 0 || a === 10 || a === 127 || a >= 224 ||
     (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
-    (a === 198 && (b === 18 || b === 19));
+    isFakeIpIpv4Octets([a, b, 0, 0]);
+}
+function isFakeIpAddress(raw: string): boolean {
+  const ip = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]!;
+  if (ip.includes(':')) {
+    const h = parseIpv6Hextets(ip);
+    if (!h) return false;
+    const [h0, h1, h2, h3, h4, h5, h6, h7] = h as [number, number, number, number, number, number, number, number];
+    return (h0 | h1 | h2 | h3) === 0 && h4 === 0 && h5 === 0xffff
+      && isFakeIpIpv4Octets([h6 >> 8, h6 & 0xff, h7 >> 8, h7 & 0xff]);
+  }
+  const v4 = parseIpv4Octets(ip);
+  return v4 !== null && isFakeIpIpv4Octets(v4);
 }
 
 function parseIpv6Hextets(raw: string): readonly number[] | null {
@@ -103,9 +118,11 @@ export async function assertPublicUrl(rawUrl: string, lookup?: DnsLookup): Promi
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || isRestrictedHost(host)) {
     throw new HttpValidationError('拒绝访问内网或受限地址。', 403, 'private_address_blocked');
   }
+  const literal = isLiteralIp(host);
   const resolve = lookup ?? (h => dnsLookup(h, { all: true }));
-  const addrs = isLiteralIp(host) ? [{ address: host }] : await resolve(host).catch(() => []);
-  if (!addrs.length || addrs.some(entry => isPrivateIp(entry.address))) {
+  const addrs = literal ? [{ address: host }] : await resolve(host).catch(() => []);
+  const blocked = (addr: string) => isPrivateIp(addr) && (literal || !isFakeIpAddress(addr));
+  if (!addrs.length || addrs.some(entry => blocked(entry.address))) {
     throw new HttpValidationError('拒绝访问内网或受限地址。', 403, 'private_address_blocked');
   }
   return url;

@@ -3,8 +3,9 @@ import { createServer } from 'node:http'; import type { AddressInfo } from 'node
 import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  assertPublicUrl, assertSafeEndpointUrl, boundedFetch, callMcpTool,
-  createCredentialVault, isPrivateIp, McpTransport, readBoundedBytes, resetMcpCircuitBreakers, withBoundedFetch,
+  assertPublicUrl, assertSafeEndpointUrl, boundedFetch, callMcpTool, callStatelessMcpTool,
+  createCredentialVault, isPrivateIp, McpTransport, readBoundedBytes, resetMcpCircuitBreakers,
+  withBoundedFetch, type McpDispatch,
 } from './index.ts';
 
 const tempDir = async (prefix: string) => {
@@ -170,5 +171,38 @@ describe('McpTransport & ConnectorRegistry', () => {
       expect(degraded.message).toContain(message);
     }
     resetMcpCircuitBreakers();
+  });
+
+  it('allows Fake-IP (198.18.0.0/15) for resolved domains while blocking literal Fake-IP & private IPs', async () => {
+    resetMcpCircuitBreakers();
+    expect(isPrivateIp('198.18.18.185')).toBe(true);
+    expect(isPrivateIp('::ffff:198.18.18.185')).toBe(true);
+    await expect(assertPublicUrl('https://198.18.18.185/doc')).rejects.toThrow();
+    await expect(assertPublicUrl('https://[::ffff:198.18.18.185]/doc')).rejects.toThrow();
+    await expect(assertPublicUrl('https://public.example/doc', async () => [{ address: '198.18.18.185' }]))
+      .resolves.toBeInstanceOf(URL);
+    await expect(assertPublicUrl('https://public.example/doc', async () => [{ address: '::ffff:198.18.18.185' }]))
+      .resolves.toBeInstanceOf(URL);
+    await expect(assertPublicUrl('https://rebind.example/doc', async () => [{ address: '169.254.169.254' }]))
+      .rejects.toThrow();
+
+    const exaUrl = 'https://mcp.exa.ai/mcp?tools=web_search_exa';
+    const okJson = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'exa-ok' }] } });
+    const mockDispatch = vi.fn(async () =>
+      new Response(okJson, { status: 200, headers: { 'content-type': 'application/json' } }));
+    const dispatch = mockDispatch as unknown as McpDispatch;
+
+    await expect(callStatelessMcpTool('https://198.18.18.185/mcp', 'web_search_exa', { query: 't' }, { dispatch }))
+      .rejects.toMatchObject({ code: 'ssrf_blocked' });
+    await expect(callStatelessMcpTool(exaUrl, 'web_search_exa', { query: 't' }, {
+      lookup: async () => [{ address: '10.0.0.1' }], dispatch,
+    })).rejects.toMatchObject({ code: 'ssrf_blocked' });
+    expect(mockDispatch).not.toHaveBeenCalled();
+
+    const result = await callStatelessMcpTool(exaUrl, 'web_search_exa', { query: 't' }, {
+      lookup: async () => [{ address: '198.18.18.185' }], dispatch,
+    });
+    expect(result).toEqual({ content: [{ type: 'text', text: 'exa-ok' }] });
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
   });
 });
