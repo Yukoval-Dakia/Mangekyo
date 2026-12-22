@@ -5,10 +5,10 @@ import {
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   AgentBudgets, buildAnchoredDeterministicSummary, computeContextBudget, createLlmContextCompactor,
-  formatCommittedCompactionSummary, globalTurnSteeringRegistry, runAgent, ToolRegistry,
-  type AgentRunOptions, type AgentSpec, type AgentTurnMessage,
+  estimateTokens, formatCommittedCompactionSummary, globalTurnSteeringRegistry, runAgent, ToolRegistry,
+  type AgentRunOptions, type AgentSpec, type AgentTurnMessage, type ContextCompactor,
 } from '@mangekyo/executor-agent-platform';
-import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
+import { providerProtocol, TeachingError, type CompletionTransport, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { forwardProgress, mapAgentErrorToTeachingError, turnUsage } from '../authoring-shared.ts';
 import {
@@ -38,9 +38,10 @@ import {
 } from '../teaching-skills.ts';
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
-  shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
+  planNextTurnSessionCompaction, shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
   type GuardableTurn, type HistoryReply, type SessionCompactionCheckpoint,
 } from '../turn-context.ts';
+import { invalidateSessionCompaction, scheduleBackgroundSessionCompaction } from '../session-compaction-cache.ts';
 import { ChangedEvidence } from '../turn-errors.ts';
 import { exposeRecalledItems, type TurnMemoryRead } from '../turn-witness.ts';
 import { recalledEvidence, type RecallExposure } from '../recall-evidence.ts';
@@ -519,6 +520,10 @@ export async function executeCompanionTurn<
     onActivity?: TeachingDependencies['onActivity'];
     embedTexts?: StudyAgentOptions['embedTexts'];
     runEffect: TeachingDependencies['runEffect'];
+    requireDispatch?: boolean;
+    backgroundCompactor?: ContextCompactor | false;
+    backgroundTransport?: CompletionTransport;
+    backgroundDispatch?: <T>(send: () => Promise<T>) => Promise<T>;
     onRecallExposure?: (witnesses: readonly RecallExposure[]) => void;
     ledger: TurnWitnessLedger<TWitness, TAssessment, TRetention, TMemoryPacket>;
   },
@@ -595,7 +600,10 @@ export async function executeCompanionTurn<
   let answer = submission.answer;
   if (!answer) throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(answer);
-  if (crisis) return emptyFeedback({ message: crisis.message, carePause: crisis.carePause });
+  if (crisis) {
+    invalidateSessionCompaction(submission.sessionId);
+    return emptyFeedback({ message: crisis.message, carePause: crisis.carePause });
+  }
   const inquiryScope = attachment?.inquiry?.scope;
   const isolated = inquiryScope === 'selection-only';
   if (submission.turnOnly || isolated) {
@@ -677,6 +685,7 @@ export async function executeCompanionTurn<
       provider: settings,
       runEffect,
       effectBaseIndex: 45_000,
+      ...(params.requireDispatch ? { requireDispatch: true } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
     const llmText = await compact(history.overflowMessages, maxSummaryTokens, history.priorCompaction?.summary);
@@ -1019,7 +1028,7 @@ export async function executeCompanionTurn<
     .filter(w => citedIds.has(w.id))
     .filter(w => !workspaceBasis?.some(ref => ref.id === w.id && ref.rev === w.rev && ref.epoch === w.epoch))
     .map(({ quotation: _proof, ...witness }) => ({ ...witness, kind: 'memory', title: '过往学习' }));
-  return assembleCompanionFeedback({
+  const feedback = assembleCompanionFeedback({
     result: {
       ...result, message,
       ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
@@ -1038,4 +1047,78 @@ export async function executeCompanionTurn<
     workspaceReads, jitAnchor: jitSlots?.anchor, jitBridge: jitSlots?.bridge,
     preference: pref?.text, memoryId, settings,
   });
+  const blockPrewarm = Boolean(
+    feedback.carePause ||
+    feedback.memoryManagement ||
+    history.cutOccurred ||
+    history.sawCarePause ||
+    expandedMemory,
+  );
+  if (blockPrewarm) {
+    invalidateSessionCompaction(submission.sessionId);
+  } else if (
+    !result.completion &&
+    !submission.jitContextVersion &&
+    submission.answer &&
+    typeof feedback.message === 'string' &&
+    feedback.message.trim()
+  ) {
+    const turnAnswer = submission.answer;
+    const turnReply = feedback.message;
+    const currentTurnTokens = estimateTokens(turnAnswer) + estimateTokens(turnReply) + 12;
+    const plan = planNextTurnSessionCompaction({
+      inBudgetTurns: history.inBudgetTurns,
+      currentTurn: {
+        turnId: slotKey,
+        tokens: currentTurnTokens,
+        messages: [
+          { role: 'user', content: turnAnswer },
+          { role: 'assistant', content: turnReply },
+        ],
+      },
+      capabilities: settings.capabilities,
+      priorCompaction: activeCompaction,
+    });
+    if (plan) {
+      const requireDispatch = Boolean(params.requireDispatch || submission.jitContextVersion === 1);
+      const bgCompactor: ContextCompactor | undefined =
+        params.backgroundCompactor === false || params.signal?.aborted
+          ? undefined
+          : typeof params.backgroundCompactor === 'function'
+            ? params.backgroundCompactor
+            : requireDispatch
+              ? params.backgroundDispatch
+                ? createLlmContextCompactor({
+                    provider: settings,
+                    requireDispatch: true,
+                    timeoutMs: 10_000,
+                    ...(params.backgroundTransport ? { transport: params.backgroundTransport } : {}),
+                    runEffect: (_req, invoke) => invoke(`bg-compact-${slotKey}`, params.backgroundDispatch),
+                  })
+                : undefined
+              : params.backgroundTransport || settings.baseUrl
+                ? createLlmContextCompactor({
+                    provider: settings,
+                    timeoutMs: 10_000,
+                    ...(params.backgroundTransport ? { transport: params.backgroundTransport } : {}),
+                  })
+                : undefined;
+      if (bgCompactor) {
+        scheduleBackgroundSessionCompaction({
+          sessionId: submission.sessionId,
+          anchorTurnId: slotKey,
+          parentAnchorTurnId: submission.parentId ?? undefined,
+          authFingerprint: history.authFingerprint,
+          compactedThroughTurnId: plan.compactedThroughTurnId,
+          priorCompactedThroughTurnId: plan.priorCompaction?.compactedThroughTurnId,
+          messages: plan.overflowMessages,
+          maxSummaryTokens: plan.maxSummaryTokens,
+          previousSummary: plan.priorCompaction?.summary,
+          compactor: bgCompactor,
+          signal: params.signal,
+        });
+      }
+    }
+  }
+  return feedback;
 }

@@ -99,8 +99,8 @@ export function createLlmContextCompactor(options: LlmContextCompactorOptions): 
   const maxTranscriptChars = Math.max(8_000, Math.min(64_000, Math.floor(budget.usableInputTokens * 1.5)));
   let callSeq = 0;
 
-  return async (messages, maxTokens, previousSummary) => {
-    if (!messages.length || options.signal?.aborted) return null;
+  return async (messages, maxTokens, previousSummary, callSignal) => {
+    if (!messages.length || options.signal?.aborted || callSignal?.aborted) return null;
     try {
       const transcript = formatTranscript(messages, maxTranscriptChars);
       if (!transcript.trim()) return null;
@@ -137,7 +137,12 @@ export function createLlmContextCompactor(options: LlmContextCompactorOptions): 
           ...definedProps({ dispatchRequest: dispatchEach && dispatch ? dispatch : undefined }),
         };
         const deadline = AbortSignal.timeout(timeoutMs);
-        const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+        const signals = [
+          deadline,
+          ...(options.signal ? [options.signal] : []),
+          ...(callSignal ? [callSignal] : []),
+        ];
+        const signal = signals.length === 1 ? deadline : AbortSignal.any(signals);
         const send = () =>
           invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, signal, 'Compactor');
         const res = dispatch && !dispatchEach ? await dispatch(send) : await send();

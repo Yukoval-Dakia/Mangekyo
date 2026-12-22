@@ -1,11 +1,17 @@
 import { expect, it, vi } from 'vitest';
 import type { FactId, Tick } from '@mangekyo/kernel';
+import type { ContextCompactor } from '@mangekyo/executor-agent-platform';
 import { carePauseSignal } from './crisis-support.ts';
 import { createTurnWitnessLedger, exposeRecalledItems, type TurnWorkspaceWitness } from './turn-witness.ts';
 import { checkQuotations, recalledEvidence } from './recall-evidence.ts';
 import { lessonFocus, lessonQuotations, quoteLessonReply } from './skills/lesson-reading.ts';
-import { walkCompanionHistory, type GuardableTurn, type HistoryReply, type SessionCompactionCheckpoint } from './turn-context.ts';
-import { mockSettings } from './test/chat.ts';
+import { executeCompanionTurn } from './skills/companion-skill.ts';
+import { invalidateSessionCompaction, scheduleBackgroundSessionCompaction } from './session-compaction-cache.ts';
+import {
+  sessionCompactionAuthFingerprint, walkCompanionHistory,
+  type GuardableTurn, type HistoryReply, type SessionCompactionCheckpoint,
+} from './turn-context.ts';
+import { deps, mockChat, mockSettings, stubCompanionPorts } from './test/chat.ts';
 
 it('MAN-674 only sent primary memory text is eligible for citation', () => {
   const item = { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 1, epoch: '0', type: 'companion.memoryAssertion' };
@@ -78,50 +84,66 @@ it('MAN-203 only a complete admitted packet in this request counts after checkpo
   expect(expose).toHaveBeenCalledTimes(1);
 });
 
+const compactGrant = { id: 'mcp1', url: 'https://mcp.test', allowedTools: ['read'] };
+const ulid = (n: string) => `01ARZ3NDEKTSV4RRFFQ69G5FA${n}`;
+const mkLedger = () => createTurnWitnessLedger({
+  slotType: 'reply', toInput: () => { throw Error('x'); }, proofKey: w => w.id, canonicalKey: JSON.stringify,
+});
+type TestTurn = Omit<GuardableTurn, 'currentObject'>;
+const makeHistoryFixture = (
+  sid: string, settings: ReturnType<typeof mockSettings>, pad: number,
+  extraT1: Partial<TestTurn> = {}, t1Val: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = {},
+  t4Ckpt?: SessionCompactionCheckpoint,
+) => {
+  const body = (tag: string) => `${tag} ${'z'.repeat(pad)}`;
+  const turn = (answer: string, parentId?: string, extra: Partial<TestTurn> = {}): TestTurn => ({
+    caseId: 'companion', sessionId: sid, answer, parentId, baseUrl: settings.baseUrl, model: settings.model,
+    workspaceRevision: 'rev-2', mcpGrants: [compactGrant], mcpRevision: 'mr-2', ...extra,
+  });
+  const mkReply = (id: string, message: string, extra: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = {}) => ({
+    id, manifest: { inputs: [] }, memoryBasis: { ids: new Set<string>(), objects: [] },
+    value: { action: 'companion_reply', message, learningMemoryDigest: 'd-2', reads: [], ...extra },
+  });
+  const turns: Record<string, TestTurn> = {
+    t1: turn(body('secret-t1'), undefined, extraT1), t2: turn(body('turn-t2'), 't1'),
+    t3: turn(body('turn-t3'), 't2'), t4: turn(body('turn-t4'), 't3'), t5: turn('now', 't4'),
+  };
+  const replies: Record<string, HistoryReply<TurnWorkspaceWitness>> = {
+    t1: mkReply(ulid('1'), body('ans-t1'), t1Val), t2: mkReply(ulid('2'), body('ans-t2')),
+    t3: mkReply(ulid('3'), body('ans-t3')),
+    t4: mkReply(ulid('4'), body('ans-t4'), t4Ckpt ? { contextCompaction: t4Ckpt } : {}),
+  };
+  const tracked: string[] = [], noop = vi.fn();
+  const reader = {
+    readPriorTurn: async (id: string) =>
+      ({ ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: turns[id]! }),
+    readReply: async (id: string) => replies[id], savedExternalWitnesses: async () => [],
+    isAssessmentSlot: () => false, isRetentionSlot: () => false, confirmExternalSend: async () => undefined,
+    readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
+    proofKey: (w: TurnWorkspaceWitness) => w.id, trackFact: (id: string) => tracked.push(id),
+    trackAssessment: noop, trackRetention: noop, trackExternal: noop, trackFeedback: noop,
+  };
+  return { body, turn, mkReply, turns, replies, tracked, reader };
+};
+
 it('reuses verified session compaction on overflow and discards checkpoints across privacy cuts', async () => {
   const settings = mockSettings({
     baseUrl: 'u', model: 'm', activeProviderId: 'default',
     capabilities: { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 900 },
   });
-  const grant = { id: 'mcp1', url: 'https://mcp.test', allowedTools: ['read'] };
   const runWalk = async (pad: number, ckpt?: SessionCompactionCheckpoint,
     cut?: 'workspace' | 'mcp' | 'digest' | 'care' | 'memory') => {
-    const body = (tag: string) => `${tag} ${'z'.repeat(pad)}`;
-    const turn = (answer: string, parentId?: string, extra: Partial<GuardableTurn> = {}): GuardableTurn => ({
-      caseId: 'companion', sessionId: 's', answer, parentId, baseUrl: 'u', model: 'm',
-      workspaceRevision: 'rev-2', mcpGrants: [grant], mcpRevision: 'mr-2', ...extra,
-    });
-    const turns: Record<string, GuardableTurn> = {
-      t1: turn(body('secret-t1'), undefined,
-        cut === 'workspace' ? { workspaceRevision: 'rev-1' } : cut === 'mcp' ? { mcpRevision: 'mr-1' } : {}),
-      t2: turn(body('turn-t2'), 't1'), t3: turn(body('turn-t3'), 't2'),
-      t4: turn(body('turn-t4'), 't3'), t5: turn('now', 't4'),
-    };
-    const mk = (id: string, msg: string, extra: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = {}) => ({
-      id, manifest: { inputs: [] }, memoryBasis: { ids: new Set<string>(), objects: [] },
-      value: { action: 'companion_reply', message: msg, learningMemoryDigest: 'd-2', reads: [], ...extra },
-    });
+    const extraT1 = cut === 'workspace' ? { workspaceRevision: 'rev-1' } : cut === 'mcp' ? { mcpRevision: 'mr-1' } : {};
     const t1Val: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = cut === 'digest'
       ? { learningMemoryDigest: 'd-1' }
       : cut === 'care' ? { carePause: carePauseSignal } : cut === 'memory' ? { memoryManagement: true } : {};
-    const replies: Record<string, HistoryReply<TurnWorkspaceWitness>> = {
-      t1: mk('r1', body('ans-t1'), t1Val), t2: mk('r2', body('ans-t2')), t3: mk('r3', body('ans-t3')),
-      t4: mk('r4', body('ans-t4'), ckpt ? { contextCompaction: ckpt } : {}),
-    };
-    const tracked: string[] = [], noop = vi.fn();
+    const f = makeHistoryFixture('s', settings, pad, extraT1, t1Val, ckpt);
     const res = await walkCompanionHistory(
-      { submission: turns.t5!, settings, grants: [grant], learningMemoryDigest: 'd-2', slotType: 'reply' },
-      {
-        readPriorTurn: async id => ({ ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: turns[id]! }),
-        readReply: async id => replies[id], savedExternalWitnesses: async () => [],
-        isAssessmentSlot: () => false, isRetentionSlot: () => false, confirmExternalSend: async () => undefined,
-        readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
-        proofKey: w => w.id, trackFact: id => tracked.push(id),
-        trackAssessment: noop, trackRetention: noop, trackExternal: noop, trackFeedback: noop,
-      },
+      { submission: f.turns.t5!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2', slotType: 'reply' },
+      f.reader,
     );
     res.retain.forEach(fn => fn());
-    return { res, tracked };
+    return { res, tracked: f.tracked };
   };
   const ckptT2: SessionCompactionCheckpoint = { summary: 'SUM-T2', compactedThroughTurnId: 't2', strategy: 'llm' };
   const ckptT1: SessionCompactionCheckpoint = { summary: 'SUM-T1', compactedThroughTurnId: 't1', strategy: 'llm' };
@@ -139,4 +161,82 @@ it('reuses verified session compaction on overflow and discards checkpoints acro
     expect([b.res.reusedCompaction, b.res.priorCompaction, b.tracked.includes('t1'),
       JSON.stringify(b.res.overflowMessages).includes('secret-t1')]).toEqual([undefined, undefined, false, false]);
   }
+});
+
+it('prewarms cross-turn session compaction in background, hits at 0ms, and fails closed on auth/care/dispatch', async () => {
+  const settings = mockSettings({
+    activeProviderId: 'default',
+    capabilities: { contextWindow: 32_000, maxOutputTokens: 2_048, autoCompactTokenLimit: 900 },
+  });
+  const sid = 'bg-prewarm-hit';
+  invalidateSessionCompaction(sid);
+  const f = makeHistoryFixture(sid, settings, 320);
+  delete f.replies.t4;
+  let releaseBg!: (v: string) => void;
+  const bgSpy = vi.fn(() => new Promise<string>(resolve => { releaseBg = resolve; }));
+  mockChat(() => f.body('a4'));
+  const ports = stubCompanionPorts();
+  const openWorkspace = () => ({ ...ports.openWorkspace(), publishedFormalArtifact: () => false });
+  const fb4 = await executeCompanionTurn({
+    slotKey: 't4', slotType: 'reply', submission: f.turns.t4!, learningV1: false, settings, grants: [compactGrant],
+    mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect, ledger: mkLedger(),
+    backgroundCompactor: bgSpy,
+  }, {
+    ...ports, openWorkspace, withHistoryRead: fn => fn(f.reader),
+    loadLearningMemory: async () => ({
+      context: 'mem', bundle: { data: {}, omitted: [] }, receipt: { digest: 'd-2', basis: [], sent: [] },
+    }),
+  });
+  expect([bgSpy.mock.calls.length, fb4.message?.startsWith('a4')]).toEqual([1, true]);
+  const ckpt4 = fb4.contextCompaction ? { contextCompaction: fb4.contextCompaction } : {};
+  f.replies.t4 = f.mkReply(ulid('4'), fb4.message!, ckpt4);
+  releaseBg('BG-SUMMARY-T2');
+  await Promise.resolve();
+  const hit5 = await walkCompanionHistory(
+    { submission: f.turns.t5!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2', slotType: 'reply' },
+    f.reader,
+  );
+  expect([hit5.prewarmedHit, hit5.overflowMessages.length, hit5.reusedCompaction]).toEqual([
+    true, 0, { summary: '[Committed context summary]\nBG-SUMMARY-T2', compactedThroughTurnId: 't2', strategy: 'llm' },
+  ]);
+
+  const failSid = 'bg-prewarm-failclosed';
+  const f2 = makeHistoryFixture(failSid, settings, 320);
+  const fp = sessionCompactionAuthFingerprint({
+    submission: f2.turns.t4!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2', memoryId: 'm1', preference: 'p1',
+  });
+  const seed = (spy: ContextCompactor) => scheduleBackgroundSessionCompaction({
+    sessionId: failSid, anchorTurnId: 't4', authFingerprint: fp, compactedThroughTurnId: 't2',
+    messages: [{ role: 'user', content: f2.turns.t1!.answer! }, { role: 'assistant', content: f2.replies.t1!.value.message },
+      { role: 'user', content: f2.turns.t2!.answer! }, { role: 'assistant', content: f2.replies.t2!.value.message }],
+    maxSummaryTokens: 256, compactor: spy,
+  });
+  const dedupSpy = vi.fn(async () => 'CACHED');
+  seed(dedupSpy); seed(dedupSpy);
+  expect(dedupSpy).toHaveBeenCalledTimes(1);
+  const walkF2 = (extra: Partial<GuardableTurn>) => walkCompanionHistory(
+    { submission: { ...f2.turns.t5!, ...extra }, settings, grants: [compactGrant], learningMemoryDigest: 'd-2',
+      memoryId: 'm1', preference: 'p1', slotType: 'reply' },
+    f2.reader,
+  );
+  const missAuth = await walkF2({ workspaceRevision: 'rev-3' });
+  const missRevert = await walkF2({ workspaceRevision: 'rev-2' });
+  seed(vi.fn(async () => 'CARE-CACHED'));
+  await executeCompanionTurn({
+    slotKey: 't5', slotType: 'reply', submission: f2.turn('需要帮助', 't4'), learningV1: false, settings,
+    grants: [compactGrant], mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect, ledger: mkLedger(),
+  }, ports);
+  const missCare = await walkF2({ workspaceRevision: 'rev-2' });
+  expect([missAuth.prewarmedHit, missRevert.prewarmedHit, missCare.prewarmedHit])
+    .toEqual([undefined, undefined, undefined]);
+
+  const bgTransport = vi.fn(async () => ({ model: settings.model, content: 'SHOULD-NOT-RUN' }));
+  invalidateSessionCompaction(sid);
+  await executeCompanionTurn({
+    slotKey: 't4', slotType: 'reply', submission: f.turns.t4!, learningV1: false, settings, grants: [compactGrant],
+    mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect, ledger: mkLedger(),
+    requireDispatch: true, backgroundTransport: bgTransport,
+  }, { ...ports, openWorkspace, withHistoryRead: fn => fn(f.reader) });
+  await Promise.resolve();
+  expect(bgTransport).not.toHaveBeenCalled();
 });

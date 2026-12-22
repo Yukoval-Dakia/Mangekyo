@@ -13,7 +13,10 @@ import {
   type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
   type ProviderTurn, type StructuredProviderError, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
-import { manageCommittedContextWindow, type ContextCompactor } from './context-manager.ts';
+import {
+  formatCommittedCompactionSummary, manageCommittedContextWindow, measureSystemHead, planCompactionPrewarm,
+  type ContextCompactor, type PrewarmedCompaction,
+} from './context-manager.ts';
 import { createLlmContextCompactor } from './compactor.ts';
 import { assembleCompletionRequest } from './completion-request.ts';
 import {
@@ -372,21 +375,127 @@ async function runLoop<TInput, TOutput>(
   const doomLoopCfg = options.doomLoop !== undefined ? options.doomLoop : spec.doomLoop;
   const configuredCompactor = options.compactor !== undefined ? options.compactor : spec.compactor;
   let lazyCompactor: ContextCompactor | undefined;
+  let lazyPrewarmCompactor: ContextCompactor | undefined;
+  const buildDefaultCompactor = (effectBaseIndex: number) => createLlmContextCompactor({
+    provider: options.provider,
+    effectBaseIndex,
+    ...(options.transport ? { transport: options.transport } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.requireDispatch !== undefined ? { requireDispatch: options.requireDispatch } : {}),
+    ...(options.effectLedger
+      ? { runEffect: (req, invoke) => options.effectLedger!.runEffect({ ...req, ...(options.effectMetadata ?? {}) }, invoke) }
+      : {}),
+  });
   const compactor: ContextCompactor | undefined = configuredCompactor === false
     ? undefined
-    : configuredCompactor ?? ((msgs, maxTokens, previousSummary) => {
-        lazyCompactor ??= createLlmContextCompactor({
-          provider: options.provider,
-          effectBaseIndex: 40_000,
-          ...(options.transport ? { transport: options.transport } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.requireDispatch !== undefined ? { requireDispatch: options.requireDispatch } : {}),
-          ...(options.effectLedger
-            ? { runEffect: (req, invoke) => options.effectLedger!.runEffect({ ...req, ...(options.effectMetadata ?? {}) }, invoke) }
-            : {}),
-        });
-        return lazyCompactor(msgs, maxTokens, previousSummary);
+    : configuredCompactor ?? ((msgs, maxTokens, previousSummary, callSignal) => {
+        lazyCompactor ??= buildDefaultCompactor(40_000);
+        return lazyCompactor(msgs, maxTokens, previousSummary, callSignal);
       });
+  const prewarmCompactor: ContextCompactor | undefined = configuredCompactor === false
+    ? undefined
+    : typeof configuredCompactor === 'function'
+      ? configuredCompactor
+      : options.requireDispatch
+        ? undefined
+        : (msgs, maxTokens, previousSummary, callSignal) => {
+            lazyPrewarmCompactor ??= buildDefaultCompactor(41_000);
+            return lazyPrewarmCompactor(msgs, maxTokens, previousSummary, callSignal);
+          };
+  type ActivePrewarm = {
+    readonly handle: PrewarmedCompaction;
+    readonly controller: AbortController;
+    readonly cleanupParentAbort: () => void;
+    status: 'pending' | 'ready' | 'empty';
+  };
+  let activePrewarm: ActivePrewarm | undefined;
+  let lastPrewarmKey: string | undefined;
+  let lastHeadEndOffset = 0;
+  let lastExtraSystemTokens = 0;
+  const abortActivePrewarm = () => {
+    if (!activePrewarm) return;
+    const current = activePrewarm;
+    activePrewarm = undefined;
+    current.cleanupParentAbort();
+    current.controller.abort();
+  };
+  const maybeStartPrewarm = () => {
+    if (!prewarmCompactor || options.signal?.aborted) return;
+    const plan = planCompactionPrewarm(state.messages, {
+      capabilities,
+      ...(state.compaction ? { checkpoint: state.compaction } : {}),
+      extraSystemTokens: lastExtraSystemTokens,
+      headEndOffset: lastHeadEndOffset,
+    });
+    if (!plan) return;
+    if (
+      activePrewarm &&
+      activePrewarm.status !== 'empty' &&
+      activePrewarm.handle.headEnd === plan.headEnd &&
+      activePrewarm.handle.prevCompactedCount === plan.prevCompactedCount &&
+      activePrewarm.handle.targetCount <= plan.targetCount
+    ) {
+      return;
+    }
+    const planKey = `${plan.headEnd}:${plan.prevCompactedCount}:${plan.targetCount}:${plan.prefixDigest}`;
+    if (lastPrewarmKey === planKey) return;
+    abortActivePrewarm();
+    lastPrewarmKey = planKey;
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (options.signal) options.signal.addEventListener('abort', onParentAbort, { once: true });
+    const cleanupParentAbort = () => {
+      options.signal?.removeEventListener('abort', onParentAbort);
+    };
+    const deltaSnapshot = plan.deltaMessages.map(m => ({ ...m }));
+    const plannedRound = state.round;
+    const statusBox: { status: 'pending' | 'ready' | 'empty' } = { status: 'pending' };
+    const promise: Promise<CompactionCheckpoint | null> = (async () => {
+      try {
+        const llmText = await prewarmCompactor(
+          deltaSnapshot,
+          plan.maxSummaryTokens,
+          plan.previousSummary,
+          controller.signal,
+        );
+        if (controller.signal.aborted || !llmText?.trim()) {
+          statusBox.status = 'empty';
+          return null;
+        }
+        const summary = formatCommittedCompactionSummary(llmText);
+        if (!summary) {
+          statusBox.status = 'empty';
+          return null;
+        }
+        statusBox.status = 'ready';
+        return {
+          compactedCount: plan.targetCount,
+          summary,
+          committedAtRound: plannedRound,
+          strategy: 'llm' as const,
+        };
+      } catch {
+        statusBox.status = 'empty';
+        return null;
+      } finally {
+        cleanupParentAbort();
+      }
+    })();
+    activePrewarm = {
+      handle: {
+        headEnd: plan.headEnd,
+        prevCompactedCount: plan.prevCompactedCount,
+        targetCount: plan.targetCount,
+        prefixDigest: plan.prefixDigest,
+        promise,
+      },
+      controller,
+      cleanupParentAbort,
+      get status() {
+        return statusBox.status;
+      },
+    };
+  };
   const hookList = [spec.hooks, options.hooks].filter((h): h is AgentHarnessHooks => Boolean(h));
 
   const state: AgentTurnState = stateInput
@@ -482,6 +591,10 @@ async function runLoop<TInput, TOutput>(
     const prepared = spec.transformContext
       ? await spec.transformContext([...state.messages], state, allowTools ? definitions.map(d => d.function.name) : [])
       : [...state.messages];
+    const baseHead = measureSystemHead(state.messages);
+    const preparedHead = measureSystemHead(prepared);
+    lastHeadEndOffset = Math.max(0, preparedHead.headEnd - baseHead.headEnd);
+    lastExtraSystemTokens = Math.max(0, preparedHead.tokens - baseHead.tokens);
 
     let overflowRetried = false;
     let effectIndex = initialBase;
@@ -495,12 +608,15 @@ async function runLoop<TInput, TOutput>(
         capabilities, round: state.round,
         ...definedProps({
           checkpoint: state.compaction, compactor,
+          prewarmed: activePrewarm?.handle,
           forceCompact: compactOverride?.forceCompact, maxInputTokens: compactOverride?.maxInputTokens,
         }),
       });
       lastEstimatedTokens = committed.estimatedTokens;
       const compactedThisRound = committed.compactedMessages > 0 && committed.checkpoint !== undefined;
       if (compactedThisRound && committed.checkpoint) {
+        abortActivePrewarm();
+        lastPrewarmKey = undefined;
         state.compaction = committed.checkpoint;
         for (const h of hookList) {
           await h.onCompaction?.({
@@ -753,6 +869,8 @@ async function runLoop<TInput, TOutput>(
       const activeSet = new Set(active);
       if ((replay || active.length !== state.activeDiscoveredTools.length) &&
           state.messages.some(m => m.role === 'tool' && m.name === 'find_tools')) {
+        abortActivePrewarm();
+        lastPrewarmKey = undefined;
         delete state.compaction;
         state.messages = state.messages.map(m => m.role !== 'tool' || m.name !== 'find_tools' ? m : {
           ...m, content: toolRegistry?.revalidateDiscovery(m.content, activeSet, state.limitedToolCalls) ?? '{}',
@@ -1041,6 +1159,7 @@ async function runLoop<TInput, TOutput>(
         for (const steer of polled.steers) appendSteering(steer.text);
         await options.onCheckpoint?.(cloneState(state));
         if (spec.isComplete?.(state, input)) return await finishTurn();
+        if (state.round + 1 < maxRounds + Math.min(1, state.protocolLeakRetries ?? 0)) maybeStartPrewarm();
         advance(turn.toolCalls.length);
         continue;
       }
@@ -1086,6 +1205,7 @@ async function runLoop<TInput, TOutput>(
           if (nextTurn.steering) appendSteering(content);
           else state.messages.push({ role: 'user', content });
         }
+        if (state.round + 1 < maxRounds + Math.min(1, state.protocolLeakRetries ?? 0)) maybeStartPrewarm();
         advance(0);
         continue;
       }
@@ -1093,6 +1213,7 @@ async function runLoop<TInput, TOutput>(
     }
     return await finishTurn();
   } finally {
+    abortActivePrewarm();
     if (ownsRegistration) registry.unregisterTurn(turnId);
   }
 }

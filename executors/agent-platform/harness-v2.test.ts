@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createLlmContextCompactor, createRecoveryGuard, manageCommittedContextWindow, resumeAgent, runStructuredSkill,
-  runAgent, runSubagent, ToolRegistry, validateToolSpecArgs,
-  type AgentSpec, type ContextMessageLike, type EffectLedgerPort, type SuspendableOptions, type ToolSpec,
+  computeContextBudget, createLlmContextCompactor, createRecoveryGuard, manageCommittedContextWindow,
+  resumeAgent, runStructuredSkill, runAgent, runSubagent, ToolRegistry, validateToolSpecArgs,
+  type AgentSpec, type ContextCompactor, type ContextMessageLike, type EffectLedgerPort,
+  type SuspendableOptions, type ToolSpec,
 } from './index.ts';
 
 const provider = { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' };
@@ -10,6 +11,9 @@ const text = (content: string) => [{ role: 'user' as const, content }];
 const reply = (content: string) => ({ model: provider.model, content });
 const fnCall = (id: string, name: string, args: unknown = {}) =>
   ({ id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) } });
+const mkTool = (name: string, execute: ToolSpec['execute'], extra: Partial<ToolSpec> = {}): ToolSpec => ({
+  name, label: name, description: name, access: 'serial', parameters: {}, execute, ...extra,
+});
 const agentSpec = (id: string, tools: () => ToolRegistry, content = 'test',
   extra: Partial<AgentSpec<null, string>> = {}): AgentSpec<null, string> => ({
   id, tools, buildInitialMessages: () => text(content), finalize: s => s.lastText, ...extra,
@@ -20,10 +24,7 @@ const toolNames = (body: string) =>
 describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   it('resumes authorized resident examples and hints while discarding revoked discovery receipts', async () => {
     const example = { id: 'one' };
-    const ask: ToolSpec = {
-      name: 'ask', description: 'ask', label: 'ask', parameters: {}, access: 'serial',
-      execute: async () => ({ kind: 'suspended', interaction: {} }),
-    };
+    const ask = mkTool('ask', async () => ({ kind: 'suspended', interaction: {} }));
     const registry = new ToolRegistry({
       toolSurface: { kind: 'progressive', archive: false }, residentHints: { show: ['suggestion'] },
       specs: [
@@ -35,7 +36,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     const options: SuspendableOptions = {
       provider, turnId: 'discovery',
       checkpointStore: { sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
-        async save(_, data) { pending = JSON.parse(JSON.stringify(data)); },
+        save: async (_, data) => { pending = JSON.parse(JSON.stringify(data)); },
         take: async () => ({ kind: 'resumed', pending }) },
       transport: async () => {
         if (pending) return reply('done');
@@ -52,12 +53,12 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     const answer = { ok: true, answers: [4] };
     const done = await resumeAgent(paused.checkpoint, answer, spec, null, options);
     if (done.kind !== 'done') throw new Error('Expected completion');
-    const replies = done.result.state.messages.flatMap(m =>
-      m.role === 'tool' && m.name === 'ask' ? [[m.tool_call_id, JSON.parse(m.content)]] : []);
-    expect(replies).toMatchObject([['pause', answer], ['again', { ok: false, code: 'tool_unavailable' }]]);
-    const receipts = done.result.state.messages.flatMap(m =>
-      m.role === 'tool' && m.name === 'find_tools' ? [m.content] : []);
-    expect(receipts.map(content => JSON.parse(content))).toEqual([
+    const byName = (name: string) => done.result.state.messages.flatMap(m =>
+      m.role === 'tool' && m.name === name ? [m] : []);
+    expect(byName('ask').map(m => [m.tool_call_id, JSON.parse(m.content)]))
+      .toMatchObject([['pause', answer], ['again', { ok: false, code: 'tool_unavailable' }]]);
+    const receipts = byName('find_tools').map(m => m.content);
+    expect(receipts.map(c => JSON.parse(c))).toEqual([
       { ok: true, data: { invoke: 'direct', tool: 'show', example: 'sample', args: example } },
       { ok: true, data: { invoke: 'direct', tool: 'show', available: true } },
       { items: [] }, expect.objectContaining({ items: [] }),
@@ -79,8 +80,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     const execute = vi.fn(async () => JSON.stringify({ ok: true })).mockResolvedValueOnce(JSON.stringify({
       ok: false, code: 'invalid_args', next: { tool: 'find_tools', args: { query: 'show' } },
     }));
-    const show = { name: 'show', label: 'show', description: 'show', access: 'serial' as const,
-      parameters, execute, outlineVariants: { fields: ['caption'] } };
+    const show = mkTool('show', execute, { parameters, outlineVariants: { fields: ['caption'] } });
     const args = { view: { kind: 'type1', id: 'a' } };
     const examplesForDiscovery = { sample: args, broken: { view: { kind: 'type1' } } };
     const registry = new ToolRegistry({
@@ -107,8 +107,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
         const tools = toolNames(body);
         expect(tools.includes('show')).toBe(round < calls.length); expect(tools).toContain('find_tools');
         const next = calls[round++];
-        if (!next) return reply('done');
-        return { model: provider.model, toolCalls: [fnCall(String(round), next[0], next[1])] };
+        return next ? { model: provider.model, toolCalls: [fnCall(String(round), next[0], next[1])] } : reply('done');
       },
     });
     expect(execute).toHaveBeenCalledTimes(2);
@@ -132,11 +131,10 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   });
 
   it('keeps read tools after an exhausted ask and accounts for every model round', async () => {
-    const tool = { label: 'test', description: 'test', access: 'serial' as const, parameters: {} };
     const read = vi.fn(async () => '{"ok":true}');
     const ask = vi.fn(async () => '{"ok":false,"code":"invalid_args","field":"slots"}');
     const registry = new ToolRegistry({ specs: [
-      { ...tool, name: 'ask_learner', maxCallsPerTurn: 2, execute: ask }, { ...tool, name: 'read', execute: read },
+      mkTool('ask_learner', ask, { maxCallsPerTurn: 2 }), mkTool('read', read),
     ] }); let round = 0;
     const result = await runAgent(agentSpec('ask-cap', () => registry, 'probe', { maxRounds: 6, toolCallBudget: 5 }), null, {
       provider,
@@ -145,8 +143,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
         expect(names.includes('ask_learner')).toBe(round < 2); expect(names).toContain('read');
         const name = ['ask_learner', 'ask_learner', 'read'][round++];
         const usage = { prompt_tokens: 20, completion_tokens: 5, cache_total_input_tokens: 30 };
-        if (!name) return { usage, content: 'done' };
-        return { usage, toolCalls: [fnCall(String(round), name)] };
+        return name ? { usage, toolCalls: [fnCall(String(round), name)] } : { usage, content: 'done' };
       },
     });
     expect(ask).toHaveBeenCalledTimes(2); expect(read).toHaveBeenCalledOnce();
@@ -300,5 +297,52 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     });
     expect([res.output, indices, seenCounts[1]! < seenCounts[0]!, res.state.compaction?.strategy,
       res.state.roundTelemetry?.[0]?.compacted]).toEqual(['recovered', [0, 40_000, 1], true, 'llm', true]);
+  });
+
+  it('prewarms compaction in background without perturbing prefix, reuses with 0 extra calls, and aborts on exit', async () => {
+    const caps = {
+      contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 1_400,
+      supportsVision: false, supportsReasoning: false, supportsTools: true,
+    };
+    const budget = computeContextBudget(caps);
+    expect([budget.prewarmTokenLimit, budget.prewarmTokenLimit < budget.autoCompactTokenLimit])
+      .toEqual([Math.floor(budget.autoCompactTokenLimit * 0.72), true]);
+    const payloads = ['a'.repeat(1_000), 'b'.repeat(1_600), 'c'.repeat(1_400)];
+    const runPrewarm = (id: string, compactor: ContextCompactor, stopAfter: number, onReq?: (body: string) => void) => {
+      let idx = 0, round = 0;
+      const read = mkTool('read', async () => payloads[idx++] ?? 'ok', { access: 'read' });
+      return runAgent(agentSpec(id, () => new ToolRegistry({ specs: [read] }), 'goal', {
+        maxRounds: 6, toolCallBudget: 5, buildInitialMessages: () => [
+          { role: 'system', content: 'sys' }, { role: 'user', content: 'goal ' + 'u'.repeat(600) },
+        ],
+      }), null, {
+        provider: { ...provider, capabilities: caps }, compactor,
+        transport: async (_ep, body) => {
+          onReq?.(body);
+          return round < stopAfter
+            ? { model: provider.model, toolCalls: [fnCall(`c${++round}`, 'read')] } : reply('done');
+        },
+      });
+    };
+    const compactor = vi.fn(async (msgs: readonly ContextMessageLike[]) => `PREWARM:${msgs.length}`);
+    const heads: string[][] = [], callsAt: number[] = [];
+    const hit = await runPrewarm('prewarm-hit', compactor, 3, body => {
+      const msgs = (JSON.parse(body) as { messages: Array<{ role: string; content: string | null }> }).messages;
+      heads.push(msgs.slice(0, 2).map(m => `${m.role}:${String(m.content ?? '').slice(0, 26)}`));
+      callsAt.push(compactor.mock.calls.length);
+    });
+    expect([hit.output, compactor.mock.calls.length, callsAt, hit.state.compaction?.strategy,
+      hit.state.compaction?.summary.includes('PREWARM:'), heads[1], heads[2],
+      heads[3]![1]?.startsWith('user:[Committed context'),
+      hit.state.roundTelemetry?.map(r => Boolean(r.compacted))]).toEqual([
+      'done', 1, [0, 0, 1, 1], 'llm', true, heads[0], heads[0], true, [false, false, false, true],
+    ]);
+    let prewarmSig: AbortSignal | undefined;
+    const slow = vi.fn((_m: readonly ContextMessageLike[], _t: number, _p?: string, sig?: AbortSignal) => {
+      prewarmSig = sig;
+      return new Promise<string | null>(r => { sig?.addEventListener('abort', () => r(null), { once: true }); });
+    });
+    const early = await runPrewarm('prewarm-abort', slow, 2);
+    expect([early.output, slow.mock.calls.length, prewarmSig?.aborted]).toEqual(['done', 1, true]);
   });
 });

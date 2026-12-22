@@ -7,10 +7,18 @@ import { estimateTokenCount } from '@mangekyo/contracts';
 import { buildDeterministicCompactionSummary, type CompactionCheckpoint } from '@mangekyo/contracts/agent-harness';
 import type { ModelCapabilities } from '@mangekyo/executor-llm-transport/discovery';
 import { isRecord } from '@mangekyo/kernel';
+import { sha256Hex } from './sanitize-kit.ts';
 
 export type ContextBudget = Readonly<{
-  contextWindow: number; maxOutputTokens: number; reservedOutputTokens: number; usableInputTokens: number;
-  autoCompactTokenLimit: number; historyTokenBudget: number; pruneTriggerTokens: number; keepRecentTokens: number;
+  contextWindow: number;
+  maxOutputTokens: number;
+  reservedOutputTokens: number;
+  usableInputTokens: number;
+  autoCompactTokenLimit: number;
+  prewarmTokenLimit: number;
+  historyTokenBudget: number;
+  pruneTriggerTokens: number;
+  keepRecentTokens: number;
 }>;
 export type ContextMessageLike = {
   readonly role: 'system' | 'user' | 'assistant' | 'tool';
@@ -22,7 +30,32 @@ export type ContextCompactor = (
   messages: readonly ContextMessageLike[],
   maxTokens: number,
   previousSummary?: string,
+  signal?: AbortSignal,
 ) => Promise<string | null>;
+export type PrewarmedCompaction = Readonly<{
+  headEnd: number;
+  prevCompactedCount: number;
+  targetCount: number;
+  prefixDigest?: string;
+  promise: Promise<CompactionCheckpoint | null>;
+}>;
+export type PrewarmedCompactionLookup = Readonly<{
+  headEnd: number;
+  prevCompactedCount: number;
+  targetCount: number;
+  effectiveLimit: number;
+  messages: readonly ContextMessageLike[];
+}>;
+export type CompactionPrewarmPlan<T extends ContextMessageLike = ContextMessageLike> = Readonly<{
+  headEnd: number;
+  prevCompactedCount: number;
+  targetCount: number;
+  deltaMessages: readonly T[];
+  maxSummaryTokens: number;
+  previousSummary?: string;
+  prefixDigest: string;
+  estimatedTokens: number;
+}>;
 export type ManagedContextResult<T extends ContextMessageLike> = Readonly<{
   messages: T[]; prunedToolMessages: number; compactedMessages: number; estimatedTokens: number; checkpoint?: CompactionCheckpoint;
 }>;
@@ -40,8 +73,14 @@ export function computeContextBudget(capabilities?: Partial<ModelCapabilities>):
   const autoCompactTokenLimit = capabilities?.autoCompactTokenLimit
     ? Math.max(512, Math.min(usableInputTokens - 256, Math.floor(capabilities.autoCompactTokenLimit)))
     : Math.floor(usableInputTokens * 0.85);
+  const prewarmTokenLimit = Math.min(autoCompactTokenLimit - 1, Math.floor(autoCompactTokenLimit * 0.72));
   return {
-    contextWindow, maxOutputTokens, reservedOutputTokens, usableInputTokens, autoCompactTokenLimit,
+    contextWindow,
+    maxOutputTokens,
+    reservedOutputTokens,
+    usableInputTokens,
+    autoCompactTokenLimit,
+    prewarmTokenLimit,
     historyTokenBudget: Math.floor(autoCompactTokenLimit * 0.72),
     pruneTriggerTokens: Math.floor(autoCompactTokenLimit * 0.76),
     keepRecentTokens: Math.max(512, Math.min(24_000, Math.floor(usableInputTokens * 0.20))),
@@ -207,6 +246,79 @@ function summaryBudgetTokens(messages: readonly ContextMessageLike[], headEnd: n
   return Math.max(48, Math.floor((limit - sumTokens(messages.slice(0, headEnd))) * 0.25));
 }
 
+function isValidSplitBoundary(messages: readonly ContextMessageLike[], headEnd: number, cut: number): boolean {
+  if (cut <= headEnd || cut >= messages.length) return false;
+  if (messages[cut]?.role === 'tool') return false;
+  const tailToolIds = new Set<string>();
+  for (let i = cut; i < messages.length; i += 1) {
+    const m = messages[i]!;
+    if (m.role === 'tool' && typeof m.tool_call_id === 'string' && m.tool_call_id) {
+      tailToolIds.add(m.tool_call_id);
+    }
+  }
+  if (!tailToolIds.size) return true;
+  for (let i = headEnd; i < cut; i += 1) {
+    if (toolCallIdsOf(messages[i]!).some(id => tailToolIds.has(id))) return false;
+  }
+  return true;
+}
+
+function digestContextMessages(messages: readonly ContextMessageLike[]): string {
+  const payload = messages.map(m => [
+    m.role,
+    m.name ?? '',
+    m.tool_call_id ?? '',
+    m.content ?? null,
+    m.tool_calls ?? null,
+  ]);
+  return sha256Hex(JSON.stringify(payload));
+}
+
+export function measureSystemHead(messages: readonly ContextMessageLike[]): Readonly<{ headEnd: number; tokens: number }> {
+  const headEnd = headEndOf(messages);
+  return { headEnd, tokens: sumTokens(messages.slice(0, headEnd)) };
+}
+
+export function planCompactionPrewarm<T extends ContextMessageLike>(
+  messages: readonly T[],
+  options: {
+    readonly capabilities?: Partial<ModelCapabilities>;
+    readonly checkpoint?: CompactionCheckpoint;
+    readonly extraSystemTokens?: number;
+    readonly headEndOffset?: number;
+  },
+): CompactionPrewarmPlan<T> | null {
+  const budget = computeContextBudget(options.capabilities);
+  const working = applyCompactionCheckpoint(messages, options.checkpoint);
+  const extraTokens = Math.max(0, Math.floor(options.extraSystemTokens ?? 0));
+  const estimatedTokens = sumTokens(working) + extraTokens;
+  if (estimatedTokens < budget.prewarmTokenLimit || estimatedTokens >= budget.autoCompactTokenLimit) return null;
+  const rawHeadEnd = headEndOf(messages);
+  const prevCount = options.checkpoint
+    ? Math.min(Math.max(0, messages.length - rawHeadEnd), Math.max(0, options.checkpoint.compactedCount))
+    : 0;
+  const keepFromRaw = findKeepFrom(messages, rawHeadEnd, budget.keepRecentTokens);
+  const targetCount = keepFromRaw - rawHeadEnd;
+  const sysTokens = sumTokens(messages.slice(0, rawHeadEnd)) + extraTokens;
+  const maxSummaryTokens = Math.max(48, Math.floor((budget.autoCompactTokenLimit - sysTokens) * 0.25));
+  const shouldCompact = prevCount > 0
+    ? targetCount > prevCount
+    : targetCount > 1 || (targetCount === 1 && messageTokens(messages[rawHeadEnd]!) > maxSummaryTokens);
+  if (!shouldCompact || !isValidSplitBoundary(messages, rawHeadEnd, keepFromRaw)) return null;
+  const deltaMessages = messages.slice(rawHeadEnd + prevCount, keepFromRaw);
+  if (!deltaMessages.length) return null;
+  return {
+    headEnd: rawHeadEnd + Math.max(0, Math.floor(options.headEndOffset ?? 0)),
+    prevCompactedCount: prevCount,
+    targetCount,
+    deltaMessages,
+    maxSummaryTokens,
+    ...(prevCount > 0 && options.checkpoint?.summary ? { previousSummary: options.checkpoint.summary } : {}),
+    prefixDigest: digestContextMessages(deltaMessages),
+    estimatedTokens,
+  };
+}
+
 export async function manageCommittedContextWindow<T extends ContextMessageLike>(
   messages: readonly T[],
   options: {
@@ -216,6 +328,10 @@ export async function manageCommittedContextWindow<T extends ContextMessageLike>
     readonly compactor?: ContextCompactor;
     readonly forceCompact?: boolean;
     readonly maxInputTokens?: number;
+    readonly prewarmed?: PrewarmedCompaction | Promise<CompactionCheckpoint | null>;
+    readonly resolvePrewarmed?: (
+      lookup: PrewarmedCompactionLookup,
+    ) => PrewarmedCompaction | Promise<CompactionCheckpoint | null> | null | undefined;
   },
 ): Promise<ManagedContextResult<T>> {
   const budget = computeContextBudget(options.capabilities);
@@ -251,23 +367,63 @@ export async function manageCommittedContextWindow<T extends ContextMessageLike>
     ? targetCount > prevCount
     : targetCount > 1 || (targetCount === 1 && (options.forceCompact || messageTokens(messages[headEnd]!) > maxSummaryTokens));
   if (shouldCompact) {
-    const deltaMessages = messages.slice(headEnd + prevCount, keepFromRaw);
-    const previousSummary = prevCount > 0 ? options.checkpoint?.summary : undefined;
-    const llmText = options.compactor
-      ? await options.compactor(deltaMessages, maxSummaryTokens, previousSummary).catch(() => null)
-      : null;
-    const formattedLlm = llmText?.trim() ? formatCommittedCompactionSummary(llmText) : '';
-    const summary = formattedLlm
-      ? formattedLlm
-      : buildAnchoredDeterministicSummary(deltaMessages, Math.max(240, Math.floor(maxSummaryTokens * 2.5)), previousSummary);
-    checkpoint = {
-      compactedCount: targetCount,
-      summary,
-      committedAtRound: options.round,
-      strategy: formattedLlm ? 'llm' : 'deterministic',
-    };
-    working = applyCompactionCheckpoint(messages, checkpoint);
-    compactedMessages = deltaMessages.length;
+    const resolvedPrewarm = options.resolvePrewarmed
+      ? options.resolvePrewarmed({ headEnd, prevCompactedCount: prevCount, targetCount, effectiveLimit, messages })
+      : options.prewarmed;
+    let candidate: CompactionCheckpoint | null = null;
+    if (resolvedPrewarm) {
+      if (resolvedPrewarm instanceof Promise) {
+        candidate = await resolvedPrewarm.catch(() => null);
+      } else {
+        const sliceEnd = headEnd + resolvedPrewarm.targetCount;
+        const metaOk =
+          resolvedPrewarm.headEnd === headEnd &&
+          resolvedPrewarm.prevCompactedCount === prevCount &&
+          resolvedPrewarm.targetCount > prevCount &&
+          resolvedPrewarm.targetCount <= targetCount &&
+          isValidSplitBoundary(messages, headEnd, sliceEnd) &&
+          (!resolvedPrewarm.prefixDigest ||
+            resolvedPrewarm.prefixDigest === digestContextMessages(messages.slice(headEnd + prevCount, sliceEnd)));
+        if (metaOk) {
+          const settled = await resolvedPrewarm.promise.catch(() => null);
+          if (settled && settled.compactedCount === resolvedPrewarm.targetCount) candidate = settled;
+        }
+      }
+    }
+    if (
+      candidate &&
+      candidate.summary.trim().length > 0 &&
+      candidate.compactedCount > prevCount &&
+      candidate.compactedCount <= targetCount &&
+      isValidSplitBoundary(messages, headEnd, headEnd + candidate.compactedCount)
+    ) {
+      const adopted: CompactionCheckpoint = { ...candidate, committedAtRound: options.round };
+      const applied = applyCompactionCheckpoint(messages, adopted);
+      if (adopted.compactedCount === targetCount || sumTokens(applied) <= effectiveLimit) {
+        checkpoint = adopted;
+        working = applied;
+        compactedMessages = adopted.compactedCount - prevCount;
+      }
+    }
+    if (compactedMessages === 0) {
+      const deltaMessages = messages.slice(headEnd + prevCount, keepFromRaw);
+      const previousSummary = prevCount > 0 ? options.checkpoint?.summary : undefined;
+      const llmText = options.compactor
+        ? await options.compactor(deltaMessages, maxSummaryTokens, previousSummary).catch(() => null)
+        : null;
+      const formattedLlm = llmText?.trim() ? formatCommittedCompactionSummary(llmText) : '';
+      const summary = formattedLlm
+        ? formattedLlm
+        : buildAnchoredDeterministicSummary(deltaMessages, Math.max(240, Math.floor(maxSummaryTokens * 2.5)), previousSummary);
+      checkpoint = {
+        compactedCount: targetCount,
+        summary,
+        committedAtRound: options.round,
+        strategy: formattedLlm ? 'llm' : 'deterministic',
+      };
+      working = applyCompactionCheckpoint(messages, checkpoint);
+      compactedMessages = deltaMessages.length;
+    }
   }
   const postCompactTokens = sumTokens(working);
   const trimmed = postCompactTokens > effectiveLimit
