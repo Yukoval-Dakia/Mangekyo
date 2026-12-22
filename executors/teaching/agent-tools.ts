@@ -346,10 +346,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
       if (!exaApiKey) {
         try {
           const raw = await callStatelessMcpTool(EXA_MCP_ENDPOINT, 'web_search_exa', { query, numResults: 2 }, {
-            timeoutMs: SEARCH_TIMEOUT_MS,
-            maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES,
-            trustedPublicEndpoint: true,
-            ...(dispatch ? { dispatch } : {}),
+            timeoutMs: SEARCH_TIMEOUT_MS, maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES, ...(dispatch ? { dispatch } : {}),
           });
           const result = isRecord(raw) ? raw as { isError?: boolean; content?: unknown } : undefined;
           if (!result || result.isError || !Array.isArray(result.content)) return fail('execution_failed', '检索服务未能完成查询。');
