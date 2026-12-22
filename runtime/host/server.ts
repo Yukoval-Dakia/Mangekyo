@@ -60,7 +60,7 @@ import {
 import { currentResearchSettings, initialResearchSettings } from './knowledge/research-settings.ts';
 import { bindTtsCarePause } from './knowledge/tts-route.ts';
 import { openFacultyBudget, resolveCruiseBudgetUsd } from './research/faculty-budget.ts';
-import { enqueueFacultyFactWakes, facultyWakeSlot } from './research/faculty-wake.ts';
+import { createFacultyWakeHook, facultyWakeSlot } from './research/faculty-wake.ts';
 import { openFacultyArtifacts } from './research/faculty-artifacts.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyOrchestrator } from './research/faculty-orchestrator.ts';
 import {
@@ -175,10 +175,12 @@ const afterFactUpdate: typeof research.activityChanged = async (tx, tick, change
   await onLearningChanges(tx, tick, changes);
   modelCompetitionSync.notifyFactsChanged(changes);
 };
+const preemption = createLanePreemptionController();
+const facultyFactWakes = createFacultyWakeHook({ preemption });
 let runLiftBatch: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
   await research.activityChanged(tx, tick, changes);
-  await enqueueFacultyFactWakes(tx, tick, changes);
+  await facultyFactWakes(tx, tick, changes);
   await afterFactUpdate(tx, tick, changes);
 };
 
@@ -261,7 +263,6 @@ const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studio
   savePaper: workbook.save, pythonHost, mkxCanary: process.env.MANGEKYO_QUESTION_MKX === '1',
 });
 const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: studioHooks });
-const preemption = createLanePreemptionController();
 const classroom = openClassrooms(db, activity, studioHooks);
 const durableJobs: DurableJobManager = openStudioJobs(db, {
   learner: studioLearner,
@@ -301,7 +302,7 @@ const facultyArtifacts = openFacultyArtifacts(
   db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve,
 );
 const faculty: FacultyOrchestrator = openFacultyOrchestrator({
-  db, storeId, modules: [companion, learner, content, activity], jobs: durableJobs,
+  db, storeId, modules: [companion, learner, content, activity], jobs: durableJobs, preemption,
   flywheel: {
     schedule: async req =>
       req.entrypoint === 'intervention-lift-batch' ? (await maintenance.reviewLift(req.signal)) !== null

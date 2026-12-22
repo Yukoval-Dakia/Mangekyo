@@ -12,7 +12,7 @@ import {
 } from '@mangekyo/teaching/skills/faculty-orchestrator-skill';
 import {
   reportActivityProgress, startOrWakeFacultyOrchestrator, withActivityProgressPulse,
-  type FacultyOrchestratorRequest, type FacultyWakeEventKind,
+  type FacultyOrchestratorRequest, type FacultyWakeEventKind, type LanePreemptionController,
 } from '@mangekyo/temporal';
 import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
@@ -62,6 +62,13 @@ import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import type { OfferingArtifactAdapter } from './offering-artifacts.ts';
 import { recordOfferingAccounting, registerPreparedOffering } from './offering-reconciliation.ts';
 import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
+import {
+  advanceOrchestratorSession,
+  readOrchestratorSession,
+  readSessionEnvironmentSnapshot,
+  resetOrchestratorSessionForCarePause,
+  writeOrchestratorSession,
+} from './orchestrator-session.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import {
   listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis,
@@ -179,6 +186,7 @@ export type FacultyOrchestratorDeps = {
   readonly reserveSpend?: FacultySpendReservation;
   readonly offeringArtifacts?: OfferingArtifactAdapter;
   readonly externalSourceGuard?: ReturnType<typeof createStudioExternalSourceGuard>;
+  readonly preemption?: LanePreemptionController;
 };
 
 const stableFactId = (...parts: string[]): FactId => factId(stableId(...parts));
@@ -553,7 +561,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS[policy.stage === 'exam_day' ? 'medium' : 'slow'],
       };
     }
-    if (pause.reason) return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
+    if (pause.reason) {
+      if (pause.reason === 'care_paused') {
+        await host
+          .lockedTx(tx =>
+            tx.withLearnerWrite(tick => resetOrchestratorSessionForCarePause(tx, tick, wallNow)),
+          )
+          .catch(() => undefined);
+      }
+      return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
+    }
     const nowMs = request.cruiseAtMs ?? Math.floor(wallNow / 300_000) * 300_000;
     const wait = (recheckAtMs = nowMs + 60_000) => ({ status: 'waiting' as const, recheckAtMs });
     const beat = classifyCruiseBeat(request.wakeHint);
@@ -660,6 +677,27 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
 
     if (scan.status !== 'ready') return scan;
     const phase1 = scan;
+    await host
+      .lockedTx(async tx => {
+        if (signal.aborted || !(await isEnabled(tx))) return;
+        const [existing, snap] = await Promise.all([
+          readOrchestratorSession(tx),
+          readSessionEnvironmentSnapshot(tx, wallNow),
+        ]);
+        const next = await advanceOrchestratorSession({
+          existing,
+          env: snap.env,
+          baselineSnapshot: snap.baselineSnapshot,
+          delta: {
+            atMs: wallNow,
+            kind: eventKind ?? `cruise.${beat}`,
+            summary: `beat=${beat} todos=${phase1.input.overview.pendingTodos.length} watches=${phase1.dueWatches.length}`,
+          },
+          signal,
+        });
+        await tx.withLearnerWrite(tick => writeOrchestratorSession(tx, tick, next.session));
+      })
+      .catch(() => undefined);
     const { batchCount, recheckAtMs } = phase1;
     const directiveIds = phase1.directives.map(row => row.id);
     if (beat === 'slow' && deps.flywheel?.schedule) {
@@ -1021,6 +1059,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     client: TemporalClient, taskQueue: string, wakeRef: string,
     event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
   ): Promise<boolean> {
+    if (deps.preemption?.isInteractiveActive()) return false;
     const admitted = await host.lockedTx(async tx => {
       if (!(await isEnabled(tx))) return;
       const at = now();
@@ -1094,6 +1133,7 @@ type MandateWakeEvent = {
 };
 const isHighSignalWake = (event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind }) =>
   event.kind === facultyEvents.material || event.kind === facultyEvents.connector || event.kind === facultyEvents.rebuttal ||
+  event.kind === facultyEvents.directive || event.kind === facultyEvents.memory || event.kind === facultyEvents.classroom ||
   ((event.kind === facultyEvents.attempt || event.kind === facultyEvents.assessed) && Boolean(event.mistakes));
 
 type MatchedMandate = {

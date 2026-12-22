@@ -21,6 +21,7 @@ import {
   SegmentedList,
   SurfaceCard,
 } from '../ui';
+import { OrchestratorSessionPanel } from './OrchestratorSessionPanel';
 import {
   callModelName,
   callRoutingDetails,
@@ -552,7 +553,8 @@ export function AiActivityDrawer({
         activity.handoffs.length +
         activity.recentTools.length +
         activity.pendingProposals.length ===
-        0,
+        0 &&
+      !activity.orchestratorSession,
   );
   const headline = activity ? usageHeadline(activity) : null;
 
@@ -766,6 +768,9 @@ export function AiActivityDrawer({
             items={pausedRows}
             onNavigate={onNavigate}
           />
+          {activity.orchestratorSession && (
+            <OrchestratorSessionPanel session={activity.orchestratorSession} asOf={activity.asOf} />
+          )}
           <HandoffSection total={activity.handoffs.length} groups={handoffGroups} onNavigate={onNavigate} />
           <DrawerListSection title="近期使用工具" count={activity.recentTools.length} items={toolRows} onNavigate={onNavigate} />
           <section className="ai-drawer-section">

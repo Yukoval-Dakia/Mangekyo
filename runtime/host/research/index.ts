@@ -4,6 +4,7 @@ export * from './faculty-signals.ts';
 export * from './long-horizon-sandbox.ts';
 export * from './offering-artifacts.ts';
 export * from './offering-reconciliation.ts';
+export * from './orchestrator-session.ts';
 export * from './overnight-digest.ts';
 export * from './playbook-lift-runner.ts';
 export * from './research-maintenance.ts';

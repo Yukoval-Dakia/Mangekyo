@@ -6,49 +6,34 @@ import { notifyAccessChange } from '../deletion-watermark';
 import { AiActivityDrawer } from './AiActivityDrawer';
 import type { AiActivity, AiHandoffItem, AiPendingProposalItem, AiRunningItem } from './aiActivity';
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
-  status, headers: { 'Content-Type': 'application/json' },
-});
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 const proposalActions = (id: string) => ({
   accept: { method: 'POST', path: `/api/proposals/${id}/accept` },
   reject: { method: 'POST', path: `/api/proposals/${id}/reject` },
 });
 
-function makeActivity(overrides: Partial<AiActivity> = {}): AiActivity {
-  return {
-    asOf: '2026-12-20T12:00:00Z',
-    running: [],
-    handoffs: [],
-    recentTools: [],
-    usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: [] },
-    pendingProposals: [],
-    ...overrides,
-  };
-}
+const makeActivity = (overrides: Partial<AiActivity> = {}): AiActivity => ({
+  asOf: '2026-12-20T12:00:00Z', running: [], handoffs: [], recentTools: [],
+  usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: [] }, pendingProposals: [], ...overrides,
+});
 
-function pausedBatch(count: number): AiRunningItem[] {
-  return Array.from({ length: count }, (_, i) => ({
-    id: `p-${i}`, kind: 'research', state: 'blocked', title: '后台教研工作单',
-  }));
-}
+const pausedBatch = (count: number): AiRunningItem[] =>
+  Array.from({ length: count }, (_, i) => ({ id: `p-${i}`, kind: 'research', state: 'blocked', title: '后台教研工作单' }));
 
-function handoffBatch(count: number): AiHandoffItem[] {
-  return Array.from({ length: count }, (_, i) => ({
+const handoffBatch = (count: number): AiHandoffItem[] =>
+  Array.from({ length: count }, (_, i) => ({
     id: `h-${i}`, channel: 'night_chain', status: 'completed',
     title: '前台学习交班', summary: `第 ${i + 1} 轮摘要`, basisCount: 2, href: `/classroom/s-${i}`,
   }));
-}
 
-function proposalsBatch(count: number): AiPendingProposalItem[] {
-  return Array.from({ length: count }, (_, i) => ({
-    id: `prop-${i}`,
-    kind: i % 2 === 0 ? 'question_meta' : 'knowledge_edge',
+const proposalsBatch = (count: number): AiPendingProposalItem[] =>
+  Array.from({ length: count }, (_, i) => ({
+    id: `prop-${i}`, kind: i % 2 === 0 ? 'question_meta' : 'knowledge_edge',
     title: i % 2 === 0 ? `求 $f(x) = x^3 - ${i + 1}x$ 的极值` : `概念 A_${i} → 概念 B_${i}`,
-    summary: `来源：第 ${i + 1} 题 · 2 条依据`,
-    actions: proposalActions(`prop-${i}`),
+    summary: `来源：第 ${i + 1} 题 · 2 条依据`, actions: proposalActions(`prop-${i}`),
   }));
-}
 
 const drawerRoot = () => document.querySelector<HTMLElement>('aside[aria-label="AI 运作"]')!;
 
@@ -206,4 +191,48 @@ it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同�
   await vi.waitFor(() => expect(drawerRoot().querySelectorAll('[aria-label="待确认建议"] > li')).toHaveLength(1));
   // 权限变化撤去 actions 后不再展示采纳/拒绝操作
   expect(groups()).toHaveLength(0);
+});
+
+it('后台教研编排面板展示代际租期水位、活跃假设、可展开轮换历史并在关怀暂停时脱敏', async () => {
+  const asOfMs = Date.parse('2026-12-20T12:00:00Z');
+  let current = makeActivity({
+    orchestratorSession: {
+      generation: 3, status: 'active', wakeCount: 5, maxWakes: 12,
+      startedAtMs: asOfMs - 90 * 60_000, lastWakeAtMs: asOfMs - 12 * 60_000,
+      maxAgeMs: 6 * 3600_000, idleTtlMs: 45 * 60_000, contextPercent: 48, contextCeilingPercent: 60,
+      activeHypotheses: [{ id: 'h-1', text: '链式法则漏乘内层导数', bornGen: 2, remainingGens: 1 }],
+      openThreads: ['三角换元复盘'],
+      recentRotations: [
+        { fromGen: 2, toGen: 3, reason: 'context_ceiling', atMs: asOfMs - 90 * 60_000, hardReset: false },
+        { fromGen: 1, toGen: 2, reason: 'auth_changed', atMs: asOfMs - 180 * 60_000, hardReset: true },
+      ],
+    },
+  });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(current));
+
+  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
+  const panel = () => drawerRoot()?.querySelector<HTMLElement>('section[aria-label^="后台教研编排"]');
+  await vi.waitFor(() => expect(panel()?.textContent).toContain('后台教研编排 · 第 3 代'));
+  const text = panel()!.textContent ?? '';
+  for (const needle of [
+    '活跃跟学', '5 / 12', '48% / 60%', '12 分钟前活跃 · 33 分钟后空闲换代',
+    '链式法则漏乘内层导数', '第 2 代提出 · 剩 1 代验证', '三角换元复盘',
+  ]) expect(text).toContain(needle);
+
+  const toggle = panel()!.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  expect([toggle.getAttribute('aria-expanded'), panel()!.querySelector('[aria-label="最近轮换记录"]')]).toEqual(['false', null]);
+  await clickElement(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  const hist = panel()!.querySelector('[aria-label="最近轮换记录"]')?.textContent ?? '';
+  for (const needle of ['上下文水位', '撤权/隐私硬复位', '安全硬复位']) expect(hist).toContain(needle);
+
+  current = makeActivity({
+    orchestratorSession: {
+      ...current.orchestratorSession!, status: 'paused',
+      activeHypotheses: [{ id: 'leak', text: '绝不展示的假设', bornGen: 3, remainingGens: 2 }], openThreads: ['绝不展示的线索'],
+    },
+  });
+  await act(notifyAccessChange);
+  await vi.waitFor(() => expect(panel()?.textContent).toContain('关怀暂停'));
+  expect([panel()!.textContent?.includes('绝不展示的假设'), panel()!.textContent?.includes('绝不展示的线索')]).toEqual([false, false]);
 });
