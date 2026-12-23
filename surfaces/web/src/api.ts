@@ -779,6 +779,45 @@ export async function runOnboardingInterviewStream(
   if (finalResult) return finalResult;
   throw new ApiError(502, '建档对话连接中断，请再试一次。', 'model_failed');
 }
+export type OrchestratorSessionStatus = 'active' | 'idle' | 'rotated' | 'paused';
+export type OrchestratorRotationReason =
+  | 'wake_cap'
+  | 'age_expired'
+  | 'idle_expired'
+  | 'context_ceiling'
+  | 'auth_changed'
+  | 'care_pause'
+  | 'goal_or_directive_changed'
+  | 'model_changed';
+export interface OrchestratorSessionHypothesis {
+  id: string;
+  text: string;
+  bornGen: number;
+  remainingGens: number;
+}
+export interface OrchestratorSessionRotation {
+  fromGen: number;
+  toGen: number;
+  reason: OrchestratorRotationReason;
+  atMs: number;
+  hardReset: boolean;
+}
+export interface OrchestratorSessionSnapshot {
+  generation: number;
+  status: OrchestratorSessionStatus;
+  wakeCount: number;
+  maxWakes: number;
+  startedAtMs: number;
+  lastWakeAtMs: number;
+  maxAgeMs: number;
+  idleTtlMs: number;
+  contextPercent: number;
+  contextCeilingPercent: number;
+  activeHypotheses: readonly OrchestratorSessionHypothesis[];
+  openThreads: readonly string[];
+  recentRotations: readonly OrchestratorSessionRotation[];
+}
+
 export interface ResearchMaintenanceRunResponse {
   ran: boolean; reason: string; rationale?: string; proposedEdges: number; prepNoteId?: string | null;
 }

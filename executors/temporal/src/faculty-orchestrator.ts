@@ -7,7 +7,14 @@ export const FACULTY_CHILD_JOB_KIND = 'faculty_child';
 
 /** Closed event-kind allowlist preventing arbitrary free text from entering Temporal workflow history. */
 export const FACULTY_WAKE_EVENT_KINDS = [
-  'connector.delta', 'workbook.attempt', 'on_attempt_assessed', 'intake.authorized', 'cognition.rebuttal',
+  'connector.delta',
+  'workbook.attempt',
+  'on_attempt_assessed',
+  'intake.authorized',
+  'cognition.rebuttal',
+  'directive.changed',
+  'memory.assertion',
+  'classroom.updated',
 ] as const;
 export type FacultyWakeEventKind = (typeof FACULTY_WAKE_EVENT_KINDS)[number];
 

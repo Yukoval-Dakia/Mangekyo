@@ -271,6 +271,42 @@
   .ai-drawer-row .katex { max-width: 100%; font-size: 1.02em; }
   .ai-drawer-metric { font-size: var(--type-title-md); font-weight: 680; font-variant-numeric: tabular-nums; color: var(--primary); }
   .ai-drawer-footer { flex-wrap: wrap; }
+  .ai-session-card { display: grid; gap: 12px; min-width: 0; }
+  .ai-session-meters { display: grid; gap: 10px; min-width: 0; }
+  .ai-session-meter { display: grid; gap: 5px; min-width: 0; }
+  .ai-session-meter-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  }
+  .ai-session-value { font-size: var(--type-meta); font-weight: 640; color: var(--on-surface); }
+  .ai-session-bar {
+    height: 6px; border-radius: var(--shape-full); background: var(--surface-container-highest); overflow: hidden;
+  }
+  .ai-session-bar-fill {
+    height: 100%; border-radius: inherit; background: var(--primary);
+    transition: width var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast);
+  }
+  .ai-session-bar-fill[data-tone="amber"] { background: var(--tertiary); }
+  .ai-session-block { display: grid; gap: 6px; min-width: 0; }
+  .ai-session-subhead { font-size: var(--type-meta); font-weight: 640; color: var(--on-surface-variant); }
+  .ai-session-hypotheses { display: grid; gap: 6px; min-width: 0; }
+  .ai-session-hypothesis {
+    padding: 9px 11px; border-radius: var(--shape-md); background: var(--surface-container-lowest);
+    border: 1px solid var(--surface-card-ring); display: grid; gap: 6px; min-width: 0;
+  }
+  .ai-session-hypothesis-text {
+    font-size: var(--type-body-sm); color: var(--on-surface); line-height: 1.5; overflow-wrap: anywhere;
+  }
+  .ai-session-hypothesis-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ai-session-threads { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .ai-session-history-toggle { justify-self: start; padding-inline: 2px; }
+  .ai-session-rotations { display: grid; gap: 6px; min-width: 0; }
+  .ai-session-rotation {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; border-radius: var(--shape-sm); background: var(--surface-container-lowest);
+    border: 1px solid var(--surface-card-ring);
+  }
+  .ai-session-rotation-main { display: grid; gap: 2px; min-width: 0; }
+  .ai-session-rotation-main strong { font-size: var(--type-meta); font-weight: 650; color: var(--on-surface); }
 
   @media (min-width: 761px) {
     .chat-layout--empty { grid-template-columns: minmax(0, 1fr); }

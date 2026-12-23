@@ -1,6 +1,8 @@
 import { useCallback } from "react";
-import { api, ApiError } from "../api";
+import { api, ApiError, type OrchestratorSessionSnapshot } from "../api";
 import { useLiveResource, type LiveResourceState } from "../ui/useLiveResource";
+
+export type AiOrchestratorSession = OrchestratorSessionSnapshot;
 
 export type AiRunningItem = {
   id: string; kind: string; title: string;
@@ -49,6 +51,7 @@ export type AiActivity = {
   usage: { currency: "USD_MICROS"; spentMicros: number; settledMicros?: number; recentCalls: AiUsageCallItem[] };
   pendingProposals: AiPendingProposalItem[];
   intakeDecisions?: { id: string; revision: number; title: string; summary: string; href: string }[];
+  orchestratorSession?: AiOrchestratorSession;
 };
 
 export type ActivityFallback = {

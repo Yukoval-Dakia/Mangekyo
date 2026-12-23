@@ -20,6 +20,23 @@ import { readCarePauseStatus } from '../core/care-pause.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { RequestError, stableId, studioHost } from '../core/identity.ts';
 import {
+  advanceOrchestratorSession,
+  applySessionUpdates,
+  evaluateSessionRotation,
+  formatSessionWorkingPrompt,
+  isCleanPausedSession,
+  parseAuthTickNumber,
+  readOrchestratorSession,
+  readSessionEnvironmentSnapshot,
+  resetOrchestratorSessionForCarePause,
+  rotateOrResetSession,
+  writeOrchestratorSession,
+  type OrchestratorHandoffBrief,
+  type OrchestratorSessionUpdates,
+  type RotationReason,
+  type SessionHandoffDistiller,
+} from './orchestrator-session.ts';
+import {
   CARD_LEDGER_OWNER,
   DEFAULT_BASE_BACKOFF_MS,
   MASTERY_LEDGER_OWNER,
@@ -72,6 +89,7 @@ import {
   type WorkerPrimitivesRuntime,
 } from './worker-primitives.ts';
 
+export * from './orchestrator-session.ts';
 export * from './thin-brain-ledger.ts';
 
 export type ThinBrainTrackUpdateIntent = Readonly<{
@@ -106,12 +124,22 @@ export type ThinBrainDecisionContext = Readonly<{
   truncated: boolean;
   tools: ThinBrainDecisionTools;
   signal: AbortSignal;
+  session?: Readonly<{
+    generation: number;
+    sessionId: string;
+    wakeCount: number;
+    workingContext: string;
+    handoffBrief?: OrchestratorHandoffBrief;
+    rotatedReason?: RotationReason;
+    hardReset?: boolean;
+  }>;
 }>;
 
 export type ThinBrainDecisionResult = Readonly<{
   continueTick?: boolean;
   trackUpdates?: readonly ThinBrainTrackUpdateIntent[];
   publishBlackboardFindings?: readonly ThinBrainBlackboardFindingIntent[];
+  sessionUpdates?: OrchestratorSessionUpdates;
   wakeAfterMs?: number;
 }>;
 
@@ -119,6 +147,10 @@ export type ThinBrainDecider = (ctx: ThinBrainDecisionContext) => Promise<ThinBr
 
 export type ThinBrainTickRequest = Readonly<{
   tickId?: string;
+  eventKind?: string;
+  eventSummary?: string;
+  providerKey?: string;
+  contextWindowLimit?: number;
   mlBriefing?: MlBriefingSummary;
   masteredFactIds?: readonly FactId[];
   masteredConceptIds?: readonly FactId[];
@@ -141,6 +173,9 @@ export type ThinBrainTickOutcome = Readonly<{
   consolidatedCards: readonly LearnerVisibleCard[];
   withdrawnCardIds: readonly FactId[];
   wakeAfterMs?: number;
+  sessionGeneration?: number;
+  sessionRotatedReason?: RotationReason;
+  sessionHardReset?: boolean;
 }>;
 
 export type ThinBrainOrchestratorDeps = Readonly<{
@@ -171,6 +206,9 @@ export type ThinBrainOrchestratorDeps = Readonly<{
   workerSnapshotTimeoutMs?: number;
   reserveParentSpend?: (maximumMicros: number, local: boolean) => Promise<void>;
   localZeroCost?: boolean;
+  providerKey?: string | (() => string);
+  contextWindowLimit?: number;
+  distillSessionHandoff?: SessionHandoffDistiller;
 }>;
 
 class PreemptedRollbackError extends Error {
@@ -274,14 +312,26 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
       return makeEarlyOutcome('aborted', entryAbort);
     }
 
+    const resolvedProviderKey =
+      request.providerKey ??
+      (typeof deps.providerKey === 'function' ? deps.providerKey() : deps.providerKey) ??
+      'default';
+    const resolvedContextLimit = request.contextWindowLimit ?? deps.contextWindowLimit;
     const hydrated = await host.snapshot(async tx => {
       const blocked = await boundedBackgroundBlock(tx, tickNow, true);
       const authChangedTick = await readAuthChangedTick(tx);
-      if (blocked) return { kind: 'blocked' as const, blocked, authChangedTick };
-      const [trackRead, campaign, cardRead] = await Promise.all([
+      const existingSession = await readOrchestratorSession(tx);
+      if (blocked) {
+        return { kind: 'blocked' as const, blocked, authChangedTick, existingSession };
+      }
+      const [trackRead, campaign, cardRead, sessionEnv] = await Promise.all([
         readTrackLedger(tx, tickNow),
         readCampaignDigest(tx, tickNow),
         readStoredCards(tx),
+        readSessionEnvironmentSnapshot(tx, tickNow, {
+          providerKey: resolvedProviderKey,
+          ...(resolvedContextLimit !== undefined ? { contextWindowLimit: resolvedContextLimit } : {}),
+        }),
       ]);
       return {
         kind: 'ok' as const,
@@ -290,11 +340,24 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
         campaign,
         existingCards: cardRead.cards,
         truncated: trackRead.truncated || cardRead.truncated,
+        existingSession,
+        sessionEnv,
       };
     });
 
     if (hydrated.kind === 'blocked') {
       if (workers.inFlight().length > 0) await workers.abortTree(hydrated.blocked);
+      if (
+        hydrated.blocked === 'care_paused' &&
+        hydrated.existingSession &&
+        !isCleanPausedSession(hydrated.existingSession)
+      ) {
+        await host
+          .lockedTx(tx =>
+            tx.withLearnerWrite(tick => resetOrchestratorSessionForCarePause(tx, tick, tickNow)),
+          )
+          .catch(() => undefined);
+      }
       return makeEarlyOutcome('blocked', hydrated.blocked);
     }
 
@@ -307,6 +370,24 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
     for (const report of await workers.inspect_worker_reports(undefined, { drain: false })) {
       harvestedMap.set(report.workerId, report);
     }
+
+    const deltaSummary =
+      request.eventSummary?.trim() ||
+      `tick=${tickId} tracks=${hydrated.tracks.size} harvested=${harvestedMap.size}`;
+    const advancedSession = await advanceOrchestratorSession({
+      existing: hydrated.existingSession,
+      env: hydrated.sessionEnv.env,
+      baselineSnapshot: hydrated.sessionEnv.baselineSnapshot,
+      delta: {
+        atMs: tickNow,
+        kind: request.eventKind?.trim() || 'thin_brain.tick',
+        summary: deltaSummary,
+      },
+      ...(deps.distillSessionHandoff ? { distill: deps.distillSessionHandoff } : {}),
+      signal: workers.treeSignal,
+    });
+    const workingSession = advancedSession.session;
+    const sessionWorkingContext = formatSessionWorkingPrompt(workingSession);
 
     const waitingTrackIds = new Set<string>();
     for (const track of hydrated.tracks.values()) {
@@ -333,6 +414,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
 
     const collectedTrackUpdates: ThinBrainTrackUpdateIntent[] = [];
     const collectedBlackboardFindings: ThinBrainBlackboardFindingIntent[] = [];
+    const collectedSessionUpdates: OrchestratorSessionUpdates[] = [];
     let roundsUsed = 0;
     let lastBoardBytes = 0;
     let anyTruncated = hydrated.truncated;
@@ -384,6 +466,15 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
           truncated: assembled.truncated,
           tools,
           signal: workers.treeSignal,
+          session: {
+            generation: workingSession.generation,
+            sessionId: workingSession.sessionId,
+            wakeCount: workingSession.wakeCount,
+            workingContext: sessionWorkingContext,
+            ...(workingSession.handoffBrief ? { handoffBrief: workingSession.handoffBrief } : {}),
+            ...(advancedSession.rotatedReason ? { rotatedReason: advancedSession.rotatedReason } : {}),
+            ...(advancedSession.hardReset !== undefined ? { hardReset: advancedSession.hardReset } : {}),
+          },
         }),
       );
       decidePromise.catch(() => undefined);
@@ -403,6 +494,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
       if (decision.publishBlackboardFindings?.length) {
         collectedBlackboardFindings.push(...decision.publishBlackboardFindings);
       }
+      if (decision.sessionUpdates) collectedSessionUpdates.push(decision.sessionUpdates);
       if (decision.wakeAfterMs !== undefined) wakeAfterMs = decision.wakeAfterMs;
       if (decision.continueTick !== true) break;
     }
@@ -733,11 +825,42 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
           }
         }
 
+        let nextSession = workingSession;
+        let nextRotatedReason = advancedSession.rotatedReason;
+        let nextHardReset = advancedSession.hardReset;
+        const liveAuthNum = parseAuthTickNumber(liveAuthTick);
+        if (liveAuthNum !== nextSession.authChangedTick) {
+          // Discard pre-drift collectedSessionUpdates and re-read live snapshot inside tx.
+          const liveSnap = await readSessionEnvironmentSnapshot(tx, commitNow, {
+            providerKey: resolvedProviderKey,
+            ...(resolvedContextLimit !== undefined
+              ? { contextWindowLimit: resolvedContextLimit }
+              : {}),
+          });
+          const driftEnv = { ...liveSnap.env, authChangedTick: liveAuthNum };
+          const driftDecision = evaluateSessionRotation(nextSession, driftEnv);
+          if (driftDecision.rotate) {
+            nextSession = await rotateOrResetSession(
+              nextSession,
+              driftDecision,
+              driftEnv,
+              liveSnap.baselineSnapshot,
+            );
+            nextRotatedReason = driftDecision.reason;
+            nextHardReset = driftDecision.hardReset;
+          }
+        } else {
+          for (const update of collectedSessionUpdates) {
+            nextSession = applySessionUpdates(nextSession, update);
+          }
+        }
+
         // S7: Final preemption / abort check right before committing writes.
         const preWriteAbort = activeAbortReason();
         if (preWriteAbort) throw new PreemptedRollbackError(preWriteAbort);
 
         await tx.withLearnerWrite(async tick => {
+          await writeOrchestratorSession(tx, tick, nextSession);
           for (const record of trackWrites.values()) {
             await upsertLedgerEffect(
               tx,
@@ -816,6 +939,9 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
           rejectedFindings,
           consolidatedCards: projectLearnerVisibleCards(reconciledCards),
           withdrawnCardIds: withdrawnIds,
+          sessionGeneration: nextSession.generation,
+          ...(nextRotatedReason !== undefined ? { sessionRotatedReason: nextRotatedReason } : {}),
+          ...(nextHardReset !== undefined ? { sessionHardReset: nextHardReset } : {}),
         };
       });
     } catch (error) {
@@ -833,6 +959,13 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
 
     if (commitResult.kind === 'blocked') {
       if (workers.inFlight().length > 0) await workers.abortTree(commitResult.blocked);
+      if (commitResult.blocked === 'care_paused') {
+        await host
+          .lockedTx(tx =>
+            tx.withLearnerWrite(tick => resetOrchestratorSessionForCarePause(tx, tick, now())),
+          )
+          .catch(() => undefined);
+      }
       return makeEarlyOutcome('blocked', commitResult.blocked, {
         roundsUsed,
         boardBytes: lastBoardBytes,
@@ -861,6 +994,13 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
       consolidatedCards: commitResult.consolidatedCards,
       withdrawnCardIds: commitResult.withdrawnCardIds,
       ...(wakeAfterMs !== undefined ? { wakeAfterMs } : {}),
+      sessionGeneration: commitResult.sessionGeneration,
+      ...(commitResult.sessionRotatedReason
+        ? { sessionRotatedReason: commitResult.sessionRotatedReason }
+        : {}),
+      ...(commitResult.sessionHardReset !== undefined
+        ? { sessionHardReset: commitResult.sessionHardReset }
+        : {}),
     };
   }
 
@@ -922,6 +1062,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
         return projectLearnerVisibleCards(authorized);
       }),
     readTrackStates: () => host.snapshot(async tx => [...(await readTrackLedger(tx, now())).tracks.values()]),
+    readOrchestratorSession: () => host.snapshot(tx => readOrchestratorSession(tx)),
     workers,
     dispose: () => workers.dispose(),
   };

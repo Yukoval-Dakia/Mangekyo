@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, AUTH_REQUIRED_EVENT } from '../api';
 import { flushSync } from 'react-dom';
 import { subscribeDeletionWatermark, subscribeMaterialAccess } from '../deletion-watermark';
 
@@ -126,6 +126,17 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     const cleanups: (() => void)[] = [() => refs.current.ctrl?.abort()];
     if (requireFreshAccess) {
       cleanups.push(subscribeMaterialAccess(refresh));
+      const onAuthRequired = () => {
+        refs.current.ctrl?.abort();
+        refs.current.ctrl = null;
+        refs.current.data = undefined;
+        setData(undefined);
+        setError(null);
+        setLoading(false);
+        setRefreshing(false);
+      };
+      window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+      cleanups.push(() => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired));
     } else if (refreshOnFocus || pollingConfigured) {
       const onVis = () => {
         if (document.hidden) return;

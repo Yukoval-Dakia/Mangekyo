@@ -29,6 +29,7 @@ import { pendingDescription } from '../knowledge/organizer-relations.ts';
 import { reviewQuestionMeta } from '../knowledge/question-meta-review.ts';
 import { createKnowledgeGraphAccess, type ResolvedWorkspaceSource } from '../knowledge/source-read.ts';
 import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
+import { readOrchestratorSessionView } from './orchestrator-session.ts';
 import { listAiActivityEffects, listAiActivityFeedback, listAiActivityWork } from './research-reads.ts';
 import { isRecord, trySync } from './research-shared.ts';
 import { readWorksheetById } from './research-sources.ts';
@@ -592,5 +593,17 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     .sort((l, r) => compareTickDesc(l.tick, r.tick) || r.id.localeCompare(l.id))
     .slice(0, 24);
 
-  return { asOf, running, handoffs, recentTools, usage, pendingProposals, intakeDecisions };
+  const nowMs = Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : Date.now();
+  const orchestratorSession = await readOrchestratorSessionView(tx, nowMs);
+
+  return {
+    asOf,
+    running,
+    handoffs,
+    recentTools,
+    usage,
+    pendingProposals,
+    intakeDecisions,
+    ...(orchestratorSession ? { orchestratorSession } : {}),
+  };
 }

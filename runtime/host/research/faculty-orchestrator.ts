@@ -12,7 +12,7 @@ import {
 } from '@mangekyo/teaching/skills/faculty-orchestrator-skill';
 import {
   reportActivityProgress, startOrWakeFacultyOrchestrator, withActivityProgressPulse,
-  type FacultyOrchestratorRequest, type FacultyWakeEventKind,
+  type FacultyOrchestratorRequest, type FacultyWakeEventKind, type LanePreemptionController,
 } from '@mangekyo/temporal';
 import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
@@ -61,7 +61,22 @@ import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import type { OfferingArtifactAdapter } from './offering-artifacts.ts';
 import { recordOfferingAccounting, registerPreparedOffering } from './offering-reconciliation.ts';
-import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
+import {
+  COALESCED_WAKE_PREFIX,
+  coalescedWakeRetryAfterMs,
+  facultyEvents,
+  isFacultyWakeEventKind,
+  markWakeDispatched,
+  readFacultyWakeEvent,
+  readWakeThrottleRecord,
+} from './faculty-wake.ts';
+import {
+  advanceOrchestratorSession,
+  readOrchestratorSession,
+  readSessionEnvironmentSnapshot,
+  resetOrchestratorSessionForCarePause,
+  writeOrchestratorSession,
+} from './orchestrator-session.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import {
   listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis,
@@ -179,6 +194,7 @@ export type FacultyOrchestratorDeps = {
   readonly reserveSpend?: FacultySpendReservation;
   readonly offeringArtifacts?: OfferingArtifactAdapter;
   readonly externalSourceGuard?: ReturnType<typeof createStudioExternalSourceGuard>;
+  readonly preemption?: LanePreemptionController;
 };
 
 const stableFactId = (...parts: string[]): FactId => factId(stableId(...parts));
@@ -553,7 +569,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS[policy.stage === 'exam_day' ? 'medium' : 'slow'],
       };
     }
-    if (pause.reason) return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
+    if (pause.reason) {
+      if (pause.reason === 'care_paused') {
+        await host
+          .lockedTx(tx =>
+            tx.withLearnerWrite(tick => resetOrchestratorSessionForCarePause(tx, tick, wallNow)),
+          )
+          .catch(() => undefined);
+      }
+      return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
+    }
     const nowMs = request.cruiseAtMs ?? Math.floor(wallNow / 300_000) * 300_000;
     const wait = (recheckAtMs = nowMs + 60_000) => ({ status: 'waiting' as const, recheckAtMs });
     const beat = classifyCruiseBeat(request.wakeHint);
@@ -660,6 +685,29 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
 
     if (scan.status !== 'ready') return scan;
     const phase1 = scan;
+    await host
+      .lockedTx(async tx => {
+        if (signal.aborted || !(await isEnabled(tx))) return;
+        const [existing, snap] = await Promise.all([
+          readOrchestratorSession(tx),
+          readSessionEnvironmentSnapshot(tx, wallNow),
+        ]);
+        const next = await advanceOrchestratorSession({
+          existing,
+          env: snap.env,
+          baselineSnapshot: snap.baselineSnapshot,
+          delta: {
+            atMs: wallNow,
+            kind: eventKind ?? `cruise.${beat}`,
+            summary:
+              `beat=${beat} todos=${phase1.input.overview.pendingTodos.length}` +
+              ` watches=${phase1.dueWatches.length}`,
+          },
+          signal,
+        });
+        await tx.withLearnerWrite(tick => writeOrchestratorSession(tx, tick, next.session));
+      })
+      .catch(() => undefined);
     const { batchCount, recheckAtMs } = phase1;
     const directiveIds = phase1.directives.map(row => row.id);
     if (beat === 'slow' && deps.flywheel?.schedule) {
@@ -1017,12 +1065,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     return true;
   }
 
-  async function wakeOnEvent(
+  async function wakeOnEventInternal(
     client: TemporalClient, taskQueue: string, wakeRef: string,
     event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
-  ): Promise<boolean> {
+  ): Promise<'woke' | 'preempted' | 'skipped'> {
+    if (deps.preemption?.isInteractiveActive()) return 'preempted';
     const admitted = await host.lockedTx(async tx => {
-      if (!(await isEnabled(tx))) return;
+      if (deps.preemption?.isInteractiveActive()) return 'preempted' as const;
+      const block = await backgroundBlock(tx, now());
+      if (block === 'yielded_to_foreground') return 'preempted' as const;
+      if (block || !(await configured(tx))) return;
       const at = now();
       const delivery = { ownerId: EVENT_WAKE_OWNER, stepKey: wakeRef };
       const receipts = await listEffectRows(tx, { ...delivery, labels: [EVENT_WAKE_LABEL, MATCHED_WAKE_LABEL] });
@@ -1043,7 +1095,9 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       }));
       return { directiveIds, fallback: true };
     });
-    if (!admitted) return false;
+    if (admitted === 'preempted') return 'preempted';
+    if (!admitted) return 'skipped';
+    if (deps.preemption?.isInteractiveActive()) return 'preempted';
     await startOrWakeFacultyOrchestrator(client, await requestOrchestratorRef(), wakeRef, { taskQueue }, {
       beat: 'fast', eventKind: event.kind, directiveIds: admitted.directiveIds, source: 'event',
     });
@@ -1055,17 +1109,51 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       }));
     });
     facultyStarted = true;
-    return true;
+    return 'woke';
+  }
+  async function wakeOnEvent(
+    client: TemporalClient, taskQueue: string, wakeRef: string,
+    event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
+  ): Promise<boolean> {
+    return (await wakeOnEventInternal(client, taskQueue, wakeRef, event)) === 'woke';
   }
   async function relayWake(client: TemporalClient, taskQueue: string, slotKey: string, ref: WorkRef, id: string) {
-    const [kind, sourceId] = slotKey.split(':');
-    if (kind === facultyEvents.settings) {
-      await ensureFacultyStarted(
-        (orchestratorRef, wakeRef) => startOrWakeFacultyOrchestrator(client, orchestratorRef, wakeRef, { taskQueue }), id,
-      );
-    } else if (kind && sourceId) {
-      const event = await host.snapshot(tx => readFacultyWakeEvent(tx, kind, factId(sourceId)));
-      if (event) await wakeOnEvent(client, taskQueue, id, event);
+    const preempted = () => requestError(409, '后台教研已让路或已暂停。', 'yielded_to_foreground');
+    if (deps.preemption?.isInteractiveActive()) throw preempted();
+    if (slotKey.startsWith(COALESCED_WAKE_PREFIX)) {
+      const coalescedKind = slotKey.slice(COALESCED_WAKE_PREFIX.length);
+      if (isFacultyWakeEventKind(coalescedKind)) {
+        const retryAfterMs = await host.snapshot(async tx =>
+          coalescedWakeRetryAfterMs(coalescedKind, await readWakeThrottleRecord(tx), now()));
+        if (retryAfterMs > 0) throw requestError(409, '后台教研唤醒仍在节流窗口。', 'wake_throttled');
+        const outcome = await wakeOnEventInternal(client, taskQueue, id, {
+          kind: coalescedKind,
+          summary: '',
+          ...(coalescedKind === facultyEvents.attempt || coalescedKind === facultyEvents.assessed
+            ? { mistakes: 'coalesced' }
+            : {}),
+        });
+        if (outcome === 'preempted') throw preempted();
+        if (outcome === 'woke') {
+          await host.lockedTx(tx =>
+            tx.withLearnerWrite(tick => markWakeDispatched(tx, tick, coalescedKind, now())));
+        }
+      }
+    } else {
+      const [kind, sourceId] = slotKey.split(':');
+      if (kind === facultyEvents.settings) {
+        await ensureFacultyStarted(
+          (orchestratorRef, wakeRef) =>
+            startOrWakeFacultyOrchestrator(client, orchestratorRef, wakeRef, { taskQueue }),
+          id,
+        );
+      } else if (kind && sourceId) {
+        const event = await host.snapshot(tx => readFacultyWakeEvent(tx, kind, factId(sourceId)));
+        if (event) {
+          const outcome = await wakeOnEventInternal(client, taskQueue, id, event);
+          if (outcome === 'preempted') throw preempted();
+        }
+      }
     }
     await acknowledgeStartedWork(db, id);
     await finishWork(db, ref);
@@ -1093,7 +1181,9 @@ type MandateWakeEvent = {
   readonly mistakes?: string;
 };
 const isHighSignalWake = (event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind }) =>
-  event.kind === facultyEvents.material || event.kind === facultyEvents.connector || event.kind === facultyEvents.rebuttal ||
+  event.kind === facultyEvents.material || event.kind === facultyEvents.connector ||
+  event.kind === facultyEvents.rebuttal || event.kind === facultyEvents.directive ||
+  event.kind === facultyEvents.memory || event.kind === facultyEvents.classroom ||
   ((event.kind === facultyEvents.attempt || event.kind === facultyEvents.assessed) && Boolean(event.mistakes));
 
 type MatchedMandate = {
