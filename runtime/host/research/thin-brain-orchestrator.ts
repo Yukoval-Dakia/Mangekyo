@@ -386,7 +386,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
       ...(deps.distillSessionHandoff ? { distill: deps.distillSessionHandoff } : {}),
       signal: workers.treeSignal,
     });
-    let workingSession = advancedSession.session;
+    const workingSession = advancedSession.session;
     const sessionWorkingContext = formatSessionWorkingPrompt(workingSession);
 
     const waitingTrackIds = new Set<string>();
@@ -825,20 +825,33 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
           }
         }
 
-        for (const update of collectedSessionUpdates) {
-          workingSession = applySessionUpdates(workingSession, update);
-        }
+        let nextSession = workingSession;
+        let nextRotatedReason = advancedSession.rotatedReason;
+        let nextHardReset = advancedSession.hardReset;
         const liveAuthNum = parseAuthTickNumber(liveAuthTick);
-        if (liveAuthNum !== workingSession.authChangedTick) {
-          const driftEnv = { ...hydrated.sessionEnv.env, nowMs: commitNow, authChangedTick: liveAuthNum };
-          const driftDecision = evaluateSessionRotation(workingSession, driftEnv);
+        if (liveAuthNum !== nextSession.authChangedTick) {
+          // Discard pre-drift collectedSessionUpdates and re-read live snapshot inside tx.
+          const liveSnap = await readSessionEnvironmentSnapshot(tx, commitNow, {
+            providerKey: resolvedProviderKey,
+            ...(resolvedContextLimit !== undefined
+              ? { contextWindowLimit: resolvedContextLimit }
+              : {}),
+          });
+          const driftEnv = { ...liveSnap.env, authChangedTick: liveAuthNum };
+          const driftDecision = evaluateSessionRotation(nextSession, driftEnv);
           if (driftDecision.rotate) {
-            workingSession = await rotateOrResetSession(
-              workingSession,
+            nextSession = await rotateOrResetSession(
+              nextSession,
               driftDecision,
               driftEnv,
-              hydrated.sessionEnv.baselineSnapshot,
+              liveSnap.baselineSnapshot,
             );
+            nextRotatedReason = driftDecision.reason;
+            nextHardReset = driftDecision.hardReset;
+          }
+        } else {
+          for (const update of collectedSessionUpdates) {
+            nextSession = applySessionUpdates(nextSession, update);
           }
         }
 
@@ -847,7 +860,7 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
         if (preWriteAbort) throw new PreemptedRollbackError(preWriteAbort);
 
         await tx.withLearnerWrite(async tick => {
-          await writeOrchestratorSession(tx, tick, workingSession);
+          await writeOrchestratorSession(tx, tick, nextSession);
           for (const record of trackWrites.values()) {
             await upsertLedgerEffect(
               tx,
@@ -926,6 +939,9 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
           rejectedFindings,
           consolidatedCards: projectLearnerVisibleCards(reconciledCards),
           withdrawnCardIds: withdrawnIds,
+          sessionGeneration: nextSession.generation,
+          ...(nextRotatedReason !== undefined ? { sessionRotatedReason: nextRotatedReason } : {}),
+          ...(nextHardReset !== undefined ? { sessionHardReset: nextHardReset } : {}),
         };
       });
     } catch (error) {
@@ -943,6 +959,13 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
 
     if (commitResult.kind === 'blocked') {
       if (workers.inFlight().length > 0) await workers.abortTree(commitResult.blocked);
+      if (commitResult.blocked === 'care_paused') {
+        await host
+          .lockedTx(tx =>
+            tx.withLearnerWrite(tick => resetOrchestratorSessionForCarePause(tx, tick, now())),
+          )
+          .catch(() => undefined);
+      }
       return makeEarlyOutcome('blocked', commitResult.blocked, {
         roundsUsed,
         boardBytes: lastBoardBytes,
@@ -971,9 +994,13 @@ export function openThinBrainOrchestrator(deps: ThinBrainOrchestratorDeps) {
       consolidatedCards: commitResult.consolidatedCards,
       withdrawnCardIds: commitResult.withdrawnCardIds,
       ...(wakeAfterMs !== undefined ? { wakeAfterMs } : {}),
-      sessionGeneration: workingSession.generation,
-      ...(advancedSession.rotatedReason ? { sessionRotatedReason: advancedSession.rotatedReason } : {}),
-      ...(advancedSession.hardReset !== undefined ? { sessionHardReset: advancedSession.hardReset } : {}),
+      sessionGeneration: commitResult.sessionGeneration,
+      ...(commitResult.sessionRotatedReason
+        ? { sessionRotatedReason: commitResult.sessionRotatedReason }
+        : {}),
+      ...(commitResult.sessionHardReset !== undefined
+        ? { sessionHardReset: commitResult.sessionHardReset }
+        : {}),
     };
   }
 

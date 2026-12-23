@@ -270,6 +270,7 @@ export function AppShell({
       if (detail?.message) setAuthHint(detail.message);
       clearTransientSelection();
       setPaletteOpen(false);
+      setDrawer('none');
       setAuthRequired(true);
     };
     const onAuthRestored = () => {

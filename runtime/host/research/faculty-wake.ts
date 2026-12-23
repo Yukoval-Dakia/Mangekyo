@@ -26,9 +26,9 @@ import { readSavedWorkbookAssessment, readWorkbookAssessment } from '../core/wor
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { currentResearchSettings, researchReader, whenAvailable } from '../knowledge/research-settings.ts';
 import { unwrapLedgerRecord, upsertLedgerEffect } from './thin-brain-ledger.ts';
-import { isPlainRecord } from './worker-primitives.ts';
 
 export const facultyWakeSlot = 'companion.facultyWake';
+export const COALESCED_WAKE_PREFIX = 'coalesced:';
 export const WAKE_DEBOUNCE_MS = 15_000;
 export const WAKE_MIN_INTERVAL_MS = 60_000;
 export const FACULTY_WAKE_THROTTLE_OWNER = stableId('faculty-wake-throttle');
@@ -101,6 +101,22 @@ export async function enqueueFacultyWake(
   });
 }
 
+export function coalescedWakeSlotKey(kind: FacultyWakeEventKind): string {
+  return `${COALESCED_WAKE_PREFIX}${kind}`;
+}
+
+export async function enqueueCoalescedFacultyWake(
+  tx: DbTransaction,
+  tick: Tick,
+  kind: FacultyWakeEventKind,
+) {
+  await schedule_agent_job.wake(tx, tick, {
+    slotType: facultyWakeSlot,
+    slotKey: coalescedWakeSlotKey(kind),
+    deriver: 'studio/faculty-wake-v1',
+  });
+}
+
 export async function readFacultyAttempt(
   tx: ReadTransaction,
   id: FactId,
@@ -164,16 +180,72 @@ const factWakeKinds: ReadonlyMap<string, FacultyWakeEventKind> = new Map([
   [classroomType, facultyEvents.classroom],
 ] as const);
 
+const FACULTY_WAKE_EVENT_KINDS: ReadonlySet<string> = new Set([
+  ...factWakeKinds.values(),
+  facultyEvents.assessed,
+]);
+
+export function isFacultyWakeEventKind(value: string): value is FacultyWakeEventKind {
+  return FACULTY_WAKE_EVENT_KINDS.has(value);
+}
+
+const wakeKindFromSlotKey = (slotKey: string): string =>
+  slotKey.startsWith(COALESCED_WAKE_PREFIX)
+    ? slotKey.slice(COALESCED_WAKE_PREFIX.length)
+    : (slotKey.split(':')[0] ?? '');
+
 const URGENT_WAKE_KINDS: ReadonlySet<FacultyWakeEventKind> = new Set([
   facultyEvents.directive,
   facultyEvents.rebuttal,
 ]);
 
-type WakeThrottleRecord = Readonly<{
+export type WakeThrottleRecord = Readonly<{
   lastEnqueuedAtMs: number;
-  lastDispatchedAtMs: number;
+  lastDispatchedAtMs?: number;
   lastKind: string;
 }>;
+
+export async function readWakeThrottleRecord(tx: ReadTransaction): Promise<WakeThrottleRecord | undefined> {
+  const [row] = await listEffectRows(tx, {
+    ownerId: FACULTY_WAKE_THROTTLE_OWNER,
+    label: FACULTY_WAKE_THROTTLE_LABEL,
+    stepKey: 'learner',
+    limit: 1,
+  });
+  return unwrapLedgerRecord<WakeThrottleRecord>(row?.result) ?? undefined;
+}
+
+export function coalescedWakeRetryAfterMs(
+  kind: FacultyWakeEventKind,
+  record: WakeThrottleRecord | undefined,
+  nowMs: number,
+): number {
+  const verdict = evaluateWakeThrottle({
+    nowMs,
+    carePaused: false,
+    foregroundActive: false,
+    ...(record ? { lastEnqueuedAtMs: record.lastEnqueuedAtMs } : {}),
+    ...(record?.lastDispatchedAtMs !== undefined
+      ? { lastDispatchedAtMs: record.lastDispatchedAtMs }
+      : {}),
+    urgent: URGENT_WAKE_KINDS.has(kind),
+  });
+  return verdict.allow ? 0 : (verdict.retryAfterMs ?? 0);
+}
+
+export async function markWakeDispatched(
+  tx: DbTransaction,
+  tick: Tick,
+  kind: string,
+  atMs: number,
+): Promise<void> {
+  const prior = await readWakeThrottleRecord(tx);
+  await upsertLedgerEffect(tx, tick, FACULTY_WAKE_THROTTLE_OWNER, FACULTY_WAKE_THROTTLE_LABEL, 'learner', {
+    lastEnqueuedAtMs: prior?.lastEnqueuedAtMs ?? atMs,
+    lastDispatchedAtMs: atMs,
+    lastKind: kind,
+  });
+}
 
 export type FacultyWakeHookOptions = Readonly<{
   preemption?: LanePreemptionController;
@@ -201,21 +273,13 @@ export function createFacultyWakeHook(
     const pendingRows = await listWorkRows(tx, {
       states: ['pending', 'ready', 'waiting'],
       slotTypes: [facultyWakeSlot],
-      limit: 16,
+      limit: 32,
     });
-    const pendingKinds = new Set(pendingRows.map(row => row.slotKey.split(':')[0] ?? ''));
+    const pendingKinds = new Set(pendingRows.map(row => wakeKindFromSlotKey(row.slotKey)));
     let throttleRec: WakeThrottleRecord | undefined;
-    if (enforceCooldown) {
-      const [row] = await listEffectRows(tx, {
-        ownerId: FACULTY_WAKE_THROTTLE_OWNER,
-        label: FACULTY_WAKE_THROTTLE_LABEL,
-        stepKey: 'learner',
-        limit: 1,
-      });
-      throttleRec = unwrapLedgerRecord<WakeThrottleRecord>(row?.result) ?? undefined;
-    }
+    if (enforceCooldown) throttleRec = await readWakeThrottleRecord(tx);
 
-    let enqueuedKind: FacultyWakeEventKind | undefined;
+    let throttleDirty = false;
     for (const change of changes) {
       const kind = factWakeKinds.get(change.factType);
       if (!kind || (change.kind !== 'create' && change.kind !== 'revise' && change.kind !== 'set_purpose')) {
@@ -223,31 +287,50 @@ export function createFacultyWakeHook(
       }
       if (kind === facultyEvents.material && change.kind === 'revise') continue;
       if (pendingKinds.has(kind)) continue;
+      let coalesce = false;
       if (enforceCooldown) {
         const verdict = evaluateWakeThrottle({
           nowMs,
           carePaused,
           foregroundActive: foregroundActive(),
           ...(throttleRec ? { lastEnqueuedAtMs: throttleRec.lastEnqueuedAtMs } : {}),
-          ...(throttleRec ? { lastDispatchedAtMs: throttleRec.lastDispatchedAtMs } : {}),
+          ...(throttleRec?.lastDispatchedAtMs !== undefined
+            ? { lastDispatchedAtMs: throttleRec.lastDispatchedAtMs }
+            : {}),
           ...(options.debounceMs !== undefined ? { debounceMs: options.debounceMs } : {}),
           ...(options.minIntervalMs !== undefined ? { minIntervalMs: options.minIntervalMs } : {}),
           urgent: URGENT_WAKE_KINDS.has(kind),
         });
-        if (!verdict.allow) continue;
+        if (!verdict.allow) {
+          if (verdict.reason === 'care_paused') continue;
+          coalesce = true;
+        }
       } else if (foregroundActive()) {
-        continue;
+        coalesce = true;
       }
       if (!(await readFacultyWakeEvent(tx, kind, change.ref.id))) continue;
-      await enqueueFacultyWake(tx, tick, kind, change.ref.id);
+      if (coalesce) {
+        await enqueueCoalescedFacultyWake(tx, tick, kind);
+      } else {
+        await enqueueFacultyWake(tx, tick, kind, change.ref.id);
+      }
       pendingKinds.add(kind);
-      enqueuedKind = kind;
       if (enforceCooldown) {
-        throttleRec = { lastEnqueuedAtMs: nowMs, lastDispatchedAtMs: nowMs, lastKind: kind };
+        const prevDispatched = throttleRec?.lastDispatchedAtMs;
+        throttleRec = {
+          lastEnqueuedAtMs: nowMs,
+          ...(!coalesce
+            ? { lastDispatchedAtMs: nowMs }
+            : prevDispatched !== undefined
+              ? { lastDispatchedAtMs: prevDispatched }
+              : {}),
+          lastKind: kind,
+        };
+        throttleDirty = true;
       }
     }
 
-    if (enforceCooldown && enqueuedKind && throttleRec) {
+    if (enforceCooldown && throttleDirty && throttleRec) {
       await upsertLedgerEffect(
         tx,
         tick,
@@ -305,15 +388,19 @@ export async function readFacultyWakeEvent(tx: ReadTransaction, kind: string, id
       }
       return { kind, summary: parsed.text.slice(0, 160) };
     } catch {
-      const raw = isPlainRecord(fact.value) ? fact.value : undefined;
-      const text = typeof raw?.text === 'string' ? raw.text.trim() : '';
-      return text ? { kind, summary: text.slice(0, 160) } : undefined;
+      return undefined;
     }
   }
   if (kind === facultyEvents.classroom && fact.type === classroomType) {
     const room = classroomFact(fact.value);
     if (room.status === 'archived') return;
-    if (held.has(room.sessionId) || room.conceptIds?.some(cid => held.has(cid))) return;
+    if (
+      held.has(room.sessionId) ||
+      (room.currentObject?.id && held.has(room.currentObject.id)) ||
+      room.conceptIds?.some(cid => held.has(cid))
+    ) {
+      return undefined;
+    }
     return { kind, summary: `${room.status}:${room.topic}`.slice(0, 160) };
   }
   return undefined;

@@ -146,6 +146,17 @@ export type OrchestratorSessionActivityView = Readonly<{
   recentRotations: readonly OrchestratorRotationRecord[];
 }>;
 
+const XML_ESCAPE_MAP: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+};
+
+export function escapeXml(text: string): string {
+  return text.replace(/[&<>"]/g, ch => XML_ESCAPE_MAP[ch] ?? ch);
+}
+
 const cleanLine = (raw: string, maxChars: number): string =>
   raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxChars);
 
@@ -248,18 +259,20 @@ export function buildImmutablePrefix(input: Readonly<{
   baselineSnapshot: string;
   handoffBrief?: OrchestratorHandoffBrief;
 }>): string {
-  const baseline = cleanLine(input.baselineSnapshot, 1_200) || 'empty-baseline';
-  const lines = [`<session-baseline generation="${input.generation}">${baseline}</session-baseline>`];
+  const gen = escapeXml(String(input.generation));
+  const baseline = escapeXml(cleanLine(input.baselineSnapshot, 1_200) || 'empty-baseline');
+  const lines = [`<session-baseline generation="${gen}">${baseline}</session-baseline>`];
   if (input.handoffBrief) {
-    lines.push(`<handoff-brief>${JSON.stringify(input.handoffBrief)}</handoff-brief>`);
+    lines.push(`<handoff-brief>${escapeXml(JSON.stringify(input.handoffBrief))}</handoff-brief>`);
   }
   return lines.join('\n');
 }
 
 export function formatEventDeltaTag(delta: OrchestratorEventDelta): string {
-  const kind = cleanLine(delta.kind, 48) || 'event';
-  const summary = cleanLine(delta.summary, 240);
-  return `<event-delta at="${delta.atMs}" kind="${kind}">${summary}</event-delta>`;
+  const at = escapeXml(String(delta.atMs));
+  const kind = escapeXml(cleanLine(delta.kind, 48) || 'event');
+  const summary = escapeXml(cleanLine(delta.summary, 240));
+  return `<event-delta at="${at}" kind="${kind}">${summary}</event-delta>`;
 }
 
 export function formatSessionWorkingPrompt(session: OrchestratorSessionRecord): string {
@@ -542,6 +555,138 @@ export function projectOrchestratorSessionView(
   };
 }
 
+const VALID_SESSION_STATUSES: ReadonlySet<string> = new Set<OrchestratorSessionStatus>([
+  'active',
+  'idle',
+  'rotated',
+  'paused',
+]);
+
+const VALID_ROTATION_REASONS: ReadonlySet<string> = new Set<RotationReason>([
+  'auth_changed',
+  'care_pause',
+  'goal_or_directive_changed',
+  'model_changed',
+  'wake_cap',
+  'age_expired',
+  'idle_expired',
+  'context_ceiling',
+]);
+
+const isFiniteNonNegative = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+export function normalizeOrchestratorSessionRecord(
+  raw: unknown,
+): OrchestratorSessionRecord | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const generation = raw.generation;
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1) {
+    return undefined;
+  }
+  if (typeof raw.sessionId !== 'string' || !raw.sessionId.trim()) return undefined;
+  if (typeof raw.status !== 'string' || !VALID_SESSION_STATUSES.has(raw.status)) return undefined;
+  if (
+    !isFiniteNonNegative(raw.startedAtMs) ||
+    !isFiniteNonNegative(raw.lastWakeAtMs) ||
+    !isFiniteNonNegative(raw.wakeCount) ||
+    !isFiniteNonNegative(raw.estimatedTokens) ||
+    !isFiniteNonNegative(raw.contextWindowLimit) ||
+    !isFiniteNonNegative(raw.authChangedTick)
+  ) {
+    return undefined;
+  }
+  if (
+    typeof raw.immutablePrefix !== 'string' ||
+    typeof raw.providerKey !== 'string' ||
+    !raw.providerKey.trim() ||
+    typeof raw.goalDigest !== 'string' ||
+    typeof raw.directiveDigest !== 'string'
+  ) {
+    return undefined;
+  }
+  if (!Array.isArray(raw.eventDeltas) || !Array.isArray(raw.recentRotations)) return undefined;
+
+  const eventDeltas: OrchestratorEventDelta[] = [];
+  for (const item of raw.eventDeltas) {
+    if (!isPlainRecord(item)) continue;
+    if (
+      !isFiniteNonNegative(item.atMs) ||
+      typeof item.kind !== 'string' ||
+      typeof item.summary !== 'string'
+    ) {
+      continue;
+    }
+    eventDeltas.push({
+      atMs: item.atMs,
+      kind: cleanLine(item.kind, 48) || 'event',
+      summary: cleanLine(item.summary, 240),
+    });
+  }
+
+  const recentRotations: OrchestratorRotationRecord[] = [];
+  for (const item of raw.recentRotations) {
+    if (!isPlainRecord(item)) continue;
+    if (
+      typeof item.fromGen !== 'number' ||
+      !Number.isSafeInteger(item.fromGen) ||
+      item.fromGen < 1 ||
+      typeof item.toGen !== 'number' ||
+      !Number.isSafeInteger(item.toGen) ||
+      item.toGen < 1 ||
+      typeof item.reason !== 'string' ||
+      !VALID_ROTATION_REASONS.has(item.reason) ||
+      !isFiniteNonNegative(item.atMs) ||
+      typeof item.hardReset !== 'boolean'
+    ) {
+      continue;
+    }
+    recentRotations.push({
+      fromGen: item.fromGen,
+      toGen: item.toGen,
+      reason: item.reason as RotationReason,
+      atMs: item.atMs,
+      hardReset: item.hardReset,
+    });
+  }
+
+  let handoffBrief: OrchestratorHandoffBrief | undefined;
+  if (raw.handoffBrief !== undefined) {
+    if (!isPlainRecord(raw.handoffBrief)) return undefined;
+    const brief = raw.handoffBrief;
+    handoffBrief = sanitizeHandoffBrief(
+      {
+        activeHypotheses: Array.isArray(brief.activeHypotheses)
+          ? (brief.activeHypotheses as OrchestratorHypothesis[])
+          : [],
+        openThreads: Array.isArray(brief.openThreads) ? (brief.openThreads as string[]) : [],
+        doNotRepeat: Array.isArray(brief.doNotRepeat) ? (brief.doNotRepeat as string[]) : [],
+        ...(typeof brief.sessionRhythm === 'string' ? { sessionRhythm: brief.sessionRhythm } : {}),
+      },
+      generation,
+    );
+  }
+
+  return {
+    generation,
+    sessionId: raw.sessionId.trim(),
+    status: raw.status as OrchestratorSessionStatus,
+    startedAtMs: raw.startedAtMs,
+    lastWakeAtMs: raw.lastWakeAtMs,
+    wakeCount: Math.trunc(raw.wakeCount),
+    estimatedTokens: Math.trunc(raw.estimatedTokens),
+    contextWindowLimit: Math.trunc(raw.contextWindowLimit),
+    authChangedTick: Math.trunc(raw.authChangedTick),
+    providerKey: raw.providerKey.trim(),
+    goalDigest: raw.goalDigest,
+    directiveDigest: raw.directiveDigest,
+    immutablePrefix: raw.immutablePrefix,
+    eventDeltas: eventDeltas.slice(-MAX_SESSION_WAKES),
+    ...(handoffBrief ? { handoffBrief } : {}),
+    recentRotations: recentRotations.slice(-MAX_RECENT_ROTATIONS),
+  };
+}
+
 export async function readOrchestratorSession(
   tx: ReadTransaction,
   stepKey = ORCHESTRATOR_SESSION_STEP_KEY,
@@ -553,11 +698,7 @@ export async function readOrchestratorSession(
     limit: 1,
   });
   if (!row) return undefined;
-  const rec = unwrapLedgerRecord<OrchestratorSessionRecord>(row.result);
-  if (!rec || !Number.isSafeInteger(rec.generation) || typeof rec.sessionId !== 'string') {
-    return undefined;
-  }
-  return rec;
+  return normalizeOrchestratorSessionRecord(unwrapLedgerRecord<unknown>(row.result));
 }
 
 export async function writeOrchestratorSession(

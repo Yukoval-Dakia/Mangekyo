@@ -2,8 +2,10 @@
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
+import { AUTH_REQUIRED_EVENT } from '../api';
 import { notifyAccessChange } from '../deletion-watermark';
 import { AiActivityDrawer } from './AiActivityDrawer';
+import { AppShell } from './AppShell';
 import type { AiActivity, AiHandoffItem, AiPendingProposalItem, AiRunningItem } from './aiActivity';
 
 const json = (body: unknown, status = 200) =>
@@ -195,44 +197,61 @@ it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同�
 
 it('后台教研编排面板展示代际租期水位、活跃假设、可展开轮换历史并在关怀暂停时脱敏', async () => {
   const asOfMs = Date.parse('2026-12-20T12:00:00Z');
-  let current = makeActivity({
-    orchestratorSession: {
-      generation: 3, status: 'active', wakeCount: 5, maxWakes: 12,
-      startedAtMs: asOfMs - 90 * 60_000, lastWakeAtMs: asOfMs - 12 * 60_000,
-      maxAgeMs: 6 * 3600_000, idleTtlMs: 45 * 60_000, contextPercent: 48, contextCeilingPercent: 60,
-      activeHypotheses: [{ id: 'h-1', text: '链式法则漏乘内层导数', bornGen: 2, remainingGens: 1 }],
-      openThreads: ['三角换元复盘'],
-      recentRotations: [
-        { fromGen: 2, toGen: 3, reason: 'context_ceiling', atMs: asOfMs - 90 * 60_000, hardReset: false },
-        { fromGen: 1, toGen: 2, reason: 'auth_changed', atMs: asOfMs - 180 * 60_000, hardReset: true },
-      ],
-    },
-  });
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(current));
+  const baseSess = {
+    generation: 3, status: 'active' as const, wakeCount: 5, maxWakes: 12,
+    startedAtMs: asOfMs - 90 * 60_000, lastWakeAtMs: asOfMs - 12 * 60_000,
+    maxAgeMs: 6 * 3600_000, idleTtlMs: 45 * 60_000, contextPercent: 48, contextCeilingPercent: 60,
+    activeHypotheses: [{ id: 'h-1', text: '链式法则漏乘内层导数', bornGen: 2, remainingGens: 1 }],
+    openThreads: ['三角换元复盘'],
+    recentRotations: [
+      { fromGen: 2, toGen: 3, reason: 'context_ceiling' as const, atMs: asOfMs - 90 * 60_000, hardReset: false },
+      { fromGen: 1, toGen: 2, reason: 'auth_changed' as const, atMs: asOfMs - 180 * 60_000, hardReset: true },
+    ],
+  };
+  let current = makeActivity({ orchestratorSession: baseSess });
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(current));
 
   await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
   const panel = () => drawerRoot()?.querySelector<HTMLElement>('section[aria-label^="后台教研编排"]');
   await vi.waitFor(() => expect(panel()?.textContent).toContain('后台教研编排 · 第 3 代'));
   const text = panel()!.textContent ?? '';
-  for (const needle of [
-    '活跃跟学', '5 / 12', '48% / 60%', '12 分钟前活跃 · 33 分钟后空闲换代',
-    '链式法则漏乘内层导数', '第 2 代提出 · 剩 1 代验证', '三角换元复盘',
-  ]) expect(text).toContain(needle);
+  for (const needle of ['活跃跟学', '5 / 12', '48% / 60%', '12 分钟前活跃 · 33 分钟后空闲换代',
+    '链式法则漏乘内层导数', '第 2 代提出 · 剩 1 代验证', '三角换元复盘']) expect(text).toContain(needle);
 
   const toggle = panel()!.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-  expect([toggle.getAttribute('aria-expanded'), panel()!.querySelector('[aria-label="最近轮换记录"]')]).toEqual(['false', null]);
+  const histList = () => panel()!.querySelector('[aria-label="最近轮换记录"]');
+  expect([toggle.getAttribute('aria-expanded'), histList()]).toEqual(['false', null]);
   await clickElement(toggle);
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  const hist = panel()!.querySelector('[aria-label="最近轮换记录"]')?.textContent ?? '';
-  for (const needle of ['上下文水位', '撤权/隐私硬复位', '安全硬复位']) expect(hist).toContain(needle);
+  for (const needle of ['上下文水位', '撤权/隐私硬复位', '安全硬复位']) expect(histList()?.textContent).toContain(needle);
 
-  current = makeActivity({
-    orchestratorSession: {
-      ...current.orchestratorSession!, status: 'paused',
-      activeHypotheses: [{ id: 'leak', text: '绝不展示的假设', bornGen: 3, remainingGens: 2 }], openThreads: ['绝不展示的线索'],
-    },
-  });
+  const bar = (l: string) => panel()!.querySelector<HTMLElement>(`[role="progressbar"][aria-label="${l}"]`)!;
+  const meter = (l: string) => [bar(l).getAttribute('aria-valuenow'),
+    bar(l).querySelector<HTMLElement>('.ai-session-bar-fill')?.style.width];
+  current = makeActivity({ orchestratorSession: { ...baseSess, wakeCount: -2, contextPercent: -5 } });
+  await act(notifyAccessChange);
+  await vi.waitFor(() => expect(bar('唤醒次数').getAttribute('aria-valuenow')).toBe('0'));
+  expect([meter('唤醒次数'), meter('上下文水位')]).toEqual([['0', '0%'], ['0', '0%']]);
+
+  let inFlightSignal: AbortSignal | undefined;
+  fetchMock.mockImplementation((_url, init) => (inFlightSignal = init?.signal ?? undefined, new Promise(() => {})));
+  await act(() => { drawerRoot().querySelector<HTMLButtonElement>('button[aria-label="刷新状态"]')!.click(); });
+  await act(async () => { window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT)); });
+  expect([inFlightSignal?.aborted, panel(), /链式法则|三角换元/.test(drawerRoot().textContent ?? '')])
+    .toEqual([true, null, false]);
+
+  current = makeActivity({ orchestratorSession: { ...baseSess, status: 'paused', contextPercent: 95,
+    activeHypotheses: [{ id: 'leak', text: '绝不展示的假设', bornGen: 3, remainingGens: 2 }], openThreads: ['绝不展示的线索'] } });
+  fetchMock.mockImplementation(async () => json(current));
   await act(notifyAccessChange);
   await vi.waitFor(() => expect(panel()?.textContent).toContain('关怀暂停'));
-  expect([panel()!.textContent?.includes('绝不展示的假设'), panel()!.textContent?.includes('绝不展示的线索')]).toEqual([false, false]);
+  expect([meter('上下文水位'), /绝不展示/.test(panel()!.textContent ?? '')]).toEqual([['60', '100%'], false]);
+
+  await using shell = scoped(await mountComponent(<AppShell route="/today" active="/today" breadcrumb={['今天']}
+    settings={undefined} chats={{ data: [], error: false, reload: vi.fn() }} materials={[]} running={false}
+    onNavigate={vi.fn()} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} aiActivityRequest={1}><div /></AppShell>));
+  const drawer = () => shell.container.querySelector('.product-shell')?.getAttribute('data-drawer');
+  await vi.waitFor(() => expect(drawer()).toBe('ai'));
+  await act(async () => { window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT)); });
+  expect(drawer()).toBe('none');
 });

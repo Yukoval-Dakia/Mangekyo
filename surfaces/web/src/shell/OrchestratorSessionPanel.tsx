@@ -5,7 +5,8 @@ import { MathLabel } from '../math-text';
 import { Button, Chip, SurfaceCard, type ChipTone } from '../ui';
 import type { AiOrchestratorSession } from './aiActivity';
 
-const SESSION_STATUS_META: Readonly<Record<OrchestratorSessionStatus, { label: string; tone: ChipTone; pulse?: boolean }>> = {
+type SessionStatusMeta = { label: string; tone: ChipTone; pulse?: boolean };
+const SESSION_STATUS_META: Readonly<Record<OrchestratorSessionStatus, SessionStatusMeta>> = {
   active: { label: '活跃跟学', tone: 'sage', pulse: true },
   idle: { label: '待机休眠', tone: 'neutral' },
   paused: { label: '关怀暂停', tone: 'amber' },
@@ -22,6 +23,9 @@ const ROTATION_REASON_LABELS: Readonly<Record<OrchestratorRotationReason, string
   goal_or_directive_changed: '目标变更复位',
   model_changed: '模型切换复位',
 };
+
+const clampValue = (value: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
 
 function formatDurationZh(ms: number): string {
   const safeMs = Math.max(0, ms);
@@ -65,15 +69,22 @@ export function OrchestratorSessionPanel({
 
   const parsedAsOf = Date.parse(asOf);
   const refMs = Number.isFinite(parsedAsOf) ? parsedAsOf : Date.now();
-  const wakeRatio = Math.min(100, Math.round((session.wakeCount / Math.max(1, session.maxWakes)) * 100));
+  const maxWakes = Math.max(1, Number.isFinite(session.maxWakes) ? session.maxWakes : 1);
+  const wakeValueNow = clampValue(session.wakeCount, 0, maxWakes);
+  const wakeRatio = clampValue(Math.round((wakeValueNow / maxWakes) * 100), 0, 100);
   const wakeTone = wakeRatio >= 75 ? 'amber' : 'sage';
 
-  const ceiling = Math.max(1, session.contextCeilingPercent);
-  const contextFill = Math.min(100, Math.round((session.contextPercent / ceiling) * 100));
-  const contextTone = session.contextPercent >= Math.round(ceiling * 0.75) ? 'amber' : 'sage';
+  const ceiling = Math.max(
+    1,
+    Number.isFinite(session.contextCeilingPercent) ? session.contextCeilingPercent : 1,
+  );
+  const contextValueNow = clampValue(session.contextPercent, 0, ceiling);
+  const contextFill = clampValue(Math.round((contextValueNow / ceiling) * 100), 0, 100);
+  const contextTone = contextValueNow >= Math.round(ceiling * 0.75) ? 'amber' : 'sage';
 
   const elapsedMs = Math.max(0, refMs - session.startedAtMs);
-  const ageFill = Math.min(100, Math.round((elapsedMs / Math.max(1, session.maxAgeMs)) * 100));
+  const maxAgeMs = Math.max(1, Number.isFinite(session.maxAgeMs) ? session.maxAgeMs : 1);
+  const ageFill = clampValue(Math.round((elapsedMs / maxAgeMs) * 100), 0, 100);
   const idleElapsedMs = Math.max(0, refMs - session.lastWakeAtMs);
   const idleRemainMs = Math.max(0, session.idleTtlMs - idleElapsedMs);
   const activeAgoText = idleElapsedMs < 60_000 ? '刚刚' : `${formatDurationZh(idleElapsedMs)}前`;
@@ -112,9 +123,9 @@ export function OrchestratorSessionPanel({
                 className="ai-session-bar"
                 role="progressbar"
                 aria-label="唤醒次数"
-                aria-valuenow={session.wakeCount}
+                aria-valuenow={wakeValueNow}
                 aria-valuemin={0}
-                aria-valuemax={session.maxWakes}
+                aria-valuemax={maxWakes}
               >
                 <div
                   className="ai-session-bar-fill"
@@ -135,9 +146,9 @@ export function OrchestratorSessionPanel({
                 className="ai-session-bar"
                 role="progressbar"
                 aria-label="上下文水位"
-                aria-valuenow={session.contextPercent}
+                aria-valuenow={contextValueNow}
                 aria-valuemin={0}
-                aria-valuemax={session.contextCeilingPercent}
+                aria-valuemax={ceiling}
               >
                 <div
                   className="ai-session-bar-fill"
