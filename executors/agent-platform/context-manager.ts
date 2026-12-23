@@ -36,7 +36,7 @@ export type PrewarmedCompaction = Readonly<{
   headEnd: number;
   prevCompactedCount: number;
   targetCount: number;
-  prefixDigest?: string;
+  readonly prefixDigest: string;
   promise: Promise<CompactionCheckpoint | null>;
 }>;
 export type PrewarmedCompactionLookup = Readonly<{
@@ -263,7 +263,7 @@ function isValidSplitBoundary(messages: readonly ContextMessageLike[], headEnd: 
   return true;
 }
 
-function digestContextMessages(messages: readonly ContextMessageLike[]): string {
+export function digestContextMessages(messages: readonly ContextMessageLike[]): string {
   const payload = messages.map(m => [
     m.role,
     m.name ?? '',
@@ -274,7 +274,9 @@ function digestContextMessages(messages: readonly ContextMessageLike[]): string 
   return sha256Hex(JSON.stringify(payload));
 }
 
-export function measureSystemHead(messages: readonly ContextMessageLike[]): Readonly<{ headEnd: number; tokens: number }> {
+export function measureSystemHead(
+  messages: readonly ContextMessageLike[],
+): Readonly<{ headEnd: number; tokens: number }> {
   const headEnd = headEndOf(messages);
   return { headEnd, tokens: sumTokens(messages.slice(0, headEnd)) };
 }
@@ -365,7 +367,8 @@ export async function manageCommittedContextWindow<T extends ContextMessageLike>
   const maxSummaryTokens = summaryBudgetTokens(messages, headEnd, effectiveLimit);
   const shouldCompact = prevCount > 0
     ? targetCount > prevCount
-    : targetCount > 1 || (targetCount === 1 && (options.forceCompact || messageTokens(messages[headEnd]!) > maxSummaryTokens));
+    : targetCount > 1 ||
+      (targetCount === 1 && (options.forceCompact || messageTokens(messages[headEnd]!) > maxSummaryTokens));
   if (shouldCompact) {
     const resolvedPrewarm = options.resolvePrewarmed
       ? options.resolvePrewarmed({ headEnd, prevCompactedCount: prevCount, targetCount, effectiveLimit, messages })
@@ -376,14 +379,17 @@ export async function manageCommittedContextWindow<T extends ContextMessageLike>
         candidate = await resolvedPrewarm.catch(() => null);
       } else {
         const sliceEnd = headEnd + resolvedPrewarm.targetCount;
+        const expectedPrefixDigest = digestContextMessages(
+          messages.slice(headEnd + prevCount, sliceEnd),
+        );
         const metaOk =
           resolvedPrewarm.headEnd === headEnd &&
           resolvedPrewarm.prevCompactedCount === prevCount &&
           resolvedPrewarm.targetCount > prevCount &&
           resolvedPrewarm.targetCount <= targetCount &&
           isValidSplitBoundary(messages, headEnd, sliceEnd) &&
-          (!resolvedPrewarm.prefixDigest ||
-            resolvedPrewarm.prefixDigest === digestContextMessages(messages.slice(headEnd + prevCount, sliceEnd)));
+          Boolean(resolvedPrewarm.prefixDigest) &&
+          resolvedPrewarm.prefixDigest === expectedPrefixDigest;
         if (metaOk) {
           const settled = await resolvedPrewarm.promise.catch(() => null);
           if (settled && settled.compactedCount === resolvedPrewarm.targetCount) candidate = settled;
@@ -412,9 +418,10 @@ export async function manageCommittedContextWindow<T extends ContextMessageLike>
         ? await options.compactor(deltaMessages, maxSummaryTokens, previousSummary).catch(() => null)
         : null;
       const formattedLlm = llmText?.trim() ? formatCommittedCompactionSummary(llmText) : '';
+      const detMaxChars = Math.max(240, Math.floor(maxSummaryTokens * 2.5));
       const summary = formattedLlm
         ? formattedLlm
-        : buildAnchoredDeterministicSummary(deltaMessages, Math.max(240, Math.floor(maxSummaryTokens * 2.5)), previousSummary);
+        : buildAnchoredDeterministicSummary(deltaMessages, detMaxChars, previousSummary);
       checkpoint = {
         compactedCount: targetCount,
         summary,

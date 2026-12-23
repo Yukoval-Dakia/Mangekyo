@@ -1,7 +1,8 @@
 /**
- * Ephemeral, non-authoritative background pre-compaction cache for multi-turn companion sessions.
- * Bounded LRU (64 entries) with passive 30-minute TTL (zero background timers) and fail-closed
- * authFingerprint / session invalidation so revoked or care-paused context can never leak across turns.
+ * Ephemeral, non-authoritative background pre-compaction coordinator for multi-turn companion sessions.
+ * Explicitly injected per host lifecycle (zero module-level global mutable state; ADR-0051).
+ * Bounded LRU (64 entries) with passive 30-minute TTL and fail-closed authFingerprint / learnerScope
+ * invalidation so revoked, deleted, or care-paused context can never leak across turns.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -13,17 +14,25 @@ import {
 const MAX_CACHE_ENTRIES = 64;
 const CACHE_TTL_MS = 30 * 60 * 1_000;
 
+export type SessionCompactionMcpGrant = Readonly<{
+  readonly id: string;
+  readonly url: string;
+  readonly allowedTools: readonly string[];
+}>;
+
 export type PrewarmedSessionCheckpoint = Readonly<{
   summary: string;
   compactedThroughTurnId: string;
   strategy: 'llm' | 'deterministic';
+  authFingerprint: string;
 }>;
 
 export type SessionCompactionAuthInput = Readonly<{
+  learnerScope?: string | undefined;
   caseId: string;
   workspaceRevision?: string | undefined;
   mcpRevision?: string | undefined;
-  mcpGrants?: readonly { readonly id: string; readonly url: string; readonly allowedTools: readonly string[] }[] | undefined;
+  mcpGrants?: readonly SessionCompactionMcpGrant[] | undefined;
   learningMemoryDigest?: string | undefined;
   memoryId?: string | undefined;
   preference?: string | undefined;
@@ -38,6 +47,7 @@ export type SessionCompactionAuthInput = Readonly<{
 }>;
 
 export type ScheduleSessionCompactionParams = Readonly<{
+  learnerScope?: string | undefined;
   sessionId: string;
   anchorTurnId: string;
   parentAnchorTurnId?: string | undefined;
@@ -52,6 +62,7 @@ export type ScheduleSessionCompactionParams = Readonly<{
 }>;
 
 export type TakeSessionCompactionQuery = Readonly<{
+  learnerScope?: string | undefined;
   sessionId: string;
   anchorTurnId: string;
   authFingerprint: string;
@@ -62,6 +73,7 @@ export type TakeSessionCompactionQuery = Readonly<{
 
 type CacheEntry = {
   key: string;
+  readonly learnerScope: string;
   readonly sessionId: string;
   anchorTurnId: string;
   readonly authFingerprint: string;
@@ -70,6 +82,7 @@ type CacheEntry = {
   readonly messagesDigest: string;
   createdAtMs: number;
   status: 'pending' | 'ready' | 'empty';
+  invalidated: boolean;
   readonly abort: AbortController;
   readonly cleanupSignal: () => void;
   promise: Promise<PrewarmedSessionCheckpoint | null>;
@@ -77,8 +90,17 @@ type CacheEntry = {
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
-const makeCacheKey = (sessionId: string, anchorTurnId: string, authFingerprint: string): string =>
-  `${sessionId}\0${anchorTurnId}\0${authFingerprint}`;
+const normalizeScope = (learnerScope?: string): string => {
+  const trimmed = learnerScope?.trim();
+  return trimmed ? trimmed : 'default';
+};
+
+const makeCacheKey = (
+  learnerScope: string,
+  sessionId: string,
+  anchorTurnId: string,
+  authFingerprint: string,
+): string => `${learnerScope}\0${sessionId}\0${anchorTurnId}\0${authFingerprint}`;
 
 function digestSessionMessages(messages: readonly ContextMessageLike[]): string {
   return sha256(JSON.stringify(messages.map(m => [m.role, m.content])));
@@ -94,6 +116,7 @@ export function computeSessionCompactionAuthFingerprint(input: SessionCompaction
     .sort((a, b) => a.id.localeCompare(b.id) || a.url.localeCompare(b.url));
   return sha256(
     JSON.stringify({
+      learnerScope: normalizeScope(input.learnerScope),
       caseId: input.caseId,
       workspaceRevision: input.workspaceRevision ?? null,
       mcpRevision: input.mcpRevision ?? null,
@@ -113,7 +136,7 @@ export function computeSessionCompactionAuthFingerprint(input: SessionCompaction
   );
 }
 
-export class SessionCompactionCache {
+export class SessionCompactionPrewarmer {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly now: () => number;
 
@@ -125,8 +148,12 @@ export class SessionCompactionCache {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.entries.delete(key);
+    if (abort) {
+      entry.invalidated = true;
+      entry.status = 'empty';
+      entry.abort.abort();
+    }
     entry.cleanupSignal();
-    if (abort) entry.abort.abort();
   }
 
   private pruneExpired(nowMs: number): void {
@@ -142,20 +169,32 @@ export class SessionCompactionCache {
     this.entries.set(key, entry);
   }
 
-  invalidate(sessionId: string): void {
+  invalidate(sessionId: string, learnerScope?: string): void {
     this.pruneExpired(this.now());
+    const scoped = learnerScope !== undefined ? normalizeScope(learnerScope) : undefined;
     for (const [key, entry] of this.entries) {
-      if (entry.sessionId === sessionId) {
+      if (entry.sessionId === sessionId && (scoped === undefined || entry.learnerScope === scoped)) {
         this.removeKey(key, true);
       }
     }
   }
 
-  pruneMismatchedAuth(sessionId: string, authFingerprint: string): boolean {
+  invalidateAll(): void {
+    for (const key of [...this.entries.keys()]) {
+      this.removeKey(key, true);
+    }
+  }
+
+  pruneMismatchedAuth(sessionId: string, authFingerprint: string, learnerScope?: string): boolean {
     this.pruneExpired(this.now());
+    const scope = normalizeScope(learnerScope);
     for (const entry of this.entries.values()) {
-      if (entry.sessionId === sessionId && entry.authFingerprint !== authFingerprint) {
-        this.invalidate(sessionId);
+      if (
+        entry.sessionId === sessionId &&
+        entry.learnerScope === scope &&
+        entry.authFingerprint !== authFingerprint
+      ) {
+        this.invalidate(sessionId, scope);
         return true;
       }
     }
@@ -167,22 +206,25 @@ export class SessionCompactionCache {
       !params.sessionId ||
       !params.anchorTurnId ||
       !params.compactedThroughTurnId ||
+      !params.authFingerprint ||
       !params.messages.length ||
       params.signal?.aborted
     ) {
       return;
     }
+    const scope = normalizeScope(params.learnerScope);
     const nowMs = this.now();
     this.pruneExpired(nowMs);
-    this.pruneMismatchedAuth(params.sessionId, params.authFingerprint);
+    this.pruneMismatchedAuth(params.sessionId, params.authFingerprint, scope);
 
-    const key = makeCacheKey(params.sessionId, params.anchorTurnId, params.authFingerprint);
+    const key = makeCacheKey(scope, params.sessionId, params.anchorTurnId, params.authFingerprint);
     const messagesDigest = digestSessionMessages(params.messages);
     const priorId = params.priorCompactedThroughTurnId ?? '';
 
     const existing = this.entries.get(key);
     if (existing) {
       const sameSlice =
+        !existing.invalidated &&
         existing.compactedThroughTurnId === params.compactedThroughTurnId &&
         existing.priorCompactedThroughTurnId === priorId &&
         existing.messagesDigest === messagesDigest &&
@@ -195,10 +237,16 @@ export class SessionCompactionCache {
     }
 
     if (params.parentAnchorTurnId) {
-      const parentKey = makeCacheKey(params.sessionId, params.parentAnchorTurnId, params.authFingerprint);
+      const parentKey = makeCacheKey(
+        scope,
+        params.sessionId,
+        params.parentAnchorTurnId,
+        params.authFingerprint,
+      );
       const parentEntry = this.entries.get(parentKey);
       const canPromote =
         parentEntry &&
+        !parentEntry.invalidated &&
         parentEntry.compactedThroughTurnId === params.compactedThroughTurnId &&
         parentEntry.priorCompactedThroughTurnId === priorId &&
         parentEntry.messagesDigest === messagesDigest &&
@@ -228,6 +276,7 @@ export class SessionCompactionCache {
     const snapshot = params.messages.map(m => ({ ...m }));
     const entry: CacheEntry = {
       key,
+      learnerScope: scope,
       sessionId: params.sessionId,
       anchorTurnId: params.anchorTurnId,
       authFingerprint: params.authFingerprint,
@@ -236,6 +285,7 @@ export class SessionCompactionCache {
       messagesDigest,
       createdAtMs: nowMs,
       status: 'pending',
+      invalidated: false,
       abort,
       cleanupSignal,
       promise: Promise.resolve(null),
@@ -250,13 +300,13 @@ export class SessionCompactionCache {
           params.previousSummary,
           abort.signal,
         );
-        if (abort.signal.aborted || !llmText?.trim()) {
+        if (entry.invalidated || abort.signal.aborted || !llmText?.trim()) {
           entry.status = 'empty';
           if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
           return null;
         }
         const summary = formatCommittedCompactionSummary(llmText);
-        if (!summary) {
+        if (!summary || entry.invalidated || abort.signal.aborted) {
           entry.status = 'empty';
           if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
           return null;
@@ -266,6 +316,7 @@ export class SessionCompactionCache {
           summary,
           compactedThroughTurnId: params.compactedThroughTurnId,
           strategy: 'llm' as const,
+          authFingerprint: params.authFingerprint,
         };
       } catch {
         entry.status = 'empty';
@@ -278,13 +329,14 @@ export class SessionCompactionCache {
   }
 
   async take(query: TakeSessionCompactionQuery): Promise<PrewarmedSessionCheckpoint | null> {
+    const scope = normalizeScope(query.learnerScope);
     const nowMs = this.now();
     this.pruneExpired(nowMs);
-    if (this.pruneMismatchedAuth(query.sessionId, query.authFingerprint)) return null;
+    if (this.pruneMismatchedAuth(query.sessionId, query.authFingerprint, scope)) return null;
 
-    const key = makeCacheKey(query.sessionId, query.anchorTurnId, query.authFingerprint);
+    const key = makeCacheKey(scope, query.sessionId, query.anchorTurnId, query.authFingerprint);
     const entry = this.entries.get(key);
-    if (!entry) return null;
+    if (!entry || entry.invalidated || entry.status === 'empty') return null;
 
     const priorId = query.priorCompactedThroughTurnId ?? '';
     const digestOk =
@@ -299,12 +351,22 @@ export class SessionCompactionCache {
       return null;
     }
 
-    this.entries.delete(key);
-    const checkpoint = await entry.promise.catch(() => null);
-    if (!checkpoint || checkpoint.compactedThroughTurnId !== query.compactedThroughTurnId || !checkpoint.summary.trim()) {
-      return null;
-    }
-    return checkpoint;
+    // Keep entry mapped while awaiting so concurrent invalidation / auth-prune can abort it.
+    const result = await entry.promise.catch(() => null);
+    const expired = this.now() - entry.createdAtMs >= CACHE_TTL_MS;
+    const stillLive = this.entries.get(key) === entry;
+    const valid =
+      !entry.invalidated &&
+      !entry.abort.signal.aborted &&
+      !expired &&
+      stillLive &&
+      entry.authFingerprint === query.authFingerprint &&
+      result !== null &&
+      result.summary.trim().length > 0 &&
+      result.compactedThroughTurnId === query.compactedThroughTurnId &&
+      result.authFingerprint === query.authFingerprint;
+    if (stillLive) this.entries.delete(key);
+    return valid ? result : null;
   }
 
   size(): number {
@@ -313,17 +375,8 @@ export class SessionCompactionCache {
   }
 }
 
-const defaultSessionCompactionCache = new SessionCompactionCache();
-
-export const scheduleBackgroundSessionCompaction = (params: ScheduleSessionCompactionParams): void =>
-  defaultSessionCompactionCache.schedule(params);
-
-export const takePrewarmedSessionCompaction = (
-  query: TakeSessionCompactionQuery,
-): Promise<PrewarmedSessionCheckpoint | null> => defaultSessionCompactionCache.take(query);
-
-export const invalidateSessionCompaction = (sessionId: string): void =>
-  defaultSessionCompactionCache.invalidate(sessionId);
-
-export const pruneMismatchedSessionCompaction = (sessionId: string, authFingerprint: string): boolean =>
-  defaultSessionCompactionCache.pruneMismatchedAuth(sessionId, authFingerprint);
+export function createSessionCompactionPrewarmer(
+  now?: () => number,
+): SessionCompactionPrewarmer {
+  return new SessionCompactionPrewarmer(now);
+}

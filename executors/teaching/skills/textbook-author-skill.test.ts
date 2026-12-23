@@ -250,7 +250,8 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       ], ['s-cap']) },
     ]);
     const capRes = await authorTextbookWithModel({
-      topic: '预算上限', sourceSnippets: [{ id: 's-cap', rev: 1, title: '长材料', excerpt: '甲'.repeat(400) + '末段条件：v < 0.1c' }],
+      topic: '预算上限',
+      sourceSnippets: [{ id: 's-cap', rev: 1, title: '长材料', excerpt: '甲'.repeat(400) + '末段条件：v < 0.1c' }],
     }, { provider, transport: capMock.transport, maxEvidenceOpens: 1, maxEvidenceChars: 256, maxCharsPerOpen: 80 });
     expect(capMock.sentBodies[2]).toContain('limit_exceeded');
     expect(capRes.draft.evidenceCoverage?.readRanges[0]?.complete).toBe(false);
@@ -287,13 +288,16 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       const zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
       await expect(authorTextbookWithModel(baseCtx, {
         provider, transport: zero,
-        authority: { purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1', checkSource: () => snap },
+        authority: {
+          purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1', checkSource: () => snap,
+        },
       })).rejects.toThrow();
       expect(zero).not.toHaveBeenCalled();
     }
+    const epochMock = scriptedTransport([readCall('e1', { ref: 's-m@1', rev: 1 }), { content: s2Draft('材料正文内容。') }]);
     await expect(authorTextbookWithModel(baseCtx, {
       provider,
-      transport: scriptedTransport([readCall('e1', { ref: 's-m@1', rev: 1 }), { content: s2Draft('材料正文内容。') }]).transport,
+      transport: epochMock.transport,
       authority: {
         purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
         checkSource: req => ({ id: req.id, rev: 1, purposes: ['teaching'], recipientAllowed: true,
@@ -304,8 +308,12 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
     const s4Zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
     await expect(authorTextbookWithModel({
       topic: '无ID拦截', sourceSnippets: [{ id: 's-denied', rev: 1, title: '被拒源', excerpt: '被拒正文' }],
-      existingQuestionPrompts: ['LEAK_PROMPT'], stickingPoints: ['LEAK_STICKING'], mistakes: [{ summary: 'LEAK_MISTAKE' }],
-    }, { provider, transport: s4Zero, authority: { purpose: 'teaching', recipient: 'cloud', checkSource: () => null } }))
+      existingQuestionPrompts: ['LEAK_PROMPT'],
+      stickingPoints: ['LEAK_STICKING'],
+      mistakes: [{ summary: 'LEAK_MISTAKE' }],
+    }, {
+      provider, transport: s4Zero, authority: { purpose: 'teaching', recipient: 'cloud', checkSource: () => null },
+    }))
       .rejects.toThrow();
     expect(s4Zero).not.toHaveBeenCalled();
 

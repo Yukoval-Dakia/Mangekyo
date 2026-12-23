@@ -13,8 +13,13 @@ export function teachingEffectStep(step: TeachingModelStep, invoke: Invoke, basi
     },
     async invoke(requestId: string, dispatch: TeachingDispatch): Promise<string | { reply: string; sent: JsonObject; reportedModel?: string; usage?: JsonObject }> {
       try {
-        const reply = await (step.provider.startsWith('tool:mcp:') || step.provider === 'tool:exa_search' || step.provider.startsWith('turn:') || step.jitContext
-          ? invoke(requestId, dispatch) : dispatch(() => invoke(requestId)));
+        const passDispatch =
+          step.provider.startsWith('tool:mcp:') ||
+          step.provider === 'tool:exa_search' ||
+          step.provider.startsWith('turn:') ||
+          Boolean(step.jitContext) ||
+          Boolean(step.compaction);
+        const reply = await (passDispatch ? invoke(requestId, dispatch) : dispatch(() => invoke(requestId)));
         if (!memorySend) return reply;
         const base = { reply, sent: { ...memorySend, requestId } };
         if (typeof reply !== 'string') return base;

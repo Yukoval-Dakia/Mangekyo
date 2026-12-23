@@ -10,6 +10,7 @@ import { learnerInteraction } from './interactions.ts';
 import { executeCompanionTurn, InteractionSuspended } from '@mangekyo/teaching/skills/companion-skill';
 import { runIntroTeachingTurn } from '@mangekyo/teaching/intro-diagnostic';
 import type { TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
+import type { SessionCompactionPrewarmer } from '@mangekyo/teaching/session-compaction-cache';
 import {
   companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, type HistoryReply,
 } from '@mangekyo/teaching/turn-context';
@@ -43,11 +44,15 @@ import {
   confirmExternalSourceDispatch, confirmExternalSourceRead, externalSourceSendBasis, savedExternalSourceWitnesses,
   type ExternalSourceHost,
 } from '../core/external-source-host.ts';
-import { requiresAccountConfirmation, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from '../core/harness.ts';
+import {
+  mcpRevision, requiresAccountConfirmation, resolveMcpGrants, sameRoute, workspaceGrantChecker,
+  workspaceRouteRevision,
+} from '../core/harness.ts';
 import {
   confirmedTeachingMethod, intakeIdFor, learningToolsMethod, methodName, modelRecipientId, purpose, slotType, sourceId,
   storageRead, studioHost, studioLearner, teachingRead, toWitness,
 } from '../core/identity.ts';
+import { listMemoryHolds } from '../core/memory-holds.ts';
 import { attachmentCurrent, readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
 import { grantsPurpose } from '../core/read-support.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
@@ -240,6 +245,36 @@ function scheduleFirstReplyTitle(db: Db, submission: Submission, feedback: Teach
   scheduleSessionTitle(db, { sessionId, question: answer, ...(reply && { reply }) });
 }
 
+export function createBackgroundCompactionDispatch(params: {
+  readonly sessionId: string;
+  readonly learnerScope: string;
+  readonly prewarmer: SessionCompactionPrewarmer;
+  readonly isCancelled: () => boolean;
+  readonly authorize: () => Promise<'ok' | 'paused' | 'denied'>;
+}): <T>(send: () => Promise<T>) => Promise<T> {
+  return async send => {
+    if (params.isCancelled()) {
+      params.prewarmer.invalidate(params.sessionId, params.learnerScope);
+      throw new DOMException('已停止生成。', 'AbortError');
+    }
+    let verdict: 'ok' | 'paused' | 'denied';
+    try {
+      verdict = await params.authorize();
+    } catch {
+      verdict = 'denied';
+    }
+    if (verdict === 'paused') {
+      params.prewarmer.invalidateAll();
+      throw new ChangedEvidence();
+    }
+    if (verdict !== 'ok' || params.isCancelled()) {
+      params.prewarmer.invalidate(params.sessionId, params.learnerScope);
+      throw new ChangedEvidence();
+    }
+    return await send();
+  };
+}
+
 export async function teach(
   db: Db,
   ref: WorkRef,
@@ -248,6 +283,7 @@ export async function teach(
   onTurnCompleted?: (tx: DbTransaction, tick: Tick, id: string) => Promise<void>,
   carePause?: { pause: (key: string) => Promise<unknown>; paused?: (tx: ReadTransaction) => Promise<boolean> },
   externalSources?: Pick<ExternalSourceHost, 'readTool'>,
+  compactionPrewarmer?: SessionCompactionPrewarmer,
 ) {
   if (ref.learner !== studioLearner) throw new Error('Unknown teaching scope');
   const job = await readWork(db, ref);
@@ -389,6 +425,7 @@ export async function teach(
 
   const turnAbort = registerActiveTurn(slotKey);
   const cancelled = () => turnAbort.signal.aborted || isTurnCancelled(slotKey);
+  let activeSessionId: string | undefined;
   if (cancelled()) {
     releaseActiveTurn(slotKey, turnAbort);
     return;
@@ -419,10 +456,14 @@ export async function teach(
       }
       return { turn, submission };
     });
+    activeSessionId = submission.sessionId;
     ledger.trackFact(turn.ref.id, turn);
 
     const prepared = await prepareTeachingTurn(
-      { submission, deriver: job.deriver, methodName, learningToolsMethod },
+      {
+        submission, deriver: job.deriver, methodName, learningToolsMethod,
+        prewarmer: compactionPrewarmer, learnerScope: learner,
+      },
       {
         loadPriorTurn: priorTurn, requiresAccountConfirmation, resolveTask: turnTask,
         checkAttachmentCurrent: origin => host.snapshot(tx => attachmentCurrent(tx, origin)),
@@ -533,6 +574,62 @@ export async function teach(
       let handoutBaseline = submission.classroom?.mode === 'chat'
         ? await readEditableHandoutBaseline(db, submission.sessionId)
         : undefined;
+      const canPrewarm = Boolean(
+        compactionPrewarmer &&
+        !submission.turnOnly &&
+        !submission.classroom &&
+        submission.caseId === 'companion' &&
+        origin.attachment?.mode !== 'prepare',
+      );
+      const backgroundDispatch = canPrewarm && compactionPrewarmer
+        ? createBackgroundCompactionDispatch({
+            sessionId: submission.sessionId,
+            learnerScope: learner,
+            prewarmer: compactionPrewarmer,
+            isCancelled: cancelled,
+            authorize: async () =>
+              host.lockedTx(async tx => {
+                if (await readPaused(tx, carePauseId, carePause)) return 'paused';
+                const latest = await readOwnStudyTurn(tx, slotKey).catch(() => undefined);
+                if (!latest || !grantsPurpose(latest.purpose, purpose)) return 'denied';
+                if ((await listMemoryHolds(tx)).has(submission.sessionId)) return 'denied';
+                if (attachmentOrigin && !(await attachmentCurrent(tx, attachmentOrigin))) return 'denied';
+                if (ledger.externalWitnesses.size) {
+                  const ok = await externalSourceSendBasis(tx, ledger.externalWitnesses.values(), maySend)
+                    .then(() => true, () => false);
+                  if (!ok) return 'denied';
+                }
+                const current = submission.accountRevision
+                  ? await checkProviderAccount(
+                      tx,
+                      {
+                        providerId: submission.providerId ?? 'default',
+                        accountRevision: submission.accountRevision,
+                      },
+                      task,
+                    )
+                  : await loadSettings(task);
+                if (!current || !sameRoute(submission, current) || current.apiKey !== settings.apiKey) {
+                  return 'denied';
+                }
+                if (
+                  submission.workspaceRevision &&
+                  (await workspaceRouteRevision(current)) !== submission.workspaceRevision
+                ) {
+                  return 'denied';
+                }
+                if (grants.length) {
+                  try {
+                    resolveMcpGrants(grants, current);
+                    if (submission.mcpRevision !== mcpRevision(grants, current)) return 'denied';
+                  } catch {
+                    return 'denied';
+                  }
+                }
+                return 'ok';
+              }),
+          })
+        : undefined;
       feedback = await executeCompanionTurn(
         {
           onRecallExposure: items => { exposures = items; },
@@ -547,6 +644,11 @@ export async function teach(
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),
           settings, grants, mcpServers, onProgress, signal: turnAbort.signal,
           runEffect: runModelEffect,
+          requireDispatch: true,
+          learnerScope: learner,
+          ...(canPrewarm && compactionPrewarmer && backgroundDispatch
+            ? { prewarmCoordinator: compactionPrewarmer, backgroundDispatch }
+            : {}),
           embedTexts: async (texts: readonly string[], inputType: 'query' | 'document') =>
             (await embedTextsLocal(texts, { inputType }))?.vectors ?? null,
           onTextDelta: async (delta: string) => {
@@ -926,20 +1028,33 @@ export async function teach(
         },
       );
     }
-    if (cancelled()) return;
+    if (cancelled()) {
+      compactionPrewarmer?.invalidate(submission.sessionId, learner);
+      return;
+    }
     const isCrisis = Boolean(feedback.carePause);
-    if (isCrisis) await carePause?.pause(slotKey);
-    if (cancelled()) return;
+    if (isCrisis) {
+      compactionPrewarmer?.invalidateAll();
+      await carePause?.pause(slotKey);
+    }
+    if (cancelled()) {
+      compactionPrewarmer?.invalidate(submission.sessionId, learner);
+      return;
+    }
     if (companion && !isCrisis && !submission.turnOnly) feedback = { ...feedback, repliedAtMs: Date.now() };
     await settle(feedback, submission.allowBackgroundUnderstanding === true && !isCrisis);
     if (companion && !isCrisis) scheduleFirstReplyTitle(db, submission, feedback);
   } catch (error) {
-    if (cancelled()) return;
+    if (cancelled()) {
+      if (activeSessionId) compactionPrewarmer?.invalidate(activeSessionId, learner);
+      return;
+    }
     if (error instanceof InteractionSuspended) {
       const session = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, slotKey)).value).sessionId);
       await publishTurnProgress(db, ref, slotKey, session, { phase: 'checking' }, validInputs, { force: true });
       return;
     }
+    if (activeSessionId) compactionPrewarmer?.invalidate(activeSessionId, learner);
     const failure = classifyTeachingFailure(error);
     if (!failure) throw error;
     const text = visibleDraft.trim().toWellFormed();

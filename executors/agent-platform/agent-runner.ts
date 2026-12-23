@@ -14,7 +14,8 @@ import {
   type ProviderTurn, type StructuredProviderError, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import {
-  formatCommittedCompactionSummary, manageCommittedContextWindow, measureSystemHead, planCompactionPrewarm,
+  digestContextMessages, formatCommittedCompactionSummary, manageCommittedContextWindow,
+  measureSystemHead, planCompactionPrewarm,
   type ContextCompactor, type PrewarmedCompaction,
 } from './context-manager.ts';
 import { createLlmContextCompactor } from './compactor.ts';
@@ -155,7 +156,9 @@ export type AgentSpec<TInput, TOutput> = {
   readonly maxNudges?: number; readonly maxMidFlowRetries?: number; readonly maxContinuations?: number;
   readonly fallbackToJsonOnTool400?: boolean; readonly toollessSystemAppend?: string;
   readonly verifyModelFamily?: boolean; readonly parallelToolCalls?: boolean;
-  readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor | false; readonly hooks?: AgentHarnessHooks;
+  readonly doomLoop?: DoomLoopConfig | false;
+  readonly compactor?: ContextCompactor | false;
+  readonly hooks?: AgentHarnessHooks;
   readonly skills?: SkillRegistry | ((input: TInput) => SkillRegistry | Promise<SkillRegistry>);
   readonly buildInitialMessages: (input: TInput) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
   readonly tools?: (input: TInput) => ToolRegistry | Promise<ToolRegistry>;
@@ -188,7 +191,9 @@ export type AgentRunOptions = {
   readonly maxTokens?: number; readonly maxReplyChars?: number; readonly maxContinuations?: number;
   readonly maxRetries?: number;
   readonly useRecoveryGuard?: boolean; readonly validateToolArgs?: boolean;
-  readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor | false; readonly hooks?: AgentHarnessHooks;
+  readonly doomLoop?: DoomLoopConfig | false;
+  readonly compactor?: ContextCompactor | false;
+  readonly hooks?: AgentHarnessHooks;
   readonly thinkingConfig?: { readonly maxTotalChars?: number; readonly flushChars?: number; readonly flushIntervalMs?: number };
   readonly sink?: StreamEventSink; readonly onCheckpoint?: (state: AgentTurnState) => void | Promise<void>;
   readonly now?: () => number;
@@ -285,8 +290,18 @@ function parseToolOutcomeMeta(content: string, explicitError?: boolean): { reado
   return explicitError ? { status: 'error', errorCode: 'tool_error' } : { status: 'done' };
 }
 
-const CONTEXT_OVERFLOW_RE =
-  /context_length_exceeded|maximum context length|context window|too many tokens|prompt is too long|input is too long|exceeds the context/i;
+const CONTEXT_OVERFLOW_RE = new RegExp(
+  [
+    'context_length_exceeded',
+    'maximum context length',
+    'context window',
+    'too many tokens',
+    'prompt is too long',
+    'input is too long',
+    'exceeds the context',
+  ].join('|'),
+  'i',
+);
 
 function isContextOverflowRejection(error: unknown): boolean {
   const transport = error instanceof ProviderTransportFailure
@@ -383,7 +398,10 @@ async function runLoop<TInput, TOutput>(
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.requireDispatch !== undefined ? { requireDispatch: options.requireDispatch } : {}),
     ...(options.effectLedger
-      ? { runEffect: (req, invoke) => options.effectLedger!.runEffect({ ...req, ...(options.effectMetadata ?? {}) }, invoke) }
+      ? {
+          runEffect: (req, invoke) =>
+            options.effectLedger!.runEffect({ ...req, ...(options.effectMetadata ?? {}) }, invoke),
+        }
       : {}),
   });
   const compactor: ContextCompactor | undefined = configuredCompactor === false
@@ -404,6 +422,7 @@ async function runLoop<TInput, TOutput>(
           };
   type ActivePrewarm = {
     readonly handle: PrewarmedCompaction;
+    readonly extraSystemTokens: number;
     readonly controller: AbortController;
     readonly cleanupParentAbort: () => void;
     status: 'pending' | 'ready' | 'empty';
@@ -428,19 +447,31 @@ async function runLoop<TInput, TOutput>(
       headEndOffset: lastHeadEndOffset,
     });
     if (!plan) return;
-    if (
+    const planKey = [
+      plan.headEnd,
+      plan.prevCompactedCount,
+      plan.targetCount,
+      plan.prefixDigest,
+      lastExtraSystemTokens,
+    ].join(':');
+    const activeReusable = Boolean(
       activePrewarm &&
       activePrewarm.status !== 'empty' &&
+      activePrewarm.extraSystemTokens === lastExtraSystemTokens &&
       activePrewarm.handle.headEnd === plan.headEnd &&
       activePrewarm.handle.prevCompactedCount === plan.prevCompactedCount &&
-      activePrewarm.handle.targetCount <= plan.targetCount
-    ) {
-      return;
-    }
-    const planKey = `${plan.headEnd}:${plan.prevCompactedCount}:${plan.targetCount}:${plan.prefixDigest}`;
-    if (lastPrewarmKey === planKey) return;
-    abortActivePrewarm();
+      activePrewarm.handle.targetCount <= plan.targetCount &&
+      activePrewarm.handle.prefixDigest ===
+        (activePrewarm.handle.targetCount === plan.targetCount
+          ? plan.prefixDigest
+          : digestContextMessages(
+              plan.deltaMessages.slice(0, activePrewarm.handle.targetCount - plan.prevCompactedCount),
+            )),
+    );
+    const previousKey = lastPrewarmKey;
     lastPrewarmKey = planKey;
+    if (activeReusable || previousKey === planKey) return;
+    abortActivePrewarm();
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     if (options.signal) options.signal.addEventListener('abort', onParentAbort, { once: true });
@@ -449,6 +480,7 @@ async function runLoop<TInput, TOutput>(
     };
     const deltaSnapshot = plan.deltaMessages.map(m => ({ ...m }));
     const plannedRound = state.round;
+    const plannedExtraTokens = lastExtraSystemTokens;
     const statusBox: { status: 'pending' | 'ready' | 'empty' } = { status: 'pending' };
     const promise: Promise<CompactionCheckpoint | null> = (async () => {
       try {
@@ -489,6 +521,7 @@ async function runLoop<TInput, TOutput>(
         prefixDigest: plan.prefixDigest,
         promise,
       },
+      extraSystemTokens: plannedExtraTokens,
       controller,
       cleanupParentAbort,
       get status() {
@@ -628,7 +661,9 @@ async function runLoop<TInput, TOutput>(
         throw lastOverflowError;
       }
       if (spec.maxModelCalls !== undefined) {
-        if ((state.modelCalls ?? 0) >= spec.maxModelCalls) throw new AgentError('budget_exceeded', 'Model call budget exceeded.');
+        if ((state.modelCalls ?? 0) >= spec.maxModelCalls) {
+          throw new AgentError('budget_exceeded', 'Model call budget exceeded.');
+        }
         state.modelCalls = (state.modelCalls ?? 0) + 1;
       }
       const roundStartedAt = now();
@@ -649,8 +684,13 @@ async function runLoop<TInput, TOutput>(
         ...(allowTools ? { tools: definitions, parallelToolCalls: spec.parallelToolCalls } : {}),
       });
 
-      const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
-        if (options.requireDispatch && !dispatch) throw new AgentError('model_unavailable', 'Host dispatch authorization required.');
+      const executeInvoke = async (
+        clientRequestId: string,
+        dispatch?: <T>(send: () => Promise<T>) => Promise<T>,
+      ): Promise<string> => {
+        if (options.requireDispatch && !dispatch) {
+          throw new AgentError('model_unavailable', 'Host dispatch authorization required.');
+        }
         const dispatchEachRequest = options.requireDispatch === 'each-request' && !options.transport;
         let emittedDelta = '', lastProgressText = '', lastProgressAt = 0, sawTools = false;
         let roundReportedModel: string | undefined;
@@ -660,7 +700,10 @@ async function runLoop<TInput, TOutput>(
           ...definedProps({
             strictCompletion: spec.strictCompletion,
             dispatchRequest: dispatchEachRequest && dispatch ? dispatch : undefined,
-            maxRetries: options.maxRetries, ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
+            maxRetries: options.maxRetries,
+            ttftMs: options.ttftMs,
+            idleMs: options.idleMs,
+            onRetry: options.sink?.onRetry,
           }),
           onActivity: markActivity,
           model: reported => {
@@ -692,7 +735,9 @@ async function runLoop<TInput, TOutput>(
             toolCallDelta: info => {
               sawTools = true;
               markActivity();
-              return options.sink!.onToolCallDelta!({ id: `${state.round}:${info.id}`, name: info.name, arguments: info.arguments });
+              return options.sink!.onToolCallDelta!({
+                id: `${state.round}:${info.id}`, name: info.name, arguments: info.arguments,
+              });
             },
           } : {}),
           content: async rawText => {
@@ -730,14 +775,18 @@ async function runLoop<TInput, TOutput>(
             const deadline = AbortSignal.timeout(remaining);
             turnSignal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
           }
-          return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, 'Model');
+          return invokeWatchedCompletion(
+            endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, 'Model',
+          );
         };
-        const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
+        const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest
+          ? await dispatch(send) : await send();
         await thinkingFlusher.flush();
         if ('rejectedHttpStatus' in rawResult) return JSON.stringify(rawResult);
         const completion = rawResult as Completion;
         roundReportedModel ??= providerIdentifier(completion.model, options.provider.apiKey);
-        const rawProviderText = 'content' in completion && typeof completion.content === 'string' ? completion.content : '';
+        const rawProviderText = 'content' in completion && typeof completion.content === 'string'
+          ? completion.content : '';
         const rawContent = sanitizeProtocolMarkup(rawProviderText).trim();
         const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
         const sharedMeta = definedProps({
@@ -752,10 +801,14 @@ async function runLoop<TInput, TOutput>(
         }
         const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
         const protocolSwallowed = !toolCalls.length && rawProviderText.trim().length > 0 && content.trim().length === 0;
-        if (!toolCalls.length && options.sink?.onTextDelta && content.length > emittedDelta.length && content.startsWith(emittedDelta)) {
+        const hasTailDelta = !toolCalls.length &&
+          options.sink?.onTextDelta &&
+          content.length > emittedDelta.length &&
+          content.startsWith(emittedDelta);
+        if (hasTailDelta) {
           const tail = content.slice(emittedDelta.length);
           emittedDelta = content;
-          await options.sink.onTextDelta(tail);
+          await options.sink!.onTextDelta!(tail);
         }
         return JSON.stringify({
           ...sharedMeta,
@@ -769,7 +822,10 @@ async function runLoop<TInput, TOutput>(
         const requestDigest = sha256Hex(JSON.stringify({ endpoint, body }));
         const raw = options.effectLedger
           ? await options.effectLedger.runEffect(
-              { index: effectIndex, provider: endpoint, model: profile.model, requestDigest, ...(options.effectMetadata ?? {}) },
+              {
+                index: effectIndex, provider: endpoint, model: profile.model, requestDigest,
+                ...(options.effectMetadata ?? {}),
+              },
               executeInvoke,
             )
           : await executeInvoke(`${baseRequestId}-${activeTag}`);
@@ -777,11 +833,14 @@ async function runLoop<TInput, TOutput>(
         const parsed = JSON.parse(raw) as {
           rejectedHttpStatus?: number; rejectedReason?: string; truncated?: boolean; reportedModel?: string;
           usage?: Completion['usage']; toolCalls?: FunctionCall[]; calls?: FunctionCall[];
-          content?: string; message?: string; protocolSwallowed?: boolean; providerTurn?: ProviderTurn; reasoningContent?: string;
+          content?: string; message?: string; protocolSwallowed?: boolean;
+          providerTurn?: ProviderTurn; reasoningContent?: string;
         };
         if (parsed.rejectedHttpStatus !== undefined) {
           try { checkProviderOutcome(parsed); } catch (outcomeErr) {
-            if (outcomeErr instanceof Error) (outcomeErr as Error & { httpStatus?: number }).httpStatus = parsed.rejectedHttpStatus;
+            if (outcomeErr instanceof Error) {
+              (outcomeErr as Error & { httpStatus?: number }).httpStatus = parsed.rejectedHttpStatus;
+            }
             throw outcomeErr;
           }
         }
@@ -814,7 +873,10 @@ async function runLoop<TInput, TOutput>(
         lastOverflowError = error;
         effectIndex = bumpBase();
         activeTag = `${requestTag}-compact`;
-        compactOverride = { forceCompact: true, maxInputTokens: Math.max(2_048, Math.floor(lastEstimatedTokens * 0.70)) };
+        compactOverride = {
+          forceCompact: true,
+          maxInputTokens: Math.max(2_048, Math.floor(lastEstimatedTokens * 0.70)),
+        };
       }
     }
   };
@@ -890,8 +952,10 @@ async function runLoop<TInput, TOutput>(
         return roundBase;
       };
       try {
-        turn = replay ? replay.pending.turn as typeof turn
-          : await invokeModelRound(roundBase, allowTools, definitions, round === 0 ? 'init' : `step-${round}`, bumpBase);
+        const tag = round === 0 ? 'init' : `step-${round}`;
+        turn = replay
+          ? replay.pending.turn as typeof turn
+          : await invokeModelRound(roundBase, allowTools, definitions, tag, bumpBase);
       } catch (rawError) {
         const err = mapTransportErrorToAgentError(rawError);
         const transport = rawError instanceof ProviderTransportFailure
