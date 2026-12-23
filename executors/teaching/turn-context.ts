@@ -6,6 +6,10 @@ import { mcpRevision, resolveMcpGrants, sameRoute } from '@mangekyo/executor-llm
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { evaluateCrisisSupport } from './crisis-support.ts';
 import type { CompanionMessage, TeachingDependencies, TeachingModelStep, TeachingProgress } from './index.ts';
+import {
+  computeSessionCompactionAuthFingerprint,
+  type SessionCompactionPrewarmer,
+} from './session-compaction-cache.ts';
 import type { TeachingFeedback } from './session-feedback.ts';
 import { learningToolError } from './tool-error.ts';
 import { ChangedEvidence, WorkspaceAccessClosed } from './turn-errors.ts';
@@ -152,6 +156,95 @@ export function createOpenMemoryRegionHandler<TExpand extends { region: string; 
 export const shouldForwardCompanionProgress = (progress: TeachingProgress, suppressedReply: boolean): boolean =>
   progress.phase !== 'replying' || !suppressedReply;
 
+const COMPANION_MEMO_TITLE = '本人保存的同伴备忘';
+
+export type SessionCompactionCheckpoint = Readonly<{
+  summary: string;
+  compactedThroughTurnId: string;
+  strategy: 'llm' | 'deterministic';
+  authFingerprint: string;
+}>;
+
+export type CompanionTurnSlice = Readonly<{
+  turnId: string;
+  tokens: number;
+  messages: readonly [CompanionMessage, CompanionMessage];
+}>;
+
+export type NextTurnSessionCompactionPlan = Readonly<{
+  overflowMessages: readonly CompanionMessage[];
+  compactedThroughTurnId: string;
+  maxSummaryTokens: number;
+  priorCompaction?: SessionCompactionCheckpoint;
+}>;
+
+export function sessionCompactionAuthFingerprint(params: {
+  readonly learnerScope?: string | undefined;
+  readonly submission: Pick<GuardableTurn, 'caseId' | 'workspaceRevision' | 'mcpRevision' | 'accountRevision'>;
+  readonly settings: ProviderSettings;
+  readonly grants: readonly McpGrant[];
+  readonly learningMemoryDigest?: string | undefined;
+  readonly memoryId?: string | undefined;
+  readonly preference?: string | undefined;
+}): string {
+  const { learnerScope, submission, settings, grants, learningMemoryDigest, memoryId, preference } = params;
+  const activeProfile = settings.providers.find(p => p.id === settings.activeProviderId);
+  return computeSessionCompactionAuthFingerprint({
+    learnerScope,
+    caseId: submission.caseId,
+    workspaceRevision: submission.workspaceRevision,
+    mcpRevision: submission.mcpRevision,
+    mcpGrants: grants,
+    learningMemoryDigest,
+    memoryId,
+    preference,
+    provider: {
+      activeProviderId: settings.activeProviderId,
+      protocol: settings.protocol,
+      baseUrl: settings.baseUrl,
+      model: settings.model,
+      reasoningEffort: settings.reasoningEffort,
+      accountRevision: submission.accountRevision ?? activeProfile?.credentialRevision,
+    },
+  });
+}
+
+export function planNextTurnSessionCompaction(params: {
+  readonly inBudgetTurns: readonly CompanionTurnSlice[];
+  readonly currentTurn: CompanionTurnSlice;
+  readonly capabilities?: ProviderSettings['capabilities'];
+  readonly priorCompaction?: SessionCompactionCheckpoint | undefined;
+}): NextTurnSessionCompactionPlan | null {
+  const budget = computeContextBudget(params.capabilities);
+  const prewarmThreshold = Math.floor(budget.historyTokenBudget * 0.75);
+  const turns = [...params.inBudgetTurns, params.currentTurn];
+  const totalTokens = turns.reduce((sum, t) => sum + t.tokens, 0);
+  if (totalTokens < prewarmThreshold || turns.length < 2) return null;
+  const keepBudget = totalTokens > budget.historyTokenBudget ? budget.historyTokenBudget : prewarmThreshold;
+  let keptTokens = 0;
+  let keptCount = 0;
+  let splitIdx = -1;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i]!;
+    if (keptCount > 0 && keptTokens + turn.tokens > keepBudget) {
+      splitIdx = i;
+      break;
+    }
+    keptTokens += turn.tokens;
+    keptCount += 1;
+  }
+  if (splitIdx < 0) return null;
+  const overflowMessages = turns.slice(0, splitIdx + 1).flatMap(t => [...t.messages]);
+  if (!overflowMessages.length) return null;
+  const maxSummaryTokens = Math.min(1_500, Math.max(256, Math.floor(budget.historyTokenBudget * 0.15)));
+  return {
+    overflowMessages,
+    compactedThroughTurnId: turns[splitIdx]!.turnId,
+    maxSummaryTokens,
+    ...(params.priorCompaction ? { priorCompaction: params.priorCompaction } : {}),
+  };
+}
+
 export function assembleCompanionFeedback<TResult extends Record<string, unknown>, TWrite, TWitness extends TurnWorkspaceWitness>(p: {
   result: TResult;
   generated?: { message: string; steps: string[]; handout?: { readonly blocks: readonly unknown[] } } | undefined;
@@ -160,6 +253,7 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
   historyNotice: string;
   learningMemoryDigest?: string | undefined;
   expandedMemoryDigest?: string | undefined;
+  contextCompaction?: SessionCompactionCheckpoint | undefined;
   writes: TWrite[];
   memoryManagement: boolean;
   workspaceBasis?: TWitness[] | undefined;
@@ -190,6 +284,7 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
             : p.learningMemoryDigest,
         }
       : {}),
+    ...(p.contextCompaction ? { contextCompaction: p.contextCompaction } : {}),
     ...(p.writes.length ? { writes: p.writes } : {}),
     ...(p.memoryManagement ? { memoryManagement: true as const } : {}),
     ...(p.workspaceBasis?.length ? { workspaceBasis: p.workspaceBasis } : {}),
@@ -212,7 +307,16 @@ export async function prepareTeachingTurn<TTurn extends GuardableTurn, TTask>(
     deriver,
     methodName,
     learningToolsMethod,
-  }: { submission: TTurn; deriver: string; methodName: string; learningToolsMethod: string },
+    prewarmer,
+    learnerScope,
+  }: {
+    submission: TTurn;
+    deriver: string;
+    methodName: string;
+    learningToolsMethod: string;
+    prewarmer?: SessionCompactionPrewarmer | undefined;
+    learnerScope?: string | undefined;
+  },
   ports: {
     loadPriorTurn: (id: string) => Promise<{ data: TTurn; teaching: boolean }>;
     requiresAccountConfirmation: (turn: TTurn) => boolean;
@@ -222,64 +326,77 @@ export async function prepareTeachingTurn<TTurn extends GuardableTurn, TTask>(
     workspaceRouteRevision: (settings: ProviderSettings) => Promise<string | undefined>;
   },
 ) {
-  const original = submission.parentId ? await ports.loadPriorTurn(submission.sessionId) : { data: submission, teaching: true };
-  const origin = original.data,
-    learningV1 = submission.learningToolsVersion === 1;
-  const guarded = ports.requiresAccountConfirmation(origin) || ports.requiresAccountConfirmation(submission);
-  if (
-    learningV1 !== (deriver === learningToolsMethod) ||
-    (learningV1 && !guarded) ||
-    guarded !== (deriver !== methodName) ||
-    (guarded && (!origin.accountConfirmation || !submission.accountConfirmation))
-  )
-    throw new ChangedEvidence();
-  const task = ports.resolveTask(submission.caseId, origin.attachment?.mode === 'prepare');
-  let attachmentOrigin: TTurn | undefined;
-  if (origin.attachment) {
-    if (!origin.accountRevision || submission.accountRevision !== origin.accountRevision) {
-      throw new TeachingError('provider_configuration', '请重新选择材料并确认发送账户。');
-    }
-    attachmentOrigin = origin;
-    if (!(await ports.checkAttachmentCurrent(origin))) throw new ChangedEvidence();
-  }
-  const settings = await ports.loadSettings(task);
-  if (!sameRoute(submission, settings))
-    throw new TeachingError('provider_configuration', '本轮绑定的模型配置已变更，请切回原配置或新建对话。');
-  const checkTurnAccount = submission.accountRevision ? async () => sameRoute(submission, await ports.loadSettings(task)) : undefined;
-  const checkWorkspaceRoute = async (current = settings) => {
-    const revision = await ports.workspaceRouteRevision(current);
-    if (revision === submission.workspaceRevision) return;
-    if (!revision) throw new WorkspaceAccessClosed();
-    throw new ChangedEvidence();
-  };
-  if (submission.workspaceRevision) await checkWorkspaceRoute();
-  const authorizeWorkspace = async () => {
-    const current = await ports.loadSettings(task);
-    if (!submission.workspaceRevision || !sameRoute(submission, current) || current.apiKey !== settings.apiKey)
+  const invalidateSession = () => prewarmer?.invalidate(submission.sessionId, learnerScope);
+  try {
+    const original = submission.parentId
+      ? await ports.loadPriorTurn(submission.sessionId)
+      : { data: submission, teaching: true };
+    const origin = original.data,
+      learningV1 = submission.learningToolsVersion === 1;
+    const guarded = ports.requiresAccountConfirmation(origin) || ports.requiresAccountConfirmation(submission);
+    if (
+      learningV1 !== (deriver === learningToolsMethod) ||
+      (learningV1 && !guarded) ||
+      guarded !== (deriver !== methodName) ||
+      (guarded && (!origin.accountConfirmation || !submission.accountConfirmation))
+    )
       throw new ChangedEvidence();
-    await checkWorkspaceRoute(current);
-  };
-  const grants = submission.mcpGrants ?? [];
-  const mcpServers = requireMcpAccess(grants, submission.mcpRevision, settings);
-  if (submission.parentId) {
-    const { data: previous } = await ports.loadPriorTurn(submission.parentId);
-    if (!sameRoute(origin, settings) || !sameRoute(previous, settings)) {
-      throw new TeachingError('provider_configuration', '此对话使用过不同端点，请新建对话。');
+    const task = ports.resolveTask(submission.caseId, origin.attachment?.mode === 'prepare');
+    let attachmentOrigin: TTurn | undefined;
+    if (origin.attachment) {
+      if (!origin.accountRevision || submission.accountRevision !== origin.accountRevision) {
+        throw new TeachingError('provider_configuration', '请重新选择材料并确认发送账户。');
+      }
+      attachmentOrigin = origin;
+      if (!(await ports.checkAttachmentCurrent(origin))) throw new ChangedEvidence();
     }
+    const settings = await ports.loadSettings(task);
+    if (!sameRoute(submission, settings))
+      throw new TeachingError('provider_configuration', '本轮绑定的模型配置已变更，请切回原配置或新建对话。');
+    const checkTurnAccount = submission.accountRevision
+      ? async () => sameRoute(submission, await ports.loadSettings(task))
+      : undefined;
+    const checkWorkspaceRoute = async (current = settings) => {
+      const revision = await ports.workspaceRouteRevision(current);
+      if (revision === submission.workspaceRevision) return;
+      invalidateSession();
+      if (!revision) throw new WorkspaceAccessClosed();
+      throw new ChangedEvidence();
+    };
+    if (submission.workspaceRevision) await checkWorkspaceRoute();
+    const authorizeWorkspace = async () => {
+      const current = await ports.loadSettings(task);
+      if (!submission.workspaceRevision || !sameRoute(submission, current) || current.apiKey !== settings.apiKey) {
+        invalidateSession();
+        throw new ChangedEvidence();
+      }
+      await checkWorkspaceRoute(current);
+    };
+    const grants = submission.mcpGrants ?? [];
+    const mcpServers = requireMcpAccess(grants, submission.mcpRevision, settings);
+    if (submission.parentId) {
+      const { data: previous } = await ports.loadPriorTurn(submission.parentId);
+      if (!sameRoute(origin, settings) || !sameRoute(previous, settings)) {
+        throw new TeachingError('provider_configuration', '此对话使用过不同端点，请新建对话。');
+      }
+    }
+    return {
+      original,
+      origin,
+      learningV1,
+      task,
+      attachmentOrigin,
+      settings,
+      checkTurnAccount,
+      checkWorkspaceRoute,
+      authorizeWorkspace,
+      grants,
+      mcpServers,
+    };
+  } catch (err) {
+    invalidateSession();
+    throw err;
   }
-  return {
-    original,
-    origin,
-    learningV1,
-    task,
-    attachmentOrigin,
-    settings,
-    checkTurnAccount,
-    checkWorkspaceRoute,
-    authorizeWorkspace,
-    grants,
-    mcpServers,
-  };
 }
 
 export function createTurnProgressHandler(params: {
@@ -310,9 +427,50 @@ export type HistoryReply<TWitness extends TurnWorkspaceWitness> = TurnTrackedRep
     memoryManagement?: true;
     carePause?: unknown;
     learningMemoryDigest?: string;
+    contextCompaction?: SessionCompactionCheckpoint;
     workspaceBasis?: readonly TWitness[];
-    reads: readonly { id: string; text: string }[];
+    reads: readonly { id: string; title?: string; text: string }[];
   };
+};
+
+function validSessionCompaction(
+  value: unknown,
+  expectedAuthFingerprint: string,
+): SessionCompactionCheckpoint | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.summary === 'string' && v.summary.trim().length > 0 &&
+    typeof v.compactedThroughTurnId === 'string' && v.compactedThroughTurnId.trim().length > 0 &&
+    (v.strategy === 'llm' || v.strategy === 'deterministic') &&
+    typeof v.authFingerprint === 'string' && v.authFingerprint === expectedAuthFingerprint
+  ) {
+    return {
+      summary: v.summary.trim(),
+      compactedThroughTurnId: v.compactedThroughTurnId,
+      strategy: v.strategy,
+      authFingerprint: v.authFingerprint,
+    };
+  }
+  return undefined;
+}
+
+export type WalkCompanionHistoryResult<TWitness extends TurnWorkspaceWitness> = {
+  messages: CompanionMessage[];
+  historyNotice: string;
+  retain: (() => void)[];
+  priorBasis: Map<string, TWitness>;
+  focusId: string | undefined;
+  overflowMessages: CompanionMessage[];
+  overflowThroughTurnId?: string;
+  priorCompaction?: SessionCompactionCheckpoint;
+  reusedCompaction?: SessionCompactionCheckpoint;
+  historyTokens: number;
+  inBudgetTurns: CompanionTurnSlice[];
+  cutOccurred: boolean;
+  sawCarePause: boolean;
+  authFingerprint: string;
+  prewarmedHit?: boolean;
 };
 
 export async function walkCompanionHistory<
@@ -323,6 +481,7 @@ export async function walkCompanionHistory<
   TReply extends HistoryReply<TWitness>,
 >(
   params: {
+    learnerScope?: string | undefined;
     submission: TTurn;
     settings: ProviderSettings;
     grants: readonly McpGrant[];
@@ -330,6 +489,7 @@ export async function walkCompanionHistory<
     memoryId?: string | undefined;
     learningMemoryDigest?: string | undefined;
     slotType: string;
+    prewarmer?: SessionCompactionPrewarmer | undefined;
   },
   ports: {
     readPriorTurn: (
@@ -349,17 +509,33 @@ export async function walkCompanionHistory<
     trackExternal: (witness: TWitness) => void;
     trackFeedback: (id: string, reply: TReply) => void;
   },
-) {
-  const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
+): Promise<WalkCompanionHistoryResult<TWitness>> {
+  const {
+    learnerScope, submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType, prewarmer,
+  } = params;
+  const authFingerprint = sessionCompactionAuthFingerprint({
+    learnerScope, submission, settings, grants, learningMemoryDigest, memoryId, preference,
+  });
+  const invalidate = () => prewarmer?.invalidate(submission.sessionId, learnerScope);
   let focusId: string | undefined;
   let historyNotice = '',
     previousId = submission.parentId,
     historyTokens = 0;
+  let inOverflow = false,
+    cutOccurred = false,
+    sawCarePause = false,
+    reachedCandidateCheckpoint = false;
+  let candidateCompaction: SessionCompactionCheckpoint | undefined;
+  let overflowThroughTurnId: string | undefined;
   const priorBasis = new Map<string, TWitness>(),
     retain: (() => void)[] = [],
-    messages: CompanionMessage[] = [];
+    messages: CompanionMessage[] = [],
+    inBudgetTurns: CompanionTurnSlice[] = [],
+    allOverflowMessages: CompanionMessage[] = [],
+    deltaOverflowMessages: CompanionMessage[] = [];
   const coveredReplies = new Set<string>(),
-    seenTurns = new Set<string>();
+    seenTurns = new Set<string>(),
+    inBudgetTurnIds = new Set<string>();
   const ctxBudget = computeContextBudget(settings.capabilities);
   const retainSlots = async <T>(
     slots: readonly TurnSlotInput[],
@@ -373,110 +549,300 @@ export async function walkCompanionHistory<
     }
   };
 
-  for (let count = 0; previousId && !seenTurns.has(previousId); count++) {
-    seenTurns.add(previousId);
-    const prior = await ports.readPriorTurn(previousId);
-    if (!prior) {
-      historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
-      break;
-    }
-    const previous = prior.data,
-      priorRetainIndex = retain.length;
-    retain.push(() => ports.trackFact(prior.ref.id, prior));
-    if (
-      previous.sessionId !== submission.sessionId ||
-      previous.caseId !== submission.caseId ||
-      !sameRoute(previous, settings) ||
-      !previous.answer
-    ) {
-      throw new ChangedEvidence();
-    }
-    if (previous.workspaceRevision && previous.workspaceRevision !== submission.workspaceRevision) {
-      historyNotice = '工作区授权已变更，本轮省略了使用旧授权的对话。';
-      break;
-    }
-    if (
-      previous.mcpGrants?.length &&
-      (!previous.mcpRevision ||
-        previous.mcpRevision !== submission.mcpRevision ||
-        JSON.stringify(previous.mcpGrants) !== JSON.stringify(grants))
-    ) {
-      historyNotice = '本轮的工具授权已变化，旧工具回复已省略。';
-      break;
-    }
-    const reply = await ports.readReply(previousId, previous);
-    if (!reply) {
-      historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
-      break;
-    }
-    const { value: response, manifest } = reply;
-    if (response.carePause || evaluateCrisisSupport(previous.answer)) {
-      retain.splice(priorRetainIndex, 1);
-      previousId = previous.parentId;
-      continue;
-    }
-    if (response.memoryManagement) {
-      historyNotice = '记忆管理已结束，本轮使用当前获准的记忆。';
-      break;
-    }
-    if (response.action === 'memory_claim') {
-      previousId = previous.parentId;
-      continue;
-    }
-    historyTokens += estimateTokens(previous.answer) + estimateTokens(response.message) + 12;
-    if (count > 0 && historyTokens > ctxBudget.historyTokenBudget) {
-      if (!historyNotice) historyNotice = '较早的对话已超出当前模型上下文预算，可按需重新检索历史记录。';
-      break;
-    }
-    const priorMemory = memoryId ? response.reads.find(item => item.id === memoryId) : undefined;
-    if (priorMemory && priorMemory.text !== preference) break;
-    const retrievalChanged = response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest;
-    const previousInputs = manifest.inputs;
-    const assessmentSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isAssessmentSlot(i.slotType));
-    const retentionSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isRetentionSlot(i.slotType));
-    const external = await ports.savedExternalWitnesses(reply);
-    if (response.workspaceBasis?.length || assessmentSlots.length || retentionSlots.length || external.length) {
-      if (!submission.workspaceRevision || previous.workspaceRevision !== submission.workspaceRevision) {
-        historyNotice = '工作区授权已变更，本轮省略了使用旧授权的对话。';
+  try {
+    for (let count = 0; previousId && !seenTurns.has(previousId); count++) {
+      seenTurns.add(previousId);
+      const prior = await ports.readPriorTurn(previousId);
+      if (!prior) {
+        historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
+        cutOccurred = true;
         break;
       }
-      const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...external];
-      await retainSlots(assessmentSlots, ports.readAssessmentBasis, ports.trackAssessment);
-      await retainSlots(retentionSlots, ports.readRetentionBasis, ports.trackRetention);
-      try {
-        await ports.confirmExternalSend(witnesses);
-      } catch {
-        historyNotice = '选源或接收人授权已变化，本轮省略了旧回复。';
+      const previous = prior.data,
+        priorRetainIndex = retain.length;
+      const stopWithCut = (notice?: string) => {
+        if (notice) historyNotice = notice;
+        cutOccurred = true;
+        if (inOverflow) retain.splice(priorRetainIndex);
+      };
+      retain.push(() => ports.trackFact(prior.ref.id, prior));
+      if (
+        previous.sessionId !== submission.sessionId ||
+        previous.caseId !== submission.caseId ||
+        !sameRoute(previous, settings) ||
+        !previous.answer
+      ) {
+        throw new ChangedEvidence();
+      }
+      if (previous.workspaceRevision && previous.workspaceRevision !== submission.workspaceRevision) {
+        stopWithCut('工作区授权已变更，本轮省略了使用旧授权的对话。');
         break;
       }
-      retain.push(() => witnesses.forEach(ports.trackExternal));
-      if (!retrievalChanged) for (const witness of witnesses) {
-        const normalized =
-          'image' in witness && (witness as { image?: unknown }).image === true
-            ? ({ ...witness, writeBasis: true as const } as TWitness)
-            : witness;
-        const key = ports.proofKey(normalized),
-          newer = priorBasis.get(key);
-        if (!newer || (normalized.jitBasis && !newer.jitBasis) || (normalized.writeBasis && !newer.writeBasis)) {
-          priorBasis.set(key, { ...newer, ...normalized });
+      if (
+        previous.mcpGrants?.length &&
+        (!previous.mcpRevision ||
+          previous.mcpRevision !== submission.mcpRevision ||
+          JSON.stringify(previous.mcpGrants) !== JSON.stringify(grants))
+      ) {
+        stopWithCut('本轮的工具授权已变化，旧工具回复已省略。');
+        break;
+      }
+      const reply = await ports.readReply(previousId, previous);
+      if (!reply) {
+        stopWithCut('旧回复的依据已变更，本轮从当前消息继续。');
+        break;
+      }
+      const { value: response, manifest } = reply;
+      if (response.carePause || evaluateCrisisSupport(previous.answer)) {
+        retain.splice(priorRetainIndex);
+        sawCarePause = true;
+        if (inOverflow) {
+          cutOccurred = true;
+          break;
+        }
+        previousId = previous.parentId;
+        continue;
+      }
+      if (response.memoryManagement) {
+        stopWithCut('记忆管理已结束，本轮使用当前获准的记忆。');
+        break;
+      }
+      if (response.action === 'memory_claim') {
+        previousId = previous.parentId;
+        continue;
+      }
+      const turnTokens = estimateTokens(previous.answer) + estimateTokens(response.message) + 12;
+      const enteringOverflow =
+        !inOverflow &&
+        messages.length > 0 &&
+        historyTokens + turnTokens > ctxBudget.historyTokenBudget;
+      if (enteringOverflow) {
+        if (sawCarePause) {
+          retain.splice(priorRetainIndex);
+          cutOccurred = true;
+          break;
+        }
+        inOverflow = true;
+      }
+      if (!inOverflow) historyTokens += turnTokens;
+
+      const priorMemoChanged = response.reads.some(item => {
+        if (item.title === COMPANION_MEMO_TITLE) {
+          return !memoryId || item.id !== memoryId || item.text !== preference;
+        }
+        return Boolean(memoryId && item.id === memoryId && item.text !== preference);
+      });
+      if (priorMemoChanged) {
+        stopWithCut();
+        break;
+      }
+      const retrievalChanged = response.learningMemoryDigest && response.learningMemoryDigest !== learningMemoryDigest;
+      const previousInputs = manifest.inputs;
+      const assessmentSlots = previousInputs.filter(
+        (i): i is TurnSlotInput => i.kind === 'slot' && ports.isAssessmentSlot(i.slotType),
+      );
+      const retentionSlots = previousInputs.filter(
+        (i): i is TurnSlotInput => i.kind === 'slot' && ports.isRetentionSlot(i.slotType),
+      );
+      const external = await ports.savedExternalWitnesses(reply);
+      if (response.workspaceBasis?.length || assessmentSlots.length || retentionSlots.length || external.length) {
+        if (!submission.workspaceRevision || previous.workspaceRevision !== submission.workspaceRevision) {
+          stopWithCut('工作区授权已变更，本轮省略了使用旧授权的对话。');
+          break;
+        }
+        const witnesses: TWitness[] = [...(response.workspaceBasis ?? []), ...external];
+        await retainSlots(assessmentSlots, ports.readAssessmentBasis, ports.trackAssessment);
+        await retainSlots(retentionSlots, ports.readRetentionBasis, ports.trackRetention);
+        try {
+          await ports.confirmExternalSend(witnesses);
+        } catch {
+          stopWithCut('选源或接收人授权已变化，本轮省略了旧回复。');
+          break;
+        }
+        retain.push(() => witnesses.forEach(ports.trackExternal));
+        if (!retrievalChanged) for (const witness of witnesses) {
+          const normalized =
+            'image' in witness && (witness as { image?: unknown }).image === true
+              ? ({ ...witness, writeBasis: true as const } as TWitness)
+              : witness;
+          const key = ports.proofKey(normalized),
+            newer = priorBasis.get(key);
+          if (!newer || (normalized.jitBasis && !newer.jitBasis) || (normalized.writeBasis && !newer.writeBasis)) {
+            priorBasis.set(key, { ...newer, ...normalized });
+          }
         }
       }
+      if (retrievalChanged) {
+        stopWithCut('记忆范围或依据已变更，本轮从当前学习记录继续。');
+        break;
+      }
+      if (!coveredReplies.has(reply.id)) retain.push(() => ports.trackFeedback(prior.ref.id, reply));
+      for (const input of previousInputs) {
+        if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') {
+          coveredReplies.add(input.derivationId);
+        }
+      }
+      const request: CompanionMessage = { role: 'user', content: previous.answer };
+      const assistantMsg: CompanionMessage = { role: 'assistant', content: response.message };
+      if (!inOverflow) {
+        if (!candidateCompaction && !sawCarePause) {
+          candidateCompaction = validSessionCompaction(response.contextCompaction, authFingerprint);
+        }
+        inBudgetTurnIds.add(previousId);
+        if (count === 0 && response.action === 'companion_reply') {
+          const refs = response.workspaceBasis?.filter(
+            w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset',
+          );
+          focusId = previous.currentObject?.id ?? (refs?.length === 1 ? refs[0]!.id : undefined);
+        }
+        inBudgetTurns.unshift({ turnId: previousId, tokens: turnTokens, messages: [request, assistantMsg] });
+        messages.unshift(request, assistantMsg);
+      } else {
+        if (!overflowThroughTurnId) overflowThroughTurnId = previousId;
+        allOverflowMessages.unshift(request, assistantMsg);
+        if (candidateCompaction && previousId === candidateCompaction.compactedThroughTurnId) {
+          reachedCandidateCheckpoint = true;
+        } else if (!reachedCandidateCheckpoint) {
+          deltaOverflowMessages.unshift(request, assistantMsg);
+        }
+        if (!candidateCompaction && !sawCarePause) {
+          candidateCompaction = validSessionCompaction(response.contextCompaction, authFingerprint);
+        }
+      }
+      previousId = previous.parentId;
     }
-    if (retrievalChanged) {
-      historyNotice = '记忆范围或依据已变更，本轮从当前学习记录继续。';
-      break;
+
+    if (cutOccurred || sawCarePause) {
+      invalidate();
+    } else {
+      prewarmer?.pruneMismatchedAuth(submission.sessionId, authFingerprint, learnerScope);
     }
-    if (!coveredReplies.has(reply.id)) retain.push(() => ports.trackFeedback(prior.ref.id, reply));
-    for (const input of previousInputs) {
-      if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') coveredReplies.add(input.derivationId);
+
+    const baseMeta = {
+      historyTokens,
+      inBudgetTurns,
+      cutOccurred,
+      sawCarePause,
+      authFingerprint,
+    };
+
+    if (!inOverflow) {
+      return {
+        messages,
+        historyNotice,
+        retain,
+        priorBasis,
+        focusId,
+        overflowMessages: [] as CompanionMessage[],
+        ...baseMeta,
+      };
     }
-    const request: CompanionMessage = { role: 'user', content: previous.answer };
-    if (count === 0 && response.action === 'companion_reply') {
-      const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
-      focusId = previous.currentObject?.id ?? (refs?.length === 1 ? refs[0]!.id : undefined);
+    const checkpointValid = Boolean(
+      candidateCompaction &&
+      candidateCompaction.authFingerprint === authFingerprint &&
+      reachedCandidateCheckpoint &&
+      !cutOccurred &&
+      !sawCarePause &&
+      !inBudgetTurnIds.has(candidateCompaction.compactedThroughTurnId),
+    );
+    if (checkpointValid && candidateCompaction) {
+      if (!historyNotice) historyNotice = '较早的对话已压缩为上下文摘要，可按需重新检索历史记录。';
+      if (deltaOverflowMessages.length === 0) {
+        return {
+          messages,
+          historyNotice,
+          retain,
+          priorBasis,
+          focusId,
+          overflowMessages: [] as CompanionMessage[],
+          reusedCompaction: candidateCompaction,
+          priorCompaction: candidateCompaction,
+          ...baseMeta,
+        };
+      }
+      if (prewarmer && submission.parentId && overflowThroughTurnId) {
+        const prewarmed = await prewarmer.take({
+          learnerScope,
+          sessionId: submission.sessionId,
+          anchorTurnId: submission.parentId,
+          authFingerprint,
+          compactedThroughTurnId: overflowThroughTurnId,
+          priorCompactedThroughTurnId: candidateCompaction.compactedThroughTurnId,
+          overflowMessages: deltaOverflowMessages,
+        });
+        if (prewarmed) {
+          return {
+            messages,
+            historyNotice,
+            retain,
+            priorBasis,
+            focusId,
+            overflowMessages: [] as CompanionMessage[],
+            reusedCompaction: prewarmed,
+            priorCompaction: candidateCompaction,
+            prewarmedHit: true,
+            ...baseMeta,
+          };
+        }
+      }
+      return {
+        messages,
+        historyNotice,
+        retain,
+        priorBasis,
+        focusId,
+        overflowMessages: deltaOverflowMessages,
+        ...(overflowThroughTurnId ? { overflowThroughTurnId } : {}),
+        priorCompaction: candidateCompaction,
+        ...baseMeta,
+      };
     }
-    messages.unshift(request, { role: 'assistant', content: response.message });
-    previousId = previous.parentId;
+    if (
+      prewarmer &&
+      !cutOccurred &&
+      !sawCarePause &&
+      allOverflowMessages.length > 0 &&
+      overflowThroughTurnId &&
+      submission.parentId
+    ) {
+      const prewarmed = await prewarmer.take({
+        learnerScope,
+        sessionId: submission.sessionId,
+        anchorTurnId: submission.parentId,
+        authFingerprint,
+        compactedThroughTurnId: overflowThroughTurnId,
+        overflowMessages: allOverflowMessages,
+      });
+      if (prewarmed) {
+        if (!historyNotice) historyNotice = '较早的对话已压缩为上下文摘要，可按需重新检索历史记录。';
+        return {
+          messages,
+          historyNotice,
+          retain,
+          priorBasis,
+          focusId,
+          overflowMessages: [] as CompanionMessage[],
+          reusedCompaction: prewarmed,
+          prewarmedHit: true,
+          ...baseMeta,
+        };
+      }
+    }
+    if (allOverflowMessages.length > 0 && !historyNotice) {
+      historyNotice = '较早的对话已压缩为上下文摘要，可按需重新检索历史记录。';
+    }
+    return {
+      messages,
+      historyNotice,
+      retain,
+      priorBasis,
+      focusId,
+      overflowMessages: allOverflowMessages,
+      ...(allOverflowMessages.length > 0 && overflowThroughTurnId ? { overflowThroughTurnId } : {}),
+      ...baseMeta,
+    };
+  } catch (err) {
+    invalidate();
+    throw err;
   }
-  return { messages, historyNotice, retain, priorBasis, focusId };
 }

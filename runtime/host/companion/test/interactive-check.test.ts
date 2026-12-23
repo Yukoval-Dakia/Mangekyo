@@ -1,9 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createToolResultArchive, validateToolSpecArgs, type PendingTurn } from '@mangekyo/executor-agent-platform';
+import { createSessionCompactionPrewarmer } from '@mangekyo/teaching/session-compaction-cache';
 import { type Db, stableId } from '@mangekyo/kernel/host-api';
 import { evaluateResponse, parseLearnerPrompt } from '@mangekyo/module-activity/views/interactive-check';
 import { learnerInteraction, witnessedColdProbe } from '../interactions.ts';
 import { readableAnswers } from '../readable-answers.ts';
+import { createBackgroundCompactionDispatch } from '../teach.ts';
 
 it('冷测只接受服务端检查点所见的首轮唯一调用，有讲解、前置工具或压缩历史即降级', () => {
   const cold = (state: object, position = 0) => witnessedColdProbe({ position, state: {
@@ -255,4 +257,29 @@ it('MAN-396 多选、排序与缺题签向续讲暴露可见短句与位次，�
     ['A. 速度增大，加速度不变'],
     null,
   ]);
+});
+
+it('后台预压缩宿主守卫在暂停、撤权或取消时立即失效并阻断外发', async () => {
+  const prewarmer = createSessionCompactionPrewarmer();
+  const seed = (sessionId: string) => prewarmer.schedule({
+    learnerScope: 'l1', sessionId, anchorTurnId: 't1', authFingerprint: 'fp',
+    compactedThroughTurnId: 't0', messages: [{ role: 'user', content: 'q' }],
+    maxSummaryTokens: 128, compactor: async () => 'ok',
+  });
+  let verdict: 'ok' | 'paused' | 'denied' = 'ok', cancelled = false;
+  const dispatch = createBackgroundCompactionDispatch({
+    sessionId: 's1', learnerScope: 'l1', prewarmer,
+    isCancelled: () => cancelled, authorize: async () => verdict,
+  });
+  const send = vi.fn(async () => 'sent');
+  expect(await dispatch(send)).toBe('sent');
+  seed('s1'); seed('s2'); verdict = 'denied';
+  await expect(dispatch(send)).rejects.toThrow();
+  expect(prewarmer.size()).toBe(1);
+  seed('s1'); verdict = 'paused';
+  await expect(dispatch(send)).rejects.toThrow();
+  expect(prewarmer.size()).toBe(0);
+  seed('s1'); verdict = 'ok'; cancelled = true;
+  await expect(dispatch(send)).rejects.toThrow();
+  expect([prewarmer.size(), send.mock.calls.length]).toEqual([0, 1]);
 });

@@ -19,6 +19,7 @@
     "./python-attempt-selection": "./python-attempt-selection.ts",
     "./python-sdk": "./python-sdk.ts",
     "./question-read-receipts": "./question-read-receipts.ts",
+    "./session-compaction-cache": "./session-compaction-cache.ts",
     "./session-feedback": "./session-feedback.ts",
     "./teaching-skills": "./teaching-skills.ts",
     "./tool-error": "./tool-error.ts",

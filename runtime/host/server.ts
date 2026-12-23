@@ -10,6 +10,7 @@ import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction
 import { createEmbeddingSyncScheduler } from '@mangekyo/executor-memory-engine/embedding-backfill';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
+import { createSessionCompactionPrewarmer } from '@mangekyo/teaching/session-compaction-cache';
 import {
   capabilityTaskQueue, createLanePreemptionController, laneTaskQueue,
   startOrWakeFacultyOrchestrator, withActivityProgressPulse,
@@ -150,7 +151,15 @@ const understandingTransport =
     'MANGEKYO_UNDERSTANDING_MODULE', 'understandingTransport', '宿主模块须导出 understandingTransport',
   )) ?? createSettingsUnderstandingTransport(() => loadSettings('background'), { maySend: backgroundExtractionRecipient });
 
-const carePause = openCarePause(db, companion);
+const compactionPrewarmer = createSessionCompactionPrewarmer();
+const rawCarePause = openCarePause(db, companion);
+const carePause: typeof rawCarePause = {
+  ...rawCarePause,
+  async pause(requestKey, now) {
+    compactionPrewarmer.invalidateAll();
+    return rawCarePause.pause(requestKey, now);
+  },
+};
 bindTtsCarePause(async () => (await carePause.read()).active);
 const pythonHost = createPythonDeriverHost();
 const silentGardening = openSilentGardening(db, {
@@ -177,6 +186,18 @@ const afterFactUpdate: typeof research.activityChanged = async (tx, tick, change
 };
 let runLiftBatch: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
+  if (
+    changes.some(
+      c =>
+        c.kind === 'retract' ||
+        c.kind === 'set_purpose' ||
+        c.factType === 'companion.carePause' ||
+        c.factType === 'companion.claim' ||
+        c.factType === 'companion.memoryHold',
+    )
+  ) {
+    compactionPrewarmer.invalidateAll();
+  }
   await research.activityChanged(tx, tick, changes);
   await enqueueFacultyFactWakes(tx, tick, changes);
   await afterFactUpdate(tx, tick, changes);
@@ -191,7 +212,17 @@ const maintenance = openKnowledgeMaintenance(db, {
   reserveSpend: facultyBudget.reserve,
 });
 const studioHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
-const intake = openIntake(db, capture, content, studioHooks);
+const rawIntake = openIntake(db, capture, content, studioHooks);
+const intake: typeof rawIntake = {
+  ...rawIntake,
+  lifecycle: {
+    ...rawIntake.lifecycle,
+    async erase(...args) {
+      compactionPrewarmer.invalidateAll();
+      return rawIntake.lifecycle.erase(...args);
+    },
+  },
+};
 const cloudIntake = openCloudIntakeWork(db, intake, { submit: submitMineru, read: readMineru });
 const visionIntake = openVisionIntakeWork(db, intake);
 const capturePapers = openCapturePapers(db, capture, activity, studioHooks);
@@ -311,13 +342,44 @@ const faculty: FacultyOrchestrator = openFacultyOrchestrator({
   cruiseBudgetUsd: fallbackBudgetUsd, reserveSpend: facultyBudget.reserve,
 });
 async function openWeb() {
-  const studio = await openStudio(db, activity, {
+  const rawStudio = await openStudio(db, activity, {
     jitCounters,
     enableJit: () =>
       studioHost(db).snapshot(
         async tx => !(await carePause.paused(tx)) && ((await currentResearchSettings(tx))?.jitPrep ?? initialResearchSettings().jitPrep),
       ),
   });
+  const studio: typeof rawStudio = {
+    ...rawStudio,
+    async cancel(session) {
+      compactionPrewarmer.invalidate(session, studioLearner);
+      return rawStudio.cancel(session);
+    },
+  };
+  const rawMemoryManagement = openMemoryManagement(db, activity, companion);
+  const memoryManagement: typeof rawMemoryManagement = {
+    ...rawMemoryManagement,
+    async revokeSource(id, input) {
+      compactionPrewarmer.invalidateAll();
+      return rawMemoryManagement.revokeSource(id, input);
+    },
+    async manage(id, input) {
+      compactionPrewarmer.invalidateAll();
+      return rawMemoryManagement.manage(id, input);
+    },
+  };
+  const rawWorkspace = openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged);
+  const workspace: typeof rawWorkspace = {
+    ...rawWorkspace,
+    async setProvider(id, input) {
+      compactionPrewarmer.invalidateAll();
+      return rawWorkspace.setProvider(id, input);
+    },
+    async setTeaching(id, input) {
+      compactionPrewarmer.invalidateAll();
+      return rawWorkspace.setTeaching(id, input);
+    },
+  };
   const student = {
     externalSources: openStudioExternalSourceHost(db, capture, { afterFactsChanged: onStudioFactsChanged }),
     textbook, workbook, intake, research, retention, retentionComparison, iqdb, carePause,
@@ -332,9 +394,9 @@ async function openWeb() {
         ? false
         : fetch(settings.baseUrl, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(300) }).then(() => false, () => true);
     }, undefined, pythonHost),
-    memoryManagement: openMemoryManagement(db, activity, companion),
+    memoryManagement,
     capturePapers,
-    workspace: openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged),
+    workspace,
     transparency: openTransparency(db, pulseHost, undefined, { gardening: silentGardening.health, carePaused: carePause.paused }),
     routePacks: [
       w3RoutePack(db, workbook.issueBank),
@@ -363,6 +425,7 @@ const signalStop = (fn: () => void) => {
   (['SIGTERM', 'SIGINT'] as const).forEach(sig => process.once(sig, fn));
 };
 const stopRuntime = async (closePython: boolean) => {
+  compactionPrewarmer.invalidateAll();
   durableJobs.stop();
   embeddingSync.stop();
   modelCompetitionSync.stop();
@@ -427,7 +490,14 @@ async function runWorkerLoop(signal: AbortSignal) {
   const executeResearch = (ref: WorkRef, terminal: boolean) => withPreemptible(sig => research.execute(ref, terminal, sig));
   const externalSources = openStudioExternalSourceHost(db, capture, { afterFactsChanged: onStudioFactsChanged });
   const teachWork = (ref: WorkRef) =>
-    withInteractive(() => pulse(() => teach(db, ref, artifactWitness, jitCounters, research.turnCompleted, carePause, externalSources)));
+    withInteractive(() =>
+      pulse(() =>
+        teach(
+          db, ref, artifactWitness, jitCounters, research.turnCompleted,
+          carePause, externalSources, compactionPrewarmer,
+        ),
+      ),
+    );
 
   async function executeDefault(ref: WorkRef, terminal: boolean) {
     if (await executeResearch(ref, terminal)) return;

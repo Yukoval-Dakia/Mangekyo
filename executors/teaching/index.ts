@@ -39,7 +39,13 @@ export type TeachingResult = TeachingResponse & {
   reads: readonly (TeachingEvidence & { reportedModel?: string })[]; reportedModel?: string; usage?: CompletionUsage;
 };
 export type TeachingModelStep = {
-  index: number; provider: string; model: string; requestDigest: string; learningMemory?: true; jitContext?: true;
+  index: number;
+  provider: string;
+  model: string;
+  requestDigest: string;
+  learningMemory?: true;
+  jitContext?: true;
+  compaction?: true;
 };
 export type TeachingProgress = { phase: 'thinking' | 'reading' | 'checking' } | { phase: 'replying'; message: string };
 export type LiveToolStep = {

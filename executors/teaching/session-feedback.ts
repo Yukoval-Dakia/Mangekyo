@@ -8,6 +8,7 @@ export type TeachingFeedback = {
   motif?: import('./learning-tools.ts').MotifReport;
   feynman?: import('./learning-tools.ts').FeynmanTurnMeta;
   epistemicOutcome?: 'skipped_probe' | 'confirmed' | 'stuck';
+  contextCompaction?: import('./turn-context.ts').SessionCompactionCheckpoint;
   action: string; rationale: string; message: string; model: string; reasoningEffort?: string;
   evidenceIds: readonly string[]; reportedModel?: string; reads: readonly { id: string; title: string; text: string }[];
 };
@@ -21,7 +22,10 @@ export const unavailableReply = (model: string, unconfirmed = false): TeachingFe
 });
 
 export function projectTeachingFeedback<T extends TeachingFeedback>(
-  { studyKit: _kit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome, reflection: _offer, trace, ...feedback }: T,
+  {
+    studyKit: _kit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome,
+    reflection: _offer, contextCompaction: _compaction, trace, ...feedback
+  }: T,
 ) {
   return { ...feedback, ...(trace && { trace: trace.map(projectArtifactMountTrace) }) };
 }
