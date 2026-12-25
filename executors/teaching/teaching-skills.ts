@@ -82,6 +82,7 @@ export type MaintenanceAssetTemplate = {
 };
 
 export const sessionTitlePrompt = teachingSkillBody('session-title');
+export const inlineGlossPrompt = teachingSkillBody('inline-gloss');
 export const playbookDistillerPrompt = teachingSkillBody('playbook-distiller');
 const prepText = teachingSkillSections('classroom-prep');
 const classroomEvidence = prepText('evidence');

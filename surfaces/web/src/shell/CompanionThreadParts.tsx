@@ -343,7 +343,8 @@ export const ThreadTurn = memo(function ThreadTurn({
     <li className={threadClass(variant, 'turn')}>
       <UserTurnBubble variant={variant} text={turn.answer} />
       {interactions}
-      <article className={threadClass(variant, 'reply')}>
+      <article className={threadClass(variant, 'reply')}
+        data-gloss-turn={!hintGate && !carePause && !turn.recall && turn.action === 'companion_reply' ? turn.turnId : undefined}>
         {hintGate ? (
           <HintOpenGate gate={hintGate} />
         ) : (

@@ -10,6 +10,7 @@ import { Dictation } from './classroom-voice';
 import type { useConversation } from './conversation';
 import type { ApplySnapshot } from './presentation/TurnArtifact';
 import { EMPTY_MOUNTS, formatCopilotQuote, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
+import { InlineGloss } from './shell/InlineGloss';
 import MathText from './math-text';
 import {
   FOCUS_CLASSROOM_COPILOT_EVENT, type FocusClassroomCopilotDetail, type SpoilerShieldState,
@@ -473,6 +474,7 @@ function CopilotSession({
           )}
         </div>
         <div ref={listRef} className="classroom-copilot-messages">
+          {session && !hasUnanswered && <InlineGloss key={session.id} session={session} thread={listRef} />}
           {chatTurns.length === 0 && !hasPending && !prompt && !waiting.length ? (
             <p className="classroom-copilot-empty">
               讲义里的段落、练习题和图解都可以问我。告诉我哪里卡住了，或者哪些内容可以跳过。

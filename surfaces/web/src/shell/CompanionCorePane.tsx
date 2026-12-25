@@ -36,6 +36,7 @@ import {
 } from './CompanionThreadParts';
 import type { CopilotIntentChip } from './copilot-context';
 import { copySource, CoreTurnItem } from './CoreTurnItem';
+import { InlineGloss } from './InlineGloss';
 import {
   FOCUS_COMPANION_COMPOSER_EVENT,
   type BacktraceLensPayload, type FocusCompanionComposerDetail, type ScratchAskPayload, type TextbookAsk,
@@ -584,6 +585,9 @@ export function CompanionCorePane({
     {hasThread && (
       <>
         <FeynmanRibbon feynman={live} />
+        {active && session && !isTurnOnly && !curiosity && (
+          <InlineGloss key={session.id} session={session} thread={thread} />
+        )}
         <ol ref={thread} className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
           {turns.map((turn, i) => (
             <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
