@@ -12,7 +12,9 @@ const questionTypeLabels = {
   single_choice: '单选题', multiple_choice: '多选题', fill_blank: '填空题', short_answer: '简答题',
   calculation: '计算题', proof: '证明题', code: '编程题', other: '其他',
 } as const;
-const redInkVerdictLabels = { correct: '正确', wrong: '错误', partial: '部分正确', none: '未批改', unclear: '批改内容看不清' } as const;
+export const redInkVerdictLabels = {
+  correct: '正确', wrong: '错误', partial: '部分正确', none: '未批改', unclear: '批改内容看不清',
+} as const;
 const questionTypes = Object.keys(questionTypeLabels) as StructuredPaperQuestionType[];
 const redInkVerdicts = Object.keys(redInkVerdictLabels) as StructuredPaperRedInk['verdict'][];
 export const schoolPhotoScenes = ['blackboard', 'homework_sheet', 'syllabus_toc', 'exam_paper'] as const;

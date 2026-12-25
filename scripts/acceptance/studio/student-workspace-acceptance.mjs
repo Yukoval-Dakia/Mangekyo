@@ -19,12 +19,18 @@ const material = await ingest.json();
 assert.equal(material.fullText, materialText);
 const reading = await api('materials/' + material.id + '/reading');
 assert.equal(reading.text, materialText);
-assert.deepEqual(reading.sourceRef, {v:1, fact:{id:reading.sourceRef.fact.id, rev:material.revision, type:'activity.intakeDocument'},
-  anchor:{kind:'text', field:'text', start:0, end:materialText.length}});
+assert.deepEqual(reading.sourceRef, {
+  v:1, fact:{id:material.id, rev:1, type:'activity.textMaterial'},
+  textFact:{id:reading.sourceRef.textFact.id, rev:material.revision, type:'activity.intakeDocument'},
+  anchor:{kind:'whole'},
+});
+assert.notEqual(reading.sourceRef.textFact.id, material.id);
 assert.equal(await (await fetch(route('materials/'+material.id+'/original'))).text(), materialText);
 const edit = {text:materialText+'\n校对了风向。', requestId:randomUUID(), expectedRev:material.revision};
 assert.equal((await api('materials/'+material.id+'/correction', edit)).revision, material.revision+1);
-assert.equal((await api('materials/'+material.id+'/reading')).sourceRef.fact.rev, material.revision+1);
+const correctedReading = await api('materials/'+material.id+'/reading');
+assert.equal(correctedReading.text, edit.text);
+assert.deepEqual(correctedReading.sourceRef.textFact, {...reading.sourceRef.textFact, rev:material.revision+1});
 assert.equal((await api('materials/'+material.id+'/correction', edit)).revision, material.revision+1);
 const outdated = await fetch(route('materials/'+material.id+'/correction'), {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...edit,requestId:randomUUID(),text:'旧页面更正'})});
 assert.equal(outdated.status, 409);

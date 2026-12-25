@@ -43,6 +43,7 @@ import {
   validateDirectiveScope,
 } from '@mangekyo/module-companion/views/belief';
 import {
+  bindSteerRead,
   claimEvidence,
   claimId,
   ClaimConfirmationRequired,
@@ -81,7 +82,7 @@ import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import type { MemoryPacket } from '../knowledge/learner-context.ts';
 import {
-  openClaimEvidence, openFactWith, parseStoredClaim, queryCurrentMemoryClaims,
+  acceptedSteers, openClaimEvidence, openFactWith, parseStoredClaim, queryCurrentMemoryClaims,
 } from '../knowledge/claim-evidence.ts';
 import {
   claimUndoToken,
@@ -410,6 +411,14 @@ export function openTurnMemory(options: {
           .catch(() => null)
       : null;
   };
+  async function turnQuote(value: unknown) {
+    const excerpt = claimText(value, 600);
+    const steers = answer.includes(excerpt) ? [] : await host.snapshot(async tx => {
+      await authorize(tx);
+      return acceptedSteers(tx, claimId(turn));
+    });
+    return claimEvidence({ id: turn, ...source, ...quoteFromTurn(answer, excerpt, steers) });
+  }
   async function stageHypothesis(args: Record<string, unknown>, step: number) {
     const { action, text, supersedes, quote_excerpt } = args;
     const belief = options.belief!;
@@ -421,7 +430,7 @@ export function openTurnMemory(options: {
     const linkGuard = incoming
       ? await runLinkGuard(incoming, [memoryAssertionType, mistakeCrystalType], 'deductive', refs.map(r => r.id))
       : null;
-    const quote = action === 'forget' ? claimEvidence({ id: turn, ...source, ...quoteFromTurn(answer, quote_excerpt) }) : null;
+    const quote = action === 'forget' ? await turnQuote(quote_excerpt) : null;
     const previous = await host.snapshot(async tx => {
       await authorize(tx);
       if ((await openObjectiveCitations(tx, refs, purpose, belief.maySend)).length !== refs.length)
@@ -504,7 +513,8 @@ export function openTurnMemory(options: {
         await stageHypothesis(args, step);
         return pendingMemoryReply(action);
       }
-      const { excerpt, start } = quoteFromTurn(answer, args.quote_excerpt);
+      const quote = await turnQuote(args.quote_excerpt);
+      const { excerpt } = quote;
       const target = directiveTarget(args, candidates, targets);
       validateDirectiveScope(args.scope, !!object);
       const general = args.kind === 'preference' && args.scope === 'general' &&
@@ -523,7 +533,7 @@ export function openTurnMemory(options: {
         now: new Date().toISOString(),
         ...(object && { object }),
         ...(linked && { previous: linked.previous }),
-        quote: { id: turn, ...source, excerpt, start },
+        quote,
         supersedes: linked?.supersedes ?? null,
         ...(effectiveLinkGuard ? { linkGuard: effectiveLinkGuard } : {}),
       });
@@ -576,6 +586,11 @@ export function openTurnMemory(options: {
           }
         },
       }),
+      undefined,
+      {
+        bindCommandRead: (tx, _, read) => bindSteerRead(read, async (id, location) =>
+          id === turn ? (await acceptedSteers(tx, id, location))[0]?.text : undefined),
+      },
     );
     const result = await propose_revision(handle, {
       actor: 'companion', purpose,

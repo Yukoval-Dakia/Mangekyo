@@ -19,6 +19,7 @@ import {
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { readWorkbookAttempts } from '@mangekyo/module-activity/views/workbook-views';
+import { isNumericEquivalenceEvaluator } from '@mangekyo/module-content/views/assessment';
 import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/archetype-folding';
 import {
   composeKnowledgeGraphResponse, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
@@ -35,13 +36,16 @@ import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceR
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '@mangekyo/module-plan/views/fire-credit';
-import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '@mangekyo/module-plan/views/knowledge-graph-motif';
+import {
+  applyStrategicBlankDimming, decayTarget, projectCrossDomainMotifs, projectExamDayDecay,
+} from '@mangekyo/module-plan/views/knowledge-graph-motif';
 import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import rule from '@mangekyo/module-plan/facts/rule';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
 import { asRecord, safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { proposalReviewActions } from '../core/decisions.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
 import { readMemoryOverview } from './memory-overview.ts';
 import { readRecoveryGuard, readRecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
@@ -50,16 +54,60 @@ import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
 import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
-import { readGrowthHolds, withMirrorAnswers } from './threshold-anthology.ts';
+import { readGrowthHolds, workWitnessReader } from './threshold-anthology.ts';
 import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
-import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
+import { graphEvidenceReader, motifEvidenceCounts, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook.ts';
 import { readAiActivity } from './ai-activity.ts';
 import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
 import { openOvernightDigest } from './overnight-digest.ts';
 import { openSilentActionReceipts } from './silent-action-receipts.ts';
+
+type WorkWitness = NonNullable<Awaited<ReturnType<ReturnType<typeof workWitnessReader>>>>;
+
+// 仅在发卷时独立核验的、同单位的精确数值题之间比较，不向图谱返回判分参数或答案。
+function frozenConclusion({ attempt, question }: WorkWitness) {
+  if (question.kind !== 'bank' || !question.verification.derivationId) return;
+  const item = attempt.paper.assessmentRelease?.items.find(i => i.itemId === question.id);
+  if (!item || item.criteria.length !== 1) return;
+  const criterion = item.criteria[0]!;
+  if (!isNumericEquivalenceEvaluator(criterion.evaluator)) return;
+  const { expected, unit, tolerance } = asRecord(criterion.parameters);
+  if (typeof unit !== 'string' || !unit.trim() || tolerance !== 0 ||
+      (typeof expected !== 'string' && typeof expected !== 'number')) return;
+  return { expected, unit };
+}
+
+async function pastWorkForGraph(
+  attempts: readonly ConceptEvidenceRow[], snapshots: ReadonlyMap<string, FactSnapshot>,
+  reopen: ReturnType<typeof workWitnessReader>,
+) {
+  const result = new Map<string, QuestionPastWorkMetadata>();
+  const ordered = attempts.filter(a => a.itemId && a.evidenceKind !== 'correction' &&
+    snapshots.get(a.questionId)?.ref.rev === a.questionRev).sort((a, b) =>
+    Date.parse(b.occurredAt) - Date.parse(a.occurredAt) || b.submission.id.localeCompare(a.submission.id) ||
+    a.itemId!.localeCompare(b.itemId!));
+  for (const row of ordered) {
+    if (result.has(row.questionId)) continue;
+    const witness = await reopen(row);
+    if (!witness || !witness.question.sourceQuestionRef) continue;
+    const verifiedConclusion = frozenConclusion(witness);
+    const paperId = factId(witness.attempt.paperId);
+    result.set(row.questionId, {
+      sourcePaperId: paperId, sourcePaperTitle: witness.attempt.paper.title,
+      work: {
+        attemptId: row.submission.id, attemptRev: row.submission.rev, itemId: witness.question.id, paperId,
+        occurredAt: witness.work.occurredAt,
+        help: row.exposure === 'independent' && row.helpLevel === 'independent' ? 'independent'
+          : row.exposure === 'exposed' ? 'assisted' : 'unknown',
+      },
+      ...(verifiedConclusion && { verifiedConclusion }),
+    });
+  }
+  return result;
+}
 
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
 
@@ -121,8 +169,6 @@ export async function gatherWeaknessOverview(
       return Boolean(q?.sourceQuestionRef || q?.conceptIds?.length);
     });
     if (!eligible.length || !await historicalWorkbookMount(tx, paperId, fact, input.read, isWorkbookUnavailable)) continue;
-    const openBank = () => readFrozenWorkbookBank(input.read, attempt.paper).then(() => true);
-    if (!await catchUnavailable(openBank, isWorkbookUnavailable)) continue;
     const items = await readableCorrectionItems(sources, attempt, new Set(eligible));
     if (!items.length) continue;
     const correctionIds = await listWorkbookCorrectionIds(tx, paperId, id);
@@ -133,10 +179,14 @@ export async function gatherWeaknessOverview(
       const saved = latest.get(itemId);
       if (saved && correctionCompleted(saved)) continue;
       const q = byItem.get(itemId)!;
+      // 同卷无关题源不可读时，只退出该题。待订正项逐题复核冻结的题源、判分依据与共用材料。
+      const openBank = () => readFrozenWorkbookBank(input.read, { ...attempt.paper, questions: [q] }).then(() => true);
+      if (!await catchUnavailable(openBank, isWorkbookUnavailable)) continue;
       const matched = await match(q.sourceQuestionRef);
       for (const conceptId of new Set([...matched.map(link => link.conceptId), ...(q.conceptIds ?? [])])) {
         if (!input.held.has(conceptId)) {
-          pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href: `/papers/${paperId}` });
+          const href = `/papers/${paperId}?${new URLSearchParams({ attempt: id, item: itemId })}`;
+          pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href });
         }
       }
     }
@@ -156,7 +206,9 @@ export async function gatherWeaknessOverview(
           id: row.submission.id,
           rev: row.submission.rev,
           ...(itemId === undefined ? {} : { itemId }),
-          href: `/papers/${paperId ?? row.submission.id}`,
+          ...(paperId && { href: itemId
+            ? `/papers/${paperId}?${new URLSearchParams({ attempt: row.submission.id, item: itemId })}`
+            : `/papers/${paperId}` }),
         },
         occurredAt: row.occurredAt,
         outcome: row.outcome,
@@ -224,6 +276,13 @@ export async function readExamForecastTarget(tx: ReadTransaction, day: string) {
       if (!target || (exam.date.localeCompare(target.exam.date) || id.localeCompare(target.fact.ref.id)) < 0) target = { exam, fact };
     }
   }
+  return target;
+}
+
+async function readDecayTarget(tx: ReadTransaction, asOf: string, timeZone: string, manual?: string | null) {
+  const exam = await readExamForecastTarget(tx, isoDayAt(asOf, timeZone) ?? asOf.slice(0, 10));
+  const target = decayTarget(asOf, timeZone, exam?.exam.date, manual);
+  if (!target) throw new RequestError(400, '预览日期无效或已过。');
   return target;
 }
 
@@ -396,14 +455,16 @@ export function openTransparency(
 
     knowledgeGraph(query?: URLSearchParams) {
       const requested = query?.get('purpose');
-      if (requested && requested !== 'storage' && requested !== teachingPurpose) throw new RequestError(400, '图谱读取用途无效。');
-      const usePurpose = requested ?? 'storage';
+      if (requested != null && requested !== 'storage' && requested !== teachingPurpose) {
+        throw new RequestError(400, '图谱读取用途无效。');
+      }
+      const usePurpose: 'storage' | 'teaching' = requested === teachingPurpose ? 'teaching' : 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
         const asOfMs = Date.parse(asOf);
         const readers = snapshotFactReaders(tx);
         const reader = await conceptTeachingReader(tx, readers, check, usePurpose, asOfMs);
-        const { graph, attempts, mastery, paperCandidates } = await readMasterySnapshot(
+        const { graph, read, attempts, mastery, paperCandidates } = await readMasterySnapshot(
           tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, { readers, permits: reader.permitsGraphFact, held: reader.held },
         );
         const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs, paperCandidates) : undefined;
@@ -416,17 +477,14 @@ export function openTransparency(
           base.nodes.map(n => ({ ...n, crossingAt: n.mastery.masteryCrossingAt ?? null })),
           [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
         );
-        const targetExam = await readExamForecastTarget(tx, isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10));
-        const examTargetDate =
-          query?.get('targetDate') ??
-          (targetExam ? `${targetExam.exam.date}T09:00:00.000Z` : new Date(Date.parse(asOf) + 14 * MS_PER_DAY).toISOString());
+        const target = await readDecayTarget(tx, asOf, timeZone, query?.get('targetDate'));
         const examDecay = projectExamDayDecay(
           dimmedNodes.map(n => ({
             id: n.id, title: n.title, entityKind: n.entityKind, status: n.mastery.status,
             retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, strategicState: n.strategicState,
           })),
-          examTargetDate, asOf,
-          { calmShieldActive: alignment.campaignArc.policy.calmShield },
+          target.targetDateIso, asOf,
+          { calmShieldActive: alignment.campaignArc.policy.calmShield, examTarget: target.source === 'exam' },
         );
         const shielded = new Set(examDecay.nodes.filter(n => n.suppressedByCalmShield).map(n => n.id));
         const active = examDecay.nodes.filter(n => !n.suppressedByStrategicBlank);
@@ -437,12 +495,16 @@ export function openTransparency(
           const until = Date.parse(asOf) + day * MS_PER_DAY;
           while (reached < crossings.length && crossings[reached]! <= until) reached++;
           const unknownCount = day === 0 ? currentUnknown : active.length - crossings.length;
-          return { crossingBeforeTargetCount: unknownCount < active.length ? reached : null, unknownCount };
+          return {
+            day: isoDayAt(new Date(until).toISOString(), timeZone),
+            crossingBeforeTargetCount: unknownCount < active.length ? reached : null, unknownCount,
+          };
         });
+        const independent = motifEvidenceCounts(attempts);
         const crossDomainMotifs = projectCrossDomainMotifs(
           dimmedNodes.map(n => ({
             id: n.id, title: n.title, entityKind: n.entityKind, ...(n.discipline ? { discipline: n.discipline } : {}),
-            notesCount: n.counts.notes, independentCount: n.mastery.independentCount, questionsCount: n.counts.questions,
+            notesCount: n.learnerNoteCount ?? 0, independentCount: independent(n.id),
           })),
           base.edges,
         ).motifs;
@@ -451,20 +513,23 @@ export function openTransparency(
           ...(e.weight !== undefined && { weight: e.weight }),
         }));
         const conceptLabels = Object.fromEntries(dimmedNodes.map(n => [n.id, n.title]));
-        const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => ({
+        const fireEvidence: SynthesisStepEvidence[] = attempts.filter(a => a.evidenceKind !== 'correction').map(a => ({
           submissionId: a.submission.id, submissionRev: a.submission.rev, conceptId: a.conceptId,
           ...(conceptLabels[a.conceptId] ? { conceptLabel: conceptLabels[a.conceptId] } : {}),
-          outcome: a.outcome, stepIds: [a.itemId ?? a.questionId],
+          outcome: a.outcome, stepIds: [a.itemId ?? a.questionId], occurredAt: a.occurredAt,
           ...(a.scoreNorm !== undefined ? { scoreNorm: a.scoreNorm } : {}),
-          helpLevel: a.exposure === 'independent' ? 'independent'
+          helpLevel: a.exposure === 'independent' && a.helpLevel === 'independent' ? 'independent'
             : String(a.helpLevel).includes('solution') ? 'solution_seen'
             : String(a.helpLevel).includes('hint') ? 'hinted' : 'unknown',
         }));
         const snapshots = graph.contrastFacts;
-        const pastWorkMap = new Map<string, QuestionPastWorkMetadata>();
-        for (const a of attempts) {
-          if (!pastWorkMap.has(a.questionId)) pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
-        }
+        const work = attempts.filter(a => a.itemId && a.evidenceKind !== 'correction' &&
+          snapshots.get(a.questionId)?.ref.rev === a.questionRev);
+        await read.preloadFollowing(work.map(a => a.submission.id));
+        await read.preloadPinned(work.flatMap(a => [a.submission, ...a.basisRefs]));
+        const reopen = workWitnessReader(read, reader.held, usePurpose);
+        const pastWorkMap = await pastWorkForGraph(work, snapshots, reopen);
+        const folding = foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap, graph.contrastTargets);
         return {
           ...base, crossDomainMotifs,
           nodes: dimmedNodes.map(node => {
@@ -478,16 +543,11 @@ export function openTransparency(
               ...(recentHomedFragments && { recentHomedFragments }),
             };
           }),
-          pendingProposals: base.pendingProposals.map(proposal => {
-            if (!proposal.edgeKind) return proposal;
-            const action = (decision: 'accept' | 'reject') => ({
-              method: 'POST' as const, path: `/api/workspace/relations/proposals/${proposal.proposalId}`, body: { decision },
-            });
-            return { ...proposal, actions: { accept: action('accept'), reject: action('reject') } };
-          }),
+          pendingProposals: base.pendingProposals.map(proposal => proposal.edgeKind
+            ? { ...proposal, actions: proposalReviewActions(proposal.proposalId) } : proposal),
           fireEdges: projectFireFreshnessEdges(computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }), verifiedPrereqEdges),
-          contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap, graph.contrastTargets)),
-          examDecay: { ...examDecay, daily }, examTargetDate: examDecay.targetDateIso,
+          contrastPairs: projectPastWorkContrastPairs(folding),
+          examDecay: { ...examDecay, ...target, daily }, examTargetDate: examDecay.targetDateIso,
           calmShieldActive: examDecay.calmShieldActive, calmShieldNotice: examDecay.calmShieldNotice,
         };
       });
@@ -510,7 +570,8 @@ export function openTransparency(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
-        const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
+        const strategic = openStrategicAlignment(db, { learner });
+        const alignment = await strategic.getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         // 管理视图保留暂缓项的恢复入口。成长线只取过滤后的见证。
         const { snap, snapshots } = await loadFlowDirectorySnapshot(tx, {
           purpose: 'storage', directory: 'planning',
@@ -534,6 +595,7 @@ export function openTransparency(
         const readTeaching = graphEvidenceReader(tx, readers, teachingPurpose, check);
         const overview = await readMemoryOverview(tx, asOf, {
           graph, readStorage, readTeaching, held,
+          target: await readDecayTarget(tx, asOf, timeZone), blankScopes: await strategic.readStrategicBlankScopes(tx),
           calmShieldActive: alignment.campaignArc.policy.calmShield,
           check, calibration, attemptEvidence: attempts, snapshots, shadowEvidence, metacognitivePatterns, weaknessSummary,
           excluded, suppressedItems,
@@ -554,7 +616,6 @@ export function openTransparency(
         });
         return {
           ...overview, weaknessSummary, ...metacognitivePatterns, memoryNetwork,
-          quietMasteryMirror: await withMirrorAnswers(overview.quietMasteryMirror, attempts, readTeaching, excluded),
           carePaused, calmShieldActive,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };

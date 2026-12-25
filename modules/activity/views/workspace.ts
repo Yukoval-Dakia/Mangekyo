@@ -774,14 +774,18 @@ export function itemOf(row: AccessRow, { display, purposes, fact }: AccessDispla
 }
 
 export function workspaceRecordPage(row: AccessRow, read: AccessDisplay, offset: number, limit: number) {
-  const start = Math.min(offset, read.display.text.length);
-  const end = Math.min(start + limit, read.display.text.length);
+  const attempt = read.fact.type === workbookAttemptType ? workbookAttempt(read.fact.value) : undefined;
+  // The stored feedback is from submission time. Only the paper review resolves current grades and appeals.
+  const text = attempt ? workbookAnswerText(attempt, true) : read.display.text;
+  const start = Math.min(offset, text.length);
+  const end = Math.min(start + limit, text.length);
   return {
     ...itemOf(row, read),
     related: [] as { id: string; title: string }[],
     ...(read.display.question ? { question: read.display.question } : {}),
-    text: read.display.text.slice(start, end),
+    ...(attempt && { reviewPaperId: attempt.paperId }),
+    text: text.slice(start, end),
     offset: start,
-    nextOffset: end < read.display.text.length ? end : null,
+    nextOffset: end < text.length ? end : null,
   };
 }

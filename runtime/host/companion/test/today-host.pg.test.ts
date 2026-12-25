@@ -1,9 +1,7 @@
 import { expect, vi } from 'vitest';
-import { commandId, eraseOriginal, learnerId, listFactsStatus } from '@mangekyo/kernel/host-api';
-import { structuredClaim } from '@mangekyo/module-companion/views/claim';
+import { factId, learnerId, listFactsStatus } from '@mangekyo/kernel/host-api';
 import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
 import * as todayExtras from '@mangekyo/module-plan/views/today-extras';
-import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
@@ -13,22 +11,99 @@ import { openCarePause } from '../../core/care-pause.ts';
 import * as identity from '../../core/identity.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { memorizeOpportunity } from '@mangekyo/module-learner/views/vocab-encounter';
+import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
+import { memorizeOpportunity, vocabScheduleKey } from '@mangekyo/module-learner/views/vocab-encounter';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import {
-  displayPaperItems, mutateFactAccess, seedRubricAssessment, simpleQuestionAsset, studioPgTest,
+  displayPaperItems, eraseStudioFact, mutateFactAccess, questionAssessmentContract, seedRubricAssessment,
+  simpleQuestionAsset, studioPgTest,
 } from './fixtures/studio-pg.ts';
 import { man407Harness, man485Setup, man446Setup } from './today-fixtures.ts';
-import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { intakePng, startStudioHttp, studioJsonApi, uploadForm } from './fixtures/studio-http.ts';
+import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
 import {
-  hooks, localTzParams, numericQ, savePaper, seedStudio, submitAttempt, yesterday,
+  hooks, localTzParams, numericQ, savePaper, seedStudio, submitAttempt, yesterday, type Send,
 } from './companion-test-helpers.ts';
 
+async function createStudyConcepts(
+  send: Send, note: string, title: string, body: string, topics: readonly (readonly [string, string])[],
+) {
+  await send('activity.saveWorkspaceEntry', 'note', {
+    id: note, entry: { kind: 'page', title, body, tags: [], links: [] }, basis: [],
+  }, 'teaching');
+  const sourceUses = [{ id: note, rev: 1, accessEpoch: '0' }];
+  for (const [id, canonicalName] of topics) {
+    await send('content.createKnowledgeEntity', id, {
+      id, purpose: 'teaching', entity: { kind: 'concept', canonicalName, aliases: [], merged_into: null },
+      resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses },
+    }, 'teaching');
+  }
+}
+
+studioPgTest('MAN-448 同批纸卷乱序拍回只起算一次，另起作答独立计时', async db => {
+  const { activity, intake, send, today, close } = await man407Harness(db);
+  try {
+    const [capture] = await loadStudioTestModules('capture');
+    const capturePapers = openCapturePapers(db, capture, activity, hooks);
+    await using http = await startStudioHttp(db, { intake, capturePapers });
+    const id = stableId('return-paper');
+    await savePaper(send, id, '合成卷', Array.from({ length: 12 }, (_, i) => ({ ...numericQ, id: 'q' + i })));
+    const { issuanceId } = await capturePapers.issue({
+      source: { id, rev: 1 }, epoch: '0', layout: { lines: 10, columns: 16 },
+    });
+    const upload = async (page: string, hour: string, retryId?: string) => {
+      vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime('2027-01-05T' + hour + ':00:00Z');
+      const content = page === '2' ? intakePng : Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64',
+      );
+      const body = uploadForm({
+        intent: 'paper-return', page, issuanceId, retryId, purpose: page === '2' ? 'teaching' : 'storage',
+        deletionWatermark: '0',
+        requestId: 'returned-' + page + (retryId ?? ''),
+      }, [{ filename: 'page.png', mediaType: 'image/png', content }]);
+      const res = await fetch(http.origin + '/api/intake', { method: 'POST', body });
+      const result = await res.json() as { id: string; retryId: string };
+      expect(res.status, JSON.stringify(result)).toBe(201);
+      return result;
+    };
+    const first = await upload('2', '07'), second = await upload('1', '08');
+    expect((await upload('2', '09')).id).toBe(first.id);
+    expect((await today()).postExamAutopsy).toMatchObject({
+      returnedCount: 1, windowEndsAt: '2027-01-07T07:00:00.000Z', originals: [
+        { page: 1, exposure: 'none', originalHref: '/api/materials/' + second.id + '/original' },
+        { page: 2, exposure: 'consented', originalHref: '/api/materials/' + first.id + '/original' },
+      ],
+    });
+    for (const purpose of [['storage'], ['storage', 'teaching']]) {
+      await mutateFactAccess(db, first.id, { purpose, bumpEpoch: true });
+      const pages = (await today()).postExamAutopsy?.originals;
+      expect(pages?.map(p => p.exposure)).toEqual(['none', purpose.length === 1 ? 'none' : 'consented']);
+    }
+    await upload('1', '10', first.retryId);
+    expect((await today()).postExamAutopsy).toMatchObject({
+      returnedCount: 2, windowEndsAt: '2027-01-07T10:00:00.000Z',
+    });
+  } finally { vi.useRealTimers(); await close(); }
+});
+
+studioPgTest('MAN-447 离线返卷和丢回执重送按登记时刻，旧队列无时刻不重开窗口', async db => {
+  const { today, seal, close, setDate } = await man407Harness(db);
+  try {
+    const event = '2027-01-04T23:30:00.000Z';
+    for (const at of ['', 'bad', '2027-01-06T09:00:00.000Z']) await seal('legacy-' + at.length, '09', true, at);
+    for (const hour of ['10', '11']) await seal('late', hour, true, event);
+    setDate('2027-01-08');
+    expect((await today()).postExamAutopsy).toMatchObject({
+      examDate: '2027-01-04', returnedCount: 1, firstReturnedAt: event,
+      windowEndsAt: '2027-01-06T23:30:00.000Z', state: 'archived', exposure: 'none',
+    });
+  } finally { await close(); }
+});
+
 studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定且能定位科目的失分', async db => {
-  const h = await man407Harness(db);
-  const { api, today, organizer, send, seal, share, submit, enable, materialId, now, scope, setDate, close } = h;
-  const origin = h.origin;
+  const {
+    api, today, organizer, send, seal, share, submit, enable, materialId, now, scope, setDate, origin, close,
+  } = await man407Harness(db);
   try {
     await submit('before-exam', { a: '3' }, null);     expect((await today()).examLossAttribution).toBeUndefined();
     await seal('journal', '09');
@@ -134,8 +209,9 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
 }, { timeout: 60_000 });
 
 studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背诵与首切', async db => {
-  const h = await man446Setup(db);
-  const { organizer, origin, intake, content, deckId, hold, grant, words, mark, cue, questionMark, close } = h;
+  const {
+    organizer, origin, intake, content, deckId, hold, grant, words, mark, cue, questionMark, close,
+  } = await man446Setup(db);
   const read = async (status = 404) => {
     const { items } = await organizer.today(localTzParams());
     const vocab = items.find(i => i.candidate.id.startsWith('vocab-deck:'))!.candidate;
@@ -184,10 +260,12 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     const { send } = studioTestCommands(db, [content], 'man446', 'teaching');
     const [original] = await db.tx({ learner: studioLearner }, tx => listFactsStatus(tx, [saved.id]));
     await send('content.saveQuestion', 'source', { id, purpose: 'teaching', asset: {
-      ...simpleQuestionAsset('purple', 'bronze'), basis: [{ id: saved.id, rev: 1, type: materialType, epoch: original!.accessEpoch }],
+      ...simpleQuestionAsset('purple', 'bronze'), ...questionAssessmentContract('青铜'),
+      basis: [{ id: saved.id, rev: 1, type: materialType, epoch: original!.accessEpoch }],
     } });
     await seedStudio(db, async seed => {
-      const paper = { title: '练习', savedAt: yesterday() }, item = { ...numericQ, prompt: 'bronze' };
+      const paper = { title: '练习', savedAt: yesterday() };
+      const item = { id: 'q1', kind: 'exact', prompt: 'bronze', answers: ['青铜'], selfCheck: false, explanation: null };
       await seed(stableId('linked'), workbookPaperType, { ...paper, materialId: saved.id, questions: [item] }, grant);
       await seed(paperId, workbookPaperType,
         { ...paper, materialId: null, questions: [{ ...item, sourceQuestionRef: { id, rev: 1 } }] }, grant);
@@ -298,21 +376,17 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
     reviews: [{ title: first.items[0]?.candidate.title, open: { kind: 'activity', id: paperId, rev: 1 } }],
   });
 
-  const snapshots = vi.spyOn(db, 'snapshot');
-  const todayDeriver = loadedDeriver(plan, `${planTodayDeriver}@1`, 'plan.today');
-  const derive = vi.spyOn(todayDeriver, 'derive');
-  try {
+  const pocketTopics = async () => (await organizer.pocketCheatsheet(localTzParams())).data.panels
+    .flatMap(p => p.items).filter(item => item.tag === '考前防雷').map(item => item.title);
+  {
+    using snapshots = vi.spyOn(db, 'snapshot');
+    using derive = vi.spyOn(loadedDeriver(plan, `${planTodayDeriver}@1`, 'plan.today'), 'derive');
     expect(examToday.examTaper?.pocketTopics).toEqual(['订正卷']);
-    const sheet = await organizer.pocketCheatsheet(localTzParams());
-    expect(sheet.data.panels.flatMap(panel => panel.items).filter(item => item.tag === '考前防雷').map(item => item.title))
-      .toEqual(examToday.examTaper?.pocketTopics);
+    expect(await pocketTopics()).toEqual(examToday.examTaper?.pocketTopics);
     const audio = await organizer.commuteAudio(localTzParams());
     expect(audio.segments.some(segment => segment.spokenText.includes('订正卷'))).toBe(true);
     expect(derive).not.toHaveBeenCalled();
     expect(snapshots).toHaveBeenCalledTimes(2);
-  } finally {
-    derive.mockRestore();
-    snapshots.mockRestore();
   }
 
   for (const [key, itemId] of [['correction', 'q1'], ['correction-rubric', 'q2']] as const) {
@@ -322,8 +396,7 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   const corrected = await today();
   expect(corrected.items.every(item => !item.candidate.id.startsWith('correction:'))).toBe(true);
   expect(corrected.examTaper?.reviews.some(review => review.open.id === paperId)).toBe(false);
-  const updated = await organizer.pocketCheatsheet(localTzParams());
-  expect(updated.data.panels.flatMap(panel => panel.items).some(item => item.tag === '考前防雷')).toBe(false);
+  expect(await pocketTopics()).toEqual([]);
 });
 studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记，重放前复核权限与代次', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');
@@ -366,10 +439,9 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect((await save(next.bookmarks[same.segmentId])).status).toBe(200);
     expect(await save(request)).toEqual(first);
     expect(await facts()).toHaveLength(2);
-    const root = factId(first.body.id);
-    const { generation } = await eraseOriginal(db, { learner: studioLearner }, {
-      actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-390')), root, expectedRev: 1,
-    }, async () => ({ ids: [root], commandTypes: ['activity.organizerCreateNote'], hasObject: false }), async () => {});
+    const { generation } = await eraseStudioFact(db, factId(first.body.id), stableId('erase-390'), {
+      commandTypes: ['activity.organizerCreateNote'],
+    });
     expect((await save(request)).status).toBe(409);
     expect((await save({ ...request, deletionWatermark: generation })).status).toBe(410);
     expect((await organizer.snapshot()).notes).toHaveLength(1);
@@ -379,15 +451,11 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect(fresh.requestId).not.toBe(request.requestId);
     expect((await save(fresh)).status).toBe(200);
     // 安静期只提供休息段。有独立作答后再验证不同主题与开场的书签。
-    const [content] = await loadStudioTestModules('content');
+    const [content, companion] = await loadStudioTestModules('content', 'companion');
     const { send } = studioTestCommands(db, [activity, content], 'man390', 'storage');
-    const concept = stableId('concept-390'), paperId = factId(stableId('paper-390')), note = stableId('note-390');
-    await send('activity.saveWorkspaceEntry', 'note', {
-      id: note, entry: { kind: 'page', title: '课堂笔记', body: '主题与另一主题', tags: [], links: [] }, basis: [] }, 'teaching');
+    const concept = stableId('concept-390'), paperId = factId(stableId('paper-390'));
     const topics = [[concept, '主题'], [stableId('other-390'), '另一主题']] as const;
-    for (const [id, canonicalName] of topics) await send('content.createKnowledgeEntity', id, {
-      id, purpose: 'teaching', entity: { kind: 'concept', canonicalName, aliases: [], merged_into: null },
-      resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: note, rev: 1, accessEpoch: '0' }] } }, 'teaching');
+    await createStudyConcepts(send, stableId('note-390'), '课堂笔记', '主题与另一主题', topics);
     expect((await audio()).segments.some(s => s.conceptId)).toBe(false);
     const questions = topics.map(([id], i) => ({ ...numericQ, id: 'q' + i, conceptIds: [id] }));
     await savePaper(send, paperId, '课堂练习', questions, at);
@@ -412,16 +480,9 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect(renewed.commute.basis).not.toBe(topic.commute.basis);
     expect(await save(renewed)).toEqual(savedTopic);
     expect(await facts()).toHaveLength(4);
-    const claim = stableId('refusal-390'), turn = stableId('turn-390'), text = '不要推另一主题';
-    await seedStudio(db, async seed => {
-      await seed(turn, 'activity.studyTurn', { sessionId: turn, caseId: 'companion', memoryVersion: 1, workspaceRevision: 'w1', answer: text });
-      await seed(claim, 'companion.claim', structuredClaim({
-        action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text,
-        scope: { kind: 'general' }, valid_until: null, supersedes: null,
-        refusal: { goal: text, intent_key: 'skip-topic', target_ids: [stableId('other-390')],
-          reopen_condition: { kind: 'learner_request' } },
-        evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }] }));
-    });
+    const claim = stableId('refusal-390');
+    const { sendAs } = studioTestCommands(db, [activity, companion], 'directive-390', 'teaching');
+    await saveTurnDirective(sendAs, claim, '不要推另一主题', { kind: 'learner_request' }, [topics[1][0]]);
     const refused = await audio();
     expect(refused.segments.map(s => s.conceptId)).not.toContain(stableId('other-390'));
     const cycleAccess = async (id: string) => {
@@ -452,68 +513,38 @@ studioPgTest('MAN-675 明日预演独立取练习证据，今日过滤与排程�
   const [activity, content, plan] = await loadStudioTestModules('activity', 'content', 'plan');
   const { send } = studioTestCommands(db, [activity, content, plan], 'man675-tomorrow', 'storage');
   const now = new Date().toISOString();
-  const timeZone = new Date(now).getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo';
+  const timeZone = localTzParams().get('timeZone')!;
   const idOf = (key: string) => factId(stableId('man675-tomorrow', key));
-  const noteId = idOf('note');
-  await send('activity.saveWorkspaceEntry', 'note', {
-    id: noteId, entry: { kind: 'page', title: '轮转笔记', body: '概念轮转', tags: [], links: [] }, basis: [],
-  }, 'teaching');
   const concepts = Array.from({ length: 8 }, (_, i) => idOf(`concept-${i}`));
-  for (const [i, conceptId] of concepts.entries()) {
-    await send('content.createKnowledgeEntity', `concept-${i}`, {
-      id: conceptId, purpose: 'teaching',
-      entity: { kind: 'concept', canonicalName: `轮转概念${i}`, aliases: [], merged_into: null },
-      resolution: {
-        decision: 'no-match', reason: '新概念', candidates: [],
-        sourceUses: [{ id: noteId, rev: 1, accessEpoch: '0' }],
-      },
-    }, 'teaching');
-  }
+  await createStudyConcepts(send, idOf('note'), '轮转笔记', '概念轮转', concepts.map((id, i) => [id, `轮转概念${i}`]));
   const paperId = idOf('paper'), attemptId = idOf('attempt');
   const questions = concepts.map((conceptId, i) => ({
     id: `q${i}`, kind: 'exact', prompt: `解方程 x+4=${i + 6}`, answers: ['2'], selfCheck: false, conceptIds: [conceptId],
   }));
-  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
-    title: '轮转卷', materialId: null, savedAt: new Date(Date.parse(now) - 60_000).toISOString(), questions,
-  } });
+  await savePaper(send, paperId, '轮转卷', questions, new Date(Date.parse(now) - 60_000).toISOString());
   await displayPaperItems(openWorkbook(db, activity), paperId, 1, questions.map(q => q.id));
-  await send('activity.submitWorkbookAttempt', 'attempt', { id: attemptId, data: {
-    paperId, requestId: attemptId, submittedAt: now, answers: Object.fromEntries(questions.map(q => [q.id, '2'])),
-  } });
+  await submitAttempt(send, paperId, attemptId, attemptId, Object.fromEntries(questions.map(q => [q.id, '2'])), now);
   const organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => now);
   const deriver = loadedDeriver<unknown, TodayInput, TodayPlan>(plan, `${planTodayDeriver}@1`, 'plan.today');
-  const derive = vi.spyOn(deriver, 'derive');
-  const preview = vi.spyOn(todayExtras, 'resolveTomorrowWarmupPreview');
-  const stats = { correct: 1, total: 1, lastAtMs: Date.parse(now) };
-  const conceptKeys = (list: readonly { id: string }[]) =>
-    list.filter(candidate => candidate.id.startsWith('concept:')).map(candidate => candidate.id);
-  const readInputs = async (params: URLSearchParams) => {
+  using derive = vi.spyOn(deriver, 'derive');
+  using preview = vi.spyOn(todayExtras, 'resolveTomorrowWarmupPreview');
+  const practiceKeys = (input: TodayInput) => {
+    const ids = input.candidates.filter(c => c.id.startsWith('concept:')).map(c => c.id);
+    const stats = { correct: 1, total: 1, lastAtMs: Date.parse(now) };
+    expect(input.practice).toEqual(Object.fromEntries(ids.map(id => [id, stats])));
+    return ids;
+  };
+  const readKeys = async (duration?: string) => {
     derive.mockClear();
     preview.mockClear();
-    await organizer.today(params);
-    const todayInput = derive.mock.calls[0]![0] as TodayInput;
-    return { todayInput, tomorrowInput: preview.mock.calls[0]![3] as TodayInput };
+    await organizer.today(new URLSearchParams({ timeZone, ...(duration && { duration }) }));
+    return [practiceKeys(derive.mock.calls[0]![0] as TodayInput), practiceKeys(preview.mock.calls[0]![3]!)] as const;
   };
-  try {
-    const normal = await readInputs(new URLSearchParams({ timeZone }));
-    const todayKeys = conceptKeys(normal.todayInput.candidates);
-    const tomorrowKeys = conceptKeys(normal.tomorrowInput.candidates ?? []);
-    expect(todayKeys).toHaveLength(6);
-    expect(tomorrowKeys).toHaveLength(6);
-    const rotated = tomorrowKeys.filter(id => !todayKeys.includes(id));
-    expect(rotated.length).toBeGreaterThan(0);
-    expect(normal.todayInput.practice).toEqual(Object.fromEntries(todayKeys.map(id => [id, stats])));
-    expect(normal.tomorrowInput.practice).toEqual(Object.fromEntries(tomorrowKeys.map(id => [id, stats])));
-
-    const fragment = await readInputs(new URLSearchParams({ timeZone, duration: '3min' }));
-    expect(conceptKeys(fragment.todayInput.candidates)).toEqual([]);
-    expect(fragment.todayInput.practice).toEqual({});
-    expect(conceptKeys(fragment.tomorrowInput.candidates ?? [])).toEqual(tomorrowKeys);
-    expect(fragment.tomorrowInput.practice).toEqual(Object.fromEntries(tomorrowKeys.map(id => [id, stats])));
-  } finally {
-    derive.mockRestore();
-    preview.mockRestore();
-  }
+  const [today, tomorrow] = await readKeys();
+  expect(today).toHaveLength(6);
+  expect(tomorrow).toHaveLength(6);
+  expect(tomorrow.some(id => !today.includes(id))).toBe(true);
+  expect(await readKeys('3min')).toEqual([[], tomorrow]);
 });
 
 studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立计入', async db => {
@@ -539,7 +570,8 @@ studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立�
     expect((await post(alpha.opportunity, 'man485-first-request', 'incorrect')).status).toBe(200);
     const recorded = await facts();
     expect(recorded).toHaveLength(1);
-    const nextOpportunity = memorizeOpportunity('alpha', { updatedAt: recorded[0]!.createdAt, encounters: 1 });
+    const scope = vocabScheduleKey({ deckId, lang: 'en', key: 'alpha' });
+    const nextOpportunity = memorizeOpportunity(scope, { updatedAt: recorded[0]!.createdAt, encounters: 1 });
     const revealed = await post(nextOpportunity, 'man485-revealed-request', 'revealed', true, 300);
     expect(revealed).toMatchObject({ status: 200, body: { requestId: 'man485-revealed-request' } });
     const upgrade = await post(nextOpportunity, 'man485-upgrade-request', 'correct');
@@ -549,7 +581,7 @@ studioPgTest('MAN-485 同机会仅锁定首答，旧页收敛且新机会独立�
       { opportunity: alpha.opportunity, signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 120 } },
       { opportunity: nextOpportunity, signal: { outcome: 'revealed', hintUsed: true, latencyMs: 300 } },
     ]);
-    const freshOpportunity = memorizeOpportunity('alpha', { updatedAt: updated[1]!.createdAt, encounters: 2 });
+    const freshOpportunity = memorizeOpportunity(scope, { updatedAt: updated[1]!.createdAt, encounters: 2 });
     const independent = await post(freshOpportunity, 'man485-new-opportunity', 'correct');
     expect(independent).toMatchObject({ status: 200, body: { requestId: 'man485-new-opportunity' } });
     expect(independent.body).not.toHaveProperty('converged');

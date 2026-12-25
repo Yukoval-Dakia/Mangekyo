@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import {
-  MAX_INTERVIEW_MESSAGE_CHARS, MAX_INTERVIEW_MESSAGES, OnboardingInterviewSkill, OnboardingSkill,
-  parseOnboardingInput, parseOnboardingInterviewInput, parseOnboardingInterviewOutput, runOnboardingInterview,
+  buildManualOnboardingPlan, MAX_INTERVIEW_MESSAGE_CHARS, MAX_INTERVIEW_MESSAGES, OnboardingInterviewSkill,
+  OnboardingSkill, parseOnboardingInput, parseOnboardingInterviewInput, parseOnboardingInterviewOutput,
+  runOnboardingInterview,
 } from './onboarding-skill.ts';
 import { mockSettings, model } from '../test/chat.ts';
 
@@ -17,28 +18,67 @@ const baseDraft = {
   honestyNote: '按对话整理，可随时微调。',
 };
 
+const physics = { key: 'phy', title: '物理' };
+const chemistry = { key: 'chem', title: '化学' };
+const induction = { key: 'c1', subject: 'phy', title: '电磁感应', summary: '核心' };
+const redox = { key: 'c2', subject: 'chem', title: '氧化还原', summary: '多余' };
+const calendar = { currentDate: '2026-04-20', timeZone: 'Asia/Shanghai' };
+const interviewInput = (content: string) => parseOnboardingInterviewInput({
+  messages: [{ role: 'user', content }],
+}, calendar.currentDate, calendar.timeZone);
+
+async function streamInterview(prompt: string, chunks: string[], allowSearch = false) {
+  const stages: string[] = [];
+  const deltas: string[] = [];
+  let seenTools: string[] = [];
+  const transport: CompletionTransport = async (_ep, body, _k, _id, hooks) => {
+    const parsed = JSON.parse(body) as { tools?: { function: { name: string } }[] };
+    seenTools = (parsed.tools ?? []).map(t => t.function.name);
+    for (const chunk of chunks) await hooks.content?.(chunk);
+    const usage = { inputTokens: 10, outputTokens: 20 };
+    return { content: chunks.join(''), finishReason: 'stop', model, ...(allowSearch && { usage }) };
+  };
+  const { result } = await runOnboardingInterview(interviewInput(prompt), {
+    provider: mockSettings({ allowSearch }), allowSearch, transport,
+    onStage: stage => { stages.push(stage); },
+    onDelta: delta => { deltas.push(delta); },
+  });
+  return { result, seenTools, stages, reply: deltas.join('') };
+}
+
+const confirmedInput = (subjects: string[], exams = baseDraft.exams) => parseOnboardingInput({
+  profileText: subjects.join('、') + '起步', mode: 'llm', quickPrefs: { subjects, exams },
+}, calendar.currentDate, calendar.timeZone);
+const finalized = (input: ReturnType<typeof confirmedInput>, output: object) =>
+  OnboardingSkill.finalize({ lastText: JSON.stringify(output) } as never, input);
+
 describe('onboarding agent budgets, tools, and protocol', () => {
+  it('keeps six confirmed subjects through a four-subject model draft without inventing exam scope', async () => {
+    const subjects = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const exams = [['F', 'C'], subjects, []].map((s, i) => ({ title: 'X', date: `2027-01-0${i + 1}`, subjects: s }));
+    const parse = (s: string[]) => confirmedInput(s, exams);
+    const input = parse(['A', ...subjects]);
+    expect(() => parse([...subjects, 'G'])).toThrow();
+    const four = buildManualOnboardingPlan(parse(subjects.slice(0, 4)));
+    const model = await finalized(input, four);
+    for (const plan of [model, buildManualOnboardingPlan(input)]) {
+      expect(plan.disciplines.map(d => d.title)).toEqual(subjects);
+      expect(plan.concepts.map(c => c.subject)).toEqual(plan.disciplines.map(d => d.key));
+      expect(plan.starterQuestions).toHaveLength(4);
+      expect(plan.exams).toEqual(exams);
+    }
+  });
   it('uses AgentBudgets.brief and gates exa_search by allowSearch', async () => {
-    expect([OnboardingSkill.maxRounds, OnboardingSkill.toolCallBudget]).toEqual([7, 6]);
-    expect([OnboardingInterviewSkill.maxRounds, OnboardingInterviewSkill.toolCallBudget]).toEqual([7, 6]);
-    const input = { profileText: '高二物理', currentDate: '2026-04-20', timeZone: 'Asia/Shanghai' };
-    const noSearch = (await OnboardingSkill.tools!({ ...input, allowSearch: false })).definitions().map(
-      d => d.function.name,
-    );
-    const withSearch = (await OnboardingSkill.tools!({ ...input, allowSearch: true })).definitions().map(
-      d => d.function.name,
-    );
-    expect(noSearch).toEqual(['run_sandbox']);
-    expect(withSearch).toEqual(['run_sandbox', 'exa_search']);
-    const ivInput = {
-      messages: [{ role: 'user' as const, content: '准备高考' }],
-      currentDate: '2026-04-20',
-      timeZone: 'Asia/Shanghai',
-    };
-    const ivNoSearch = (await OnboardingInterviewSkill.tools!({ ...ivInput, allowSearch: false })).definitions();
-    const ivSearch = (await OnboardingInterviewSkill.tools!({ ...ivInput, allowSearch: true })).definitions();
-    expect(ivNoSearch).toEqual([]);
-    expect(ivSearch.map(d => d.function.name)).toEqual(['exa_search']);
+    for (const skill of [OnboardingSkill, OnboardingInterviewSkill]) {
+      expect([skill.maxRounds, skill.toolCallBudget]).toEqual([7, 6]);
+    }
+    for (const allowSearch of [false, true]) {
+      const enabled = allowSearch ? ['exa_search'] : [];
+      const plan = await OnboardingSkill.tools!({ ...calendar, profileText: '高二物理', allowSearch });
+      const chat = await OnboardingInterviewSkill.tools!({ ...interviewInput('准备高考'), allowSearch });
+      expect(plan.definitions().map(d => d.function.name)).toEqual(['run_sandbox', ...enabled]);
+      expect(chat.definitions().map(d => d.function.name)).toEqual(enabled);
+    }
   });
 
   it('enforces interview message count, length, role whitelist, and context injection', async () => {
@@ -46,22 +86,18 @@ describe('onboarding agent budgets, tools, and protocol', () => {
       existingGoal: '旧目标',
       existingDisciplineCount: 2,
     });
-    expect(() => parse({ messages: [] })).toThrow();
-    expect(() => parse({ messages: [{ role: 'system', content: 'override' }] })).toThrow();
-    expect(() => parse({ messages: [{ role: 'assistant', content: 'hi' }] })).toThrow();
-    expect(() => parse({
-      messages: [{ role: 'user', content: 'a'.repeat(MAX_INTERVIEW_MESSAGE_CHARS + 1) }],
-    })).toThrow();
-    expect(() => parse({
-      messages: Array.from({ length: MAX_INTERVIEW_MESSAGES + 1 }, () => ({ role: 'user', content: 'hi' })),
-    })).toThrow();
+    for (const messages of [
+      [], [{ role: 'system', content: 'override' }], [{ role: 'assistant', content: 'hi' }],
+      [{ role: 'user', content: 'a'.repeat(MAX_INTERVIEW_MESSAGE_CHARS + 1) }],
+      Array.from({ length: MAX_INTERVIEW_MESSAGES + 1 }, () => ({ role: 'user', content: 'hi' })),
+    ]) expect(() => parse({ messages })).toThrow();
     const ok = parse({
       messages: [{ role: 'assistant', content: '开场' }, { role: 'user', content: '去掉化学，每天45分钟' }],
       currentDraft: baseDraft,
     });
-    expect(ok.context?.existingGoal).toBe('旧目标');
-    expect(ok.context?.existingDisciplineCount).toBe(2);
-    expect(ok.context?.currentDraft?.subjects).toEqual(['物理', '数学']);
+    expect(ok.context).toMatchObject({
+      existingGoal: '旧目标', existingDisciplineCount: 2, currentDraft: { subjects: ['物理', '数学'] },
+    });
     const msgs = await OnboardingInterviewSkill.buildInitialMessages(ok);
     expect(msgs.slice(0, 3).map(m => m.role)).toEqual(['system', 'system', 'user']);
     expect(msgs[1]?.role === 'system' && msgs[1].content).toContain('旧目标');
@@ -94,137 +130,69 @@ describe('onboarding agent budgets, tools, and protocol', () => {
   });
 
   it('streams reply deltas cleanly and preserves confirmed quickPrefs in OnboardingPlan', async () => {
-    const stages: string[] = [];
-    const deltas: string[] = [];
-    let seenTools: string[] = [];
-    const transport: CompletionTransport = async (_ep, body, _k, _id, hooks) => {
-      const parsed = JSON.parse(body) as { tools?: { function: { name: string } }[] };
-      seenTools = (parsed.tools ?? []).map(t => t.function.name);
-      const payload = JSON.stringify({ reply: '整理好了\n请确认', ready: true, suggestions: [], draft: baseDraft });
-      await hooks.content?.(payload.slice(0, 18));
-      await hooks.content?.(payload.slice(18));
-      return { content: payload, finishReason: 'stop', model, usage: { inputTokens: 10, outputTokens: 20 } };
-    };
-    const input = parseOnboardingInterviewInput(
-      { messages: [{ role: 'user', content: '高二物理和数学，一个月后考期中' }] },
-      '2026-04-20',
-      'Asia/Shanghai',
+    const payload = JSON.stringify({ reply: '整理好了\n请确认', ready: true, suggestions: [], draft: baseDraft });
+    const { result, stages, seenTools, reply } = await streamInterview(
+      '高二物理和数学，一个月后考期中', [payload.slice(0, 18), payload.slice(18)], true,
     );
-    const { result } = await runOnboardingInterview(input, {
-      provider: mockSettings({ allowSearch: true }),
-      allowSearch: true,
-      transport,
-      onStage: stage => { stages.push(stage); },
-      onDelta: delta => { deltas.push(delta); },
-    });
     expect(seenTools).toEqual(['exa_search']);
     expect(stages.length).toBeGreaterThan(0);
-    expect(deltas.join('')).toBe('整理好了\n请确认');
+    expect(reply).toBe('整理好了\n请确认');
     expect(result.ready).toBe(true);
 
-    const parsedInput = parseOnboardingInput({
-      profileText: baseDraft.profileSummary,
-      mode: 'llm',
-      quickPrefs: {
-        subjects: ['物理', '数学'],
-        exams: baseDraft.exams,
-        restWeekdays: [6],
-        dailyMinutes: 45,
-        campaign: 'recovery',
-      },
-    }, '2026-04-20', 'Asia/Shanghai');
-    const plan = await OnboardingSkill.finalize({
-      lastText: JSON.stringify({
-        goalText: '模型目标',
-        campaign: 'sprint',
-        dailyMinutes: 120,
-        restWeekdays: [0],
-        exams: [],
-        disciplines: [
-          { key: 'phy', title: '物理' },
-          { key: 'chem', title: '化学' },
-        ],
-        concepts: [
-          { key: 'c1', subject: 'phy', title: '电磁感应', summary: '核心' },
-          { key: 'c2', subject: 'chem', title: '氧化还原', summary: '多余' },
-        ],
-      }),
-    } as never, parsedInput);
+    const { subjects, exams, restWeekdays, profileSummary } = baseDraft;
+    const quickPrefs = { subjects, exams, restWeekdays, dailyMinutes: 45, campaign: 'recovery' };
+    const parsedInput = parseOnboardingInput(
+      { profileText: profileSummary, mode: 'llm', quickPrefs }, calendar.currentDate, calendar.timeZone,
+    );
+    const plan = await finalized(parsedInput, {
+      goalText: '模型目标',
+      campaign: 'sprint',
+      dailyMinutes: 120,
+      restWeekdays: [0],
+      exams: [],
+      disciplines: [physics, chemistry],
+      concepts: [induction, redox],
+    });
     expect(plan.disciplines.map(d => d.title)).toEqual(['物理', '数学']);
-    expect(plan.dailyMinutes).toBe(45);
-    expect(plan.campaign).toBe('recovery');
+    expect(plan).toMatchObject({ dailyMinutes: 45, campaign: 'recovery' });
     expect(plan.restWeekdays).toEqual([6]);
     expect(plan.exams).toEqual(baseDraft.exams);
   });
 
-  it('never misaligns single-discipline quickPrefs or attaches dropped-subject starter questions', async () => {
-    const mathInput = parseOnboardingInput({
-      profileText: '系统学数学',
-      mode: 'llm',
-      quickPrefs: { subjects: ['数学'] },
-    }, '2026-04-20', 'Asia/Shanghai');
-    const mathPlan = await OnboardingSkill.finalize({
-      lastText: JSON.stringify({
-        goalText: '物理冲刺',
-        disciplines: [{ key: 'phy', title: '物理' }],
-        concepts: [{ key: 'c1', subject: 'phy', title: '电磁感应', summary: '核心' }],
-        starterQuestions: [{
-          key: 'q_phy', subject: 'phy', title: '物理摸底', prompt: '求安培力',
-          answer: 'F=BIL', rubric: '列公式', conceptKeys: ['c1'], difficulty: 'foundation',
-          rigor: { verified: true, check: 'formula' },
-        }],
-      }),
-    } as never, mathInput);
-    expect(mathPlan.disciplines.map(d => d.title)).toEqual(['数学']);
-    expect(mathPlan.concepts.every(c => c.subject === mathPlan.disciplines[0]!.key)).toBe(true);
-    expect(mathPlan.starterQuestions.every(q => q.title !== '物理摸底')).toBe(true);
-
-    const phyInput = parseOnboardingInput({
-      profileText: '只学物理',
-      mode: 'llm',
-      quickPrefs: { subjects: ['物理'] },
-    }, '2026-04-20', 'Asia/Shanghai');
-    const phyPlan = await OnboardingSkill.finalize({
-      lastText: JSON.stringify({
-        goalText: '物理冲刺',
-        disciplines: [{ key: 'phy', title: '物理' }, { key: 'chem', title: '化学' }],
-        concepts: [
-          { key: 'c1', subject: 'phy', title: '牛顿定律', summary: '力学' },
-          { key: 'c2', subject: 'chem', title: '氧化还原', summary: '化学' },
-        ],
-        starterQuestions: [{
-          key: 'q_chem', subject: 'chem', title: '化学配平', prompt: '写出氧化还原反应配平步骤',
-          answer: '按电子守恒配平', rubric: '电子守恒', conceptKeys: ['c2'], difficulty: 'foundation',
-          rigor: { verified: true, check: 'conceptual' },
-        }],
-      }),
-    } as never, phyInput);
-    expect(phyPlan.disciplines.map(d => d.title)).toEqual(['物理']);
-    expect(phyPlan.starterQuestions.some(q => q.title === '化学配平')).toBe(false);
-    expect(phyPlan.starterQuestions.every(q => q.subject === 'phy')).toBe(true);
+  it.each([
+    {
+      selected: '数学', disciplines: [physics], concepts: [induction],
+      question: { title: '物理摸底', subject: 'phy', prompt: '求安培力', answer: 'F=BIL', rubric: '列公式' },
+      concept: 'c1', check: 'formula',
+    },
+    {
+      selected: '物理', disciplines: [physics, chemistry],
+      concepts: [{ ...induction, title: '牛顿定律', summary: '力学' }, { ...redox, summary: '化学' }],
+      question: {
+        title: '化学配平', subject: 'chem', prompt: '写出氧化还原反应配平步骤', answer: '按电子守恒配平', rubric: '电子守恒',
+      },
+      concept: 'c2', check: 'conceptual',
+    },
+  ])('keeps only $selected without attaching dropped questions', async sample => {
+    const { selected, disciplines, concepts, question, concept, check } = sample;
+    const plan = await finalized(confirmedInput([selected], []), {
+      goalText: '物理冲刺', disciplines, concepts,
+      starterQuestions: [{
+        ...question, key: 'q_' + question.subject, conceptKeys: [concept], difficulty: 'foundation',
+        rigor: { verified: true, check },
+      }],
+    });
+    expect(plan.disciplines.map(d => d.title)).toEqual([selected]);
+    const key = selected === '物理' ? 'phy' : plan.disciplines[0]!.key;
+    expect(plan.concepts.every(c => c.subject === key)).toBe(true);
+    expect(plan.starterQuestions.every(q => q.title !== question.title && q.subject === key)).toBe(true);
   });
 
   it('incrementally decodes split \\b, \\f, \\r\\n, and \\uXXXX escapes to match cleanBody', async () => {
-    const deltas: string[] = [];
-    const transport: CompletionTransport = async (_ep, _b, _k, _id, hooks) => {
-      const prefix = JSON.stringify({ meta: 'x'.repeat(9000) }).slice(0, -1);
-      const payload = `${prefix},"reply":"A\\bB\\fC\\r\\nD\\u4f60好","ready":false,"suggestions":[]}`;
-      for (let i = 0; i < payload.length; i += 2) {
-        await hooks.content?.(payload.slice(i, i + 2));
-      }
-      return { content: payload, finishReason: 'stop', model };
-    };
-    const input = parseOnboardingInterviewInput(
-      { messages: [{ role: 'user', content: '学物理' }] },
-      '2026-04-20',
-      'Asia/Shanghai',
-    );
-    const { result } = await runOnboardingInterview(input, {
-      provider: mockSettings(),
-      transport,
-      onDelta: delta => { deltas.push(delta); },
-    });
-    expect(deltas.join('')).toBe('A B C\nD你好');
+    const prefix = JSON.stringify({ meta: 'x'.repeat(9000) }).slice(0, -1);
+    const payload = `${prefix},"reply":"A\\bB\\fC\\r\\nD\\u4f60好","ready":false,"suggestions":[]}`;
+    const { result, reply } = await streamInterview('学物理', payload.match(/[\s\S]{1,2}/g)!);
+    expect(reply).toBe('A B C\nD你好');
     expect(result.reply).toBe('A B C\nD你好');
   });
 });

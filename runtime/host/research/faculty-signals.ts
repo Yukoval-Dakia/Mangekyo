@@ -3,16 +3,16 @@ import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
-  canonicalJsonString, createPropagationHooks, derivationId, factId, gatherSnapshot, invalidateDerivationTree,
+  canonicalJsonString, createCommandReadContext, createPropagationHooks, derivationId, factId, gatherSnapshot, invalidateDerivationTree,
   listFactIds, listLiveFactRows, parseManifest, readAvailable, readFactRevHistory, readLearnerClock,
   readSlotDerivations, readSlotStatus, revalidateManifest, snapshotFactReaders, storeSettledValue,
   type Db, type DbTransaction, type DurableJobManager, type FactSnapshot, type LiveFactRow, type ManifestInput,
-  type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
+  type ModelCompetitionOutputV1, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { isAssessmentErrorStage, type AssessmentErrorStage } from '@mangekyo/module-activity/views/assessment-values';
-import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
+import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
@@ -21,7 +21,7 @@ import {
   posttestIssuanceType, posttestSubmissionType, retentionPaperType,
 } from '@mangekyo/module-activity/views/retention-posttest';
 import { studyTurnType } from '@mangekyo/module-activity/views/turn-values';
-import { asRecords, isNonEmptyString, optionalRecord, pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
+import { asRecords, isNonEmptyString, memoAsync, optionalRecord, pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import {
@@ -58,7 +58,9 @@ import {
 } from '@mangekyo/module-learner/views/model-competition';
 import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import modelCompetitionSlot from '@mangekyo/module-learner/slots/model-competition';
-import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
+import {
+  preSubmitConceptReader, type PreSubmitPitfallRuleCandidate, type WorkbookPreSubmitAuthority,
+} from '../knowledge/workbook-pre-submit.ts';
 import { loadedDeriver, stableId, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { competitionInputsAvailable, syncMisconceptionStates } from '../core/misconception-state.ts';
 import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
@@ -68,7 +70,7 @@ import {
   competitionPassReader, workbookCompetitionLoad,
 } from '../knowledge/competition-evidence.ts';
 import { openFactWith } from '../knowledge/claim-evidence.ts';
-import { openKnowledgeEdge } from '../knowledge/source-read.ts';
+import { scopedKnowledgeEdges, workbookQuestionReader } from '../knowledge/source-read.ts';
 import {
   livingMineTasks, scanStickyFactIds,
 } from './research-maintenance.ts';
@@ -196,7 +198,7 @@ export async function dispatchFacultySignals(input: {
     }
 
     const weakTopics = practiceSignals(flow.snap, topics);
-    const mine = livingMineTasks(flow.snapshots, researchPurpose, stickyIds);
+    const mine = await livingMineTasks(tx, flow.snapshots, researchPurpose, stickyIds, 'cruise');
     const card = mine.card?.candidate;
     const pattern = mine.overlay?.evidence.pattern;
     const livingMine = card && !dismissed.has(`lm-${card.candidateKey}`)
@@ -240,17 +242,17 @@ export async function dispatchFacultySignals(input: {
     const action = chosen?.wrongCount === undefined ? undefined : await host.lockedTx(tx =>
       tx.withLearnerWrite(tick => acceptHook(tx, tick, hooks.prep, 'attempt.submitted', chosen.wrongCount!, Date.now())));
     if (chosen && (chosen.wrongCount === undefined || (action?.kind === 'schedule_agent_job' && action.skillId === 'classroom-prep'))) {
-      out.classroomPrepDispatched = await schedule_agent_job.enqueue(jobs, FACULTY_PREP_JOB_KIND, {
+      out.classroomPrepDispatched = await schedule_agent_job.enqueueOnce(input.db, jobs, FACULTY_PREP_JOB_KIND, {
         requestId: stableId('faculty-cls-prep', chosen.key), topic: chosen.topic, minutes: 20,
         ...(chosen.conceptId ? { conceptId: chosen.conceptId } : {}),
         sources: scan.sources, rationale: chosen.rationale, budgetUsd: childBudget,
-      }).then(() => 1, () => 0);
+      }).catch(() => 0);
     }
   }
 
   if (scan.livingMine) {
     const { key, goal, kind } = scan.livingMine;
-    out.livingMineDispatched = await schedule_agent_job.enqueueOnce(jobs, FACULTY_CHILD_JOB_KIND, {
+    out.livingMineDispatched = await schedule_agent_job.enqueueOnce(input.db, jobs, FACULTY_CHILD_JOB_KIND, {
       sources: scan.sources, requestId: stableId('faculty-lm', `lm-${key}`),
       goal, scopeKey: `living_mine:${key}`, budgetUsd: childBudget, cruiseKey: input.cruiseKey,
       targetKind: 'living_mine', livingMineKind: kind, needsBlindReview: kind === 'emergency_card',
@@ -294,7 +296,7 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
     ref: { learner, id: row.id, rev: row.currentRev as Revision }, type: row.type, accessEpoch: row.accessEpoch,
   });
   return {
-    async loadRules(tx, scope, _paper, maySend) {
+    async loadRules(tx, scope, _paper, maySend, causes) {
       const recent = (type: string) => listLiveFactRows(tx, {
         types: [type], purposes: [scope.purpose], order: 'changed_desc', limit: 40,
       });
@@ -302,7 +304,7 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
       const use = scope.purpose;
       const rules = [...claims, ...assertions].flatMap(pitfallRules);
       if (use !== 'teaching' && use !== researchPurpose) return rules;
-      const { items } = await readMisconceptions(tx, maySend, undefined, { purpose: use });
+      const items = causes ? (await causes()).values() : (await readMisconceptions(tx, maySend, undefined, { purpose: use })).items;
       for (const item of items) {
         const { value } = item;
         if (!isAssessmentErrorStage(value.errorStage) || !value.sourceRefs.length) continue;
@@ -330,59 +332,98 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
       }
       return items;
     },
-    async prepareHistory(tx, scope, history, maySend) {
-      const read = snapshotFactReaders(tx)(scope.purpose, maySend);
+    async prepareHistory(tx, scope, history, recipient) {
+      const held = await listMemoryHolds(tx);
+      const maySend = (fact: FactSnapshot) => !held.has(fact.ref.id) && recipient(fact);
+      const readers = snapshotFactReaders(tx);
+      const read = readers(scope.purpose, maySend);
+      const openConcept = preSubmitConceptReader(tx, read, scope.purpose, maySend, held);
+      const edge = scopedKnowledgeEdges(tx, { recipient: 'workspace', purpose: scope.purpose, maySend, held }, readers);
+      const evidence = studioWorkbookEvidence(scope.purpose, maySend);
+      const linksFor = memoAsync((source: Parameters<typeof evidence.readItemConceptLinks>[1], through: Tick) =>
+        evidence.readItemConceptLinks(tx, source, through, edge));
       const ids = [...new Set(history.map(item => item.submission.id))];
       await read.preloadFollowing(ids);
-      const attempts = await Promise.all(ids.map(async id => {
+      const stages = new Map<string, ReturnType<typeof feedbackStages>>();
+      const attemptFor = memoAsync(async (id: ReturnType<typeof factId>) => {
         const fact = await openFactWith(read, id);
-        return fact?.type === workbookAttemptType ? trySync(() => workbookAttempt(fact.value)) : undefined;
-      }));
-      await read.preloadFollowing(attempts.flatMap(a => a ? [factId(a.paperId)] : []));
+        if (fact?.type !== workbookAttemptType) return;
+        stages.set(id, feedbackStages(fact.value));
+        return trySync(() => workbookAttempt(fact.value));
+      });
+      const attempts = await Promise.all(ids.map(attemptFor));
+      await read.preloadFollowing(attempts.flatMap(a => a
+        ? [factId(a.paperId), ...a.paper.questions.flatMap(q => q.conceptIds ?? [])] : []));
       await read.preloadPinned(attempts.flatMap(a => a?.paper.questions.flatMap(q =>
         q.sourceQuestionRef ? [{ id: factId(q.sourceQuestionRef.id), rev: q.sourceQuestionRef.rev }] : []) ?? []));
       const claims = await listLiveFactRows(tx, { types: [claimType], purpose: scope.purpose, order: 'id', limit: 24 });
       const sticky = claims.filter(row => isRecord(row.data) && row.data.sticky === true);
+      const grades = scope.purpose === 'teaching' || scope.purpose === researchPurpose
+        ? gradedMistakeReader(tx, maySend, true, scope.purpose, false, held) : undefined;
+      const review = scope.purpose === storagePurpose
+        ? openMountedWorkbookItems(tx, createCommandReadContext(tx, storagePurpose), undefined, true) : undefined;
+      if (review) {
+        const diagnosed = attempts.flatMap((a, i) => {
+          const diagnosedItems = stages.get(ids[i]!);
+          return a?.paper.questions.some(q => !q.sourceQuestionRef && diagnosedItems?.has(q.id))
+            ? [factId(a.paperId)] : [];
+        });
+        await review.preload(diagnosed);
+      }
+      const mount = memoAsync(async (id: ReturnType<typeof factId>) => {
+        const submission = await openFactWith(read, id);
+        return submission && workbookQuestionReader(tx, submission, { purpose: scope.purpose, held, maySend, track() {} });
+      });
+      const born = memoAsync((ref: FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, workbookAttemptType));
       return async (requested, item, cutoff): Promise<RecurringErrorEvidence | undefined> => {
         if (requested.learner !== tx.learner || requested.purpose !== scope.purpose || requested.recipient !== scope.recipient) return;
         const subSnap = await openFactWith(read, item.submission.id);
-        const attempt = subSnap?.type === workbookAttemptType ? trySync(() => workbookAttempt(subSnap.value)) : undefined;
-        if (!subSnap || !attempt || subSnap.ref.rev !== item.submission.rev) return undefined;
+        const attempt = await attemptFor(item.submission.id);
+        if (!subSnap || !attempt || subSnap.ref.rev !== item.submission.rev ||
+            subSnap.accessEpoch !== item.submission.accessEpoch || item.submission.learner !== tx.learner ||
+            item.submission.type !== workbookAttemptType || (attempt.focusIds && !attempt.focusIds.includes(item.itemId))) return;
         const fb = attempt.feedback.find(f => f.questionId === item.itemId && f.result === 'incorrect');
-        const errorStage = feedbackStages(subSnap.value).get(item.itemId);
+        const errorStage = stages.get(subSnap.ref.id)?.get(item.itemId);
         if (!fb || !errorStage) return undefined;
         const paperSnap = await openFactWith(read, factId(attempt.paperId));
         if (!paperSnap || paperSnap.type !== workbookPaperType) return undefined;
         const question = attempt.paper.questions.find(q => q.id === item.itemId);
-        if (!question?.sourceQuestionRef) return undefined;
-        const qSnap = await readAvailable(() =>
-          read.fact(factId(question.sourceQuestionRef!.id), { mode: 'pinned', rev: question.sourceQuestionRef!.rev }),
-        );
-        const birth = qSnap ? await readActivitySubmissionBirth(tx, subSnap.ref, workbookAttemptType) : undefined;
-        if (!qSnap || !birth?.unchanged || BigInt(birth.tick) > BigInt(cutoff.observedThrough)) return undefined;
-        const evidence = studioWorkbookEvidence(scope.purpose, maySend);
-        const ind = await evidence.readPreSubmitIndependence(
-          tx, { id: factId(attempt.paperId), rev: attempt.paperRev ?? paperSnap.ref.rev }, item.itemId,
-          { learner: scope.learner, id: subSnap.ref.id, rev: subSnap.ref.rev }, birth.tick,
-        );
-        if (!ind.independent) return undefined;
-        const links = await evidence.readItemConceptLinks(tx, question.sourceQuestionRef, cutoff.observedThrough, edgeId =>
-          openKnowledgeEdge(tx, edgeId, { recipient: 'workspace', purpose: scope.purpose, maySend }),
-        );
-        const conceptSnap = links[0] ? await openFactWith(read, factId(links[0].conceptId)) : undefined;
-        if (!conceptSnap || !['content.asset', 'activity.workspaceEntry'].includes(conceptSnap.type)) return undefined;
+        if (!question || !Object.hasOwn(attempt.answers, item.itemId)) return;
+        const reference = question.sourceQuestionRef;
+        const qSnap = reference && await readAvailable(() => read.fact(factId(reference.id), { mode: 'pinned', rev: reference.rev }));
+        if (reference && !qSnap) return;
+        const mounted = grades ? undefined : await (await mount(subSnap.ref.id))?.(item.itemId);
+        const birth = grades ? await born(subSnap.ref) : mounted?.birth;
+        if (!birth?.unchanged || BigInt(birth.recordedAt) > BigInt(cutoff.observedThrough)) return;
+        if (grades) {
+          const result = await grades(subSnap, item.itemId);
+          const wrong = result?.wrong.find(w => w.questionId === item.itemId);
+          if (wrong?.result !== 'incorrect' || wrong.errorStage !== errorStage ||
+              (wrong.helpLevel && wrong.helpLevel !== 'independent')) return;
+        }
+        const paper = { id: factId(attempt.paperId), rev: attempt.paperRev ?? paperSnap.ref.rev };
+        const independent = review
+          ? (await review(subSnap.ref, paper, item.itemId, birth.tick, undefined, question)).process.helpLevel === 'independent'
+          : (await evidence.readPreSubmitIndependence(tx, paper, item.itemId, subSnap.ref, birth.tick)).independent;
+        if (!independent) return;
+        const links = await linksFor(reference, cutoff.observedThrough);
+        const targets = new Set(links.map(l => factId(l.conceptId)));
+        if (question.kind !== 'bank') for (const id of question.conceptIds ?? []) targets.add(id);
+        const concepts = (await Promise.all([...targets].map(openConcept))).filter(c => c !== undefined);
+        if (!concepts[0]) return;
         const activity = busWitnessOf(paperSnap);
-        const source = { ref: busWitnessOf(qSnap, 'pinned'), itemId: 'question' };
+        const source = qSnap ? { ref: busWitnessOf(qSnap, 'pinned'), itemId: 'question' } : { ref: activity, itemId: item.itemId };
         const grade = busWitnessOf(subSnap);
         return {
           submission: item.submission, itemId: item.itemId, activity, source, grade,
           admittedAt: birth.tick, basis: [activity, source.ref, ...sticky.map(row => witness(tx.learner, row))],
           event: {
             ref: subSnap.ref.id, rev: subSnap.ref.rev, occurred_at: attempt.submittedAt,
-            concept_ids: [...new Set(links.map(l => factId(l.conceptId)))], item_novelty: 'same',
+            concept_ids: concepts.map(c => c.ref.id), item_novelty: 'same',
             help_level: 'independent', outcome: 'incorrect', claim_ids: sticky.map(row => row.id), error_stage: errorStage,
           },
-          evaluation: { ref: grade, concept: busWitnessOf(conceptSnap), basis: [] },
+          evaluation: { ref: grade, concept: busWitnessOf(concepts[0]), basis: [],
+            otherConcepts: concepts.slice(1).map(c => busWitnessOf(c)) },
         };
       };
     },

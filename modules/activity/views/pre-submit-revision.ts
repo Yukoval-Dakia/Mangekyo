@@ -85,7 +85,7 @@ export async function openFrozenPreSubmitPaper(params: {
   readonly witness: BusWitness; readonly isDenied: (error: unknown) => boolean;
   readonly readConceptLinks: (source: WorkbookPaper['questions'][number]['sourceQuestionRef']) =>
     Promise<readonly { conceptId: string; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?, (true | undefined)?])[] }[]>;
-}) {
+}, openDirect?: (id: FactId) => Promise<FactSnapshot | undefined>) {
   const skip = (error: unknown) => isUnavailable(error, params.isDenied);
   const opened = await openFactOrNull(params.read, params.witness.id, { mode: 'following' }, skip);
   if (!opened || opened.type !== workbookPaperType || opened.ref.rev !== params.witness.rev || opened.accessEpoch !== params.witness.accessEpoch) return undefined;
@@ -104,7 +104,17 @@ export async function openFrozenPreSubmitPaper(params: {
       for (const link of links) {
         for (const [dep, mode] of link.opened) basis.track(dep, mode ?? 'following');
       }
-      items.push({ itemId: question.id, number: index + 1, conceptIds: [...new Set(links.map(link => link.conceptId))] });
+      const concepts = new Set(links.map(link => link.conceptId));
+      if (openDirect && question.kind !== 'bank') {
+        for (const id of question.conceptIds ?? []) {
+          if (concepts.has(id)) continue;
+          const concept = await openDirect(id);
+          if (concept?.ref.id !== id) continue;
+          basis.track(concept);
+          concepts.add(id);
+        }
+      }
+      items.push({ itemId: question.id, number: index + 1, conceptIds: [...concepts] });
     }
     return { ref: params.witness, items, basis: basis.values() };
   }, skip);

@@ -14,7 +14,7 @@ import {
 } from '@mangekyo/teaching/workspace-tools';
 import {
   createAgentCheckpointStore, ensureAgentCheckpoints, ensureLearnerRow, factId, listFactsStatus,
-  isRecord, readAvailable, readRecordedCommand, readSupersedingFacts,
+  isRecord, readAvailable, readProposalById, readRecordedCommand, readSupersedingFacts,
   admitBackgroundTask, requestWork,
   type CommandId, type DbTransaction, type LoadedModule, type Tick,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
@@ -211,7 +211,7 @@ async function projectWrites(
   tx: ReadTransaction, writes: readonly WorkspaceWriteReceipt[], check: ExternalSourceCheck,
 ): Promise<readonly WorkspaceWriteView[]> {
   const ids = writes.filter(workspaceWriteNeedsCurrentFact).map(w => w.id);
-  if (!ids.length) return writes;
+  if (!ids.length && !writes.some(w => w.activity?.status === 'proposed' && w.activity.level === 3)) return writes;
   const facts = new Map((await listFactsStatus(tx, ids)).map(row => [row.id, row]));
   const memoryTypes = new Set<string>();
   const pending = writes.map(write => {
@@ -228,6 +228,11 @@ async function projectWrites(
   );
   return Promise.all(
     pending.map(async ({ write, fact, savedPage, current, memoryType }) => {
+      if (write.activity?.status === 'proposed' && write.activity.level === 3) {
+        const proposal = await readProposalById(tx, write.activity.proposalId as CommandId);
+        if (proposal?.state === 'pending') return write;
+        return { id: write.id, rev: write.rev, title: '排期回执', activity: { status: 'changed' as const } };
+      }
       if (write.question?.status === 'saved') {
         const status = await questionWriteStatus(tx, factId(write.id), write.rev, write.question.undo_token, check);
         return status === 'saved' ? write : { id: write.id, rev: write.rev, title: '题目回执', question: { status } };
@@ -647,11 +652,11 @@ export async function openStudio(
     if (currentObject) {
       if (selected !== 'companion' || attachment)
         throw new RequestError(400, '当前学习对象只用于未附选段的自由对话。');
-      if (!workspaceRevision) throw new RequestError(403, '此模型未获准访问学习工作区。');
+      if (!workspaceRevision) throw new RequestError(403, '此模型未获准访问学习工作区。', 'workspace_grant_required');
       const opened = await host.snapshot(tx =>
         readCurrentLearningObject(tx, currentObject, externalSourceRecipient(modelRecipientId(settings, workspaceRevision))),
       );
-      if (!opened) throw new RequestError(403, '无法为本轮打开该版本及所需依据。请核对教学用途和版本。');
+      if (!opened) throw new RequestError(403, '无法为本轮打开该版本及所需依据。', 'current_record_unavailable');
       boundObject = { ...currentObject, basisDigest: opened.basisDigest };
     }
 
@@ -708,6 +713,27 @@ export async function openStudio(
 
   return {
     classrooms: openClassrooms(db, activity, hooks, abandonInteraction),
+    async recordTitle(id: string, query: URLSearchParams) {
+      const record = studyCurrentObjectRequest({ id, kind: query.get('kind'), rev: Number(query.get('rev')) });
+      if (!record || (record.kind !== 'attempt' && record.kind !== 'page')) return null;
+      const settings = await loadSettings('companion');
+      const revision = await workspaceRouteRevision(settings);
+      if (!revision) return null;
+      const recipient = modelRecipientId(settings, revision);
+      const maySend = externalSourceRecipient(recipient);
+      const result = await host.snapshot(async tx => {
+        const held = await listMemoryHolds(tx);
+        if (held.has(id)) return null;
+        const current = await readAvailable(() => host.read(tx, purpose).fact(factId(id), { mode: 'following' }));
+        if (current?.ref.rev !== record.rev) return null;
+        const opened = await readCurrentLearningObject(tx, record, maySend, undefined, purpose, 'preview', held);
+        const title = opened?.view.title.trim();
+        return title && !isUlid(title) ? { id, kind: record.kind, rev: record.rev, title } : null;
+      });
+      if (!result) return null;
+      const latest = await loadSettings('companion');
+      return await workspaceRouteRevision(latest) === revision && modelRecipientId(latest, revision) === recipient ? result : null;
+    },
     abandonInteraction,
     requeueTurn: (tx: DbTransaction, tick: Tick, id: FactId) => queueSubmittedTurn(tx, tick, id, true),
     start: async (selected: CaseId, reqId: string, question?: unknown, shared?: unknown, ...rest: unknown[]) => {
@@ -737,6 +763,7 @@ export async function openStudio(
         return submitOrReplay(req, last.submission.caseId, rest);
       }
       if (last.submission.caseId !== 'companion') throw new RequestError(409, '请先等同伴完成这一轮。');
+      if (last.submission.turnOnly) throw new RequestError(409, '仅本轮对话不能追加追问。');
       const existing = steerReqs.get(reqId);
       if (existing && (existing.turnId !== last.id || existing.text !== text))
         throw new RequestError(409, '同一个提交标识已经用于不同内容。');

@@ -202,10 +202,11 @@ export async function runCompanionAgent(
       },
     });
     const { residentHints } = built;
+    const pair = options.interaction?.boundPair;
     const ask = options.stopQuestions ? undefined : options.interaction?.tool;
-    const specs = ask ? [...built.specs, ask] : built.specs;
+    const specs = pair ? (ask ? [ask] : []) : ask ? [...built.specs, ask] : built.specs;
     if (options.readLesson) specs.push(options.readLesson);
-    if (options.recordMotif) specs.push(motifReportSpec(options.recordMotif, learnerQuote => {
+    if (!pair && options.recordMotif) specs.push(motifReportSpec(options.recordMotif, learnerQuote => {
       const probes = new Map<string, string>();
       extractLearnerUtterances(liveMessages, probes);
       const checkId = probes.get(learnerQuote);
@@ -296,6 +297,7 @@ export async function runCompanionAgent(
         const planning = !capabilities.stopQuestions && capabilities.latestMount === 'none' && capabilities.latestAsk === 'none';
         const visual = planning && capabilities.canMount && options.provider.visualMode !== 'simple';
         const content = [
+          pair && capabilities.canAsk && '已绑定旧题，用 ask_learner 发起 discriminate，题面和选项由宿主提供。',
           // Recompute pacing after a checkpoint. Do not replay tool-dependent suggestions on fallback or after a response.
           options.stopQuestions || (planning && tools.length) ? options.craft : undefined,
           companionRecallGuidance(messages, tools),
@@ -354,6 +356,15 @@ export async function runCompanionAgent(
           ...turnUsage(state),
           ...(savedTurnState !== undefined ? { savedTurnState } : {}),
         };
+        if (pair) {
+          const { latestAsk, stopQuestions } = mountGuard.capabilities([], Boolean(options.stopQuestions));
+          const { before, change, after } = pair.contrast;
+          let message = '本次盲选没有完成，请回到今天重新选择。';
+          if (stopQuestions || latestAsk === 'skipped') message = '已停止这次盲选。';
+          else if (pair.complete && latestAsk === 'answered')
+            message = `第一题只改一个条件：${change}。原来是${before}，改变后对比「${after[0]}」和「${after[1]}」。`;
+          return { message, ...meta };
+        }
         if (!msg && writes?.length)
           return {
             message: '已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。',
@@ -391,12 +402,12 @@ export async function runCompanionAgent(
       useRecoveryGuard: Boolean(options.learningTools || ask || workspace || registry.has('run_sandbox')),
       sink: {
         ...forwardProgress(options.onProgress && (async progress => {
-          if (progress.phase !== 'replying' || (!review.diagram && !review.tentative)) await options.onProgress?.(progress);
+          if (progress.phase !== 'replying' || (!pair && !review.diagram && !review.tentative)) await options.onProgress?.(progress);
         })),
-        ...(streamReply && options.onTextDelta ? { onTextDelta: async (delta: string) => {
+        ...(streamReply && !pair && options.onTextDelta ? { onTextDelta: async (delta: string) => {
           if (!review.tentative && !review.diagram) await options.onTextDelta?.(delta);
         } } : {}),
-        onThinking: delta => emit({ kind: 'thinking', delta }),
+        onThinking: delta => pair ? undefined : emit({ kind: 'thinking', delta }),
         onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
         onToolEnd: info => {
           if (info.status === 'done' && info.name === 'propose_standing_directive') receipts.draft = true;
@@ -503,6 +514,7 @@ export async function executeCompanionTurn<
     slotType: string;
     submission: TTurn;
     interaction?: StudyAgentOptions['interaction'];
+    blindEvidence?: string;
     learningV1: boolean;
     mkxCanary?: boolean;
     allowDirectiveDraft?: boolean;
@@ -630,7 +642,7 @@ export async function executeCompanionTurn<
   }
   const classroom = submission.classroom;
   if (classroom?.mode === 'start' || classroom?.mode === 'adjust') answer = `${liveClassroomPrompt}\n${answer}`;
-  let evidenceMessage: string | undefined;
+  let evidenceMessage = params.blindEvidence;
   let readLesson: StudyAgentOptions['readLesson'];
   let classroomQuotes: StudyAgentOptions['classroomQuotes'];
   if (classroom?.mode === 'chat' && ports.loadClassroomFocus) {
@@ -736,6 +748,7 @@ export async function executeCompanionTurn<
     (await ports.readToolContract('management-context', 'read_context', 'management')) === 'management';
   const isPrepareTurn = attachment?.mode === 'prepare' && !submission.parentId;
   const displayOnly = stopCompanionQuestions(teachingCraft);
+  if (displayOnly && params.interaction?.boundPair && !params.interaction.answered) throw new ChangedEvidence();
   const workspace = (classroom ? (learningV1 || classroom.mode !== 'adjust') : submission.workspaceRevision)
     ? ports.openWorkspace({
         displayOnly,

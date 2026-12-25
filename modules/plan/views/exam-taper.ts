@@ -184,15 +184,20 @@ export function projectExamReview(
     const linked = targets.flatMap(target => (byAttempt.get(target.attemptId) ?? []).filter(row =>
       row.submission.rev === target.attemptRev && row.itemId === target.itemId &&
       row.exposure === 'independent' && (row.outcome === 'partial' || row.outcome === 'incorrect')));
-    const labels = linked.length ? linked.flatMap(row => titles.get(row.conceptId) ?? [])
-      : inScope(policy, candidate.topic) ? [examScopeTitle(candidate.topic)] : [];
-    return labels.map(topic => ({ topic: topic.trim(), paperId: candidate.open?.id }));
+    const labels = linked.length ? linked.flatMap(({ conceptId }) => {
+      const topic = titles.get(conceptId);
+      return topic ? [{ topic, conceptId }] : [];
+    }) : inScope(policy, candidate.topic) ? [{ topic: examScopeTitle(candidate.topic), conceptId: null }] : [];
+    return labels.map(row => ({ ...row, topic: row.topic.trim(), paperId: candidate.open?.id }));
   });
-  const shaky = concepts.filter(c => c.state === 'observed' && c.condition === 'shaky').map(label);
-  const topics = [...pending.map(item => item.topic), ...shaky].map(t => t.trim()).filter(Boolean);
-  const pocketTopics = policy.stage === 'exam_day' ? [] : [...new Set(topics)].slice(0, 3);
+  const shaky = concepts.filter(c => c.state === 'observed' && c.condition === 'shaky')
+    .map(c => ({ topic: label(c), conceptId: c.conceptId }));
+  const ordered = [...pending, ...shaky].filter(row => row.topic);
+  const picks = policy.stage === 'exam_day' ? [] : ordered.filter((row, i) =>
+    ordered.findIndex(other => other.topic === row.topic) === i).slice(0, 3);
+  const pocketTopics = picks.map(row => row.topic);
   const pendingPaperIds = new Set(pending.flatMap(({ topic, paperId }) => paperId && pocketTopics.includes(topic) ? [paperId] : []));
-  return { concepts, pocketTopics, pendingPaperIds };
+  return { concepts, pocketTopics, pocketConceptIds: picks.map(row => row.conceptId), pendingPaperIds };
 }
 
 export function examTaperReviewTopics(

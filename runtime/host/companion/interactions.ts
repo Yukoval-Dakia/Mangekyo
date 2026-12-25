@@ -22,6 +22,7 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner } from '../core/identity.ts';
 import { readableAnswers } from './readable-answers.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
+import type { InterleavedQuestion } from '@mangekyo/module-plan/views/interleaved-discrimination';
 
 const text = { type: 'string' };
 const pathSchema = {
@@ -118,8 +119,21 @@ const storedTurnState = (raw: unknown) => {
   return rec && 'turnState' in rec ? rec.turnState : undefined;
 };
 
+export function blindChoice(items: readonly InterleavedQuestion[], index: number, turn: string) {
+  const item = items[index];
+  if (!item || items.length !== 2) throw new LearnerPromptError('args');
+  const order = [...items];
+  if (Number.parseInt(stableId(turn, item.questionId)[0]!, 16) % 2) order.reverse();
+  return {
+    kind: 'single_choice', intent: 'discriminate', skippable: true, conceptIds: [item.conceptId],
+    prompt: item.prompt, options: order.map((q, i) => ({ id: 'm' + i, label: q.strategy })),
+    expectedOptionId: 'm' + order.indexOf(item),
+  };
+}
+
 export function learnerInteraction(
   db: Db, session: string, turn: string, simple: boolean, answered: boolean, classroom = false,
+  blind?: readonly InterleavedQuestion[], checkCount = Number(answered),
 ) {
   const host = studioHost(db);
   const store = createAgentCheckpointStore(db, studioLearner, session);
@@ -188,7 +202,7 @@ export function learnerInteraction(
       let checkpoint;
       let prompt;
       try {
-        const { fallback, ...draft } = args;
+        const { fallback, ...draft } = blind ? { ...blindChoice(blind, checkCount, turn), fallback: undefined } : args;
         const input = normalizePrompt(draft);
         prompt = parseLearnerPrompt({ ...input, fallback });
         checkpoint = { ...input, promptSummary: prompt.fallback };
@@ -221,7 +235,7 @@ export function learnerInteraction(
     },
   };
   return {
-    tool, answered, store,
+    tool, answered, store, ...(blind && { boundPair: { complete: checkCount === 2, contrast: blind[0]!.discriminator } }),
     bindState(capture: () => unknown) { readState = capture; },
     async loadState() {
       const pending = await store.readPending(turn) as PendingTurn | undefined;

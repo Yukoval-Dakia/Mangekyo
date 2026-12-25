@@ -74,7 +74,12 @@ function InlineEditForm(props: {
     try {
       await props.onSubmit(draft!.text.trim(), draft!.key);
       setDraft(null);
-    } catch (f) { setError(failureMessage(f, props.fallbackError)); } finally { setBusy(false); }
+    } catch (f) {
+      if (f instanceof ApiError && f.code === 'intake_concept_conflict') {
+        setError(f.message + '。参考答案已保留在输入框。请移除下方冲突标签，或改为已授权的概念后重新核准。');
+        setDraft(current => current && { ...current, key: requestId() });
+      } else setError(failureMessage(f, props.fallbackError));
+    } finally { setBusy(false); }
   }
   return (
     <form className="intake-correction" onSubmit={e => void handleSubmit(e)}>

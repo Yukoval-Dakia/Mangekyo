@@ -15,7 +15,7 @@ import { grantsPurpose, trySync } from '../core/read-support.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isExternalSourceUnconfirmed, isFactReadDenied,
   isFactUnavailable, isFactWitnessMismatch, isJson, isUneditedCompanionDraft, isKernelErrorKind, readable,
-  readEdgeDirectory, recordLocalRead, stableId, type Db,
+  readEdgeDirectory, recordLocalRead, snapshotFactReaders, stableId, type Db,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -44,7 +44,7 @@ import { parseQuestionMetaProposal, parseSaveQuestion, QuestionAuthoringError } 
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { previewQuestionMeta, QuestionMetaConflict, questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
-import { checkQuestionRevisionSources } from '../knowledge/question-meta-review.ts';
+import { checkQuestionRevisionSources, questionReviewGrant } from '../knowledge/question-meta-review.ts';
 import { buildWorkspaceQuestionCommands } from '../knowledge/authoring.ts';
 import { pickOpenLearningBatchFailure } from '@mangekyo/module-content/views/workspace-slice';
 import {
@@ -159,6 +159,7 @@ async function openLearningBatch(
     board?: ((id: string) => Promise<BoardEvidence | undefined>) | undefined;
     currentObject?: { alias: string; sourceRef: SourceRefV1 } | undefined;
     trackAssessment?: ((basis: WorkspaceAssessmentBasis) => void) | undefined;
+    trackRetention?: ((basis: RetentionBasis) => void) | undefined;
   },
   read: (ref: string | SourceRefV1, track: SourceTrack) => Promise<OpenedLearningRecord | undefined>,
 ) {
@@ -241,6 +242,7 @@ async function openLearningBatch(
     if (args.lens === 'diagnose') {
       const diagnosis = await readWorkbookDiagnosis(tx, ref, {
         maySend: access.maySend, track, ...(access.trackAssessment ? { trackAssessment: access.trackAssessment } : {}),
+        ...(access.trackRetention ? { trackRetention: access.trackRetention } : {}),
       });
       if (!diagnosis)
         return learningToolError(access.known(id) ? 'basis_stale' : 'not_found', 'refs', '没有可用于诊断的已交卷作答及获准题源。');
@@ -501,7 +503,9 @@ function openWorkspaceQuestion(
           const review = command.type === 'content.proposeQuestionMeta';
           const result = await propose_revision(handle, {
             actor: 'companion', purpose: review && useStorage ? 'storage' : commandPurpose,
-            id: cmdKey(command.key), type: command.type, input: command.input,
+            id: cmdKey(command.key), type: command.type,
+            input: review && maySend.recipientId
+              ? { ...command.input, reviewGrant: await questionReviewGrant(tx, maySend.recipientId) } : command.input,
           }, opened.protectedQuestion ? { impact: 'original' } : { review });
           if (result.autonomy !== 'green') {
             if (!review) return result.proposal_id;
@@ -540,12 +544,18 @@ export async function reopenWorkspaceBasis(
   host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient,
   submissionOnlyKeys: ReadonlySet<string> = new Set(), check?: ExternalSourceCheck,
 ) {
+  if (host.learner !== tx.learner) throw new FactReadDeniedError('recipient', '读取范围不一致。');
+  const unique = new Map(witnesses.map(w => [JSON.stringify([workspaceProofKey(w), w.epoch, w.type]), w]));
+  const base = snapshotFactReaders(tx)(purpose, maySend);
+  const inputs = [...unique.values()].map(workspaceInput);
+  await base.preloadFollowing(inputs.map(w => w.id));
+  await base.preloadPinned(inputs.filter(w => w.mode === 'pinned'));
   const reader = createExternalSourceReader(tx, {
-    purpose, recipient: maySend, base: host.trackingReader(tx, purpose, maySend), ...(check && { check }),
+    purpose, recipient: maySend, base, ...(check && { check }),
   });
   const bankWitnesses: WorkspaceWitness[] = [];
   let derivedSource = false;
-  for (const witness of witnesses) {
+  for (const witness of unique.values()) {
     const fact = await reader.reopen({ ...workspaceInput(witness), type: witness.type });
     if (fact.type === workbookAttemptType && submissionOnlyKeys.has(revKey(fact.ref))) continue;
     await readFrozenWorkbookRecord(reader, fact, (source, mode) => bankWitnesses.push(toWitness(source, mode)));
@@ -626,7 +636,7 @@ type LocalReadPayload = {
   retentionBasis?: RetentionBasis[]; intakeImage?: IntakeImage; todoBasis?: { source: { id: string } };
 };
 // Older receipts could contain embedded prompts without witnessing the original paper.
-const workbookProjectionVersion = 2;
+const workbookProjectionVersion = 3;
 const readItems = (name: string, value: ReadValue) => name === 'open_learning' ? (value.items ?? []) : [value];
 
 function staleRead(name: string, args: Record<string, unknown>, payload: LocalReadPayload, legacyWorkbook: boolean) {
@@ -888,7 +898,12 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         };
         const assessmentBasis: WorkspaceAssessmentBasis[] = [];
         const retentionBasis: RetentionBasis[] = [];
-        const trackAssessment = options.trackAssessment ? (b: WorkspaceAssessmentBasis) => assessmentBasis.push(b) : undefined;
+        const trackAssessment = options.trackAssessment ? (b: WorkspaceAssessmentBasis) => {
+          if (!assessmentBasis.some(a => a.slot.derivationId === b.slot.derivationId)) assessmentBasis.push(b);
+        } : undefined;
+        const trackRetention = options.trackRetention ? (b: RetentionBasis) => {
+          if (!retentionBasis.some(r => r.slot.derivationId === b.slot.derivationId)) retentionBasis.push(b);
+        } : undefined;
         const access = { known: (id: string) => sources.has(id), track, maySend };
         let text: string;
         let intakeImage: IntakeImage | undefined;
@@ -916,7 +931,9 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           } else {
             text = JSON.stringify(
               await openLearningBatch(
-                tx, parsed as OpenLearningArgs, { ...access, board: boardFor, trackAssessment, currentObject: options.currentObject?.view },
+                tx, parsed as OpenLearningArgs, {
+                  ...access, board: boardFor, trackAssessment, trackRetention, currentObject: options.currentObject?.view,
+                },
                 async (ref, itemTrack) =>
                   (await readPosttestSlot(tx, ref, itemTrack)) ??
                   readWorkspaceReference(tx, ref, itemTrack, maySend, parsed.part.kind === 'assessment' ? trackAssessment : undefined),
@@ -941,7 +958,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           ...(pythonAttempts ? { pythonAttemptsProjection: 1 } : {}),
           workbookProjection: workbookProjectionVersion,
           ...(onlyKeys.length ? { submissionOnlyKeys: onlyKeys } : {}),
-          ...(name === 'read_learner_radar' ? { retentionBasis } : {}),
+          ...(retentionBasis.length || name === 'read_learner_radar' ? { retentionBasis } : {}),
         });
       },
       authorize,

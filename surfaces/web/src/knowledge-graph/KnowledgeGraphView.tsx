@@ -34,9 +34,10 @@ function useIsDesktop(): boolean {
 function useGraphData(props: KnowledgeGraphViewProps) {
   const options = {
     enabled: props.fetchOnMount !== false && props.data === undefined,
-    watchDeletionWatermark: true, keepStaleOnError: false,
+    watchDeletionWatermark: true, refreshOnFocus: true, keepStaleOnError: false,
   };
-  const graph = useLiveResource({ ...options, subscribe: subscribeProposals, path: '/knowledge/graph' });
+  const query = new URLSearchParams({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' });
+  const graph = useLiveResource({ ...options, subscribe: subscribeProposals, path: `/knowledge/graph?${query}` });
   const reviews = useLiveResource<RawMistakeEntry[]>({ ...options, path: '/review' });
   const raw = props.data ?? graph.data;
   const data = useMemo(() => normalizeKnowledgeGraphResponse(raw), [raw]);
@@ -335,7 +336,7 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
     () => new Set(dimBlanks ? nodes.filter(n => extras.meta.get(n.id)?.visualRole === 'strategic_blank').map(n => n.id) : []),
     [dimBlanks, extras.meta, nodes],
   );
-  const estimate = dayOffset === null ? extras.target : extras.daily[dayOffset];
+  const day = Math.min(dayOffset ?? 0, Math.max(0, extras.daily.length - 1));
 
   const selectNode = (id: string) => {
     if (!visibleNodes.some(node => node.id === id)) {
@@ -450,14 +451,14 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
               { value: 'all', label: '全部材料' }, { value: 'textbooks', label: '已有活教材' }, { value: 'mistakes', label: '含错题' },
             ]} />
           <ExamDecayTimelineBar
-            dayOffset={dayOffset ?? extras.targetOffset}
+            dayOffset={day}
+            target={extras.target}
+            estimate={extras.daily[day]}
             maxDays={Math.max(0, extras.daily.length - 1)}
             onReset={dayOffset === null ? undefined : () => setDayOffset(null)}
-            {...(dayOffset === null && extras.targetDate ? { targetDateLabel: extras.targetDate } : {})}
+            {...(extras.targetDate ? { targetDateLabel: extras.targetDate } : {})}
             calmShieldActive={extras.calmShield}
             calmShieldNotice={extras.shieldNotice}
-            crossingCount={estimate?.count ?? null}
-            unknownCount={estimate?.unknown ?? 0}
             fireEdgeCount={extras.fireCount}
             dimStrategicBlanks={dimBlanks}
             onDayOffsetChange={setDayOffset}

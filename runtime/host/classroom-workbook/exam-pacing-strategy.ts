@@ -13,11 +13,12 @@ import {
 } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
 import {
-  buildPacingReminderPlaybook, pacingReminderScope, projectPacingReminder,
+  buildPacingReminderPlaybook, pacingOpeningLine, pacingReminderScope, projectPacingReminder,
 } from '@mangekyo/module-learner/views/exam-pacing-reminder';
 import { readWorkbookAppealGrades, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { playbookType, proposePlaybookCommand } from '@mangekyo/module-learner/views/playbook';
 import type { ExamPacingReview } from '@mangekyo/module-plan/views/exam-pacing-and-reentry';
+import { localDay } from '@mangekyo/module-plan/views/validation';
 import {
   endpointRequestId, RequestError, stableId, storageRead, studioHost, studioLearner, studioModule,
 } from '../core/index.ts';
@@ -43,7 +44,7 @@ async function gradingBasis(
 }
 
 export async function readPacingReminder(
-  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, paperId: FactId, includeOtherPapers: boolean,
+  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, paperId: FactId, includeOtherPapers: boolean, zone?: string | null,
 ) {
   const target = await openFact(read, paperId);
   if (target?.type !== workbookPaperType || await readPracticeCustody(read, await practiceCustodyId(paperId))) return;
@@ -54,12 +55,12 @@ export async function readPacingReminder(
     for await (const fact of scanTypedFacts(tx, read, playbookType, filter)) {
       const entry = projectPacingReminder(fact.value, now);
       if (!entry || (filter === query && entry.paperId === paperId)) continue;
-      const { witness, line } = entry;
+      const { witness } = entry;
       const source = await openFact(read, witness.id);
       if (source?.type !== workbookAttemptType || !grantsPurpose(source.purpose, workbookResearchPurpose)) continue;
       if (source.ref.rev !== witness.rev || source.accessEpoch !== witness.accessEpoch) continue;
       const attempt = workbookAttempt(source.value);
-      if (attempt.paperId !== entry.paperId) continue;
+      if (attempt.paperId !== entry.paperId || attempt.focusIds || !attempt.paper.assessmentRelease) continue;
       const origin = factId(entry.paperId);
       if (origin !== paperId && await readPracticeCustody(read, await practiceCustodyId(origin))) continue;
       try {
@@ -68,12 +69,12 @@ export async function readPacingReminder(
         if (isWorkbookUnavailable(error)) continue;
         throw error;
       }
-      if (attempt.paper.assessmentRelease) {
-        const birth = await readFactCommandBirth(tx, fact.ref.id, { rev: 1, commandTypes: [proposePlaybookCommand] });
-        const envelope = birth?.commandInput as { input?: { gradingBasis?: string } } | undefined;
-        const expected = envelope?.input?.gradingBasis;
-        if (!expected || expected !== await gradingBasis(tx, read, source)) continue;
-      }
+      const birth = await readFactCommandBirth(tx, fact.ref.id, { rev: 1, commandTypes: [proposePlaybookCommand] });
+      const envelope = birth?.commandInput as { input?: { gradingBasis?: string; recoveredSkip?: boolean } } | undefined;
+      const expected = envelope?.input?.gradingBasis;
+      if (!expected || expected !== await gradingBasis(tx, read, source)) continue;
+      const day = zone ? localDay(attempt.submittedAt, zone) : undefined;
+      const line = pacingOpeningLine(day, envelope?.input?.recoveredSkip === true);
       return { id: fact.ref.id, rev: fact.ref.rev, line, attemptId: witness.id, paperId: entry.paperId };
     }
   }
@@ -119,8 +120,9 @@ export async function savePacingReminder(
     return { hasResearch, basis, postGrantBasis };
   });
   const result = await review();
+  const formalProcess = result.formalProcesses?.some(ref => ref.id === attemptId && ref.rev === revision);
   const positive = result.positiveStrategyExamples.find(row => row.attemptId === attemptId && row.attemptRev === revision)
-    ?? (result.status === 'ready' && derive
+    ?? (formalProcess && derive
       ? await recoveredSkip(db, paperId, attemptId, revision, derive, snapshot.hasResearch) : undefined);
   const modules = await Promise.all([studioModule('learner'), studioModule('activity')]);
   return host.lockedTx(async tx => {
@@ -130,8 +132,8 @@ export async function savePacingReminder(
     if (saved?.id === id && saved.attemptId === attemptId) return { ...saved, undo_token: token };
     if (saved || await readRecordedCommand(tx, token)) throw changed();
     const hasResearch = grantsPurpose(submitted.purpose, workbookResearchPurpose);
-    if (result.status !== 'ready' || !positive || submitted.ref.rev !== revision || hasResearch !== snapshot.hasResearch) throw changed();
-    if (snapshot.basis === undefined || snapshot.basis !== await gradingBasis(tx, read, submitted)) throw changed();
+    if (!positive || submitted.ref.rev !== revision || hasResearch !== snapshot.hasResearch) throw changed();
+    if (!snapshot.basis || snapshot.basis !== await gradingBasis(tx, read, submitted)) throw changed();
     const send = host.boundHandler(modules, hooks, tx);
     let storedBasis = snapshot.basis;
     if (!hasResearch) {
@@ -142,14 +144,15 @@ export async function savePacingReminder(
       });
       submitted = await read.fact(attemptId, { mode: 'following' });
       const nextBasis = await gradingBasis(tx, read, submitted);
-      if (snapshot.postGrantBasis === undefined || nextBasis !== snapshot.postGrantBasis) throw changed();
+      if (!nextBasis || nextBasis !== snapshot.postGrantBasis) throw changed();
       storedBasis = nextBasis;
     }
     const data = buildPacingReminderPlaybook(paperId, positive, {
       id: attemptId, rev: submitted.ref.rev, accessEpoch: submitted.accessEpoch,
     });
     const receipt = await send({
-      id: token, purpose: 'storage', type: proposePlaybookCommand, input: { id, data, gradingBasis: storedBasis },
+      id: token, purpose: 'storage', type: proposePlaybookCommand,
+      input: { id, data, gradingBasis: storedBasis, recoveredSkip: !('laterCreditCount' in positive) },
     });
     const ref = receipt.wrote.find(row => row.id === id);
     if (receipt.state !== 'done' || !ref) throw changed();

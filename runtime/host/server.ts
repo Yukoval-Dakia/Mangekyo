@@ -334,6 +334,7 @@ const facultyArtifacts = openFacultyArtifacts(
 );
 const faculty: FacultyOrchestrator = openFacultyOrchestrator({
   db, storeId, modules: [companion, learner, content, activity], jobs: durableJobs, preemption,
+  shouldAutoDispatch: maintenance.shouldAutoDispatch,
   flywheel: {
     schedule: async req =>
       req.entrypoint === 'intervention-lift-batch' ? (await maintenance.reviewLift(req.signal)) !== null
@@ -369,7 +370,7 @@ async function openWeb() {
       return rawMemoryManagement.manage(id, input);
     },
   };
-  const rawWorkspace = openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged);
+  const rawWorkspace = openWorkspaceAccess(db, activity, content, capture, plan, onStudioFactsChanged, pythonHost);
   const workspace: typeof rawWorkspace = {
     ...rawWorkspace,
     async setProvider(id, input) {
@@ -466,21 +467,12 @@ async function runWorkerLoop(signal: AbortSignal) {
   const temporalNamespace = process.env.TEMPORAL_NAMESPACE || 'default';
   const facultyRef = await faculty.requestOrchestratorRef();
   const coordinator = Object.assign(
-    (async (request, sig) => {
-      const decision = await research.advance(request, sig);
-      if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive() &&
-          (await maintenance.shouldAutoDispatch())) {
-        await schedule_agent_job.enqueue(durableJobs, 'research_maintenance', {
-          requestId: `auto-maint-${Math.floor(Date.now() / (30 * 60_000))}`, force: false,
-        });
-      }
-      return decision;
-    }) satisfies Parameters<typeof runManagedTemporalWorkerLoop>[0]['advanceCoordinator'],
+    research.advance,
     {
       faculty: {
         advance: (request: Parameters<FacultyOrchestrator['advance']>[0], sig: AbortSignal) =>
           request.orchestratorRef === facultyRef
-            ? withPreemptible(active => faculty.advance(request, active), sig)
+            ? withPreemptible(active => faculty.advance(request, active), AbortSignal.any([sig, signal]))
             : Promise.resolve({ status: 'disabled' as const }),
         runChild: (ref: string, sig: AbortSignal) => withPreemptible(active => faculty.runChild(ref, active), sig),
       },

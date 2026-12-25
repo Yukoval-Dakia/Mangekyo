@@ -113,11 +113,10 @@ function uniqueRefs(refs: readonly WeaknessEvidenceRef[]) {
   return [...found.values()];
 }
 
-function conceptReason(status: 'weak' | 'fading', uncorrected: number, retrievability: number | null, action: WeaknessNextAction): string {
+function conceptReason(status: 'weak' | 'fading', uncorrected: number, action: WeaknessNextAction): string {
   const parts: string[] = [];
   if (uncorrected > 0) parts.push(`还有 ${uncorrected} 道未订正错题`);
   parts.push(status === 'weak' ? '独立掌握度偏薄弱' : '近期记忆有回落趋势');
-  if (retrievability !== null) parts.push(`当前可提取度约 ${Math.round(retrievability * 100)}%`);
   const actionText = action === 'review_mistake'
     ? '建议先补完原卷订正'
     : action === 'start_classroom' ? '题库尚缺自测题，建议先开 10 分钟微课' : '建议抽 3–5 题做独立自测巩固';
@@ -220,9 +219,9 @@ export function projectWeaknessAndErrorSummary(input: WeaknessAndErrorSummaryInp
       a.conceptId.localeCompare(b.conceptId))
     .slice(0, 5)
     .map(({ independentAttempts, hasPracticeQuestions, evidenceRefs, ...concept }) => {
-      const { status, uncorrectedErrorCount, retrievability } = concept;
+      const { status, uncorrectedErrorCount } = concept;
       const nextAction = uncorrectedErrorCount > 0 ? 'review_mistake' : hasPracticeQuestions === false ? 'start_classroom' : 'quick_paper';
-      return { ...concept, nextAction, reason: conceptReason(status, uncorrectedErrorCount, retrievability, nextAction), evidenceRefs };
+      return { ...concept, nextAction, reason: conceptReason(status, uncorrectedErrorCount, nextAction), evidenceRefs };
     });
 
   const parts = [

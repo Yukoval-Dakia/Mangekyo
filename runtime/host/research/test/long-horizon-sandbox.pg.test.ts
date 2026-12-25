@@ -8,14 +8,16 @@ import {
 } from '@mangekyo/python-deriver';
 import { extractStrategicStateFromFacts } from '@mangekyo/module-plan/views/strategic-alignment';
 import {
-  eraseStudioFact, expectNoLeaks, holdSeed, mapIds, mutateFactAccess, seedStudioFacts, studioPgTest,
+  eraseStudioFact, expectNoLeaks, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedStudioFacts, studioPgTest,
   type StudioFactSeed,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { stableId, storageRead, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
-import { openLongHorizonSandbox, type ConfirmAlignmentInput } from '../long-horizon-sandbox.ts';
+import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import {
-  publishSettledSlot, STORE_GRANT as STORE, TEACH_GRANT as TEACH, withResearchPython, type SlotFactInput,
+  openLongHorizonSandbox, type ConfirmAlignmentInput, type LongHorizonSandboxSnapshot,
+} from '../long-horizon-sandbox.ts';
+import {
+  publishWitnessSlot, STORE_GRANT as STORE, TEACH_GRANT as TEACH, withResearchPython,
 } from './fixtures/research-pg.ts';
 
 const NOW = '2026-05-10T12:00:00.000Z';
@@ -56,12 +58,8 @@ const eraseFact = (db: Db, key: string, root: FactId) =>
 const seedSlotForWitnesses = (
   db: Db, witnessIds: readonly FactId[], idSeed: readonly string[], slotKey: string,
   slotType: string, deriver: string, value: JsonObject, purpose = 'teaching',
-) => studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => {
-  const inputs: SlotFactInput[] = await Promise.all(witnessIds.map(async id => {
-    const snap = await storageRead(tx).fact(id, { mode: 'following' });
-    return { kind: 'fact', mode: 'following', id: snap.ref.id, rev: snap.ref.rev, accessEpoch: snap.accessEpoch };
-  }));
-  await publishSettledSlot(tx, tick, { idSeed, slotType, key: slotKey, deriver, purpose, value, inputs });
+) => lockedWrite(db, (tx, tick) => publishWitnessSlot(tx, tick, witnessIds, {
+  idSeed, slotType, key: slotKey, deriver, purpose, value,
 }));
 const seedCognition = (
   db: Db, witnessIds: readonly FactId[],
@@ -74,8 +72,14 @@ const seedCognition = (
     uncertainty: { kind: 'interval', low: 0.4, high: 0.6 },
     ranked_candidates: [], anomalies: [], beliefs_v2: beliefs,
   }, purpose);
-const withSandbox = <T>(db: Db, run: (sb: ReturnType<typeof openLongHorizonSandbox>) => Promise<T>, now = NOW) =>
-  withResearchPython(pythonHost => run(openLongHorizonSandbox(db, { pythonHost, now: () => now })));
+
+type OpenSandbox = (now?: string) => ReturnType<typeof openLongHorizonSandbox>;
+const withSandboxes = (run: (db: Db, open: OpenSandbox) => Promise<void>) => (db: Db) =>
+  withResearchPython(pythonHost =>
+    run(db, (now = NOW) => openLongHorizonSandbox(db, { pythonHost, now: () => now })));
+
+const nonWait = (s: LongHorizonSandboxSnapshot, id: FactId) =>
+  s.mpc.bandit.arms.filter(a => a.target_id === id && a.action_kind !== 'wait');
 
 async function seedDriftScenario(db: Db, prefix: string) {
   const [hub, child1, child2, periph, goalId, examId] = mapIds(
@@ -112,7 +116,7 @@ async function seedDriftScenario(db: Db, prefix: string) {
   return { hub, child1, child2, periph, goalId, examId, arcId, triageId };
 }
 
-studioPgTest('MAN-681 冷启动诚实报 unknown 与宽区间，不编造确定性也不改写三态信念', async db => {
+studioPgTest('MAN-681 冷启动诚实报 unknown 与宽区间，不编造确定性也不改写三态信念', withSandboxes(async (db, open) => {
   const c0 = factId(stableId('d2-cold-c0'));
   const g0 = factId(stableId('d2-cold-g0'));
   await seedStudioFacts(db, [
@@ -120,7 +124,7 @@ studioPgTest('MAN-681 冷启动诚实报 unknown 与宽区间，不编造确定�
     [g0, 'activity.studyGoal', { text: '打牢基础', status: 'active' }, STORE],
     attRow(factId(stableId('d2-cold-a1')), '2026-05-09T10:00:00.000Z', 25),
   ]);
-  const snap = await withSandbox(db, sb => sb.evaluate({ seed: 7 }));
+  const snap = await open().evaluate({ seed: 7 });
   expect([
     snap.mpc.mutates_three_state_beliefs, snap.mpc.capacity.status,
     snap.mpc.bandit.status, snap.alignmentBrief, snap.truncated,
@@ -128,77 +132,76 @@ studioPgTest('MAN-681 冷启动诚实报 unknown 与宽区间，不编造确定�
   expect(snap.mpc.capacity.weekly_hours[0]!.high - snap.mpc.capacity.weekly_hours[0]!.low).toBeGreaterThan(4);
   expect(snap.mpc.trajectories[0]).toMatchObject({ goal_id: g0, status: 'unknown', p_on_track: null });
   expect(snap.mpc.risk_ranking[0]).toMatchObject({ concept_id: c0, belief_state: 'unknown' });
-});
+}));
 
-studioPgTest('MAN-681 断档 4 天零愧疚重排、服务端绑定红灯确认、防重放/版本/纪元与 C6 配额', async db => {
+studioPgTest('MAN-681 断档 4 天零愧疚重排、服务端绑定红灯确认、防重放/版本/纪元与 C6 配额', withSandboxes(async (db, open) => {
   const { hub, periph, goalId, triageId } = await seedDriftScenario(db, 'd2-s1');
-  await withSandbox(db, async sb => {
-    const snap = await sb.evaluate({ seed: 101 });
-    expect(snap.horizon).toMatchObject({
-      inactiveDays: 4, rescheduleMode: 'silent_smooth', guiltFree: true, overdueCount: 0, overdueBadges: [],
-    });
-    expect(snap.horizon.nextSteps.length).toBeGreaterThanOrEqual(1);
-    expect(snap.horizon.nextSteps.length).toBeLessThanOrEqual(2);
-    expect(snap.mpc.risk_ranking[0]).toMatchObject({ concept_id: hub, role: 'bottleneck_hub' });
-    expect(snap.mpc.risk_ranking.find(r => r.concept_id === periph)?.role).toBe('peripheral_detail');
-    expect(snap.greenLightPrep.preparedCandidates.some(p => p.conceptId === periph)).toBe(true);
-    expect(snap.greenLightPrep.waitTransferInquiries[0])
-      .toMatchObject({ conceptId: hub, probeDelaysDays: [7, 14], action: 'wait' });
-
-    const brief = snap.alignmentBrief!;
-    expect(brief).toMatchObject({ autonomyColor: 'red', autonomyLevel: 3, estimatedDecisionSeconds: 10 });
-    const readType = (type: string) => studioHost(db).snapshot(tx =>
-      readObjectCatalog(tx, { types: [type], purpose: 'storage', limit: 8 }));
-    expect(await readType('plan.triagePolicy')).toHaveLength(0);
-
-    const baseConfirm = { briefId: brief.briefId, optionId: 'triage_peripheral' as const, confirmed: true };
-    for (const [input, expected] of [
-      [{ ...baseConfirm, confirmed: false }, { status: 400, responseCode: 'confirmation_required' }],
-      [{ ...baseConfirm, briefId: 'drift:forged:2026-05-10' }, { status: 409, responseCode: 'brief_mismatch' }],
-      [{ ...baseConfirm, optionId: 'nonexistent_option' as never }, { status: 400, responseCode: 'invalid_option' }],
-      [{ ...baseConfirm, expectedRevs: { triage: 99 } }, { status: 409, responseCode: 'revision_conflict' }],
-      [{ ...baseConfirm, expectedEpochs: { triage: '999999' } }, { status: 409, responseCode: 'revision_conflict' }],
-    ] as const) {
-      await expect(sb.confirmAlignment(input, { evalOptions: { seed: 101 } })).rejects.toMatchObject(expected);
-    }
-    for (const smuggled of [
-      { actor: 'companion' }, { now: '2026-01-01T00:00:00.000Z' },
-      { goalUpdate: { id: goalId, expectedRev: 1, status: 'paused' } },
-      { triageUpdate: { scopeId: 'core-scope', tier: 'parked' } }, { campaignUpdate: { weeklyAvailableHours: 1 } },
-    ]) {
-      await expect(sb.confirmAlignmentFromHttp({ ...baseConfirm, ...smuggled }))
-        .rejects.toMatchObject({ status: 400, responseCode: 'invalid_field' });
-    }
-
-    const aiRes = await sb.confirmAlignment(baseConfirm, { actor: 'companion', evalOptions: { seed: 101 } });
-    expect(aiRes).toMatchObject({ committed: false, proposedOnly: true, wroteCount: 0 });
-    expect(await readType('plan.triagePolicy')).toHaveLength(0);
-    expect((await studioHost(db).snapshot(tx => listPendingProposals(tx))).rows.length).toBeGreaterThanOrEqual(1);
-
-    const committed = await sb.confirmAlignmentFromHttp({
-      ...baseConfirm, requestId: 'req-confirm-1',
-      expectedRevs: { decision: null, triage: null }, expectedEpochs: { decision: null, triage: null },
-    });
-    expect(committed).toMatchObject({ committed: true, proposedOnly: false, wroteCount: 2 });
-    expect((await readType('plan.triagePolicy'))[0]!.id).toBe(triageId);
-    expect((await readType('activity.studyGoal'))[0]!.data).toMatchObject({ status: 'active' });
-
-    expect(await sb.confirmAlignmentFromHttp({ ...baseConfirm, requestId: 'req-confirm-1' }))
-      .toMatchObject({ committed: true, wroteCount: 2 });
-    await expect(sb.confirmAlignmentFromHttp({ ...baseConfirm, requestId: 'req-confirm-2' }))
-      .rejects.toMatchObject({ status: 409, responseCode: 'already_exists' });
-
-    const decRows = await readType('plan.alignmentDecision');
-    const strat = extractStrategicStateFromFacts(
-      decRows.map(r => ({ id: r.id, type: r.type, data: r.data as Record<string, unknown> })), [],
-    );
-    expect(strat.dismissedInflectionIds).toContain(brief.briefId);
-    expect(strat.shownCountThisYear).toBe(0);
-    expect((await sb.evaluate({ seed: 101 })).alignmentBrief).toBeNull();
+  const sb = open();
+  const snap = await sb.evaluate({ seed: 101 });
+  expect(snap.horizon).toMatchObject({
+    inactiveDays: 4, rescheduleMode: 'silent_smooth', guiltFree: true, overdueCount: 0, overdueBadges: [],
   });
-});
+  expect(snap.horizon.nextSteps.length).toBeGreaterThanOrEqual(1);
+  expect(snap.horizon.nextSteps.length).toBeLessThanOrEqual(2);
+  expect(snap.mpc.risk_ranking[0]).toMatchObject({ concept_id: hub, role: 'bottleneck_hub' });
+  expect(snap.mpc.risk_ranking.find(r => r.concept_id === periph)?.role).toBe('peripheral_detail');
+  expect(snap.greenLightPrep.preparedCandidates.some(p => p.conceptId === periph)).toBe(true);
+  expect(snap.greenLightPrep.waitTransferInquiries[0])
+    .toMatchObject({ conceptId: hub, probeDelaysDays: [7, 14], action: 'wait' });
 
-studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止过滤、活动折叠与冒号保留', async db => {
+  const brief = snap.alignmentBrief!;
+  expect(brief).toMatchObject({ autonomyColor: 'red', autonomyLevel: 3, estimatedDecisionSeconds: 10 });
+  const readType = (type: string) => studioHost(db).snapshot(tx =>
+    readObjectCatalog(tx, { types: [type], purpose: 'storage', limit: 8 }));
+  expect(await readType('plan.triagePolicy')).toHaveLength(0);
+
+  const baseConfirm = { briefId: brief.briefId, optionId: 'triage_peripheral' as const, confirmed: true };
+  for (const [input, expected] of [
+    [{ ...baseConfirm, confirmed: false }, { status: 400, responseCode: 'confirmation_required' }],
+    [{ ...baseConfirm, briefId: 'drift:forged:2026-05-10' }, { status: 409, responseCode: 'brief_mismatch' }],
+    [{ ...baseConfirm, optionId: 'nonexistent_option' as never }, { status: 400, responseCode: 'invalid_option' }],
+    [{ ...baseConfirm, expectedRevs: { triage: 99 } }, { status: 409, responseCode: 'revision_conflict' }],
+    [{ ...baseConfirm, expectedEpochs: { triage: '999999' } }, { status: 409, responseCode: 'revision_conflict' }],
+  ] as const) {
+    await expect(sb.confirmAlignment(input, { evalOptions: { seed: 101 } })).rejects.toMatchObject(expected);
+  }
+  for (const smuggled of [
+    { actor: 'companion' }, { now: '2026-01-01T00:00:00.000Z' },
+    { goalUpdate: { id: goalId, expectedRev: 1, status: 'paused' } },
+    { triageUpdate: { scopeId: 'core-scope', tier: 'parked' } }, { campaignUpdate: { weeklyAvailableHours: 1 } },
+  ]) {
+    await expect(sb.confirmAlignmentFromHttp({ ...baseConfirm, ...smuggled }))
+      .rejects.toMatchObject({ status: 400, responseCode: 'invalid_field' });
+  }
+
+  const aiRes = await sb.confirmAlignment(baseConfirm, { actor: 'companion', evalOptions: { seed: 101 } });
+  expect(aiRes).toMatchObject({ committed: false, proposedOnly: true, wroteCount: 0 });
+  expect(await readType('plan.triagePolicy')).toHaveLength(0);
+  expect((await studioHost(db).snapshot(tx => listPendingProposals(tx))).rows.length).toBeGreaterThanOrEqual(1);
+
+  const committed = await sb.confirmAlignmentFromHttp({
+    ...baseConfirm, requestId: 'req-confirm-1',
+    expectedRevs: { decision: null, triage: null }, expectedEpochs: { decision: null, triage: null },
+  });
+  expect(committed).toMatchObject({ committed: true, proposedOnly: false, wroteCount: 2 });
+  expect((await readType('plan.triagePolicy'))[0]!.id).toBe(triageId);
+  expect((await readType('activity.studyGoal'))[0]!.data).toMatchObject({ status: 'active' });
+
+  expect(await sb.confirmAlignmentFromHttp({ ...baseConfirm, requestId: 'req-confirm-1' }))
+    .toMatchObject({ committed: true, wroteCount: 2 });
+  await expect(sb.confirmAlignmentFromHttp({ ...baseConfirm, requestId: 'req-confirm-2' }))
+    .rejects.toMatchObject({ status: 409, responseCode: 'already_exists' });
+
+  const decRows = await readType('plan.alignmentDecision');
+  const strat = extractStrategicStateFromFacts(
+    decRows.map(r => ({ id: r.id, type: r.type, data: r.data as Record<string, unknown> })), [],
+  );
+  expect(strat.dismissedInflectionIds).toContain(brief.briefId);
+  expect(strat.shownCountThisYear).toBe(0);
+  expect((await sb.evaluate({ seed: 101 })).alignmentBrief).toBeNull();
+}));
+
+studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止过滤、活动折叠与冒号保留', withSandboxes(async (db, open) => {
   const [
     allowed, undone, deferred, reopened, colonTarget, storageOnly, heldConcept, retractedConcept, erasedConcept,
     erasedPaper, archivedConcept, curiosityConcept, turnOnlyConcept, futureConcept, offeringId, laterOffId,
@@ -268,16 +271,18 @@ studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止�
   await seedCognition(db, [heldConcept], [
     { kc_id: reopened, state: 'observed', probability: 0.99, stability_days: 30, r_now: 0.99 },
   ], 'tainted-cog');
-  await seedSlotForWitnesses(db, [allowed], ['d2-lift', 'lift-no-target'], 'lift-no-target',
-    'learner.interventionLift', 'learner/intervention-lift@2', { summary: { meanLift: 0.9 } });
-  await seedSlotForWitnesses(db, [storageOnly], ['d2-lift', 'lift-storage-input'], 'lift-storage-input',
-    'learner.interventionLift', 'learner/intervention-lift@2', { targetId: reopened, summary: { meanLift: 0.9 } },
-    'storage');
+  for (const [key, witness, purpose, target] of [
+    ['lift-no-target', allowed, 'teaching', {}],
+    ['lift-storage-input', storageOnly, 'storage', { targetId: reopened }],
+  ] as const) {
+    await seedSlotForWitnesses(db, [witness], ['d2-lift', key], key, 'learner.interventionLift',
+      'learner/intervention-lift@2', { ...target, summary: { meanLift: 0.9 } }, purpose);
+  }
 
   await mutateFactAccess(db, retractedConcept, { retract: true });
   for (const target of [erasedConcept, erasedPaper]) await eraseFact(db, 'd2-erase', target);
 
-  const snap = await withSandbox(db, sb => sb.evaluate({ seed: 99 }));
+  const snap = await open().evaluate({ seed: 99 });
   expectNoLeaks(snap, [
     storageOnly, heldConcept, retractedConcept, erasedConcept, archivedConcept, curiosityConcept, turnOnlyConcept,
     futureConcept, '仅存储机密', '暂缓敏感概念', '已撤权概念', '已擦除概念', '已归档概念', '好奇心旷野', '仅本轮概念', '未来概念',
@@ -287,8 +292,6 @@ studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止�
   expect(snap.mpc.risk_ranking.find(r => r.concept_id === reopened)?.belief_state).toBe('unknown');
   expect(snap.mpc.bandit.arms.every(a => a.target_id !== 'global')).toBe(true);
 
-  const nonWait = (s: typeof snap, id: FactId) =>
-    s.mpc.bandit.arms.filter(a => a.target_id === id && a.action_kind !== 'wait');
   for (const id of [allowed, undone, colonTarget, deferred]) {
     const arms = nonWait(snap, id);
     expect(arms.length).toBeGreaterThanOrEqual(1);
@@ -299,27 +302,26 @@ studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止�
   expect(reopenedArms.every(a => !a.suppressed_by_tombstone)).toBe(true);
   expect(snap.horizon.nextSteps.some(s => s.conceptId === reopened)).toBe(true);
 
-  const afterLater = await withSandbox(db, sb => sb.evaluate({ seed: 99 }), '2026-05-12T12:00:00.000Z');
+  const afterLater = await open('2026-05-12T12:00:00.000Z').evaluate({ seed: 99 });
   expect(nonWait(afterLater, deferred).every(a => !a.suppressed_by_tombstone)).toBe(true);
-});
+}));
 
-studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降级与S7结果集契约校验', async db => {
+studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降级与S7结果集契约校验', withSandboxes(async (db, open) => {
   const { goalId, triageId } = await seedDriftScenario(db, 'd2-guard');
   await seedStudioFacts(db, [[
     factId(stableId('care-pause', studioLearner)), 'companion.carePause',
     { active: true, startedAt: '2026-05-10T00:00:00.000Z', expiresAt: '2026-05-11T00:00:00.000Z' }, STORE,
   ]]);
-  await withSandbox(db, async sb => {
-    const paused = await sb.evaluate({ seed: 42 });
-    expect([paused.carePaused, paused.alignmentBrief, paused.horizon.nextSteps, paused.mpc.bandit.arms])
-      .toEqual([true, null, [], []]);
-    await expect(sb.confirmAlignment({
-      briefId: `drift:${goalId}:2026-05-10`, optionId: 'triage_peripheral', confirmed: true,
-    })).rejects.toMatchObject({ status: 409, responseCode: 'care_paused' });
-  });
+  const duringPause = open();
+  const paused = await duringPause.evaluate({ seed: 42 });
+  expect([paused.carePaused, paused.alignmentBrief, paused.horizon.nextSteps, paused.mpc.bandit.arms])
+    .toEqual([true, null, [], []]);
+  await expect(duringPause.confirmAlignment({
+    briefId: `drift:${goalId}:2026-05-10`, optionId: 'triage_peripheral', confirmed: true,
+  })).rejects.toMatchObject({ status: 409, responseCode: 'care_paused' });
 
   const nextNow = '2026-05-11T12:00:00.000Z';
-  const resumed = await withSandbox(db, sb => sb.evaluate({ seed: 42 }), nextNow);
+  const resumed = await open(nextNow).evaluate({ seed: 42 });
   expect(resumed.carePaused).toBe(false);
   expect(resumed.alignmentBrief).not.toBeNull();
 
@@ -365,24 +367,22 @@ studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降�
     briefId: resumed.alignmentBrief!.briefId, optionId: 'triage_peripheral', confirmed: true,
   };
   await seedStudioFacts(db, [holdRow('d2-hold-triage', triageId)]);
-  await withSandbox(db, async sb => {
-    await expect(sb.confirmAlignment(confirmArg)).rejects.toMatchObject({ status: 409, responseCode: 'memory_held' });
-  }, nextNow);
+  await expect(open(nextNow).confirmAlignment(confirmArg))
+    .rejects.toMatchObject({ status: 409, responseCode: 'memory_held' });
 
   await seedStudioFacts(db, Array.from({ length: 65 }, (_, i): StudioFactSeed => [
     factId(stableId('d2-trunc-rule', String(i))), 'plan.rule',
     { kind: 'rest', date: `2026-06-${String((i % 28) + 1).padStart(2, '0')}` }, STORE,
   ]));
-  await withSandbox(db, async sb => {
-    const trunc = await sb.evaluate({ seed: 42 });
-    expect([trunc.truncated, trunc.alignmentBrief, trunc.horizon.nextSteps]).toEqual([true, null, []]);
-    expect(trunc.truncationReasons).toContain('plan_rows_truncated');
-    await expect(sb.confirmAlignment(confirmArg))
-      .rejects.toMatchObject({ status: 409, responseCode: 'safety_history_truncated' });
-  }, nextNow);
-});
+  const afterRules = open(nextNow);
+  const trunc = await afterRules.evaluate({ seed: 42 });
+  expect([trunc.truncated, trunc.alignmentBrief, trunc.horizon.nextSteps]).toEqual([true, null, []]);
+  expect(trunc.truncationReasons).toContain('plan_rows_truncated');
+  await expect(afterRules.confirmAlignment(confirmArg))
+    .rejects.toMatchObject({ status: 409, responseCode: 'safety_history_truncated' });
+}));
 
-studioPgTest('MAN-681 R2回归：C1退场offering墓碑、C2三跳BFS污点与S3未来forget隔离', async db => {
+studioPgTest('MAN-681 R2回归：C1退场offering墓碑、C2三跳BFS污点与S3未来forget隔离', withSandboxes(async (db, open) => {
   const [c1Target, s3Target, c1OldOff, c1NewOff, s3RefusalId, erasedSrc, extMat, extPaper] = mapIds([
     'c1', 's3', 'c1-old', 'c1-new', 's3-ref', 'src3', 'mat3', 'pap3',
   ], k => factId(stableId('d2-r2', k)));
@@ -406,11 +406,11 @@ studioPgTest('MAN-681 R2回归：C1退场offering墓碑、C2三跳BFS污点与S3
   ]);
   await eraseFact(db, 'd2-r2-erase-src3', erasedSrc);
 
-  const snap = await withSandbox(db, sb => sb.evaluate({ seed: 77 }));
+  const snap = await open().evaluate({ seed: 77 });
   expect(snap.mpc.capacity.observed_active_days).toBe(0);
   expect(JSON.stringify(snap)).not.toContain(erasedSrc);
   for (const tid of [c1Target, s3Target]) {
-    const arms = snap.mpc.bandit.arms.filter(a => a.target_id === tid && a.action_kind !== 'wait');
+    const arms = nonWait(snap, tid);
     expect(arms.length).toBeGreaterThanOrEqual(1);
     expect(arms.every(a => a.suppressed_by_tombstone && a.cooled)).toBe(true);
   }
@@ -418,61 +418,59 @@ studioPgTest('MAN-681 R2回归：C1退场offering墓碑、C2三跳BFS污点与S3
     .posterior_lift_mean).toBeLessThan(0);
   expect(snap.horizon.nextSteps.filter(s => s.actionKind !== 'wait')).toEqual([]);
 
-  const afterForget = await withSandbox(db, sb => sb.evaluate({ seed: 77 }), '2026-05-16T12:00:00.000Z');
-  const s3Later = afterForget.mpc.bandit.arms.filter(a => a.target_id === s3Target && a.action_kind !== 'wait');
+  const afterForget = await open('2026-05-16T12:00:00.000Z').evaluate({ seed: 77 });
+  const s3Later = nonWait(afterForget, s3Target);
   expect(s3Later.length).toBeGreaterThanOrEqual(1);
   expect(s3Later.every(a => !a.suppressed_by_tombstone)).toBe(true);
-});
+}));
 
-studioPgTest('MAN-681 R2回归：S1未界定拒绝fail-closed与S2重放态/暂缓/擦除/目标校验', async db => {
+studioPgTest('MAN-681 R2回归：S1未界定拒绝fail-closed与S2重放态/暂缓/擦除/目标校验', withSandboxes(async (db, open) => {
   const { child1, child2 } = await seedDriftScenario(db, 'd2-r2-s');
-  const brief = (await withSandbox(db, sb => sb.evaluate({ seed: 101 }))).alignmentBrief!;
+  const brief = (await open().evaluate({ seed: 101 })).alignmentBrief!;
   const badRefusalId = factId(stableId('d2-r2-bad-ref'));
 
   await seedStudioFacts(db, [
     [badRefusalId, 'companion.claim', { version: 1, category: 'refusal', broken: true }, STORE],
   ]);
-  await withSandbox(db, async sb => {
-    const blocked = await sb.evaluate({ seed: 101 });
-    expect([
-      blocked.alignmentBrief, blocked.horizon.nextSteps, blocked.greenLightPrep.preparedCandidates,
-      blocked.greenLightPrep.waitTransferInquiries, blocked.mpc.bandit.arms,
-    ]).toEqual([null, [], [], [], []]);
-    await expect(sb.confirmAlignment(
-      { briefId: brief.briefId, optionId: 'triage_peripheral', confirmed: true }, { evalOptions: { seed: 101 } },
-    )).rejects.toMatchObject({ status: 409, responseCode: 'unscoped_refusal_active' });
-  });
+  const withRefusal = open();
+  const blocked = await withRefusal.evaluate({ seed: 101 });
+  expect([
+    blocked.alignmentBrief, blocked.horizon.nextSteps, blocked.greenLightPrep.preparedCandidates,
+    blocked.greenLightPrep.waitTransferInquiries, blocked.mpc.bandit.arms,
+  ]).toEqual([null, [], [], [], []]);
+  await expect(withRefusal.confirmAlignment(
+    { briefId: brief.briefId, optionId: 'triage_peripheral', confirmed: true }, { evalOptions: { seed: 101 } },
+  )).rejects.toMatchObject({ status: 409, responseCode: 'unscoped_refusal_active' });
   await eraseFact(db, 'd2-r2-erase-badref', badRefusalId);
 
-  await withSandbox(db, async sb => {
-    const req = {
-      briefId: brief.briefId, optionId: 'triage_peripheral' as const, confirmed: true, requestId: 'req-r2-undo',
-    };
-    expect(await sb.confirmAlignmentFromHttp(req)).toMatchObject({ committed: true, wroteCount: 2 });
-    await undoCommand(db, {
-      learner: studioLearner, commandId: commandId(stableId('plan.confirmAlignmentDecision', 'req-r2-undo')),
-      requestId: 'undo-r2-s2', actor: 'learner',
-    });
-    await expect(sb.confirmAlignmentFromHttp(req))
-      .rejects.toMatchObject({ status: 409, responseCode: 'command_already_undone' });
+  const afterErase = open();
+  const req = {
+    briefId: brief.briefId, optionId: 'triage_peripheral' as const, confirmed: true, requestId: 'req-r2-undo',
+  };
+  expect(await afterErase.confirmAlignmentFromHttp(req)).toMatchObject({ committed: true, wroteCount: 2 });
+  await undoCommand(db, {
+    learner: studioLearner, commandId: commandId(stableId('plan.confirmAlignmentDecision', 'req-r2-undo')),
+    requestId: 'undo-r2-s2', actor: 'learner',
   });
+  await expect(afterErase.confirmAlignmentFromHttp(req))
+    .rejects.toMatchObject({ status: 409, responseCode: 'command_already_undone' });
 
   const nextNow = '2026-05-11T12:00:00.000Z';
-  const brief2 = (await withSandbox(db, sb => sb.evaluate({ seed: 101 }), nextNow)).alignmentBrief!;
+  const brief2 = (await open(nextNow).evaluate({ seed: 101 })).alignmentBrief!;
   const decId2 = factId(stableId('decision', studioLearner, brief2.briefId));
   const holdDecId = factId(stableId('d2-r2-hold-dec'));
-  await withSandbox(db, async sb => {
-    const req2 = {
-      briefId: brief2.briefId, optionId: 'rebalance_weekly_cap' as const, confirmed: true, requestId: 'req-r2-hold',
-    };
-    expect(await sb.confirmAlignmentFromHttp(req2)).toMatchObject({ committed: true, wroteCount: 2 });
-    await seedStudioFacts(db, [holdSeed(holdDecId, decId2)]);
-    await expect(sb.confirmAlignmentFromHttp(req2)).rejects.toMatchObject({ status: 409, responseCode: 'memory_held' });
-    await eraseFact(db, 'd2-r2-erase-holddec', holdDecId);
-    await eraseFact(db, 'd2-r2-erase-dec2', decId2);
-    await expect(sb.confirmAlignmentFromHttp(req2))
-      .rejects.toMatchObject({ status: 410, responseCode: 'fact_tombstoned' });
-  }, nextNow);
+  const afterResume = open(nextNow);
+  const req2 = {
+    briefId: brief2.briefId, optionId: 'rebalance_weekly_cap' as const, confirmed: true, requestId: 'req-r2-hold',
+  };
+  expect(await afterResume.confirmAlignmentFromHttp(req2)).toMatchObject({ committed: true, wroteCount: 2 });
+  await seedStudioFacts(db, [holdSeed(holdDecId, decId2)]);
+  await expect(afterResume.confirmAlignmentFromHttp(req2))
+    .rejects.toMatchObject({ status: 409, responseCode: 'memory_held' });
+  await eraseFact(db, 'd2-r2-erase-holddec', holdDecId);
+  await eraseFact(db, 'd2-r2-erase-dec2', decId2);
+  await expect(afterResume.confirmAlignmentFromHttp(req2))
+    .rejects.toMatchObject({ status: 410, responseCode: 'fact_tombstoned' });
 
   await seedStudioFacts(db, [holdRow('d2-r2-hold-c1', child1)]);
   await eraseFact(db, 'd2-r2-erase-c2', child2);
@@ -489,4 +487,4 @@ studioPgTest('MAN-681 R2回归：S1未界定拒绝fail-closed与S2重放态/暂�
   });
   await expect(runDirect('held', child1)).rejects.toMatchObject({ kind: 'purpose_write_denied' });
   await expect(runDirect('tomb', child2)).rejects.toThrow(/does not exist/);
-});
+}));

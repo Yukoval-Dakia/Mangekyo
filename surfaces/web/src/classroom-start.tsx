@@ -7,7 +7,7 @@ import {
 } from './classroom-contract';
 import { preparationKey, type Preparation, type useClassroomPreparations } from './classroom-preparations';
 import { Dictation } from './classroom-voice';
-import { recordFromQuery, recordLabel, type CurrentObject } from './current-record';
+import { recordFromQuery, recordLabel, RecordTitle, type CurrentObject } from './current-record';
 import { foldTexEscapes, normalizeMathDelimiters } from './math-blocks';
 import { MathLabel } from './math-text';
 import { Icon } from './icons';
@@ -175,13 +175,13 @@ function ShelfCard({
   );
 }
 
-function RoomOpenActions({ id, topic, draft, onNavigate }: {
-  id: string; topic: string; draft?: boolean; onNavigate?: ((href: string) => void) | undefined;
+function RoomOpenActions({ id, topic, draft, started, onNavigate }: {
+  id: string; topic: string; draft?: boolean; started?: boolean; onNavigate?: ((href: string) => void) | undefined;
 }) {
   return (
     <>
       <Button variant="filled" size="sm" href={roomPath(id)} onNavigate={onNavigate} onClick={() => rememberRoom(id, topic)}>
-        {draft ? '进入自查' : '直接上课'}
+        {draft ? '进入自查' : started ? '继续课堂' : '直接上课'}
       </Button>
       <Button variant="text" size="sm" icon={<Icon name="document" />} href={`${roomPath(id)}/print`}>打印讲义</Button>
     </>
@@ -228,7 +228,7 @@ export function ClassroomStart({
   const methods = useLiveResource<{ templates: readonly StudyMethodTemplate[]; recommendedTemplateId?: string }>({
     path: studyMethodPath, watchDeletionWatermark: true,
   });
-  const activeClassrooms = useLiveResource<{ items: ClassroomRow[] }>({
+  const activeClassrooms = useLiveResource<{ items: ClassroomRow[]; firstLessonMinutes?: number }>({
     path: '/classrooms?status=active', pollIntervalMs: hasQueuedPrep ? 6_000 : 0, keepStaleOnError: false,
   });
   const serverHistory = useResource<{ items: ClassroomRow[] }>('/classrooms?limit=20');
@@ -310,13 +310,12 @@ export function ClassroomStart({
   const cannotBind = incomplete || Boolean(effectiveObject && !route?.accountRevision)
     || (!selectedTemplate && !(skipMethod && methodUnavailable && !linked));
   const active = activeClassrooms.data?.items ?? [];
-  const readyCount = active.filter(handoutReady).length;
-  const priorRoomsLoaded = serverHistory.data !== undefined && activeClassrooms.data !== undefined;
-  const hasPriorClassroom = active.length > 0
-    || (serverHistory.data?.items?.length ?? 0) > 0
-    || Boolean(serverHistory.error && recentRooms().length > 0);
-  const firstLessonFallback = !effectiveObject && priorRoomsLoaded && !hasPriorClassroom;
-  const blocked = Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
+  const readyCount = active.filter(room => handoutReady(room) && !room.started).length;
+  const firstMinutes = activeClassrooms.data?.firstLessonMinutes;
+  const minutes = firstMinutes ?? Number(effectiveMinutes);
+  const firstLessonFallback = !effectiveObject && Boolean(firstMinutes);
+  const awaitingDuration = !activeClassrooms.data;
+  const blocked = awaitingDuration || Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
   const hasTopicInput = Boolean(composedTopic.trim());
   const draftKey = JSON.stringify([key, effectiveMinutes, rhythmIntent]);
   const currentPrep = preparations.items.find(item => item.key === key
@@ -341,14 +340,15 @@ export function ClassroomStart({
       const current = activeByNorm.get(normTopicKey(course.title));
       const roomId = current?.id ?? localPrep?.roomId;
       const state = current
-        ? current.handoutDegraded ? 'draft' : handoutReady(current) ? 'ready' : 'active'
+        ? current.handoutDegraded ? 'draft' : handoutReady(current) && !current.started ? 'ready' : 'active'
         : localPrep?.status === 'queued' ? 'prepping' : localPrep?.status ?? 'pending';
-      return { course, localPrep, roomId, state };
+      return { course, localPrep, roomId, state, current };
     });
   }, [active, cardPreps, reviewQueue.data, todayPlan.data]);
 
-  const readyCourseCount = courseEntries.filter(e => e.state === 'ready').length;
-  const filteredCourses = filter === 'all' ? courseEntries : courseEntries.filter(e => (filter === 'ready') === (e.state === 'ready'));
+  const readyCourses = courseEntries.filter(e => e.state === 'ready');
+  const pendingCourses = courseEntries.filter(e => !e.roomId);
+  const filteredCourses = filter === 'all' ? courseEntries : filter === 'ready' ? readyCourses : pendingCourses;
   const quickIntents = useMemo(() => {
     const items: Array<{
       key: string;
@@ -408,7 +408,7 @@ export function ClassroomStart({
     ].filter(Boolean);
     const contextText = contextParts.join(' · ') || '从课堂页发起备课讨论';
     const draftBody = focusTopic
-      ? `我想开一节关于「${focusTopic}」的课，先和你聊两句定一下讲课重点和节奏（约 ${effectiveMinutes} 分钟）。`
+      ? `我想开一节关于「${focusTopic}」的课，先和你聊两句定一下讲课重点和节奏（约 ${minutes} 分钟）。`
       : '我准备开一节新课，先和你聊两句帮我挑个最值得现在突破的知识点和讲课节奏吧。';
     setPendingCompanionDraft({ title, topic: topicLabel, draft: draftBody });
     citeToCompanionDrawer({ title, topic: topicLabel, text: contextText });
@@ -445,7 +445,7 @@ export function ClassroomStart({
     if (locked && !(includeContext ? retryCustom : matchesCourse(targetKey, clean))) return;
     if (!clean) return;
     sending.current = true;
-    const chosenMinutes = nextMinutes ?? effectiveMinutes;
+    const chosenMinutes = firstMinutes ?? nextMinutes ?? effectiveMinutes;
     const rationale = courseEntries.find(({ course }) => course.key === targetKey)?.course.rationale;
     const operation: StartWrite = pending ?? {
       path: '/classrooms',
@@ -483,6 +483,9 @@ export function ClassroomStart({
       // A lost response or stopped wait does not prove the classroom wasn't created.
       const uncertain = failure instanceof ApiError && (failure.status === 408 || failure.code === 'effect_outcome_unknown');
       if (!rejected(failure) || uncertain) {
+        if (failure instanceof ApiError && failure.code === 'external_source_unconfirmed') {
+          setLaunchError({ message: failure.message });
+        }
         setSubmission(request);
         return;
       }
@@ -503,7 +506,8 @@ export function ClassroomStart({
     try {
       const res = await prepClassroom({
         ...selection(false),
-        topic: course.title, minutes: Number(course.minutes), ...(course.rationale ? { rationale: course.rationale } : {}),
+        topic: course.title, minutes: firstMinutes ?? Number(course.minutes),
+        ...(course.rationale ? { rationale: course.rationale } : {}),
       });
       if (res.mode === 'ready' && res.classroom) {
         const room = res.classroom;
@@ -526,6 +530,7 @@ export function ClassroomStart({
     setPickedIntent(rhythmIntent);
     void preparations.submit({
       key, selection: selection(true), topic: composedTopic.trim(), minutes: effectiveMinutes, rhythm: rhythmIntent,
+      effectiveMinutes: currentPrep?.effectiveMinutes ?? minutes,
       ...(linked && { linkedTopic: topicKey }),
     }, currentPrep);
   }
@@ -552,7 +557,7 @@ export function ClassroomStart({
       <Banner key={item.requestId} className="classroom-prep-receipt" action={action}
         tone={failed ? 'danger' : uncertain ? 'amber' : roomId ? 'sage' : 'info'}
         onDismiss={roomId || failed ? () => preparations.dismiss(item) : undefined}>
-        <strong>{item.topic || (item === currentPrep ? composedTopic : '上次备课')} · {item.minutes} 分钟　</strong>
+        <strong>{item.topic || (item === currentPrep ? composedTopic : '上次备课')} · {item.effectiveMinutes ?? item.minutes} 分钟　</strong>
         {!customOpen && <span>{new Date(item.submitted).toLocaleString()} · {item.linkedTopic && '有关联 · '}</span>}
         {item.failure ?? prepLabels[item.status]}
       </Banner>
@@ -627,7 +632,10 @@ export function ClassroomStart({
           <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => setCustomOpen(true)}>临时约课</Button>
         )}
       </PageTitle>
-      {(!route || blocked) && (
+      {firstMinutes && <Banner tone="info">首课体验约 {firstMinutes} 分钟，结课或归档后可选择常规时长。</Banner>}
+      {awaitingDuration && <Banner tone="info" action={activeClassrooms.error &&
+        <Button size="sm" onClick={() => activeClassrooms.reload()}>重新核对</Button>}>正在核对本次课时…</Banner>}
+      {!awaitingDuration && (!route || blocked) && (
         <Banner tone="amber" action={<Button variant="text" size="sm" href="/me?section=models" onNavigate={onNavigate}>前往设置模型</Button>}>
           {effectiveObject && !route?.accountRevision
             ? '请先确认模型账户，才能带上所选材料开课。'
@@ -679,7 +687,7 @@ export function ClassroomStart({
             placeholder="例如：讲清贝叶斯定理的直觉，或者帮我拆解刚才那道错题…"
           />
           <Button type="submit" variant="filled" size="sm" loading={busy && !direct} disabled={!canSubmit}>
-            {busy && !direct ? '正在开课…' : '开始上课'}
+            {busy && !direct ? '正在开课…' : awaitingDuration ? '核对课时中' : `开始上课 · ${minutes} 分钟`}
           </Button>
           <Button type="button" variant="text" size="sm" onClick={() => setCustomOpen(true)}>
             补充细节
@@ -709,7 +717,7 @@ export function ClassroomStart({
                   duration={room.minutes ? `${room.minutes} 分钟` : undefined}
                   chips={<>
                     <Chip tone={handoutReady(room) ? 'sage' : 'info'}>
-                      {room.handoutDegraded ? DRAFT_LABEL : handoutReady(room) ? '活讲义已就绪' : '正在上课'}
+                      {room.handoutDegraded ? DRAFT_LABEL : room.started ? '进行中' : handoutReady(room) ? '活讲义已就绪' : '正在上课'}
                     </Chip>
                     {handoutReady(room) && room.preparedByJobId && <Chip tone="neutral">教研团预备</Chip>}
                   </>}
@@ -718,12 +726,13 @@ export function ClassroomStart({
                       {room.handoutDegraded
                         ? '可以先做自查，也可以重新准备讲义。'
                         : room.blockCount
-                          ? `活讲义 · 已展示 ${done}/${room.blockCount} 块`
+                          ? `活讲义 · 已推进 ${done}/${room.blockCount} 块`
                           : <MathLabel text={`当前进度：${room.activeStepTitle ?? '进行中'}`} />}
                     </p>
                     {total > 0 && <div className="classroom-card-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div>}
                   </>}
-                  actions={<RoomOpenActions id={room.id} topic={room.topic} draft={!!room.handoutDegraded} onNavigate={onNavigate} />}
+                  actions={<RoomOpenActions id={room.id} topic={room.topic} draft={!!room.handoutDegraded}
+                    started={!!room.started} onNavigate={onNavigate} />}
                 />
               );
             })}
@@ -754,26 +763,27 @@ export function ClassroomStart({
             <div className="classroom-filter-pills" role="group" aria-label="课程状态筛选">
               <Chip selected={filter === 'all'} onClick={() => setFilter('all')}>全部 {courseEntries.length}</Chip>
               <Chip selected={filter === 'pending'} onClick={() => setFilter('pending')}>
-                待备课 {courseEntries.length - readyCourseCount}
+                待备课 {pendingCourses.length}
               </Chip>
-              <Chip selected={filter === 'ready'} onClick={() => setFilter('ready')}>已备好 {readyCourseCount}</Chip>
+              <Chip selected={filter === 'ready'} onClick={() => setFilter('ready')}>已备好 {readyCourses.length}</Chip>
             </div>
           </div>
           {filteredCourses.length > 0 ? (
             <div className="classroom-course-grid">
-              {filteredCourses.map(({ course, localPrep, roomId, state }) => {
+              {filteredCourses.map(({ course, localPrep, roomId, state, current }) => {
                 const matching = matchesCourse(course.key, course.title);
                 const launchingThis = busy && matching;
                 const preppingThis = localPrep?.status === 'prepping' || localPrep?.status === 'queued';
                 return (
                   <ShelfCard
                     key={course.key} className={`classroom-course-card ${state === 'ready' ? 'is-ready' : ''}`}
-                    title={course.title} duration={`${course.minutes} 分钟`}
+                    title={course.title} duration={`${current?.minutes ?? firstMinutes ?? course.minutes} 分钟`}
                     chips={<>
                       <Chip tone={course.sourceKind === 'mistake' ? 'amber' : 'sage'}>
                         {course.sourceKind === 'mistake' ? '错因微课' : '主线微课'}
                       </Chip>
                       {state === 'ready' && <Chip tone="sage">已备好</Chip>}
+                      {state === 'active' && <Chip tone="info">进行中</Chip>}
                       {state === 'draft' && <Chip tone="info">{DRAFT_LABEL}</Chip>}
                       {state === 'prepping' && <Chip tone="info">备讲义中…</Chip>}
                     </>}
@@ -795,7 +805,8 @@ export function ClassroomStart({
                       )}
                     </>}
                     actions={roomId ? (
-                      <RoomOpenActions id={roomId} topic={course.title} draft={state === 'draft'} onNavigate={onNavigate} />
+                      <RoomOpenActions id={roomId} topic={course.title} draft={state === 'draft'}
+                        started={!!current?.started} onNavigate={onNavigate} />
                     ) : <>
                       <Button type="button" variant="filled" size="sm" loading={launchingThis}
                         disabled={busy || blocked || (!matching && (locked || !courseMethodReady(course.key)))}
@@ -803,7 +814,8 @@ export function ClassroomStart({
                         {launchingThis ? '正在开课…' : matching ? '重试开课' : '直接上课'}
                       </Button>
                       <Button type="button" variant="tonal" size="sm" loading={localPrep?.status === 'prepping'}
-                        disabled={preppingThis || locked || !courseMethodReady(course.key)} onClick={() => void prepCourse(course)}>
+                        disabled={awaitingDuration || preppingThis || locked || !courseMethodReady(course.key)}
+                        onClick={() => void prepCourse(course)}>
                         {localPrep?.status === 'queued' ? '后台备课中…' : '先后台备讲义'}
                       </Button>
                     </>}
@@ -860,7 +872,7 @@ export function ClassroomStart({
         }}>
           {currentObject && (
             <Banner tone="sage" action={<Button variant="text" size="sm" href="/classroom" onNavigate={onNavigate}>解除关联</Button>}>
-              随课材料：{recordLabel(currentObject)}。材料不可用时，可解除关联或重选。
+              随课材料：<RecordTitle record={currentObject} />
             </Banner>
           )}
           {selectedItems.length > 0 && (
@@ -908,7 +920,7 @@ export function ClassroomStart({
             onToggle={e => setDetailsOpen(e.currentTarget.open)}
           >
             <summary className="classroom-modal-details-summary">
-              补充细节（选学习项 · {rhythmLabel} · {effectiveMinutes} 分钟）
+              补充细节（选学习项 · {rhythmLabel} · {minutes} 分钟）
             </summary>
             <div className="classroom-modal-details-body">
               <div className="classroom-modal-tools">
@@ -920,14 +932,15 @@ export function ClassroomStart({
                   size="sm" ariaLabel="本课节奏意图" value={rhythmIntent} onChange={selectRhythmIntent}
                   options={RHYTHM_INTENT_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
                 />
-                <ConnectedGroup
+                {!firstMinutes && <ConnectedGroup
                   size="sm" ariaLabel="本课预计时长" value={effectiveMinutes} onChange={setChosenDuration}
                   options={CLASSROOM_DURATION_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
-                />
+                />}
               </div>
               <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
             </div>
           </details>
+          {firstMinutes && <Banner tone="info">本次开课或后台备课均为 {firstMinutes} 分钟首课体验，结课或归档后可自选时长。</Banner>}
           {incomplete && <Banner tone="amber">
             每次只能带一份可读取的材料或作答。请保留一份，或移除全部关联后仅按主题备课。
           </Banner>}
@@ -951,7 +964,8 @@ export function ClassroomStart({
           )}
           <div className="classroom-modal-foot">
             {hasTopicInput && !locked && canPrepare && (
-              <Button type="button" variant="tonal" size="sm" disabled={cannotBind && currentPrep?.status !== 'paused'} onClick={prepModal}>
+              <Button type="button" variant="tonal" size="sm" disabled={(awaitingDuration || cannotBind)
+                && currentPrep?.status !== 'paused'} onClick={prepModal}>
                 {currentPrep?.status === 'paused' ? '恢复跟踪' : currentPrep ? '重试备课' : related ? '另备一课' : '先后台备讲义'}
               </Button>
             )}

@@ -1,10 +1,12 @@
 import * as k from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
 import { busWitnessOf, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck } from '@mangekyo/module-activity/views/pre-submit-revision';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import * as hc from '../core/index.ts';
 import { tracePitfalls } from '../knowledge/process-trace.ts';
-import { openKnowledgeEdge, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { scopedKnowledgeEdges, verifyPaperSources, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { openFact } from './shared.ts';
 import { selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
@@ -12,36 +14,44 @@ import {
   projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallRead,
 } from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import {
-  buildPreSubmitPitfallRule, type PitfallRule, type WorkbookPreSubmitAuthority, type WorkbookPreSubmitReadOptions,
+  buildPreSubmitPitfallRule, preSubmitCauses, preSubmitConceptReader,
+  type PitfallRule, type WorkbookPreSubmitAuthority, type WorkbookPreSubmitReadOptions,
 } from '../knowledge/workbook-pre-submit.ts';
 
 export async function readWorkbookPreSubmitPitfalls(
   tx: k.ReadTransaction, paperId: k.FactId, options: WorkbookPreSubmitReadOptions = {},
 ): Promise<PreSubmitPitfall[]> {
   const use = options.purpose ?? hc.purpose;
-  const maySend: WorkspaceSourceRecipient = options.maySend ?? (() => true);
+  const held = await listMemoryHolds(tx);
+  const maySend: WorkspaceSourceRecipient = fact => !held.has(fact.ref.id) && (options.maySend?.(fact) ?? true);
   const scope: PreSubmitPitfallRead['scope'] = { learner: tx.learner, purpose: use, recipient: options.recipient ?? 'learner' };
-  const authorized = k.snapshotFactReaders(tx)(use, maySend);
+  const readers = k.snapshotFactReaders(tx);
+  const authorized = readers(use, maySend);
   const paperFact = await openFact(authorized, paperId);
-  if (paperFact?.type !== wb.workbookPaperType) return [];
+  if (paperFact?.type !== wb.workbookPaperType || await isPracticeWorkbookTx(tx, paperId)) return [];
   const observedThrough = await k.readLearnerClock(tx);
-  const candidates = options.rules ?? (await options.loadRules?.(tx, scope, paperId, maySend)) ?? [];
   const trace = use === hc.purpose && scope.recipient === 'learner'
     ? await tracePitfalls(tx, paperFact, maySend) : [];
-  if (!candidates.length) return trace;
+  const paper = wb.workbookPaper(paperFact.value);
+  const access = { recipient: 'workspace' as const, purpose: use, maySend, held };
+  if (!await verifyPaperSources(tx, paper, access)) return trace;
+  await authorized.preloadFollowing(paper.questions.flatMap(q => q.conceptIds ?? []));
+  const edge = scopedKnowledgeEdges(tx, access, readers);
   const evidence = studioWorkbookEvidence(use, maySend);
   const witness = busWitnessOf(paperFact, 'following');
   const frozen = await openFrozenPreSubmitPaper({
     tx, read: authorized, purpose: use, observedThrough, witness, isDenied: k.isFactReadDenied,
-    readConceptLinks: source => evidence.readItemConceptLinks(tx, source, observedThrough, edgeId =>
-      openKnowledgeEdge(tx, edgeId, { recipient: 'workspace', purpose: use, maySend }),
-    ),
-  });
+    readConceptLinks: source => evidence.readItemConceptLinks(tx, source, observedThrough, edge),
+  }, preSubmitConceptReader(tx, authorized, use, maySend, held));
   if (!frozen) return trace;
   const concepts = new Set(frozen.items.flatMap(item => item.conceptIds));
+  if (!concepts.size) return trace;
+  const causes = preSubmitCauses(tx, maySend, use, [...concepts]);
+  const candidates = options.rules ?? (await options.loadRules?.(tx, scope, paperId, maySend, causes)) ?? [];
   const relevant = candidates.filter(c => c.conceptIds.some(id => concepts.has(id)));
-  const rules = (await Promise.all(relevant.map(c => buildPreSubmitPitfallRule(tx, scope, maySend, c))))
-    .filter((r): r is PitfallRule => r !== undefined);
+  await authorized.preloadFollowing(relevant.filter(c => c.kind !== 'misconception').map(c => c.id));
+  const rules = (await Promise.all(relevant.map(c => buildPreSubmitPitfallRule(tx, scope, maySend, c, causes, authorized))))
+    .filter((r): r is PitfallRule => r !== undefined && (!r.supportingItems || r.supportingItems.length >= 2));
   if (!rules.length) return trace;
   const history = options.history ?? (await options.loadHistory?.(tx, scope, paperId)) ?? [];
   const openHistory = options.openItem ?? await options.prepareHistory?.(tx, scope, history, maySend);

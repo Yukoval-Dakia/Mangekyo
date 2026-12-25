@@ -7,11 +7,18 @@ import {
 } from '@mangekyo/contracts';
 import { isEncounterStatus, type EncounterReport } from '../offline/encounter-receipts';
 import type {
-  MemorizeCardKind, MemorizeDeckKind, MemorizeOutcome, MemorizeSourceContext,
+  CompressionReceiptView, MemorizeCardKind, MemorizeDeckKind, MemorizeOutcome, MemorizeSourceContext,
   MemorizeStoppingSignal, Occurrence, Overview, SessionCard,
 } from './api';
 
 export type CardProgress = {
+  readonly omitted?: readonly {
+    readonly key: string;
+    readonly conceptId: string;
+    readonly dripId: string;
+    readonly cardVersion?: string;
+    readonly opportunity?: string;
+  }[];
   readonly outcome?: MemorizeOutcome;
   readonly hintUsed: boolean;
   readonly requeued: boolean;
@@ -35,6 +42,7 @@ export type MemorizeSessionSnapshot = SessionBase & {
   readonly recentAttempts?: readonly SessionAttemptTelemetry[];
 };
 export type DeserializedSession = SessionBase & {
+  readonly compressionReceipt?: CompressionReceiptView;
   readonly progress: ReadonlyMap<string, CardProgress>;
   readonly recentAttempts: readonly SessionAttemptTelemetry[];
   readonly interruption?: SessionInterruption;
@@ -193,6 +201,46 @@ export function advanceQueue(
   const nextCards = requeue ? [...cards.slice(0, index), ...cards.slice(index + 1), card] : cards;
   const nextIndex = requeue ? index : index + 1;
   return { cards: nextCards, progress: nextProgress, next: nextIndex < nextCards.length ? nextIndex : null };
+}
+
+function reviewReceipt(points: CompressionReceiptView['points']): CompressionReceiptView {
+  return {
+    headline: `本轮已少做 ${points.length} 张基础卡，后续复习安排保持不变。`,
+    stabilizedCount: points.length, points, priorBeliefOnly: true, promotesToObserved: false,
+  };
+}
+
+// 服务器只确认可覆盖的概念。队列按同一组的实际卡片身份执行减量，迟到的回执不动当前题。
+export function reduceConfirmedReview(
+  state: DeserializedSession, requestId: string, candidates: CompressionReceiptView['points'],
+) {
+  const first = state.cards[0];
+  if (!first?.compressionTargets || state.done || state.index < 1) return;
+  const attempt = state.progress.get(first.key);
+  if (attempt?.requestId !== requestId || attempt.outcome !== 'correct' || attempt.hintUsed ||
+    attempt.requeued || attempt.omitted?.length) return;
+  const targets = new Map(first.compressionTargets.map(item => [item.key, item]));
+  const allowed = new Map(candidates.map(point => [point.prereqConceptId, point]));
+  const points: CompressionReceiptView['points'][number][] = [];
+  const omitted: NonNullable<CardProgress['omitted']>[number][] = [];
+  const cards = state.cards.filter((card, index) => {
+    if (index <= state.index || state.progress.has(card.key) || !card.conceptId || !card.dripId || card.deckId) return true;
+    const target = targets.get(card.key);
+    const point = allowed.get(card.conceptId);
+    if (!point || target?.conceptId !== card.conceptId || target.dripId !== card.dripId) return true;
+    if (state.cards.some((other, at) => at !== index && other.conceptId === card.conceptId)) return true;
+    allowed.delete(card.conceptId);
+    omitted.push({
+      key: card.key, conceptId: card.conceptId, dripId: card.dripId,
+      ...(card.cardVersion && { cardVersion: card.cardVersion }),
+      ...(card.opportunity && { opportunity: card.opportunity }),
+    });
+    points.push(point);
+    return false;
+  });
+  if (!points.length) return;
+  const progress = new Map(state.progress).set(first.key, { ...attempt, omitted });
+  return { next: { ...state, cards, progress }, receipt: reviewReceipt(points) };
 }
 
 export function markHint(progress: ReadonlyMap<string, CardProgress>, card: SessionCard): ReadonlyMap<string, CardProgress> {
@@ -722,6 +770,26 @@ export function collectRevisitKeys(saved: DeserializedSession | null): readonly 
   return keys;
 }
 
+// 只有同日、同一批次、同一首答回执和服务端再次确认的卡片可沿用减量。旧页面不保存题面副本。
+function verifiedOmissions(fresh: DeserializedSession, saved: DeserializedSession) {
+  const first = fresh.cards[0];
+  if (!first?.compressionTargets || !saved.cards[0] || !sameCardVersion(first, saved.cards[0]) ||
+    first.opportunity !== saved.cards[0].opportunity) return [];
+  const attempt = saved.progress.get(first.key);
+  if (!attempt?.requestId || attempt.outcome !== 'correct' || attempt.hintUsed || attempt.requeued ||
+      !Array.isArray(attempt.omitted) || !saved.reports?.some(r => r.id === attempt.requestId && r.status === 'confirmed')) {
+    return [];
+  }
+  const omitted = attempt.omitted;
+  return fresh.cards.filter(card => {
+    if (!card.dripId || card.deckId || saved.progress.has(card.key) || saved.cards.some(c => c.key === card.key)) return false;
+    const same = (v: { key: string; conceptId: string; dripId: string }) =>
+      v?.key === card.key && v.dripId === card.dripId && v.conceptId === card.conceptId;
+    return first.compressionTargets?.some(same) && omitted.some(v =>
+      same(v) && v.cardVersion === card.cardVersion && v.opportunity === card.opportunity);
+  });
+}
+
 // 只沿用当天同一批卡的作答状态。题面、出处和可用卡片始终以服务端重读为准。
 export function resumeSession(
   fresh: DeserializedSession,
@@ -730,6 +798,8 @@ export function resumeSession(
 ): DeserializedSession {
   if (!saved || saved.done || saved.day !== fresh.day || !saved.progress.size) return fresh;
   const available = new Map(fresh.cards.map(card => [card.key, card]));
+  const omitted = verifiedOmissions(fresh, saved);
+  for (const card of omitted) available.delete(card.key);
   const revisit = new Map((revisitCards ?? []).map(card => [card.key, card]));
   const progress = new Map<string, CardProgress>();
   const cards: SessionCard[] = [];
@@ -828,6 +898,8 @@ export function resumeSession(
     done: index >= cards.length,
     progress,
     recentAttempts: saved.recentAttempts,
+    ...(omitted.length && { compressionReceipt: reviewReceipt(omitted.map(card =>
+      ({ prereqConceptId: card.conceptId!, label: card.head }))) }),
     ...(saved.reports ? { reports: saved.reports } : {}),
     ...(interruption ? { interruption } : {}),
   };

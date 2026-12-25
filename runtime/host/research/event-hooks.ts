@@ -1,11 +1,12 @@
 import {
-  acknowledgeStartedWork, evaluateEventHook, finishWork, listEffectRows, patchEffectResult, readAvailable, recordCompletedEffect,
+  acknowledgeStartedWork, evaluateEventHook, finishWork, listEffectRows, listWorkRows, patchEffectResult, readAvailable,
+  readDurableJobRequest, recordCompletedEffect,
   type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type EventHook, type LearningEvent, type Tick, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { intakeDocument, isPendingLearningIntake, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { classifyMaintenanceEventFromChanges } from '@mangekyo/module-companion/views/maintenance-history';
-import type { MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
+import { DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS, type MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
@@ -42,6 +43,36 @@ const maintenanceFields = {
 } satisfies Record<keyof Trigger | 'requestId' | 'force' | 'retryBootstrap', true>;
 export const hasKnownMaintenanceFields = (input: Record<string, unknown>) =>
   Object.keys(input).every(key => Object.hasOwn(maintenanceFields, key));
+
+type MaintenanceRequest =
+  | { kind: 'event'; requestId: string; trigger: Trigger }
+  | { kind: 'idle'; at: number; signal: AbortSignal }
+  | { kind: 'explicit'; options: { force: boolean; retryBootstrap?: boolean; requestId?: string } };
+
+// Keep the request identities of jobs created before the cruise took over idle dispatch.
+// Only an idle fallback may yield to another job. Never coalesce distinct event witnesses.
+export async function scheduleMaintenance(db: Db, jobs: DurableJobManager, request: MaintenanceRequest) {
+  const kind = 'research_maintenance';
+  if (request.kind === 'explicit') return schedule_agent_job.enqueue(jobs, kind, request.options);
+  const host = studioHost(db);
+  if (request.kind === 'event') {
+    const { trigger, requestId } = request;
+    try {
+      await host.snapshot(tx => checkAgentSources(tx, trigger.sources));
+    } catch (error) {
+      if (quietReason(error) === 'basis_stale') return;
+      throw error;
+    }
+    return schedule_agent_job.enqueue(jobs, kind, { ...trigger, requestId, force: false });
+  }
+  const requestId = `auto-maint-${Math.floor(request.at / DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS)}`;
+  if (request.signal.aborted || (await jobs.list({ kind, status: 'running', limit: 1 })).length) return;
+  const pending = await host.snapshot(async tx =>
+    await readDurableJobRequest(tx, kind, requestId) ||
+    (await listWorkRows(tx, { slotTypes: [hookSlot], states: ['pending', 'ready', 'waiting'], limit: 1 }))[0]);
+  if (pending || request.signal.aborted) return;
+  return schedule_agent_job.enqueue(jobs, kind, { requestId, force: false });
+}
 
 // Called under the learner lock. The cooldown and the outbox entry commit or roll back with the originating change.
 export async function acceptHook(tx: DbTransaction, tick: Tick, rule: EventHook, event: LearningEvent, count: number, now: number) {
@@ -146,12 +177,7 @@ export async function relayHook(db: Db, jobs: DurableJobManager, slotKey: string
     }));
     return true;
   }
-  const live = await studioHost(db)
-    .snapshot(tx => checkAgentSources(tx, trigger.sources)).then(() => true, error => {
-      if (quietReason(error) !== 'basis_stale') throw error;
-      return false;
-    });
-  if (live) await schedule_agent_job.enqueue(jobs, 'research_maintenance', { ...trigger, requestId: id, force: false });
+  await scheduleMaintenance(db, jobs, { kind: 'event', trigger, requestId: id });
   await acknowledgeStartedWork(db, id);
   await finishWork(db, ref);
   return true;

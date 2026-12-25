@@ -3,18 +3,26 @@ import {
   createBusScope, factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock,
   readObjectCatalog, snapshotFactReaders, stableId,
   readCognitionCheckpoint, type publishCognitionCheckpoint,
-  type FactSnapshot, type BusWitness, type ExternalSourceCheck, type ReadTransaction,
+  type FactSnapshot, type BusWitness, type ExternalSourceCheck, type ExternalSourceRecipient, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
   conceptForecastSignals, visibleConceptEvidence, readPaperConceptQuestions, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { interactiveCheck, interactiveCheckType, interactiveEvents } from '@mangekyo/module-activity/views/interactive-check';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { shadowCognitionEvent } from '@mangekyo/module-activity/views/shadow-observation-evidence';
-import { busWitnessOf } from '@mangekyo/module-activity/views/validation';
+import { busWitnessOf, tryOr } from '@mangekyo/module-activity/views/validation';
 import { extractDiscipline, readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { graphMasteryConceptGraph } from '@mangekyo/module-learner/views/graph-mastery';
+import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
+import {
+  mergeMistakeMicrocardRows, projectMemorizeEvidenceForCognition,
+} from '@mangekyo/module-learner/views/memorize-read';
+import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
+import rule from '@mangekyo/module-plan/facts/rule';
+import { revokedDripIdsFromRules } from '@mangekyo/module-plan/views/rules';
 import { busWitnessKey } from '@mangekyo/module-learner/views/memory-evidence';
 import { checkStudioExternalFact, createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { loadGraphRefusalState } from '../core/decisions.ts';
@@ -43,7 +51,9 @@ import {
 } from '@mangekyo/module-plan/views/interleaved-discrimination';
 import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
-import { recordFlowAttempts } from '@mangekyo/module-learner/views/record-flow';
+import {
+  collectSingleConceptFaultWitnesses, FLOW_DERIVATION_SLOT_TYPES, recordFlowAttempts, type FlowGraphSnapshot,
+} from '@mangekyo/module-learner/views/record-flow';
 import { disciplineLookup } from '@mangekyo/module-plan/views/exam-taper';
 import type { PlanCandidate } from '@mangekyo/module-plan/views/today';
 import {
@@ -55,6 +65,19 @@ export const graphEvidenceReader = (
   tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck,
   permits: (fact: FactSnapshot) => boolean = () => true,
 ) => createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, permits) });
+
+// 只数同一用途内已核验的原提交题位，多条概念映射或来源不重复计数。
+export function motifEvidenceCounts(rows: readonly ConceptEvidenceRow[]) {
+  const keys = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!row.itemId || row.evidenceKind === 'correction' || row.outcome === 'unknown' ||
+        row.exposure !== 'independent' || row.helpLevel !== 'independent') continue;
+    const seen = keys.get(row.conceptId) ?? new Set<string>();
+    seen.add(JSON.stringify([row.submission.id, row.submission.rev, row.itemId]));
+    keys.set(row.conceptId, seen);
+  }
+  return (id: string) => keys.get(id)?.size ?? 0;
+}
 
 export async function readMotifPairs(tx: ReadTransaction, check: ExternalSourceCheck, pageId?: string) {
   const read = graphEvidenceReader(tx, snapshotFactReaders(tx), purpose, check);
@@ -69,11 +92,9 @@ export async function readMotifPairs(tx: ReadTransaction, check: ExternalSourceC
   const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
     purpose, held, concepts: new Set(edges.flatMap(edge => [edge.fromId, edge.toId])),
   });
-  const independent = new Set(visibleConceptEvidence(attempts, held).filter(a =>
-    a.exposure === 'independent' && a.outcome !== 'unknown' && a.evidenceKind !== 'correction',
-  ).map(a => a.conceptId));
+  const independent = motifEvidenceCounts(visibleConceptEvidence(attempts, held));
   const pairs = groundedMotifPairs(graph.nodes.map(node => ({
-    ...node, notesCount: node.counts.notes, independentCount: Number(independent.has(node.id)),
+    ...node, notesCount: node.learnerNoteCount ?? 0, independentCount: independent(node.id),
   })), edges);
   return { read, pairs, concepts };
 }
@@ -92,6 +113,63 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
     if (note) notes.push({ id: row.id, edgeId: motifNote.edgeRef.id, text: note.text });
   }
   return notes;
+}
+
+// 只重开在本次授权题位中仍有唯一原错题的微卡。词面和客户端 conceptId 均不能建立归属。
+async function recallEvidence(
+  tx: ReadTransaction, read: ReturnType<typeof graphEvidenceReader>, attempts: readonly ConceptEvidenceRow[],
+  held: ReadonlySet<string>, asOf: string,
+) {
+  const faults = attempts.filter(row => row.submission.type === workbookAttemptType && row.itemId &&
+    (row.outcome === 'incorrect' || row.outcome === 'partial') && !held.has(row.submission.id));
+  if (!faults.length) return [];
+  const byDrip = Map.groupBy(faults, row => `drip:${row.submission.id}:${row.conceptId}`);
+  const ids = await listFactIds(tx, {
+    types: [vocabEncounter.type], purpose, jsonField: ['dripId', [...byDrip.keys()]],
+  });
+  if (!ids.length) return [];
+  const { snap } = await loadFlowDirectorySnapshot(tx, {
+    purpose, directory: 'memorize', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+    excludedIds: held, propagateHolds: true,
+  });
+  const pending = new Map([...Map.groupBy(faults, row => row.submission.id)].map(([id, rows]) =>
+    [id, new Set(rows.map(row => row.itemId!))] as const));
+  const revoked = await listLiveFactRows(tx, {
+    types: [rule.type], purpose: 'storage', jsonField: ['kind', 'drip_revoke'],
+  });
+  const revokedIds = revokedDripIdsFromRules(revoked.map(row => rule.schema.parse(row.data)));
+  const cards = new Map(collectSingleConceptFaultWitnesses(snap, pending).flatMap(fault => {
+    const drips = projectFaultMicrocardDrips([fault], { revokedIds });
+    const rows = drips[0] && byDrip.get(drips[0].dripId);
+    const row = rows?.length === 1 && rows[0];
+    if (!row || (fault.questionId !== row.itemId && fault.questionId !== row.questionId)) return [];
+    return mergeMistakeMicrocardRows([], { drips, revokedIds }).map(card => [card.dripId, { card, row }] as const);
+  }));
+  if (!cards.size) return [];
+  for (let i = 0; i < ids.length; i += 256) await read.preloadFollowing(ids.slice(i, i + 256));
+  const evidence = [];
+  for (const id of ids) {
+    if (held.has(id)) continue;
+    const fact = await readable(() => read.fact(id, { mode: 'following' }));
+    if (!fact || isCuriosityIsolated(fact)) continue;
+    const value = tryOr(() => vocabEncounter.schema.parse(fact.value));
+    if (!value?.dripId || value.deckId || value.signal.sourceOrigin !== 'personal') continue;
+    const match = cards.get(value.dripId);
+    if (!match || match.card.key !== value.key || match.card.lang !== value.lang) continue;
+    const { row } = match;
+    if (row.conceptId !== value.conceptId || !(Date.parse(row.occurredAt) <= Date.parse(value.createdAt) &&
+      Date.parse(value.createdAt) <= Date.parse(asOf))) continue;
+    const refs = [row.submission, { id: row.questionId, rev: row.questionRev }, ...row.basisRefs];
+    const opened = await readable(async () => Promise.all([
+      read.fact(row.conceptId, { mode: 'following' }),
+      ...refs.map(ref => read.fact(ref.id, { mode: 'following' })),
+    ]));
+    if (!opened || opened.some(f => held.has(f.ref.id) || isCuriosityIsolated(f)) ||
+        refs.some((ref, i) => opened[i + 1]?.ref.rev !== ref.rev)) continue;
+    const { events } = projectMemorizeEvidenceForCognition([{ ref: fact.ref, value, conceptId: row.conceptId }]);
+    evidence.push({ event: events[0]!, witnesses: [fact, ...opened].map(f => busWitnessOf(f, 'following')) });
+  }
+  return evidence;
 }
 
 export async function readMasterySnapshot(
@@ -177,6 +255,11 @@ export async function readMasterySnapshot(
   const checkUse = use === 'storage' ? purpose : use;
   const auxiliaryRead = graphEvidenceReader(tx, readers, checkUse, check, permits);
   if (python) {
+    if (checkUse === purpose && !windowTruncated) {
+      const eligible = attempts.filter(a =>
+        !incompleteConceptIds.has(a.conceptId) && !suppressedConcepts?.has(a.conceptId));
+      auxiliaryEvidence.push(...await recallEvidence(tx, auxiliaryRead, eligible, held, asOf));
+    }
     const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose: checkUse, order: 'changed_desc' });
     for (let i = 0; i < ids.length; i += 256) await auxiliaryRead.preloadFollowing(ids.slice(i, i + 256));
     for (const id of ids) {
@@ -281,12 +364,16 @@ const eligibleFact = (fact: FactSnapshot) => {
     permitsInterleaving(fact.purpose) && permitsInterleaving([purpose, ...presets]);
 };
 
-function strategyReader(tx: ReadTransaction) {
-  const reader = snapshotFactReaders(tx)(purpose, eligibleFact);
+function strategyReader(tx: ReadTransaction, held: ReadonlySet<string>, maySend?: ExternalSourceRecipient) {
+  const reader = snapshotFactReaders(tx)(purpose, fact =>
+    !held.has(fact.ref.id) && eligibleFact(fact) && (!maySend || maySend(fact)));
+  const basis = new Map<string, FactSnapshot>();
   return {
+    basis,
     async fact(...args: Parameters<typeof reader.fact>) {
       const fact = await reader.fact(...args);
-      await checkStudioExternalFact(tx, fact, purpose, 'learner');
+      await checkStudioExternalFact(tx, fact, purpose, maySend ?? 'learner');
+      basis.set(fact.ref.id, fact);
       return fact;
     },
   };
@@ -311,22 +398,53 @@ async function readQuestion(
     meta.tags.find(t => t.kind === 'optional_method')?.term ?? meta.hint_ladder?.l1 ?? solution?.hints?.[0];
   if (!strategy || strategy.length > 160) return null;
   return {
-    questionId: question.ref.id, conceptId, chapterTitle, strategy, prompt: questionPrompt(asset),
+    questionId: question.ref.id, questionRev: question.ref.rev, conceptId, chapterTitle, strategy, prompt: questionPrompt(asset),
     discriminator: { term: tag.term, ...tag.contrast }, purpose: question.purpose,
   };
 }
 
-export async function projectInterleavedDiscriminationCandidate(
+/** 仅接纳同一教学快照里已核验的原提交题位。是否独立成功仍由掌握投影裁决。 */
+function attemptedStrategyQuestions(snap: FlowGraphSnapshot, rows: readonly ConceptEvidenceRow[], asOf: number) {
+  const answered = new Map<string, ConceptEvidenceRow>();
+  const opened = new Map<string, ReturnType<typeof workbookAttempt>>();
+  for (const row of rows) {
+    const { submission, conceptId, questionId, questionRev, itemId } = row;
+    if (!itemId || submission.type !== workbookAttemptType || !(Date.parse(row.occurredAt) <= asOf)) continue;
+    if (!snap.workbookEvidence?.get(`${submission.id}:${submission.rev}:${itemId}`)?.concepts.has(conceptId)) continue;
+    if (snap.hiddenAttemptItems?.has(`${submission.id}:${itemId}`)) continue;
+    if (snap.factsById.get(questionId)?.rev !== questionRev || [submission, ...row.basisRefs].some(ref => {
+      const fact = snap.factsById.get(ref.id);
+      return fact?.type !== ref.type || fact.rev !== ref.rev;
+    })) continue;
+    const attempt = opened.get(submission.id) ?? workbookAttempt(snap.factsById.get(submission.id)!.data);
+    opened.set(submission.id, attempt);
+    const [item, duplicate] = attempt.paper.questions.filter(q => q.id === itemId);
+    const [reply, repeated] = attempt.feedback.filter(f => f.questionId === itemId);
+    const ref = item?.sourceQuestionRef;
+    if (duplicate || repeated || !reply || reply.result === 'unanswered') continue;
+    if (ref?.id !== questionId || ref.rev !== questionRev || (attempt.focusIds && !attempt.focusIds.includes(itemId))) continue;
+    if (attempt.answers[itemId] == null && !attempt.questionAttachments?.[itemId]?.length) continue;
+    const key = `${conceptId}:${questionId}`;
+    if ((answered.get(key)?.occurredAt ?? '') < row.occurredAt) answered.set(key, row);
+  }
+  return answered;
+}
+
+export async function selectInterleavedStrategy(
   tx: ReadTransaction, context: InterleavedContext,
   refused: TodayRefusalScope | readonly string[], held: ReadonlySet<string>,
+  local: FlowGraphSnapshot, maySend?: ExternalSourceRecipient,
 ) {
   const refusalScope = normalizeRefusalScope(refused);
   if (interleavedQuiet(context) || refusalScope.unscoped) return null;
   const possible = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', 'confusable'], limit: 1 });
   if (!possible.length) return null;
-  const { snapshots, snap } = await loadFlowDirectorySnapshot(tx, {
+  const { snapshots, snap, evidence } = await loadFlowDirectorySnapshot(tx, {
     purpose,
     directory: 'confusable',
+    workbookEvidence: 'mastery',
+    learningAsOfMs: Date.parse(context.now),
+    ...(maySend && { maySend }),
     excludedIds: held,
     include: async (_, fact) => eligibleFact(fact),
     includeDerivations: [
@@ -334,35 +452,50 @@ export async function projectInterleavedDiscriminationCandidate(
       'activity.workbookRubricAssessment', 'activity.workbookFormalAssessment',
     ],
   });
-  const read = strategyReader(tx);
+  if (!evidence || evidence.windowTruncated) return null;
+  const answered = attemptedStrategyQuestions(snap, evidence.attempts, Date.parse(context.now));
+  if (!answered.size) return null;
+  const read = strategyReader(tx, held, maySend);
   const relations: KnowledgeEdge[] = [];
+  const witnesses = new Map<KnowledgeEdge, FactSnapshot[]>();
   for (const fact of snapshots.values()) {
     if (fact.type !== knowledgeEdgeType ||
       !['confusable', 'targets_concept', 'maps_to_chapter'].includes(trimmedStr(asRecord(fact.value).kind))) continue;
+    read.basis.clear();
     const opened = await openKnowledgeEdgeRevision({ learner: tx.learner, read }, fact.ref.id, { mode: 'following' })
       .catch(() => null);
     if (!opened) continue;
     const { edge } = opened;
-    if ([edge.from, edge.to].every(e => snapshots.get(e.sourceUse.id)?.ref.rev === e.sourceUse.rev)) relations.push(edge);
+    if ([edge.from, edge.to].every(e => snapshots.get(e.sourceUse.id)?.ref.rev === e.sourceUse.rev)) {
+      relations.push(edge);
+      witnesses.set(edge, [...read.basis.values()]);
+    }
   }
   const edges = relations.filter(e => e.kind === 'confusable' && e.from.kind === 'concept' && e.to.kind === 'concept')
     .map(e => ({ kind: e.kind, from: e.from.sourceUse.id, to: e.to.sourceUse.id, scope: e.scope, purpose: [purpose] }));
   const concepts: InterleavedConcept[] = [];
   const questions: InterleavedQuestion[] = [];
-  const chapters = new Map<string, string>();
+  const chapters = new Map<string, { title: string; edge: KnowledgeEdge }>();
+  const questionBasis = new Map<InterleavedQuestion, FactSnapshot[]>();
   for (const edge of relations) {
     if (edge.kind !== 'maps_to_chapter') continue;
     const chapter = asRecord(snapshots.get(edge.to.sourceUse.id)?.value);
-    if (!chapter.archived && trimmedStr(chapter.title)) chapters.set(edge.from.sourceUse.id, trimmedStr(chapter.title));
+    if (!chapter.archived && trimmedStr(chapter.title)) {
+      chapters.set(edge.from.sourceUse.id, { title: trimmedStr(chapter.title), edge });
+    }
   }
-  const disciplines = refusalScope.targetIds.length ? disciplineLookup(snap) : undefined;
+  const disciplines = refusalScope.targetIds.length ? disciplineLookup(local) : undefined;
+  const refusedSubjects = new Set(disciplines ? refusalScope.targetIds.map(value => disciplines.resolve(value)) : []);
   for (const id of new Set(edges.flatMap(e => [e.from, e.to]))) {
     const concept = snapshots.get(id);
     const mastery = snap.masteryByConcept?.get(id);
     const subject = extractDiscipline(concept?.value);
-    if (!concept || !subject || mastery?.beliefState !== 'observed') continue;
+    if (!concept || !subject || mastery?.beliefState !== 'observed' || snap.suppressedConceptIds?.has(id)) continue;
     const disciplineIds = disciplines ? [...disciplines.refusalDisciplineIds(id, subject)] : [];
-    if (matchesC5Refusal({ id, conceptId: id, disciplineIds }, refusalScope)) continue;
+    const subjects = disciplines?.refusalSubjects(id, subject) ?? [];
+    if ([...subjects].some(name => refusedSubjects.has(name))) continue;
+    const scopeIds = [trimmedStr(asRecord(concept.value).title), subject, ...subjects];
+    if (matchesC5Refusal({ id, conceptId: id, disciplineIds, scopeIds }, refusalScope)) continue;
     concepts.push({
       id, subject, purpose: concept.purpose, beliefState: mastery.beliefState, stabilityDays: mastery.stabilityDays ?? null,
       lastAttemptAt: recordFlowAttempts(id, snap).find(a => a.verdict !== 'unanswered')?.occurredAt ?? null,
@@ -371,14 +504,36 @@ export async function projectInterleavedDiscriminationCandidate(
       if (link.kind !== 'targets_concept' || link.to.sourceUse.id !== id) continue;
       const question = snapshots.get(link.from.sourceUse.id);
       const chapter = chapters.get(link.from.sourceUse.id) ?? chapters.get(id);
-      if (question?.type !== assetType || !chapter) continue;
-      const item = await readQuestion(read, question, id, chapter).catch(() => null);
-      if (item) questions.push(item);
+      const history = answered.get(`${id}:${link.from.sourceUse.id}`);
+      if (question?.type !== assetType || !chapter || !history || matchesC5Refusal({ id: question.ref.id }, refusalScope)) continue;
+      read.basis.clear();
+      const item = await readQuestion(read, question, id, chapter.title).catch(() => null);
+      if (!item) continue;
+      questions.push(item);
+      questionBasis.set(item, [
+        question, concept, ...[history.submission, ...history.basisRefs].map(ref => snapshots.get(ref.id)!),
+        ...witnesses.get(link)!, ...witnesses.get(chapter.edge)!, ...read.basis.values(),
+      ]);
     }
   }
   const pack = buildInterleavedDiscriminationPack({ context, concepts, edges, questions });
   if (!pack) return null;
-  const id = stableId('blind-strategy', context.day, JSON.stringify(pack));
+  const pair = relations.find(e => e.kind === 'confusable' && e.from.sourceUse.id === pack.items[0].conceptId &&
+    e.to.sourceUse.id === pack.items[1].conceptId)!;
+  const facts = [...witnesses.get(pair)!, ...pack.items.flatMap(item => questionBasis.get(item)!)];
+  const basis = [...new Map(facts.map(f => [f.ref.id, f])).values()].sort((a, b) => a.ref.id.localeCompare(b.ref.id));
+  const pins = basis.map(f => [f.ref.id, f.ref.rev, f.accessEpoch]);
+  const id = stableId('blind-strategy', tx.learner, purpose, context.day, JSON.stringify(pack), JSON.stringify(pins));
+  return { id, pack, basis };
+}
+
+export async function projectInterleavedDiscriminationCandidate(
+  tx: ReadTransaction, context: InterleavedContext, refused: TodayRefusalScope | readonly string[],
+  held: ReadonlySet<string>, local: FlowGraphSnapshot,
+) {
+  const selected = await selectInterleavedStrategy(tx, context, refused, held, local);
+  if (!selected) return null;
+  const { id, pack } = selected;
   return {
     id: 'strategy:' + id, focus: pack.focus, kind: 'probe', topic: pack.subject, minutes: pack.minutes,
     title: '盲选起手式 · ' + pack.subject, input: 'tap', open: { kind: 'activity', id, rev: 1 },

@@ -12,7 +12,9 @@ type AvailableWarmup = WarmupDay & {
   minutes: number;
   open: WarmupOpen;
 };
-export type TomorrowWarmup = AvailableWarmup | (WarmupDay & { state: 'empty' | 'unavailable' });
+export type TomorrowWarmup = (AvailableWarmup | (WarmupDay & { state: 'empty' | 'unavailable' })) & {
+  suggestions?: readonly AvailableWarmup[];
+};
 
 export function tomorrowWarmupDay(now: string, timeZone: string) {
   const zone = warmupTimeZone(timeZone);
@@ -35,6 +37,7 @@ function warmupOpen(open: { kind: string; id: string; rev: number } | null | und
 
 export function planTomorrowWarmup(
   target: ReturnType<typeof tomorrowWarmupDay>, input: TodayInput | null,
+  focus?: Pick<TodayInput['candidates'][number], 'id' | 'open'>,
 ): TomorrowWarmup {
   const { day, timeZone, startsAt } = target;
   const next = { day, timeZone };
@@ -60,11 +63,17 @@ export function planTomorrowWarmup(
   if (!tomorrow.items.length) return { ...next, state: 'empty' };
   const eligible = new Map(input.candidates.filter(item => item.minutes <= 3 && warmupOpen(item.open))
     .map(item => [item.id, item]));
-  for (const id of [...tomorrow.items.map(({ candidate }) => candidate.id), ...tomorrow.shortlist]) {
+  const suggestions: AvailableWarmup[] = [];
+  for (const id of new Set([...tomorrow.items.map(({ candidate }) => candidate.id), ...tomorrow.shortlist])) {
     const candidate = eligible.get(id);
     const open = warmupOpen(candidate?.open);
-    if (candidate && open) return { ...next, state: 'suggested', activityId: id, title: candidate.title,
-      minutes: candidate.minutes, open };
+    if (candidate && open) suggestions.push({ ...next, state: 'suggested', activityId: id, title: candidate.title,
+      minutes: candidate.minutes, open });
+    // At most one item can be in focus, including after a local swap or offline reorder.
+    if (suggestions.length === 2) break;
   }
-  return { ...next, state: 'empty' };
+  if (!suggestions.length) return { ...next, state: 'empty' };
+  const choice = suggestions.find(s => s.activityId !== focus?.id || s.open.id !== focus.open?.id ||
+    s.open.kind !== focus.open.kind || s.open.rev !== focus.open.rev);
+  return choice ? { ...choice, suggestions } : { ...next, state: 'empty', suggestions };
 }

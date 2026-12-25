@@ -1,9 +1,15 @@
 import type { ArchetypeClusterProjectionWire, FactId } from '@mangekyo/kernel';
 import { addSetValue, compareText, getOrInit, indexLatestById, purposeAllowed } from './content-guard.ts';
-import { compact, dedupeBy, dedupeStrings } from './parse.ts';
+import { compact, compareRationals, dedupeBy, dedupeStrings, numericAnswerRational } from './parse.ts';
 
 export type ArchetypeFoldingMastery = 'steady' | 'due' | 'weak' | 'unknown';
+export type PastWork = {
+  readonly attemptId: FactId; readonly attemptRev: number; readonly itemId: string; readonly paperId: FactId;
+  readonly occurredAt: string; readonly help: 'independent' | 'assisted' | 'unknown';
+};
 export type ArchetypeClusterQuestionInput = {
+  readonly work?: PastWork;
+  readonly verifiedConclusion?: { readonly expected: number | string; readonly unit: string };
   readonly id: FactId; readonly title: string; readonly mastery?: ArchetypeFoldingMastery;
   readonly sourcePaperId?: FactId; readonly sourcePaperTitle?: string; readonly conceptIds?: readonly FactId[];
   readonly attemptId?: FactId; readonly learnerAnswer?: string; readonly conclusion?: string;
@@ -17,14 +23,16 @@ export type ArchetypeClusterEdgeInput = {
   readonly id?: FactId; readonly kind: 'instance_of' | 'canonical_archetype' | 'variant_of' | 'targets_concept';
   readonly fromId: FactId; readonly toId: FactId; readonly familyId?: string;
   readonly changed?: readonly string[]; readonly preserved?: readonly string[];
-  readonly relation?: string; readonly conclusionDiff?: string;
+  readonly relation?: string; readonly verifiedRelation?: boolean;
   readonly spoilsNext?: boolean | 'unknown' | 'none' | 'former' | 'latter'; readonly retracted?: boolean;
 };
 export type PastWorkContrastPair = {
   readonly archetypeId: FactId; readonly archetypeTitle: string; readonly edgeId?: FactId;
-  readonly leftQuestionId: FactId; readonly leftTitle: string; readonly leftSourcePaperTitle?: string; readonly leftConclusion?: string;
-  readonly rightQuestionId: FactId; readonly rightTitle: string; readonly rightSourcePaperTitle?: string; readonly rightConclusion?: string;
-  readonly preservedInvariants: readonly string[]; readonly changedCondition: string; readonly conclusionSplitSummary: string;
+  readonly leftQuestionId: FactId; readonly leftTitle: string; readonly leftSourcePaperTitle?: string;
+  readonly rightQuestionId: FactId; readonly rightTitle: string; readonly rightSourcePaperTitle?: string;
+  readonly leftWork: PastWork; readonly rightWork: PastWork;
+  readonly preservedInvariants: readonly string[]; readonly changedCondition: string;
+  readonly conclusionsDiffer: boolean;
   readonly mode: 'silent_read_only'; readonly generatedVariantCount: 0; readonly requiresTimedQuiz: false;
 };
 export type ArchetypeClusterMember = {
@@ -67,26 +75,41 @@ type ClusterBucket = {
   readonly variationDimensions: Set<string>; readonly preservedInvariants: Set<string>; readonly contrastEdges: ArchetypeClusterEdgeInput[];
 };
 
+function distinctConclusions(
+  edge: ArchetypeClusterEdgeInput, left: ArchetypeClusterQuestionInput, right: ArchetypeClusterQuestionInput,
+) {
+  const a = left.verifiedConclusion, b = right.verifiedConclusion;
+  if (!edge.verifiedRelation || edge.relation !== 'single_condition' || edge.changed?.length !== 1 ||
+      !a?.unit.trim() || a.unit !== b?.unit) return false;
+  const x = numericAnswerRational(a.expected), y = numericAnswerRational(b.expected);
+  return x !== null && y !== null && compareRationals(x, y) !== 0;
+}
+
 function buildContrastPairs(
-  bucket: ClusterBucket, title: string, preservedInvariants: readonly string[],
-  activeQuestions: ReadonlyMap<FactId, ArchetypeClusterQuestionInput>,
+  bucket: ClusterBucket, title: string,
+  activeQuestions: ReadonlyMap<FactId, ArchetypeClusterQuestionInput>, revoked: (id: string) => boolean,
 ): PastWorkContrastPair[] {
   const pairs = bucket.contrastEdges.flatMap(edge => {
     const changedList = cleanTokens(edge.changed);
     const edgePreserved = cleanTokens(edge.preserved).sort(compareText);
-    const effectivePreserved = edgePreserved.length ? edgePreserved : preservedInvariants;
     const [leftQ, rightQ] = [activeQuestions.get(edge.fromId), activeQuestions.get(edge.toId)];
-    if (changedList.length !== 1 || !effectivePreserved.length || !leftQ || !rightQ || leftQ.id === rightQ.id) return [];
+    if (changedList.length !== 1 || !edgePreserved.length || !leftQ || !rightQ || leftQ.id === rightQ.id) return [];
     const [first, second] = compareText(leftQ.id, rightQ.id) <= 0 ? [leftQ, rightQ] : [rightQ, leftQ];
     const changedCondition = changedList[0]!;
-    const conclusionSplitSummary = edge.conclusionDiff?.trim() || (first.conclusion && second.conclusion
-      ? `同保「${effectivePreserved.join('、')}」，仅「${changedCondition}」改变：旧作一得「${first.conclusion}」，旧作二得「${second.conclusion}」`
-      : `保留「${effectivePreserved.join('、')}」，仅单条件「${changedCondition}」变化导致结论分化`);
+    const leftWork = first.work, rightWork = second.work;
+    if (!leftWork || !rightWork || ![leftWork, rightWork].every(work =>
+      work.attemptId && work.paperId && !revoked(work.attemptId) && !revoked(work.paperId) &&
+      work.itemId.trim() && work.attemptRev > 0 &&
+      Number.isFinite(Date.parse(work.occurredAt))
+    ) || (leftWork.attemptId === rightWork.attemptId && leftWork.itemId === rightWork.itemId)) return [];
     return [{
       archetypeId: bucket.archetypeId, archetypeTitle: title, leftQuestionId: first.id, leftTitle: first.title,
-      rightQuestionId: second.id, rightTitle: second.title, preservedInvariants: effectivePreserved,
-      changedCondition, conclusionSplitSummary, mode: 'silent_read_only' as const, generatedVariantCount: 0 as const, requiresTimedQuiz: false as const,
-      ...compact({ edgeId: edge.id, leftSourcePaperTitle: first.sourcePaperTitle, leftConclusion: first.conclusion, rightSourcePaperTitle: second.sourcePaperTitle, rightConclusion: second.conclusion }),
+      rightQuestionId: second.id, rightTitle: second.title, preservedInvariants: edgePreserved,
+      changedCondition, leftWork, rightWork, conclusionsDiffer: distinctConclusions(edge, first, second),
+      mode: 'silent_read_only' as const, generatedVariantCount: 0 as const, requiresTimedQuiz: false as const,
+      ...compact({
+        edgeId: edge.id, leftSourcePaperTitle: first.sourcePaperTitle, rightSourcePaperTitle: second.sourcePaperTitle,
+      }),
     }];
   });
   return dedupeBy(pairs, p => `${p.leftQuestionId}\u0000${p.rightQuestionId}\u0000${p.changedCondition}`, true)
@@ -117,7 +140,8 @@ export function questionFamilyIndex() {
 function activeClusterInputs(input: FoldArchetypeClustersInput) {
   const requiredPurpose = input.requiredPurpose?.trim() || undefined;
   const revoked = (id: string | undefined) => id !== undefined && input.revokedIds?.has(id) === true;
-  const questions = filterLatestActive(input.questions, requiredPurpose, q => revoked(q.id) || revoked(q.sourcePaperId));
+  const questions = filterLatestActive(input.questions, requiredPurpose, q =>
+    revoked(q.id) || revoked(q.sourcePaperId));
   const archetypes = filterLatestActive(input.archetypes, requiredPurpose, a => revoked(a.id));
   const retractedEdgeIds = new Set(input.edges.filter(e => e.id !== undefined && e.retracted === true).map(e => e.id!));
   const activeEdges = input.edges.filter(e =>
@@ -269,7 +293,7 @@ export function foldArchetypeClusters(input: FoldArchetypeClustersInput): Archet
     const title = activeArchetypes.get(bucket.archetypeId)?.title ??
       activeQuestions.get(bucket.archetypeId)?.title ?? coveredQuestions[0]!.title;
     const preservedInvariants = [...bucket.preservedInvariants].sort(compareText);
-    const contrastPairs = buildContrastPairs(bucket, title, preservedInvariants, activeQuestions);
+    const contrastPairs = buildContrastPairs(bucket, title, activeQuestions, revoked);
     allContrastPairs.push(...contrastPairs);
     cards.push({
       archetypeId: bucket.archetypeId, title, coveredQuestionCount, coveredQuestionIds, coveredQuestions,

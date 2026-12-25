@@ -23,7 +23,11 @@ import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp } from './fixtures/studio-http.ts';
 
 beforeEach(startTeachingClock);
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.mocked(extractLocalDocument).mockReset();
+});
 
 vi.mock(import('@mangekyo/executor-document-extraction/local'), async importOriginal => {
   const local = await importOriginal();
@@ -39,7 +43,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
       const pageTexts = fixture === 'photos' ? [secret, 'G5BoundSecondPage5201'] : [secret];
       const { route, configure } = localTeachingModel('m-turn-only', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
       const payloads: string[] = [], actualFetch = globalThis.fetch;
-      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
         payloads.push(String(init?.body));
         const frame = fixture === 'text' && payloads.length === 2
           ? responseFrame({ content: '仅本轮后续截断片段' }, route.model, 'length')
@@ -164,8 +168,6 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
           expect((await searchWorkspaceRecords(tx, parseWorkspaceSearch({ query: secret }), workspace))?.results).toEqual([]);
         });
       } finally {
-        fetch.mockRestore();
-        vi.mocked(extractLocalDocument).mockReset();
         config.close();
       }
     }),

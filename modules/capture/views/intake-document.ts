@@ -90,6 +90,7 @@ export type IntakeExtraction = PaperArtifact & {
 };
 export type IntakeDocument = {
   readonly examReturn?: true;
+  readonly examReturnedAt?: string | null;
   readonly visionConsent?: string;
   readonly blindDrop?: true; readonly paperReview?: ReturnType<typeof paperRunReview>;
   readonly purposePreset?: Exclude<IntakePurposePreset, 'ephemeral_24h'>;
@@ -310,6 +311,9 @@ export function intakeDocument(input: unknown): IntakeDocument {
   if (preset === 'ephemeral_24h' || value.expiresAt !== undefined) throw new Error('临时原件不能写入留存记录。');
   const document: IntakeDocument = compact({
     examReturn: value.examReturn === true ? true as const : undefined,
+    examReturnedAt: value.examReturn === true && value.examReturnedAt !== undefined
+      ? typeof value.examReturnedAt === 'string' ? value.examReturnedAt : null
+      : undefined,
     visionConsent: opt(value.visionConsent, raw => text(raw, '识别授权', 26)),
     blindDrop: value.blindDrop === true ? true as const : undefined,
     purposePreset: preset,

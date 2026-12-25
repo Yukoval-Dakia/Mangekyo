@@ -30,6 +30,10 @@ type TaskProps = {
   readonly willRequeue: boolean;
 };
 
+// 旧快照里的错题 ID 和晶体依据不是标词，不能拿来请求标词详情。
+const occurrenceOf = (card: SessionCard) => !card.dripId && !card.conceptId ? card.backtrace?.[0] : undefined;
+const hasSource = (card: SessionCard) => Boolean(occurrenceOf(card) || card.sourceContext);
+
 function usePlainKey(handler: (event: KeyboardEvent) => void) {
   const ref = useRef(handler);
   ref.current = handler;
@@ -163,7 +167,8 @@ function RecognizeChoices({ card, settle, resetKey, onMistake, onAnswered, willR
     onAnswered(option === card.head ? 'correct' : 'incorrect');
     if (option !== card.head) onMistake?.();
   };
-  useObjectiveKeys(picked === null, options, choose, wrong, () => settle('incorrect'), picked === card.head, () => settle('correct'));
+  useObjectiveKeys(picked === null, options, choose, wrong, () => settle('incorrect'),
+    picked === card.head && !hasSource(card), () => settle('correct'));
   return (
     <div className="recite-choices" role="group" aria-label="选出正确的一项">
       {picked !== null && (
@@ -181,6 +186,9 @@ function RecognizeChoices({ card, settle, resetKey, onMistake, onAnswered, willR
           <FormulaText text={option} />
         </button>
       ))}
+      {picked === card.head && hasSource(card) && (
+        <button type="button" className="primary-button" onClick={() => settle('correct')}>继续 ›</button>
+      )}
       {wrong && (
         <WrongReveal
           willRequeue={willRequeue} prefix="正确的是 " answer={card.head} lang={card.lang}
@@ -210,13 +218,16 @@ function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: 
   };
   useObjectiveKeys(
     !useKeyboard && status === 'idle', chunks, answer, status === 'wrong',
-    () => settle('incorrect'), status === 'correct', () => settle('correct'),
+    () => settle('incorrect'), status === 'correct' && !hasSource(card), () => settle('correct'),
   );
   return (
     <>
       <MaskedSentence segments={cloze.segments} lang={card.lang} filled={status !== 'idle'} />
       {status === 'correct' ? (
-        <p className="m3-card recite-reveal" role="status">填对了，继续下一题。</p>
+        <div className="m3-card recite-reveal" role="status">
+          填对了，继续下一题。
+          {hasSource(card) && <button type="button" className="primary-button" onClick={() => settle('correct')}>继续 ›</button>}
+        </div>
       ) : (
         <>
           {!useKeyboard ? (
@@ -385,7 +396,7 @@ export function SessionStage({
   readonly fromHref: string; readonly onNavigate?: ((href: string) => void) | undefined;
 }) {
   const { card, cards, index, progress, done, load, settle } = session;
-  const [trace, setTrace] = useState<string | null>(null);
+  const [trace, setTrace] = useState<SessionCard | null>(null);
   const [hintFor, setHintFor] = useState<SessionCard | null>(null);
   const [struggled, setStruggled] = useState(false);
   const [answered, setAnswered] = useState(false);
@@ -467,6 +478,8 @@ export function SessionStage({
   if (!card || !task || !mode) return null;
   const kindMeta = cardKindMeta(kind);
   const contextHref = safeSourceContextHref(card.sourceContext);
+  const occurrenceId = occurrenceOf(card);
+  const sourceLabel = session.source?.kind === 'today' ? '今日一组' : session.source?.label ?? '记忆';
   const headline = mode === 'recall' ? '正面提问 · 翻卡核对背面'
     : mode === 'cloze' || mode === 'transfer' ? CLOZE_HEADLINE[kind]
       : mode === 'shadow' ? '听一听，跟读这个词'
@@ -479,6 +492,7 @@ export function SessionStage({
     willRequeue: entry?.pending?.outcome !== 'correct' && canRequeue(cards, progress, index),
     onMistake: () => setStruggled(true),
     onAnswered: (outcome?: MemorizeOutcome) => {
+      if (mode === 'shadow') session.useHint();
       if (outcome) session.judge(outcome);
       setAnswered(true);
     },
@@ -488,7 +502,7 @@ export function SessionStage({
   return (
     <section className="recite" aria-label="记忆会话">
       <header className="recite-top recite-top--compact">
-        <span className="recite-progress">{session.source?.label ?? '记忆'} · {progressView.label}</span>
+        <span className="recite-progress">{sourceLabel} · {progressView.label}</span>
         <i className="recite-bar" style={{ width: `${progressView.percent}%` }} />
       </header>
       <div className="recite-main">
@@ -500,7 +514,7 @@ export function SessionStage({
             </span>
             {progressView.isRevisit && <span className="m3-chip" data-tone="amber">回队巩固</span>}
             {(card.lapseStreak ?? 0) >= 2 && <span className="m3-chip" data-tone="amber">易混反复 ×{card.lapseStreak}</span>}
-            {card.sourceContext && (contextHref ? (
+            {(answered || entry?.pending) && !occurrenceId && card.sourceContext && (contextHref ? (
               <a
                 className="m3-chip m3-chip--interactive" href={contextHref}
                 onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate(contextHref); } }}
@@ -551,14 +565,6 @@ export function SessionStage({
                 </button>
               )}
             </div>
-            {mode === 'transfer' && !!card.backtrace?.length && (
-              <>
-                <button type="button" className="text-button" onClick={() => setTrace(card.backtrace![0]!)}>
-                  查看原题出处 ›
-                </button>
-                {trace && <Backtrace occurrenceId={trace} onClose={() => setTrace(null)} />}
-              </>
-            )}
           </>
         ) : (
           <>
@@ -573,14 +579,17 @@ export function SessionStage({
               <ClozeTask key={resetKey} card={card} cloze={task.cloze} settle={settle} resetKey={resetKey} {...taskCallbacks} />
             )}
             {mode === 'shadow' && <ShadowTask card={card} cloze={task.cloze} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
-            {mode === 'transfer' && !!card.backtrace?.length && (
-              <>
-                <button type="button" className="text-button" onClick={() => setTrace(card.backtrace![0]!)}>查看原题出处 ›</button>
-                {trace && <Backtrace occurrenceId={trace} onClose={() => setTrace(null)} />}
-              </>
-            )}
           </>
         )}
+        {occurrenceId && (trace === card ? (
+          <Backtrace occurrenceId={occurrenceId} onClose={() => setTrace(null)} />
+        ) : (
+          <button type="button" className="text-button recite-trace" onClick={() => {
+            if (answered || entry?.pending || session.useHint()) setTrace(card);
+          }}>
+            {answered || entry?.pending ? '查看原题出处 ›' : '查看原题出处（计为提示）'}
+          </button>
+        ))}
         {task.mode === 'recognize' && entry?.pending && !task.example.length && card.example && (
           <blockquote className="recite-sentence" lang={card.lang}><FormulaText text={card.example} /></blockquote>
         )}

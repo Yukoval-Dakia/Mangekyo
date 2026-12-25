@@ -50,7 +50,8 @@ type LiveState = {
 };
 type UiState = {
   cancelling: boolean; conflict: boolean; refreshingConflict: boolean; invalidated: boolean; busy: boolean;
-  accountConflict: boolean; sendingAnswer?: string | undefined; problem?: { source: 'read' | 'write'; message: string } | undefined;
+  accountConflict: boolean; sendingAnswer?: string | undefined;
+  problem?: { source: 'read' | 'write'; message: string; access?: 'workspace' | 'record' } | undefined;
 };
 
 const EMPTY_LIVE: LiveState = { liveToolSteps: [], reconnecting: false };
@@ -122,15 +123,18 @@ function nextProgressDelta(prev: DeltaState | undefined, turn: string, update: S
   return update.message === undefined ? prev : { ...prev, text: reconcileProgressText(prev, update.message) ?? prev.text };
 }
 
-function writeErrorMessage(error: unknown, op: Operation): string {
+function writeProblem(error: unknown, op: Operation): Pick<NonNullable<UiState['problem']>, 'message' | 'access'> {
   if (error instanceof ApiError) {
     if (op.hasObject && error.status === 403) {
-      return '这条记录当前无法用于教学。可解除关联后继续。'
-        + '要使用这条记录，请在「我 → 偏好与隐私 → 学习记录授权」或「学习设置 → 模型配置」检查授权，再从记录重新提问。';
+      if (error.code === 'workspace_grant_required')
+        return { access: 'workspace', message: '当前模型没有工作区访问权限。请核对授权，返回后再决定是否发送。' };
+      if (error.code === 'current_record_unavailable')
+        return { access: 'record', message: '请核对记录的教学用途与版本，重新选择记录或解除关联后再发送。' };
+      return { message: '本轮暂时无法发送，请核对权限或解除关联。草稿已保留。' };
     }
-    if (WRITE_STATUS_ERR[error.status]) return WRITE_STATUS_ERR[error.status]!;
+    if (WRITE_STATUS_ERR[error.status]) return { message: WRITE_STATUS_ERR[error.status]! };
   }
-  return formatLearnerError(error, op.kind === 'create' ? '暂时无法开始对话，草稿已保留。' : '暂时无法发送这条作答，草稿已保留。');
+  return { message: formatLearnerError(error, op.kind === 'create' ? '暂时无法开始对话，草稿已保留。' : '暂时无法发送这条作答，草稿已保留。') };
 }
 
 function createFrameBatcher(onFlush: (hasReply: boolean, thinking: string) => void) {
@@ -746,7 +750,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         return false;
       }
       setRetryOperation(apiErr && REJECTED_WRITE.has(apiErr.status) ? undefined : op);
-      patchUi({ problem: { source: 'write', message: writeErrorMessage(error, op) } });
+      patchUi({ problem: { source: 'write', ...writeProblem(error, op) } });
       return false;
     } finally {
       inFlight.current = false;

@@ -1,5 +1,5 @@
 import { offeringTools } from './offering-tools.ts';
-import { observeExamTaper } from './event-hooks.ts';
+import { observeExamTaper, scheduleMaintenance } from './event-hooks.ts';
 import {
   schedule_agent_job, backgroundBlock, agentSources, quietReason, checkAgentSources, type AgentSource,
 } from './schedule-agent-job.ts';
@@ -19,7 +19,7 @@ import type {
 } from '@mangekyo/kernel';
 import {
   acknowledgeStartedWork, commandId, createAuthorizedFactReader, createCommandReadContext, factId, finishWork,
-  isFactUnavailable, listFactIds, listLiveFactRows, readAvailable, snapshotFactReaders,
+  isFactUnavailable, listFactIds, readAvailable, snapshotFactReaders,
   listEffectRows, newUlid, patchEffectResult, readFactRevHistory, recordCompletedEffect, runEffect, stableId as kernelStableId,
   type CommandHooks, type Db, type DbTransaction, type DurableJobHandler, type DurableJobManager,
   type FactId, type FactReadOptions, type FactSnapshot, type Json,
@@ -37,7 +37,9 @@ import {
   orchestratorWatch, orchestratorWatchType, resolveOrchestratorWatchCommand, upsertOrchestratorWatchCommand,
   watchMatchesEvent, watchWakeAtMs,
 } from '@mangekyo/module-companion/views/orchestrator-watch';
-import { blackboardEntryType, dismissalIsActive, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
+import {
+  blackboardEntry, blackboardEntryType, dismissalIsActive, recordBlackboardCommand,
+} from '@mangekyo/module-companion/views/research-blackboard';
 import {
   directiveMatchesEvent, manageStandingDirectiveCommand, standingDirective,
   standingDirectiveType, type StandingDirective,
@@ -49,7 +51,11 @@ import {
 } from '@mangekyo/module-learner/views/playbook';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { ExternalSourceRecipient } from '../core/context.ts';
-import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
+import { checkStudioExternalFact, createStudioExternalSourceGuard } from '../core/external-source-host.ts';
+import { parseTextbookBasis } from '@mangekyo/module-content/views/asset-contract';
+import { parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { knowledgeNameId, knowledgeNameType, parseKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
+import { questionStateType, readQuestionState } from '@mangekyo/module-content/views/question-state';
 import {
   clientRequest, confirmedEndpointCall, isRequestError, requestError, resolveAuthorizedProvider, runAuthorizedModelRoute,
 } from '../core/endpoint-kit.ts';
@@ -79,7 +85,7 @@ import {
 } from './orchestrator-session.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
 import {
-  listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis,
+  isRecord, listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, recheckFactBasis, trySync,
 } from './research-shared.ts';
 import { openDirectiveActions } from './standing-mandates.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
@@ -195,6 +201,7 @@ export type FacultyOrchestratorDeps = {
   readonly offeringArtifacts?: OfferingArtifactAdapter;
   readonly externalSourceGuard?: ReturnType<typeof createStudioExternalSourceGuard>;
   readonly preemption?: LanePreemptionController;
+  readonly shouldAutoDispatch?: () => Promise<boolean>;
 };
 
 const stableFactId = (...parts: string[]): FactId => factId(stableId(...parts));
@@ -254,18 +261,73 @@ function keySubjects(key: string) {
   return ulidExact.test(key) ? [key] : [];
 }
 
+// Resolve dependencies before a row can influence a count, rank, dismissal or queue position.
+async function subjectEvidence(tx: ReadTransaction, held: ReadonlySet<string>, ids: readonly string[]) {
+  const reader = snapshotFactReaders(tx)(PURPOSE, f => !held.has(f.ref.id) && !isCuriosityIsolated(f));
+  const unique = [...new Set(ids)].filter(id => !held.has(id) && ulidExact.test(id)).map(id => factId(id));
+  if (unique.length) await reader.preloadFollowing(unique);
+  const visible = new Map<string, FactSnapshot[]>();
+  for (const id of unique) {
+    const root = await readAvailable(() => reader.fact(id, { mode: 'following' }));
+    if (!root) continue;
+    const opened = new Map([[id, root]]);
+    if (root.type === knowledgeNameType || root.type === questionStateType) {
+      const name = root.type === knowledgeNameType ? trySync(() => parseKnowledgeName(root.value)) : undefined;
+      const target = name?.entityId ?? (isRecord(root.value) && root.value.questionId);
+      if (typeof target !== 'string' || !ulidExact.test(target)) continue;
+      const entity = await readAvailable(() => reader.fact(factId(target), { mode: 'following' }));
+      if (entity?.type !== 'content.asset' || !isRecord(entity.value)) continue;
+      if (entity.value.kind !== (name?.kind ?? 'question')) continue;
+      if (name) {
+        if (id !== await knowledgeNameId(name.kind, name.normalized)) continue;
+      } else {
+        const state = await readQuestionState(reader, entity.ref.id).catch(() => undefined);
+        if (id !== state?.snapshot.ref.id) continue;
+      }
+      opened.set(entity.ref.id, entity);
+    }
+    if (root.type === 'content.knowledgeEdge') {
+      const edge = trySync(() => parseKnowledgeEdge(root.value));
+      if (!edge || !await verifyKnowledgeEdge({ learner: tx.learner, read: reader }, edge).catch(() => undefined)) continue;
+      const sources = await Promise.all(edge.sourceUses.map(use =>
+        readAvailable(() => reader.fact(use.id, { mode: 'following' }))));
+      if (edge.sourceUses.some((use, i) => sources[i]?.ref.rev !== use.rev ||
+          sources[i]?.accessEpoch !== use.accessEpoch)) continue;
+      for (const source of sources) if (source) opened.set(source.ref.id, source);
+    }
+    let valid = true;
+    for (const f of opened.values()) {
+      if (f.type === 'capture.source' &&
+          !await readAvailable(async () => { await checkStudioExternalFact(tx, f, PURPOSE, () => true); return true; })) {
+        valid = false;
+        break;
+      }
+      const value = f.value;
+      if (f.type === 'content.textbookPage' && isRecord(value) && value.archived === true) { valid = false; break; }
+      if (!['content.asset', 'content.textbookPage'].includes(f.type) || !isRecord(value)) continue;
+      const basis = trySync(() => parseTextbookBasis(value.basis ?? []));
+      if (!basis) { valid = false; break; }
+      for (const ref of basis) {
+        const row = await readAvailable(() => reader.fact(ref.id, { mode: 'following' }));
+        if (!row || row.type !== ref.type || row.ref.rev !== ref.rev || row.accessEpoch !== ref.epoch) {
+          valid = false;
+          break;
+        }
+        opened.set(row.ref.id, row);
+      }
+      if (!valid) break;
+    }
+    if (valid) visible.set(id, [...opened.values()]);
+  }
+  return visible;
+}
+
 async function withVisibleSubjects<T>(
   tx: ReadTransaction, held: ReadonlySet<string>, rows: readonly T[], references: (row: T) => readonly string[],
 ) {
   const candidates = rows.map(row => ({ ...row, subjects: references(row) }));
   const subjects = candidates.flatMap(r => r.subjects);
-  const ids = [...new Set(subjects)].filter(id => !held.has(id) && ulidExact.test(id));
-  const live = ids.length ? await listLiveFactRows(tx, { ids, purpose: PURPOSE }) : [];
-  const visible = new Set<string>(
-    live
-      .filter(row => !isCuriosityIsolated({ type: row.type, purpose: row.purpose, value: row.data }))
-      .map(row => row.id),
-  );
+  const visible = await subjectEvidence(tx, held, subjects);
   return candidates.filter(r => r.subjects.every(id => id === 'question-corpus' || visible.has(id)));
 }
 
@@ -303,7 +365,9 @@ export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promi
   return scanVisibleEntropy(tx, await listMemoryHolds(tx), nowMs);
 }
 
-async function scanVisibleEntropy(tx: ReadTransaction, held: ReadonlySet<string>, nowMs: number) {
+async function scanVisibleEntropy(
+  tx: ReadTransaction, held: ReadonlySet<string>, nowMs: number, witnesses = new Map<FactId, FactSnapshot>(),
+) {
   const items: EntropyDebtItem[] = [];
   const push = (dimension: DataEntropyDimension, subjectId: string, detail: string, ageDays = 0) =>
     items.push({ dimension, subjectId, detail, ageDays, weight: weightFor(dimension, ageDays) });
@@ -311,26 +375,30 @@ async function scanVisibleEntropy(tx: ReadTransaction, held: ReadonlySet<string>
     (await listFactIds(tx, { ...q, purpose: PURPOSE })).filter(id => !held.has(id));
   const safeRows = async (q: Parameters<typeof listLiveFacts>[1]) =>
     (await listLiveFacts(tx, { ...q, purpose: PURPOSE })).filter(row => !held.has(row.id));
-  const [conceptIds, nameIds, edgeRows, pageRows, questionIds, stateRows] = await Promise.all([
-    safeIds({ types: ['content.asset'], jsonField: ['kind', 'concept'] }), safeIds({ types: ['companion.knowledgeName'] }),
+  const [conceptIds, nameIds, edges, pages, questionIds, stateRows] = await Promise.all([
+    safeIds({ types: ['content.asset'], jsonField: ['kind', 'concept'] }), safeIds({ types: [knowledgeNameType] }),
     safeRows({ types: ['content.knowledgeEdge'] }), safeRows({ types: ['content.textbookPage'] }),
     safeIds({ types: ['content.asset'], jsonField: ['kind', 'question'] }), safeRows({ types: ['content.questionState'] }),
   ]);
-  const linked = new Set(edgeRows.flatMap(({ value }) => {
+  const visible = await subjectEvidence(tx, held, [
+    ...conceptIds, ...nameIds, ...questionIds, ...[...edges, ...pages, ...stateRows].map(row => row.id),
+  ]);
+  const linked = new Set(edges.filter(row => visible.has(row.id)).flatMap(({ value }) => {
     const e = value as { from?: { sourceUse?: { id?: string } }; to?: { sourceUse?: { id?: string } } } | null;
     return [e?.from?.sourceUse?.id, e?.to?.sourceUse?.id].filter((id): id is string => typeof id === 'string');
   }));
-  for (const id of [...conceptIds, ...nameIds].filter(id => !linked.has(id)).slice(0, 12))
+  for (const id of [...conceptIds, ...nameIds].filter(id => visible.has(id) && !linked.has(id)).slice(0, 12))
     push('orphan_knowledge_nodes', id, '图谱节点没有任何知识边连接');
-  for (const r of pageRows
+  for (const r of pages.filter(row => visible.has(row.id))
     .map(r => ({
       id: r.id, title: (r.value as { title?: string } | null)?.title ?? r.id, bytes: Buffer.byteLength(JSON.stringify(r.value)),
     }))
     .filter(r => r.bytes > 64 * 1024).sort((a, b) => b.bytes - a.bytes).slice(0, 12)) {
     push('bloated_textbook_pages', r.id, `教材页「${r.title}」体量 ${Math.round(r.bytes / 1024)}KB 超过健康上限`);
   }
-  const clustered = new Set(stateRows.map(r => (r.value as { questionId?: string } | null)?.questionId).filter(Boolean));
-  const unclustered = questionIds.filter(id => !clustered.has(id)).length;
+  const clustered = new Set(stateRows.filter(r => visible.has(r.id)).map(r => isRecord(r.value) && r.value.questionId));
+  const uncovered = questionIds.filter(id => visible.has(id) && !clustered.has(id));
+  const unclustered = uncovered.length;
   if (unclustered > 24) push('unclustered_questions', 'question-corpus', `${unclustered} 道题缺少处置/归簇状态`);
 
   const authorized = createAuthorizedFactReader(tx, PURPOSE, fact => !held.has(fact.ref.id));
@@ -360,24 +428,32 @@ async function scanVisibleEntropy(tx: ReadTransaction, held: ReadonlySet<string>
         push('stale_verified_playbooks', id, `方法已 ${age} 天无新证据`, age);
     }
   }
-  return rankEntropyDebts(items, 16);
+  const ranked = rankEntropyDebts(items, 16);
+  for (const { subjectId } of ranked) {
+    for (const id of subjectId === 'question-corpus' ? uncovered : [subjectId]) {
+      for (const f of visible.get(id) ?? []) witnesses.set(f.ref.id, f);
+    }
+  }
+  return ranked;
 }
 
-async function listRevisitCandidates(tx: ReadTransaction, held: ReadonlySet<string>) {
+async function listRevisitCandidates(tx: ReadTransaction, held: ReadonlySet<string>, witnesses: Map<FactId, FactSnapshot>) {
   const [pages, questions] = await Promise.all([
-    listLiveFacts(tx, { types: ['content.textbookPage'], purpose: PURPOSE, order: 'changed_desc', limit: 12 + held.size }),
-    listLiveFacts(tx, { types: [blackboardEntryType], purpose: PURPOSE, jsonField: ['kind', 'question'] }),
+    listFactIds(tx, { types: ['content.textbookPage'], purpose: PURPOSE, order: 'changed_desc' }),
+    parseLiveFacts(tx, { types: [blackboardEntryType], purpose: PURPOSE, jsonField: ['kind', 'question'] }, blackboardEntry),
   ]);
+  const live = await subjectEvidence(tx, held, [...pages, ...questions.flatMap(q => [q.id, ...q.parsed.refs.map(r => r.id)])]);
+  const selected = pages.filter(id => live.has(id)).slice(0, 12);
   const counts = new Map<string, number>();
-  for (const { id, value } of questions) {
-    if (held.has(id)) continue;
-    const refs = (value as { refs?: readonly { id?: string }[] } | null)?.refs;
-    if (!Array.isArray(refs)) continue;
-    for (const refId of new Set(refs.map(r => r?.id).filter((id): id is string => typeof id === 'string')))
-      counts.set(refId, (counts.get(refId) ?? 0) + 1);
+  for (const { id, parsed: { refs } } of questions) {
+    if (!live.has(id) || refs.some(r => live.get(r.id)?.[0]?.ref.rev !== r.rev)) continue;
+    const linked = selected.filter(page => refs.some(r => r.id === page));
+    if (!linked.length) continue;
+    for (const key of [id, ...refs.map(r => r.id)]) for (const f of live.get(key)!) witnesses.set(f.ref.id, f);
+    for (const page of linked) counts.set(page, (counts.get(page) ?? 0) + 1);
   }
-  return pages.filter(r => !held.has(r.id)).slice(0, 12).map(r => ({
-    id: r.id, rev: r.rev, kind: 'textbook_page' as const, title: r.id, openContradictionCount: counts.get(r.id) ?? 0,
+  return selected.map(id => ({
+    id, rev: live.get(id)![0]!.ref.rev, kind: 'textbook_page' as const, title: id, openContradictionCount: counts.get(id) ?? 0,
   }));
 }
 
@@ -454,7 +530,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     const knownKeys = new Set(backlog.map(entry => entry.dedupKey));
     const queued = source === 'dreaming' ? backlog.length : backlog.filter(e => e.status === 'queued' || e.status === 'advancing').length;
     let count = 0;
-    for (const { dedupKey, kind, subjectIds, rationale, suggestedSmallBudget } of proposals) {
+    const eligible = await withVisibleSubjects(tx, held, proposals, p => [...p.subjectIds, ...keySubjects(p.dedupKey)]);
+    for (const { dedupKey, kind, subjectIds, rationale, suggestedSmallBudget } of eligible) {
       if (signal?.aborted) break;
       const id = stableFactId('inquiry', learnerKey, dedupKey);
       if (held.has(id) || knownKeys.has(dedupKey)) continue;
@@ -543,13 +620,12 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     const sig = opts?.signal ?? new AbortController().signal;
     const loaded = await host.snapshot(async tx => {
       const held = await listMemoryHolds(tx);
-      const entropy = opts?.entropy ?? await scanVisibleEntropy(tx, held, at);
-      const ids = [...new Set(entropy.map(d => d.subjectId).filter(s => ulidExact.test(s)))].map(s => factId(s));
-      const reader = snapshotFactReaders(tx)(PURPOSE, f => !held.has(f.ref.id));
-      if (ids.length) await reader.preloadFollowing(ids);
-      const basis = (await Promise.all(ids.map(id => readAvailable(() => reader.fact(id, { mode: 'following' })))))
-        .filter((f): f is FactSnapshot => f !== undefined);
-      return { entropy, basis };
+      const witnesses = new Map<FactId, FactSnapshot>();
+      const debt = opts?.entropy ?? await scanVisibleEntropy(tx, held, at, witnesses);
+      const visible = await subjectEvidence(tx, held, debt.map(d => d.subjectId));
+      const entropy = debt.filter(d => d.subjectId === 'question-corpus' || visible.has(d.subjectId));
+      for (const rows of visible.values()) for (const f of rows) witnesses.set(f.ref.id, f);
+      return { entropy, basis: [...witnesses.values()] };
     });
     return runDreamingCycle(at, loaded.entropy, loaded.basis, sig, {
       ...(opts?.cycleKey ? { cycleKey: opts.cycleKey } : {}),
@@ -607,10 +683,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     const split = beatBudgetSplit(beat, configuredBudgetUsd > 0 ? configuredBudgetUsd : 1);
     const scan = await host.snapshot(async tx => {
       const held = await listMemoryHolds(tx);
+      const witnesses = new Map<FactId, FactSnapshot>();
       const [entropy, watches, backlog, allDirectives, revisitCandidates, dismissals] = await Promise.all([
-        scanVisibleEntropy(tx, held, nowMs), listPendingWatches(tx, held), listInquiryBacklog(tx, held),
+        scanVisibleEntropy(tx, held, nowMs, witnesses), listPendingWatches(tx, held), listInquiryBacklog(tx, held),
         hinted?.length === 0 ? [] : listStandingDirectives(tx, held),
-        beat === 'fast' ? [] : listRevisitCandidates(tx, held), listActiveDismissals(tx, held, nowMs),
+        beat === 'fast' ? [] : listRevisitCandidates(tx, held, witnesses), listActiveDismissals(tx, held, nowMs),
       ]);
       // 重试沿用已固定的嘱托。首次巡航先只读匹配，确认有工作后再固定。
       const [pinned] = hinted ? [] : await listEffectRows(tx, mandateEffect);
@@ -667,15 +744,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       if (!directives.length && !hasCruiseWork(input.overview)) return { status: 'skipped' as const, recheckAtMs };
 
       const ids = [...new Set([
-        ...entropy.map(d => d.subjectId), ...openBacklog.flatMap(r => [r.id, ...r.subjects]),
+        ...entropy.map(d => d.subjectId), ...revisitCandidates.map(p => p.id), ...openBacklog.flatMap(r => [r.id, ...r.subjects]),
         ...watches.filter(r => dueIds.has(r.id) || r.watch.expiresAtMs > wallNow).flatMap(r => [r.id, ...r.subjects]),
         ...dismissals.flatMap(r => [r.id, ...r.subjects]),
       ])].filter(id => id !== 'question-corpus').map(id => factId(id));
-      const read = snapshotFactReaders(tx)(PURPOSE, fact => !held.has(fact.ref.id));
-      await read.preloadFollowing(ids);
-      const basis = await Promise.all(ids.map(id => read.fact(id, { mode: 'following' })));
+      const opened = await subjectEvidence(tx, held, ids);
+      if (opened.size !== ids.length) return wait();
+      for (const rows of opened.values()) for (const f of rows) witnesses.set(f.ref.id, f);
+      const basis = [...witnesses.values()];
       return {
-        status: 'ready' as const, input, directives, dueWatches, entropy, basis, batchCount, recheckAtMs,
+        status: 'ready' as const, input, directives, dueWatches, entropy, basis, batchCount, recheckAtMs, ids,
         pinMandates: !hinted && !pinned,
         backlogForSignals: openBacklog.map(({ dedupKey, kind, rationale, subjectIds }) => ({ dedupKey, kind, rationale, subjectIds })),
         expiredWatches: watches.filter(r => !dueIds.has(r.id) && r.watch.expiresAtMs <= wallNow),
@@ -683,6 +761,14 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     });
     if (signal.aborted) return wait();
 
+    if (scan.status === 'skipped' && deps.jobs && deps.shouldAutoDispatch) {
+      // Only a quiet cruise can request idle maintenance. Watches and mandates
+      // retain priority, and a weekly beat must not defer housekeeping for a day.
+      if (!deps.preemption?.isInteractiveActive() && await deps.shouldAutoDispatch()) {
+        await scheduleMaintenance(db, deps.jobs, { kind: 'idle', at: nowMs, signal });
+      }
+      return { ...scan, recheckAtMs: Math.min(scan.recheckAtMs, nowMs + BEAT_RECHECK_MS.medium) };
+    }
     if (scan.status !== 'ready') return scan;
     const phase1 = scan;
     await host
@@ -692,6 +778,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           readOrchestratorSession(tx),
           readSessionEnvironmentSnapshot(tx, wallNow),
         ]);
+        await recheckFactBasis(tx, PURPOSE, phase1.basis, () => true);
         const next = await advanceOrchestratorSession({
           existing,
           env: snap.env,
@@ -766,10 +853,13 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
               db, checkDispatch, facts.values(), route.maySend,
               async () => {
                 const sources = agentSources(facts.values());
-                const allowedSubjectIds = [...facts.keys()];
+                const witnesses = new Set(phase1.basis.map(f => f.ref.id));
+                for (const id of phase1.ids) witnesses.delete(id);
+                const allowedFacts = new Map([...facts].filter(([id]) => !witnesses.has(id)));
+                const allowedSubjectIds = [...allowedFacts.keys()];
                 const evidenceRead = facts.size > 0
                   ? createBoundedEvidenceReadTool({
-                      db, purpose: PURPOSE, allowedFacts: facts, maySend: route.maySend, authorize,
+                      db, purpose: PURPOSE, allowedFacts, maySend: route.maySend, authorize,
                     })
                   : undefined;
                 const discoverable = [
@@ -858,7 +948,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             return 0;
           }
         }
-        await schedule_agent_job.enqueue(deps.jobs, FACULTY_CHILD_JOB_KIND, {
+        spawned = await schedule_agent_job.enqueueOnce(db, deps.jobs, FACULTY_CHILD_JOB_KIND, {
           sources: resolved.witnesses,
           goal: d.goal, scopeKey: d.scopeKey, budgetUsd, cruiseKey, targetKind: d.targetKind, needsBlindReview: true,
           ...(configuredBudgetUsd <= 0 && resolved.routeLocalFree ? { zeroCostOnly: true } : {}),
@@ -866,7 +956,6 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           ...(mandate ? { mandateId: mandate.id, mandateRev: mandate.rev } : {}),
           requestId,
         });
-        spawned = 1;
       } else return 0;
       const watch = due.find(r => r.watch.dedupKey === d.dedupKey);
       if (firedMandate || watch) {

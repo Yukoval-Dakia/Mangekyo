@@ -27,7 +27,9 @@ export function facultyModelBudget(usd: number, reserve?: FacultySpendReservatio
     const transport: CompletionTransport = async (endpoint, body, key, requestId, hooks, provider, signal) => {
       const local = isLocalZeroCostProvider(provider);
       const rate = facultyModelRate(routeId, provider);
-      if (!rate) throw new TeachingError('provider_configuration', '后台整理缺少可核对的模型价格。');
+      if (!rate) throw Object.assign(new TeachingError('provider_configuration', '后台整理缺少可核对的模型价格。'), {
+        responseCode: 'cloud_price_unavailable',
+      });
       const { max_tokens, messages } = JSON.parse(body) as { max_tokens: number; messages: unknown[] };
       const maximum = Math.ceil(
         (Buffer.byteLength(body) + 64 * messages.length + 256) * rate.inputPerMillion + max_tokens * rate.outputPerMillion,
@@ -43,7 +45,9 @@ export function facultyModelBudget(usd: number, reserve?: FacultySpendReservatio
           async dispatchRequest(send) {
             await authorize();
             if (!Number.isSafeInteger(maximum) || maximum < 0 || maximum > remaining || (!local && usd <= 0))
-              throw new TeachingError('evidence_limit', '本次教研模型调用超出剩余支出。');
+              throw Object.assign(new TeachingError('evidence_limit', '本次教研模型调用超出剩余支出。'), {
+                responseCode: 'faculty_budget_exhausted',
+              });
             remaining -= maximum;
             await reserve?.(maximum, local).catch(error => {
               remaining += maximum;

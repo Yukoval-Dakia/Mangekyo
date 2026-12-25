@@ -15,6 +15,7 @@ import { SpeechDictationButton } from '../shared/SpeechControls';
 import { CaptureInputs, captureFileLimit } from './CaptureInputs';
 import { Button } from './Button';
 import { CaptureReceipt } from './CaptureReceipt';
+import { examReturnSaved } from '../today-v2/today-types';
 import { Chip } from './Chip';
 import { DialogHost } from './DialogHost';
 import { Disclosure } from './Disclosure';
@@ -220,6 +221,7 @@ export function UnifiedCaptureSheet({
     const block = metadata.blocks?.[0]?.id;
     const href = '/materials/saved/' + encodeURIComponent(metadata.id) + (block ? '#' + encodeURIComponent(block) : '');
     setReceipt({ metadata, href, sealedBox });
+    if (metadata.examReturn) examReturnSaved.dispatch();
     onSaved?.({ id: metadata.id, href, metadata, sealedBox });
   }
 
@@ -284,7 +286,10 @@ export function UnifiedCaptureSheet({
       if (!navigator.onLine) {
         if (purposePreset === 'ephemeral_24h') throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
         if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
-        const pending = { id, title: finalTitle, purposePreset, extraction, examReturn } as const;
+        const pending = {
+          id, title: finalTitle, purposePreset, extraction, examReturn,
+          ...(examReturn && { examReturnedAt: new Date().toISOString() }),
+        } as const;
         const learnerNote = note ? { learnerNote: note } : {};
         const queued = enqueue(files.length > 1 ? { ...pending, ...learnerNote, kind: 'paper-capture', files }
           : files[0] ? { ...pending, ...learnerNote, kind: 'file', file: files[0] }

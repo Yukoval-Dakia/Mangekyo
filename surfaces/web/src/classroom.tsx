@@ -21,7 +21,7 @@ import { Banner, Button, Chip, LoadingIndicator, SurfaceCard, useLiveResource } 
 import { PageTitle } from './workspace';
 import './classroom.css';
 
-type Action = 'advance' | 'archive';
+type Action = 'advance' | 'archive' | 'reprepare-handout';
 type RoomIo = { readError: string; writeError: string; pending?: ClassroomWrite | undefined; busy: boolean; syncing: boolean };
 const PREP_PHASES = ['理解你的学习目标、规划步骤', '准备讲解例题与直观图解', '整理讲义，即将呈现'] as const;
 
@@ -218,13 +218,14 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
     classroomPoll.reload(false, true);
   }, [classroomPoll.reload]);
 
-  const markReadingBlockPresented = useCallback(async (blockId: string) => {
+  const markReadingBlockPresented = useCallback(async (blockId: string, displayOnly = false) => {
     const current = roomRef.current;
     const blk = current?.handout?.blocks.find(b => b.id === blockId);
     if (!current || current.status !== 'active' || !blk || document.visibilityState === 'hidden') return;
     const bank = blk.kind === 'question' && blk.questionRef.source === 'iqdb' && blk.status !== 'skipped';
-    if (!bank && ((blk.kind !== 'explanation' && blk.kind !== 'mkx') || blk.status !== 'unpresented')) return;
-    const key = bank ? `${blockId}:${blk.questionRef.id}:${blk.questionRef.rev}` : blockId;
+    if (!bank && ((blk.kind !== 'explanation' && blk.kind !== 'mkx') ||
+      (blk.status !== 'unpresented' && blk.readingState !== 'visible'))) return;
+    const key = bank ? `${blockId}:${blk.questionRef.id}:${blk.questionRef.rev}` : `${blockId}:${displayOnly}`;
     if (presentSentRef.current.has(key)) return;
     presentSentRef.current.add(key);
     try {
@@ -236,7 +237,7 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
       }
       const next = await api<Classroom>(`${roomApi(current.id)}/handout-patch`, {
         method: 'POST',
-        body: { requestId: requestId(), expectedRev: current.rev, operations: [{ op: 'present', targetBlockId: blockId }] },
+        body: { requestId: requestId(), expectedRev: current.rev, operations: [{ op: 'present', targetBlockId: blockId, displayOnly }] },
       });
       if (next.id === current.id) applyRoom(next);
     } catch {
@@ -268,7 +269,7 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
           if (!prevTimer) {
             timers.set(blockId, setTimeout(() => {
               timers.delete(blockId);
-              void markReadingBlockPresented(blockId);
+              void markReadingBlockPresented(blockId, true);
             }, 1800));
           }
         } else if (prevTimer) {
@@ -337,7 +338,8 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
   );
   const nextReadingBlock = useMemo(
     () => room?.status === 'active'
-      ? room.handout?.blocks.find(b => (b.kind === 'explanation' || b.kind === 'mkx') && b.status === 'unpresented') : undefined,
+      ? room.handout?.blocks.find(b => (b.kind === 'explanation' || b.kind === 'mkx') &&
+        (b.status === 'unpresented' || b.readingState === 'visible')) : undefined,
     [room?.status, room?.handout?.blocks],
   );
   const hasUnansweredQuestions = Boolean(
@@ -383,6 +385,8 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
   const hasHandout = !pendingPreview && Boolean(room.handout?.blocks.length);
   const canPrint = !pendingPreview && !room.carePause && (hasHandout || room.steps.length > 0);
   const canAdvance = room.status === 'active' && Boolean(room.activeStepId);
+  const emptyFailure = room.generation === 'failed' && room.status === 'active' && !room.steps.length &&
+    !room.carePause && !room.adjustmentFailed && !hasHandout;
 
   return (
     <div className="classroom-room" data-v2={hasHandout || undefined}>
@@ -408,6 +412,14 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
       )}
       {waiting && !hasHandout ? (
         <ClassroomGenerationProgress resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />
+      ) : emptyFailure ? (
+        <Banner tone="amber" action={room.canRetryStart && !io.pending && (
+          <Button variant="tonal" size="sm" disabled={actionsDisabled} onClick={() => void handleAction('reprepare-handout')}>
+            在本课重新备讲义
+          </Button>
+        )}>
+          {room.canRetryStart ? '首次备课失败。重试会保留本课题目、时长、学法与仍可用的材料。' : '备课结果暂时无法确认，请稍后刷新核对。'}
+        </Banner>
       ) : hasHandout ? (
         <div className="classroom-split-layout" key={room.sessionId}>
           <ClassroomHandoutPane

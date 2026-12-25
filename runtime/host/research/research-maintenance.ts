@@ -8,6 +8,7 @@ import {
   agentSources, backgroundBlock, checkAgentSources, schedule_agent_job, quietReason, isQuietCode, type AgentSource,
 } from './schedule-agent-job.ts';
 import { randomUUID } from 'node:crypto';
+import { iteratePendingProposals } from '@mangekyo/kernel';
 import type { AgentUsage } from '@mangekyo/executor-agent-platform';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
@@ -18,12 +19,12 @@ import { proposeKnowledgeMaintenanceWithAgent } from '@mangekyo/teaching/skills/
 import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/question-meta-garden-skill';
 import { canSaveAuthoredQuestion, verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
-import { PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal';
+import { FACULTY_CHILD_JOB_KIND, PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId,
   isFactNotFound, isFactReadDenied, isFactUnavailable, readAvailable,
   isUneditedCompanionDraft, LifecycleError, listEffectRows, listFactIds, listLiveFactRows, listObjectCatalogHeads,
-  patchEffectResult, readActiveEffectStatus,
+  patchEffectResult, readActiveEffectStatus, readDurableJobRequest,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
   type DurableJobHandler, type ExternalSourceRecipient, type FactSnapshot, type Json, type JsonObject, type LearnerId,
   type LoadedModule, type ReadTransaction, type Revision,
@@ -50,8 +51,9 @@ import {
   KnowledgeEdgeBasisError, parseKnowledgeEdge, verifyKnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  parseQuestionMetaDraft, QuestionMetaConflict, questionMetaDraftId, readQuestionState,
+  parseQuestionMetaDraft, previewQuestionMeta, QuestionMetaConflict, questionMetaDraftId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
+import { parseQuestionMetaProposal } from '@mangekyo/module-content/views/question-authoring';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
 import { conceptQuestionInventory } from '@mangekyo/module-learner/views/record-flow';
@@ -80,6 +82,7 @@ import { storageRead, studioHost, studioModule } from '../core/identity.ts';
 import { FLOW_DERIVATION_SLOT_TYPES } from '@mangekyo/module-learner/views/record-flow';
 import { authoringWitnesses, loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { inspectQuestion } from '../knowledge/iqdb.ts';
+import { questionReviewGrant } from '../knowledge/question-meta-review.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
@@ -88,7 +91,8 @@ import { pendingIntakeOcrIds } from '../core/intake-lifecycle.ts';
 import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
 import { isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
 import {
-  MaintenanceStepState, maintenanceBasisFacts, mergeBasisFacts, publishErrorCode, type MaintenanceBasis,
+  MaintenanceStepState, maintenanceAdmissionBlocked, maintenanceBasisFacts, maintenanceFailure,
+  mergeBasisFacts, publishErrorCode, type MaintenanceBasis,
 } from './maintenance-runtime.ts';
 import { currentResearchSettings, initialResearchSettings } from '../knowledge/research-settings.ts';
 
@@ -107,7 +111,7 @@ async function latestBootstrapFailure(tx: ReadTransaction) {
   return null;
 }
 
-const UNAVAILABLE_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration']);
+const UNAVAILABLE_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration', 'provider_timeout']);
 const interruption = (signal: AbortSignal) =>
   signal.reason instanceof Error && signal.reason.message === PREEMPTED_REASON ? 'yielded_to_foreground' : 'cancelled';
 const GATE_MESSAGES: Record<string, string> = {
@@ -135,6 +139,7 @@ type FlowSnapshotFact = {
 type MaintenancePlan = ReturnType<typeof planMaintenanceActions>;
 type TextbookBuildArg = Parameters<typeof prepareBook>[0];
 type GardenCandidateWithSol = QuestionGardeningCandidate & ReturnType<typeof questionSolutionFields> & {
+  readonly gardenKey: string;
   readonly receiptBasis: readonly SilentBasisRef[];
   readonly basisFacts: readonly FactSnapshot[];
 };
@@ -217,9 +222,18 @@ export function gatherReinterpretationEvidence(
 
 export const compressionCandidateAllowed = (c: MaintenanceCompressionCandidate): boolean => !c.sticky && !c.hasUserAuthoredPage;
 
-export function livingMineTasks(
-  snapshots: ReadonlyMap<string, FlowSnapshotFact>, purpose: string, stickyIds: ReadonlySet<string>,
+export async function livingMineTasks(
+  tx: ReadTransaction, snapshots: ReadonlyMap<string, FlowSnapshotFact>, purpose: string, stickyIds: ReadonlySet<string>,
+  source: 'maintenance' | 'cruise' | 'child',
 ) {
+  // A recovering child must be able to reopen its own evidence. The cruise key
+  // names a topic. For maintenance, a completed command must match the evidence.
+  const available = async (topic: string, command: ReturnType<typeof commandId>) => {
+    if (source === 'child') return true;
+    if (await readRecordedCommand(tx, command)) return false;
+    const request = await readDurableJobRequest(tx, FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', `lm-${topic}`));
+    return !request || (source === 'maintenance' && request.status !== 'running');
+  };
   const candidate = gatherCompressionCandidates(snapshots, purpose, stickyIds).find(compressionCandidateAllowed);
   const evidence = gatherReinterpretationEvidence(snapshots, purpose, stickyIds);
   const card = candidate && {
@@ -245,7 +259,11 @@ export function livingMineTasks(
       };
     },
   };
-  return { card, overlay };
+  return {
+    card: card && await available(card.input.candidate, commandId(stableId(card.key, 'page'))) ? card : undefined,
+    overlay: overlay && await available(overlay.input.pattern, commandId(stableId('live-overlay-cmd', overlay.key, '0')))
+      ? overlay : undefined,
+  };
 }
 
 export async function saveLiveOverlays(
@@ -279,7 +297,7 @@ async function inspectMaintenanceQuestions(
   forcedTeachingIds?: ReadonlySet<string>,
 ) {
   const practiceReady = new Set<string>();
-  const candidates: GardenCandidateWithSol[] = [];
+  const candidates: Omit<GardenCandidateWithSol, 'gardenKey'>[] = [];
   for (const { ref, accessEpoch, asset, samples, sampleAttempts, ...candidate } of gardenQuestionCandidates(snapshots, forcedTeachingIds)) {
     try {
       const { snapshot: stateSnapshot, state } = await readQuestionState(teachingRead, ref.id);
@@ -307,7 +325,39 @@ async function inspectMaintenanceQuestions(
       /* skip unreadable question */
     }
   }
-  return { practiceReady, candidates };
+  const pending = new Map<string, unknown>();
+  if (candidates.length) {
+    for await (const row of iteratePendingProposals(tx, ['content.proposeQuestionMeta'])) pending.set(row.id, row.input);
+  }
+  const available: GardenCandidateWithSol[] = [];
+  for (const candidate of candidates) {
+    const { id, rev, metaRev, accessEpoch } = candidate;
+    const key = stableId('knowledge-maintenance-garden', id, String(rev), String(metaRev ?? 0));
+    const command = (key: string) => stableId(key, `meta-${id}-${rev}`);
+    const replacement = stableId(key, accessEpoch);
+    const input = pending.get(command(replacement)) ?? pending.get(command(key));
+    if (!input || !metaRev) {
+      available.push({ ...candidate, gardenKey: key });
+      continue;
+    }
+    try {
+      const parsed = parseQuestionMetaProposal(input);
+      if (parsed.expectedMetaRev === metaRev && parsed.id === id && parsed.expectedRev === rev &&
+          parsed.basis.some(ref => ref.id === id && ref.rev === rev && ref.epoch === accessEpoch)) {
+        const { data } = await previewQuestionMeta({ learner: tx.learner, read: teachingRead }, parsed);
+        // A newly available duration sample group is independent of the original draft.
+        const [remaining] = selectQuestionsForMetaGardening([{ ...candidate, metaDraft: data }], { requireTeaching: false });
+        if (!remaining?.gaps.includes('missing_time_calibration')) continue;
+        const calibration = stableId(key, 'duration');
+        if (!pending.has(command(calibration))) available.push({ ...candidate, gardenKey: calibration });
+        continue;
+      }
+    } catch (error) {
+      if (isFactReadDenied(error) && error.reason === 'changed') throw error;
+    }
+    available.push({ ...candidate, gardenKey: replacement });
+  }
+  return { practiceReady, candidates: available };
 }
 
 type MaintenanceDeps = {
@@ -319,7 +369,7 @@ type MaintenanceDeps = {
   verificationConfigured?: boolean;
   gardenMeta?: typeof gardenQuestionMetadataWithModel;
   authorTextbook?: typeof authorTextbookWithModel;
-  silentGardening?: (at: Date) => Promise<unknown>;
+  silentGardening?: (at: Date, signal: AbortSignal | undefined, admit: (tx: ReadTransaction) => Promise<void>) => Promise<unknown>;
   now?: () => Date;
   afterFactsChanged?: CommandHooks['onFactsChanged'] | undefined;
   reserveSpend?: FacultySpendReservation;
@@ -370,8 +420,12 @@ export async function readMaintenanceGraph(
     if (excluded.has(fact.ref.id)) return false;
     if (fact.type === workbookAttemptType && !(Date.parse(workbookAttempt(fact.value).submittedAt) <= at)) return false;
     if (fact.type === workbookCorrectionType && !(Date.parse(workbookCorrection(fact.value).correctedAt) <= at)) return false;
-    if (!manual && (fragmentTypes.includes(fact.type) || fact.type === textbookPageType) &&
-        !purposeAllows(fact.purpose, researchPurpose)) return false;
+    if (!manual && !purposeAllows(fact.purpose, researchPurpose)) {
+      if (fragmentTypes.includes(fact.type) || fact.type === textbookPageType ||
+          fact.type === 'content.knowledgeEdge' || fact.type === 'content.knowledgeName') return false;
+      if ((fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry') && isRecord(fact.value) &&
+          (fact.value.kind === 'concept' || fact.value.kind === 'relation')) return false;
+    }
     if (!manual && fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) return false;
     if (!manual && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
     return recipient(fact);
@@ -395,17 +449,21 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const now = deps.now ?? (() => new Date());
   const modules = [deps.content, deps.activity, ...(deps.learner ? [deps.learner] : [])];
   const hooks = createStudioCommandHooks(deps.afterFactsChanged ? { afterFactsChanged: deps.afterFactsChanged } : {});
-  const handle = host.boundHandler(modules, hooks);
-  const runCmd = async (type: string, id: ReturnType<typeof commandId>, input: Json, tx?: DbTransaction, purpose = 'teaching') => {
-    const bound = tx ? host.boundHandler(modules, hooks, tx) : handle;
+  const runCmd = async (type: string, id: ReturnType<typeof commandId>, input: Json, tx: DbTransaction) => {
+    // The deterministic action key belongs to the first run, even after rejection or undo.
+    // Never book its receipt as new progress in a later run.
+    if (await readRecordedCommand(tx, id)) return;
+    const bound = host.boundHandler(modules, hooks, tx);
+    const purpose = 'teaching';
     const command = { actor: 'companion' as const, purpose, type, id, input };
     if (type === 'activity.saveWorkspaceEntry') return bound(command);
-    const review = type === 'content.proposeQuestionMeta' || type === 'content.reviseTextbookPage';
+    const review = type === 'content.createKnowledgeEdge' || type === 'content.proposeQuestionMeta' ||
+      type === 'content.reviseTextbookPage';
     return (await propose_revision(bound, command, { review })).receipt;
   };
   type MaintenanceCommit = (
     type: string, id: ReturnType<typeof commandId>, input: Json, basis: readonly FactSnapshot[],
-  ) => Promise<Awaited<ReturnType<typeof runCmd>>>;
+  ) => Promise<Awaited<ReturnType<typeof runCmd>> | undefined>;
 
   let inFlight = false;
   const resolve = (force: boolean) =>
@@ -469,7 +527,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           const id = commandId(stableId('knowledge-maintenance-q', key, cmd.key));
           const res = await commit(cmd.type, id, cmd.input, runBasis);
           if (cmd.type !== 'content.saveQuestion') continue;
-          if (res.state !== 'done') break;
+          if (res?.state !== 'done') break;
           authored += 1;
           recordAction('authoredQuestions', key, [silentFactRef(concept)]);
           if (purpose === 'storage') break;
@@ -515,7 +573,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const candidate = selected.candidate as GardenCandidateWithSol;
       const { id, rev, metaRev } = candidate;
       const metaInput = { questionId: id, rev, metaRev: metaRev ?? 0 };
-      const key = stableId('knowledge-maintenance-garden', id, String(rev), String(metaInput.metaRev));
+      const key = candidate.gardenKey;
       const eff = await modelCall(`garden:${key}`, metaInput, (requestId, options) =>
         gardenMeta(
           {
@@ -582,7 +640,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     await host.tx(async tx =>
       expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays),
     );
-    if (!retryBootstrap) await deps.silentGardening?.(clock());
+    if (!retryBootstrap) await deps.silentGardening?.(clock(), signal, async tx => {
+      await live(tx, force, clock().getTime(), gate.settings?.revision ?? 0, signal);
+      if (options.sources) await checkAgentSources(tx, options.sources);
+    });
 
     const resolution = await resolve(force);
     const providerStamp = stamp(resolution);
@@ -723,9 +784,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const verify = async (tx: ReadTransaction, check = scope?.check(tx)) => {
         for (const fact of external) await guard.verifyFact(tx, fact, readPurpose, check, false, maySend);
       };
-      const refuse = (): never => {
+      const refuse = (cause: unknown): never => {
         active.throwIfAborted();
-        const error = new RequestError(409, '外部来源尚未确认，请重新核对。', 'basis_stale');
+        const code = isFactUnavailable(cause) ? 'source_withdrawn' : 'source_unconfirmed';
+        const error = new RequestError(409, '外部来源尚未确认，请重新核对。', code);
         state.failExternal(error);
         throw error;
       };
@@ -781,10 +843,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
                 skillId: step, basisDigest: context.basisDigest, sources: state.sourcesFor(basis), signal: runSignal,
                 retryBootstrap: retryBootstrap && (step === 'agent' || step.startsWith('author-textbook:')),
               }, async active => {
-                const transport = budget(provider.activeProviderId, () => host.snapshot(tx => authorize(tx, basis)), async send => {
-                  const recovering = step === 'agent' && outputs.length > 0;
-                  if (!stepExternal.length && !recovering) return send();
-                  const check = await confirmSources(active, basis);
+                let check: Awaited<ReturnType<typeof confirmSources>> | undefined;
+                const transport = budget(provider.activeProviderId, async () => {
+                  await host.snapshot(tx => authorize(tx, basis));
+                  if (stepExternal.length || (step === 'agent' && outputs.length > 0)) check = await confirmSources(active, basis);
+                }, async send => {
+                  if (!check) return send();
                   return dispatchLockedEffect(db, host.learner, checkDispatch, check, send, started => started);
                 });
                 const result = await invokeModel(id, { signal: active, transport });
@@ -792,10 +856,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
                 if (stepExternal.length || state.sourceFailure) authorizeEffect = await confirmSources(active, basis);
                 return result;
               }), failure, host.learner, readPurpose, tx => authorize(tx, basis), signal,
-            ).catch((error: { responseCode?: string; code?: string }) => {
+            ).catch((error: unknown) => {
               failure.current = {
                 status: 502, message: '后台模型调用未完成。',
-                code: signal?.aborted ? interruption(signal) : quietReason(error) ?? error.responseCode ?? error.code ?? 'model_failed',
+                code: signal?.aborted ? interruption(signal) : maintenanceFailure(error, stepExternal.length > 0),
               };
               return undefined;
             });
@@ -846,7 +910,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const recordFailureRun = (code: string, includeBasis = true) => recordRun({
       ...state.aggregateUsage(provider.model), ...ZERO_COUNTS, compressedEmergencyCards: 0, reinterpretedAttempts: 0,
       ...(includeBasis ? { basisDigest: context.basisDigest } : {}),
-      zeroOutputStreak: lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1,
+      zeroOutputStreak: maintenanceAdmissionBlocked(code) ? 0
+        : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1,
       failureCodes: failureCodes.length ? [...failureCodes] : [code], failureReason: code,
     });
     const runAgent = deps.agent ?? proposeKnowledgeMaintenanceWithAgent;
@@ -859,6 +924,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
     if (agentEffect.outcome !== 'ok') {
       if (signal?.aborted) return skipMaintenance(interruption(signal));
+      if (maintenanceAdmissionBlocked(agentEffect.code)) {
+        await recordFailureRun(agentEffect.code, false);
+        return skipMaintenance(agentEffect.code, { failureCodes: [...failureCodes] });
+      }
       if (agentEffect.code === 'effect_outcome_unknown') {
         await recordFailureRun(agentEffect.code).catch(() => {});
         return skipMaintenance(agentEffect.code, { failureCodes: [...failureCodes] });
@@ -877,7 +946,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         };
       }
       if (!failureRecorded) await recordFailureRun(agentEffect.code, false).catch(() => {});
-      if (agentEffect.outcome === 'unavailable') throw new RequestError(503, agentEffect.message, 'model_unavailable');
+      if (agentEffect.outcome === 'unavailable') throw new RequestError(503, agentEffect.message, agentEffect.code);
       throw new RequestError(502, agentEffect.message, agentEffect.code);
     }
 
@@ -1033,7 +1102,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         const basis = [...basisFacts];
         return publishWithSources(async tx => {
           await recheckFacts(tx, basis, maySend);
-          return runCmd(type, id, input, tx, readPurpose);
+          return runCmd(type, id, input, tx);
         }, basis);
       };
       for (const edge of plan.edgeProposals) {
@@ -1070,7 +1139,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             { ...proposal.input, ...(target ? { updateSource: target.reason } : {}) },
             tx,
           );
-          if (receipt.state !== (protectedPage ? 'proposed' : 'done')) return false;
+          if (receipt?.state !== (protectedPage ? 'proposed' : 'done')) return false;
           if (receipt.state === 'done' && !protectedPage && target) {
             const sourceIds = context.recentSignals.filter(s => s.kind === 'material' && target.sourceIds.includes(s.id)).map(s => s.id);
             if (sourceIds.length) revisedChapter = { commandId: receipt.commandId, sourceIds };
@@ -1109,14 +1178,18 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
 
     const commit: MaintenanceCommit = (type, id, input, basis) =>
-      publishWithSources(tx => runCmd(type, id, input, tx), basis);
+      publishWithSources(async tx => {
+        if (type === 'content.proposeQuestionMeta' && isRecord(input) && maySend.recipientId)
+          input = { ...input, reviewGrant: await questionReviewGrant(tx, maySend.recipientId) };
+        return runCmd(type, id, input, tx);
+      }, basis);
     const counts = await publishKnowledgePlan();
     counts.authoredQuestions = state.stopped ? 0 : await saveMaintenanceQuestions(
       plan, snapshots, purpose, provider, modelCall, recordAction, commit,
       failStep, () => state.stopped, fullFacts,
     );
     const mine = counts.authoredTextbookPages || counts.proposedTextbookUpdates || retryBootstrap
-      ? undefined : livingMineTasks(snapshots, readPurpose, stickyIds);
+      ? undefined : await host.snapshot(tx => livingMineTasks(tx, snapshots, readPurpose, stickyIds, 'maintenance'));
     const card = mine?.card;
     let compressedEmergencyCards = 0;
     if (card && !state.stopped) {
@@ -1132,7 +1205,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           const book = await prepareBook({
             requestId: card.key, draft, purpose, context: { ...card.context, witnesses },
           });
-          return publishBook(host.boundHandler(modules, hooks, tx), readPurpose, commandId(stableId(card.key, 'page')), book.input);
+          const id = commandId(stableId(card.key, 'page'));
+          if (await readRecordedCommand(tx, id)) return;
+          return publishBook(host.boundHandler(modules, hooks, tx), readPurpose, id, book.input);
         }, cardBasis).catch(error => { failStep(error, 'compress_publish_failed'); return undefined; });
         if (saved?.state === 'done') {
           compressedEmergencyCards++;
@@ -1199,7 +1274,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   const runGuarded = (options?: Parameters<typeof run>[0]) =>
     inFlight
-      ? Promise.resolve(skipMaintenance('in_progress'))
+      ? Promise.resolve(skipMaintenance(options?.force ? 'maintenance_busy' : 'in_progress'))
       : ((inFlight = true),
         withActivityProgressPulse(() => run(options).catch(error => {
           const reason = quietReason(error);
@@ -1240,15 +1315,20 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     shelf: (empty: boolean) =>
       host.snapshot(async tx => {
         const enabled = (await currentResearchSettings(tx))?.enabled ?? true;
+        const status = (await readActiveEffectStatus(tx, MAINTENANCE_CALL_LABEL, Date.now())) as unknown as
+          | (TextbookMaintenanceTarget & { jobId?: string; witnesses: ReturnType<typeof authoringWitnesses> })
+          | undefined;
+        if (!empty && !status) {
+          return { enabled, hasLearningBasis: true, recommendedTopics: [], preparing: null, bootstrapFailure: null };
+        }
+        const held = await listMemoryHolds(tx);
         const { snap, snapshots } = await loadFlowDirectorySnapshot(tx, {
           purpose: 'teaching', directory: 'catalog', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+          excludedIds: held, propagateHolds: true,
         });
         const flow = extractMaintenanceInputFromFlow(snap, { nowMs: now().getTime(), currentDate: '' });
         const goal = await currentGoal(tx);
         const concepts = textbookMaintenanceTopics(flow, goal);
-        const status = (await readActiveEffectStatus(tx, MAINTENANCE_CALL_LABEL, Date.now())) as unknown as
-          | (TextbookMaintenanceTarget & { jobId?: string; witnesses: ReturnType<typeof authoringWitnesses> })
-          | undefined;
         const target = status?.witnesses.every(
           w => snapshots.get(w.id)?.ref.rev === w.rev && snapshots.get(w.id)?.accessEpoch === w.accessEpoch,
         )

@@ -1,6 +1,6 @@
 import { stableId } from '@mangekyo/kernel';
 import {
-  isQaMemorizeCard, isVocabScheduleDue, memorizeOpportunity, type MemorizeCardKind, type MemorizeDeckKind,
+  isQaMemorizeCard, isVocabScheduleDue, memorizeOpportunity, vocabScheduleKey, type MemorizeCardKind, type MemorizeDeckKind,
   type MemorizeSourceContext, type MemorizeTaskMode, type SessionCard, type SessionRow,
 } from '@mangekyo/module-learner/views/vocab-encounter';
 import type { PlanCandidate } from './today.ts';
@@ -8,7 +8,7 @@ export type { MemorizeCardKind, MemorizeSourceContext };
 type PracticeWord = {
   readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string;
   readonly kind?: MemorizeCardKind; readonly dueLevel?: number; readonly deckKind?: MemorizeDeckKind;
-  readonly deckTitle?: string; readonly schedule?: SessionSchedule; readonly lapseStreak?: number;
+  readonly deckTitle?: string; readonly deckId?: string; readonly schedule?: SessionSchedule; readonly lapseStreak?: number;
 };
 export type SessionSchedule = {
   readonly level: number; readonly dueDay: string; readonly lapseStreak?: number;
@@ -111,7 +111,7 @@ function chooseWords<T extends PracticeWord>(
 ) {
   const match = createContextMatcher(contextHits);
   const ranked = rows.map(row => {
-    const schedule = schedules?.get(row.key) ?? row.schedule;
+    const schedule = schedules?.get(vocabScheduleKey(row)) ?? row.schedule;
     const due = schedule ? isVocabScheduleDue(schedule, day) : row.dueLevel !== undefined;
     const { rLong, rMrr, lapseStreak = row.lapseStreak ?? 0 } = schedule ?? {};
     const gap = typeof rLong === 'number' && typeof rMrr === 'number' ? rLong - rMrr : 0;
@@ -121,15 +121,23 @@ function chooseWords<T extends PracticeWord>(
     typeof card.schedule?.rLong === 'number' ? card.schedule.rLong : undefined;
   // 近期答错（lapseStreak > 0）说明刚有具体卡点，不能当作深遗忘冰盒卡静默归池。
   const iceboxed = (card: typeof ranked[number]) => isIceboxedSchedule(rLongOf(card), card.lapseStreak);
-  const activeKeys = new Set(ranked.map(card => card.key));
+  const activeKeys = new Set(rows.map(vocabScheduleKey));
   const backlog = schedules ? assessScheduleBacklog(schedules, day, activeKeys) : assessMemorizeBacklog(
     ranked.map(card => probeOf(card.due, card.schedule?.rLong, card.schedule?.updatedAt, iceboxed(card))), day,
   );
   const byUrgency = (a: typeof ranked[number], b: typeof ranked[number]) =>
     Number(b.due) - Number(a.due) || a.gap - b.gap || b.lapseStreak - a.lapseStreak;
-  const hits = ranked.filter(c => c.hit).sort(byUrgency);
-  const due = ranked.filter(c => c.due && !c.hit).sort(byUrgency);
-  const fresh = ranked.filter(c => !c.schedule && !c.due && !c.hit);
+  // 客户端按词面锁首答，同组只出一道同形题。先按书独立找出可练项，再去重，未到期的书不遮住新义项。
+  const representatives = new Map<string, typeof ranked[number]>();
+  const priority = (c: typeof ranked[number]) => c.due ? 2 : Number(backlog.active ? !!c.schedule : !c.schedule);
+  for (const card of ranked) {
+    const prev = representatives.get(card.key);
+    if (!prev || priority(card) > priority(prev)) representatives.set(card.key, card);
+  }
+  const unique = [...representatives.values()];
+  const hits = unique.filter(c => c.hit).sort(byUrgency);
+  const due = unique.filter(c => c.due && !c.hit).sort(byUrgency);
+  const fresh = unique.filter(c => !c.schedule && !c.due && !c.hit);
   if (backlog.active) {
     const cap = Math.min(size, BACKLOG_RESCUE_CAP);
     // 积压态严格 0% 新卡：上下文命中仅放行已排程/已复习卡（保留冰盒回流），拦截未排程新卡。
@@ -273,21 +281,52 @@ function memorizeClozeDistractors(
   if (!context) return [];
   return collectDistractors(pool, row.key, row.lang, undefined, row, pools, context.accept);
 }
+function alternateContext(row: EnrichedSessionRow, encounters: number) {
+  const { contexts, head } = row;
+  if (!contexts || contexts.length < 2 || !row.backtrace?.length || !head.trim()) return;
+  if (row.cloze && row.cloze.target.toLowerCase() !== head.toLowerCase()) return;
+  const sentenceKey = (text: string) => normOption(text.normalize('NFKC'));
+  const original = sentenceKey(row.example ?? contexts[0]!.sentence);
+  const seen = new Set<string>();
+  const word = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
+  const left = /^\p{Script=Han}/u.test(head) ? '' : `(?<!${word})`;
+  const right = /\p{Script=Han}$/u.test(head) ? '' : `(?!${word})`;
+  const literal = head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/gu, '\\s+');
+  const target = new RegExp(`${left}${literal}${right}`, 'giu');
+  const alternatives = contexts.filter(({ sentence, at }) => {
+    const key = sentenceKey(sentence);
+    if (!key || seen.has(key) || ![...sentence.matchAll(target)].some(match => match.index === at)) return false;
+    const visible = sentence.replace(target, '');
+    if (!/[\p{L}\p{N}]/u.test(visible) || visible.normalize('NFKC').search(target) >= 0) return false;
+    seen.add(key);
+    return true;
+  });
+  const start = alternatives.findIndex(ctx => sentenceKey(ctx.sentence) === original);
+  if (start < 0 || encounters % alternatives.length === 0) return;
+  return alternatives[(start + encounters) % alternatives.length];
+}
+
 function buildMemorizeSessionCard(
   rows: readonly EnrichedSessionRow[],
-  row: EnrichedSessionRow,
+  input: EnrichedSessionRow,
   schedule: SessionSchedule | undefined,
   lapseStreak: number,
   options: MemorizeSessionOptions | undefined,
   getPools: () => DistractorPool,
 ): EnrichedSessionCard {
   const level = schedule?.level ?? 0;
-  const qaCard = isQaMemorizeCard(row);
+  const { contexts: _contexts, selfCheck, ...base } = input;
+  const qaCard = selfCheck || isQaMemorizeCard(base);
+  const alternate = !qaCard && level >= 4 ? alternateContext(input, schedule?.encounters ?? 1) : undefined;
+  const row = alternate ? {
+    ...base, example: alternate.sentence, cloze: { target: base.head },
+    backtrace: [alternate.id, ...(base.backtrace ?? []).filter(id => id !== alternate.id)].slice(0, 4),
+  } : base;
   const mode: MemorizeTaskMode = qaCard ? 'recall'
-    : level >= 4 && row.backtrace ? 'transfer'
+    : alternate ? 'transfer'
     : level >= 3 && row.audioKey ? 'shadow'
     : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
-  const opportunity = memorizeOpportunity(row.key, schedule);
+  const opportunity = memorizeOpportunity(vocabScheduleKey(row), schedule);
   const card = { ...row, mode, opportunity, ...(lapseStreak > 0 ? { lapseStreak } : {}) };
   const clozeLike = mode === 'cloze' || mode === 'transfer' || mode === 'shadow'
     || (mode === 'recognize' && !!row.cloze);
@@ -329,7 +368,7 @@ export function resolveMemorizeCarryoverCards(
   for (const key of wanted) {
     const row = byKey.get(key);
     if (!row) continue;
-    const schedule = schedules.get(row.key);
+    const schedule = schedules.get(vocabScheduleKey(row));
     const lapseStreak = schedule?.lapseStreak ?? 0;
     cards.push(buildMemorizeSessionCard(rows, row, schedule, lapseStreak, options, getPools));
   }

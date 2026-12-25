@@ -10,10 +10,15 @@ import type { ApplySnapshot } from '../presentation/TurnArtifact';
 import { showUndoToast } from '../ui';
 import { CarePauseContext } from './care-pause';
 import type { HintOpenGateState } from './companion-paper-hints';
-import { ThreadTurn } from './CompanionThreadParts';
+import { parseStructuredQuote, ThreadTurn } from './CompanionThreadParts';
 import { SmBtn } from './DeskLensParts';
 import { isTurnOnlySession } from './private-turn';
 import { StandingDirectiveCard } from './StandingDirectiveCard';
+
+function questionCandidate(answer: string) {
+  const raw = answer.startsWith(teachCompanionMarker) ? answer.slice(teachCompanionMarker.length) : answer;
+  return parseStructuredQuote(raw.replace(/\r\n?/g, '\n'))?.userText;
+}
 
 export async function copySource(raw: string, message: string) {
   const text = companionMarkdown(raw);
@@ -56,7 +61,7 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
       {!p.turnOnly && !isTurnOnlySession({ turn: p.turn }) && action === 'companion_reply' && p.turn.answer?.trim() && (
-        <SaveCuriosity subject="我的提问" text={companionMarkdown(p.turn.answer)} />
+        <SaveCuriosity subject="我的提问" text={p.turn.answer} candidate={questionCandidate(p.turn.answer)} />
       )}
       {p.variant === 'page' && (
         <SmBtn type="button" onClick={() => void copySource(message, '已复制 Markdown')}>复制 Markdown</SmBtn>

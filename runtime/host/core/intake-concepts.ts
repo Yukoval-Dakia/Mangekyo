@@ -3,18 +3,23 @@ import {
   type CommandId, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
+import { AssetBasisError, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import {
   resolveKnowledgeEntity, sameDiscipline, type ResolvableEntityInput,
 } from '@mangekyo/module-content/views/entity-resolver';
 import {
   assetType, conceptDiscipline, conceptIntakeIds, IntakeQuestionConfirmConflict,
+  intakeQuestionConceptEdgeId, intakeQuestionId, materialType, refreshIntakeQuestionSourcesCommand,
   type ConfirmIntakeQuestionsInput, type IntakeConceptMatch,
 } from '@mangekyo/module-content/views/intake-question-bank';
-import { conceptNameKey, knowledgeNameId, openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
-import { compact, findFact, isPlainObject } from '@mangekyo/module-content/views/parse';
+import { intakeGraphSteps, syncIntakeQuestionGraphCommand } from '@mangekyo/module-content/views/intake-question-graph';
+import {
+  conceptNameKey, knowledgeNameId, knowledgeNameType, openKnowledgeEntity, parseKnowledgeName,
+} from '@mangekyo/module-content/views/knowledge-entity';
+import { compact, findFact, hasPurpose, isPlainObject } from '@mangekyo/module-content/views/parse';
 import { createExternalSourceReader } from './external-source-host.ts';
-import { intakeIdFor } from './identity.ts';
+import { intakeIdFor, RequestError, stableId, storageRead } from './identity.ts';
+import type { LearnerHost } from './learner-host.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
 // 存量拍卷没有学科标签。按原件批量读取结构化学科，暂缓的见证不可当成无学科。
@@ -39,6 +44,63 @@ export async function reservedConceptNames(tx: ReadTransaction, ids: readonly Fa
   return new Set([
     ...(await listFactsStatus(tx, ids)).map(row => row.id), ...await listTombstonedIds(tx, 'fact', ids),
   ]);
+}
+
+export class IntakeConceptConflict extends RequestError {
+  constructor(readonly conflicts: readonly { id: FactId; title: string }[]) {
+    super(409, '下列概念尚未获准关联本题教学用途。' + conflicts.map(c => c.title).join('、'), 'intake_concept_conflict');
+  }
+}
+
+// 仅处理明确核准答案的独立拍卷题。后续校验失败时整笔事务回滚。
+export async function prepareIntakeReference(
+  tx: ReadTransaction, input: ConfirmIntakeQuestionsInput, confirmation: CommandId,
+  dispatch: ReturnType<LearnerHost['boundHandler']>,
+) {
+  if (input.purpose !== 'teaching' || !input.items.some(item => item.confirmedAnswer !== undefined)) return;
+  const held = await listMemoryHolds(tx), read = storageRead(tx);
+  const blocked = () => new IntakeQuestionConfirmConflict('请核对题目、材料和概念的授权或暂缓状态。');
+  const intake = intakeIdFor(input.materialId);
+  if (held.has(input.materialId) || held.has(intake)) throw blocked();
+  for (const item of input.items) {
+    if (item.confirmedAnswer === undefined) continue;
+    const id = await intakeQuestionId(input.materialId, item.draftId);
+    if (held.has(id)) throw blocked();
+    const question = await findFact(read, id);
+    if (!question) continue;
+    if (question.type !== assetType) throw blocked();
+    const asset = questionAsset(question.value), sources = asset.basis ?? [];
+    if (!sources.some(s => s.type === materialType && s.id === input.materialId) ||
+        sources.some(s => s.id !== input.materialId && s.id !== intake)) throw blocked();
+    let expectedRev = question.ref.rev;
+    const apply = async (type: string, extra = {}, step = '') => {
+      const result = await dispatch({
+        type, purpose: 'storage', requestId: stableId('reference-grant', confirmation, type, id, step),
+        input: { id, expectedRev, ...extra },
+      });
+      expectedRev = result.wrote.find(ref => ref.id === id)?.rev ?? expectedRev;
+    };
+    if (!hasPurpose(question.purpose, 'teaching')) {
+      if (question.accessEpoch !== '0' || expectedRev !== 1 || input.expectedIntakeRev === undefined ||
+          question.purpose.length !== 1 || question.purpose[0] !== 'storage') throw blocked();
+      await apply('content.setQuestionTeaching', { allowed: true });
+    }
+    await apply(refreshIntakeQuestionSourcesCommand);
+    const edgeIds = [];
+    for (const tag of input.linkConcepts ? item.conceptTags ?? [] : []) {
+      const nameId = await knowledgeNameId('concept', tag);
+      if (held.has(nameId)) throw blocked();
+      const name = await findFact(read, nameId);
+      if (name?.type !== knowledgeNameType) continue;
+      const { entityId } = parseKnowledgeName(name.value);
+      const edgeId = await intakeQuestionConceptEdgeId(id, entityId);
+      if (held.has(edgeId) || held.has(entityId)) throw blocked();
+      if (await findFact(read, edgeId)) edgeIds.push(edgeId);
+    }
+    if (edgeIds.length) {
+      for (const step of intakeGraphSteps) await apply(syncIntakeQuestionGraphCommand, { edgeIds, step }, step);
+    }
+  }
 }
 
 // 与入库共用学习者写锁，不接受客户端指定的实体。
@@ -99,6 +161,26 @@ export async function alignIntakeConcepts(
   }
   // 新概念统一按本次确认生成。旧键只判断占用，命令和回执不再以存储权限读回隐藏实体。
   const reserved = await reservedConceptNames(tx, [...claims.values()]);
+  if (purpose === 'teaching' && items.some(item => item.confirmedAnswer !== undefined)) {
+    const local = storageRead(tx);
+    const conflicts = [];
+    for (const [key, nameId] of claims) {
+      if (!reserved.has(nameId)) continue;
+      if (held.has(nameId)) throw conflict();
+      const name = await findFact(local, nameId);
+      if (name?.type !== knowledgeNameType) throw conflict();
+      const { entityId } = parseKnowledgeName(name.value);
+      if (held.has(entityId)) throw conflict();
+      const entity = await findFact(local, entityId);
+      if (entity?.type !== assetType || !isPlainObject(entity.value) || entity.value.kind !== 'concept') throw conflict();
+      if (!hasPurpose(entity.purpose, 'teaching')) {
+        if ([...conceptIntakeIds(entity.value)].some(id => held.has(id))) throw conflict();
+        if (typeof entity.value.title !== 'string' || conceptNameKey(entity.value.title) !== key) throw conflict();
+        conflicts.push({ id: entityId, title: entity.value.title });
+      }
+    }
+    if (conflicts.length) throw new IntakeConceptConflict(conflicts);
+  }
   for (const [key, id] of claims) matches.set(key, { confirmationId, claimName: !reserved.has(id) });
   return { data: { ...input, items }, matches };
 }

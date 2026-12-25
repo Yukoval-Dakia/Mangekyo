@@ -15,10 +15,18 @@ export function projectPacingReminder(value: unknown, now: number) {
     if (!entry.strategyId.startsWith(prefix) || !ULID_RE.test(paperId) || entry.dedup_meta.origin !== 'learner_explicit') return;
     if (entry.polarity !== 'effective' || (entry.status !== 'candidate' && entry.status !== 'verified')) return;
     if (!line || !witness || entry.evidence_refs.length !== 1 || (expires && Date.parse(expires) <= now)) return;
-    return { paperId, witness, line };
+    return { paperId, witness };
   } catch {
     return;
   }
+}
+
+// 旧记录仅有自由文本，不能从中推断题号、先后或分数。
+export function pacingOpeningLine(day: string | undefined, recovered: boolean) {
+  const origin = day ? `${day} 交的卷里` : '以前的一次整卷里';
+  return recovered
+    ? `${origin}，你先跳过，回头再做时拿到了分。`
+    : `${origin}，你记下了先跳过、留待回看的做法。`;
 }
 
 export function buildPacingReminderPlaybook(
@@ -30,7 +38,7 @@ export function buildPacingReminderPlaybook(
     scope: { context: '整卷配速 · 本人在复盘页选择带走的经验' },
     preconditions: ['开整卷、尚未开始作答时'],
     trigger_when: ['打开整卷类练习或模拟卷'],
-    action_how: [`上次第 ${positive.position} 题${positive.summaryLabel}`],
+    action_how: [`原卷第 ${positive.position} 题${positive.summaryLabel}`],
     counterexamples: [],
     exit_conditions: ['本人撤回、依据失效或经验到期时停止提醒'],
     evidence_refs: [witness],

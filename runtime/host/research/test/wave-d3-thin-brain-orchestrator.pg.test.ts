@@ -54,8 +54,15 @@ const report = (
   };
 };
 type Orch = ReturnType<typeof openThinBrainOrchestrator>;
+async function withRuntime<T extends { dispose(): Promise<void> }>(runtime: T, run: (active: T) => Promise<void>) {
+  try {
+    await run(runtime);
+  } finally {
+    await runtime.dispose();
+  }
+}
 const tickAndWait = async (orch: Orch, tickId: string) => {
-  await orch.runTick({ tickId });
+  expect(await orch.runTick({ tickId })).toMatchObject({ status: 'yielded' });
   expect(await orch.workers.waitForAllSettled(2_000)).toBe(true);
 };
 
@@ -108,8 +115,6 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
   const slowRelease = Promise.withResolvers<void>();
   let slowWorkerId = '';
   let fastWorkerId = '';
-  type Mode = 'dispatch' | 'harvest' | 'cas_same_tick' | 'no_progress' | 'harvest_only' | 'clear_wait';
-  let tickMode: Mode = 'dispatch';
   const observedBoardBytes: number[] = [];
 
   const orch = openThinBrainOrchestrator({
@@ -133,26 +138,24 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
         findings: [{ targetFactId: fFast, title: '快线发现', summary: '快线验证通过', conceptIds: [fFast] }],
       };
     },
-    decide: async ({ round, boardBytes, tools }) => {
+    decide: async ({ tickId, round, boardBytes, tools }) => {
       observedBoardBytes.push(boardBytes);
-      if (tickMode === 'dispatch') {
-        if (round === 1) {
-          const out = await tools.dispatch_workers([
-            spec('slow-track', [fSlow], { budget_micros: 600 }),
-            spec('fast-track', [fFast], { budget_micros: 400 }),
-          ]);
-          slowWorkerId = out.admitted.find(w => w.trackId === 'slow-track')!.workerId;
-          fastWorkerId = out.admitted.find(w => w.trackId === 'fast-track')!.workerId;
-          return {
-            continueTick: true,
-            trackUpdates: [{
-              trackId: 'fast-track', rootBasis: 'fast-track', expectedVersion: 0, summaryLines: ['L1'],
-            }],
-          };
-        }
-        return { continueTick: true };
+      if (tickId === 'tick-1') {
+        if (round !== 1) return { continueTick: true };
+        const out = await tools.dispatch_workers([
+          spec('slow-track', [fSlow], { budget_micros: 600 }),
+          spec('fast-track', [fFast], { budget_micros: 400 }),
+        ]);
+        slowWorkerId = out.admitted.find(w => w.trackId === 'slow-track')!.workerId;
+        fastWorkerId = out.admitted.find(w => w.trackId === 'fast-track')!.workerId;
+        return {
+          continueTick: true,
+          trackUpdates: [{
+            trackId: 'fast-track', rootBasis: 'fast-track', expectedVersion: 0, summaryLines: ['L1'],
+          }],
+        };
       }
-      if (tickMode === 'harvest') {
+      if (tickId === 'tick-2') {
         const fast = (await tools.inspect_worker_reports([fastWorkerId])).find(r => r.workerId === fastWorkerId)!;
         const [cancelled] = await tools.cancel_workers([slowWorkerId], 'superseded_by_fast');
         expect([fast, Object.isFrozen(fast), cancelled]).toMatchObject([
@@ -167,7 +170,7 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
           ],
         };
       }
-      if (tickMode === 'cas_same_tick') {
+      if (tickId === 'tick-3') {
         return {
           continueTick: false,
           trackUpdates: ([
@@ -177,8 +180,8 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
           })),
         };
       }
-      if (tickMode === 'harvest_only') return { continueTick: false };
-      if (tickMode === 'clear_wait') {
+      if (tickId === 'tick-4c') return { continueTick: false };
+      if (tickId === 'tick-5') {
         return {
           continueTick: false,
           trackUpdates: [{
@@ -203,7 +206,6 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
     await orch.workers.waitForAnySettled(2_000);
     expect(orch.workers.inFlight().some(w => w.workerId === slowWorkerId)).toBe(true);
 
-    tickMode = 'harvest';
     const t2 = await orch.runTick({ tickId: 'tick-2' });
     const bbRows = await studioHost(db).snapshot(tx =>
       listLiveFactRows(tx, { types: [blackboardEntryType], limit: 10 }),
@@ -217,22 +219,18 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
       { settledSpentMicros: 100, remainingMicros: 1_900 }, true, false,
     ]);
 
-    tickMode = 'cas_same_tick';
     const t3 = await orch.runTick({ tickId: 'tick-3' });
     expect([t3.casConflicts, (await orch.readTrackStates()).find(t => t.trackId === 'fast-track')]).toMatchObject([
       ['fast-track'], { version: 4, summaryLines: ['v4'] },
     ]);
 
-    tickMode = 'no_progress';
     for (const tickId of ['tick-4a', 'tick-4b']) await tickAndWait(orch, tickId);
-    tickMode = 'harvest_only';
     await orch.runTick({ tickId: 'tick-4c' });
 
-    const fresh = openThinBrainOrchestrator({
+    await withRuntime(openThinBrainOrchestrator({
       db, parentBudgetMicros: 500, now: () => nowMs,
       workerExecutor: async () => ({ summary: 'unused' }), decide: async () => ({ continueTick: false }),
-    });
-    try {
+    }), async fresh => {
       const waitCheck = await fresh.workers.dispatch_workers(
         [spec('stall-track', [fFast])], { waitingTrackIds: new Set(['stall-track']) },
       );
@@ -243,11 +241,8 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
         { status: 'WAIT', noProgressStreak: 2, waitUntilMs: nowMs + 60_000 }, 1,
         [{ trackId: 'stall-track', reason: 'track_in_wait_backoff' }],
       ]);
-    } finally {
-      await fresh.dispose();
-    }
+    });
 
-    tickMode = 'clear_wait';
     await orch.runTick({ tickId: 'tick-5' });
     const cleared = (await orch.readTrackStates()).find(t => t.trackId === 'stall-track');
     expect([cleared, cleared?.waitUntilMs]).toMatchObject([{ status: 'active', version: 3 }, undefined]);
@@ -256,6 +251,23 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
     await orch.dispose();
   }
 });
+
+type WorkerOptions = Parameters<typeof openWorkerPrimitivesRuntime>[0];
+async function expectSandboxDenied(
+  db: WorkerOptions['db'], id: FactId, track: string, sandbox: NonNullable<WorkerOptions['sandbox']>,
+) {
+  await withRuntime(openWorkerPrimitivesRuntime({
+    db, parentBudgetMicros: 200, sandboxEnv: { NODE_ENV: 'production' }, sandbox,
+    executor: async ctx => {
+      await expect(ctx.tools.run_sandbox(sbReq())).rejects.toMatchObject({ responseCode: 'sandbox_unavailable' });
+      return { summary: 'denied' };
+    },
+  }), async runtime => {
+    await runtime.dispatch_workers([spec(track, [id])]);
+    expect(await runtime.waitForAllSettled(2_000)).toBe(true);
+    expect(await runtime.inspect_worker_reports()).toMatchObject([{ status: 'completed', summary: 'denied' }]);
+  });
+}
 
 studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图谱权限与 S4 传递闭包', async db => {
   const [
@@ -280,25 +292,13 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
     assetRow(cycA, 'CA', { basis: [{ id: cycB }] }), assetRow(cycB, 'CB', { basis: [{ id: cycA }] }),
   ]);
 
-  const noSandboxRt = openWorkerPrimitivesRuntime({
-    db, parentBudgetMicros: 200, sandboxEnv: { NODE_ENV: 'production' }, sandbox: async () => ({ ok: true }),
-    executor: async ctx => {
-      await expect(ctx.tools.run_sandbox(sbReq())).rejects.toMatchObject({ responseCode: 'sandbox_unavailable' });
-      return { summary: 'checked' };
-    },
-  });
-  try {
-    await noSandboxRt.dispatch_workers([spec('sb-deny', [allowedA])]);
-    expect(await noSandboxRt.waitForAllSettled(2_000)).toBe(true);
-  } finally {
-    await noSandboxRt.dispose();
-  }
+  await expectSandboxDenied(db, allowedA, 'sb-deny', async () => ({ ok: true }));
 
   const beforeCount = (await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).length;
   const seenContexts: { mode: string; raw: string }[] = [];
   const seenSandboxReqs: unknown[] = [];
 
-  const runtime = openWorkerPrimitivesRuntime({
+  await withRuntime(openWorkerPrimitivesRuntime({
     db, parentBudgetMicros: 1_000, sandboxEnv: {}, maxWorkerSandboxCalls: 1, sandboxCallCostMicros: 15,
     sandbox: async req => {
       seenSandboxReqs.push(req);
@@ -333,9 +333,7 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
       });
       return { summary: 'inspected', witnesses: [factA.ref, witnessOf(outsideB)] };
     },
-  });
-
-  try {
+  }), async runtime => {
     const scope = [allowedA, allowedC, edgeIn, storageOnly, heldFact, curiosityFact, turnOnlyFact, edgeCuriosity];
     const out = await runtime.dispatch_workers([
       null as unknown as WorkerDispatchSpec,
@@ -375,9 +373,7 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
     expect([okLeaf.verified.length, okLeaf.closureIds]).toEqual([1, expect.arrayContaining([depLeaf, depRoot])]);
     await mutateFactAccess(db, depRoot, { purpose: STORAGE, bumpEpoch: true });
     expect(await checkClosure(depLeaf)).toMatchObject({ verified: [], rejected: [depLeaf] });
-  } finally {
-    await runtime.dispose();
-  }
+  });
 });
 
 studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并发互斥与 C6 顺序基线', async db => {
@@ -434,7 +430,7 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
 
   let reserveCalls = 0;
   const facultyReserve = openFacultyBudget(db, 0).reserve;
-  const runtime = openWorkerPrimitivesRuntime({
+  await withRuntime(openWorkerPrimitivesRuntime({
     db, parentBudgetMicros: 1_000, maxConcurrency: 2, maxPerRootBasis: 1,
     modelRate: { inputPerMillion: 1, outputPerMillion: 2 },
     callModel: async req => req.prompt === 'fake-zero'
@@ -453,8 +449,7 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
       const opened = await ctx.tools.inspect_authorized_fact(f1);
       return { summary: 'bounded', witnesses: [opened.ref] };
     },
-  });
-  try {
+  }), async runtime => {
     const [d1, d2] = await Promise.all([
       runtime.dispatch_workers([
         spec('t1', [f1], { workerId: 'c1-a', rootBasis: 'b1', budget_micros: 400 }),
@@ -474,9 +469,7 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
     const [rep] = await runtime.inspect_worker_reports(['c6-next']);
     expect([seq.admitted.length, rep, (rep?.spentMicros ?? 0) > 0])
       .toMatchObject([1, { status: 'completed', modelCallsUsed: 2 }, true]);
-  } finally {
-    await runtime.dispose();
-  }
+  });
 });
 
 for (const trigger of ['revoke', 'memoryHold', 'carePause', 'foreground'] as const) {
@@ -573,7 +566,7 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
 
   const lateCommitRef: { commit?: (actual: number) => void } = {};
   const startedLate = Promise.withResolvers<void>();
-  const s10Rt = openWorkerPrimitivesRuntime({
+  await withRuntime(openWorkerPrimitivesRuntime({
     db, parentBudgetMicros: 500, cancelForceTimeoutMs: 250,
     executor: async ctx => {
       lateCommitRef.commit = ctx.budget.beginPaidCall(150).commit;
@@ -581,8 +574,7 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
       await new Promise<void>(r => ctx.signal.addEventListener('abort', () => setTimeout(r, 45), { once: true }));
       return { summary: 'slow-stop' };
     },
-  });
-  try {
+  }), async s10Rt => {
     await s10Rt.dispatch_workers([spec('t-late', [conceptA], { workerId: 'w-late', budget_micros: 300 })]);
     await startedLate.promise;
     const [receipt] = await s10Rt.cancel_workers(['w-late'], 'stop');
@@ -591,27 +583,22 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     ]).toEqual([true, 0, 200]);
     lateCommitRef.commit!(180);
     expect(s10Rt.budgetSnapshot()).toMatchObject({ settledSpentMicros: 180, remainingMicros: 320 });
-  } finally {
-    await s10Rt.dispose();
-  }
+  });
 
   const preemption = createLanePreemptionController();
-  type ConsMode = 'dispatch_pair' | 'pause_in_decide' | 'harvest' | 'dispatch_again'
-    | 'dispatch_b' | 'dispatch_c' | 'serial_check' | 'hang_decide';
-  let mode: ConsMode = 'dispatch_pair';
   let activeDecides = 0;
   let peakDecides = 0;
   const decideEntered = Promise.withResolvers<void>();
-  const singleDispatch: Partial<Record<ConsMode, WorkerDispatchSpec[]>> = {
-    dispatch_pair: [
+  const dispatches = new Map<string, WorkerDispatchSpec[]>([
+    ['cons-1', [
       spec('c1', [src, conceptA], { rootBasis: 'b1', goal: '要点甲' }),
       spec('c2', [src, conceptA], { rootBasis: 'b2', goal: '要点乙' }),
-    ],
-    dispatch_again: [spec('c3', [src, conceptA], { rootBasis: 'b3', goal: '试图复活' })],
-    dispatch_b: [spec('cb', [src, conceptB], { rootBasis: 'bb', goal: '新卡B' })],
-    dispatch_c: [spec('cc', [src, conceptC], { rootBasis: 'bc', goal: '新卡C' })],
-  };
-  const orch = openThinBrainOrchestrator({
+    ]],
+    ['cons-4a', [spec('c3', [src, conceptA], { rootBasis: 'b3', goal: '试图复活' })]],
+    ['cons-b1', [spec('cb', [src, conceptB], { rootBasis: 'bb', goal: '新卡B' })]],
+    ['cons-5a', [spec('cc', [src, conceptC], { rootBasis: 'bc', goal: '新卡C' })]],
+  ]);
+  await withRuntime(openThinBrainOrchestrator({
     db, modules: [companion], parentBudgetMicros: 2_000, preemption, now: () => nowMs,
     workerExecutor: async ctx => {
       const targetId = ctx.scopeFactIds[1] ?? ctx.scopeFactIds[0]!;
@@ -625,13 +612,14 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
         findings: [{ sourceId: openedSrc.ref.id, chapterId, conceptIds: [targetId], title: '提醒', summary: ctx.goal }],
       };
     },
-    decide: async ({ tools }) => {
+    decide: async ({ tickId, tools }) => {
       peakDecides = Math.max(peakDecides, ++activeDecides);
       try {
-        if (singleDispatch[mode]) await tools.dispatch_workers(singleDispatch[mode]!);
-        else if (mode === 'pause_in_decide') await care.pause('d3-c9-mid-tick');
-        else if (mode === 'serial_check') await new Promise(r => setTimeout(r, 25));
-        else if (mode === 'hang_decide') {
+        const batch = dispatches.get(tickId);
+        if (batch) await tools.dispatch_workers(batch);
+        else if (tickId === 'cons-paused') await care.pause('d3-c9-mid-tick');
+        else if (tickId === 'ser-1' || tickId === 'ser-2') await new Promise(r => setTimeout(r, 25));
+        else if (tickId === 'cons-preempt') {
           decideEntered.resolve();
           await new Promise(() => undefined);
         }
@@ -640,26 +628,19 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
         activeDecides -= 1;
       }
     },
-  });
-  const dispatchAndHarvest = async (m: ConsMode, a: string, b: string) => {
-    mode = m;
-    await tickAndWait(orch, a);
-    mode = 'harvest';
-    return orch.runTick({ tickId: b });
-  };
-  try {
-    mode = 'serial_check';
+  }), async orch => {
+    const dispatchAndHarvest = async (a: string, b: string) => {
+      await tickAndWait(orch, a);
+      return orch.runTick({ tickId: b });
+    };
     await Promise.all([orch.runTick({ tickId: 'ser-1' }), orch.runTick({ tickId: 'ser-2' })]);
     expect(peakDecides).toBe(1);
 
-    mode = 'dispatch_pair';
     await tickAndWait(orch, 'cons-1');
-    mode = 'pause_in_decide';
     expect([(await orch.runTick({ tickId: 'cons-paused' })).status, (await orch.readLearnerCards()).length])
       .toEqual(['blocked', 0]);
     await care.resume();
 
-    mode = 'harvest';
     const t2 = await orch.runTick({ tickId: 'cons-2' });
     expect(t2.consolidatedCards).toHaveLength(1);
     expectNoLeaks(t2.consolidatedCards[0], ['trackId', 'workerId', 'mlScore', 'blind', 'witnesses', 'researchInquiry']);
@@ -667,11 +648,11 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     const t3 = await orch.runTick({ tickId: 'cons-3', masteredConceptIds: [conceptA] });
     expect([
       t3.withdrawnCardIds.length, t3.consolidatedCards.length,
-      (await dispatchAndHarvest('dispatch_again', 'cons-4a', 'cons-4b')).consolidatedCards.length,
+      (await dispatchAndHarvest('cons-4a', 'cons-4b')).consolidatedCards.length,
       (await orch.readLearnerCards()).length,
     ]).toEqual([1, 0, 0, 0]);
 
-    expect((await dispatchAndHarvest('dispatch_b', 'cons-b1', 'cons-b2')).consolidatedCards).toHaveLength(1);
+    expect((await dispatchAndHarvest('cons-b1', 'cons-b2')).consolidatedCards).toHaveLength(1);
     await seedStudioFacts(db, [[idOf('cons', 'self-eval-b'), workbookSelfEvaluationType, {
       paperId: conceptB, attemptId: idOf('cons', 'att-b'), itemId: 'q1', verdict: 'mastered',
       attemptRef: { id: idOf('cons', 'att-b'), rev: 1, accessEpoch: '0' }, recordedAt: new Date(nowMs).toISOString(),
@@ -680,7 +661,7 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     expect([tbDone.withdrawnCardIds.length, tbDone.consolidatedCards.length, (await orch.readLearnerCards()).length])
       .toEqual([1, 0, 0]);
 
-    expect((await dispatchAndHarvest('dispatch_c', 'cons-5a', 'cons-5b')).consolidatedCards).toHaveLength(1);
+    expect((await dispatchAndHarvest('cons-5a', 'cons-5b')).consolidatedCards).toHaveLength(1);
     await mutateFactAccess(db, conceptC, { purpose: STORAGE, bumpEpoch: true });
     const cardsAfterRevoke = (await orch.readLearnerCards()).length;
     const t6 = await orch.runTick({ tickId: 'cons-6' });
@@ -690,7 +671,6 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
       (await orch.readLearnerCards()).length, await orch.runTick({ tickId: 'cons-7' }),
     ]).toMatchObject([0, 0, 1, 0, { status: 'yielded', consolidatedCards: [] }]);
 
-    mode = 'hang_decide';
     const hungTick = orch.runTick({ tickId: 'cons-preempt' });
     await decideEntered.promise;
     const pStart = performance.now();
@@ -698,9 +678,7 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     const preemptOut = await hungTick;
     releaseFg();
     expect([performance.now() - pStart < 200, preemptOut.status]).toEqual([true, 'aborted']);
-  } finally {
-    await orch.dispose();
-  }
+  });
 });
 
 studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db => {
@@ -719,19 +697,7 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
     resolveAdmittedSandbox(spoofSandbox, { NODE_ENV: 'production', MANGEKYO_CODE_SANDBOX_IMAGE: 'mangekyo/locked:v1' }),
   ]).toMatchObject([undefined, { mode: 'container', image: 'mangekyo/locked:v1' }]);
 
-  const prodRt = openWorkerPrimitivesRuntime({
-    db, parentBudgetMicros: 200, sandboxEnv: { NODE_ENV: 'production' }, sandbox: spoofSandbox,
-    executor: async ctx => {
-      await expect(ctx.tools.run_sandbox(sbReq())).rejects.toMatchObject({ responseCode: 'sandbox_unavailable' });
-      return { summary: 'denied' };
-    },
-  });
-  try {
-    await prodRt.dispatch_workers([spec('r2-s1', [fSec2])]);
-    expect(await prodRt.waitForAllSettled(2_000)).toBe(true);
-  } finally {
-    await prodRt.dispose();
-  }
+  await expectSandboxDenied(db, fSec2, 'r2-s1', spoofSandbox);
 
   const wA = witnessOf(fMiscA);
   const wB = witnessOf(fMiscB);
@@ -757,15 +723,22 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
     ], nowMs).length,
   ]).toMatchObject([[{ groupKey: `misconception:${fMiscA}:sign-err`, summary: 'A符号错' }], 2]);
 
-  type R2Mode = 's3_dispatch' | 's3_harvest' | 'drift_dispatch' | 'drift_commit'
-    | 's2_dispatch' | 's2_harvest' | 's2_mixed_drift' | 'ic_dispatch' | 'harvest';
-  let mode: R2Mode = 's3_dispatch';
   let seenBoardJson = '';
-  const dispatchMap: Partial<Record<R2Mode, [string, string, FactId]>> = {
-    s3_dispatch: ['w-s3', 'tr-s3', fSec3], drift_dispatch: ['w-drift', 'tr-drift', fDrift],
-    s2_dispatch: ['w-s2', 'tr-s2', fSec2], ic_dispatch: ['w-ic', 'tr-ic', fIc],
+  const dispatches = new Map([
+    ['r2-s3-1', spec('tr-s3', [fSec3], { workerId: 'w-s3' })],
+    ['r2-drift-1', spec('tr-drift', [fDrift], { workerId: 'w-drift' })],
+    ['r2-s2-1', spec('tr-s2', [fSec2], { workerId: 'w-s2' })],
+    ['r2-ic-1', spec('tr-ic', [fIc], { workerId: 'w-ic' })],
+  ]);
+  const seedCheck = (k: string, tier: 'assisted' | 'independent_witnessed', dt: number) => {
+    const check = interactiveCheck({
+      checkId: idOf('r2', `ic-${k}`), turnId: idOf('r2', `turn-${k}`), conceptIds: [fIc], intent: 'diagnose',
+      promptSummary: k, response: { answers: [{ slotId: 'x', path: '', value: { kind: 'text', value: '四' } }] },
+      evidenceTier: tier, outcome: 'correct', occurredAt: new Date(nowMs + dt).toISOString(),
+    });
+    return seedStudioFacts(db, [[check.checkId, interactiveCheckType, check, GRANT]]);
   };
-  const orch = openThinBrainOrchestrator({
+  await withRuntime(openThinBrainOrchestrator({
     db, parentBudgetMicros: 2_000, now: () => nowMs,
     workerExecutor: async ctx => {
       const target = ctx.scopeFactIds[0]!;
@@ -776,12 +749,12 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
         findings: [{ targetFactId: target, conceptIds: [target], title: secret, summary: `${secret}_FINDING` }],
       };
     },
-    decide: async ({ board, tools }) => {
-      const d = dispatchMap[mode];
-      if (d) await tools.dispatch_workers([spec(d[1], [d[2]], { workerId: d[0] })]);
-      else if (mode === 's3_harvest') seenBoardJson = JSON.stringify(board);
-      else if (mode === 'drift_commit') await seedStudioFacts(db, [holdRow('r2', 'hold-drift', fDrift)]);
-      else if (mode === 's2_mixed_drift') {
+    decide: async ({ tickId, board, tools }) => {
+      const job = dispatches.get(tickId);
+      if (job) await tools.dispatch_workers([job]);
+      else if (tickId === 'r2-s3-2') seenBoardJson = JSON.stringify(board);
+      else if (tickId === 'r2-drift-2') await seedStudioFacts(db, [holdRow('r2', 'hold-drift', fDrift)]);
+      else if (tickId === 'r2-s2-3') {
         await seedStudioFacts(db, [holdRow('r2', 'hold-sec2', fSec2)]);
         await db.query(
           `SELECT shadow_record(id, shadow_build, auth_changed_tick, 'coverage', 'history', 'gap',
@@ -796,37 +769,23 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
       }
       return { continueTick: false };
     },
-  });
-  const seedCheck = (k: string, tier: 'assisted' | 'independent_witnessed', dt: number) => {
-    const check = interactiveCheck({
-      checkId: idOf('r2', `ic-${k}`), turnId: idOf('r2', `turn-${k}`), conceptIds: [fIc], intent: 'diagnose',
-      promptSummary: k, response: { answers: [{ slotId: 'x', path: '', value: { kind: 'text', value: '四' } }] },
-      evidenceTier: tier, outcome: 'correct', occurredAt: new Date(nowMs + dt).toISOString(),
-    });
-    return seedStudioFacts(db, [[check.checkId, interactiveCheckType, check, GRANT]]);
-  };
-  try {
+  }), async orch => {
     await tickAndWait(orch, 'r2-s3-1');
     await mutateFactAccess(db, fSec3, { purpose: STORAGE, bumpEpoch: true });
-    mode = 's3_harvest';
-    expect([
-      (await orch.workers.inspect_worker_reports(['w-s3']))[0],
-      (await orch.runTick({ tickId: 'r2-s3-2' })).consolidatedCards.length,
-      seenBoardJson.includes('SECRET_S3_TEXT'),
-      (await orch.readTrackStates()).find(t => t.trackId === 'tr-s3')?.summaryLines,
-    ]).toMatchObject([{ summary: 'revoked', findings: [], progressVerified: false }, 0, false, ['revoked']]);
+    const [revoked] = await orch.workers.inspect_worker_reports(['w-s3']);
+    const harvested = await orch.runTick({ tickId: 'r2-s3-2' });
+    expect(harvested).toMatchObject({ status: 'yielded', consolidatedCards: [], committedTracks: ['tr-s3'] });
+    expect(revoked).toMatchObject({ status: 'completed', summary: 'revoked', findings: [], progressVerified: false });
+    expectNoLeaks(seenBoardJson, ['SECRET_S3_TEXT']);
+    expect((await orch.readTrackStates()).find(t => t.trackId === 'tr-s3')?.summaryLines).toEqual(['revoked']);
 
-    mode = 'drift_dispatch';
     await tickAndWait(orch, 'r2-drift-1');
-    mode = 'drift_commit';
     expect([
       (await orch.runTick({ tickId: 'r2-drift-2' })).consolidatedCards.length,
       (await orch.readTrackStates()).find(t => t.trackId === 'tr-drift')?.summaryLines,
     ]).toEqual([0, ['witness_revoked']]);
 
-    mode = 'ic_dispatch';
     await tickAndWait(orch, 'r2-ic-1');
-    mode = 'harvest';
     expect((await orch.runTick({ tickId: 'r2-ic-2' })).consolidatedCards).toHaveLength(1);
     await seedCheck('assisted', 'assisted', 0);
     const afterAssisted = await orch.runTick({ tickId: 'r2-ic-3' });
@@ -837,19 +796,14 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
       afterIndep.withdrawnCardIds.length, afterIndep.consolidatedCards.length, (await orch.readLearnerCards()).length,
     ]).toEqual([0, 1, 1, 0, 0]);
 
-    mode = 's2_dispatch';
     await tickAndWait(orch, 'r2-s2-1');
-    mode = 's2_harvest';
     expect((await orch.runTick({ tickId: 'r2-s2-2' })).consolidatedCards).toHaveLength(1);
     const preSec2Tick = await studioHost(db).snapshot(tx => readAuthChangedTick(tx));
-    mode = 's2_mixed_drift';
     const mixedOut = await orch.runTick({ tickId: 'r2-s2-3' });
     const proofCheck = await studioHost(db).snapshot(tx => proveAuthDisjoint(tx, preSec2Tick, [fSec2]));
     expect([
       mixedOut, proofCheck.disjoint, proofCheck.facts.includes(fSec2), proofCheck.selections.length > 0,
       (await orch.readTrackStates()).some(t => t.trackId === 'tr-s2-rollback'),
     ]).toMatchObject([{ status: 'aborted', reason: 'auth_revoked' }, false, true, true, false]);
-  } finally {
-    await orch.dispose();
-  }
+  });
 });

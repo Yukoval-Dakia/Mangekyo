@@ -14,13 +14,17 @@ import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { externalTeachingRecipients, syncWorkspaceRouteAuthorization } from '../../core/settings.ts';
 import { gardeningRoutePack, readGardeningEffects } from '../../knowledge/kb-gardening.ts';
 import { openKnowledgeMaintenance } from '../../research/research-maintenance.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { loadStudioTestModules } from './modules.ts';
 import { selectedSource } from './fixtures/selected-source.ts';
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { mutateFactAccess, seedLegacySelection, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import {
+  conceptAsset, mutateFactAccess, seedLegacySelection, seedStudioFact, seedStudioFacts, studioPgTest,
+} from './fixtures/studio-pg.ts';
 
-for (const [after, access] of [[2, 'withdrawn'], [3, 'withdrawn'], [4, 'unconfirmed'], [4, 'authorized']] as const) {
+for (const [after, access] of [
+  [0, 'withdrawn'], [0, 'temporary-failure'], [2, 'withdrawn'], [3, 'withdrawn'], [4, 'unconfirmed'], [4, 'authorized'],
+] as const) {
   studioPgTest(`MAN-545 自动编书在模型第 ${after} 次响应后复核外部摘录 ${access}`, async db => {
     const config = openStudioTestConfig('maintenance-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
     try {
@@ -28,15 +32,13 @@ for (const [after, access] of [[2, 'withdrawn'], [3, 'withdrawn'], [4, 'unconfir
       await syncWorkspaceRouteAuthorization();
       const { connector, ingest } = await selectedSource(db, (await externalTeachingRecipients())[0]!.id);
       const [activity, content] = await loadStudioTestModules('activity', 'content');
-      const { send } = studioTestCommands(db, [activity, content], 'book', 'teaching');
       const topic = '保密公式';
-      await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, stableId('goal'), 'activity.studyGoal', { text: topic }, ['storage'])));
-      for (const title of [topic, '单位']) {
-        await send('activity.saveWorkspaceEntry', title, {
-          id: stableId(title), purpose: 'teaching', basis: [], entry: { kind: 'concept', title, body: title, tags: [], links: [] },
-        });
-      }
+      const grant = ['storage', 'teaching', 'background-research'];
+      await seedStudioFacts(db, [
+        [stableId('goal'), 'activity.studyGoal', { text: topic }, ['storage']],
+        [stableId(topic), 'content.asset', conceptAsset(topic), grant],
+        [stableId('单位'), 'content.asset', conceptAsset('单位'), grant],
+      ]);
       const draft = {
         title: topic, summary: '测量时要先统一单位。', sourceIds: [ingest.id],
         sections: ['比较', '换算'].map(heading => ({
@@ -65,7 +67,10 @@ for (const [after, access] of [[2, 'withdrawn'], [3, 'withdrawn'], [4, 'unconfir
       });
       const maintenance = openKnowledgeMaintenance(db, { activity, content, carePause: { paused: async () => false } });
       const result = await maintenance.run({ eventTrigger: 'goal_established' });
-      expect(excerpts).toEqual([false, false, ...Array(after - 2).fill(true)]);
+      expect(excerpts).toEqual(Array.from({ length: after }, (_, i) => i >= 2));
+      if (!after) expect(result).toMatchObject({
+        ran: false, reason: access === 'withdrawn' ? 'source_withdrawn' : 'source_unconfirmed',
+      });
       expect(result.authoredTextbookPages).toBe(access === 'authorized' ? 1 : 0);
     } finally { config.close(); }
   });

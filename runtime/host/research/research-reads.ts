@@ -1,26 +1,39 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  listEffectRows, listFactsStatus, listObjectCatalogHeads, listTombstonedIds, listWorkByFamily, listWorkRows,
+  listEffectRows, listFactsStatus, listObjectCatalogHeads, listSlotStates, listTombstonedIds, listWorkByFamily, listWorkRows,
   readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readObjectCatalog,
   readSlotDerivations, type FactId, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { listCompletedCompanionTurns } from '../knowledge/companion-turn-reads.ts';
+import { workbookRubricAssessmentType } from '@mangekyo/module-activity/views/workbook-values';
 
 const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const compareTickDesc = (a: string, b: string) => (BigInt(b) > BigInt(a) ? 1 : BigInt(b) < BigInt(a) ? -1 : 0);
 const ALL_WORK_STATES = ['pending', 'ready', 'waiting', 'satisfied', 'cancelled', 'blocked', 'unavailable', 'denied'] as const;
 
-export async function listAiActivityWork(tx: ReadTransaction, feedbackSlot: string) {
+export async function listAiActivityWork(tx: ReadTransaction, feedbackSlot: string, nowMs: number) {
   const rows = (await listWorkRows(tx, { states: ['pending', 'ready', 'waiting', 'blocked'], order: 'requested_desc' }))
     .filter(w => !(w.slotType === feedbackSlot && w.state === 'blocked'))
-    .slice(0, 48)
+    .filter(w => w.slotType !== 'working.todo' || Number(asObj(w.spec)?.expiresAtMs) > nowMs)
     .map(w => ({
       id: w.id, family: w.family, slot_type: w.slotType, slot_key: w.slotKey, deriver: w.deriver, state: w.state,
       requested_tick: w.requestedTick, generation: Number(w.generation), pending: w.slotPending,
       scope_keys: w.slotScopeKeys, spec: w.spec, chain_id: w.chainId, hop_count: w.hopCount,
     }));
-  return { rows };
+  const keys = rows.filter(w => w.slot_type === workbookRubricAssessmentType && w.state === 'blocked').map(w => w.slot_key);
+  const slots = { slotTypes: [workbookRubricAssessmentType], slotKeys: keys };
+  const effective = new Map<string, Awaited<ReturnType<typeof readSlotDerivations>>[number]>();
+  if (keys.length) {
+    const active = new Set((await listSlotStates(tx, { ...slots, onlyEffective: true }))
+      .filter(s => s.lastError === null).map(s => s.currentId));
+    if (active.size) for (const row of await readSlotDerivations(tx, {
+      ...slots, currentOnly: true, onlyLive: true, lifecycles: ['effective'],
+    })) {
+      if (active.has(row.id) && row.selectionEndedTick === null) effective.set(row.slotKey, row);
+    }
+  }
+  return { rows, effective };
 }
 
 export async function listAiActivityFeedback(tx: ReadTransaction, feedbackSlot: string) {

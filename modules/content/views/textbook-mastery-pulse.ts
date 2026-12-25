@@ -78,6 +78,34 @@ export async function openCurrentTextbookBlock(access: KnowledgeReadAccess, bloc
   return { current, body: location.block.body };
 }
 
+/** 整章依据只供摘要使用。重开来源后只接受当前版或逐跳证明用途扩大的当前见证。 */
+export async function readTextbookChapterConcepts(
+  access: TextbookBlockAccess, page: KnowledgeSourceUse, edges: TextbookPulseEdgeSet,
+) {
+  const concepts = new Set<FactId>();
+  if (!usable(access, edges)) return [];
+  await access.preloadFollowingEdges?.(edges.edgeIds);
+  for (const id of edges.edgeIds) {
+    try {
+      const opened = await openKnowledgeWalkEdge(access, id, {
+        mode: 'following', classifyMalformed: true,
+        acceptEdge: edge => {
+          const pair = chapterConceptPair(edge, page.id);
+          return !!pair && !pair.chapter.blockId && !pair.concept.blockId;
+        },
+      });
+      if (!opened) continue;
+      const pair = chapterConceptPair(opened.projected, page.id)!;
+      const witnessed = (use: KnowledgeSourceUse) =>
+        opened.basis.some(fact => knowledgeUseKey(sourceUseOf(fact)) === knowledgeUseKey(use));
+      if (witnessed(page) && witnessed(pair.concept.sourceUse)) concepts.add(pair.concept.sourceUse.id);
+    } catch (error) {
+      if (!isKnowledgeUnavailable(access, error)) throw error;
+    }
+  }
+  return [...concepts];
+}
+
 /** Enumerate current `explains` and `maps_to_chapter` edges touching this exact block witness. */
 export async function readTextbookBlockConcepts(
   access: TextbookBlockAccess,

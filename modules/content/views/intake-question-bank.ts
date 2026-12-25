@@ -77,6 +77,11 @@ export function conceptDiscipline(
 
 export const intakeQuestionId = (materialId: FactId, draftId: string, partId?: string): Promise<FactId> =>
   contentStableId('content.intakeQuestion', materialId, draftId, ...(partId === undefined ? [] : [partId]));
+// 微卷只继承初始确认题及其纯授权、同源见证更新，不接收后来编辑的题面。
+export async function checkOriginalIntakeQuestion(read: IntakeRead, current: FactSnapshot) {
+  const first = await read.fact(current.ref.id, { mode: 'pinned', rev: revision(1) });
+  await checkIntakeAssetContinuation(read, '0', first, current, current.value);
+}
 export const intakeConceptId = (name: string, confirmation?: CommandId): Promise<FactId> =>
   contentStableId('content.intakeConcept', 'concept', normalizeKnowledgeName(knowledgeName(name)),
     ...(confirmation ? [confirmation] : []));

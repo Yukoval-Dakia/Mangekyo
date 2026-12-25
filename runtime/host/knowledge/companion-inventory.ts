@@ -96,7 +96,7 @@ export async function readCompanionInventory(
   const conceptSubject = memoAsync(async (id: string) => {
     const sources: Item['sources'] = [];
     const concept = await resolveSource(tx, id, {
-      recipient: 'workspace', maySend, track: (...args) => { sources.push(args); },
+      recipient: 'workspace', maySend, held, track: (...args) => { sources.push(args); },
     }, 'following', read);
     if (concept?.kind !== 'concept') return;
     const root = sources.find(([fact]) => fact.ref.id === id)?.[0];
@@ -117,7 +117,7 @@ export async function readCompanionInventory(
   for (const row of materials) {
     const sources: Item['sources'] = [];
     const track: SourceTrack = (...args) => { sources.push(args); };
-    const access = { recipient: 'workspace' as const, maySend, track };
+    const access = { recipient: 'workspace' as const, maySend, held, track };
     const note = row.type === organizerNoteType ? tryOr(() => organizerNote(row.data)) : undefined;
     if (row.type === organizerNoteType && !note) continue;
     const parent = note?.source && await resolveSource(tx, note.source.id, access, 'following', read);

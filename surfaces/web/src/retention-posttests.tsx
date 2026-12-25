@@ -6,7 +6,8 @@ import type { ReadingContextEntry } from './paper-reading-capsule';
 import { QuestionContext } from './reading-drawer';
 import { ReconciliationResearch } from './research';
 import { QuestionPresentation, useVisibleDocument } from './workbook-presentation';
-import { Button } from './ui';
+import { Button, useLiveResource } from './ui';
+import { QuestionDiagram, readableDiagram } from './workbook-v2/QuestionDiagram';
 import { ListLink, ReadState, useResource } from './workspace';
 import './workbook.css';
 
@@ -24,11 +25,13 @@ const verdictLabels: Record<Verdict['status'], string> = {
 };
 const deadline = (through: string) => new Date(through).toLocaleString('zh-CN');
 const posttestHref = (key: string) => '/today?posttest=' + encodeURIComponent(key);
-const plannedTime = (entry: Extract<Entry, { scheduledAt: string }>) =>
-  `${deadline(entry.scheduledAt)} 开始${entry.state === 'preparing' ? '，正在准备' : ''}`;
+const plannedTime = (entry: Entry) => entry.state === 'submitted' ? '已交卷' :
+  (entry.state === 'ready' ? '现在可以作答' :
+    `${entry.state === 'preparing' ? '正在准备' : '已安排'} · ${deadline(entry.scheduledAt)} 开始`) +
+  ` · 截止 ${deadline(entry.through)}`;
 
 function ScheduleFollowup({ recordKey, entries, reload }: { recordKey: string } & FollowupContext) {
-  const existing = entries.find(entry => entry.sourceReconciliationKey === recordKey);
+  const existing = entries.filter(entry => entry.sourceReconciliationKey === recordKey);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [scheduledTime, setScheduledTime] = useState('');
@@ -49,24 +52,22 @@ function ScheduleFollowup({ recordKey, entries, reload }: { recordKey: string } 
       const path = '/retention/' + encodeURIComponent(recordKey) + '/followup';
       const result = await api<{ state: string }>(path, { method: 'POST', body: intent.current });
       if (result.state === 'stale' || result.state === 'blocked') setFailure('此次后测当前不可用，请返回今天查看。');
-      else setScheduledTime(scheduledAt);
-      reload();
+      else {
+        setScheduledTime(scheduledAt);
+        reload();
+      }
     } catch (error) {
       setFailure(formatLearnerError(error, '暂时无法确认安排，请重试。'));
-      reload();
     } finally {
       sending.current = false;
       setBusy(false);
     }
   }
 
-  if (existing) {
-    const detail = existing.state === 'scheduled' || existing.state === 'preparing'
-      ? '已安排 · ' + plannedTime(existing)
-      : existing.state === 'submitted' ? '已交卷' : '已到时间';
-    return <p role="status">下一次后测{detail} <a href={posttestHref(existing.forecastKey)}>查看后测</a></p>;
-  }
-  if (scheduledTime) return <p role="status">已收到后测安排 · {deadline(scheduledTime)} <a href="/today">返回今天查看</a></p>;
+  if (existing.length) return <>{existing.map(child => (
+    <p key={child.forecastKey} role="status">后续复测 · {plannedTime(child)} <a href={posttestHref(child.forecastKey)}>查看后测</a></p>
+  ))}</>;
+  if (scheduledTime) return <p role="status">正在核对复测时间 · {deadline(scheduledTime)} <a href="/today">返回今天查看</a></p>;
   return (
     <div className="study-actions" role="group" aria-label="下一次后测" aria-busy={busy}>
       <Button size="sm" disabled={busy} onClick={() => void schedule(3)}>3 天后顺手复测（推荐）</Button>
@@ -160,18 +161,21 @@ function AnswerForm({ issue, path, submitted, withdrawn }: {
     }
   }
 
+  const diagram = issue.item.kind === 'bank' ? undefined : issue.item.diagramOverlay;
+  if (!readableDiagram(diagram)) return <QuestionDiagram diagram={diagram} />;
   return (
     <form onSubmit={submit}>
-      <label className="field">
-        <span className="workbook-answer-prompt">{issue.item.prompt}</span>
+      <span className="workbook-answer-prompt" id="posttest-prompt">{issue.item.prompt}</span>
+      <QuestionDiagram key={issue.id} diagram={diagram} />
+      <label className="field" aria-labelledby="posttest-prompt">
         {issue.item.kind === 'numeric' && issue.item.unit && <small>单位：{issue.item.unit}</small>}
-        <textarea value={answer} maxLength={4000} required readOnly={busy || needsCheck} onChange={e => {
+        <textarea aria-labelledby="posttest-prompt" value={answer} maxLength={4000} required readOnly={busy || needsCheck} onChange={e => {
           const value = e.target.value;
           setAnswer(value);
           try { sessionStorage.setItem(draftKey, value); } catch { /* Retain in-memory answer. */ }
         }} />
       </label>
-      <IssuedQuestionContext key={issue.id} issue={issue} />
+      <IssuedQuestionContext key={`context:${issue.id}`} issue={issue} />
       {failure && <p role="alert">{failure}</p>}
       <div className="study-actions workbook-attempt-actions">
         {needsCheck ? <a className="tonal-button" href={location.href}>重新确认后测状态</a>
@@ -184,30 +188,32 @@ function AnswerForm({ issue, path, submitted, withdrawn }: {
 function OpenPosttest({ entry, entries, reload }: { entry: Entry } & FollowupContext) {
   const path = '/retention/' + encodeURIComponent(entry.forecastKey) + '/posttest';
   const [issue, setIssue] = useState<Issue>();
+  const [started, setStarted] = useState(false);
   const visible = useVisibleDocument();
   const [receipt, setReceipt] = useState('');
   const [failure, setFailure] = useState('');
   useEffect(() => {
-    if (entry.state !== 'ready' || !visible || issue || receipt || failure) return;
+    if (!started || entry.state !== 'ready' || !visible || issue || receipt || failure || Date.parse(entry.through) <= Date.now()) return;
     const controller = new AbortController();
     api<Issue>(path, { method: 'POST', body: {}, signal: controller.signal })
       .then(next => { if (!controller.signal.aborted) setIssue(next); })
       .catch(error => { if (!controller.signal.aborted) setFailure(formatLearnerError(error, '暂时无法打开后测。')); });
     return () => controller.abort();
-  }, [entry.state, path, visible, issue, receipt, failure]);
+  }, [started, entry.state, entry.through, path, visible, issue, receipt, failure]);
 
   const key = entry.state === 'submitted' ? entry.reconciliationKey : receipt;
   return (
     <section className="workbook-attempt-panel">
       <div className="subhead"><h2>{entry.title}</h2><a href="/today">返回今天</a></div>
       {entry.state === 'scheduled' || entry.state === 'preparing' ? (
-        <p role="status">后测已安排 · {plannedTime(entry)}</p>
+        <p role="status">复测 · {plannedTime(entry)}</p>
       ) : key ? (
         <><h3>后测对账</h3><Reconciliation key={key} recordKey={key} entries={entries} reload={reload} /></>
       ) : (
         <>
           <p className="muted">独立完成 · 截止 {deadline(entry.through)}</p>
-          {failure ? <p role="alert">{failure} <a href={location.href}>重新读取</a></p>
+          {!started ? <Button onClick={() => setStarted(true)}>开始独立复测</Button>
+            : failure ? <p role="alert">{failure} <a href={location.href}>重新读取</a></p>
             : visible && issue ? <AnswerForm issue={issue} path={path} submitted={setReceipt} withdrawn={msg => {
                 setIssue(undefined);
                 setFailure(msg);
@@ -221,17 +227,13 @@ function OpenPosttest({ entry, entries, reload }: { entry: Entry } & FollowupCon
 
 export function RetentionPosttests({ selected }: { selected?: string }) {
   const path = selected === undefined ? '/retention/posttests' : '/retention/posttests?forecastKey=' + encodeURIComponent(selected);
-  const list = useResource<{ items: Entry[] }>(path);
-  useEffect(() => {
-    const restore = (event: PageTransitionEvent) => { if (event.persisted) location.reload(); };
-    window.addEventListener('pageshow', restore);
-    return () => window.removeEventListener('pageshow', restore);
-  }, []);
+  const list = useLiveResource<{ items: Entry[] }>({ path, requireFreshAccess: true });
   useEffect(() => {
     if (list.error || !list.data) return;
     const now = Date.now();
     const times = list.data.items.flatMap(e =>
-      e.state === 'scheduled' ? [Date.parse(e.scheduledAt)] : e.state === 'preparing' ? [now + 1500] : [],
+      e.state === 'scheduled' ? [Date.parse(e.scheduledAt)] : e.state === 'preparing' ? [now + 1500] :
+        e.state === 'ready' ? [Date.parse(e.through)] : [],
     );
     if (!times.length) return;
     const delay = Math.min(...times) - now;
@@ -239,20 +241,22 @@ export function RetentionPosttests({ selected }: { selected?: string }) {
     return () => clearTimeout(timer);
   }, [list.data, list.error, list.reload]);
 
-  if (list.error || !list.data) return <ReadState resource={list} />;
+  if (list.error || !list.data) return selected === undefined ? null :
+    <ReadState resource={{ ...list, error: !!list.error }} />;
   if (selected !== undefined) {
     const entry = list.data.items.find(item => item.forecastKey === selected);
     return entry
       ? <OpenPosttest key={entry.forecastKey} entry={entry} entries={list.data.items} reload={list.reload} />
       : <p role="status">此次后测当前不可用。 <a href="/today">返回今天</a></p>;
   }
+  const appointments = list.data.items.filter(e => e.sourceReconciliationKey && e.state !== 'submitted');
+  if (!appointments.length) return null;
   return (
-    <>
-      {list.data.items.map(entry => (
+    <section className="tv2-section" aria-label="已约复测">
+      {appointments.map(entry => (
         <ListLink key={entry.forecastKey} href={posttestHref(entry.forecastKey)} title={entry.title} icon="practice"
-          detail={entry.state === 'submitted' ? '已交卷 · 查看后测对账' : entry.state === 'scheduled' || entry.state === 'preparing'
-            ? '后测已安排 · ' + plannedTime(entry) : '保持后测 · 截止 ' + deadline(entry.through)} />
+          detail={'复测 · ' + plannedTime(entry)} />
       ))}
-    </>
+    </section>
   );
 }

@@ -185,13 +185,14 @@ export function parseSaveQuestion(input: unknown) {
 
 export function parseQuestionMetaProposal(input: unknown) {
   const value = record(input);
-  fields(value, 'id', 'expectedRev', 'expectedMetaRev', 'append_metadata', 'basis');
+  fields(value, 'id', 'expectedRev', 'expectedMetaRev', 'append_metadata', 'basis', 'reviewGrant');
   const id = pageId(value.id);
   const expectedRev = revision(value.expectedRev);
   const parsed = parseSaveQuestion({ ref: id, expected_rev: expectedRev, append_metadata: value.append_metadata });
   if (!parsed.append_metadata) throw new Error('题目元信息提议为空。');
   return {
     id, expectedRev, expectedMetaRev: opt(value.expectedMetaRev, revision),
+    ...compact({ reviewGrant: opt(value.reviewGrant, pageId) }),
     append_metadata: parsed.append_metadata, basis: parseTextbookBasis(value.basis),
   };
 }

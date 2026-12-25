@@ -53,9 +53,9 @@ export type CommandsLogQuery = Readonly<{
   learnerId?: string; types?: readonly string[]; ids?: readonly string[]; states?: readonly string[];
   sinceTick?: Tick; order?: 'tick_asc' | 'tick_desc'; limit?: number;
 }>;
-export type FactIdsQuery = Readonly<{
+export type FactIdsQuery<Value extends string | readonly string[] = string> = Readonly<{
   types: readonly string[]; purpose?: string; includeRetracted?: boolean;
-  jsonField?: readonly [string | readonly [string, ...string[]], string];
+  jsonField?: readonly [string | readonly [string, ...string[]], Value];
   matchHistoricalRevisions?: boolean; order?: keyof typeof factOrderSql; limit?: number;
 }>;
 export type FactStatusRow = Readonly<{
@@ -313,7 +313,7 @@ export const readCurrentFactValues = (tx: ReadTransaction, ids: readonly FactId[
   ids.length ? queryRows<{ id: FactId; value: unknown }>(
     tx, `SELECT f.id, r.data AS value ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.id=ANY($2::text[])`, [tx.learner, ids],
   ) : Promise.resolve([]);
-export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise<FactId[]> {
+export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery<string | readonly string[]>): Promise<FactId[]> {
   const b = buildWhere('f.learner_id', tx.learner, { raw: [!q.includeRetracted && 'f.retracted_rev IS NULL'] })!;
   b.where.push(`f.type=ANY($${b.params.push(q.types)}::text[])`);
   const pIdx = q.purpose ? b.params.push(q.purpose) : 0;
@@ -328,8 +328,9 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
     const field = typeof q.jsonField[0] === 'string' ? `r.data->>$${k}` : `r.data#>>$${k}::text[]`;
     const rev = q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev ';
     const purp = pIdx ? `AND r.purpose && ARRAY[$${pIdx},'all']::text[] ` : '';
+    const target = typeof q.jsonField[1] === 'string' ? `$${v}` : `ANY($${v}::text[])`;
     b.where.push(`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id) ` +
-      `${rev}${purp}AND ${field}=$${v})`);
+      `${rev}${purp}AND ${field}=${target})`);
   }
   return (await queryRows<{ id: FactId }>(tx, `SELECT f.id ${from} ${b.tail(factOrderSql[q.order ?? 'id'], q.limit)}`, b.params))
     .map(r => r.id);

@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/executor-agent-platform';
 import {
   factId, listEffectRows, listLiveFactRows, listPendingProposals, openDurableJobs, recordCompletedEffect,
-  type Db, type DbTransaction, type FactId, type FactSnapshot, type JsonObject, type Revision, type Tick,
+  type Db, type DbTransaction, type FactId, type FactSnapshot, type JsonObject,
 } from '@mangekyo/kernel/host-api';
 import { buildKbGardeningPlan } from '@mangekyo/module-companion/views/kb-gardening';
 import { inquiryBacklogEntryType } from '@mangekyo/module-companion/views/inquiry-backlog';
@@ -24,6 +24,7 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
 import * as memoryHolds from '../../knowledge/memory-holds.ts';
 import { openFacultyArtifacts } from '../faculty-artifacts.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
@@ -32,6 +33,8 @@ import { openOfferingArtifacts } from '../offering-artifacts.ts';
 import { reconcileSurfaceOfferings, registerPreparedOffering } from '../offering-reconciliation.ts';
 import { offeringTools } from '../offering-tools.ts';
 import { openResearch } from '../research.ts';
+import { livingMineTasks } from '../research-maintenance.ts';
+import { readScheduledPrep, schedule_agent_job } from '../schedule-agent-job.ts';
 import {
   createBoundedEvidenceReadTool, createBoundedResearchToolset, createReadOnlySandboxTool,
   createRemainingMicroBudget, resolveResearchPurpose, runBoundedClassroomPrep, runBoundedMaintenanceSkill,
@@ -43,11 +46,17 @@ import {
   listInquiryConsumptionReceipts, recordSemanticGardeningSuppression, undoSemanticGardeningAction,
   type DiscoveryCursor,
 } from '../wave-c-semantic-gardening.ts';
-import { STORE_GRANT as STORE, tbPage, TEACH_GRANT as TEACH } from './fixtures/research-pg.ts';
+import {
+  MAINTENANCE_GRANT as BG, readWitnessFacts, STORE_GRANT as STORE, tbPage, TEACH_GRANT as TEACH,
+} from './fixtures/research-pg.ts';
 
-const BG = ['storage', 'teaching', 'background-research'] as const;
+const updatedAt = '2027-06-05T08:00:00Z';
+const now = Date.parse('2027-06-06T10:00:00Z');
 const id = (scope: string, key: string) => factId(stableId(`wave-c-${scope}`, key));
 const use = (fid: string) => ({ id: fid, rev: 1, accessEpoch: '0' });
+const tbRow = (
+  fid: FactId, title: string, text: string, extra: Record<string, unknown> = {}, purpose: readonly string[] = TEACH,
+): StudioFactSeed => [fid, 'content.textbookPage', tbPage(title, text, extra), purpose];
 const toolCtx = (step: number): ToolContext => ({
   round: 1, step, callId: `call-${step}`, priorRead: Promise.resolve(), archive: createToolResultArchive(),
 });
@@ -67,11 +76,8 @@ const toolCallMsg = (callId: string, name: string, args: unknown) => Response.js
   usage: { prompt_tokens: 30, completion_tokens: 15 },
 });
 const readSnaps = (db: Db, ids: readonly FactId[]) => studioHost(db).snapshot(async tx => {
-  const rows = await listLiveFactRows(tx, { ids: [...ids] });
-  return new Map<FactId, FactSnapshot>(rows.map(r => [r.id, {
-    ref: { learner: studioLearner, id: r.id, rev: r.currentRev as Revision },
-    type: r.type, purpose: r.purpose, accessEpoch: r.accessEpoch, value: r.data as FactSnapshot['value'],
-  }]));
+  const facts = await readWitnessFacts(tx, ids);
+  return new Map(facts.map(fact => [fact.ref.id, fact]));
 });
 
 studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙箱与触发源用途分裁', async db => {
@@ -83,11 +89,10 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
   const [teachOnlyId, storageOnlyId, bgPageId] = mapIds(
     ['teach-only-page', 'storage-only-secret', 'bg-page'], k => id('c1', k),
   );
-  const updatedAt = '2027-06-05T08:00:00Z';
   await seedStudioFacts(db, [
     ...cIds.map((cid, i): StudioFactSeed => [cid, 'content.asset', conceptAsset(`概念${i}`, { summary: `摘要${i}` }), BG]),
-    [bgPageId, 'content.textbookPage', tbPage('获准后台页', '牛顿第二定律 F=ma 核验段落', { updatedAt }), BG],
-    [teachOnlyId, 'content.textbookPage', tbPage('仅教学备课材料', '主动备课专属讲义内容', { updatedAt }), TEACH],
+    tbRow(bgPageId, '获准后台页', '牛顿第二定律 F=ma 核验段落', { updatedAt }, BG),
+    tbRow(teachOnlyId, '仅教学备课材料', '主动备课专属讲义内容', { updatedAt }),
     [storageOnlyId, 'activity.textMaterial', { title: '绝密私稿', text: '不可外发私稿正文' }, STORE],
   ]);
 
@@ -123,45 +128,48 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
       allowedFacts, maySend: () => true, requestId, basisDigest: requestId,
     },
   );
-  const maintReplies = [
+  using fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected model request'));
+  const modelReplies = (...replies: Response[]) => {
+    for (const response of replies) fetchSpy.mockResolvedValueOnce(response);
+  };
+  modelReplies(
     toolCallMsg('call-1', 'inspect_background_evidence', { id: storageOnlyId }),
     toolCallMsg('call-2', 'inspect_background_evidence', { id: bgPageId, length: 600 }),
     assistantJson({ shouldAct: false, rationale: '查验后无需变更', verifiedEvidenceIds: [bgPageId, storageOnlyId] }),
-  ];
-  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => maintReplies.shift()!);
-  try {
-    const res1 = await runMaint('wc1-maint-1', snaps, {
-      concepts: [{ id: cIds[0]!, title: '概念0' }, { id: storageOnlyId, title: '绝密私稿' }],
-      recentSignals: [{ id: teachOnlyId, kind: 'material', title: '仅教学备课材料', excerpt: '不该进入后台' }],
-      evidenceCatalog: [
-        { id: bgPageId, rev: 1, kind: 'textbook_page', title: '获准后台页' },
-        { id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' },
-      ],
-    });
-    expectNoLeaks(String(fetchSpy.mock.calls[0]?.[1]?.body ?? ''), [storageOnlyId, teachOnlyId]);
-    expectNoLeaks(fetchSpy.mock.calls.map(([, init]) => String(init?.body)).join(''), [teachOnlyId, '绝密私稿']);
-    expect([res1.status, res1.reason, res1.openedEvidence.map(o => o.id), res1.proposal?.verifiedEvidenceIds])
-      .toEqual(['no_action', undefined, [bgPageId], [bgPageId]]);
-    const callsBeforeReplay = fetchSpy.mock.calls.length;
-    expect([(await runMaint('wc1-maint-1')).status, fetchSpy.mock.calls.length])
-      .toEqual(['no_action', callsBeforeReplay]);
-  } finally { fetchSpy.mockRestore(); }
+  );
+  const res1 = await runMaint('wc1-maint-1', snaps, {
+    concepts: [{ id: cIds[0]!, title: '概念0' }, { id: storageOnlyId, title: '绝密私稿' }],
+    recentSignals: [{ id: teachOnlyId, kind: 'material', title: '仅教学备课材料', excerpt: '不该进入后台' }],
+    evidenceCatalog: [
+      { id: bgPageId, rev: 1, kind: 'textbook_page', title: '获准后台页' },
+      { id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' },
+    ],
+  });
+  expectNoLeaks(String(fetchSpy.mock.calls[0]?.[1]?.body ?? ''), [storageOnlyId, teachOnlyId]);
+  expectNoLeaks(fetchSpy.mock.calls.map(([, init]) => String(init?.body)).join(''), [teachOnlyId, '绝密私稿']);
+  expect([res1.status, res1.reason, res1.openedEvidence.map(o => o.id), res1.proposal?.verifiedEvidenceIds])
+    .toEqual(['no_action', undefined, [bgPageId], [bgPageId]]);
+  const callsBeforeReplay = fetchSpy.mock.calls.length;
+  expect([(await runMaint('wc1-maint-1')).status, fetchSpy.mock.calls.length])
+    .toEqual(['no_action', callsBeforeReplay]);
 
   expect([resolveResearchPurpose('background_cruise'), resolveResearchPurpose('learner_active')])
     .toEqual(['background-research', 'teaching']);
   const teachOnlyMap = new Map<FactId, FactSnapshot>([[teachOnlyId, snaps.get(teachOnlyId)!]]);
-  const prepInput = (basisDigest: string) => ({
-    topic: '主动备课', minutes: 15, basisDigest,
-    catalog: [{ id: teachOnlyId, rev: 1, kind: 'textbook_page' as const, title: '仅教学备课材料' }],
-  });
-  const bgSkipped = await runBoundedClassroomPrep(prepInput('wc1-prep-bg'), {
-    db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.1,
-    allowedFacts: teachOnlyMap, maySend: () => true, requestId: 'wc1-prep-bg',
-  });
+  const runPrep = (requestId: string, triggerSource: 'background_cruise' | 'learner_active', budgetUsd: number) =>
+    runBoundedClassroomPrep({
+      topic: '主动备课', minutes: 15, basisDigest: requestId,
+      catalog: [{ id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' }],
+    }, {
+      db, triggerSource, provider: localProvider, budgetUsd, allowedFacts: teachOnlyMap, maySend: () => true, requestId,
+    });
+  fetchSpy.mockClear();
+  const bgSkipped = await runPrep('wc1-prep-bg', 'background_cruise', 0.1);
+  expect(fetchSpy).not.toHaveBeenCalled();
   expect([bgSkipped.status, bgSkipped.purpose, bgSkipped.reason])
     .toEqual(['skipped', 'background-research', 'no_authorized_subjects']);
 
-  const learnerReplies = [
+  modelReplies(
     toolCallMsg('prep-1', 'inspect_background_evidence', { id: teachOnlyId }),
     assistantJson({
       shouldAct: true, verifiedEvidenceIds: [teachOnlyId],
@@ -170,17 +178,12 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
         { id: 'b2', kind: 'question', title: '自测', snapshot: { kind: 'rubric', prompt: '请推导' } },
       ],
     }),
-  ];
-  const prepSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => learnerReplies.shift()!);
-  try {
-    const activeRes = await runBoundedClassroomPrep(prepInput('wc1-prep-active'), {
-      db, triggerSource: 'learner_active', provider: localProvider, budgetUsd: 0,
-      allowedFacts: teachOnlyMap, maySend: () => true, requestId: 'wc1-prep-active',
-    });
-    expect([activeRes.status, activeRes.purpose, activeRes.openedEvidence.map(o => o.id), activeRes.output?.shouldAct])
-      .toEqual(['prepared', 'teaching', [teachOnlyId], true]);
-  } finally { prepSpy.mockRestore(); }
+  );
+  const activeRes = await runPrep('wc1-prep-active', 'learner_active', 0);
+  expect([activeRes.status, activeRes.purpose, activeRes.openedEvidence.map(o => o.id), activeRes.output?.shouldAct])
+    .toEqual(['prepared', 'teaching', [teachOnlyId], true]);
 
+  fetchSpy.mockClear();
   const cloud = mockProviderSettings({ baseUrl: 'https://cloud.example.test/v1', apiKey: 'sk-test', model: 'gpt-x' });
   const writeTool: ToolSpec = {
     name: 'save_page', access: 'serial', discoverable: false, label: 'w', description: 'w',
@@ -196,20 +199,17 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
   )).rejects.toMatchObject({ responseCode: 'subagent_depth_exceeded' });
 
   vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', '{}');
-  const unpricedSpy = vi.spyOn(globalThis, 'fetch');
   try {
     await expect(runRestrictedResearchSubagent({ task: 'unpriced', maxMicros: 50_000 }, subCtx()))
       .rejects.toThrow(/模型价格/);
-    expect(unpricedSpy).not.toHaveBeenCalled();
-  } finally { unpricedSpy.mockRestore(); vi.unstubAllEnvs(); }
-
-  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
-    [cloud.activeProviderId]: { model: cloud.model, inputPerMillion: 10, outputPerMillion: 20 },
-  }));
-  const subSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => assistantJson(
-    { verdict: 'verified', verifiedEvidenceIds: [bgPageId] }, { prompt_tokens: 100, completion_tokens: 50 },
-  ));
-  try {
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
+      [cloud.activeProviderId]: { model: cloud.model, inputPerMillion: 10, outputPerMillion: 20 },
+    }));
+    const verified = () => assistantJson(
+      { verdict: 'verified', verifiedEvidenceIds: [bgPageId] }, { prompt_tokens: 100, completion_tokens: 50 },
+    );
+    modelReplies(verified(), verified());
     const beforeMicros = parentBudget.remainingMicros();
     const out = await runRestrictedResearchSubagent(
       { task: 'verify formula', maxMicros: 999_999_999, maxTokens: 512 }, subCtx(),
@@ -228,12 +228,13 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     await expect(childT(reqUrl, body(), cloud.apiKey, 'c4-default-max', {}, cloud)).rejects.toThrow(/剩余支出/);
     await childT(reqUrl, body({ max_tokens: 1000 }), cloud.apiKey, 'c4-nested-spend', {}, cloud);
     expect(grandB.remainingMicros()).toBe(Math.min(30_000, childB.remainingMicros()));
-  } finally { subSpy.mockRestore(); vi.unstubAllEnvs(); }
+  } finally { vi.unstubAllEnvs(); }
+  fetchSpy.mockClear();
 
   const [claimId, longPageId, holdC0] = mapIds(['restricted-claim', 'long-page', 'hold-c0'], k => id('c1', k));
   await seedStudioFacts(db, [
     [claimId, 'companion.claim', { text: '隐私声明' }, BG],
-    [longPageId, 'content.textbookPage', tbPage('长文档', 'A'.repeat(2000)), BG],
+    tbRow(longPageId, '长文档', 'A'.repeat(2000), {}, BG),
   ]);
   const extraSnaps = await readSnaps(db, [claimId, longPageId]);
   const failClosedTool = createBoundedResearchToolset({
@@ -265,6 +266,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
   expect([
     [heldSkipped.status, heldSkipped.reason], [paused.status, paused.reason], [revoked.status, revoked.reason],
   ]).toEqual([['skipped', 'no_authorized_subjects'], ['skipped', 'care_paused'], ['skipped', 'basis_stale']]);
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
 studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出 L1/L2 与防静默重做', async db => {
@@ -279,6 +281,8 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
     'rebId', 'mPitfall', 'eWrong', 'proofExplains',
   ], k => id('c2', k));
   const extraPageConcepts = Array.from({ length: 6 }, (_, i) => id('c2', `extra-c-${i}`));
+  const equivalents = [[cLhop1, '洛必达法则', 'math'], [cLhop2, "L'Hôpital求极限法", 'math']] as const;
+  const opposites = [[cPos, '正反馈调节机制', 'bio'], [cNeg, '负反馈调节机制', 'bio']] as const;
   const cRow = (fid: FactId, title: string, discipline: string, opts: { author?: string; sticky?: boolean } = {}):
     StudioFactSeed => [
       fid, 'content.asset', conceptAsset(title, { aliases: [], merged_into: null, discipline }), TEACH, opts,
@@ -304,12 +308,10 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
         { id: 'b5', parentId: null, body: { kind: 'mkx', source: '<Card>极限图示</Card>', fallback: '极限图示' } },
       ],
     }, TEACH, { author: 'companion' }],
-    [pPriv, 'content.textbookPage', tbPage('仅存储孤页', '私密'), STORE],
+    tbRow(pPriv, '仅存储孤页', '私密', {}, STORE),
     [qUnattr, 'content.asset', simpleQuestionAsset('未归因错题', '求极限'), TEACH],
-    cRow(cLhop1, '洛必达法则', 'math', { author: 'companion' }),
-    cRow(cLhop2, "L'Hôpital求极限法", 'math', { author: 'companion' }),
-    cRow(cPos, '正反馈调节机制', 'bio', { author: 'companion' }),
-    cRow(cNeg, '负反馈调节机制', 'bio', { author: 'companion' }),
+    ...[...equivalents, ...opposites].map(([fid, title, discipline]) =>
+      cRow(fid, title, discipline, { author: 'companion' })),
     cRow(cSticky, '置顶核心概念', 'math', { sticky: true }),
     cRow(cLearner, '本人原创概念', 'math', { author: 'learner' }),
     cRow(cHeld, '暂缓保护概念', 'math', { author: 'companion' }),
@@ -362,10 +364,7 @@ studioPgTest('Wave C2: 显式分页发现、去 0.72 语义整理、四组输出
 
   const plan = buildKbGardeningPlan({
     nowIso: '2027-06-06T00:00:00Z', requiredPurpose: 'teaching',
-    entities: ([
-      [cPos, '正反馈调节机制', 'bio'], [cNeg, '负反馈调节机制', 'bio'],
-      [cLhop1, '洛必达法则', 'math'], [cLhop2, "L'Hôpital求极限法", 'math'],
-    ] as const).map(([eid, canonicalName, discipline]) => ({
+    entities: [...opposites, ...equivalents].map(([eid, canonicalName, discipline]) => ({
       id: eid, kind: 'concept' as const, canonicalName, discipline, purpose: [...TEACH],
     })),
     semanticDuplicates: [
@@ -456,7 +455,6 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
   const [cFail, mFail, examSpec, schoolRub, officialRub, pConflict, qNote, cOrphan, cExplore, curSecret] = mapIds([
     'cFail', 'mFail', 'examSpec', 'schoolRub', 'officialRub', 'pConflict', 'qNote', 'cOrphan', 'cExplore', 'curSecret',
   ], k => id('c2q', k));
-  const now = Date.parse('2027-06-06T10:00:00Z');
   const inqs = [
     ['inq-1-fail', 'investigate_repeatedly_failing_concept', [cFail], '电磁感应连续错题'],
     ['inq-2-exam', 'reverify_stale_exam_spec', [examSpec], '考纲超过一年待复验'],
@@ -467,11 +465,14 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
   ] as const;
   await seedStudioFacts(db, [
     [cFail, 'content.asset', conceptAsset('电磁感应'), BG],
+    ...['a', 'b', 'c'].map(key => [
+      id('man82-note', key), 'activity.organizerNote', { source: { id: cFail }, markdown: key }, BG,
+    ] as const),
     [mFail, 'learner.misconception', { conceptId: cFail, patternKey: 'lenz-sign', rule: '楞次定律方向反判' }, BG],
     [examSpec, 'activity.textMaterial', { title: '2026物理考纲', text: '旧考纲' }, BG],
     [schoolRub, 'content.localRubricOverlay', { disciplineId: 'physics', rule: '校内步骤分扣2分' }, BG],
     [officialRub, 'activity.textMaterial', { title: '官方评分口径', text: '官方允许等价写法' }, BG],
-    [pConflict, 'content.textbookPage', tbPage('热力学教材页', '热力学第一定律'), BG],
+    tbRow(pConflict, '热力学教材页', '热力学第一定律', {}, BG),
     [qNote, blackboardEntryType, {
       kind: 'question', summary: '符号约定冲突', refs: [{ id: pConflict, rev: 1 }],
       ownerRunId: 'seed', entryVersion: 1,
@@ -489,17 +490,18 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
     ]),
   ]);
 
-  const enqueued: { kind: string; input: Record<string, unknown> }[] = [];
   const jobs = openDurableJobs(db, {
     learner: studioLearner,
     handlers: {
-      faculty_classroom_prep: { lane: 'bg-staff-speculative', run: async () => ({}) },
+      faculty_classroom_prep: {
+        lane: 'bg-staff-speculative', run: async () => ({}),
+        prepare: async raw => {
+          const input = readScheduledPrep(raw);
+          return { requestId: String(input.requestId), input };
+        },
+      },
       faculty_child: { lane: 'bg-staff-speculative', run: async () => ({}) },
     },
-  });
-  const startSpy = vi.spyOn(jobs, 'start').mockImplementation(async (kind, input) => {
-    enqueued.push({ kind, input: input as Record<string, unknown> });
-    return { id: id('c2q-job', kind + enqueued.length), kind, status: 'queued' } as never;
   });
 
   const modelSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
@@ -542,7 +544,7 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
       .toEqual([kind === 'free_exploration' ? 'completed' : 'handed_off', true]);
   }
 
-  const beforeS8 = enqueued.length;
+  const beforeS8 = new Set((await jobs.list()).map(job => job.id));
   const s8Res = await runConsume({
     cruiseKey: 'wc2-s8-budget', maintenanceUsd: 0.35, explorationUsd: 0, zeroCostOnly: false,
     entries: Array.from({ length: 4 }, (_, i) => ({
@@ -550,13 +552,25 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
       subjectIds: [cFail], rationale: `预算递减检验${i}`, suggestedSmallBudget: 0.2,
     })),
   });
-  const s8BudgetSum = enqueued.slice(beforeS8).reduce((s, item) => s + Number(item.input.budgetUsd ?? 0), 0);
-  expect([s8Res.handedOffJobs, s8BudgetSum <= 0.35 + 1e-6]).toEqual([2, true]);
+  const added = (await jobs.list()).filter(job => !beforeS8.has(job.id));
+  const reserved = added.reduce((s, job) => s + Number(job.input?.budgetUsd), 0);
+  expect([s8Res.handedOffJobs, added.length, reserved]).toEqual([2, 2, 0.35]);
 
-  const countBeforeEmpty = enqueued.length;
   const emptyRes = await runConsume({ cruiseKey: 'wc2-empty', emit: async () => ({}) });
-  expect([emptyRes.records.length, emptyRes.handedOffJobs, enqueued.length]).toEqual([0, 0, countBeforeEmpty]);
-  startSpy.mockRestore();
+  expect([emptyRes.records.length, emptyRes.handedOffJobs]).toEqual([0, 0]);
+  const pending = await jobs.list();
+  expect(pending).toHaveLength(beforeS8.size + 2);
+  const child = pending.find(job => job.input?.livingMineKind === 'emergency_card');
+  expect(child?.input).toMatchObject({ targetArtifactId: cFail, needsBlindReview: true });
+  for (let i = 0; i < 21; i++) await jobs.start('faculty_child', { requestId: String(i) });
+  expect(await schedule_agent_job.enqueueOnce(db, jobs, 'faculty_child', { requestId: child!.requestId })).toBe(0);
+  const reopen = (source: 'maintenance' | 'child') => host.snapshot(async tx => {
+    const purpose = source === 'child' ? 'background-research' : 'teaching';
+    const { snapshots } = await loadFlowDirectorySnapshot(tx, { purpose, directory: 'livingMine' });
+    return (await livingMineTasks(tx, snapshots, purpose, new Set(), source)).card?.candidate.targetId;
+  });
+  expect([await reopen('maintenance'), await reopen('child')]).toEqual([undefined, cFail]);
+  jobs.stop();
 });
 
 studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲审/待审/过期/失权拦截', async db => {
@@ -566,8 +580,6 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
   const [comp, store] = [
     studioTestCommands(db, mods, 'wc3-comp', 'teaching'), studioTestCommands(db, mods, 'wc3-store', 'storage'),
   ];
-  const now = Date.parse('2027-06-06T10:00:00Z');
-  const updatedAt = '2027-06-05T08:00:00Z';
   const dev = { online: true, supports: ['reminder', 'evidence', 'compare', 'mkx', 'transcript', 'paper'] as const };
   const [
     goalId, srcConcept, approvedTb, cardId, clsId, surgeryId, draftBbId, draftTbId, failReviewTbId,
@@ -577,27 +589,24 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
     'unreviewed-ai-tb', 'no-rev-pass-tb', 'real-reviewed-tb', 'real-src-mat',
   ], k => id('c3', k));
   const srcBasis = [{ id: srcConcept, rev: 1, epoch: '0', type: 'content.asset' }];
-  const tbRow = (
-    fid: FactId, title: string, text: string, extra: Record<string, unknown> = {}, purpose: readonly string[] = TEACH,
-  ): StudioFactSeed => [fid, 'content.textbookPage', tbPage(title, text, extra), purpose];
   const clsRow = (
     fid: FactId, topic: string, sess: string, turn: string, stepTitle: string, handout: object, extra = {},
   ): StudioFactSeed => [fid, 'activity.classroom', {
     version: 2, topic, minutes: 15, status: 'active', sessionId: id('c3', sess), lastTurnId: id('c3', turn),
     steps: [{ id: 's1', title: stepTitle, status: 'pending' }], plans: [], handout, ...extra,
   }, TEACH];
-  const brEffect = (tx: DbTransaction, tick: Tick, owner: string, stepKey: string, input: JsonObject,
-    verdict: 'pass' | 'rework') => recordCompletedEffect(tx, tick, {
-    ownerKind: 'session', ownerId: stableId(owner), stepKey, label: 'faculty-blind-review-v1', input,
-    result: { value: { output: { verdict, findings: verdict === 'rework' ? [{ severity: 'blocker' }] : [] } } },
-  });
-
+  const generatedPage = { tags: ['studio:companion-generated'], updatedAt, basis: srcBasis };
   await lockedWrite(db, async (tx, tick) => {
+    const brEffect = (owner: string, stepKey: string, input: JsonObject, verdict: 'pass' | 'rework') =>
+      recordCompletedEffect(tx, tick, {
+        ownerKind: 'session', ownerId: stableId(owner), stepKey, label: 'faculty-blind-review-v1', input,
+        result: { value: { output: { verdict, findings: verdict === 'rework' ? [{ severity: 'blocker' }] : [] } } },
+      });
     await seedFactRows(tx, tick, [
       [goalId, 'activity.studyGoal', { text: '物理期中', status: 'active' }, STORE],
       [srcConcept, 'content.asset', conceptAsset('动量守恒'), TEACH],
       tbRow(approvedTb, '动量守恒新讲', '系统合外力为零时动量守恒', {
-        tags: ['studio:companion-generated', 'requires_blind_review'], updatedAt, basis: srcBasis,
+        ...generatedPage, tags: [...generatedPage.tags, 'requires_blind_review'],
       }),
       tbRow(cardId, '动量考前急救卡', '3分钟检查：先画受力再定系统', {
         tags: ['kb-gardening-emergency-card'], updatedAt, basis: srcBasis,
@@ -632,20 +641,14 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
       tbRow(pendingTbId, '待审教材', '等待本人确认'),
       tbRow(storageCardId, '仅存储急救卡', '未授权教学', { tags: ['kb-gardening-emergency-card'] }, STORE),
       [realSrc, 'activity.textMaterial', { title: '牛顿力学原件', text: '合外力等于动量变化率，用于真实盲审。' }, BG],
-      tbRow(unreviewedAiTb, '未盲审AI教材', '无盲审记录的 AI 教材', {
-        tags: ['studio:companion-generated'], updatedAt, basis: srcBasis,
-      }),
-      tbRow(noRevPassTb, '缺失rev盲审教材', '旧格式无 targetRev 盲审', {
-        tags: ['studio:companion-generated'], updatedAt, basis: srcBasis,
-      }),
+      tbRow(unreviewedAiTb, '未盲审AI教材', '无盲审记录的 AI 教材', generatedPage),
+      tbRow(noRevPassTb, '缺失rev盲审教材', '旧格式无 targetRev 盲审', generatedPage),
     ]);
-    await brEffect(tx, tick, 'wc3-br', 'pass-appTb', { targetArtifactId: approvedTb, targetRev: 1 }, 'pass');
-    await brEffect(tx, tick, 'wc3-br', 'rework-failTb', { targetArtifactId: failReviewTbId, targetRev: 1 }, 'rework');
-    await brEffect(tx, tick, 'wc3-br', 'pass-no-rev', { targetArtifactId: noRevPassTb }, 'pass');
+    await brEffect('wc3-br', 'pass-appTb', { targetArtifactId: approvedTb, targetRev: 1 }, 'pass');
+    await brEffect('wc3-br', 'rework-failTb', { targetArtifactId: failReviewTbId, targetRev: 1 }, 'rework');
+    await brEffect('wc3-br', 'pass-no-rev', { targetArtifactId: noRevPassTb }, 'pass');
     for (let i = 0; i < 35; i += 1) {
-      await brEffect(
-        tx, tick, 'wc3-decoy', `decoy-${i}`, { targetArtifactId: id('c3', `decoy-art-${i}`), targetRev: 1 }, 'pass',
-      );
+      await brEffect('wc3-decoy', `decoy-${i}`, { targetArtifactId: id('c3', `decoy-art-${i}`), targetRev: 1 }, 'pass');
     }
   });
   await comp.sendAs('content.reviseTextbookPage', 'pend-prop', {

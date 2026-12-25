@@ -1,14 +1,16 @@
 import { classroomPrepPrompt } from '@mangekyo/teaching/teaching-skills';
 import {
-  cleanText, evidenceLocator, expandEvidence, isRecord, previewEvidence, PromptComposer, runStructuredSkill,
+  AgentError, cleanText, EmptyStructuredResponseError, evidenceLocator, expandEvidence, isRecord, previewEvidence,
+  PromptComposer, runStructuredSkill,
   sha256Hex, verifyEvidenceQuote,
   type EvidenceWindow, type EvidenceLocator, type StructuredSkillSpec, type StructuredRunOptions, type StructuredReceipt,
 } from '@mangekyo/executor-agent-platform';
 import { isLocalZeroCostProvider, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
+import { DEFAULT_IDLE_MS, DEFAULT_TTFT_MS, ProviderTransportFailure } from '@mangekyo/executor-llm-transport';
 import { validateMkxIllustration } from '@mangekyo/presentation-runtime/mkx';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  factId, isExternalSourceTransientError, isFactUnavailable, parseManifest, readAvailable, readLearnerClock,
+  factId, isExternalSourceTransientError, isExternalSourceUnconfirmed, isFactUnavailable, parseManifest, readAvailable, readLearnerClock,
   recordCompletedEffect, revalidateManifest, snapshotFactReaders, stableId,
   type AssembledLearnerContext, type Db, type DbTransaction, type ExternalSourceCheck, type FactSnapshot,
   type Json, type ReadTransaction, type Revision, type StalenessWatermarkCheck,
@@ -19,7 +21,7 @@ import {
 import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
-import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
+import { authoringTransport, resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
 import {
   confirmExternalSourceRead, createExternalSourceReader, externalSourceSendBasis,
 } from '../core/external-source-host.ts';
@@ -28,6 +30,7 @@ import {
 } from '../core/identity.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
+import { unconfirmedLesson } from './classroom-authority.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import type { WorkspaceSourceRecipient } from './source-read.ts';
 
@@ -58,6 +61,8 @@ export type PreparedClassroomHandout = {
   readonly reason?: string; readonly model?: string; readonly isDay1FirstLesson?: boolean; readonly targetMinutes?: number;
 };
 export type PrepareClassroomHandoutOptions = {
+  readonly intro?: boolean;
+  readonly userAsync?: boolean;
   readonly material?: { readonly window: EvidenceWindow; expand(locator: EvidenceLocator): Promise<EvidenceWindow> };
   readonly db?: Db; readonly requestId?: string; readonly signal?: AbortSignal;
   readonly loadProvider?: () => Promise<Settings | null>;
@@ -215,6 +220,7 @@ export async function verifyClassroomStartContext(
     }
     await externalSourceSendBasis(tx, context.witnesses, maySend, check);
   } catch (error) {
+    if (isExternalSourceUnconfirmed(error)) throw unconfirmedLesson();
     if (isExternalSourceTransientError(error) || isFactUnavailable(error)) return false;
     throw error;
   }
@@ -388,12 +394,13 @@ export async function prepareClassroomHandout(
   if (Array.isArray(raw.blocks) && raw.blocks.length > 0) {
     return { blocks: raw.blocks as readonly Record<string, unknown>[], source: 'caller' };
   }
-  const isDay1FirstLesson = options.db ? await isLearnerDay1FirstLesson(options.db) : raw.isDay1FirstLesson === true;
+  const isDay1FirstLesson = options.intro ??
+    (options.db ? await isLearnerDay1FirstLesson(options.db) : raw.isDay1FirstLesson === true);
   const topic = cleanText(raw.topic, 300) || '专题复习';
   const day1 = isDay1FirstLesson
     ? { isDay1FirstLesson: true as const, maxBlocks: clampInt(raw.maxBlocks, 2, 3, 3), targetMinutes: firstLessonSettings.minutes }
     : undefined;
-  const minutes = day1 ? day1.targetMinutes : clampInt(raw.minutes, 5, 90, 20);
+  const minutes = day1 ? day1.targetMinutes : clampInt(raw.minutes, 3, 90, 20);
   const conceptId = validConceptId(raw.conceptId);
   const conceptIds = [
     ...new Set([
@@ -458,18 +465,27 @@ export async function prepareClassroomHandout(
       });
       assembled = checked.context;
       if (!checked.ok) return fallback('context_invalidated');
-    } catch {
+    } catch (error) {
       options.signal?.throwIfAborted();
+      if (isExternalSourceUnconfirmed(error)) throw unconfirmedLesson();
+      if (!isFactUnavailable(error)) throw error;
       return fallback('context_invalidated');
     }
   }
   const hasRenderedContext = Boolean(assembled?.blocks.some(b => b.renderedText.trim().length > 0));
+  let contextFailure: unknown;
   const verifyContext = async () => {
     if (!assembled || !options.db) return;
-    const valid = await confirmExternalSourceRead(options.db, studioLearner, (tx, check) =>
-      verifyClassroomStartContext(tx, assembled, maySend, check),
-    ).catch(() => false);
-    if (!valid) throw new ContextInvalidatedError();
+    try {
+      const valid = await confirmExternalSourceRead(options.db, studioLearner, (tx, check) =>
+        verifyClassroomStartContext(tx, assembled, maySend, check),
+      );
+      if (!valid) throw new ContextInvalidatedError();
+    } catch (error) {
+      // The transport wraps fetch failures. Keep authority failures separate from provider outages.
+      contextFailure = isExternalSourceUnconfirmed(error) ? unconfirmedLesson() : error;
+      throw contextFailure;
+    }
   };
 
   const baseTransport = options.transport ?? (backgroundCruise
@@ -478,12 +494,18 @@ export async function prepareClassroomHandout(
       await route.authorize?.();
     })
     : undefined);
-  const transport: BackgroundLlmTransport | undefined = baseTransport && assembled && options.db
-    ? async (...args) => {
-        await verifyContext();
-        return baseTransport(...args);
-      }
-    : baseTransport;
+  const asyncLesson = options.userAsync && !day1 && !backgroundCruise;
+  const send = baseTransport ?? authoringTransport;
+  let received = false;
+  const tracked: BackgroundLlmTransport = async (endpoint, body, key, id, hooks, provider, signal) => {
+    received = false;
+    if (baseTransport) await verifyContext();
+    return send(endpoint, body, key, id, {
+      ...hooks,
+      onActivity() { received = true; hooks.onActivity?.(); },
+    }, provider, signal);
+  };
+  const transport = send.ownsWatchdog ? Object.assign(tracked, { ownsWatchdog: true }) : tracked;
   const baseFetch = options.fetch ?? fetch;
   const guardedFetch: typeof fetch | undefined = assembled && options.db
     ? async (url, init) => {
@@ -492,6 +514,9 @@ export async function prepareClassroomHandout(
       }
     : options.fetch;
 
+  const timeoutMs = options.timeoutMs ?? (asyncLesson ? 180_000 : 90_000);
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   try {
     const skillInput: ClassroomPrepSkillInput = {
       ...(studySteps.length ? { studySteps } : {}),
@@ -500,12 +525,10 @@ export async function prepareClassroomHandout(
       ...(hasRenderedContext && assembled ? { assembledContext: assembled } : {}),
       ...(day1 ?? {}),
     };
-    const timeoutMs = options.timeoutMs ?? 90_000;
-    const deadline = AbortSignal.timeout(timeoutMs);
-    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     const { output: blocks, usage, reading } = await withActivityProgressPulse(
       () => prepareFromMaterial(skillInput, {
-        provider: route.provider, timeoutMs, signal,
+        provider: route.provider, timeoutMs, signal, transport,
+        ...(asyncLesson && { ttftMs: DEFAULT_TTFT_MS, idleMs: DEFAULT_IDLE_MS }),
         ...(guardedFetch && { fetch: guardedFetch }), maxRetries: 0,
         onReceipt: row => receipts.push(row),
         claimRecovery() {
@@ -514,11 +537,11 @@ export async function prepareClassroomHandout(
           return true;
         },
         ...(options.requestId ? { requestId: options.requestId } : {}),
-        ...(transport ? { transport } : {}),
       }, material),
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
     await verifyContext();
+    signal.throwIfAborted();
     return {
       blocks, source: 'model', receipts,
       ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta,
@@ -527,8 +550,20 @@ export async function prepareClassroomHandout(
     };
   } catch (error) {
     options.signal?.throwIfAborted();
-    if (error instanceof ContextInvalidatedError) return fallback('context_invalidated');
+    if (contextFailure instanceof ContextInvalidatedError || isFactUnavailable(contextFailure)) return fallback('context_invalidated');
+    if (contextFailure) throw contextFailure;
+    if (isExternalSourceUnconfirmed(error)) throw unconfirmedLesson();
+    if (error instanceof RequestError) throw error;
     if (backgroundCruise && error instanceof Error && error.cause instanceof RequestError) throw error.cause;
-    return fallback(error instanceof DraftIssue ? 'draft_' + error.code : error instanceof Error ? error.name : 'model_failed');
+    if (deadline.aborted) return fallback('total_timeout');
+    if (error instanceof DraftIssue) return fallback('draft_' + error.code);
+    if (error instanceof EmptyStructuredResponseError) return fallback('empty_response');
+    if (error instanceof AgentError) {
+      if (error.code === 'timeout') return fallback(received ? 'stream_idle_timeout' : 'first_byte_timeout');
+      if (error.cause instanceof ProviderTransportFailure && error.cause.httpStatus === 402) return fallback('budget_exceeded');
+      if (error.code === 'model_failed' && !error.cause && receipts.length) return fallback('invalid_structure');
+      return fallback(error.code);
+    }
+    return fallback('model_failed');
   }
 }

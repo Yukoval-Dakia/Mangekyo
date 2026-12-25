@@ -28,13 +28,13 @@ export async function man407Harness(db: Db) {
     return res.body;
   };
   const scope = ['物理', '化学', '生物'], materialId = stableId('intake-material', 'man407-first');
-  const seal = async (requestId: string, hour: string, paper = false) => {
+  const seal = async (requestId: string, hour: string, paper = false, examReturnedAt?: string) => {
     vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime('2027-01-05T' + hour + ':00:00.000Z');
     try {
       const body = uploadForm({
         requestId: 'man407-' + requestId, title: '【考后封存】期末卷', purposePreset: 'save_only',
         deletionWatermark: (await intake.lifecycle.state()).watermark,
-        intent: paper ? 'exam-return' : undefined,
+        intent: paper ? 'exam-return' : undefined, examReturnedAt,
       }, [{ filename: 'exam.txt', mediaType: 'text/plain', content: requestId }]);
       const res = await fetch(origin + '/api/intake', { method: 'POST', body });
       expect(res.status).toBe(201);
@@ -72,7 +72,7 @@ export async function man407Harness(db: Db) {
     await seed(stableId('policy'), 'plan.triagePolicy', { entries: [{ scopeId: '化学', tier: 'parked' }] }, ['storage']);
   });
   return {
-    api, today, organizer, send, scope, materialId, now, origin, seal, share, submit, enable,
+    api, today, organizer, send, scope, materialId, now, origin, seal, share, submit, enable, intake, activity,
     setDate: (next: string) => { date = next; },
     close: async () => { await close(); config.close(); },
   };

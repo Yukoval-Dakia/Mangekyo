@@ -14,6 +14,7 @@ export type MasteredBridgeData = {
   readonly sourceForm: string;
   readonly targetForm: string;
   readonly sharedCore: string;
+  readonly analogyBreakdown: string;
   readonly provenanceRef?: {
     readonly label: string;
     readonly ref: string;
@@ -22,7 +23,7 @@ export type MasteredBridgeData = {
 
 /** MAN-135 静音旧知引桥：默态仅 1 行极淡边注，点击原地展开 2 行渐进对齐与 ReferenceWorkslot 溯源微链接，0 跳转/0 测验。 */
 export function MasteredBridgeStrip({ bridge }: { readonly bridge?: MasteredBridgeData | null | undefined }) {
-  return bridge ? <BridgeNote key={bridge.edgeId} bridge={bridge} /> : null;
+  return bridge?.analogyBreakdown ? <BridgeNote key={JSON.stringify(bridge)} bridge={bridge} /> : null;
 }
 
 function BridgeNote({ bridge }: { bridge: MasteredBridgeData }) {
@@ -42,6 +43,9 @@ function BridgeNote({ bridge }: { bridge: MasteredBridgeData }) {
           </p>
           <p className="tb-mastered-bridge-core">
             核心共性：{bridge.sharedCore}
+          </p>
+          <p className="tb-mastered-bridge-core">
+            类比失效条件：{bridge.analogyBreakdown}
             {prov && (
               <button
                 type="button"

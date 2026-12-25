@@ -1,5 +1,5 @@
 import {
-  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readObjectCatalog,
+  conceptIdentities, derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readObjectCatalog,
   readSlotDerivations, revalidateManifest, snapshotFactReaders, type FactId, type FactSnapshot, type LiveFactRow,
   type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -405,9 +405,16 @@ function misconceptionRows(live: readonly LiveFactRow[]) {
 
 function misconceptionEvidence(
   tx: ReadTransaction, recipient: Recipient, use: Use, preloadedHeld?: ReadonlySet<string>,
+  rootConcepts?: readonly string[],
 ) {
   const shared = memoAsync(() => misconceptionReaders(tx, recipient, use, preloadedHeld));
   const ledger = memoAsync(async () => {
+    if (rootConcepts?.length) {
+      // Keep cross-concept supersessions, even when their purpose is storage only.
+      const ids = (await conceptIdentities(tx, misconceptionRoots, rootConcepts, true)).map(row => row.id);
+      return misconceptionRows(ids.length
+        ? await listLiveFactRows(tx, { ids, types: misconceptionRoots, order: 'changed_desc' }) : []);
+    }
     const live = await readObjectCatalog(tx, { types: misconceptionRoots, order: 'changed_desc' });
     return misconceptionRows(live);
   });
@@ -430,6 +437,7 @@ export async function readMisconceptions(
     purpose?: Use; before?: bigint; includeResolved?: boolean; check?: (fact: FactSnapshot) => Promise<boolean>;
     preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
     held?: ReadonlySet<string>;
+    scopeRootsToConcepts?: boolean;
   } = {},
 ) {
   const use = options.purpose ?? purpose;
@@ -437,7 +445,8 @@ export async function readMisconceptions(
   const checkpoint = concepts?.length && options.before === undefined
     ? await readMisconceptionCheckpoint(tx, concepts) : undefined;
   const evidence = typeof recipient === 'function'
-    ? misconceptionEvidence(tx, recipient, use, options.held) : recipient.evidence;
+    ? misconceptionEvidence(tx, recipient, use, options.held, options.scopeRootsToConcepts ? concepts : undefined)
+    : recipient.evidence;
   const { held, maySend, reader, rootReader, indexReader, readMistakes, live, replaced, grants } =
     await evidence(checkpoint);
   const openWith = (r: typeof reader): Open => async (id, ref) => {
@@ -503,7 +512,7 @@ export async function readMisconceptions(
       return item ? [factId(item.source.id), item.conceptId] : [];
     });
     await reader.preloadFollowing(references);
-    await options.preloadFollowing?.(ids);
+    await options.preloadFollowing?.([...ids, ...references]);
   }
   const observations: Observation[] = [], unsupported = [];
   const seen = new Set<string>();
@@ -803,14 +812,19 @@ export function reviewMisconceptions(
   });
 }
 
-export function diagnosisCrystals(diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedMisconception[]) {
+export function diagnosisCrystals(
+  diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedMisconception[],
+  track?: (fact: FactSnapshot) => void,
+) {
   const history = (diagnosis.concept_history ?? {}) as {
     state?: string; concepts?: readonly { conceptId: string }[]; conceptIds?: readonly string[];
   };
   const ids = history.state === 'observed' ? (history.concepts ?? []).map(item => item.conceptId) : history.conceptIds ?? [];
   return crystals.filter(({ value }) => ids.includes(value.conceptId))
     .flatMap(item => {
-      const [root] = misconceptionWitnesses(item);
+      const witnesses = misconceptionWitnesses(item);
+      if (track) witnesses.forEach(fact => track(fact));
+      const [root] = witnesses;
       return root ? [{ id: root.ref.id, rev: root.ref.rev, rule: item.value.rule, source_refs: item.value.sourceRefs }] : [];
     });
 }

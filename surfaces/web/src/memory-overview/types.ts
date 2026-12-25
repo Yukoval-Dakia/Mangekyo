@@ -32,7 +32,7 @@ export type NetworkThread = {
   conceptId: string; title: string; status: 'fragile' | 'shaky' | 'steady' | 'unknown'; statusText: string;
   companionHref?: string | undefined; history?: readonly string[]; studyMarks?: readonly { text: string; href: string }[];
   attempts: readonly {
-    ordinal: number; verdict: 'correct' | 'incorrect' | 'partial' | 'unknown';
+    ordinal: number; itemId?: string; verdict: 'correct' | 'incorrect' | 'partial' | 'unknown';
     occurredAt: string | null; errorStage?: string; href?: string | undefined;
   }[];
   recoveryRhythm?: { fellOrdinal: number; recoveredOrdinal: number; text: string; windowTruncated?: boolean } | undefined;
@@ -45,6 +45,8 @@ export type NetworkThread = {
 };
 
 export type NetworkDirective = {
+  origin?: 'learner' | 'turn' | 'onboarding'; mayTeach?: boolean; generatedOn?: string;
+  feedback?: { at: number; surface: string; title?: string }; reopenAt?: string; expired?: boolean;
   id: string; rev: number; accessEpoch: string; kind: 'goal' | 'preference' | 'refusal'; text: string; held: boolean;
   correct?: MemoryActionSpec | undefined; forget?: MemoryActionSpec | undefined;
 };
@@ -106,6 +108,7 @@ export type ExamDecayNodeView = {
   daysUntilCrossing: number | null; suppressedByCalmShield: boolean; suppressedByStrategicBlank: boolean;
 };
 export type ExamDecayView = {
+  source?: 'exam' | 'default' | 'manual'; targetDay?: string;
   targetDateIso: string; daysToTarget: number; calmShieldActive: boolean; calmShieldNotice: string | null;
   alertTone: 'calm' | 'watch' | 'attention'; crossingBeforeTargetCount: number | null; nodes: readonly ExamDecayNodeView[];
 };
@@ -114,6 +117,7 @@ export type FireFreshnessEdgeView = {
   appliedCredit: number; savedReviews: number; promotesToObserved: false; badgeLabel: string;
 };
 export type QuietMasteryMirrorCardView = {
+  comparison?: 'same_question' | 'different_questions' | 'same_concept';
   id: string; conceptId: string; conceptTitle: string; generatedAt: string; weeksAgo: number;
   past: { workRefId: string; occurredAt: string; weeksAgoLabel: string; stuckExcerpt: string; imageUrl?: string; href?: string };
   present: { workRefId: string; occurredAt: string; independentStepExcerpt: string; href?: string };

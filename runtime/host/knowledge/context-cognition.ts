@@ -1,11 +1,14 @@
 import type { EnvPolicyV6 } from '@mangekyo/contracts/wire';
 import {
-  manifestFactInputs, parseManifest, readAvailable, readCurrentValueDerivations, revalidateManifest,
+  factId, manifestFactInputs, parseManifest, readAvailable, readCurrentValueDerivations, revalidateManifestBatch,
   type AssembleLearnerContextInput, type FactId, type FactSnapshot, type OmissionLedgerEntry,
   type ReadTransaction, type snapshotFactReaders,
 } from '@mangekyo/kernel/host-api';
 import { compareAscii, compareTicksDesc, memoAsync } from '@mangekyo/module-activity/views/validation';
-import type { ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
+import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEntityKinds } from '@mangekyo/module-content/views/knowledge-entity';
+import { MEMORY_TYPES, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { arr, formatErrorStageLabel, parseProbInterval, rec, str, wideMasteryInterval } from '@mangekyo/module-learner/views/mastery';
 import {
   forecastConceptId, summarizeTeachingObservations, teachingObservations,
@@ -14,6 +17,7 @@ import type { TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
 import { toWitness, ulidExact } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { openFactWith } from './claim-evidence.ts';
+import { permitsRecallFact } from './companion-recall.ts';
 import { firstForPurpose, type TeachingFocus } from './context-focus.ts';
 import type { openStudioRetrieval } from './studio-retrieval.ts';
 
@@ -27,6 +31,47 @@ type Access = {
   readonly openNode?: Awaited<ReturnType<typeof openStudioRetrieval>>['openNode'];
 };
 
+export function isTeachingConcept(fact: FactSnapshot) {
+  const data = rec(fact.value);
+  return (fact.type === assetType || fact.type === workspaceEntryType) && knowledgeEntityKinds.some(k => k === data.kind) &&
+    !data.mergedInto && !data.merged_into;
+}
+
+export async function verifiedAnchors(input: AssembleLearnerContextInput, access: Access) {
+  const { effectivePurposeMask: purposes, factReaders, heldFactIds } = access;
+  const ids = new Set(input.anchorIds);
+  const target = input.currentObject;
+  const requested = [...new Set([...(target ? [target.id] : []), ...ids])]
+    .filter(id => !heldFactIds.has(id) && ulidExact.test(id)).map(factId);
+  const verified = new Map<string, FactSnapshot>();
+  if (!requested.length) return verified;
+  for (const purpose of purposes) await factReaders(purpose, () => true).preloadFollowing(requested);
+  for (const id of requested) {
+    const fact = await firstForPurpose(purposes, p => openFactWith(factReaders(p, () => true), id));
+    if (!fact || MEMORY_TYPES.has(fact.type) || (target?.id === id && target.rev !== fact.ref.rev && !ids.has(id))) continue;
+    if (!permitsRecallFact(fact, { allowShortTermState: true, requiredPurposes: purposes }) ||
+        access.allowRecall?.(fact) === false || !await access.recipientCheck(fact)) continue;
+    verified.set(id, fact);
+  }
+  return verified;
+}
+
+export async function firstTurnConcepts(
+  candidates: ReadonlySet<string>, read: ReturnType<Access['factReaders']>, held: ReadonlySet<string>,
+) {
+  const ids = [...candidates].filter(id => ulidExact.test(id) && !held.has(id)).map(factId);
+  const concepts = new Set<string>();
+  const basis: ContextBasis[number][] = [];
+  if (ids.length) await read.preloadFollowing(ids);
+  for (const id of ids) {
+    const fact = await openFactWith(read, id);
+    if (!fact || !isTeachingConcept(fact) || !permitsRecallFact(fact)) continue;
+    concepts.add(id);
+    basis.push(toWitness(fact, 'following'));
+  }
+  return { concepts, basis };
+}
+
 export function conceptLookup(access: Access) {
   return memoAsync(async (id: string) => {
     if (!ulidExact.test(id) || access.heldFactIds.has(id)) return;
@@ -38,6 +83,7 @@ export function conceptLookup(access: Access) {
         if (node?.concept && node.label) return { label: node.label, basis: node.witnesses };
         return;
       }
+      if (!isTeachingConcept(fact)) return;
       const data = rec(fact.value);
       const label = (str(data.title) || str(data.canonicalName)).replace(/\s+/gu, ' ').trim().slice(0, 24);
       if (label) return { label, basis: [toWitness(fact, 'following')] };
@@ -133,8 +179,9 @@ export async function collectCognitionB6Signals(
       if (row.value.kind === 'value') missing.delete(forecastConceptId(rec(row.value.value)));
     }
     // A paper, an attachment, or a denied source cannot be a teaching concept.
-    for (const id of [...missing].slice(0, targetLimit)) {
-      if (!access.openNode || await lookup(id)) oneOf.push(id);
+    for (const id of missing) {
+      if (await lookup(id)) oneOf.push(id);
+      if (oneOf.length === targetLimit) break;
     }
   }
   const focused = oneOf.length
@@ -142,7 +189,8 @@ export async function collectCognitionB6Signals(
         limit: targetLimit, valuePath: ['input', 'target', 'dimensions', 'kcId'], oneOf,
       })
     : [];
-  const merged = [...forecasts, ...focused, ...rawCognition].sort((a, b) =>
+  const distinct = new Map([...forecasts, ...focused, ...rawCognition].map(row => [row.id, row]));
+  const merged = [...distinct.values()].sort((a, b) =>
     compareTicksDesc(a.effective_tick, b.effective_tick) || compareAscii(a.id, b.id));
   const items: ContextCandidateItem[] = [];
   const omissions: OmissionLedgerEntry[] = [];
@@ -150,15 +198,46 @@ export async function collectCognitionB6Signals(
   const beliefs = new Map<string, Belief>();
   let stopping: ReturnType<typeof stoppingSignal>;
 
-  async function openBasis(manifest: ReturnType<typeof parseManifest>) {
-    const purpose = await firstForPurpose(access.effectivePurposeMask, async p =>
-      (await revalidateManifest(tx, manifest, p)).kind === 'valid' ? p : undefined);
-    if (!purpose) return 'purpose_denied';
-    const inputs = await manifestFactInputs(tx, manifest.inputs);
-    if (inputs.some(bi => access.heldFactIds.has(bi.id))) return 'held';
+  const windows = merged.flatMap(row => {
+    if (row.value.kind !== 'value') return [];
+    const value = rec(row.value.value);
+    const method = rec(value.method);
+    const forecast = method.id === 'cognition' && (method.version === '6.1' || method.version === '6');
+    if (!forecast && value.method_version !== 'cognition@6.1' && value.method_version !== 'cognition@6') return [];
+    const manifest = trySync(() => parseManifest(row.manifest));
+    return manifest ? [{ value, forecast, manifest }] : [];
+  });
+  type Inputs = Awaited<ReturnType<typeof manifestFactInputs>>;
+  const approved = new Map<number, { purpose: string; inputs: Inputs } | 'held'>();
+  for (const purpose of access.effectivePurposeMask) {
+    const pending = windows.flatMap(({ manifest }, index) => approved.has(index) ? [] : [{ manifest, index, purpose }]);
+    if (!pending.length) break;
+    const verdicts = await revalidateManifestBatch(tx, pending);
+    const following: FactId[] = [], pinned: Inputs[number][] = [];
+    for (const [i, { manifest, index }] of pending.entries()) {
+      if (verdicts[i]?.kind !== 'valid') continue;
+      const inputs = await manifestFactInputs(tx, manifest.inputs);
+      if (inputs.some(ref => access.heldFactIds.has(ref.id))) {
+        approved.set(index, 'held');
+        continue;
+      }
+      approved.set(index, { purpose, inputs });
+      for (const ref of inputs) {
+        if (ref.mode === 'following') following.push(ref.id);
+        else pinned.push(ref);
+      }
+    }
+    const read = access.factReaders(purpose, () => true);
+    await read.preloadFollowing(following);
+    await read.preloadPinned(pinned);
+  }
+  async function openBasis(index: number) {
+    const approval = approved.get(index);
+    if (!approval || approval === 'held') return approval ?? 'purpose_denied';
     const basis: ContextBasis[number][] = [];
-    for (const { id, rev, accessEpoch, mode } of inputs) {
-      const fact = await readAvailable(() => access.factReaders(purpose, () => true).reopen({ id, rev, accessEpoch, mode }));
+    const read = access.factReaders(approval.purpose, () => true);
+    for (const { id, rev, accessEpoch, mode } of approval.inputs) {
+      const fact = await readAvailable(() => read.reopen({ id, rev, accessEpoch, mode }));
       if (!fact || access.allowRecall?.(fact) === false || !await access.recipientCheck(fact)) return 'purpose_denied';
       basis.push(toWitness(fact, mode));
     }
@@ -166,18 +245,11 @@ export async function collectCognitionB6Signals(
   }
 
   // The newest effective estimate owns its frozen window. An older success cannot fill a new unknown.
-  for (const row of merged) {
-    if (row.value.kind !== 'value') continue;
-    const value = rec(row.value.value);
-    const method = rec(value.method);
-    const forecast = method.id === 'cognition' && (method.version === '6.1' || method.version === '6');
-    if (!forecast && value.method_version !== 'cognition@6.1' && value.method_version !== 'cognition@6') continue;
+  for (const [index, { value, forecast }] of windows.entries()) {
     const estimate = rec(value.estimate);
     const targetId = forecastConceptId(value);
     if (forecast && beliefs.has(targetId) && (stopping || !estimate.stoppingSignal)) continue;
-    const manifest = trySync(() => parseManifest(row.manifest));
-    if (!manifest) continue;
-    const basis = await openBasis(manifest);
+    const basis = await openBasis(index);
     if (typeof basis === 'string') {
       omissions.push({ cause: basis, blockId: 'B6', count: 1 });
       continue;

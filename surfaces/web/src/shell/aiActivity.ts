@@ -9,7 +9,7 @@ export type AiRunningItem = {
   state?: "queued" | "running" | "waiting" | "blocked" | string; status?: string;
   slotType?: string; slotKey?: string; deriver?: string; requestedTick?: string;
   generation?: number; workerProfile?: string | null; chainId?: string | null;
-  hopCount?: number | null; startedAt?: string; targetRef?: string;
+  hopCount?: number | null; startedAt?: string; targetRef?: string; href?: string;
 };
 
 export type AiHandoffItem = {

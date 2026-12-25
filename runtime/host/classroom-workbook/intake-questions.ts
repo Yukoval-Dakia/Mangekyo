@@ -12,7 +12,7 @@ import {
 } from '@mangekyo/module-content/views/asset-contract';
 import { intakeAnswerReferenceId } from '@mangekyo/module-content/views/intake-answer-reference';
 import {
-  assetType, confirmIntakeQuestionsCommand, intakeSharedId, intakePartEdgeId,
+  assetType, checkOriginalIntakeQuestion, confirmIntakeQuestionsCommand, intakeSharedId, intakePartEdgeId,
   intakeQuestionFullPrompt, intakeQuestionId, parseConfirmIntakeQuestions,
 } from '@mangekyo/module-content/views/intake-question-bank';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
@@ -22,12 +22,11 @@ import { intakeIdFor, parseRequest, RequestError, stableId, storageRead, type In
 import { questionBankSnapshot } from '../knowledge/iqdb.ts';
 
 const witness = ({ ref, accessEpoch, type }: FactSnapshot) => ({ id: ref.id, rev: ref.rev, epoch: accessEpoch, type });
-const first = 1 as Revision;
 
 async function originalQuestion(tx: ReadTransaction, fact: FactSnapshot | undefined, prompt: string) {
   if (fact?.type !== assetType) return;
   const { id, rev } = fact.ref;
-  if (rev > 1 && (BigInt(fact.accessEpoch) !== BigInt(rev - 1) || !await revisionsOnlyChangeGrants(tx, id, first, rev))) return;
+  if (rev > 1) await checkOriginalIntakeQuestion(storageRead(tx), fact);
   const asset = tryOr(() => questionAsset(fact.value));
   if (!asset || questionPrompt(asset) !== prompt) return;
   const birth = await readFactCommandBirth(tx, id, { rev: 1, author: 'learner', commandTypes: [confirmIntakeQuestionsCommand] });
@@ -69,7 +68,8 @@ async function prepareIntakeQuestions(tx: ReadTransaction, draft: IntakePaperDra
     const item = input.items.find(i => i.draftId === draftId);
     if (!item || input.materialId !== materialId || !await sameVersion(tx, material, input.expectedMaterialRev, id) ||
         !await sameVersion(tx, document, input.expectedIntakeRev, id) ||
-        !asset.basis?.some(w => w.type === materialType && w.id === materialId && w.rev === input.expectedMaterialRev)) return;
+        !asset.basis?.some(w => w.type === materialType && w.id === materialId &&
+          (w.rev === input.expectedMaterialRev || w.rev === material.ref.rev))) return;
     const full = intakeQuestionFullPrompt(item);
     const partIdentity = ({ partId, label, prompt }: { partId: string; label: string; prompt: string }) => ({ partId, label, prompt });
     if (item.stem !== card.stem || !sameJsonValue(item.options ?? [], card.options) ||

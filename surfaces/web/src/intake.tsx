@@ -5,6 +5,7 @@ import { ApiError, api, apiFetch, requestId, type Settings } from './api';
 import { notifyAccessChange, subscribeMaterialAccess } from './deletion-watermark';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
+import { invalidateOriginal, watchOriginal } from './materials-v2/source-revision';
 import { IntakeAnnotations } from './IntakeAnnotations';
 import { IntakeLearningConsent, type UnsealChoice } from './IntakeLearningConsent';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
@@ -231,6 +232,11 @@ function OriginalDetails({
   }
   const recheck = useEffectEvent(reload);
   useEffect(() => subscribeMaterialAccess(recheck), []);
+  useLayoutEffect(() => watchOriginal(id, () => {
+    const selection = document.getSelection();
+    if (selection?.anchorNode && fulltextRef.current?.contains(selection.anchorNode)) selection.removeAllRanges();
+    recheck();
+  }), [id]);
   const mismatch = metadata && libraryUse !== undefined && libraryUse !== metadata.teaching;
   // The shelf may finish its own read after the detail. Reconcile each version once, even during OCR.
   const requestedSync = useRef<string | null>(null);
@@ -378,8 +384,12 @@ function OriginalDetails({
       const accepted = adoptMetadata(value);
       // The local invalidation also re-reads both projections, even if a newer revision won the race.
       if (changesUse) notifyAccessChange();
+      else if (key === 'correction') {
+        invalidateOriginal(id);
+        if (!accepted) return;
+      }
       else if (!accepted) return reload();
-      if (opts.notifyChanged) changed?.();
+      if (opts.notifyChanged && key !== 'correction') changed?.();
       if (opts.reload) reload();
       opts.onSuccess?.(value);
     } catch (f) {
@@ -471,7 +481,10 @@ function OriginalDetails({
     void mutate('correction', '/correction', 'POST', () => ({ requestId: req, text, expectedRev: revision }), {
       notifyChanged: true, conflict: '原文已有新版本。请与上方最新文字核对后再保存，你的编辑还在。',
       fallback: '更正没有保存，文字还在，请再试一次。',
-      onSuccess: () => { correctionIntent.current = null; setCorrectionDraft(null); },
+      onSuccess: () => {
+        correctionIntent.current = null;
+        setCorrectionDraft(current => current === correctionDraft ? null : current);
+      },
     });
   }
 
@@ -525,30 +538,38 @@ function OriginalDetails({
   );
   const openPaperRouteTriage = async () => {
     const go = (tid: string) => navigateHref(`/materials?tab=papers&triage=${encodeURIComponent(tid)}`, onNavigate);
-    const toItem = (
-      itemId: string, num: string, stem: string, pageNumber?: number, kcIds?: readonly string[], fault?: boolean,
-    ) => ({
+    const toItem = (itemId: string, num: string, stem: string, pageNumber?: number) => ({
       id: itemId, numberLabel: `第${num}题`, stem, ...(pageNumber ? { pageNumber } : {}),
-      ...(kcIds?.length ? { kcIds } : {}), ...(fault ? { faultPatternMatched: true } : {}),
     });
     const routeItems = (pulseMeta.paperPageRoute ?? []).flatMap(r => r.items.map(num => {
-      const card = initialQuestionCards.find(c => c.number === num);
-      const kcIds = card?.conceptTags?.length ? card.conceptTags : pulseMeta.chapterId ? [pulseMeta.chapterId] : undefined;
+      const card = initialQuestionCards.find(c => c.number === num && c.pageNumber === r.pageNumber);
       return toItem(
         `${metadata.id}:p${r.pageNumber}:q${num}`, num, card?.stem || `${metadata.title} P${r.pageNumber} 第${num}题`,
-        r.pageNumber, kcIds, card?.isRedPenError,
+        r.pageNumber,
       );
     }));
     const items = routeItems.length
-      ? routeItems : initialQuestionCards.map(c => toItem(c.draftId, c.number, c.stem, c.pageNumber, c.conceptTags, c.isRedPenError));
+      ? routeItems : initialQuestionCards.map(c => toItem(c.draftId, c.number, c.stem, c.pageNumber));
     if (!items.length) return go(metadata.id);
     setBusyAction('triage');
+    const pending = `packet-triage:${metadata.id}:${metadata.revision}`;
+    let operation = requestId();
+    try {
+      operation = sessionStorage.getItem(pending) || operation;
+      sessionStorage.setItem(pending, operation);
+    } catch { /* 禁用会话存储时仍允许单次操作。 */ }
     try {
       const res = await api<{ id: string }>('/materials/packet-triage', {
-        method: 'POST', body: { packetId: metadata.id, title: metadata.title, items },
+        method: 'POST', body: { requestId: operation, packetId: metadata.id, title: metadata.title, items },
       });
+      try { sessionStorage.removeItem(pending); } catch { /* 会话存储不可用。 */ }
       go(res.id);
-    } catch { go(metadata.id); } finally { setBusyAction(null); }
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) {
+        try { sessionStorage.removeItem(pending); } catch { /* 会话存储不可用。 */ }
+      }
+      setError(failure instanceof ApiError ? failure.message : '未能读取划题结果，请重试。');
+    } finally { setBusyAction(null); }
   };
 
   const learningHint = metadata.fullText?.trim() || !isScan
@@ -740,7 +761,7 @@ function OriginalDetails({
               ? <div style={{ whiteSpace: 'pre-wrap' }}>{metadata.fullText}</div>
               : <MathText text={metadata.fullText} />}
           </div>
-          {!notice && <SelectionAskBar
+          {!notice && <SelectionAskBar key={metadata.revision}
             pageTitle={metadata.title} defaultRev={metadata.revision} materialText={metadata.fullText}
             materialPurpose={canEnableLearning ? 'save_only'
               : metadata.purposePreset === 'turn_only' ? 'turn_only' : metadata.teaching ? 'learning' : 'private'}
@@ -751,7 +772,18 @@ function OriginalDetails({
       )}
       <IntakeAnnotations sourceId={metadata.id} revision={metadata.revision} refresh={refresh + annotationSeq}
         blocked={Boolean(notice)} isCurrent={() => !recheckRequested.current}
-        jump={item => { if (fulltextRef.current) scrollToQuote(fulltextRef.current, item); }} />
+        jump={async item => {
+          const text = metadata.fullText;
+          const start = text?.indexOf(item.quote) ?? -1;
+          if (!text || !item.quote || start < 0 || (item.rev !== metadata.revision && start !== text.lastIndexOf(item.quote)))
+            return false;
+          setDisclosure({ open: true, jump: readingJump });
+          setPlainSelection(true);
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const root = fulltextRef.current;
+          if (!root || latest.current !== metadata || recheckRequested.current) return false;
+          return scrollToQuote(root, item.rev === metadata.revision ? item : { quote: item.quote });
+        }} />
       {metadata.truncated && <p className="field-help">材料卡片只显示前 4000 字，完整文字和原件都在这里。</p>}
       {!notice && metadata.backgroundResearch && (
         <div className="intake-research">

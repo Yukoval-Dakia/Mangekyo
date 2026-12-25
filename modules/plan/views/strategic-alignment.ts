@@ -95,7 +95,9 @@ export function projectStrategicAlignment(input: StrategicAlignmentInput): Strat
   const triagePolicy = input.triagePolicy ?? createEmptyTriagePolicy();
   const campaignArc = resolveCampaignArc({ ...input.campaign, now: input.now });
   const capacityLedger = evaluateCapacityLedger(input.capacity);
-  const schoolPulse = computeSchoolPulse({ ...input.schoolPulse, now: input.now });
+  const schoolPulse = computeSchoolPulse({
+    ...input.schoolPulse, now: input.now, dormantChapterIds: campaignArc.activeDormantScopeIds,
+  });
   const triageProposal = proposeStopLossTriage(input.topicObservations ?? [], triagePolicy, campaignArc.phase);
   const alignmentBrief = detectStrategicInflection({
     now: input.now, arc: campaignArc, ledger: capacityLedger, triageProposal,

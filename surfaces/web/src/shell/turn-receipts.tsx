@@ -1,10 +1,62 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { schoolPlanChanged } from '../shared/school-relief';
 import { api, ApiError, submissionId, type Turn } from '../api';
 import { Button, runOptimisticUndoAction } from '../ui';
+
+type Write = NonNullable<Turn['writes']>[number];
+
+function ScheduleReceipt({ title, activity }: { title: string; activity: NonNullable<Write['activity']> }) {
+  const [state, setState] = useState<'idle' | 'pending' | 'accepted' | 'kept' | 'undone' | 'error'>('idle');
+  useEffect(() => {
+    if (activity.status === 'saved') schoolPlanChanged.dispatch();
+  }, [activity.status]);
+  if (state === 'accepted') return <li role="status">已按确认的安排调整。</li>;
+  if (state === 'kept') return <li role="status">已保持原样。</li>;
+  if (activity.status === 'withdrawn' || state === 'undone') return <li role="status">已撤回这次重排。</li>;
+  if (activity.status === 'changed') return <li role="status">这项安排已更新。</li>;
+  const send = async (action: 'undo' | 'accept' | 'reject') => {
+    if (state === 'pending') return;
+    setState('pending');
+    try {
+      if (activity.status === 'saved') {
+        await api('/companion/activity/undo', { method: 'POST', body: { undo_token: activity.undo_token } });
+        setState('undone');
+      } else if (activity.status === 'proposed') {
+        await api(`/proposals/${encodeURIComponent(activity.proposalId)}/${action}`, {
+          method: 'POST', body: { confirmed: action === 'accept' },
+        });
+        setState(action === 'accept' ? 'accepted' : 'kept');
+      }
+      schoolPlanChanged.dispatch();
+    } catch {
+      setState('error');
+    }
+  };
+  const button = (action: 'undo' | 'accept' | 'reject', text: string) =>
+    <Button size="sm" variant="text" disabled={state === 'pending'} onClick={() => void send(action)}>{text}</Button>;
+  return <li className="saved-observation">
+    {activity.status === 'saved' ? <>
+      <strong>排期已同步</strong>
+      <p>{activity.action === 'reconcile_schoolwork' ? `减少「${title}」的额外练习` : title}</p>
+      <p>保留长期目标和锁定项</p>
+      <p>{activity.action === 'reconcile_schoolwork' ? '计入校内作业时间' : '下一次推荐按新安排生成'}</p>
+      {button('undo', '撤回这次重排')}
+    </> : <>
+      <p>当前安排保持不变</p>
+      <p>确认后调整为{title}</p>
+      {button('accept', '就这么调')}{button('reject', '保持原样')}
+    </>}
+    {state === 'error' && <span role="alert">安排可能已变化，请刷新后核对。</span>}
+  </li>;
+}
 
 export function CompanionWriteReceipt({ item }: { item: NonNullable<Turn['writes']>[number] }) {
   const [action, setAction] = useState<'idle' | 'confirm' | 'pending' | 'withdrawn' | 'reverted' | 'changed' | 'missing'>('idle');
   const [problem, setProblem] = useState('');
+  const activity = item.activity;
+  if (activity && (!('action' in activity) || activity.level === 3 ||
+      ['reschedule', 'report_overload', 'reconcile_schoolwork'].includes(activity.action)))
+    return <ScheduleReceipt title={item.title} activity={activity} />;
   const question = item.question?.status === 'proposed' ? undefined : item.question;
   const saved = item.memory ?? item.observation ?? question;
   const label = item.memory ? '记忆' : question ? '题目' : '观察';

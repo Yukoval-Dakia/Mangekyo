@@ -1,5 +1,5 @@
 import {
-  preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
+  preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeId, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   activeFactBatches, derivationId, factId, listErasureRequestsRows, listFactIds, listLiveFactRows,
@@ -14,6 +14,7 @@ import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConc
 import { independentObservation, indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
+import { matchesSourceQuestion } from './workbook-source-question.ts';
 import { extractConceptForecastSignals } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { masteryCrossing, projectInterference } from '@mangekyo/module-learner/views/mastery';
 import { readParameterFitStatus, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
@@ -24,7 +25,10 @@ import {
   type ActivityEvidenceReadScope, type ActivityFactReader,
 } from './evidence-read.ts';
 import { reopenControlledHelpBasis } from './help-exposure-basis.ts';
+import { firstWorkbookBirths } from './submission-birth.ts';
 import { querySlotDerivations } from './learning-attempt-read.ts';
+import { workbookRubricBasis } from './workbook-rubric-basis.ts';
+import { memoWorkbookFacts } from './workbook-context-read.ts';
 import {
   issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType,
   retentionPaperType, workbookRetentionTarget,
@@ -55,6 +59,7 @@ export type ConceptEvidenceRow = {
   readonly exposure: 'independent' | 'exposed' | 'unknown';
   readonly helpLevel: ActivityEvidenceObservation['helpLevel'];
   readonly evidenceKind?: 'attempt' | 'correction';
+  readonly helpRefs?: readonly { id: FactId; rev: Revision }[];
   readonly scoreNorm?: number; readonly confidence?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
   readonly criteria?: readonly CriterionObservationV2[];
   readonly assessment?: { slotType: string; slotKey: string; derivationId: ReturnType<typeof derivationId> };
@@ -109,11 +114,14 @@ export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], e
 }
 
 async function verifyPinnedManifestInputs(
-  read: ActivityFactReader, rawManifest: unknown, unavailable: (error: unknown) => boolean, exactCount?: number,
+  read: ActivityFactReader, rawManifest: unknown, unavailable: (error: unknown) => boolean,
+  expected?: readonly { id: FactId; rev: Revision }[],
 ): Promise<boolean> {
   const manifest = tryOr(() => parseManifest(rawManifest));
   const factInputs = manifest?.inputs.filter(input => input.kind === 'fact') ?? [];
-  if (!manifest || (exactCount !== undefined ? factInputs.length !== exactCount : !factInputs.length)) return false;
+  if (!manifest || !factInputs.length) return false;
+  if (expected && (manifest.inputs.length !== expected.length ||
+    expected.some(ref => !factInputs.some(input => input.id === ref.id && input.rev === ref.rev)))) return false;
   for (const input of factInputs) {
     const fact = await openFactOrNull(read, input.id, { mode: 'pinned', rev: input.rev as Revision }, unavailable);
     if (!fact || fact.accessEpoch !== input.accessEpoch) return false;
@@ -208,9 +216,9 @@ function conceptReader(
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
     if (!fact || fact.ref.id !== id || held?.has(id)) return;
     const value = optionalRecord(fact.value);
-    if (fact.type !== 'content.asset' || !(value?.merged_into || value?.mergedInto)) {
-      return { snapshot: fact, redirects: [] };
-    }
+    if (value?.kind !== 'concept') return;
+    if (fact.type === workspaceEntryType) return { snapshot: fact, redirects: [] };
+    if (fact.type !== assetType) return;
     try {
       const opened = await openKnowledgeEntity({
         async fact(target, options) {
@@ -237,8 +245,10 @@ async function authorizeConceptTargets(
   const redirects = new Map<string, FactId>();
   const witnesses: ConceptEvidenceRow['basisRefs'][number][] = [];
   const authorizedKcIds = new Set<string>(matched.map(link => link.conceptId));
-  const ref = question.sourceQuestionRef ?? paper;
-  for (const kcId of new Set([...(attributed ?? []), ...(question.conceptIds ?? [])])) {
+  // 同一题位的边和直绑概念共用已核验的冻结题版，授权变更后的卷版本不是题版。
+  const source = matched.length && question.sourceQuestionRef ? question.sourceQuestionRef : paper;
+  const labels = question.sourceQuestionRef && !matched.length && !intakeBasisOf(question) ? [] : question.conceptIds ?? [];
+  for (const kcId of new Set(attributed ?? labels)) {
     if (authorizedKcIds.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
     const opened = await open(kcId);
     if (!opened) continue;
@@ -249,7 +259,7 @@ async function authorizeConceptTargets(
     if (authorizedKcIds.has(id)) continue;
     authorizedKcIds.add(id);
     targets.push({
-      conceptId: id, questionId: factId(ref.id), questionRev: ref.rev, edgeRef: factRefMeta(snapshot),
+      conceptId: id, questionId: factId(source.id), questionRev: source.rev, edgeRef: factRefMeta(snapshot),
     });
   }
   const authorizedCriteria = criteria?.flatMap(c => {
@@ -363,6 +373,8 @@ export async function readConceptAttemptEvidence(
   isUnavailable: (error: unknown) => boolean,
   window?: {
     readonly purpose: string; readonly limit?: number;
+    readonly maxRelevantSubmissions?: number;
+    readonly omitNovelty?: boolean;
     readonly checkStandalone?: boolean;
     readonly appendedSubmissionIds?: readonly FactId[];
     readonly prefixSubmissionIds?: readonly FactId[];
@@ -381,7 +393,9 @@ export async function readConceptAttemptEvidence(
   const scoped = topics ? links.filter(link => topics.has(link.conceptId)) : links;
   const match = matchConceptLinks(read, scoped, unavailable, window?.purpose === 'storage' ? tx : undefined);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
-  const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
+  const gradeReader = memoWorkbookFacts((id, options) => read.fact(id, options));
+  const paperTicks = new Map<FactId, Tick>();
+  const paperTick = memoAsync(async (id: FactId) => paperTicks.get(id) ?? factBirthTick(tx, id));
   const limit = window?.limit;
   const types = scoped.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType];
   const scope = window && { purpose: window.purpose };
@@ -421,6 +435,7 @@ export async function readConceptAttemptEvidence(
   const readable = new Set<FactId>(window?.prefixSubmissionIds ?? []);
   const unresolved = new Set<FactId>();
   const missing = new Set<string>();
+  let relevant = 0;
   const unassistedRetries = new Set<string>();
   const openConcept = conceptReader(read, window?.held, unavailable);
   const matchesTopic = async (ids: readonly FactId[], topics: ReadonlySet<FactId>) => {
@@ -430,11 +445,37 @@ export async function readConceptAttemptEvidence(
     }
     return false;
   };
-  const openAttempt = async (id: FactId) => {
+  const readAttempt = async (id: FactId) => {
     const submission = await following(id);
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) return;
     const attempt = tryOr(() => workbookAttempt(submission.value));
-    if (!attempt) return;
+    return attempt && { submission, attempt };
+  };
+  type Submission = NonNullable<Awaited<ReturnType<typeof readAttempt>>>;
+  const preparePage = async (page: readonly Submission[]) => {
+    const papers = new Set<FactId>(), inline = new Set<FactId>(), refs = new Set<FactId>();
+    const first: FactId[] = [];
+    for (const { submission, attempt } of page) {
+      if (submission.type !== workbookAttemptType) continue;
+      if (submission.ref.rev === 1 && submission.ref.learner === tx.learner) first.push(submission.ref.id);
+      const paperId = factId(attempt.paperId);
+      papers.add(paperId);
+      for (const q of attempt.paper.questions) {
+        if (!q.sourceQuestionRef) inline.add(paperId);
+        for (const id of q.conceptIds ?? []) refs.add(id);
+        refs.add(workbookAppealGradeId({ paperId, attemptId: submission.ref.id, itemId: q.id }, submission.ref.rev));
+      }
+    }
+    await read.preloadFollowing?.([...papers, ...refs]);
+    const origins = await listRevisionProvenance(tx, [...papers].map(id => ({ id, rev: 1 as Revision })));
+    for (const row of origins) paperTicks.set(row.id, row.tick);
+    await readItem.preload([...inline]);
+    return first.length ? firstWorkbookBirths(tx, first) : undefined;
+  };
+  const openAttempt = async (
+    { submission, attempt }: Submission, births: Awaited<ReturnType<typeof preparePage>>,
+  ) => {
+    const id = submission.ref.id;
     const { paper } = attempt;
     const releases = Map.groupBy(paper.assessmentRelease?.items ?? [], item => item.itemId);
     const questions = [];
@@ -445,6 +486,14 @@ export async function readConceptAttemptEvidence(
         continue;
       }
       const matched = basis ? [] : await match(question.sourceQuestionRef);
+      if (question.kind !== 'bank' && question.sourceQuestionRef) {
+        const ref = question.sourceQuestionRef;
+        const source = await openFactOrNull(read, factId(ref.id), { mode: 'pinned', rev: ref.rev }, unavailable);
+        if (!source || window?.held?.has(ref.id) || !matchesSourceQuestion(source, question)) {
+          unresolved.add(id);
+          continue;
+        }
+      }
       if (question.sourceQuestionRef && !matched.length && !question.conceptIds?.length) unresolved.add(id);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
@@ -460,7 +509,9 @@ export async function readConceptAttemptEvidence(
       }
     }
     if (!questions.length) return;
-    const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
+    const cached = births?.get(id);
+    const birth = cached && cached.submittedAt === attempt.submittedAt
+      ? cached : await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
     const resolved = !unresolved.has(id) && questions.length === paper.questions.length;
     return { submission, attempt, questions, birth, resolved };
   };
@@ -506,6 +557,7 @@ export async function readConceptAttemptEvidence(
       ...(item.question.prompt.trim() && { promptKey: stableId(item.question.prompt.normalize('NFC').trim()) }),
       submission: factRefMeta(submission), occurredAt: attempt.submittedAt, recordedTick: cutoff,
       itemId: issuance.itemId, outcome,
+      ...(process.exposure.kind === 'exposed' && { helpRefs: process.exposure.refs }),
       exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs: [factRefMeta(issuanceFact), factRefMeta(paperFact)],
     });
   };
@@ -541,13 +593,17 @@ export async function readConceptAttemptEvidence(
       for (const row of await rubricRows()) {
         const assessment = tryOr(() => workbookRubricAssessment(row.value));
         if (!assessment || !matchingRubricAssessment(attempt, question, assessment, submission.ref.id) ||
-            !await verifyPinnedManifestInputs(read, row.manifest, unavailable, 2)) continue;
+            row.slot_key !== stableId(...rubricAssessmentIdentity(submission.ref.id, question))) continue;
+        const basis = await workbookRubricBasis(gradeReader, paperFact.ref.id, submission.ref.id, question.id, lookup);
+        if (!basis || basis.inputs.some(input => window?.held?.has(input.id)) ||
+            !await verifyPinnedManifestInputs(read, row.manifest, unavailable, basis.inputs)) continue;
         assessments.set(question.id, {
           slotType: workbookRubricAssessmentType, slotKey: row.slot_key, derivationId: derivationId(row.id),
         });
-        return assessment.verdict === 'correct' ? 'correct' : 'incorrect';
+        const scoreNorm = assessment.score && assessment.score.earned / assessment.score.maximum;
+        return { outcome: assessment.verdict, scoreNorm };
       }
-      return 'unknown';
+      return undefined;
     };
     const itemGrade = async ({ question, matched, releaseCriteria, excluded }: typeof questions[number]) => {
       const appeal = excluded ? undefined : await readWorkbookAppealGrade(read, attempt.paperId, submission.ref, question.id);
@@ -562,8 +618,11 @@ export async function readConceptAttemptEvidence(
       }
       const projected = formal?.project(question.id, releaseCriteria);
       if (projected && formal) assessments.set(question.id, formal.ref);
-      let outcome = projected?.outcome ?? feedbackOutcome(attempt, question.id);
-      if (!projected && outcome === 'unknown' && question.kind === 'rubric') outcome = await rubricOutcome(question);
+      const outcome = projected?.outcome ?? feedbackOutcome(attempt, question.id);
+      if (!projected && outcome === 'unknown' && question.kind === 'rubric') {
+        const grade = await rubricOutcome(question);
+        if (grade) return { ...grade, projected, appeal };
+      }
       return { outcome, scoreNorm: projected?.scoreNorm, projected, appeal };
     };
     await preloadWorkbookAppeals(read, attempt.paperId, submission.ref, questions.filter(q => !q.excluded).map(q => q.question));
@@ -599,6 +658,7 @@ export async function readConceptAttemptEvidence(
       appendEvidence(attempts, targets, {
         ...(question.prompt.trim() && { promptKey: stableId(question.prompt.normalize('NFC').trim()) }),
         ...original, itemId: question.id, outcome, exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs,
+        ...(process.exposure.kind === 'exposed' && { helpRefs: process.exposure.refs }),
         ...(assessments.has(question.id) && { assessment: assessments.get(question.id)! }),
         ...(scoreNorm != null && { scoreNorm }),
         ...(projected?.errorStage && { errorStage: projected.errorStage }),
@@ -619,7 +679,7 @@ export async function readConceptAttemptEvidence(
   };
   // A complete prefix of local, automatically scored items has no external or later grading dependencies.
   let standalone = !!window?.checkStandalone && !hasCorrections && !windowTruncated;
-  for await (const ids of pages()) {
+  scan: for await (const ids of pages()) {
     await read.preloadFollowing?.(ids);
     const corrections: FactId[] = [];
     if (window) {
@@ -629,11 +689,23 @@ export async function readConceptAttemptEvidence(
     }
     for (const batch of factIdBatches(corrections)) await read.preloadFollowing?.(batch);
     const correctionsByItem = unscoped ?? await gradedCorrections(corrections, following);
+    const page = new Map<FactId, Submission>();
+    const batch = ids.length > 1 && window?.maxRelevantSubmissions === undefined && (window?.concepts || appended);
+    if (batch) for (const id of ids) {
+      const row = await readAttempt(id);
+      if (row) page.set(id, row);
+    }
+    const births = page.size ? await preparePage([...page.values()]) : undefined;
     for (const id of ids) {
-      const opened = await openAttempt(id);
+      const row = batch ? page.get(id) : await readAttempt(id);
+      const opened = row && await openAttempt(row, births);
       if (!opened) {
         standalone = false;
         continue;
+      }
+      if (window?.maxRelevantSubmissions !== undefined && ++relevant > window.maxRelevantSubmissions) {
+        windowTruncated = true;
+        break scan;
       }
       const offset = attempts.length;
       if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
@@ -650,7 +722,8 @@ export async function readConceptAttemptEvidence(
           q.conceptIds.every(kc => local.some(row => row.itemId === q.id && row.conceptId === kc)));
     }
   }
-  const guarded = limit === undefined
+  const guarded = window?.omitNovelty || windowTruncated ? attempts.map(row => ({ ...row, uncertainNovelty: true }))
+    : limit === undefined
     ? await guardNovelty(tx, links, readable, attempts, missing, unresolved, topics !== undefined) : attempts;
   return {
     attempts: guarded, incompleteConceptIds, windowTruncated, unassistedRetries,

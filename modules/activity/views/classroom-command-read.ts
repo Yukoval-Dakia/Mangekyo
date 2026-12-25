@@ -18,6 +18,7 @@ export type AuthorizedClassroomSnapshot =
       readonly origin: StudyTurnData;
       readonly generation?: 'pending' | 'ready' | 'failed' | undefined;
       readonly repreparedBlocks?: readonly Record<string, unknown>[];
+      readonly failedStart?: 'model' | 'fallback';
       readonly reading?: HandoutReading;
       readonly routeMatches?: boolean | undefined;
       readonly adjustMeta?:

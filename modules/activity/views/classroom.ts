@@ -52,8 +52,9 @@ export function seedFirstLesson(
     handout = buildHandoutFromDrafts(buildDegradedHandoutBlocks(state.topic, undefined, undefined, true),
       { ...options, source: 'fallback' });
   }
-  return seedClassroom({ topic: state.topic, ...(state.conceptIds && { conceptIds: [...state.conceptIds] }),
+  const first = seedClassroom({ topic: state.topic, ...(state.conceptIds && { conceptIds: [...state.conceptIds] }),
     ...firstLessonSettings }, state.sessionId, state.studyMethodPlan, handout);
+  return { ...first, firstLesson: true };
 }
 
 export function classroomPlan(state: Classroom, titles: readonly string[], derivationId: DerivationId, handout?: HandoutDocument): Classroom {
@@ -84,6 +85,27 @@ export function recoverClassroomAdjustment(state: Classroom, previous: FactId): 
 }
 
 export const activeClassroomStep = (state: Classroom) => state.steps.find(step => step.status === 'active');
+
+export const emptyClassroomStart = (state: Classroom) =>
+  state.status === 'active' && state.pending?.kind === 'start' && state.pending.turnId === state.sessionId &&
+  !state.handout && !state.steps.length && !state.plans.length && state.lastTurnId === state.sessionId;
+
+export function classroomProgress(state: Classroom) {
+  const blocks = state.handout?.blocks;
+  const active = state.handout?.activeBlockId;
+  const completedBlocks = blocks?.filter(block => {
+    if (block.status === 'answered') return true;
+    if (block.status !== 'presented' || block.kind === 'question') return false;
+    if (block.readingState) return block.readingState === 'advanced';
+    // Older handouts have no per-block navigation record. A frozen opening alone is insufficient.
+    if (active && active !== block.id) return true;
+    return blocks.some(other => other.readingState !== 'visible' && (other.frozenAtRev ?? 0) > (block.frozenAtRev ?? 0));
+  }).length;
+  const completedSteps = completedBlocks ?? state.steps.filter(step => step.status === 'presented').length;
+  const started = completedSteps > 0 || state.lastTurnId !== state.sessionId ||
+    state.steps.some(step => step.status === 'skipped') || Boolean(active && active !== blocks?.[0]?.id);
+  return { started, completedSteps, ...(blocks && { blockCount: blocks.length, completedBlocks }) };
+}
 
 export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Classroom, note?: string) {
   const topic = JSON.stringify(state.topic);

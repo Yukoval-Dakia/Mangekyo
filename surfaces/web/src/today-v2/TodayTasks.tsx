@@ -26,6 +26,7 @@ export type ExtendedRulePayload = PlanRulePayload & {
   warmup?: { timeZone: string; open: { kind: 'activity' | 'pack'; id: string; rev: number } };
 };
 export type TomorrowWarmupView = {
+  readonly suggestions?: readonly TomorrowWarmupView[];
   readonly day: string; readonly timeZone: string; readonly state: 'suggested' | 'locked' | 'empty' | 'unavailable';
   readonly activityId?: string; readonly title?: string; readonly minutes?: number;
   readonly open?: { readonly kind: 'activity' | 'pack'; readonly id: string; readonly rev: number };
@@ -109,7 +110,8 @@ function TaskActionButton({
   if (offlineUnavailable) {
     return <Button variant="tonal" size={featured ? 'md' : 'sm'} disabled aria-disabled="true">联网后可用</Button>;
   }
-  if (candidate.focus === 'strategy_selection' && candidate.open && onOpenStrategy) {
+  if (candidate.focus === 'strategy_selection') {
+    if (candidate.open?.kind !== 'activity' || !onOpenStrategy) return null;
     return <Button {...base} onClick={() => onOpenStrategy(candidate)}>盲选第一步</Button>;
   }
   const conceptPractice = isConceptCandidate(candidate);
@@ -205,7 +207,7 @@ export function ResumeCard({
 }
 
 export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNavigate?: Nav }) {
-  const ready = handoutReady(room);
+  const ready = handoutReady(room) && !room.started;
   const why = room.handoutDegraded ? '可以先做自查，也可以进课堂重新准备讲义。' : ready
     ? '后台已备好本课讲义，点开即讲。'
     : room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。';
@@ -346,7 +348,7 @@ export function TodayEmptyStart({
   const card = roamActive
     ? {
         title: '今天只听不考，不用急着做题',
-        description: '下方已备好 5 分钟零公式通勤串讲和 1 页 A4 口袋折叠卡，放空听一遍就算照顾好今天。',
+        description: '想轻松回看时，可以打开通勤串讲或 A4 口袋折叠卡。',
         offlineAction: <Button variant="tonal" href="/intake" onNavigate={onNavigate}>随手留一条课后语音</Button>,
       }
     : expiredWindowLabel
@@ -383,16 +385,21 @@ export function TodayReentryCard({
   reentryPlan, offline, onNavigate,
 }: { reentryPlan: TodayReentryPlan; offline: boolean; onNavigate?: Nav }) {
   const { inactiveDays, buckets, warmStartAnchor: anchor } = reentryPlan;
-  const solid = buckets.likelyStillSolid.flatMap(item => item.title?.trim() ? [item.title.trim()] : []).slice(0, 2);
+  const titles = (items: typeof buckets.likelyStillSolid) =>
+    items.flatMap(item => item.title?.trim() ? [item.title.trim()] : []).slice(0, 2);
+  const solid = titles(buckets.likelyStillSolid);
+  const faded = titles(buckets.likelyFaded);
   const greeting = inactiveDays ? `离开这 ${inactiveDays} 天` : '欢迎回来';
   const assets = solid.length ? `${solid.map(title => `【${title}】`).join('')}的底子${solid.length > 1 ? '都' : ''}还稳着`
     : '今天可以慢慢找回手感';
   const href = anchor && anchor.kind !== 'shelf'
-    ? '/textbooks/page' + link({ id: anchor.pageId, block: anchor.blockId, warmStart: anchor.conceptId })
+    ? '/textbooks/page' + link({ id: anchor.pageId, block: anchor.blockId, warmStart: anchor.conceptId,
+        ...(anchor.pageRev && { warmRev: anchor.pageRev }) })
     : '/textbooks';
   return (
     <FocusCard tone="low" className="tv2-reentry-quiet" ariaLabel="回归概览">
       <p className="tv2-muted">{greeting}，{assets}，旧日程已安静收起，不欠账。</p>
+      {faded.length > 0 && <p className="tv2-muted">待回温：{faded.join('、')}</p>}
       <Button variant="tonal" disabled={offline} href={href} onNavigate={onNavigate}>
         {anchor?.kind === 'thoughtPin' ? '花 2 分钟，重读自己的图钉' : '花 2 分钟，翻翻活教材'}
       </Button>
@@ -449,9 +456,10 @@ export function PostExamRecoveryCard({
         {unexpectedGaps.length > 0 && <Chip tone="amber">值得回看的失分点 {unexpectedGaps.length} 项</Chip>}
       </>}
       actions={(originals.length || correction) ? (<>
-        {originals.map(({ originalHref, exposure }, i) => (
+        {originals.map(({ originalHref, exposure, paper, page }, i) => (
           <a key={originalHref} className="tonal-button" href={originalHref}>
-            {originals.length > 1 ? `打开第 ${i + 1} 份原卷` : '打开这次的卷子'}
+            {originals.length > 1 ? `打开第 ${paper ?? i + 1} 份原卷` : '打开这次的卷子'}
+            {page && ` · 第 ${page} 页`}
             {!offline && (exposure === 'consented' ? ' · 可分析' : ' · 仅回看')}
           </a>
         ))}
@@ -566,9 +574,28 @@ export function TodayArrangementPanel({
   return (
     <Disclosure summary={summary} variant="list-row" defaultOpen={defaultOpen}>
       <div className="tv2-arrangement">
+        <a href="/onboarding">核对建档目标和学科，补选遗漏科目</a>
         {exams.map(rule => {
-          const title = (rule.data as ExtendedRulePayload).title;
-          return row(rule.id, `考试日程：${title ? `${title} · ` : ''}${rule.data.date}`, textBtn('移除', () => onApplyRule(null, rule)));
+          const { title, scope = [] } = rule.data as ExtendedRulePayload;
+          const label = `${title || '考试'} · ${rule.data.date} · ${scope.join('、') || '范围待确认'}`;
+          return row(rule.id, label, <>
+            <details key={rule.rev}>
+              <summary>修改范围</summary>
+              <form onSubmit={event => {
+                event.preventDefault();
+                const text = String(new FormData(event.currentTarget).get('scope') ?? '');
+                const topics = [...new Set(text.split(/[,，、]/u).map(s => s.trim()).filter(Boolean))];
+                if (!topics.length || topics.length > 100) return;
+                const base = Math.floor(100 / topics.length);
+                const weights = topics.map((topic, i) => ({ topic, weight: i === topics.length - 1 ? 100 - base * i : base }));
+                onApplyRule({ ...rule.data, scope: topics, weights }, rule);
+              }}>
+                <label>考试科目<input required name="scope" defaultValue={scope.join('、')} placeholder="用逗号分隔" /></label>
+                <Button size="sm" type="submit" disabled={locked}>确认范围并平均分配权重</Button>
+              </form>
+            </details>
+            {textBtn('移除', () => onApplyRule(null, rule))}
+          </>);
         })}
         {row(
           'exam-natural-entry',

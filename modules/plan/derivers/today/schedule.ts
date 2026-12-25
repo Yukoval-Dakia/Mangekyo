@@ -228,6 +228,7 @@ function deriveRuleContext(input: TodayInput, rules: readonly PlanRule[], day: s
       preferShort ||= r.condition !== 'time';
     }
     resting ||= r.kind === 'rest' && r.date === day;
+    resting ||= r.kind === 'progress' && r.change?.pauseDate === day;
     resting ||= r.kind === 'rest_weekday' && r.weekday === weekday;
   }
   const stormActive = activeStormRule(rules, day) !== null;

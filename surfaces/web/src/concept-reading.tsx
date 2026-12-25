@@ -14,7 +14,19 @@ const RELATION_COPY = {
 } as const;
 type Edge = { id: string; rev: number; kind: keyof typeof RELATION_COPY; scope: string; sourceRef: Reference; from: Reference; to: Reference; sources: Reference[] };
 type Graph = { items: Item[]; edges: (Edge & { hop: number })[]; truncated: boolean };
-type Source = { rev: number; title: string; content: string | number | null };
+type ReviewTarget = { id: string; rev: number; reviewPaperId?: string; occurredAt?: string | null };
+type Source = ReviewTarget & { title: string; content: string | number | null };
+
+export function AttemptReviewLink({ item }: { item: ReviewTarget }) {
+  if (!item.reviewPaperId) return null;
+  const query = new URLSearchParams({ attempt: item.id, attemptRev: String(item.rev) });
+  return <p>
+    {item.occurredAt && <time dateTime={item.occurredAt}>{new Date(item.occurredAt).toLocaleString()}</time>}
+    <a className="text-button" href={`/papers/${encodeURIComponent(item.reviewPaperId)}?${query}`}>
+      查看本次作答与最新批改
+    </a>
+  </p>;
+}
 
 const version = (ref: Reference) => `${ref.fact.id}:${ref.fact.rev}`;
 export const fixedLink = (ref: Reference) => `/materials/records/${encodeURIComponent(ref.fact.id)}?${new URLSearchParams({ ref: JSON.stringify(ref) })}`;
@@ -85,7 +97,11 @@ export function FixedRecord({ id, refValue }: { id: string; refValue: string }) 
         <a href="/materials/workspace">返回同伴工作区</a>
       </PageTitle>
       <ReadState resource={resource} />
-      {source && <article className="companion-turn">{source.content != null && source.content !== '' ? <Message text={String(source.content)} /> : <p>暂无可预览的正文。</p>}</article>}
+      {source && <article className="companion-turn">
+        <AttemptReviewLink item={source} />
+        {source.content != null && source.content !== ''
+          ? <Message text={String(source.content)} /> : <p>暂无可预览的正文。</p>}
+      </article>}
       {edge && (
         <section className="concept-reading">
           <h2>{edge.scope}</h2>

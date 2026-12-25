@@ -23,11 +23,15 @@ import { asRecord, dayDistance, localDay } from './validation.ts';
 export { tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
 
-type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null; readonly masteryLevel?: string };
+type ReentryConceptSource = {
+  readonly id: string; readonly title: string; readonly retrievability: number | null;
+  readonly masteryLevel?: string; readonly condition?: 'steady' | 'shaky';
+};
 export type TodayHostInput = {
   readonly now: string; readonly timeZone?: string; readonly day?: string; readonly paused?: boolean;
   readonly mode?: string | null; readonly duration?: string | null;
   readonly lastOpenedAt?: string; readonly latestActivityAt?: string;
+  readonly latestDraftAt?: string; readonly latestVocabDay?: string; readonly recovering?: boolean;
 };
 export type TodayHostView = {
   readonly campaignState: CampaignStateView; readonly reentryPlan: LongBreakReentryPlan;
@@ -68,13 +72,6 @@ export function firstLessonReview(
 
 export function isoDayAt(instant: string, timeZone: string): string | undefined {
   return Number.isFinite(Date.parse(instant)) ? localDay(instant, timeZone) : undefined;
-}
-
-function inactiveDaysBetween(earlierIso: string | undefined, nowIso: string, timeZone: string): number {
-  if (!earlierIso) return 0;
-  const earlier = isoDayAt(earlierIso, timeZone),
-    now = isoDayAt(nowIso, timeZone);
-  return earlier && now ? Math.max(0, dayDistance(earlier, now)) : 0;
 }
 
 export function buildTodayContinuity(
@@ -176,15 +173,19 @@ export function resolveTodayHostView(
       deferredIds.add(r.activityId.replace(/@\d+$/, ''));
     }
   }
-  const inactiveDays = settings.paused
-    ? 0
-    : inactiveDaysBetween(settings.lastOpenedAt ?? settings.latestActivityAt, settings.now, timeZone);
+  const recent = [settings.lastOpenedAt ?? settings.latestActivityAt, settings.latestDraftAt]
+    .flatMap(at => at && Date.parse(at) <= Date.parse(settings.now) ? [isoDayAt(at, timeZone)] : []);
+  if (!settings.lastOpenedAt && settings.latestVocabDay) recent.push(settings.latestVocabDay);
+  const lastDay = recent.filter((d): d is string => !!d && !!today && d <= today).sort().at(-1);
+  const inactiveDays = !settings.paused && lastDay && today ? dayDistance(lastDay, today) : 0;
+  const recovering = settings.recovering || campaignState.phase === 'decompress';
   const reentryPlan = buildLongBreakReentryPlan({
-    inactiveDays,
+    inactiveDays: recovering ? 0 : inactiveDays,
     concepts: settings.paused
       ? []
       : graphSources.map(s => ({
           conceptId: s.id, title: s.title, examWeight: 1,
+          ...(s.condition && { condition: s.condition }),
           retentionProbability: s.retrievability ?? (s.masteryLevel === 'solid' ? 0.78 : s.masteryLevel === 'fading' || s.masteryLevel === 'weak' ? 0.35 : null),
           ...(deferredIds.has(s.id) || deferredIds.has(`concept:${s.id}`) ? { refused: true as const } : {}),
         })),
@@ -192,7 +193,7 @@ export function resolveTodayHostView(
   });
   return {
     campaignState,
-    reentryPlan,
+    reentryPlan: { ...reentryPlan, inactiveDays },
     asymmetricRecipe: resolveActiveRecipe(goals, rules),
     today,
     timeZone,
@@ -208,11 +209,12 @@ export function resolveTomorrowWarmupPreview(
   paused: boolean,
   input: TodayInput,
   target?: ReturnType<typeof tomorrowWarmupDay> | null,
+  focus?: Pick<PlanCandidate, 'id' | 'open'>,
 ): TomorrowWarmup {
   const zone = timeZone ?? 'Asia/Shanghai';
   try {
     if (target === null) return { day: '', timeZone: zone, state: 'unavailable' };
-    return planTomorrowWarmup(target ?? tomorrowWarmupDay(now, zone), paused ? null : input);
+    return planTomorrowWarmup(target ?? tomorrowWarmupDay(now, zone), paused ? null : input, focus);
   } catch {
     return { day: '', timeZone: zone, state: 'unavailable' };
   }
@@ -280,7 +282,8 @@ export function projectTodayCopilotExtras(input: {
   readonly calmShieldActive?: boolean | undefined;
   readonly carePaused?: boolean;
   readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
-  readonly items: readonly { readonly candidate: { readonly topic: string } }[];
+  readonly items: readonly { readonly candidate: { readonly topic: string; readonly conceptIds?: readonly string[] } }[];
+  readonly quietExtras?: boolean;
   readonly schoolPulse?: SchoolPulseResult | null;
   readonly triagePolicy?: TriagePolicy | null;
   readonly examLossScopes?: readonly { readonly scopeId: string; readonly label?: string }[];
@@ -313,10 +316,11 @@ export function projectTodayCopilotExtras(input: {
       calmShieldActive,
       carePaused: input.carePaused || input.c5Signals.carePaused,
     }),
-    preClassHook: buildPreClassHook({
+    preClassHook: input.quietExtras || input.carePaused || input.c5Signals.carePaused ? null : buildPreClassHook({
       schoolPulse: input.schoolPulse ?? null,
       mistakeCrystals: input.c5Signals.mistakeCrystals,
       activeTopic: input.items[0]?.candidate.topic ?? null,
+      activeConceptIds: input.items[0]?.candidate.conceptIds ?? [],
       progressTopics: rules.filter(r => r.kind === 'progress').map(r => r.topic),
     }),
     homeworkTriage: {

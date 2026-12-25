@@ -4,7 +4,7 @@ import {
   type Manifest, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import {
-  createCommandReadContext, manifestFactInputs, readLocalReceiptBases, readSupersedingFacts,
+  manifestFactInputs, readLocalReceiptBases, readSupersedingFacts, snapshotFactReaders,
 } from '@mangekyo/kernel/host-api';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { studyTurnType } from '@mangekyo/module-activity/views/turn-values';
@@ -79,7 +79,7 @@ export async function teachingMemoryBasis(
   ]) : [[], []];
   const liveById = new Map(live.map(row => [row.id, row]));
   const storage = storageRead(tx);
-  const manifestRead = createCommandReadContext(tx, manifest.purpose);
+  const manifestRead = snapshotFactReaders(tx)(manifest.purpose, () => true);
   const held = await listMemoryHolds(tx);
   if (auto.some(refs => refs?.some(({ id }) => held.has(id))) || recalled.some(ids => ids.some(id => held.has(id)))) return;
   if (recalled.some(ids => ids.length > 0) && await isRecallCarePaused(tx)) return;
@@ -136,10 +136,15 @@ export async function teachingMemoryBasis(
       objects.push(...basis);
     }
   }
-  for (const input of nonMemoryInputs) {
+  // Preload exact revisions once per snapshot. Each read still checks purpose, access and recall policy.
+  const recallInputs = nonMemoryInputs.filter(input => {
     const info = statusByAllId.get(input.id);
-    if (!recallManifest || !info || info.type === 'companion.carePause' ||
-        input.id === turn || explicit?.ids?.has(input.id)) continue;
+    return recallManifest && info && info.type !== 'companion.carePause' &&
+      input.id !== turn && !explicit?.ids?.has(input.id);
+  });
+  if (recallInputs.length) await manifestRead.preloadPinned(recallInputs);
+  for (const input of recallInputs) {
+    const info = statusByAllId.get(input.id)!;
     const stored = await readAvailable(
       () => manifestRead.fact(input.id, { mode: 'pinned', rev: input.rev as Revision }),
     );

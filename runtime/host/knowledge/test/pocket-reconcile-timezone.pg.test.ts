@@ -144,6 +144,16 @@ studioPgTest('MAN-459 pocket replay ignores mark order, rejects mutated set & al
   ];
   const messySaved = await reconcile({ requestId: messyReqId, marks: messyMarks });
   expect(messySaved.notesCreated[0]).toMatchObject({ code: i1.code, topic: i1.title });
+  const { id } = messySaved.notesCreated[0]!;
+  const versions = async () => (await organizer.snapshot()).notes.find(n => n.id === id)!.versions;
+  const initial = (await versions())[0]!;
+  expect(initial.markdown).toContain(i1.title);
+  const edit = (expectedRev: number, title: string) =>
+    organizer.note({ id, expectedRev, requestId: stableId('edit', title), title, markdown: title });
+  await edit(1, '另一端');
+  await expect(edit(1, '本地')).rejects.toMatchObject({ status: 409 });
+  await edit(2, '合并后');
+  expect((await versions()).map(v => v.markdown).sort()).toEqual([initial.markdown, '另一端', '合并后'].sort());
   expect([await reconcile({ requestId: messyReqId }), await noteCount()]).toEqual([messySaved, 6]);
 
   await mutateFactAccess(db, conceptIds[0]!, { bumpEpoch: true });

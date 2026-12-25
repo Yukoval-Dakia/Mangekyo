@@ -30,27 +30,39 @@ const cardData: ExamTaperCardData = {
   reviews: [], pocketNotes: [{ id: 'n1', title: '楞次定律', detail: '看磁通变化', tag: '错因结晶' }],
 };
 
-const fetchLog: { url: string; init?: RequestInit | undefined }[] = [];
-let reply: (url: string, init: RequestInit | undefined) => Response | Promise<Response> = () => json({}, 503);
+type PocketPost = { requestId: string; deletionWatermark: string; marks: { code: string }[] };
+const posts: PocketPost[] = [];
+let sheet: PocketCheatSheetData;
+let postMode: '503' | '400' | 'ok';
+let watermark: string;
+let withAcknowledgment: boolean;
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
-  fetchLog.length = 0;
+  posts.length = 0;
+  sheet = makeSheet();
+  postMode = '503';
+  watermark = '0';
+  withAcknowledgment = true;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
-    fetchLog.push({ url, init });
-    return reply(url, init);
+    const headers = { 'X-Deletion-Watermark': watermark };
+    if (url.endsWith('/api/lifecycle')) return json({ watermark, tombstones: [] }, 200, headers);
+    if (url.includes('/today/pocket-cheatsheet?')) return json(sheet);
+    if (!url.endsWith('/today/pocket-cheatsheet/reconcile') || init?.method !== 'POST') return json({});
+    const body: PocketPost = JSON.parse(String(init.body));
+    posts.push(body);
+    if (postMode !== 'ok') return json({ error: postMode === '503' ? 'gateway' : '输入有误' }, Number(postMode));
+    return json({
+      stabilizedCount: withAcknowledgment ? 1 : 0, flaggedCount: 1,
+      notesCreated: [{ id: withAcknowledgment ? 'A'.repeat(26) : 'note-2', rev: 1, code: 'PK-04', topic: '安培力方向' }],
+      ...(withAcknowledgment && { acknowledgment: { id: 'B'.repeat(26), rev: 1 } }),
+    }, 200, headers);
   });
 });
 afterEach(() => vi.restoreAllMocks());
 
-const reconcilePosts = () => fetchLog
-  .filter(c => c.url.endsWith('/today/pocket-cheatsheet/reconcile') && c.init?.method === 'POST')
-  .map(c => JSON.parse(String(c.init?.body)) as {
-    requestId: string; deletionWatermark: string; version: string; generatedDate: string;
-    marks: { code: string; topic: string; mark: string }[];
-  });
 const chip = (root: ParentNode, code: string, kind: 'checked' | 'flagged') => [...root.querySelectorAll('[role=group]')]
   .find(g => g.getAttribute('aria-label')?.startsWith(code))!
   .querySelectorAll<HTMLButtonElement>('button')[kind === 'checked' ? 0 : 1]!;
@@ -77,24 +89,6 @@ const openCard = async () => {
 
 describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () => {
   it('503 丢失回执后改选撤销与调换顺序均复用同一 requestId 和规范载荷，确认后允许新保存，变化与撤权不复用', async () => {
-    let sheet = makeSheet();
-    let postMode: '503' | '400' | 'ok' = '503';
-    let watermark = '0';
-    reply = (url, init) => {
-      if (url.endsWith('/api/lifecycle')) {
-        return json({ watermark, tombstones: [] }, 200, { 'X-Deletion-Watermark': watermark });
-      }
-      if (url.includes('/today/pocket-cheatsheet?')) return json(sheet);
-      if (url.endsWith('/today/pocket-cheatsheet/reconcile') && init?.method === 'POST') {
-        if (postMode !== 'ok') return json({ error: postMode === '503' ? 'gateway' : '输入有误' }, Number(postMode));
-        return json({
-          stabilizedCount: 1, flaggedCount: 1,
-          notesCreated: [{ id: 'note-1', rev: 1, code: 'PK-04', topic: '安培力方向' }],
-        }, 200, { 'X-Deletion-Watermark': watermark });
-      }
-      return json({});
-    };
-
     await using view = scoped(await openCard());
     const el = view.container;
     await clickSeq(el, [['PK-04', 'flagged'], ['PK-01', 'checked'], 'save']);
@@ -108,20 +102,23 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
     );
     postMode = 'ok';
     await clickSeq(el, ['save']);
-    const firstThree = reconcilePosts();
+    const firstThree = [...posts];
+    expect([...el.querySelectorAll('a[href^="/notes?id="]')].map(a => a.getAttribute('href'))).toEqual(
+      ['A', 'B'].map(id => '/notes?id=' + id.repeat(26)),
+    );
     expect([
       Boolean(el.querySelector('[data-save-state="saved"]')), firstThree.length,
       firstThree[1], firstThree[2], firstThree[0]!.marks.map(m => m.code),
     ]).toEqual([true, 3, firstThree[0], firstThree[0], ['PK-01', 'PK-04']]);
 
     await clickSeq(el, [['PK-01', 'checked'], ['PK-04', 'flagged'], 'save']);
-    expect(reconcilePosts()[3]!.requestId).not.toBe(firstThree[0]!.requestId);
+    expect(posts[3]!.requestId).not.toBe(firstThree[0]!.requestId);
 
     postMode = '503';
     await clickSeq(el, [['PK-04', 'flagged'], 'save']);
-    const pendingId = reconcilePosts().at(-1)!.requestId;
+    const pendingId = posts.at(-1)!.requestId;
     await clickSeq(el, [['PK-02', 'flagged'], 'save']);
-    expect(reconcilePosts().at(-1)!.requestId).not.toBe(pendingId);
+    expect(posts.at(-1)!.requestId).not.toBe(pendingId);
 
     postMode = '400';
     await clickSeq(el, ['save']);
@@ -130,38 +127,26 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
       chip(el, 'PK-04', 'flagged').getAttribute('aria-pressed'),
     ]).toEqual([true, 'true']);
 
-    const countBeforeEvents = reconcilePosts().length;
+    const countBeforeEvents = posts.length;
     sheet = makeSheet('PK3-VER-002');
     watermark = '1';
     localStorage.setItem(latestKey, '1');
     await act(notifyAccessChange);
     await flushMicrotasks(8);
-    expect([reconcilePosts().length, Boolean(el.querySelector('[data-save-state="expired"]'))])
+    expect([posts.length, Boolean(el.querySelector('[data-save-state="expired"]'))])
       .toEqual([countBeforeEvents, true]);
     postMode = 'ok';
     await clickSeq(el, [['PK-04', 'flagged'], 'save']);
-    const afterRe = reconcilePosts().at(-1)!;
+    const afterRe = posts.at(-1)!;
     expect([afterRe.requestId !== pendingId, afterRe.deletionWatermark]).toEqual([true, '1']);
 
-    const countBeforeAuth = reconcilePosts().length;
+    const countBeforeAuth = posts.length;
     await act(() => { window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT)); });
-    expect([reconcilePosts().length, el.querySelector('.tv2-cheatsheet-preview')]).toEqual([countBeforeAuth, null]);
+    expect([posts.length, el.querySelector('.tv2-cheatsheet-preview')]).toEqual([countBeforeAuth, null]);
   });
 
   it('S1/S2: 卸载期间撤权与水位事件清空待确认缓存，存储异常时 fail-closed 不复用 requestId', async () => {
-    const sheet = makeSheet();
-    let postMode: '503' | 'ok' = '503';
-    reply = (url, init) => {
-      if (url.includes('/today/pocket-cheatsheet?')) return json(sheet);
-      if (url.endsWith('/today/pocket-cheatsheet/reconcile') && init?.method === 'POST') {
-        if (postMode === '503') return json({ error: 'gateway' }, 503);
-        return json({
-          stabilizedCount: 0, flaggedCount: 1,
-          notesCreated: [{ id: 'note-2', rev: 1, code: 'PK-04', topic: '安培力方向' }],
-        }, 200, { 'X-Deletion-Watermark': '0' });
-      }
-      return json({});
-    };
+    withAcknowledgment = false;
     const mountAndSave = async () => {
       const view = await openCard();
       await clickSeq(view.container, [['PK-04', 'flagged'], 'save']);
@@ -169,35 +154,32 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
     };
     const pendingKey = 'mangekyo:pending-pocket-reconcile';
 
-    const v1 = await mountAndSave();
-    const id1 = reconcilePosts().at(-1)!.requestId;
-    expect(sessionStorage.getItem(pendingKey)).toContain(id1);
-    await v1.unmount();
-    await act(() => { window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT)); });
-    expect(sessionStorage.getItem(pendingKey)).toBeNull();
-
-    const v2 = await mountAndSave();
-    const id2 = reconcilePosts().at(-1)!.requestId;
-    expect(id2).not.toBe(id1);
-    await v2.unmount();
-    await act(() => { window.dispatchEvent(new Event(latestKey)); });
-    expect(sessionStorage.getItem(pendingKey)).toBeNull();
-
+    let previous: string | undefined;
+    for (const event of [new CustomEvent(AUTH_REQUIRED_EVENT), new Event(latestKey)]) {
+      const view = await mountAndSave();
+      const id = posts.at(-1)!.requestId;
+      expect(id).not.toBe(previous);
+      expect(sessionStorage.getItem(pendingKey)).toContain(id);
+      previous = id;
+      await view.unmount();
+      await act(() => { window.dispatchEvent(event); });
+      expect(sessionStorage.getItem(pendingKey)).toBeNull();
+    }
     await using v3 = scoped(await mountAndSave());
-    const id3 = reconcilePosts().at(-1)!.requestId;
-    const countBeforeError = reconcilePosts().length;
-    expect(id3).not.toBe(id2);
+    const id3 = posts.at(-1)!.requestId;
+    const countBeforeError = posts.length;
+    expect(id3).not.toBe(previous);
     const getSpy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
       throw new Error('storage unavailable');
     });
     await clickSeq(v3.container, ['save']);
     expect([
-      reconcilePosts().length, Boolean(v3.container.querySelector('[data-save-state="rejected"]')),
+      posts.length, Boolean(v3.container.querySelector('[data-save-state="rejected"]')),
       sessionStorage.getItem(pendingKey),
     ]).toEqual([countBeforeError, true, null]);
     getSpy.mockRestore();
     postMode = 'ok';
     await clickSeq(v3.container, ['save']);
-    expect(reconcilePosts().at(-1)!.requestId).not.toBe(id3);
+    expect(posts.at(-1)!.requestId).not.toBe(id3);
   });
 });

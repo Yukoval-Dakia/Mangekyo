@@ -1,4 +1,4 @@
-import { factId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
+import { factId, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import { isUlidToken } from './recall-budget.ts';
 
 export class ClaimInputError extends Error {}
@@ -39,12 +39,30 @@ export function claimExpiry(value: unknown) {
   return value;
 }
 
+export type SteerLocation = { step: string; index: number };
+const steerReader = Symbol.for('@mangekyo/companion/turn-steer');
+type ReadSteer = (id: FactId, location: SteerLocation) => Promise<string | undefined>;
+type WithSteer = ReadContext & { [steerReader]?: ReadSteer };
+export function bindSteerRead(read: ReadContext, lookup: ReadSteer): WithSteer {
+  return { ...read, [steerReader]: lookup };
+}
+
+function steerLocation(input: unknown): SteerLocation {
+  const { step, index } = claimRecord(input);
+  if (typeof step !== 'string' || !/^\d{1,16}$/.test(step) ||
+      typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) throw new ClaimInputError('追问位置无效。');
+  return { step, index };
+}
+
 export function claimEvidence(input: unknown) {
   const value = claimRecord(input);
   if (typeof value.start !== 'number' || !Number.isSafeInteger(value.start) || value.start < 0 || value.start > 4000) {
     throw new ClaimInputError('原话位置无效。');
   }
-  return { ...claimRef(value), start: value.start, excerpt: claimText(value.excerpt, 600) };
+  return {
+    ...claimRef(value), start: value.start, excerpt: claimText(value.excerpt, 600),
+    ...(value.steer === undefined ? {} : { steer: steerLocation(value.steer) }),
+  };
 }
 
 export function turnClaimWitness(fact: FactSnapshot) {
@@ -53,14 +71,24 @@ export function turnClaimWitness(fact: FactSnapshot) {
   return { rev, accessEpoch: String(BigInt(fact.accessEpoch) - BigInt(fact.ref.rev - rev)) };
 }
 
-export function matchesClaimEvidence(fact: FactSnapshot, ref: ClaimRef, excerpt: string, start: number) {
+export function matchesClaimEvidence(
+  fact: FactSnapshot, ref: ClaimRef & { steer?: SteerLocation }, excerpt: string, start: number, steerText?: string,
+) {
   if (fact.type !== 'activity.studyTurn' || fact.ref.id !== ref.id) return false;
   const revisions = fact.ref.rev - ref.rev;
   const floor = fact.equivalentSince;
   if (revisions < 0 || (revisions > 0 && (floor?.purpose !== 'teaching' || ref.rev < floor.rev)) ||
       BigInt(fact.accessEpoch) - BigInt(ref.accessEpoch) !== BigInt(revisions)) return false;
   if (!fact.value || typeof fact.value !== 'object' || Array.isArray(fact.value)) return false;
-  const { answer, caseId, memoryVersion, workspaceRevision } = claimRecord(fact.value);
-  return caseId === 'companion' && typeof answer === 'string' && memoryVersion === 1 &&
-    typeof workspaceRevision === 'string' && answer.slice(start, start + excerpt.length) === excerpt;
+  const { answer, caseId, memoryVersion, workspaceRevision, turnOnly } = claimRecord(fact.value);
+  const text = ref.steer ? steerText : answer;
+  return !turnOnly && caseId === 'companion' && typeof answer === 'string' && memoryVersion === 1 &&
+    typeof workspaceRevision === 'string' && typeof text === 'string' && text.slice(start, start + excerpt.length) === excerpt;
+}
+
+export async function verifyTurnQuote(read: WithSteer, quote: ReturnType<typeof claimEvidence>) {
+  const source = await read.fact(quote.id, { mode: 'following' });
+  if (!source.purpose.includes('teaching') && !source.purpose.includes('all')) return false;
+  const steer = quote.steer && await read[steerReader]?.(quote.id, quote.steer);
+  return matchesClaimEvidence(source, quote, quote.excerpt, quote.start, steer);
 }

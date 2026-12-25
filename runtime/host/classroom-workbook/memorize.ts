@@ -10,7 +10,9 @@ import {
   factId,
   isFactMemoryHeld,
   LifecycleError,
+  listFactIds,
   listLiveFactRows,
+  snapshotFactReaders,
   workerStorage,
   type CommandHooks,
   type Db,
@@ -22,7 +24,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
 import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
-import { readMisconceptions } from '../knowledge/misconceptions.ts';
+import { learnerMisconceptions, readMisconceptions } from '../knowledge/misconceptions.ts';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import studyMark from '@mangekyo/module-learner/facts/study-mark';
 import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
@@ -35,7 +38,7 @@ import {
   collectSingleConceptFaultWitnesses, FLOW_DERIVATION_SLOT_TYPES, type FlowGraphSnapshot,
 } from '@mangekyo/module-learner/views/record-flow';
 import {
-  recordVocabEncounterCommand, vocabEncounterId, vocabEncounterType, type VocabEncounter,
+  recordVocabEncounterCommand, vocabEncounterId, vocabEncounterType, vocabScheduleKey, type VocabEncounter,
 } from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import {
@@ -151,14 +154,55 @@ function reviewCompression(snap: FlowGraphSnapshot, now: string) {
   return selection && { ...inputs, selection };
 }
 
-async function loadEncounterCompression(tx: ReadTransaction, { conceptId, createdAt }: VocabEncounter) {
-  if (!conceptId) return null;
+async function reviewTitles(
+  snap: FlowGraphSnapshot, read: ReadContext, permitted: ReadonlySet<string>,
+  concepts: ReadonlySet<string>, revoked: ReadonlySet<string>,
+) {
+  const revokedIds = new Set(revoked);
+  const conceptTitles = new Map<string, string>();
+  for (const id of concepts) {
+    const fact = snap.factsById.get(id);
+    if (!fact || !await vocabularyTitleAllowed(read, fact, permitted)) {
+      revokedIds.add(id);
+      continue;
+    }
+    const data = rec(fact.data);
+    const title = str(data.title) || str(data.name);
+    if (title) conceptTitles.set(id, title);
+  }
+  return { revokedIds, conceptTitles };
+}
+
+async function loadEncounterCompression(tx: ReadTransaction, card: VocabEncounter, teaching: ReadContext) {
+  const { conceptId, createdAt } = card;
+  const stale = () => fail(409, '这张卡已经更新，请刷新后继续。');
+  const held = await listMemoryHolds(tx);
+  if (!conceptId || held.has(conceptId)) throw stale();
   const { snap } = await hc.loadFlowDirectorySnapshot(tx, {
-    purpose: hc.purpose, directory: 'planning', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+    purpose: hc.purpose, directory: 'memorize', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+    excludedIds: held, propagateHolds: true,
   });
-  if (!snap.factsById.has(conceptId)) return null;
+  // 旧页面仍可能带着合法的作答机会。入账、重放和同机会竞争均须核对原错题仍可用。
+  const permitted = await permittedMaterialIds(tx, snap.factsById.values(), Date.now(), held);
+  const { faultWitnesses } = await extractMemorizeFlowContext(tx, snap, permitted);
   const compression = reviewCompression(snap, createdAt);
-  return compression?.selection.motifConceptId === conceptId ? compression : null;
+  const candidates = compression?.selection.motifConceptId === conceptId ? compression.selection.coveredPrereqIds : [];
+  const requested = new Set([conceptId, ...candidates]);
+  const relevant = faultWitnesses.filter(w => requested.has(w.conceptId));
+  const concepts = new Set(relevant.map(w => w.conceptId));
+  const batch = snapshotFactReaders(tx)(hc.purpose, () => true);
+  await batch.preloadFollowing([...concepts].flatMap(id =>
+    arr(rec(snap.factsById.get(id)?.data).basis).length ? [factId(id)] : []));
+  const read = vocabularyReader(tx, { ...teaching, fact: batch.fact as ReadContext['fact'] }, permitted);
+  const { revokedIds, conceptTitles } = await reviewTitles(snap, read, permitted, concepts, await readRevokedDripIds(tx));
+  const rows = memRead.mergeMistakeMicrocardRows([], {
+    drips: projectFaultMicrocardDrips(relevant, { maxDrips: concepts.size, revokedIds }), revokedIds, conceptTitles,
+  });
+  if (!rows.some(row => row.dripId === card.dripId && row.conceptId === conceptId &&
+    row.key === card.key && row.lang === card.lang)) throw stale();
+  if (compression?.selection.motifConceptId !== conceptId) return null;
+  const eligible = new Set(rows.map(row => row.conceptId));
+  return { ...compression, nodes: compression.nodes.filter(node => eligible.has(node.conceptId)) };
 }
 
 function compressionFeedback(
@@ -171,8 +215,8 @@ function compressionFeedback(
   });
   if (resolution.kind === 'fallback') return { compressionFallback: resolution };
   if (resolution.kind !== 'credit') return {};
-  const receipt = projectCompressionReceipt(computeFireCredit(resolution.fireInput));
-  return receipt ? { compressionReceipt: receipt } : {};
+  const candidates = projectCompressionReceipt(computeFireCredit(resolution.fireInput));
+  return candidates ? { compressionCandidates: candidates } : {};
 }
 
 let sharedMemorizePythonHost: PythonDeriverHost | undefined;
@@ -254,7 +298,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, null),
       ]);
       // MAN-122：积压态只按当前启用范围内的词卡评估并仅下发「是否生效 + 可救条数」，原始逾期总数始终留在宿主内。
-      const activeKeys = new Set((activeRows?.rows ?? []).map(row => row.key));
+      const activeKeys = new Set((activeRows?.rows ?? []).map(vocabScheduleKey));
       const backlog = assessScheduleBacklog(schedules, day, activeKeys);
       return { day, personal, decks, ...(backlog.active ? { backlog } : {}) };
     });
@@ -275,42 +319,52 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         .map(v => v.trim())
         .filter(Boolean);
       const asOf = new Date().toISOString();
-      const reviewSnapshot = !deckId || deckId === 'personal'
+      const held = !deckId || deckId === 'personal' ? await listMemoryHolds(tx) : undefined;
+      const reviewSnapshot = held
         ? (await hc.loadFlowDirectorySnapshot(tx, {
           purpose: hc.purpose,
-          directory: 'planning',
+          directory: 'memorize',
           includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+          excludedIds: held, propagateHolds: true,
         })).snap : undefined;
       const permitted = reviewSnapshot && await permittedMaterialIds(
-        tx, reviewSnapshot.factsById.values(), Date.parse(asOf), await listMemoryHolds(tx),
+        tx, reviewSnapshot.factsById.values(), Date.parse(asOf), held,
       );
-      const study = readers(tx, permitted);
-      const found = await memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, deckId);
+      const snapshots = snapshotFactReaders(tx);
+      const local = snapshots('storage', () => true);
+      const teachingBatch = snapshots(hc.purpose, () => true);
+      const stored = { ...storage(tx), fact: local.fact as ReadContext['fact'] };
+      const taught = { ...teaching(tx), fact: teachingBatch.fact as ReadContext['fact'] };
+      const study = workbookStudyReaders(tx, stored, vocabularyReader(tx, taught, permitted));
+      const found = await memRead.readMemorizeSessionRows(tx, study, stored, study.answer, deckId);
       if (!found) throw fail(404, '这本词书不存在或已删除。');
       const { schedules, stoppingSignal } = await schedule(tx, asOf);
+      await teachingBatch.preloadFollowing(await listFactIds(tx, { types: [knowledgeEdgeType], purpose: hc.purpose }));
       const confusableMap = await memRead.readMemorizeConfusableMap(tx, study.material);
       let rows = found.rows;
-      if (reviewSnapshot && permitted) {
+      if (reviewSnapshot && permitted && held) {
+        const scope = [...reviewSnapshot.factsById].flatMap(([id, fact]) =>
+          rec(fact.data).kind === 'concept' && !held.has(id) ? [id] : []);
+        // 只有今日标题还需要同快照的 C5 全局证据。其他会话只读各概念的根及跨概念替代记录。
+        const causes = plan === 'today' ? learnerMisconceptions(tx, held) : undefined;
         const [revoked, { items: crystals }] = await Promise.all([
-          readRevokedDripIds(tx), readMisconceptions(tx, () => true),
+          readRevokedDripIds(tx),
+          scope.length ? readMisconceptions(tx, causes ?? (() => true), scope, { held, scopeRootsToConcepts: !causes })
+            : { items: [] },
         ]);
         const titles = plan === 'today'
-          ? () => todayVocabularyTitles(tx, asOf, todaySettings(params, asOf).timeZone, study.material, permitted) : undefined;
+          ? () => todayVocabularyTitles(
+            tx, asOf, todaySettings(params, asOf).timeZone, study.material, permitted, held, causes,
+          )
+          : undefined;
         const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(tx, reviewSnapshot, permitted, titles);
         contextHits.push(...hits);
         // 仅复核微卡实际依赖的概念。受限时连同旧错因携带的备用标题一起排除。
-        const revokedIds = new Set(revoked);
-        const conceptTitles = new Map<string, string>();
         const concepts = new Set([...faultWitnesses.map(w => w.conceptId), ...crystals.map(c => c.value.conceptId)]);
-        for (const id of concepts) {
-          const fact = reviewSnapshot.factsById.get(id);
-          if (!fact || !await vocabularyTitleAllowed(study.material, fact, permitted)) {
-            revokedIds.add(id);
-            continue;
-          }
-          const data = rec(fact.data), title = str(data.title) || str(data.name);
-          if (title) conceptTitles.set(id, title);
-        }
+        const titlesWithBasis = [...concepts].flatMap(id =>
+          arr(rec(reviewSnapshot.factsById.get(id)?.data).basis).length ? [factId(id)] : []);
+        await teachingBatch.preloadFollowing(titlesWithBasis);
+        const { revokedIds, conceptTitles } = await reviewTitles(reviewSnapshot, study.material, permitted, concepts, revoked);
         rows = memRead.mergeMistakeMicrocardRows(rows, {
           drips: projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds }),
           revokedIds, conceptTitles,
@@ -340,10 +394,12 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       for (const card of [...selectedCards, ...carryover]) {
         if (!targetByKey.has(card.key)) targetByKey.set(card.key, card);
       }
+      const versionIds = [...targetByKey.values()].flatMap(card => [card.deckId, card.conceptId, ...card.backtrace ?? []]);
+      await local.preloadFollowing(versionIds.flatMap(id => id ? [factId(id)] : []));
       const versionCache = new Map<string, string | null>();
       const factVersion = async (id: string) => {
         if (versionCache.has(id)) return versionCache.get(id) ?? null;
-        const snap = await storageFact(tx, id);
+        const snap = await optionalFact(stored, factId(id));
         const value = snap ? `${snap.ref.rev}:${snap.accessEpoch}` : null;
         versionCache.set(id, value);
         return value;
@@ -364,7 +420,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         }
         return parts.length ? parts.join('|') : undefined;
       };
-      const holdRead = storage(tx);
+      const holdRead = stored;
       const isHeldId = (id: string) =>
         hc.ulidExact.test(id) ? isFactMemoryHeld(holdRead, factId(id)) : Promise.resolve(true);
       const latestByKey = new Map<string, {
@@ -379,11 +435,15 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         if (!target) continue;
         const [latest] = await listLiveFactRows(tx, {
           types: [vocabEncounterType], purpose: 'teaching', jsonField: ['key', key],
+          jsonClauses: target.deckId ? [{ field: 'deckId', op: 'eq', value: target.deckId }]
+            : [{ field: 'deckId', op: 'inOrMissing', values: [] }],
           order: 'created_desc', limit: 1,
         });
         const enc = latest?.type === vocabEncounterType ? latest.data as VocabEncounter | undefined : undefined;
         if (!latest || enc?.key !== key || !enc.signal || typeof enc.day !== 'string') continue;
         if (enc.deckId !== target.deckId || enc.conceptId !== target.conceptId) continue;
+        if (enc.lang !== target.lang || enc.signal.sourceOrigin !== target.origin) continue;
+        if (target.mode === 'recall' && enc.signal.taskMode !== 'recall') continue;
         if (await isFactMemoryHeld(holdRead, latest.id)) continue;
         if (enc.conceptId && await isHeldId(enc.conceptId)) continue;
         if (enc.deckId && await isHeldId(enc.deckId)) continue;
@@ -411,9 +471,19 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
           };
         }));
       const decoratedCards = await decorate(selectedCards, revisit.length > 0);
+      const first = decoratedCards[0];
+      const targets = compression && first?.conceptId === compression.selection.motifConceptId && first.dripId && !first.deckId
+        ? decoratedCards.filter(card => card.dripId && !card.deckId && card.conceptId &&
+          compression.selection.coveredPrereqIds.includes(card.conceptId) &&
+          decoratedCards.filter(other => other.conceptId === card.conceptId).length === 1)
+        : [];
+      const sessionCards = first && targets.length
+        ? [{ ...first, compressionTargets: targets.map(({ key, conceptId, dripId }) => ({ key, conceptId, dripId })) },
+          ...decoratedCards.slice(1)]
+        : decoratedCards;
       const revisitCards = revisit.length ? await decorate(carryover, true) : undefined;
       return {
-        cards: decoratedCards,
+        cards: sessionCards,
         ...(revisitCards ? { revisitCards } : {}),
         day,
         source: found.source,
@@ -436,11 +506,16 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         }).then(rows => rows.find(row => row.type === vocabEncounterType))
         : undefined;
       if (locked) recorded = vocabEncounter.schema.parse(locked.data);
-      else if (!existing && data.opportunity
-        && await memRead.readMemorizeOpportunity(tx, data.key) !== data.opportunity)
-        throw fail(409, '这张卡已经更新，请刷新后继续。');
+      if (vocabScheduleKey(recorded) !== vocabScheduleKey(data)) throw fail(409, '这次作答与卡片不符，请重新取卡。');
+      if (!existing && !locked) {
+        const opportunity = await memRead.readMemorizeOpportunity(tx, data);
+        if (!opportunity || data.opportunity && opportunity !== data.opportunity)
+          throw fail(409, '这张卡已经更新，请刷新后继续。');
+      }
       const encounterData = { ...recorded, requestKey: clientKey };
-      const compression = await loadEncounterCompression(tx, encounterData);
+      const current = encounterData.dripId && !encounterData.deckId
+        ? await loadEncounterCompression(tx, encounterData, teaching(tx)) : null;
+      const compression = locked ? null : current;
       let submission = existing?.ref;
       if (!existing && !locked) {
         const receipt = await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
@@ -450,7 +525,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const stabilizedCardCount = recorded.dripId
         ? memRead.countStabilizedDripEncounters([recorded]).get(recorded.dripId) ?? 0 : undefined;
       const { schedules } = await schedule(tx, encounterData.createdAt);
-      const value = schedules.get(encounterData.key);
+      const value = schedules.get(vocabScheduleKey(encounterData));
       return {
         ...feedback,
         ...(locked ? { converged: true } : {}),

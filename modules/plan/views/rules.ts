@@ -9,7 +9,8 @@ export type Campaign = 'steady' | 'sprint' | 'recovery';
 export type PlanRule =
   | { kind: 'exam'; date: string; title?: string; maximumScore?: number; scope: string[]; weights: { topic: string; weight: number }[] }
   | { kind: 'schoolwork'; date: string; minutes: number; topic: string }
-  | { kind: 'progress'; topic: string; stage: 'current' | 'preview' }
+  | { kind: 'progress'; topic: string; stage: 'current' | 'preview';
+      change?: { from: string; day: string; pauseDate?: string } }
   | { kind: 'window'; weekday: number | null; start: number; end: number }
   | { kind: 'daily_budget'; minutes: number }
   | { kind: 'rest' | 'roam' | 'standard_rhythm'; date: string }

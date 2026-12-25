@@ -5,7 +5,9 @@ import {
   readFlowDirectory, type FlowDirectory, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
-import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
+import {
+  readConceptAttemptEvidence, visibleConceptEvidence, type ConceptEvidenceRow,
+} from '@mangekyo/module-activity/views/concept-evidence';
 import { independentObservation } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { materialType } from '@mangekyo/module-capture/views/intake-document';
@@ -215,6 +217,8 @@ async function loadRecordFlow(
 ): Promise<{
   snap: FlowGraphSnapshot & { practice?: Awaited<ReturnType<typeof practiceCounts>> };
   snapshots: ReadonlyMap<string, FactSnapshot>;
+  evidence?: Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
+  existingMastery?: FlowGraphSnapshot['masteryByConcept'];
 }> {
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
@@ -591,10 +595,15 @@ async function loadRecordFlow(
     group.concepts.add(conceptId);
     workbookEvidence.set(key, group);
   }
+  const visible = options.workbookEvidence === 'mastery' && options.questionLinkHolds?.size
+    ? visibleConceptEvidence(attempts, options.questionLinkHolds, suppressedConceptIds) : attempts;
   const observed = options.workbookEvidence === 'mastery' && options.learningAsOfMs !== undefined && !windowTruncated
-    ? withAttemptMastery(snap, attempts, incompleteConceptIds, new Date(options.learningAsOfMs).toISOString())
+    ? withAttemptMastery(snap, visible, incompleteConceptIds, new Date(options.learningAsOfMs).toISOString())
     : snap;
-  return { snap: { ...observed, ...(unassistedRetries && { unassistedRetries }) }, snapshots };
+  return {
+    snap: { ...observed, ...(unassistedRetries && { unassistedRetries }) }, snapshots,
+    evidence: { ...evidence, attempts: visible }, existingMastery: snap.masteryByConcept,
+  };
 }
 
 export const loadFlowDirectorySnapshot = (tx: ReadTransaction, options: FlowDirectoryOptions) =>

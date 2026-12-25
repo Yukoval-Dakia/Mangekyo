@@ -4,11 +4,13 @@ import type { ThresholdAnthology } from './mastery-mirror.ts';
 import { allows } from './memory-evidence.ts';
 import { playbookValidUntil, type Playbook } from './playbook-values.ts';
 import { isEph, isTomb, keepPb } from './season-molt.ts';
+import { learnerPreference } from '../facts/preference/values.ts';
 
 type Source = { readonly purpose: readonly string[]; readonly value: unknown };
 type Note = Source & { author: string; text: string; recordedAt?: string; personalTakeaway?: boolean };
 type Method = Source & { id: string; proposal: Playbook };
-type Directive = Source & { status: string; text: string; recordedAt?: string };
+type Directive = Source & { status: string; text: string; recordedAt?: string; id?: string; author?: string;
+  source?: 'preference' | 'standing' };
 export type StudyFolioInput = {
   notes: readonly Note[];
   methods: readonly Method[];
@@ -34,6 +36,20 @@ export function allowsFolioSource(
   return ![value.purposePreset, value.retention, value.privacyScope, value.purpose].flat().some(
     p => typeof p === 'string' && privateUse.test(p),
   );
+}
+
+function allowsLongTermRule(rule: Directive) {
+  const { value } = rule;
+  if (rule.status !== 'active' || !isRecord(value) || value.held || value.private || value.paused ||
+      value.expired || value.validUntil || value.valid_until || value.expiresAt || value.ttl ||
+      (value.status !== undefined && value.status !== 'active')) return false;
+  if (rule.source !== 'preference') return allowsFolioSource(rule, 'background-research');
+  if (rule.author !== 'learner' || !rule.id || !allowsFolioSource(rule) ||
+      Object.keys(value).some(k => !['text', 'scope', 'tags', 'signals'].includes(k))) return false;
+  try {
+    const preference = learnerPreference(value);
+    return !preference.tags.length && !Object.keys(preference.scope).length;
+  } catch { return false; }
 }
 
 function isUnexpiredOrOpen(value: unknown, asOf: string) {
@@ -240,12 +256,15 @@ export function renderReadableStudyFolio({
     }
   }
   const rules: string[] = [];
+  const seenRules = new Set<string>();
   for (const rule of directives) {
-    if (rule.status !== 'active' || !allowsFolioSource(rule, 'background-research')) continue;
+    if (!allowsLongTermRule(rule) || (rule.id && seenRules.has(rule.id))) continue;
     const text = prose(rule.text);
     if (!text) continue;
+    if (rule.id) seenRules.add(rule.id);
     dates.push(dateOf(rule.recordedAt));
-    rules.push(`- ${text}`);
+    const label = rule.source === 'preference' ? '学习偏好 · ' : rule.source === 'standing' ? '教研嘱托 · ' : '';
+    rules.push(`- ${label}${text}`);
   }
   const days = dates.filter(Boolean).sort();
   const first = days[0];
@@ -258,7 +277,7 @@ export function renderReadableStudyFolio({
     section('我的核心理解与亲手批注', [...quotes], '这里留给我想反复读的几句话。'),
     section('经实证有效的个人解题手艺', crafts, '等一种做法经过验证，再把它写在这里。'),
     section('本阶段跨过的门槛转折录', passages, '还没有可以前后对照的两次作答。'),
-    section('我定下的长期学习规则', rules, '这一页留给以后想坚持的约定。'),
+    section('我定下的长期学习规则', rules, '这里收录本人确认、可用于教学的通用学习偏好和已授权后台教研的有效长期嘱托。'),
   ].join('\n\n');
   return { filename, markdown: markdown + '\n' };
 }

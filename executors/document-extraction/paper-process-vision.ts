@@ -1,7 +1,7 @@
 import { EmptyStructuredResponseError } from '@mangekyo/executor-agent-platform';
 import { extractPaperPage, pagePixelBox, refinePaperPage, type PaperImage, type PaperOriginal, type PixelBox } from './paper-extraction.ts';
 import { confirmPaperLosses, maskRedPaperInk } from './paper-ink.ts';
-import { readPreparedVisionImage, type VisionLlmConfig } from './vision-ocr.ts';
+import { readPreparedVisionImage, visionCallSummary, type VisionLlmConfig } from './vision-ocr.ts';
 
 type Size = { readonly width: number; readonly height: number };
 type Item = { readonly index: number; readonly number: string; readonly bbox: PixelBox; readonly result: string };
@@ -50,13 +50,17 @@ export const paperPageProcessInstructions = [
   '不提 questions、items、spatialAnchors、artifactKind、freeformText、pageNote 等内部字段名，不解释数组为空。',
   '仅 exam_sheet 在同一个 JSON 对象里补充题目的答题区定位。items 字段与 questions 并列。', pageInstructions,
 ].join('\n');
-type CropOptions<Question> = VisionBase & { readonly question: Decoders<Item, Question>['question'] };
+type CropOptions<Question> = VisionBase & {
+  readonly question: Decoders<Item, Question>['question'];
+  readonly onQuestionUsage?: (index: number, summary: ReturnType<typeof visionCallSummary>) => Promise<void>;
+};
 async function refinePaperAnswer<Question>(
   image: PaperImage, target: Item, page: Size & { readonly page: number; readonly sha256: string }, options: CropOptions<Question>,
 ) {
+  let result;
   try {
     const mask = await maskRedPaperInk(image, target.bbox);
-    const result = await readPreparedVisionImage(mask.image, {
+    result = await readPreparedVisionImage(mask.image, {
       ...options, systemPrompt: paperSystem, singleSend: true,
       ...(mask.annotationUrl ? { annotationUrl: mask.annotationUrl } : {}),
       userPrompt: [`只分析第 ${target.index} 题的高清答题区。`, stepInstructions,
@@ -66,12 +70,13 @@ async function refinePaperAnswer<Question>(
         number: target.number, index: target.index, toPixels: box => pagePixelBox(box, target.bbox), redOnlyAt: mask.redOnlyAt,
       }),
     });
-    return result.output;
   } catch (error) {
     options.signal?.throwIfAborted();
     if (!(error instanceof Error)) throw error;
     return undefined;
   }
+  await options.onQuestionUsage?.(target.index, visionCallSummary(result.usage));
+  return result.output;
 }
 export async function refineIntakePaperProcess<Segment extends Item, Question>(
   original: PaperOriginal, page: Size & { readonly page: number }, options: CropOptions<Question> & { readonly items: readonly Segment[] },

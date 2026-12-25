@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import '../companion.css';
 import { ApiError, apiPost, runResearchMaintenance } from '../api';
 import { Icon } from '../icons';
+import { maintenanceError, maintenanceResult } from '../maintenance-result';
 import { foldTexEscapes, normalizeMathDelimiters } from '../math-blocks';
 import { MathLabel } from '../math-text';
 import { proposalChanged, subscribeProposals } from '../proposal-events';
@@ -97,6 +98,7 @@ const cleanTitle = (text: string) => text.replace(ULID_SUFFIX, '').replace(CMD_S
 const runningKind = (item: AiRunningItem) => (item.slotType?.includes('Feedback') ? 'teaching' : item.kind);
 const isBlocked = (item: AiRunningItem) => (item.state ?? item.status ?? '') === 'blocked';
 const runningHref = (item: AiRunningItem) => {
+  if (isSpaHref(item.href)) return item.href;
   const k = runningKind(item);
   return k === 'teaching'
     ? '/companion'
@@ -520,22 +522,10 @@ export function AiActivityDrawer({
     setMaintenanceNote('');
     try {
       const r = await runResearchMaintenance();
-      setMaintenanceNote(
-        r.ran
-          ? r.proposedEdges > 0
-            ? `巡检完成：已整理出 ${r.proposedEdges} 条知识关联待你确认。`
-            : '巡检完成：知识库状态良好，暂无需额外整理。'
-          : r.reason === 'model_unavailable'
-            ? '尚未配置可用模型，请先在学习设置里连接模型。'
-            : r.reason === 'research_disabled'
-              ? '后台教研尚未开启，暂未执行巡检。'
-              : r.reason === 'already_running' || r.reason === 'in_progress'
-                ? '后台巡检正在进行中，完成后会在这里显示结果。'
-                : '本次未执行巡检，稍后可重试。',
-      );
+      setMaintenanceNote(maintenanceResult(r));
       resource.reload(true, true);
     } catch (error) {
-      setMaintenanceNote(error instanceof ApiError && error.status === 404 ? '后台知识库巡检服务尚未启用。' : '巡检未能完成，请稍后再试。');
+      setMaintenanceNote(maintenanceError(error));
     } finally {
       setMaintenanceBusy(false);
     }
@@ -585,7 +575,8 @@ export function AiActivityDrawer({
         key,
         title: runningTitle(item),
         chip: <Chip tone="amber">{count > 1 ? `${st} ×${count}` : st}</Chip>,
-        meta: '该后台整理已暂停，可前往对应页面核对状态。',
+        meta: href.startsWith('/papers/') ? '请打开原题，核对作答与批改状态。'
+          : href.startsWith('/me') ? '请先核对模型连接与授权。' : '可前往对应页面核对状态。',
         extra: isSpaHref(href) ? (
           <Button variant="text" size="sm" href={href} onNavigate={onNavigate}>
             {href.startsWith('/me') ? '查看设置' : '前往查看'}

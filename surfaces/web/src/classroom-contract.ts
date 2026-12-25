@@ -24,6 +24,7 @@ export interface HandoutQuestionAnswerState {
 
 type HandoutBlockBase = {
   id: string; title: string; status: HandoutBlockStatus; frozenAtRev?: number; updatedByAiRev?: number;
+  readingState?: 'visible' | 'advanced';
   teachBack?: string;
 };
 
@@ -67,6 +68,8 @@ export type HandoutPatchOp =
   | { op: 'delete' | 'skip'; targetBlockId: string };
 
 export interface HandoutStatus {
+  started?: boolean;
+  completedBlocks?: number;
   handoutSource?: 'caller' | 'model' | 'fallback';
   handoutReady?: boolean;
   handoutDegraded?: boolean;
@@ -86,7 +89,7 @@ export interface Classroom extends HandoutStatus {
   curiosityEcho?: import('./CuriosityEcho').Echo | null;
   id: string; rev: number; version?: 2; topic: string; minutes: number;
   status: 'active' | 'finished' | 'archived'; generation?: 'pending' | 'ready' | 'failed';
-  adjustmentFailed?: true; carePause?: true; sessionId: string; steps: ClassroomStep[];
+  adjustmentFailed?: true; canRetryStart?: true; carePause?: true; sessionId: string; steps: ClassroomStep[];
   activeStepId: string | null; handout?: HandoutDocument;
   studyMethodPlan?: { steps?: readonly { stepId?: string; title?: string; kind?: string }[] };
 }
@@ -154,7 +157,7 @@ export const chatClassroom = (id: string, message: string, blockId?: string, pac
 export type ClassroomSelection = {
   currentObject?: CurrentObject; route?: Route; studyMethodTemplateId?: string; studyMethodTemplateVersion?: number;
 };
-export type PreparedRoom = Pick<Classroom, 'id' | 'topic' | 'carePause' | 'handoutReady' | 'handoutDegraded'>;
+export type PreparedRoom = Pick<Classroom, 'id' | 'topic' | 'minutes' | 'carePause' | 'handoutReady' | 'handoutDegraded'>;
 
 export const prepClassroom = (
   input: ClassroomSelection & { topic: string; minutes?: number; rationale?: string; retryOf?: string },

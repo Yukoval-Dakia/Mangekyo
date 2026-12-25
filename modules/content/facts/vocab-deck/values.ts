@@ -35,6 +35,7 @@ export function vocabDeckEntry(input: unknown): VocabDeckEntry {
     ...(cloze === undefined ? {} : {
       cloze: {
         target: text(cloze.target, '挖空词', 200),
+        ...(cloze.formOf === undefined ? {} : { formOf: text(cloze.formOf, '词形所属词头', 200) }),
         ...(cloze.hint === undefined ? {} : { hint: text(cloze.hint, '挖空提示', 200) }),
       },
     }),

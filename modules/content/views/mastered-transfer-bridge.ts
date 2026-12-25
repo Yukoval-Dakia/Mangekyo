@@ -11,7 +11,6 @@ export const MASTERED_BRIDGE_POLICY = {
 
 const DAY_MS = 86_400_000;
 const RESTRICTED_D06_TIERS = new Set(['save_only', 'turn_only', 'turn-only', 'ephemeral_24h']);
-const ALLOWED_BRIDGE_EDGES = new Set(['shares_motif', 'related_to', 'contrasts_with']);
 
 export type MasteredBridgeProvenanceRef = {
   readonly label: string;
@@ -31,6 +30,7 @@ export type MasteredBridgeCandidate = {
   readonly sourceForm?: string | undefined;
   readonly motifDisciplines?: readonly string[] | undefined;
   readonly sharedSkeleton?: string | undefined;
+  readonly analogyBreakdown?: string | undefined;
   readonly beliefState: 'observed' | 'prior_belief' | 'unknown';
   readonly masteryStatus: 'steady' | 'fading' | 'fragile' | 'shaky' | 'weak' | 'unknown';
   readonly masteredAt?: string | null | undefined;
@@ -52,6 +52,7 @@ export type MasteredTransferBridge = {
   readonly sourceForm: string;
   readonly targetForm: string;
   readonly sharedCore: string;
+  readonly analogyBreakdown: string;
   readonly provenanceRef?: MasteredBridgeProvenanceRef | undefined;
   readonly policy: typeof MASTERED_BRIDGE_POLICY;
 };
@@ -87,17 +88,15 @@ export function selectMasteredTransferBridge(input: SelectMasteredBridgeInput): 
 
   for (const c of input.candidates) {
     if (c.beliefState !== 'observed' || c.masteryStatus !== 'steady') continue;
-    if (!isD06Safe(c) || !ALLOWED_BRIDGE_EDGES.has(c.edgeKind)) continue;
+    if (!isD06Safe(c) || c.edgeKind !== 'shares_motif' || !c.provenanceRef?.ref) continue;
     if (c.sourceConceptId === c.targetConceptId) continue;
     const srcTitle = cleanText(c.sourceTitle, 40);
     const tgtTitle = cleanText(c.targetTitle, 40);
-    const sharedCore = cleanText(c.sharedSkeleton, 96);
-    if (!srcTitle || !tgtTitle || !sharedCore) continue;
+    if (!srcTitle || !tgtTitle || !c.sharedSkeleton?.trim() || !c.analogyBreakdown?.trim()) continue;
+    if (new Set(c.motifDisciplines?.map(d => d.trim()).filter(Boolean)).size < 2) continue;
     const srcDisc = cleanText(c.sourceDiscipline, 24);
     const tgtDisc = cleanText(c.targetDiscipline, 24);
-    const crossDiscipline = srcDisc && tgtDisc
-      ? srcDisc.toLowerCase() !== tgtDisc.toLowerCase()
-      : c.edgeKind === 'shares_motif' && new Set(c.motifDisciplines).size >= 2;
+    const crossDiscipline = !!srcDisc && !!tgtDisc && srcDisc.toLowerCase() !== tgtDisc.toLowerCase();
     const daysAged = daysBetween(c.masteredAt, input.asOfIso);
     if (daysAged < 0 || (!crossDiscipline && daysAged < 14)) continue;
     scored.push({ candidate: c, crossDiscipline, daysAged });
@@ -107,7 +106,6 @@ export function selectMasteredTransferBridge(input: SelectMasteredBridgeInput): 
   scored.sort(
     (a, b) =>
       Number(b.crossDiscipline) - Number(a.crossDiscipline) ||
-      Number(b.candidate.edgeKind === 'shares_motif') - Number(a.candidate.edgeKind === 'shares_motif') ||
       b.daysAged - a.daysAged ||
       a.candidate.edgeId.localeCompare(b.candidate.edgeId),
   );
@@ -132,7 +130,8 @@ export function selectMasteredTransferBridge(input: SelectMasteredBridgeInput): 
     quietLine: `旧知引桥 · 你${timePrefix}已掌握《${sourceTitle}》`,
     sourceForm,
     targetForm,
-    sharedCore: cleanText(c.sharedSkeleton, 96),
+    sharedCore: c.sharedSkeleton!,
+    analogyBreakdown: c.analogyBreakdown!,
     ...(c.provenanceRef ? { provenanceRef: c.provenanceRef } : {}),
     policy: MASTERED_BRIDGE_POLICY,
   };

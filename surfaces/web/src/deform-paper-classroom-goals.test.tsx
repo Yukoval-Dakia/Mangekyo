@@ -105,6 +105,7 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
         writes.push(JSON.parse(String(init.body)));
         return json({ id: ROOM_ID, topic: '受力分析错因' }, 201);
       }
+      if (url.endsWith('/classrooms?status=active')) return json({ items: [], firstLessonMinutes: 3 });
       if (url.endsWith('/review')) return json([{ id: 'r1', concept: '受力分析错因', prompt: '静摩擦力方向如何判断？' }]);
       return json({ items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
     });
@@ -135,7 +136,9 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     await act(async () => { document.querySelector<HTMLFormElement>('.classroom-modal-form')!.requestSubmit(); });
     await flushMicrotasks(6);
     expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatchObject({ topic: '受力分析错因', studyMethodTemplateId: 'predict_counterexample_check' });
+    expect(writes[0]).toMatchObject({
+      topic: '受力分析错因', minutes: 3, studyMethodTemplateId: 'predict_counterexample_check',
+    });
     expect(onNavigate).toHaveBeenCalledWith(`/classroom/${ROOM_ID}`);
   });
 
@@ -226,13 +229,17 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     const heldPref = 'SENTINEL_HELD_PREF_NEVER_SEND';
     const refusalText = 'SENTINEL_REFUSAL_NEVER_SEND';
     const heldRefusal = 'SENTINEL_HELD_REFUSAL_NEVER_SEND';
+    const pref = { rev: 1, accessEpoch: '0', kind: 'preference', held: false, mayTeach: true } as const;
+    const refusal = { ...pref, kind: 'refusal', origin: 'learner' } as const;
     const items = [
-      ...Array.from({ length: 5 }, (_, i) => ({
-        id: `hp${i}`, rev: 1, accessEpoch: '0', kind: 'preference' as const, text: `${heldPref}_${i}`, held: true,
-      })),
-      { id: 'r1', rev: 1, accessEpoch: '0', kind: 'refusal' as const, text: refusalText, held: false },
-      { id: 'r2', rev: 1, accessEpoch: '0', kind: 'refusal' as const, text: heldRefusal, held: true },
-      { id: 'p1', rev: 1, accessEpoch: '0', kind: 'preference' as const, text: '先给提示不直接给答案', held: false },
+      ...Array.from({ length: 5 }, (_, i) => ({ ...pref, id: `hp${i}`, text: `${heldPref}_${i}`, held: true })),
+      ...['甲', '乙'].map(title => ({ ...refusal, id: title, text: refusalText,
+        feedback: { title, surface: 'today', at: 1000 } })),
+      { ...refusal, id: 'r2', text: heldRefusal, held: true },
+      { ...refusal, id: 'r3', text: '稍后', expired: true, reopenAt: new Date(10000).toISOString() },
+      { ...pref, id: 'p1', text: '先给提示不直接给答案' },
+      { ...pref, id: 'p2', text: '仅保存', mayTeach: false },
+      { ...pref, id: 'p3', text: '建档推测', origin: 'onboarding' as const, mayTeach: false },
     ];
     await using view = scoped(await mountComponent(
       <GoalsPrefsSection
@@ -247,7 +254,10 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     expect(cites.at(-1)?.text).toContain('期末稳过微积分');
     expect(cites.at(-1)?.text).toContain('先给提示不直接给答案');
     expect(draft?.topic).toBe('我的目标与偏好');
-    for (const secret of [heldPref, refusalText, heldRefusal]) {
+    const history = view.container.querySelector('details')!;
+    for (const text of ['建档推测', '稍后']) expect(history.textContent).toContain(text);
+    for (const title of ['甲', '乙']) expect(view.container.querySelector('.mn-goals-grid')!.textContent).toContain(title);
+    for (const secret of [heldPref, refusalText, heldRefusal, '建档推测', '仅保存', '甲', '乙']) {
       expect(JSON.stringify(cites)).not.toContain(secret);
       expect(JSON.stringify(draft)).not.toContain(secret);
     }

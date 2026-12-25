@@ -11,18 +11,14 @@ const node = (overrides: Partial<Parameters<typeof mergeCognitionOverviewForecas
 });
 
 it('memory overview keeps verified persisted metrics only for authorized fallback nodes', () => {
-  expect(mergeCognitionOverviewForecast(existing, node(), true)).toEqual({
-    ...existing, retrievability: 0.82, stabilityDays: 12.5, fallbackStatus: 'steady',
+  const weak = node({ status: 'weak', retrievability: null });
+  const cleared = { retrievability: null, stabilityDays: null, crossingAt: null };
+  expect(mergeCognitionOverviewForecast(existing, node(), true)).toEqual({ ...existing, fallbackStatus: 'steady' });
+  expect(mergeCognitionOverviewForecast(existing, weak, true)).toEqual({
+    ...cleared, fallbackStatus: 'fragile', beliefState: 'observed', priorBelief: null,
   });
-  expect(mergeCognitionOverviewForecast(existing, node({ status: 'weak', retrievability: null }), true)).toEqual({
-    beliefState: 'observed', priorBelief: null, retrievability: null, fallbackStatus: 'fragile',
-    stabilityDays: null, crossingAt: null,
-  });
-  expect(mergeCognitionOverviewForecast(existing, node({ retrievability: 0.61 }), true)).toMatchObject({
-    retrievability: 0.61, stabilityDays: null, crossingAt: null,
-  });
-  expect(mergeCognitionOverviewForecast(undefined, node({ status: 'weak', retrievability: null }), true))
-    .toMatchObject({
-    retrievability: null, stabilityDays: null, fallbackStatus: 'fragile',
-  });
+  const missing = mergeCognitionOverviewForecast(undefined, weak, true);
+  expect(missing).toMatchObject({ ...cleared, fallbackStatus: 'fragile' });
+  const revised = node({ retrievability: 0.61 });
+  expect(mergeCognitionOverviewForecast(existing, revised, true)).toMatchObject({ ...cleared, retrievability: 0.61 });
 });

@@ -1,6 +1,6 @@
 import {
   bindFactGrantHistory, bindFactMemoryHolds, factId, FactNotFoundError, isFactUnavailable, iterateObjectCatalog,
-  readAvailable, readFactOrigin, readFactRevHistory, readSupersedingFacts,
+  isRecord, listEffectRows, readAvailable, readFactOrigin, readFactRevHistory, readSupersedingFacts,
   type FactId, type FactReadOptions, type FactSnapshot, type Json, type LiveFactRow, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -19,7 +19,7 @@ import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/vi
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { recallClaimEvidence } from '@mangekyo/module-companion/views/belief';
 import {
-  ClaimInputError, claimType, claimValue, matchesClaimEvidence, type ClaimRef,
+  ClaimInputError, claimType, claimValue, matchesClaimEvidence, type ClaimRef, type SteerLocation,
 } from '@mangekyo/module-companion/views/claim';
 import { claimTurn, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import {
@@ -62,11 +62,34 @@ export async function readMemoryClaimOrigin(
   return { origin, basis };
 }
 
+// Only completed polls belong to the agent transcript. The stream and pending queue are not evidence.
+export async function acceptedSteers(tx: ReadTransaction, id: FactId, location?: SteerLocation) {
+  const source = await openFactWith(teachingRead(tx), id);
+  if (source?.type !== 'activity.studyTurn' || !isRecord(source.value) || source.value.turnOnly ||
+      source.value.memoryVersion !== 1 || source.value.caseId !== 'companion' || await createMemoryHoldChecker(tx)(id)) return [];
+  const rows = await listEffectRows(tx, {
+    ownerKind: 'session', ownerId: id, label: 'turn:steer', state: 'done', order: 'started_asc',
+    ...(location && { stepKey: location.step }),
+  });
+  return rows.flatMap(({ result, stepKey }) => {
+    const raw = isRecord(result) ? result.reply : result;
+    if (typeof raw !== 'string') return [];
+    const parsed: unknown = trySync(() => JSON.parse(raw));
+    const messages = Array.isArray(parsed) ? parsed : isRecord(parsed) ? parsed.steers : undefined;
+    if (!Array.isArray(messages)) return [];
+    return messages.flatMap((message: unknown, index) =>
+      (!location || index === location.index) && isRecord(message) && message.kind === 'steer' &&
+      typeof message.text === 'string' && typeof message.id === 'string'
+        ? [{ text: message.text, steer: { step: stepKey, index } }] : []);
+  });
+}
+
 export async function openEvidenceWith(
-  tx: ReadTransaction, read: FactReader, ref: ClaimRef, excerpt: string, start = 0,
+  tx: ReadTransaction, read: FactReader, ref: ClaimRef & { steer?: SteerLocation }, excerpt: string, start = 0,
 ) {
   const fact = await openFactWith(read, ref.id);
-  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return undefined;
+  const steer = fact && ref.steer && (await acceptedSteers(tx, ref.id, ref.steer))[0]?.text;
+  if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start, steer)) return undefined;
   return (await readFactOrigin(tx, ref.id, ref.rev))?.author === 'learner' ? fact : undefined;
 }
 
@@ -437,7 +460,7 @@ export async function openClaimBasis(
   const basis = await openClaimScope(claim, open);
   if (!basis) return { cause: 'basis_stale' } as const;
   basis.push(...lineage.basis);
-  return { source, evidence, excerpt, start, basis } as const;
+  return { source, evidence: evidence as ClaimRef & { steer?: SteerLocation }, excerpt, start, basis } as const;
 }
 
 export async function activeClaimSupport(

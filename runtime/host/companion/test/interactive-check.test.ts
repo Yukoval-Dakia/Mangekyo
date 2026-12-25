@@ -3,7 +3,7 @@ import { createToolResultArchive, validateToolSpecArgs, type PendingTurn } from 
 import { createSessionCompactionPrewarmer } from '@mangekyo/teaching/session-compaction-cache';
 import { type Db, stableId } from '@mangekyo/kernel/host-api';
 import { evaluateResponse, parseLearnerPrompt } from '@mangekyo/module-activity/views/interactive-check';
-import { learnerInteraction, witnessedColdProbe } from '../interactions.ts';
+import { blindChoice, learnerInteraction, witnessedColdProbe } from '../interactions.ts';
 import { readableAnswers } from '../readable-answers.ts';
 import { createBackgroundCompactionDispatch } from '../teach.ts';
 
@@ -22,6 +22,20 @@ it('冷测只接受服务端检查点所见的首轮唯一调用，有讲解、�
 
 const db = { snapshot: (_scope: unknown, run: (tx: object) => unknown) => run({}) } as Db;
 const turn = stableId('man-345');
+it('绑定盲选只公开原题和候选方法，逐题允许跳过', () => {
+  const pair = ['a', 'b'].map(id => ({
+    questionId: stableId(id), questionRev: 2, conceptId: stableId('c', id), purpose: ['teaching'],
+    prompt: '题干' + id, chapterTitle: '隐藏章', strategy: '方法' + id,
+    discriminator: { term: '判据', before: '旧', change: '新', after: ['甲', '乙'] },
+  }));
+  for (const [i, q] of pair.entries()) {
+    const prompt = parseLearnerPrompt(blindChoice(pair, i, turn));
+    expect(prompt).toMatchObject({ intent: 'discriminate', skippable: true, conceptIds: [q.conceptId] });
+    expect(prompt.fallback).toContain(q.prompt);
+    expect(prompt.promptMkx + prompt.fallback).not.toMatch(/隐藏章|判据/);
+    expect(evaluateResponse(prompt, { skipped: true }).outcome).toBe('skipped');
+  }
+});
 const interaction = () => learnerInteraction(db, turn, turn, false, false);
 const context = { round: 0, step: 1, callId: 'ask', priorRead: Promise.resolve(), archive: createToolResultArchive() };
 const slots = (path?: unknown, kind = 'text') => [{ slotId: 's', fields: [{ kind, ...(path !== undefined && { path }) }] }];

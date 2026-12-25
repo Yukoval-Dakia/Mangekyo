@@ -48,6 +48,10 @@ export function scrollToQuote(root: HTMLElement, locator: PassageLocator): boole
     block: 'center',
     behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
   });
+  if (root.scrollHeight > root.clientHeight && typeof range.getBoundingClientRect === 'function') {
+    const delta = range.getBoundingClientRect().top - root.getBoundingClientRect().top;
+    root.scrollTop += delta - root.clientHeight / 2;
+  }
   try {
     const registry = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
     const Ctor = (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;

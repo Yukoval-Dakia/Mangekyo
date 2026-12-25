@@ -45,6 +45,28 @@ function stubViewport(desktop: boolean) {
   }));
 }
 
+function mockIntake(postCalls?: Array<{ url: string; body: unknown }>) {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (method === 'POST') postCalls?.push({ url, body: init?.body });
+    if (url.endsWith('/api/lifecycle')) {
+      return new Response(JSON.stringify({ watermark: '0', tombstones: [] }), {
+        status: 200, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' },
+      });
+    }
+    if (url.endsWith('/api/intake')) {
+      const fd = init?.body as FormData;
+      const text = await (fd.get('file') as File).text();
+      return new Response(
+        JSON.stringify({ id: CONCEPT_ID, purposePreset: 'turn_only', title: '仅本轮提问', fullText: text, rev: 1 }),
+        { status: 201, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' } },
+      );
+    }
+    return new Response('{}', { headers: { 'content-type': 'application/json' } });
+  });
+}
+
 function mockStream() {
   const stream = Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource;
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
@@ -99,12 +121,11 @@ it('MAN-431 课堂与练习册核对提醒去工程术语、展示完整动作�
   vi.spyOn(transport, 'api').mockImplementation(async url =>
     String(url).includes('/fault-patterns') ? { patterns: returned, quietMode: true } : {},
   );
-  await using view = scoped(await mountComponent(
-    <ClassroomHandoutPane
-      room={room} focusedBlockId={null} onFocusBlock={vi.fn()}
-      onRoomUpdated={vi.fn()} onArchive={async () => false} archiving={false}
-    />,
+  const mountPane = async (current: Classroom) => scoped(await mountComponent(
+    <ClassroomHandoutPane room={current} focusedBlockId={null} onFocusBlock={vi.fn()}
+      onRoomUpdated={vi.fn()} onArchive={async () => false} archiving={false} />,
   ));
+  await using view = await mountPane(room);
   await vi.waitFor(() => expect(view.container.querySelector('.wbv2-inhibition-anchor')).toBeTruthy());
   const aside = view.container.querySelector('aside.wbv2-inhibition-anchor')!;
   expect(aside.getAttribute('aria-label')).toContain('区间最值');
@@ -116,12 +137,7 @@ it('MAN-431 课堂与练习册核对提醒去工程术语、展示完整动作�
     ...basePattern,
     anchor: { lureCue: '', holdOldIntuition: '', tenSecondCheck: '', formatted: '[区间最值] → [截断…]' },
   }];
-  await using emptyView = scoped(await mountComponent(
-    <ClassroomHandoutPane
-      room={{ ...room, id: ROOM_B, sessionId: 's2' }} focusedBlockId={null}
-      onFocusBlock={vi.fn()} onRoomUpdated={vi.fn()} onArchive={async () => false} archiving={false}
-    />,
-  ));
+  await using emptyView = await mountPane({ ...room, id: ROOM_B, sessionId: 's2' });
   await flushMicrotasks(6);
   expect(emptyView.container.querySelector('.classroom-block-anchor')).toBeNull();
 
@@ -148,26 +164,14 @@ it('MAN-671 待学跳过按回执反馈、409/断网不假成功保草稿，已�
   const origScroll = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = scrollSpy;
   try {
-    const qUnpresented: HandoutBlock = {
-      id: 'q1', kind: 'question', title: '待学题', status: 'unpresented',
-      questionRef: { id: 'iq1', rev: 1, source: 'inline' },
-      snapshot: { prompt: '求速度', kind: 'short-answer' },
-    };
-    const qPresented: HandoutBlock = {
-      id: 'q2', kind: 'question', title: '已呈现题', status: 'presented',
-      questionRef: { id: 'iq2', rev: 1, source: 'inline' },
-      snapshot: { prompt: '求位移', kind: 'short-answer' },
-    };
-    const qFinal: HandoutBlock = {
-      id: 'q3', kind: 'question', title: '末题', status: 'presented',
-      questionRef: { id: 'iq3', rev: 1, source: 'inline' },
-      snapshot: { prompt: '求加速度', kind: 'short-answer' },
-    };
-    const qSkipped: HandoutBlock = {
-      id: 'q4', kind: 'question', title: '已跳题', status: 'skipped',
-      questionRef: { id: 'iq4', rev: 1, source: 'inline' },
-      snapshot: { prompt: '略', kind: 'short-answer' },
-    };
+    const question = (id: string, title: string, prompt: string, status: HandoutBlock['status']): HandoutBlock => ({
+      id, kind: 'question', title, status, questionRef: { id: 'i' + id, rev: 1, source: 'inline' },
+      snapshot: { prompt, kind: 'short-answer' },
+    });
+    const qUnpresented = question('q1', '待学题', '求速度', 'unpresented');
+    const qPresented = question('q2', '已呈现题', '求位移', 'presented');
+    const qFinal = question('q3', '末题', '求加速度', 'presented');
+    const qSkipped = question('q4', '已跳题', '略', 'skipped');
     const makeRoom = (blocks: HandoutBlock[], rev = 1): Classroom => ({
       id: ROOM_A, rev, topic: '运动学', minutes: 10, status: 'active', sessionId: 's-671',
       steps: [], activeStepId: null, handout: { version: 2, rev, blocks },
@@ -231,33 +235,24 @@ it('MAN-671 待学跳过按回执反馈、409/断网不假成功保草稿，已�
     // Unpresented block: draft preserved, disabled while pending, 409 shows only alert (no fake status).
     const textarea = blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')!;
     await setInputValue(textarea, '未提交草稿 v=at');
-    const skipBtn = findPivotBtn('q1', '先跳过')!;
-    await clickElement(skipBtn);
-    expect(skipBtn.disabled).toBe(true);
-    expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
-    await clickElement(skipBtn);
-    expect(writeCalls).toHaveLength(1);
-
-    await act(async () => {
-      patchGate.reject(new transport.ApiError(409, '课堂已更新，请刷新。', 'version_conflict'));
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain('课堂已更新');
-    expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
-    expect(blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('未提交草稿 v=at');
-
-    // Network error also leaves draft intact and shows no success note.
-    patchGate = Promise.withResolvers();
-    await clickElement(findPivotBtn('q1', '先跳过')!);
-    await act(async () => {
-      patchGate.reject(new TypeError('Failed to fetch'));
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
-    expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
-    expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
-    expect(blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('未提交草稿 v=at');
+    const failures = [new transport.ApiError(409, '课堂已更新，请刷新。', 'version_conflict'),
+      new TypeError('Failed to fetch')];
+    for (const [index, error] of failures.entries()) {
+      patchGate = Promise.withResolvers();
+      const skipBtn = findPivotBtn('q1', '先跳过')!;
+      await clickElement(skipBtn);
+      expect(skipBtn.disabled).toBe(true);
+      expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
+      await clickElement(skipBtn);
+      expect(writeCalls).toHaveLength(index + 1);
+      await act(async () => { patchGate.reject(error); });
+      await flushMicrotasks();
+      const alert = view.container.querySelector('[role="alert"]');
+      expect(alert).toBeTruthy();
+      if (error instanceof transport.ApiError) expect(alert?.textContent).toContain('课堂已更新');
+      expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
+      expect(blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('未提交草稿 v=at');
+    }
 
     // Authoritative skip receipt updates block to skipped and shows status.
     patchGate = Promise.withResolvers();
@@ -286,6 +281,29 @@ it('MAN-671 待学跳过按回执反馈、409/断网不假成功保草稿，已�
   }
 });
 
+function mockEcho(
+  lookup: (id: string) => Classroom | Promise<Classroom> | undefined, sessionId: string, message: string,
+) {
+  const postCalls: Array<{ url: string; body: unknown }> = [];
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    if (init?.method === 'POST') postCalls.push({ url: path, body: init.body });
+    if (path.startsWith('/classrooms/')) return lookup(path.slice('/classrooms/'.length)) ?? {};
+    if (path.startsWith('/sessions/')) return { id: sessionId, caseId: 'companion', status: 'ready', turns: [] };
+    if (path === '/sessions') return {
+      id: 's-curiosity', caseId: 'companion', status: 'ready', currentTurnId: 't1', turns: [{ ...turn, message }],
+    };
+    return {};
+  });
+  mockIntake(postCalls);
+  return postCalls;
+}
+
+async function expectBlocked(container: HTMLElement, prompt: string) {
+  await act(async () => { openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt }); });
+  await flushMicrotasks();
+  expect(container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+}
+
 it.each([
   { status: 'finished' as const, desktop: true, entry: 'id' as const },
   { status: 'archived' as const, desktop: false, entry: 'session' as const },
@@ -305,40 +323,7 @@ it.each([
     [ROOM_A]: roomData(ROOM_A, '力学复盘', status, ECHO_A),
     [ROOM_B]: roomData(ROOM_B, '函数对比', 'finished', ECHO_B),
   };
-  const postCalls: Array<{ url: string; body: unknown }> = [];
-  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
-    const url = String(path);
-    if (init?.method === 'POST') postCalls.push({ url, body: init.body });
-    if (url === `/classrooms/${ROOM_A}`) return rooms[ROOM_A]!;
-    if (url === `/classrooms/${ROOM_B}`) return rooms[ROOM_B]!;
-    if (url.startsWith('/sessions/')) return { id: 'sess', caseId: 'companion', status: 'ready', turns: [] };
-    if (url === '/sessions') {
-      return {
-        id: 's-curiosity', caseId: 'companion', status: 'ready', currentTurnId: 't1',
-        turns: [{ ...turn, message: '回声专用答复' }],
-      };
-    }
-    return {};
-  });
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input instanceof Request ? input.url : input);
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    if (method === 'POST') postCalls.push({ url, body: init?.body });
-    if (url.endsWith('/api/lifecycle')) {
-      return new Response(JSON.stringify({ watermark: '0', tombstones: [] }), {
-        status: 200, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' },
-      });
-    }
-    if (url.endsWith('/api/intake')) {
-      const fd = init?.body as FormData;
-      const text = await (fd.get('file') as File).text();
-      return new Response(
-        JSON.stringify({ id: CONCEPT_ID, purposePreset: 'turn_only', title: '仅本轮提问', fullText: text, rev: 1 }),
-        { status: 201, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' } },
-      );
-    }
-    return new Response('{}', { headers: { 'content-type': 'application/json' } });
-  });
+  const postCalls = mockEcho(id => rooms[id], 'sess', '回声专用答复');
 
   const chats = { data: [{ id: 'old-chat', title: '历史对话', caseId: 'companion' }], error: false, reload: vi.fn() };
   function ShellHarness({ initialRoute }: { initialRoute: string }) {
@@ -375,6 +360,18 @@ it.each([
   const shellEl = () => view.container.querySelector('.product-shell')!;
   const sheet = () => view.container.querySelector<HTMLElement>('aside.desk-lens-sheet');
   const echoBtn = () => view.container.querySelector<HTMLButtonElement>('.curiosity-echo button')!;
+  const navigate = async (target: string) => {
+    await clickElement(view.container.querySelector(`[data-nav="${target}"]`)!);
+    await flushMicrotasks(6);
+    expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  };
+  const openEcho = async (title: string) => {
+    await clickElement(echoBtn());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flushMicrotasks(8);
+    expect(shellEl().getAttribute('data-drawer')).toBe('companion');
+    expect(sheet()?.textContent).toContain(title);
+  };
 
   await vi.waitFor(() => expect(echoBtn()).toBeTruthy());
   expect(view.container.querySelector('.drawer-switch')).toBeNull();
@@ -398,14 +395,10 @@ it.each([
   expect(consumePendingCompanionBacktrace()).toBeNull();
 
   // Cold-open curiosity echo: waits for lazy UnifiedDeskLens & effects, stays open!
-  await clickElement(echoBtn());
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await flushMicrotasks(8);
-  expect(shellEl().getAttribute('data-drawer')).toBe('companion');
+  await openEcho('力学复盘');
   expect(sheet()?.getAttribute('data-open')).toBe('true');
   expect(sheet()?.getAttribute('role')).toBe(desktop ? 'complementary' : 'dialog');
   expect(sheet()?.getAttribute('data-docked')).toBe(desktop ? 'true' : null);
-  expect(sheet()?.textContent).toContain('力学复盘');
   expect(sheet()?.textContent).toContain(ECHO_A.topic);
   expect(sheet()?.querySelector('.pen-scratch-thumb')).toBeNull();
   expect(postCalls).toHaveLength(0);
@@ -421,10 +414,7 @@ it.each([
   await pressKey(window, 'Escape');
   await flushMicrotasks();
   expect(shellEl().getAttribute('data-drawer')).toBe('none');
-  await clickElement(echoBtn());
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('companion');
-  expect(sheet()?.textContent).toContain('力学复盘');
+  await openEcho('力学复盘');
   expect(composer().value).toBe('');
 
   // Submit explicitly -> verifies turn_only intake & session payload contain only question + topic + supplement.
@@ -441,9 +431,7 @@ it.each([
   await vi.waitFor(() => expect(sheet()?.textContent).toContain('回声专用答复'));
 
   // Closing curiosity or leaving to /today clears the exploration session before ordinary companion opens.
-  await clickElement(view.container.querySelector('[data-nav="today"]')!);
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  await navigate('today');
   await clickElement(view.container.querySelector('.drawer-switch')!);
   await flushMicrotasks(6);
   expect(shellEl().getAttribute('data-drawer')).toBe('companion');
@@ -453,23 +441,15 @@ it.each([
   await flushMicrotasks();
 
   // Switch room (A -> B): closes sidebar and leaves no Room A residue.
-  await clickElement(view.container.querySelector('[data-nav="room-b"]')!);
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  await navigate('room-b');
   await vi.waitFor(() => expect(view.container.textContent).toContain('函数对比'));
-  await clickElement(echoBtn());
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('companion');
-  expect(sheet()?.textContent).toContain('函数对比');
+  await openEcho('函数对比');
   expect(sheet()?.textContent).not.toContain('力学复盘');
   expect(sheet()?.textContent).not.toContain(ECHO_A.topic);
 
   // Returning back to /classroom closes curiosity sidebar and leaves no residue when opening companion.
-  await clickElement(view.container.querySelector('[data-nav="back"]')!);
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
-  await clickElement(view.container.querySelector('[data-nav="room-b"]')!);
-  await flushMicrotasks(6);
+  await navigate('back');
+  await navigate('room-b');
 
   // Reference & backtrace slots work on classroom; switching to companion tab does not bypass restriction.
   await act(async () => { openReferenceWorkslot({ id: CONCEPT_ID, title: '参考资料' }); });
@@ -485,31 +465,19 @@ it.each([
   expect(shellEl().getAttribute('data-drawer')).toBe('none');
 
   // Entering classroom from /today with an open companion drawer collapses the old drawer.
-  await clickElement(view.container.querySelector('[data-nav="today"]')!);
-  await flushMicrotasks();
+  await navigate('today');
   await act(async () => { openDeskLens('companion', { title: '今日问题', prompt: '无关旧问题' }); });
   await flushMicrotasks();
   expect(shellEl().getAttribute('data-drawer')).toBe('companion');
-  await clickElement(view.container.querySelector('[data-nav="room-a"]')!);
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  await navigate('room-a');
 
   // Print route blocks curiosity echo open.
-  await clickElement(view.container.querySelector('[data-nav="print"]')!);
-  await flushMicrotasks();
-  await act(async () => {
-    openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt: '打印页测试' });
-  });
-  await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  await navigate('print');
+  await expectBlocked(view.container, '打印页测试');
 
   // Textbook echo on /textbooks/page continues working normally.
-  await clickElement(view.container.querySelector('[data-nav="textbook"]')!);
-  await flushMicrotasks();
-  await clickElement(echoBtn());
-  await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('companion');
-  expect(sheet()?.textContent).toContain('活教材');
+  await navigate('textbook');
+  await openEcho('活教材');
 });
 
 it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开，完整页按 MAN-494 交接', async () => {
@@ -523,22 +491,17 @@ it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开�
   });
   expect(classroomRoomIdentity('/classroom#frag?session=legacy-1')).toBeNull();
 
-  // Unmounted / non-room classroom routes fail closed.
-  for (const r of ['/classroom/session', `/classroom/${ROOM_A}/unknown`, '/classroom?session=legacy-1']) {
-    await using view = scoped(await mountComponent(
-      <AppShell
-        route={r} active="/classroom" breadcrumb={['课堂']} settings={settings}
-        chats={{ data: [], error: false, reload: vi.fn() }} materials={[]}
-        onNavigate={vi.fn()} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}
-      >
-        <div />
-      </AppShell>,
-    ));
-    await act(async () => {
-      openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt: '未注册拦截' });
-    });
-    await flushMicrotasks();
-    expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+  const roomRoute = `/classroom/${ROOM_A}`;
+  const mountShell = async (route = roomRoute) => scoped(await mountComponent(
+    <AppShell route={route} active="/classroom" breadcrumb={['课堂']} settings={settings}
+      chats={{ data: [], error: false, reload: vi.fn() }} materials={[]}
+      onNavigate={vi.fn()} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}>
+      {route === roomRoute ? <ClassroomRoom id={ROOM_A} /> : <div />}
+    </AppShell>,
+  ));
+  for (const route of ['/classroom/session', roomRoute + '/unknown', '/classroom?session=legacy-1']) {
+    await using view = await mountShell(route);
+    await expectBlocked(view.container, '未注册拦截');
   }
 
   let currentRoom: Classroom = {
@@ -546,62 +509,18 @@ it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开�
     sessionId: 's-act', steps: [], activeStepId: null, curiosityEcho: ECHO_A,
   };
   let roomGate: PromiseWithResolvers<Classroom> | null = Promise.withResolvers<Classroom>();
-  vi.spyOn(transport, 'api').mockImplementation(async path => {
-    const url = String(path);
-    if (url === `/classrooms/${ROOM_A}`) return roomGate ? roomGate.promise : currentRoom;
-    if (url === '/sessions') {
-      return {
-        id: 's-curiosity', caseId: 'companion', status: 'ready', currentTurnId: 't1',
-        turns: [{ ...turn, message: '回声已发送' }],
-      };
-    }
-    if (url.startsWith('/sessions/')) return { id: 's-act', caseId: 'companion', status: 'ready', turns: [] };
-    return {};
-  });
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input instanceof Request ? input.url : input);
-    if (url.endsWith('/api/lifecycle')) {
-      return new Response(JSON.stringify({ watermark: '0', tombstones: [] }), {
-        status: 200, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' },
-      });
-    }
-    if (url.endsWith('/api/intake')) {
-      const fd = init?.body as FormData;
-      const text = await (fd.get('file') as File).text();
-      return new Response(
-        JSON.stringify({ id: CONCEPT_ID, purposePreset: 'turn_only', title: '仅本轮提问', fullText: text, rev: 1 }),
-        { status: 201, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' } },
-      );
-    }
-    return new Response('{}', { headers: { 'content-type': 'application/json' } });
-  });
+  mockEcho(id => id === ROOM_A ? roomGate?.promise ?? currentRoom : undefined, 's-act', '回声已发送');
 
   // Loading and read-failure classroom states fail closed.
   {
-    await using loadView = scoped(await mountComponent(
-      <AppShell
-        route={`/classroom/${ROOM_A}`} active="/classroom" breadcrumb={['课堂']} settings={settings}
-        chats={{ data: [], error: false, reload: vi.fn() }} materials={[]}
-        onNavigate={vi.fn()} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}
-      >
-        <ClassroomRoom id={ROOM_A} />
-      </AppShell>,
-    ));
-    await act(async () => {
-      openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt: '加载中拦截' });
-    });
-    await flushMicrotasks();
-    expect(loadView.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+    await using loadView = await mountShell();
+    await expectBlocked(loadView.container, '加载中拦截');
     await act(async () => {
       roomGate!.reject(new transport.ApiError(404, 'not found', 'not_found'));
       await Promise.resolve();
     });
     await flushMicrotasks(4);
-    await act(async () => {
-      openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt: '失败态拦截' });
-    });
-    await flushMicrotasks();
-    expect(loadView.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+    await expectBlocked(loadView.container, '失败态拦截');
   }
   roomGate = null;
 
@@ -615,22 +534,10 @@ it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开�
       ...(variant.carePause ? { carePause: true } : {}),
       sessionId: 's-act', steps: [], activeStepId: null, curiosityEcho: variant.echo,
     };
-    await using view = scoped(await mountComponent(
-      <AppShell
-        route={`/classroom/${ROOM_A}`} active="/classroom" breadcrumb={['课堂']}
-        settings={settings} chats={{ data: [], error: false, reload: vi.fn() }} materials={[]}
-        onNavigate={vi.fn()} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}
-      >
-        <ClassroomRoom id={ROOM_A} />
-      </AppShell>,
-    ));
+    await using view = await mountShell();
     await vi.waitFor(() => expect(view.container.textContent).toContain('边界课'));
     expect(view.container.querySelector('.curiosity-echo')).toBeNull();
-    await act(async () => {
-      openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt: '越权打开' });
-    });
-    await flushMicrotasks();
-    expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+    await expectBlocked(view.container, '越权打开');
   }
 
   // MAN-494 pre-send & post-send full-page handoff from archived classroom curiosity echo.
@@ -653,38 +560,30 @@ it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开�
       </AppShell>
     );
   }
-  {
+  for (const sendFirst of [false, true]) {
     await using view = scoped(await mountComponent(<HandoffHarness />));
-    await vi.waitFor(() => expect(view.container.querySelector('.curiosity-echo button')).toBeTruthy());
-    await clickElement(view.container.querySelector('.curiosity-echo button')!);
+    const { container } = view;
+    await vi.waitFor(() => expect(container.querySelector('.curiosity-echo button')).toBeTruthy());
+    await clickElement(container.querySelector('.curiosity-echo button')!);
     await act(async () => { await vi.dynamicImportSettled(); });
     await flushMicrotasks(6);
-    const input = view.container.querySelector<HTMLTextAreaElement>('form[data-purpose-mode="turn_only"] textarea')!;
-    await setInputValue(input, '带去完整页的补充');
-    const fullBtn = [...view.container.querySelectorAll('.desk-lens-toolbar-actions button')]
+    const form = container.querySelector<HTMLFormElement>('form[data-purpose-mode="turn_only"]')!;
+    const draft = sendFirst ? '发完再进完整页' : '带去完整页的补充';
+    await setInputValue(form.querySelector('textarea')!, draft);
+    if (sendFirst) {
+      await clickElement(form.querySelector('button[type="submit"]')!);
+      await vi.waitFor(() => expect(container.textContent).toContain('回声已发送'));
+    }
+    const fullBtn = [...container.querySelectorAll('.desk-lens-toolbar-actions button')]
       .find(b => b.textContent === '完整页')!;
     await clickElement(fullBtn);
     await act(async () => { await vi.dynamicImportSettled(); });
     await flushMicrotasks(8);
-    expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
-    expect(view.container.querySelector('.chat-composer .companion-quote-chip')?.textContent).toContain('结课交接');
-    expect(view.container.querySelector<HTMLTextAreaElement>('.chat-composer textarea')?.value).toBe('带去完整页的补充');
-  }
-  {
-    await using sentView = scoped(await mountComponent(<HandoffHarness />));
-    await vi.waitFor(() => expect(sentView.container.querySelector('.curiosity-echo button')).toBeTruthy());
-    await clickElement(sentView.container.querySelector('.curiosity-echo button')!);
-    await act(async () => { await vi.dynamicImportSettled(); });
-    await flushMicrotasks(6);
-    const sentForm = sentView.container.querySelector<HTMLFormElement>('form[data-purpose-mode="turn_only"]')!;
-    await setInputValue(sentForm.querySelector('textarea')!, '发完再进完整页');
-    await clickElement(sentForm.querySelector('button[type="submit"]')!);
-    await vi.waitFor(() => expect(sentView.container.textContent).toContain('回声已发送'));
-    const postFullBtn = [...sentView.container.querySelectorAll('.desk-lens-toolbar-actions button')]
-      .find(b => b.textContent === '完整页')!;
-    await clickElement(postFullBtn);
-    await flushMicrotasks(6);
-    expect(navigated.at(-1)).toBe('/companion?session=s-curiosity');
-    expect(sentView.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+    expect(container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+    if (sendFirst) expect(navigated.at(-1)).toBe('/companion?session=s-curiosity');
+    else {
+      expect(container.querySelector('.chat-composer .companion-quote-chip')?.textContent).toContain('结课交接');
+      expect(container.querySelector<HTMLTextAreaElement>('.chat-composer textarea')?.value).toBe(draft);
+    }
   }
 });

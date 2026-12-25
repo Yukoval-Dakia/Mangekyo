@@ -220,7 +220,7 @@ export async function readWarmStartAnchor(
         ? (await readReflectionPins(tx, fact, check, links.filter(item => item.pageId === pageId))).pinned
           .find(item => item.conceptId === conceptId) : undefined;
       const pin = manual?.id ?? accepted?.blockId;
-      anchors.push({ pageId, blockId: pin ?? block.id, conceptId, kind: pin ? 'thoughtPin' : 'core' });
+      anchors.push({ pageId, pageRev: fact.ref.rev, blockId: pin ?? block.id, conceptId, kind: pin ? 'thoughtPin' : 'core' });
       if (pin) break;
     }
     if (anchors.length) break;

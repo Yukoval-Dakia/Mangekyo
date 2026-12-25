@@ -1,5 +1,5 @@
 import {
-  FactNotFoundError, factId, activeFactBatches, iteratePendingProposals,
+  FactNotFoundError, factId, iteratePendingProposals, listFactIds, listRevisionProvenance,
   type FactId, type FactSnapshot, type MasteryBeliefV2, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { type AssetBasis, AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
@@ -33,6 +33,7 @@ export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
   readonly refused?: GraphRefusalState;
   readonly evolutionEvidence?: boolean;
   readonly motifEvidence?: boolean;
+  readonly practiceOnly?: boolean;
   readonly verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
 };
 export type KnowledgeGraphNodeCounts = { readonly questions: number; readonly textbooks: number; readonly notes: number; readonly externalBlocks: number };
@@ -58,6 +59,7 @@ export type KnowledgeGraphNodeDraft = {
   readonly questions: readonly GraphResource[];
   readonly textbooks: readonly GraphResource[];
   readonly sources: readonly GraphResource[];
+  readonly learnerNoteCount?: number;
   readonly chapters?: readonly { id: FactId; title: string }[];
   readonly id: FactId; readonly rev: Revision; readonly factType: 'content.asset' | 'activity.workspaceEntry';
   readonly entityKind: KnowledgeGraphHubKind; readonly title: string; readonly aliases: readonly string[];
@@ -115,7 +117,10 @@ async function* graphCandidates(
   tx: ContentReadScope, access: KnowledgeGraphOverviewAccess, types: string[], kinds?: readonly string[],
 ) {
   const { read, purpose } = access;
-  for await (const ids of activeFactBatches(tx, { types, purpose, ...compact({ kinds }) })) {
+  // Enumerate addresses once in id order. Only hydrate a bounded batch, including the last partial batch.
+  const addresses = await listFactIds(tx, { types, purpose, order: 'id', ...(kinds && { jsonField: ['kind', kinds] }) });
+  for (let offset = 0; offset < addresses.length; offset += 256) {
+    const ids = addresses.slice(offset, offset + 256);
     await read.preloadFollowing?.(ids);
     const candidates: FactSnapshot[] = [];
     const sources = new Set<FactId>();
@@ -333,6 +338,7 @@ export async function readAuthorizedKnowledgeGraph(
   const resourceOf = (fact: FactSnapshot, fallback: string): GraphResource => ({
     id: fact.ref.id, factType: fact.type, title: firstNonEmpty(fact.value, 'title', 'name', 'fileName') ?? fallback,
   });
+  const noteRefs = new Map<string, FactSnapshot['ref']>();
   const chapters = new Map<FactId, Map<FactId, string>>();
   const nodeMap = new Map<FactId, Hub & { resources: Resources }>();
   const entityBasis = new Map<FactId, readonly AssetBasis[]>();
@@ -344,7 +350,7 @@ export async function readAuthorizedKnowledgeGraph(
     if (type === assetType) {
       const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
       const asset = parseAsset(snapshot.value);
-      if (asset.basis?.length && !access.motifEvidence) entityBasis.set(snapshot.ref.id, asset.basis);
+      if (asset.basis?.length) entityBasis.set(snapshot.ref.id, asset.basis);
       for (const ref of redirects) aliasToCanonical.set(ref.id, snapshot.ref.id);
       if (redirects.length) {
         const old = parseAsset((await access.read.fact(id, { mode: 'following' })).value);
@@ -392,6 +398,17 @@ export async function readAuthorizedKnowledgeGraph(
     const external = isExternalSourceFact(fact);
     if (external && !await access.verifyFact?.(fact)) return;
     if (fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact)) return;
+    if (!external && kind === 'note') {
+      const current = await access.read.fact(fact.ref.id, { mode: 'following' });
+      if (current.ref.rev !== fact.ref.rev || current.accessEpoch !== fact.accessEpoch) return;
+      const value = record(current.value);
+      const source = value.source;
+      if (fact.type === 'activity.organizerNote' && isPlainObject(source) && typeof source.id === 'string') {
+        const original = await access.read.fact(factId(source.id), { mode: 'following' });
+        if (isExternalSourceFact(original) && !await access.verifyFact?.(original)) return;
+      }
+      if (firstNonEmpty(value, 'markdown', 'body')) noteRefs.set(fact.ref.id, fact.ref);
+    }
     const item = resourceOf(fact, external ? '外部笔记' : kind === 'note' ? '关联笔记' : '关联原件');
     if (fact.type === 'activity.intakeDocument') {
       item.id = firstNonEmpty(fact.value, 'materialId') ?? item.id;
@@ -459,7 +476,7 @@ export async function readAuthorizedKnowledgeGraph(
       verified: false, verificationMethod: null, confidence: null, sourceRefs: [],
     });
   };
-  await openEach(edgesOf(workspaceEntryType, ['relation']), row => recordLegacyRelation(row.ref.id));
+  if (!access.practiceOnly) await openEach(edgesOf(workspaceEntryType, ['relation']), row => recordLegacyRelation(row.ref.id));
   await openEach(edgesOf(knowledgeEdgeType), async ({ ref: { id } }) => {
     const opened = await openOverviewEdge(tx, access, id);
     if (!opened) return;
@@ -518,7 +535,9 @@ export async function readAuthorizedKnowledgeGraph(
     }
   });
 
-  await openEach(edgesOf(workspaceEntryType, ['question', 'page']), async ({ ref: { id } }) => {
+  // Node practice replaces the display links with the bank's authorized target edges.
+  const legacy = access.practiceOnly ? [] : edgesOf(workspaceEntryType, ['question', 'page']);
+  await openEach(legacy, async ({ ref: { id } }) => {
     const opened = await openLegacyWorkspaceEntry(access, id);
     if (!opened || !legacyResource(opened.value.kind)) return;
     const { ref } = opened.fact;
@@ -529,11 +548,7 @@ export async function readAuthorizedKnowledgeGraph(
         target.resources.questions.set(ref.id, resourceOf(opened.fact, '关联题目'));
         linkQuestion(target.id, ref, { id: ref.id, rev: ref.rev, type: workspaceEntryType });
       } else {
-        const resource = resourceOf(opened.fact, '关联笔记');
-        target.resources.notes.set(ref.id, resource);
-        if (evolutionLinks) getOrInit(evolutionLinks, target.id, (): EvolutionLink[] => []).push({
-          fact: opened.fact, resource, explains: false,
-        });
+        await recordSource(target, opened.fact, 'note');
       }
     }
   });
@@ -575,7 +590,7 @@ export async function readAuthorizedKnowledgeGraph(
   });
 
   const pendingProposals: KnowledgeGraphProposal[] = [];
-  const proposalRows = evolutionLinks ? [] : iteratePendingProposals(tx, graphProposalCommands);
+  const proposalRows = evolutionLinks || access.practiceOnly ? [] : iteratePendingProposals(tx, graphProposalCommands);
   await openEach(proposalRows, async row => {
     const proposal = await openPendingGraphProposal(access, row);
     if (!proposal) return;
@@ -589,12 +604,15 @@ export async function readAuthorizedKnowledgeGraph(
     || error instanceof KnowledgeEdgeCycleError
   ));
 
+  const authors = await listRevisionProvenance(tx, [...noteRefs.values()]);
+  const ownNotes = new Set<string>(authors.filter(r => r.author === 'learner').map(r => r.id));
   const nodes = Array.from(nodeMap.values(), ({ resources, ...node }) => {
     const { questions, textbooks, notes, externalBlocks } = resources;
     const counts = { questions: questions.size, textbooks: textbooks.size, notes: notes.size, externalBlocks: externalBlocks.size };
     const linked = chapters.get(node.id);
     return {
       ...node, aliases: [...new Set([...node.aliases, ...redirectedNames.get(node.id) ?? []])],
+      learnerNoteCount: [...notes.keys()].filter(id => ownNotes.has(id)).length,
       counts, questions: [...questions.values()], textbooks: [...textbooks.values()],
       sources: [...notes.values(), ...externalBlocks.values()],
       ...(linked ? { chapters: [...linked].map(([id, title]) => ({ id, title })) } : {}),

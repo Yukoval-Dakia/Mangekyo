@@ -14,7 +14,7 @@ export type InterleavedEdge = Authorized & {
   kind: string; from: string; to: string; scope: string;
 };
 export type InterleavedQuestion = Authorized & {
-  questionId: string; conceptId: string; prompt: string; chapterTitle: string; strategy: string;
+  questionId: string; questionRev: number; conceptId: string; prompt: string; chapterTitle: string; strategy: string;
   discriminator: { term: string; change: string; before: string; after: readonly string[] };
 };
 export type InterleavedContext = {
@@ -47,7 +47,8 @@ export function interleavedQuiet(context: InterleavedContext) {
 
 function eligible(q: InterleavedQuestion) {
   const d = q.discriminator;
-  return permitsInterleaving(q.purpose) && d && d.after.length === 2 && d.after[0]?.trim() !== d.after[1]?.trim() &&
+  return Number.isSafeInteger(q.questionRev) && q.questionRev > 0 && permitsInterleaving(q.purpose) &&
+    d && d.after.length === 2 && d.after[0]?.trim() !== d.after[1]?.trim() &&
     [q.questionId, q.prompt, q.chapterTitle, q.strategy, d.term, d.change, d.before, ...d.after].every(s => s.trim());
 }
 

@@ -3,12 +3,12 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { Connection } from '@temporalio/client';
-import pg from 'pg';
+const requireHost = createRequire(new URL('../../../runtime/host/package.json', import.meta.url));
 
 export const jsonHeaders = { 'content-type': 'application/json' };
 
@@ -53,6 +53,7 @@ export function spawnStudio({ port, env, cwd = fileURLToPath(new URL('../../../r
 
 export async function temporalNamespace(address, schema) {
   const namespace = schema.replaceAll('_', '-');
+  const { Connection } = requireHost('@temporalio/client');
   const connection = await Connection.connect({ address });
   try {
     await connection.workflowService.registerNamespace({ namespace, workflowExecutionRetentionPeriod: { seconds: 86_400 } });
@@ -68,7 +69,8 @@ export async function isolatedSchema(databaseUrl, prefix = 'test_gui_') {
   const schema = prefix + randomUUID().replaceAll('-', '');
   const directory = resolve(process.argv[2] ?? 'node_modules/.cache/' + schema);
   await mkdir(directory, { recursive: true });
-  const pool = new pg.Pool({ connectionString: database.href, options: '-c search_path=' + schema });
+  const { Pool } = requireHost('pg');
+  const pool = new Pool({ connectionString: database.href, options: '-c search_path=' + schema });
   return { database, schema, directory, pool };
 }
 

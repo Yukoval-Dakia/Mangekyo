@@ -29,7 +29,7 @@ import {
 } from './offering-artifact-checks.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
 import {
-  isSurfaceAnchorLocked, observedSlot, permitsOffering, surfaceBoundary, surfaceRhythm, type SurfaceRhythm,
+  isSurfaceAnchorLocked, observedSlot, permitsOffering, reviewObservation, surfaceBoundary, surfaceRhythm, type SurfaceRhythm,
 } from './surface-policy.ts';
 
 export type { AudioReadinessProbe, OfferingArtifactClass, OfferingArtifactMode, OfferingFactRole, VerifiedMkxBlock };
@@ -469,7 +469,16 @@ export async function composeOfferingDraft(
 
   const slot = primaryFact.role === 'concept' && (intent === 'review' || intent === 'practice')
     ? await observedSlot(tx, request.target, purpose, maySend) : undefined;
-  if (primaryFact.role === 'concept' && (intent === 'review' || intent === 'practice') && !slot) return undefined;
+  const observation = primaryFact.role === 'concept' && intent === 'review' && !slot
+    ? await reviewObservation(tx, request.target, purpose, maySend, boundary, now) : undefined;
+  if (primaryFact.role === 'concept' && (intent === 'review' || intent === 'practice') && !slot && !observation)
+    return undefined;
+  if (observation) {
+    const { held } = boundary;
+    await recheckFactBasis(tx, 'teaching', observation.facts.values(), maySend, { held });
+    if (request.background) await recheckFactBasis(tx, researchPurpose, observation.facts.values(), maySend, { held });
+    observation.facts.forEach(f => opened.witnesses.set(f.ref.id, f));
+  }
 
   const head = await offeringHead(tx, boundary.goal, request.target, intent);
   if (boundary.refused(head.intentKey)) return undefined;
@@ -542,7 +551,7 @@ export async function composeOfferingDraft(
 
   const sources: OfferingSources = {
     facts: [...opened.witnesses.values()].map(f => toWitness(f)),
-    slots: slot ? [slot] : [],
+    slots: slot ? [slot] : observation?.slots ?? [],
   };
   const draft: OfferingDraft = {
     goal: boundary.goal,

@@ -2,7 +2,6 @@ import { stableId } from '@mangekyo/kernel';
 import { restrictedReadingPreset } from './mastered-transfer-bridge.ts';
 import { hasPurpose } from './parse.ts';
 import { buildReadingPreflight, verifyVerbatimGrounding } from './reading-preflight.ts';
-import { selectReadingSource } from './source-reconciler.ts';
 import type { TextbookPage } from './textbook-page.ts';
 
 type Grant = { purpose: readonly string[]; purposePreset?: unknown };
@@ -113,20 +112,20 @@ export function allocateQuoteBlockId(page: TextbookPage, baseBlockId: string): s
 }
 
 /** Keep an explicit source link ahead of a title match. Ambiguous pages need a learner choice. */
-export function matchSourceBook(source: Original, quote: string, books: readonly SourceBook[]) {
-  const linked = books.filter(book => book.page.basis?.some(ref => ref.id === source.id));
-  const candidates = linked.length ? linked : books;
-  if (candidates.length === 1) return candidates[0];
-  return selectReadingSource(candidates.flatMap(book => [source.title, quote].map(heading => ({
-    book, heading, alignedHeading: book.page.title, material: { kind: 'textbook' as const }, key: book.id,
-  }))))?.book;
+export function matchSourceBook(
+  source: Original, quote: string, books: readonly SourceBook[], linkedPages: ReadonlySet<string>, documentId?: string,
+) {
+  const linked = books.filter(book => linkedPages.has(book.id) ||
+    book.page.basis?.some(ref => ref.id === source.id || ref.id === documentId));
+  if (linked.length) return linked.length === 1 ? linked[0] : undefined;
+  const matches = books.filter(({ page }) => page.title === source.title || page.title === quote ||
+    page.blocks.some(({ body }) => body.kind === 'text' && body.text === quote));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function parallelPassage(book: SourceBook, quote: string) {
-  const texts = book.page.blocks.flatMap(({ id, body }) =>
-    body.kind === 'text' && !id.startsWith('quote-') ? [{ key: id, heading: body.text.slice(0, 4000) }] : []);
-  const matched = selectReadingSource(texts.map(item => ({
-    ...item, alignedHeading: quote, material: { kind: 'textbook' as const },
-  })));
-  return matched?.heading ?? (texts.length === 1 ? texts[0]!.heading : null);
+  const matches = book.page.blocks.filter(({ id, body }) =>
+    body.kind === 'text' && !id.startsWith('quote-') && body.text.includes(quote));
+  const body = matches.length === 1 && matches[0]?.body;
+  return body && body.kind === 'text' ? body.text : null;
 }

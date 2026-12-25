@@ -3,6 +3,7 @@ import type {
   KbGardeningPlanWire, KbStaleUnusedDraftWire, Revision,
 } from '@mangekyo/kernel';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
+import { knowledgeEdgeLabels, type KnowledgeEdgeKind } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   addSetValue, compareText, entityRedirectTarget, getOrInit, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed, pushMapValue,
 } from '@mangekyo/module-content/views/content-guard';
@@ -107,6 +108,7 @@ export type KbQuestionInput = KbAsset & {
 export type KbEdgeInput = {
   readonly id: FactId; readonly kind: string; readonly fromId: FactId; readonly toId: FactId;
   readonly sticky?: boolean; readonly purpose?: readonly string[]; readonly verified?: boolean;
+  readonly blockEndpoints?: readonly ('fromId' | 'toId')[];
 };
 export type KbMistakeNoteInput<Id extends string = FactId> = {
   readonly id: Id; readonly targetId: Id; readonly targetKind: 'chapter' | 'concept';
@@ -125,6 +127,7 @@ export type KbGardeningSnapshot = {
   readonly confirmedMissingIds?: ReadonlySet<FactId>;
   /** 园艺投影之外的目标只能人工确认清理，不据此自动退休边。 */
   readonly unindexed?: ReadonlySet<FactId>;
+  readonly heldIds?: ReadonlySet<string>;
   readonly referenceVersions?: ReadonlyMap<FactId, string>;
   readonly thresholds?: KbGardeningThresholds;
   readonly semanticDuplicates?: readonly KbSemanticDuplicateInput[];
@@ -183,6 +186,7 @@ export type GardeningYellowProposal = {
     readonly compressionTargetKind?: 'chapter' | 'concept'; readonly compressionTargetId?: FactId;
     readonly noteIds?: readonly FactId[]; readonly noteCount?: number; readonly recommendedArtifact?: 'emergency_card' | 'decision_tree';
     readonly danglingReferenceId?: string; readonly danglingReason?: KbDanglingReferenceReason; readonly linkedQuestionCount?: number;
+    readonly referenceAction?: 'keep' | 'withdraw';
   };
 };
 export type KbGardeningDuplicateTargetIds = KbGardeningDuplicateTargetIdsWire & readonly [mergeTargetId: FactId, keepTargetId: FactId];
@@ -224,7 +228,35 @@ function createKbIndex(snapshot: KbGardeningSnapshot) {
   };
   const redirects = new Map<FactId, ReturnType<typeof resolve>>();
   const resolveRedirect = (id: FactId) => getOrInit(redirects, id, () => resolve(id));
-  return { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect, visible, allowed };
+  const labels = gardeningLabels(snapshot);
+  return { requiredPurpose, entityById, pageById, questionById, edgeById, isRevoked, resolveRedirect, visible, allowed, labels };
+}
+
+const entityKinds = { concept: '概念', method: '方法', archetype: '题型' };
+
+/** 待审建议和历史回执共用当前授权投影。编号只用于定位，不作为标题回退。 */
+export function gardeningLabels(snapshot: KbGardeningSnapshot) {
+  const names = new Map<FactId, string>();
+  const groups = new Map<string, FactId[]>();
+  const add = (item: { id: FactId; purpose?: readonly string[] }, kind: string, raw: string) => {
+    if (!purposeAllowed(item.purpose, snapshot.requiredPurpose) || snapshot.revokedIds?.has(item.id) ||
+        snapshot.heldIds?.has(item.id)) return;
+    const title = raw.trim();
+    const name = !title || title === item.id ? kind : `${kind}「${title}」`;
+    pushMapValue(groups, name, item.id);
+  };
+  for (const e of snapshot.entities ?? []) if (!e.revoked) add(e, entityKinds[e.kind], e.canonicalName);
+  for (const q of snapshot.questions ?? []) add(q, '题目', q.title);
+  for (const p of snapshot.textbookPages ?? []) if (p.status !== 'archived') add(p, '教材页', p.title);
+  for (const [name, ids] of groups) {
+    ids.sort(compareText).forEach((id, i) => names.set(id, ids.length > 1 ? `${name}（同名第 ${i + 1} 项）` : name));
+  }
+  const name = (id: FactId) => names.get(id) ?? '关联资料';
+  const relation = (kind: string) => Object.hasOwn(knowledgeEdgeLabels, kind)
+    ? knowledgeEdgeLabels[kind as KnowledgeEdgeKind] : '关联';
+  const link = (edge: KbEdgeInput, field: 'fromId' | 'toId') => field === 'toId'
+    ? `${name(edge.fromId)}的「${relation(edge.kind)}」链接` : `指向${name(edge.toId)}的「${relation(edge.kind)}」链接`;
+  return { name, link };
 }
 
 type KbIndex = ReturnType<typeof createKbIndex>;
@@ -316,7 +348,11 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
       if (end && snapshot.unindexed?.has(end) && !resolved.redirectChain.some(isRevoked) &&
           (snapshot.confirmedMissingIds?.has(end) || isRevoked(end))) {
         put(isRevoked(end) ? 'revoked' : 'missing', { redirectChain: [...resolved.redirectChain, end] });
-      } else if (anyRevoked) put('revoked');
+      } else if (anyRevoked && !resolved.cycleDetected && !resolved.kindMismatch) {
+        const path = [...resolved.redirectChain, ...(resolved.finalId ? [resolved.finalId] : [])];
+        const index = path.findIndex(isRevoked);
+        if (index >= 0) put('revoked', { redirectChain: path.slice(0, index + 1) });
+      }
       else if (allAuthorized && resolved.finalId !== null)
         put('redirected_entity', { resolvedTargetId: resolved.finalId, redirectChain: resolved.redirectChain });
       return;
@@ -339,9 +375,8 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
       referenced.add(edge.toId);
     }
     if (!allowed(edge)) { excludedCount += 1; continue; }
-    const title = `${edge.kind} (${edge.id})`;
-    inspectRef('edge', edge.id, title, 'fromId', edge.fromId, edge.sticky === true);
-    inspectRef('edge', edge.id, title, 'toId', edge.toId, edge.sticky === true);
+    for (const field of ['fromId', 'toId'] as const)
+      inspectRef('edge', edge.id, ctx.labels.link(edge, field), field, edge[field], edge.sticky === true);
     if (revoked) { excludedCount += 1; continue; }
     if (edge.kind === 'targets_concept' && !isRevoked(edge.fromId)) {
       const fromQuestion = questionById.get(edge.fromId);
@@ -361,7 +396,7 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
         referenced.add(id);
         if (field === 'conceptIds' && hasUserAuthoredContent) authoredConcepts.add(id);
         if (!readable) continue;
-        inspectRef(assetKind, item.id, item.title, field, id, item.sticky === true, hasUserAuthoredContent);
+        inspectRef(assetKind, item.id, ctx.labels.name(item.id), field, id, item.sticky === true, hasUserAuthoredContent);
         if (assetKind === 'question' && field === 'conceptIds') recordConceptQuestion(id, item.id);
       }
     }
@@ -517,7 +552,7 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     if (mergeEntity.purpose && keepEntity.purpose &&
         (mergeEntity.purpose.some(p => !purposeAllowed(keepEntity.purpose, p)) ||
          keepEntity.purpose.some(p => !purposeAllowed(mergeEntity.purpose, p)))) return;
-    const [mergeName, keepName] = [mergeEntity.canonicalName, keepEntity.canonicalName];
+    const [mergeName, keepName] = [ctx.labels.name(mergeEntity.id), ctx.labels.name(keepEntity.id)];
     if (mergeEntity.sticky === true) {
       addRed(`red:sticky_merge:${dup.pairKey}`, 'sticky_protected', 'entity', dup.recommendedMergeId, mergeName,
         'merge_duplicate_concepts', `重复概念候选「${mergeName}」已设置 sticky 保护，严禁自动或批量合出`);
@@ -534,15 +569,15 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       addGreen(`green:alias:${dup.pairKey}`, 'normalize_equivalent_alias', 'entity', dup.recommendedMergeId,
         addAlias ? '归并等价名称并补入别名' : '归并等价名称',
         '两个概念的名称规范化后完全等价，已静默归并为同一概念（可 7 天内撤销）',
-        dup.pairKey, { keepId: dup.recommendedKeepId, alias: mergeName, addAlias }, 'content.normalizeEquivalentEntity');
+        dup.pairKey, { keepId: dup.recommendedKeepId, alias: mergeEntity.canonicalName, addAlias }, 'content.normalizeEquivalentEntity');
       return;
     }
     const protection = keepEntity.sticky === true ? '（保留侧已置顶保护）' : '';
     const targetIds: KbGardeningDuplicateTargetIds = [dup.recommendedMergeId, dup.recommendedKeepId];
     const summary = isSemanticOnly
-      ? `${dup.reasons[0] ?? '经语义核验确认等价'}，建议将「${mergeName}」并入「${keepName}」${protection}`
-      : `检测到跨源/同源重复${dup.kind}（规范名碰撞），建议将「${mergeName}」并入「${keepName}」${protection}`;
-    addYellow(proposalId, 'merge_duplicate_concepts', `合并重复概念：「${mergeName}」→「${keepName}」`,
+      ? `两项经过等价核验。合并后，原有引用将指向${keepName}${protection}。`
+      : `两项的名称或别名相同。合并后，原有引用将指向${keepName}${protection}。`;
+    addYellow(proposalId, 'merge_duplicate_concepts', `将${mergeName}并入${keepName}`,
       summary, evolveGraphCommand, targetIds, {
         keepEntityId: dup.recommendedKeepId, mergeEntityId: dup.recommendedMergeId,
         keepEntityName: keepName, mergeEntityName: mergeName,
@@ -550,8 +585,9 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
       });
   });
 
+  const plannedEdges = new Set<FactId>();
   radar.danglingReferences.forEach(function planReference(f) {
-    const title = f.holderTitle ?? `${f.holderKind}:${f.holderId}`;
+    const title = f.holderTitle ?? '引用资料';
     const action = f.reason === 'redirected_entity' ? 'repoint_redirected_reference' : 'cleanup_dangling_reference';
     if (f.sticky) {
       addRed(`red:sticky_ref:${f.id}`, 'sticky_protected', f.holderKind, f.holderId, title, action,
@@ -562,30 +598,45 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         `教材页「${title}」包含用户原创正文块，严禁自动改写或清理其引用`);
     }
     if (f.sticky || f.hasUserAuthoredContent === true) return;
-    const refPath = `${f.holderKind} ${f.holderId}.${f.field}`;
+    const edge = f.holderKind === 'edge' ? ctx.edgeById.get(f.holderId) : undefined;
+    if (plannedEdges.has(f.holderId) || snapshot.heldIds?.has(f.holderId)) return;
     const endpoint = f.redirectChain?.at(-1) ?? f.targetId;
-    if (f.holderKind === 'edge' && f.reason === 'revoked' && !snapshot.unindexed?.has(endpoint)) {
-      addGreen(`green:retire_edge:${f.id}`, 'retire_invalid_edge', 'edge', f.holderId, '退休一条目标已失效的知识边',
-        '这条知识关系指向的目标已撤权或删除，已标为失效并保留历史（可 7 天内撤销）',
+    const peer = f.field === 'toId' ? edge?.fromId : edge?.toId;
+    const version = peer && snapshot.referenceVersions ? `:peer:${peer}:${snapshot.referenceVersions.get(peer) ?? 'absent'}` : '';
+    if (edge && f.reason === 'revoked' && !snapshot.unindexed?.has(endpoint)) {
+      // 只允许直接端点且有内容行可复核。辅助来源和中间跳失权不能证明直接目标已失效。
+      if (f.redirectChain || snapshot.heldIds?.has(endpoint) ||
+          !(ctx.entityById.has(endpoint) || ctx.questionById.has(endpoint) || ctx.pageById.has(endpoint))) return;
+      plannedEdges.add(edge.id);
+      addGreen(`green:retire_edge:${f.id}${version}`, 'retire_invalid_edge', 'edge', f.holderId, `移除${title}`,
+        '链接的一端已无权访问。只移除这条链接，保留原文。',
         f.id, { goneTargetId: f.targetId, reasonCode: 'revoked' }, 'content.withdrawKnowledgeEdge');
     } else if (f.reason === 'redirected_entity' && f.resolvedTargetId !== undefined) {
+      // 题目与教材投影的 conceptIds 可能来自同一条边，只有边本身支持可逆改指。
+      if (!edge || !ctx.visible(edge) || peer === f.resolvedTargetId || !peer || ctx.isRevoked(peer) ||
+          snapshot.confirmedMissingIds?.has(peer) || (f.field !== 'fromId' && f.field !== 'toId') ||
+          edge.blockEndpoints?.includes(f.field)) return;
+      plannedEdges.add(edge.id);
       const destination = `${f.resolvedTargetId}:${snapshot.referenceVersions?.get(f.resolvedTargetId) ?? ''}`;
-      addGreen(`green:repoint:${f.id}:${destination}`, 'repoint_redirected_reference', f.holderKind, f.holderId, `改指已合并引用：${title}`,
-        `${refPath} 指向已合并实体 ${f.targetId}，可安全可逆改指至 ${f.resolvedTargetId}`,
+      addGreen(`green:repoint:${f.id}:${destination}${version}`, 'repoint_redirected_reference', 'edge', f.holderId, `更新${title}`,
+        `合并后，将把${ctx.labels.name(f.targetId)}换为${ctx.labels.name(f.resolvedTargetId)}，保留原文。`,
         `${f.holderKind}:${f.holderId}:${f.field}:${f.targetId}->${f.resolvedTargetId}`,
         { fromTargetId: f.targetId, toTargetId: f.resolvedTargetId, ...(f.redirectChain ? { redirectChain: f.redirectChain } : {}) },
         'content.repointReference');
     } else {
-      const route = f.redirectChain ? `经 ${f.targetId} 重定向到` : '指向';
-      addYellow(`yellow:dangling:${f.id}`, 'cleanup_dangling_reference', `清理悬空引用：${title}`,
-        `${refPath} ${route}${f.reason === 'revoked' ? '已撤权' : '不存在的'}目标 ${endpoint}，待人工确认清理`,
-        'content.cleanupReference', [f.holderId, f.targetId], { danglingReferenceId: f.id, danglingReason: f.reason });
+      if (edge && !ctx.visible(edge)) return;
+      if (edge) plannedEdges.add(edge.id);
+      const state = f.reason === 'revoked' ? '当前无权访问引用目标' : '找不到引用目标';
+      const impact = edge ? '确认后只移除这条链接，保留两端内容。' : '原文和引用都会保留，仅记录你的决定，不再提醒。';
+      addYellow(`yellow:dangling:${f.id}`, 'cleanup_dangling_reference', edge ? title : `${title}的引用`,
+        `${f.redirectChain ? '合并后，' : ''}${state}。${impact}`, 'content.cleanupReference', [f.holderId, f.targetId],
+        { danglingReferenceId: f.id, danglingReason: f.reason, referenceAction: edge ? 'withdraw' : 'keep' });
     }
   });
 
   for (const edge of replaceable) {
     const supersededBy = verified.get(edgeKey(edge));
-    if (!supersededBy) continue;
+    if (!supersededBy || plannedEdges.has(edge.id)) continue;
     addGreen(`green:supersede_edge:${edge.id}`, 'retire_invalid_edge', 'edge', edge.id, '用更新的实证关系替代旧关系',
       '同一对概念之间已有更强的实证边，旧边已标为被替代并保留历史（可 7 天内撤销）',
       edge.id, { supersededBy, reasonCode: 'superseded' }, 'content.withdrawKnowledgeEdge');

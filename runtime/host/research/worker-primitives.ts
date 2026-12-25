@@ -372,7 +372,8 @@ export function openWorkerPrimitivesRuntime(deps: WorkerPrimitivesDeps) {
         }
         return undefined;
       });
-      if (reason) triggerTreeAbort(reason);
+      // The snapshot can outlive every worker it checked. Harvest revalidates settled reports separately.
+      if (reason && entries.some(entry => !entry.settled)) triggerTreeAbort(reason);
     } catch {
       // Transient snapshot failure/timeout during barrier poll retries on next tick.
     } finally {

@@ -1,8 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { schoolReliefNote } from '../shared/school-relief';
+import { BiweeklyLetter } from './BiweeklyLetter';
 import { subscribeTakeawayChanges } from '../shared/takeaway-changes';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import { TodayCommuteAudio, TtsStatusLine, type TtsNotice } from './TodayCommuteAudio';
@@ -19,6 +20,7 @@ export interface TodayPaperPageRouteView {
 }
 
 export interface TodaySchoolPulseView {
+  readonly jump?: { state: 'suspended_by_jump'; fromLabel: string; toLabel: string; undo_token: string };
   readonly activeChapterId?: string | null;
   readonly nextChapterId?: string | null;
   readonly relievedChapters: readonly { readonly chapterId: string; readonly label: string; readonly hitsLast5d?: number }[];
@@ -45,7 +47,7 @@ export interface TodayCoPilotPanelProps {
 
 export function TodayCoPilotPanel(props: TodayCoPilotPanelProps) {
   const generation = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark, observedDeletionWatermark);
-  return <CoPilotPanel key={`${props.timeZone}:${generation}`} {...props} generation={generation} />;
+  return <CoPilotPanel key={`${props.timeZone}:${props.day}:${props.examQuiet}:${generation}`} {...props} generation={generation} />;
 }
 
 function CoPilotPanel({
@@ -61,6 +63,7 @@ function CoPilotPanel({
   schoolPulse,
   paperPageRoutes,
   onRetractSchoolRule,
+  onPlanChanged,
   onNavigate,
   onCompanionHandoff,
   generation,
@@ -75,7 +78,7 @@ function CoPilotPanel({
   } | null>(null);
 
   useEffect(() => {
-    if (offline || schoolPulse !== undefined || paperPageRoutes !== undefined) return;
+    if (examQuiet || offline || schoolPulse !== undefined || paperPageRoutes !== undefined) return;
     const ac = new AbortController();
     void api<{ schoolPulse?: TodaySchoolPulseView | null; paperPageRoutes?: readonly TodayPaperPageRouteView[] }>(
       `/strategic/alignment?timeZone=${encodeURIComponent(timeZone)}`,
@@ -86,27 +89,34 @@ function CoPilotPanel({
       })
       .catch(() => {});
     return () => ac.abort();
-  }, [offline, schoolPulse, paperPageRoutes, timeZone]);
+  }, [examQuiet, offline, schoolPulse, paperPageRoutes, timeZone]);
+
+  const hookPlaying = useRef(false);
+  useEffect(() => () => { if (hookPlaying.current) cloudAudioPlayer.stop(); }, []);
+  function setHookPlaying(active: boolean) {
+    hookPlaying.current = active;
+    setSpeakingHook(active);
+  }
 
   function speakPreClassHook() {
     if (!preClassHook) return;
     if (speakingHook) {
       cloudAudioPlayer.stop();
-      setSpeakingHook(false);
+      setHookPlaying(false);
       return;
     }
-    setSpeakingHook(true);
+    setHookPlaying(true);
     setHookNotice({ text: '正在准备云端语音…', unconfigured: false });
     void cloudAudioPlayer
       .play([preClassHook.headline, ...preClassHook.bullets.map(b => b.text)].join('。'), {
         cacheScope: `pre-class:${timeZone}:${day}`,
-        onEnded: () => setSpeakingHook(false),
+        onEnded: () => setHookPlaying(false),
       })
       .then(result => {
         if (result.ok) {
           setHookNotice({ text: result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声', unconfigured: false });
         } else {
-          setSpeakingHook(false);
+          setHookPlaying(false);
           setHookNotice({ text: result.message, unconfigured: result.reason === 'unconfigured' });
         }
       });
@@ -120,13 +130,38 @@ function CoPilotPanel({
   };
   const activeSchoolwork = homeworkTriage?.activeSchoolwork ?? [];
   const activePulse = schoolPulse ?? fetchedPulse?.schoolPulse ?? null;
+  const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState('');
+  const [problem, setProblem] = useState(false);
+  const jump = !offline && activePulse?.jump;
+  const restore = async (undo_token: string) => {
+    setRestoring(true);
+    setProblem(false);
+    try {
+      await api('/strategic/school-pulse/undo', { method: 'POST', body: { undo_token, timeZone } });
+      setRestored(undo_token);
+      onPlanChanged?.();
+    } catch {
+      setProblem(true);
+    } finally {
+      setRestoring(false);
+    }
+  };
   const reliefNote = schoolReliefNote(activePulse?.relievedChapters ?? []);
-  const activeRoutes = paperPageRoutes ?? activePulse?.paperPageRoutes ?? fetchedPulse?.paperPageRoutes ?? [];
+  const activeRoutes = examQuiet ? [] : paperPageRoutes ?? activePulse?.paperPageRoutes ?? fetchedPulse?.paperPageRoutes ?? [];
   const firstRouteHref = activeRoutes[0]?.triageId
     ? `/materials?tab=papers&triage=${encodeURIComponent(activeRoutes[0].triageId)}`
     : null;
   return (
     <section className="tv2-copilot" aria-label="校园共驾与离屏资料">
+      {jump && jump.undo_token !== restored && (
+        <p className="tv2-muted">
+          新卷到了「{jump.toLabel}」，暂缓「{jump.fromLabel}」的额外练习。
+          <Button variant="text" size="sm" disabled={locked || restoring}
+            onClick={() => void restore(jump.undo_token)}>恢复原安排</Button>
+          {problem && <span role="alert">未能恢复，请刷新后再试。</span>}
+        </p>
+      )}
       {(reliefNote || activeRoutes.length > 0) && (
         <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="今日练习调整与纸质划题路线">
           {reliefNote && (
@@ -192,7 +227,7 @@ function CoPilotPanel({
         </SurfaceCard>
       )}
 
-      {preClassHook && (
+      {!examQuiet && preClassHook && (
         <Disclosure
           variant="card"
           summary={
@@ -229,9 +264,10 @@ function CoPilotPanel({
           offline={offline}
           generation={generation}
           onCompanionHandoff={onCompanionHandoff}
-          onStartSpeaking={() => setSpeakingHook(false)}
+          onStartSpeaking={() => setHookPlaying(false)}
         />
       )}
+      {!offline && !examQuiet && <BiweeklyLetter timeZone={timeZone} />}
     </section>
   );
 }

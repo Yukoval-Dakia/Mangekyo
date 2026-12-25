@@ -160,7 +160,8 @@ Promise<PreSubmitPitfall[]> {
     if (rule.kind === 'metacognitive_habit' && !await supportsHabit(rule, value)) return;
     if (value.ttl != null && (typeof value.ttl !== 'string' || !(asOf < evidenceTime(value.ttl)))) return;
     if (!await canOpen(rule.basis)) return;
-    return {rule, concepts, cited, activities: new Set<string>(), submissions: new Set<string>(), matched: new Set<string>()};
+    return {rule, concepts, cited, activities: new Set<string>(), byConcept: new Map<string, Set<string>>(),
+      submissions: new Map<string, string>()};
   }))).filter(rule => rule !== undefined);
   if (!rules.length) return [];
 
@@ -183,22 +184,32 @@ Promise<PreSubmitPitfall[]> {
     return row;
   }
 
-  function matchHistory(row: RecurringErrorEvidence | undefined) {
+  async function matchHistory(row: RecurringErrorEvidence | undefined) {
     if (!row?.evaluation) return;
-    const concept = row.evaluation.concept.id;
+    const verified = new Set([row.evaluation.concept.id]);
+    for (const ref of row.evaluation.otherConcepts ?? []) {
+      if (ref.mode === 'following' && ['content.asset', 'activity.workspaceEntry'].includes(ref.type) &&
+          row.event.concept_ids.includes(ref.id) && fields((await open(ref))?.value)?.kind === 'concept') verified.add(ref.id);
+    }
     const support = JSON.stringify([witnessIdentity(row.submission), row.itemId]);
     // The current directive and the historical assignment have each
     // reopened in their own mode. Compare the editions they identify.
     const mentions = (ref: BusWitness) => row.event.claim_ids.includes(ref.id) &&
       row.basis.some(w => w.learner === ref.learner && w.type === ref.type &&
         w.id === ref.id && w.rev === ref.rev && w.accessEpoch === ref.accessEpoch);
-    for (const {rule, concepts, cited, submissions, activities, matched} of rules) {
-      if (!concepts.has(concept) || rule.errorStage !== row.event.error_stage) continue;
+    for (const {rule, concepts, cited, activities, byConcept, submissions} of rules) {
+      if (rule.errorStage !== row.event.error_stage) continue;
       if (rule.kind === 'sticky' ? !mentions(rule.ref) : !cited?.has(support)) continue;
-      matched.add(concept);
-      if (submissions.has(row.submission.id)) continue;
-      submissions.add(row.submission.id);
-      activities.add(row.activity.id);
+      const previous = submissions.get(row.submission.id);
+      if (previous && previous !== row.activity.id) continue;
+      submissions.set(row.submission.id, row.activity.id);
+      for (const id of verified) {
+        if (!concepts.has(id)) continue;
+        const papers = byConcept.get(id) ?? new Set<string>();
+        papers.add(row.activity.id);
+        byConcept.set(id, papers);
+        activities.add(row.activity.id);
+      }
     }
   }
 
@@ -206,7 +217,7 @@ Promise<PreSubmitPitfall[]> {
     [JSON.stringify([busWitnessKey(item.submission), item.itemId]), item])).values()];
   for (let i = 0; i < history.length; i += 16) {
     const rows = await Promise.all(history.slice(i, i + 16).map(openHistory));
-    rows.forEach(matchHistory);
+    for (const row of rows) await matchHistory(row);
   }
 
   const ranked = rules.filter(item => item.activities.size >= 2).sort((a, b) =>
@@ -216,7 +227,7 @@ Promise<PreSubmitPitfall[]> {
   const shown = new Set<string>();
   for (const item of ranked) {
     const text = checks[item.rule.errorStage];
-    const anchors = items.filter(slot => slot.conceptIds.some(id => item.matched.has(id)))
+    const anchors = items.filter(slot => slot.conceptIds.some(id => (item.byConcept.get(id)?.size ?? 0) >= 2))
       .map(({itemId, number}) => ({itemId, number}));
     const key = JSON.stringify([text, anchors]);
     if (!anchors.length || shown.has(key)) continue;

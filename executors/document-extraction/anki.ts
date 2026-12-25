@@ -16,7 +16,7 @@ export type ParsedVocabEntry = {
   readonly head: string; readonly lang: 'en' | 'zh'; readonly gloss: string;
   readonly kind?: ParsedCardKind;
   readonly phonetic?: string; readonly example?: string;
-  readonly cloze?: { readonly target: string; readonly hint?: string };
+  readonly cloze?: { readonly target: string; readonly hint?: string; readonly formOf?: string };
   readonly mediaKeys: readonly string[]; readonly tags: readonly string[];
 };
 export type AnkiParseResult = {
@@ -113,7 +113,7 @@ function cleanHtml(raw: string) {
     if (key) mediaRefs.push(key);
     return ' ';
   };
-  let cloze: ParsedVocabEntry['cloze'];
+  const clozes: NonNullable<ParsedVocabEntry['cloze']>[] = [];
   source = source
     .replace(/\[sound:([^\]]+)\]/g, (_w, name: string) => pushRef(name))
     .replace(
@@ -121,9 +121,9 @@ function cleanHtml(raw: string) {
       (_w, dq?: string, sq?: string, bare?: string) => pushRef(dq ?? sq ?? bare ?? ''),
     )
     .replace(/\{\{c\d+::([^:}]+?)(?:::([^}]*))?\}\}/g, (_w, rawTarget: string, rawHint?: string) => {
-      const target = rawTarget.trim().slice(0, 200);
+      const target = decodeEntities(rawTarget.replace(/<[^>]+>/g, '')).trim();
       const hint = rawHint?.trim().slice(0, 200);
-      if (target) cloze ??= hint ? { target, hint } : { target };
+      if (target && target.length <= 200) clozes.push(hint ? { target, hint } : { target });
       return rawTarget;
     });
   const htmlStripped = source
@@ -138,7 +138,7 @@ function cleanHtml(raw: string) {
     .map(line => line.replace(/[ \t]+/g, ' ').trim().replace(/^»\s*/, ''))
     .filter(Boolean)
     .join('\n');
-  return { text, mediaRefs, ...(cloze ? { cloze } : {}) };
+  return { text, mediaRefs, clozes };
 }
 
 /* ---- protobuf：最小 varint/length-delimited 解码，仅供 Anki media 索引 ---- */
@@ -462,9 +462,9 @@ function parseTextRows(text: string): string[][] {
   });
 }
 /* ---- 字段推断、装配、去重 ---- */
-type FieldRole = 'head' | 'gloss' | 'example' | 'phonetic' | 'tags' | 'kind';
+type FieldRole = 'head' | 'gloss' | 'example' | 'phonetic' | 'tags' | 'kind' | 'forms';
 type RoleMap = {
-  head: number; gloss?: number; example?: number; phonetic?: number; kind?: number;
+  head: number; gloss?: number; example?: number; phonetic?: number; kind?: number; forms?: number;
   inferred?: boolean; schemaKind?: 'vocab' | 'fact';
 };
 const qaHeadAliases: ReadonlySet<string> = new Set(['question', 'q', 'prompt', '问题', '题面', '题目']);
@@ -485,6 +485,7 @@ const roleSpecs: readonly (readonly [FieldRole, readonly string[], readonly stri
   ['phonetic', ['phonetic', 'pronunciation', 'yinbiao', 'accent', '音标', '发音', '英音', '美音'], ['uk', 'us', 'ipa', 'kk', 'dj']],
   ['tags', ['tags', '标签'], ['tag', 'list', 'unit', 'group']],
   ['kind', ['kind', 'cardkind', 'card_kind', '卡型'], []],
+  ['forms', ['forms', 'wordforms', '词形'], []],
 ];
 function namedColumns(names: readonly string[]) {
   const columns = new Map<FieldRole, number>();
@@ -521,7 +522,7 @@ function resolveRoles(names: readonly string[], rows: readonly (readonly string[
       continue;
     }
     const lengths = values.map(v => v.text.length).sort((a, b) => a - b);
-    const media = values.filter(v => v.mediaRefs.length || v.cloze).length;
+    const media = values.filter(v => v.mediaRefs.length || v.clozes.length).length;
     candidates.push({ i, coverage: values.length - media, median: lengths[Math.floor(lengths.length / 2)]! });
   }
   // Prefer populated text to optional media. For a two-column pair keep the deck's declared order.
@@ -564,6 +565,7 @@ function cleanGlossAndPhonetic(rawGloss: string, headKey: string, lang: 'en' | '
   }
   return { gloss: lines.slice(start).join('\n').trim(), phonetic };
 }
+const targetText = (value: string) => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
 function assembleEntry(
   cells: readonly string[], roles: RoleMap, tags: readonly string[], stampSchemaKind = false,
 ): ParsedVocabEntry | 'empty_head' | 'empty_gloss' {
@@ -578,7 +580,12 @@ function assembleEntry(
   const gloss = trimLinesToCap(parsed.gloss, 2000);
   if (!gloss) return 'empty_gloss';
   const phonetic = parsed.phonetic.replace(/\s+/g, ' ').slice(0, 120).trim();
-  const cloze = cleaned.map(item => item.cloze).find(Boolean);
+  // 多空只取本词头或用户在同一行 Forms 列明确列出的词形。保留冲突目标供预览和重开时复核。
+  const blanks = cleaned.flatMap(item => item.clozes);
+  const forms = new Set(field(roles.forms).split(/[,;|\n，；、]/u).map(targetText).filter(Boolean));
+  const exact = blanks.find(blank => targetText(blank.target) === targetText(head));
+  const form = blanks.find(blank => forms.has(targetText(blank.target)));
+  const cloze = exact ?? (form ? { ...form, formOf: head } : blanks[0]);
   const rawKind = field(roles.kind).toLowerCase();
   const kind: ParsedCardKind | undefined = parsedCardKindSet.has(rawKind)
     ? (rawKind as ParsedCardKind)
@@ -667,6 +674,12 @@ function finishResult(
   const lang: 'en' | 'zh' | 'mixed' =
     zhCount > 0 && enCount > 0 && Math.min(zhCount, enCount) * 5 >= capped.length ? 'mixed' : zhCount >= enCount ? 'zh' : 'en';
   const deckKind = deriveDeckKind(capped, schemaDeckKind);
+  const conflicts = capped.filter(({ head, cloze, kind }) => cloze && targetText(cloze.formOf ?? '') !== targetText(head)
+    && targetText(cloze.target) !== targetText(head) && kind !== 'fact' && kind !== 'formula');
+  if (conflicts.length && deckKind !== 'qa') {
+    const sample = conflicts.slice(0, 3).map(e => `「${e.head}」挖空为「${e.cloze!.target}」`).join('、');
+    warnings.unshift(`${conflicts.length} 条挖空无法对应词头（${sample}）。将按词头翻卡自核。可修正挖空或在 Forms 列注明词形后重新导入。`);
+  }
   return {
     deckName: (deckName.trim() || '导入词书').slice(0, 200), lang, deckKind,
     entries: capped, media, stats: { total, merged: mergedCount, skipped }, warnings,

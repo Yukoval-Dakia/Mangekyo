@@ -93,7 +93,12 @@ export type Understanding<Scope, Evidence> = {
   sticky: boolean;
 };
 
+export function isOnboardingMemo(value: unknown): boolean {
+  return !!value && typeof value === 'object' && 'tags' in value && Array.isArray(value.tags) &&
+    value.tags.includes('onboarding');
+}
+
 export function preferenceUnderstanding(value: unknown): Understanding<PreferenceScope, never> {
-  const { text, scope } = learnerPreference(value);
-  return { kind: 'preference', text, scope, ttl: null, evidence_refs: [], sticky: true };
+  const parsed = learnerPreference(value);
+  return { kind: 'preference', text: parsed.text, scope: parsed.scope, ttl: null, evidence_refs: [], sticky: !isOnboardingMemo(parsed) };
 }

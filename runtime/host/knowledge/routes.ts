@@ -21,7 +21,6 @@ import {
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
-import type { PacketTriageInput } from '@mangekyo/module-content/views/packet-triage';
 import { publicQuestionImage } from '@mangekyo/module-content/views/question-public-capture';
 import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,
@@ -31,7 +30,7 @@ import { knowledgeUseKey, motifCheckText, parseKnowledgeEdge } from '@mangekyo/m
 import { buildMotifBreakdownPrompt, selectMotifBreakdownPrompt } from '@mangekyo/module-plan/views/motif-breakdown-prompt';
 import { localRollingDay } from '@mangekyo/module-plan/views/rolling-load';
 import { revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
-import { handleUnifiedProposalDecision } from '../core/decisions.ts';
+import { handleUnifiedProposalDecision, type ProposalScope } from '../core/decisions.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -49,7 +48,7 @@ import { previewLearnerContext } from './learner-context.ts';
 import { readMotifNotes, readMotifPairs } from './graph-mastery-read.ts';
 import { readSessionHistory } from './session-history.ts';
 import type { openOrganizer, openRelationReview } from './organizer.ts';
-import { openPacketTriageService } from './packet-triage.ts';
+import { openPacketTriageService, type PacketTriageServiceDeps } from './packet-triage.ts';
 import { createReadingPositionRoutePack } from './reading-position.ts';
 import { createStrategicAlignmentRoutePack, openStrategicAlignment } from './strategic-alignment.ts';
 import { createStudioCritiqueRoutePack } from './studio-critique-routes.ts';
@@ -159,6 +158,7 @@ export async function handlePublicLinkRead(
   return open().catch(e => { throw requestError(409, e instanceof Error ? e.message : '链接读取状态已变更。'); });
 }
 export interface KnowledgeRouteDeps {
+  readonly pythonHost?: PacketTriageServiceDeps['pythonHost'];
   readonly db?: Db; readonly iqdb: ReturnType<typeof openIqdb>; readonly textbook: ReturnType<typeof openTextbook>;
   readonly relationReview: ReturnType<typeof openRelationReview>; readonly organizer: ReturnType<typeof openOrganizer>;
   readonly packetTriage?: ReturnType<typeof openPacketTriageService>; readonly jobs?: DurableJobManager;
@@ -281,8 +281,14 @@ export function openMotifBreakdown(db: Db) {
 
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
-  const packetTriage = deps.packetTriage ?? openPacketTriageService(deps.db ? { db: deps.db } : {});
+  const packetTriage = deps.packetTriage ?? openPacketTriageService(deps.db ? { db: deps.db, pythonHost: deps.pythonHost } : {});
   const tb = (id: string) => ({ learner: studioLearner, id });
+  const { db } = deps;
+  const decide = db && ((id: string, action: 'accept' | 'reject', input: Record<string, unknown>, scope?: ProposalScope) =>
+    handleUnifiedProposalDecision(db, {
+      relationReview, textbook, canAcceptQuestionChange,
+      ...(deps.companionProposal ? { companionProposal: deps.companionProposal } : {}),
+    }, id, action, input, scope));
   const requireTriage = <T>(value: T | null) => value ?? (() => { throw new RequestError(404, '未找到大包划题记录。'); })();
   return kit => {
     const { get, post, offline, getOne, putOne, postOne } = kit;
@@ -304,7 +310,8 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     offline('/api/iqdb/papers', (input, wm) => iqdb.papers(input, wm), 201);
     getOne('/api/workspace/relations/proposals/:ulid', id => relationReview.proposal(id));
     postOne('/api/workspace/relations/proposals/:ulid', (id, { decision }) => {
-      if (decision === 'accept' || decision === 'reject') return relationReview[decision](id);
+      if (decision === 'accept' || decision === 'reject')
+        return decide ? decide(id, decision, {}, { type: 'content.createKnowledgeEdge' }) : relationReview[decision](id);
       throw fieldError('decision', '请选择采纳或拒绝此提议。', decision);
     });
     postOne('/api/workspace/relations/:ulid/undo', (id, input) => relationReview.undo(id, input));
@@ -321,7 +328,12 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));
     getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id)));
     get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
-    post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
+    post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds, retainHistorical }, [id, proposalId]) => {
+      const selection = { blockIds, retainHistorical };
+      if (!decide) return textbook.proposal(tb(id!), proposalId!, selection);
+      const action = Array.isArray(blockIds) && !blockIds.length ? 'reject' : 'accept';
+      return decide(proposalId!, action, selection, { type: 'content.reviseTextbookPage', pageId: id! });
+    });
     postOne('/api/materials/:ulid/interrogate', (id, input) => textbook.interrogate(id, input));
     postOne('/api/materials/:ulid/receipt-textbook', (id, input) => textbook.mergeReceipt(id, input));
     postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
@@ -349,10 +361,15 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     kit.json('DELETE', '/api/textbooks/:ulid/concepts/:ulid', ([id, edgeId]) => textbook.unlinkConcept({ ...tb(id!), edgeId: edgeId! }));
     get('/api/textbooks/:ulid/minefield', ([id], url) => textbook.minefield({ ...tb(id!), rev: parseRev(url) }));
     get('/api/textbooks/:ulid', ([id], url) => textbook.get({
+      reentry: url.searchParams.get('reentry') === '1',
       ...tb(id!), includeCuriosity: true, rev: parseRev(url), ...(url.searchParams.get('expandAll') === '1' ? { expandAll: true } : {}),
     }));
-    postOne('/api/textbooks/:ulid', (id, { requestId, clientEditSeq, expectedRev, edits }) =>
-      textbook.revise({ ...tb(id), requestId, expectedRev, clientEditSeq, edits }));
+    getOne('/api/textbooks/:ulid/conflicts', id => textbook.conflicts(tb(id)));
+    post('/api/textbooks/:ulid/conflicts/:ulid/discard', (_input, [id, draft]) => textbook.discardConflict(tb(id!), draft));
+    const revise = (id: string, { requestId, clientEditSeq, expectedRev, edits, conflictId }: Record<string, unknown>) =>
+      textbook.revise({ ...tb(id), requestId, expectedRev, clientEditSeq, edits, conflictId, preserveDraft: true });
+    postOne('/api/textbooks/:ulid/draft', revise);
+    postOne('/api/textbooks/:ulid', revise);
     get('/api/today', (_p, url) => organizer.today(url.searchParams));
     get('/api/today/exam-taper', async (_p, url) => {
       const { policy, anxious } = await organizer.examTaper(url.searchParams);
@@ -388,29 +405,19 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     get('/api/organizer', () => organizer.snapshot());
     post('/api/organizer/(tasks|notes)', (input, [k], _req, res) =>
       k === 'tasks' ? organizer.task(input) : withWatermark(input, res, wm => organizer.note(input, wm)));
-    post('/api/materials/packet-triage', input => packetTriage.triagePacket(input as unknown as PacketTriageInput), 201);
+    post('/api/materials/packet-triage', input => packetTriage.triagePacket(input), 201);
     getOne('/api/materials/packet-triage/:ulid', async id => requireTriage(await packetTriage.getPacketTriage(id)));
     postOne('/api/materials/packet-triage/:ulid/restore', async (id, input) => requireTriage(await packetTriage.restorePacketItem(
       id, { itemId: String(input.itemId ?? ''), decision: input.decision === 'skip' ? 'skip' : 'keep' },
     )));
-    if (!deps.db) return;
-    const db = deps.db;
+    if (!db || !decide) return;
     createStrategicAlignmentRoutePack(openStrategicAlignment(db))(kit);
     createStudioCritiqueRoutePack({ db })(kit);
     createBusSurfaceRoutePack(db)(kit);
     createReadingPositionRoutePack(db)(kit);
     post('/api/materials/:ulid/public-link', (input, [sourceId]) => handlePublicLinkRead(db, { ...input, sourceId }, deps.publicLinkDeps));
     for (const decision of ['accept', 'reject'] as const) {
-      postOne(`/api/proposals/:seg/${decision}`, (id, input) =>
-        handleUnifiedProposalDecision(
-          db,
-          {
-            ...deps,
-            canAcceptQuestionChange,
-            ...(deps.companionProposal ? { companionProposal: deps.companionProposal } : {}),
-          },
-          decodeURIComponent(id), decision, input,
-        ));
+      postOne(`/api/proposals/:seg/${decision}`, (id, input) => decide(decodeURIComponent(id), decision, input));
     }
     get('/api/me/context-preview', (_p, { searchParams: sp }) => {
       const p = sp.get('privacyProfile');

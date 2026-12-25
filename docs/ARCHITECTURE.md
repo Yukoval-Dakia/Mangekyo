@@ -237,7 +237,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 交互读取 | `runtime/host/knowledge/misconceptions.ts` | 按用途和接收方重开来源并折叠旧证据 | 禁止以存储水位代替授权 |
 | 认知检查点（P4-b） | `kernel/src/projections/cognition.ts` | 后台园艺按学习者全图发布 | 授权、擦除或版本变化即失效 |
 | ↳ 后缀重放 | `executors/python-deriver/cognition_v6.py` | 校验图谱、先验与有序因果前缀 | 重建当前时刻输出 |
-| ↳ 同用途授权读 | `kernel/src/declarations/types.ts`、`kernel/src/commands/{reads,purpose-witness}.ts`、`kernel/src/derivations/revalidate.ts`、`kernel/src/db/{learner,pg}.ts` | `openAuthorizedRead` 绑定用途、接收方策略和授权水位。槽位与范围成员的每条推导链都须追溯到事实并逐项通过接收方策略。钉住读取默认取指定版，显式延续时逐跳证明内容未变且权限只增，交付前复核水位与当前版。事务外发布须重新打开上下文 | 禁止只比较首尾用途或内容来推断授权连续 |
+| ↳ 同用途授权读 | `kernel/src/declarations/types.ts`、`kernel/src/commands/{reads,purpose-witness}.ts`、`kernel/src/derivations/revalidate.ts`、`kernel/src/db/{learner,pg}.ts` | `openAuthorizedRead` 绑定用途、接收方策略和授权水位。混合清单可同快照批验相邻事实，不跨槽位或范围调整核验顺序。槽位与范围成员的每条推导链都须追溯到事实并逐项通过接收方策略。钉住读取默认取指定版，显式延续时逐跳证明内容未变且权限只增，交付前复核水位与当前版。事务外发布须重新打开上下文 | 禁止只比较首尾用途或内容来推断授权连续 |
 | ↳ 宿主外发授权 | `runtime/host/core/outbound-read.ts`、`scripts/check-structure.mjs` | 模型按用途、接收方、暂缓与水位重验见证 | 禁止绕过命令写事实 |
 | ↳ 读取失败 | `kernel/src/commands/errors.ts` | 单项拒绝可跳过。仅重开旧见证可区分 `witness_mismatch`，读间水位变化使整次读取失败 | 禁止返回部分结果 |
 | ↳ 推导清理 | `kernel/src/derivations/compact.ts`、`runtime/host/core/learner-host.ts` | MAN-677 显式分批回收 | 不删除被引用的推导 |
@@ -275,14 +275,14 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 课堂概念 | `runtime/host/knowledge/classroom-concepts.ts` | 从授权图谱继承章节概念，开课和取证时复核概念及其依据 | 仅存储或暂缓的依据不参与绑定 |
 | 知识关系待审 | `modules/content/views/{knowledge-edge,knowledge-graph-overview}.ts`、`runtime/host/knowledge/{memory-holds,source-read,organizer-relations,graph-mastery-read,recent-fragments}.ts`、`runtime/host/research/transparency.ts` | 预览、采纳事务和图谱待审摘要各按当前快照复核用途、修订、授权代次与撤回状态。用 `listMemoryHolds` 读取暂缓集合，`hasHeldKnowledgeSource` 核对两端及全部附加来源 | 暂缓不得靠来源版本推断，不改变本人原始资料的读取权限 |
 | 图谱演进与活槽刷新（MAN-633 Wave B-3） | `modules/content/views/{knowledge-edge,graph-evolution,workspace-slice,knowledge-graph-overview,question-state}.ts`、`modules/content/commands/{evolve-graph,withdraw-knowledge-edge}.ts`、`modules/content/slots/{concept-living,textbook-living}.ts`、`executors/teaching/{graph-tools,workspace-tools,companion-tools}.ts`、`runtime/host/knowledge/{organizer-relations,source-read}.ts`、`runtime/host/companion/{graph-evolution,workspace-agent,teach}.ts`、`runtime/host/core/decisions.ts` | `save_edge` 支持块级 `explains` 锚点、合法跨科 `motifBridge`（`shares_motif`）与 `withdraw` 撤回（保留历史修订）；`evolve_graph`（合拆/改边/撤边）与 `refresh_living_slots` 经 `find_tools` 按需发现，结构变更恒走黄灯 L2 待审且采纳前逐项复验端点 `held`/`rev`/`accessEpoch`/`purpose`/`refusal`；`refresh_living_slots` 仅刷新可重算槽位并尊重 `carePause`/`memoryHold`/`curiosity`/`turn_only`，零触碰原答、本人编辑与 `sticky` 事实，有界读取传播 `truncated` | 禁止静默改图/撤边或绕过 L2 写 `motifBridge`/覆写已有边；禁止 `refresh_living_slots` 写入 `facts`/`fact_revs` 或泄漏暂缓/受限来源；禁止无界全库扫描 |
-| AI 活动待审 | `kernel/src/commands/fact-queries.ts`、`modules/content/views/{question-state,knowledge-graph-overview}.ts`、`runtime/host/research/ai-activity.ts`、`runtime/host/knowledge/{question-meta-review,organizer-relations}.ts`、`runtime/host/core/decisions.ts`、`surfaces/web/src/shell/AiActivityDrawer.tsx` | 按创建时钟与提议号翻页。题目补充与写命令共用合并预览，知识关联先取图谱可见项，再用审批预览重开端点与所有来源。统一逐项确认，决策后重读 | 不传解答、判据、提示正文或提议载荷，不以 HTTP 成功代替生效回执 |
+| AI 活动待审 | `kernel/src/commands/fact-queries.ts`、`modules/content/views/{question-state,knowledge-graph-overview}.ts`、`runtime/host/research/{ai-activity,transparency}.ts`、`runtime/host/knowledge/{routes,question-meta-review,organizer-relations}.ts`、`runtime/host/core/decisions.ts`、`surfaces/web/src/shell/AiActivityDrawer.tsx` | 按创建时钟与提议号翻页。题目补充与写命令共用合并预览，知识关联先取图谱可见项，再用审批预览重开端点与所有来源。教材与图谱通过 `handleUnifiedProposalDecision` 核对内核提议。旧入口另验提议类型、教材页及显式选块，决策后重读 | 不传解答、判据、提示正文或提议载荷，不以 HTTP 成功代替生效回执 |
 | 题卡结构 | `modules/capture/views/vision-paper-ocr.ts` | 选项保留标签与正文，题图绑定原件坐标 | 手改正文留在原件，题卡仅存版本锚点 |
 | 题库曝光 | `modules/activity/commands/workbook-presentation.ts` | 试卷和课堂按真实送达的题位去重 | 备课、许可、预留不计数 |
 | ↳ 曝光读取 | `runtime/host/knowledge/iqdb-read.ts` | 复核教学授权、修订和暂缓后按题统计并防重 | |
 | 拍卷所选微卷 | `modules/capture/views/intake-question-cards.ts`、`modules/content/views/intake-question-bank.ts`、`runtime/host/core/intake.ts`、`runtime/host/classroom-workbook/{intake-questions,routes}.ts`、`modules/activity/views/{captured-paper-grade,workbook-bank,concept-evidence}.ts`、`surfaces/web/src/workbook-v2/FocusedQuestionCard.tsx` | 发卷事务按原件、题卡、小题和入库版本核验题源，复用题库考查边并冻结依据。错答和订正按当前用途复核。单选、多选按明确题型和可区分的选项展示 | 未核验题保留练习，不从 OCR 标签认领概念。选项不提供判分依据，原答与批注不能代替确认答案，旧卷不追补 |
 | 保持预测 | `modules/activity/views/learner-radar-support.ts`、`runtime/host/knowledge/learner-radar.ts` | 装配预测与对账依据，外发前逐项复验 | |
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
-| 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |
+| 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | `listFactIds` 的 JSON 字段可按单值或值集匹配当前或历史修订，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |
 | 记忆链接 | `kernel/src/retrieval-store.ts` | `queryLinkEmbeddingCandidates` 在截取候选前检查目标与双方来源 | 暂缓项不返回正文或分数，不占候选名额 |
 | 后台去重 | `kernel/src/projections/admission.ts` | 标题与策略复算复用学习者范围内的本地准入回执 | 只保留期限和状态，外部调用在锁外 |
 | 目录与邻接检索 | `kernel/src/projections/{frontier,frontier-scopes,directory}.ts` | 题库、教材货架、概念先导、易混子图、规划/背诵/活矿/记录/回溯/近错子图、锚点边、目录头与 JSON 字段过滤分页早停、交互核验与覆盖点查按 Kagami 投影取证，未覆盖时安全回退原账本 | 同快照复核用途、暂缓与来源，禁止跨请求缓存 |
@@ -303,11 +303,13 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教学投递与引用 | `runtime/host/companion/{teach,learning-tools}.ts`、`runtime/host/knowledge/{teaching-memory-basis,recall-preview}.ts`、`executors/teaching/{turn-witness,recall-evidence,submission-attribution,companion-review,companion-tools}.ts`、`executors/teaching/skills/companion-skill.ts`、`executors/memory-engine/utilization.ts`、`surfaces/web/src/shell/{inline-citations.ts,AgentThinkingSteps.tsx,ReferenceWorkslot.tsx}` | 分开记录上下文候选、实际请求与有效引文，恢复时沿用原回合见证，引用预览重新验权；仅比对实际发出的可唯一归因原文，缺引文可核对一次，候选初稿不送往进度与增量流；以实际被接收请求和最终可见逐字引文判定利用 | 不以标题、词语重合或共同证据名义记作引用，不将引用计作学习成效 |
 | ↳ 投递记账 | `runtime/host/knowledge/memory-utilization.ts` | 发布时复核授权与来源 | 排除暂缓项 |
 | ↳ 练习关联 | `runtime/host/classroom-workbook/practice-feedback.ts` | 匹配后续独立作答 | 受助不计 |
+| ↳ 学习记录检索 | `kernel/src/retrieval-learning.ts` | 扩权后沿当前访问依赖、题块和原件材料配对唤醒候选 | 逐条复核修订、用途、撤回与擦除 |
 | ↳ 利用统计 | `kernel/src/retrieval-feedback.ts` | 按引用汇总并复核依据 | 撤权即清理 |
 | 暂停记忆 | `runtime/host/knowledge/memory-holds.ts` | 行内引文经 `/api/bus/resolve` 复核，ReferenceWorkslot 与概念卡共用 `memoryHold`，推荐与上下文尊重暂缓 | 暂停条目零泄漏 |
 | 记忆区域 | `runtime/host/knowledge/context-regions.ts` | 按意图和问题投影授权区域，续页绑定问题、区域、可读版本与已投递内容。预算裁剪后仅标记完整装包的偏好 | 原始作答不占候选窗口 |
 | 记忆分页 | `modules/companion/views/{memory-claims,understanding,recall-packet}.ts` | 替代关系、理解版本与分页 | 按相同见证与原文排除已入请求的完整偏好和当轮提问 |
 | 管理凭据 | `runtime/host/research/memory-overview.ts`、`runtime/host/companion/memory-management.ts` | 概览与撤回共用记忆出生命令清单，含本人呈递拒绝 | 仅撤回仍有效的目标记忆，不改变布局和业务事实 |
+| 同轮追问见证 | `runtime/host/knowledge/claim-evidence.ts`、`modules/companion/views/claim-witness.ts` | MAN-665 按已授权回合、已完成的 turn:steer 步骤与消息序号核验逐字引文。提交与召回共用效果账本 | 队列、流和仅本轮消息不可作证 |
 | M1 一等错因（MAN-303 / MAN-644） | `modules/learner/{facts/misconception,facts/misconception-pattern,commands/append-misconception,commands/align-misconception-pattern-purpose,commands/define-misconception-pattern,commands/merge-misconception-pattern,commands/withdraw-misconception-pattern,slots/misconception-state,derivers/misconception-state,views/misconception,views/misconception-pattern,views/misconception-state}.ts`、`modules/content/views/{knowledge-edge,question-authoring}.ts`、`modules/content/views/misconception-source.ts`、`runtime/host/knowledge/{misconceptions,misconception-patterns}.ts`、`runtime/host/core/misconception-state.ts` | 在来源事务内按实质证据、概念和题位追加见证并记录稳定错因模式身份；纯授权变更不重写指针，只校准模式用途，重复同源见证零新增。整卷讨论不生成逐题指针，明确绑定作答版次和题位的追问仅作上下文。错因模式可同概念语义合并（沿 `mergedIntoId` 重定向、保留历史来源与防环）或撤回；可重算状态由唯一槽位 `learner.misconceptionState` 记录支持、反证、上下文、竞争与证据水位，并在事实/暂缓/竞争变化时同事务复验。教材块与变式题可经 `addresses_pitfall` 边指向错因并反查原题位、作答、批改与概念；端点核对概念归属、全部来源、用途与合并链，建边不授予来源用途。读取按当前用途复核作答、原卷、题源与完整授权链，旧指针暂缓覆盖同一题位与概念的副本。重开有效批改与竞争模型槽位后按概念和错误模式归并。出题、教材锚点、口袋卡和同伴共用投影 | 禁止新增旧结晶或错因断言，禁止各端自行推算概率、合并错因或重建检查语；禁止混淆模式身份与可重算状态或另写第二份状态，禁止靠文案猜模式身份 |
 | M1 错因竞争（MAN-673） | `modules/learner/derivers/model-competition/scoring.ts` | 按题目历史和负荷更新似然比 | 部分得分降权，重做与受助通过不消解 |
 | ↳ 题位准入 | `runtime/host/research/faculty-signals.ts` | 按题位复核终评与独立作答 | 待批不建错因，暂缓附件不得参与 |
@@ -389,9 +391,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教学技能 | `executors/teaching/skill-content.ts`、`executors/teaching/skills-md/` | 内置技能提示词与参考资料 | 禁止多头像群聊或制造分数焦虑 |
 | 教学工具 | `executors/teaching/{tool-input,learning-tools}.ts` | 共用 Schema、参数字段和回合句柄检查 | 长期嘱托只起草 |
 | 嘱托与早报 | `modules/companion/views/standing-directive.ts`、`runtime/host/research/{standing-mandates,overnight-digest}.ts` | 触发、本人确认与摘要 | |
-| 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance}.ts` | 静默回执、干预与教研触发 | |
+| 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance,event-hooks,faculty-signals}.ts`、`runtime/host/knowledge/kb-gardening.ts` | 事件、显式请求与巡航空闲补位经 `scheduleMaintenance` 入队。巡航与维护共用急救卡、再解读选材和任务查重。静默园艺在写入前复核维护授权和事件依据 | 保留事件见证，旧命令回执不计新成果 |
 | 活教材编书 | `runtime/host/knowledge/{textbook-publishing,textbook-job}.ts` | 交互、巡航和自动维护共用生成、引用组装与发布命令，手动页保留独立撤销回执 | |
-| 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
+| 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项。巡航无待办才申请空闲维护 | 留稿待盲审与学习者审批分开 |
 | Wave C 有界取证与整理 | `runtime/host/research/{wave-c-bounded-evidence,wave-c-semantic-gardening,wave-c-offering-eligibility}.ts` | 后台按需只读取证、受限只读子代理与沙箱自验、去 0.72 持续语义整理、六类议程消费与四类成品呈递核验 | 禁止子代理直写/联网/放大预算，禁止 0.72 字面等价推断，禁止自由探索读取好奇心私域，禁止草稿/未过盲审呈递 |
 | 事务查询绑定 | `kernel/src/db/{learner,pg,pglite,types}.ts` | `tx.withBoundQueries` 让原库查询在回调内复用持锁连接 | 禁止跨库绑定 |
 | 巡航备课 | `runtime/host/companion/classroom-jobs.ts` | 内部调度独占巡航身份、来源与额度，复用每日预留。锁外初始化，学习者锁内按原请求查重并建单 | 旧任务不得恢复为巡航 |

@@ -104,7 +104,7 @@ export const loadExamPacingMirror = (paperId: string, signal: AbortSignal) =>
   getNoStore<ExamPacingMirror>(`/papers/exam-pacing?paperId=${enc(paperId)}`, signal);
 export const loadOpeningReminder = (paperId: string, signal: AbortSignal) =>
   getNoStore<{ status?: 'unknown' | 'ready'; activeReminder: PacingReminder | null }>(
-    `/papers/exam-pacing?paperId=${enc(paperId)}&view=opening`, signal,
+    `/papers/exam-pacing?paperId=${enc(paperId)}&view=opening&timeZone=${enc(Intl.DateTimeFormat().resolvedOptions().timeZone)}`, signal,
   );
 export type AttemptPermission = {
   paperId: string; attemptId: string; revision: number; allowed: boolean; teaching: boolean;

@@ -1,5 +1,6 @@
-import { schedule_agent_job } from './schedule-agent-job.ts';
-import type { Db, DurableJobManager } from '@mangekyo/kernel/host-api';
+import { scheduleMaintenance } from './event-hooks.ts';
+import { deliverBiweeklyLetter, keepHypothesis } from './biweekly-continuity.ts';
+import { isExternalSourceUnconfirmed, type Db, type DurableJobManager } from '@mangekyo/kernel/host-api';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { RoutePack } from '../core/context.ts';
 import { readJsonBody, RequestError, sendJson } from '../core/endpoint-kit.ts';
@@ -34,8 +35,13 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
   return kit => {
     const { get, post, put, pendingStatus, getOne, putOne, postOne } = kit;
     get('/api/ai/activity', () => transparency.aiActivity());
-    get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams));
+    get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams).catch(error => {
+      if (isExternalSourceUnconfirmed(error)) throw new RequestError(503, '暂时无法核对外部来源，请稍后重试。');
+      throw error;
+    }));
     get('/api/memory/overview', (_p, url) => transparency.memoryOverview(url.searchParams));
+    post('/api/memory/continuity', input => deliverBiweeklyLetter(db, transparency.memoryOverview, input.timeZone));
+    post('/api/memory/continuity/undo', input => keepHypothesis(db, input.undo_token));
     get('/api/research/settings', () => research.read());
     put('/api/research/settings', input => research.configure(input));
     get('/api/research/overnight-digest', () => transparency.overnightDigest());
@@ -69,7 +75,7 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
         const options = {
           force: !automatic && !retryBootstrap, ...(retryBootstrap && { retryBootstrap }), ...(requestId ? { requestId } : {}),
         };
-        if (jobs) sendJson(res, 202, { job: await schedule_agent_job.enqueue(jobs, 'research_maintenance', options) });
+        if (jobs) sendJson(res, 202, { job: await scheduleMaintenance(db, jobs, { kind: 'explicit', options }) });
         else sendJson(res, 200, await maintenance.run(options));
       });
     }

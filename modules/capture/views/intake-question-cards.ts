@@ -5,6 +5,7 @@ import {
 import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
 import { intakeDocument, intakeFactType, materialType, type IntakeDocument } from './intake-document.ts';
 import { assertUnique, captureRecord, compact, onlyKeys, opt } from './parse.ts';
+import { redInkVerdictLabels } from './vision-paper-ocr.ts';
 import type {
   StructuredPaperComplexity, StructuredPaperOption, StructuredPaperQuestionType,
   StructuredPaperRedInk, StructuredPaperStudentAnswer,
@@ -65,7 +66,7 @@ export async function readIntakeWorkbookDiagram(
 }
 
 export const isRedPenError = (redInk: StructuredPaperRedInk): boolean =>
-  redInk.verdict === 'wrong' || redInk.verdict === 'partial' || redInk.correction !== null;
+  redInk.verdict === 'wrong' || redInk.verdict === 'partial';
 
 export function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[] {
   return parsed.extraction.drafts?.questions.map(question => {
@@ -185,6 +186,21 @@ export function choiceAnswer(choice: IntakeChoice, raw: string, source: 'respons
   return matched.map(o => o.label).join(', ');
 }
 
+const sentence = (text: string) => /[。！？.!?…][”’」』）)]*\s*$/u.test(text) ? text : text + '。';
+
+// 仅解码旧拍卷生成器固定的字段顺序。手填解析、答案和持久化评分依据保持原样。
+const legacyRubric = '本题来自拍卷原件，尚未提供标准答案。请独立重做后对照原卷、红笔批注或课堂讲解自查关键步骤与结论。';
+const legacyHeader = /^(?:第 \d+ 页 · )?原卷题号：[^。]+。当时作答：/u;
+export function displayIntakeReview(text: string, field: 'explanation' | 'rubric'): string {
+  if (field === 'rubric' ? !text.startsWith(legacyRubric) : !legacyHeader.test(text)) return text;
+  const localized = field === 'rubric' ? text : text.replace(
+    /。红笔批改：(correct|wrong|partial|unclear|none)(?=（|；标记：|。)/u,
+    (_, code: StructuredPaperRedInk['verdict']) => '。原卷红笔批改：' + redInkVerdictLabels[code],
+  );
+  if (field === 'explanation' && localized === text) return text;
+  return localized.replace(/([。！？.!?…])。(?=红笔订正：|原卷红笔批改：|模糊提醒：|参考原卷红笔订正暂填自检答案|$)/gu, '$1');
+}
+
 function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride): string | null {
   if (override.explanation !== undefined) return override.explanation;
   const red = question.redPenMark;
@@ -192,10 +208,11 @@ function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkboo
     ? question.studentAnswer.text ?? '' : question.studentAnswer.status === 'absent' ? '未作答' : '看不清';
   const parts = [
     `${question.pageNumber !== undefined ? `第 ${question.pageNumber} 页 · ` : ''}原卷题号：${question.number}。`,
-    `当时作答：${answer}。`,
-    red.verdict !== 'none' ? `红笔批改：${red.verdict}${red.score ? `（${red.score}）` : ''}${red.marks.length ? `；标记：${red.marks.join('、')}` : ''}。` : null,
-    red.correction !== null ? `红笔订正：${red.correction}。` : null,
-    question.unclearNotice !== null ? `模糊提醒：${question.unclearNotice}。` : null,
+    sentence(`当时作答：${answer}`),
+    red.verdict !== 'none' ? sentence(`原卷红笔批改：${redInkVerdictLabels[red.verdict]}` +
+      (red.score ? `（${red.score}）` : '') + (red.marks.length ? `；标记：${red.marks.join('、')}` : '')) : null,
+    red.correction !== null ? sentence(`红笔订正：${red.correction}`) : null,
+    question.unclearNotice !== null ? sentence(`模糊提醒：${question.unclearNotice}`) : null,
   ].filter(Boolean);
   return parts.join('').slice(0, 4_000).toWellFormed() || null;
 }

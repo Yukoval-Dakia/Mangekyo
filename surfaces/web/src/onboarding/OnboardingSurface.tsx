@@ -1,11 +1,11 @@
 import './onboarding.css';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, cancelDurableJob, formatLearnerError, requestId,
+  apiPost, ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, cancelDurableJob, formatLearnerError, requestId, submissionId,
   runDurableJob, runOnboardingInterviewStream, undoOnboarding, type DurableJobRecord,
   type OnboardingInterviewDraft, type OnboardingInterviewMessage, type OnboardingRunResult, type OnboardingStatus,
 } from '../api';
-import { subscribeDeletionWatermark } from '../deletion-watermark';
+import { bindDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon, Mark } from '../icons';
 import MathText from '../math-text';
 import { formatLocalDate } from '../shared/format-time';
@@ -59,6 +59,40 @@ function buildReturningGreeting(status?: OnboardingStatus, initialGoal?: string)
     goalText ? `当前目标是「${goalText}」` : '',
   ].filter(Boolean).join('，');
   return `又见面了！${parts}。想补充新学科、调整考期节奏，还是重新规划学习重心，直接告诉我就可以——确认前不会改动已有记录。`;
+}
+
+function SubjectReview({ subjects, reload }: { subjects: string[]; reload: (() => void) | undefined }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  async function add() {
+    if (busy) return;
+    const titles = [...new Set(text.split(/[,，、]/u).map(t => t.trim()).filter(Boolean))];
+    if (!titles.length || titles.length > 6 || titles.some(t => t.length > 60)) {
+      return setNotice('一次可补选 1 至 6 门，每个名称不超过 60 字。');
+    }
+    setBusy(true);
+    try {
+      const id = submissionId();
+      await apiPost('/onboarding/subjects', {
+        requestId: id, deletionWatermark: bindDeletionWatermark(id), confirmed: true, subjects: titles,
+      });
+      setText('');
+      setNotice('已核对并补齐学科，原计划和考试范围保持不变。');
+      reload?.();
+    } catch (error) {
+      setNotice(formatLearnerError(error, '暂时无法补选，请重试。'));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details>
+    <summary>已建档：{subjects.join('、')} · 核对和补选</summary>
+    <label>补选学科<input value={text} placeholder="用逗号分隔" disabled={busy} onChange={e => setText(e.target.value)} /></label>
+    <p>仅为新增学科建立学习档案，供教学使用。不会自动排题或更改考试范围。</p>
+    <Button size="sm" loading={busy} disabled={!text.trim() || busy} onClick={add}>确认补选</Button>
+    {notice && <p role="status">{notice}</p>}
+  </details>;
 }
 
 export function OnboardingSurface({
@@ -427,6 +461,7 @@ export function OnboardingSurface({
             <span>当前档案：{status.disciplineCount} 门学科 · {status.conceptCount} 个概念</span>
           ) : null}
           {existingGoal && <span className="ob-context-goal">当前目标：{existingGoal}</span>}
+          {!!status?.subjects?.length && <SubjectReview subjects={status.subjects} reload={onApplied} />}
         </div>
       )}
 

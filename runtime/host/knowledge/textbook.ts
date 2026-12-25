@@ -24,7 +24,7 @@ import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyVi
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
-  textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
+  textbookPulseClaimMatches,
 } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
 import { readMisconceptions } from './misconceptions.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -38,7 +38,9 @@ import {
 } from '@mangekyo/module-content/views/parse';
 import { checkTextbookCreation, textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
 import { listMemoryHolds } from './memory-holds.ts';
+import { busRecipient } from './bus-passage-ref.ts';
 import { createTextbookCommand, reviseTextbookCommand } from './workspace-textbook.ts';
+import { closeConflict, conflictCommand, readConflicts } from './textbook-conflicts.ts';
 import { assertTextbookUnheld, planLessonPage } from './textbook-evolution.ts';
 import {
   authorBook, createHostTextbookEvidenceAuthority, enrichAuthoringContextRevs, prepareBook, publishBook,
@@ -55,7 +57,7 @@ import {
   type ElasticMasteryConceptInput, type ElasticTextbookProjection,
 } from '@mangekyo/module-content/views/textbook-elastic';
 import {
-  chapterConceptPair, isTextbookLinkKind, readTextbookBlockConcepts,
+  chapterConceptPair, isTextbookLinkKind, readTextbookBlockConcepts, readTextbookChapterConcepts,
 } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import {
   checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType,
@@ -74,15 +76,15 @@ import {
   type MinefieldThoughtPin, type TextbookMinefieldPayload,
 } from '@mangekyo/module-plan/views/textbook-minefield';
 import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '@mangekyo/module-plan/views/transfer-bridge';
-import { interrogateSource } from './source-interrogation.ts';
+import { interrogateSource, reviewSourceQuote } from './source-interrogation.ts';
 import { openReceiptSource } from '../core/capture-receipt.ts';
 import {
   authoringTransport, clientRequest, isRequestError, RequestError, requestError, rethrowEndpointError, runAuthorizedModelRoute,
   runConfirmedEndpointEffect, type ProviderResolution,
 } from '../core/endpoint-kit.ts';
-import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
+import { checkStudioExternalFact, confirmExternalSourceRead, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import {
-  fieldError, parseField, parseRequest, purpose as teaching, studioHost, studioLearner,
+  fieldError, parseField, parseRequest, purpose as teaching, studioHost, studioLearner, textbookUndoId,
 } from '../core/identity.ts';
 import { authoringWitnesses, loadFlowDirectorySnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '@mangekyo/module-content/views/textbook-receipt';
@@ -105,7 +107,7 @@ export class TextbookConflictError extends Error {
   constructor(
     readonly code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT',
     readonly current: TextbookPageView, readonly originalEdit: TextbookRevision,
-    readonly requestId: string, previousReceipt?: CommandReceipt,
+    readonly requestId: string, previousReceipt?: CommandReceipt, readonly conflictId?: string,
   ) {
     super('教材已在别处更新，原编辑已保留，请核对当前版本。');
     this.name = 'TextbookConflictError';
@@ -113,7 +115,7 @@ export class TextbookConflictError extends Error {
   }
   toJSON() {
     const { message: error, code, current, originalEdit, requestId, previousReceipt } = this;
-    return { error, code, current, originalEdit, requestId, ...compact({ previousReceipt }) };
+    return { error, code, current, originalEdit, requestId, ...compact({ previousReceipt, conflictId: this.conflictId }) };
   }
 }
 
@@ -248,26 +250,35 @@ export async function readTextbookMinefield(
 ): Promise<TextbookMinefieldPayload> {
   if (page.archived || !hasPurpose(page.purpose, thoughtPinPurpose))
     return { pitfalls: [], thoughtPins: [], mistakeCrystals: [] };
+  const held = await listMemoryHolds(tx);
+  if (held.has(page.id)) return { pitfalls: [], thoughtPins: [], mistakeCrystals: [] };
+  const allowed = busRecipient(held, thoughtPinPurpose);
   const read = bindPulseReader(
-    snapshotFactReaders(tx)(thoughtPinPurpose, ownFact(tx)),
+    snapshotFactReaders(tx)(thoughtPinPurpose, fact => fact.ref.learner === tx.learner && allowed(fact)),
     async fact => { await checkStudioExternalFact(tx, fact, thoughtPinPurpose, 'learner', source => check(source).then(() => fact)); },
   );
-  const baseAccess = makePulseAccess(tx, thoughtPinPurpose, read);
-  const edgeRows = await textbookPulseKnowledgeEdges(tx, thoughtPinPurpose);
-  const blockEdges = edgeRows.filter(r => isTextbookLinkKind(r.kind)).map(r => r.id);
-  const explainsEdges = edgeRows.filter(r => r.kind === 'explains').map(r => r.id);
+  const baseAccess = makePulseAccess(tx, thoughtPinPurpose, read) as Parameters<typeof readTextbookBlockConcepts>[0];
+  const rows = await readEdgeDirectory(tx, {
+    anchors: [page.id], relations: ['explains', 'maps_to_chapter'], purpose: thoughtPinPurpose, limit: 129,
+  });
   const pagePin = { id: factId(page.id), rev: page.rev as Revision, accessEpoch: page.accessEpoch as Tick };
-  const blockConceptIds: FactId[] = [];
-  if (blockEdges.length <= 128) {
+  const current = await read.fact(pagePin.id, { mode: 'following' });
+  if (current.ref.rev !== page.rev || current.accessEpoch !== page.accessEpoch)
+    return { pitfalls: [], thoughtPins: [], mistakeCrystals: [] };
+  const edges = { complete: rows.length <= 128, edgeIds: rows.map(row => row.id) };
+  const conceptIds = await readTextbookChapterConcepts(baseAccess, pagePin, edges);
+  if (edges.complete) {
     for (const block of page.blocks) {
       await readTextbookBlockConcepts(
-        baseAccess as Parameters<typeof readTextbookBlockConcepts>[0],
-        { block: { ...pagePin, blockId: block.id }, edges: { complete: true, edgeIds: blockEdges } },
-        proof => { for (const link of proof.concepts) blockConceptIds.push(link.conceptId); },
-      ).catch(() => {});
+        baseAccess, { block: { ...pagePin, blockId: block.id }, edges },
+        proof => { for (const link of proof.concepts) conceptIds.push(link.conceptId); },
+      );
     }
   }
-  const topConcepts = collectMinefieldConceptIds(blockConceptIds, masteryPulse);
+  const topConcepts = collectMinefieldConceptIds(conceptIds, masteryPulse).filter(id => !held.has(id));
+  const explainsEdges = (await readEdgeDirectory(tx, {
+    anchors: topConcepts, relations: ['explains'], purpose: thoughtPinPurpose, limit: 129,
+  })).map(row => row.id);
   if (explainsEdges.length && explainsEdges.length <= 128) await read.preloadFollowing(explainsEdges);
   const conceptTitles = new Map<string, string>();
   const thoughtPins: MinefieldThoughtPin[] = [];
@@ -300,8 +311,8 @@ export async function readTextbookMinefield(
       if (!isTextbookPulseUnavailable(error)) throw error;
     }
   }
-  const mistakeCrystals = topConcepts.length
-    ? await readMisconceptions(tx, ownFact(tx), topConcepts)
+  const mistakeCrystals = conceptTitles.size
+    ? await readMisconceptions(tx, ownFact(tx), [...conceptTitles.keys()], { held })
         .then(({ items: crystals }) => crystals.map(({ value }) => ({
           id: value.id, conceptId: value.conceptId, rule: value.rule,
           sourceCount: value.evidenceRefs.filter(e => e.direction === 'support').length,
@@ -356,9 +367,10 @@ export async function readTextbookLinkedConcepts(
 const DAY_MS = 86_400_000;
 async function readTransitionPrimer(
   tx: ReadTransaction, page: { readonly id: string; readonly title: string }, masteryPulse: MasteryPulseView | undefined,
-  linkedConcepts: readonly TextbookLinkedConcept[], campaignPhase: string | undefined, calmShield: boolean,
+  linkedConcepts: readonly TextbookLinkedConcept[], campaignPhase: string | undefined, calmShield: boolean, reentry: boolean,
 ): Promise<TransitionPrimer | null> {
   if (!masteryPulse || calmShield) return null;
+  if (reentry) return selectTransitionPrimer({ reentry, openingTitle: page.title, concepts: [] });
   const linked = new Map(linkedConcepts.map(concept => [concept.id, concept]));
   const byId = new Map<string, TransitionPrimerConcept>();
   for (const block of masteryPulse.blocks ?? []) {
@@ -473,6 +485,11 @@ export function openTextbook(
   const scopedRead = (input: { learner: unknown; purpose?: unknown }) => ({
     learner: scopedLearner(input.learner), purpose: parseInput(() => accessPurpose(input.purpose)),
   });
+  const draftOwner = (input: { learner: unknown; purpose?: unknown }) => {
+    const { learner, purpose } = scopedRead(input);
+    if (purpose !== STORAGE) throw requestError(403, '冲突稿仅供本人保存。');
+    return learner;
+  };
   const writeTx = <T>(learner: LearnerId, fn: (tx: DbTransaction) => Promise<T>) => hostFor(learner).lockedTx(fn).catch(translateWrite);
   const readTextbookHead = async (tx: ReadTransaction, id: FactId) => {
     const fact = await createCommandReadContext(tx, STORAGE).fact(id, { mode: 'following' });
@@ -585,13 +602,18 @@ export function openTextbook(
       ? { ...item, sticky: true } : item);
     const key = decisionId(proposal.id);
     const decision = await readRecordedCommand(tx, key);
-    return projectTextbookProposalView(
-      proposal, base, reviewed, current.ref.rev, decision?.receipt as CommandReceipt | undefined, key, rebaseable,
+    const undo = proposal.state === 'confirmed' && await readRecordedCommand(tx, textbookUndoId(key));
+    const reverted = Boolean(undo && undo.state === 'done' && undo.type === 'content.undoTextbookWrite' &&
+      (undo.receipt as CommandReceipt).wrote.some(ref => ref.id === edit.id && ref.learner === tx.learner));
+    const quote = await reviewSourceQuote(tx, edit, { id: edit.id, rev: current.ref.rev, page: currentPage });
+    const view = projectTextbookProposalView(
+      proposal, base, reviewed, current.ref.rev, decision?.receipt as CommandReceipt | undefined, key, rebaseable, reverted,
     );
+    return { ...view, ...(quote && { quote }) };
   }
   async function get(input: {
     learner: unknown; id: unknown; rev?: unknown; purpose?: unknown; expandAll?: boolean; preExamCalmShield?: boolean;
-    includeCuriosity?: boolean;
+    includeCuriosity?: boolean; reentry?: boolean;
   }): Promise<
     | (TextbookPageView & {
         readonly exampleContrasts?: ExampleContrasts;
@@ -619,7 +641,9 @@ export function openTextbook(
         ...(reflections && { reflections: preExamCalmShield ? { ...reflections, pending: [] } : reflections }),
       };
       const linkedConcepts = await readTextbookLinkedConcepts(tx, check, { id: view.id, purpose }, mp);
-      const transitionPrimer = await readTransitionPrimer(tx, view, mp, linkedConcepts, alignment?.campaignArc.phase, preExamCalmShield)
+      const transitionPrimer = await readTransitionPrimer(
+        tx, view, mp, linkedConcepts, alignment?.campaignArc.phase, preExamCalmShield, input.reentry === true,
+      )
         .catch(error => { if (isFactUnavailable(error)) return null; throw error; });
       const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = Object.create(null);
       for (const blk of mp?.blocks ?? []) if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
@@ -660,12 +684,29 @@ export function openTextbook(
     });
   }
   async function conflict(
-    code: TextbookConflictError['code'], input: { learner: unknown; purpose?: unknown },
+    code: TextbookConflictError['code'],
+    input: { learner: unknown; purpose?: unknown; preserveDraft?: boolean; conflictId?: unknown },
     originalEdit: TextbookRevision, requestId: string, previousReceipt?: CommandReceipt,
   ): Promise<never> {
     const current = await get({ learner: input.learner, id: originalEdit.id, purpose: input.purpose });
     if (current.kind !== 'textbook') throw requestError(409, '旧笔记是只读内容，不能作为教材修订。');
-    throw new TextbookConflictError(code, current, originalEdit, requestId, previousReceipt);
+    const { learner, purpose } = scopedRead(input);
+    let conflictId: string | undefined;
+    if (input.preserveDraft && !input.conflictId && purpose === STORAGE && current.rev > originalEdit.expectedRev &&
+        code !== 'REQUEST_ID_CONFLICT' && originalEdit.edits.length === 1 &&
+        ['rewrite', 'insert', 'move', 'delete_block'].includes(originalEdit.edits[0]!.kind)) {
+      conflictId = await writeTx(learner, async tx => {
+        const { page, fact } = await readTextbookHead(tx, originalEdit.id);
+        assertTextbookUnheld(await listMemoryHolds(tx), originalEdit.id, page, originalEdit);
+        if (fact.ref.rev <= originalEdit.expectedRev) return;
+        const spec = conflictCommand(learner, requestId, originalEdit);
+        if ((await readRecordedCommand(tx, spec.id))?.state === 'undone') return;
+        const receipt = await contentHandler(learner, tx)({ ...spec, input: spec.input as Json });
+        if (receipt.state === 'done' && receipt.wrote[0]?.id === spec.input.draftId) return spec.input.draftId;
+        return;
+      });
+    }
+    throw new TextbookConflictError(code, current, originalEdit, requestId, previousReceipt, conflictId);
   }
   async function distillInTransaction(
     tx: DbTransaction, learner: LearnerId, id: FactId, requestId: string, candidates: readonly ClassroomDistillCandidate[],
@@ -729,7 +770,7 @@ export function openTextbook(
       const ref = 'replay' in plan ? plan.replay : (await sendContent(tx.learner, tx, plan.command)).wrote[0]!;
       return {
         pageId: ref.id, rev: ref.rev, blockId: plan.blockId, href: `/textbooks/page#textbook=${ref.id}`,
-        companionId: 'companionId' in plan ? plan.companionId : undefined,
+        companionId: 'companionId' in plan ? plan.companionId : undefined, replayed: 'replay' in plan,
       };
     },
     minefield: async (input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }) => {
@@ -749,8 +790,10 @@ export function openTextbook(
         const proposals = [];
         for (const proposal of await readCommandProposals(tx, reviseTextbookCommand, { id })) {
           try {
-            const { proposalId, status, base } = await proposalView(tx, check, proposal);
-            proposals.push({ proposalId, status, base });
+            const { proposalId, status, base, items, quote } = await proposalView(tx, check, proposal);
+            const first = items[0];
+            const index = first?.before?.siblingIndex ?? (first?.state === 'ready' ? first.after?.siblingIndex : undefined);
+            proposals.push({ proposalId, status, base, kind: first?.edit.kind, index, sourceTitle: quote?.title });
           } catch (error) {
             if (!(isFactUnavailable(error) || error instanceof AssetBasisError)) throw error;
           }
@@ -760,7 +803,10 @@ export function openTextbook(
         return { proposals: visible, suppressedByShield: true as const, hiddenCount: proposals.length - visible.length };
       }, translateWrite);
     },
-    proposal: async (input: { learner: unknown; id: unknown }, proposalId: string, selection?: 'accept' | { blockIds: unknown }) => {
+    proposal: async (
+      input: { learner: unknown; id: unknown }, proposalId: string,
+      selection?: 'accept' | { blockIds: unknown; retainHistorical?: unknown },
+    ) => {
       const [learner, id, proposalKey] = [scopedLearner(input.learner), parsedPageId(input.id), commandId(proposalId)];
       const read = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
         const [proposal] = await readCommandProposals(tx, reviseTextbookCommand, { id }, proposalKey);
@@ -783,10 +829,13 @@ export function openTextbook(
       }
       return runRead(learner, read, translateWrite, async (tx, check) => {
         const view = await read(tx, check);
-        if (!explicit && (view.status === 'conflict' || view.status === 'rejected')) {
+        if (view.status === 'reverted' || (!explicit && (view.status === 'conflict' || view.status === 'rejected'))) {
           throw requestError(409, '教材或提议已变更，请刷新后逐块核对。');
         }
         const selected = explicit ?? parseInput(() => parseProposalBlockSelection(defaultTextbookBlockIds(view.items)));
+        if (view.status !== 'applied' && view.quote?.changed &&
+            (selection === 'accept' || !view.quote.confirmation || selection.retainHistorical !== view.quote.confirmation))
+          throw requestError(409, '原件已更正，请重新核对旧引文和当前出处。', 'source_revision_changed');
         await decide(tx, selected, async (inner, proposedInput) => {
           const edit = parseTextbookRevision(proposedInput);
           if (edit.id !== id) throw requestError(404, '找不到教材提议。');
@@ -826,7 +875,7 @@ export function openTextbook(
           actor: 'companion', purpose: teaching, type: reviseTextbookCommand, id: proposalId, input: revision,
         });
         if (receipt.state !== 'proposed') throw requestError(409, '未能提交待审摘录。');
-        return { kind: 'proposed' as const, title, pageId: revision.id, proposalId };
+        return { kind: 'proposed' as const, title, pageId: revision.id, proposalId, position: result.position };
       });
     },
     mergeReceipt: async (materialId: string, input: Record<string, unknown>) => {
@@ -910,18 +959,24 @@ export function openTextbook(
     list: async (input: { learner: unknown; purpose?: unknown; shelf?: boolean }) => {
       const { learner, purpose } = scopedRead(input);
       return runRead(learner, async (tx, check) => {
-        const ids = await listFactIds(tx, { types: [textbookPageType, organizerNoteType], order: 'changed_desc' });
+        const [ids, held] = await Promise.all([
+          listFactIds(tx, { types: [textbookPageType, organizerNoteType], purpose, order: 'changed_desc' }),
+          listMemoryHolds(tx),
+        ]);
         const [pages, legacyNotes]: [TextbookShelfSummary[], TextbookSummary[]] = [[], []];
         const shelfSnap = input.shelf && ids.length
           ? (await loadFlowDirectorySnapshot(tx, {
-              purpose: STORAGE,
+              purpose,
               directory: { textbookShelf: ids },
-              includeDerivations: ['activity.teachingFeedback'],
+              excludedIds: held, propagateHolds: true,
+              sourceGuard: {
+                checkFact: (tx, fact, use, recipient) => verifyExternalSourceFact(tx, fact, use, check, false, recipient),
+              },
             })).snap
           : undefined;
         for (let offset = 0; offset < ids.length; offset += 64) {
           const reader = snapshotFactReaders(tx)(purpose, () => true);
-          const page = ids.slice(offset, offset + 64);
+          const page = ids.slice(offset, offset + 64).filter(id => !held.has(id));
           await reader.preloadFollowing(page);
           for (const id of page) {
             const fact = await readAvailable(() => readFact(tx, check, purpose, id, undefined, reader));
@@ -995,7 +1050,19 @@ export function openTextbook(
       });
       return writeReceipt(receipt, requestId, { id, clientEditSeq, expectedRev: null });
     },
+    conflicts: async (input: { learner: unknown; id: unknown; purpose?: unknown }) => {
+      const learner = draftOwner(input);
+      const id = parsedPageId(input.id);
+      return runRead(learner, (tx, check) => readConflicts(tx, checkedFactReader(tx, check, STORAGE), id));
+    },
+    discardConflict: async (input: { learner: unknown; id: unknown; purpose?: unknown }, draft: unknown) => {
+      const learner = draftOwner(input);
+      const id = parsedPageId(input.id), conflictId = parsedPageId(draft);
+      await writeTx(learner, tx => closeConflict(db, hooks, tx, id, conflictId));
+      return { id, conflictId };
+    },
     revise: async (input: {
+      preserveDraft?: boolean; conflictId?: unknown;
       learner: unknown; id: unknown; expectedRev: unknown; clientEditSeq: unknown; edits: unknown; requestId: unknown; purpose?: unknown;
     }): Promise<TextbookWriteReceipt> => {
       const { learner, purpose } = scopedRead(input);
@@ -1003,7 +1070,8 @@ export function openTextbook(
       const originalEdit = parseInput(() => parseTextbookRevision({
         id: input.id, expectedRev: input.expectedRev, clientEditSeq: input.clientEditSeq, edits: input.edits,
       }));
-      const cmdKey = revisionCommandId(learner, requestId);
+      const conflictId = input.conflictId === undefined ? undefined : parsedPageId(input.conflictId);
+      const cmdKey = revisionCommandId(learner, conflictId ? stableId('merge', requestId, conflictId) : requestId);
       try {
         const outcome = await hostFor(learner).lockedTx(async tx => {
           const held = await listMemoryHolds(tx);
@@ -1015,7 +1083,11 @@ export function openTextbook(
           if (prior && prior.id !== cmdKey) {
             const priorInput = typeof prior.input === 'string' ? JSON.parse(prior.input) : prior.input;
             const same = canonicalJsonString((priorInput as { input: unknown }).input) === canonicalJsonString(originalEdit);
-            return { kind: same ? ('replay' as const) : ('conflict' as const), receipt: prior.receipt };
+            return { kind: same && !conflictId ? ('replay' as const) : ('conflict' as const), receipt: prior.receipt };
+          }
+          if (conflictId && !prior) {
+            if (purpose !== STORAGE) throw requestError(403, '冲突稿仅供本人保存。');
+            await closeConflict(db, hooks, tx, originalEdit.id, conflictId, originalEdit);
           }
           const edit = originalEdit.edits[0];
           if (!prior && edit?.kind === 'learner_reflection_pin') {

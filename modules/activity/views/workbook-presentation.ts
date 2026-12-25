@@ -54,13 +54,15 @@ export async function authorizeWorkbookPresentation(read: Pick<ReadContext, 'fac
   });
   const paper = shown?.type === workbookPaperType ? workbookPaper(shown.value) : !shown ? (await openSealedPractice(read, data.paper.id))?.paper : undefined;
   if (!paper) throw new WorkbookPresentationError('需要已送达的普通试卷。');
-  await readFrozenWorkbookBank(read, paper);
+  const submitted = data.kind === 'solution' ? data.submission : data.attemptRef;
+  await readFrozenWorkbookBank(read, submitted && !paper.assessmentRelease
+    ? { ...paper, questions: paper.questions.filter(q => data.items.includes(q.id)) }
+    : paper);
   if (!data.items.every(id => paper.questions.some(q => q.id === id))) throw new WorkbookPresentationError('呈现题项与卷面不匹配。');
   if ('issuanceId' in data && data.issuanceId) {
     const issue = await read.fact(data.issuanceId, { mode: 'pinned', rev: helpRef({ id: data.issuanceId, rev: 1 }).rev });
     if (issue.type !== 'capture.paperIssuance' || issue.ref.rev !== 1 || !sameWorkbookJson(helpRef(object(issue.value).source), data.paper)) throw new WorkbookPresentationError('纸面发放与固定卷面不匹配。');
   }
-  const submitted = data.kind === 'solution' ? data.submission : data.attemptRef;
   if (submitted) {
     const submission = await read.fact(submitted.id, { mode: 'pinned', rev: submitted.rev });
     if (submission.type !== workbookAttemptType) throw new WorkbookPresentationError('需要已送达的作答反馈。');

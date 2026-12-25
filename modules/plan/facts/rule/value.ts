@@ -91,8 +91,18 @@ export function planRule(input: unknown): PlanRule {
       return parseExamRule(r);
     case 'schoolwork':
       return { kind: r.kind, date: date(r.date), topic: text(r.topic), minutes: integer(r.minutes, 1, 1440) };
-    case 'progress':
-      return { kind: r.kind, topic: text(r.topic), stage: oneOf(r.stage, ['current', 'preview']) };
+    case 'progress': {
+      const topic = text(r.topic);
+      const stage = oneOf(r.stage, ['current', 'preview'] as const);
+      if (r.change === undefined) return { kind: r.kind, topic, stage };
+      const change = object(r.change);
+      const from = text(change.from).trim();
+      if (stage !== 'current' || !from || !topic.trim() || from === topic.trim() || Math.max(from.length, topic.length) > 160)
+        throw new Error('跳章需要明确的原章节和新章节。');
+      return { kind: r.kind, topic: topic.trim(), stage, change: {
+        from, day: date(change.day), ...(change.pauseDate !== undefined && { pauseDate: date(change.pauseDate) }),
+      } };
+    }
     case 'window': {
       const start = integer(r.start, 0, 1439);
       return { kind: r.kind, weekday: r.weekday === null ? null : integer(r.weekday, 0, 6), start, end: integer(r.end, start + 1, 1440) };

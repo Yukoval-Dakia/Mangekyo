@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api, ApiError, describeAuthoringError, generatePersonalTextbook, listDurableJobs, requestId, runResearchMaintenance,
-  subscribeDurableJobEvents,
+  subscribeDurableJobEvents, cancelDurableJob, getDurableJob, type GenerateTextbookInput,
   type AuthoringUiError, type DurableJobRecord, type GenerateTextbookResponse,
 } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
@@ -10,7 +10,7 @@ import MathText, { MathLabel } from '../math-text';
 import { GreenLightInkBadge, useOvernightDigest } from '../today-v2/OvernightDigestNote';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import { openDeskLens, setPendingCompanionDraft } from '../shell/desk-lens-events';
-import { Banner, Button, ConnectedGroup, EmptyState } from '../ui';
+import { Banner, Button, ConnectedGroup, DurableJobProgressBar, EmptyState } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { link, seenKey } from './contract';
 import { TextbookWorkspace } from './TextbookWorkspace';
@@ -70,10 +70,15 @@ function unread(p: ShelfPage) {
   catch { return false; }
 }
 
-function createStallController(onTimeout?: () => void) {
+type BookJob = DurableJobRecord<GenerateTextbookResponse>;
+const jobPointer = 'mangekyo:textbook-job';
+function rememberedJob() {
+  try { return sessionStorage.getItem(jobPointer); } catch { return null; }
+}
+
+function createStallController(onTimeout: () => void) {
   const ctrl = new AbortController();
   let timer: number | undefined;
-  let timedOut = false;
   const clear = () => {
     if (timer !== undefined) window.clearTimeout(timer);
     timer = undefined;
@@ -82,12 +87,12 @@ function createStallController(onTimeout?: () => void) {
     clear();
     timer = window.setTimeout(() => {
       timer = undefined;
-      timedOut = true;
       ctrl.abort();
-      onTimeout?.();
+      onTimeout();
     }, TEXTBOOK_POLL_TIMEOUT_MS);
   };
-  return { ctrl, arm, clear, isTimedOut: () => timedOut };
+  ctrl.signal.addEventListener('abort', clear, { once: true });
+  return { ctrl, arm, clear };
 }
 
 function BookCard({ page }: { page: ShelfPage }) {
@@ -132,7 +137,10 @@ export default function StudioTextbooks({
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<'full' | 'cheatsheet'>('full');
   const [error, setError] = useState<AuthoringUiError | null>(null);
-  const [bgJob, setBgJob] = useState<DurableJobRecord<GenerateTextbookResponse> | null>(null);
+  const [bgJob, setBgJob] = useState<BookJob | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [trackingPaused, pauseTracking] = useState(false);
+  const [restoring, setRestoring] = useState(() => Boolean(active && !editor && rememberedJob()));
   const [pollPaused, setPollPaused] = useState<'timeout' | 'unreachable' | null>(null);
   const [jobCheckSeq, setJobCheckSeq] = useState(0);
   const [bootstrapRetry, setBootstrapRetry] = useState<'idle' | 'pending' | 'failed'>('idle');
@@ -157,7 +165,91 @@ export default function StudioTextbooks({
     setJobCheckSeq(n => n + 1);
   }, [index]);
 
-  useEffect(() => () => submitAbort.current?.abort(), []);
+  function showJob(job: BookJob) {
+    setBgJob(job);
+    setRestoring(false);
+    setBusy(false);
+    pauseTracking(false);
+    try {
+      if (job.status === 'running') sessionStorage.setItem(jobPointer, job.id);
+      else if (rememberedJob() === job.id) sessionStorage.removeItem(jobPointer);
+    } catch { /* The running list is still available on re-entry. */ }
+    if (job.status !== 'running') {
+      intent.current = null;
+      index.reload();
+    }
+  }
+
+  async function track(input?: GenerateTextbookInput, cancelId?: string) {
+    submitAbort.current?.abort();
+    if (input) setBusy(true);
+    const guard = createStallController(() => {
+      setBusy(false);
+      setRestoring(false);
+      setCancelling(false);
+      pauseTracking(true);
+    });
+    submitAbort.current = guard.ctrl;
+    const { signal } = guard.ctrl;
+    let job: BookJob | undefined;
+    const known = cancelId ?? (input ? null : rememberedJob() ?? (hasActiveBgJob && bgJob.id));
+    const receive = (next: BookJob) => {
+      if (signal.aborted || next.kind !== 'textbook_generate' || (known && known !== next.id)) return;
+      job = next;
+      showJob(next);
+      guard.arm();
+    };
+    const progressEvent = ({ event, data }: { event: string; data: unknown }) => {
+      const stage = (data as { stage?: string } | null)?.stage;
+      if (job && (event === 'job' || event === 'stage') && stage && stage !== job.stage) receive({ ...job, stage });
+    };
+    setCancelling(Boolean(cancelId));
+    pauseTracking(false);
+    guard.arm();
+    try {
+      let result: GenerateTextbookResponse;
+      if (input) {
+        setBgJob(null);
+        result = await generatePersonalTextbook(input, { signal, onJob: receive, onEvent: progressEvent });
+      } else {
+        const next = cancelId ? await cancelDurableJob<GenerateTextbookResponse>(cancelId)
+          : known ? await getDurableJob<GenerateTextbookResponse>(known, signal)
+          : (await listDurableJobs<GenerateTextbookResponse>('textbook_generate', 'running', 1, signal))[0];
+        if (!next || signal.aborted) return;
+        receive(next);
+        if (!job || next.status !== 'running') return;
+        setCancelling(false);
+        result = await subscribeDurableJobEvents<GenerateTextbookResponse>(next.id, progressEvent, signal, next.lastSeq);
+      }
+      if (signal.aborted) return;
+      if (job && job.status !== 'done') showJob({ ...job, status: 'done', result });
+      else if (job) return;
+      else location.assign(result.href);
+    } catch (reason) {
+      if (signal.aborted) return;
+      const id = job?.id ?? known;
+      if (job && job.status !== 'running') return;
+      if (id && reason instanceof ApiError && [403, 404].includes(reason.status) && !job && !cancelId) {
+        try { if (rememberedJob() === id) sessionStorage.removeItem(jobPointer); } catch { /* storage unavailable */ }
+        setBgJob(null);
+        setError(describeAuthoringError(reason));
+      } else if (id) {
+        // A dropped cancellation response or a terminal error frame still needs a server verdict.
+        const current = await getDurableJob<GenerateTextbookResponse>(id, signal).catch(() => undefined);
+        if (signal.aborted) return;
+        if (current?.id === id && current.kind === 'textbook_generate') showJob(current);
+        if (!current || current.status === 'running') pauseTracking(true);
+      } else if (isServiceUnavailableError(reason)) pauseTracking(true);
+      else if (input) setError(describeAuthoringError(reason));
+    } finally {
+      guard.clear();
+      if (!signal.aborted) {
+        setBusy(false);
+        setCancelling(false);
+        setRestoring(false);
+      }
+    }
+  }
 
   async function retryBootstrap() {
     if (bootstrapRetry === 'pending') return;
@@ -232,80 +324,28 @@ export default function StudioTextbooks({
   }, [active, editor, Boolean(progress), index.error, pollPaused, shelfProgressKey, hasActiveBgJob]);
 
   useEffect(() => {
-    if (!active || editor) return;
-    const guard = createStallController(() => {
-      setBgJob(null);
-      setPollPaused('timeout');
-    });
-    const { signal } = guard.ctrl;
-    listDurableJobs<GenerateTextbookResponse>('textbook_generate', 'running', 1, signal).then(jobs => {
-      const activeJob = !signal.aborted && jobs[0]?.status === 'running' ? jobs[0] : null;
-      if (!activeJob) {
-        if (!signal.aborted) setBgJob(null);
-        return;
-      }
-      setBgJob(activeJob);
-      guard.arm();
-      return subscribeDurableJobEvents<GenerateTextbookResponse>(activeJob.id, guard.arm, signal, 0).then(
-        () => {
-          guard.clear();
-          if (signal.aborted) return;
-          setBgJob(null);
-          setPollPaused(null);
-          index.reload();
-        },
-        () => {
-          guard.clear();
-          if (guard.isTimedOut() || signal.aborted) return;
-          setBgJob(null);
-          setPollPaused('unreachable');
-        },
-      );
-    }).catch(err => {
-      guard.clear();
-      if (guard.isTimedOut() || signal.aborted) return;
-      setBgJob(null);
-      if (isServiceUnavailableError(err)) setPollPaused('unreachable');
-    });
-    return () => {
-      guard.clear();
-      guard.ctrl.abort();
-    };
+    if (active && !editor) void track();
+    return () => submitAbort.current?.abort();
   }, [active, editor, jobCheckSeq]);
 
   async function submit(kind: 'generate' | 'note', topic: string, conceptId?: string) {
-    if (busy || (!topic.trim() && !conceptId)) return;
+    if (busy || (!topic.trim() && !conceptId) || (kind === 'generate' && (hasActiveBgJob || restoring))) return;
     const key = JSON.stringify([kind, topic, conceptId, mode]);
     if (intent.current?.key !== key) intent.current = { key, id: requestId() };
+    const id = intent.current.id;
     setBusy(true);
     setError(null);
-    setPollPaused(null);
-    const guard = createStallController();
-    submitAbort.current = guard.ctrl;
+    if (kind === 'generate') return track({ requestId: id, ...(conceptId ? { conceptId } : {}), topic, mode: conceptId ? 'full' : mode });
     try {
-      const id = intent.current.id;
-      if (kind === 'generate') guard.arm();
-      const href = kind === 'note'
-        ? pagePath((await api<{ id: string }>('/textbooks', {
-            method: 'POST', body: { requestId: id, clientEditSeq: 0, page: { title: topic, blocks: [] } },
-          })).id)
-        : (await generatePersonalTextbook(
-            { requestId: id, ...(conceptId ? { conceptId } : {}), topic, mode: conceptId ? 'full' : mode },
-            { signal: guard.ctrl.signal, onJob: job => { guard.arm(); setBgJob(job); }, onEvent: guard.arm },
-          )).href;
-      guard.clear();
+      const page = await api<{ id: string }>('/textbooks', {
+        method: 'POST', body: { requestId: id, clientEditSeq: 0, page: { title: topic, blocks: [] } },
+      });
       intent.current = null;
-      location.assign(href);
-    } catch (f) {
-      guard.clear();
-      intent.current = null;
-      setBgJob(null);
-      if (guard.isTimedOut() || isServiceUnavailableError(f)) {
-        setPollPaused(guard.isTimedOut() ? 'timeout' : 'unreachable');
-        setError({ kind: 'failed', message: POLL_PAUSED_MESSAGE });
-      } else setError(describeAuthoringError(f));
+      location.assign(pagePath(page.id));
+    } catch (reason) {
+      setError(describeAuthoringError(reason));
       setBusy(false);
-    } finally { if (submitAbort.current === guard.ctrl) submitAbort.current = null; }
+    }
   }
 
   if (editor) return (<><ReadState resource={index} />{shelf && <TextbookWorkspace pages={shelf.pages} />}</>);
@@ -468,7 +508,8 @@ export default function StudioTextbooks({
               ]}
             />
             <div className="tb-intent-actions">
-              <Button type="submit" size="sm" loading={busy} disabled={busy || !title.trim()}>
+              <Button type="submit" size="sm" loading={busy}
+                disabled={busy || !title.trim() || (tab === 'generate' && (hasActiveBgJob || restoring))}>
                 {busy ? '处理中…' : tab === 'note' ? '创建空白随记' : '一键生成'}
               </Button>
               <Button type="button" variant="tonal" size="sm" disabled={busy} onClick={askCopilotOutline}>
@@ -476,7 +517,7 @@ export default function StudioTextbooks({
               </Button>
             </div>
           </div>
-          {busy && <p role="status" className="tb-shelf-status">正在生成个人活教材…</p>}
+          {busy && <p role="status" className="tb-shelf-status">正在提交《{title}》…</p>}
           {error && <AuthoringFeedback error={error} className="tb-ai-create-error" linkClassName="text-button" />}
         </form>
       </section>
@@ -486,9 +527,23 @@ export default function StudioTextbooks({
           {POLL_PAUSED_MESSAGE}
         </Banner>
       )}
-      {hasActiveBgJob && !busy && !pollPaused && (
-        <p role="status" className="tb-shelf-status">后台正在撰写章节{bgTopic ? `「${bgTopic}」` : ''}，完成后会自动刷新书架…</p>
-      )}
+      {bgJob && <section className="tb-shelf-status" aria-label="教材起草任务">
+        <strong>{bgTopic || '个人教材'}</strong>
+        {trackingPaused && hasActiveBgJob
+          ? <Button variant="text" disabled={cancelling} onClick={() => void track(undefined, bgJob.id)}>取消后台任务</Button>
+          : <DurableJobProgressBar job={bgJob} label="起草章节"
+              {...(!cancelling && { onCancel: () => void track(undefined, bgJob.id) })} />}
+        {cancelling && <p role="status">正在核实取消结果…</p>}
+        {bgJob.status === 'done' && bgJob.result && <a href={pagePath(bgJob.result.id)}>打开完成的章节</a>}
+        {['failed', 'cancelled'].includes(bgJob.status) && bgTopic &&
+          <Button variant="tonal" disabled={busy} onClick={() => void track({
+            requestId: bgJob.requestId, topic: bgTopic, mode: bgJob.input.mode === 'cheatsheet' ? 'cheatsheet' : 'full',
+            ...(typeof bgJob.input.conceptId === 'string' && { conceptId: bgJob.input.conceptId }),
+          })}>重新起草</Button>}
+      </section>}
+      {trackingPaused && <Banner tone="amber" action={
+        <Button type="button" variant="tonal" size="sm" onClick={() => void track()}>重新核实任务</Button>
+      }>已停止跟踪，后台任务可能仍在运行。可以先离开，稍后核实结果。</Banner>}
       {filters.length >= 2 && (
         <div className="tb-shelf-chips" role="group" aria-label="按学科或形态筛选">
           {['', ...filters].map(item => (

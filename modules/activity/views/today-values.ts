@@ -1,12 +1,13 @@
 import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
-import { readable, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import { readable, revisionsOnlyChangeGrants, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { extractIntakeFreshMaterialHints, projectIntakeQuestionCards } from '@mangekyo/module-capture/views/intake-question-cards';
 import { readCapturedPaperGrades, type CapturedPaperGrades } from './captured-paper-grade.ts';
 import { materialType, textMaterial } from './library-values.ts';
-import { allowsPurpose, catchUnavailable, optionalRecord, parseEnum, tryOr } from './validation.ts';
+import { allowsPurpose, catchUnavailable, optionalRecord, parseEnum, scoreReleaseItem, tryOr } from './validation.ts';
+import type { AssessmentResult } from './assessment-values.ts';
 import { studyRecordFact, studyTurn, studyTurnType } from './turn-values.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { historicalWorkbookMount, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
@@ -97,7 +98,9 @@ export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], re
 }
 
 type PendingCorrectionItem = {
-  itemId: string; outcome: 'correct' | 'incorrect' | 'partial'; source: 'attempt' | 'rubric'; corrected: boolean; evidenceRef: string;
+  itemId: string; outcome: 'correct' | 'incorrect' | 'partial'; source: 'attempt' | 'rubric' | 'formal';
+  corrected: boolean; evidenceRef: string;
+  unavailable?: true;
 };
 export type FreshMaterialSource = {
   readonly id: string; readonly rev: number; readonly title: string; readonly savedAt: string;
@@ -114,6 +117,8 @@ export async function collectPendingCorrectionSources(
   suppressedErrorKeys?: ReadonlySet<string>,
   suppressedConceptIds?: ReadonlySet<string>,
   appealsByAttempt?: ReadonlyMap<FactSnapshot, WorkbookAppealGrades>,
+  refusedConcepts?: ReadonlySet<string>,
+  formalResults?: ReadonlyMap<FactSnapshot, AssessmentResult>,
 ) {
   const papers = new Map<string, FactSnapshot>();
   const [attempts, rubrics] = [[] as FactSnapshot[], [] as FactSnapshot[]];
@@ -145,48 +150,70 @@ export async function collectPendingCorrectionSources(
       }
     }
     const sourceIds = new Set<string>([paper.ref.id, attemptFact.ref.id]);
-    const answered = new Set(attempt.feedback.filter(f => f.answer !== null).map(f => f.questionId));
-    const photos = attempt.feedback.filter(f => f.answer === null && f.result !== 'unanswered').map(f => f.questionId);
+    const answered = new Set(attempt.feedback.filter(f => f.answer !== null || f.result !== 'unanswered').map(f => f.questionId));
+    const available = new Set<string>();
     const corrected = new Set<string>();
     const saved = byAttempt.get(attemptFact.ref.id);
-    if ((saved || photos.length) && await historicalWorkbookMount(tx, paper.ref.id, attemptFact, read, isWorkbookUnavailable)) {
-      const prior = await personalWorkbookCorrections(tx, attemptFact, paper.ref.id, [...answered, ...photos], saved ?? []);
+    const mount = await historicalWorkbookMount(tx, paper.ref.id, attemptFact, read, isWorkbookUnavailable);
+    if (mount) {
+      const prior = saved ? await personalWorkbookCorrections(tx, attemptFact, paper.ref.id, [...answered], saved) : [];
       const latest = new Map(prior.map(row => [row.itemId, row]));
-      for (const row of latest.values()) sourceIds.add(row.id);
-      const completed = new Set([...latest.values()].filter(correctionCompleted).map(row => row.itemId));
-      const verify = new Set([...photos, ...completed]);
-      const openBank = () => readFrozenWorkbookBank(read, attempt.paper, undefined, tx).then(() => true);
-      if (verify.size && await catchUnavailable(openBank, isWorkbookUnavailable)) {
-        for (const id of await readableCorrectionItems(sources, attempt, verify)) {
-          if (completed.has(id)) corrected.add(id);
-          if (answered.has(id)) continue;
-          answered.add(id);
-          for (const photo of attempt.questionAttachments?.[id] ?? []) sourceIds.add(photo.originalId);
-        }
+      const release = attempt.paper.assessmentRelease;
+      // Only a binding on the verified frozen revision can exclude an item. Never restore an appealed grade.
+      const verified = release?.releaseRef.id === mount.paper.id && (release.releaseRef.rev === mount.paper.rev ||
+        (release.releaseRef.rev < mount.paper.rev &&
+          await revisionsOnlyChangeGrants(tx, mount.paper.id, release.releaseRef.rev, mount.paper.rev)));
+      const exclusions = new Set(verified
+        ? release.items.filter(item => item.criteria.some(c => c.kcLinks?.some(k => refusedConcepts?.has(k.kcId))))
+          .map(item => item.itemId) : []);
+      for (const id of await readableCorrectionItems(sources, attempt, answered)) {
+        const question = attempt.paper.questions.find(q => q.id === id)!;
+        const source = question.sourceQuestionRef;
+        const photos = attempt.questionAttachments?.[id] ?? [];
+        if (exclusions.has(id) || (source && held?.has(source.id)) || photos.some(p => held?.has(p.originalId)) ||
+            (attempt.paper.materialId && held?.has(attempt.paper.materialId))) continue;
+        const verify = () => readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] }, undefined, tx);
+        if (!await catchUnavailable(() => verify().then(() => true), isWorkbookUnavailable)) continue;
+        available.add(id);
+        const row = latest.get(id);
+        if (row) sourceIds.add(row.id);
+        if (row && correctionCompleted(row)) corrected.add(id);
+        if (source) sourceIds.add(source.id);
+        for (const photo of photos) sourceIds.add(photo.originalId);
       }
     }
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
-    const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', ref: { id: string; rev: number }) => {
+    const recordItem = (itemId: string, outcome: string, source: PendingCorrectionItem['source'], ref: { id: string; rev: number }) => {
       if (!answered.has(itemId)) return;
       const evidenceRef = `${ref.id}@${ref.rev}`;
       const key = JSON.stringify([itemId, evidenceRef]);
       if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(key)) return;
       seen.add(key);
       const ids = concepts.get(itemId);
-      if (held?.size && ids?.some(id => held.has(id))) return;
+      if (held?.size && ids?.some(id => held.has(id))) available.delete(itemId);
       if (suppressedErrorKeys?.size || suppressedConceptIds?.size) {
         const error = `${attemptFact.ref.id}:${itemId}`;
         // 暂缓某个概念的错因贡献时，同题其他概念仍可参与订正。
-        if (suppressedErrorKeys?.has(error)) return;
-        if (ids?.length && ids.every(id => suppressedConceptIds?.has(id) || suppressedErrorKeys?.has(`${id}:${error}`))) return;
+        if (suppressedErrorKeys?.has(error) ||
+            (ids?.length && ids.every(id => suppressedConceptIds?.has(id) || suppressedErrorKeys?.has(`${id}:${error}`))))
+          available.delete(itemId);
       }
-      sourceIds.add(ref.id);
-      items.push({ itemId, outcome, source, evidenceRef, corrected: corrected.has(itemId) });
+      if (available.has(itemId)) sourceIds.add(ref.id);
+      // Keep the latest attempt in ordering even if it cannot be opened for correction.
+      items.push({ itemId, outcome, source, evidenceRef, corrected: corrected.has(itemId),
+        ...(!available.has(itemId) && { unavailable: true as const }) });
     };
     const appeals = appealsByAttempt?.get(attemptFact)
       ?? await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
     for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', grade.ref);
+    const formal = formalResults?.get(attemptFact);
+    for (const item of attempt.paper.assessmentRelease?.items ?? []) {
+      if (appeals.has(item.itemId) || !formal) continue;
+      const score = scoreReleaseItem(item.criteria, formal.outcomes, item.itemId);
+      if (score) recordItem(item.itemId, score.earned === score.maximum ? 'correct' : score.earned > 0 ? 'partial' : 'incorrect',
+        'formal', attemptFact.ref);
+    }
     for (const fb of attempt.feedback) {
       if (!appeals.has(fb.questionId) && fb.answer !== null) {
         recordItem(fb.questionId, fb.result, 'attempt', attemptFact.ref);

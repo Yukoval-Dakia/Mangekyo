@@ -42,6 +42,8 @@ export type MicroActivityCandidate = {
   readonly title?: string;
 };
 export type PostExamReturnReceipt = {
+  readonly runId?: string;
+  readonly page?: number;
   readonly materialId: string;
   readonly returnedAt: string;
   readonly subject?: string | null;
@@ -68,7 +70,7 @@ export type PostExamAutopsy = {
   readonly returnedCount: number;
   readonly exposure: 'none' | 'consented';
   readonly originalHref: string | null;
-  readonly originals: readonly { originalHref: string; exposure: 'none' | 'consented' }[];
+  readonly originals: readonly { originalHref: string; exposure: 'none' | 'consented'; paper?: number; page?: number }[];
   readonly correction: { readonly title: string; readonly href: string } | null;
   readonly lossScopes?: readonly { scopeId: string }[];
 };
@@ -212,16 +214,19 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
   if (!rows.length) return none;
   const exams = input.examDates.filter(e => isValidIsoDay(e.date) && e.date <= today).sort((a, b) => b.date.localeCompare(a.date));
   const canMatchReturn = (examDate: string, day: string) => examDate <= day && dayDistance(examDate, day) <= 8;
-  const grouped = rows.flatMap(row => {
-    const day = localDay(row.returnedAt, timeZone);
+  const batches = Map.groupBy(rows, r => r.runId ? 'run:' + r.runId : 'source:' + r.materialId);
+  const grouped = [...batches.values()].flatMap(pages => {
+    const first = pages[0]!;
+    const day = localDay(first.returnedAt, timeZone);
     const exam = day && exams.find(e => canMatchReturn(e.date, day));
-    return exam ? [{ row, exam }] : [];
+    return exam ? [{ first, pages, exam }] : [];
   });
   const exam = grouped.at(-1)?.exam;
   if (!exam) return none;
-  const inGroup = grouped.filter(entry => entry.exam === exam).map(entry => entry.row);
-  const first = inGroup[0]!;
-  const latest = inGroup.at(-1)!;
+  const papers = grouped.filter(entry => entry.exam === exam);
+  const inGroup = papers.flatMap(paper => paper.pages);
+  const first = papers[0]!.first;
+  const latest = papers.at(-1)!.first;
   const windowEndsMs = latest.ms + 48 * 3_600_000;
   const inWindow = nowMs <= windowEndsMs;
   // The original can still be opened when overlapping return windows make attribution ambiguous.
@@ -249,8 +254,12 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     firstReturnedAt: new Date(first.ms).toISOString(),
     latestReturnedAt: new Date(latest.ms).toISOString(),
     windowEndsAt: new Date(windowEndsMs).toISOString(),
-    returnedCount: inGroup.length,
-    originals: inGroup.map(r => ({ originalHref: r.originalHref, exposure: r.teachingAuthorized ? 'consented' : 'none' })),
+    returnedCount: papers.length,
+    originals: papers.flatMap(({ pages }, index) =>
+      pages.toSorted((a, b) => (a.page ?? 0) - (b.page ?? 0)).map(r => ({
+        originalHref: r.originalHref, exposure: r.teachingAuthorized ? 'consented' as const : 'none' as const,
+        ...(r.page && { page: r.page }), ...(inGroup.length > papers.length && { paper: index + 1 }),
+      }))),
     exposure: primary.teachingAuthorized ? 'consented' : 'none',
     originalHref: primary.originalHref,
     correction: corrections.get(primary.materialId) ?? null,

@@ -1,6 +1,7 @@
 import { listLiveFactRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { isOnboardingMemo } from '@mangekyo/module-learner/views/understanding';
 import { DAY_MS, arr, rec } from '@mangekyo/module-learner/views/mastery';
 import { readCarePauseStatus } from '../core/care-pause.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
@@ -154,6 +155,7 @@ export function permitsCompanionRecall(
   if (typeof type !== 'string' || !type.trim() || type === 'companion.carePause') return false;
   if (!isPlainRecord(value) || !Array.isArray(purpose) || purpose.length === 0) return false;
   if (isCuriosityIsolated({ type, purpose, value })) return false;
+  if (type === 'learner.preference' && isOnboardingMemo(value)) return false;
   for (const entry of purpose) {
     if (typeof entry !== 'string' || !entry.trim()) return false;
     const token = normalizeToken(entry);

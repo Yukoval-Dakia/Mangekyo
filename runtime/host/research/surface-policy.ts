@@ -1,9 +1,15 @@
 import {
   createAuthorizedFactReader, manifestFactInputs, readAvailable, factId, listErasureRequestsRows, listFactIds,
   listLiveFactRows, parseManifest, readCurrentSlotOutcome, readObjectCatalog, readSlotDerivations,
-  revalidateManifest, type ExternalSourceRecipient, type FactId, type ReadTransaction,
+  revalidateManifest, isFactUnavailable, listActiveFactsByTypes, snapshotFactReaders,
+  type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { offeringSources, readOffering, type Offering } from '@mangekyo/module-companion/views/offering';
+import { offeringSources, readOffering, type Offering, type OfferingSources } from '@mangekyo/module-companion/views/offering';
+import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { independentObservation } from '@mangekyo/module-learner/views/diagnosis-slice';
+import { workbookAppealGradeId, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { surfaceAttention, surfaceHistory, surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
 import { previewBaseChange, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
@@ -21,7 +27,9 @@ import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { planningFlow, readTodayC5Signals } from '../knowledge/organizer-planning.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { examTaper } from './faculty-budget.ts';
-import { verifyOfferingArtifactIntegrity, type AudioReadinessProbe } from './offering-artifact-checks.ts';
+import { verifyOfferingArtifactIntegrity, isRestrictedOfferingFact, type AudioReadinessProbe } from './offering-artifact-checks.ts';
+import { openWorkbookQuestionSources, scopedKnowledgeEdges } from '../knowledge/source-read.ts';
+import { workspaceAssessmentBasis } from '../knowledge/workspace-read.ts';
 
 const defaults: SurfaceInput['base'] = [
   { key: 'today', anchor: 'focus', locked: false }, { key: 'library', anchor: 'shelf', locked: false },
@@ -201,6 +209,90 @@ export async function observedSlot(
   return undefined;
 }
 
+// A review can cite one independently graded original. It cannot confer a cognition estimate or enable practice.
+export async function reviewObservation(
+  tx: ReadTransaction, target: FactId, purpose: string, maySend: ExternalSourceRecipient,
+  boundary: NonNullable<Awaited<ReturnType<typeof surfaceBoundary>>>, now: number,
+  witnessed?: OfferingSources,
+) {
+  const { held } = boundary;
+  const permitted = (fact: FactSnapshot) => maySend(fact) && fact.purpose.includes('teaching') &&
+    !boundary.excluded(fact.ref.id, fact.value) && !isRestrictedOfferingFact(fact, now);
+  const readers = snapshotFactReaders(tx);
+  const reader = readers(purpose, permitted);
+  const openEdge = scopedKnowledgeEdges(tx, {
+    recipient: 'workspace', purpose, maySend: permitted, held, exactReadModes: true, trackAssetBasis: true,
+  }, readers);
+  const ids = witnessed?.facts.map(f => f.id);
+  const edges = await listLiveFactRows(tx, {
+    types: [knowledgeEdgeType], purpose, ...(ids && { ids }), limit: 32, order: 'id',
+    jsonClauses: [{ field: 'kind', op: 'eq', value: 'targets_concept' },
+      { field: ['to', 'sourceUse', 'id'], op: 'in', values: [target] }],
+  }, true);
+  const links = [];
+  for (const { id } of edges) {
+    const edge = await openEdge(id);
+    if (edge?.value.kind === 'targets_concept' && edge.from.kind === 'question' && edge.to.id === target)
+      links.push({ conceptId: target, questionId: edge.from.id, questionRev: edge.from.rev,
+        edgeRef: { id, rev: edge.value.rev, type: knowledgeEdgeType } });
+  }
+  const types = [workbookAttemptType];
+  const submissions = ids ? await listLiveFactRows(tx, { types, purpose, ids }, true)
+    : (await listActiveFactsByTypes(tx, {
+      types, purpose, limit: 32, workbookTargets: { concepts: [target], questions: links.map(l => l.questionId) },
+    })).rows;
+  if (!submissions.length) return;
+  const evidence = await readConceptAttemptEvidence(tx, reader, links, isFactUnavailable, {
+    purpose, held, concepts: new Set([target]), limit: 32, appendedSubmissionIds: submissions.map(s => s.id),
+  });
+  if (evidence.windowTruncated || evidence.incompleteConceptIds.has(target)) return;
+  const rows = evidence.attempts.filter(row => row.conceptId === target && independentObservation(row) &&
+    Date.parse(row.occurredAt) <= now).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  candidate: for (const row of rows) {
+    const paperId = row.basisRefs[0]?.id;
+    if (!paperId || !row.itemId) continue;
+    const appeal = workbookAppealGradeId({ paperId, attemptId: row.submission.id, itemId: row.itemId }, row.submission.rev);
+    if (!row.basisRefs.some(r => r.id === appeal) &&
+        (await listLiveFactRows(tx, { ids: [appeal], types: [workbookAppealGradeType] }, true)).length) continue;
+    const facts = new Map<FactId, FactSnapshot>();
+    const track = (fact: FactSnapshot) => facts.set(fact.ref.id, fact);
+    const submission = await reader.fact(row.submission.id, { mode: 'following' });
+    if (!await openWorkbookQuestionSources(tx, submission, { purpose, held, maySend: permitted, track }, row.itemId))
+      continue;
+    for (const ref of [row.submission, ...row.basisRefs]) {
+      const current = await readAvailable(() => reader.fact(ref.id, { mode: 'following' }));
+      if (!current || current.ref.rev !== ref.rev || current.type !== ref.type) continue candidate;
+      if (current.type === knowledgeEdgeType) {
+        const edge = await openEdge(ref.id);
+        if (!edge) continue candidate;
+        for (const [source] of edge.opened) track(source);
+      }
+      track(current);
+    }
+    if (row.assessment) {
+      const grade = await workspaceAssessmentBasis(
+        tx, { ...row.assessment, kind: 'slot', mode: 'following' }, permitted, purpose, held,
+      );
+      if (!grade) continue;
+      for (const input of grade.facts) {
+        const fact = await readAvailable(() => reader.fact(input.id, { mode: 'following' }));
+        if (!fact || fact.ref.rev !== input.rev || fact.accessEpoch !== input.accessEpoch) continue candidate;
+        track(fact);
+      }
+    }
+    const slots = row.assessment ? [row.assessment] : [];
+    if (witnessed && (slots.length !== witnessed.slots.length || slots.some(slot =>
+      !witnessed.slots.some(w => w.derivationId === slot.derivationId && w.slotKey === slot.slotKey &&
+        w.slotType === slot.slotType)))) continue;
+    for (const fact of facts.values()) {
+      if (!permitted(fact) || (witnessed && !witnessed.facts.some(w => w.id === fact.ref.id &&
+        w.rev === fact.ref.rev && w.epoch === fact.accessEpoch))) continue candidate;
+    }
+    return { facts, slots };
+  }
+  return undefined;
+}
+
 export async function permitsOffering(
   tx: ReadTransaction, value: Offering, boundary: Awaited<ReturnType<typeof surfaceBoundary>>,
   options?: {
@@ -222,7 +314,10 @@ export async function permitsOffering(
   if (!target) return false;
   if (asRecord(target.data).kind === 'concept' && (value.intent === 'review' || value.intent === 'practice')) {
     const witnessed = new Set(slots.map(slot => String(slot.derivationId)));
-    if (!await observedSlot(tx, factId(target.id), 'teaching', undefined, witnessed)) return false;
+    if (!await observedSlot(tx, target.id, 'teaching', undefined, witnessed) &&
+        (value.intent !== 'review' || !await reviewObservation(
+          tx, target.id, 'teaching', () => true, boundary, options?.now ?? Date.now(), { facts, slots },
+        ))) return false;
   }
   const now = options?.now ?? Date.now();
   const timeZone = options?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;

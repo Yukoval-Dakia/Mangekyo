@@ -11,7 +11,7 @@ import { feynmanCore, QuietFeynmanInvite } from '../feynman-ui.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
 import { PageDocStateProvider } from '../presentation/page-doc-state.ts';
 import { navigateSpa } from '../shared/safe-navigation';
-import { parseQuickPaperResponse } from '../shared/safe-values';
+import { isUlid, parseQuickPaperResponse } from '../shared/safe-values';
 import { openDeskLens } from '../shell/desk-lens-events';
 import { isImeComposing } from '../ui';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
@@ -217,6 +217,9 @@ export function TextbookWorkspace({ pages }: { pages: PageRef[] }) {
     window.addEventListener('popstate', change);
     return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); };
   }, [initialPage]);
+  if (!isUlid(address.id) || (address.rev !== undefined && (!Number.isSafeInteger(address.rev) || address.rev < 1))) {
+    return <p role="alert">无法打开指定章节或版本。<a href="/textbooks">返回书架</a></p>;
+  }
   return (
     <section className="tb-workspace" aria-label="活教材">
       <PageDocStateProvider scopeId={`textbook:${address.id}:${address.rev ?? 'live'}`}>
@@ -255,7 +258,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const { page, draft, edit, ready, busy, pinned, conflict, notice, undo } = ed;
   const { id } = address;
   const [manualZoom, setZoomLevel] = useState<TextbookZoomLevel>();
-  const zoomLevel = manualZoom ?? (address.warmStart ? 0 : page?.elastic?.recommendedZoom ?? 1);
+  const validWarmStart = !!address.warmStart && !pinned && page?.rev === address.warmRev &&
+    page?.blocks.some(b => b.id === address.block) && page.linkedConcepts?.some(c => c.id === address.warmStart);
+  const zoomLevel = manualZoom ?? (validWarmStart ? 0 : page?.elastic?.recommendedZoom ?? 1);
   const autoThinNote = manualZoom === undefined ? page?.elastic?.autoThinSummary : undefined;
   const canAnchor = !pinned && page?.purpose?.some(p => p === 'teaching' || p === 'all');
   const [fontSize, setFontSize] = useState<keyof typeof FONT_LABELS>('md');
@@ -346,13 +351,13 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   }, []);
   useEffect(() => { if (edit) form.current?.querySelector<HTMLElement>('textarea, input, select, button')?.focus(); }, [edit?.blockId]);
   useEffect(() => {
-    const targetId = scrollTarget || (ready ? address.block : undefined);
+    const targetId = scrollTarget || (ready && (!address.warmStart || validWarmStart) ? address.block : undefined);
     const el = targetId && page ? document.getElementById('tb-' + targetId) : null;
     if (!el) return;
     if (scrollTarget) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setScrollTarget(null); }
-    else if (location.hash.startsWith('#textbook=')) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    else if (address.block) el.scrollIntoView({ block: 'center', behavior: 'instant' });
     el.focus({ preventScroll: true });
-  }, [ready, address.block, id, scrollTarget, page?.rev]);
+  }, [ready, address.block, address.warmStart, validWarmStart, id, scrollTarget, page?.rev]);
 
   const start = (change: Edit, original: Block | null) => { setMenu(null); ed.stage(change, original); };
   const handleAssist = async (block: Block, action: TextbookAssistAction) => {
@@ -487,7 +492,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       onUndo: async () => { await ed.quickCommit(inverse, null); },
     });
   };
-  const warm = !calmShield && canAnchor && address.block && concepts.some(c => c.id === address.warmStart)
+  const warm = validWarmStart && !calmShield && canAnchor && address.block && concepts.some(c => c.id === address.warmStart)
     ? address.warmStart : undefined;
   const core = warm ? address.block : page && feynmanCore(page);
   const blocks = page && (
@@ -623,7 +628,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           data-font-size={fontSize}>
           <header className="tb-cover">
             <div className="tb-path">活教材</div>
-            <h1 id={'reading-heading-' + id}>{page?.title ?? pages.find(p => p.id === id)?.title ?? '活教材'}</h1>
+            <h1 id={'reading-heading-' + id}>{page?.title ?? '活教材'}</h1>
             {page && (
               <div className="tb-meta">
                 <span>约 {readMinutes} 分钟精读</span>
@@ -644,14 +649,22 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
               <button type="button" className="text-button" onClick={() => setZoomLevel(0)}>全部展开</button>
             </p>
           )}
-          {page && !calmShield && page.transitionPrimer && (
+          {page && !address.warmStart && !calmShield && page.transitionPrimer && (
             <TransitionPrimerStrip key={`${page.id}:${page.rev}`} primer={page.transitionPrimer} />
           )}
           {page && !page.purpose?.some(v => v === 'teaching' || v === 'all') && (
             <p className="field-help">本章节尚未开放给伴学，可在「我 → 偏好与隐私」统一开启。</p>
           )}
+          {ed.pendingDrafts.map((saved, index) => (
+            <button key={saved.conflictId} type="button" className="text-button" onClick={() => ed.restore(saved)}>
+              有一份未合并的草稿 · 核对第 {index + 1} 份
+            </button>
+          ))}
+          {ed.conflicts.error && <button className="text-button" onClick={() => ed.conflicts.reload()}>
+            重新核实未合并的草稿
+          </button>}
           {draft && edit && (
-            <section className="tb-draft" ref={form} aria-label="本机草稿">
+            <section className="tb-draft" ref={form} aria-label={conflict ? '合并版本冲突' : '本机草稿'}>
               <small>基于版本 {draft.base}</small>
               <h2>{conflict ? '合并版本冲突' : '本机草稿'}</h2>
               {conflict && page && (
@@ -701,11 +714,12 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           {page && editable && !calmShield && zoomLevel <= 1 && concepts.length > 0 && (
             <MotifFooter key={`${page.id}:${page.rev}:${page.accessEpoch}:${concepts.map(c => c.id).join()}`} pageId={page.id} />
           )}
-          {page && !calmShield && <PageProposals key={page.id} id={page.id} />}
+          {page && !calmShield && <PageProposals
+            key={'proposals-' + page.id} id={page.id} onChange={ed.refreshAfterReview} />}
           {ready && !pinned && zoomLevel !== 3 && page?.curiosityEcho && (
             <CuriosityEcho key={page.curiosityEcho.noteId} echo={page.curiosityEcho} context={page.title} />
           )}
-          <SelectionAskBar key={page?.id} {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})}
+          <SelectionAskBar key={'selection-' + page?.id} {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})}
             extraAction={(text, onReviewChange) => <SaveCuriosity key={text} text={text} onReviewChange={onReviewChange} />} />
         </main>
         {(tocItems.length > 0 || canAnchor) && (

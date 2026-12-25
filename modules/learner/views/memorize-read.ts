@@ -1,20 +1,22 @@
 import {
-  factId, listFactIds, listLiveFactRows, readable,
+  createCommandReadContext, factId, listFactIds, listLiveFactRows, readable,
   type CanonicalEvidenceSliceV2, type ConceptGraphNodeV2, type EvidenceEventV2,
   type ReadContext, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  vocabDeck, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckChunk, type VocabDeckEntry,
+  vocabDeck, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckChunkType, vocabDeckType, type VocabDeckChunk, type VocabDeckEntry,
 } from '@mangekyo/module-content/views/vocab-deck';
 import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
 import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './retention.ts';
 import {
   addDays, classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, memorizeOpportunity,
-  vocabEncounterType, vocabStudyKey, type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext,
+  vocabEncounterType, vocabScheduleKey, vocabStudyKey, type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext,
   type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
 } from './vocab-encounter.ts';
-import { readPracticeStudyMarks, readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
+import {
+  readPracticeStudyMarks, readStudyEntriesBounded, readStudyOccurrence, type AnswerReader, type StudyEntry,
+} from './study-mark-read.ts';
 import type { StudyReaders } from './study-mark.ts';
 import { vocabRehearsed } from './vocab-rehearsal.ts';
 import { arr, formatErrorStageLabel, indexBeliefsByKc, rec, str } from './mastery.ts';
@@ -41,14 +43,21 @@ type VocabScheduleEvidence = { readonly encounters: readonly MemorizeCognitionEn
 type VocabSchedules = ReadonlyMap<string, MemorizeScheduleWithLapse>;
 const CONFUSABLE_EDGE_KINDS = new Set(['contrasts_with', 'confuses_with', 'confusable']);
 
-export const readMemorizeOccurrence = (tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) =>
-  readStudyOccurrence(tx, readers, id, answer);
+async function practiceEntries(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader) {
+  // 按教学用途筛标词，详情仍经原有存储读取器及题源权限复核。
+  return (await readStudyEntriesBounded(tx, readers, answer, { purpose: 'teaching' })).entries;
+}
+export async function readMemorizeOccurrence(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) {
+  const occurrence = await readStudyOccurrence(tx, readers, id, answer);
+  const grants = occurrence?.purpose;
+  return grants?.includes('teaching') || grants?.includes('all') ? occurrence : undefined;
+}
 
 export async function readDeckCards(
   tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, limit = 8,
 ): Promise<readonly DeckCard[]> {
   const personal: DeckCard[] = [];
-  for (const entry of await readStudyEntries(tx, readers, answer)) {
+  for (const entry of await practiceEntries(tx, readers, answer)) {
     let rehearsed = false;
     for (const item of entry.occurrences) {
       if (await vocabRehearsed(progressRead, item.id, item.rev, day)) {
@@ -71,26 +80,55 @@ export async function readMemorizeQueue(
   return { day, personal, decks: [] };
 }
 
+async function readVocabDeckBlock(read: ReadContext, id: string, enabledOnly = false) {
+  const fact = await readable(() => read.fact(factId(id), { mode: 'following' }));
+  if (fact?.type !== vocabDeckType) return;
+  const deck = vocabDeck(fact.value);
+  if (enabledOnly && !deck.enabled) return;
+  const chunks = await Promise.all(
+    Array.from({ length: vocabDeckChunkCount(deck.entryCount) }, (_, index) =>
+      readable(() => read.fact<VocabDeckChunk>(vocabDeckChunkId(id, index), { mode: 'following' })),
+    ),
+  );
+  const entries = chunks.flatMap((chunk, index) =>
+    chunk?.type === vocabDeckChunkType && chunk.value.deckId === id && chunk.value.index === index ? chunk.value.entries : []);
+  return { id, rev: fact.ref.rev, deck, entries };
+}
+
 async function readVocabDeckBlocks(tx: ReadTransaction, read: ReadContext, selection: 'all' | 'enabled' | { id: string } = 'all') {
-  const blocks: { id: string; rev: number; deck: VocabDeck; entries: VocabDeckEntry[] }[] = [];
+  const blocks = [];
   for (const id of await listFactIds(tx, { types: [vocabDeckType], purpose: 'storage', order: 'created_desc' })) {
     if (typeof selection === 'object' && selection.id !== id) continue;
-    const fact = await readable(() => read.fact(id, { mode: 'following' }));
-    if (fact?.type !== vocabDeckType) continue;
-    const deck = vocabDeck(fact.value);
-    if (selection === 'enabled' && !deck.enabled) continue;
-    const chunks = await Promise.all(
-      Array.from({ length: vocabDeckChunkCount(deck.entryCount) }, (_, index) =>
-        readable(() => read.fact<VocabDeckChunk>(vocabDeckChunkId(String(id), index), { mode: 'following' })),
-      ),
-    );
-    const entries: VocabDeckEntry[] = [];
-    for (const chunk of chunks) {
-      if (chunk) entries.push(...chunk.value.entries);
-    }
-    blocks.push({ id: String(id), rev: fact.ref.rev, deck, entries });
+    const block = await readVocabDeckBlock(read, id, selection === 'enabled');
+    if (block) blocks.push(block);
   }
   return blocks;
+}
+
+const entryKey = (deckId: string, entry: VocabDeckEntry) =>
+  vocabScheduleKey({ deckId, lang: entry.lang, key: vocabStudyKey(entry.lang, entry.head) });
+const targetText = (value: string) => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+function conflictingCloze({ head, cloze }: VocabDeckEntry) {
+  return !!cloze && targetText(cloze.target) !== targetText(head) && targetText(cloze.formOf ?? '') !== targetText(head);
+}
+
+// 仅按作答实际引用的书重开，单次读取内复用索引。旧版冲突题不进入重算，仍保留原始事实。
+function encounterValidator(tx: ReadTransaction) {
+  const read = createCommandReadContext(tx, 'storage');
+  const decks = new Map<string, Map<string, VocabDeckEntry>>();
+  return async (value: VocabEncounter) => {
+    const { deckId, signal } = value;
+    if (!deckId) return signal.sourceOrigin === 'personal';
+    if (signal.sourceOrigin !== 'imported') return false;
+    let entries = decks.get(deckId);
+    if (!entries) {
+      const block = await readVocabDeckBlock(read, deckId);
+      entries = new Map(block?.entries.map(entry => [entryKey(deckId, entry), entry]));
+      decks.set(deckId, entries);
+    }
+    const entry = entries.get(vocabScheduleKey(value));
+    return !!entry && (signal.taskMode === 'recall' || !conflictingCloze(entry));
+  };
 }
 
 function trailingLapses(outcomes: readonly string[]): number {
@@ -154,11 +192,11 @@ export function projectVocabSchedule(
   const { encounters, slice } = evidence;
   const asOfDay = slice.as_of_at.slice(0, 10);
   const beliefByKc = indexBeliefsByKc(cognitionOutput);
-  for (const [key, list] of Map.groupBy(encounters, e => e.value.key)) {
+  for (const [key, list] of Map.groupBy(encounters, e => vocabScheduleKey(e.value))) {
     list.sort((a, b) => a.value.createdAt.localeCompare(b.value.createdAt) || a.ref.id.localeCompare(b.ref.id));
     const lastEntry = list[list.length - 1]!;
     const last = lastEntry.value;
-    const belief = beliefByKc.get(lastEntry.conceptId?.trim() || `vocab:${last.lang}:${last.key}`);
+    const belief = beliefByKc.get(encounterConcept(lastEntry));
     const cs = belief?.state === 'observed' ? belief.control_state : undefined;
     const dueDay = nextReviewDay(last, cs, asOfDay);
     const csFields = cs && {
@@ -173,14 +211,17 @@ export function projectVocabSchedule(
   return { schedules, ...(cognitionOutput?.stopping_signal ? { stoppingSignal: cognitionOutput.stopping_signal } : {}) };
 }
 
-export async function readMemorizeOpportunity(tx: ReadTransaction, key: string): Promise<string> {
-  const query = { types: [vocabEncounterType], purpose: 'teaching', jsonField: ['key', key] } as const;
+export async function readMemorizeOpportunity(tx: ReadTransaction, card: VocabEncounter): Promise<string | undefined> {
+  const valid = encounterValidator(tx);
+  if (!await valid(card)) return;
+  const key = vocabScheduleKey(card);
+  const query = { types: [vocabEncounterType], purpose: 'teaching', jsonField: ['key', card.key] } as const;
   const rows = await listLiveFactRows(tx, query);
   let updatedAt = '';
   let encounters = 0;
   for (const row of rows) {
     const value = row.data as VocabEncounter | undefined;
-    if (!value || value.key !== key || !value.signal || typeof value.createdAt !== 'string') continue;
+    if (!value?.signal || vocabScheduleKey(value) !== key || typeof value.createdAt !== 'string' || !await valid(value)) continue;
     encounters += 1;
     if (value.createdAt > updatedAt) updatedAt = value.createdAt;
   }
@@ -190,13 +231,14 @@ export async function readMemorizeOpportunity(tx: ReadTransaction, key: string):
 export async function readVocabScheduleEvidence(tx: ReadTransaction, asOf?: string): Promise<VocabScheduleEvidence | undefined> {
   const rows = await listLiveFactRows(tx, { types: [vocabEncounterType], purpose: 'teaching', order: 'created_desc' });
   const encounters: MemorizeCognitionEncounter[] = [];
+  const valid = encounterValidator(tx);
   let latestCreatedAt = '';
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i]!;
     const v = row.data as VocabEncounter | undefined;
-    if (!v || typeof v.key !== 'string' || !v.signal || typeof v.createdAt !== 'string') continue;
+    if (!v || typeof v.key !== 'string' || !v.signal || typeof v.createdAt !== 'string' || !await valid(v)) continue;
     if (v.createdAt > latestCreatedAt) latestCreatedAt = v.createdAt;
-    encounters.push({ ref: { id: row.id, rev: 1 }, value: v, ...(v.conceptId && { conceptId: v.conceptId }) });
+    encounters.push({ ref: { id: row.id, rev: row.currentRev }, value: v, ...(v.conceptId && { conceptId: v.conceptId }) });
   }
   if (!encounters.length) return undefined;
   const at = asOf ?? (latestCreatedAt || new Date().toISOString());
@@ -215,7 +257,7 @@ export async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day
     let learned = 0;
     let dueCount = 0;
     for (const e of entries) {
-      const s = schedules.get(vocabStudyKey(e.lang, e.head));
+      const s = schedules.get(entryKey(id, e));
       if ((s?.level ?? 0) >= (isQaMemorizeCard(e, deck.deckKind) ? 2 : 1)) learned += 1;
       if (!s || isVocabScheduleDue(s, day)) dueCount += 1;
     }
@@ -230,7 +272,7 @@ export async function readVocabPracticeWords(
   tx: ReadTransaction, readers: StudyReaders, read: ReadContext, answer: AnswerReader, day: string, schedules: VocabSchedules,
 ) {
   type Word = Pick<SessionRow, 'key' | 'head' | 'lang' | 'origin' | 'kind'> & {
-    deckKind?: MemorizeDeckKind; deckTitle?: string;
+    deckKind?: MemorizeDeckKind; deckTitle?: string; deckId?: string;
   };
   const words = new Map<string, Word>();
   for (const mark of await readPracticeStudyMarks(tx, readers, answer)) {
@@ -239,20 +281,18 @@ export async function readVocabPracticeWords(
       words.set(key, { key, head: mark.head, lang: mark.language, origin: 'personal', kind: 'vocab' });
     }
   }
-  for (const { deck, entries } of await readVocabDeckBlocks(tx, read, 'enabled')) {
+  for (const { id, deck, entries } of await readVocabDeckBlocks(tx, read, 'enabled')) {
     const deckKind = classifyMemorizeDeck(entries, deck.deckKind);
     for (const entry of entries) {
       const key = vocabStudyKey(entry.lang, entry.head);
       const kind = classifyMemorizeCardKind(entry, deck.deckKind);
-      if (!words.has(key)) {
-        words.set(key, {
-          key, head: entry.head, lang: entry.lang, origin: 'imported', deckKind, deckTitle: deck.title, kind,
-        });
-      }
+      words.set(entryKey(id, entry), {
+        key, head: entry.head, lang: entry.lang, origin: 'imported', deckId: id, deckKind, deckTitle: deck.title, kind,
+      });
     }
   }
   return Array.from(words.values(), word => {
-    const schedule = schedules.get(word.key);
+    const schedule = schedules.get(vocabScheduleKey(word));
     return {
       ...word, ...(schedule ? { schedule } : {}),
       ...(schedule && isVocabScheduleDue(schedule, day) ? { dueLevel: schedule.level } : {}),
@@ -267,21 +307,17 @@ export async function readMemorizeSessionRows(
   const includePersonal = !deckId || deckId === 'personal';
   if (!includePersonal && !blocks.length) return undefined;
   const rows = new Map<string, MemorizeSessionRow>();
-  const backtraces = new Map<string, readonly string[]>();
-  for (const entry of await readStudyEntries(tx, readers, answer)) {
-    const first = entry.occurrences[0];
+  const marks = new Map<string, Pick<SessionRow, 'backtrace' | 'contexts'>>();
+  for (const entry of await practiceEntries(tx, readers, answer)) {
+    // 标词按最近变更倒序读出，以最早仍可读的句子起步，后加的标词可在到期时轮入。
+    const contexts = entry.occurrences.map(o => ({ id: o.id, sentence: o.sentence, at: o.wordIndex })).reverse();
     const key = vocabStudyKey(entry.language, entry.key);
-    const trace = entry.occurrences.slice(0, 4).map(o => o.id);
-    if (trace.length) backtraces.set(key, trace);
+    const source = { contexts, backtrace: contexts.slice(0, 4).map(o => o.id) };
+    marks.set(`${entry.language}:${targetText(entry.head)}`, source);
     if (!includePersonal) continue;
-    const source = first && {
-      example: first.sentence, backtrace: trace,
-      sourceContext: first.mark.kind === 'question'
-        ? { label: first.title || '原题出处', href: `/papers/${first.mark.paperId}` }
-        : { label: first.title || '学习材料', href: `/materials/records/${first.mark.materialId}` },
-    };
     rows.set(key, {
       key, head: entry.head, lang: entry.language, origin: 'personal', kind: 'vocab', gloss: '', ...source,
+      example: contexts[0]!.sentence,
     });
   }
 
@@ -289,23 +325,17 @@ export async function readMemorizeSessionRows(
     const audio = new Set(block.deck.mediaManifest.filter(m => m.kind === 'audio').map(m => m.key));
     for (const entry of block.entries) {
       const key = vocabStudyKey(entry.lang, entry.head);
-      const prev = rows.get(key);
-      const audioKey = entry.mediaKeys.find(k => audio.has(k)) ?? prev?.audioKey;
-      const backtrace = prev?.backtrace ?? backtraces.get(key);
-      const phonetic = entry.phonetic ?? prev?.phonetic;
-      const example = entry.example ?? prev?.example;
-      const kind = prev?.origin === 'imported' && prev.kind
-        ? prev.kind
-        : classifyMemorizeCardKind(entry, block.deck.deckKind);
-      rows.set(key, {
-        key, head: prev?.head ?? entry.head, lang: entry.lang, gloss: entry.gloss || prev?.gloss || '',
+      const { head, lang, gloss, phonetic, example, cloze } = entry;
+      const audioKey = entry.mediaKeys.find(k => audio.has(k));
+      const kind = classifyMemorizeCardKind(entry, block.deck.deckKind);
+      const selfCheck = conflictingCloze(entry) && !isQaMemorizeCard(entry, block.deck.deckKind);
+      rows.set(entryKey(block.id, entry), {
+        key, head, lang, gloss, ...marks.get(`${lang}:${targetText(head)}`),
         origin: 'imported', deckId: block.id, kind,
         ...(phonetic !== undefined && { phonetic }),
-        ...(example !== undefined && { example }),
-        ...(entry.cloze !== undefined && { cloze: entry.cloze }),
+        ...(!selfCheck && example !== undefined && { example }),
+        ...(selfCheck ? { selfCheck: true } : cloze && { cloze }),
         ...(audioKey !== undefined && { audioKey }),
-        ...(backtrace !== undefined && { backtrace }),
-        ...(prev?.sourceContext !== undefined && { sourceContext: prev.sourceContext }),
       });
     }
   });
@@ -313,27 +343,33 @@ export async function readMemorizeSessionRows(
     rows: [...rows.values()],
     source: {
       kind: deckId ? 'deck' : 'today',
-      label: deckId === 'personal' ? '个人生词本' : (blocks[0]?.deck.title ?? '今日一组'),
+      label: !deckId ? '今日一组' : deckId === 'personal' ? '个人生词本' : blocks[0]!.deck.title,
     },
   };
+}
+
+function encounterConcept({ value, conceptId }: MemorizeCognitionEncounter) {
+  if (value.deckId) return `vocab:${vocabScheduleKey(value)}`;
+  return conceptId?.trim() || `vocab:${value.lang}:${value.key}`;
 }
 
 export function projectMemorizeEvidenceForCognition(encounters: readonly MemorizeCognitionEncounter[]): MemorizeCognitionProjection {
   const seenRefs = new Set<string>();
   const events: EvidenceEventV2[] = [];
   const kcIds = new Set<string>();
-  for (const { ref, value, conceptId } of encounters) {
+  for (const encounter of encounters) {
+    const { ref, value } = encounter;
     const dedup = `${ref.id}@${ref.rev}`;
     if (seenRefs.has(dedup)) continue;
     seenRefs.add(dedup);
-    const kcId = conceptId?.trim() || `vocab:${value.lang}:${value.key}`;
+    const kcId = encounterConcept(encounter);
     kcIds.add(kcId);
     const { outcome: rawOutcome, hintUsed, latencyMs, taskMode } = value.signal;
-    const variant = taskMode === 'cloze' || taskMode === 'shadow' ? 'isomorphic' : 'same';
-    const assistance = hintUsed ? 'hinted' : 'independent';
+    const assistance = hintUsed || taskMode === 'shadow' ? 'hinted' : 'independent';
     events.push({
       ref: ref.id, rev: ref.rev, fact_ref: { id: ref.id, rev: ref.rev }, occurred_at: value.createdAt, concept_ids: [kcId],
-      item_novelty: taskMode === 'transfer' ? 'transfer' : variant,
+      // 任务模式不证明实际出现了此前未见的题目。旧离线记录也按同一规则重算。
+      item_novelty: 'same',
       help_level: rawOutcome === 'revealed' ? 'solution_seen' : assistance,
       outcome: rawOutcome === 'correct' ? 'correct' : 'incorrect', claim_ids: [], effective_duration_ms: latencyMs,
       representation: taskMode, context: 'memory_discrimination', attribution_status: 'single_kc_fallback',
@@ -398,7 +434,7 @@ type MistakeSources = {
 function mistakeCardsByConcept(input: MistakeSources) {
   const revoked = (...ids: string[]) => ids.some(id => input.revokedIds?.has(id));
   const byConcept = new Map<string, {
-    head: string; gloss: string; example?: string; dripId?: string; backtrace: string[]; sourceContext: MemorizeSourceContext;
+    head: string; gloss: string; example?: string; dripId?: string; sourceContext: MemorizeSourceContext;
   }>();
   const hrefFor = (attemptId?: string) => {
     if (!attemptId) return '/review';
@@ -412,12 +448,11 @@ function mistakeCardsByConcept(input: MistakeSources) {
     const stage = formatErrorStageLabel(drip.errorStage);
     byConcept.set(drip.conceptId, {
       head, gloss: `近期错题易错点${stage ? `（${stage}）` : ''}：先核对适用条件再作答。`, dripId: drip.dripId,
-      backtrace: [drip.attemptId],
       sourceContext: { label: stage ? `来自近期错题 · ${stage}` : '来自近期错题', href: hrefFor(drip.attemptId) },
     });
   }
   for (const crystal of input.crystals ?? []) {
-    if (revoked(crystal.id, crystal.conceptId)) continue;
+    if (revoked(crystal.id, crystal.conceptId, ...crystal.sourceIds)) continue;
     const head = input.conceptTitles?.get(crystal.conceptId) ?? crystal.patternKey.trim();
     const rule = crystal.rule.trim();
     if (!head || !rule) continue;
@@ -425,9 +460,8 @@ function mistakeCardsByConcept(input: MistakeSources) {
     byConcept.set(crystal.conceptId, {
       head: prev?.head ?? head, gloss: rule, example: rule,
       ...(prev?.dripId && { dripId: prev.dripId }),
-      backtrace: [...new Set([...(prev?.backtrace ?? []), ...crystal.sourceIds])].slice(0, 4),
       sourceContext: prev?.sourceContext ?? {
-        label: `错因微卡 · ${Math.max(1, crystal.sourceIds.length)} 次错题归纳`,
+        label: '错因微卡',
         href: hrefFor(crystal.sourceIds[0]),
       },
     });
@@ -438,7 +472,7 @@ function mistakeCardsByConcept(input: MistakeSources) {
 export function mergeMistakeMicrocardRows(baseRows: readonly MemorizeSessionRow[], input: MistakeSources): readonly MemorizeSessionRow[] {
   const byConcept = mistakeCardsByConcept(input);
   if (!byConcept.size) return baseRows;
-  const existingByKey = new Map(baseRows.map((row, idx) => [row.key, idx]));
+  const existingByKey = new Map(baseRows.map((row, idx) => [vocabScheduleKey(row), idx]));
   const updatedBase = [...baseRows];
   const prepended: MemorizeSessionRow[] = [];
   function classify(conceptId: string, head: string) {
@@ -457,7 +491,6 @@ export function mergeMistakeMicrocardRows(baseRows: readonly MemorizeSessionRow[
         key, head: card.head, lang, gloss: card.gloss, origin: 'personal', kind, conceptId,
         ...(card.dripId && { dripId: card.dripId }),
         ...(card.example && { example: card.example }),
-        ...(card.backtrace.length > 0 && { backtrace: card.backtrace }),
         sourceContext: card.sourceContext,
       });
       continue;
@@ -467,7 +500,6 @@ export function mergeMistakeMicrocardRows(baseRows: readonly MemorizeSessionRow[
     updatedBase[idx] = {
       ...prev, kind: prev.kind ?? kind, conceptId: prev.conceptId ?? conceptId,
       ...(dripId && { dripId }),
-      backtrace: prev.backtrace?.length ? prev.backtrace : card.backtrace,
       sourceContext: prev.sourceContext ?? card.sourceContext,
     };
   }

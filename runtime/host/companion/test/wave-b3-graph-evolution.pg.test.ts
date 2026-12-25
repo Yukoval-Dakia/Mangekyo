@@ -2,7 +2,7 @@ import { describe, expect } from 'vitest';
 import { findToolsSpec, ToolRegistry } from '@mangekyo/executor-agent-platform';
 import { commandStorageRead } from '@mangekyo/kernel';
 import {
-  commandId, createCommandReadContext, eraseOriginal, factId, readFactRevHistory, readFactsWithRevs, readProposalById,
+  commandId, createCommandReadContext, factId, readFactRevHistory, readFactsWithRevs, readProposalById,
   type Db, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { KnowledgeEdgeCycleError } from '@mangekyo/module-content/views/knowledge-edge';
@@ -27,19 +27,42 @@ import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
 import { readAiActivity } from '../../research/ai-activity.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import {
-  mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  conceptAsset, eraseStudioFact, expectNoLeaks, knowledgeEdge, lockedWrite as write, mapIds, mutateFactAccess,
+  seedFactRows, seedStudioFact, simpleQuestionAsset, studioPgTest, type StudioFactSeed,
 } from './fixtures/studio-pg.ts';
 
 const teaching = ['storage', 'teaching'];
 const storage = ['storage'];
 
-const write = (
-  db: Db,
-  run: (
-    tx: Parameters<typeof seedStudioFact>[0],
-    tick: Parameters<typeof seedStudioFact>[1],
-  ) => Promise<unknown> | void,
-) => studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => { await run(tx, tick); }));
+const graphIds = <const K extends readonly string[]>(prefix: string, keys: K) =>
+  mapIds(keys, key => factId(stableId(`${prefix}-${key}`)));
+
+const seedGraph = (db: Db, rows: StudioFactSeed[]) =>
+  write(db, (tx, tick) => seedFactRows(tx, tick, rows));
+
+const concept = (id: FactId, title: string, purpose = teaching, author = 'learner'): StudioFactSeed =>
+  [id, 'content.asset', conceptAsset(title, { aliases: [], merged_into: null }), purpose, { author }];
+
+const conceptLink = (kind: string, from: FactId, to: FactId, scope: string) =>
+  knowledgeEdge(kind, 'concept', from, 'concept', to, { scope });
+
+async function questionFacts(questionId: FactId, title: string): Promise<StudioFactSeed[]> {
+  const state = { questionId, restrictions: [], last: null, recheck: 0 };
+  return [
+    [questionId, 'content.asset', simpleQuestionAsset(title), teaching],
+    [await questionStateId(questionId), questionStateType, state, teaching],
+  ];
+}
+
+const sticky = { sticky: true, author: 'learner' };
+
+function stickyDraft(draftId: FactId, id: FactId, term: string, scope: string, source = id): StudioFactSeed {
+  const basis = [...new Set([id, source])].map(id => ({ id, rev: 1, epoch: '0', type: 'content.asset' }));
+  const tags = [{ kind: 'target_skill', term, scope, source_ref: source }];
+  return [draftId, questionMetaDraftType, {
+    id, expectedRev: 1, sticky: true, basis, append_metadata: { tags, solutions: [] },
+  }, teaching, sticky];
+}
 
 const makeScope = (turn: string, extra: Partial<GraphEvolutionScope> = {}): GraphEvolutionScope => ({
   turn,
@@ -47,6 +70,30 @@ const makeScope = (turn: string, extra: Partial<GraphEvolutionScope> = {}): Grap
   authorize: async () => {},
   ...extra,
 });
+
+type GraphResult = Awaited<ReturnType<typeof executeSaveEdge>>;
+
+function proposalId(result: GraphResult): string {
+  expect(result).toMatchObject({ ok: true, data: { status: 'proposed', proposalId: expect.any(String) } });
+  return (result as { data: { proposalId: string } }).data.proposalId;
+}
+
+const acceptEdge = async (db: Db, result: GraphResult) =>
+  savedEdgeId(await decideGraphEvolutionProposal(db, proposalId(result), 'accept'));
+
+async function acceptMerge(db: Db, turn: string, step: number, id: FactId, into: FactId) {
+  const proposal = await executeEvolveGraph(db, makeScope(turn), {
+    action: 'merge', id, expectedRev: 1, into, targetRev: 1,
+  }, step);
+  await decideGraphEvolutionProposal(db, proposalId(proposal), 'accept', {
+    targetIds: [id, into], targetRevisions: [1, 1],
+  });
+}
+
+const readExplanations = (db: Db, conceptId: FactId, edgeId: FactId) =>
+  readGraphAdjacency(db, {
+    conceptId, hops: 1, direction: 'both', edgeKinds: ['explains'],
+  }, { edgeHistoryIds: [edgeId] });
 
 const savedEdgeId = (data: unknown): FactId => {
   const row = data as { ref?: { fact?: { id?: string } } };
@@ -75,48 +122,24 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   studioPgTest('save_edge 支持块级 explains、合法 motifBridge、withdraw、三色自治与隔离边界', async db => {
     const [content, companion] = await loadStudioTestModules('content', 'companion');
     const cmds = studioTestCommands(db, [content, companion], 'b3-save-edge', 'storage');
-    const conceptA = factId(stableId('b3-cA'));
-    const conceptB = factId(stableId('b3-cB'));
-    const archetypeC = factId(stableId('b3-archC'));
-    const pageId = factId(stableId('b3-page'));
-    const questionId = factId(stableId('b3-q1'));
-    const heldId = factId(stableId('b3-held'));
-    const storageOnlyId = factId(stableId('b3-priv'));
-    const curiosityId = factId(stableId('b3-curious'));
-    const turnOnlyId = factId(stableId('b3-turnonly'));
-
-    const qState1 = await questionStateId(questionId);
-    await write(db, async (tx, tick) => {
-      await seedStudioFact(tx, tick, conceptA, 'content.asset', {
-        kind: 'concept', title: '动量守恒', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, conceptB, 'content.asset', {
-        kind: 'concept', title: '角动量守恒', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, archetypeC, 'content.asset', {
+    const [conceptA, conceptB, archetypeC, pageId, questionId] = graphIds('b3', ['cA', 'cB', 'archC', 'page', 'q1']);
+    const [heldId, storageOnlyId, curiosityId, turnOnlyId] = graphIds('b3', ['held', 'priv', 'curious', 'turnonly']);
+    await seedGraph(db, [
+      concept(conceptA, '动量守恒'),
+      concept(conceptB, '角动量守恒'),
+      [archetypeC, 'content.asset', {
         kind: 'archetype', title: '对称与不变量', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, pageId, 'content.textbookPage', textbookPageData('力学第一章', [
+      }, teaching],
+      [pageId, 'content.textbookPage', textbookPageData('力学第一章', [
         { id: 'b-intro', text: '外力合为零时总动量不变。' },
         { id: 'b-example', text: '碰撞例题与推导。' },
-      ]), teaching);
-      await seedStudioFact(tx, tick, questionId, 'content.asset', simpleQuestionAsset('弹性碰撞题'), teaching);
-      await seedStudioFact(tx, tick, qState1, questionStateType, {
-        questionId, restrictions: [], last: null, recheck: 0,
-      }, teaching);
-      await seedStudioFact(tx, tick, heldId, 'content.asset', {
-        kind: 'concept', title: '暂缓概念', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, storageOnlyId, 'content.asset', {
-        kind: 'concept', title: '仅存储概念', aliases: [], blocks: [], merged_into: null,
-      }, storage);
-      await seedStudioFact(tx, tick, curiosityId, 'content.asset', {
-        kind: 'concept', title: '旷野概念', aliases: [], blocks: [], merged_into: null,
-      }, [...teaching, 'curiosity']);
-      await seedStudioFact(tx, tick, turnOnlyId, 'content.asset', {
-        kind: 'concept', title: '仅本轮概念', aliases: [], blocks: [], merged_into: null,
-      }, [...teaching, 'turn-only']);
-    });
+      ]), teaching],
+      ...await questionFacts(questionId, '弹性碰撞题'),
+      concept(heldId, '暂缓概念'),
+      concept(storageOnlyId, '仅存储概念', storage),
+      concept(curiosityId, '旷野概念', [...teaching, 'curiosity']),
+      concept(turnOnlyId, '仅本轮概念', [...teaching, 'turn-only']),
+    ]);
     await cmds.send('companion.setMemoryHold', 'hold-c', { target: heldId, held: true });
 
     // 1) Invalid block anchor rejected
@@ -137,9 +160,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     expect(typeof l1Data.undo_token).toBe('string');
     const l1EdgeId = savedEdgeId(l1Data);
 
-    const adj1 = await readGraphAdjacency(db, {
-      conceptId: conceptA, hops: 1, direction: 'both', edgeKinds: ['explains'],
-    }, { edgeHistoryIds: [l1EdgeId] });
+    const adj1 = await readExplanations(db, conceptA, l1EdgeId);
     expect(adj1.graph?.edges.some(e => e.id === l1EdgeId && e.fromBlockId === 'b-intro')).toBe(true);
 
     // 3) Overwriting an existing edge is forced to Yellow L2 even when allowDirectReversibleCreate=true
@@ -147,14 +168,11 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       kind: 'explains', from: blockRef(pageId, 1, 'content.textbookPage', 'b-intro'),
       to: conceptA, scope: '覆写同一块边',
     }, 2);
-    expect(overwrite.ok).toBe(true);
-    expect((overwrite.ok ? (overwrite.data as Record<string, unknown>) : {}).status).toBe('proposed');
+    proposalId(overwrite);
 
     // 4) Undo L1 edge removes active edge while preserving revision history
     await undoEdgeWrite(db, l1EdgeId, String(l1Data.undo_token));
-    const adjAfterUndo = await readGraphAdjacency(db, {
-      conceptId: conceptA, hops: 1, direction: 'both', edgeKinds: ['explains'],
-    }, { edgeHistoryIds: [l1EdgeId] });
+    const adjAfterUndo = await readExplanations(db, conceptA, l1EdgeId);
     expect(adjAfterUndo.graph?.edges.some(e => e.id === l1EdgeId)).toBe(false);
     expect(adjAfterUndo.history.length).toBeGreaterThanOrEqual(2);
 
@@ -162,24 +180,14 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const propExplains = await executeSaveEdge(db, makeScope('b3-l2-explains'), {
       kind: 'explains', from: pageId, fromBlockId: 'b-example', to: conceptA, scope: '例题块解释动量守恒',
     }, 1);
-    expect(propExplains.ok).toBe(true);
-    const pExplainsData = propExplains.ok ? (propExplains.data as Record<string, unknown>) : {};
-    expect(pExplainsData.status).toBe('proposed');
-    const acceptedExplains = await decideGraphEvolutionProposal(
-      db, String(pExplainsData.proposalId), 'accept',
-    );
-    const explainsId = savedEdgeId(acceptedExplains);
+    const explainsId = await acceptEdge(db, propExplains);
 
     const propWithdraw = await executeSaveEdge(db, makeScope('b3-withdraw', { allowDirectReversibleCreate: true }), {
       action: 'withdraw', edgeId: explainsId, expectedRev: 1, expectedAccessEpoch: '0', reason: '改由新章节解释',
     }, 1);
-    expect(propWithdraw.ok).toBe(true);
-    const wData = propWithdraw.ok ? (propWithdraw.data as Record<string, unknown>) : {};
-    expect(wData).toMatchObject({ status: 'proposed', autonomy: 'yellow', action: 'withdraw', edgeId: explainsId });
-    await decideGraphEvolutionProposal(db, String(wData.proposalId), 'accept');
-    const afterWithdraw = await readGraphAdjacency(db, {
-      conceptId: conceptA, hops: 1, direction: 'both', edgeKinds: ['explains'],
-    }, { edgeHistoryIds: [explainsId] });
+    expect(propWithdraw).toMatchObject({ data: { autonomy: 'yellow', action: 'withdraw', edgeId: explainsId } });
+    await decideGraphEvolutionProposal(db, proposalId(propWithdraw), 'accept');
+    const afterWithdraw = await readExplanations(db, conceptA, explainsId);
     expect(afterWithdraw.graph?.edges.some(e => e.id === explainsId)).toBe(false);
     expect(afterWithdraw.history.map(r => r.kind)).toEqual(['value', 'retraction']);
 
@@ -204,11 +212,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const legalMotif = await executeSaveEdge(db, makeScope('b3-motif-ok', { allowDirectReversibleCreate: true }), {
       kind: 'shares_motif', from: conceptA, to: archetypeC, scope: '守恒不变量跨域桥', motifBridge: motif,
     }, 4);
-    expect(legalMotif.ok).toBe(true);
-    const lmData = legalMotif.ok ? (legalMotif.data as Record<string, unknown>) : {};
-    expect(lmData.status).toBe('proposed');
-    const motifAccepted = await decideGraphEvolutionProposal(db, String(lmData.proposalId), 'accept');
-    const motifEdgeId = savedEdgeId(motifAccepted);
+    const motifEdgeId = await acceptEdge(db, legalMotif);
     const motifAdj = await readGraphAdjacency(db, {
       conceptId: conceptA, hops: 1, direction: 'both', edgeKinds: ['shares_motif'],
     });
@@ -236,39 +240,21 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   studioPgTest('evolve_graph 经 find_tools 发现并走黄灯 L2（合拆/改边/撤边及过版/暂缓/撤权/拒绝防护）', async db => {
     const [content, companion] = await loadStudioTestModules('content', 'companion');
     const cmds = studioTestCommands(db, [content, companion], 'b3-evolve', 'storage');
-    const conceptA = factId(stableId('b3e-cA'));
-    const conceptB = factId(stableId('b3e-cB'));
-    const dupConcept = factId(stableId('b3e-dup'));
-    const parentConcept = factId(stableId('b3e-parent'));
-    const pageId = factId(stableId('b3e-page'));
-    const questionId = factId(stableId('b3e-q'));
-    const evidenceNote = factId(stableId('b3e-ev'));
-
-    const qState2 = await questionStateId(questionId);
-    await write(db, async (tx, tick) => {
-      await seedStudioFact(tx, tick, conceptA, 'content.asset', {
-        kind: 'concept', title: '牛顿第二定律', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, conceptB, 'content.asset', {
-        kind: 'concept', title: '牛顿运动定律', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, dupConcept, 'content.asset', {
-        kind: 'concept', title: '牛顿定律重复项', aliases: [], blocks: [], merged_into: null,
-      }, teaching, { author: 'companion' });
-      await seedStudioFact(tx, tick, parentConcept, 'content.asset', {
-        kind: 'concept', title: '动力学综合', aliases: [], blocks: [], merged_into: null,
-      }, teaching, { author: 'companion' });
-      await seedStudioFact(tx, tick, pageId, 'content.textbookPage', textbookPageData('力学讲义', [
+    const [conceptA, conceptB, dupConcept, parentConcept] = graphIds('b3e', ['cA', 'cB', 'dup', 'parent']);
+    const [pageId, questionId, evidenceNote] = graphIds('b3e', ['page', 'q', 'ev']);
+    await seedGraph(db, [
+      concept(conceptA, '牛顿第二定律'),
+      concept(conceptB, '牛顿运动定律'),
+      concept(dupConcept, '牛顿定律重复项', teaching, 'companion'),
+      concept(parentConcept, '动力学综合', teaching, 'companion'),
+      [pageId, 'content.textbookPage', textbookPageData('力学讲义', [
         { id: 'p-1', text: '基础定义' }, { id: 'p-2', text: '受力分析例题' },
-      ]), teaching);
-      await seedStudioFact(tx, tick, questionId, 'content.asset', simpleQuestionAsset('斜面受力题'), teaching);
-      await seedStudioFact(tx, tick, qState2, questionStateType, {
-        questionId, restrictions: [], last: null, recheck: 0,
-      }, teaching);
-      await seedStudioFact(tx, tick, evidenceNote, 'content.textbookPage', textbookPageData('拆分依据讲义', [
+      ]), teaching],
+      ...await questionFacts(questionId, '斜面受力题'),
+      [evidenceNote, 'content.textbookPage', textbookPageData('拆分依据讲义', [
         { id: 'n1', text: '区分静力与动力' },
-      ]), teaching);
-    });
+      ]), teaching],
+    ]);
 
     // 1) Discovery via ToolRegistry + find_tools
     const specs = openGraphEvolutionTools(db, makeScope('b3-discover'));
@@ -288,24 +274,18 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const pEdge1 = await executeSaveEdge(db, makeScope('b3e-seed-1'), {
       kind: 'explains', from: pageId, fromBlockId: 'p-1', to: conceptA, scope: '初版解释',
     }, 1);
-    expect(pEdge1).toMatchObject({ ok: true });
-    const p1Pid = String((pEdge1.ok ? pEdge1.data as Record<string, unknown> : {}).proposalId);
-    const edge1Id = savedEdgeId(await decideGraphEvolutionProposal(db, p1Pid, 'accept'));
+    const edge1Id = await acceptEdge(db, pEdge1);
     const pEdge2 = await executeSaveEdge(db, makeScope('b3e-seed-2'), {
       kind: 'targets_concept', from: questionId, to: parentConcept, scope: '原题归属',
     }, 2);
-    expect(pEdge2.ok, JSON.stringify(pEdge2)).toBe(true);
-    const p2Pid = String((pEdge2.ok ? pEdge2.data as Record<string, unknown> : {}).proposalId);
-    const edge2Id = savedEdgeId(await decideGraphEvolutionProposal(db, p2Pid, 'accept'));
+    const edge2Id = await acceptEdge(db, pEdge2);
 
     // 2) update_edge -> L2 proposed (zero silent write) -> reject leaves rev=1
     const propUpdReject = await executeEvolveGraph(db, makeScope('b3e-upd-rej'), {
       action: 'update_edge', edgeId: edge1Id, expectedRev: 1, expectedAccessEpoch: '0',
       kind: 'explains', from: pageId, fromBlockId: 'p-2', to: conceptA, scope: '改指向例题块', reason: '更贴合例题',
     }, 1);
-    expect(propUpdReject.ok).toBe(true);
-    const rejPid = String((propUpdReject.ok ? propUpdReject.data as Record<string, unknown> : {}).proposalId);
-    await decideGraphEvolutionProposal(db, rejPid, 'reject');
+    await decideGraphEvolutionProposal(db, proposalId(propUpdReject), 'reject');
     const afterRej = await studioHost(db).snapshot(tx => readFactRevHistory(tx, { factIds: [edge1Id] }));
     expect(afterRej).toHaveLength(1);
 
@@ -314,7 +294,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       action: 'update_edge', edgeId: edge1Id, expectedRev: 1, expectedAccessEpoch: '0',
       kind: 'explains', from: pageId, fromBlockId: 'p-2', to: conceptA, scope: '暂缓防护测试', reason: '校准锚点',
     }, 2);
-    const guardPid = String((propUpdGuard.ok ? propUpdGuard.data as Record<string, unknown> : {}).proposalId);
+    const guardPid = proposalId(propUpdGuard);
     await cmds.send('companion.setMemoryHold', 'hold-cA', { target: conceptA, held: true });
     await expect(decideGraphEvolutionProposal(db, guardPid, 'accept')).rejects.toThrow();
     await cmds.send('companion.setMemoryHold', 'unhold-cA', { target: conceptA, held: false });
@@ -334,12 +314,10 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       action: 'update_edge', edgeId: edge1Id, expectedRev: 1, expectedAccessEpoch: '0',
       kind: 'explains', from: pageId, fromBlockId: 'p-2', to: conceptA, scope: '将被过版', reason: '并发竞争',
     }, 3);
-    const stalePid = String((staleProp.ok ? staleProp.data as Record<string, unknown> : {}).proposalId);
+    const stalePid = proposalId(staleProp);
     await decideGraphEvolutionProposal(db, guardPid, 'accept');
     await expect(decideGraphEvolutionProposal(db, stalePid, 'accept')).rejects.toThrow();
-    const adjUpd = await readGraphAdjacency(db, {
-      conceptId: conceptA, hops: 1, direction: 'both', edgeKinds: ['explains'],
-    }, { edgeHistoryIds: [edge1Id] });
+    const adjUpd = await readExplanations(db, conceptA, edge1Id);
     expect(adjUpd.graph?.edges.find(e => e.id === edge1Id)?.fromBlockId).toBe('p-2');
     expect(adjUpd.history.map(h => h.rev)).toEqual([1, 2]);
 
@@ -347,12 +325,8 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const propW = await executeEvolveGraph(db, makeScope('b3e-w'), {
       action: 'withdraw_edge', edgeId: edge1Id, expectedRev: 2, reason: '确认撤回过时解释边',
     }, 4);
-    expect(propW.ok).toBe(true);
-    const wPid = String((propW.ok ? propW.data as Record<string, unknown> : {}).proposalId);
-    await decideGraphEvolutionProposal(db, wPid, 'accept');
-    const adjW = await readGraphAdjacency(db, {
-      conceptId: conceptA, hops: 1, direction: 'both', edgeKinds: ['explains'],
-    }, { edgeHistoryIds: [edge1Id] });
+    await decideGraphEvolutionProposal(db, proposalId(propW), 'accept');
+    const adjW = await readExplanations(db, conceptA, edge1Id);
     expect(adjW.graph?.edges.some(e => e.id === edge1Id)).toBe(false);
     expect(adjW.history.map(h => h.kind)).toEqual(['value', 'value', 'retraction']);
 
@@ -365,23 +339,15 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       ],
       reattachments: [{ edgeId: edge2Id, edgeRev: 1, childName: '静力学平衡', evidence: [evidenceNote] }],
     }, 5);
-    expect(propSplit.ok).toBe(true);
-    const splitReceipt = await decideGraphEvolutionProposal(
-      db, String((propSplit.ok ? propSplit.data as Record<string, unknown> : {}).proposalId), 'accept',
-    ) as { wrote: readonly { id: FactId }[] };
+    const splitReceipt = await decideGraphEvolutionProposal(db, proposalId(propSplit), 'accept') as {
+      wrote: readonly { id: FactId }[];
+    };
     expect(splitReceipt.wrote.length).toBeGreaterThanOrEqual(4);
     const edge2Hist = await studioHost(db).snapshot(tx => readFactRevHistory(tx, { factIds: [edge2Id] }));
     expect(edge2Hist.map(h => h.rev)).toEqual([1, 2]);
 
     // 7) merge -> L2 proposed -> accept -> dupConcept redirects to conceptB
-    const propMerge = await executeEvolveGraph(db, makeScope('b3e-merge'), {
-      action: 'merge', id: dupConcept, expectedRev: 1, into: conceptB, targetRev: 1,
-    }, 6);
-    expect(propMerge.ok).toBe(true);
-    await decideGraphEvolutionProposal(
-      db, String((propMerge.ok ? propMerge.data as Record<string, unknown> : {}).proposalId), 'accept',
-      { targetIds: [dupConcept, conceptB], targetRevisions: [1, 1] },
-    );
+    await acceptMerge(db, 'b3e-merge', 6, dupConcept, conceptB);
     const merged = await studioHost(db).snapshot(tx =>
       openKnowledgeEntity(studioHost(db).read(tx, 'teaching'), dupConcept));
     expect(merged.snapshot.ref.id).toBe(conceptB);
@@ -390,66 +356,29 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   studioPgTest('refresh_living_slots 仅刷新可重算槽位，原答/本人编辑/sticky 100% 不可触碰且守住隔离与 carePause', async db => {
     const [content, companion] = await loadStudioTestModules('content', 'companion');
     const cmds = studioTestCommands(db, [content, companion], 'b3-living', 'storage');
-    const conceptA = factId(stableId('b3l-cA'));
-    const heldConcept = factId(stableId('b3l-heldC'));
-    const curiousConcept = factId(stableId('b3l-curC'));
-    const turnOnlyConcept = factId(stableId('b3l-toC'));
-    const pageId = factId(stableId('b3l-page'));
-    const questionId = factId(stableId('b3l-q'));
-    const attemptId = factId(stableId('b3l-attempt'));
+    const [conceptA, heldConcept, curiousConcept, turnOnlyConcept] = graphIds('b3l', ['cA', 'heldC', 'curC', 'toC']);
+    const [pageId, questionId, attemptId] = graphIds('b3l', ['page', 'q', 'attempt']);
     const draftId = await questionMetaDraftId({ learner: studioLearner, id: questionId, rev: 1 as Revision });
-    const heldEdgeId = factId(stableId('b3l-e-held'));
-    const curEdgeId = factId(stableId('b3l-e-cur'));
-    const toEdgeId = factId(stableId('b3l-e-to'));
-
-    await write(db, async (tx, tick) => {
-      await seedStudioFact(tx, tick, conceptA, 'content.asset', {
-        kind: 'concept', title: '电磁感应', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, heldConcept, 'content.asset', {
-        kind: 'concept', title: '暂缓邻接', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, curiousConcept, 'content.asset', {
-        kind: 'concept', title: '好奇心邻接', aliases: [], blocks: [], merged_into: null,
-      }, [...teaching, 'curiosity']);
-      await seedStudioFact(tx, tick, turnOnlyConcept, 'content.asset', {
-        kind: 'concept', title: '仅本轮邻接', aliases: [], blocks: [], merged_into: null,
-      }, [...teaching, 'turn-only']);
-      await seedStudioFact(tx, tick, pageId, 'content.textbookPage', textbookPageData('电磁讲义', [
+    const [heldEdgeId, curEdgeId, toEdgeId] = graphIds('b3l', ['e-held', 'e-cur', 'e-to']);
+    const neighbor = (id: FactId, to: FactId, scope: string): StudioFactSeed =>
+      [id, 'content.knowledgeEdge', conceptLink('contrasts_with', conceptA, to, scope), teaching];
+    await seedGraph(db, [
+      concept(conceptA, '电磁感应'),
+      concept(heldConcept, '暂缓邻接'),
+      concept(curiousConcept, '好奇心邻接', [...teaching, 'curiosity']),
+      concept(turnOnlyConcept, '仅本轮邻接', [...teaching, 'turn-only']),
+      [pageId, 'content.textbookPage', textbookPageData('电磁讲义', [
         { id: 'b-learner', text: '我本人手写的法拉第推导原稿。' },
-      ]), teaching, { sticky: true, author: 'learner' });
-      await seedStudioFact(tx, tick, questionId, 'content.asset', simpleQuestionAsset('感应电动势题'), teaching);
-      await seedStudioFact(tx, tick, await questionStateId(questionId), questionStateType, {
-        questionId, restrictions: [], last: null, recheck: 0,
-      }, teaching);
-      await seedStudioFact(tx, tick, draftId, questionMetaDraftType, {
-        id: questionId, expectedRev: 1, sticky: true,
-        basis: [{ id: questionId, rev: 1, epoch: '0', type: 'content.asset' }],
-        append_metadata: {
-          tags: [{ kind: 'target_skill', term: '磁通量变化率', scope: '楞次定律', source_ref: questionId }],
-          solutions: [],
-        },
-      }, teaching, { sticky: true, author: 'learner' });
-      await seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', {
+      ]), teaching, sticky],
+      ...await questionFacts(questionId, '感应电动势题'),
+      stickyDraft(draftId, questionId, '磁通量变化率', '楞次定律'),
+      [attemptId, 'activity.workbookAttempt', {
         paperId: questionId, answers: { q1: '学习者原答：42V' }, submittedAt: '2026-06-15T00:00:00Z',
-      }, teaching, { sticky: true, author: 'learner' });
-      const mkEdge = (fromId: FactId, toId: FactId, scope: string) => ({
-        kind: 'contrasts_with',
-        from: { kind: 'concept', sourceUse: { id: fromId, rev: 1, accessEpoch: '0' } },
-        to: { kind: 'concept', sourceUse: { id: toId, rev: 1, accessEpoch: '0' } },
-        sourceUses: [{ id: fromId, rev: 1, accessEpoch: '0' }, { id: toId, rev: 1, accessEpoch: '0' }],
-        scope,
-      });
-      await seedStudioFact(
-        tx, tick, heldEdgeId, 'content.knowledgeEdge', mkEdge(conceptA, heldConcept, '暂缓边'), teaching,
-      );
-      await seedStudioFact(
-        tx, tick, curEdgeId, 'content.knowledgeEdge', mkEdge(conceptA, curiousConcept, '旷野边'), teaching,
-      );
-      await seedStudioFact(
-        tx, tick, toEdgeId, 'content.knowledgeEdge', mkEdge(conceptA, turnOnlyConcept, '仅本轮边'), teaching,
-      );
-    });
+      }, teaching, sticky],
+      neighbor(heldEdgeId, heldConcept, '暂缓边'),
+      neighbor(curEdgeId, curiousConcept, '旷野边'),
+      neighbor(toEdgeId, turnOnlyConcept, '仅本轮边'),
+    ]);
     await cmds.send('companion.setMemoryHold', 'hold-neighbor', { target: heldConcept, held: true });
 
     // Create two authorized edges: block explains + targets_concept
@@ -491,10 +420,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const pSlot = await readLivingSlot(db, { kind: 'textbook_page', id: pageId });
     const qSlot = await readLivingSlot(db, { kind: 'question', id: questionId });
     expect(cSlot?.value).toMatchObject({ conceptId: conceptA, excludedCount: 3 });
-    const cJson = JSON.stringify(cSlot?.value);
-    expect(cJson).not.toContain(heldConcept);
-    expect(cJson).not.toContain(curiousConcept);
-    expect(cJson).not.toContain(turnOnlyConcept);
+    expectNoLeaks(cSlot?.value, [heldConcept, curiousConcept, turnOnlyConcept]);
     expect(pSlot?.value).toMatchObject({ pageId, sticky: true, learnerAuthored: true });
     expect(qSlot?.value).toMatchObject({ sticky: true, linkedConceptIds: [conceptA] });
 
@@ -529,30 +455,13 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   studioPgTest('S1/C3 活槽纳入 draft.basis 且擦除/暂缓/撤权/拒绝后不调 refresh 即返回 null，意外错误不吞错', async db => {
     const [content, companion] = await loadStudioTestModules('content', 'companion');
     const cmds = studioTestCommands(db, [content, companion], 'b3-s1', 'storage');
-    const host = studioHost(db);
-    const questionId = factId(stableId('s1-q'));
-    const basisNoteId = factId(stableId('s1-basis-concept'));
+    const [questionId, basisNoteId] = graphIds('s1', ['q', 'basis-concept']);
     const draftId = await questionMetaDraftId({ learner: studioLearner, id: questionId, rev: 1 as Revision });
-    await write(db, async (tx, tick) => {
-      await seedStudioFact(tx, tick, basisNoteId, 'content.asset', {
-        kind: 'concept', title: '依据概念', aliases: [], blocks: [], merged_into: null,
-      }, teaching);
-      await seedStudioFact(tx, tick, questionId, 'content.asset', simpleQuestionAsset('含草稿依据题'), teaching);
-      await seedStudioFact(tx, tick, await questionStateId(questionId), questionStateType, {
-        questionId, restrictions: [], last: null, recheck: 0,
-      }, teaching);
-      await seedStudioFact(tx, tick, draftId, questionMetaDraftType, {
-        id: questionId, expectedRev: 1, sticky: true,
-        basis: [
-          { id: questionId, rev: 1, epoch: '0', type: 'content.asset' },
-          { id: basisNoteId, rev: 1, epoch: '0', type: 'content.asset' },
-        ],
-        append_metadata: {
-          tags: [{ kind: 'target_skill', term: '守恒律', scope: '经典力学', source_ref: basisNoteId }],
-          solutions: [],
-        },
-      }, teaching, { sticky: true, author: 'learner' });
-    });
+    await seedGraph(db, [
+      concept(basisNoteId, '依据概念'),
+      ...await questionFacts(questionId, '含草稿依据题'),
+      stickyDraft(draftId, questionId, '守恒律', '经典力学', basisNoteId),
+    ]);
 
     const refreshed = await executeRefreshLivingSlots(db, makeScope('s1-r1'), {
       targets: [{ kind: 'question', id: questionId }],
@@ -581,10 +490,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
 
     // S1: Erase draft.basis -> kernel erasure tree + readLivingSlot returns null WITHOUT refresh
-    await eraseOriginal(db, host.scope, {
-      actor: 'learner', confirmed: true, requestId: commandId(stableId('s1-erase')),
-      root: basisNoteId, expectedRev: 1,
-    }, async () => ({ ids: [basisNoteId], commandTypes: [], hasObject: false }), async () => {});
+    await eraseStudioFact(db, basisNoteId, stableId('s1-erase'));
     expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
 
     // C3: Unexpected non-basis Error inside question refresh propagates instead of being swallowed
@@ -600,60 +506,41 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const [content, companion] = await loadStudioTestModules('content', 'companion');
     const cmds = studioTestCommands(db, [content, companion], 'b3-sec', 'storage');
     const host = studioHost(db);
-    const cA = factId(stableId('sec-A'));
-    const cB = factId(stableId('sec-B'));
-    const cC = factId(stableId('sec-C'));
-    const cD = factId(stableId('sec-D'));
-    const cE = factId(stableId('sec-E'));
-    const cDup = factId(stableId('sec-dup'));
-    const pageId = factId(stableId('sec-page'));
-    const storageEdgeId = factId(stableId('sec-storage-edge'));
-
-    await write(db, async (tx, tick) => {
-      for (const [id, title] of [
-        [cA, '概念A'], [cB, '概念B'], [cC, '概念C'], [cD, '概念D'], [cE, '概念E'], [cDup, '概念重复'],
-      ] as const) {
-        await seedStudioFact(tx, tick, id, 'content.asset', {
-          kind: 'concept', title, aliases: [], blocks: [], merged_into: null,
-        }, teaching);
-      }
-      await seedStudioFact(tx, tick, pageId, 'content.textbookPage', textbookPageData('安全测试讲义', [
+    const [cA, cB, cC, cD, cE, cDup] = graphIds('sec', ['A', 'B', 'C', 'D', 'E', 'dup']);
+    const [pageId, storageEdgeId] = graphIds('sec', ['page', 'storage-edge']);
+    const explains = knowledgeEdge('explains', 'chapter', pageId, 'concept', cB, { scope: '仅存储旧边' });
+    await seedGraph(db, [
+      concept(cA, '概念A'),
+      concept(cB, '概念B'),
+      concept(cC, '概念C'),
+      concept(cD, '概念D'),
+      concept(cE, '概念E'),
+      concept(cDup, '概念重复'),
+      [pageId, 'content.textbookPage', textbookPageData('安全测试讲义', [
         { id: 'blk-1', text: '内容块' },
-      ]), teaching);
-      // C2: storage-only existing edge between pageId(blk-1) -> cB
-      await seedStudioFact(tx, tick, storageEdgeId, 'content.knowledgeEdge', {
-        kind: 'explains',
-        from: { kind: 'chapter', sourceUse: { id: pageId, rev: 1, accessEpoch: '0' }, blockId: 'blk-1' },
-        to: { kind: 'concept', sourceUse: { id: cB, rev: 1, accessEpoch: '0' } },
-        sourceUses: [
-          { id: pageId, rev: 1, accessEpoch: '0' },
-          { id: cB, rev: 1, accessEpoch: '0' },
-        ],
-        scope: '仅存储旧边',
-      }, storage);
-    });
+      ]), teaching],
+      [storageEdgeId, 'content.knowledgeEdge', {
+        ...explains, from: { ...explains.from, blockId: 'blk-1' },
+      }, storage],
+    ]);
 
     // C2: storage-only duplicate edge forces Yellow L2 even when allowDirectReversibleCreate=true
     const dupOverStorage = await executeSaveEdge(db, makeScope('c2-dup', { allowDirectReversibleCreate: true }), {
       kind: 'explains', from: pageId, fromBlockId: 'blk-1', to: cB, scope: '试图覆写 storage 旧边',
     }, 1);
-    expect(dupOverStorage.ok).toBe(true);
-    expect((dupOverStorage.ok ? dupOverStorage.data as Record<string, unknown> : {}).status).toBe('proposed');
+    proposalId(dupOverStorage);
 
     // C1: 4-node cycle A -> B -> C -> D -> A blocked on both save_edge and evolve_graph update_edge
     for (const [step, [from, to]] of ([[cA, cB], [cB, cC], [cC, cD]] as const).entries()) {
       const p = await executeSaveEdge(db, makeScope(`c1-chain-${step}`), {
         kind: 'prereq_of', from, to, scope: `链${step}`,
       }, step + 1);
-      expect(p.ok).toBe(true);
-      const pid = String((p.ok ? p.data as Record<string, unknown> : {}).proposalId);
-      await decideGraphEvolutionProposal(db, pid, 'accept');
+      await decideGraphEvolutionProposal(db, proposalId(p), 'accept');
     }
     const cycleCreate = await executeSaveEdge(db, makeScope('c1-cycle-create'), {
       kind: 'prereq_of', from: cD, to: cA, scope: '形成四节点环',
     }, 10);
-    expect(cycleCreate.ok).toBe(false);
-    if (!cycleCreate.ok) expect(cycleCreate.code).toBe('invalid_args');
+    expect(cycleCreate).toMatchObject({ ok: false, code: 'invalid_args' });
 
     // Create unrelated edge D -> E, then try update_edge D -> A (prereq_of) -> blocked
     const eDE = await executeSaveEdge(db, makeScope('c1-de', { allowDirectReversibleCreate: true }), {
@@ -664,8 +551,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       action: 'update_edge', edgeId: eDEId, expectedRev: 1, expectedAccessEpoch: '0',
       kind: 'prereq_of', from: cD, to: cA, scope: '改边成环', reason: '测试环路阻断',
     }, 12);
-    expect(cycleUpdate.ok).toBe(false);
-    if (!cycleUpdate.ok) expect(cycleUpdate.code).toBe('invalid_args');
+    expect(cycleUpdate).toMatchObject({ ok: false, code: 'invalid_args' });
 
     // C1: Truncation in host bounded BFS fails closed
     const truncRes = await host.snapshot(tx => checkHostPrerequisiteDag(tx, {
@@ -678,9 +564,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       action: 'update_edge', edgeId: eDEId, expectedRev: 1, expectedAccessEpoch: '0',
       kind: 'contrasts_with', from: cD, to: cE, scope: '对比第二版', reason: '产生双版本历史',
     }, 13);
-    await decideGraphEvolutionProposal(
-      db, String((eHistUpd.ok ? eHistUpd.data as Record<string, unknown> : {}).proposalId), 'accept',
-    );
+    await decideGraphEvolutionProposal(db, proposalId(eHistUpd), 'accept');
     const adjTrunc = await readGraphAdjacency(db, {
       conceptId: cD, hops: 1, direction: 'both', edgeKinds: ['contrasts_with'],
     }, { edgeHistoryIds: [eDEId], historyLimit: 1 });
@@ -691,8 +575,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const propWithdraw = await executeSaveEdge(db, makeScope('c4-w'), {
       action: 'withdraw', edgeId: eDEId, expectedRev: 2, reason: '测试撤边进入 AI 活动页',
     }, 14);
-    expect(propWithdraw.ok).toBe(true);
-    const wPid = String((propWithdraw.ok ? propWithdraw.data as Record<string, unknown> : {}).proposalId);
+    const wPid = proposalId(propWithdraw);
     const activityBefore = await host.snapshot(tx => readAiActivity(tx, new Date().toISOString(), async () => {}));
     const foundW = activityBefore.pendingProposals.find(p => p.id === wPid);
     expect(foundW).toMatchObject({
@@ -721,25 +604,15 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     await cmds.send('companion.setMemoryHold', 'hold-cand', { target: cC, held: true });
     await expect(host.snapshot(tx => verifyGraphProposalAdmission(tx, 'content.evolveGraph', {
       action: 'split', id: cA, expectedRev: 1, purpose: 'teaching', reason: '拆分检验',
-      children: [
-        {
-          id: factId(stableId('split-ch-1')),
-          entity: { kind: 'concept', canonicalName: '子1', aliases: [], merged_into: null },
-          resolution: {
-            decision: 'no-match', reason: 'r',
-            candidates: [{ id: cC, rev: 1, accessEpoch: '0' }],
-            sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }],
-          },
+      children: [1, 2].map(index => ({
+        id: factId(stableId(`split-ch-${index}`)),
+        entity: { kind: 'concept', canonicalName: `子${index}`, aliases: [], merged_into: null },
+        resolution: {
+          decision: 'no-match', reason: 'r',
+          candidates: index === 1 ? [{ id: cC, rev: 1, accessEpoch: '0' }] : [],
+          sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }],
         },
-        {
-          id: factId(stableId('split-ch-2')),
-          entity: { kind: 'concept', canonicalName: '子2', aliases: [], merged_into: null },
-          resolution: {
-            decision: 'no-match', reason: 'r', candidates: [],
-            sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }],
-          },
-        },
-      ],
+      })),
       reattachments: [],
     }, 'teaching'))).rejects.toThrow();
     await cmds.send('companion.setMemoryHold', 'unhold-cand', { target: cC, held: false });
@@ -775,21 +648,12 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const preMergeProp = await executeSaveEdge(db, makeScope('c5-pre-merge'), {
       kind: 'contrasts_with', from: cDup, to: cB, scope: '合并前提议',
     }, 17);
-    expect(preMergeProp.ok).toBe(true);
-    const preMergePid = String((preMergeProp.ok ? preMergeProp.data as Record<string, unknown> : {}).proposalId);
-    const mergeP = await executeEvolveGraph(db, makeScope('c5-merge'), {
-      action: 'merge', id: cDup, expectedRev: 1, into: cB, targetRev: 1,
-    }, 18);
-    expect(mergeP.ok).toBe(true);
-    await decideGraphEvolutionProposal(
-      db, String((mergeP.ok ? mergeP.data as Record<string, unknown> : {}).proposalId), 'accept',
-      { targetIds: [cDup, cB], targetRevisions: [1, 1] },
-    );
+    const preMergePid = proposalId(preMergeProp);
+    await acceptMerge(db, 'c5-merge', 18, cDup, cB);
     const selfAfterMerge = await executeSaveEdge(db, makeScope('c5-self-after'), {
       kind: 'contrasts_with', from: cDup, to: cB, scope: '合并后自环应被拒',
     }, 19);
-    expect(selfAfterMerge.ok).toBe(false);
-    if (!selfAfterMerge.ok) expect(selfAfterMerge.code).toBe('invalid_args');
+    expect(selfAfterMerge).toMatchObject({ ok: false, code: 'invalid_args' });
     const review = openRelationReview(db, content);
     expect(await review.proposal(preMergePid)).toMatchObject({ proposalId: preMergePid, status: 'expired' });
     // C5: Even when pinned revs match current post-merge revs, preview rejects canonical self-loop
@@ -823,31 +687,14 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const [content] = await loadStudioTestModules('content');
     const host = studioHost(db);
     const cmds = studioTestCommands(db, [content], 'c1a-direct', 'teaching');
-    const cX = factId(stableId('c1a-X'));
-    const cY = factId(stableId('c1a-Y'));
-    const storagePrereqId = factId(stableId('c1a-storage-yx'));
-    const reverseEdgeId = factId(stableId('c1a-teaching-xy'));
-    const reverseEdge = {
-      kind: 'prereq_of' as const,
-      from: { kind: 'concept' as const, sourceUse: { id: cX, rev: 1, accessEpoch: '0' } },
-      to: { kind: 'concept' as const, sourceUse: { id: cY, rev: 1, accessEpoch: '0' } },
-      sourceUses: [{ id: cX, rev: 1, accessEpoch: '0' }, { id: cY, rev: 1, accessEpoch: '0' }],
-      scope: '反向 teaching 先修边 X->Y',
-    };
-    await write(db, async (tx, tick) => {
-      for (const [id, title] of [[cX, '概念X'], [cY, '概念Y']] as const) {
-        await seedStudioFact(tx, tick, id, 'content.asset', {
-          kind: 'concept', title, aliases: [], blocks: [], merged_into: null,
-        }, teaching);
-      }
-      await seedStudioFact(tx, tick, storagePrereqId, 'content.knowledgeEdge', {
-        kind: 'prereq_of',
-        from: { kind: 'concept', sourceUse: { id: cY, rev: 1, accessEpoch: '0' } },
-        to: { kind: 'concept', sourceUse: { id: cX, rev: 1, accessEpoch: '0' } },
-        sourceUses: [{ id: cY, rev: 1, accessEpoch: '0' }, { id: cX, rev: 1, accessEpoch: '0' }],
-        scope: '仅存储先修边 Y->X',
-      }, storage);
-    });
+    const [cX, cY, storagePrereqId, reverseEdgeId] = graphIds('c1a', ['X', 'Y', 'storage-yx', 'teaching-xy']);
+    const reverseEdge = conceptLink('prereq_of', cX, cY, '反向 teaching 先修边 X->Y');
+    const hidden = conceptLink('prereq_of', cY, cX, '仅存储先修边 Y->X');
+    await seedGraph(db, [
+      concept(cX, '概念X'),
+      concept(cY, '概念Y'),
+      [storagePrereqId, 'content.knowledgeEdge', hidden, storage],
+    ]);
     await host.snapshot(async tx => {
       const base = createCommandReadContext(tx, 'teaching');
       const spread = { ...base };
@@ -884,50 +731,20 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   studioPgTest('C1-b 宿主先修 DAG 规范化存量边 from 重定向别名并前置拒环', async db => {
     const [content] = await loadStudioTestModules('content');
     const host = studioHost(db);
-    const cA = factId(stableId('c1b-A'));
-    const cY = factId(stableId('c1b-Y'));
-    const cC = factId(stableId('c1b-C'));
-    const cD = factId(stableId('c1b-D'));
-    const edgeAC = factId(stableId('c1b-edge-ac'));
-    const edgeCD = factId(stableId('c1b-edge-cd'));
-    await write(db, async (tx, tick) => {
-      for (const [id, title, author] of [
-        [cA, '概念A别名', 'companion'], [cY, '概念Y规范', 'learner'],
-        [cC, '概念C', 'learner'], [cD, '概念D', 'learner'],
-      ] as const) {
-        await seedStudioFact(tx, tick, id, 'content.asset', {
-          kind: 'concept', title, aliases: [], blocks: [], merged_into: null,
-        }, teaching, { author });
-      }
-      await seedStudioFact(tx, tick, edgeAC, 'content.knowledgeEdge', {
-        kind: 'prereq_of',
-        from: { kind: 'concept', sourceUse: { id: cA, rev: 1, accessEpoch: '0' } },
-        to: { kind: 'concept', sourceUse: { id: cC, rev: 1, accessEpoch: '0' } },
-        sourceUses: [{ id: cA, rev: 1, accessEpoch: '0' }, { id: cC, rev: 1, accessEpoch: '0' }],
-        scope: '合并前先修边 A->C',
-      }, teaching);
-      await seedStudioFact(tx, tick, edgeCD, 'content.knowledgeEdge', {
-        kind: 'contrasts_with',
-        from: { kind: 'concept', sourceUse: { id: cC, rev: 1, accessEpoch: '0' } },
-        to: { kind: 'concept', sourceUse: { id: cD, rev: 1, accessEpoch: '0' } },
-        sourceUses: [{ id: cC, rev: 1, accessEpoch: '0' }, { id: cD, rev: 1, accessEpoch: '0' }],
-        scope: '待改边 C->D',
-      }, teaching);
-    });
+    const [cA, cY, cC, cD, edgeAC, edgeCD] = graphIds('c1b', ['A', 'Y', 'C', 'D', 'edge-ac', 'edge-cd']);
+    await seedGraph(db, [
+      concept(cA, '概念A别名', teaching, 'companion'),
+      concept(cY, '概念Y规范'),
+      concept(cC, '概念C'),
+      concept(cD, '概念D'),
+      [edgeAC, 'content.knowledgeEdge', conceptLink('prereq_of', cA, cC, '合并前先修边 A->C'), teaching],
+      [edgeCD, 'content.knowledgeEdge', conceptLink('contrasts_with', cC, cD, '待改边 C->D'), teaching],
+    ]);
     const preProp = await executeSaveEdge(db, makeScope('c1b-pre-cy'), {
       kind: 'prereq_of', from: cC, to: cY, scope: '合并前待审 C->Y',
     }, 1);
-    expect(preProp.ok).toBe(true);
-    const prePid = String((preProp.ok ? preProp.data as Record<string, unknown> : {}).proposalId);
-
-    const mergeProp = await executeEvolveGraph(db, makeScope('c1b-merge-ay'), {
-      action: 'merge', id: cA, expectedRev: 1, into: cY, targetRev: 1,
-    }, 2);
-    expect(mergeProp.ok).toBe(true);
-    await decideGraphEvolutionProposal(
-      db, String((mergeProp.ok ? mergeProp.data as Record<string, unknown> : {}).proposalId), 'accept',
-      { targetIds: [cA, cY], targetRevisions: [1, 1] },
-    );
+    const prePid = proposalId(preProp);
+    await acceptMerge(db, 'c1b-merge-ay', 2, cA, cY);
 
     const hostVerdict = await host.snapshot(tx => checkHostPrerequisiteDag(tx, {
       kind: 'prereq_of', fromId: cC, toId: cY,
@@ -937,15 +754,13 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const saveBlocked = await executeSaveEdge(db, makeScope('c1b-save-cy'), {
       kind: 'prereq_of', from: cC, to: cY, scope: '合并后成环 C->Y',
     }, 3);
-    expect(saveBlocked.ok).toBe(false);
-    if (!saveBlocked.ok) expect(saveBlocked.code).toBe('invalid_args');
+    expect(saveBlocked).toMatchObject({ ok: false, code: 'invalid_args' });
 
     const evolveBlocked = await executeEvolveGraph(db, makeScope('c1b-evolve-cy'), {
       action: 'update_edge', edgeId: edgeCD, expectedRev: 1, expectedAccessEpoch: '0',
       kind: 'prereq_of', from: cC, to: cY, scope: '改边成环 C->Y', reason: '验证宿主规范化拒环',
     }, 4);
-    expect(evolveBlocked.ok).toBe(false);
-    if (!evolveBlocked.ok) expect(evolveBlocked.code).toBe('invalid_args');
+    expect(evolveBlocked).toMatchObject({ ok: false, code: 'invalid_args' });
 
     const review = openRelationReview(db, content);
     expect(await review.proposal(prePid)).toMatchObject({ proposalId: prePid, status: 'expired' });

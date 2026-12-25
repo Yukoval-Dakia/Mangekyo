@@ -1,4 +1,5 @@
-import type { FactSnapshot, Json } from '@mangekyo/kernel/host-api';
+import { isExternalSourceTransientError, isFactUnavailable, type FactSnapshot, type Json } from '@mangekyo/kernel/host-api';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { UsageAggregator, type AgentUsage } from '@mangekyo/executor-agent-platform';
 import { TextbookAuthoringValidationError } from '@mangekyo/module-content/views/textbook-authoring';
 import { RequestError } from '../core/identity.ts';
@@ -7,6 +8,21 @@ import { agentSources, isQuietCode, quietReason, type AgentSource } from './sche
 
 /** A step checks only the facts it actually read or published, plus its job trigger and goal. */
 export type MaintenanceBasis = readonly FactSnapshot[];
+
+export function maintenanceFailure(error: unknown, external = false) {
+  const quiet = quietReason(error);
+  if (quiet) return quiet;
+  let code = error instanceof RequestError ? error.responseCode : undefined;
+  for (let depth = 0; depth < 8 && error instanceof Error; depth++, error = error.cause) {
+    if (external && isExternalSourceTransientError(error)) return 'source_unconfirmed';
+    if (external && isFactUnavailable(error)) return 'source_withdrawn';
+    if (error instanceof TeachingError) code = error.code;
+  }
+  return code ?? 'model_failed';
+}
+
+export const maintenanceAdmissionBlocked = (code: string) =>
+  ['source_withdrawn', 'source_unconfirmed', 'cloud_price_unavailable', 'faculty_budget_exhausted'].includes(code);
 
 export const maintenanceBasisFacts = (
   snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>,

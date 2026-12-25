@@ -151,13 +151,14 @@ export async function withOnboardingRig(
     jobs: ReturnType<typeof openDurableJobs>;
     today: () => ReturnType<ReturnType<typeof openOrganizer>['today']>;
     nowMs: number;
+    setClock: (ms: number) => void;
   }) => Promise<void>,
 ) {
   const skill = vi.spyOn(onboardingSkill, 'runOnboardingSkill').mockImplementation(async input => ({
     plan: { ...onboardingSkill.buildManualOnboardingPlan(input), source: 'llm', campaign: 'sprint' },
   }));
   try {
-    const nowMs = Date.parse('2026-11-24T08:00:00+08:00');
+    let nowMs = Date.parse('2026-11-24T08:00:00+08:00');
     const organizer = openOrganizer(
       db, modules.activity, modules.plan, undefined, undefined, undefined, () => '2026-11-25T08:00:00Z',
     );
@@ -173,7 +174,7 @@ export async function withOnboardingRig(
       handlers: { onboarding: handler },
       dispatcher: { dispatch: async job => { await jobs.executeJob(job.id); } },
     });
-    await run({ onboarding, jobs, today, nowMs });
+    await run({ onboarding, jobs, today, nowMs, setClock: ms => { nowMs = ms; } });
   } finally {
     skill.mockRestore();
   }

@@ -34,9 +34,9 @@ async function queueBookmark(id: string, seg: string, wm = '0') {
 async function mountStatus() {
   const view = scoped(await mountComponent(<OfflineStatus onOpenMaterial={vi.fn()} />));
   await flushMicrotasks(8);
-  return { view, copy: () => view.container.querySelector('.offline-status-copy')?.textContent ?? '' };
+  const copy = () => view.container.querySelector('.offline-status-copy')?.textContent ?? '';
+  return { ...view, copy, waitCopy: (expected: string) => vi.waitFor(() => expect(copy()).toContain(expected)) };
 }
-const waitCopy = (copy: () => string, expected: string) => vi.waitFor(() => expect(copy()).toContain(expected));
 const mockApi = (
   wm: () => string, notes?: (init?: RequestInit) => Response, extra?: (url: string) => Response | undefined,
 ) => vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -64,12 +64,11 @@ it('MAN-413 纯书签队列按书签数量提示待同步与已保存到整理�
     const body = JSON.parse(String(init?.body)) as CommuteBookmarkRequest;
     return json({ id: body.requestId, requestId: body.requestId, rev: 1 }, 201);
   });
-  const { view, copy } = await mountStatus();
-  await using _v = view;
-  expect([copy().includes('2 条书签'), /判分|页笔记/.test(copy())]).toEqual([true, false]);
+  await using view = await mountStatus();
+  expect([view.copy().includes('2 条书签'), /判分|页笔记/.test(view.copy())]).toEqual([true, false]);
   await goOnline();
-  await waitCopy(copy, '已保存到整理夹');
-  expect([copy().includes('2 条书签'), copy().includes('判分'), (await readOutboxSummary()).total])
+  await view.waitCopy('已保存到整理夹');
+  expect([view.copy().includes('2 条书签'), view.copy().includes('判分'), (await readOutboxSummary()).total])
     .toEqual([true, false, 0]);
 });
 
@@ -87,21 +86,19 @@ it('MAN-413 混合队列独立统计书签、交入和作答，只对实际判�
     return undefined;
   });
   setOnline(true);
-  const { view, copy } = await mountStatus();
-  await using _v = view;
-  await waitCopy(copy, '判分结果已原地更新');
-  for (const s of ['1 题作答', '1 条书签（已保存到整理夹）', '1 项交入（已保存）']) expect(copy()).toContain(s);
+  await using view = await mountStatus();
+  await view.waitCopy('判分结果已原地更新');
+  for (const s of ['1 题作答', '1 条书签（已保存到整理夹）', '1 项交入（已保存）']) expect(view.copy()).toContain(s);
   expect([(await readOutboxSummary()).total, await synchronizeQueue()]).toEqual([0, { sent: 0, removed: 0 }]);
 });
 
 it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消及失败明确区分', async () => {
   await queueBookmark(ULID_A, 'seg-410');
   mockApi(() => '0', () => json({ error: 'basis gone' }, 410));
-  const { view, copy } = await mountStatus();
-  await using _v = view;
+  await using view = await mountStatus();
   await goOnline();
-  await waitCopy(copy, '旧串讲依据已失效');
-  expect([/删除状态|教学授权|撤权/.test(copy()), (await readOutboxSummary()).total]).toEqual([false, 0]);
+  await view.waitCopy('旧串讲依据已失效');
+  expect([/删除状态|教学授权|撤权/.test(view.copy()), (await readOutboxSummary()).total]).toEqual([false, 0]);
 
   setOnline(false);
   await queueBookmark(ULID_A, 'seg-409', '0');
@@ -134,8 +131,8 @@ it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消�
   await flushMicrotasks(8);
   mockApi(() => '3');
   await act(async () => { await synchronizeDeletionAndPrune(); });
-  await waitCopy(copy, '删除状态已变化');
-  expect([copy().includes('1 条旧书签'), copy().includes('不会自动补写')]).toEqual([true, true]);
+  await view.waitCopy('删除状态已变化');
+  expect([view.copy().includes('1 条旧书签'), view.copy().includes('不会自动补写')]).toEqual([true, true]);
 
   localStorage.setItem(latestKey, '3');
   setOnline(false);
@@ -143,27 +140,26 @@ it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消�
   let mode: '503' | '422' = '503';
   mockApi(() => '3', () => (mode === '503' ? json({ error: 'busy' }, 503, '3') : json({ error: 'bad' }, 422, '3')));
   await goOnline();
-  await waitCopy(copy, '书签同步暂时失败');
+  await view.waitCopy('书签同步暂时失败');
   expect((await readOutboxSummary()).total).toBe(1);
 
   for (const label of ['丢弃这项提交', '确认丢弃']) {
     await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === label)!);
   }
-  await waitCopy(copy, '已取消同步 1 条书签');
+  await view.waitCopy('已取消同步 1 条书签');
   expect((await readOutboxSummary()).total).toBe(0);
 
   mode = '422';
   setOnline(false);
   await queueBookmark(ULID_C, 'seg-422', '3');
   await goOnline();
-  await waitCopy(copy, '1 条书签同步失败');
+  await view.waitCopy('1 条书签同步失败');
   expect((await readOutboxSummary()).total).toBe(0);
 });
 
 it('MAN-413 C1 并发 focus/空通知刷新不吞掉 expired 与 prunedOutbox 增量结算', async () => {
   const reqA = await queueBookmark(ULID_A, 'seg-c1-exp');
-  const { view, copy } = await mountStatus();
-  await using _v = view;
+  await using view = await mountStatus();
   const trigger = (ev: Parameters<typeof notifyQueueChanged>[0]) => act(async () => {
     notifyQueueChanged(ev);
     window.dispatchEvent(new Event('focus'));
@@ -173,15 +169,14 @@ it('MAN-413 C1 并发 focus/空通知刷新不吞掉 expired 与 prunedOutbox �
     kind: 'replayed', commandKind: 'commute-bookmark', queueId: bookmarkQueueId(reqA),
     timeZone: 'Asia/Shanghai', result: 'expired', dequeued: true,
   });
-  await waitCopy(copy, '有 1 条书签对应的旧串讲依据已失效');
+  await view.waitCopy('有 1 条书签对应的旧串讲依据已失效');
   await trigger({ prunedOutbox: 1 });
-  await waitCopy(copy, '删除状态已变化，已清除 1');
+  await view.waitCopy('删除状态已变化，已清除 1');
 });
 
 it('MAN-413 C2 跨 tab 失效按去重 queueId 精确计数，不受并发保存/新入队或在线 410 干扰', async () => {
   await queueBookmark(ULID_A, 'seg-c2-exp');
-  const { view, copy } = await mountStatus();
-  await using _v = view;
+  await using view = await mountStatus();
   const getRows = () => transactStore<OutboxRow[]>('outbox', 'readonly', s => s.getAll());
   const [rowA] = await getRows();
   if (!rowA || rowA.kind !== 'commute-bookmark') throw new Error('expected queued bookmark');
@@ -191,8 +186,8 @@ it('MAN-413 C2 跨 tab 失效按去重 queueId 精确计数，不受并发保存
     s.add({ kind: 'commute-bookmark', id: bookmarkQueueId(reqB), payload: reqB, deletionWatermark: '0' }),
   );
   await act(async () => { await finishBookmark(rowA, 'expired'); });
-  await waitCopy(copy, '有 1 条书签对应的旧串讲依据已失效');
-  expect(copy()).toContain('1 条书签');
+  await view.waitCopy('有 1 条书签对应的旧串讲依据已失效');
+  expect(view.copy()).toContain('1 条书签');
 
   await queueBookmark(ULID_C, 'seg-c2-exp2');
   await flushMicrotasks(8);
@@ -206,10 +201,10 @@ it('MAN-413 C2 跨 tab 失效按去重 queueId 精确计数，不受并发保存
     await finishBookmark(rowB, 'saved');
     await finishBookmark(rowC, 'expired');
   });
-  await waitCopy(copy, '有 2 条书签对应的旧串讲依据已失效');
+  await view.waitCopy('有 2 条书签对应的旧串讲依据已失效');
   await act(async () => { await cancelBookmarkSave(makeBookmark(ULID_A, 'seg-online-410'), 'tok-online', true); });
   await flushMicrotasks(8);
-  expect(copy()).toContain('有 2 条书签对应的旧串讲依据已失效');
+  expect(view.copy()).toContain('有 2 条书签对应的旧串讲依据已失效');
 });
 
 it('MAN-413 C3 延迟超过 150ms 的同 eventId BroadcastChannel 回声不双计 prunedWatermark', async () => {
@@ -235,14 +230,13 @@ it('MAN-413 C3 延迟超过 150ms 的同 eventId BroadcastChannel 回声不双�
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
     await queueBookmark(ULID_A, 'seg-c3');
-    const { view, copy } = await mountStatus();
-    await using _v = view;
+    await using view = await mountStatus();
     mockApi(() => '1');
     await act(async () => { await synchronizeDeletionAndPrune(); });
-    await waitCopy(copy, '已清除 1 条旧书签');
+    await view.waitCopy('已清除 1 条旧书签');
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     await flushMicrotasks(8);
-    expect([copy().includes('已清除 1 条旧书签'), copy().includes('已清除 2')]).toEqual([true, false]);
+    expect([view.copy().includes('已清除 1 条旧书签'), view.copy().includes('已清除 2')]).toEqual([true, false]);
 
     const remote = new DelayedChannel(queueChanged);
     for (let i = 0; i < 2; i++) {
@@ -251,10 +245,31 @@ it('MAN-413 C3 延迟超过 150ms 的同 eventId BroadcastChannel 回声不双�
     remote.close();
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     await flushMicrotasks(8);
-    expect([copy().includes('已清除 2 条旧书签'), copy().includes('已清除 3')]).toEqual([true, false]);
+    expect([view.copy().includes('已清除 2 条旧书签'), view.copy().includes('已清除 3')]).toEqual([true, false]);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('MAN-44 同步后刷新可打开拍卷，删除水位推进后撤下入口', async () => {
+  recordNewSubmission(ULID_A);
+  // fake-indexeddb 只克隆 happy-dom 文件的自有字段。
+  const files = [1, 2].map(size => Object.defineProperty(new File(['x'.repeat(size)], size + '.jpg'),
+    'size', { enumerable: true, value: size }));
+  await enqueue({ kind: 'paper-capture', id: ULID_A, files });
+  let watermark = '0';
+  mockApi(() => watermark, undefined, url => url.endsWith('/api/intake') ? json({
+    id: ULID_B, purposePreset: 'save_only', pageCount: 2,
+    originals: [{ page: 1, size: 1 }, { page: 2, size: 2 }],
+  }, 201) : undefined);
+  setOnline(true);
+  expect(await synchronizeQueue()).toMatchObject({ sent: 1, paperCaptures: 1 });
+  await using view = await mountStatus();
+  const link = () => view.container.querySelector(`a[href*="${ULID_B}"]`);
+  await vi.waitFor(() => expect(link()).toBeTruthy());
+  watermark = '1';
+  await act(async () => { await synchronizeDeletionAndPrune(); });
+  expect(link()).toBeNull();
 });
 
 it('MAN-413 C4 多页 paper-capture 按件统计且遗留 practice 归入 other 不提示自动判分', async () => {

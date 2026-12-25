@@ -22,7 +22,7 @@ import {
 } from './offering-artifact-checks.ts';
 import { composeOfferingDraft } from './offering-artifacts.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
-import { currentAttention, observedSlot, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
+import { currentAttention, observedSlot, reviewObservation, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
 
 type Scope = {
   run: string; background: boolean; known(id: string): boolean; maySend: ExternalSourceRecipient;
@@ -118,11 +118,16 @@ async function inspect(
   if (!root || facts.size > 31) return;
   const intent = inferIntent(root, projected.length > 1, requestedMode);
   if (!intent) return;
-  await recheckFactBasis(tx, 'teaching', facts.values(), scope.maySend, { held });
-  if (purpose === researchPurpose) await recheckFactBasis(tx, researchPurpose, facts.values(), scope.maySend, { held });
   const slot = root.role === 'concept' && (intent === 'review' || intent === 'practice')
     ? await observedSlot(tx, target, purpose, scope.maySend) : undefined;
-  if (root.role === 'concept' && (intent === 'review' || intent === 'practice') && !slot) return;
+  const observation = root.role === 'concept' && intent === 'review' && !slot
+    ? await reviewObservation(tx, target, purpose, scope.maySend, boundary, now) : undefined;
+  if (root.role === 'concept' && (intent === 'review' || intent === 'practice') && !slot && !observation) return;
+  observation?.facts.forEach(f => facts.set(f.ref.id, f));
+  const slots = slot ? [slot] : observation?.slots ?? [];
+  if (facts.size + slots.length > 32) return;
+  await recheckFactBasis(tx, 'teaching', facts.values(), scope.maySend, { held });
+  if (purpose === researchPurpose) await recheckFactBasis(tx, researchPurpose, facts.values(), scope.maySend, { held });
   if ([...facts.values()].some(f => boundary.excluded(f.ref.id, f.value))) return;
   const { goal } = boundary;
   const { id, intentKey, expectedRev, canWithdraw } = await offeringHead(tx, goal, target, intent);
@@ -143,7 +148,7 @@ async function inspect(
   const attention = await currentAttention(tx, rhythm, boundary, held);
   const open = anchors.filter(anchor => !rhythm.base.some(b => b.anchor === anchor && b.locked));
 
-  const sources = { facts: [...facts.values()].map(f => toWitness(f)), slots: slot ? [slot] : [] };
+  const sources = { facts: [...facts.values()].map(f => toWitness(f)), slots };
   const basis = citationSigner.sign(canonicalJsonString({
     run: scope.run, purpose, goal, goalTick: boundary.tick, target, compareWith: allIds.slice(1),
     mode: requestedMode ?? null, intent, sources, expectedRev, watermark: rhythm.watermark,
@@ -266,6 +271,8 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
               held: prepared.held,
             });
             if (!composed || composed.expectedRev !== view.expectedRev) return denied();
+            if (canonicalJsonString(composed.sources) !== canonicalJsonString(prepared.sources))
+              return guidedFailure('inspect_surface', 'basis_stale', 'basis');
             input = composed.preparedInput as unknown as Json;
           }
           ctx.signal?.throwIfAborted();

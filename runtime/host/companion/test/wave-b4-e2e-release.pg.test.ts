@@ -1,10 +1,6 @@
 import { expect, vi } from 'vitest';
-import {
-  acknowledgeStartedWork, commandId, eraseOriginal, factId, readLearnerClock, relayPending,
-  type Revision, type Tick,
-} from '@mangekyo/kernel/host-api';
+import { acknowledgeStartedWork, factId, readLearnerClock, relayPending, type Tick } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
 import {
@@ -37,7 +33,8 @@ import { readVerificationContext, seedVerification } from './fixtures/question-v
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startMockServer, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import {
-  localTeachingModel, mutateFactAccess, seedStudioBatch, seedStudioFact, startTeachingClock, studioPgTest,
+  eraseStudioFact, expectNoLeaks, localTeachingModel, mapIds, mutateFactAccess, seedFactRows, seedMemoryHold,
+  seedStudioBatch, seedStudioFacts, startTeachingClock, studioPgTest,
 } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
@@ -65,8 +62,6 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
   const cCmd = studioTestCommands(db, [content], 'b4-c', 'storage', { hooks });
   const aCmd = studioTestCommands(db, [activity], 'b4-a', 'storage', { hooks });
   const clock = () => studioHost(db).snapshot(tx => readLearnerClock(tx));
-  const hold = (key: string, target: string) =>
-    seedStudio(db, seed => seed(stableId(key), memoryHoldType, { target, held: true }, ['storage']));
   const use = async (id: ReturnType<typeof factId>) => {
     const f = await studioHost(db).snapshot(tx => storageRead(tx).fact(id, { mode: 'following' }));
     return { id, rev: f.ref.rev, accessEpoch: f.accessEpoch };
@@ -90,8 +85,7 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
   };
   const [srcQ, varQ] = [await mkQ('src', '速度源题', '2秒走10米求速度', 5), await mkQ('var', '速度变式', '3秒走18米求速度', 6)];
   const [cA, cB, eAB, pg, p, a, sec, cur, er, p6p, p6a, to] =
-    (['cA', 'cB', 'e', 'pg', 'p', 'a', 'sec', 'cur', 'er', 'p6p', 'p6a', 'to'] as const).map(idOf) as
-      [ReturnType<typeof factId>, ...ReturnType<typeof factId>[]];
+    mapIds(['cA', 'cB', 'e', 'pg', 'p', 'a', 'sec', 'cur', 'er', 'p6p', 'p6a', 'to'], idOf);
   const pgBlk = [
     { id: 'b-intro', parentId: null, body: { kind: 'text', text: '外力合为零时总动量不变。' } },
     { id: 'b-note', parentId: null, body: { kind: 'text', text: '本人手写批注严禁改写。' } },
@@ -100,19 +94,18 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     title, materialId: null, savedAt: '2026-06-15T08:00:00.000Z',
     questions: [{ id: 'q1', kind: 'numeric', prompt, answer, tolerance: 0, unit: null, explanation: null, ...extra }],
   });
-  await seedStudio(db, async (seed, tx, tick) => {
+  const turn = { caseId: 'companion', model: 'm', providerId: 'p', protocol: 'openai', baseUrl: 'http://localhost' };
+  await seedStudio(db, async (_, tx, tick) => {
     const t = ['storage', 'teaching'];
     const ex = Array.from({ length: 8 }, (_, i) => ({ id: idOf(`ex${i}`), data: concept(`分页-${i}`, ['b4p5']) }));
     await seedStudioBatch(tx, tick, 'content.asset', [
       { id: cA, data: concept('动量守恒') }, { id: cB!, data: concept('角动量守恒') }, ...ex,
     ], t);
-    await seedStudioFact(tx, tick, pg!, 'content.textbookPage',
-      { title: '力学讲义页', basis: [], blocks: pgBlk }, t, { sticky: true, author: 'learner' });
-    await seedStudioFact(tx, tick, to!, 'activity.studyTurn', {
-      caseId: 'companion', sessionId: to!, parentId: null, answer: '仅本轮', turnOnly: true,
-      model: 'm', providerId: 'p', protocol: 'openai', baseUrl: 'http://localhost',
-    }, t, { author: 'learner' });
-    for (const [id, type, data, purp] of [
+    await seedFactRows(tx, tick, [
+      [pg, 'content.textbookPage', { title: '力学讲义页', basis: [], blocks: pgBlk },
+        t, { sticky: true, author: 'learner' }],
+      [to, 'activity.studyTurn', { ...turn, sessionId: to, parentId: null, answer: '仅本轮', turnOnly: true },
+        t, { author: 'learner' }],
       [sec!, 'activity.textMaterial', { title: '机密私有材料', text: 'TOP_SECRET' }, ['storage']],
       [cur!, 'content.asset', concept('旷野漫游概念'), [...t, 'curiosity']],
       [er!, 'activity.textMaterial', { title: 'ERASE_MARK', text: 'ERASE_BODY' }, t],
@@ -120,7 +113,7 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
         conceptIds: [cA], sourceQuestionRef: { id: srcQ.id, rev: srcQ.rev },
       }), t],
       [p6p!, workbookPaperType, mkPaper('空证据卷', '无映射题', 42), t],
-    ] as const) await seed(id, type, data, [...purp]);
+    ]);
   });
   const [uA, uB] = await Promise.all([use(cA), use(cB!)]);
   const mkEdge = (
@@ -256,8 +249,7 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
         ['manage_activity', { action: 'draft_goal', goalText: '攻克动量', learnerAuthorized: true }]),
       say([30, 10], '已起草考期与目标，待确认。'),
     ][r]!);
-    const l3Dump = JSON.stringify([...l3.toolLog.values()]);
-    for (const s of ['机密私有材料', 'TOP_SECRET', '旷野漫游概念']) expect(l3Dump).not.toContain(s);
+    expectNoLeaks([...l3.toolLog.values()], ['机密私有材料', 'TOP_SECRET', '旷野漫游概念']);
     expect(toolOut(l3.toolLog, 'manage_activity')).toMatchObject([
       { ok: true, data: { status: 'proposed', level: 3 } }, { ok: true, data: { status: 'proposed', level: 3 } },
     ]);
@@ -375,16 +367,10 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     });
     expect(recP1AfterB.writes.commands.some(c => c.id === todoUndoB)).toBe(false);
     const nonRoot = idOf('s3-sub');
-    await seedStudio(db, async (_s, tx, tick) => {
-      await seedStudioFact(tx, tick, nonRoot, 'activity.studyTurn', {
-        caseId: 'companion', sessionId: pB.sessionId, parentId: pB.sessionId, answer: '待擦除追问',
-        model: 'm', providerId: 'p', protocol: 'openai', baseUrl: 'http://localhost',
-      }, ['storage', 'teaching'], { author: 'learner' });
-    });
-    await eraseOriginal(db, { learner: studioLearner }, {
-      root: nonRoot, expectedRev: 1 as Revision, requestId: commandId(stableId('b4-er-sub')),
-      actor: 'learner', confirmed: true,
-    }, async () => ({ ids: [nonRoot], commandTypes: [] }), async () => {});
+    await seedStudioFacts(db, [[nonRoot, 'activity.studyTurn', {
+      ...turn, sessionId: pB.sessionId, parentId: pB.sessionId, answer: '待擦除追问',
+    }, ['storage', 'teaching'], { author: 'learner' }]]);
+    await eraseStudioFact(db, nonRoot, stableId('b4-er-sub'));
     expect((await recHttp(pB.sessionId)).body).toMatchObject({
       turnIds: [pB.sessionId], dimensions: { undone: { count: 1, ids: [todoUndoB] } },
       writes: { undoFactWrites: 1, livingSlotRefreshes: 1 },
@@ -422,11 +408,8 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     });
     expect(savedCursor.length).toBeGreaterThan(8);
     await mutateFactAccess(db, cA, { purpose: ['storage'], bumpEpoch: true });
-    await hold('b4-hold-p', pg!);
-    await eraseOriginal(db, { learner: studioLearner }, {
-      root: er!, expectedRev: 1 as Revision, requestId: commandId(stableId('b4-er')),
-      actor: 'learner', confirmed: true,
-    }, async () => ({ ids: [er!], commandTypes: [] }), async () => {});
+    await seedMemoryHold(db, stableId('b4-hold-p'), pg);
+    await eraseStudioFact(db, er, stableId('b4-er'));
     const p5b = await runTurn('b4-p5b-rev', '失权暂缓擦除后复查', r => [
       step([45, 15], ...find('refresh_living_slots')),
       step([65, 20], ['search_learning', { kind: 'concept', tags: ['b4p5'], pageSize: 5, cursor: savedCursor }],
@@ -435,7 +418,7 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
     ][r]!);
     const dump5 = JSON.stringify([...p5b.toolLog.values()]);
     expect(dump5).toContain('basis_stale');
-    for (const s of ['动量守恒', '力学讲义页', 'ERASE_MARK', 'ERASE_BODY']) expect(dump5).not.toContain(s);
+    expectNoLeaks(dump5, ['动量守恒', '力学讲义页', 'ERASE_MARK', 'ERASE_BODY']);
     expect(await readLivingSlot(db, { kind: 'concept', id: cA })).toBeNull();
     const r5a = (await recHttp(p5a.sessionId)).body.dimensions;
     for (const dim of [r5a.read.ids, r5a.candidates.ids, r5a.used.ids]) {
@@ -450,7 +433,7 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
         .toEqual([false, false, false]);
     }
     expect(rP1Rev.writes.livingSlotRefreshes).toBe(0);
-    await hold('b4-hold-s', p5a.sessionId);
+    await seedMemoryHold(db, stableId('b4-hold-s'), p5a.sessionId);
     expect((await recHttp(p5a.sessionId)).status).toBe(404);
 
     // 路径 6：无解路径（无合格题位/无概念锚点）→ 不编造、返回 not_found、0 写入

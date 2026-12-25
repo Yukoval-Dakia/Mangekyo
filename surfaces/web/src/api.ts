@@ -82,6 +82,10 @@ export interface Turn {
   writes?: {
     id: string; rev: number; title: string; page?: PageWrite; relation?: RelationWrite;
     question?: PageWrite | { status: 'missing' };
+    activity?:
+      | { status: 'saved'; action: string; undo_token: string; level: 1 }
+      | { status: 'proposed'; action: string; proposalId: string; level: 2 | 3 }
+      | { status: 'changed' | 'withdrawn' };
     observation?: { status: 'saved'; text: string; undo_token: string } | { status: 'changed' } | { status: 'withdrawn' };
     memory?:
       | { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string }
@@ -686,12 +690,16 @@ export function readReadingAids({ sourceId, rev, blockId }: ReadingAidAddress, s
 }
 
 export interface OnboardingStatus {
+  subjects?: string[];
   needsOnboarding?: boolean; completed: boolean; hasGoal: boolean; hasDisciplines: boolean; hasConcepts: boolean;
   hasQuestions: boolean; hasMemory: boolean; hasModel: boolean; currentDate: string; timeZone: string;
   goalText: string; disciplineCount: number; conceptCount: number; questionCount: number; upcomingExamCount: number;
 }
 export interface OnboardingRunResult {
-  applied: { goalId: string; disciplineCount: number; conceptCount: number; questionCount: number };
+  applied: {
+    goalId: string; disciplineCount: number; conceptCount: number; questionCount: number;
+    subjects?: string[]; awaitingQuestions?: string[];
+  };
   undoToken: string; expiresAtMs: number; honestyNote: string; links: { today: string; graph: string; bank: string };
 }
 export interface OnboardingInterviewMessage {

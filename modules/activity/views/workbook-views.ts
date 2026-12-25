@@ -1,5 +1,7 @@
 import type { RecurringErrorCluster } from '@mangekyo/module-learner/views/recurring-error-cluster';
-import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import {
+  readWorkbookAppealGrades, workbookAppealGradeId, type WorkbookAppealGrades,
+} from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { factId, listFactIds, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import type { AssessmentResult } from './assessment-values.ts';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
@@ -25,7 +27,8 @@ export type ReviewEntry = Mistake & {
 };
 
 export async function readWorkbookAttempts(
-  tx: ActivityEvidenceReadScope, read: ReadContext, unavailable: (error: unknown) => boolean, paperId?: FactId, limit?: number,
+  tx: ActivityEvidenceReadScope, read: Parameters<typeof readWorkbookAppealGrades>[0],
+  unavailable: (error: unknown) => boolean, paperId?: FactId, limit?: number,
 ): Promise<{ id: FactId; rev: Revision; attempt: WorkbookAttempt; fact: FactSnapshot; appeals?: WorkbookAppealGrades }[]> {
   const ids = await listFactIds(asReadTx(tx), {
     types: [workbookAttemptType], order: 'created_desc',
@@ -33,12 +36,18 @@ export async function readWorkbookAttempts(
     ...(limit !== undefined ? { limit } : {}),
   });
   const attempts: Awaited<ReturnType<typeof readWorkbookAttempts>> = [];
+  await read.preloadFollowing?.(ids.map(factId));
   for (const id of ids) {
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
     if (!fact) continue;
     const attempt = workbookAttempt(fact.value);
-    const appeals = await readWorkbookAppealGrades(read, attempt.paperId, fact.ref, attempt.paper.questions);
-    attempts.push({ id: fact.ref.id, rev: fact.ref.rev, attempt, fact, ...(appeals.size ? { appeals } : {}) });
+    attempts.push({ id: fact.ref.id, rev: fact.ref.rev, attempt, fact });
+  }
+  await read.preloadFollowing?.(attempts.flatMap(({ id, rev, attempt }) =>
+    attempt.paper.questions.map(q => workbookAppealGradeId({ paperId: factId(attempt.paperId), attemptId: id, itemId: q.id }, rev))));
+  for (const row of attempts) {
+    const appeals = await readWorkbookAppealGrades(read, row.attempt.paperId, row.fact.ref, row.attempt.paper.questions);
+    if (appeals.size) row.appeals = appeals;
   }
   return attempts;
 }

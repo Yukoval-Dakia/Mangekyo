@@ -51,6 +51,8 @@ export function setInteractionHour(hour: number) {
   vi.setSystemTime(new Date(2026, 5, 15, hour));
 }
 
+// Capture the transport before any per-test spy, including a timed-out worker's unfinished teardown.
+const actualFetch = globalThis.fetch;
 export async function openInteraction(db: Db, ask: (
   round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
 ) => Record<string, unknown> | string | Response | undefined, workspace = false, enableJit = false) {
@@ -66,7 +68,6 @@ export async function openInteraction(db: Db, ask: (
   const { origin, close } = await startStudioHttp(
     db, { routePacks: [createStudioCritiqueRoutePack({ db })] }, { sessions: studio });
   const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
-  const actualFetch = globalThis.fetch;
   const results = new Map<string, string>();
   const canAsk: boolean[] = [];
   let round = 0;

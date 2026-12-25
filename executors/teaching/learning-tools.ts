@@ -696,7 +696,7 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   read_context: ['上下文', '学情', 'context', 'radar', 'management'],
   query_learner_model: ['辩证', '推理链', '深挖', '认知模型', '错因溯源', 'query_learner_model', 'dialectic'],
   manage_activity: [
-    '校内作业', '作业核销', '核销', '过载', '缺课', '突发减压',
+    '校内作业', '作业核销', '核销', '过载', '缺课', '突发减压', 'reschedule',
     '待办', '轻笔记', '考期', '学习目标', '锁定任务',
     'reconcile_schoolwork', 'report_overload', 'create_todo', 'create_note',
     'draft_exam', 'draft_goal', 'draft_lock',

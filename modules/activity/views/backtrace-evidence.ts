@@ -1,5 +1,5 @@
 import {
-  isFactNotFound, isFactReadDenied, isFactUnavailable, listLiveFactRows, readFactCommandBirth, readLearnerClock,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, listFactIds, listLiveFactRows, readFactCommandBirth, readLearnerClock,
   type FactId, type FactSnapshot, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
 import { knowledgeEndpointKind, parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
@@ -58,7 +58,8 @@ function collectBacktraceRows(snap: FlowGraphSnapshot, snapshots: ReadonlyMap<st
     const attempt = snapshotAttempt(fact);
     const paperId = tryFactId(attempt?.paperId);
     const paper = paperId && snapshots.get(paperId);
-    if (!attempt || !paperId || paper?.type !== workbookPaperType) continue;
+    if (!attempt || !paperId || paper?.type !== workbookPaperType ||
+        !tryOr(() => sameWorkbookJson(workbookPaper(paper.value), attempt.paper))) continue;
     const materialId = paperMaterial(snap, attempt.paper);
     const cutoffTick = bigTick(fact.createdTick);
     // workbookAttempt 已按原卷题序对齐归档反馈。
@@ -134,7 +135,16 @@ async function scanBacktraceHelpLevels(
   const readTx = asReadTx(tx);
   const cutoff = rows.reduce((max, row) => row.cutoffTick > max ? row.cutoffTick : max, 0n);
   const firstExposure = new Map<string, bigint>();
-  for (const row of await listLiveFactRows(readTx, { types: [helpExposureType], purposes: ['storage'] })) {
+  const papers = [...new Set(rows.map(row => row.input.paperId))];
+  // Include the original mount even if a later revision moved the event. Only current storage grants can contribute.
+  const mounts = [['mount', 'activityId'], ['target', 'activityId'], ['answer', 'target', 'activityId']] as const;
+  const matches = await Promise.all(mounts.map(path => listFactIds(readTx, {
+    types: [helpExposureType], jsonField: [path, papers], matchHistoricalRevisions: true,
+  })));
+  const help = await listLiveFactRows(readTx, {
+    ids: [...new Set(matches.flat())], types: [helpExposureType], purposes: ['storage'],
+  });
+  for (const row of help) {
     const tick = bigTick(row.createdTick);
     if (tick > cutoff) continue;
     const data = row.currentRev === 1 ? row.data : (await readFactCommandBirth(readTx, row.id, { rev: 1 }))?.data ?? row.data;
@@ -157,7 +167,6 @@ async function scanBacktraceHelpLevels(
     if (!start || !frozen) return;
     return (item: string) => readItem(submission.ref, { id: paperId, rev: frozen.rev }, item, birth.tick, start);
   });
-  let witnessed = 0;
   for (const { input, input: { paperId, itemId }, cutoffTick } of rows) {
     const key = `${input.attemptId}:${itemId}`;
     const hit = exposurePriority.find(level => (firstExposure.get(`${paperId}:${itemId}:${level}`) ?? cutoffTick) < cutoffTick);
@@ -167,8 +176,7 @@ async function scanBacktraceHelpLevels(
       levels.set(key, known);
       continue;
     }
-    if ((!verifyMistakes && input.verdict !== 'correct') || witnessed >= 40) continue;
-    witnessed += 1;
+    if (!verifyMistakes && input.verdict !== 'correct') continue;
     const found = await catchUnavailable(async () => (await openAttempt(input.attemptId, paperId))?.(itemId), unavailable);
     const level = found && witnessedExposure.get(found.process.helpLevel);
     if (level) levels.set(key, level);
@@ -251,10 +259,10 @@ async function openAuthorizedPaper(read: Pick<ReadContext, 'fact'>, paperId: Fac
 }
 
 export async function readPaperItem(read: Pick<ReadContext, 'fact'>, paperId: FactId, itemId: string) {
-  const { paper } = await openAuthorizedPaper(read, paperId);
+  const { paper, snapshot } = await openAuthorizedPaper(read, paperId);
   const question = questionOf(paper, itemId);
   if (!question) throw new WorkbookEvidenceError('missing', '这道题目不在该试卷中。');
-  return question;
+  return { paper, snapshot, question };
 }
 
 export async function verifyFrozenPaperAccess(read: Pick<ReadContext, 'fact'>, paperId: FactId): Promise<void> {
@@ -266,19 +274,13 @@ export async function loadPaperItemBacktrace(input: {
   readonly paperId: FactId; readonly itemId: string;
   readonly snap: FlowGraphSnapshot; readonly snapshots: ReadonlyMap<string, FactSnapshot>;
   readonly excludeAttemptId?: FactId; readonly unavailable: (error: unknown) => boolean;
-  readonly practice: boolean;
+  readonly target: Awaited<ReturnType<typeof readPaperItem>>;
 }): Promise<{
   readonly result: DualBacktraceResult;
   readonly review?: { readonly outcome: DualBacktraceAttemptInput['verdict']; readonly submittedAt: string };
 }> {
-  const { paper, snapshot } = await openAuthorizedPaper(input.read, input.paperId);
-  const opened = questionOf(paper, input.itemId);
-  if (!opened) throw new WorkbookEvidenceError('missing', '这道题目不在该试卷中。');
+  const { paper, snapshot, question: opened } = input.target;
   const questionId = opened.sourceQuestionRef ? tryFactId(opened.sourceQuestionRef.id) : undefined;
-  if (input.practice) {
-    return { result: { target: { ...(questionId !== undefined ? { questionId } : {}) },
-      similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0 } };
-  }
   const canReadBank = memoAsync(async (id: string) => {
     const snap = input.snapshots.get(id);
     if (snap?.type !== workbookAttemptType) return false;
@@ -292,7 +294,7 @@ export async function loadPaperItemBacktrace(input: {
   const submittedRow = allRows.find(isReviewed);
   const submitted = submittedRow && await canReadBank(submittedRow.input.attemptId) ? submittedRow.input : undefined;
   const rows: BacktraceItemRow[] = [];
-  for (const row of allRows.slice(0, 500)) {
+  for (const row of allRows) {
     if (!submitted && row.input.questionId === row.input.paperId) continue;
     if (await canReadBank(row.input.attemptId)) rows.push(row);
   }

@@ -151,13 +151,13 @@ export function EmptyIcebreaker({
     const profileText = goal.trim();
     if (busy || profileText.length < 2) return;
     const subjects = [...new Set(subjectList.split(/[,，、]/u).map(s => s.trim()).filter(Boolean))];
-    if (subjects.length > 4 || subjects.some(s => s.length > 60)) {
-      setError('请先选最多四门学科，每个名称不超过 60 字。');
+    if (subjects.length > 6 || subjects.some(s => s.length > 60)) {
+      setError('最多可选六门学科，每个名称不超过 60 字。');
       return;
     }
     const quickPrefs = {
       ...(subjects.length && { subjects }),
-      ...(examDays > 0 && { exams: [{ title: '阶段考试', date: examDateAfter(examDays), subjects }] }),
+      ...(examDays > 0 && { exams: [{ title: '阶段考试', date: examDateAfter(examDays), subjects: [] }] }),
       ...(restWeekdays.length && { restWeekdays }),
     };
     const text = JSON.stringify([profileText, quickPrefs]);
@@ -183,8 +183,11 @@ export function EmptyIcebreaker({
       goalRequest.current = null;
       setGoal('');
       const remaining = result.expiresAtMs - Date.now();
+      const { subjects: included, awaitingQuestions } = result.applied;
+      const coverage = included?.length ? `已建档：${included.join('、')}。可在建档页补选。` : '';
+      const deferred = awaitingQuestions?.length ? `${awaitingQuestions.join('、')}已建档，暂未排题。` : '';
       showUndoToast({
-        phase: 'success', message: `已准备好起步计划，包含 ${result.applied.questionCount} 道起步题。${result.honestyNote}`,
+        phase: 'success', message: `${coverage}${deferred}已准备 ${result.applied.questionCount} 道起步题。${result.honestyNote}`,
         durationMs: remaining > 0 ? Math.min(remaining, 10_000) : 3800,
         onUndo: remaining > 0 ? async () => {
           showUndoToast({ phase: 'pending', message: '正在撤回…' });
@@ -273,11 +276,10 @@ export function EmptyIcebreaker({
             placeholder="或者，写一句你现在想学的" onChange={e => setGoal(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault(); }}
           />
-          {hasModel === false && (
-            <details>
+          <details>
               <summary>补充学科和时间安排（选填）</summary>
               <label>学科<input className="tv2-input" value={subjectList} disabled={!!busy}
-                placeholder="用逗号分隔，最多四门" onChange={e => setSubjectList(e.target.value)} /></label>
+                placeholder="用逗号分隔，最多六门" onChange={e => setSubjectList(e.target.value)} /></label>
               <fieldset className="tv2-icebreaker-options" disabled={!!busy}>
                 <legend>考试日期</legend>
                 {EXAM_OPTIONS.map(([days, label]) => (
@@ -303,8 +305,7 @@ export function EmptyIcebreaker({
                   </button>
                 ))}
               </fieldset>
-            </details>
-          )}
+          </details>
           <div className="tv2-focus-actions">
             {GOAL_HINTS.map(hint => (
               <button key={hint} type="button" className="m3-chip m3-chip--interactive" disabled={!!busy} onClick={() => setGoal(hint)}>

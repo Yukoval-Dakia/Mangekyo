@@ -78,21 +78,19 @@ export function selectCompressionMotif(input: CompressionInputs & {
     best = {
       motifConceptId, coveredCount, leverageScore, minMinutes: 3,
       coveredPrereqIds: covered.map(link => link.prereqId),
-      badgeLabel: `省力清盘 · 1 题带过 ${coveredCount} 个旧点`,
+      badgeLabel: `综合练习 · 关联 ${coveredCount} 个旧点`,
     };
   }
   return best;
 }
 
-// 只压缩已经过记忆队列资格筛选的卡，避免绕开积压态的新卡与冰盒限制。
+// 首答前只换序，保留每一张已入选卡及其身份。收到确认后才决定本轮实际减量。
 export function compressReviewCards<T extends { readonly conceptId?: string }>(
   cards: readonly T[], selection: CompressionMotifSelection,
 ): readonly T[] {
-  const motif = cards.find(card => card.conceptId === selection.motifConceptId);
-  if (!motif) return cards;
-  const covered = new Set(selection.coveredPrereqIds);
-  covered.add(selection.motifConceptId);
-  return [motif, ...cards.filter(card => !card.conceptId || !covered.has(card.conceptId))];
+  const index = cards.findIndex(card => card.conceptId === selection.motifConceptId);
+  if (index <= 0) return cards;
+  return [cards[index]!, ...cards.slice(0, index), ...cards.slice(index + 1)];
 }
 
 type CompressionOutcomeResolution =
@@ -126,6 +124,8 @@ export function resolveCompressionOutcome(input: CompressionInputs & {
       kind: 'credit', beliefState: 'prior_belief',
       fireInput: {
         edges,
+        // 每个基础点至多提供一个候选，实际免做还需与本轮未开始的卡逐项匹配。
+        pendingReviews: Object.fromEntries(covered.map(node => [node.conceptId, 1])),
         conceptLabels: Object.fromEntries(input.nodes.map(node => [node.conceptId, node.title])),
         evidence: [{
           submissionId: input.submissionId, submissionRev: input.submissionRev, conceptId: motifConceptId,
@@ -141,7 +141,7 @@ export function resolveCompressionOutcome(input: CompressionInputs & {
   )[0]!;
   return {
     kind: 'fallback', fallbackPrereqId: weakest.conceptId, zeroPenalty: true,
-    fallbackReason: `这道综合题先放一放，先练「${weakest.title}」就好。这次不扣分，也不算欠账。`,
+    fallbackReason: '这次保留原来的基础练习，可以继续按顺序作答。',
   };
 }
 
@@ -150,11 +150,5 @@ export function projectCompressionReceipt(summary: FireCreditSummary) {
     .filter(c => c.savedReviews > 0 && c.beliefEffect === 'implicit_fire' && c.promotesToObserved === false)
     .map(c => ({ prereqConceptId: c.prereqConceptId, label: c.prereqLabel }));
   if (!points.length) return null;
-  return {
-    headline: `这道综合题顺带稳住了 ${points.length} 个关联基础点，它们这周都不用单独复习了`,
-    stabilizedCount: points.length,
-    points,
-    priorBeliefOnly: true,
-    promotesToObserved: false,
-  } as const;
+  return points;
 }

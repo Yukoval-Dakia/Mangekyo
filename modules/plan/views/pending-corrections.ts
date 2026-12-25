@@ -3,6 +3,7 @@ import { instant, object, oneOf, text } from '../facts/common/fields.ts';
 import { integer } from './validation.ts';
 
 export type PendingCorrectionItem = {
+  unavailable?: true;
   itemId: string; outcome: 'correct' | 'incorrect' | 'partial'; source: 'attempt' | 'rubric' | 'formal'; corrected: boolean; evidenceRef: string;
 };
 export type PendingCorrectionSource = {
@@ -25,6 +26,7 @@ function parseItem(input: unknown): PendingCorrectionItem {
     outcome: oneOf(row.outcome, ['correct', 'incorrect', 'partial'] as const),
     source: oneOf(row.source, ['attempt', 'rubric', 'formal'] as const),
     corrected: row.corrected,
+    ...(row.unavailable === true && { unavailable: true }),
     evidenceRef: text(row.evidenceRef),
   };
 }
@@ -101,7 +103,7 @@ export function projectPendingCorrectionCandidates(
     for (const attempt of attempts) for (const item of attempt.items) latestByItem.set(item.itemId, { item, attempt });
     // 先确定每题的最新作答，再排除拒绝项，避免回退到更早的错答。
     const items = [...latestByItem.values()]
-      .filter(({ item, attempt }) => !refusedItems?.has(`${attempt.attemptId}:${item.itemId}`))
+      .filter(({ item, attempt }) => !item.unavailable && !refusedItems?.has(`${attempt.attemptId}:${item.itemId}`))
       .flatMap(({ item, attempt }) => item.outcome === 'correct' || item.corrected ? [] : [{ item, attempt }])
       .sort((a, b) => a.item.itemId.localeCompare(b.item.itemId));
     if (!items.length) continue;

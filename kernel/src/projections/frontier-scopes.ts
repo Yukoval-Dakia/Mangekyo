@@ -242,21 +242,31 @@ const recordsCte = `seeds AS (SELECT unnest($3::text[]) AS id),
     WHERE e.learner_id=$1 AND e.build_id=active.build AND e.valid_to_tick IS NULL AND e.extractor_version=2
       AND (e.state='explicit' OR (e.state='structural' AND e.relation IN ${RECORD_HOP2_STRUCT_RELS}))
   ),
-  linked_papers AS MATERIALIZED (
-    SELECT e.from_id AS id FROM object_edge e JOIN active ON TRUE JOIN hop1_nodes n ON n.id=e.to_id
-    JOIN object_head h ON (h.learner_id,h.build_id,h.object_id,h.current_rev)
-                         =(e.learner_id,e.build_id,e.from_id,e.edge_rev)
-    WHERE e.learner_id=$1 AND e.build_id=active.build AND e.valid_to_tick IS NULL AND e.extractor_version=2
-      AND e.state='structural' AND e.relation IN ('targets_concept','frozen_question','source')
-      AND h.extractor_version=2 AND h.lifecycle IN ('indexed','gap') AND h.kind='activity.workbookPaper'
-  ),
-  attempts AS MATERIALIZED (
-    SELECT e.from_id AS id FROM object_edge e JOIN active ON TRUE JOIN hop1_nodes n ON n.id=e.to_id
-    JOIN object_head h ON (h.learner_id,h.build_id,h.object_id,h.current_rev)
-                         =(e.learner_id,e.build_id,e.from_id,e.edge_rev)
+  -- 先按本页命中压缩来源，保留版本键，避免投影统计尚未生成时逐事件探测对象头。
+  hop1_sources AS MATERIALIZED (
+    SELECT DISTINCT e.learner_id,e.build_id,e.from_id,e.edge_rev,e.relation
+    FROM object_edge e JOIN active ON TRUE JOIN hop1_nodes n ON n.id=e.to_id
     WHERE e.learner_id=$1 AND e.build_id=active.build AND e.valid_to_tick IS NULL AND e.extractor_version=2
       AND e.state='structural' AND e.relation IN ('targets_concept','frozen_question','submission','source')
-      AND h.extractor_version=2 AND h.lifecycle IN ('indexed','gap') AND h.kind IN ${ATTEMPT_TYPES_SQL}
+  ),
+  linked_papers AS MATERIALIZED (
+    SELECT DISTINCT e.from_id AS id FROM hop1_sources e
+    JOIN object_head h ON (h.learner_id,h.build_id,h.object_id,h.current_rev)
+                         =(e.learner_id,e.build_id,e.from_id,e.edge_rev)
+    WHERE e.relation IN ('targets_concept','frozen_question','source')
+      AND h.extractor_version=2 AND h.lifecycle IN ('indexed','gap') AND h.kind='activity.workbookPaper'
+  ),
+  event_sources AS MATERIALIZED (
+    SELECT DISTINCT v.learner_id,v.build_id,v.source_id,v.source_rev,v.source_epoch
+    FROM evidence_event v JOIN active ON TRUE
+    WHERE v.learner_id=$1 AND v.build_id=active.build AND v.extractor_version=2
+      AND (v.concept_id IN (SELECT id FROM hop1_nodes) OR v.activity_id IN (SELECT id FROM hop1_nodes))
+  ),
+  attempts AS MATERIALIZED (
+    SELECT e.from_id AS id FROM hop1_sources e
+    JOIN object_head h ON (h.learner_id,h.build_id,h.object_id,h.current_rev)
+                         =(e.learner_id,e.build_id,e.from_id,e.edge_rev)
+    WHERE h.extractor_version=2 AND h.lifecycle IN ('indexed','gap') AND h.kind IN ${ATTEMPT_TYPES_SQL}
     UNION
     SELECT e.from_id FROM object_edge e JOIN active ON TRUE JOIN linked_papers p ON p.id=e.to_id
     JOIN object_head h ON (h.learner_id,h.build_id,h.object_id,h.current_rev)
@@ -265,17 +275,10 @@ const recordsCte = `seeds AS (SELECT unnest($3::text[]) AS id),
       AND e.state='structural' AND e.relation='submission'
       AND h.extractor_version=2 AND h.lifecycle IN ('indexed','gap') AND h.kind IN ${ATTEMPT_TYPES_SQL}
     UNION
-    SELECT v.source_id FROM evidence_event v JOIN active ON TRUE JOIN hop1_nodes n ON n.id=v.concept_id
+    SELECT v.source_id FROM event_sources v
     JOIN object_head vh ON (vh.learner_id,vh.build_id,vh.object_id,vh.current_rev,vh.access_epoch)
                           =(v.learner_id,v.build_id,v.source_id,v.source_rev,v.source_epoch)
-    WHERE v.learner_id=$1 AND v.build_id=active.build AND v.extractor_version=2
-      AND vh.extractor_version=2 AND vh.lifecycle IN ('indexed','gap') AND vh.kind IN ${RECORD_EVENT_TYPES_SQL}
-    UNION
-    SELECT v.source_id FROM evidence_event v JOIN active ON TRUE JOIN hop1_nodes n ON n.id=v.activity_id
-    JOIN object_head vh ON (vh.learner_id,vh.build_id,vh.object_id,vh.current_rev,vh.access_epoch)
-                          =(v.learner_id,v.build_id,v.source_id,v.source_rev,v.source_epoch)
-    WHERE v.learner_id=$1 AND v.build_id=active.build AND v.extractor_version=2
-      AND vh.extractor_version=2 AND vh.lifecycle IN ('indexed','gap') AND vh.kind IN ${RECORD_EVENT_TYPES_SQL}
+    WHERE vh.extractor_version=2 AND vh.lifecycle IN ('indexed','gap') AND vh.kind IN ${RECORD_EVENT_TYPES_SQL}
   ),
   papers AS MATERIALIZED (
     SELECT id FROM linked_papers
@@ -285,8 +288,8 @@ const recordsCte = `seeds AS (SELECT unnest($3::text[]) AS id),
   ),
   paper_deps AS MATERIALIZED (
     SELECT e.to_id AS id FROM object_edge e JOIN active ON TRUE
-      JOIN (SELECT id FROM papers UNION SELECT id FROM attempts) src ON src.id=e.from_id
     WHERE e.learner_id=$1 AND e.build_id=active.build AND e.valid_to_tick IS NULL AND e.extractor_version=2
+      AND e.from_id=ANY(ARRAY(SELECT id FROM papers UNION SELECT id FROM attempts))
       AND e.state='structural' AND e.relation IN ('source','frozen_question','targets_concept')
   ),
   appeals AS MATERIALIZED (

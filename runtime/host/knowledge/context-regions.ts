@@ -23,7 +23,7 @@ import {
 } from '@mangekyo/module-companion/views/recall-packet';
 import type { GatewayWitness, HardStudyPoint } from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
-import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
+import { isOnboardingMemo, learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import {
   FLOW_DERIVATION_SLOT_TYPES, projectLearnerModelFlowSignals,
 } from '@mangekyo/module-learner/views/record-flow';
@@ -77,7 +77,7 @@ export const listScopedUnderstandingIds = async (
 function matchesScope(data: unknown, type: string, scope: StudioMemoryScope['preference'], links: readonly MemoryLink[]) {
   const d = asObj(data);
   if (!d) return false;
-  if (type === learnerPreferenceType) return d.scope !== undefined && jsonContains(scope, d.scope);
+  if (type === learnerPreferenceType) return !isOnboardingMemo(d) && d.scope !== undefined && jsonContains(scope, d.scope);
   const target = asObj(d.scope);
   return typeof scope.subject === 'string' && target?.subject === scope.subject &&
     (target.activity == null || String(target.activity) === scope.activity) &&
@@ -389,7 +389,10 @@ export async function collectRecallRegions(
     }
     const quote = {
       ...origin, rev: evidence.rev, epoch: evidence.accessEpoch,
-      fragment: { field: 'answer' as const, start, end: start + excerpt.length },
+      fragment: {
+        ...(evidence.steer ? { field: 'steer' as const, ...evidence.steer } : { field: 'answer' as const }),
+        start, end: start + excerpt.length,
+      },
     };
     add(region, {
       value: { ...claimRecallValue(fact, claim, row.tick, excerpt, !!options.beliefTools), ...conversationTag(fact, [source]) },
@@ -493,7 +496,7 @@ export async function collectRecallRegions(
 
   async function collectScopedMemory(fact: FactSnapshot, { id, type }: { id: string; type: string }) {
     if (type === learnerPreferenceType) {
-      if (!canRecall(fact)) return;
+      if (isOnboardingMemo(fact.value) || !canRecall(fact)) return;
       const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
       if (text === null || heldBlocked(fact, evidence_refs)) return;
       const root = witness(fact);

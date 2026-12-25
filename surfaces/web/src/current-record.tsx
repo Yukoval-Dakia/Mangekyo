@@ -1,3 +1,7 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import { subscribeMaterialAccess } from './deletion-watermark';
+
 export type CurrentObject = {kind: 'attempt' | 'page'; id: string; rev: number};
 export type BoundObject = {alias: 'current_attempt' | 'current_page'; id: string; rev: number};
 
@@ -31,5 +35,35 @@ export function teachingPage(item: {category?: string; kind?: string; teaching?:
 }
 
 export function recordLabel(ref: CurrentObject) {
-  return (ref.kind === 'attempt' ? '作答' : '笔记或页面') + ' · ' + ref.id + ' · 第 ' + ref.rev + ' 版';
+  return (ref.kind === 'attempt' ? '作答' : '笔记或页面') + ' · 第 ' + ref.rev + ' 版';
+}
+
+export function RecordTitle({ record }: { record: CurrentObject }) {
+  const { kind, id, rev } = record;
+  const path = `/workspace/records/${encodeURIComponent(id)}/title?kind=${kind}&rev=${rev}`;
+  const [result, setResult] = useState<{ path: string; title?: string }>();
+  useEffect(() => {
+    let active: AbortController | undefined;
+    const load = () => {
+      active?.abort();
+      setResult(undefined);
+      const controller = active = new AbortController();
+      const { signal } = controller;
+      api<CurrentObject & { title: string } | null>(path, { signal, cache: 'no-store' })
+        .then(data => {
+          if (signal.aborted) return;
+          const title = data?.id === id && data.kind === kind && data.rev === rev &&
+            typeof data.title === 'string' && data.title.trim();
+          setResult(title ? { path, title } : { path });
+        })
+        .catch(() => { if (!signal.aborted) setResult({ path }); });
+    };
+    load();
+    const stop = subscribeMaterialAccess(load);
+    return () => { active?.abort(); stop(); };
+  }, [path, kind, id, rev]);
+  const label = result?.path === path ? result.title || null : undefined;
+  return <span style={{ overflowWrap: 'anywhere' }} aria-live="polite">
+    {label === undefined ? '正在核对记录' : label || '暂无法核对，请重选或解除关联'} · {recordLabel(record)}
+  </span>;
 }

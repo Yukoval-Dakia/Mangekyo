@@ -1,4 +1,5 @@
 import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { displayIntakeReview } from '@mangekyo/module-capture/views/intake-question-cards';
 import { formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import type { FactId, FactRef, Revision, Tick } from '@mangekyo/kernel';
 import { parseCodeTestSuiteRule, pythonTemplateSlotIds } from '@mangekyo/module-content/views/code-sandbox-contract';
@@ -158,7 +159,13 @@ export function workbookAttemptView(
   const bank = new Set(attempt.paper.questions.filter(q => q.kind === 'bank').map(q => q.id));
   const byItem = Map.groupBy(formal?.outcomes ?? [], o => o.itemId);
   const selected = (id: string) => !attempt.focusIds || attempt.focusIds.includes(id);
-  const feedback = attempt.feedback.filter(item => selected(item.questionId)).map(item => {
+  const feedback = attempt.feedback.filter(item => selected(item.questionId)).map(saved => {
+    const item = !attempt.paper.materialId || bank.has(saved.questionId) ? saved : {
+      ...saved,
+      explanation: saved.explanation ? displayIntakeReview(saved.explanation, 'explanation') : saved.explanation,
+      expected: saved.expected?.kind === 'rubric'
+        ? { ...saved.expected, rubric: displayIntakeReview(saved.expected.rubric, 'rubric') } : saved.expected,
+    };
     const appeal = appeals?.get(item.questionId);
     if (appeal) {
       const { errorStage: _stage, ...previous } = item;

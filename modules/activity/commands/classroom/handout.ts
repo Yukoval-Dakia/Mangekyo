@@ -38,8 +38,9 @@ export function replaceDegradedHandout(
 ): HandoutDocument {
   if (doc.archivedSnapshot || doc.source !== 'fallback') throw new ClassroomConflict('只能重新准备进行中的自查草稿。');
   // The first placeholder was presented automatically. Keep actual progress and all references to learner work.
+  const progressed = doc.blocks.some((b, i) => i > 0 && wasPresented(b) && b.readingState !== 'visible');
   const retained = doc.blocks.filter((block, index) =>
-    block.status === 'answered' || block.status === 'skipped' || (index > 0 && wasPresented(block)) ||
+    block.status === 'answered' || block.status === 'skipped' || ((index > 0 || progressed) && wasPresented(block)) ||
     (block.kind === 'question' ? block.helpExposed || block.submissionRef || block.answerState : block.distilledToPageId) ||
     (block.kind === 'artifact' && block.bridgeState) || block.updatedByAiRev,
   );
@@ -242,10 +243,15 @@ export function applyHandoutPatch(
     const idx = findBlockIndex(blocks, op.targetBlockId, `找不到目标讲义块：${op.targetBlockId}`);
     const target = blocks[idx]!;
     if (op.op === 'present') {
-      if (wasPresented(target)) continue;
+      const passive = op.displayOnly === true && (target.kind === 'explanation' || target.kind === 'mkx');
+      if (wasPresented(target) && (passive || target.readingState !== 'visible')) continue;
       if (target.status === 'skipped') throw new ClassroomConflict(`讲义块「${target.title}」已跳过，不可再标记呈现。`);
-      blocks[idx] = { ...target, status: 'presented', frozenAtRev: nextRev };
-      activeBlockId = target.id;
+      const { readingState: _, ...selected } = target;
+      blocks[idx] = {
+        ...selected, status: 'presented', frozenAtRev: target.frozenAtRev ?? nextRev,
+        ...(passive && { readingState: 'visible' as const }),
+      };
+      if (!passive) activeBlockId = target.id;
     } else if (target.status !== 'unpresented') {
       throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`, 'access_revoked');
     } else if (op.op === 'delete') {

@@ -250,7 +250,7 @@ export function openFacultyArtifacts(
             }),
             scanStickyFactIds(tx),
           ]);
-          return { snapshots, ...livingMineTasks(snapshots, purpose, stickyIds) };
+          return { snapshots, ...await livingMineTasks(tx, snapshots, purpose, stickyIds, 'child') };
         });
         if (step.livingMineKind === 'reinterpretation' || (!card && !step.livingMineKind)) {
           if (!overlay || step.scopeKey !== `living_mine:${overlay.input.pattern}`)

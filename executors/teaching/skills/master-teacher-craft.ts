@@ -10,7 +10,7 @@ export type LateralIntuitionPromptInput = {
 export type MasterFirst30sCard = {
   readonly problemEye: string; readonly candidateOpenings: readonly string[];
   readonly temptingDeadEnd: { readonly trap: string; readonly retreatSignal: string };
-};
+} | { readonly source: 'explanation'; readonly prompt: string; readonly explanation: string };
 
 export const LATERAL_CHANNEL_LABELS: Readonly<Record<LateralIntuitionChannel, string>> = Object.freeze({
   extreme_case: '极限特例', geometric_picture: '几何画面', life_analogy: '生活类比',
@@ -52,19 +52,11 @@ export function composeMasterFirst30sPrompt(input: { readonly prompt: string; re
   ].join('\n');
 }
 
-export function buildFallbackMasterFirst30s(input: { readonly prompt?: string; readonly rubric?: string; readonly explanation?: string | null }): MasterFirst30sCard | undefined {
-  const source = clipText(input.explanation ?? input.rubric ?? '', 360);
-  if (!source && !clipText(input.prompt ?? '', 240)) return undefined;
-  const sentences = source.split(/[。！？；\n]+/).map(s => s.trim()).filter(s => s.length >= 4);
-  return {
-    problemEye: sentences[0] ? `先盯住核心结构与隐含约束：${clipText(sentences[0], 90)}` : '先盯住题干里给出的不变量、边界条件和目标量之间的直接联系。',
-    candidateOpenings: [
-      sentences[1] ? `顺着核心条件直连目标：${clipText(sentences[1], 88)}` : '先翻译已知条件与目标量之间的守恒/等价关系，再决定是否设元。',
-      '先用极端情形或特值快速验证方向，再动笔展开正式推导。',
-    ],
-    temptingDeadEnd: {
-      trap: '没看清关键约束就直接暴力硬算或套用表面相似的旧模板。',
-      retreatSignal: '展开两步后未知量越设越多、却始终没用上题干里的核心条件，立即停手回看题眼。',
-    },
-  };
+export function buildFallbackMasterFirst30s(input: {
+  readonly prompt?: string; readonly rubric?: string; readonly explanation?: string | null;
+}): MasterFirst30sCard | undefined {
+  const prompt = input.prompt?.trim();
+  const explanation = input.explanation?.trim();
+  // Only an authored card can identify a trap. Keep the two original texts intact for comparison.
+  return prompt && explanation ? { source: 'explanation', prompt, explanation } : undefined;
 }

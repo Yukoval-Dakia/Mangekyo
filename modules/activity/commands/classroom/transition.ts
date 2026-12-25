@@ -23,7 +23,12 @@ export function transitionClassroom(state: Classroom, op: ClassroomOperation, tu
   if (state.handout) {
     const rev = state.handout.rev + 1;
     const blocks = state.handout.blocks.map(b => {
-      if (b.id === next?.id) return { ...b, status: 'presented' as const, frozenAtRev: rev };
+      if (b.id === next?.id) {
+        const { readingState: _, ...selected } = b;
+        return { ...selected, status: 'presented' as const, frozenAtRev: b.frozenAtRev ?? rev };
+      }
+      if (b.id === active?.id && b.kind !== 'question' && op !== 'skip')
+        return { ...b, readingState: 'advanced' as const };
       if (b.status !== 'answered' && ((op === 'skip' && b.id === active?.id) || (!next && b.status === 'unpresented')))
         return { ...b, status: 'skipped' as const };
       return b;

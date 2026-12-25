@@ -22,6 +22,7 @@ import {
   markCorrected, recheckCritique, setAttemptResearch, setAttemptTeaching, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
+import { resolveWorkbookLocation, setPaperUrlAttempt } from './workbook-location';
 import { ExamPacingMirrorCard, PacingOpeningReminder } from './ExamPacingMirror.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { useRubricGrading } from './rubric-grading.ts';
@@ -65,14 +66,6 @@ function runAbortable<T>(run: (signal: AbortSignal) => Promise<T>, onOk: (value:
 function listen(target: EventTarget, event: string, handler: EventListener) {
   target.addEventListener(event, handler);
   return () => target.removeEventListener(event, handler);
-}
-
-function setPaperUrlAttempt(attemptId?: string) {
-  const url = new URL(location.href);
-  if (attemptId) url.searchParams.set('attempt', attemptId);
-  else url.searchParams.delete('attempt');
-  url.searchParams.delete('item');
-  history.replaceState(history.state, '', url);
 }
 
 export type WorkbookSurfaceProps = {
@@ -280,14 +273,9 @@ function WorkbookSession({
   useEffect(() => {
     if (!paper || !checkingDraft || !watermark.ready) return;
     let active = true;
-    const params = new URLSearchParams(location.search);
-    const requestedItem = params.get('item');
-    const selected = paper.attempts?.find(a => a.id === params.get('attempt'));
-    const history = filterFocused(selected?.questions ?? [], selected?.focusIds);
-    if (requestedItem && !history.some(q => q.id === requestedItem)) {
-      setLoadError('这道原题当前无法打开。');
-      return;
-    }
+    const target = resolveWorkbookLocation(paper, location.search);
+    if (target.error !== undefined) return setLoadError(target.error);
+    const { selected, requestedItem } = target;
     void (async () => {
       let recovered: Awaited<ReturnType<typeof recoverPaperDraft>>;
       try {
@@ -309,7 +297,7 @@ function WorkbookSession({
       }
       setSubmittedAttempt(selected ?? recovered.receivedAttempt ?? (!recovered.recoverable ? paper.attempts?.[0] : undefined) ?? null);
       if (selected) {
-        setIndex(Math.max(0, history.findIndex(q => q.id === requestedItem)));
+        setIndex(target.index);
         if (requestedItem) setFocusItemId(requestedItem);
       }
       setCheckingDraft(false);
@@ -727,7 +715,7 @@ function WorkbookSession({
     }
   }, [submittedAttempt]);
   useEffect(() => {
-    if (!focusItemId) return;
+    if (!focusItemId || !presentation.allowed) return;
     const el = document.querySelector<HTMLElement>(`[data-wbv2-question-id="${CSS.escape(focusItemId)}"]`);
     if (!el) return;
     el.scrollIntoView({ block: 'start' });

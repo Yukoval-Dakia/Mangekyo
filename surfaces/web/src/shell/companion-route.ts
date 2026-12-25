@@ -44,6 +44,7 @@ export function useCompanionRoute(allSettings: Settings | undefined, {
   const task = preparing ? 'preparation' : 'companion';
   const [routeState, setRouteState] = useState(() => ({
     route: allSettings && chatRoute(allSettings, task),
+    reviewedSettings: undefined as Settings | undefined,
     reviewing: false,
     loading: false,
     error: '',
@@ -56,9 +57,10 @@ export function useCompanionRoute(allSettings: Settings | undefined, {
   async function reviewNewRoute() {
     patchRoute({ loading: true, error: '' });
     try {
-      const next = chatRoute(await api<Settings>('/settings'), task);
+      const reviewedSettings = await api<Settings>('/settings', { cache: 'no-store' });
+      const next = chatRoute(reviewedSettings, task);
       if (!next || ((hasSource || accountConflict) && !next.accountRevision)) throw new Error();
-      setRouteState({ route: next, reviewing: true, loading: false, error: '' });
+      setRouteState({ route: next, reviewedSettings, reviewing: true, loading: false, error: '' });
     } catch { patchRoute({ loading: false, error: '暂时读不到当前模型配置，请打开学习设置确认后再试。' }); }
   }
   const { route, reviewing: reviewingRoute, loading: loadingRoute, error: routeError } = routeState;
@@ -68,6 +70,7 @@ export function useCompanionRoute(allSettings: Settings | undefined, {
 
   return {
     route, reviewingRoute, loadingRoute, routeError, routeUnavailable, routeChanged, sendBlocked,
+    recipient: providerDisplayName(routeState.reviewedSettings ?? allSettings, route),
     reviewNewRoute, finishReview: () => patchRoute({ reviewing: false }),
   };
 }

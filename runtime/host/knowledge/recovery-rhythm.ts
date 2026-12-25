@@ -61,7 +61,7 @@ export async function readRecoveryRhythms(
         row.basisRefs.some(ref => held.has(ref.id))) return [];
     const paper = row.basisRefs.find(ref => ref.type === workbookPaperType);
     const href = paper && row.itemId
-      ? `/papers/${paper.id}?attempt=${row.submission.id}#${encodeURIComponent(row.itemId)}`
+      ? `/papers/${paper.id}?${new URLSearchParams({ attempt: row.submission.id, item: row.itemId })}`
       : undefined;
     return [{ ...row, exposure: { kind: row.exposure }, href }];
   }) : [];

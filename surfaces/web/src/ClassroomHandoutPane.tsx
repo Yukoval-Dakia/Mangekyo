@@ -329,6 +329,7 @@ function HandoutQuestionBody({
             </div>
           )}
           <MasterCraftPanel cleanSolution={block.answerState.explanation ? stripMkxToFallback(block.answerState.explanation) : null}
+            prompt={block.snapshot.prompt}
             masterFirst30s={block.snapshot.masterFirst30s ?? null} heading="解析与审题视角" />
         </div>
       ) : (
@@ -577,7 +578,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     }, '无法跳过该讲义块，请重试。');
   }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction]);
 
-  const shown = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
+  const completed = room.completedBlocks ?? handout.blocks.filter(b => b.status === 'answered').length;
   const checks = handout.blocks.filter(b => b.kind === 'question' && b.status !== 'skipped');
   const submitted = checks.filter(b => b.status === 'answered').length;
   const retrying = retry === 'loading';
@@ -602,7 +603,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       if (next.id !== room.id) throw new Error();
       onRoomUpdated(next);
       setRetry(handoutReady(next) ? 'idle' : 'failed');
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'external_source_unconfirmed')
+        setNotice({ tone: 'danger', text: error.message });
       setRetry('failed');
     }
   };
@@ -613,7 +616,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
         <div className="classroom-outline-meta">
           <strong>本课讲义</strong>
           <span>
-            已展示 {shown}/{handout.blocks.length} 块
+            已推进 {completed}/{handout.blocks.length} 块
             {checks.length > 0 && ` · 已作答 ${submitted}/${checks.length} 题`}{archived ? ' · 已归档' : ''}
           </span>
         </div>

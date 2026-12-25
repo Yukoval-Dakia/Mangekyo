@@ -20,7 +20,10 @@ export type RecurringErrorEvidence = RecurringErrorItemRef & {
   readonly admittedAt: Tick;
   readonly event: EvidenceEventV1;
   readonly basis: readonly BusWitness[];
-  readonly evaluation?: { readonly ref: BusWitness; readonly concept: BusWitness; readonly basis: readonly BusWitness[] };
+  readonly evaluation?: {
+    readonly ref: BusWitness; readonly concept: BusWitness; readonly basis: readonly BusWitness[];
+    readonly otherConcepts?: readonly BusWitness[];
+  };
   readonly misconceptions?: readonly {
     readonly groupId?: string;
     readonly ref: BusWitness; readonly stage: HypothesisStage; readonly basis: readonly BusWitness[];

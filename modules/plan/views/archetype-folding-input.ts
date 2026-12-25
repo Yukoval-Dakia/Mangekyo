@@ -7,7 +7,7 @@ import type {
 import { asRecord, trimmedStr } from './validation.ts';
 
 export type QuestionPastWorkMetadata = Pick<ArchetypeClusterQuestionInput,
-  'sourcePaperId' | 'sourcePaperTitle' | 'attemptId' | 'learnerAnswer' | 'conclusion' | 'occurredAt'>;
+  'sourcePaperId' | 'sourcePaperTitle' | 'work' | 'verifiedConclusion'>;
 
 const INVARIANT_LINE_PREFIX = /^(?:不变条件|不变量|保留条件|保留不变|核心骨架|preserved|invariant)\s*[：:]\s*(.+)$/i;
 const INVARIANT_TAG_PREFIX = /^(?:preserved|invariant|不变条件|不变量)\s*[:：]\s*(.+)$/i;
@@ -48,10 +48,8 @@ function questionHistory(
   return {
     ...(sourcePaperId !== undefined ? { sourcePaperId } : {}),
     ...(sourcePaperTitle !== undefined ? { sourcePaperTitle } : {}),
-    ...(past?.attemptId !== undefined ? { attemptId: past.attemptId } : {}),
-    ...(past?.learnerAnswer !== undefined ? { learnerAnswer: past.learnerAnswer } : {}),
-    ...(past?.conclusion !== undefined ? { conclusion: past.conclusion } : {}),
-    ...(past?.occurredAt !== undefined ? { occurredAt: past.occurredAt } : {}),
+    ...(past?.work && { work: past.work }),
+    ...(past?.verifiedConclusion && { verifiedConclusion: past.verifiedConclusion }),
   };
 }
 
@@ -85,7 +83,7 @@ export function foldingInputsFromSnapshots(
           archetypes.push(preserved.length ? { ...identity, preserved } : identity);
         }
       } else if (snapshot.type === 'content.knowledgeEdge') {
-        const { kind, from, to, variant } = parseKnowledgeEdge(snapshot.value);
+        const { kind, from, to, variant, verification } = parseKnowledgeEdge(snapshot.value);
         if (!isClusterEdgeKind(kind)) continue;
         const fromId = from.sourceUse.id;
         const toId = canonicalTargets?.get(snapshot.ref.id) ?? to.sourceUse.id;
@@ -93,7 +91,7 @@ export function foldingInputsFromSnapshots(
         edges.push({
           id: snapshot.ref.id, kind, fromId, toId,
           ...(variant ? {
-            changed: variant.changed, preserved: variant.preserved,
+            changed: variant.changed, preserved: variant.preserved, verifiedRelation: Boolean(verification),
             ...(variant.relation !== undefined ? { relation: variant.relation } : {}),
             spoilsNext: variant.spoilsNext, familyId: variant.familyId,
           } : {}),

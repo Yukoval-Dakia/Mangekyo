@@ -4,6 +4,7 @@ import { canonicalJsonString } from '@mangekyo/kernel';
 import { gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy } from '@mangekyo/kernel/host-api';
 import {
   createCommandReadContext, createPropagationHooks, derivationId, factId, FactReadDeniedError, isFactNotFound,
+  listEffectRows, recordCompletedEffect,
   isFactReadDenied, learnerId, listWorkRows, markSlotFailed, parseManifest, readEffectiveDerivation, readSlotDerivations,
   readSlotStatus, revalidateManifest, type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext,
   type Json, type JsonObject, type LearnerId, type ReadTransaction, type Tick,
@@ -193,6 +194,24 @@ async function getRetentionSlot(tx: ReadTransaction, key: string) {
   fail(404, '找不到保持预测或对账记录。');
 }
 
+async function independentParent(tx: ReadTransaction, key: string) {
+  const { forecastKey, forecastId, attemptId } = await currentRetentionReconciliation(tx, key);
+  const { frozen, opened, read, window } = await currentRetentionForecast(tx, forecastKey);
+  if (!opened.sealed || frozen.derivationId !== forecastId || attemptId !== posttestAttemptFor(posttestIdFor(forecastId)))
+    fail(422, '只能从原受控后测的交卷安排下一次后测。');
+  const observation = await readVerifiedObservation(tx, read, opened, frozen, window, attemptId);
+  requireIndependentPosttest(observation);
+  return { opened, attemptId };
+}
+
+function matchesParent(scope: ForecastScope, parent: Awaited<ReturnType<typeof independentParent>>) {
+  const { scheduledAt, requestedAt, through } = scope.window;
+  return !!scheduledAt && requestedAt < scheduledAt && Date.parse(through) - Date.parse(scheduledAt) === 86_400_000
+    && scope.priorAttemptIds?.length === 1 && scope.priorAttemptIds[0] === parent.attemptId
+    && scope.paperEpoch === parent.opened.accessEpoch
+    && canonicalJsonString(scope.target) === canonicalJsonString(parent.opened.target);
+}
+
 async function listRetentionPosttests(tx: ReadTransaction, selected: string | null = null) {
   const readRows = (forecastKey: string | null, parent: string | null) =>
     listWorkbookPosttestSlots<ForecastScope>(tx, forecastSlot.type, forecastKey, parent);
@@ -201,18 +220,23 @@ async function listRetentionPosttests(tx: ReadTransaction, selected: string | nu
   const items: PosttestListItem[] = [];
   for (const { slot_key: forecastKey, scope_keys: scheduled, current_id: currentId } of rows) {
     try {
+      if (!scheduled.window?.through || !scheduled.target?.paper?.id) continue;
+      if (scheduled.sourceReconciliationKey &&
+          !matchesParent(scheduled, await independentParent(tx, scheduled.sourceReconciliationKey))) continue;
       if (!currentId) {
         const {
           sourceReconciliationKey,
           window: { scheduledAt, through },
         } = scheduled;
         if (!sourceReconciliationKey || !scheduledAt || through <= now) continue;
-        await currentRetentionReconciliation(tx, sourceReconciliationKey);
+        const row = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, forecastKey);
+        if (!row || row.pending === 'none' || row.last_id || row.last_error) continue;
         const opened = await openCheckedTarget(tx, createCommandReadContext(tx, retentionPurpose), scheduled);
         items.push({ forecastKey, title: opened.paper.title, through, scheduledAt, sourceReconciliationKey, state: 'preparing' });
         continue;
       }
       const { frozen, read, opened, window, sourceReconciliationKey } = await currentRetentionForecast(tx, forecastKey);
+      if (!opened.sealed || opened.target.gradingVersion !== workbookGradingVersion) continue;
       const { scheduledAt, through } = window;
       const entry = {
         forecastKey,
@@ -239,7 +263,12 @@ async function listRetentionPosttests(tx: ReadTransaction, selected: string | nu
       if (!isResearchUnavailable(error)) throw error;
     }
   }
-  return { items };
+  if (selected !== null) return { items };
+  // Keep the result links, but never let completed records displace a live appointment.
+  items.sort((a, b) => Number(a.state === 'submitted') - Number(b.state === 'submitted')
+    || Number(!a.sourceReconciliationKey) - Number(!b.sourceReconciliationKey)
+    || a.through.localeCompare(b.through));
+  return { items: items.slice(0, 24) };
 }
 
 async function reconcileRetentionAttempt(
@@ -441,19 +470,29 @@ export function openRetention(
       const key = forecastSlot.key({ forecastId: stableId('retention-followup', reconciliationKey, requestId) });
       return write(async tx => {
         const existing = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, key);
-        if (existing) {
-          if (existing.scope_keys.window.scheduledAt !== scheduledAt) fail(409, '后测时间和上次安排的不同，请刷新后重试。');
-          return { key, state: (await projectRetentionSlot(tx, key, existing)).state };
-        }
+        // A second tab can acknowledge the same slot. Bind that request to the
+        // instant too, without storing paper details or creating another job.
+        const alias = { ownerId: reconciliationKey, label: 'retention-followup', stepKey: key };
+        const [receipt] = await listEffectRows(tx, alias);
+        const timeKey = stableId('retention-time', scheduledAt);
+        if ((receipt && receipt.result !== timeKey) || (existing && existing.scope_keys.window?.scheduledAt !== scheduledAt))
+          fail(409, '后测时间和上次安排的不同，请刷新后重试。');
         const requestedAt = new Date().toISOString();
+        const parent = await independentParent(tx, reconciliationKey);
+        const { opened, attemptId } = parent;
+        const { rows } = await listWorkbookPosttestSlots<ForecastScope>(tx, forecastSlot.type, null, reconciliationKey);
+        for (const { slot_key: child, scope_keys: scope } of rows) {
+          if (scope.window?.scheduledAt !== scheduledAt || scope.window.through <= requestedAt || !matchesParent(scope, parent)) continue;
+          const row = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, child);
+          if (!row) continue;
+          const { state } = await projectRetentionSlot(tx, child, row);
+          if (state !== 'current' && !(state === 'pending' && row.pending !== 'none')) continue;
+          if (!existing && !receipt) await tx.withLearnerWrite(tick =>
+            recordCompletedEffect(tx, tick, { ...alias, ownerKind: 'session', input: {}, result: timeKey }));
+          return { key: child, state };
+        }
+        if (existing) return { key, state: 'stale' as const };
         if (scheduledAt <= requestedAt) throw fieldError('scheduledAt', '后测安排时间须晚于当前。', scheduledAt);
-        const { forecastKey, forecastId, attemptId } = await currentRetentionReconciliation(tx, reconciliationKey);
-        const { frozen, opened, read, window } = await currentRetentionForecast(tx, forecastKey);
-        if (!opened.sealed || frozen.derivationId !== forecastId || attemptId !== posttestAttemptFor(posttestIdFor(forecastId)))
-          fail(422, '只能从原受控后测的交卷安排下一次后测。');
-        const observation = await readWorkbookObservation(tx, read, opened, attemptId, forecastId);
-        afterFreeze(observation, window, frozen.effectiveTick);
-        requireIndependentPosttest(observation);
         return enqueueForecast(tx, key, opened, {
           priorAttemptIds: [attemptId],
           window: { requestedAt, scheduledAt, through },

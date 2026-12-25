@@ -1,7 +1,7 @@
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import type { ConclusionTier, FactId, FactSnapshot, Outcome } from '@mangekyo/kernel';
 import { preferenceUnderstanding, type Understanding, type UnderstandingRef } from '@mangekyo/module-learner/views/understanding';
-import { claimExpiry, claimId, ClaimInputError, claimRecord, claimRef, claimText, claimType, claimValue } from './claim.ts';
+import { claimEvidence, claimExpiry, claimId, ClaimInputError, claimRecord, claimRef, claimText, claimType, claimValue } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 
 export const memoryReviewDeriverVersion = 'memory-review-v1';
@@ -282,7 +282,10 @@ type Source = {
   quoteOnly?: true;
   fragments: readonly { anchor: string; text: string; result?: string; independence?: 'unknown' }[];
 };
-type HypothesisWrite = { turn: FactId; supersedes: UnderstandingRef | null; forgotten: boolean; objectBasis?: StudyObjectWitness[] };
+type HypothesisWrite = {
+  turn: FactId; supersedes: UnderstandingRef | null; forgotten: boolean;
+  objectBasis?: StudyObjectWitness[]; quote?: ReturnType<typeof claimEvidence>;
+};
 export type ExtractedUnderstanding = Understanding<Scope, ActivityCitation> & {
   version: 2;
   undo_token: FactId;
@@ -309,11 +312,12 @@ function questionEvidence(value: unknown): QuestionEvidence {
 
 function hypothesisWrite(value: unknown): HypothesisWrite {
   const hasBasis = Object.hasOwn(claimRecord(value), 'objectBasis');
-  const { turn, supersedes, forgotten, objectBasis } = exact(value, [
+  const { turn, supersedes, forgotten, objectBasis, quote } = exact(value, [
     'turn',
     'supersedes',
     'forgotten',
     ...(hasBasis ? ['objectBasis'] : []),
+    ...(Object.hasOwn(claimRecord(value), 'quote') ? ['quote'] : []),
   ]);
   if (hasBasis && (!Array.isArray(objectBasis) || !objectBasis.length)) throw new ClaimInputError('对象假设缺少读取依据。');
   const basis = Array.isArray(objectBasis)
@@ -325,8 +329,11 @@ function hypothesisWrite(value: unknown): HypothesisWrite {
       })
     : undefined;
   if (typeof forgotten !== 'boolean') throw new ClaimInputError('假设变更缺少前驱。');
+  const evidence = quote === undefined ? undefined : claimEvidence(quote);
+  if (evidence && (!forgotten || evidence.id !== turn)) throw new ClaimInputError('撤回原话与回合不一致。');
   return {
     turn: claimId(turn),
+    ...(evidence && { quote: evidence }),
     supersedes: supersedes === null ? null : claimRef(supersedes),
     forgotten,
     ...(basis && { objectBasis: basis }),

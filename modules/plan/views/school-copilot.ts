@@ -220,13 +220,15 @@ export function buildPreClassHook(input: {
   readonly schoolPulse?: SchoolPulseResult | null;
   readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
   readonly activeTopic?: string | null;
+  readonly activeConceptIds?: readonly string[];
   readonly progressTopics?: readonly string[];
 }): PreClassHook | null {
-  const paving = input.schoolPulse?.lookaheadPaving ?? [];
-  const topic = paving[0]?.upcomingChapterLabel || input.schoolPulse?.relievedChapters?.[0]?.label || input.progressTopics?.[0] || null;
+  const paving = (input.schoolPulse?.lookaheadPaving ?? []).filter(p => p.upcomingChapterLabel.trim() && p.label.trim());
   const crystals = input.mistakeCrystals ?? [];
-  const focus = topic ?? input.activeTopic?.trim() ?? '';
-  const matched = focus ? crystals.find(c => c.rule.includes(focus)) : undefined;
+  const focus = paving[0]?.upcomingChapterLabel.trim() || input.activeTopic?.trim() || input.progressTopics?.[0]?.trim();
+  if (!focus) return null;
+  const concepts = new Set(paving.length ? paving.map(p => p.conceptId) : input.activeConceptIds);
+  const matched = crystals.find(c => c.conceptId && concepts.has(c.conceptId) && c.rule.trim());
   const bullets = [
     paving[0] && {
       kind: 'turning_point' as const,
@@ -236,17 +238,18 @@ export function buildPreClassHook(input: {
       kind: 'turning_point' as const,
       text: `转折点 2：留意「${paving[1].label}」在例题变形里的第一次出现。`,
     },
-    (matched ?? (crystals.length ? crystals[0] : undefined)) && {
+    matched && {
       kind: 'trap' as const,
-      text: `曾踩过的坑：${(matched ?? crystals[0])!.rule}`,
+      text: `曾踩过的坑：${matched.rule}`,
     },
   ].filter((b): b is PreClassHookBullet => Boolean(b));
   if (!bullets.length) return null;
+  const turns = bullets.filter(b => b.kind === 'turning_point').length;
+  const groups = [turns && `${turns} 个转折点`, matched && '1 个你曾踩过的坑'].filter(Boolean);
   return {
     durationSec: 90,
-    topic: focus || '本节核心内容',
-    headline: `听课抓手：今天上课盯住这 ${bullets.filter(b => b.kind === 'turning_point')
-      .length} 个转折点${bullets.some(b => b.kind === 'trap') ? ' + 1 个你曾踩过的坑' : ''}`,
+    topic: focus,
+    headline: `今天上课留意${groups.join('和')}`,
     bullets,
   };
 }

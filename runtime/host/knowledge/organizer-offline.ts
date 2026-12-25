@@ -1,9 +1,11 @@
 import {
-  commandId, deletionWatermark, factId, isRecord, listFactsStatus, readFactCollection, readRecordedCommand,
-  stableId, type DbTransaction, type ExternalSourceCheck, type FactId, type ReadTransaction, type Revision,
+  commandId, deletionWatermark, factId, isRecord, listFactsStatus, listFactIds, readAvailable, readCommandsLog,
+  readLearnerClock, snapshotFactReaders, stableId, type DbTransaction, type ExternalSourceCheck,
+  type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { deriveExamTaper } from '@mangekyo/module-plan/views/exam-taper';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks,
   renderPocketCheatSheetHtml, type PocketCardMark,
@@ -18,6 +20,9 @@ import { integer, safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { todaySettings } from '../core/activity-requests.ts';
 import { endpointRequestId, type openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
 import { parseRequest } from '../core/identity.ts';
+import { loadFlowDirectorySnapshot } from '../core/record-flow.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { learnerMisconceptions } from './misconceptions.ts';
 import { personalTakeaways } from './personal-takeaways.ts';
 import { planningFlow, teachingConcept } from './organizer-planning.ts';
 
@@ -31,15 +36,28 @@ export function parseOfflinePackSubmit(input: Record<string, unknown>) {
 
 export type OfflineSnapshot = {
   flow: Awaited<ReturnType<typeof planningFlow>>;
+  needsCandidates: boolean;
   candidateRules: PlanRule[];
   examRules: readonly { id: string; date: string }[];
 };
+
+// 标题来自本人可读的概念，展示仍由教学用途和 C5 决定。暂缓传播、学科别名及上游拒绝需要完整关系。
+export async function reviewTitleFlow(tx: ReadTransaction, held?: ReadonlySet<string>): ReturnType<typeof planningFlow> {
+  const directHolds = held ?? await listMemoryHolds(tx);
+  if (directHolds.size || (await listFactIds(tx, {
+    types: ['content.asset', 'activity.workspaceEntry'], purpose: storagePurpose,
+    jsonField: ['kind', 'discipline'], limit: 1,
+  })).length) return planningFlow(tx, directHolds);
+  const { snap: flowSnap } = await loadFlowDirectorySnapshot(tx, { directory: 'names', purpose: storagePurpose });
+  return { directHolds, held: directHolds, flowSnap, causes: learnerMisconceptions(tx, directHolds) };
+}
 
 type GatherOfflinePlan = (
   tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof todaySettings>,
   check: ExternalSourceCheck, offline: OfflineSnapshot,
 ) => Promise<{
   input: { examPocketTopics?: readonly string[] }; reviewConcepts: readonly SteadyStateConcept[] | undefined;
+  pocketConceptIds: readonly (string | null)[];
   c5Signals: TodayC5Signals; paused: boolean; reviewSourceIds: ReadonlySet<string>;
   assembled: { witnesses: readonly { id: string }[] };
 }>;
@@ -80,7 +98,12 @@ export function openOrganizerReview(
     const all: PlanRule[] = [];
     const candidateRules: PlanRule[] = [];
     const examRules: { id: string; date: string }[] = [];
-    for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) {
+    const ids = await listFactIds(tx, { types: [planRuleType], purpose: storagePurpose, order: 'created_desc_id_desc' });
+    const read = snapshotFactReaders(tx)(storagePurpose, () => true);
+    await read.preloadFollowing(ids);
+    for (const id of ids.reverse()) {
+      const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
+      if (!fact) continue;
       const rule = ruleFact.schema.parse(fact.value);
       all.push(rule);
       if (rule.kind === 'exam') examRules.push({ id: fact.ref.id, date: rule.date });
@@ -89,18 +112,22 @@ export function openOrganizerReview(
     return { all, candidateRules, examRules };
   };
 
-  const offlineContext = (params: URLSearchParams, at = now()) =>
+  const offlineContext = (params: URLSearchParams, at = now(), reopeningBookmark = false) =>
     async (tx: ReadTransaction, check: ExternalSourceCheck) => {
       const calendarSettings = calendar(params, at);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const [flow, { candidateRules, examRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
+      const { candidateRules, examRules } = await readPlanRules(tx);
+      const taper = deriveExamTaper(candidateRules, day);
+      const needsCandidates = Boolean(taper && taper.stage !== 'exam_day');
+      // 书签落笔须按原期次完整重开计划依据，仍只在写锁外准备。
+      const flow = await (needsCandidates || reopeningBookmark ? planningFlow(tx) : reviewTitleFlow(tx));
       const empty = {
         day, ...settings, sourceIds: [], goalText: null, ruleDirectives: [], mistakeCrystals: [], reviewTopics: [], ownWordsByConcept: {},
       };
       let gathered;
       try {
-        gathered = await gatherToday(tx, params, calendarSettings, check, { flow, candidateRules, examRules });
+        gathered = await gatherToday(tx, params, calendarSettings, check, { flow, candidateRules, examRules, needsCandidates });
       } catch (error) {
         console.warn('离线复习依据不可用。', error instanceof RequestError ? error.status : 'unavailable');
         return empty;
@@ -121,7 +148,8 @@ export function openOrganizerReview(
           ...gathered.assembled.witnesses.map(w => w.id), ...gathered.reviewSourceIds, ...allowed,
           ...[...latest.values()].flatMap(entry => [entry.anchor.id, entry.attemptId, entry.paperId]),
         ],
-        day, ...settings, ...gathered.c5Signals, ownWordsByConcept, examTaperTopics: { pocketTopics },
+        day, ...settings, ...gathered.c5Signals, ownWordsByConcept,
+        examTaperTopics: { pocketTopics, pocketConceptIds: gathered.pocketConceptIds },
         reviewTopics: projectOfflineTopics(
           concepts, gathered.c5Signals.refusalScope ?? gathered.c5Signals.refusedTopics,
           ownWordsByConcept, pocketTopics,
@@ -140,8 +168,9 @@ export function openOrganizerReview(
   };
 
   // 以原播出时间还原跨日缓存，依据和授权始终取当前事务。
-  const commute = async (tx: ReadTransaction, check: ExternalSourceCheck, params: URLSearchParams, at = now()) => {
-    const context = await offlineContext(params, at)(tx, check);
+  const commute = async (tx: ReadTransaction, check: ExternalSourceCheck, params: URLSearchParams, replayAt?: string) => {
+    const at = replayAt ?? now();
+    const context = await offlineContext(params, at, replayAt !== undefined)(tx, check);
     const audio = buildCommuteAudioBriefing(context);
     const watermark = await deletionWatermark(tx);
     // 期次由整期的选材决定。撤权再授权后，即使段落文字恢复，也不能接受旧缓存。
@@ -176,7 +205,9 @@ export function openOrganizerReview(
   const pocket = (params: URLSearchParams) => async (tx: ReadTransaction, check: ExternalSourceCheck) => {
     const ctx = await offlineContext(params)(tx, check);
     const sheet = buildPocketCheatSheetData({ ...ctx, playbookTips: ctx.ruleDirectives });
-    const version = stableId('PK3', tx.learner, await deletionWatermark(tx), await sourceAuthority(tx, ctx), JSON.stringify(sheet));
+    const version = stableId(
+      'PK3', tx.learner, ctx.timeZone, await deletionWatermark(tx), await sourceAuthority(tx, ctx), JSON.stringify(sheet),
+    );
     return { ...sheet, timeZone: ctx.timeZone, version };
   };
 
@@ -220,11 +251,8 @@ export function openOrganizerReview(
           ops.set('ack', { title: `口袋卡已看完 · ${date}`.trim(), markdown: prefix + res.ackMarkdown });
         }
         const scan = new Set<string>(['ack', ...POCKET_SCAN_CODES, ...ops.keys()]);
-        const recorded = new Map<string, Awaited<ReturnType<typeof readRecordedCommand>>>();
-        for (const suffix of scan) {
-          const prior = await readRecordedCommand(tx, pocketNoteKey(suffix).cmdKey);
-          if (prior) recorded.set(suffix, prior);
-        }
+        const ids = [...scan].map(suffix => pocketNoteKey(suffix).cmdKey);
+        const recorded = new Map((await readCommandsLog(tx, { ids })).map(row => [row.id, row]));
         if (!recorded.size) return null;
         if (recorded.size !== ops.size) {
           throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
@@ -232,8 +260,8 @@ export function openOrganizerReview(
         const notesCreated = [];
         let acknowledgment: { id: FactId; rev: Revision } | undefined;
         for (const [suffix, op] of ops) {
-          const prior = recorded.get(suffix);
-          const { noteId } = pocketNoteKey(suffix);
+          const { noteId, cmdKey } = pocketNoteKey(suffix);
+          const prior = recorded.get(cmdKey);
           const stored = isRecord(prior?.input) && isRecord(prior.input.input) ? prior.input.input : null;
           const wrote = isRecord(prior?.receipt) && Array.isArray(prior.receipt.wrote)
             ? prior.receipt.wrote[0] as { id?: unknown; rev?: unknown } | undefined : undefined;
@@ -256,16 +284,52 @@ export function openOrganizerReview(
           notesCreated, ...(acknowledgment ? { acknowledgment } : {}), summary: res.summary,
         };
       };
-      return host.preparedWrite(wm, pocket(params), async (tx, sheet) => {
+      const stale = () => new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
+      // 只保留本次命令的版本与标记归属证明，不缓存纸卡、计划或授权结论。
+      // prepareWrite 在远端核验后再次进入准备阶段。相同学习者时钟下逐个重验原见证，
+      // 内核还会在写锁下复验见证、删除水位与时钟。任何本地变化都需重新选卡。
+      type Binding = { version: string; generatedDate: string; timeZone: string };
+      let pending: {
+        learner: string; clock: Tick; witnesses: Set<FactSnapshot>; binding: Binding | null;
+      } | undefined;
+      const prepare = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
+        const previous = pending;
+        pending = undefined;
+        const clock = await readLearnerClock(tx);
+        if (previous && tx.learner === previous.learner && clock === previous.clock) {
+          try {
+            for (const fact of previous.witnesses) await check(fact);
+          } catch {
+            throw stale();
+          }
+          return previous.binding;
+        }
+        const witnesses = new Set<FactSnapshot>();
+        const collect: ExternalSourceCheck = async fact => {
+          await check(fact);
+          witnesses.add(fact);
+        };
+        // 备选证明的选择会改变内容，不能用必选见证的复验代替。
+        let alternatives = false;
+        if (check.choose) collect.choose = proofs => {
+          alternatives = true;
+          return check.choose!(proofs);
+        };
+        const sheet = await pocket(params)(tx, collect);
+        const titles = new Map(sheet.panels.flatMap(panel => panel.items.map(row => [row.code, row.title] as const)));
+        const { version, generatedDate, timeZone } = sheet;
+        const binding = canonicalMarks.every(m => titles.get(m.code) === m.topic) ? { version, generatedDate, timeZone } : null;
+        if (!alternatives && witnesses.size) pending = { learner: tx.learner, clock, witnesses, binding };
+        return binding;
+      };
+      return host.preparedWrite(wm, prepare, async (tx, sheet) => {
         if (new Set(canonicalMarks.map(m => m.code)).size !== canonicalMarks.length)
           throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
         const replayed = await expectedReceipt(tx);
         if (replayed) return replayed;
         const current = calendar(params);
-        const titles = new Map(sheet.panels.flatMap(panel => panel.items.map(row => [row.code, row.title] as const)));
-        if (current.dayOf(current.now) !== sheet.generatedDate || sheet.version !== input.version ||
-            sheet.generatedDate !== input.generatedDate || canonicalMarks.some(m => titles.get(m.code) !== m.topic))
-          throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
+        if (!sheet || current.timeZone !== sheet.timeZone || current.dayOf(current.now) !== sheet.generatedDate ||
+            sheet.version !== input.version || sheet.generatedDate !== input.generatedDate) throw stale();
         const save = (suffix: string, title: string, markdown: string) =>
           saveNote(tx, stableId('pocket-note', reqId, suffix), {
             title, markdown: `${sheet.generatedDate} · 版次 ${sheet.version.slice(0, 10)}\n\n${markdown}`,

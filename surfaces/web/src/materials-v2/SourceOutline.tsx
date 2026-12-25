@@ -2,7 +2,8 @@ import { useEffect, useRef } from 'react';
 import { useReadingResume } from '../reading-position';
 import { openDeskLens } from '../shell/desk-lens-events';
 import { Disclosure } from '../ui';
-import { useResource } from '../workspace';
+import { useLiveResource } from '../ui/useLiveResource';
+import { watchOriginal, verifiedOriginal } from './source-revision';
 
 type Reading = {
   id: string; title: string; text: string; learningUse: boolean;
@@ -23,13 +24,17 @@ function ask(source: Reading, start: number, quote: string) {
 
 export function SourceOutline({ id }: { id: string }) {
   const reading = useReadingResume();
-  const { data } = useResource<Reading>(`/materials/${encodeURIComponent(id)}/reading`);
+  const { data, error, reload } = useLiveResource<Reading>({
+    path: `/materials/${encodeURIComponent(id)}/reading`, requireFreshAccess: true,
+  });
+  useEffect(() => watchOriginal(id, () => reload(true)), [id, reload]);
   const source = data?.id === id && data.learningUse ? data : null;
   const outline = source?.interrogation;
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const article = root.current?.closest('article');
+    if (data || error) verifiedOriginal.dispatch({ id, enabled: Boolean(outline && article) });
     if (!source || !outline || !article) return;
     let timer: ReturnType<typeof setTimeout>;
     const selected = () => {
@@ -40,6 +45,8 @@ export function SourceOutline({ id }: { id: string }) {
       const node = range.startContainer;
       const block = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-reading-start]');
       if (!block || !article.contains(block) || !block.contains(range.endContainer)) return;
+      const version = block.closest<HTMLElement>('[data-page-rev]')?.dataset.pageRev;
+      if (version && Number(version) !== source.sourceRef.textFact?.rev) return;
       const quote = selection.toString().trim();
       if (!quote) return;
       const offset = Number(block.dataset.readingStart);
@@ -47,7 +54,8 @@ export function SourceOutline({ id }: { id: string }) {
       prefix.selectNodeContents(block);
       prefix.setEnd(range.startContainer, range.startOffset);
       const exact = offset + prefix.toString().length + selection.toString().indexOf(quote);
-      const start = source.text.startsWith(quote, exact) ? exact : source.text.indexOf(quote, offset);
+      const first = source.text.indexOf(quote);
+      const start = source.text.startsWith(quote, exact) ? exact : first === source.text.lastIndexOf(quote) ? first : -1;
       const end = block.nextElementSibling?.getAttribute('data-reading-start');
       if (start < offset || (end && start >= Number(end))) return;
       if (!outline.paragraphs.some(row => row.start <= start && row.end >= start + quote.length)) return;
@@ -58,7 +66,9 @@ export function SourceOutline({ id }: { id: string }) {
       clearTimeout(timer);
       document.removeEventListener('selectionchange', selected);
     };
-  }, [source, outline]);
+  }, [id, data, error, source, outline]);
+
+  if (error) return <button type="button" className="text-button" onClick={() => reload(true)}>重新核实原件选段</button>;
 
   if (!source || !outline?.skimRoute.length) return null;
   const ends = new Map(outline.paragraphs.map(row => [row.start, row.end]));
