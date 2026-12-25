@@ -438,6 +438,7 @@ export async function readMisconceptions(
     preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
     held?: ReadonlySet<string>;
     scopeRootsToConcepts?: boolean;
+    onCurrent?: (fact: FactSnapshot) => void;
   } = {},
 ) {
   const use = options.purpose ?? purpose;
@@ -452,7 +453,9 @@ export async function readMisconceptions(
   const openWith = (r: typeof reader): Open => async (id, ref) => {
     const fact = await readAvailable(() => ref ? r.reopen({ ...ref, mode: 'pinned' })
       : r.fact(factId(id), { mode: 'following' }));
-    return fact && (!options.check || await options.check(fact)) ? fact : undefined;
+    if (!fact || (options.check && !await options.check(fact))) return;
+    if (r !== indexReader && !ref && !fact.equivalentSince) options.onCurrent?.(fact);
+    return fact;
   };
   const rootOpen = openWith(rootReader), indexOpen = openWith(indexReader), open = openWith(reader);
   // Only immutable attempt indexes may be looked up through storage. Never widen the source reader.
@@ -516,6 +519,14 @@ export async function readMisconceptions(
   }
   const observations: Observation[] = [], unsupported = [];
   const seen = new Set<string>();
+  const patternIdsByConcept = new Map<FactId, Map<string, FactId>>();
+  const inferPattern = (concept: FactId, pattern = 'unclassified') => {
+    let ids = patternIdsByConcept.get(concept);
+    if (!ids) patternIdsByConcept.set(concept, ids = new Map());
+    let id = ids.get(pattern);
+    if (!id) ids.set(pattern, id = misconceptionPatternId(concept, pattern));
+    return id;
+  };
   for (const row of rows.reverse()) {
     const key = aliases.get(row.id);
     if (key && (seen.has(key) || blocked.has(key))) continue;
@@ -529,7 +540,7 @@ export async function readMisconceptions(
     if (item && fact.type === misconceptionType) {
       const raw = rec(fact.value);
       const pointerPattern = raw.patternId === undefined ? undefined : factId(str(raw.patternId));
-      const inferred = misconceptionPatternId(item.conceptId, item.pattern ?? 'unclassified');
+      const inferred = inferPattern(item.conceptId, item.pattern);
       const resolved = resolvePattern(pointerPattern ?? inferred) ?? (pointerPattern ? undefined : resolvePattern(inferred));
       if (pointerPattern !== undefined) {
         if (!resolvePattern(pointerPattern)) continue;
@@ -571,7 +582,7 @@ export async function readMisconceptions(
         const item = await observe(tx, fact, open, maySend, replaced, readMistakes, grants, use, held,
           { itemId: q.id, conceptId });
         if (!item || (options.check && !(await Promise.all(item.sources.map(options.check))).every(Boolean))) continue;
-        const key = misconceptionPatternId(conceptId, item.pattern ?? 'unclassified');
+        const key = inferPattern(conceptId, item.pattern);
         const target = resolvePattern(key);
         if (held.has(key) || (rawPatterns.has(key) && !target)) continue;
         if (target && target.pattern.conceptId !== conceptId) continue;

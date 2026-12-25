@@ -679,6 +679,7 @@ export function createLearnerContextAssembler(
       }
 
       let consecutiveFailures = 0;
+      const currentCauses = new Map<string, FactSnapshot>();
       if (input.privacyProfile !== 'turn_only' && !recallPaused) {
         const access = {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
@@ -698,7 +699,8 @@ export function createLearnerContextAssembler(
             ? (f: FactSnapshot) => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))
             : options.causes ?? ((f: FactSnapshot) => permitsRecallFact(f, recallPolicy));
           const items = recall ? await recall.allCauses() : (await readMisconceptions(tx,
-            causeReader, scope, { check: input.recipientCheck, held, scopeRootsToConcepts: true })).items;
+            causeReader, scope, { check: input.recipientCheck, held, scopeRootsToConcepts: true,
+              onCurrent: fact => currentCauses.set(fact.ref.id, fact) })).items;
           const conceptIds = new Set(items.map(item => item.value.conceptId));
           const labels = [...conceptIds].flatMap(id => !heldFactIds.has(id) && ulidExact.test(id) ? [factId(id)] : []);
           for (const purpose of effectivePurposeMask) await factReaders(purpose, () => true).preloadFollowing(labels);
@@ -761,10 +763,16 @@ export function createLearnerContextAssembler(
           })
         : undefined;
       const authorizedById = new Map(authorized.map(row => [String(row.id), row]));
+      // Only reuse a teaching read for an exact pin. Historical pins and storage indexes still go through reopen.
+      const currentPin = (ref: ContextBasis[number]) => {
+        const fact = ref.mode === 'pinned' ? currentCauses.get(ref.id) : undefined;
+        return fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.epoch && fact.type === ref.type ? fact : undefined;
+      };
       const recallBasis = unique.flatMap(item => !recallPaused && isRecallBlock(item.blockId) ? item.basis ?? [] : [])
-        .filter(ref => !heldFactIds.has(ref.id)).map(workspaceInput);
-      for (const purpose of effectivePurposeMask) {
-        const read = factReaders(purpose, () => true);
+        .filter(ref => !heldFactIds.has(ref.id) && !currentPin(ref)).map(workspaceInput);
+      const recallReaders: ReadonlyMap<string, ReturnType<FactReaders>> =
+        new Map(effectivePurposeMask.map(p => [p, factReaders(p, () => true)]));
+      for (const read of recallReaders.values()) {
         await read.preloadFollowing(recallBasis.filter(ref => ref.mode !== 'pinned' && !authorizedById.has(ref.id))
           .map(ref => ref.id));
         await read.preloadPinned(recallBasis.filter(ref => ref.mode === 'pinned'));
@@ -775,8 +783,8 @@ export function createLearnerContextAssembler(
         const fact = cached && cached.currentRev === ref.rev &&
             String(cached.accessEpoch) === ref.epoch && cached.type === ref.type
           ? toSnapshot(tx, cached)
-          : await firstForPurpose(effectivePurposeMask, async p =>
-              readAvailable(() => factReaders(p, () => true).reopen({ ...workspaceInput(ref), type: ref.type })));
+          : currentPin(ref) ?? await firstForPurpose(effectivePurposeMask, async p =>
+              readAvailable(() => recallReaders.get(p)!.reopen({ ...workspaceInput(ref), type: ref.type })));
         if (!fact) return;
         if (companion?.maySend && !companion.maySend(fact)) return;
         return await input.recipientCheck(fact) ? fact : undefined;
