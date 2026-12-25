@@ -7,7 +7,7 @@ import { openInteraction } from './interactive-harness.ts';
 studioPgTest('MAN-698 释义限定当前回答，回看免模型，追问不写主线，暂缓后不可重用', async db => {
   const calls: string[] = [];
   await using host = await openInteraction(db, (round, _, messages) => {
-    if (!round) return '先看**割线**。' + '两点相连。'.repeat(38) + '再看割线与切线。';
+    if (!round) return '先看**割线**。' + '两点相连。'.repeat(38) + '再看*割线*与切线，$x_1$ 的值。';
     calls.push(JSON.stringify(messages));
     return round === 1 ? '**割线**的斜率为 $\\frac{y_2-y_1}{x_2-x_1}$。' : '释义2';
   }, true);
@@ -26,9 +26,10 @@ studioPgTest('MAN-698 释义限定当前回答，回看免模型，追问不写�
   expect((await ask({ ...cached, occurrence: 0 })).status).toBe(409);
   expect(calls).toHaveLength(1);
   expect((await ask({ ...cached, question: '请举例', previous: first.body.explanation })).body.explanation).toBe('释义2');
+  expect((await ask({ term: '割线与切线，x_1 的值' })).status).toBe(200);
   expect(await host.session(id)).toEqual(before);
   await seedStudioFacts(db, [holdSeed(stableId('gloss-hold'), id)]);
   expect((await ask(cached)).status).toBe(409);
   expect((await ask({})).status).toBe(409);
-  expect(calls).toHaveLength(2);
+  expect(calls).toHaveLength(3);
 });

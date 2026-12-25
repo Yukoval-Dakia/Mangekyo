@@ -39,7 +39,10 @@ const invalid = () => new RequestError(400, '请在同一段回答中选择一�
 
 function excerpt(message: string, term: string, occurrence: number) {
   const text = stripCitationsText(companionMarkdown(message))
-    .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1').replace(/\*\*|~~|`/g, '').replace(/\s+/g, ' ');
+    .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
+    .replace(/(\${1,2})([^$]+)\1|\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]|(`{1,3}|\*{1,3}|~~|(?<!\w)_{1,3})(\S[^\n]*?)\5/g,
+      (_, _dollar, math, inline, display, _marker, span) => (math ?? inline ?? display ?? span).trim())
+    .replace(/\s+/g, ' ');
   let at = -term.length;
   for (let i = 0; i <= occurrence; i++) {
     at = text.indexOf(term, at + term.length);

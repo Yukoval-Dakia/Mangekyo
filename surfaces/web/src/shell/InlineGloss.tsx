@@ -11,6 +11,15 @@ type Anchor = { range: Range; turnId: string; term: string; occurrence: number; 
 type Page = { version: string; explanation: string; question: string };
 type Props = { session: Session; thread: RefObject<HTMLElement | null> };
 
+function selectionText(range: Range) {
+  const fragment = range.cloneContents();
+  for (const formula of fragment.querySelectorAll('.katex')) {
+    const tex = formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+    if (tex) formula.replaceWith(tex.trim());
+  }
+  return (fragment.textContent ?? '').replace(/\s+/g, ' ');
+}
+
 function readSelection(thread: HTMLElement | null, session: Session): Anchor | null {
   const selection = document.getSelection();
   if (!thread || !selection?.rangeCount || selection.isCollapsed) return null;
@@ -21,12 +30,16 @@ function readSelection(thread: HTMLElement | null, session: Session): Anchor | n
   if (!article || !turnId || !thread.contains(article) || !body?.contains(range.endContainer)) return null;
   const message = session.turns.find(t => t.turnId === turnId)?.message;
   if (!message) return null;
-  const term = range.toString().trim().replace(/\s+/g, ' ');
+  const firstMath = range.startContainer.parentElement?.closest('.katex');
+  const lastMath = range.endContainer.parentElement?.closest('.katex');
+  if (firstMath) range.setStartBefore(firstMath);
+  if (lastMath) range.setEndAfter(lastMath);
+  const term = selectionText(range).trim();
   if (!term || term.length > 100 || !range.getBoundingClientRect().width) return null;
   const before = document.createRange();
   before.selectNodeContents(article);
   before.setEnd(range.startContainer, range.startOffset);
-  const occurrence = before.toString().replace(/\s+/g, ' ').split(term).length - 1;
+  const occurrence = selectionText(before).split(term).length - 1;
   return { range, turnId, term, occurrence, message, key: JSON.stringify([turnId, term, occurrence]) };
 }
 
