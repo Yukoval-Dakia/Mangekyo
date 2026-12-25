@@ -249,7 +249,8 @@ export function workbookMistakes(
     seen.add(key);
     if (verdict !== 'incorrect' && verdict !== 'partial') continue;
     const q = questionOf(attempt.paper, f.questionId);
-    if (!q || (!f.expected && !appeal)) continue;
+    // 正式题库题只发布判定。冻结判规和逐项反馈不能作为错题本的参考答案。
+    if (!q || (!f.expected && !appeal && !(q.kind === 'bank' && projected))) continue;
     const errorStage = appeal ? undefined : (grade?.errorStage ?? formalItemErrorStage(outcomes, f.questionId));
     const formalFeedback = outcomes.flatMap(o => 'feedback' in o && o.feedback ? [o.feedback] : []).join('\n') || null;
     const hasPhoto = (attempt.questionAttachments?.[f.questionId]?.length ?? 0) > 0;
@@ -261,7 +262,7 @@ export function workbookMistakes(
       ...(q.sourceQuestionRef ? { sourceRef: { id: q.sourceQuestionRef.id, rev: q.sourceQuestionRef.rev } } : {}),
       ...(q.conceptIds?.length ? { conceptIds: q.conceptIds } : {}),
       expected: f.expected ? formatWorkbookExpected(f.expected) : '',
-      explanation: appeal ? '按申诉复核结果判分。' : (grade?.feedback ?? formalFeedback ?? f.explanation),
+      explanation: appeal ? '按申诉复核结果判分。' : f.expected ? (grade?.feedback ?? formalFeedback ?? f.explanation) : null,
       ...(errorStage ? { errorStage } : {}),
     });
   }

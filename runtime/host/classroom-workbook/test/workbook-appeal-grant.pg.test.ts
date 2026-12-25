@@ -342,9 +342,12 @@ studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读�
       key: formalAssessmentSlotKey(workbookFormalAssessmentType, releaseRef, submissionRef),
       deriver: workbookBankAssessmentPolicy.deriver,
       scope: { releaseRef, submissionRef, releaseEpoch: '1', submissionEpoch: '1' },
-      value: gradeValue, previous: null, manifest,
+      value: { kind: 'value', value: gradeValue }, previous: null, manifest,
     }, { onSlotChanged: async () => {} });
   });
+  expect(await workbook.review()).toMatchObject([
+    { paperId, questionId: 'q1', answer: '2', expected: '', explanation: null },
+  ]);
   const appeal = await api('POST', `${appealsPath(paperId, attemptId)}/appeals`, {
     requestId: 'man661-bank-appeal', itemId: 'q1', reason: '应得分',
   });
@@ -353,4 +356,5 @@ studioPgTest('MAN-661 题库题 consentedBankReview 本地复核仍按存储读�
     status: 'resolved', stale: false,
     resolution: { verdict: 'correct', score: { earned: 1, maximum: 1 }, outcome: 'overturned' },
   });
+  expect(await workbook.review()).toEqual([]);
 });
