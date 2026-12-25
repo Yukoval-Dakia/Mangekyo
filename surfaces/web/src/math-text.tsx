@@ -300,6 +300,16 @@ function MarkdownText({ text, streaming = false, citations, onNavigate, symScope
   return <>{blocks.map((block, index) => <MathBlock key={index} block={block} components={components} />)}</>;
 }
 
+const staticComponents: Components = {
+  a: ({ children }) => <>{children}</>,
+  img: ({ alt }) => <>{alt}</>,
+};
+
+export function StaticMarkdown({ text }: { text: string }) {
+  const blocks = splitMarkdownBlocks(normalizeMathDelimiters(text));
+  return <>{blocks.map((block, index) => <MathBlock key={index} block={block} components={staticComponents} />)}</>;
+}
+
 // MKX labels are plain text with isolated equations. Never parse the surrounding text as Markdown.
 const MathText = memo(function MathText(props: MathTextProps & { mathOnly?: boolean }) {
   if (!props.mathOnly) return <MarkdownText {...props} />;

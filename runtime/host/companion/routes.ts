@@ -13,6 +13,7 @@ import { readCompanionSessionReconciliation } from './reconciliation.ts';
 import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { respondToInteraction } from './interactions.ts';
+import { explainSelection } from './inline-gloss.ts';
 import { invalidSurface } from './surface-request.ts';
 import { postSurface } from './surface-actions.ts';
 import { getSurfacePlan, postSurfaceView, surfacePlanPath } from './surface-plan.ts';
@@ -32,7 +33,7 @@ export type CompanionRouteDeps = {
 };
 
 export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, paperRead }: CompanionRouteDeps): RoutePack {
-  return ({ raw, get, post, put, getOne, putOne, postOne, offline }) => {
+  return ({ raw, get, post, put, getOne, putOne, postOne, offline, abortablePost }) => {
     get(surfacePlanPath, (_p, url) => getSurfacePlan(db, url.searchParams));
     post(surfacePlanPath + '/view', (input, _params, req) => {
       if (req.url?.includes('?')) throw invalidSurface();
@@ -129,6 +130,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       }),
     );
     get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, knownMountIds(url.searchParams)));
+    abortablePost('/api/sessions/:ulid/gloss', (input, signal, [id]) => explainSelection(db, id!, input, signal));
     getOne('/api/sessions/:ulid/reconciliation', id => readCompanionSessionReconciliation(db, id));
     postOne('/api/interactions/:ulid/respond', async (id, input) =>
       respondToInteraction(db, await studioModule('activity'), id, input, studio.requeueTurn,
