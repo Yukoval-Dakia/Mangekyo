@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { WorkflowExecutionAlreadyStartedError, type Client } from '@temporalio/client';
 import { WorkflowIdConflictPolicy, WorkflowIdReusePolicy } from '@temporalio/common';
-import { coordinatorWakeSignal, coordinatorWorkflowId, coordinatorWorkflowType, isCoordinatorRef } from './coordinator.ts';
 import {
   facultyOrchestratorWorkflowId, facultyOrchestratorWorkflowType, facultyWakeSignal,
   isFacultyOrchestratorRef, isFacultyWakeHint, type FacultyWakeEventKind, type FacultyWakeHint,
@@ -53,15 +52,6 @@ async function signalWithStartSingleton(
     workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
   });
   return workflowId;
-}
-
-export function startOrWakeCoordinator(client: Client, coordinatorRef: string, wakeRef: string, config: WorkConfig): Promise<string> {
-  if (!isCoordinatorRef(coordinatorRef)) throw new TypeError('Invalid Temporal coordinator reference');
-  if (!isOpaqueUlid(wakeRef)) throw new TypeError('Invalid Temporal wake reference');
-  return signalWithStartSingleton(
-    client, coordinatorWorkflowType, coordinatorWorkflowId(coordinatorRef),
-    config.taskQueue, [{ coordinatorRef }], coordinatorWakeSignal, [wakeRef],
-  );
 }
 
 /** Idempotent per-learner orchestrator startup: signalWithStart funnels repeated boots/wakes into one run. */

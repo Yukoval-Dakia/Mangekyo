@@ -28,6 +28,7 @@ import { currentResearchSettings, researchReader, whenAvailable } from '../knowl
 import { unwrapLedgerRecord, upsertLedgerEffect } from './thin-brain-ledger.ts';
 
 export const facultyWakeSlot = 'companion.facultyWake';
+export const worklistWakeSlot = 'companion.researchWake';
 export const COALESCED_WAKE_PREFIX = 'coalesced:';
 export const WAKE_DEBOUNCE_MS = 15_000;
 export const WAKE_MIN_INTERVAL_MS = 60_000;
@@ -88,31 +89,12 @@ export function evaluateWakeThrottle(input: WakeThrottleInput): WakeThrottleDeci
   return { allow: true };
 }
 
-export async function enqueueFacultyWake(
-  tx: DbTransaction,
-  tick: Tick,
-  event: (typeof facultyEvents)[keyof typeof facultyEvents],
-  id: FactId,
+export function enqueueFacultyWake(
+  tx: DbTransaction, tick: Tick, event: (typeof facultyEvents)[keyof typeof facultyEvents], id: FactId, deferred = false,
 ) {
-  await schedule_agent_job.wake(tx, tick, {
+  return schedule_agent_job.wake(tx, tick, {
     slotType: facultyWakeSlot,
-    slotKey: `${event}:${id}`,
-    deriver: 'studio/faculty-wake-v1',
-  });
-}
-
-export function coalescedWakeSlotKey(kind: FacultyWakeEventKind): string {
-  return `${COALESCED_WAKE_PREFIX}${kind}`;
-}
-
-export async function enqueueCoalescedFacultyWake(
-  tx: DbTransaction,
-  tick: Tick,
-  kind: FacultyWakeEventKind,
-) {
-  await schedule_agent_job.wake(tx, tick, {
-    slotType: facultyWakeSlot,
-    slotKey: coalescedWakeSlotKey(kind),
+    slotKey: `${deferred ? COALESCED_WAKE_PREFIX : ''}${event}:${id}`,
     deriver: 'studio/faculty-wake-v1',
   });
 }
@@ -189,10 +171,6 @@ export function isFacultyWakeEventKind(value: string): value is FacultyWakeEvent
   return FACULTY_WAKE_EVENT_KINDS.has(value);
 }
 
-const wakeKindFromSlotKey = (slotKey: string): string =>
-  slotKey.startsWith(COALESCED_WAKE_PREFIX)
-    ? slotKey.slice(COALESCED_WAKE_PREFIX.length)
-    : (slotKey.split(':')[0] ?? '');
 
 const URGENT_WAKE_KINDS: ReadonlySet<FacultyWakeEventKind> = new Set([
   facultyEvents.directive,
@@ -224,10 +202,7 @@ export function coalescedWakeRetryAfterMs(
     nowMs,
     carePaused: false,
     foregroundActive: false,
-    ...(record ? { lastEnqueuedAtMs: record.lastEnqueuedAtMs } : {}),
-    ...(record?.lastDispatchedAtMs !== undefined
-      ? { lastDispatchedAtMs: record.lastDispatchedAtMs }
-      : {}),
+    ...record,
     urgent: URGENT_WAKE_KINDS.has(kind),
   });
   return verdict.allow ? 0 : (verdict.retryAfterMs ?? 0);
@@ -270,67 +245,37 @@ export function createFacultyWakeHook(
     const carePaused = (await readCarePauseStatus(tx, nowMs)).active;
     if (carePaused || !(await currentResearchSettings(tx))?.enabled) return;
 
-    const pendingRows = await listWorkRows(tx, {
-      states: ['pending', 'ready', 'waiting'],
-      slotTypes: [facultyWakeSlot],
-      limit: 32,
-    });
-    const pendingKinds = new Set(pendingRows.map(row => wakeKindFromSlotKey(row.slotKey)));
-    let throttleRec: WakeThrottleRecord | undefined;
-    if (enforceCooldown) throttleRec = await readWakeThrottleRecord(tx);
-
-    let throttleDirty = false;
+    // Pending work may coalesce repeats of one target, never all targets of a kind.
+    const pending = new Set((await listWorkRows(tx, {
+      states: ['pending', 'ready', 'waiting'], slotTypes: [facultyWakeSlot], limit: 32,
+    })).map(row => row.slotKey.replace(COALESCED_WAKE_PREFIX, '')));
+    const initial = enforceCooldown ? await readWakeThrottleRecord(tx) : undefined;
+    let throttleRec = initial;
     for (const change of changes) {
       const kind = factWakeKinds.get(change.factType);
       if (!kind || (change.kind !== 'create' && change.kind !== 'revise' && change.kind !== 'set_purpose')) {
         continue;
       }
       if (kind === facultyEvents.material && change.kind === 'revise') continue;
-      if (pendingKinds.has(kind)) continue;
-      let coalesce = false;
+      const key = `${kind}:${change.ref.id}`;
+      if (pending.has(key) || !(await readFacultyWakeEvent(tx, kind, change.ref.id))) continue;
+      const coalesce = enforceCooldown ? !evaluateWakeThrottle({
+        nowMs, carePaused, foregroundActive: foregroundActive(), urgent: URGENT_WAKE_KINDS.has(kind),
+        ...throttleRec,
+        debounceMs: options.debounceMs ?? WAKE_DEBOUNCE_MS,
+        minIntervalMs: options.minIntervalMs ?? WAKE_MIN_INTERVAL_MS,
+      }).allow : foregroundActive();
+      await enqueueFacultyWake(tx, tick, kind, change.ref.id, coalesce);
+      pending.add(key);
       if (enforceCooldown) {
-        const verdict = evaluateWakeThrottle({
-          nowMs,
-          carePaused,
-          foregroundActive: foregroundActive(),
-          ...(throttleRec ? { lastEnqueuedAtMs: throttleRec.lastEnqueuedAtMs } : {}),
-          ...(throttleRec?.lastDispatchedAtMs !== undefined
-            ? { lastDispatchedAtMs: throttleRec.lastDispatchedAtMs }
-            : {}),
-          ...(options.debounceMs !== undefined ? { debounceMs: options.debounceMs } : {}),
-          ...(options.minIntervalMs !== undefined ? { minIntervalMs: options.minIntervalMs } : {}),
-          urgent: URGENT_WAKE_KINDS.has(kind),
-        });
-        if (!verdict.allow) {
-          if (verdict.reason === 'care_paused') continue;
-          coalesce = true;
-        }
-      } else if (foregroundActive()) {
-        coalesce = true;
-      }
-      if (!(await readFacultyWakeEvent(tx, kind, change.ref.id))) continue;
-      if (coalesce) {
-        await enqueueCoalescedFacultyWake(tx, tick, kind);
-      } else {
-        await enqueueFacultyWake(tx, tick, kind, change.ref.id);
-      }
-      pendingKinds.add(kind);
-      if (enforceCooldown) {
-        const prevDispatched = throttleRec?.lastDispatchedAtMs;
         throttleRec = {
-          lastEnqueuedAtMs: nowMs,
-          ...(!coalesce
-            ? { lastDispatchedAtMs: nowMs }
-            : prevDispatched !== undefined
-              ? { lastDispatchedAtMs: prevDispatched }
-              : {}),
-          lastKind: kind,
+          ...throttleRec, lastEnqueuedAtMs: nowMs, lastKind: kind,
+          ...(coalesce ? {} : { lastDispatchedAtMs: nowMs }),
         };
-        throttleDirty = true;
       }
     }
 
-    if (enforceCooldown && throttleDirty && throttleRec) {
+    if (throttleRec && throttleRec !== initial) {
       await upsertLedgerEffect(
         tx,
         tick,

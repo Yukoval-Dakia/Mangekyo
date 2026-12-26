@@ -152,6 +152,25 @@ it('MAN-592 待审标题、摘要与关联两端行内渲染公式，截断与�
   expect(fetchSpy.mock.calls.map(([u]) => String(u))).toEqual(['/api/ai/activity']);
 });
 
+it('MAN-82 合并确认提交双方版本，撤边识别已确认回执', async () => {
+  const diff = { op: 'merge', targetIds: ['a', 'b'], targetRevisions: [2, 4] };
+  const pendingProposals = proposalsBatch(2);
+  Object.assign(pendingProposals[0]!, { kind: 'graph_evolution', diff, targetRef: { id: 'a', rev: 2 } });
+  pendingProposals[1]!.commandType = 'content.withdrawKnowledgeEdge';
+  const bodies: unknown[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+    if (init?.method !== 'POST') return json(makeActivity({ pendingProposals }));
+    bodies.push(JSON.parse(String(init.body)));
+    return json({ status: 'confirmed' });
+  });
+  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
+  const button = (text: string) => [...drawerRoot().querySelectorAll('button')].find(b => b.textContent === text)!;
+  await vi.waitFor(() => expect(button('合并概念')).toBeTruthy());
+  for (const step of ['合并概念', '确认合并', '采纳', '确认采纳']) await clickElement(button(step));
+  await vi.waitFor(() => expect(bodies).toEqual([{ targetIds: ['a', 'b'], targetRevisions: [2, 4] }, {}]));
+  expect(drawerRoot().textContent).toContain('已采纳这条建议。');
+});
+
 it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同步更新动作与计数', async () => {
   const posts: string[] = [];
   const pendingPost = Promise.withResolvers<Response>();

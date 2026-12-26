@@ -314,7 +314,7 @@ try {
   // R1.2: the coordinator the legacy worker started was pinned to that build; the switch replayed it against the target bundle first and only then let it follow current
   assert.ok((first.gates?.handoff ?? []).length >= 1, 'the pinned coordinator was replayed and handed off: ' + JSON.stringify(first.gates?.handoff));
   assert.ok(first.gates.handoff.every(run => run.events > 0), 'each handed-off run was replayed from its live history');
-  const handedOff = (await temporalPinned(next.manifest.temporalBuildId)).seen.find(e => e.type === 'mangekyoCoordinator');
+  const handedOff = (await temporalPinned(next.manifest.temporalBuildId)).seen.find(e => e.type === 'facultyOrchestrator');
   assert.ok(handedOff && handedOff.autoUpgrade, 'the coordinator now follows the current version: ' + JSON.stringify(handedOff));
   const legacySlot = adopt.activeSlot;
   assert.equal((await temporalPinned(legacy.manifest.temporalBuildId)).pinned, 0, 'no execution is pinned to the legacy build');
@@ -324,7 +324,7 @@ try {
   step('legacyRetired', { slot: legacySlot, state: 'empty', temporalCurrent: [...new Set(Object.values(afterForward))] });
   // Continue-As-New re-pins a coordinator to the build that ran it (the auto-upgrade override is not inherited), which is what production showed after K3.
   // Reproduce that state explicitly so the rollback below still exercises a run pinned to the build about to be retired.
-  const coordinator = (await temporalPinned(next.manifest.temporalBuildId)).seen.find(e => e.type === 'mangekyoCoordinator');
+  const coordinator = (await temporalPinned(next.manifest.temporalBuildId)).seen.find(e => e.type === 'facultyOrchestrator');
   assert.ok(coordinator?.id && coordinator.run, 'coordinator run is visible');
   await withTemporal(c => c.workflowService.updateWorkflowExecutionOptions({
     namespace: 'default', workflowExecution: { workflowId: coordinator.id, runId: coordinator.run },

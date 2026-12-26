@@ -5,7 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export const PRODUCTION_LANES = ['correction-retest-v1', 'teaching-confirmed-v1', 'learning-tools-v1', 'external-block-v1', 'vision-ocr-v1'] as const;
 /** The one long-lived execution a store owns; everything else on these queues drains within a slot's lifetime. */
-export const COORDINATOR_TYPE = 'mangekyoCoordinator';
+// Existing standalone coordinators must replay and drain during the same handoff.
+const coordinatorTypes = new Set(['facultyOrchestrator', 'mangekyoCoordinator']);
 export type TemporalHandoff = { workflowId: string; runId: string; events: number }[];
 export type TemporalControl = {
   readonly deployments: readonly string[];
@@ -89,7 +90,7 @@ export async function openTemporalControl(address: string, prefix: string, names
   const runningCoordinators = async () => {
     const found: { workflowId: string; runId: string; taskQueue: string }[] = [];
     for await (const item of client.workflow.list({ query: 'ExecutionStatus = "Running"' })) {
-      if (item.type !== COORDINATOR_TYPE || !deployments.includes(item.taskQueue)) continue;
+      if (!coordinatorTypes.has(item.type) || !deployments.includes(item.taskQueue)) continue;
       const described = await client.workflow.getHandle(item.workflowId, item.runId).describe().catch(() => null);
       if (needsHandOff(described, item.taskQueue)) found.push({ workflowId: item.workflowId, runId: item.runId, taskQueue: item.taskQueue });
     }

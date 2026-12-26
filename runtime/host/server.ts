@@ -12,7 +12,7 @@ import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import { createSessionCompactionPrewarmer } from '@mangekyo/teaching/session-compaction-cache';
 import {
-  capabilityTaskQueue, createLanePreemptionController, laneTaskQueue,
+  capabilityTaskQueue, type CoordinatorRequest, createLanePreemptionController, laneTaskQueue,
   startOrWakeFacultyOrchestrator, withActivityProgressPulse,
 } from '@mangekyo/temporal';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '@mangekyo/temporal/worker-loop';
@@ -61,14 +61,14 @@ import {
 import { currentResearchSettings, initialResearchSettings } from './knowledge/research-settings.ts';
 import { bindTtsCarePause } from './knowledge/tts-route.ts';
 import { openFacultyBudget, resolveCruiseBudgetUsd } from './research/faculty-budget.ts';
-import { createFacultyWakeHook, facultyWakeSlot } from './research/faculty-wake.ts';
+import { createFacultyWakeHook } from './research/faculty-wake.ts';
 import { openFacultyArtifacts } from './research/faculty-artifacts.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyOrchestrator } from './research/faculty-orchestrator.ts';
 import {
   backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority,
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
-  openRetentionComparison, openStandingMandates, openTransparency, parseBootstrapRetry,
+  openRetentionComparison, openStandingMandates, openTransparency,
   reopenRetentionPairs, retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
@@ -179,11 +179,6 @@ const facultyEnabled = async (tx: Parameters<typeof currentResearchSettings>[0])
   (await currentResearchSettings(tx))?.enabled === true && !(await carePause.paused(tx));
 
 const modelCompetitionSync = createModelCompetitionScheduler(db);
-const afterFactUpdate: typeof research.activityChanged = async (tx, tick, changes) => {
-  embeddingSync.trigger();
-  await onLearningChanges(tx, tick, changes);
-  modelCompetitionSync.notifyFactsChanged(changes);
-};
 const preemption = createLanePreemptionController();
 const facultyFactWakes = createFacultyWakeHook({ preemption });
 let runLiftBatch: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
@@ -202,7 +197,9 @@ const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, c
   }
   await research.activityChanged(tx, tick, changes);
   await facultyFactWakes(tx, tick, changes);
-  await afterFactUpdate(tx, tick, changes);
+  await onLearningChanges(tx, tick, changes);
+  embeddingSync.trigger();
+  modelCompetitionSync.notifyFactsChanged(changes);
 };
 
 const iqdbHost = await openLocalQuestionEffects(process.env.MANGEKYO_IQDB_LOCAL_WASM);
@@ -277,10 +274,7 @@ const workbook = openWorkbook(db, activity, {
   capture, assessment: workbookAssessment, pythonHost, verificationConfigured: Boolean(iqdbHost),
   context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
   preSubmit: createStudioPreSubmitAuthority(),
-  onResearchFactsChanged: async (tx, tick, changes) => {
-    await research.workbookChanged(tx, tick, changes);
-    await afterFactUpdate(tx, tick, changes);
-  },
+  onResearchFactsChanged: onStudioFactsChanged,
 });
 const pulseHost: TextbookPulseHost = {
   python: pythonHost,
@@ -306,15 +300,7 @@ const durableJobs: DurableJobManager = openStudioJobs(db, {
       run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal),
     },
     ...classroomJobHandlers(db, classroom, () => durableJobs, preemption, facultyBudget.reserve),
-    research_maintenance: {
-      lane: 'bg-staff-speculative',
-      prepare: async input => {
-        parseBootstrapRetry(input.retryBootstrap, input.force === true || input.eventTrigger !== undefined);
-        const requestId = typeof input.requestId === 'string' && input.requestId.trim() || crypto.randomUUID();
-        return { requestId, input };
-      },
-      run: maintenance.runJob,
-    },
+    research_maintenance: { lane: 'bg-staff-speculative', run: maintenance.runJob },
     [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: ctx => faculty.durableHandlers[FACULTY_CHILD_JOB_KIND]!.run(ctx) },
   },
 });
@@ -467,7 +453,10 @@ async function runWorkerLoop(signal: AbortSignal) {
   const temporalNamespace = process.env.TEMPORAL_NAMESPACE || 'default';
   const facultyRef = await faculty.requestOrchestratorRef();
   const coordinator = Object.assign(
-    research.advance,
+    // Historical standalone runs drain on their next activity. Only the store-bound
+    // faculty workflow may claim due work, including items queued before the switch.
+    async ({ coordinatorRef }: CoordinatorRequest, sig: AbortSignal) =>
+      coordinatorRef === facultyRef ? research.advance(sig) : { status: 'disabled' as const },
     {
       faculty: {
         advance: (request: Parameters<FacultyOrchestrator['advance']>[0], sig: AbortSignal) =>
@@ -602,8 +591,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       const work = await readWork(db, ref);
       if (!work) return true;
       if (work.slotType === hookSlot) return relayHook(db, durableJobs, work.slotKey, ref, id);
-      if (work.slotType !== facultyWakeSlot) return research.relayWake(client, queue, ref, id);
-      return faculty.relayWake(client, queue, work.slotKey, ref, id);
+      return faculty.relayWake(client, queue, work, ref, id);
     },
     onStop: () => stopRuntime(true), signal,
   });

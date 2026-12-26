@@ -71,10 +71,12 @@ import {
   COALESCED_WAKE_PREFIX,
   coalescedWakeRetryAfterMs,
   facultyEvents,
+  facultyWakeSlot,
   isFacultyWakeEventKind,
   markWakeDispatched,
   readFacultyWakeEvent,
   readWakeThrottleRecord,
+  worklistWakeSlot,
 } from './faculty-wake.ts';
 import {
   advanceOrchestratorSession,
@@ -1156,7 +1158,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
 
   async function wakeOnEventInternal(
     client: TemporalClient, taskQueue: string, wakeRef: string,
-    event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
+    resolve: (tx: ReadTransaction) => Promise<(MandateWakeEvent & { readonly kind: FacultyWakeEventKind }) | undefined>,
+    deferred = false,
   ): Promise<'woke' | 'preempted' | 'skipped'> {
     if (deps.preemption?.isInteractiveActive()) return 'preempted';
     const admitted = await host.lockedTx(async tx => {
@@ -1168,27 +1171,31 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       const delivery = { ownerId: EVENT_WAKE_OWNER, stepKey: wakeRef };
       const receipts = await listEffectRows(tx, { ...delivery, labels: [EVENT_WAKE_LABEL, MATCHED_WAKE_LABEL] });
       if (receipts.some(row => (row.result as { signalled: boolean }).signalled)) return;
+      const event = await resolve(tx);
+      if (!event) return;
+      if (deferred && coalescedWakeRetryAfterMs(event.kind, await readWakeThrottleRecord(tx), at))
+        throw requestError(409, '后台教研唤醒仍在节流窗口。', 'wake_throttled');
       const held = await listMemoryHolds(tx);
       const directiveIds = matchStandingDirectives(await listStandingDirectives(tx, held), event).map(row => row.directiveId);
       if (directiveIds.length || (await listPendingWatches(tx, held)).some(row => watchMatchesEvent(row.watch, event, at)))
-        return { directiveIds, fallback: false };
+        return { kind: event.kind, directiveIds, fallback: false };
       if (!isHighSignalWake(event)) return;
 
       const filter = { ownerId: EVENT_WAKE_OWNER, label: EVENT_WAKE_LABEL };
       const [last] = await listEffectRows(tx, { ...filter, limit: 1 });
       const prior = last?.result as { at: number; signalled: boolean } | undefined;
-      if (last?.stepKey === wakeRef) return { directiveIds, fallback: true };
+      if (last?.stepKey === wakeRef) return { kind: event.kind, directiveIds, fallback: true };
       if (receipts.length || (prior && at - prior.at < EVENT_COOLDOWN_MS)) return;
       await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
         ...filter, ownerKind: 'session', stepKey: wakeRef, input: {}, result: { at, signalled: false },
       }));
-      return { directiveIds, fallback: true };
+      return { kind: event.kind, directiveIds, fallback: true };
     });
     if (admitted === 'preempted') return 'preempted';
     if (!admitted) return 'skipped';
     if (deps.preemption?.isInteractiveActive()) return 'preempted';
     await startOrWakeFacultyOrchestrator(client, await requestOrchestratorRef(), wakeRef, { taskQueue }, {
-      beat: 'fast', eventKind: event.kind, directiveIds: admitted.directiveIds, source: 'event',
+      beat: 'fast', eventKind: admitted.kind, directiveIds: admitted.directiveIds, source: 'event',
     });
     await host.lockedTx(async tx => {
       const delivery = { ownerId: EVENT_WAKE_OWNER, stepKey: wakeRef };
@@ -1196,6 +1203,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
       else await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
         ...delivery, label: MATCHED_WAKE_LABEL, ownerKind: 'session', input: {}, result: { signalled: true },
       }));
+      if (deferred) await tx.withLearnerWrite(tick => markWakeDispatched(tx, tick, admitted.kind, now()));
     });
     facultyStarted = true;
     return 'woke';
@@ -1204,45 +1212,25 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     client: TemporalClient, taskQueue: string, wakeRef: string,
     event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
   ): Promise<boolean> {
-    return (await wakeOnEventInternal(client, taskQueue, wakeRef, event)) === 'woke';
+    return (await wakeOnEventInternal(client, taskQueue, wakeRef, async () => event)) === 'woke';
   }
-  async function relayWake(client: TemporalClient, taskQueue: string, slotKey: string, ref: WorkRef, id: string) {
+  async function relayWake(
+    client: TemporalClient, taskQueue: string, { slotType, slotKey }: { slotType: string; slotKey: string }, ref: WorkRef, id: string,
+  ) {
+    if (slotType !== facultyWakeSlot && slotType !== worklistWakeSlot) return false;
     const preempted = () => requestError(409, '后台教研已让路或已暂停。', 'yielded_to_foreground');
-    if (deps.preemption?.isInteractiveActive()) throw preempted();
-    if (slotKey.startsWith(COALESCED_WAKE_PREFIX)) {
-      const coalescedKind = slotKey.slice(COALESCED_WAKE_PREFIX.length);
-      if (isFacultyWakeEventKind(coalescedKind)) {
-        const retryAfterMs = await host.snapshot(async tx =>
-          coalescedWakeRetryAfterMs(coalescedKind, await readWakeThrottleRecord(tx), now()));
-        if (retryAfterMs > 0) throw requestError(409, '后台教研唤醒仍在节流窗口。', 'wake_throttled');
-        const outcome = await wakeOnEventInternal(client, taskQueue, id, {
-          kind: coalescedKind,
-          summary: '',
-          ...(coalescedKind === facultyEvents.attempt || coalescedKind === facultyEvents.assessed
-            ? { mistakes: 'coalesced' }
-            : {}),
-        });
-        if (outcome === 'preempted') throw preempted();
-        if (outcome === 'woke') {
-          await host.lockedTx(tx =>
-            tx.withLearnerWrite(tick => markWakeDispatched(tx, tick, coalescedKind, now())));
-        }
-      }
-    } else {
-      const [kind, sourceId] = slotKey.split(':');
-      if (kind === facultyEvents.settings) {
-        await ensureFacultyStarted(
-          (orchestratorRef, wakeRef) =>
-            startOrWakeFacultyOrchestrator(client, orchestratorRef, wakeRef, { taskQueue }),
-          id,
-        );
-      } else if (kind && sourceId) {
-        const event = await host.snapshot(tx => readFacultyWakeEvent(tx, kind, factId(sourceId)));
-        if (event) {
-          const outcome = await wakeOnEventInternal(client, taskQueue, id, event);
-          if (outcome === 'preempted') throw preempted();
-        }
-      }
+    const deferred = slotKey.startsWith(COALESCED_WAKE_PREFIX);
+    const [kind, sourceId] = (deferred ? slotKey.slice(COALESCED_WAKE_PREFIX.length) : slotKey).split(':');
+    if (slotType === worklistWakeSlot || kind === facultyEvents.settings || (deferred && !sourceId)) {
+      // Old category-only rows have no source that we can authorize. Recheck durable work
+      // without inventing an assessment, matching a directive, or charging an event.
+      await ensureFacultyStarted((owner, wakeRef) =>
+        startOrWakeFacultyOrchestrator(client, owner, wakeRef, { taskQueue },
+          kind === facultyEvents.settings ? undefined : { source: 'worklist' }), id);
+    } else if (kind && isFacultyWakeEventKind(kind) && sourceId && ulidExact.test(sourceId)) {
+      const outcome = await wakeOnEventInternal(client, taskQueue, id,
+        tx => readFacultyWakeEvent(tx, kind, factId(sourceId)), deferred);
+      if (outcome === 'preempted') throw preempted();
     }
     await acknowledgeStartedWork(db, id);
     await finishWork(db, ref);

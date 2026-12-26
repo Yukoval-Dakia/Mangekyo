@@ -122,6 +122,7 @@ describe('orchestrator-session lease rotation & hard reset', () => {
       await seedStudioFacts(db, [
         [id('bm'), memoryAssertionType, { text: '坏记忆不泄露', links: 'bad' }, P],
         [id('or'), classroomType, room('线代'), P],
+        [id('later'), classroomType, room('几何'), P],
         [id('rm'), classroomType, room('微积分', { currentObject: { kind: 'material', id: id('ho'), rev: 1 } }), P],
         [directiveId, standingDirectiveType, { text: '盯防', status: 'active', match: { kind: 'any_delta' } }, P],
         [id('gl'), 'plan.goal', { text: '期中冲刺', status: 'active' }, ['storage']],
@@ -142,12 +143,13 @@ describe('orchestrator-session lease rotation & hard reset', () => {
       const ready = () => host.snapshot(tx =>
         listWorkRows(tx, { states: ['ready'], slotTypes: [wake.facultyWakeSlot] }));
       await fire(directiveId, standingDirectiveType);
-      const work = (await ready()).find(r => r.slotKey === wake.coalescedWakeSlotKey(wake.facultyEvents.directive))!;
+      const work = (await ready()).find(r => r.slotKey === `coalesced:directive.changed:${directiveId}`)!;
       const ref = { learner: studioLearner, workId: work.id, generation: String(work.generation) };
       const sig = vi.fn(async () => ({}));
       const fac = openFacultyOrchestrator({ db, modules: [companion], preemption, now: () => nowMs });
       const client = { workflow: { signalWithStart: sig } } as never;
-      const relay = (slotKey: string, r: typeof ref, x: string) => fac.relayWake(client, 'q', slotKey, r, x);
+      const relay = (slotKey: string, r: typeof ref, x: string) =>
+        fac.relayWake(client, 'q', { slotType: wake.facultyWakeSlot, slotKey }, r, x);
       expect([Boolean(work), (await throttle())?.lastDispatchedAtMs,
         await relay(work.slotKey, ref, work.executionRef!).then(() => 'ok',
           (e: { responseCode?: string }) => e.responseCode),
@@ -158,7 +160,13 @@ describe('orchestrator-session lease rotation & hard reset', () => {
       await fire(directiveId, standingDirectiveType);
       nowMs += 1_000;
       await fire(id('or'), classroomType);
-      const classKey = wake.coalescedWakeSlotKey(wake.facultyEvents.classroom);
+      await fire(id('later'), classroomType);
+      const later = (await ready()).find(r => r.slotKey.endsWith(id('later')))!;
+      await seedMemoryHold(db, stableId('os', 'lateHold'), id('later'));
+      const laterRef = { ...ref, workId: later.id, generation: String(later.generation) };
+      await relay(later.slotKey, laterRef, later.executionRef!);
+      expect(sig).toHaveBeenCalledTimes(1);
+      const classKey = `coalesced:classroom.updated:${id('or')}`;
       const cw = (await ready()).find(r => r.slotKey === classKey)!;
       const cref = { learner: studioLearner, workId: cw.id, generation: String(cw.generation) };
       expect([Boolean(cw), (await throttle())?.lastDispatchedAtMs]).toEqual([true, nowMs - 1_000]);

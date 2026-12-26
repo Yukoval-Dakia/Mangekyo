@@ -1,16 +1,16 @@
 import { isRevisionCommand, propose_revision } from '../core/propose-revision.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import {
-  decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS,
+  classifyDecisionError, decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS,
   pendingGardeningProposal, requireMergeConfirmation,
 } from '../core/decisions.ts';
 import {
-  classifyKernelError, derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId,
+  classifyKernelError, expireGardeningJournal, ExternalSourceUncheckedError, factId,
   isExternalSourceUnconfirmed, isFactUnavailable, isFactWitnessMismatch,
-  listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
+  listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readCommandProposals, readFactsWithRevs, readLearnerClock,
   publishCognitionCheckpoint, readUtilizationSummary, reclassifyRetrievalTiers, stableId,
-  type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
-  type Revision, type SlotRef, type Tick,
+  type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type JsonObject, type LoadedModule,
+  type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { readRetrievalTierCounts } from '@mangekyo/kernel';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
@@ -26,8 +26,10 @@ import {
 } from '@mangekyo/module-companion/views/kb-gardening-view';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
-import { KnowledgeMergeConflict } from '@mangekyo/module-content/views/graph-evolution';
-import { KnowledgeEdgeBasisError, parseKnowledgeEdge, readKnowledgeUse } from '@mangekyo/module-content/views/knowledge-edge';
+import { evolveGraphCommand, KnowledgeMergeConflict, mergeEntityCommand } from '@mangekyo/module-content/views/graph-evolution';
+import {
+  KnowledgeEdgeBasisError, parseKnowledgeEdge, readKnowledgeUse, withdrawKnowledgeEdgeCommand,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { arr, rec } from '@mangekyo/module-learner/views/mastery';
@@ -48,9 +50,7 @@ export const GARDENING_DECISION_LABEL = 'kb-gardening-decision';
 export const GARDENING_GREEN_LABEL = 'kb-gardening-green';
 export const GARDENING_UNDO_LABEL = 'kb-gardening-undo';
 export const COMPANION_GENERATED_TAG = 'studio:companion-generated';
-export const SILENT_GREEN_KINDS: readonly string[] = [
-  'normalize_equivalent_alias', 'retire_invalid_edge', 'repoint_redirected_reference',
-];
+type GardeningMode = 'manual' | 'silent';
 export type GardeningHostDeps = {
   readonly carePause: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> };
   readonly content: LoadedModule; readonly learner: LoadedModule; readonly companion?: LoadedModule;
@@ -84,8 +84,6 @@ const isOriginalPage = (row: Pick<HostContentRow, 'anyLearnerRev' | 'data'>) =>
   row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
 export function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
-  if (error instanceof KnowledgeMergeConflict)
-    return { status: 409, message: error.message, code: 'proposal_conflict' };
   if (isExternalSourceUnconfirmed(error))
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
   if (error instanceof ExternalSourceUncheckedError)
@@ -94,17 +92,14 @@ export function classifyGardeningError(error: unknown) {
     return { status: 409, message: '引用或访问状态已变化，请刷新后重试。', code: 'witness_changed' };
   if (isFactUnavailable(error) || error instanceof AssetBasisError)
     return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
-  if (error instanceof ContentDomainError) {
-    if (error.reason === 'revision_conflict' || error.reason === 'state_conflict') {
-      return { status: 409, message: error.message, code: error.code ?? 'command_conflict' };
+  if (error instanceof KnowledgeMergeConflict || error instanceof ContentDomainError) {
+    const { status, message, code } = classifyDecisionError(error)!;
+    // 离线客户端沿用园艺命令的错误码。
+    if (error instanceof ContentDomainError && error.code === undefined) {
+      if (status === 409) return { status, message, code: 'command_conflict' };
+      if (status === 400) return { status, message, code: 'command_invalid' };
     }
-    if (error.reason === 'invalid_input') {
-      return { status: 400, message: error.message, code: error.code ?? 'command_invalid' };
-    }
-    if (error.reason === 'access_denied') {
-      return { status: 403, message: error.message, code: error.code ?? 'access_denied' };
-    }
-    return { status: 404, message: error.message, code: error.code ?? 'not_found' };
+    return { status, message, code };
   }
   const { kind } = classifyKernelError(error);
   if (kind === 'revision_conflict' || kind === 'already_exists' || kind === 'retracted' ||
@@ -126,19 +121,13 @@ const invalidReq = (msg: string): never => reject(400, msg, 'invalid_request');
 const guard = (msg: string): never => reject(403, msg, 'red_guardrail');
 const mismatch = (msg: string): never => reject(409, msg, 'proposal_mismatch');
 const guardSticky = (row: HostContentRow, msg: string) => { if (row.sticky) guard(msg); };
-const requireLive = (entries: Map<string, HostContentRow>, id: unknown, fail: (msg: string) => never, msg: string) =>
-  (typeof id === 'string' ? liveEntry(entries, id) : undefined) ?? fail(msg);
-const crystalRow = (id: string, row?: Partial<AuxRow>): HostContentRow => ({
-  id: factId(id), type: 'companion.strategicBypass', rev: row?.rev ?? (0 as Revision), accessEpoch: row?.accessEpoch ?? '0',
-  purpose: row?.purpose ?? [], sticky: false, retracted: row?.retracted ?? false,
-  anyLearnerRev: false, data: row?.data ?? {}, revoked: row?.retracted ?? false,
-});
 const cmd = (
   type: string, actor: 'learner' | 'companion', commandKey: string, input: Record<string, unknown>, purpose?: 'storage' | 'teaching',
 ): CommandSpec => ({ type, actor, commandKey, input, ...(purpose ? { purpose } : {}) });
 const revOf = (r: HostContentRow) => ({ id: r.id, expectedRev: r.rev });
+const mergeOf = (source: HostContentRow, keep: HostContentRow) => ({ ...revOf(source), into: keep.id, targetRev: keep.rev });
 const withdrawEdgeCmd = (key: string, id: string, expectedRev: Revision) =>
-  cmd('content.withdrawKnowledgeEdge', 'learner', key, { id, expectedRev });
+  cmd(withdrawKnowledgeEdgeCommand, 'learner', key, { id, expectedRev });
 const createEdgeCmd = (key: string, id: FactId, purpose: 'storage' | 'teaching', edge: Record<string, unknown>) =>
   cmd('content.createKnowledgeEdge', 'learner', key, { id, purpose, edge }, purpose);
 const undoTextbookCmd = (key: string, input: Record<string, unknown>) => cmd('content.undoTextbookWrite', 'learner', key, input);
@@ -177,8 +166,8 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
   const { entries, revokedIds, knownLiveIds, edgeRows, snapshotRows, conceptIds } =
     await indexAuthorizedContent(rows.map(raw => ({ ...raw, data: rec(raw.data) })), verify, held);
   const scopes = await conceptScopes(tx, snapshotRows.filter(row => !row.revoked), 'storage', held);
-  const dependencies = await readDependencies(auxRows, entries, revokedIds, knownLiveIds, verify);
-  const { stoppedQuestionIds, attemptCounts, externalRefCounts, ...evidence } = dependencies;
+  const { stoppedQuestionIds, attemptCounts, externalRefCounts } =
+    await readDependencies(auxRows, entries, revokedIds, knownLiveIds, verify);
   const { edges, referenceCounts, assetRefs } = indexEdges(edgeRows.filter(row => !held.has(row.id)), conceptIds);
   const entities: SnapItems<'entities'> = [];
   const textbookPages: SnapItems<'textbookPages'> = [];
@@ -255,7 +244,7 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
   }
   const snapshot = {
     nowIso: new Date(nowMs).toISOString(), requiredPurpose: 'storage', revokedIds, knownLiveIds, heldIds: held,
-    entities, textbookPages, questions, edges, mistakeNotes, confirmedMissingIds, referenceVersions, unindexed, ...evidence,
+    entities, textbookPages, questions, edges, mistakeNotes, confirmedMissingIds, referenceVersions, unindexed,
   } satisfies KbGardeningSnapshot;
   return { snapshot, entries, assetRefs };
 }
@@ -370,7 +359,8 @@ async function readDependencies(
         if (attempt) bump(attemptCounts, qId);
         bump(externalRefCounts, qId);
       }
-    } else if (type === 'companion.strategicBypass') entries.set(id, crystalRow(id, aux));
+    } else if (type === 'companion.strategicBypass')
+      entries.set(id, { ...aux, sticky: false, revoked: false, anyLearnerRev: false });
   }
   return { stoppedQuestionIds, attemptCounts, externalRefCounts };
 }
@@ -469,19 +459,17 @@ async function planAcceptCommands(
   tx: ReadTransaction, inbox: GardeningInbox, proposal: GardeningYellowProposal, request: ClientRequest,
 ): Promise<ExecutionPlan> {
   const { plan, entries } = inbox;
-  const needLive = (id: unknown, msg: string) => requireLive(entries, id, mismatch, msg);
+  const needLive = (id: unknown, msg: string) => liveEntry(entries, id) ?? mismatch(msg);
   const decision = { proposalId: proposal.proposalId, decision: 'accept' as const };
   if (proposal.proposalKind === 'merge_duplicate_concepts') {
-    const { mergeEntityId: mergeId, keepEntityId: keepId } = proposal.detail;
-    if (!mergeId || !keepId) mismatch('重复概念提案缺少合并目标。');
-    assertNotRed(plan, [mergeId as string], proposal.proposalKind);
-    const merge = needLive(mergeId, '合并目标已变化，请刷新后重试。');
-    const keep = needLive(keepId, '合并目标已变化，请刷新后重试。');
+    const merge = needLive(proposal.targetIds[0], '合并目标已变化，请刷新后重试。');
+    const keep = needLive(proposal.targetIds[1], '合并目标已变化，请刷新后重试。');
+    assertNotRed(plan, [merge.id], proposal.proposalKind);
     requireMergeConfirmation(request, merge, keep);
     guardSticky(merge, '合出侧已设置 sticky 保护，严禁合并。');
     if (typeof merge.data.merged_into === 'string') mismatch('合出侧已是重定向实体。');
-    const mergeIn = { action: 'merge', ...revOf(merge), into: keepId, targetRev: keep.rev };
-    return { decision, commands: [cmd('content.evolveGraph', 'learner', `merge:${proposal.proposalId}`, mergeIn)] };
+    const mergeIn = { action: 'merge', ...mergeOf(merge, keep) };
+    return { decision, commands: [cmd(evolveGraphCommand, 'learner', `merge:${proposal.proposalId}`, mergeIn)] };
   }
   if (proposal.proposalKind === 'propose_emergency_card') {
     const { compressionTargetId, noteIds: rawNotes, recommendedArtifact } = proposal.detail;
@@ -553,7 +541,7 @@ async function planAcceptCommands(
       action: 'split', ...revOf(conceptRow), purpose, children: parsedChildren, reattachments: [],
       reason: `学习者采纳园艺拆分提案：${String(conceptRow.data.title ?? conceptRow.id)}`,
     };
-    return { decision, commands: [cmd('content.evolveGraph', 'learner', `split:${proposal.proposalId}`, splitIn, purpose)] };
+    return { decision, commands: [cmd(evolveGraphCommand, 'learner', `split:${proposal.proposalId}`, splitIn, purpose)] };
   }
   return mismatch('该提案类型暂不支持执行。');
 }
@@ -605,11 +593,9 @@ function planAliasMerge(green: GardeningGreenAction, target: HostContentRow, ent
   const { actionId, targetKind, preview } = green;
   if (targetKind !== 'entity') stale('仅支持归并概念实体。');
   const { keepId, alias, addAlias } = preview;
-  const keep = requireLive(entries, keepId, stale, '保留侧实体已不可用，请刷新后重试。');
+  const keep = liveEntry(entries, keepId) ?? stale('保留侧实体已不可用，请刷新后重试。');
   if (typeof alias !== 'string' || typeof keep.data.merged_into === 'string') return stale('保留侧实体已成为重定向实体。');
-  const commands = [cmd('content.normalizeEquivalentEntity', 'companion', `alias-merge:${actionId}`, {
-    ...revOf(target), into: keep.id, targetRev: keep.rev,
-  })];
+  const commands = [cmd('content.normalizeEquivalentEntity', 'companion', `alias-merge:${actionId}`, mergeOf(target, keep))];
   const keepNames = [keep.data.title, ...asStrings(keep.data.aliases)]
     .filter((n): n is string => typeof n === 'string').map(normalizeKnowledgeName);
   const added = addAlias === true && !keepNames.includes(normalizeKnowledgeName(alias));
@@ -645,24 +631,56 @@ async function canRestoreClaim(tx: ReadTransaction, original: Record<string, unk
   }
 }
 
-async function eligibleActions(tx: ReadTransaction, plan: GardeningInboxPlan, entries: Map<string, HostContentRow>) {
+async function eligibleActions(
+  tx: ReadTransaction, plan: GardeningInboxPlan, entries: Map<string, HostContentRow>, requested?: ReadonlySet<string>,
+) {
+  // 只按实际写入的对象和基版查原提议。已拒绝的同一修订也不能改走园艺。
+  const submitted = async (type: string, match: JsonObject, epoch?: string) =>
+    (await readCommandProposals(tx, type, match)).some(({ state, input }) => {
+      const expected = rec(input).expectedAccessEpoch;
+      return state !== 'conflict' && (expected === undefined || expected === epoch);
+    });
+  const merge = async (source: HostContentRow, into: FactId) => {
+    const keep = liveEntry(entries, into);
+    if (!keep) return true;
+    const match = mergeOf(source, keep);
+    return await submitted(evolveGraphCommand, { action: 'merge', ...match }) ||
+      await submitted(mergeEntityCommand, match) || submitted('content.normalizeEquivalentEntity', match);
+  };
+  const withdraw = async (edge: HostContentRow) =>
+    await submitted(withdrawKnowledgeEdgeCommand, revOf(edge), edge.accessEpoch) ||
+    submitted(evolveGraphCommand, { action: 'withdraw_edge', ...revOf(edge) }, edge.accessEpoch);
+  const yellow = [];
+  for (const item of plan.yellow) {
+    if (requested && !requested.has(item.proposalId)) continue;
+    const target = liveEntry(entries, item.targetIds[0]!);
+    if (!target) continue;
+    if (item.proposalKind === 'merge_duplicate_concepts' && await merge(target, item.targetIds[1]!)) continue;
+    if (item.proposalKind === 'propose_split_coarse_concept' &&
+        await submitted(evolveGraphCommand, { action: 'split', ...revOf(target) })) continue;
+    if (item.detail.referenceAction === 'withdraw' && await withdraw(target)) continue;
+    yellow.push(item);
+  }
   const green = [];
   for (const action of plan.green) {
-    if (action.actionKind === 'repoint_redirected_reference') {
-      const edge = liveEntry(entries, action.targetId);
-      // 改指保留另一端，撤销还需使用原端点。两者均须在当前快照可重开。
-      if (!edge || !await canRestoreClaim(tx, edge.data, purposeOf(edge.purpose))) continue;
-    }
+    if (requested && !requested.has(action.actionId)) continue;
+    const target = greenTarget(action, entries);
+    if (!target) continue;
+    if (action.preview.keepId && await merge(target, action.preview.keepId)) continue;
+    if (action.targetKind === 'edge' && await withdraw(target)) continue;
+    // 改指保留另一端，撤销还需使用原端点。两者均须在当前快照可重开。
+    if (action.actionKind === 'repoint_redirected_reference' &&
+        !await canRestoreClaim(tx, target.data, purposeOf(target.purpose))) continue;
     green.push(action);
   }
-  return { ...plan, green };
+  return { ...plan, yellow, green };
 }
 
 function planRepoint(green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>) {
   const { actionId, targetKind, targetId, preview } = green;
   if (targetKind !== 'edge') stale('仅支持改指知识边引用。');
   const { toTargetId, fromTargetId } = preview;
-  const resolvedTarget = requireLive(entries, toTargetId, stale, '改指目标已不可用，请刷新后重试。');
+  const resolvedTarget = liveEntry(entries, toTargetId) ?? stale('改指目标已不可用，请刷新后重试。');
   const claim = stripEdgeVerification(target.data);
   const endpointKey: 'from' | 'to' = actionId.includes(':fromId:') ? 'from' : 'to';
   const otherKey: 'from' | 'to' = endpointKey === 'from' ? 'to' : 'from';
@@ -850,34 +868,21 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
       });
     };
   };
-  const loadInbox = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
+  const loadInbox = async (
+    tx: ReadTransaction, check: ExternalSourceCheck, mode: GardeningMode = 'manual', requested?: ReadonlySet<string>,
+  ) => {
     const scan = await scanKbHostContent(tx, verifierFor(tx, check));
     const { snapshot, entries } = scan;
     const effects = await readGardeningEffects(tx);
     const since = Date.parse(snapshot.nowIso) - GARDENING_UNDO_WINDOW_MS;
-    const green = effects.green.filter(row => row.recordedAt && Date.parse(row.recordedAt) >= since);
-    const eligible = await eligibleActions(tx, buildKbGardeningPlan(snapshot), entries);
-    const plan = mergeGardeningInbox(eligible, { ...effects, green }, entries, [], snapshot);
-    const yellow = plan.yellow.map(p =>
-      p.proposalKind === 'merge_duplicate_concepts' ? { ...p, targetRevisions: p.targetIds.map(id => entries.get(id)?.rev ?? 0) } : p);
-    return { ...scan, plan: { ...plan, yellow }, effects };
+    // 撤回期仅限制历史展示。过期的撤回决定仍阻止自动重做。
+    const green = effects.green.filter(row => row.undone || (row.recordedAt && Date.parse(row.recordedAt) >= since));
+    const eligible = await eligibleActions(tx, buildKbGardeningPlan(snapshot), entries, requested);
+    const plan = mergeGardeningInbox(eligible, { ...effects, green }, entries, [], snapshot, mode);
+    return { ...scan, plan, effects };
   };
   const executeCommands = async (tx: DbTransaction, requestKey: string, specs: readonly CommandSpec[]) => {
-    const bound = host.boundHandler(modules, createStudioCommandHooks({}), tx, {
-      bindCommandRead: (inner, _req, base) => ({
-        ...base,
-        slot: async (ref: SlotRef) => {
-          const row = await readEffectiveDerivation(inner, { slotType: ref.type, slotKey: ref.key, requireCurrent: true });
-          if (!row) return { id: derivationId('0'.repeat(26)), slot: ref, outcome: { kind: 'unknown' as const, reason: '当前核验槽尚无落定结果。' } };
-          const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
-          return {
-            id: derivationId(row.id), slot: ref,
-            outcome: value?.kind === 'unknown' ? { kind: 'unknown' as const, reason: String(value.reason ?? '') }
-              : { kind: 'value' as const, value: value?.value ?? value },
-          };
-        },
-      }),
-    });
+    const bound = host.boundHandler(modules, createStudioCommandHooks({}), tx);
     const receipts = [];
     for (const spec of specs) {
       const cmdId = stableId('kb-gardening-command', requestKey, spec.commandKey) as CommandId;
@@ -887,41 +892,39 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
       const receipt = isRevisionCommand(spec.type)
         ? (await propose_revision(bound, command)).receipt : await bound(command);
       if (receipt.state !== 'done') throw requestError(409, '园艺命令未落定，已整体回滚。', 'command_not_done');
-      receipts.push({ ...receipt, commandId: cmdId });
+      if (spec.type === withdrawKnowledgeEdgeCommand && !receipt.wrote.some(write => write.id === spec.input.id))
+        return referenceChanged();
+      receipts.push(receipt);
     }
     return receipts;
   };
-  const runActions = async (tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof parseActionRequest>) => {
+  const runActions = async (
+    tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof parseActionRequest>, mode: GardeningMode = 'manual',
+  ) => {
     const stepKey = `action:${request.requestId}`;
     const replayed = await decisionReplay(
       tx, gardeningOwnerId, stepKey, GARDENING_ACTION_LABEL, request.effectInput as Json, '这次整理的内容和上次不同，请刷新后重试。',
     );
     if (replayed !== undefined) return replayed;
     const recordEffect = bindStudioSessionEffectWriter(tx, gardeningOwnerId);
-    let inbox = await loadInbox(tx, check);
-    const [nowIso, seenKeys] = [new Date().toISOString(), new Set<string>()];
+    const nowIso = new Date().toISOString();
     const { items } = request.effectInput;
+    const requested = new Set(items.map(i => asStr(i.action === 'apply_green' ? i.actionId : i.proposalId)));
+    if (!requested.has('') && requested.size !== items.length) reject(409, '批量园艺请求包含重复项。', 'duplicate_batch_item');
+    const reload = () => loadInbox(tx, check, mode, requested);
+    let inbox = await reload();
     const results: { proposalId: string; outcome: 'kept' | 'executed' }[] = [];
     // 先核对整批引用，避免在后项已过期时下发前项撤边命令。执行时还会按批内写入重扫。
     for (const item of items.slice(1)) {
       if (item.action === 'accept' && asStr(item.proposalId).startsWith('yellow:dangling:'))
         await planGardeningDecision(tx, inbox, { ...item, action: 'accept' });
     }
-    for (const [i, item] of items.entries()) {
+    for (const item of items) {
       const { action } = item;
       if (action !== 'accept' && action !== 'dismiss' && action !== 'apply_green') return invalidReq('园艺操作类型无效。');
-      const itemKey = `${action}:${String(action === 'apply_green' ? (item.actionId ?? '') : (item.proposalId ?? ''))}`;
-      if (seenKeys.has(itemKey)) reject(409, '批量园艺请求包含重复项。', 'duplicate_batch_item');
-      seenKeys.add(itemKey);
       const decision = await planGardeningDecision(tx, inbox, { ...item, action });
       const receipts = await executeCommands(tx, request.requestId, decision.commands);
-      for (const [index, command] of decision.commands.entries()) {
-        if (command.type === 'content.withdrawKnowledgeEdge' &&
-            !receipts[index]?.wrote.some(write => write.id === command.input.id)) return referenceChanged();
-      }
-      if (decision.green) {
-        await recordGreenAction(tx, request.requestId, decision.green, receipts, nowIso);
-      }
+      if (decision.green) await recordGreenAction(tx, request.requestId, decision.green, receipts, nowIso);
       const { proposalId: pid, decision: dec } = decision.decision;
       const outcome = dec === 'dismiss' ? 'kept' : 'executed';
       results.push({ proposalId: pid, outcome });
@@ -929,7 +932,8 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
         await recordEffect(`decision:${pid}`, GARDENING_DECISION_LABEL,
           { requestId: request.requestId, proposalId: pid, action }, { proposalId: pid, decision: dec, outcome });
       }
-      if (i + 1 < items.length && decision.commands.length > 0) inbox = await loadInbox(tx, check);
+      requested.delete(pid);
+      if (requested.size && decision.commands.length) inbox = await reload();
     }
     const receipt = { status: 'ok', processed: items.length, results };
     await recordEffect(stepKey, GARDENING_ACTION_LABEL, request.effectInput, receipt);
@@ -984,7 +988,7 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
     const paused = await host.snapshot(tx => deps.carePause.paused(tx, at.getTime()), { lockLearner: true });
     if (paused) return { skipped: 'care_paused' as const };
     const scope = () => externalSourceReadScope(db, studioLearner, signal ? { signal } : {});
-    const tiers = await scope().publishAfterChecks(
+    const { tiers, expired } = await scope().publishAfterChecks(
       (tx, check) => readMasterySnapshot(tx, 'storage', check, at.toISOString(), 'storage', deps.python, {
         prepareCheckpoint: true,
       }),
@@ -993,32 +997,21 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
         await admit?.(tx);
         if (snapshot.checkpoint) await publishCognitionCheckpoint(tx, snapshot.checkpoint);
         await deps.onMasterySignals(tx, snapshot, at.getTime());
-        return reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
+        const tiers = await reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
+        const expired = await expireGardeningJournal(tx, new Date(at.getTime() - GARDENING_UNDO_WINDOW_MS));
+        return { tiers, expired };
       },
     );
     signal?.throwIfAborted();
-    const expired = await host.lockedTx(async tx => {
-      await admit?.(tx);
-      return expireGardeningJournal(tx, new Date(at.getTime() - GARDENING_UNDO_WINDOW_MS));
-    });
-    const undoKey = (a: { actionKind: string; targetId: string }) => `${a.actionKind}|${a.targetId}`;
-    const candidates = await host.readGuarded(async (tx, check) => {
-      const { effects, plan } = await loadInbox(tx, check);
-      const undone = new Set(effects.green.filter(r => r.undone).map(r => undoKey(r.result.action!)));
-      return plan.green
-        .filter(a => SILENT_GREEN_KINDS.includes(a.actionKind) && a.executed !== true && !undone.has(undoKey(a))).map(a => a.actionId);
-    });
+    const candidates = await host.readGuarded(async (tx, check) => (await loadInbox(tx, check, 'silent')).plan.green);
     const [applied, skipped]: [string[], { actionId: string; reason: string }[]] = [[], []];
-    for (const actionId of candidates.slice(0, 12)) {
+    for (const { actionId } of candidates.slice(0, 12)) {
       signal?.throwIfAborted();
       const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;
       try {
         await scope().read(probe, async (tx, check) => {
           await admit?.(tx);
-          return runActions(tx, check, {
-            requestId,
-            effectInput: { batch: false, items: [{ action: 'apply_green', actionId }] },
-          });
+          return runActions(tx, check, parseActionRequest({ action: 'apply_green', actionId }, requestId), 'silent');
         });
         applied.push(actionId);
       } catch (error) {

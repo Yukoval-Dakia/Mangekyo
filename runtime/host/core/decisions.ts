@@ -14,8 +14,8 @@ import {
 } from '@mangekyo/module-content/views/graph-evolution';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import {
-  assertNoCanonicalSelfLoop, extractPrerequisiteEdgeEndpoints, isPrerequisiteDagEdgeKind, KnowledgeEdgeBasisError,
-  KnowledgeEdgeCycleError, knowledgeEdgeType, parseEdgeClaim, parseEdgeWrite, parseKnowledgeEdge,
+  assertNoCanonicalSelfLoop, createKnowledgeEdgeCommand, extractPrerequisiteEdgeEndpoints, isPrerequisiteDagEdgeKind,
+  KnowledgeEdgeBasisError, KnowledgeEdgeCycleError, knowledgeEdgeType, parseEdgeClaim, parseEdgeWrite, parseKnowledgeEdge,
   PREREQ_DAG_BFS_LIMITS, prerequisiteDagEdgeKinds, resolveCanonicalEntityId, sourceUse as parseSourceUse,
   withdrawKnowledgeEdgeCommand, type KnowledgeEdgeKind, type KnowledgeSourceUse,
 } from '@mangekyo/module-content/views/knowledge-edge';
@@ -28,9 +28,9 @@ import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-is
 import { listMemoryHolds } from './memory-holds.ts';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  assertUnburned, classifyTypedKernelError, commandId, factId, isExternalSourceTransientError,
+  assertUnburned, classifyTypedKernelError, commandId, type createCommandHandler, factId, isExternalSourceTransientError,
   isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, iterateObjectCatalog, LifecycleError,
-  listReadableFactRefs, patchEffectResult, readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand,
+  listReadableFactRefs, patchEffectResult, readEffectReceipt, readFactRevHistory, readFactsWithRevs, readProposalById, readRecordedCommand,
   readSupersedingFacts, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
   type ExternalSourceCheck, type LearnerId, type ReadContext, type ReadTransaction, type Revision,
@@ -491,6 +491,7 @@ function parseRawUseList(raw: unknown): KnowledgeSourceUse[] {
 
 export async function verifyGraphProposalAdmission(
   tx: ReadTransaction, type: string, input: Record<string, unknown>, purpose: string,
+  withdrawal?: CommandReceipt,
 ) {
   const carePauseId = factId(stableId('care-pause', studioLearner));
   if ((await readCarePause(storageRead(tx), carePauseId)).active) {
@@ -502,7 +503,8 @@ export async function verifyGraphProposalAdmission(
   if (ids.some(id => held.has(id))) {
     throw requestError(409, '提议涉及的目标或来源已被暂缓，无法采纳。', 'proposal_unavailable');
   }
-  if (await isGraphTargetsRefused(tx, ids)) {
+  const refused = await loadGraphRefusalState(tx);
+  if (isGraphRefusalBlocked(refused, ids)) {
     throw requestError(409, '学习者已拒绝该图谱范围的变更，无法采纳。', 'proposal_refused');
   }
   const splitChildIds = new Set<string>(
@@ -511,7 +513,8 @@ export async function verifyGraphProposalAdmission(
       : [],
   );
   const existingIds = ids.filter(id => !splitChildIds.has(id));
-  const rows = existingIds.length ? await readFactsWithRevs(tx, { ids: existingIds, purpose }) : [];
+  const rows = existingIds.length ? await readFactsWithRevs(tx, withdrawal
+    ? { ids: existingIds, includeRetracted: true } : { ids: existingIds, purpose }) : [];
   const byId = new Map(rows.map(r => [r.id as string, r]));
   for (const row of rows) {
     if (isTurnOnlyRow(row) || isCuriosityIsolated({ ...row, value: row.data })) {
@@ -522,18 +525,31 @@ export async function verifyGraphProposalAdmission(
     edgeId: string, expectedRev: unknown, expectedEpoch: unknown, requiredPurpose: string,
   ) => {
     const edgeRow = byId.get(edgeId);
-    if (!edgeRow || edgeRow.type !== knowledgeEdgeType || edgeRow.currentRev !== expectedRev ||
-        (expectedEpoch !== undefined && edgeRow.accessEpoch !== expectedEpoch)) {
+    const offset = withdrawal ? 1 : 0;
+    if (!edgeRow || edgeRow.type !== knowledgeEdgeType || edgeRow.currentRev - offset !== expectedRev ||
+        (expectedEpoch !== undefined && String(BigInt(edgeRow.accessEpoch) - BigInt(offset)) !== expectedEpoch)) {
       throw requestError(409, '知识边版本或授权代次已变化，请刷新后重试。', 'revision_conflict');
     }
-    const existingEdge = parseKnowledgeEdge(edgeRow.data);
+    let data = edgeRow.data;
+    if (withdrawal) {
+      // 撤边本身会增加一版和一个授权代次。只核验该回执对应的上一版，不能从已撤回的头读取内容。
+      const written = withdrawal.wrote[0];
+      if (written?.id !== edgeId || written.rev !== edgeRow.retractedRev ||
+          (!edgeRow.purpose.includes(requiredPurpose) && !edgeRow.purpose.includes('all'))) {
+        throw requestError(409, '撤边记录已变化。', 'proposal_unavailable');
+      }
+      const [previous] = await readFactRevHistory(tx, { factIds: [written.id], rev: written.rev - 1, kind: 'value' });
+      if (!previous) throw requestError(409, '撤边依据不可用。', 'proposal_unavailable');
+      data = previous.data;
+    }
+    const existingEdge = parseKnowledgeEdge(data);
     const existingUses = [
       ...existingEdge.sourceUses,
       ...(existingEdge.verification ? [existingEdge.verification] : []),
     ];
     const epIds = [...new Set(existingUses.map(u => u.id))];
     await assertUnburned(tx, 'fact', epIds);
-    if (epIds.some(id => held.has(id)) || await isGraphTargetsRefused(tx, epIds)) {
+    if (epIds.some(id => held.has(id)) || isGraphRefusalBlocked(refused, epIds)) {
       throw requestError(409, '知识边端点、来源或核验证明已暂缓或被拒绝，无法采纳。', 'proposal_unavailable');
     }
     const epRows = await readFactsWithRevs(tx, { ids: epIds, purpose: requiredPurpose });
@@ -585,7 +601,7 @@ export async function verifyGraphProposalAdmission(
       }
     }
   }
-  if (type === 'content.createKnowledgeEdge') {
+  if (type === createKnowledgeEdgeCommand) {
     const { edge } = parseEdgeWrite(input);
     assertUsesLiveAndClean(edge.sourceUses, byId, purpose, '知识边来源');
     await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
@@ -594,7 +610,9 @@ export async function verifyGraphProposalAdmission(
         kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id,
       });
     }
+    return edge;
   }
+  return undefined;
 }
 
 async function checkMergeProposal(
@@ -769,7 +787,36 @@ export const proposalReviewActions = (id: string) => {
   return { accept: action('accept'), reject: action('reject') };
 };
 
-export type ProposalScope = { type: 'content.createKnowledgeEdge' } | { type: 'content.reviseTextbookPage'; pageId: string };
+type ProposalAction = 'accept' | 'reject';
+export type ProposalScope = { type: typeof createKnowledgeEdgeCommand } | { type: 'content.reviseTextbookPage'; pageId: string };
+
+export async function readReviewProposal(tx: ReadTransaction, id: string, scope?: ProposalScope) {
+  if (!ulidExact.test(id)) throw requestError(400, '提议标识无效。', 'invalid_request', 'proposalId');
+  const proposal = await readProposalById(tx, commandId(id));
+  if (!proposal || (scope && proposal.type !== scope.type) ||
+      (scope?.type === 'content.reviseTextbookPage' && (!isRecord(proposal.input) || proposal.input.id !== scope.pageId)))
+    throw requestError(404, '找不到该提议。', 'proposal_not_found');
+  return proposal;
+}
+
+// 已落盘的决定和撤销令牌使用同一组历史键。教材的选择（含空选区拒绝）属于命令身份。
+export function proposalDecisionId(type: string, id: string, action: ProposalAction = 'accept') {
+  if (type === 'content.reviseTextbookPage') return commandId(stableId('textbook-proposal-decision', id));
+  if (type === createKnowledgeEdgeCommand) return commandId(stableId(`${action}-knowledge-edge`, id));
+  return commandId(stableId('proposal-decision', action, id));
+}
+
+type ProposalHandler = ReturnType<typeof createCommandHandler>;
+export function decideStoredProposal(
+  handle: ProposalHandler, learner: LearnerId, proposal: { id: CommandId; type: string; purpose: string },
+  selection: ProposalAction | string[], select: Parameters<ProposalHandler['decideProposal']>[1],
+) {
+  const reject = Array.isArray(selection) ? selection.length === 0 : selection === 'reject';
+  const { type, id: proposalId } = proposal;
+  const purpose = type === 'content.reviseTextbookPage' ? 'storage' : proposal.purpose;
+  const id = proposalDecisionId(type, proposalId, reject ? 'reject' : 'accept');
+  return handle.decideProposal({ learner, id, type, purpose, proposalId, selection }, reject ? async () => null : select);
+}
 
 export async function handleUnifiedProposalDecision(
   db: Db, handlers: {
@@ -792,21 +839,18 @@ export async function handleUnifiedProposalDecision(
   },
   proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {}, scope?: ProposalScope,
 ) {
-  const id = commandId(stableId('proposal-decision', action, proposalId));
   const status = action === 'accept' ? 'confirmed' as const : 'rejected' as const;
   const decision = (commandType: string, receipt?: CommandReceipt) => ({
     status, proposalId, commandType, ...(receipt && { commandId: receipt.commandId, wrote: receipt.wrote }),
   });
   if (!scope && proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) {
+    const id = proposalDecisionId('learner.retirePlaybook', proposalId, action);
     const receipt = action === 'accept' ? await retirePlaybook(db, proposalId, id, body).catch(translateProposalError) : undefined;
     return decision('learner.retirePlaybook', receipt);
   }
-  if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request', 'proposalId');
   const host = studioHost(db);
-  const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
-  if (!proposal || (scope && proposal.type !== scope.type))
-    throw requestError(404, '找不到该提议。', 'proposal_not_found');
-  if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
+  const proposal = await host.snapshot(tx => readReviewProposal(tx, proposalId, scope));
+  if (proposal.type === createKnowledgeEdgeCommand) return handlers.relationReview[action](proposalId);
   if (COMPANION_PROPOSAL_TYPES.has(proposal.type)) {
     if (!handlers.companionProposal) {
       throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
@@ -816,8 +860,6 @@ export async function handleUnifiedProposalDecision(
   const input = isRecord(proposal.input) ? proposal.input : {};
   if (proposal.type === 'content.reviseTextbookPage') {
     const pageId = input.id;
-    if (scope?.type === 'content.reviseTextbookPage' && pageId !== scope.pageId)
-      throw requestError(404, '找不到该提议。', 'proposal_not_found');
     if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
     const tbScope = { learner: studioLearner, id: pageId };
     if (action === 'reject') return handlers.textbook.proposal(tbScope, proposalId, { blockIds: [] });
@@ -840,11 +882,9 @@ export async function handleUnifiedProposalDecision(
       handlers.canAcceptQuestionChange(tx, proposal.type, proposal.input, purpose, check)).catch(translateProposalError);
     if (!available) throw requestError(409, '题目或依据已变化，请重新查看待审建议。', 'proposal_unavailable');
   }
-  const receipt = await handle.decideProposal({
-    learner: studioLearner, id,
-    type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
-  }, async (tx, proposedInput) => {
-    if (action === 'reject') return null;
+  let replay = true;
+  const receipt = await decideStoredProposal(handle, studioLearner, { ...proposal, purpose }, action, async (tx, proposedInput) => {
+    replay = false;
     if (isRecord(proposedInput) && (proposal.type === mergeEntityCommand ||
         proposal.type === 'content.normalizeEquivalentEntity' ||
         (proposal.type === evolveGraphCommand && proposedInput.action === 'merge'))) {
@@ -860,6 +900,9 @@ export async function handleUnifiedProposalDecision(
     }
     return proposedInput;
   }).catch(translateProposalError);
+  if (replay && action === 'accept' && proposal.type === withdrawKnowledgeEdgeCommand) {
+    await host.snapshot(tx => verifyGraphProposalAdmission(tx, proposal.type, input, purpose, receipt)).catch(translateProposalError);
+  }
   return decision(proposal.type, receipt);
 }
 
@@ -923,18 +966,16 @@ function writtenTextbookPage(receipt: CommandReceipt, learner: LearnerId, page: 
 
 type UndoRequest = {
   learner: LearnerId; page: FactId; token: CommandId;
-  decisionId: (learner: LearnerId, page: FactId, proposalId: CommandId) => Promise<CommandId>;
-  storageProposalId: (learner: LearnerId, page: FactId, confirmationId: CommandId) => Promise<CommandId>;
 };
 
 async function readAdoption(
-  recorded: UndoJournal['recorded'], { learner, page, token, decisionId, storageProposalId }: UndoRequest,
+  recorded: UndoJournal['recorded'], { page, token }: UndoRequest,
   proposalId: CommandId, selection: unknown,
 ) {
   const proposal = await recorded(proposalId);
   const source = proposal?.input;
   if (proposal?.type !== 'content.reviseTextbookPage' || proposal.state !== 'proposed' || !isPlainObject(source) ||
-      source.actor !== 'companion' || token !== await decisionId(learner, page, proposalId)) {
+      source.actor !== 'companion' || token !== proposalDecisionId(proposal.type, proposalId)) {
     throw contentInvalid(badAdoptMsg, 'invalid_adoption');
   }
   const revision = parseTextbookRevision(source.input);
@@ -950,7 +991,7 @@ async function readAdoption(
     throw contentInvalid(badAdoptMsg, 'invalid_adoption');
   }
   const confirmedGroup = typeof selection.confirmationId === 'string' && source.purpose === 'storage' &&
-    proposalId === await storageProposalId(learner, page, commandId(selection.confirmationId));
+    proposalId === stableId('textbook-storage-proposal', commandId(selection.confirmationId));
   if (revision.id !== page || (confirmedGroup ? revision.edits.length < 2
     : source.purpose !== 'teaching' || groupTextbookEdits(revision.edits).length !== 1)) {
     throw contentInvalid(badAdoptMsg, 'invalid_adoption');

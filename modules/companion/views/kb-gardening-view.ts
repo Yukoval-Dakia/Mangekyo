@@ -1,4 +1,5 @@
 import type { FactId, Revision } from '@mangekyo/kernel';
+import { dedupeBy } from '@mangekyo/module-content/views/parse';
 import {
   gardeningLabels, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal, type KbGardeningSnapshot,
 } from './kb-gardening.ts';
@@ -35,15 +36,14 @@ export function collectSourceUses(data: unknown, out: HostSourceUse[] = []): Hos
   return out;
 }
 
-export const isLiveEntry = (entries: ReadonlyMap<string, HostContentRow>, id: unknown, allowArchived = false): boolean => {
-  if (typeof id !== 'string' || !id) return false;
-  const found = entries.get(id);
-  return Boolean(found && !found.revoked && !found.retracted && (allowArchived || found.type !== 'content.textbookPage' || found.data.archived !== true));
+export const liveEntry = (entries: ReadonlyMap<string, HostContentRow>, id: unknown): HostContentRow | undefined => {
+  const found = typeof id === 'string' && id ? entries.get(id) : undefined;
+  return found && !found.retracted && !found.revoked ? found : undefined;
 };
 
-export const liveEntry = (entries: ReadonlyMap<string, HostContentRow>, id: string): HostContentRow | undefined => {
-  const found = entries.get(id);
-  return found && !found.retracted && !found.revoked ? found : undefined;
+export const isLiveEntry = (entries: ReadonlyMap<string, HostContentRow>, id: unknown, allowArchived = false): boolean => {
+  const found = liveEntry(entries, id);
+  return !!found && (allowArchived || found.type !== 'content.textbookPage' || found.data.archived !== true);
 };
 
 // 早期记录可能缺少 preview。只从原始撤回凭据和当前获准边读取对应端点。
@@ -111,7 +111,12 @@ function executedDescription(
   };
 }
 
-/** Merge persisted decisions/executions + playbook proposals into the freshly computed plan. */
+const silentKinds = new Set<GardeningGreenAction['actionKind']>([
+  'normalize_equivalent_alias', 'retire_invalid_edge', 'repoint_redirected_reference',
+]);
+const undoKey = (action: GardeningGreenAction) => `${action.actionKind}|${action.targetId}`;
+
+/** 预览和提交都从当前计划重算。静默维护另受白名单和已撤回决定约束。 */
 export function mergeGardeningInbox(
   plan: GardeningInboxPlan,
   effects: {
@@ -121,6 +126,7 @@ export function mergeGardeningInbox(
   entries: ReadonlyMap<string, HostContentRow>,
   playbookProposals: readonly PlaybookRetireProposal[] = [],
   snapshot?: KbGardeningSnapshot,
+  mode: 'manual' | 'silent' = 'manual',
 ): GardeningInboxPlan {
   const resolved = new Set(effects.decisions.map(row => row.proposalId));
   // 旧版曾为同一持有者、目标和版本的两种投影各发一张提议。任一决定均应生效。
@@ -138,24 +144,23 @@ export function mergeGardeningInbox(
       suggestedCommand: 'learner.retirePlaybook' as unknown as GardeningYellowProposal['suggestedCommand'],
       targetIds: [i.playbookId as FactId], detail: {},
     }));
-  const yellow = [...plan.yellow.filter(p => !resolved.has(p.proposalId)), ...pbYellows];
-  const labels = snapshot && gardeningLabels(snapshot);
+  const yellow = plan.yellow.filter(p => !resolved.has(p.proposalId)).map(p =>
+    p.proposalKind === 'merge_duplicate_concepts' ? { ...p, targetRevisions: p.targetIds.map(id => entries.get(id)?.rev ?? 0) } : p);
+  yellow.push(...pbYellows);
+  const labels = snapshot && mode === 'manual' && effects.green.length ? gardeningLabels(snapshot) : undefined;
+  const undone = new Set<string>();
   const executed = effects.green.flatMap(row => {
     const action = row.result.action;
-    if (!action || row.undone || !isGreenExecutionAuthorized(row, entries)) return [];
+    if (!action?.actionId) return [];
+    if (row.undone) undone.add(undoKey(action));
+    if (row.undone || !isGreenExecutionAuthorized(row, entries)) return [];
     const description = executedDescription(action, row, snapshot, labels, entries);
     return [{ ...action, ...description, undo_token: row.undoToken, executed: true }];
   });
   const pending = plan.green
     .filter(action => !repeatsUndoneRepoint(action, effects.restoredEdges?.get(action.targetId)))
     .map(action => ({ ...action, undo_token: '', executed: false }));
-  const seen = new Set<string>();
-  const green: GardeningInboxPlan['green'][number][] = [];
-  for (const action of [...executed, ...pending]) {
-    const id = String(action.actionId ?? '');
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    green.push(action);
-  }
+  const green = dedupeBy([...executed, ...pending], action => action.actionId, true)
+    .filter(action => mode === 'manual' || (!action.executed && silentKinds.has(action.actionKind) && !undone.has(undoKey(action))));
   return { ...plan, yellow, green, summary: { ...plan.summary, greenCount: green.length, yellowCount: yellow.length } };
 }

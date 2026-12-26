@@ -1,10 +1,38 @@
-import { isExternalSourceTransientError, isFactUnavailable, type FactSnapshot, type Json } from '@mangekyo/kernel/host-api';
+import {
+  isExternalSourceTransientError, isFactUnavailable, type DurableJobManager, type FactSnapshot, type Json,
+} from '@mangekyo/kernel/host-api';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { UsageAggregator, type AgentUsage } from '@mangekyo/executor-agent-platform';
 import { TextbookAuthoringValidationError } from '@mangekyo/module-content/views/textbook-authoring';
-import { RequestError } from '../core/identity.ts';
+import { clientRequest, RequestError } from '../core/identity.ts';
 import { isRecord } from './research-shared.ts';
-import { agentSources, isQuietCode, quietReason, type AgentSource } from './schedule-agent-job.ts';
+import { agentSources, isQuietCode, quietReason, schedule_agent_job, type AgentSource } from './schedule-agent-job.ts';
+
+// Bind the internal enqueue to the kernel manager, before wrapping the public start method.
+export const maintenanceQueue = (jobs: DurableJobManager) => (input: Record<string, unknown>) =>
+  schedule_agent_job.enqueue(jobs, 'research_maintenance', input);
+export type MaintenanceJobs = DurableJobManager & { readonly enqueueMaintenance?: ReturnType<typeof maintenanceQueue> };
+
+export function maintenanceMode(input: Record<string, unknown>, automatic = false) {
+  const { force, retryBootstrap } = input;
+  if (Object.keys(input).some(key => !['force', 'retryBootstrap', 'requestId'].includes(key)) ||
+      (force !== undefined && typeof force !== 'boolean') ||
+      (retryBootstrap !== undefined && typeof retryBootstrap !== 'boolean') ||
+      (automatic && (force || retryBootstrap)) || (force && retryBootstrap)) return;
+  return retryBootstrap ? 'retry' : automatic || force === false ? 'automatic' : 'manual';
+}
+
+export function prepareMaintenance(input: Record<string, unknown>, automatic = false) {
+  const mode = maintenanceMode(input, automatic);
+  if (!mode) throw new RequestError(400, '请选择一种维护方式。', 'invalid_field');
+  const requestId = input.requestId === undefined ? undefined : clientRequest(input.requestId);
+  if (requestId && /^auto-maint-\d+$/.test(requestId)) throw new RequestError(409, '维护请求不一致。');
+  return {
+    force: mode === 'manual',
+    ...(mode === 'retry' && { retryBootstrap: true }),
+    ...(requestId && { requestId }),
+  };
+}
 
 /** A step checks only the facts it actually read or published, plus its job trigger and goal. */
 export type MaintenanceBasis = readonly FactSnapshot[];

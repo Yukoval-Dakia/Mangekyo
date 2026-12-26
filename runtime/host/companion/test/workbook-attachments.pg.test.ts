@@ -62,7 +62,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
         return { state: 'scored', earned, feedback: '手写推导已评。', quote: '关键步骤正确', reportedModel: 'vision-v1' };
       } } : null,
     });
-    workbook = openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged });
+    workbook = openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.activityChanged });
     const studio = await startStudioHttp(db, { workbook, intake: openIntake(db, capture, content), research });
     origin = studio.origin; api = studioJsonApi<Record<string, unknown>>(origin);
     try { await run(); } finally { await studio.close(); await llm.close(); config.close(); }

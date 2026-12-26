@@ -30,7 +30,7 @@ export type FacultyWakeHint = {
   readonly beat?: 'fast' | 'medium' | 'slow';
   readonly eventKind?: FacultyWakeEventKind;
   readonly directiveIds?: readonly string[];
-  readonly source?: 'event' | 'timer' | 'manual';
+  readonly source?: 'event' | 'timer' | 'manual' | 'worklist';
 };
 
 export type FacultyPendingWake = { readonly ref: string; readonly hint?: FacultyWakeHint };
@@ -54,6 +54,7 @@ export const isFacultyOrchestratorRef = isUuidV4;
 export function isFacultyWakeHint(value: unknown): value is FacultyWakeHint {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const hint = value as Record<string, unknown>;
+  if (hint.source === 'worklist') return Object.keys(hint).length === 1;
   if (!Object.keys(hint).every(key => WAKE_HINT_KEYS.has(key))) return false;
   if (hint.beat !== undefined && (typeof hint.beat !== 'string' || !WAKE_BEATS.has(hint.beat))) return false;
   if (hint.source !== undefined && (typeof hint.source !== 'string' || !WAKE_SOURCES.has(hint.source))) return false;

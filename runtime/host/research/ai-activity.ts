@@ -19,9 +19,12 @@ import { readActiveExternalSelectionSummary } from '@mangekyo/module-capture/vie
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';
 import {
-  knowledgeEdgeLabels, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
+  createKnowledgeEdgeCommand, knowledgeEdgeLabels, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
 } from '@mangekyo/module-content/views/knowledge-edge';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { safeSlice } from '@mangekyo/module-content/views/parse';
+import { parseTextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
+import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import {
   graphProposalCommands, openPendingGraphProposal,
@@ -32,6 +35,7 @@ import { createExternalSourceReader, savedExternalSourceWitnesses, verifyExterna
 import { purpose as teachingPurpose, slotType } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { pendingDescription } from '../knowledge/organizer-relations.ts';
+import { reviewTextbookEdits } from '../knowledge/textbook.ts';
 import { reviewQuestionMeta } from '../knowledge/question-meta-review.ts';
 import { createKnowledgeGraphAccess, verifyPaperSources, type ResolvedWorkspaceSource } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
@@ -41,11 +45,6 @@ import { listAiActivityEffects, listAiActivityFeedback, listAiActivityWork } fro
 import { isRecord, trySync } from './research-shared.ts';
 import { readWorksheetById } from './research-sources.ts';
 
-type AiProposalAction = { readonly method: 'POST'; readonly path: string; readonly body?: Record<string, unknown> };
-type AiProposalActions = {
-  readonly accept?: AiProposalAction; readonly reject?: AiProposalAction;
-  readonly inspect?: { readonly method: 'GET'; readonly path: string };
-};
 export type AiHandoffItem = {
   readonly id: string; readonly title: string; readonly summary: string;
   readonly channel: 'night_chain' | 'research' | 'retention' | 'external_source';
@@ -456,8 +455,7 @@ async function readProposals(
   tx: ReadTransaction, readStorage: ReadContext, readTeaching: ReadContext, check: ExternalSourceCheck,
 ) {
   const readBankQuestion: ReadContext = { ...readTeaching, slot: readCurrentQuestionVerification(tx) };
-  const baseGraph = createKnowledgeGraphAccess(tx, readStorage, 'storage', check);
-  const [held, refused] = await Promise.all([baseGraph.readHolds(), loadGraphRefusalState(tx)]);
+  const [held, refused] = await Promise.all([listMemoryHolds(tx), loadGraphRefusalState(tx)]);
   const graph = createKnowledgeGraphAccess(tx, readStorage, 'storage', check, undefined, held, refused);
   const teachingGraph = createKnowledgeGraphAccess(
     tx, readTeaching, teachingPurpose, check, undefined, held, refused,
@@ -466,48 +464,56 @@ async function readProposals(
     ...graphProposalCommands, 'content.proposeQuestionMeta', 'content.reviseTextbookPage',
     'content.correctQuestion', 'content.saveQuestion',
   ];
-  type PendingPropKind =
-    | 'knowledge_edge' | 'graph_evolution' | 'knowledge_entity' | 'textbook_patch' | 'question_draft' | 'question_meta' | 'other';
-  const pendingProposals: {
-    readonly id: FactId | string; readonly kind: PendingPropKind; readonly commandType: string; readonly status: 'pending';
-    readonly title: string; readonly summary: string; readonly targetId: FactId | null; readonly createdTick: Tick;
-    readonly actions: AiProposalActions;
-  }[] = [];
-  const pushProp = (
-    id: FactId | string, kind: PendingPropKind, commandType: string, title: string, summary: string,
-    targetId: FactId | null, createdTick: Tick, actions: AiProposalActions = {},
-  ) => pendingProposals.push({ id, kind, commandType, status: 'pending', title, summary, targetId, createdTick, actions });
-
+  const pendingProposals = [];
   for await (const row of iteratePendingProposals(tx, types)) {
-    if (row.type === 'content.createKnowledgeEntity') continue;
-    if (row.type === 'content.createKnowledgeEdge') {
-      const parsed = trySync(() => parseEdgeWrite(row.input));
-      if (!parsed) continue;
-      const entry = await openPendingGraphProposal(parsed.purpose === 'teaching' ? teachingGraph : graph, row);
+    const { id, type: commandType, input, created_tick: createdTick } = row;
+    const base = { id, commandType, createdTick, status: 'pending' as const, undo: null };
+    const actions = proposalReviewActions(id);
+    if (commandType === createKnowledgeEdgeCommand || commandType === withdrawKnowledgeEdgeCommand) {
+      const create = commandType === createKnowledgeEdgeCommand;
+      const parsed = create && trySync(() => parseEdgeWrite(input));
+      if (create && !parsed) continue;
+      const use = parsed ? parsed.purpose : row.purpose;
+      const entry = await openPendingGraphProposal(use === teachingPurpose ? teachingGraph : graph, row);
       if (!entry?.edgeKind) continue;
-      const opened = await pendingDescription(tx, parsed.edge);
-      if (!opened) continue;
-      pushProp(
-        row.id, 'knowledge_edge', row.type, `${endpointLabel(opened.from)} → ${endpointLabel(opened.to)}`,
-        `${knowledgeEdgeLabels[entry.edgeKind]} · 来源：知识图谱，${opened.sources.length} 条依据`,
-        entry.toId ?? null, row.created_tick, proposalReviewActions(row.id),
-      );
+      const edge = { ...base, kind: 'knowledge_edge' as const, actions };
+      if (parsed) {
+        const opened = await pendingDescription(tx, input);
+        if (!opened) continue;
+        pendingProposals.push({
+          ...edge, title: `${endpointLabel(opened.from)} → ${endpointLabel(opened.to)}`,
+          summary: `${knowledgeEdgeLabels[entry.edgeKind]} · 来源：知识图谱，${opened.sources.length} 条依据`,
+          targetId: entry.toId ?? null, targetRef: { type: knowledgeEdgeType, id: parsed.id, rev: 1 },
+          diff: { op: 'create', edgeKind: entry.edgeKind, fromId: entry.fromId, toId: entry.toId, basisCount: opened.sources.length },
+        });
+      } else if (entry.targetId && isRecord(input) && typeof input.expectedRev === 'number') {
+        pendingProposals.push({
+          ...edge, title: '撤回图谱关系建议', summary: entry.summary, targetId: entry.targetId,
+          targetRef: { type: knowledgeEdgeType, id: entry.targetId, rev: input.expectedRev },
+          diff: { op: 'withdraw', edgeKind: entry.edgeKind },
+        });
+      }
       continue;
     }
-    if (row.type === withdrawKnowledgeEdgeCommand) {
-      const entry = await openPendingGraphProposal(row.purpose === teachingPurpose ? teachingGraph : graph, row);
-      if (!entry) continue;
-      pushProp(
-        row.id, 'knowledge_edge', row.type, '撤回图谱关系建议', entry.summary,
-        entry.targetId ?? null, row.created_tick, proposalReviewActions(row.id),
-      );
-      continue;
-    }
-    if (row.type === 'content.evolveGraph' || row.type === 'content.mergeKnowledgeEntity') {
+    if (commandType === 'content.evolveGraph' || commandType === 'content.mergeKnowledgeEntity') {
       const entry = await openPendingGraphProposal(graph, row);
-      if (!entry) continue;
-      const kind = row.type === 'content.evolveGraph' ? 'graph_evolution' : 'knowledge_entity';
-      pushProp(row.id, kind, row.type, '概念调整建议', entry.summary, entry.targetId ?? entry.fromId ?? null, row.created_tick);
+      if (!entry || !isRecord(input)) continue;
+      const targetId = entry.targetId ?? entry.fromId;
+      if (!targetId || typeof input.expectedRev !== 'number') continue;
+      const merge = entry.fromId && entry.toId && typeof input.targetRev === 'number';
+      const inspect = { method: 'GET', path: '/api/knowledge/graph' };
+      pendingProposals.push({
+        ...base, kind: commandType === 'content.evolveGraph' ? 'graph_evolution' : 'knowledge_entity',
+        title: merge ? '合并概念' : '概念调整建议', targetId, actionPath: '/materials?tab=graph',
+        summary: merge
+          ? `将「${entry.fromTitle}」第 ${input.expectedRev} 版合入「${entry.toTitle}」第 ${input.targetRev} 版，保留原记录。`
+          : entry.summary,
+        targetRef: { type: entry.edgeKind ? knowledgeEdgeType : assetType, id: targetId, rev: input.expectedRev },
+        diff: merge
+          ? { op: 'merge', targetIds: [entry.fromId, entry.toId], targetRevisions: [input.expectedRev, input.targetRev] }
+          : { op: input.action },
+        actions: merge ? { inspect, ...actions } : { inspect },
+      });
       continue;
     }
     if (row.type === 'content.proposeQuestionMeta') {
@@ -515,25 +521,28 @@ async function readProposals(
         if (!isExternalSourceTransientError(error)) throw error;
         return undefined;
       });
-      if (meta) pushProp(
-        row.id, 'question_meta', row.type, meta.title, meta.summary, meta.id, row.created_tick, proposalReviewActions(row.id),
-      );
+      if (meta) pendingProposals.push({
+        ...base, kind: 'question_meta', title: meta.title, summary: meta.summary, targetId: meta.id, actions,
+        targetRef: meta.targetRef, diff: meta.diff,
+      });
       continue;
     }
-    if (row.type === 'content.reviseTextbookPage') {
-      const opened = await openPendingTextbookProposal(readStorage, row.input, isFactUnavailable);
-      if (!opened || opened.updateSource) continue;
-      const path = `/api/textbooks/${opened.pageId}/proposals/${row.id}`;
-      pushProp(
-        row.id,
-        'textbook_patch',
-        row.type,
-        `教材修订提议 · ${opened.title}`,
-        `涉及 ${opened.blockCount} 处教材块修订`,
-        opened.pageId,
-        row.created_tick,
-        { inspect: { method: 'GET', path }, ...proposalReviewActions(row.id) },
-      );
+    if (commandType === 'content.reviseTextbookPage') {
+      const opened = await openPendingTextbookProposal(readStorage, input, isFactUnavailable);
+      if (!opened) continue;
+      const edit = parseTextbookRevision(input);
+      const review = await reviewTextbookEdits(tx, readTeaching, held, edit).catch(error => {
+        if (!isFactUnavailable(error) && !(error instanceof AssetBasisError) && !isExternalSourceTransientError(error)) throw error;
+      });
+      if (!review || review.preview.items.some(item => item.state !== 'ready')) continue;
+      const path = `/api/textbooks/${opened.pageId}/proposals/${id}`;
+      pendingProposals.push({
+        ...base, kind: 'textbook_patch', title: `教材修订提议 · ${opened.title}`,
+        summary: `涉及 ${opened.blockCount} 处教材块修订`, targetId: opened.pageId,
+        targetRef: { type: textbookPageType, id: edit.id, rev: edit.expectedRev },
+        diff: { op: 'revise', edits: edit.edits.map(({ kind, blockId }) => ({ kind, blockId })), basisCount: edit.basis?.length ?? 0 },
+        actions: { inspect: { method: 'GET', path }, ...actions },
+      });
       continue;
     }
     if (
@@ -547,15 +556,12 @@ async function readProposals(
     try {
       const q = await inspectBankQuestion(readBankQuestion, targetId);
       if (q?.public.status === 'release_ready' && q.public.rev === expectedRev) {
-        pushProp(
-          row.id,
-          'other',
-          row.type,
-          `已发题目《${q.public.title}》的变更`,
-          '作答或评阅规则将发生变化，须本人确认。',
-          targetId,
-          row.created_tick,
-        );
+        pendingProposals.push({
+          ...base, kind: 'other', title: `已发题目《${q.public.title}》的变更`, targetId, actions: {},
+          targetRef: { type: assetType, id: targetId, rev: expectedRev },
+          diff: { op: 'revise', fields: ['response_schema', 'assessment_contract'].filter(key => key in patch) },
+          summary: '作答或评阅规则将发生变化，须本人确认。',
+        });
       }
     } catch (error) {
       if (!unavailable(error) && !(error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。')) throw error;

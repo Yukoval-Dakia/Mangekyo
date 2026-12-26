@@ -250,10 +250,10 @@ studioPgTest('统一采纳从待审教材候选推断选区，错误选择不终
   }
   const preview = await textbook.proposal({ learner: studioLearner, id }, commandId);
   expect(preview).toMatchObject({ status: 'proposed', blockIds: [], items: [{ state: 'ready', edit }] });
-  const result = await accept({});
+  const [result, replay] = await Promise.all([accept({}), api('POST', legacy, { blockIds: ['example'] })]);
   expect(result).toMatchObject({ status: 200, body: { status: 'applied', blockIds: ['example'], result: { id, rev: 2 } } });
   expect(await accept({})).toEqual(result);
-  expect(await api('POST', legacy, { blockIds: ['example'] })).toEqual(result);
+  expect(replay).toEqual(result);
   expect(await textbook.get({ learner: studioLearner, id })).toMatchObject({
     rev: 2, blocks: [intro, { id: 'example', body: intro.body }],
   });

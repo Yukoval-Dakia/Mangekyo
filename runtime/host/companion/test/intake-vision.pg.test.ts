@@ -1020,8 +1020,8 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const queue = async () => (await db.query<{ slot_type: string; generation: string }>(
       "SELECT slot_type, generation FROM work WHERE family<>'projection' ORDER BY id",
     )).rows;
-    const generation = (rows: Awaited<ReturnType<typeof queue>>) =>
-      Number(rows.find(row => row.slot_type === 'companion.researchWake')?.generation);
+    const wakes = (rows: Awaited<ReturnType<typeof queue>>) =>
+      rows.filter(row => row.slot_type === 'companion.researchWake' || row.slot_type === 'companion.facultyWake');
     const before = await queue();
     for (const backgroundResearch of [false, true]) {
       const saved = await captureOriginal('sealed-' + backgroundResearch, 'exam.txt', '原文',
@@ -1037,8 +1037,9 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       if (!backgroundResearch) expect(await queue()).toEqual(before);
       else {
         const pending = await queue();
-        expect(pending).toHaveLength(before.length + 1);
-        expect(generation(pending)).toBe(generation(before) + 1);
+        expect(pending).toHaveLength(before.length + 2);
+        expect(wakes(pending).slice(wakes(before).length).map(row => row.slot_type).sort())
+          .toEqual(['companion.facultyWake', 'companion.researchWake']);
         await host.setResearch(saved.id, { expectedRev: learned.revision, enabled: false });
         expect(await event()).toBeUndefined();
         expect(await enable()).toMatchObject({ revision: 4, backgroundResearch: 'private' });

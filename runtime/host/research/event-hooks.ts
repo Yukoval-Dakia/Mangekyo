@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   acknowledgeStartedWork, evaluateEventHook, finishWork, listEffectRows, listWorkRows, patchEffectResult, readAvailable,
-  readDurableJobRequest, recordCompletedEffect,
+  listFactsStatus, readDurableJobRequest, recordCompletedEffect,
   type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type EventHook, type LearningEvent, type Tick, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
@@ -8,9 +9,11 @@ import { intakeDocument, isPendingLearningIntake, materialType } from '@mangekyo
 import { classifyMaintenanceEventFromChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import { DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS, type MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
 import { readCarePauseStatus } from '../core/care-pause.ts';
-import { stableId, studioHost, teachingRead } from '../core/identity.ts';
+import { RequestError, stableId, studioHost, teachingRead } from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
-import { currentResearchSettings, researchReader } from '../knowledge/research-settings.ts';
+import { currentResearchSettings, researchReader, settingsId } from '../knowledge/research-settings.ts';
+import { maintenanceMode, maintenanceQueue, type MaintenanceJobs } from './maintenance-runtime.ts';
+import { isRecord } from './research-shared.ts';
 import { agentSources, checkAgentSources, examTaper, quietReason, schedule_agent_job, type AgentSource } from './schedule-agent-job.ts';
 
 const maintenance = {
@@ -51,10 +54,25 @@ type MaintenanceRequest =
 
 // Keep the request identities of jobs created before the cruise took over idle dispatch.
 // Only an idle fallback may yield to another job. Never coalesce distinct event witnesses.
-export async function scheduleMaintenance(db: Db, jobs: DurableJobManager, request: MaintenanceRequest) {
+export async function scheduleMaintenance(db: Db, jobs: MaintenanceJobs, request: MaintenanceRequest) {
   const kind = 'research_maintenance';
-  if (request.kind === 'explicit') return schedule_agent_job.enqueue(jobs, kind, request.options);
+  const enqueue = jobs.enqueueMaintenance ?? maintenanceQueue(jobs);
   const host = studioHost(db);
+  if (request.kind === 'explicit') {
+    // The worker also checks this witness after a pause or a revoke/regrant cycle.
+    const grant = await host.snapshot(currentResearchSettings);
+    const sources = grant && [{ id: settingsId, rev: grant.revision, epoch: grant.accessEpoch }];
+    const job = await enqueue({ ...request.options, ...(sources && { sources }) });
+    const { sources: recorded, ...input } = job.input;
+    if (maintenanceMode(input) !== maintenanceMode(request.options))
+      throw new RequestError(409, '维护请求不一致。');
+    const completed = isRecord(job.result) && job.result.ran === true;
+    const current = completed ? await host.snapshot(currentResearchSettings) : grant;
+    if ((recorded !== undefined && !isDeepStrictEqual(sources, recorded)) ||
+        (completed && (current?.enabled === false || !isDeepStrictEqual(current, grant))))
+      throw new RequestError(409, '教研授权已变更。', 'research_disabled');
+    return job;
+  }
   if (request.kind === 'event') {
     const { trigger, requestId } = request;
     try {
@@ -63,7 +81,10 @@ export async function scheduleMaintenance(db: Db, jobs: DurableJobManager, reque
       if (quietReason(error) === 'basis_stale') return;
       throw error;
     }
-    return schedule_agent_job.enqueue(jobs, kind, { ...trigger, requestId, force: false });
+    const input = { ...trigger, requestId, force: false };
+    const job = await enqueue(input);
+    if (!isDeepStrictEqual(job.input, input)) throw new RequestError(409, '维护事件依据不一致。');
+    return job;
   }
   const requestId = `auto-maint-${Math.floor(request.at / DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS)}`;
   if (request.signal.aborted || (await jobs.list({ kind, status: 'running', limit: 1 })).length) return;
@@ -71,7 +92,7 @@ export async function scheduleMaintenance(db: Db, jobs: DurableJobManager, reque
     await readDurableJobRequest(tx, kind, requestId) ||
     (await listWorkRows(tx, { slotTypes: [hookSlot], states: ['pending', 'ready', 'waiting'], limit: 1 }))[0]);
   if (pending || request.signal.aborted) return;
-  return schedule_agent_job.enqueue(jobs, kind, { requestId, force: false });
+  return enqueue({ requestId, force: false });
 }
 
 // Called under the learner lock. The cooldown and the outbox entry commit or roll back with the originating change.
@@ -106,10 +127,13 @@ export const onLearningChanges: CommandHooks['onFactsChanged'] = async (tx, tick
   const rule = check ? hooks.stuck : eventTrigger === 'paper_submitted' ? hooks.attempt
     : eventTrigger === 'material_ingested' ? hooks.source : undefined;
   if (!rule) {
-    // Explicit goal, classroom and campaign signals retain their own policy and priority.
-    if (eventTrigger && !(await readCarePauseStatus(tx)).active && !await examTaper(tx, now) &&
-        (await currentResearchSettings(tx))?.enabled !== false)
-      await queueMaintenance(tx, tick, { eventTrigger, sources: [] });
+    // Retain the batch priority without turning distinct goals or classrooms into one anonymous trigger.
+    if (!eventTrigger || (await readCarePauseStatus(tx)).active || await examTaper(tx, now) ||
+        (await currentResearchSettings(tx))?.enabled === false) return;
+    const ids = changes.filter(c => classifyMaintenanceEventFromChanges([c]) === eventTrigger).map(c => c.ref.id);
+    const sources = (await listFactsStatus(tx, ids)).filter(row => !row.retractedRev)
+      .map(row => ({ id: row.id, rev: row.currentRev, epoch: row.accessEpoch })).sort((a, b) => a.id.localeCompare(b.id));
+    if (sources.length) await queueMaintenance(tx, tick, { eventTrigger, sources });
     return;
   }
   const fact = await readAvailable(() => teachingRead(tx).fact(changed.ref.id, { mode: 'following' }));
