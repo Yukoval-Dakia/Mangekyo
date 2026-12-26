@@ -391,13 +391,16 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
     if (revoked || item.status === 'archived') return;
     const hasUserAuthoredContent = assetKind === 'textbook_page' && authored(item);
     // 用途不足的持有者仍保护被引用草稿和原创内容，但不展示其引用。
+    const inspected = new Set<FactId>();
     for (const field of ['referencedIds', 'conceptIds'] as const) {
       for (const id of item[field] ?? []) {
         referenced.add(id);
         if (field === 'conceptIds' && hasUserAuthoredContent) authoredConcepts.add(id);
         if (!readable) continue;
-        inspectRef(assetKind, item.id, ctx.labels.name(item.id), field, id, item.sticky === true, hasUserAuthoredContent);
         if (assetKind === 'question' && field === 'conceptIds') recordConceptQuestion(id, item.id);
+        if (inspected.has(id)) continue;
+        inspected.add(id);
+        inspectRef(assetKind, item.id, ctx.labels.name(item.id), field, id, item.sticky === true, hasUserAuthoredContent);
       }
     }
     if (!readable || item.status !== 'draft' || (item.referenceCount ?? 0) > 0) return;

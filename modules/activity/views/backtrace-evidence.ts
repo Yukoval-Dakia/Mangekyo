@@ -1,5 +1,6 @@
 import {
-  isFactNotFound, isFactReadDenied, isFactUnavailable, listFactIds, listLiveFactRows, readFactCommandBirth, readLearnerClock,
+  isFactNotFound, isFactReadDenied, isFactUnavailable, listFactIds, listFactsStatus, listLiveFactRows,
+  listRevisionProvenance, readFactCommandBirth, readLearnerClock,
   type FactId, type FactSnapshot, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
 import { knowledgeEndpointKind, parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
@@ -16,6 +17,7 @@ import { activityEvidenceEventRef, activityEvidenceSlice, type ActivityEvidenceO
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
 import { materialType } from './library-values.ts';
 import { readMasteryRebuttals } from './mastery-rebuttals.ts';
+import { firstWorkbookBirths } from './submission-birth.ts';
 import { asReadTx, catchUnavailable, memoAsync, optionalRecord, tryFactId, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf, WorkbookEvidenceError } from './workbook-read-helpers.ts';
@@ -154,30 +156,55 @@ async function scanBacktraceHelpLevels(
     }
   }
   const levels = new Map<string, DualBacktraceHelpExposure>();
-  const readItem = openMountedWorkbookItems(tx, read, unavailable);
-  const openAttempt = memoAsync(async (id: FactId, paperId: FactId) => {
-    const submission = snapshots.get(id);
-    const paper = snapshots.get(paperId);
-    if (submission?.type !== workbookAttemptType || paper?.type !== workbookPaperType) return;
-    const attempt = workbookAttempt(submission.value);
-    if (!sameWorkbookJson(workbookPaper(paper.value), attempt.paper)) return;
-    const birth = await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
-    if (!birth) return;
-    const [start, frozen] = await Promise.all([factBirthTick(tx, paperId), frozenWorkbookRevision(tx, paperId, birth.tick, null)]);
-    if (!start || !frozen) return;
-    return (item: string) => readItem(submission.ref, { id: paperId, rev: frozen.rev }, item, birth.tick, start);
-  });
-  for (const { input, input: { paperId, itemId }, cutoffTick } of rows) {
-    const key = `${input.attemptId}:${itemId}`;
+  const pending: BacktraceItemRow['input'][] = [];
+  const first = new Set<FactId>();
+  const originals = new Set<FactId>();
+  for (const { input, cutoffTick } of rows) {
+    const { attemptId, paperId, itemId } = input;
     const hit = exposurePriority.find(level => (firstExposure.get(`${paperId}:${itemId}:${level}`) ?? cutoffTick) < cutoffTick);
-    const proof = evidence?.get(`${input.attemptId}:${input.attemptRev}:${itemId}`);
+    const proof = evidence?.get(`${attemptId}:${input.attemptRev}:${itemId}`);
     const known = hit ?? (proof && witnessedExposure.get(proof.helpLevel));
     if (known) {
-      levels.set(key, known);
+      levels.set(`${attemptId}:${itemId}`, known);
       continue;
     }
     if (!verifyMistakes && input.verdict !== 'correct') continue;
-    const found = await catchUnavailable(async () => (await openAttempt(input.attemptId, paperId))?.(itemId), unavailable);
+    const submission = snapshots.get(attemptId);
+    const paper = snapshots.get(paperId);
+    if (submission?.type !== workbookAttemptType || submission.ref.learner !== tx.learner || submission.ref.id !== attemptId ||
+        paper?.type !== workbookPaperType || paper.ref.learner !== tx.learner || paper.ref.id !== paperId) continue;
+    pending.push(input);
+    if (submission.ref.rev === 1) first.add(attemptId);
+    originals.add(paperId);
+  }
+  if (!pending.length) return levels;
+  const [births, heads, origins] = await Promise.all([
+    firstWorkbookBirths(tx, [...first]),
+    listFactsStatus(readTx, [...originals], workbookPaperType),
+    listRevisionProvenance(readTx, [...originals].map(id => ({ id, rev: 1 as Revision }))),
+  ]);
+  const firstPapers = new Set(heads.filter(head => head.currentRev === 1 && head.retractedRev === null).map(head => head.id));
+  const starts = new Map(origins.map(row => [row.id, row.tick]));
+  const readItem = openMountedWorkbookItems(tx, read, unavailable);
+  const openAttempt = memoAsync(async (id: FactId, paperId: FactId) => {
+    const submission = snapshots.get(id)!;
+    const paper = snapshots.get(paperId)!;
+    const attempt = workbookAttempt(submission.value);
+    if (!sameWorkbookJson(workbookPaper(paper.value), attempt.paper)) return;
+    const birth = submission.ref.rev === 1 ? births.get(id) : await verifiedWorkbookBirth(tx, submission, attempt.submittedAt);
+    if (!birth || birth.submittedAt !== attempt.submittedAt) return;
+    const start = starts.get(paperId) ?? await factBirthTick(tx, paperId);
+    if (!start) return;
+    // 单版原卷也必须早于交卷。多版或状态不全时沿用逐版冻结校验。
+    const frozen = firstPapers.has(paperId) && starts.has(paperId)
+      ? BigInt(start) < BigInt(birth.tick) && { rev: 1 as Revision }
+      : await frozenWorkbookRevision(tx, paperId, birth.tick, null);
+    if (!frozen) return;
+    return (item: string) => readItem(submission.ref, { id: paperId, rev: frozen.rev }, item, birth.tick, start);
+  });
+  for (const { attemptId, paperId, itemId } of pending) {
+    const key = `${attemptId}:${itemId}`;
+    const found = await catchUnavailable(async () => (await openAttempt(attemptId, paperId))?.(itemId), unavailable);
     const level = found && witnessedExposure.get(found.process.helpLevel);
     if (level) levels.set(key, level);
   }

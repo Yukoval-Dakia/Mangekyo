@@ -27,6 +27,7 @@ import {
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
 import { KnowledgeMergeConflict } from '@mangekyo/module-content/views/graph-evolution';
+import { KnowledgeEdgeBasisError, parseKnowledgeEdge, readKnowledgeUse } from '@mangekyo/module-content/views/knowledge-edge';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { arr, rec } from '@mangekyo/module-learner/views/mastery';
@@ -36,7 +37,7 @@ import { openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
 import { compact, ContentDomainError } from '@mangekyo/module-content/views/parse';
 import { conceptScopes } from '../core/intake-concepts.ts';
-import { studioLearner } from '../core/identity.ts';
+import { storageRead, studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 import { listGardeningContent, listGardeningDependencies } from '@mangekyo/module-companion/views/gardening-inputs';
 import { readMasterySnapshot } from './graph-mastery-read.ts';
@@ -633,6 +634,30 @@ function planEdgeRetirement(green: GardeningGreenAction, target: HostContentRow,
     ...(typeof goneTargetId === 'string' ? { goneTargetId } : {}),
   });
 }
+async function canRestoreClaim(tx: ReadTransaction, original: Record<string, unknown>, purpose: string) {
+  const access = { read: storageRead(tx), learner: studioLearner };
+  try {
+    for (const use of parseKnowledgeEdge(original).sourceUses) await readKnowledgeUse(access, use, purpose);
+    return true;
+  } catch (error) {
+    if (isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError || error instanceof ContentDomainError) return false;
+    throw error;
+  }
+}
+
+async function eligibleActions(tx: ReadTransaction, plan: GardeningInboxPlan, entries: Map<string, HostContentRow>) {
+  const green = [];
+  for (const action of plan.green) {
+    if (action.actionKind === 'repoint_redirected_reference') {
+      const edge = liveEntry(entries, action.targetId);
+      // 改指保留另一端，撤销还需使用原端点。两者均须在当前快照可重开。
+      if (!edge || !await canRestoreClaim(tx, edge.data, purposeOf(edge.purpose))) continue;
+    }
+    green.push(action);
+  }
+  return { ...plan, green };
+}
+
 function planRepoint(green: GardeningGreenAction, target: HostContentRow, entries: Map<string, HostContentRow>) {
   const { actionId, targetKind, targetId, preview } = green;
   if (targetKind !== 'edge') stale('仅支持改指知识边引用。');
@@ -714,6 +739,7 @@ async function planGardeningUndo(
         reject(403, '原始边依据已撤权或不可用，拒绝重建。', 'target_revoked');
     }
     const purpose: 'storage' | 'teaching' = undo.originalPurpose === 'teaching' ? 'teaching' : 'storage';
+    if (!await canRestoreClaim(tx, original, purpose)) conflict('原始边的依据已变化，无法撤回。');
     const restoredId = factId(stableId('kb-gardening-restored-edge', undoToken));
     return createEdgeCmd(`${keyPrefix}:${undoToken}`, restoredId, purpose, stripEdgeVerification(original));
   };
@@ -830,7 +856,8 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     const effects = await readGardeningEffects(tx);
     const since = Date.parse(snapshot.nowIso) - GARDENING_UNDO_WINDOW_MS;
     const green = effects.green.filter(row => row.recordedAt && Date.parse(row.recordedAt) >= since);
-    const plan = mergeGardeningInbox(buildKbGardeningPlan(snapshot), { ...effects, green }, entries, [], snapshot);
+    const eligible = await eligibleActions(tx, buildKbGardeningPlan(snapshot), entries);
+    const plan = mergeGardeningInbox(eligible, { ...effects, green }, entries, [], snapshot);
     const yellow = plan.yellow.map(p =>
       p.proposalKind === 'merge_duplicate_concepts' ? { ...p, targetRevisions: p.targetIds.map(id => entries.get(id)?.rev ?? 0) } : p);
     return { ...scan, plan: { ...plan, yellow }, effects };

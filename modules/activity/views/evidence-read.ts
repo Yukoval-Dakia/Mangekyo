@@ -10,7 +10,7 @@ import { issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, ret
 import { releasePracticeFeedbackCommand } from './practice-custody-values.ts';
 import {
   allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, isPositiveRevision, memoAsync,
-  openFactOrNull, optionalRecord, recordAt, sameJsonValue, tryFactId,
+  openFactOrNull, optionalRecord, pushToMap, recordAt, sameJsonValue, tryFactId,
 } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation-values.ts';
 import {
@@ -128,8 +128,8 @@ export async function readActivityHelpEvents(
 async function collectHelpEvents(
   tx: ActivityEvidenceReadScope, rows: readonly Rev1FactRow[], read: ActivityFactReader, query: HelpQuery,
   admit: AdmitHelp | undefined, unavailable: (error: unknown) => boolean,
+  births = historyBirths(tx),
 ) {
-  const readTx = asReadTx(tx);
   const cutoff = BigInt(query.cutoff);
   const kinds = query.includeOpens ? ['opened', 'displayed'] : ['displayed'];
   const activitySet = new Set<string>(query.activities);
@@ -145,7 +145,7 @@ async function collectHelpEvents(
   const events: (AdmittedHelpEvent & { value: HelpPresentation })[] = [];
   let omitted = false;
   for (const row of rows) {
-    if (!applies(row) || !await birthOf(readTx, row.id, helpExposureType, [recordHelpExposureCommand])) continue;
+    if (!applies(row) || await births.author(row) === undefined) continue;
     if (query.mode === 'following' && !(row.currentData !== null && sameJsonValue(row.currentData, row.data))) {
       omitted = true;
       continue;
@@ -258,6 +258,36 @@ const controlledHistory = [posttestIssuanceType, posttestSubmissionType, helpExp
 const regularHistory = [workbookAttemptType, workbookPresentationType];
 const readWorkbookHistory = (tx: ActivityEvidenceReadScope) => readRev1Facts(tx, [...controlledHistory, ...regularHistory]);
 
+const historyCommands = new Map<string, { command: string; author?: string }>([
+  [workbookAttemptType, { command: submitWorkbookAttemptCommand, author: 'learner' }],
+  [posttestSubmissionType, { command: submitWorkbookAttemptCommand, author: 'learner' }],
+  [posttestIssuanceType, { command: issuePosttestCommand, author: 'learner' }],
+  [workbookPresentationType, { command: recordWorkbookPresentationCommand }],
+  [helpExposureType, { command: recordHelpExposureCommand }],
+]);
+
+// 同一读快照内共享首版见证。展示与帮助的作者限制由各使用点判断，缺失的见证也记入批读结果。
+function historyBirths(tx: ActivityEvidenceReadScope) {
+  const read = asReadTx(tx);
+  const authors = new Map<FactId, string | undefined>();
+  const single = memoAsync(async (id: FactId, type: string) => {
+    const rule = historyCommands.get(type);
+    return rule && (await birthOf(read, id, type, [rule.command], rule.author))?.author;
+  });
+  const preload = async (rows: readonly Rev1FactRow[]) => {
+    for (const [type, group] of Map.groupBy(rows, row => row.type)) {
+      const rule = historyCommands.get(type);
+      if (!rule) continue;
+      const ids = group.map(row => row.id).filter(id => !authors.has(id));
+      if (!ids.length) continue;
+      const born = await readBirths(read, ids, type, rule.command, rule.author);
+      for (const id of ids) authors.set(id, born.get(id)?.author);
+    }
+  };
+  const author = (row: Rev1FactRow) => authors.has(row.id) ? authors.get(row.id) : single(row.id, row.type);
+  return { preload, author };
+}
+
 export async function workbookItemHistory(
   tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick, ownIssuance?: FactId, windowStart?: Tick,
 ) {
@@ -265,14 +295,10 @@ export async function workbookItemHistory(
   return { seen, cross_help };
 }
 
-const openPaperHistory = (tx: ActivityEvidenceReadScope) => memoAsync(async () => {
+const openPaperHistory = (tx: ActivityEvidenceReadScope, births = historyBirths(tx)) => memoAsync(async () => {
   const readTx = asReadTx(tx);
   const paperIds = await listFactIds(readTx, { types: [workbookPaperType, retentionPaperType], includeRetracted: true });
   const paperHeads = await readActivityFactHeads(tx, paperIds);
-  const submitted = memoAsync((id: FactId, type: string) => birthOf(readTx, id, type, [submitWorkbookAttemptCommand], 'learner'));
-  const presentationBirth = memoAsync((id: FactId, exposure: boolean) => exposure
-    ? birthOf(readTx, id, helpExposureType, [recordHelpExposureCommand])
-    : birthOf(readTx, id, workbookPresentationType, [recordWorkbookPresentationCommand], 'learner'));
   const refs = [...paperHeads.values()].flatMap(({ id, currentRev }) =>
     Array.from({ length: currentRev }, (_, i) => ({ id, rev: (i + 1) as Revision })));
   const revTicks = new Map((await listRevisionProvenance(readTx, refs)).map(row => [`${row.id}:${row.rev}`, row.tick]));
@@ -286,19 +312,18 @@ const openPaperHistory = (tx: ActivityEvidenceReadScope) => memoAsync(async () =
     if (!ownIssuance) return fence;
     for (const row of rows) {
       if (row.type === posttestSubmissionType && row.author === 'learner' && optionalRecord(row.data)?.paperId === ownIssuance &&
-          BigInt(row.tick) < fence && await submitted(row.id, row.type)) fence = BigInt(row.tick);
+          BigInt(row.tick) < fence && await births.author(row) === 'learner') fence = BigInt(row.tick);
     }
     return fence;
   };
-  return { refs, revTicks, getPaperRevData, submitted, submissionFence, presentationBirth };
+  return { refs, revTicks, getPaperRevData, births, submissionFence };
 });
 
 async function itemHistory(
   tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick,
   ownIssuance?: FactId, windowStart?: Tick, history?: readonly Rev1FactRow[], papers = openPaperHistory(tx),
 ) {
-  const readTx = asReadTx(tx);
-  const { refs, revTicks, getPaperRevData, submitted, submissionFence, presentationBirth } = await papers();
+  const { refs, revTicks, getPaperRevData, births, submissionFence } = await papers();
   const targetData = await getPaperRevData(target.paper.id, target.paper.rev);
   const targetQuestion = asRecords(optionalRecord(targetData)?.questions).find(q => q.id === target.itemId);
   if (!targetQuestion) return { seen: false, cross_help: false, cross_exposure: false, cross_feedback: false };
@@ -315,14 +340,14 @@ async function itemHistory(
     }
   };
   for (const { id, rev } of refs) {
+    if (sourceId === null && id !== target.paper.id) continue;
     const tick = revTicks.get(`${id}:${rev}`);
     if (tick && BigInt(tick) < fence) collectMatches(id, id, rev, false, await getPaperRevData(id, rev));
   }
   for (const row of rev1Rows) {
     if (row.type !== posttestIssuanceType || row.author !== 'learner' || row.id === ownIssuance || BigInt(row.tick) >= fence) continue;
     const pRef = recordAt(row.data, 'paper');
-    if (typeof pRef?.id !== 'string' || typeof pRef.rev !== 'number' ||
-        !await birthOf(readTx, row.id, posttestIssuanceType, [issuePosttestCommand], 'learner')) continue;
+    if (typeof pRef?.id !== 'string' || typeof pRef.rev !== 'number' || await births.author(row) !== 'learner') continue;
     collectMatches(pRef.id, row.id, 1, true, await getPaperRevData(pRef.id as FactId, pRef.rev as Revision));
   }
   let seen = matches.some(m => m.controlled);
@@ -331,35 +356,33 @@ async function itemHistory(
   const winStart = windowStart === undefined ? undefined : BigInt(windowStart);
   const matchesByMount = Map.groupBy(matches, m => m.mountId);
   const matchesByMountRev = Map.groupBy(matches, m => `${m.mountId}:${m.mountRev}`);
-  const observeSubmission = async (row: Rev1FactRow, data: Record<string, unknown>) => {
-    const mounted = typeof data.paperId === 'string' ? matchesByMount.get(data.paperId) : undefined;
-    const questions = asRecords(recordAt(data, 'paper')?.questions);
-    if (!mounted || !questions.length || !await submitted(row.id, row.type)) return;
-    const hit = mounted.filter(m => questions.some(q => q.id === m.itemId && matchesTarget(m.paperId, q)));
-    seen ||= hit.length > 0;
-    crossFeedback ||= (winStart === undefined || BigInt(row.tick) >= winStart) &&
-      hit.some(m => m.paperId !== target.paper.id && hasFeedbackFor(data, m.itemId));
-  };
-  const observePresentation = async (row: Rev1FactRow, data: Record<string, unknown>) => {
+  for (const row of rev1Rows) {
+    const data = BigInt(row.tick) < fence ? optionalRecord(row.data) : undefined;
+    if (!data) continue;
     const exposure = row.type === helpExposureType;
+    if (exposure ? data.kind !== 'opened' && data.kind !== 'displayed' : row.author !== 'learner') continue;
+    if (row.type === workbookAttemptType || row.type === posttestSubmissionType) {
+      const mounted = typeof data.paperId === 'string' ? matchesByMount.get(data.paperId) : undefined;
+      if (!mounted) continue;
+      const questions = asRecords(recordAt(data, 'paper')?.questions);
+      if (!questions.length || await births.author(row) !== 'learner') continue;
+      const hit = mounted.filter(m => questions.some(q => q.id === m.itemId && matchesTarget(m.paperId, q)));
+      seen ||= hit.length > 0;
+      crossFeedback ||= (winStart === undefined || BigInt(row.tick) >= winStart) &&
+        hit.some(m => m.paperId !== target.paper.id && hasFeedbackFor(data, m.itemId));
+      continue;
+    }
+    if (!exposure && row.type !== workbookPresentationType) continue;
     const ref = exposure ? recordAt(data, 'mount', 'issuance') : optionalRecord(data.paper);
-    if (!ref) return;
+    if (!ref) continue;
     const items = exposure ? [recordAt(data, 'mount', 'item')?.itemId, ...asRecords(data.alsoAppliesTo).map(h => h.itemId)] : data.items;
     const hit = matchesByMountRev.get(`${ref.id}:${ref.rev}`)?.filter(m => hasItem(items, m.itemId));
-    if (!hit?.length) return;
-    if (!await presentationBirth(row.id, exposure)) return;
+    if (!hit?.length) continue;
+    const author = await births.author(row);
+    if (exposure ? author === undefined : author !== 'learner') continue;
     seen = true;
     crossExposure ||= (exposure || data.kind === 'solution') && hit.some(m => m.paperId !== target.paper.id);
-  };
-  const observe = async (row: Rev1FactRow) => {
-    const data = BigInt(row.tick) < fence ? optionalRecord(row.data) : undefined;
-    if (!data) return;
-    const help = row.type === helpExposureType;
-    if (help ? data.kind !== 'opened' && data.kind !== 'displayed' : row.author !== 'learner') return;
-    if (help || row.type === workbookPresentationType) await observePresentation(row, data);
-    else if (row.type === workbookAttemptType || row.type === posttestSubmissionType) await observeSubmission(row, data);
-  };
-  for (const row of rev1Rows) await observe(row);
+  }
   return { seen, cross_help: crossExposure || crossFeedback, cross_exposure: crossExposure, cross_feedback: crossFeedback };
 }
 
@@ -420,20 +443,38 @@ async function inlineHistory(tx: ActivityEvidenceReadScope, paperIds: readonly F
   return { livePresById: new Map(live.map(row => [row.id, row])), rev1Rows: rows };
 }
 
+// 按首版挂载位置索引本卷展示和帮助。跨卷同源与后测判定仍核对完整历史。
+function historyByPaper(rows: readonly Rev1FactRow[]) {
+  const byPaper = new Map<string, Rev1FactRow[]>();
+  for (const row of rows) {
+    const data = optionalRecord(row.data);
+    const mount = optionalRecord(data?.mount);
+    const keys = row.type === helpExposureType ? [mount?.activityId, optionalRecord(mount?.issuance)?.id]
+      : [row.type === workbookPresentationType ? optionalRecord(data?.paper)?.id : data?.paperId];
+    for (const key of new Set(keys)) if (typeof key === 'string') pushToMap(byPaper, key, row);
+  }
+  return byPaper;
+}
+
 export function openMountedWorkbookItems(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean = isFactUnavailable,
   fullHistoryOnOverflow = false,
 ) {
   const readTx = asReadTx(tx);
-  const presentation = memoAsync((id: FactId) => birthOf(readTx, id, workbookPresentationType, [recordWorkbookPresentationCommand]));
   const grantsOnly = memoAsync((id: FactId, from: Revision, to: Revision) => revisionsOnlyChangeGrants(readTx, id, from, to));
-  const papers = openPaperHistory(tx);
+  const births = historyBirths(tx);
+  const papers = openPaperHistory(tx, births);
   const inline = new Map<FactId, Awaited<ReturnType<typeof inlineHistory>>>();
-  const storageRead = snapshotFactReaders(readTx)('storage', () => true);
+  const storageRead: ActivityFactReader = snapshotFactReaders(readTx)('storage', () => true);
   const permitFor = memoAsync((id: FactId) => openFactOrNull(storageRead, id));
-  const displays = new Map<FactId, string | undefined>();
-  const submitted = memoAsync(async (id: FactId) =>
-    !!await birthOf(readTx, id, workbookAttemptType, [submitWorkbookAttemptCommand], 'learner'));
+  const preload = async (rows: readonly Rev1FactRow[], live: Iterable<LiveFactRow>) => {
+    if (!storageRead.preloadFollowing) return;
+    await births.preload(rows);
+    await storageRead.preloadFollowing([...live].flatMap(row => {
+      const permit = tryFactId(optionalRecord(row.data)?.permit);
+      return permit ? [permit] : [];
+    }));
+  };
   const loadInline = async (ids: readonly FactId[]): Promise<void> => {
     if (!ids.length) return;
     const history = await inlineHistory(tx, ids);
@@ -448,31 +489,19 @@ export function openMountedWorkbookItems(
       inline.set(ids[0]!, undefined);
       return;
     }
-    // Keep every historical mount, but only walk the current paper's rows for each item.
-    const byPaper = new Map(ids.map(id => [id, [] as Rev1FactRow[]]));
-    for (const row of history.rev1Rows) {
-      const data = optionalRecord(row.data);
-      const mount = optionalRecord(data?.mount);
-      const keys = row.type === helpExposureType ? [mount?.activityId, optionalRecord(mount?.issuance)?.id]
-        : [row.type === workbookPresentationType ? optionalRecord(data?.paper)?.id : data?.paperId];
-      for (const key of new Set(keys)) if (typeof key === 'string') byPaper.get(key as FactId)?.push(row);
-    }
-    for (const [id, rev1Rows] of byPaper) inline.set(id, { livePresById: history.livePresById, rev1Rows });
-    const presentations = history.rev1Rows.filter(row => row.type === workbookPresentationType).map(row => row.id);
-    if (!presentations.length) return;
-    const born = await readBirths(readTx, presentations, workbookPresentationType, recordWorkbookPresentationCommand);
-    for (const id of presentations) displays.set(id, born.get(id)?.author);
-    await storageRead.preloadFollowing([...history.livePresById.values()].flatMap(row => {
-      const permit = tryFactId(optionalRecord(row.data)?.permit);
-      return permit ? [permit] : [];
-    }));
+    const byPaper = historyByPaper(history.rev1Rows);
+    for (const id of ids) inline.set(id, { livePresById: history.livePresById, rev1Rows: byPaper.get(id) ?? [] });
+    await preload(history.rev1Rows.filter(row => row.type === workbookPresentationType), history.livePresById.values());
   };
-  const displayedBy = async (id: FactId) => displays.has(id) ? displays.get(id) : (await presentation(id))?.author;
   const snapshot = memoAsync(async () => {
     const [live, history] = await Promise.all([
       listLiveFactRows(readTx, { types: [workbookPresentationType], purpose: 'storage' }), readWorkbookHistory(tx),
     ]);
-    return { livePresById: new Map(live.map(row => [row.id, row])), rev1Rows: history };
+    await preload(history, live);
+    return {
+      livePresById: new Map(live.map(row => [row.id, row])), rev1Rows: history,
+      byPaper: historyByPaper(history), help: history.filter(row => row.type === helpExposureType),
+    };
   });
   const open = async (
     submission: FactRef, paper: HelpRef, itemId: string, cutoff: Tick, windowStart?: Tick, inlineQuestion?: WorkbookQuestion,
@@ -480,13 +509,15 @@ export function openMountedWorkbookItems(
     const localOnly = inlineQuestion?.id === itemId && !inlineQuestion.sourceQuestionRef;
     const cutoffTick = BigInt(cutoff);
     if (localOnly && !inline.has(paper.id)) await loadInline([paper.id]);
-    let observed = localOnly ? inline.get(paper.id) : await snapshot();
-    if (!observed && fullHistoryOnOverflow) observed = await snapshot();
+    const local = localOnly ? inline.get(paper.id) : undefined;
+    const full = !localOnly || (!local && fullHistoryOnOverflow) ? await snapshot() : undefined;
+    const observed = local ?? full;
     if (!observed) {
       const process = activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []);
       return { process, relevant: [], unassistedRetry: false };
     }
     const { livePresById, rev1Rows } = observed;
+    const localRows = full ? full.byPaper.get(paper.id) ?? [] : rev1Rows;
     const coverage = { displayed: false, revealed: false, priorFeedback: false };
     const revs = new Set([paper.rev, rev1]);
     const observePresentation = async (row: Rev1FactRow, data: Record<string, unknown>) => {
@@ -494,7 +525,7 @@ export function openMountedWorkbookItems(
       if (ref?.id !== paper.id) return;
       const containsItem = hasItem(data.items, itemId);
       if ('issuanceId' in data || (data.kind === 'solution' && containsItem)) {
-        coverage.revealed ||= await displayedBy(row.id) !== undefined;
+        coverage.revealed ||= await births.author(row) !== undefined;
         return;
       }
       const live = livePresById.get(row.id);
@@ -503,22 +534,23 @@ export function openMountedWorkbookItems(
       // An earlier display can witness the same questions only across an uninterrupted chain of grant changes.
       if (ref.rev !== paper.rev && (ref.rev > paper.rev || !await grantsOnly(paper.id, ref.rev, paper.rev))) return;
       revs.add(ref.rev);
-      if (coverage.displayed || !sameJsonValue(row.data, live.data) || await displayedBy(row.id) !== 'learner') return;
+      if (coverage.displayed || !sameJsonValue(row.data, live.data) || await births.author(row) !== 'learner') return;
       const permitId = tryFactId(data.permit);
       const permit = permitId && await permitFor(permitId);
       coverage.displayed = !!permit && allowsPurpose(permit.purpose, 'storage');
     };
-    for (const row of rev1Rows) {
+    for (const row of localRows) {
       const data = BigInt(row.tick) < cutoffTick ? optionalRecord(row.data) : undefined;
       if (!data) continue;
       if (row.type === workbookPresentationType) await observePresentation(row, data);
       else if (!coverage.priorFeedback && row.type === workbookAttemptType && row.author === 'learner' &&
           data.paperId === paper.id && hasFeedbackFor(data, itemId)) {
-        coverage.priorFeedback = await submitted(row.id);
+        coverage.priorFeedback = await births.author(row) === 'learner';
       }
     }
     const { events, omitted } = await collectHelpEvents(
-      tx, rev1Rows, read, { activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true }, undefined, unavailable,
+      tx, full?.help ?? localRows, read, { activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true },
+      undefined, unavailable, births,
     );
     // Help on any recorded mount remains disqualifying, even without an eligible question display.
     events.forEach(({ value: { mount } }) => {

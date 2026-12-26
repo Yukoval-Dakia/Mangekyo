@@ -253,10 +253,33 @@ export function markHint(progress: ReadonlyMap<string, CardProgress>, card: Sess
 
 export type Cloze = { readonly target: string; readonly segments: readonly { readonly blank: boolean; readonly text: string }[] };
 
+// 只用兼容归一化文本匹配。按字素映回原文 UTF-16 下标，保留连字、组合音标和标点。
+function clozeSegments(example: string, target: string) {
+  const normalized = example.normalize('NFKC');
+  const parts = sentenceSegments(normalized, target.normalize('NFKC'));
+  if (normalized === example) return parts;
+  const offsets = new Map([[0, 0]]);
+  let length = 0;
+  for (const { segment, index } of new Intl.Segmenter().segment(example)) {
+    length += segment.normalize('NFKC').length;
+    offsets.set(length, index + segment.length);
+  }
+  let cursor = 0;
+  let start = 0;
+  for (const part of parts) {
+    cursor += part.text.length;
+    const end = offsets.get(cursor);
+    if (end === undefined) return []; // 命中落在展开字素内部，退回自核。
+    part.text = example.slice(start, end);
+    start = end;
+  }
+  return parts;
+}
+
 export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example'>): Cloze | undefined {
   const target = (card.cloze?.target ?? card.head).trim();
   if (!/[\p{L}\p{N}]/u.test(target)) return;
-  const segments = sentenceSegments(card.example ?? '', target);
+  const segments = clozeSegments(card.example ?? '', target);
   if (!segments.some(s => s.blank) || !segments.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return;
   return { target, segments };
 }

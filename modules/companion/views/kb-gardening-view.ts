@@ -123,6 +123,12 @@ export function mergeGardeningInbox(
   snapshot?: KbGardeningSnapshot,
 ): GardeningInboxPlan {
   const resolved = new Set(effects.decisions.map(row => row.proposalId));
+  // 旧版曾为同一持有者、目标和版本的两种投影各发一张提议。任一决定均应生效。
+  for (const id of resolved) {
+    if (!id.startsWith('yellow:dangling:')) continue;
+    if (id.includes(':conceptIds:')) resolved.add(id.replace(':conceptIds:', ':referencedIds:'));
+    if (id.includes(':referencedIds:')) resolved.add(id.replace(':referencedIds:', ':conceptIds:'));
+  }
   const pbYellows: GardeningYellowProposal[] = playbookProposals
     .filter(i => !i.sticky && !resolved.has(i.proposalId))
     .map(i => ({

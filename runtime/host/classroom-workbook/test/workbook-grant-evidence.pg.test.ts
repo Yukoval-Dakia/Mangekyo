@@ -590,6 +590,9 @@ studioPgTest(`MAN-625/626/627 两份历史卷 ${history} 与本卷 ${current} �
     } });
     const hold = await companionHolder(db);
     await hold('past', first, true);
+    const { threads } = (await openTransparency(db).memoryOverview()).memoryNetwork;
+    const recent = threads.find(t => t.conceptId === conceptId)?.attempts;
+    expect(recent).toMatchObject([{ href: expect.stringContaining(`attempt=${support[1]!.id}&item=q1`) }]);
     await hold('concept-hold', conceptId, true);
     const after = await trace();
     expect(after.status).toBe(200);
