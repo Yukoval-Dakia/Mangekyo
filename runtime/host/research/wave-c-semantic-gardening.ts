@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   commandId, createAuthorizedFactReader, factId, iterateEffectRows, iterateObjectCatalog, iteratePendingProposals,
   KernelCommandError, listEffectRows, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
-  readEffectReceipt, readFactCommandBirth, readFactsWithRevs, readObjectCatalog, readRecordedCommand,
+  readDurableJobRequest, readEffectReceipt, readFactCommandBirth, readFactsWithRevs, readObjectCatalog, readRecordedCommand,
   recordCompletedEffect, undoCommand,
   type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type ExternalSourceRecipient, type FactId,
   type FactSnapshot, type Json, type LiveFactRow, type LoadedModule, type ReadTransaction, type Revision, type Tick,
@@ -892,6 +893,33 @@ export type InquiryConsumptionRecord = Readonly<{
   readonly witnesses: readonly AgentSource[];
 }>;
 
+async function inquiryPrepRequest(
+  db: Db, jobs: DurableJobManager, dedupKey: string, basisStep: string, witnesses: readonly AgentSource[],
+) {
+  const current = stableId('wave-c-inq-fail', dedupKey);
+  const legacy = stableId('faculty-cls-prep', `inq-${dedupKey}`);
+  const host = studioHost(db);
+  let requestId = current;
+  // 入队后可能尚未写入议题回执。精确查两种旧键，包含已完成或已取消的作业。
+  for (const key of [current, legacy]) {
+    const prior = await host.snapshot(tx => readDurableJobRequest(tx, FACULTY_PREP_JOB_KIND, key));
+    if (!prior) continue;
+    const input = (await jobs.get(prior.id))?.input;
+    if (key === current) requestId = stableId('wave-c-inq-fail', dedupKey, basisStep);
+    // 无对象信号也可能带有相同目录见证，必须先核对主概念。
+    if (input?.conceptId !== witnesses[0]!.id) continue;
+    const sources = input.sources;
+    if (Array.isArray(sources) && sources.length) {
+      // 旧信号带的是整个目录的依据，议题消费者只带本条见证。
+      const sameBasis = key === current ? isDeepStrictEqual(sources, witnesses)
+        : witnesses.every(w => sources.some(s => isDeepStrictEqual(s, w)));
+      if (!sameBasis) continue;
+    }
+    return { requestId: key, existing: true };
+  }
+  return { requestId, existing: false };
+}
+
 /**
  * Consume all 6 inquiryBacklog kinds within unified faculty cruise:
  * - Verifies every subject under background-research (no holds, no storage-only, no curiosity private domain).
@@ -1063,8 +1091,10 @@ export async function consumeInquiryBacklog(params: Readonly<{
     if (entry.kind === 'investigate_repeatedly_failing_concept') {
       const matched = inspected.misconceptions.some(m => asRecord(m.data).conceptId === primary.ref.id);
       if (canDispatch && params.jobs) {
-        const reqId = stableId('wave-c-inq-fail', entry.dedupKey);
-        const queued = await schedule_agent_job.enqueueOnce(params.db, params.jobs, FACULTY_PREP_JOB_KIND, {
+        const { requestId: reqId, existing } = await inquiryPrepRequest(
+          params.db, params.jobs, entry.dedupKey, basisStep, witnesses,
+        );
+        const queued = existing ? 0 : await schedule_agent_job.enqueueOnce(params.db, params.jobs, FACULTY_PREP_JOB_KIND, {
           requestId: reqId, topic: primaryTitle, minutes: 20, conceptId: primary.ref.id,
           sources: witnesses, rationale: entry.rationale, budgetUsd: jobBudget,
         });
