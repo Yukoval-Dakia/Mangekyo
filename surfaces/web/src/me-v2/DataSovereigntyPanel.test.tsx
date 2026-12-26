@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
+import { json, mockFetch } from '../__tests__/http';
 import { CARE_PAUSE_CHANGED_EVENT } from '../research';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
@@ -15,8 +16,7 @@ beforeEach(() => {
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:folio');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-    const url = String(input instanceof Request ? input.url : input);
+  mockFetch(url => {
     calls.push(url);
     if (url.startsWith('/api/export?')) {
       const opted = new URL(url, 'http://localhost').searchParams.get('includePersonalTakeaways') === '1';
@@ -33,69 +33,48 @@ beforeEach(() => {
       });
     }
     if (url === '/api/data/export') {
-      return new Response(JSON.stringify({
+      return json({
         exportedAt: '2026-05-20T00:00:00Z', deletionWatermark: '0', summary: { factCount: 1, derivationCount: 0 },
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      });
     }
-    return new Response(JSON.stringify({ items: [], receipts: [] }), {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    });
+    return json({ items: [], receipts: [] });
   });
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
+  vi.unstubAllGlobals().restoreAllMocks();
 });
 
 describe('MAN-609 DataSovereigntyPanel 手账显式许可开关', () => {
   it('默认不勾选；勾选前后下载与打印共用同一开关且不改变 JSON 归档', async () => {
     const printed: string[] = [];
-    const origPrint = window.print;
-    window.print = vi.fn(() => {
-      printed.push(document.querySelector('.study-folio-print')?.textContent ?? '');
+    vi.stubGlobal('print', () => {
+      printed.push(document.querySelector('.study-folio-print')!.textContent ?? '');
     });
-    try {
-      await using view = scoped(await mountComponent(<DataSovereigntyPanel />));
-      const card = view.container.querySelector('[aria-labelledby="me-v2-export"]')!;
-      const box = card.querySelector<HTMLInputElement>('.me-v2-export-optin input[type="checkbox"]')!;
-      const [archiveBtn, folioBtn] = [...card.querySelectorAll<HTMLButtonElement>('.me-v2-export-actions button')];
-      const printBtn = () => card.querySelector<HTMLButtonElement>('.m3-banner button');
-
-      expect(box.checked).toBe(false);
-      await clickElement(folioBtn!);
-      await flushMicrotasks();
-      expect(calls.filter(u => u.startsWith('/api/export'))).toEqual(['/api/export?format=folio']);
-      await clickElement(printBtn()!);
-      await flushMicrotasks();
-      expect(calls.filter(u => u.startsWith('/api/export'))).toEqual([
-        '/api/export?format=folio', '/api/export?format=folio',
-      ]);
-      expect(printed.at(-1)).not.toContain('CO_2');
-
-      await clickElement(box);
-      expect(box.checked).toBe(true);
+    await using view = scoped(await mountComponent(<DataSovereigntyPanel />));
+    const card = view.container.querySelector('[aria-labelledby="me-v2-export"]')!;
+    const box = card.querySelector<HTMLInputElement>('.me-v2-export-optin input[type="checkbox"]')!;
+    const [archiveBtn, folioBtn] = [...card.querySelectorAll<HTMLButtonElement>('.me-v2-export-actions button')];
+    const printBtn = () => card.querySelector<HTMLButtonElement>('.m3-banner button');
+    const downloads: string[] = [];
+    for (const [step, opted] of [false, true, false].entries()) {
+      if (step) await clickElement(box);
+      expect(box.checked).toBe(opted);
       expect(printBtn()).toBeNull();
-      await clickElement(folioBtn!);
-      await flushMicrotasks();
-      await clickElement(printBtn()!);
-      await flushMicrotasks();
-      expect(calls.filter(u => u.startsWith('/api/export')).slice(-2)).toEqual([
-        '/api/export?format=folio&includePersonalTakeaways=1',
-        '/api/export?format=folio&includePersonalTakeaways=1',
-      ]);
-      expect(printed.at(-1)).toContain('CO_2');
-
-      await clickElement(archiveBtn!);
-      await flushMicrotasks();
-      expect(calls).toContain('/api/data/export');
-
-      await clickElement(box);
-      expect(box.checked).toBe(false);
-      await clickElement(folioBtn!);
-      await flushMicrotasks();
-      expect(calls.filter(u => u.startsWith('/api/export')).at(-1)).toBe('/api/export?format=folio');
-    } finally {
-      window.print = origPrint;
+      const path = '/api/export?format=folio' + (opted ? '&includePersonalTakeaways=1' : '');
+      for (const action of ['download', 'print']) {
+        await clickElement(action === 'download' ? folioBtn! : printBtn()!);
+        await flushMicrotasks();
+        downloads.push(path);
+        expect(calls.filter(u => u.startsWith('/api/export')), action).toEqual(downloads);
+      }
+      expect(printed).toHaveLength(step + 1);
+      expect(printed[step]!.includes('CO_2')).toBe(opted);
+      if (opted) {
+        await clickElement(archiveBtn!);
+        await flushMicrotasks();
+        expect(calls).toContain('/api/data/export');
+      }
     }
   });
 });
@@ -118,31 +97,20 @@ describe('MAN-555 最近模型调用可读性与周报折叠分隔', () => {
         id: 'c4', label: '学生原文敏感片段', route: '01JABC1234567890ABCDEFGHJK', state: 'started',
       },
     ];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-      const url = String(input instanceof Request ? input.url : input);
-      if (url === '/api/ai/activity') {
-        return new Response(JSON.stringify({
-          asOf: '2026-12-20T10:00:00.000Z', running: [], handoffs: [], recentTools: [], pendingProposals: [],
-          usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: activityCalls },
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    });
+    mockFetch(url => url === '/api/ai/activity' ? json({
+      asOf: '2026-12-20T10:00:00.000Z', running: [], handoffs: [], recentTools: [], pendingProposals: [],
+      usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: activityCalls },
+    }) : json({}));
 
     await using view = scoped(await mountComponent(<ModelBudgetPanel />));
     await flushMicrotasks(8);
     const rows = [...view.container.querySelectorAll('ol.me-v2-routes li')];
-    expect(rows).toHaveLength(4);
-    expect(rows[0]!.querySelector('strong')?.textContent).toBe('同伴对话');
+    expect(rows.map(row => row.querySelector('strong')?.textContent))
+      .toEqual(['同伴对话', '试卷视觉识题', '模型调用', '模型调用']);
     expect(rows[0]!.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-20T09:30:00.000Z');
-    expect(rows[1]!.querySelector('strong')?.textContent).toBe('试卷视觉识题');
-    expect(rows[1]!.querySelector('time')).toBeNull();
-    expect(rows[1]!.textContent).not.toContain('990002');
-    expect(rows[2]!.querySelector('strong')?.textContent).toBe('模型调用');
-    expect(rows[2]!.querySelector('time')).toBeNull();
-    expect(rows[2]!.textContent).not.toMatch(/tool:exa_search|sk-secret|sk-leak|990003/);
-    expect(rows[3]!.querySelector('strong')?.textContent).toBe('模型调用');
-    expect(rows[3]!.textContent).not.toMatch(/学生原文|01JABC1234567890ABCDEFGHJK/);
+    for (const row of rows.slice(1)) expect(row.querySelector('time')).toBeNull();
+    expect(view.container.textContent)
+      .not.toMatch(/99000[123]|tool:exa_search|sk-secret|sk-leak|学生原文|01JABC1234567890ABCDEFGHJK/);
 
     activityCalls = [];
     await using empty = scoped(await mountComponent(<ModelBudgetPanel />));
@@ -154,8 +122,7 @@ describe('MAN-555 最近模型调用可读性与周报折叠分隔', () => {
     let payload = {
       receipts: [], totalCount: 0, paused: false, carePaused: false, researchDisabled: false, lastSilentDaysAgo: null,
     };
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    mockFetch(() => json(payload));
 
     await using view = scoped(await mountComponent(<SilentActionReceipts />));
     await flushMicrotasks(8);

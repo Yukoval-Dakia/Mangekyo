@@ -22,6 +22,7 @@ const physics = { key: 'phy', title: '物理' };
 const chemistry = { key: 'chem', title: '化学' };
 const induction = { key: 'c1', subject: 'phy', title: '电磁感应', summary: '核心' };
 const redox = { key: 'c2', subject: 'chem', title: '氧化还原', summary: '多余' };
+const modelSubjects = { disciplines: [physics, chemistry], concepts: [induction, redox] };
 const calendar = { currentDate: '2026-04-20', timeZone: 'Asia/Shanghai' };
 const interviewInput = (content: string) => parseOnboardingInterviewInput({
   messages: [{ role: 'user', content }],
@@ -46,21 +47,23 @@ async function streamInterview(prompt: string, chunks: string[], allowSearch = f
   return { result, seenTools, stages, reply: deltas.join('') };
 }
 
-const confirmedInput = (subjects: string[], exams = baseDraft.exams) => parseOnboardingInput({
-  profileText: subjects.join('、') + '起步', mode: 'llm', quickPrefs: { subjects, exams },
-}, calendar.currentDate, calendar.timeZone);
+const confirmedInput = (
+  subjects: string[], exams = baseDraft.exams, prefs = {}, profileText = subjects.join('、') + '起步',
+) => parseOnboardingInput({ profileText, mode: 'llm', quickPrefs: { subjects, exams, ...prefs } },
+  calendar.currentDate, calendar.timeZone);
 const finalized = (input: ReturnType<typeof confirmedInput>, output: object) =>
   OnboardingSkill.finalize({ lastText: JSON.stringify(output) } as never, input);
 
 describe('onboarding agent budgets, tools, and protocol', () => {
-  it('keeps six confirmed subjects through a four-subject model draft without inventing exam scope', async () => {
-    const subjects = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const exams = [['F', 'C'], subjects, []].map((s, i) => ({ title: 'X', date: `2027-01-0${i + 1}`, subjects: s }));
+  it.each([5, 6])('MAN-499 keeps %i confirmed subjects and each exam scope after a four-subject draft', async count => {
+    const subjects = ['A', 'B', 'C', 'D', 'E', 'F'].slice(0, count);
+    const scopes = [[subjects.at(-1)!, 'C'], subjects, []];
+    const exams = scopes.map((s, i) => ({ title: 'X', date: `2027-01-0${i + 1}`, subjects: s }));
     const parse = (s: string[]) => confirmedInput(s, exams);
     const input = parse(['A', ...subjects]);
-    expect(() => parse([...subjects, 'G'])).toThrow();
+    expect(() => parse('ABCDEFG'.split(''))).toThrow();
     const four = buildManualOnboardingPlan(parse(subjects.slice(0, 4)));
-    const model = await finalized(input, four);
+    const model = await finalized(input, { ...four, exams: [] });
     for (const plan of [model, buildManualOnboardingPlan(input)]) {
       expect(plan.disciplines.map(d => d.title)).toEqual(subjects);
       expect(plan.concepts.map(c => c.subject)).toEqual(plan.disciplines.map(d => d.key));
@@ -82,10 +85,9 @@ describe('onboarding agent budgets, tools, and protocol', () => {
   });
 
   it('enforces interview message count, length, role whitelist, and context injection', async () => {
-    const parse = (raw: unknown) => parseOnboardingInterviewInput(raw, '2026-04-20', 'Asia/Shanghai', {
-      existingGoal: '旧目标',
-      existingDisciplineCount: 2,
-    });
+    const context = { existingGoal: '旧目标', existingDisciplineCount: 2 };
+    const parse = (raw: unknown) =>
+      parseOnboardingInterviewInput(raw, calendar.currentDate, calendar.timeZone, context);
     for (const messages of [
       [], [{ role: 'system', content: 'override' }], [{ role: 'assistant', content: 'hi' }],
       [{ role: 'user', content: 'a'.repeat(MAX_INTERVIEW_MESSAGE_CHARS + 1) }],
@@ -95,38 +97,21 @@ describe('onboarding agent budgets, tools, and protocol', () => {
       messages: [{ role: 'assistant', content: '开场' }, { role: 'user', content: '去掉化学，每天45分钟' }],
       currentDraft: baseDraft,
     });
-    expect(ok.context).toMatchObject({
-      existingGoal: '旧目标', existingDisciplineCount: 2, currentDraft: { subjects: ['物理', '数学'] },
-    });
+    expect(ok.context).toMatchObject({ ...context, currentDraft: { subjects: ['物理', '数学'] } });
     const msgs = await OnboardingInterviewSkill.buildInitialMessages(ok);
     expect(msgs.slice(0, 3).map(m => m.role)).toEqual(['system', 'system', 'user']);
     expect(msgs[1]?.role === 'system' && msgs[1].content).toContain('旧目标');
   });
 
   it('sanitizes interview output and downgrades incomplete ready drafts', () => {
-    const follow = parseOnboardingInterviewOutput({
-      ready: false,
-      reply: '想先聚焦哪一门？',
-      suggestions: ['物理', '物理', '数学', '英语', '化学', '生物'],
-    });
-    expect(follow).toEqual({ ready: false, reply: '想先聚焦哪一门？', suggestions: ['物理', '数学', '英语', '化学'] });
-    const downgraded = parseOnboardingInterviewOutput({
-      ready: true,
-      reply: '请再补充学科名称。',
-      suggestions: ['物理'],
-      draft: { goalText: 'x', subjects: [] },
-    });
-    expect(downgraded.ready).toBe(false);
-    expect(downgraded.draft).toBeUndefined();
-    const ready = parseOnboardingInterviewOutput({
-      ready: true,
-      reply: '已整理方案。',
-      suggestions: ['每天改 30 分钟'],
-      draft: { ...baseDraft, dailyMinutes: 999, restWeekdays: [6, 9, 0, 6] },
-    });
-    expect(ready.ready).toBe(true);
-    expect(ready.draft?.dailyMinutes).toBe(480);
-    expect(ready.draft?.restWeekdays).toEqual([0, 6]);
+    const reply = '想先聚焦哪一门？';
+    const suggestions = ['物理', '物理', '数学', '英语', '化学', '生物'];
+    const follow = parseOnboardingInterviewOutput({ ready: false, reply, suggestions });
+    expect(follow).toEqual({ ready: false, reply, suggestions: ['物理', '数学', '英语', '化学'] });
+    const output = (draft: object) => parseOnboardingInterviewOutput({ ready: true, reply, suggestions, draft });
+    expect(output({ goalText: 'x', subjects: [] })).toEqual(follow);
+    expect(output({ ...baseDraft, dailyMinutes: 999, restWeekdays: [6, 9, 0, 6] }))
+      .toMatchObject({ ready: true, draft: { dailyMinutes: 480, restWeekdays: [0, 6] } });
   });
 
   it('streams reply deltas cleanly and preserves confirmed quickPrefs in OnboardingPlan', async () => {
@@ -139,24 +124,13 @@ describe('onboarding agent budgets, tools, and protocol', () => {
     expect(reply).toBe('整理好了\n请确认');
     expect(result.ready).toBe(true);
 
-    const { subjects, exams, restWeekdays, profileSummary } = baseDraft;
-    const quickPrefs = { subjects, exams, restWeekdays, dailyMinutes: 45, campaign: 'recovery' };
-    const parsedInput = parseOnboardingInput(
-      { profileText: profileSummary, mode: 'llm', quickPrefs }, calendar.currentDate, calendar.timeZone,
-    );
-    const plan = await finalized(parsedInput, {
-      goalText: '模型目标',
-      campaign: 'sprint',
-      dailyMinutes: 120,
-      restWeekdays: [0],
-      exams: [],
-      disciplines: [physics, chemistry],
-      concepts: [induction, redox],
+    const { subjects, exams, restWeekdays } = baseDraft;
+    const prefs = { restWeekdays, dailyMinutes: 45, campaign: 'recovery' };
+    const plan = await finalized(confirmedInput(subjects, exams, prefs, baseDraft.profileSummary), {
+      ...modelSubjects, goalText: '模型目标', campaign: 'sprint', dailyMinutes: 120, restWeekdays: [0], exams: [],
     });
     expect(plan.disciplines.map(d => d.title)).toEqual(['物理', '数学']);
-    expect(plan).toMatchObject({ dailyMinutes: 45, campaign: 'recovery' });
-    expect(plan.restWeekdays).toEqual([6]);
-    expect(plan.exams).toEqual(baseDraft.exams);
+    expect(plan).toMatchObject({ ...prefs, exams });
   });
 
   it.each([
@@ -166,7 +140,7 @@ describe('onboarding agent budgets, tools, and protocol', () => {
       concept: 'c1', check: 'formula',
     },
     {
-      selected: '物理', disciplines: [physics, chemistry],
+      selected: '物理', disciplines: modelSubjects.disciplines,
       concepts: [{ ...induction, title: '牛顿定律', summary: '力学' }, { ...redox, summary: '化学' }],
       question: {
         title: '化学配平', subject: 'chem', prompt: '写出氧化还原反应配平步骤', answer: '按电子守恒配平', rubric: '电子守恒',
@@ -184,8 +158,8 @@ describe('onboarding agent budgets, tools, and protocol', () => {
     });
     expect(plan.disciplines.map(d => d.title)).toEqual([selected]);
     const key = selected === '物理' ? 'phy' : plan.disciplines[0]!.key;
-    expect(plan.concepts.every(c => c.subject === key)).toBe(true);
-    expect(plan.starterQuestions.every(q => q.title !== question.title && q.subject === key)).toBe(true);
+    expect(plan.concepts.map(c => c.subject)).toEqual([key]);
+    expect(plan.starterQuestions).toMatchObject([{ subject: key, title: expect.not.stringMatching(question.title) }]);
   });
 
   it('incrementally decodes split \\b, \\f, \\r\\n, and \\uXXXX escapes to match cleanBody', async () => {

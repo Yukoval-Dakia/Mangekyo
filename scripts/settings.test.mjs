@@ -1,47 +1,41 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
+import { writeFile } from 'node:fs/promises';
+import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { join } from 'node:path';
 import { mcpRevision, resolveMcpGrants, routeMatchesInput } from '../runtime/host/core/harness.ts';
 import { loadSettings, publicSettings, saveSettings } from '../runtime/host/core/settings.ts';
 
-let directory = '', file = '', priorVaultDirectory;
+const withProfile = tempRepoFixture('mangekyo-settings-');
 
-const saveProviders = (providers, values = {}) => saveSettings({providers, ...values});
-
-beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'mangekyo-settings-'));
-  file = join(directory, 'provider.json');
-  priorVaultDirectory = process.env.MANGEKYO_VAULT_DIR;
-  process.env.MANGEKYO_SETTINGS_FILE = file;
-  process.env.MANGEKYO_VAULT_DIR = join(directory, 'vault');
+aroundEach(run => withProfile({}, async root => {
+  vi.stubEnv('MANGEKYO_SETTINGS_FILE', join(root, 'provider.json'));
+  vi.stubEnv('MANGEKYO_VAULT_DIR', join(root, 'vault'));
   for (const name of ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY', 'MANGEKYO_LLM_BASE_URL', 'MANGEKYO_LLM_API_KEY']) {
-    process.env[name] = '';
+    vi.stubEnv(name, '');
   }
-});
-
-afterEach(async () => {
-  await rm(directory, { recursive: true, force: true });
-  delete process.env.MANGEKYO_SETTINGS_FILE;
-  if (priorVaultDirectory === undefined) delete process.env.MANGEKYO_VAULT_DIR;
-  else process.env.MANGEKYO_VAULT_DIR = priorVaultDirectory;
-});
+  try {
+    await run();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}));
 
 describe('unified settings', () => {
   it('migrates legacy settings and keeps keys out of the public response', async () => {
-    await writeFile(file, JSON.stringify({
-      baseUrl: 'https://legacy.example/v1', apiKey: 'legacy-secret', exaApiKey: 'legacy-exa', allowSearch: true,
-    }));
+    const legacy = { baseUrl: 'https://legacy.example/v1', apiKey: 'legacy-secret' };
+    const previous = { ...legacy, exaApiKey: 'legacy-exa', allowSearch: true };
+    await writeFile(process.env.MANGEKYO_SETTINGS_FILE, JSON.stringify(previous));
     const loaded = await loadSettings();
-    expect(loaded).toMatchObject({activeProviderId: 'default', baseUrl: 'https://legacy.example/v1', apiKey: 'legacy-secret'});
+    expect(loaded).toMatchObject({ ...legacy, activeProviderId: 'default' });
     expect(JSON.stringify(publicSettings(loaded))).not.toMatch(/legacy-secret|legacy-exa/);
   });
 
   it('keeps a key for the same endpoint and clears it when moved', async () => {
-    await saveProviders([{id: 'one', baseUrl: 'https://one.example/v1', apiKey: 'one-secret'}], {activeProviderId: 'one'});
-    await saveProviders([{id: 'one', baseUrl: 'https://one.example/v1', label: 'Renamed'}]);
+    const one = { id: 'one', baseUrl: 'https://one.example/v1' };
+    await saveSettings({ providers: [{ ...one, apiKey: 'one-secret' }], activeProviderId: one.id });
+    await saveSettings({ providers: [{ ...one, label: 'Renamed' }] });
     expect((await loadSettings()).apiKey).toBe('one-secret');
-    await saveProviders([{id: 'one', baseUrl: 'https://two.example/v1'}]);
+    await saveSettings({ providers: [{ ...one, baseUrl: 'https://two.example/v1' }] });
     expect((await loadSettings()).apiKey).toBe('');
   });
 
@@ -59,6 +53,8 @@ describe('unified settings', () => {
     await saveSettings({mcpServers: [{...server, token: 'rotated', allowedTools: []}]});
     const revoked = await loadSettings();
     expect(mcpRevision([server], revoked)).not.toBe(mcpRevision([server], selected));
-    expect(() => resolveMcpGrants([server], revoked)).toThrow();
+    expect(() => resolveMcpGrants([server], revoked)).toThrow(expect.objectContaining({
+      code: 'provider_configuration',
+    }));
   });
 });

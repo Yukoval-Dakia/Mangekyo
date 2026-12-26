@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { expect, it } from 'vitest';
-import { parseVocabImport } from './anki.ts';
+import { parseVocabImport, vocabImportPreview } from './anki.ts';
 
 const apkg = (files: Zippable) => Buffer.from(zipSync(files));
 
@@ -18,23 +18,41 @@ it('rejects zip/zstd bombs, corrupt archives and unsupported files with status c
   ] as const) expect(() => parseVocabImport(name, data)).toThrow(expect.objectContaining({ status }));
 });
 
+const parse = (tsv: string) => parseVocabImport('deck.tsv', Buffer.from(tsv));
+
+it.each([
+  ['velocity', '{{c1::acceleration}}', '', { target: 'acceleration' }, true],
+  ['take', '{{c1::took}}', 'taken,took', { target: 'took', formOf: 'take' }, false],
+  ['take', '{{c1::took}} {{c2::TAKE}}', 'took', { target: 'TAKE' }, false],
+] as const)('MAN-487 resolves %s against %s before preview', (head, example, forms, cloze, conflict) => {
+  const deck = parse(`Word\tMeaning\tExample\tForms\n${head}\t释义\t${example}\t${forms}`);
+  expect(deck.entries[0]?.cloze).toEqual(cloze);
+  const preview = vocabImportPreview(deck, 'preview');
+  expect(preview.sample).toMatchObject([{ head, gloss: '释义' }]);
+  expect(preview.warnings).toEqual(conflict ? [expect.stringContaining(cloze.target)] : []);
+  if (conflict) expect(preview.warnings[0]).toContain(head);
+});
+
 it('respects named roles, keeps a literal header word and flags media-first inferred columns', () => {
-  const parse = (tsv: string) => parseVocabImport('deck.tsv', Buffer.from(tsv));
   const named = parse('Back\tFront\tExample\n甲\ta long head\tx\n\tbroken\ty');
   expect([named.entries.map(e => [e.head, e.gloss]), named.stats.skipped]).toEqual([[['a long head', '甲']], 1]);
   const inferred = parse('[sound:x.mp3]\tword\tdefinition text\n[sound:y.mp3]\ttree\ta tall plant');
   expect([inferred.entries.map(e => e.head), inferred.mapping?.needsConfirmation, inferred.warnings.length > 0])
     .toEqual([['word', 'tree'], true, true]);
   expect(parse('\tmissing\ncat\t猫').entries).toMatchObject([{ head: 'cat', gloss: '猫' }]);
-  expect([
-    parse('Word\tFront\tBack\nx\ty\tz').mapping?.needsConfirmation,
-    parse('a longer explanation\toak\tshort\nanother explanation\tash\t').entries.map(e => e.head),
-    parse('Question\tAnswer\nWhat?\tYes').deckKind,
-    parse('Question\tAnswer\tKind\n求2+2\t4\tvocab').deckKind,
-    parse('Question\tAnswer\tKind\n求2+2\t4\tvocab\n牛顿第二定律\t$F=ma$\tformula').deckKind,
-    parse('Word\tMeaning\tKind\n牛顿第二定律\t$F=ma$\tformula').deckKind,
-    parse('Word\tMeaning\nWhat is this long phrase?\t$a=b$\n$c=d$').deckKind,
-  ]).toEqual([true, ['oak', 'ash'], 'qa', 'vocab', 'mixed', 'qa', 'vocab']);
+  expect(parse('Word\tFront\tBack\nx\ty\tz').mapping?.needsConfirmation).toBe(true);
+  const short = parse('a longer explanation\toak\tshort\nanother explanation\tash\t');
+  expect(short.entries.map(e => e.head)).toEqual(['oak', 'ash']);
+});
+
+it.each([
+  ['Question\tAnswer\nWhat?\tYes', 'qa'],
+  ['Question\tAnswer\tKind\n求2+2\t4\tvocab', 'vocab'],
+  ['Question\tAnswer\tKind\n求2+2\t4\tvocab\n牛顿第二定律\t$F=ma$\tformula', 'mixed'],
+  ['Word\tMeaning\tKind\n牛顿第二定律\t$F=ma$\tformula', 'qa'],
+  ['Word\tMeaning\nWhat is this long phrase?\t$a=b$\n$c=d$', 'vocab'],
+])('classifies %s as %s', (tsv, kind) => {
+  expect(parse(tsv).deckKind).toBe(kind);
 });
 
 it('uses modern Anki field ordinals before length inference', () => {

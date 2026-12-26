@@ -26,7 +26,7 @@ import { queryCurrentMemoryClaims } from '../../knowledge/claim-evidence.ts';
 import { questionBankSnapshot } from '../../knowledge/iqdb-read.ts';
 import { sourceShelf } from '../../knowledge/source-interrogation.ts';
 import { gatherCompressionCandidates } from '../../research/research-maintenance.ts';
-import { conceptId, fixture, id, linkedQuestion } from './workbook-evidence.ts';
+import { conceptId, id, linkedQuestion, fixture } from './workbook-evidence.ts';
 
 const scope = { learner: studioLearner };
 const USE = ['storage', 'teaching'] as const;
@@ -97,7 +97,8 @@ async function checkBankDirectory(db: Db, absent?: FactId) {
 }
 
 studioPgTest('MAN-642 题库目录和定向选题只打开获准关系，空选择、暂缓与失权不回退到完整记录流', async db => {
-  await linkedQuestion(await fixture(db));
+  const ctx = await fixture(db);
+  await linkedQuestion(ctx);
   await checkBankDirectory(db);
   await db.snapshot(scope, async tx => {
     for (const target of related) {
@@ -469,25 +470,24 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
       const at = factSubmittedAt(fact.data);
       if (at && at > lastOpenedAt) lastOpenedAt = at;
     }
-    return {
-      lastOpenedAt,
-      selection: lastOpenedAt
-        ? selectCompressionMotif({ ...collectCompressionInputs(snap, now), lastOpenedAt, now })
-        : null,
-    };
+    const selection = lastOpenedAt ? selectCompressionMotif({
+      ...collectCompressionInputs(snap, now), lastOpenedAt, now,
+    }) : null;
+    return { lastOpenedAt, selection };
   };
   const captureAll = () => db.snapshot(scope, async tx => {
     const asOf = '2026-06-01T00:00:00Z';
     const { nearMiss, backtrace } = relatedQuestions(nmPaper, q0, kcC);
-    const readIds = (dir: FlowDirectory) => readFlowDirectory(tx, dir, 'teaching').then(idsOf);
-    const [mineIds, planIds, memIds, recIds, nmIds, btIds] = await Promise.all([
-      readIds('livingMine'),
-      readIds('planning'),
-      readIds('memorize'),
-      readIds({ records: [kcC] }),
-      readIds(nearMiss),
-      readIds(backtrace),
+    const readIds = async (dir: FlowDirectory) => {
+      const ids = idsOf(await readFlowDirectory(tx, dir, 'teaching'));
+      for (const secret of [heldC, revokedC, erasedC]) expect(ids, JSON.stringify(dir)).not.toContain(secret);
+      return ids;
+    };
+    const results = await Promise.all([
+      readIds('livingMine'), readIds('planning'), readIds('memorize'),
+      readIds({ records: [kcC] }), readIds(nearMiss), readIds(backtrace),
     ]);
+    const [mineIds, planIds, , recIds, , btIds] = results;
     const [full, planSnap, memSnap, mineSnap, nmSnap] = await Promise.all([
       loadAuthorizedRecordFlowSnapshot(tx, teaching),
       directory(tx, 'planning', withSlots),
@@ -520,10 +520,7 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
       expect.arrayContaining([imgPage, imgMat, studyRec]),
       expect.arrayContaining([kcPaper, kcAtt, kcAppeal, kcReb, kcHelp, intakeMat]),
     ]);
-    for (const ids of [mineIds, planIds, memIds, recIds, nmIds, btIds]) {
-      for (const secret of [heldC, revokedC, erasedC]) expect(ids).not.toContain(secret);
-    }
-    return { mine: mineIds, plan: planIds, mem: memIds, rec: recIds, nm: nmIds, bt: btIds };
+    return results;
   });
   await backfillCatalog(db, scope);
   expect(await countTable(db, 'object_head')).toBeGreaterThan(0);

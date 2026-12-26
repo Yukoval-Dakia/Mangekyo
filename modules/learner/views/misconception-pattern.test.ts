@@ -1,41 +1,29 @@
 import { expect, it } from 'vitest';
 import {
-  FactNotFoundError, FactReadDeniedError, factId, stableId, type FactId, type FactSnapshot, type ReadContext,
-  type Revision, type Tick,
+  FactNotFoundError, FactReadDeniedError, factId, stableId, type FactId, type Revision, type Tick,
 } from '@mangekyo/kernel';
+import { assetHistory } from '../../content/samples/fixtures/history.ts';
 import { effectiveMisconceptionPatternPurposes, isMisconceptionFactHeld } from './misconception-pattern.ts';
 
 const id = (key: string) => factId(stableId('test-misconception-purpose', key));
-const snapshot = (
-  snapshotId: ReturnType<typeof factId>, type: string, value: unknown, purpose: string[],
-): FactSnapshot => ({
-  ref: { learner: id('learner') as never, id: snapshotId, rev: 1 as never },
-  type, accessEpoch: '0' as never, value, purpose,
-} as FactSnapshot);
-
 it('MAN-644 用途计算受父作答、turnUses 与暂缓约束且读取拒绝 fail-closed', async () => {
-  const [conceptId, attemptId, correctionId, turnId] = ['concept', 'attempt', 'correction', 'turn'].map(id) as [
-    FactId, FactId, FactId, FactId,
-  ];
-  const allUses = ['storage', 'teaching', 'background-research'], teaching = ['storage', 'teaching'];
-  const attemptSnap = (aid: FactId, cid: FactId) =>
-    snapshot(aid, 'activity.workbookAttempt', { paper: { questions: [{ id: 'q1', conceptIds: [cid] }] } }, teaching);
-  const corrSnap = (cid: FactId, aid: FactId) =>
-    snapshot(cid, 'activity.workbookCorrection', { attempt: { id: aid }, itemId: 'q1' }, allUses);
-  const [invalidAttemptId, invalidCorrectionId] = [id('invalid-attempt'), id('invalid-correction')];
-  const facts = new Map([
-    [conceptId, snapshot(conceptId, 'content.asset', { kind: 'concept', merged_into: null }, allUses)],
-    [attemptId, attemptSnap(attemptId, conceptId)],
-    [correctionId, corrSnap(correctionId, attemptId)],
-    [turnId, snapshot(turnId, 'activity.studyTurn', { currentObject: { id: attemptId, itemId: 'q1' } }, allUses)],
-    [invalidAttemptId, attemptSnap(invalidAttemptId, id('another-concept'))],
-    [invalidCorrectionId, corrSnap(invalidCorrectionId, invalidAttemptId)],
-  ]);
-  const reader = (held: boolean) => ({
-    fact: async (target: FactId) => held && target === factId(stableId('memory-hold', attemptId))
-      ? snapshot(target, 'companion.memoryHold', { target: attemptId, held: true }, ['storage'])
-      : facts.get(target) ?? Promise.reject(new FactNotFoundError(target)),
-  }) as Pick<ReadContext, 'fact'>;
+  const conceptId = id('concept'), attemptId = id('attempt'), correctionId = id('correction'), turnId = id('turn');
+  const teaching = ['storage', 'teaching'];
+  const row = (type: string, value: object, purpose = [...teaching, 'background-research']) =>
+    ({ type, value, purpose });
+  const attempt = (kc: FactId) =>
+    row('activity.workbookAttempt', { paper: { questions: [{ id: 'q1', conceptIds: [kc] }] } }, teaching);
+  const corrected = (id: FactId) => row('activity.workbookCorrection', { attempt: { id }, itemId: 'q1' });
+  const invalidCorrectionId = id('invalid-correction');
+  const facts = {
+    [conceptId]: row('content.asset', { kind: 'concept', merged_into: null }),
+    [attemptId]: attempt(conceptId), [correctionId]: corrected(attemptId),
+    [turnId]: row('activity.studyTurn', { currentObject: { id: attemptId, itemId: 'q1' } }),
+    [id('invalid-attempt')]: attempt(id('another-concept')),
+    [invalidCorrectionId]: corrected(id('invalid-attempt')),
+  };
+  const reader = (held: boolean) => assetHistory(held ? { ...facts, [stableId('memory-hold', attemptId)]:
+    row('companion.memoryHold', { target: attemptId, held: true }, ['storage']) } : facts);
   const source = (sid: FactId, origin = 'activity.workbookCorrection') =>
     ({ id: sid, rev: 1 as Revision, accessEpoch: '0' as Tick, origin, itemId: 'q1' });
   const correction = source(correctionId);

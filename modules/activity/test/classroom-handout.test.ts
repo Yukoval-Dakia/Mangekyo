@@ -1,33 +1,39 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import { transitionClassroom } from '../commands/classroom/transition.ts';
-import { buildHandoutFromDrafts, projectPublicHandout } from '../views/classroom-handout.ts';
+import {
+  buildHandoutFromDrafts, parseHandoutDocument, projectPublicHandout, type HandoutPatchOp,
+} from '../views/classroom-handout.ts';
 import { classroomProgress, seedClassroom } from '../views/classroom.ts';
 import { classroomFact } from '../views/classroom-values.ts';
 import { applyHandoutPatch, recordHandoutQuestionAnswer } from '../commands/classroom/handout.ts';
-import { parseHandoutDocument, type HandoutPatchOp } from '../views/classroom-handout.ts';
+const turn = factId('01KFS4AAA00000000000000010');
+const expected = '24 m 是制动距离。';
 
-it('keeps a presented legacy question intact and treats its text key as a reference', () => {
-  const expected = '24 m 是制动距离。';
-  const masterFirst30s = {
-    problemEye: '24 m', candidateOpenings: ['确认距离单位'], temptingDeadEnd: { trap: '时间', retreatSignal: '米' },
-  };
-  const snapshot = { kind: 'short-answer', prompt: '说明结果的含义。', masterFirst30s };
+const card = {
+  problemEye: '24 m', candidateOpenings: ['确认距离单位'], temptingDeadEnd: { trap: '时间', retreatSignal: '米' },
+};
+it.each([
+  { answer: expected, card }, { answer: '24', card }, { answer: '24', card: null },
+])('MAN-409 旧题专家卡仅作答后公开，文本参考不判分 %#', ({ answer, card }) => {
+  const snapshot = { kind: 'short-answer', prompt: '说明结果的含义。', ...(card && { masterFirst30s: card }) };
   const doc = parseHandoutDocument({ version: 2, rev: 1, blocks: [{
     id: 'q', kind: 'question', title: 'Q', status: 'presented', frozenAtRev: 1, snapshot, gradingKey: { expected },
   }] });
-  expect(projectPublicHandout(doc).blocks[0]).not.toHaveProperty('snapshot.masterFirst30s');
-  for (const answer of [expected, '24']) {
-    const { block } = recordHandoutQuestionAnswer(doc, 'q', {
-      answer, submittedAt: new Date().toISOString(),
-      submissionRef: { id: factId('01KFS4AAA00000000000000010'), rev: 1 as Revision },
-    });
-    expect(block).toMatchObject({ snapshot, answerState: { answer, expected, result: 'self-check' } });
-  }
+  const pending = projectPublicHandout(doc).blocks[0];
+  expect(pending).toMatchObject({ id: 'q', snapshot: { prompt: snapshot.prompt } });
+  expect(pending).not.toHaveProperty('snapshot.masterFirst30s');
+  expect(pending).not.toHaveProperty('gradingKey');
+  const { block, handout } = recordHandoutQuestionAnswer(doc, 'q', {
+    answer, submittedAt: '2026-03-01T00:00:00Z', submissionRef: { id: turn, rev: 1 as Revision },
+  });
+  expect(block).toMatchObject({ snapshot, answerState: { answer, expected, result: 'self-check' } });
+  const answered = projectPublicHandout(handout).blocks[0];
+  expect(answered).toMatchObject({ snapshot });
+  if (!card) expect(answered).not.toHaveProperty('snapshot.masterFirst30s');
 });
 
 it('MAN-672 · 自带讲义与旧课堂都保留讲解内容并忽略非 ULID 的概念', () => {
-  const turn = factId('01KFS4AAA00000000000000010');
   const block = { id: 'e', kind: 'explanation', title: '图', markdown: '图文', conceptId: 'mechanics.vt-graph' };
   const doc = buildHandoutFromDrafts([block], { presentFirst: true, source: 'caller' });
   expect(doc.blocks[0]).not.toHaveProperty('conceptId');
@@ -38,8 +44,7 @@ it('MAN-672 · 自带讲义与旧课堂都保留讲解内容并忽略非 ULID �
   expect(restored).not.toHaveProperty('conceptId');
 });
 
-it('MAN-672 · 讲义推进、跳过和结束均由块投影，旧课堂保留原进度', () => {
-  const turn = factId('01KFS4AAA00000000000000010');
+it('MAN-426/672 · 讲义推进、跳过和结束均由块投影，旧课堂保留原进度', () => {
   const doc = buildHandoutFromDrafts(['a', 'b', 'c', 'd'].map(id => ({
     id, kind: 'explanation', title: id, markdown: id,
   })), { presentFirst: true });
@@ -68,12 +73,10 @@ it('MAN-672 · 讲义推进、跳过和结束均由块投影，旧课堂保留�
 it('MAN-630 · 讲义 move/reorder/questionRef 严格冻结且失败零部分落盘', () => {
   const doc = parseHandoutDocument({
     version: 2, rev: 2, activeBlockId: 'b1',
-    blocks: [
-      { id: 'b1', kind: 'explanation', title: '1', status: 'presented', frozenAtRev: 1, markdown: 'a' },
-      { id: 'b2', kind: 'explanation', title: '2', status: 'unpresented', markdown: 'b' },
-      { id: 'b3', kind: 'explanation', title: '3', status: 'unpresented', markdown: 'c' },
-      { id: 'b4', kind: 'explanation', title: '4', status: 'unpresented', markdown: 'd' },
-    ],
+    blocks: ['a', 'b', 'c', 'd'].map((markdown, i) => ({
+      id: `b${i + 1}`, kind: 'explanation', title: String(i + 1), markdown,
+      ...(i ? { status: 'unpresented' } : { status: 'presented', frozenAtRev: 1 }),
+    })),
   });
   const moved = applyHandoutPatch(doc, [{ op: 'move', targetBlockId: 'b4', afterBlockId: 'b1' }], 'active');
   expect(moved.handout.blocks.map(b => b.id)).toEqual(['b1', 'b4', 'b2', 'b3']);
@@ -89,6 +92,9 @@ it('MAN-630 · 讲义 move/reorder/questionRef 严格冻结且失败零部分落
     [{ op: 'insert', afterBlockId: 'b1', questionRef: { id: 'q', rev: 1 },
       block: { kind: 'question', title: 'Q', snapshot: { kind: 'short-answer', prompt: 'x' } } }],
   ];
-  for (const ops of badOps) expect(() => applyHandoutPatch(doc, ops, 'active', { strictQuestionRef: true })).toThrow();
-  expect(doc.blocks.map(b => b.id)).toEqual(['b1', 'b2', 'b3', 'b4']);
+  const before = structuredClone(doc);
+  for (const ops of badOps) {
+    expect(() => applyHandoutPatch(doc, ops, 'active', { strictQuestionRef: true }), JSON.stringify(ops)).toThrow();
+    expect(doc).toEqual(before);
+  }
 });

@@ -265,8 +265,8 @@ it('MAN-44 同步后刷新可打开拍卷，删除水位推进后撤下入口', 
   setOnline(true);
   expect(await synchronizeQueue()).toMatchObject({ sent: 1, paperCaptures: 1 });
   await using view = await mountStatus();
-  const link = () => view.container.querySelector(`a[href*="${ULID_B}"]`);
-  await vi.waitFor(() => expect(link()).toBeTruthy());
+  const link = () => view.container.querySelector(`a[href="/materials/saved/${ULID_B}"]`);
+  await vi.waitFor(() => expect(link()?.textContent).toContain('2 页'));
   watermark = '1';
   await act(async () => { await synchronizeDeletionAndPrune(); });
   expect(link()).toBeNull();

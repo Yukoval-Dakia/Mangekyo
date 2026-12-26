@@ -135,6 +135,8 @@ it('MAN-384 无公开参照或隐藏几何时不枚举坐标，兼容防泄题�
     [hiddenStage, '隐藏画布。', /STAGE_HIDDEN/],
   ] as const) {
     await using v = scoped(await mountPrompt(src, fb, 'pt'));
+    expect(v.container.querySelector('.mkx-fallback'), fb).toBeNull();
+    expect(v.container.querySelector('svg.mkx-Stage'), fb).not.toBeNull();
     expect(v.container.querySelector('[aria-label="已知参照点"]')).toBeNull();
     expect(v.container.textContent).not.toMatch(pat);
   }
@@ -152,25 +154,37 @@ const orderIds = (a: MkxAnswer | undefined): string[] =>
   a?.kind === 'structured' && Array.isArray(a.value.ids)
     ? a.value.ids.filter((id): id is string => typeof id === 'string') : [];
 
-it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势不伪造重排，只读不可改且序号不拆行', async () => {
-  let latest: Record<string, MkxAnswer> = {};
-  const onChange = vi.fn((next: Record<string, MkxAnswer>) => { latest = next; });
-  const items = Array.from({ length: 10 }, (_, i) => `<OrderItem value="s${i + 1}">步骤 ${i + 1}</OrderItem>`).join('');
-  const source = `<Stack><Card>按先后排好十个步骤。</Card><OrderList bindSlot="ord">${items}</OrderList></Stack>`;
-  await using view = scoped(await mountPrompt(source, '按先后排好十个步骤。', 'ord', { onChange }));
+async function orderCard(count: number) {
+  const onChange = vi.fn<(answers: Record<string, MkxAnswer>) => void>();
+  const items = Array.from({ length: count }, (_, i) =>
+    `<OrderItem value="s${i + 1}">步骤 ${i + 1}</OrderItem>`).join('');
+  const fallback = count === 10 ? '按先后排好十个步骤。' : '排序';
+  const order = `<OrderList bindSlot="ord">${items}</OrderList>`;
+  const source = count === 10 ? `<Stack><Card>${fallback}</Card>${order}</Stack>` : order;
+  const props = { source, fallback, slots: structuredSlots('ord'), onChange };
+  const view = scoped(await mountComponent(<ControlledPrompt {...props} />));
   const list = view.container.querySelector<HTMLOListElement>('ol.mkx-order')!;
+  const item = (n: number) => list.querySelector<HTMLButtonElement>(`li:nth-child(${n}) .mkx-order-item`)!;
+  const ids = () => orderIds(onChange.mock.lastCall?.[0].ord);
+  mockRowRects(list);
+  return { ...view, list, item, onChange, ids, props };
+}
+
+it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势不伪造重排，只读不可改且序号不拆行', async () => {
+  await using view = await orderCard(10);
+  const { list, item, onChange, ids } = view;
   expect([...list.querySelectorAll('.mkx-order-index')][9]?.textContent).toBe('10.');
   expect(list.querySelectorAll('.mkx-order-controls')).toHaveLength(10);
 
-  mockRowRects(list);
-  const thirdBtn = () => list.querySelector<HTMLButtonElement>('li:nth-child(3) .mkx-order-item')!;
-  const pendingBtn = thirdBtn();
-  await dispatchPointer(pendingBtn, 'pointerdown', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 136 });
+  const pendingBtn = item(3);
+  const mouse = (type: string, clientY: number) =>
+    dispatchPointer(pendingBtn, type, { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY });
+  await mouse('pointerdown', 136);
   expect(pendingBtn.hasPointerCapture(9)).toBe(true);
-  await dispatchPointer(pendingBtn, 'pointercancel', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 136 });
+  await mouse('pointercancel', 136);
   expect(pendingBtn.hasPointerCapture(9)).toBe(false);
-  await dispatchPointer(pendingBtn, 'pointermove', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 20 });
-  await dispatchPointer(pendingBtn, 'pointerup', { pointerType: 'mouse', pointerId: 9, clientX: 80, clientY: 20 });
+  await mouse('pointermove', 20);
+  await mouse('pointerup', 20);
   expect(onChange).not.toHaveBeenCalled();
 
   await dragStep(pendingBtn, [80, 136], [500, -80], { pointerId: 10 });
@@ -179,55 +193,52 @@ it('MAN-395 排序卡支持按钮、键盘与桌面/触屏拖动，失败手势�
   expect(onChange).not.toHaveBeenCalled();
   expect(view.container.textContent).toContain('尚未确认顺序');
 
-  await pressKey(list.querySelector<HTMLButtonElement>('li:first-child .mkx-order-item')!, ' ');
-  expect(orderIds(latest.ord).slice(0, 3)).toEqual(['s1', 's2', 's3']);
+  await pressKey(item(1), ' ');
+  expect(ids().slice(0, 3)).toEqual(['s1', 's2', 's3']);
 
   const btn = (label: string) => list.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   await clickElement(btn('上移 步骤 3'));
   await clickElement(btn('上移 步骤 3'));
-  expect(orderIds(latest.ord).slice(0, 4)).toEqual(['s3', 's1', 's2', 's4']);
+  expect(ids().slice(0, 4)).toEqual(['s3', 's1', 's2', 's4']);
   expect([btn('上移 步骤 3').disabled, btn('下移 步骤 10').disabled]).toEqual([true, true]);
 
-  const firstItem = list.querySelector<HTMLButtonElement>('li:first-child .mkx-order-item')!;
+  const firstItem = item(1);
   firstItem.focus();
   await pressKey(firstItem, 'ArrowUp');
-  expect(orderIds(latest.ord).slice(0, 3)).toEqual(['s3', 's1', 's2']);
+  expect(ids().slice(0, 3)).toEqual(['s3', 's1', 's2']);
   await pressKey(firstItem, 'ArrowDown');
-  expect(orderIds(latest.ord).slice(0, 3)).toEqual(['s1', 's3', 's2']);
+  expect(ids().slice(0, 3)).toEqual(['s1', 's3', 's2']);
   expect(document.activeElement?.textContent).toContain('步骤 3');
 
-  mockRowRects(list);
-  await dragStep(thirdBtn(), [80, 136], [80, 20]);
-  expect(orderIds(latest.ord).slice(0, 3)).toEqual(['s2', 's1', 's3']);
-  mockRowRects(list);
-  await dragStep(thirdBtn(), [80, 136], [80, 20], { pointerType: 'touch', pointerId: 2 });
-  expect(orderIds(latest.ord).slice(0, 3)).toEqual(['s3', 's2', 's1']);
+  for (const [pointerId, pointerType, expected] of [
+    [1, 'mouse', ['s2', 's1', 's3']],
+    [2, 'touch', ['s3', 's2', 's1']],
+  ] as const) {
+    mockRowRects(list);
+    await dragStep(item(3), [80, 136], [80, 20], { pointerType, pointerId });
+    expect(ids().slice(0, 3), pointerType).toEqual(expected);
+  }
 
-  const beforeFailed = orderIds(latest.ord);
+  const beforeFailed = ids();
+  const beforeCalls = onChange.mock.calls.length;
   mockRowRects(list);
-  await dragStep(thirdBtn(), [80, 136], [500, -80], { pointerId: 3 });
-  await dragStep(thirdBtn(), [80, 136], [80, 20], { pointerType: 'touch', pointerId: 4 }, 'pointercancel');
-  expect(orderIds(latest.ord)).toEqual(beforeFailed);
+  await dragStep(item(3), [80, 136], [500, -80], { pointerId: 3 });
+  await dragStep(item(3), [80, 136], [80, 20], { pointerType: 'touch', pointerId: 4 }, 'pointercancel');
+  expect(onChange).toHaveBeenCalledTimes(beforeCalls);
+  expect(ids()).toEqual(beforeFailed);
 
-  await view.rerender(
-    <ControlledPrompt
-      source={source} fallback="按先后排好十个步骤。" slots={structuredSlots('ord')}
-      initial={latest} readOnly onChange={next => { latest = next; }}
-    />,
-  );
-  expect([...view.container.querySelectorAll('ol.mkx-order button')].every(b => (b as HTMLButtonElement).disabled))
-    .toBe(true);
+  await view.rerender(<ControlledPrompt {...view.props} readOnly />);
+  const buttons = view.container.querySelectorAll<HTMLButtonElement>('ol.mkx-order button');
+  expect(buttons.length).toBeGreaterThan(0);
+  for (const button of buttons) expect(button.disabled).toBe(true);
+  expect(view.container.querySelectorAll('.mkx-order-item')).toHaveLength(10);
 });
 
 it('MAN-395 旧条目 lostpointercapture 不取消新条目拖拽且不覆盖 suppressClick', async () => {
-  let latest: Record<string, MkxAnswer> = {};
-  const source = '<OrderList bindSlot="ord"><OrderItem value="s1">步骤 1</OrderItem>' +
-    '<OrderItem value="s2">步骤 2</OrderItem><OrderItem value="s3">步骤 3</OrderItem></OrderList>';
-  await using view = scoped(await mountPrompt(source, '排序', 'ord', { onChange: next => { latest = next; } }));
-  const list = view.container.querySelector<HTMLOListElement>('ol.mkx-order')!;
-  mockRowRects(list);
-  const firstBtn = list.querySelector<HTMLButtonElement>('li:nth-child(1) .mkx-order-item')!;
-  const thirdBtn = list.querySelector<HTMLButtonElement>('li:nth-child(3) .mkx-order-item')!;
+  await using view = await orderCard(3);
+  const { ids, item } = view;
+  const firstBtn = item(1);
+  const thirdBtn = item(3);
 
   const origRelease = firstBtn.releasePointerCapture.bind(firstBtn);
   const releaseSpy = vi.spyOn(firstBtn, 'releasePointerCapture').mockImplementation(pid => {
@@ -242,13 +253,13 @@ it('MAN-395 旧条目 lostpointercapture 不取消新条目拖拽且不覆盖 su
   ] as const) await dispatchPointer(el, t, { pointerType: 'mouse', pointerId: 5, clientX: 80, clientY: y });
   expect(releaseSpy).toHaveBeenCalledWith(5);
   await clickElement(firstBtn);
-  expect(orderIds(latest.ord)).toEqual(['s1', 's2', 's3']);
+  expect(ids()).toEqual(['s1', 's2', 's3']);
 
   for (const [el, t, y] of [
     [firstBtn, 'pointerdown', 20], [firstBtn, 'pointermove', 90], [thirdBtn, 'pointerdown', 136],
     [firstBtn, 'lostpointercapture', 0], [thirdBtn, 'pointermove', 20], [thirdBtn, 'pointerup', 20],
   ] as const) await dispatchPointer(el, t, { pointerType: 'mouse', pointerId: 6, clientX: 80, clientY: y });
-  expect(orderIds(latest.ord)).toEqual(['s3', 's1', 's2']);
+  expect(ids()).toEqual(['s3', 's1', 's2']);
 });
 
 it('MAN-397 富模式可见题干等价时不重复暴露隐藏段落，保留图形标签、控件语义与不完整/精简/失败回退', async () => {
@@ -295,6 +306,17 @@ it('MAN-397 富模式可见题干等价时不重复暴露隐藏段落，保留�
   expect(brokenView.container.querySelector('.mkx-fallback')?.textContent).toBe('解析失败回退题干');
 });
 
+const sliderFold = (v: number, label: string) =>
+  `<State name="v" initial={${v}}/><Stack><Slider bind="v" label="${label}速" min={1} max={10}/>` +
+  `<Fold summary="${label}折">${label}内容</Fold></Stack>`;
+
+const expand = (...sections: HTMLDetailsElement[]) => act(() => {
+  for (const section of sections) {
+    section.open = true;
+    section.dispatchEvent(new Event('toggle'));
+  }
+});
+
 it('流式增量更新与滑块拖动保留 Fold/Tabs/Slider/Clock 交互态且半截无效快照不闪退 fallback', async () => {
   const prefix = [
     '<State name="v" initial={2}/>',
@@ -319,38 +341,30 @@ it('流式增量更新与滑块拖动保留 Fold/Tabs/Slider/Clock 交互态且�
 
   await setInputValue(slider, '7');
   await setInputValue(clockRange, '4');
-  await act(async () => {
-    innerDetails.open = true;
-    innerDetails.dispatchEvent(new Event('toggle'));
-    outerDetails.open = true;
-    outerDetails.dispatchEvent(new Event('toggle'));
-  });
+  await expand(innerDetails, outerDetails);
   await clickElement(tabBtns()[1]!);
   await clickElement(tabBtns()[0]!);
   expect(view.container.querySelector<HTMLDetailsElement>('.mkx-Tabs .mkx-Fold details')?.open).toBe(false);
   await clickElement(tabBtns()[1]!);
   await setInputValue(slider, '8');
-  expect([slider.value, clockRange.value, outerDetails.open, tabBtns()[1]!.getAttribute('aria-pressed')]).toEqual([
-    '8', '4', true, 'true',
-  ]);
+  function expectState() {
+    expect(view.container.querySelector('.mkx-fallback')).toBeNull();
+    expect(view.container.querySelector('label input[type="range"]')).toBe(slider);
+    expect(slider.value).toBe('8');
+    expect(view.container.querySelector('.mkx-Clock input[type="range"]')).toMatchObject({ value: '4' });
+    expect([...view.container.querySelectorAll<HTMLDetailsElement>('.mkx-Fold details')].at(-1)?.open).toBe(true);
+    expect(tabBtns()[1]!.getAttribute('aria-pressed')).toBe('true');
+  }
+  expectState();
+  for (const [source, streaming, visible] of [
+    [brokenMid, true, '左栏'], [full, true, '右栏'], [full, false, '右栏'],
+  ] as const) {
+    await view.rerender(<MkxBlock id="stream-keep" source={source} fallback="流式回退" streaming={streaming} />);
+    expectState();
+    expect(view.container.textContent).toContain(visible);
+  }
 
-  await view.rerender(<MkxBlock id="stream-keep" source={brokenMid} fallback="流式回退" streaming />);
-  expect(view.container.querySelector('.mkx-fallback')).toBeNull();
-  expect(view.container.querySelector('label input[type="range"]')).toBe(slider);
-  expect([slider.value, clockRange.value, outerDetails.open, view.container.textContent?.includes('左栏')]).toEqual([
-    '8', '4', true, true,
-  ]);
-
-  await view.rerender(<MkxBlock id="stream-keep" source={full} fallback="流式回退" streaming />);
-  await view.rerender(<MkxBlock id="stream-keep" source={full} fallback="流式回退" streaming={false} />);
-  expect(view.container.querySelector('label input[type="range"]')).toBe(slider);
-  expect([slider.value, clockRange.value, outerDetails.open, view.container.textContent?.includes('右栏')]).toEqual([
-    '8', '4', true, true,
-  ]);
-
-  const other = '<State name="v" initial={3}/><Stack><Slider bind="v" label="新题" min={1} max={10}/>' +
-    '<Fold summary="新推导">新内容</Fold></Stack>';
-  await view.rerender(<MkxBlock id="stream-keep" source={other} fallback="新回退" streaming={false} />);
+  await view.rerender(<MkxBlock id="stream-keep" source={sliderFold(3, '新')} fallback="新回退" streaming={false} />);
   expect(view.container.querySelector<HTMLInputElement>('label input[type="range"]')?.value).toBe('3');
   expect(view.container.querySelector<HTMLDetailsElement>('.mkx-Fold details')?.open).toBe(false);
 
@@ -390,90 +404,61 @@ it('零属性默认项可直接渲染 PredictGate/State/Slider/Stage/Axes/Formul
   expect(expView.container.querySelector('.mkx-Formula [data-sym="v"]')).toBeNull();
 });
 
-it('S1/C2/C3 回归：declaredSlots 收紧清缓存、false→true 不串用旧快照、流式后到 Slider 收敛默认值且拖动不回弹', async () => {
-  // S1: tightening declaredSlots during streaming clears lastGoodModelRef and falls back immediately
-  const slotsAB: readonly MkxSlot[] = [
-    { slotId: 'a', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] },
-    { slotId: 'b', schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }] },
-  ];
-  const slotsA: readonly MkxSlot[] = [slotsAB[0]!];
+it('S1 流中重排声明保留控件，收紧槽位立即清缓存', async () => {
+  const slots: MkxSlot[] = ['a', 'b'].map(slotId => ({
+    slotId, schemaVersion: '1', fields: [{ path: '', kind: 'numeric' }],
+  }));
   const twoInputs = '<Stack><InputSlot bindSlot="a" inputKind="numeric"/>' +
     '<InputSlot bindSlot="b" inputKind="numeric"/></Stack>';
-  await using s1 = scoped(await mountComponent(
-    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级" declaredSlots={slotsAB} streaming />,
-  ));
+  const render = (declaredSlots: MkxSlot[]) =>
+    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级" declaredSlots={declaredSlots} streaming />;
+  await using s1 = scoped(await mountComponent(render(slots)));
   expect(s1.container.querySelectorAll('input')).toHaveLength(2);
-  await s1.rerender(
-    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级"
-      declaredSlots={[slotsAB[1]!, slotsAB[0]!]} streaming />,
-  );
+  await s1.rerender(render([...slots].reverse()));
   expect(s1.container.querySelectorAll('input')).toHaveLength(2);
-  await s1.rerender(
-    <MkxBlock mode="prompt" id="s1" source={twoInputs} fallback="槽位降级" declaredSlots={slotsA} streaming />,
-  );
+  await s1.rerender(render(slots.slice(0, 1)));
   expect(s1.container.querySelector('.mkx-fallback')?.textContent).toBe('槽位降级');
   expect(s1.container.querySelectorAll('input')).toHaveLength(0);
+});
 
-  // C2: false -> true reuse with unrelated source clears cached model and resets Body state
-  const doneA = '<State name="v" initial={2}/><Stack><Slider bind="v" label="旧速" min={1} max={10}/>' +
-    '<Fold summary="旧折">旧内容</Fold></Stack>';
-  await using c2 = scoped(await mountComponent(
-    <MkxBlock id="c2-reuse" source={doneA} fallback="新流回退" streaming={false} />,
-  ));
+it('C2 新流不沿用旧快照和旧交互状态', async () => {
+  const render = (source: string, streaming = true) =>
+    <MkxBlock id="c2-reuse" source={source} fallback="新流回退" streaming={streaming} />;
+  await using c2 = scoped(await mountComponent(render(sliderFold(2, '旧'), false)));
   await setInputValue(c2.container.querySelector<HTMLInputElement>('input[type="range"]')!, '8');
   const oldDetails = c2.container.querySelector<HTMLDetailsElement>('.mkx-Fold details')!;
-  await act(async () => {
-    oldDetails.open = true;
-    oldDetails.dispatchEvent(new Event('toggle'));
-  });
-  await c2.rerender(
-    <MkxBlock id="c2-reuse" source="<Compare><Card>残缺</Card></Compare>" fallback="新流回退" streaming />,
-  );
+  await expand(oldDetails);
+  await c2.rerender(render('<Compare><Card>残缺</Card></Compare>'));
   expect(c2.container.querySelector('.mkx-fallback')?.textContent).toBe('新流回退');
   expect(c2.container.textContent).not.toContain('旧内容');
-  const newB = '<State name="v" initial={3}/><Stack><Slider bind="v" label="新速" min={1} max={10}/>' +
-    '<Fold summary="新折">新内容</Fold></Stack>';
-  await c2.rerender(<MkxBlock id="c2-reuse" source={newB} fallback="新流回退" streaming />);
+  await c2.rerender(render(sliderFold(3, '新')));
   expect(c2.container.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe('3');
   expect(c2.container.querySelector<HTMLDetailsElement>('.mkx-Fold details')?.open).toBe(false);
+});
 
-  // C3: streaming State before Slider(min=2,max=8) converges to 2, syncs SymVal, and locks after user drag
+it.each([false, true])('C3 后到滑块同步默认值，拖动不回弹，已有共享状态 %s', async shared => {
   const peerSrc = '<Stack><SymVal id="v" fallback="-"/>/<SymVal id="s" fallback="-"/></Stack>';
   const chunk1 = '<State name="v"/><Derive name="s" expr={3*v}/><Stack><Card>当前 {v}</Card>';
   const chunk2 = chunk1 + '<Slider bind="v" min={2} max={8}/></Stack>';
-  const chunk3 = chunk1 + '<Slider bind="v" min={2} max={8}/><Card>补充</Card></Stack>';
-  const renderPair = (src: string, streaming: boolean) => (
-    <PageDocStateProvider scopeId="c3-scope">
-      <MkxBlock scopeId="c3-scope" id="c3-main" source={src} fallback="流式状态" streaming={streaming} />
-      <MkxBlock scopeId="c3-scope" id="c3-peer" source={peerSrc} fallback="同步" />
-    </PageDocStateProvider>
-  );
-  await using c3 = scoped(await mountComponent(renderPair(chunk1, true)));
-  const peerText = () => c3.container.querySelector('[data-mkx-id="c3-peer"]')?.textContent?.trim();
-  expect(peerText()).toBe('0/0');
-
-  await c3.rerender(renderPair(chunk2, true));
-  const c3Slider = c3.container.querySelector<HTMLInputElement>('input[type="range"]')!;
-  expect([c3Slider.value, peerText()]).toEqual(['2', '2/6']);
-
-  await setInputValue(c3Slider, '6');
-  expect([c3Slider.value, peerText()]).toEqual(['6', '6/18']);
-
-  await c3.rerender(renderPair(chunk3, false));
-  expect([c3.container.querySelector<HTMLInputElement>('input[type="range"]')?.value, peerText()]).toEqual([
-    '6', '6/18',
-  ]);
-
-  // C3 shared scope: pre-existing sibling value is never clobbered by a streaming implicit-default State
   const holder = '<State name="v" initial={5}/><Stack><Slider bind="v" min={0} max={10}/></Stack>';
-  const renderShared = (src: string, streaming: boolean) => (
-    <PageDocStateProvider scopeId="c3-shared">
-      <MkxBlock scopeId="c3-shared" id="holder" source={holder} fallback="已有" />
-      <MkxBlock scopeId="c3-shared" id="late" source={src} fallback="后到" streaming={streaming} />
+  const render = (src: string, streaming: boolean) => (
+    <PageDocStateProvider scopeId="c3">
+      {shared && <MkxBlock scopeId="c3" id="holder" source={holder} fallback="已有" />}
+      <MkxBlock scopeId="c3" id="late" source={src} fallback="流式状态" streaming={streaming} />
+      <MkxBlock scopeId="c3" id="peer" source={peerSrc} fallback="同步" />
     </PageDocStateProvider>
   );
-  await using shared = scoped(await mountComponent(renderShared(chunk1, true)));
-  await shared.rerender(renderShared(chunk2, false));
-  const lateSlider = shared.container.querySelector<HTMLInputElement>('[data-mkx-id="late"] input[type="range"]')!;
-  expect(lateSlider.value).toBe('5');
+  await using view = scoped(await mountComponent(render(chunk1, true)));
+  const peer = () => view.container.querySelector('[data-mkx-id="peer"]')?.textContent?.trim();
+  const slider = () => view.container.querySelector<HTMLInputElement>('[data-mkx-id="late"] input[type="range"]')!;
+  if (!shared) expect(peer()).toBe('0/0');
+  await view.rerender(render(chunk2, !shared));
+  expect(slider().value).toBe(shared ? '5' : '2');
+  expect(peer()).toBe(shared ? '5/15' : '2/6');
+  if (shared) return;
+
+  await setInputValue(slider(), '6');
+  expect([slider().value, peer()]).toEqual(['6', '6/18']);
+  await view.rerender(render(chunk2.replace('</Stack>', '<Card>补充</Card></Stack>'), false));
+  expect([slider().value, peer()]).toEqual(['6', '6/18']);
 });

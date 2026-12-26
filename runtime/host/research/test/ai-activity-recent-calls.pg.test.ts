@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { recordCompletedEffect, type Tick } from '@mangekyo/kernel/host-api';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { researchDatabase } from './fixtures/research-pg.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { openTransparency } from '../transparency.ts';
 
 describe('MAN-555 aiActivity recentCalls occurredAt projection', () => {
   it('projects verified wall-clock timestamps and omits logical ticks', () =>
-    withLearnerDatabase(studioLearner, async db => {
+    researchDatabase(async db => {
       const ranAtMs = Date.parse('2026-12-20T09:30:00.000Z');
       await db.tx({ learner: studioLearner }, tx =>
         tx.withLearnerWrite(async (tick: Tick) => {
@@ -24,5 +24,5 @@ describe('MAN-555 aiActivity recentCalls occurredAt projection', () => {
       const noTime = calls.find(c => c.ownerId === 'sess-no-time');
       expect(withTime?.occurredAt).toBe('2026-12-20T09:30:00.000Z');
       expect(noTime?.occurredAt).toBeUndefined();
-    }, { postgres: Boolean(testDatabaseUrl) }), 20_000);
+    }), 20_000);
 });

@@ -90,7 +90,9 @@ describe('@mangekyo/executor-llm-transport', () => {
   it('preserves OpenAI reasoning_content and translates Anthropic tool_choice & tool_result.is_error', async () => {
     const tool = { index: 0, id: 'tc1', type: 'function', function: { name: 'calc', arguments: '{"x":1}' } };
     const frame = (delta: object, finish_reason?: string) =>
-      'data: ' + JSON.stringify({ id: 'c2', model: 'deepseek-v4.1-flash', choices: [{ index: 0, delta, finish_reason }] });
+      'data: ' + JSON.stringify({
+        id: 'c2', model: 'deepseek-v4.1-flash', choices: [{ index: 0, delta, finish_reason }],
+      });
     await expect(readProviderCompletion(sse([
       frame({ reasoning_content: '先算合力' }), frame({ tool_calls: [tool] }, 'tool_calls'), 'data: [DONE]',
     ]), { allowTools: true })).resolves.toMatchObject({
@@ -114,97 +116,67 @@ describe('@mangekyo/executor-llm-transport', () => {
         { type: 'tool_result', tool_use_id: 'tu_1', is_error: true }]);
   });
 
+  const unsupported = { code: 'unsupported_parameter', param: 'reasoning_effort' };
   it.each([
-    [{ type: 'invalid_request_error', code: 'unsupported_parameter', param: 'reasoning_effort', message: '中文' }, 2],
-    [{ type: 'invalid_request_error', code: 'unsupported_parameter', param: 'reasoning_effort', message: '' }, 2],
-    [{ type: 'invalid_request_error', message: 'Unsupported parameter: reasoning_effort' }, 1],
-  ])('retries once without reasoning_effort only on structured param error (MAN-88/622)', async (err, expected) => {
+    [{ ...unsupported, message: '中文' }, 2],
+    [{ ...unsupported, message: '' }, 2],
+    [{ message: 'Unsupported parameter: reasoning_effort' }, 1],
+    [{ param: 'output_config', message: 'unsupported' }, 2],
+  ] as const)('MAN-88/622 drops structured unsupported parameters only once (%j)', async (error, posts) => {
+    const field = 'param' in error ? error.param : 'reasoning_effort';
+    const anthropic = field === 'output_config';
     const sent: Record<string, unknown>[] = [];
     const fallbacks: string[] = [];
+    const rejection = { error: { type: 'invalid_request_error', ...error }, ...(anthropic && { type: 'error' }) };
     using fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-      sent.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-      return sent.length === 1 ? Response.json({ error: err }, { status: 400 }) : okOpenAi();
+      sent.push(JSON.parse(String(init?.body)));
+      if (sent.length === 1) return Response.json(rejection, { status: 400 });
+      return anthropic ? okAnt() : okOpenAi();
     });
-    const res = await requestCompletion(
-      openaiUrl, userBody({ reasoning_effort: 'low' }), 'sk-test', 'req-man88-400',
-      { onReasoningFallback: r => fallbacks.push(r) },
-    );
-    expect(fetchSpy).toHaveBeenCalledTimes(expected);
-    expect(res).toMatchObject(expected === 2
+    const body = userBody({ reasoning_effort: 'low', ...(anthropic && { model: antProvider.model, max_tokens: 128 }) });
+    const res = await requestCompletion(anthropic ? antUrl : openaiUrl, body, 'sk-test', 'req-400',
+      { onReasoningFallback: r => fallbacks.push(r) }, anthropic ? antProvider : undefined);
+    expect(fetchSpy).toHaveBeenCalledTimes(posts);
+    expect(sent[0]![field]).toEqual(anthropic ? { effort: 'low' } : 'low');
+    expect(fallbacks).toEqual(posts === 2 ? ['fallback_after_400'] : []);
+    expect(res).toMatchObject(posts === 2
       ? { content: 'ok', reasoningDroppedReason: 'fallback_after_400' } : { rejectedHttpStatus: 400 });
-    if (expected === 2) expect(['reasoning_effort' in sent[1]!, fallbacks]).toEqual([false, ['fallback_after_400']]);
+    if (posts === 2) expect(sent[1]).not.toHaveProperty(field);
   });
 
-  it('strips Anthropic output_config on HTTP 400 param rejection and retries once', async () => {
-    const sent: Record<string, unknown>[] = [];
-    const fallbacks: string[] = [];
-    const reject = {
-      type: 'error', error: { type: 'invalid_request_error', param: 'output_config', message: 'unsupported' },
-    };
-    const mockFetch = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => {
-      sent.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-      return sent.length === 1 ? Response.json(reject, { status: 400 }) : okAnt();
-    });
-    const res = await requestCompletion(
-      antUrl, userBody({ model: 'claude-sonnet-5', max_tokens: 128, reasoning_effort: 'low' }),
-      'sk-ant', 'req-ant-400', { fetch: mockFetch as typeof fetch, onReasoningFallback: r => fallbacks.push(r) },
-      antProvider,
-    );
-    expect([mockFetch.mock.calls.length, sent[0]?.output_config, 'output_config' in sent[1]!, fallbacks, res])
-      .toMatchObject([2, { effort: 'low' }, false, ['fallback_after_400'],
-        { content: 'ok', reasoningDroppedReason: 'fallback_after_400' }]);
+  const opaque = { type: 'api_error', message: 'opaque' };
+  it.each([
+    ['openai', { error: { message: 'opaque' } }, 1],
+    ['openai', { error: opaque }, 1],
+    ['anthropic', { type: 'error', error: opaque }, 1],
+    ['openai', { error: { code: 'rate_limit_exceeded', message: 'busy' } }, 2],
+    ['openai', { id: 'c1', choices: [{ index: 0, delta: { content: 'partial' } }] }, 2],
+    ['anthropic', { type: 'error', error: { type: 'overloaded_error', message: 'busy' } }, 2],
+  ] as const)('%s stream %j permits %i POSTs', async (protocol, event, posts) => {
+    const ant = protocol === 'anthropic';
+    const body = userBody(ant ? { model: antProvider.model, max_tokens: 64 } : {});
+    const send = vi.fn(async () => ant ? okAnt() : okOpenAi())
+      .mockResolvedValueOnce(sse(['data: ' + JSON.stringify(event)]));
+    const result = requestCompletion(ant ? antUrl : openaiUrl, body, 'sk-test', 'req-stream',
+      { retryBaseDelayMs: 0, fetch: send as typeof fetch }, ant ? antProvider : undefined);
+    if (posts === 1) await expect(result).rejects.toMatchObject({ code: 'provider_response' });
+    else await expect(result).resolves.toMatchObject({ content: 'ok' });
+    expect(send).toHaveBeenCalledTimes(posts);
   });
 
-  it('stops conservatively after 1 POST on unknown stream payload or read errors', async () => {
-    for (const err of [{ message: 'opaque' }, { type: 'api_error', message: 'opaque' }]) {
-      const mockFetch = vi.fn(async () => sse([`data: ${JSON.stringify({ error: err })}`]));
-      await expect(requestCompletion(openaiUrl, userBody(), 'sk-test', 'req-unknown-sse', {
-        retryBaseDelayMs: 0, fetch: mockFetch as typeof fetch,
-      })).rejects.toMatchObject({ code: 'provider_response' });
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    }
-    const antFetch = vi.fn(async () => sse([
-      `data: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'opaque' } })}`,
-    ]));
-    await expect(requestCompletion(antUrl, userBody({ model: 'claude-sonnet-5', max_tokens: 64 }), 'sk-ant',
-      'req-ant-unknown', { retryBaseDelayMs: 0, fetch: antFetch as typeof fetch }, antProvider))
-      .rejects.toMatchObject({ code: 'provider_response' });
-    expect(antFetch).toHaveBeenCalledTimes(1);
-    const readFetch = vi.fn(async () => new Response('ok', { status: 200 }));
-    await expect(postWatchedCompletion(openaiUrl, new Headers({ 'content-type': 'application/json' }), '{}',
-      { retryBaseDelayMs: 0, fetch: readFetch as typeof fetch }, undefined,
-      async () => { throw new Error('unexpected parser crash'); },
-    )).rejects.toMatchObject({ code: 'provider_response' });
-    expect(readFetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('retries explicit transient stream errors, protocol truncations, and network disconnects', async () => {
-    for (const [url, body, first, ok, provider] of [
-      [openaiUrl, userBody(), () => sse(['data: {"error":{"code":"rate_limit_exceeded","message":"busy"}}']), okOpenAi],
-      [openaiUrl, userBody(), () => sse([
-        'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"partial"}}]}',
-      ]), okOpenAi],
-      [antUrl, userBody({ model: 'claude-sonnet-5', max_tokens: 64 }),
-        () => sse(['data: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}']), okAnt, antProvider],
-    ] as const) {
-      let posts = 0;
-      const mockFetch = vi.fn(async () => (++posts === 1 ? first() : ok()));
-      await expect(requestCompletion(url, body, 'sk-test', 'req-retry-ok',
-        { retryBaseDelayMs: 0, fetch: mockFetch as typeof fetch }, provider)).resolves.toMatchObject({ content: 'ok' });
-      expect(posts).toBe(2);
-    }
-    let netPosts = 0;
-    const netFetch = vi.fn(async () => new Response('ok', { status: 200 }));
-    await expect(postWatchedCompletion(openaiUrl, new Headers({ 'content-type': 'application/json' }), '{}',
-      { retryBaseDelayMs: 0, fetch: netFetch as typeof fetch }, undefined, async () => {
-        if (++netPosts === 1) {
-          throw new TypeError('terminated', {
-            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
-          });
-        }
-        return { content: 'ok' };
-      })).resolves.toEqual({ content: 'ok' });
-    expect(netPosts).toBe(2);
+  const disconnect = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
+  it.each([
+    [new Error('unexpected parser crash'), 1],
+    [new TypeError('terminated', { cause: disconnect }), 2],
+  ] as const)('read failure %s permits %i POSTs', async (error, posts) => {
+    const send = vi.fn(async () => new Response('ok'));
+    const read = vi.fn(async () => ({ content: 'ok' })).mockRejectedValueOnce(error);
+    const result = postWatchedCompletion(openaiUrl, new Headers({ 'content-type': 'application/json' }), '{}',
+      { retryBaseDelayMs: 0, fetch: send as typeof fetch }, undefined, read);
+    if (posts === 1) await expect(result).rejects.toMatchObject({ code: 'provider_response' });
+    else await expect(result).resolves.toEqual({ content: 'ok' });
+    expect(read).toHaveBeenCalledTimes(posts);
+    expect(send).toHaveBeenCalledTimes(posts);
   });
 
   it('bounds a response body that stalls after headers arrive (MAN-234)', async () => {

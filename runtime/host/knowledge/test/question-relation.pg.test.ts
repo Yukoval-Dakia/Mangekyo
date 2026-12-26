@@ -82,7 +82,6 @@ studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习�
 });
 
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
-  expect.assertions(17);
   await using http = await startGraphHttp(db, 'man553');
   type Suggestion = { id: string; kind: string; title: string; actions: { accept: { path: string } } };
   const api = studioJsonApi<{ pendingProposals: Suggestion[] }>(http.origin);
@@ -98,37 +97,40 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
     const { commands } = await draftCommands(
       stableId(prompt), id, prompt, held ? '5' : '6', 'private_solution', 'teaching',
     );
-    let metaId: string | undefined;
+    const metadata: string[] = [];
+    const edges: string[] = [];
     for (const cmd of commands) {
       const receipt = await http.sendAs(cmd.type, stableId(prompt, cmd.key), cmd.input, 'companion');
       if (cmd.type === 'content.proposeQuestionMeta') {
-        metaId = receipt.proposals[0];
+        metadata.push(...receipt.proposals);
         if (!held) {
           const bad = await http.sendAs(cmd.type, 'non-question', { ...cmd.input, id }, 'companion');
           expect((await api('POST', '/api/proposals/' + bad.proposals[0] + '/accept', {})).status).toBe(409);
         }
       }
-      if (cmd.type !== 'content.createKnowledgeEdge') continue;
-      const proposal = receipt.proposals[0]!;
-      const preview = await api('GET', '/api/workspace/relations/proposals/' + proposal);
-      expect(preview.body).toMatchObject({
-        status: 'pending', kind: 'targets_concept', fromTitle: prompt, toTitle: title,
-      });
-      const items = await pending();
-      expect(items).toMatchObject([
-        { id: proposal, kind: 'knowledge_edge', title: expect.stringContaining(prompt),
-          targetRef: { rev: 1 }, diff: { op: 'create', toId: id }, undo: null },
-        { id: metaId, kind: 'question_meta', title: prompt },
-      ]);
-      expect(JSON.stringify(items)).not.toContain('private_solution');
-      if (held) await seedMemoryHold(db, stableId('hold'), id);
-      const meta = await api('POST', items[1]!.actions.accept.path, {});
-      expect(meta.status).toBe(held ? 409 : 200);
-      expect(await pending()).toHaveLength(held ? 0 : 1);
-      const result = await api('POST', items[0]!.actions.accept.path, {});
-      expect(await pending()).toEqual([]);
-      expect(result.body).toMatchObject({ status: held ? 'expired' : 'saved' });
+      if (cmd.type === 'content.createKnowledgeEdge') edges.push(...receipt.proposals);
     }
+    expect(metadata).toEqual([expect.any(String)]);
+    expect(edges).toEqual([expect.any(String)]);
+    const [proposal] = edges;
+    const preview = await api('GET', '/api/workspace/relations/proposals/' + proposal);
+    expect(preview.body).toMatchObject({
+      status: 'pending', kind: 'targets_concept', fromTitle: prompt, toTitle: title,
+    });
+    const items = await pending();
+    expect(items).toMatchObject([
+      { id: proposal, kind: 'knowledge_edge', title: expect.stringContaining(prompt),
+        targetRef: { rev: 1 }, diff: { op: 'create', toId: id }, undo: null },
+      { id: metadata[0], kind: 'question_meta', title: prompt },
+    ]);
+    expect(JSON.stringify(items)).not.toContain('private_solution');
+    if (held) await seedMemoryHold(db, stableId('hold'), id);
+    const meta = await api('POST', items[1]!.actions.accept.path, {});
+    expect(meta.status).toBe(held ? 409 : 200);
+    expect(await pending()).toHaveLength(held ? 0 : 1);
+    const result = await api('POST', items[0]!.actions.accept.path, {});
+    expect(await pending()).toEqual([]);
+    expect(result.body).toMatchObject({ status: held ? 'expired' : 'saved' });
   }
 });
 

@@ -7,37 +7,24 @@ import { SaveCuriosity } from './CuriosityEcho';
 import { ConceptEvolutionCard } from './knowledge-graph/ConceptEvolutionCard';
 import type { ConceptEvolutionCompression } from './knowledge-graph/types';
 import { Organizer } from './organizer';
-import { CITE_TO_COMPANION_EVENT, type CompanionCitationPayload } from './shell/AppShell';
-import {
-  clearPendingCompanionDraft, consumePendingCompanionDraft, OPEN_DESK_LENS_EVENT, type OpenDeskLensDetail,
-} from './shell/desk-lens-events';
+import { captureCompanion } from './shell/__tests__/capture-companion';
 import StudioTextbooks from './textbook/StudioTextbooks';
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+import { json, mockFetch, type Reply } from './__tests__/http';
 
-let reply: (url: string, init: RequestInit | undefined) => Response | Promise<Response> = () => json({});
-let cited: CompanionCitationPayload[] = [];
-let opened: OpenDeskLensDetail[] = [];
-const onCite = (e: Event) => cited.push((e as CustomEvent<CompanionCitationPayload>).detail);
-const onOpen = (e: Event) => opened.push((e as CustomEvent<OpenDeskLensDetail>).detail);
+let reply: Reply;
+let events: ReturnType<typeof captureCompanion>;
 const findBtn = (root: ParentNode, text: string) =>
   [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(text))!;
 
 beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); history.replaceState(null, '', '/');
-  clearPendingCompanionDraft(); cited = []; opened = []; reply = () => json({});
-  window.addEventListener(CITE_TO_COMPANION_EVENT, onCite);
-  window.addEventListener(OPEN_DESK_LENS_EVENT, onOpen);
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
-    reply(String(input instanceof Request ? input.url : input), init));
+  events = captureCompanion();
+  reply = () => json({});
+  mockFetch((url, init) => reply(url, init));
+  return events.dispose;
 });
-
-afterEach(() => {
-  window.removeEventListener(CITE_TO_COMPANION_EVENT, onCite);
-  window.removeEventListener(OPEN_DESK_LENS_EVENT, onOpen);
-  clearPendingCompanionDraft(); vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe('Wave 3 去表单化交互行为', () => {
   it('CuriosityEcho 核对窗默认折叠空补充框、按需展开，有 notes 时自动展开且清空后收起', async () => {
@@ -61,7 +48,7 @@ describe('Wave 3 去表单化交互行为', () => {
     expect(filledView.container.querySelector('.curiosity-notes-toggle')).not.toBeNull();
   });
 
-  it('StudioTextbooks 意图卡片支持主题芯片、Copilot 联动、速查提交与 busy 态禁用', async () => {
+  it.each(['手动速记', '章节作业'])('StudioTextbooks %s 选中主题，按形态提交并保护在途状态', async kind => {
     const created: Record<string, unknown>[] = [];
     const generated: Record<string, unknown>[] = [];
     const pendingGen = Promise.withResolvers<Response>();
@@ -91,37 +78,36 @@ describe('Wave 3 去表单化交互行为', () => {
     await clickElement(chips()[0]!);
     expect(input.value).toBe('拉格朗日中值定理');
 
-    await clickElement(findBtn(view.container, 'Copilot'));
-    const draft = consumePendingCompanionDraft();
-    expect(draft?.topic).toBe('拉格朗日中值定理');
-    expect(draft?.draft).toContain('拉格朗日中值定理');
-    expect(cited.at(-1)?.topic).toBe('拉格朗日中值定理');
-    expect(opened.at(-1)?.slot).toBe('companion');
+    const submit = async () => {
+      await clickElement(view.container.querySelector('.tb-intent-actions button[type="submit"]')!);
+      await flushMicrotasks(6);
+    };
+    if (kind === '手动速记') {
+      await clickElement(findBtn(view.container, 'Copilot'));
+      expect(events.expectHandoff('拉格朗日中值定理').text).toContain('拉格朗日中值定理');
 
-    await clickElement(chips().at(-1)!);
-    await setInputValue(input, '电磁感应速记框架');
-    const submitBtn = view.container.querySelector<HTMLButtonElement>('.tb-intent-actions button[type="submit"]')!;
-    await clickElement(submitBtn);
-    await flushMicrotasks(6);
-    expect((created[0]?.page as { title?: string })?.title).toBe('电磁感应速记框架');
+      await clickElement(chips().at(-1)!);
+      await setInputValue(input, '电磁感应速记框架');
+      await submit();
+      expect(created).toMatchObject([{ page: { title: '电磁感应速记框架' } }]);
+      expect(generated).toHaveLength(0);
+      return;
+    }
 
-    await using genView = scoped(await mountComponent(<StudioTextbooks editor={false} active={false} />));
-    await flushMicrotasks(6);
-    const gInput = genView.container.querySelector<HTMLInputElement>('.tb-intent-input')!;
-    const gChips = () => [...genView.container.querySelectorAll<HTMLButtonElement>('.tb-intent-chips button')];
-    const gShapes = () => [...genView.container.querySelectorAll<HTMLButtonElement>('[aria-label="章节形态"] button')];
-    await clickElement(gChips()[0]!);
-    await clickElement(gShapes()[1]!);
-    expect(gShapes()[1]!.getAttribute('aria-checked')).toBe('true');
-    await clickElement(genView.container.querySelector<HTMLButtonElement>('.tb-intent-actions button[type="submit"]')!);
-    await flushMicrotasks(6);
-    expect(generated[0]).toMatchObject({ topic: '拉格朗日中值定理', mode: 'cheatsheet' });
+    await clickElement(shapes()[1]!);
+    expect(shapes()[1]!.getAttribute('aria-checked')).toBe('true');
+    await submit();
+    expect(created).toHaveLength(0);
+    expect(generated).toMatchObject([{ topic: '拉格朗日中值定理', mode: 'cheatsheet' }]);
     expect(generated[0]?.conceptId).toBeUndefined();
-    expect(gChips().every(b => b.disabled && b.getAttribute('aria-disabled') === 'true')).toBe(true);
-    expect(gShapes().every(b => b.disabled)).toBe(true);
-    await clickElement(gChips()[1]!);
-    await clickElement(gShapes()[0]!);
-    expect(gInput.value).toBe('拉格朗日中值定理');
+    expect(chips().length).toBeGreaterThanOrEqual(4);
+    expect(shapes().length).toBeGreaterThanOrEqual(2);
+    for (const button of [...chips(), ...shapes()]) expect(button.disabled).toBe(true);
+    for (const chip of chips()) expect(chip.getAttribute('aria-disabled')).toBe('true');
+    await clickElement(chips()[1]!);
+    await clickElement(shapes()[0]!);
+    expect(input.value).toBe('拉格朗日中值定理');
+    expect(shapes()[1]!.getAttribute('aria-checked')).toBe('true');
     pendingGen.resolve(json({ error: 'cancelled' }, 400));
     await flushMicrotasks(6);
   });
@@ -172,9 +158,7 @@ describe('Wave 3 去表单化交互行为', () => {
     await setInputValue(box, '-3.5 < x < 2\n\n    verify();');
     await clickElement(metaChips()[0]!);
     await clickElement(view.container.querySelector<HTMLButtonElement>('.organizer-editor-actions .tonal-button')!);
-    expect(consumePendingCompanionDraft()?.topic).toContain('-3.5');
-    expect(cited.at(-1)?.text).toContain('-3.5');
-    expect(opened.at(-1)?.slot).toBe('companion');
+    events.expectHandoff(/-3\.5/, '-3.5');
     await pressKey(box, 'Enter', { metaKey: true, isComposing: true });
     await pressKey(box, 'Enter', { ctrlKey: true, keyCode: 229 });
     await flushMicrotasks(4);
@@ -201,9 +185,7 @@ describe('Wave 3 去表单化交互行为', () => {
     const viewChips = [...view.container.querySelectorAll<HTMLButtonElement>('.kg-evolution-intents button')];
     expect(viewChips).toHaveLength(3);
     await clickElement(viewChips[1]!);
-    expect(consumePendingCompanionDraft()?.topic).toBe('极值与拐点');
-    expect(cited.at(-1)?.text).toContain('注意闭区间端点');
-    expect(opened.at(-1)?.slot).toBe('companion');
+    events.expectHandoff('极值与拐点', '注意闭区间端点');
 
     await clickElement(findBtn(view.container, '微调'));
     const pinInput = view.container.querySelector<HTMLInputElement>('input[aria-label="微调我的理解"]')!;
@@ -211,6 +193,6 @@ describe('Wave 3 去表单化交互行为', () => {
     await clickElement(view.container.querySelectorAll<HTMLButtonElement>('.kg-evolution-intents button')[2]!);
     expect(pinInput.value.length).toBeGreaterThan(0);
     await clickElement(findBtn(view.container, 'Copilot'));
-    expect(consumePendingCompanionDraft()?.topic).toBe('极值与拐点');
+    events.expectHandoff('极值与拐点');
   });
 });

@@ -1,15 +1,13 @@
 import { expect, it } from 'vitest';
-import { z } from 'zod';
-import { noteModule } from '../../test/commands/fixture.ts';
+import { noteAccessModule } from '../../test/commands/fixture.ts';
+import { eraseFact, insertStorageFact } from '../../test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { createCommandHandler } from '../commands/handle.ts';
 import { snapshotFactReaders } from '../commands/reads.ts';
 import { withinLearnerTransaction } from '../db/learner.ts';
 import type { Db } from '../db/types.ts';
-import { defineCommand } from '../declarations/define.ts';
 import { commandId, factId, learnerId, type Revision } from '../declarations/ids.ts';
 import { EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner } from '../external-source-guard.ts';
-import { eraseOriginal } from '../lifecycle.ts';
 import { recordLocalRead } from '../work/effects.ts';
 import { newUlid } from '../work/identity.ts';
 import { relayPending, type WorkRef } from '../work/index.ts';
@@ -18,17 +16,14 @@ import { shadowSlot, tables } from './capture.ts';
 
 const learner = learnerId(newUlid());
 const id = factId(newUlid());
-const note = noteModule(['storage', 'teaching']);
-const change = defineCommand({
-  type: 'note.purpose', destructive: true, schema: z.object({ rev: z.number(), purpose: z.array(z.string()) }),
-  write: (_, input) => [{ kind: 'set_purpose', id, expectedRev: input.rev as Revision, purpose: input.purpose }],
-});
-const modules = [{ ...note, commands: new Map(note.commands).set(change.type, change) }];
+const modules = [noteAccessModule(['storage', 'teaching'])];
 const record = {
-  learner, actor: 'learner', purpose: 'storage', type: 'note.record', id: commandId(newUlid()), input: { id, text: 'private-original' },
+  learner, actor: 'learner', purpose: 'storage', type: 'note.record',
+  id: commandId(newUlid()), input: { id, text: 'private-original' },
 } as const;
 const rebuild = async (db: Db, ref: WorkRef) =>
-  (await db.query<{ ok: boolean }>('SELECT rebuild_shadow($1,$2,$3) ok', [ref.learner, ref.workId, ref.generation])).rows[0]!.ok;
+  (await db.query<{ ok: boolean }>('SELECT rebuild_shadow($1,$2,$3) ok',
+    [ref.learner, ref.workId, ref.generation])).rows[0]!.ok;
 async function pending(db: Db) {
   const started: WorkRef[] = [];
   await relayPending(db, async ref => { started.push(ref); }, { deriver: shadowSlot });
@@ -36,11 +31,25 @@ async function pending(db: Db) {
   return started[0]!;
 }
 
-it.skipIf(!testDatabaseUrl)('replays the retained ledger once, fences stale deliveries and never restores erased identities', () =>
+const changes = async (db: Db) => (await db.query<{ change_id: string; change_kind: string }>(
+  `SELECT c.* FROM change_set c JOIN learners l
+   ON (l.id,l.shadow_build)=(c.learner_id,c.build_id) WHERE l.id=$1 ORDER BY tick,ordinal`, [learner],
+)).rows;
+
+async function replayChanges(db: Db) {
+  const work = await pending(db);
+  await db.query('DELETE FROM change_set WHERE learner_id=$1', [learner]);
+  expect(await rebuild(db, work)).toBe(true);
+}
+
+it.skipIf(!testDatabaseUrl)('replays once, fences stale deliveries and never restores erased identities', () =>
   withLearnerDatabase(learner, async db => {
-    const interrupted = createCommandHandler(db, { modules, hooks: { onFactsChanged: async () => { throw Error('abort'); } } });
+    const abort = async () => { throw Error('abort'); };
+    const interrupted = createCommandHandler(db, { modules, hooks: { onFactsChanged: abort } });
     await expect(interrupted(record)).rejects.toThrow('abort');
-    for (const table of ['facts', 'work_outbox', 'change_set']) expect((await db.query('SELECT * FROM ' + table)).rows).toEqual([]);
+    for (const table of ['facts', 'work_outbox', 'change_set']) {
+      expect((await db.query('SELECT * FROM ' + table)).rows, table).toEqual([]);
+    }
     const run = createCommandHandler(db, { modules, hooks: { onFactsChanged: async () => {} } });
     await Promise.all([run(record), run(record)]);
     const old = await pending(db);
@@ -48,12 +57,9 @@ it.skipIf(!testDatabaseUrl)('replays the retained ledger once, fences stale deli
       run({ ...record, id: commandId(newUlid()), type, input });
     await write('note.correct', { id, rev: 1, text: 'private-replacement' });
     await write('note.correct', { id, rev: 2, text: record.input.text });
-    await write('note.purpose', { rev: 3, purpose: ['storage'] });
-    await write('note.purpose', { rev: 4, purpose: ['storage', 'teaching'] });
-    const changes = async () => (await db.query<{ change_id: string; change_kind: string; new_epoch: string }>(
-      'SELECT c.* FROM change_set c JOIN learners l ON (l.id,l.shadow_build)=(c.learner_id,c.build_id) ORDER BY tick,ordinal',
-    )).rows;
-    const before = await changes();
+    await write('note.purpose', { id, rev: 3, purpose: ['storage'] });
+    await write('note.purpose', { id, rev: 4, purpose: ['storage', 'teaching'] });
+    const before = await changes(db);
     expect(before.map(row => row.change_kind)).toEqual([
       'create', 'receipt', 'correction', 'receipt', 'correction', 'receipt', 'revoke', 'receipt', 'grant', 'receipt',
     ]);
@@ -79,8 +85,9 @@ it.skipIf(!testDatabaseUrl)('replays the retained ledger once, fences stale deli
     for (const table of tables) await db.query('DELETE FROM ' + table + ' WHERE learner_id=$1', [learner]);
     expect((await Promise.all([rebuild(db, latest), rebuild(db, latest)])).sort()).toEqual([false, true]);
     expect(await rebuild(db, latest)).toBe(false);
-    expect(await changes()).toEqual(before.map(row => ({ ...row, build_id: '2' })));
-    expect((await db.query('SELECT clock,active_build FROM learners')).rows).toEqual([{ clock: '5', active_build: null }]);
+    expect(await changes(db)).toEqual(before.map(row => ({ ...row, build_id: '2' })));
+    expect((await db.query('SELECT clock,active_build FROM learners')).rows)
+      .toEqual([{ clock: '5', active_build: null }]);
     await db.snapshot({ learner }, async tx => {
       const queries: string[] = [];
       const readers = snapshotFactReaders({ ...tx, query: (sql, args) => {
@@ -95,13 +102,14 @@ it.skipIf(!testDatabaseUrl)('replays the retained ledger once, fences stale deli
       await expect(readers('teaching', () => false).fact(id, pins[1]!)).rejects.toMatchObject({ reason: 'recipient' });
       expect(queries).toHaveLength(1);
     });
-    await eraseOriginal(db, { learner }, { actor: 'learner', root: id, expectedRev: 5, requestId: commandId(newUlid()), confirmed: true },
-      async () => ({ ids: [id], commandTypes: [] }), async () => {});
+    await eraseFact(db, { learner }, id, 5);
     expect(await rebuild(db, await pending(db))).toBe(true);
     await backfillCatalog(db, { learner });
-    expect((await changes()).map(row => row.change_kind)).toEqual(['erase', 'gap']);
-    for (const table of tables) expect(JSON.stringify((await db.query('SELECT * FROM ' + table)).rows)).not.toContain(id);
-    await expect(run({ ...record, id: commandId(newUlid()) })).rejects.toThrow();
+    expect((await changes(db)).map(row => row.change_kind)).toEqual(['erase', 'gap']);
+    for (const table of tables) {
+      expect(JSON.stringify((await db.query('SELECT * FROM ' + table)).rows), table).not.toContain(id);
+    }
+    await expect(run({ ...record, id: commandId(newUlid()) })).rejects.toMatchObject({ status: 410 });
   }));
 
 it.skipIf(!testDatabaseUrl)('retains the write order, hold target and correction part across a same-tick rebuild', () =>
@@ -113,19 +121,8 @@ it.skipIf(!testDatabaseUrl)('retains the write order, hold target and correction
         lifecycle: 'effective', freshness: 'current', gather_tick: tick, effective_tick: tick, manifest: '{}',
       });
       await publish('z');
-      const pair = [
-        { id: hold!, type: 'companion.memoryHold', data: { target: id, held: true } },
-        { id: correction!, type: 'activity.workbookCorrection', data: { itemId: 'item-7' } },
-      ];
-      for (const fact of pair) {
-        await tx.insert('facts', {
-          learner_id: learner, id: fact.id, type: fact.type, current_rev: 1, created_tick: tick, changed_tick: tick,
-        });
-        await tx.insert('fact_revs', {
-          learner_id: learner, fact_id: fact.id, rev: 1, tick, kind: 'value', author: 'learner', command_id: record.id,
-          purpose: ['storage'], sticky: false, data: JSON.stringify(fact.data),
-        });
-      }
+      await insertStorageFact(tx, tick, hold!, 'companion.memoryHold', { target: id, held: true }, record.id);
+      await insertStorageFact(tx, tick, correction!, 'activity.workbookCorrection', { itemId: 'item-7' }, record.id);
       await tx.query("UPDATE derivations SET selection_ended_tick=$1,lifecycle='superseded' WHERE id='z'", [tick]);
       await tx.insert('commands', {
         learner_id: learner, id: record.id, type: record.type, input: '{}', state: 'done', tick,
@@ -133,22 +130,17 @@ it.skipIf(!testDatabaseUrl)('retains the write order, hold target and correction
       await publish('a');
       await tx.query("UPDATE derivations SET invalidated_tick=$1,lifecycle='stale' WHERE id='a'", [tick]);
     }));
-    const rows = async () => (await db.query<Record<string, unknown>>(
-      `SELECT c.* FROM change_set c JOIN learners l
-       ON (l.id,l.shadow_build)=(c.learner_id,c.build_id) WHERE l.id=$1 ORDER BY tick,ordinal`, [learner],
-    )).rows;
-    const initial = await rows();
+    const initial = await changes(db);
     expect(initial).toMatchObject([
       { change_kind: 'effective' }, { change_kind: 'create' }, { change_kind: 'hold', scope_key: id },
       { change_kind: 'correction', part_id: 'item-7' }, { change_kind: 'superseded' }, { change_kind: 'receipt' },
       { change_kind: 'effective' }, { change_kind: 'invalidated' },
     ]);
-    const work = await pending(db);
-    await db.query('DELETE FROM change_set WHERE learner_id=$1', [learner]);
-    expect(await rebuild(db, work)).toBe(true);
-    expect(await rows()).toEqual(initial.map(row => ({ ...row, build_id: '2' })));
+    const replayed = initial.map(row => ({ ...row, build_id: '2' }));
+    await replayChanges(db);
+    expect(await changes(db)).toEqual(replayed);
     await db.query('SELECT discard_shadow($1,1)', [learner]);
-    expect(await rows()).toEqual(initial.map(row => ({ ...row, build_id: '2' })));
+    expect(await changes(db)).toEqual(replayed);
   }));
 
 it.skipIf(!testDatabaseUrl)('tracks selection continuity and remote denials even with unchanged storage purpose', () =>
@@ -157,7 +149,8 @@ it.skipIf(!testDatabaseUrl)('tracks selection continuity and remote denials even
     const select = async (rev: number, since: number, recipient?: string) => {
       await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
         if (rev === 1) await tx.insert('facts', {
-          learner_id: learner, id, type: 'capture.externalSelection', current_rev: rev, created_tick: tick, changed_tick: tick,
+          learner_id: learner, id, type: 'capture.externalSelection',
+          current_rev: rev, created_tick: tick, changed_tick: tick,
         });
         else await tx.query('UPDATE facts SET current_rev=$1,changed_tick=$2 WHERE id=$3', [rev, tick, id]);
         const recipients = recipient ? [{ id: recipient, purpose: 'teaching' }] : [];
@@ -165,7 +158,9 @@ it.skipIf(!testDatabaseUrl)('tracks selection continuity and remote denials even
           { id: learner, purpose: 'storage', sinceEpoch: String(since) },
           { ...recipients[0], sinceEpoch: String(rev) },
         ] : [];
-        const data = { id, root: { kind: 'page', id: 'page' }, preset: 'learning', active: !!recipient, recipients, continuity };
+        const data = {
+          id, root: { kind: 'page', id: 'page' }, preset: 'learning', active: !!recipient, recipients, continuity,
+        };
         await tx.insert('fact_revs', {
           learner_id: learner, fact_id: id, rev, tick, kind: 'value', author: 'learner', command_id: newUlid(),
           write_kind: rev === 1 ? 'create' : 'correct', purpose: ['storage'], sticky: false, data: JSON.stringify(data),
@@ -179,7 +174,8 @@ it.skipIf(!testDatabaseUrl)('tracks selection continuity and remote denials even
     await select(4, 4, 'teacher');
     const ownerId = externalSourceDenialOwner(id, '4');
     const deny = (store = db) => recordLocalRead(store, {
-      learner, ownerId, ownerKind: 'session', stepKey: 'root', label: EXTERNAL_SOURCE_DENIAL_LABEL, input: { selectionId: id },
+      learner, ownerId, ownerKind: 'session', stepKey: 'root',
+      label: EXTERNAL_SOURCE_DENIAL_LABEL, input: { selectionId: id },
     }, async () => 'denied', async () => {});
     await expect(db.tx({ learner }, async tx => {
       await deny(withinLearnerTransaction(db, tx));
@@ -199,9 +195,7 @@ it.skipIf(!testDatabaseUrl)('tracks selection continuity and remote denials even
     expect(before[2]).toMatchObject({ scope_key: '["teacher", "teaching"]', old_epoch: '1', new_epoch: '2' });
     expect(before[3]).toMatchObject({ scope_key: '["other", "teaching"]', new_purposes: ['teaching'] });
     expect(before[8]).toMatchObject({ source_key: ownerId, part_id: 'root', tick: '5' });
-    const work = await pending(db);
-    await db.query('DELETE FROM change_set WHERE learner_id=$1', [learner]);
-    expect(await rebuild(db, work)).toBe(true);
+    await replayChanges(db);
     expect(await signals()).toEqual(before.map(row => ({ ...row, build_id: '2' })));
   }));
 
@@ -215,11 +209,18 @@ it.skipIf(!testDatabaseUrl)('excludes overlapping membership intervals per build
     await add(0, 4);
     await add(4, 8);
     await add(0, null, 2);
+    const overlap = { code: '23P01' };
     await expect(add(-1, 0)).rejects.toMatchObject({ code: '23514' });
-    await expect(add(2, 5)).rejects.toMatchObject({ code: '23P01' });
-    await expect(add(7, null)).rejects.toMatchObject({ code: '23P01' });
-    await expect(db.query('UPDATE scope_member SET valid_to_tick=6 WHERE valid_to_tick=4')).rejects.toMatchObject({ code: '23P01' });
-    const race = await Promise.allSettled([add(8, 12), add(10, null)]);
+    await expect(add(2, 5)).rejects.toMatchObject(overlap);
+    await expect(add(7, null)).rejects.toMatchObject(overlap);
+    await expect(db.query('UPDATE scope_member SET valid_to_tick=6 WHERE valid_to_tick=4'))
+      .rejects.toMatchObject(overlap);
+    const inserts = [() => add(8, 12), () => add(10, null)];
+    const race = await Promise.allSettled(inserts.map(insert => insert()));
     expect(race.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    // Concurrent GiST checks can deadlock. Once the winner commits, only exclusion can reject the retry.
+    const rejected = race.findIndex(result => result.status === 'rejected');
+    expect(race[rejected]).toMatchObject({ reason: { code: expect.stringMatching(/^(23P01|40P01)$/) } });
+    await expect(inserts[rejected]!()).rejects.toMatchObject(overlap);
     await expect(db.query('UPDATE scope_member SET extractor_version=0')).rejects.toMatchObject({ code: '23514' });
   }));

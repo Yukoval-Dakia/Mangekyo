@@ -1,6 +1,5 @@
-import { expect, it, onTestFinished } from 'vitest';
-import { lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { expect, it } from 'vitest';
+import { lstat, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -8,7 +7,7 @@ import {
   assertFeedUrl, canonicalManifestPayload, chooseFeedCandidate, extractVerifiedBundle, generateReleaseKeyPair,
   keyIdFor, signManifestPayload, verifySignedManifest, type SignedReleaseManifest,
 } from './bundle.ts';
-import { fakeRelease } from './fixtures/release.ts';
+import { fakeRelease, releaseDirectory } from './fixtures/release.ts';
 import { sha256 } from './manifest.ts';
 
 const run = promisify(execFile);
@@ -18,7 +17,6 @@ const sign = (manifest: Record<string, unknown>, privateKey: string) =>
 
 async function signedFixture() {
   const release = await fakeRelease({ maxSchemaVersion: 19 });
-  onTestFinished(() => rm(release.dir, { recursive: true, force: true }));
   const keys = generateReleaseKeyPair();
   const manifest = {
     ...release.manifest, maxSchemaVersion: 19, minNodeMajor: 1, bundleSha256: '0'.repeat(64),
@@ -39,15 +37,14 @@ it('verifies Ed25519 signed manifests and rejects tampering or incompatible Node
   const env = (key = keys.publicKey) => ({ ...process.env, MANGEKYO_RELEASE_PUBLIC_KEY: key });
   const abi = { ...manifest, minNodeMajor: 99 };
   abi.signature = sign(abi as unknown as Record<string, unknown>, keys.privateKey);
-  expect([
-    verifySignedManifest(manifest, env()), verifySignedManifest({ ...manifest, title: 'tampered' }, env()),
-    verifySignedManifest(manifest, env(generateReleaseKeyPair().publicKey)),
-    verifySignedManifest(abi, env()), chooseFeedCandidate([abi], '0.11.0', env()).rejection,
-  ]).toMatchObject([
-    { ok: true, manifest: { releaseId: manifest.releaseId } }, { ok: false, reason: 'release_unverified' },
-    { ok: false, reason: 'release_unverified' }, { ok: false, reason: 'base_image_upgrade_required' },
-    { reason: 'base_image_upgrade_required' },
-  ]);
+  const unverified = { ok: false, reason: 'release_unverified' };
+  expect(verifySignedManifest(manifest, env()))
+    .toMatchObject({ ok: true, manifest: { releaseId: manifest.releaseId } });
+  expect(verifySignedManifest({ ...manifest, title: 'tampered' }, env())).toMatchObject(unverified);
+  expect(verifySignedManifest(manifest, env(generateReleaseKeyPair().publicKey))).toMatchObject(unverified);
+  const upgrade = { reason: 'base_image_upgrade_required' };
+  expect(verifySignedManifest(abi, env())).toMatchObject({ ok: false, ...upgrade });
+  expect(chooseFeedCandidate([abi], '0.11.0', env()).rejection).toMatchObject(upgrade);
 });
 
 it('feed URLs require HTTPS except explicit loopback test feeds', () => {
@@ -62,8 +59,7 @@ it('feed URLs require HTTPS except explicit loopback test feeds', () => {
 
 it('extracts a byte-verified bundle, links shared node_modules, and rejects traversal symlinks', async () => {
   const { release, manifest } = await signedFixture();
-  const work = await mkdtemp(path.join(tmpdir(), 'mk-bundle-test-'));
-  onTestFinished(() => rm(work, { recursive: true, force: true }));
+  const work = await releaseDirectory();
   const archive = path.join(work, 'release.tar.gz'), target = path.join(work, 'target');
   await writeFile(path.join(release.dir, 'release-manifest.json'), JSON.stringify(manifest));
   const { bytes, signed } = await packSigned(release.dir, archive, manifest);
@@ -76,6 +72,6 @@ it('extracts a byte-verified bundle, links shared node_modules, and rejects trav
     .rejects.toMatchObject({ code: 'release_unverified' });
   await symlink('/etc/passwd', path.join(release.dir, 'escape'));
   const evil = await packSigned(release.dir, archive, manifest);
-  await expect(extractVerifiedBundle({ bytes: evil.bytes, manifest: evil.signed, targetDir: path.join(work, 'evil-target') }))
+  await expect(extractVerifiedBundle({ bytes: evil.bytes, manifest: evil.signed, targetDir: path.join(work, 'evil') }))
     .rejects.toMatchObject({ code: 'release_unverified', message: expect.stringContaining('符号链接越界') });
 });

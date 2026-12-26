@@ -11,7 +11,9 @@ const entity = (tail: string, canonicalName: string): ResolvableEntityInput => (
 it('MAN-91 精确命中按重定向终点消歧，逐跳核对授权，截断候选不改变决策', () => {
   const target = entity('01', '目标'), middle = { ...entity('02', '中间名'), mergedInto: target.id };
   const old = { ...entity('03', '旧名'), aliases: [' ＡＢ '], merged_into: middle.id };
-  const query = { kind: 'concept', name: 'ab', requiredPurpose: ' teaching ', thresholds: { maxCandidates: 1 } } as const;
+  const query = {
+    kind: 'concept', name: 'ab', requiredPurpose: ' teaching ', thresholds: { maxCandidates: 1 },
+  } as const;
   const chain = [old, middle, target], ambig = resolveKnowledgeEntity(query, [...chain, entity('04', 'AB')]);
   expect([
     resolveKnowledgeEntity(query, chain), ambig.decision, ambig.candidates.length,
@@ -27,15 +29,16 @@ it('MAN-91 精确命中按重定向终点消歧，逐跳核对授权，截断候
 it('MAN-212 重名优先于向量缺测，保留引用较多的实体并按来源去重排序', () => {
   const left = { ...entity('01', '线性函数'), sourceKind: ' paper ' };
   const right = { ...entity('02', '一次函数'), aliases: ['线性函数'], referenceCount: 2, sourceKind: 'book' };
-  expect(findDuplicateEntityCandidates([right, left, { ...entity('03', '线性函数'), mergedInto: left.id }])).toMatchObject([{
+  const merged = { ...entity('03', '线性函数'), mergedInto: left.id };
+  expect(findDuplicateEntityCandidates([right, left, merged])).toMatchObject([{
     leftId: left.id, rightId: right.id, recommendedKeepId: right.id, recommendedMergeId: left.id,
     score: 1, embeddingScore: null, crossSource: true, sources: ['book', 'paper'],
   }]);
 });
 
 it('MAN-109 · 板书提要可匹配别名，多个候选无法消歧时不挂接', () => {
-  const first = { id: entity('01', '等差数列').id, title: '等差数列', aliases: ['算术数列'] };
-  const catalog = [first, { id: entity('02', '等比数列').id, title: '等比数列' }];
+  const first = { ...concept('01', '等差数列'), aliases: ['算术数列'] };
+  const catalog = [first, concept('02', '等比数列')];
   expect(['复习算术数列的通项公式', '比较等差数列和等比数列的公差与公比', '级数求和'].map(h => resolveBoardTopic([h], catalog)))
     .toEqual([first.id, undefined, undefined]);
 });
@@ -77,12 +80,13 @@ it('MAN-672 结构化学科消歧，名称归一不吃掉数学运算符，重�
   const math = { ...entity('41', 'A+B'), discipline: 'math', aliases: ['Ｖ Ａ', 'A·B'] };
   const art = { ...entity('42', 'VA'), discipline: 'art' };
   const query = { kind: 'concept', name: 'v a', discipline: 'Math' } as const;
+  const match = (name: string) => resolveKnowledgeEntity({ ...query, name }, [math]);
+  expect(match('AB').decision).not.toBe('exact_link');
   expect([
-    resolveKnowledgeEntity(query, [art, math]), resolveKnowledgeEntity({ ...query, name: 'AB' }, [math]).decision !== 'exact_link',
-    resolveKnowledgeEntity({ ...query, name: 'Ａ · Ｂ' }, [math]).targetId,
+    resolveKnowledgeEntity(query, [art, math]), match('Ａ · Ｂ').targetId,
     findDuplicateEntityCandidates([entity('43', 'A·B'), entity('44', 'AB')]),
     resolveKnowledgeEntity(query, [{ ...math, merged_into: art.id }, art]).candidates.length,
     findDuplicateEntityCandidates([math, art]),
     findDuplicateEntityCandidates([math, { ...art, discipline: 'math' }]).length,
-  ]).toMatchObject([{ decision: 'exact_link', targetId: math.id }, true, math.id, [], 0, [], 1]);
+  ]).toMatchObject([{ decision: 'exact_link', targetId: math.id }, math.id, [], 0, [], 1]);
 });

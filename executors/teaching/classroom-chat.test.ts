@@ -3,10 +3,36 @@ import { factId, type Tick } from '@mangekyo/kernel';
 import { learningHostDefinitions } from './learning-tools.ts';
 import { presentationTool } from './workspace-tools.ts';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
-import { createTurnWitnessLedger } from './turn-witness.ts';
+import { buildFallbackMasterFirst30s } from './skills/master-teacher-craft.ts';
 import {
-  bodyOf, deps, mockSettings, responseFrame, sseResponse, stubCompanionPorts, toolCall, watchFetch,
+  bodyOf, deps, mockChat, mockSettings, responseFrame, sseResponse,
+  stubCompanionPorts, toolCall, turnLedger, watchFetch,
 } from './test/chat.ts';
+
+it('MAN-409 requires both the problem and its explanation and preserves the full comparison', () => {
+  const prompt = '沿负方向移动 6 米，历时 2 秒。';
+  const explanation = '位移为 −6 米。'.repeat(60) + '速度为 −3 米每秒。';
+  for (const input of [{ prompt }, { prompt, rubric: '写出方向', explanation: ' ' }, { prompt: ' ', explanation }]) {
+    expect(buildFallbackMasterFirst30s(input), JSON.stringify(input)).toBeUndefined();
+  }
+  expect(buildFallbackMasterFirst30s({ prompt, explanation })).toEqual({ source: 'explanation', prompt, explanation });
+});
+
+it('MAN-669 sends both blind choices in order with their original revisions', async () => {
+  const settings = mockSettings();
+  const blindEvidence = JSON.stringify({ discrimination: [
+    { questionId: 'q1', questionRev: 3, conceptId: 'c1', prompt: '甲' },
+    { questionId: 'q2', questionRev: 7, conceptId: 'c2', prompt: '乙' },
+  ] });
+  const request = mockChat(() => 'ok');
+  await executeCompanionTurn({
+    slotKey: 't', slotType: 'reply', ledger: turnLedger(), settings, blindEvidence,
+    learningV1: false, grants: [], mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect,
+    submission: { caseId: 'companion', sessionId: 's', model: settings.model, baseUrl: settings.baseUrl, answer: '盲选' },
+  }, stubCompanionPorts(false));
+  expect(request).toHaveBeenCalledOnce();
+  expect(bodyOf(request.mock.calls[0]![1]).messages).toContainEqual({ role: 'user', content: blindEvidence });
+});
 
 it('MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, native edit & MKX', async () => {
   const explanation = '<Card>我会在讲解中安排练习题来巩固。</Card>';
@@ -33,12 +59,8 @@ it('MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, 
   });
   const settings = mockSettings();
   const slotKey = factId('01ARZ3NDEKTSV4RRFFQ69G5FAW');
-  const ledger = createTurnWitnessLedger({
-    slotType: 's', toInput: () => { throw new Error('unexpected workspace read'); },
-    proofKey: witness => witness.id, canonicalKey: JSON.stringify,
-  });
+  const ledger = turnLedger('s');
   ledger.trackFact(slotKey, { ref: { id: slotKey, rev: 1 }, accessEpoch: '1' as Tick });
-  const ports = stubCompanionPorts();
   const editHandoutBlocks = vi.fn(async () => JSON.stringify({ ok: true, changedBlockIds: ['b3'] }));
   const mountDef = presentationTool({
     type: 'object', additionalProperties: false, required: ['version', 'sections'],
@@ -73,8 +95,7 @@ it('MAN-480/630 classroom chat uses scoped learning tools, slim mount_artifact, 
       learningToolsVersion: 1, classroom: { mode: 'chat' }, answer: '请讲讲这一步。',
     },
   }, {
-    ...ports, openLearningTools, editHandoutBlocks,
-    openWorkspace: () => ({ ...ports.openWorkspace(), publishedFormalArtifact: () => false }),
+    ...stubCompanionPorts(false), openLearningTools, editHandoutBlocks,
     assembleContext: async () => ({
       version: 1, surface: 'classroom', privacyProfile: 'standard', digest: 'ctx',
       blocks: [], witnesses: [], omissions: [], watermark: [], staleFallbackUsed: false, totalEstimatedTokens: 0,

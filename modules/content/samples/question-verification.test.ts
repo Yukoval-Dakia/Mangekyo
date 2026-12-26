@@ -1,7 +1,5 @@
-import {
-  derivationId, factId, learnerId,
-  type FactId, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision, type Tick,
-} from '@mangekyo/kernel';
+import { derivationId, factId, type JsonObject, type Revision, type Tick } from '@mangekyo/kernel';
+import { assetHistory, learner, type AssetRow } from './fixtures/history.ts';
 import { expect, it } from 'vitest';
 import questionVerification from '../derivers/question-verification.ts';
 import type { QuestionExecution } from '../views/question-effects.ts';
@@ -10,29 +8,17 @@ import {
 } from '../views/question-verification.ts';
 import { bindFixtureVerifiers, localVerificationExecution, numericQuestion } from './fixtures/question.ts';
 
-const learner = learnerId('01KFS4AAA00000000000000000');
 const [id, materialId] = [factId('01KFS4AAA00000000000000001'), factId('01KFS4AAA00000000000000002')];
 const ownerId = derivationId('01KFS4AAA00000000000000003'), rev = 1 as Revision, epoch = '5' as Tick;
 const solution = { id: 'solution', parentId: null, body: { kind: 'text', text: 'SOLUTION SECRET' } };
-const unused = async (): Promise<never> => { throw new Error('Unexpected read'); };
-const fact = (target: FactId, type: string, value: Json, purpose: readonly string[] = ['teaching']): FactSnapshot => ({
-  ref: { learner, id: target, rev }, type, value, purpose, accessEpoch: epoch,
-});
-const readFacts = (find: (target: FactId, options: Parameters<ReadContext['fact']>[1]) => FactSnapshot | undefined) => ({
-  async fact<Value>(target: FactId, options: Parameters<ReadContext['fact']>[1]) {
-    const snapshot = find(target, options);
-    if (!snapshot) throw new Error('Unexpected fact');
-    return snapshot as FactSnapshot<Value>;
-  },
-});
 const assessment = numericQuestion('练习', '2 + 3 = ?', 'sum', { key: 'RUBRIC SECRET' }, []);
 const [statement] = assessment.blocks;
 
-async function plan(blocks: readonly JsonObject[] = [statement, solution], recheck = 0, material?: FactSnapshot) {
-  const basis = material ? [{ id: material.ref.id, rev, epoch, type: material.type }] : [];
-  const candidate = fact(id, 'content.asset', { ...assessment, basis, blocks });
-  const read: ReadContext = { ...readFacts(target => target === id ? candidate : material), slot: unused, range: unused };
-  const input = await questionVerification.gather({ learner, read, snapshotTick: epoch }, { id, rev, recheck });
+async function plan(blocks: readonly JsonObject[] = [statement, solution], material?: AssetRow) {
+  const basis = material ? [{ id: materialId, rev, epoch, type: material.type }] : [];
+  const candidate = { type: 'content.asset', value: { ...assessment, basis, blocks }, purpose: ['teaching'] };
+  const read = assetHistory({ [id]: candidate, ...(material && { [materialId]: material }) }, Number(epoch));
+  const input = await questionVerification.gather({ learner, read, snapshotTick: epoch }, { id, rev, recheck: 0 });
   if (input.kind !== 'input') throw new Error('Expected verification input');
   return input;
 }
@@ -69,7 +55,8 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
   ]) expect(settle(sealed, received)).toMatchObject(needsReview);
   const repeated = seal(() => executions[0]!);
   expect(settle(repeated.sealed, repeated.receipts)).toMatchObject(needsReview);
-  for (const changed of [{ id: materialId }, { rev: 2 }, { accessEpoch: '6' }, { recheck: 1 }, { methodVersion: '1' }]) {
+  const changes = [{ id: materialId }, { rev: 2 }, { accessEpoch: '6' }, { recheck: 1 }, { methodVersion: '1' }];
+  for (const changed of changes) {
     const req = first!.request;
     const input = { ...req.input as object, verification: { ...sealed.plan.data, ...changed } };
     expect(settle(sealed, [{ ...first!, request: { ...req, input } }, ...rest])).toMatchObject(needsReview);
@@ -77,14 +64,18 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
 });
 
 it('projects only designated prompt and known shared material and blocks unclassified inputs', async () => {
-  const material = fact(materialId, 'capture.source', { unit: { blocks: [
-    { id: 'material', parentId: null, body: { kind: 'capture', layer: 'material', status: 'known', text: 'PUBLIC PASSAGE' } },
-    { id: 'answer', parentId: null,
-      body: { kind: 'capture', layer: 'reference-answer', status: 'known', text: 'SOURCE ANSWER SECRET' } },
-  ] } });
-  const shared = (blockId: string) => ({ id: 'shared', parentId: null,
-    body: { kind: 'sharedMaterial', source: { fact: material.ref, type: material.type, anchor: { kind: 'block', blockId } } } });
-  const safe = await plan([statement, solution, shared('material')], 0, material);
+  const block = (id: string, layer: string, text: string) =>
+    ({ id, parentId: null, body: { kind: 'capture', layer, status: 'known', text } });
+  const blocks = [
+    block('material', 'material', 'PUBLIC PASSAGE'), block('answer', 'reference-answer', 'SOURCE ANSWER SECRET'),
+  ];
+  const material = { type: 'capture.source', purpose: ['teaching'], value: { unit: { blocks } } };
+  const shared = (blockId: string) => {
+    const source = { fact: { learner, id: materialId, rev }, type: material.type, anchor: { kind: 'block', blockId } };
+    return { id: 'shared', parentId: null, body: { kind: 'sharedMaterial', source } };
+  };
+  const safe = await plan([statement, solution, shared('material')], material);
+  expect(safe.effects).toHaveLength(4);
   const rawEffects = JSON.stringify(safe.effects);
   expect([rawEffects.includes('PUBLIC PASSAGE'), /SOLUTION SECRET|SOURCE ANSWER SECRET/.test(rawEffects)])
     .toEqual([true, false]);
@@ -94,7 +85,7 @@ it('projects only designated prompt and known shared material and blocks unclass
   }
   for (const block of [shared('answer'), shared('absent'),
     { id: 'interaction', parentId: null, body: { kind: 'interaction', view: { answer: 'INTERACTION SECRET' } } }]) {
-    const blocked = await plan([statement, solution, block], 0, material);
+    const blocked = await plan([statement, solution, block], material);
     expect([blocked.effects, settle({ id: ownerId, plan: blocked }, [])])
       .toMatchObject([[], { value: { status: 'needs-review' } }]);
   }

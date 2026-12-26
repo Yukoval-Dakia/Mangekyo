@@ -7,8 +7,7 @@ import { latestKey, notifyAccessChange } from '../deletion-watermark';
 import { ExamTaperCard, type ExamTaperCardData } from './ExamTaperCard';
 import type { PocketCheatSheetData } from './today-types';
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+import { json, mockFetch } from '../__tests__/http';
 const makeSheet = (version = 'PK3-VER-001', generatedDate = '2027-01-03'): PocketCheatSheetData => ({
   version, timeZone: 'Asia/Tokyo', generatedDate, title: '一页三折口袋急救卡', totalItems: 3,
   panels: [
@@ -45,8 +44,7 @@ beforeEach(() => {
   postMode = '503';
   watermark = '0';
   withAcknowledgment = true;
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const url = String(input instanceof Request ? input.url : input);
+  mockFetch((url, init) => {
     const headers = { 'X-Deletion-Watermark': watermark };
     if (url.endsWith('/api/lifecycle')) return json({ watermark, tombstones: [] }, 200, headers);
     if (url.includes('/today/pocket-cheatsheet?')) return json(sheet);
@@ -66,18 +64,14 @@ afterEach(() => vi.restoreAllMocks());
 const chip = (root: ParentNode, code: string, kind: 'checked' | 'flagged') => [...root.querySelectorAll('[role=group]')]
   .find(g => g.getAttribute('aria-label')?.startsWith(code))!
   .querySelectorAll<HTMLButtonElement>('button')[kind === 'checked' ? 0 : 1]!;
-const saveButton = (root: ParentNode) =>
-  [...root.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button')][0]!;
-const clickSeq = async (el: ParentNode, steps: readonly ('save' | 'clear' | [string, 'checked' | 'flagged'])[]) => {
-  for (const s of steps) {
-    if (s === 'save') {
-      await clickElement(saveButton(el));
-    } else if (s === 'clear') {
-      await clickElement([...el.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview button')]
-        .find(b => b.textContent?.includes('清空'))!);
-    } else {
-      await clickElement(chip(el, s[0], s[1]));
-    }
+type Action = 'save' | 'clear' | [string, 'checked' | 'flagged'];
+const clickSeq = async (el: ParentNode, steps: readonly Action[]) => {
+  for (const step of steps) {
+    const target = step === 'save' ? el.querySelector('.tv2-cheatsheet-preview .tv2-focus-actions button')
+      : step === 'clear'
+      ? [...el.querySelectorAll('.tv2-cheatsheet-preview button')].find(b => b.textContent?.includes('清空'))
+      : chip(el, ...step);
+    await clickElement(target!);
   }
 };
 const openCard = async () => {
@@ -92,27 +86,26 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
     await using view = scoped(await openCard());
     const el = view.container;
     await clickSeq(el, [['PK-04', 'flagged'], ['PK-01', 'checked'], 'save']);
-    expect([
-      Boolean(el.querySelector('[data-save-state="uncertain"]')),
-      chip(el, 'PK-04', 'flagged').getAttribute('aria-pressed'),
-    ]).toEqual([true, 'true']);
+    function expectRetained(state: 'uncertain' | 'rejected') {
+      expect(el.querySelector('[data-save-state]')?.getAttribute('data-save-state')).toBe(state);
+      expect(chip(el, 'PK-04', 'flagged').getAttribute('aria-pressed')).toBe('true');
+    }
+    expectRetained('uncertain');
 
     await clickSeq(
       el, [['PK-02', 'checked'], ['PK-02', 'checked'], 'save', 'clear', ['PK-01', 'checked'], ['PK-04', 'flagged']],
     );
     postMode = 'ok';
     await clickSeq(el, ['save']);
-    const firstThree = [...posts];
-    expect([...el.querySelectorAll('a[href^="/notes?id="]')].map(a => a.getAttribute('href'))).toEqual(
-      ['A', 'B'].map(id => '/notes?id=' + id.repeat(26)),
-    );
-    expect([
-      Boolean(el.querySelector('[data-save-state="saved"]')), firstThree.length,
-      firstThree[1], firstThree[2], firstThree[0]!.marks.map(m => m.code),
-    ]).toEqual([true, 3, firstThree[0], firstThree[0], ['PK-01', 'PK-04']]);
+    const links = [...el.querySelectorAll('a[href^="/notes?id="]')];
+    expect(links.map(a => a.getAttribute('href'))).toEqual(['A', 'B'].map(id => '/notes?id=' + id.repeat(26)));
+    expect(links[0]!.textContent).toContain('PK-04');
+    expect(el.querySelector('[data-save-state="saved"]')).toBeTruthy();
+    expect(posts).toEqual([posts[0], posts[0], posts[0]]);
+    expect(posts[0]!.marks.map(m => m.code)).toEqual(['PK-01', 'PK-04']);
 
     await clickSeq(el, [['PK-01', 'checked'], ['PK-04', 'flagged'], 'save']);
-    expect(posts[3]!.requestId).not.toBe(firstThree[0]!.requestId);
+    expect(posts[3]!.requestId).not.toBe(posts[0]!.requestId);
 
     postMode = '503';
     await clickSeq(el, [['PK-04', 'flagged'], 'save']);
@@ -122,10 +115,7 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
 
     postMode = '400';
     await clickSeq(el, ['save']);
-    expect([
-      Boolean(el.querySelector('[data-save-state="rejected"]')),
-      chip(el, 'PK-04', 'flagged').getAttribute('aria-pressed'),
-    ]).toEqual([true, 'true']);
+    expectRetained('rejected');
 
     const countBeforeEvents = posts.length;
     sheet = makeSheet('PK3-VER-002');
@@ -181,5 +171,6 @@ describe('ExamTaperCard MAN-459 待确认 requestId 复用与隔离边界', () =
     postMode = 'ok';
     await clickSeq(v3.container, ['save']);
     expect(posts.at(-1)!.requestId).not.toBe(id3);
+    expect(v3.container.querySelector('a[href^="/notes?id="]')).toBeNull();
   });
 });

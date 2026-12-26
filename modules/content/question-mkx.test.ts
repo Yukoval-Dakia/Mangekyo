@@ -30,7 +30,7 @@ it('MAN-675 filters numeric clones without merging powers, parts, response slots
     [prompt, '2x^3 + 3 = 11'], [prompt, '2(x^2 + 3) = 11'], ['x^(2)+1=0', 'x^(3)+1=0'],
     ['x^{-2}+1=0', 'x^{-3}+1=0'], ['x^{2/3}+1=0', 'x^{2/5}+1=0'], ['x^{n+2}+1=0', 'x^{n+3}+1=0'],
     ['α1+2=0', 'α2+3=0'], ['x^-2+1=0', 'x^-3+1=0'], ['x_{n+(i+2)}+1=0', 'x_{n+(i+3)}+1=0'],
-  ] as const) expect(key(left)).not.toBe(key(right));
+  ] as const) expect(key(left), `${left} / ${right}`).not.toBe(key(right));
   const draft = { prompt, answer: '2', explanation: 'x > 0', conceptIds: ['a', 'b'] };
   const part = { label: 'i', prompt: 'x+3', answer: '5' };
   expect(questionSkeleton(draft).key).toBe(key(prompt));
@@ -61,10 +61,14 @@ const question: QuestionAsset = {
   kind: 'question', promptBlockId: prompt.id, title: create.title, blocks: [prompt, diagram], ...contract,
 };
 
-it('stores one shared block shape, projects only public data and indexes fallback text', async () => {
-  const parsed = parseSaveQuestion(create);
+function createAsset(input: object) {
+  const parsed = parseSaveQuestion(input);
   if (parsed.kind !== 'create') throw new Error('Expected creation');
-  const asset = buildDraftQuestionAsset(parsed, []);
+  return buildDraftQuestionAsset(parsed, []);
+}
+
+it('stores one shared block shape, projects only public data and indexes fallback text', async () => {
+  const asset = createAsset(create);
   const structure = buildQuestionStructure({ asset });
   const projected: StructuredMkxBlock = { id: diagram.id, ...mkx };
   expect([asset.blocks, structure.blocks, backgroundSummary(structure), assetSummary(asset)])
@@ -77,30 +81,29 @@ it('stores one shared block shape, projects only public data and indexes fallbac
   const answerSlot = [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '/answer', kind: 'text' }] }] as const;
   const answerMkx = { kind: 'mkx', fallback: '填写表达式',
     source: '<InputSlot inputKind="text" bindSlot="answer" bindPath="/answer"/>' } as const;
-  const answerParsed = parseSaveQuestion({
+  const answerAsset = createAsset({
     title: '填空', prompt: prompt.body.text, mkx: answerMkx, response_schema: answerSlot,
     assessment_contract: [{ ...criterion, inputs: [{ slotId: 'answer', path: '/answer' }] }],
   });
-  if (answerParsed.kind !== 'create') throw new Error('Expected creation');
-  const answerAsset = buildDraftQuestionAsset(answerParsed, []);
   expect(publicQuestionBlocks(answerAsset)).toHaveLength(2);
   expect(await projectQuestionPrompt(read, answerAsset, answerSlot)).toMatchObject({ kind: 'ready' });
 });
 
-it('rejects leaked or invalid blocks independently on create, direct storage, public filtering and release', async () => {
-  for (const change of [
-    { source: '<Card>gradingKey</Card>' + source }, { source: '<Card>答案：四</Card>' + source },
-    { fallback: '答案：四' }, { title: 'solution' }, { source: '<Submit/>' + source },
-    { source: source.replace('length', 'missing') }, { source: source.replace('/x', '/y') },
-    { source: '<InputSlot inputKind="text" bindSlot="length" bindPath="/x"/>' }, { source: '<Card/>' },
-  ]) {
-    const body = { ...mkx, ...change };
-    const asset = { ...question, blocks: [prompt, { ...diagram, body }] };
-    expect(() => parseSaveQuestion({ ...create, mkx: body })).toThrow();
-    expect(() => questionAsset(asset)).toThrow();
-    expect(() => publicQuestionBlocks(asset)).toThrow();
-    expect(await projectQuestionPrompt(read, asset, slots)).toMatchObject({ kind: 'blocked' });
-  }
+it.each([
+  { source: '<Card>gradingKey</Card>' + source }, { source: '<Card>答案：四</Card>' + source },
+  { fallback: '答案：四' }, { title: 'solution' }, { source: '<Submit/>' + source },
+  { source: source.replace('length', 'missing') }, { source: source.replace('/x', '/y') },
+  { source: '<InputSlot inputKind="text" bindSlot="length" bindPath="/x"/>' }, { source: '<Card/>' },
+])('blocks %j on create, storage, public filtering and release', async change => {
+  const body = { ...mkx, ...change };
+  const asset = { ...question, blocks: [prompt, { ...diagram, body }] };
+  expect(() => parseSaveQuestion({ ...create, mkx: body })).toThrow();
+  expect(() => questionAsset(asset)).toThrow();
+  expect(() => publicQuestionBlocks(asset)).toThrow();
+  expect(await projectQuestionPrompt(read, asset, slots)).toMatchObject({ kind: 'blocked' });
+});
+
+it('rejects contract and slot mismatches', async () => {
   const invalid = { assessment_contract: [{ ...criterion, inputs: [{ slotId: 'length', path: '' }] }] };
   expect(() => parseSaveQuestion({ ...create, ...invalid })).toThrow();
   expect(() => publicQuestionBlocks({ ...question, ...invalid })).toThrow();

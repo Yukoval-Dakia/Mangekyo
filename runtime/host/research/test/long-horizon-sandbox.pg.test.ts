@@ -1,10 +1,10 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import {
   commandId, factId, listPendingProposals, readObjectCatalog, turnOnlyPurpose, undoCommand,
   type Db, type FactId, type JsonObject,
 } from '@mangekyo/kernel/host-api';
 import {
-  isLongHorizonMpcInput, isLongHorizonMpcResult, type LongHorizonMpcInput,
+  isLongHorizonMpcInput, isLongHorizonMpcResult, type PythonDeriverHost,
 } from '@mangekyo/python-deriver';
 import { extractStrategicStateFromFacts } from '@mangekyo/module-plan/views/strategic-alignment';
 import {
@@ -74,12 +74,22 @@ const seedCognition = (
   }, purpose);
 
 type OpenSandbox = (now?: string) => ReturnType<typeof openLongHorizonSandbox>;
-const withSandboxes = (run: (db: Db, open: OpenSandbox) => Promise<void>) => (db: Db) =>
-  withResearchPython(pythonHost =>
-    run(db, (now = NOW) => openLongHorizonSandbox(db, { pythonHost, now: () => now })));
+const withSandboxes = (run: (db: Db, open: OpenSandbox, python: PythonDeriverHost) => Promise<void>) =>
+  (db: Db) => withResearchPython(python =>
+    run(db, (now = NOW) => openLongHorizonSandbox(db, { pythonHost: python, now: () => now }), python));
 
-const nonWait = (s: LongHorizonSandboxSnapshot, id: FactId) =>
-  s.mpc.bandit.arms.filter(a => a.target_id === id && a.action_kind !== 'wait');
+const triage = (briefId: string): ConfirmAlignmentInput =>
+  ({ briefId, optionId: 'triage_peripheral', confirmed: true });
+function expectSuppression(snap: LongHorizonSandboxSnapshot, ids: FactId[], suppressed: boolean, cooled = false) {
+  for (const id of ids) {
+    const arms = snap.mpc.bandit.arms.filter(a => a.target_id === id && a.action_kind !== 'wait');
+    expect(arms.length, id).toBeGreaterThan(0);
+    for (const arm of arms) {
+      expect(arm.suppressed_by_tombstone, id).toBe(suppressed);
+      if (cooled) expect(arm.cooled, id).toBe(true);
+    }
+  }
+}
 
 async function seedDriftScenario(db: Db, prefix: string) {
   const [hub, child1, child2, periph, goalId, examId] = mapIds(
@@ -155,7 +165,7 @@ studioPgTest('MAN-681 断档 4 天零愧疚重排、服务端绑定红灯确认�
     readObjectCatalog(tx, { types: [type], purpose: 'storage', limit: 8 }));
   expect(await readType('plan.triagePolicy')).toHaveLength(0);
 
-  const baseConfirm = { briefId: brief.briefId, optionId: 'triage_peripheral' as const, confirmed: true };
+  const baseConfirm = triage(brief.briefId);
   for (const [input, expected] of [
     [{ ...baseConfirm, confirmed: false }, { status: 400, responseCode: 'confirmation_required' }],
     [{ ...baseConfirm, briefId: 'drift:forged:2026-05-10' }, { status: 409, responseCode: 'brief_mismatch' }],
@@ -292,21 +302,15 @@ studioPgTest('MAN-681 S4/S5/S8/C2/C7 隐私传递污点、推导复核、截止�
   expect(snap.mpc.risk_ranking.find(r => r.concept_id === reopened)?.belief_state).toBe('unknown');
   expect(snap.mpc.bandit.arms.every(a => a.target_id !== 'global')).toBe(true);
 
-  for (const id of [allowed, undone, colonTarget, deferred]) {
-    const arms = nonWait(snap, id);
-    expect(arms.length).toBeGreaterThanOrEqual(1);
-    expect(arms.every(a => a.suppressed_by_tombstone)).toBe(true);
-  }
-  const reopenedArms = nonWait(snap, reopened);
-  expect(reopenedArms.length).toBeGreaterThanOrEqual(1);
-  expect(reopenedArms.every(a => !a.suppressed_by_tombstone)).toBe(true);
+  expectSuppression(snap, [allowed, undone, colonTarget, deferred], true);
+  expectSuppression(snap, [reopened], false);
   expect(snap.horizon.nextSteps.some(s => s.conceptId === reopened)).toBe(true);
 
   const afterLater = await open('2026-05-12T12:00:00.000Z').evaluate({ seed: 99 });
-  expect(nonWait(afterLater, deferred).every(a => !a.suppressed_by_tombstone)).toBe(true);
+  expectSuppression(afterLater, [deferred], false);
 }));
 
-studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降级与S7结果集契约校验', withSandboxes(async (db, open) => {
+studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降级与S7结果集契约校验', withSandboxes(async (db, open, python) => {
   const { goalId, triageId } = await seedDriftScenario(db, 'd2-guard');
   await seedStudioFacts(db, [[
     factId(stableId('care-pause', studioLearner)), 'companion.carePause',
@@ -316,56 +320,30 @@ studioPgTest('MAN-681 S2暂缓写入阻断、S3安心暂停静默、S6截断降�
   const paused = await duringPause.evaluate({ seed: 42 });
   expect([paused.carePaused, paused.alignmentBrief, paused.horizon.nextSteps, paused.mpc.bandit.arms])
     .toEqual([true, null, [], []]);
-  await expect(duringPause.confirmAlignment({
-    briefId: `drift:${goalId}:2026-05-10`, optionId: 'triage_peripheral', confirmed: true,
-  })).rejects.toMatchObject({ status: 409, responseCode: 'care_paused' });
+  await expect(duringPause.confirmAlignment(triage(`drift:${goalId}:2026-05-10`)))
+    .rejects.toMatchObject({ status: 409, responseCode: 'care_paused' });
 
   const nextNow = '2026-05-11T12:00:00.000Z';
+  using derive = vi.spyOn(python, 'derive');
   const resumed = await open(nextNow).evaluate({ seed: 42 });
   expect(resumed.carePaused).toBe(false);
   expect(resumed.alignmentBrief).not.toBeNull();
 
-  const validMpc = resumed.mpc;
-  const fakeInput: LongHorizonMpcInput = {
-    as_of: validMpc.as_of, seed: validMpc.seed, horizon_weeks: validMpc.capacity.weekly_hours.length,
-    rolling_load: { days: [], inactive_days: 0, declared_weekly_hours: null, compressed: false },
-    goals: [{
-      goal_id: goalId, title: 'g', deadline_at: null, target_mastery: 0.8, concept_ids: [], priority_weight: 1,
-    }],
-    concepts: validMpc.risk_ranking.map(r => ({
-      concept_id: r.concept_id, scope_id: r.scope_id, belief_state: 'unknown' as const,
-      mastery_prob: null, stability_days: null, retrievability: null, exam_weight: 1,
-      est_first_study_hours: 2, fire_compression_factor: 1, variant_count: 0,
-      has_minefield_block: false, unverified_external_notes: 0, stubborn_error_count: 0,
-      triage_tier: 'core' as const, campaign_enter_days: null,
-    })),
-    edges: [], bandit_observations: [], tombstones: [],
-    bandit_candidates: validMpc.bandit.arms.map(a => ({
-      candidate_id: a.candidate_id, action_kind: a.action_kind, target_id: a.target_id,
-      intent_key: a.intent_key, context_bucket: a.context_bucket, cost_minutes: 8, intrusion_cost: 0.1,
-    })),
+  const input = derive.mock.lastCall?.[1];
+  if (!isLongHorizonMpcInput(input)) throw new Error('恢复后没有向 Python 提交有效的远期沙盘输入');
+  const { mpc } = resumed;
+  expect(isLongHorizonMpcResult(mpc, input)).toBe(true);
+  for (const forged of [
+    { trajectories: [{ ...mpc.trajectories[0]!, goal_id: 'forged-goal' }] },
+    { bandit: { ...mpc.bandit, selected_candidate_id: 'forged-cand' } },
+  ]) expect(isLongHorizonMpcResult({ ...mpc, ...forged }, input), Object.keys(forged)[0]).toBe(false);
+  const day = {
+    day: '2026-05-01', active_minutes: 10, completed_items: 6, total_items: 8, skipped_items: 4,
+    help_events: 0, late_night: false, empty_session: false,
   };
-  expect(isLongHorizonMpcResult(validMpc, fakeInput)).toBe(true);
-  expect(isLongHorizonMpcResult(
-    { ...validMpc, trajectories: [{ ...validMpc.trajectories[0]!, goal_id: 'forged-goal' }] }, fakeInput,
-  )).toBe(false);
-  expect(isLongHorizonMpcResult(
-    { ...validMpc, bandit: { ...validMpc.bandit, selected_candidate_id: 'forged-cand' } }, fakeInput,
-  )).toBe(false);
-  expect(isLongHorizonMpcInput({
-    ...fakeInput,
-    rolling_load: {
-      ...fakeInput.rolling_load,
-      days: [{
-        day: '2026-05-01', active_minutes: 10, completed_items: 6, total_items: 8, skipped_items: 4,
-        help_events: 0, late_night: false, empty_session: false,
-      }],
-    },
-  })).toBe(false);
+  expect(isLongHorizonMpcInput({ ...input, rolling_load: { ...input.rolling_load, days: [day] } })).toBe(false);
 
-  const confirmArg: ConfirmAlignmentInput = {
-    briefId: resumed.alignmentBrief!.briefId, optionId: 'triage_peripheral', confirmed: true,
-  };
+  const confirmArg = triage(resumed.alignmentBrief!.briefId);
   await seedStudioFacts(db, [holdRow('d2-hold-triage', triageId)]);
   await expect(open(nextNow).confirmAlignment(confirmArg))
     .rejects.toMatchObject({ status: 409, responseCode: 'memory_held' });
@@ -409,19 +387,13 @@ studioPgTest('MAN-681 R2回归：C1退场offering墓碑、C2三跳BFS污点与S3
   const snap = await open().evaluate({ seed: 77 });
   expect(snap.mpc.capacity.observed_active_days).toBe(0);
   expect(JSON.stringify(snap)).not.toContain(erasedSrc);
-  for (const tid of [c1Target, s3Target]) {
-    const arms = nonWait(snap, tid);
-    expect(arms.length).toBeGreaterThanOrEqual(1);
-    expect(arms.every(a => a.suppressed_by_tombstone && a.cooled)).toBe(true);
-  }
+  expectSuppression(snap, [c1Target, s3Target], true, true);
   expect(snap.mpc.bandit.arms.find(a => a.target_id === c1Target && a.action_kind === 'micro_practice')!
     .posterior_lift_mean).toBeLessThan(0);
   expect(snap.horizon.nextSteps.filter(s => s.actionKind !== 'wait')).toEqual([]);
 
   const afterForget = await open('2026-05-16T12:00:00.000Z').evaluate({ seed: 77 });
-  const s3Later = nonWait(afterForget, s3Target);
-  expect(s3Later.length).toBeGreaterThanOrEqual(1);
-  expect(s3Later.every(a => !a.suppressed_by_tombstone)).toBe(true);
+  expectSuppression(afterForget, [s3Target], false);
 }));
 
 studioPgTest('MAN-681 R2回归：S1未界定拒绝fail-closed与S2重放态/暂缓/擦除/目标校验', withSandboxes(async (db, open) => {
@@ -438,15 +410,12 @@ studioPgTest('MAN-681 R2回归：S1未界定拒绝fail-closed与S2重放态/暂�
     blocked.alignmentBrief, blocked.horizon.nextSteps, blocked.greenLightPrep.preparedCandidates,
     blocked.greenLightPrep.waitTransferInquiries, blocked.mpc.bandit.arms,
   ]).toEqual([null, [], [], [], []]);
-  await expect(withRefusal.confirmAlignment(
-    { briefId: brief.briefId, optionId: 'triage_peripheral', confirmed: true }, { evalOptions: { seed: 101 } },
-  )).rejects.toMatchObject({ status: 409, responseCode: 'unscoped_refusal_active' });
+  await expect(withRefusal.confirmAlignment(triage(brief.briefId), { evalOptions: { seed: 101 } }))
+    .rejects.toMatchObject({ status: 409, responseCode: 'unscoped_refusal_active' });
   await eraseFact(db, 'd2-r2-erase-badref', badRefusalId);
 
   const afterErase = open();
-  const req = {
-    briefId: brief.briefId, optionId: 'triage_peripheral' as const, confirmed: true, requestId: 'req-r2-undo',
-  };
+  const req = { ...triage(brief.briefId), requestId: 'req-r2-undo' };
   expect(await afterErase.confirmAlignmentFromHttp(req)).toMatchObject({ committed: true, wroteCount: 2 });
   await undoCommand(db, {
     learner: studioLearner, commandId: commandId(stableId('plan.confirmAlignmentDecision', 'req-r2-undo')),

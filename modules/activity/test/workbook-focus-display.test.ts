@@ -1,42 +1,52 @@
 import { expect, it } from 'vitest';
-import { factId, learnerId, type FactSnapshot, type Revision } from '@mangekyo/kernel';
+import type { Revision, Tick } from '@mangekyo/kernel';
+import { gradedPaper, id, learner } from './fixtures/workbook.ts';
 import {
   activityWorkspaceDisplay, openedQuestionText, openedSubmission, projectSource, workbookAnswerText,
 } from '../views/workspace.ts';
-import { gradeWorkbook, workbookAttempt, workbookAttemptType, workbookPaper } from '../views/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType } from '../views/workbook-values.ts';
+import { numericQuestion } from '../../content/samples/fixtures/question.ts';
+import { matchesSourceQuestion } from '../views/workbook-source-question.ts';
+import { workspaceEntryType } from '../views/workspace-entry-values.ts';
 
-const learner = learnerId('01ARZ3NDEKTSV4RRFFQ69G5FA0');
-const id = factId('01ARZ3NDEKTSV4RRFFQ69G5FA1');
-const savedAt = '2026-11-19T00:00:00.000Z';
-const paper = workbookPaper({
-  title: '局部重做', savedAt, questions: [
-    { id: 'q1', prompt: '第一题', kind: 'exact', answers: ['1'] },
-    { id: 'q2', prompt: '第二题', kind: 'numeric', answer: 2, tolerance: 0 },
-    { id: 'q3', prompt: '第三题', kind: 'exact', answers: ['3'] },
-  ],
-});
-const attempt = workbookAttempt({
-  paperId: id, paper, requestId: 'redo-request', paperRev: 1, submittedAt: savedAt,
-  gradingVersion: 'workbook-v2', focusIds: ['q2'], ...gradeWorkbook(paper, { q2: '2' }),
-});
+const { paper, attempt: graded } = gradedPaper([
+  { id: 'q1', prompt: '第一题', kind: 'exact', answers: ['1'] },
+  { id: 'q2', prompt: '第二题', kind: 'numeric', answer: 2, tolerance: 0 },
+  { id: 'q3', prompt: '第三题', kind: 'exact', answers: ['3'] },
+], { q2: '2' }, { title: '局部重做', requestId: 'redo-request' });
+const attempt = workbookAttempt({ ...graded, paperRev: 1, focusIds: ['q2'] });
 const fact = {
-  ref: { learner, id, rev: 1 as Revision }, type: workbookAttemptType, value: attempt,
-  purpose: ['storage'], accessEpoch: '1',
-} as unknown as FactSnapshot;
+  ref: { learner, id: id(2), rev: 1 as Revision }, type: workbookAttemptType, value: attempt,
+  purpose: ['storage'], accessEpoch: '1' as Tick,
+};
 
 it('MAN-475 局部重做按 focusIds 展示原卷题号与题数，拒绝未选题位的作答锚点', () => {
-  expect(workbookAnswerText(attempt)).toBe('2. 第二题\n我的作答：2');
-  expect(openedQuestionText(fact)).toBe('2. 第二题\n我的作答：2');
-  expect(openedSubmission(fact)).toMatchObject({ content: '2. 第二题\n我的作答：2' });
+  const content = '2. 第二题\n我的作答：2';
+  expect(workbookAnswerText(attempt)).toBe(content);
+  expect(openedQuestionText(fact)).toBe(content);
+  expect(openedSubmission(fact)).toMatchObject({
+    content, answerRole: 'learner_submission', referenceAnswer: 'unavailable', assessment: 'unavailable',
+  });
   expect(openedSubmission(fact, false)).toMatchObject({ content: JSON.stringify({ q2: 2 }) });
   const display = activityWorkspaceDisplay(workbookAttemptType, attempt)!;
   expect(display.excerpt).toContain('1 题');
-  expect(display.text).toContain('2. 第二题');
-  expect(display.text).toContain('我的作答：2');
-  expect(display.text).not.toContain('未作答');
-  expect(display.text).not.toContain('第一题');
-  expect(projectSource(fact, { kind: 'answer-slot', itemId: 'q1', slotId: 'answer' }, 'workspace'))
-    .toBeUndefined();
-  expect(projectSource(fact, { kind: 'answer-slot', itemId: 'q2', slotId: 'answer' }, 'workspace'))
-    .toMatchObject({ content: 2 });
+  for (const part of ['2. 第二题', '我的作答：2', '反馈：correct']) expect(display.text).toContain(part);
+  expect(display.text).not.toMatch(/未作答|第一题|第三题/);
+  const slot = (itemId: string) => projectSource(fact, { kind: 'answer-slot', itemId, slotId: 'answer' }, 'workspace');
+  expect(slot('q1')).toBeUndefined();
+  expect(slot('q2')).toMatchObject({ content: 2 });
+});
+
+it.each([
+  [workspaceEntryType, { kind: 'question', title: '计算', body: '第二题', answer: '2', basis: [] }],
+  ['content.asset', numericQuestion('计算', '第二题', 'answer', 2, [])],
+] as const)('MAN-543 同版数值题逐项核对答案、单位和容差 %s', (type, value) => {
+  const numeric = paper.questions[1]!;
+  if (numeric.kind !== 'numeric') throw new Error('第二题须为数值题');
+  const source = { ...fact, type, value };
+  expect(matchesSourceQuestion(source, numeric)).toBe(true);
+  for (const change of [{ tolerance: 1 }, { unit: 'm' }, { answer: 3 }, { prompt: '另题' }]) {
+    expect(matchesSourceQuestion(source, { ...numeric, ...change }), JSON.stringify(change)).toBe(false);
+  }
+  expect(matchesSourceQuestion(fact, numeric)).toBe(false);
 });

@@ -13,7 +13,7 @@ import {
 } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { registerActiveTurn } from '../../core/session-effects.ts';
-import { getSession, sessionMountPermissions, unavailableReplyMessage } from '../sessions.ts';
+import { getSession, loadHistory, sessionMountPermissions, unavailableReplyMessage } from '../sessions.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 import {
   mutateFactAccess, seedMemoryHold, seedStudioFacts, startTeachingClock, studioPgTest,
@@ -894,7 +894,12 @@ studioPgTest('MAN-532 课堂普通追问按权限与命令来源恢复原问，�
   await runWorker('pending');
   const startSessionId = (started.body as unknown as { sessionId: string }).sessionId;
   const startView = await interaction.session(startSessionId);
-  expect(startView.turns.every(t => t.answer === undefined)).toBe(true);
+  const [seed] = await loadHistory(db, startSessionId);
+  expect(seed).toMatchObject({
+    id: startSessionId, submission: { classroom: { mode: 'prepared' }, answer: null },
+  });
+  expect(startView).toMatchObject({ currentTurnId: startSessionId, status: 'ready', turns: [] });
+  expect(startView).not.toHaveProperty('pendingAnswer');
 
   await seedMemoryHold(db, stableId('man532-hold'), c1);
   const heldView = await interaction.session(prepped.sessionId);
@@ -909,6 +914,7 @@ studioPgTest('MAN-532 课堂普通追问按权限与命令来源恢复原问，�
 
   await mutateFactAccess(db, prepped.id, { purpose: ['storage'], bumpEpoch: true });
   const revokedRoom = await interaction.session(prepped.sessionId);
+  expect(revokedRoom.turns.map(t => t.turnId)).toEqual([c1, c2, c3]);
   expect(revokedRoom.turns.every(t => t.answer === undefined)).toBe(true);
   expect((await api('GET', '/api/sessions/' + prepped.sessionId)).status).toBe(200);
 }, { timeout: 25000 });

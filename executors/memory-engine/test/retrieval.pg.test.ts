@@ -33,7 +33,8 @@ it.skipIf(!testDatabaseUrl)('MAN-674 filters link inputs before invoking the jud
     await expect(candidates()).resolves.toMatchObject([{ id, similarity: 1 }]);
     await expect(check(learner, false)).resolves.toMatchObject({ decision: 'merge', targetId: id });
     await expect(check(other)).resolves.toMatchObject({ decision: 'create' });
-    await write([{ kind: 'create', id: control, factType: 'companion.memoryHold', data: { target: id, held: true } }], 2);
+    const hold = { target: id, held: true };
+    await write([{ kind: 'create', id: control, factType: 'companion.memoryHold', data: hold }], 2);
     await expect(candidates()).resolves.toEqual([]);
     await expect(check()).resolves.toMatchObject({ decision: 'create', similarity: 0 });
     await write([{ kind: 'retract', id: control, expectedRev: 1 as Revision }], 3);
@@ -107,7 +108,8 @@ it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the 
           });
           expect([opened.includes(conceptId), expanded]).toEqual([true, []]);
           const record = (event: string, feedback: string) => tx.query(
-            'SELECT record_retrieval_use($1,$2,1,$3,$4,$5,NULL)', [learner, conceptId, event, 'companion_turn', feedback],
+            'SELECT record_retrieval_use($1,$2,1,$3,$4,$5,NULL)',
+            [learner, conceptId, event, 'companion_turn', feedback],
           );
           for (let index = 0; index < 5; index++) await record(String(index), 'unused');
           await record('4', 'unused');
@@ -149,66 +151,57 @@ it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the 
 
 const graphClues = (
   db: Parameters<Parameters<typeof withLearnerDatabase>[1]>[0], root: string,
-  openEdge: (id: string) => Promise<ReturnType<typeof witness>[] | undefined> = async id => [witness(id)],
+  openEdge: (id: string) => Promise<ReturnType<typeof witness>[] | undefined>,
 ) => async (who = learner) => (await db.snapshot({ learner: who }, tx => recallGraph(tx, [root], {
   openNode: async id => ({ id, label: 'x', concept: true, witnesses: [witness(id)] }), openEdge,
 }))).clues.map(c => c.id).sort();
 
-it.skipIf(!testDatabaseUrl)('MAN-642 reopens two-way links past a denied page in the current learner snapshot', () =>
+it.skipIf(!testDatabaseUrl).each([
+  { mode: 'past a denied page', erased: false, first: 124 },
+  { mode: 'after erasure before catalog catch-up', erased: true, first: 150 },
+])('MAN-642 reopens two-way links $mode', ({ erased, first }) =>
   withLearnerDatabase(learner, async db => {
     const write = factWriter(db, { learner, purpose: 'teaching' });
-    const [root, middle, leaf] = [50, 51, 52].map(key);
-    await write([root!, middle!, leaf!].map(id => ({
-      kind: 'create', id, purpose: teaching, factType: 'content.asset', data: { kind: 'concept' },
-    })), 1);
-    await write(Array.from({ length: 26 }, (_, i) => ({
-      kind: 'create', id: key(100 + i), purpose: teaching, factType: 'content.knowledgeEdge',
-      data: { kind: 'prereq_of', from: endpoint(middle!), to: endpoint(i === 25 ? leaf! : root!) },
-    })), 2);
-    const other = learnerId(key(99));
-    await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
-    const clues = graphClues(db, root!, async id => (id < key(124) ? undefined : [witness(id)]));
-    expect([await clues(), await clues(other)]).toEqual([[key(124), key(125)], []]);
-    await write([{ kind: 'create', id: key(300), factType: 'companion.memoryHold', data: { target: middle!, held: true } }], 3);
-    expect(await clues()).toEqual([]);
-    await write([{ kind: 'retract', id: key(300), expectedRev: 1 as Revision }], 4);
-    expect(await clues()).toHaveLength(2);
-    await write([{ kind: 'set_purpose', id: leaf!, expectedRev: 1 as Revision, purpose: ['storage'] }], 5);
-    expect(await clues()).toEqual([key(124)]);
-    await write([{ kind: 'set_purpose', id: key(124), expectedRev: 1 as Revision, purpose: ['storage'] }], 6);
-    expect(await clues()).toEqual([]);
-  }));
-
-it.skipIf(!testDatabaseUrl)('MAN-642 falls back to the ledger after erasure and rebuild before catalog catch-up', () =>
-  withLearnerDatabase(learner, async db => {
-    const write = factWriter(db, { learner, purpose: 'teaching' });
-    const [root, middle, leaf, erased] = [60, 61, 62, 63].map(key);
-    await write([root!, middle!, leaf!, erased!].map(id => ({
+    const root = key(50), middle = key(51), leaf = key(52), removed = key(53);
+    const nodes = erased ? [root, middle, leaf, removed] : [root, middle, leaf];
+    await write(nodes.map(id => ({
       kind: 'create', id, purpose: teaching, factType: 'content.asset', data: { kind: 'concept' },
     })), 1);
     const edge = (n: number, from: string, to: string) => ({
       kind: 'create' as const, id: key(n), purpose: teaching, factType: 'content.knowledgeEdge',
       data: { kind: 'prereq_of', from: endpoint(from), to: endpoint(to) },
     });
-    await write([edge(150, root!, middle!), edge(151, middle!, leaf!), edge(152, root!, erased!)], 2);
-    const keys = graphClues(db, root!);
-    expect(await keys()).toEqual([key(150), key(151), key(152)]);
-    await eraseOriginal(db, { learner }, {
-      actor: 'learner', confirmed: true, requestId: commandId(key(900)), root: erased!, expectedRev: 1,
-    }, async () => ({ ids: [erased!], commandTypes: [], hasObject: false }), async () => {});
-    const objects = (await db.query<{ count: number }>(
-      'SELECT count(*)::int AS count FROM object_edge WHERE learner_id=$1', [learner],
-    )).rows[0]!.count;
-    expect([objects, await keys()]).toEqual([0, [key(150), key(151)]]);
-    const other = learnerId(key(199));
+    await write(erased
+      ? [edge(150, root, middle), edge(151, middle, leaf), edge(152, root, removed)]
+      : Array.from({ length: 26 }, (_, i) => edge(100 + i, middle, i === 25 ? leaf : root)), 2);
+    const keys = graphClues(db, root, async id => !erased && id < key(124) ? undefined : [witness(id)]);
+    const visible = [key(first), key(first + 1)];
+    if (erased) {
+      expect(await keys()).toEqual([...visible, key(152)]);
+      await eraseOriginal(db, { learner }, {
+        actor: 'learner', confirmed: true, requestId: commandId(key(900)), root: removed, expectedRev: 1,
+      }, async () => ({ ids: [removed], commandTypes: [], hasObject: false }), async () => {});
+      const objects = await db.query('SELECT 1 FROM object_edge WHERE learner_id=$1', [learner]);
+      expect(objects.rows).toEqual([]);
+    }
+    const other = learnerId(key(99));
     await db.query('INSERT INTO learners (id) VALUES ($1)', [other]);
+    expect(await keys()).toEqual(visible);
     expect(await keys(other)).toEqual([]);
-    await write([{ kind: 'create', id: key(300), factType: 'companion.memoryHold', data: { target: middle!, held: true } }], 3);
+    const hold = { kind: 'create' as const, id: key(300), factType: 'companion.memoryHold' };
+    await write([{ ...hold, data: { target: middle, held: true } }], 3);
     expect(await keys()).toEqual([]);
-    await write([{ kind: 'retract', id: key(300), expectedRev: 1 as Revision }], 4);
-    expect(await keys()).toEqual([key(150), key(151)]);
-    await write([{ kind: 'set_purpose', id: leaf!, expectedRev: 1 as Revision, purpose: ['storage'] }], 5);
-    expect(await keys()).toEqual([key(150)]);
+    await write([{ kind: 'retract', id: hold.id, expectedRev: 1 as Revision }], 4);
+    expect(await keys()).toEqual(visible);
+    const revoke = (id: ReturnType<typeof key>, step: number) =>
+      write([{ kind: 'set_purpose', id, expectedRev: 1 as Revision, purpose: ['storage'] }], step);
+    await revoke(leaf, 5);
+    expect(await keys()).toEqual([key(first)]);
+    if (!erased) {
+      await revoke(key(first), 6);
+      expect(await keys()).toEqual([]);
+      return;
+    }
     await db.query('SELECT shadow_queue($1, clock) FROM learners WHERE id=$1', [learner]);
     const work = (await db.query<{ id: string; generation: string }>(
       `SELECT id, generation::text FROM work WHERE learner_id=$1

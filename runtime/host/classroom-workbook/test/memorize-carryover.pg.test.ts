@@ -1,4 +1,5 @@
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
+import { observeSnapshotQueries } from './workbook-evidence.ts';
 import type { CanonicalEvidenceSliceV2 } from '@mangekyo/kernel';
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
@@ -7,7 +8,9 @@ import { vocabEncounterId } from '@mangekyo/module-learner/views/vocab-encounter
 import { readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
 import { clientRequest, studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { holdSeed, mutateFactAccess, seedStudioFacts, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  mutateFactAccess, seedMemoryHold, seedStudioFacts, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { openMemorize } from '../memorize.ts';
 
 const scheduleHost = (crossing_at: string): PythonDeriverHost => ({
@@ -45,7 +48,7 @@ studioPgTest('MAN-490 MAN-421 MAN-487 MAN-488 MAN-564 依出处核验巩固卡�
   ]));
   const hold = async (name: string, target: string) => {
     const hid = factId(id(name));
-    await seedStudioFacts(db, [holdSeed(hid, target)]);
+    await seedMemoryHold(db, hid, target);
     return hid;
   };
   const recordEnc = (
@@ -57,8 +60,9 @@ studioPgTest('MAN-490 MAN-421 MAN-487 MAN-488 MAN-564 依出处核验巩固卡�
   });
 
   const initial = await revisit(deckId);
-  expect(initial.source.label).toBe('物理核心词');
-  expect((await revisit(null)).source.label).not.toBe(initial.source.label);
+  expect(initial.source).toEqual({ kind: 'deck', label: '物理核心词' });
+  const today = { kind: 'today', label: '今日一组' };
+  expect((await revisit(null)).source).toEqual(today);
   const force0 = initial.cards.find(c => c.head === 'force')!;
   expect(force0.cardVersion).toBeTruthy();
   const reqId = 'man490-force-first-wrong';
@@ -74,7 +78,9 @@ studioPgTest('MAN-490 MAN-421 MAN-487 MAN-488 MAN-564 依出处核验巩固卡�
   }]);
 
   await memorize.updateDeck(deckId, { requestId: 'man490-rename', expectedRev: 1, title: '物理词汇 v2' });
-  expect((await revisit(deckId, force0.key)).revisitCards?.[0]?.cardVersion).not.toBe(force0.cardVersion);
+  const renamed = (await revisit(deckId, force0.key)).revisitCards;
+  expect(renamed).toMatchObject([{ key: force0.key, cardVersion: expect.any(String) }]);
+  expect(renamed![0]!.cardVersion).not.toBe(force0.cardVersion);
   await memorize.updateDeck(deckId, { requestId: 'man490-disable', expectedRev: 2, enabled: false });
   expect((await revisit(null, force0.key)).revisitCards).toEqual([]);
 
@@ -117,7 +123,9 @@ studioPgTest('MAN-490 MAN-421 MAN-487 MAN-488 MAN-564 依出处核验巩固卡�
     { head: 'velocity', gloss: '速度', example: 'Velocity vs acceleration.', cloze: { target: 'acceleration' } },
   ]);
   const [fresh, conflict] = (await revisit(deckB)).cards;
+  expect((await revisit(null)).source).toEqual(today);
   expect(fresh).toMatchObject({ head: 'force', gloss: '强迫', example: 'Do not force it.' });
+  expect(fresh?.opportunity).toBeTruthy();
   expect(fresh?.opportunity).not.toBe(force0.opportunity);
   expect(conflict).toMatchObject({ head: 'velocity', mode: 'recall' });
   expect(conflict).not.toHaveProperty('cloze');
@@ -141,16 +149,9 @@ studioPgTest('MAN-490 MAN-421 MAN-487 MAN-488 MAN-564 依出处核验巩固卡�
   await recordEnc('man490-force-concept', deckB, 'incorrect', { conceptId: factId(id('concept-490')) });
   expect(await latest(deckB)).toBeUndefined();
 
-  const origSnap = db.snapshot.bind(db);
-  const queriedParams: unknown[][] = [];
-  using _snap = vi.spyOn(db, 'snapshot').mockImplementation((scope, read, opts) => origSnap(scope, tx => {
-    const origQuery = tx.query;
-    vi.spyOn(tx, 'query').mockImplementation((sql, params) => {
-      if (params) queriedParams.push([...params]);
-      return origQuery(sql, params);
-    });
-    return read(tx);
-  }, opts));
+  const queriedParams: unknown[] = [];
+  using _snap = observeSnapshotQueries(db, (_, params) => queriedParams.push(...params));
   await revisit(deckId, 'unauth-probe-1', 'unauth-probe-2');
-  expect(queriedParams.some(p => p.includes('unauth-probe-1') || p.includes('unauth-probe-2'))).toBe(false);
+  expect(queriedParams.length).toBeGreaterThan(0);
+  expect(JSON.stringify(queriedParams)).not.toMatch(/unauth-probe-[12]/);
 });

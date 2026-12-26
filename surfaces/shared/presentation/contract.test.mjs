@@ -21,7 +21,8 @@ it('only a prediction from the current mount revision unlocks the experiment', (
   expect(validateArtifact(view)).toMatchObject({ ok: true });
   const mount = { mountId: 'activity', stateRev: 2 };
   const state = {
-    version: 1, ...mount, artifactId: view.id, revision: view.revision, logic: interaction.logic, inputs: { phase: 'experiment' },
+    version: 1, ...mount, artifactId: view.id, revision: view.revision,
+    logic: interaction.logic, inputs: { phase: 'experiment' },
   };
   expect(operationLocks(view, mount).has('volume')).toBe(true);
   expect(operationLocks(view, mount, { ...state, stateRev: 1 }).has('volume')).toBe(true);
@@ -33,14 +34,17 @@ it('rejects event handlers and oversized drawings', () => {
   expect(validateArtifact(artifact(1, range, unsafe)).ok).toBe(false);
   const scenes = Array.from({ length: 8 }, (_, i) => ({
     ...scene, id: 'scene-' + i,
-    objects: Array.from({ length: 65 }, (_, j) => ({ kind: 'label', id: 'label-' + i + '-' + j, x: 1, y: 1, text: '刻度' })),
+    objects: Array.from({ length: 65 }, (_, j) => ({
+      kind: 'label', id: 'label-' + i + '-' + j, x: 1, y: 1, text: '刻度',
+    })),
   }));
   expect(validateArtifact(artifact(1, ...scenes)).error).toMatch(/objects budget/);
 });
 
 it('rechecks sandbox scripts and rejects leaked assessment contracts', () => {
   const raw = artifact(2, {
-    kind: 'micro_canvas', id: 'mc1', label: '画布', svg: '<svg><circle r="4"/></svg>', script: 'bridge.setState({ a: 1 })',
+    kind: 'micro_canvas', id: 'mc1', label: '画布',
+    svg: '<svg><circle r="4"/></svg>', script: 'bridge.setState({ a: 1 })',
   });
   const result = normalizeArtifact(raw);
   expect(result.ok).toBe(true);

@@ -4,7 +4,7 @@ import { classroomType } from '@mangekyo/module-activity/views/classroom-values'
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { standingDirectiveType } from '@mangekyo/module-companion/views/standing-directive';
 import { createLanePreemptionController } from '@mangekyo/temporal';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { researchDatabase } from './fixtures/research-pg.ts';
 import { seedMemoryHold, seedStudioFacts } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openCarePause } from '../../core/care-pause.ts';
@@ -110,7 +110,7 @@ describe('orchestrator-session lease rotation & hard reset', () => {
       [{ ...base, nowMs: T0 + wake.WAKE_MIN_INTERVAL_MS, lastDispatchedAtMs: T0 }, { allow: true }],
     ] as const) expect(wake.evaluateWakeThrottle(input)).toMatchObject(expected);
 
-    await withLearnerDatabase(studioLearner, async db => {
+    await researchDatabase(async db => {
       const [activity, companion] = await loadStudioTestModules('activity', 'companion');
       const host = studioHost(db);
       await openResearch(db, activity, companion).configure({ requestId: 'os-enable', revision: 0, enabled: true });
@@ -203,6 +203,6 @@ describe('orchestrator-session lease rotation & hard reset', () => {
       expect([po.status, po.reason, sess.isCleanPausedSession((await orch.readOrchestratorSession())!)])
         .toEqual(['blocked', 'care_paused', true]);
       orch.dispose();
-    }, { postgres: Boolean(testDatabaseUrl) });
+    });
   });
 });

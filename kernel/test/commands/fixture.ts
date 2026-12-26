@@ -5,7 +5,8 @@ import type { LoadedModule } from '../../src/loader.ts';
 
 const noteData = z.object({ text: z.string() });
 const note = defineFact({ type: 'note.entry', schema: noteData });
-const recordInput = noteData.extend({ id: z.string().transform(factId) });
+const identifier = z.string().transform(factId);
+const recordInput = noteData.extend({ id: identifier });
 const revision = z.number().refine(rev => Number.isInteger(rev) && rev >= 1).transform(rev => rev as Revision);
 const editInput = recordInput.extend({ rev: revision });
 const edits = (['correct', 'revise'] as const).map(kind => defineCommand({
@@ -32,4 +33,17 @@ export function noteModule(purpose?: readonly string[]): LoadedModule {
     slots: new Map(),
     derivers: new Map(),
   };
+}
+
+const change = defineCommand({
+  type: 'note.purpose', destructive: true,
+  schema: z.object({ id: identifier, rev: revision, purpose: z.array(z.string()), scoped: z.string().optional() }),
+  write: (_, { id, rev, purpose, scoped }) => [{
+    kind: 'set_purpose', id, expectedRev: rev, purpose, ...(scoped ? { scopedPurpose: scoped } : {}),
+  }],
+});
+
+export function noteAccessModule(purpose?: readonly string[]) {
+  const note = noteModule(purpose);
+  return { ...note, commands: new Map(note.commands).set(change.type, change) };
 }

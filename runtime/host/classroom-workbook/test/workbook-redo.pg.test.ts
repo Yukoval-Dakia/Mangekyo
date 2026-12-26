@@ -2,18 +2,17 @@ import { expect, vi } from 'vitest';
 import { factId, readLearnerClock, stableId } from '@mangekyo/kernel/host-api';
 import { relayPending } from '../../../../kernel/src/work/index.ts';
 import { gatherExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
-import { storageRead, studioHost, teachingRead } from '../../core/identity.ts';
+import { storageRead, teachingRead } from '../../core/identity.ts';
 import { readLearningSdk } from '../../companion/learning-sdk.ts';
 import { studioWorkbookEvidence } from '../../knowledge/posttest-reads.ts';
-import { openTakeaway } from '../takeaway.ts';
 import { readWorkbookAssessment } from '../../core/workbook-assessment-read.ts';
-import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import {
-  mutateFactAccess, studioPgTest,
-} from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { openWorkbookAssessment } from '../workbook-assessment.ts';
-import { openWorkbook } from '../workbook.ts';
-import { saveVerifiedQuestion } from './workbook-evidence.ts';
+import { practiceFixture, saveVerifiedQuestion } from './workbook-evidence.ts';
+
+type Practice = Awaited<ReturnType<typeof practiceFixture>>;
+const pacingWindow = (host: Practice['host'], id: string) => host.snapshot(tx =>
+  gatherExamPacingSlice(tx, storageRead(tx), readWorkbookAssessment, id, 2));
 
 const timed = (ids: string[]) => ({
   paperRev: 1, effectiveDurationMs: 1000 * ids.length,
@@ -25,8 +24,7 @@ const timed = (ids: string[]) => ({
 });
 
 studioPgTest('MAN-475 局部交卷重放绑定原卷题位，整卷空答仍计漏答', async db => {
-  const [activity] = await loadStudioTestModules('activity');
-  const book = openWorkbook(db, activity);
+  const { host, book } = await practiceFixture(db);
   const ids = ['q1', 'q2', 'q3'];
   const { id } = await book.save({
     requestId: 'redo-paper', title: 'Numeric',
@@ -50,8 +48,13 @@ studioPgTest('MAN-475 局部交卷重放绑定原卷题位，整卷空答仍计�
     expect(replay.attempts.map(a => [a.correctCount, a.total])).toEqual([[1, 3], [1, 1], [2, 3]]);
     expect(replay.attempts[1]).toMatchObject({ id: first.id, focusIds, submittedAt: first.submittedAt });
     expect(replay.attempts[0]!.feedback.map(f => f.result)).toEqual(['unanswered', 'correct', 'unanswered']);
-    await expect(book.submit(id, { ...redo, focusIds: ['q2', 'q3'] })).rejects.toMatchObject({ status: 409 });
-    await expect(book.submit(id, { ...redo, focusIds: undefined })).rejects.toMatchObject({ status: 409 });
+    for (const focusIds of [['q2', 'q3'], undefined]) {
+      await expect(book.submit(id, { ...redo, focusIds })).rejects.toMatchObject({ status: 409 });
+    }
+    const { slice } = await pacingWindow(host, id);
+    const ordinary = slice.events.find(e => e.ref === replay.attempts[0]!.id);
+    expect(ordinary?.effective_duration_ms).toBe(3000);
+    expect(ordinary?.exam_pacing).toEqual({ paper_key: JSON.stringify([id, 1]) });
     day(42);
     const pair = { ...redo, requestId: 'two-items', focusIds: ['q3', 'q2'] };
     await book.submit(id, pair);
@@ -75,24 +78,15 @@ studioPgTest('MAN-475 局部交卷重放绑定原卷题位，整卷空答仍计�
 });
 
 studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整卷或逐题配速证据', async db => {
-  const [activity, content] = await loadStudioTestModules('activity', 'content');
-  const host = studioHost(db);
-  const { send } = studioTestCommands(db, [activity, content], 'redo-bank', 'teaching');
   const assessment = openWorkbookAssessment(db);
-  const book = openWorkbook(db, activity, { assessment });
+  const { host, book, send, issue, addHints, takeaways } = await practiceFixture(db, { assessment });
   const questionRefs = await Promise.all(['first', 'second', 'third'].map(name =>
     saveVerifiedQuestion(db, send, factId(stableId('redo', name)), name)));
-  const { id } = await host.lockedTx(tx => book.issueBank(tx, { requestId: 'redo-bank', questionRefs }));
-  const items = (await book.get(id)).questions.map(q => q.id);
+  const { id, questions } = await issue('redo-bank', questionRefs);
+  const items = questions.map(q => q.id);
   const second = items[1]!;
-  const src = questionRefs[1]!;
-  await send('content.proposeQuestionMeta', 'redo-hint', {
-    id: src.id, expectedRev: src.rev, basis: [{ id: src.id, rev: src.rev, epoch: '0', type: 'content.asset' }],
-    append_metadata: {
-      tags: [], solutions: [], hint_ladder: { l1: '先看条件', l2: '再列式', l3: '得 1', source_ref: src.id },
-    },
-  });
-  const hint = await openTakeaway(db, activity).recordHintExposure(id, {
+  await addHints(questionRefs[1]!, { l1: '先看条件', l2: '再列式', l3: '得 1' });
+  const hint = await takeaways.recordHintExposure(id, {
     paperRev: 1, itemId: second, level: 'hint_l1',
   });
   await send('activity.setWorkspaceTeaching', 'hint-authorized', {
@@ -113,9 +107,7 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   expect(partial.formalAssessment).toMatchObject({ state: 'incomplete', score: null });
   expect(partial.feedback).toMatchObject([{ questionId: second, result: 'correct' }]);
   expect(partial.examTimeValue).toBeUndefined();
-  const gather = () => host.snapshot(tx => gatherExamPacingSlice(
-    tx, storageRead(tx), (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, epochs), id, 2,
-  ));
+  const gather = () => pacingWindow(host, id);
   const { checked, slice } = await gather();
   expect(checked.map(a => a.attemptId)).toEqual(full.map(a => a.id));
   expect(slice.events.filter(e => e.exam_pacing?.score)).toHaveLength(2);
@@ -138,7 +130,7 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
   await host.snapshot(async tx => {
     const read = teachingRead(tx);
     const evidence = studioWorkbookEvidence('teaching', () => true);
-    const target = await evidence.openRetentionTarget(tx, read, id, items[0]!);
+    const target = await evidence.openRetentionTarget(tx, read, factId(id), items[0]!);
     await expect(evidence.readWorkbookEvidence(tx, read, target, factId(partial.id)))
       .rejects.toMatchObject({ status: 422 });
     const sdk = await readLearningSdk(tx, { method: 'evidence_slice', args: { paper_ids: [id] } }, {
@@ -158,7 +150,9 @@ studioPgTest('MAN-475 题库卷按完整发放判分，局部重做不产生整�
       ],
     } });
   });
-  expect((await gather()).slice.events.length).toBeGreaterThan(0);
+  const window = await gather();
+  const last = full.find(a => a.requestId === 'full-last')!;
+  expect(window.slice.events.filter(e => e.exam_pacing?.score)).toMatchObject([{ ref: last.id, rev: 1 }]);
   await mutateFactAccess(db, questionRefs[0]!.id, { retract: true });
   expect((await gather()).slice.events).toEqual([]);
 });

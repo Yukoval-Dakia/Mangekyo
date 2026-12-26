@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import {
   deletionWatermark, factId, isFactUnavailable, type Db, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -16,6 +16,7 @@ import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { openTransparency } from '../../research/transparency.ts';
+import { openTakeaway } from '../takeaway.ts';
 import { openWorkbook } from '../workbook.ts';
 
 const id = (key: string) => factId(stableId('man337', key));
@@ -100,9 +101,38 @@ async function fixture(db: Db, { researchConcept = false } = {}) {
     readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable));
   return {
     activity, content, plan, send, host, workbook, now, timeZone, question, paper, submit, firstAnswer,
-    evidence, createConcept, savePaper, saveExam,
+    evidence, createConcept, savePaper, saveExam, hold: await companionHolder(db),
   };
 }
+
+export function observeSnapshotQueries(db: Db, visit: (sql: string, params: readonly unknown[]) => void) {
+  const snapshot = db.snapshot.bind(db);
+  return vi.spyOn(db, 'snapshot').mockImplementation((scope, read, options) => snapshot(scope, tx => {
+    const query = tx.query;
+    vi.spyOn(tx, 'query').mockImplementation((sql, params) => {
+      visit(sql, params ?? []);
+      return query(sql, params);
+    });
+    return read(tx);
+  }, options));
+}
+
+export function recordFirstHint(send: Send, paper: FactId, rev: number, itemId = 'q1') {
+  const issuance = { id: paper, rev };
+  return send('activity.recordHelpExposure', 'hint', {
+    id: id('hint'), data: {
+      kind: 'displayed', mount: { activityId: paper, issuance, item: { itemId } },
+      alsoAppliesTo: [], content: issuance, step: { kind: 'hint_l1', order: 1 },
+    },
+  });
+}
+
+export const attachmentData = (paperId: string, id: string, title = '作答照片') => ({
+  kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: null,
+  originals: [{ blobRef: id, name: 'answer.png', mediaType: 'image/png', size: 8, sha256: 'a'.repeat(64) }],
+  unit: { kind: 'capture', title, blocks: [] },
+  workbookAttachment: { paperId, itemId: 'q2', scope: 'inherit' },
+});
 
 async function createPage(send: Send) {
   const page = { learner: studioLearner, id: id('page') };
@@ -250,16 +280,49 @@ export async function seedPaperAttempt(base: AttemptFixture, opts: PaperOverride
   return { paper, attempt };
 }
 
+export async function mixedAttempt(base: WbFixture, contrast = false) {
+  const peer = id('peer');
+  await base.createConcept('peer', peer, '合并同类项');
+  if (contrast) await linkConfusable(base.send, 'contrast', id('contrast'), peer);
+  const { question } = base;
+  const mixed = await seedPaperAttempt(base, {
+    paperKey: 'mixed', attemptKey: 'mixed-answer', display: ['q1', 'q2'], answer: { q1: '1', q2: '2' },
+    questions: [question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] }],
+  });
+  return { peer, ...mixed };
+}
+
+export async function practiceFixture(db: Db, options?: Parameters<typeof openWorkbook>[2]) {
+  const [activity, content] = await loadStudioTestModules('activity', 'content');
+  const host = studioHost(db);
+  const book = openWorkbook(db, activity, options);
+  const { send } = studioTestCommands(db, [activity, content], 'practice', 'teaching');
+  const addHints = ({ id, rev }: { id: FactId; rev: Revision }, hints: { l1: string; l2: string; l3: string }) =>
+    send('content.proposeQuestionMeta', 'hint-' + id, {
+      id, expectedRev: rev, basis: [{ id, rev, epoch: '0', type: 'content.asset' }],
+      append_metadata: { tags: [], solutions: [], hint_ladder: { ...hints, source_ref: id } },
+    });
+  const issue = async (requestId: string, questionRefs: { id: FactId; rev: Revision }[]) => {
+    const paper = await host.lockedTx(tx => book.issueBank(tx, { requestId, questionRefs }));
+    return book.get(paper.id);
+  };
+  return { host, book, send, addHints, issue, takeaways: openTakeaway(db, activity) };
+}
+
 export async function saveVerifiedQuestion(
   db: Db, send: ReturnType<typeof studioTestCommands>['send'], qid: FactId, title: string,
   opts: { prompt?: string; answer?: string; key?: string; extraAsset?: Record<string, unknown> } = {},
 ) {
   const answer = opts.answer ?? '1';
-  const rev = 1 as Revision;
   await send('content.saveQuestion', opts.key ?? qid, {
     id: qid, purpose: 'teaching',
     asset: { ...simpleQuestionAsset(title, opts.prompt), ...questionAssessmentContract(answer), ...opts.extraAsset },
   });
+  return verifyQuestion(db, qid, answer);
+}
+
+export async function verifyQuestion(db: Db, qid: FactId, answer: string) {
+  const rev = 1 as Revision;
   const { tick, recheck } = await readVerificationContext(db, studioLearner, qid);
   const ref = { id: qid, rev, accessEpoch: '0' as const, recheck };
   await seedVerification(

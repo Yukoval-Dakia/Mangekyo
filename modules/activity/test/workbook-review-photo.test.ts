@@ -1,65 +1,56 @@
 import { expect, it } from 'vitest';
-import { factId, type Revision } from '@mangekyo/kernel';
+import type { Revision } from '@mangekyo/kernel';
+import { gradedPaper, id } from './fixtures/workbook.ts';
 import { workbookMistakes } from '../views/workbook.ts';
 import type { WorkbookAttempt, WorkbookRubricAssessmentView } from '../views/workbook-values.ts';
 
-const photoId = factId('01KFS4AAA00000000000000001'), otherPhotoId = factId('01KFS4AAA00000000000000002');
-const rubricExp = { kind: 'rubric' as const, rubric: '写出关键步骤', rubricVersion: '1' };
-const exactExp = { kind: 'exact' as const, values: ['42'] };
-const numExp = { kind: 'numeric' as const, value: 1, tolerance: 0, unit: null };
+const photoId = id(4), otherPhotoId = id(5);
 const att = (originalId: typeof photoId) => [{ originalId, rev: 1 as Revision }];
 
 function makeAttempt(): WorkbookAttempt {
-  const rubric = { kind: 'rubric', rubric: '步骤', rubricVersion: '1' } as const;
-  const exact = { kind: 'exact' as const, answers: ['42'], selfCheck: false };
-  const numeric = { kind: 'numeric' as const, answer: 1, tolerance: 0, unit: null };
+  const rubric = { kind: 'rubric', rubric: '步骤', rubricVersion: 'rubric-v1' };
+  const exact = { kind: 'exact', answers: ['42'] };
+  const numeric = { kind: 'numeric', answer: 1, tolerance: 0 };
   const rows = [
-    ['photo-bad', '照片判错', rubric, null, 'pending', rubricExp],
-    ['photo-part', '照片部分', rubric, null, 'pending', rubricExp],
-    ['lit-null', '输 null', exact, 'null', 'incorrect', exactExp],
-    ['num-zero', '输零', numeric, 0, 'incorrect', numExp],
-    ['mixed', '图文混答', rubric, '先移项', 'pending', rubricExp],
-    ['lit-photo', '字面照片', exact, '照片作答', 'incorrect', exactExp],
-    ['blank', '未作答', rubric, null, 'unanswered', rubricExp],
-    ['pending-photo', '待评', rubric, null, 'pending', rubricExp],
+    ['photo-bad', rubric, null], ['photo-part', rubric, null], ['lit-null', exact, 'null'],
+    ['num-zero', numeric, '0'], ['mixed', rubric, '先移项'], ['lit-photo', exact, '照片作答'],
+    ['empty', rubric, null], ['blank', rubric, null], ['pending-photo', rubric, null],
   ] as const;
-  const questions = rows.map(([id, prompt, rule]) => ({ id, prompt, ...rule, explanation: null }));
-  return {
-    paperId: 'paper-1', requestId: 'req-1', submittedAt: '2026-01-01T00:00:00.000Z', gradingVersion: '1',
-    paper: { title: '练习卷', materialId: null, savedAt: '2026-01-01T00:00:00.000Z', questions },
-    questionAttachments: {
-      'photo-bad': att(photoId), 'photo-part': att(photoId), mixed: att(otherPhotoId), 'pending-photo': att(photoId),
-    },
-    answers: Object.fromEntries(rows.map(([id, , , answer]) => [id, answer])),
-    feedback: rows.map(([questionId, , , answer, result, expected]) =>
-      ({ questionId, result, answer, expected, explanation: null })),
+  const questionAttachments = {
+    'photo-bad': att(photoId), 'photo-part': att(photoId), mixed: att(otherPhotoId), 'pending-photo': att(photoId),
   };
+  const { attempt } = gradedPaper(
+    rows.map(([id, rule]) => ({ id, prompt: id, ...rule })),
+    Object.fromEntries(rows.map(([id, , answer]) => [id, answer])),
+    { questionAttachments, savedAt: '2026-01-01T00:00:00.000Z' },
+  );
+  // 历史卷允许空附件数组且仍待评，现行交卷不会生成该组合。
+  const feedback = attempt.feedback.map(f => f.questionId === 'empty' ? { ...f, result: 'pending' as const } : f);
+  return { ...attempt, feedback, questionAttachments: { ...questionAttachments, empty: [] } };
 }
 
-const grade = (questionId: string, verdict: 'incorrect' | 'partial'): WorkbookRubricAssessmentView => ({
-  id: `g-${questionId}`, attemptId: 'att-1', paperId: 'paper-1', questionId, requestId: `r-${questionId}`,
+const grade = (questionId: string, verdict: 'incorrect' | 'partial' = 'incorrect'): WorkbookRubricAssessmentView => ({
+  id: `g-${questionId}`, attemptId: 'att-1', paperId: id(1), questionId, requestId: `r-${questionId}`,
   assessedAt: '2026-01-01T00:01:00.000Z', assessmentVersion: 'workbook-rubric-assessment-v1',
-  rubricVersion: '1', rubric: '步骤', providerBaseUrl: 'http://127.0.0.1/v1', verdict, feedback: '还缺步骤',
+  rubricVersion: 'rubric-v1', rubric: '步骤', providerBaseUrl: 'http://127.0.0.1/v1', verdict, feedback: '还缺步骤',
   evidence: [], trace: [],
 });
 
 it('MAN-556 按空值与同题位附件区分纯照片错题，保留字面 null、0 和图文混答', () => {
-  const entries = workbookMistakes(
-    makeAttempt(), [grade('photo-bad', 'incorrect'), grade('photo-part', 'partial'), grade('mixed', 'incorrect')], new Set(),
-  );
+  const grades = [grade('photo-bad'), grade('photo-part', 'partial'), grade('mixed'), grade('empty')];
+  const attempt = makeAttempt();
+  expect(attempt.answers['num-zero']).toBe(0);
+  const entries = workbookMistakes(attempt, grades, new Set());
+  expect(JSON.stringify(entries)).not.toMatch(new RegExp(`${photoId}|${otherPhotoId}|/api/materials/`));
   const byId = new Map(entries.map(item => [item.questionId, item]));
-  expect([...byId.keys()]).toEqual(['photo-bad', 'photo-part', 'lit-null', 'num-zero', 'mixed', 'lit-photo']);
+  expect(entries.map(item => item.questionId)).toEqual([
+    'photo-bad', 'photo-part', 'lit-null', 'num-zero', 'mixed', 'lit-photo', 'empty',
+  ]);
+  expect(byId.get('empty')?.answerKind).toBeUndefined();
   for (const id of ['photo-bad', 'photo-part']) {
     expect(byId.get(id)).toMatchObject({ answer: '照片作答', answerKind: 'photo' });
-    expect(JSON.stringify(byId.get(id))).not.toMatch(new RegExp(`${photoId}|/api/materials/`));
   }
   for (const [id, answer] of [
     ['lit-null', 'null'], ['num-zero', '0'], ['mixed', '先移项'], ['lit-photo', '照片作答'],
   ] as const) expect([byId.get(id)?.answer, byId.get(id)?.answerKind]).toEqual([answer, undefined]);
-});
-
-it('MAN-556 空附件列表或邻题附件不把空值误标为照片作答', () => {
-  const attempt = makeAttempt();
-  attempt.questionAttachments = { 'photo-bad': [], mixed: att(photoId) };
-  expect(workbookMistakes(attempt, [grade('photo-bad', 'incorrect')], new Set())[0]?.answerKind).toBeUndefined();
 });

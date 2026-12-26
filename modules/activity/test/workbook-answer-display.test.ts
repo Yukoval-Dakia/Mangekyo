@@ -1,16 +1,16 @@
 import { expect, it, vi } from 'vitest';
-import { factId, learnerId, type FactId, type Revision, type Tick } from '@mangekyo/kernel';
+import type { FactId, Revision, Tick } from '@mangekyo/kernel';
+import { id, tx } from './fixtures/workbook.ts';
 import { workbookAnswerDisplayCandidates } from '../views/evidence-read.ts';
 import { workbookAttemptType, workbookPaperType } from '../views/workbook-values.ts';
 import { workbookPresentationType } from '../views/workbook-presentation-values.ts';
 
-const id = (n: number) => factId(`01KFS4AAA0000000000000000${n}`);
-const tx = { learner: learnerId(id(0)), query: async () => { throw new Error('意外读取'); } };
 const source = { id: id(1), rev: 2 as Revision };
 const paper = { questions: [{ id: 'item', sourceQuestionRef: { id: source.id, rev: 1 } }] };
 const attempt = { paperId: id(2), paper };
 const display = {
-  kind: 'solution', phase: 'displayed', items: ['item'], paper: { id: id(2), rev: 1 }, submission: { id: id(3), rev: 1 },
+  kind: 'solution', phase: 'displayed', items: ['item'],
+  paper: { id: id(2), rev: 1 }, submission: { id: id(3), rev: 1 },
 };
 const rows = [
   { id: id(2), type: workbookPaperType, data: paper, createdTick: '1' },

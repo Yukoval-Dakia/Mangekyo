@@ -9,55 +9,47 @@ import { readPreSubmitIndependence } from '@mangekyo/module-activity/views/workb
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
-import { slotType, studioHost, stableId, studioLearner } from '../../core/identity.ts';
-import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { slotType, stableId, studioLearner } from '../../core/identity.ts';
 import {
   displayPaperItems, expectNoLeaks, lockedWrite, mutateFactAccess, seedFactRows, seedStudioFact, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
-import { openWorkbook } from '../workbook.ts';
-import { openTakeaway } from '../takeaway.ts';
-import { rubricItem, saveVerifiedQuestion } from './workbook-evidence.ts';
+import { practiceFixture, rubricItem, saveVerifiedQuestion } from './workbook-evidence.ts';
 
 studioPgTest('MAN-222 题库卷按当前修订和题项逐阶交付提示，提交后允许复盘', async db => {
-  const [activity, content] = await loadStudioTestModules('activity', 'content');
-  const { send } = studioTestCommands(db, [activity, content], 'hint-test', 'teaching');
-  const host = studioHost(db), wb = openWorkbook(db, activity), takeaways = openTakeaway(db, activity);
+  const { book: wb, takeaways, issue, addHints, send } = await practiceFixture(db);
   const { id, rev } = await saveVerifiedQuestion(db, send, factId(stableId('hint-source')), '数值题', { prompt: '求 2-1' });
   const draft = await questionMetaDraftId({ learner: studioLearner, id, rev });
   const hints = { l1: '先看符号', l2: '机密步骤：向左移动一格', l3: '机密答案：落在数字一' };
-  await send('content.proposeQuestionMeta', 'add-hints', {
-    id, expectedRev: rev, basis: [{ id, rev, epoch: '0', type: 'content.asset' }],
-    append_metadata: { tags: [], solutions: [], hint_ladder: { ...hints, source_ref: id } },
-  });
-  const paper = await host.lockedTx(tx => wb.issueBank(tx, { requestId: 'hint-bank-paper', questionRefs: [{ id, rev }] }));
-  const detail = await wb.get(paper.id);
+  await addHints({ id, rev }, hints);
+  const detail = await issue('hint-bank-paper', [{ id, rev }]);
   const itemId = detail.questions[0]!.id;
   expectNoLeaks(detail, ['机密']);
   expect(detail).toMatchObject({ hintLadders: { [itemId]: { l1: hints.l1, available: ['l2', 'solution'] } } });
   expect(detail).not.toHaveProperty('masterFirst30s');
   const request = (level: string, changes = {}) =>
-    takeaways.recordHintExposure(paper.id, { paperRev: 1, itemId, level, ...changes });
-  await expect(request('solution', { paperRev: 2 })).rejects.toThrow();
-  await expect(request('solution', { itemId: 'not-on-paper' })).rejects.toThrow();
+    takeaways.recordHintExposure(detail.id, { paperRev: 1, itemId, level, ...changes });
+  for (const invalid of [{ paperRev: 2 }, { itemId: 'not-on-paper' }]) {
+    await expect(request('solution', invalid)).rejects.toMatchObject({
+      status: 409, responseCode: 'paper_item_unavailable',
+    });
+  }
   const level2 = await request('hint_l2');
   expect(level2).toMatchObject({ recorded: true, itemId, level: 'hint_l2', text: hints.l2 });
   expectNoLeaks(level2, [hints.l3]);
   expect(await request('hint_l2')).toEqual(level2);
   expect(await request('solution')).toMatchObject({ recorded: true, text: hints.l3 });
-  const submitted = await wb.submit(paper.id, { requestId: 'hint-submit', answers: { [itemId]: '1' } });
+  const submitted = await wb.submit(detail.id, { requestId: 'hint-submit', answers: { [itemId]: '1' } });
   expect(submitted).toMatchObject({ hintLadders: { [itemId]: { l2: hints.l2, solution: hints.l3 } } });
   expect(submitted).not.toHaveProperty('masterFirst30s');
   for (const mut of [{ purpose: ['storage'] }, { retract: true }]) {
     await mutateFactAccess(db, draft, mut);
-    expectNoLeaks(await wb.get(paper.id), ['机密']);
-    await expect(request('solution')).rejects.toThrow();
+    expectNoLeaks(await wb.get(detail.id), ['机密']);
+    await expect(request('solution')).rejects.toMatchObject({ status: 409 });
   }
 });
 
 studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立性', async db => {
-  const [activity] = await loadStudioTestModules('activity');
-  const workbook = openWorkbook(db, activity);
-  const takeaways = openTakeaway(db, activity);
+  const { book: workbook, takeaways } = await practiceFixture(db);
   const paper = await workbook.save({
     requestId: 'man121-rubric', title: '压测卷',
     questions: ['q1', 'q2'].map(id => rubricItem(id, '说明条件', '不应返回的评分细则', [])),
@@ -89,8 +81,7 @@ studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立�
 
 studioPgTest('MAN-670 同伴帮助两段见证防漏记判独立，校验回合授权、幂等与越界拒绝', async db => {
   await db.schemaTransaction(ensureTurnStreamTable);
-  const [activity] = await loadStudioTestModules('activity');
-  const host = studioHost(db), wb = openWorkbook(db, activity), takeaways = openTakeaway(db, activity);
+  const { host, book: wb, takeaways } = await practiceFixture(db);
   const paper = await wb.save({
     requestId: 'man670-paper', title: '两段见证卷',
     questions: ['q1', 'q2'].map(id => ({ id, kind: 'numeric', prompt: id, answer: 1, tolerance: 0 })),
@@ -128,19 +119,25 @@ studioPgTest('MAN-670 同伴帮助两段见证防漏记判独立，校验回合�
       paperRev: 1, itemId: 'q1', level, companionPrompt: true,
     })).rejects.toMatchObject({ status: 400 });
   }
-  await expect(call({ phase: 'opened' })).rejects.toMatchObject({ status: 409, responseCode: 'hint_not_ready' });
-  for (const bad of [{ turnId: tCare }, { turnId: tPriv }, { turnId: tOther }, { paperRev: 2 }]) {
-    await expect(call({ phase: 'opened', ...bad })).rejects.toThrow();
+  for (const [invalid, error] of [
+    [{}, { status: 409, responseCode: 'hint_not_ready' }],
+    [{ turnId: tCare }, { status: 409, responseCode: 'hint_unavailable' }],
+    [{ turnId: tPriv }, { status: 403 }],
+    [{ turnId: tOther }, { status: 404 }],
+    [{ paperRev: 2 }, { status: 409, responseCode: 'paper_item_unavailable' }],
+  ] as const) {
+    await expect(call({ phase: 'opened', ...invalid })).rejects.toMatchObject(error);
   }
   expect(await host.snapshot(tx => listFactIds(tx, { types: [helpExposureType] }))).toEqual([]);
   await host.lockedTx(tx => upsertTurnStreamState(tx, {
     turnId: t2!, phase: 'replying', message: '先看受力', manifestJson: 'null',
   }));
-  await expect(call({ phase: 'opened', level: 'solution' })).rejects.toThrow();
+  await expect(call({ phase: 'opened', level: 'solution' }))
+    .rejects.toMatchObject({ status: 409, responseCode: 'hint_level_mismatch' });
   const opened = await call({ phase: 'opened', deletionWatermark: '0' });
   const displayRef = 'displayRef' in opened ? opened.displayRef : '';
   expect(displayRef).toBeTruthy();
-  await expect(call({ phase: 'displayed', displayRef: 'bad-ref' })).rejects.toThrow();
+  await expect(call({ phase: 'displayed', displayRef: 'bad-ref' })).rejects.toMatchObject({ status: 403 });
   const submit = async (requestId: string) =>
     (await wb.submit(paper.id, { requestId, answers: { q1: '1', q2: '1' } })).attempts[0]!;
   const helpOf = (attId: string, itemId: string) => host.snapshot(async tx => (
@@ -156,7 +153,8 @@ studioPgTest('MAN-670 同伴帮助两段见证防漏记判独立，校验回合�
   expect([replay.id, await host.snapshot(tx => factBirthTick(tx, factId(replay.id)))]).toEqual([disp.id, tick1]);
   expect(await host.snapshot(tx => listFactIds(tx, { types: [helpExposureType] }))).toHaveLength(2);
   expect(await helpOf((await submit('man670-sub-2')).id, 'q1')).toBe('hinted');
-  await expect(call({ phase: 'displayed', displayRef, deletionWatermark: '1' })).rejects.toThrow();
+  await expect(call({ phase: 'displayed', displayRef, deletionWatermark: '1' }))
+    .rejects.toMatchObject({ status: 409 });
   await mutateFactAccess(db, t2!, { retract: true });
-  await expect(call({ phase: 'opened' })).rejects.toThrow();
+  await expect(call({ phase: 'opened' })).rejects.toMatchObject({ status: 403 });
 });
