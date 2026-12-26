@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
+  buttonContaining, clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
 } from '../__tests__/dom-harness.ts';
 import {
   AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, type OnboardingInterviewDraft, type OnboardingInterviewResponse,
@@ -46,9 +46,7 @@ const undo = { ok: true, status: 'undone', revertedCount: 8 };
 async function interview(onApplied = vi.fn()) {
   const view = scoped(await mountComponent(<OnboardingSurface hasModel onApplied={onApplied} />));
   const { container } = view;
-  const click = (label: string) => clickElement(
-    [...container.querySelectorAll('button')].find(b => b.textContent?.includes(label))!,
-  );
+  const click = (label: string) => clickElement(buttonContaining(container, label)!);
   const send = async (text: string) => {
     const input = container.querySelector<HTMLTextAreaElement>('.ob-composer textarea')!;
     await setInputValue(input, text);

@@ -125,7 +125,8 @@ const makeHistoryFixture = (
     });
   }
   const submission = history.ask('t5', 'now', shared);
-  return { ...history, body, context: { submission, settings, grants: [compactGrant], learningMemoryDigest } };
+  const context = { submission, settings, grants: [compactGrant], learningMemoryDigest, slotType: 'reply' };
+  return { ...history, body, context };
 };
 
 it('reuses verified session compaction on overflow and discards checkpoints across privacy cuts', async () => {
@@ -136,7 +137,7 @@ it('reuses verified session compaction on overflow and discards checkpoints acro
   const runWalk = async (pad: number, checkpoint?: SessionCompactionCheckpoint,
     turn: Partial<TestTurn> = {}, reply: ReplyValue = {}) => {
     const f = makeHistoryFixture('s', settings, pad, turn, reply, checkpoint);
-    const res = await walkCompanionHistory({ ...f.context, slotType: 'reply' }, f.reader);
+    const res = await walkCompanionHistory(f.context, f.reader);
     res.retain.forEach(fn => fn());
     return { res, tracked: f.reader.trackFact.mock.calls.map(([id]) => id) };
   };
@@ -187,41 +188,41 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
   const background = Promise.withResolvers<string>();
   const bgSpy = vi.fn(() => background.promise);
   const fetchSpy = mockChat(() => f.body('a4'));
-  const memPort = async () => ({
-    context: 'mem', bundle: { data: {}, omitted: [] }, receipt: { digest: 'd-2', basis: [], sent: [] },
-  });
+  const learnerScope = 'learner-a';
+  const { learningMemoryDigest, grants, slotType } = f.context;
   const basePorts = {
-    ...stubCompanionPorts(false), loadLearningMemory: memPort,
+    ...stubCompanionPorts(false),
+    loadLearningMemory: async () => ({
+      context: 'mem', bundle: { data: {}, omitted: [] }, receipt: { digest: learningMemoryDigest, basis: [], sent: [] },
+    }),
     withHistoryRead: <T>(fn: (r: typeof f.reader) => Promise<T>) => fn(f.reader),
   };
-  const baseTurn = {
-    slotKey: 't4', slotType: 'reply', submission: f.turns.t4!, learningV1: false, settings, grants: [compactGrant],
-    mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect, learnerScope: 'learner-a',
-  };
-  const fb4 = await executeCompanionTurn(
-    { ...baseTurn, ledger: turnLedger(), prewarmCoordinator: prewarmer, backgroundCompactor: bgSpy }, basePorts,
-  );
+  const turn = (slotKey = 't4') => ({
+    slotKey, slotType, submission: f.turns[slotKey]!, settings, grants, learnerScope, ledger: turnLedger(),
+    learningV1: false, mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect,
+  });
+  const prewarm = () => ({ ...turn(), prewarmCoordinator: prewarmer });
+  const fb4 = await executeCompanionTurn({ ...prewarm(), backgroundCompactor: bgSpy }, basePorts);
   expect([bgSpy.mock.calls.length, fb4.message?.startsWith('a4')]).toEqual([1, true]);
   const ck4 = fb4.contextCompaction ? { contextCompaction: fb4.contextCompaction } : {};
-  f.reply('t4', ulid('4'), fb4.message!, { learningMemoryDigest: 'd-2', ...ck4 });
+  f.reply('t4', ulid('4'), fb4.message!, { learningMemoryDigest, ...ck4 });
   background.resolve('BG-SUMMARY-T2');
   await Promise.resolve();
-  const fpA = sessionCompactionAuthFingerprint({ ...f.context, learnerScope: 'learner-a' });
-  const walk5 = (learnerScope: string) =>
-    walkCompanionHistory({ ...f.context, learnerScope, slotType: 'reply', prewarmer }, f.reader);
-  const [missOther, hit5] = [await walk5('learner-b'), await walk5('learner-a')];
+  const walk5 = (learnerScope: string) => walkCompanionHistory({ ...f.context, learnerScope, prewarmer }, f.reader);
+  const [missOther, hit5] = [await walk5('learner-b'), await walk5(learnerScope)];
   const exp5 = {
     summary: '[Committed context summary]\nBG-SUMMARY-T2',
-    compactedThroughTurnId: 't2', strategy: 'llm', authFingerprint: fpA,
+    compactedThroughTurnId: 't2', strategy: 'llm',
+    authFingerprint: sessionCompactionAuthFingerprint({ ...f.context, learnerScope }),
   };
   expect([missOther.prewarmedHit, hit5.prewarmedHit, hit5.overflowMessages.length, hit5.reusedCompaction])
     .toEqual([undefined, true, 0, exp5]);
 
   const failSid = 'bg-prewarm-failclosed';
   const f2 = makeHistoryFixture(failSid, settings);
-  const scope = { ...f2.context, learnerScope: 'learner-a', memoryId: 'm1', preference: 'p1' };
+  const scope = { ...f2.context, learnerScope, memoryId: 'm1', preference: 'p1' };
   const key = {
-    learnerScope: scope.learnerScope, sessionId: failSid, anchorTurnId: 't4', compactedThroughTurnId: 't2',
+    learnerScope, sessionId: failSid, anchorTurnId: 't4', compactedThroughTurnId: 't2',
     authFingerprint: sessionCompactionAuthFingerprint({ ...scope, submission: f2.turns.t4! }),
   };
   const messages = ['t1', 't2'].flatMap(id => [
@@ -236,13 +237,13 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
   seed(raceSpy);
   expect(raceSpy).toHaveBeenCalledOnce();
   const pendingTake = prewarmer.take({ ...key, overflowMessages: messages });
-  prewarmer.invalidate(failSid, 'learner-a');
+  prewarmer.invalidate(failSid, learnerScope);
   race.resolve('LEAK');
   expect(await pendingTake).toBeNull();
   expect(raceSpy.mock.calls[0]![3]?.aborted).toBe(true);
 
   seed(async () => 'THROW');
-  await expect(walkCompanionHistory({ ...scope, slotType: 'reply', prewarmer }, {
+  await expect(walkCompanionHistory({ ...scope, prewarmer }, {
     ...f2.reader, readPriorTurn: async () => { throw new ChangedEvidence(); },
   })).rejects.toThrow(ChangedEvidence);
   expect(prewarmer.size()).toBe(0);
@@ -250,7 +251,7 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
   seed(async () => 'WS-CLOSED');
   await expect(prepareTeachingTurn({
     submission: f2.turns.t5!, deriver: 'm', methodName: 'm', learningToolsMethod: 'l',
-    prewarmer, learnerScope: 'learner-a',
+    prewarmer, learnerScope,
   }, {
     loadPriorTurn: async () => ({ data: f2.turns.t1!, teaching: true }),
     requiresAccountConfirmation: () => false, resolveTask: () => 't', checkAttachmentCurrent: async () => true,
@@ -258,24 +259,16 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
   })).rejects.toThrow(WorkspaceAccessClosed);
   expect(prewarmer.size()).toBe(0);
 
-  let modelEffects = 0;
+  const runEffect = vi.fn(deps.runEffect);
   fetchSpy.mockClear();
-  await executeCompanionTurn({
-    ...baseTurn, ledger: turnLedger(), prewarmCoordinator: prewarmer,
-    runEffect: (step, invoke) => (
-      !step.provider.startsWith('turn:') && !step.provider.startsWith('tool:') && (modelEffects += 1),
-      deps.runEffect(step, invoke)
-    ),
-  }, basePorts);
+  await executeCompanionTurn({ ...prewarm(), runEffect }, basePorts);
   await Promise.resolve();
+  const modelEffects = runEffect.mock.calls.filter(([step]) => !/^(?:turn|tool):/.test(step.provider)).length;
   expect(modelEffects).toBeGreaterThan(0);
   expect([fetchSpy.mock.calls.length, prewarmer.size()]).toEqual([modelEffects, 0]);
 
   const bgTransport = vi.fn(async () => ({ model: settings.model, content: 'NO' }));
-  await executeCompanionTurn({
-    ...baseTurn, ledger: turnLedger(), prewarmCoordinator: prewarmer,
-    requireDispatch: true, backgroundTransport: bgTransport,
-  }, basePorts);
+  await executeCompanionTurn({ ...prewarm(), requireDispatch: true, backgroundTransport: bgTransport }, basePorts);
   await Promise.resolve();
   expect(bgTransport).not.toHaveBeenCalled();
 
@@ -285,10 +278,7 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
     const rec = teachingEffectStep(step, invoke, {});
     return rec.invoke(`req-${step.index}`, fn => (stepDispatches += 1, fn())).then(r => rec.reply(r));
   };
-  const fb5 = await executeCompanionTurn({
-    ...baseTurn, slotKey: 't5', submission: f.turns.t5!, ledger: turnLedger(),
-    runEffect: effectRun, requireDispatch: true,
-  }, basePorts);
+  const fb5 = await executeCompanionTurn({ ...turn('t5'), runEffect: effectRun, requireDispatch: true }, basePorts);
   const c5 = fb5.contextCompaction;
   expect([stepDispatches, c5?.strategy, c5?.summary.includes('LLM-STEP-COMPACTED')]).toEqual([2, 'llm', true]);
 });

@@ -13,13 +13,11 @@ it('MAN-672 自动编写需要来源和两块实质内容，不能用空列表�
   await expect(buildAuthoredTextbookDraft({ requestId, context: {}, draft }))
     .rejects.toMatchObject({ code: 'no_sufficient_basis' });
   const list = { id: 'empty', parentId: null, body: { kind: 'list' as const, order: 'bullet' as const } };
-  for (const blocks of [[overview], [overview, list]]) {
+  const overLimit = Array.from({ length: 65 }, (_, i) => ({ ...example, id: 'b' + i }));
+  for (const blocks of [[overview], [overview, list], overLimit]) {
     await expect(buildAuthoredTextbookDraft({ requestId, context, draft: { ...draft, blocks } }))
       .rejects.toMatchObject({ code: 'invalid_draft' });
   }
-  const blocks = Array.from({ length: 65 }, (_, i) => ({ ...example, id: 'b' + i }));
-  await expect(buildAuthoredTextbookDraft({ requestId, context, draft: { ...draft, blocks } }))
-    .rejects.toMatchObject({ code: 'invalid_draft' });
   const { summary } = await buildAuthoredTextbookDraft({ requestId, context, draft });
   expect(summary).toMatchObject({ blockCount: 2, basisCount: 1 });
 });

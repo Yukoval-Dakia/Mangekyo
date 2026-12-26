@@ -1,12 +1,16 @@
 import { expect, it } from 'vitest';
 import {
   collectSingleConceptFaultWitnesses, conceptQuestionInventory, heldAttemptConceptIds, indexRecordFlowSnapshot,
-  projectAgentRecordFlow, projectRecordFlow, type RawFlowDerivation,
+  projectAgentRecordFlow, projectRecordFlow,
 } from './views/record-flow.ts';
 import { attemptItems, recordFlowAttemptQuestions } from './views/record-flow-mistakes.ts';
 import { conceptFact, flowEdge, flowFact, focusedRedo, questionFact } from './test/evidence.ts';
 
 const slot = (id: string, slotType: string, slotKey: string, value: unknown) => ({ id, slotType, slotKey, value });
+const formalGrade = (id: string, attempt: string, outcomes: object[], extra = {}) =>
+  slot(id, 'activity.workbookFormalAssessment', attempt, {
+    result: { submissionRef: { id: attempt }, outcomes }, ...extra,
+  });
 const targets = (id: string, q: string, c: string) => flowEdge(id, 'targets_concept', q, c);
 const submission = { id: 'answer', rev: 2, type: 'activity.workbookAttempt' };
 const independent = {
@@ -14,32 +18,31 @@ const independent = {
 };
 
 it.each(['beliefs_v2', 'state_vector'])('MAN-567 %s 只计清单中当前版次的独立已判题位', field => {
-  const project = (attempt = independent, rev = 2, n_indep = 2, newer?: RawFlowDerivation) => {
+  const v2 = field === 'beliefs_v2';
+  const cognition = (id: string, key: string, row: object) => ({
+    ...slot(id, 'learner.cognition', key, { method_version: v2 ? 'cognition@6.1' : 'cognition@6', [field]: [row] }),
+    inputFacts: [submission],
+  });
+  const project = (attempt = independent, rev = 2, n_indep = 2, newer = false) => {
     const ref = { ref: 'answer#item', rev };
-    const evidence_refs = [{ id: 'answer', rev }, ref];
-    const row = field === 'beliefs_v2'
-      ? { kc_id: 'a', state: 'observed', probability: 0.9, control_state: { n_indep }, evidence_refs }
+    const row = v2
+      ? { kc_id: 'a', state: 'observed', probability: 0.9, control_state: { n_indep },
+        evidence_refs: [{ id: 'answer', rev }, ref] }
       : { concept_id: 'a', state: 'known', r_now: 0.9, effective_evidence: 3, evidence_refs: [ref, ref] };
-    const raw = {
-      id: 'raw', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [submission],
-      value: { method_version: field === 'beliefs_v2' ? 'cognition@6.1' : 'cognition@6', [field]: [row] },
-    };
-    return indexRecordFlowSnapshot([], newer ? [raw, newer] : [raw], [attempt]).masteryByConcept?.get('a');
+    const raw = cognition('raw', 'snapshot', row);
+    const absent = { [v2 ? 'kc_id' : 'concept_id']: 'a', state: 'unknown' };
+    const slots = newer ? [raw, { ...cognition('new', 'new', absent), effectiveTick: '2' }] : [raw];
+    return indexRecordFlowSnapshot([], slots, [attempt]).masteryByConcept?.get('a');
   };
   const unknown = { level: 'unknown', evidenceCount: 0 };
   expect(project()).toMatchObject({ beliefState: 'observed', independentCount: 1 });
   expect(project(independent, 1)).toMatchObject(unknown);
-  if (field === 'beliefs_v2') expect(project(independent, 2, 0)).toMatchObject(unknown);
+  if (v2) expect(project(independent, 2, 0)).toMatchObject(unknown);
   for (const change of [
     { helpLevel: 'hinted' }, { exposure: 'exposed' }, { outcome: 'unknown' }, { conceptId: 'other' },
     { evidenceKind: 'correction' }, { submission: { ...submission, type: 'activity.workbookPaper' } },
   ]) expect(project({ ...independent, ...change }), JSON.stringify(change)).toMatchObject(unknown);
-  const unknownSlot = {
-    id: 'new', slotType: 'learner.cognition', slotKey: 'new', effectiveTick: '2', inputFacts: [submission],
-    value: { method_version: field === 'beliefs_v2' ? 'cognition@6.1' : 'cognition@6',
-      [field]: [field === 'beliefs_v2' ? { kc_id: 'a', state: 'unknown' } : { concept_id: 'a', state: 'unknown' }] },
-  };
-  expect(project(independent, 2, 2, unknownSlot)).toMatchObject(unknown);
+  expect(project(independent, 2, 2, true)).toMatchObject(unknown);
 });
 
 it.each([
@@ -81,11 +84,7 @@ it('邻接概念不污染掌握度、独立卷面行不串入概念视图、冻�
       paper: { questions: [{ id: 'qe1', prompt: 'p', sourceQuestionRef: { id: 'qa', rev: 1 } }] },
       feedback: [{ questionId: 'qe1', result: 'correct' }],
     }),
-  ], [slot('fa1', 'activity.workbookFormalAssessment', 'ae', {
-    result: {
-      submissionRef: { id: 'ae' }, outcomes: [{ questionId: 'qe1', verdict: 'incorrect', errorStage: 'execution' }],
-    },
-  })]);
+  ], [formalGrade('fa1', 'ae', [{ questionId: 'qe1', verdict: 'incorrect', errorStage: 'execution' }])]);
   const flow = projectRecordFlow('ca', snap2)!;
   expect([
     flow.attempts.map(a => a.itemId), flow.attempts.map(a => a.verdict),
@@ -120,10 +119,9 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
   const snapWithDirect = indexRecordFlowSnapshot([
     ...snap.factsById.values(),
     flowFact('p1', 'activity.workbookPaper', '1', { title: '卷', assessmentRelease: { id: 'rel1', items } }),
-  ], [slot('fa-direct', 'activity.workbookFormalAssessment', 'at1', { result: {
-    submissionRef: { id: 'at1' },
-    outcomes: [{ ...criterion, itemId: 'i2', outcome: 'incorrect', earned: 0, errorStage: 'execution' }],
-  } })]);
+  ], [formalGrade('fa-direct', 'at1', [
+    { ...criterion, itemId: 'i2', outcome: 'incorrect', earned: 0, errorStage: 'execution' },
+  ])]);
   expect(witnesses(snapWithDirect, 'i2')).toEqual([{
     ...attempt, questionId: 'q2', conceptId: 'c2', conceptTitle: '单调性',
     errorStage: 'execution', witnessKind: 'direct_criterion',
@@ -136,9 +134,9 @@ it('MAN-475 局部重做未选题位不产生幽灵作答、不误抑制概念�
   const attempt = flowFact('attempt', 'activity.workbookAttempt', '3', data);
   const facts = [...sources, attempt];
   const snap = indexRecordFlowSnapshot(facts, []);
-  const formal = slot('formal', 'activity.workbookFormalAssessment', 'attempt', {
-    result: { submissionRef: { id: 'attempt' }, outcomes: [{ itemId: 'q1', criterionId: 'c1', state: 'unsubmitted' }] },
-    criteria: [{ itemId: 'q1', criterionId: 'c1', outcome: 'unsubmitted' }],
+  const unselected = { itemId: 'q1', criterionId: 'c1' };
+  const formal = formalGrade('formal', 'attempt', [{ ...unselected, state: 'unsubmitted' }], {
+    criteria: [{ ...unselected, outcome: 'unsubmitted' }],
   });
   expect([
     [...recordFlowAttemptQuestions(data, paper.data).keys()], [...attemptItems(data, paper.data)].map(i => i.itemId),

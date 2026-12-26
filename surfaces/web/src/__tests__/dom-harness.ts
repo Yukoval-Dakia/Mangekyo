@@ -13,7 +13,7 @@ export interface MountedHarness {
 
 export const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
-export async function mountComponent(element: ReactElement): Promise<MountedHarness> {
+export async function mountComponent(element: ReactElement, turns = 0): Promise<MountedHarness> {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -23,6 +23,7 @@ export async function mountComponent(element: ReactElement): Promise<MountedHarn
     root = createRoot(container);
     root.render(element);
   });
+  if (turns) await flushMicrotasks(turns);
 
   return {
     container,
@@ -41,10 +42,14 @@ export async function mountComponent(element: ReactElement): Promise<MountedHarn
   };
 }
 
-export async function clickElement(el: Element): Promise<void> {
+export const buttonContaining = (root: ParentNode, text: string, selector = 'button') =>
+  [...root.querySelectorAll<HTMLButtonElement>(selector)].find(b => b.textContent?.includes(text));
+
+export async function clickElement(el: Element, turns = 0): Promise<void> {
   await act(async () => {
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
   });
+  if (turns) await flushMicrotasks(turns);
 }
 
 export async function setInputValue(

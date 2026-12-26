@@ -1,21 +1,16 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { analyzeTestHealth, evaluateTestBudget, registersTests, TEST_RATIO_FLOORS } from './check-test-budget.mjs';
 
-const run = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL('./check-test-budget.mjs', import.meta.url));
 const lines = (prefix, count) => Array.from({ length: count }, (_, i) => `${prefix}${i}`).join('\n') + '\n';
 const withTempRepo = tempRepoFixture('mangekyo-test-budget-');
-const exitCodeOf = files => withTempRepo(files, async root => {
-  try {
-    const { stdout, stderr } = await run(process.execPath, [SCRIPT, root]);
-    return { code: 0, report: JSON.parse(stdout), stderr };
-  } catch (error) {
-    return { code: error.code, report: JSON.parse(error.stdout) };
-  }
+const runBudget = root => new Promise(resolve => {
+  execFile(process.execPath, [SCRIPT, root], (error, stdout, stderr) => {
+    resolve({ code: error ? error.code : 0, stdout, stderr });
+  });
 });
 
 describe('check-test-budget (ADR-0045)', () => {
@@ -85,12 +80,13 @@ describe('check-test-budget (ADR-0045)', () => {
     ['no DOM', 30, "it('works', () => expect(true).toBe(true));\n", 1, ['lacks interactive DOM/UI tests']],
   ])('reports %s on the CLI', async (scenario, production, test, exit, violations) => {
     const ext = scenario === 'no DOM' ? 'ts' : 'tsx';
-    const { code, report, stderr } = await exitCodeOf({
+    const { code, stdout, stderr } = await withTempRepo({
       ...(scenario === 'lean' && moduleFiles),
       'surfaces/web/src/app.ts': lines('export const web', production),
       [`surfaces/web/src/app.test.${ext}`]: test,
-    });
-    expect(code).toBe(exit);
+    }, runBudget);
+    expect(code, stderr).toBe(exit);
+    const report = JSON.parse(stdout);
     expect(report.violations).toEqual(violations.map(message => expect.stringContaining(message)));
     expect(report.advisories).toEqual(scenario === 'advisory' ? [expect.any(String)] : []);
     if (scenario === 'ceiling') expect(report.exactRepoTestRatio).toBe(0.12);

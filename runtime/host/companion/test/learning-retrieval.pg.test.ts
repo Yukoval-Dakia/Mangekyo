@@ -2,10 +2,9 @@ import { expect, vi } from 'vitest';
 import { queryRetrievalEmbeddings, searchFactsLexical, upsertRetrievalEmbeddings } from '@mangekyo/kernel';
 import { syncRetrievalEmbeddings } from '@mangekyo/executor-memory-engine/embedding-backfill';
 import { stableId, studioLearner as learner } from '../../core/identity.ts';
-import { openLearningTools } from '../learning-tools.ts';
-import { openWorkspaceTools } from '../workspace-agent.ts';
+import { execLearningTool, openLearningTestTools } from './companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFacts, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
 const model = 'learning-512';
 const vector = Array.from({ length: 512 }, (_, index) => Number(index === 0));
@@ -15,13 +14,13 @@ const env = {
 const chemistry = stableId('chemistry'), biology = stableId('biology');
 const chemicalNote = { title: '化学笔记', text: '三大守恒包括电荷守恒、物料守恒、质子守恒。' };
 const bioNote = { title: '生物笔记', text: '设计对照实验时应保持其他条件相同。' };
+const chemistryFact = [chemistry, 'activity.textMaterial', chemicalNote] as const;
+const biologyFact = [biology, 'activity.textMaterial', bioNote] as const;
 
 studioPgTest('MAN-284 matches Chinese phrases independently and ranks complete notes before partial hits', async db => {
-  await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, chemistry, 'activity.textMaterial', chemicalNote);
-    await seedStudioFact(tx, tick, biology, 'activity.textMaterial', bioNote);
-    await seedStudioFact(tx, tick, stableId('private'), 'activity.textMaterial', chemicalNote, ['storage']);
-  }));
+  await seedStudioFacts(db, [
+    chemistryFact, biologyFact, [stableId('private'), 'activity.textMaterial', chemicalNote, ['storage']],
+  ]);
   await db.snapshot({ learner }, async tx => {
     const search = async (query: string, excludedIds: string[] = []) => {
       const { rows } = await searchFactsLexical(tx, {
@@ -52,27 +51,27 @@ studioPgTest('MAN-284 backfills only authorized learning text and cascades withd
   };
   const doc = { materialId: chemistry, title: '原件', original: { name: '课堂.pdf' },
     extraction: { status: 'ok', text: '识别正文' + '很长'.repeat(2000) } };
-  await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, chemistry, 'activity.textMaterial', chemicalNote);
-    await seedStudioFact(tx, tick, intake, 'activity.intakeDocument', doc);
-    await seedStudioFact(tx, tick, page, 'content.textbookPage', pageData);
-    await seedStudioFact(tx, tick, question, 'content.asset', {
+  const pending = stableId('pending');
+  await seedStudioFacts(db, [
+    chemistryFact,
+    [intake, 'activity.intakeDocument', doc],
+    [page, 'content.textbookPage', pageData],
+    [question, 'content.asset', {
       ...prompt, blocks: [block, ...prompt.blocks], conceptIds: [concept], assessment_contract: [{ key: '禁止索引评分解析' }],
-    });
-    await seedStudioFact(tx, tick, entry, 'activity.workspaceEntry', { kind: 'page', title: '复习', body: '滴定曲线' });
-    await seedStudioFact(tx, tick, biology, 'activity.textMaterial', bioNote);
-    await seedStudioFact(tx, tick, stableId('intake-document', biology), 'activity.intakeDocument',
-      { ...doc, materialId: biology, purposePreset: 'save_only' }, ['storage']);
-    await seedStudioFact(tx, tick, stableId('private'), 'activity.textMaterial', bioNote, ['storage']);
-    const pending = stableId('pending');
-    await seedStudioFact(tx, tick, pending, 'activity.textMaterial', { title: '识别中', text: '占位文本' });
-    await seedStudioFact(tx, tick, stableId('intake-document', pending), 'activity.intakeDocument',
-      { materialId: pending, extraction: { status: 'pending', text: '' } });
-    await seedStudioFact(tx, tick, stableId('spoiler'), 'content.asset', simpleQuestionAsset('练习', '题干\n解析：禁止索引'));
-    await seedStudioFact(tx, tick, stableId('archived'), 'content.textbookPage', { ...pageData, archived: true });
-    await seedStudioFact(tx, tick, stableId('empty'), 'content.textbookPage', { ...pageData, blocks: [] });
-    await seedStudioFact(tx, tick, stableId('blank'), 'activity.textMaterial', { ...bioNote, text: '\n\t' });
-  }));
+    }],
+    [entry, 'activity.workspaceEntry', { kind: 'page', title: '复习', body: '滴定曲线' }],
+    biologyFact,
+    [stableId('intake-document', biology), 'activity.intakeDocument',
+      { ...doc, materialId: biology, purposePreset: 'save_only' }, ['storage']],
+    [stableId('private'), 'activity.textMaterial', bioNote, ['storage']],
+    [pending, 'activity.textMaterial', { title: '识别中', text: '占位文本' }],
+    [stableId('intake-document', pending), 'activity.intakeDocument',
+      { materialId: pending, extraction: { status: 'pending', text: '' } }],
+    [stableId('spoiler'), 'content.asset', simpleQuestionAsset('练习', '题干\n解析：禁止索引')],
+    [stableId('archived'), 'content.textbookPage', { ...pageData, archived: true }],
+    [stableId('empty'), 'content.textbookPage', { ...pageData, blocks: [] }],
+    [stableId('blank'), 'activity.textMaterial', { ...bioNote, text: '\n\t' }],
+  ]);
   const inputs: string[] = [];
   const sync = await syncRetrievalEmbeddings(db, learner, { env, fetchImpl: async (_, init) => {
     const batch: string[] = JSON.parse(String(init?.body)).input;
@@ -113,19 +112,11 @@ studioPgTest('MAN-284 backfills only authorized learning text and cascades withd
 
 studioPgTest('MAN-284 opens model-supplied references and exposes semantic question hits through search_learning', async db => {
   const turn = stableId('search'), id = stableId('semantic');
-  const authorize = async () => {}, track = () => {}, maySend = () => true;
-  const workspace = openWorkspaceTools({ db, turn, prior: [], authorize, track, maySend });
-  const tools = openLearningTools({
-    db, turn, workspace, authorize, track, maySend, manageBeliefs: false, trackRetention: () => {},
-    authorizeRemote: async () => true, readContext: async () => undefined, saveBelief: async () => '', onDelivered: () => {},
-  });
+  const tools = openLearningTestTools(db, turn, { saveBelief: async () => '', onDelivered: () => {} });
   let step = 0;
-  const call = (name: 'open_learning' | 'search_learning', args: Record<string, unknown>) => tools.execute(name, args, {
-    step: ++step, handles: {}, receiveImage: () => {}, priorRead: Promise.resolve(),
-  });
-  await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, chemistry, 'activity.textMaterial', chemicalNote);
-  }));
+  const call = (name: 'open_learning' | 'search_learning', args: Record<string, unknown>) =>
+    execLearningTool(tools, name, args, ++step);
+  await seedStudioFacts(db, [chemistryFact]);
   const [content] = await loadStudioTestModules('content');
   const { send } = studioTestCommands(db, [content], 'semantic-question', 'teaching');
   await send('content.saveQuestion', 'save', { id, purpose: 'teaching', asset: simpleQuestionAsset('向心力', '物体如何转弯？') });

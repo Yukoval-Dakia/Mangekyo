@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { projectGraphConceptMastery } from '@mangekyo/module-learner/views/graph-mastery';
 import { conceptForecastSignals, visibleConceptEvidence, type ConceptEvidenceRow } from './views/concept-evidence.ts';
-import { cognitionWorker } from '../learner/test/fixtures/cognition.ts';
+import { cognitionWorker, failedEvaluator } from '../learner/test/fixtures/cognition.ts';
 import { buildGraphMasteryBatch, projectGraphMastery } from './views/graph-mastery-evidence.ts';
 
 const id = (text: string) => text as FactId;
@@ -191,17 +191,11 @@ it('conceptForecastSignals passes basisWitnesses through reopen authorization', 
   const row = series([conceptId], 1)[0]!;
   const attempts = [{ ...row, occurredAt: day, itemId: 'q1', recordedTick: scope.clockWatermark }];
   const batch = await buildGraphMasteryBatch(batchInput(attempts).input, scope, [conceptId]);
-  const runFallback = (reopen: (refs: readonly BusWitness[]) => Promise<readonly BusWitness[]>) =>
-    projectGraphConceptMastery(
-      { ...scope, concepts: [{ conceptId }], fallback: { forecasts: signals } }, batch,
-      { methodVersion: 'cognition@6.1', evaluate: async () => ({ kind: 'failed', reason: 'timeout' }), reopen },
-    );
-  let reopenedPaper = false;
-  const denied = await runFallback(async refs => {
-    if (refs.some(ref => ref.id === paperId)) reopenedPaper = true;
-    return refs.filter(ref => ref.id !== paperId);
-  });
-  expect([reopenedPaper, denied.concepts[0]?.retrievability]).toEqual([true, null]);
-  expect((await runFallback(async refs => refs)).concepts[0])
+  const request = { ...scope, concepts: [{ conceptId }], fallback: { forecasts: signals } };
+  const revoked = failedEvaluator(paperId);
+  const denied = await projectGraphConceptMastery(request, batch, revoked);
+  expect(revoked.reopen.mock.calls.flatMap(([refs]) => refs.map(ref => ref.id))).toContain(paperId);
+  expect(denied.concepts[0]?.retrievability).toBeNull();
+  expect((await projectGraphConceptMastery(request, batch, failedEvaluator())).concepts[0])
     .toMatchObject({ status: 'weak', retrievability: 0.77, stabilityDays: 7.5 });
 });

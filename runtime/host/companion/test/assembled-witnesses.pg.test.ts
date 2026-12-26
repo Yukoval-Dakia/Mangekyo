@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
-import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { factId, parseManifest } from '../../../../kernel/src/index.ts';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
@@ -9,7 +8,7 @@ import { openStudio } from '../sessions.ts';
 import { prepareSessionEvents } from '../stream.ts';
 import { runTeachingWorker } from './fixtures/teaching-worker.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
-import { localTeachingModel, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { localTeachingModel, seedMemoryHold, seedStudioFacts, studioPgTest } from './fixtures/studio-pg.ts';
 import { openMemoryManagement } from '../memory-management.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 
@@ -77,9 +76,7 @@ for (const scenario of scenarios) {
         }
         if (!paused && hold) {
           paused = true;
-          await db.tx({ learner: studioLearner }, writer => writer.withLearnerWrite(tick =>
-            seedStudioFact(writer, tick, stableId('hold', id), memoryHoldType, { target: id, held: true }, ['storage']),
-          ));
+          await seedMemoryHold(db, stableId('hold', id), id);
         }
         if (!paused && example === 'late revoke') {
           paused = true;
@@ -99,20 +96,16 @@ for (const scenario of scenarios) {
       await prepareSessionEvents(db);
       const studio = await openStudio(db, activity, { enableJit: jit });
       const scope = scenario === 'scoped preference' ? { subject: '算术' } : {};
-      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, id, 'learner.preference', { text, tags: [], scope }, ['storage', 'teaching']),
-      ));
+      const teaching = ['storage', 'teaching'];
+      await seedStudioFacts(db, [[id, 'learner.preference', { text, tags: [], scope }, teaching]]);
       const refusal = scenario.endsWith('refusal');
-      if (deep) await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, concept, 'activity.workspaceEntry', {
-          kind: 'concept', title: topic, body: '介质变化时的传播方向', basis: [], tags: [], links: [],
-        }, ['storage', 'teaching']),
-      ));
-      if (methods) await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, method, 'learner.playbook', {
-          status: 'verified', strategyId: '数轴定位', strategy_steps: [methodText], governance: { ttlUntil: new Date(deadline).toISOString() },
-        }, ['storage', 'teaching']),
-      ));
+      if (deep) await seedStudioFacts(db, [[concept, 'activity.workspaceEntry', {
+        kind: 'concept', title: topic, body: '介质变化时的传播方向', basis: [], tags: [], links: [],
+      }, teaching]]);
+      if (methods) await seedStudioFacts(db, [[method, 'learner.playbook', {
+        status: 'verified', strategyId: '数轴定位', strategy_steps: [methodText],
+        governance: { ttlUntil: new Date(deadline).toISOString() },
+      }, teaching]]);
       const claimText = refusal ? '不要布置限时冲刺' : '我习惯先画图再推导';
       const correction = '先看例题再独立推导';
       const target = stableId('claim', claimText);
@@ -158,22 +151,24 @@ for (const scenario of scenarios) {
             "SELECT label, result FROM effects WHERE owner_id=$1 AND step_key IN ('memory','agent-context')", [first.currentTurnId],
           );
           expect(rows.map(r => r.label)).toEqual(['local:agent-context']);
-          expect(JSON.parse(rows[0]!.result).recall.receipt.version).toBe('recall@1');
+          const receipt = JSON.parse(rows[0]!.result);
+          expect(receipt.recall.receipt.version).toBe('recall@1');
           expect(rows[0]!.result).not.toContain(text);
           const send = await db.query<{ sent: { fragments: { id: string }[] } }>(
             "SELECT result->'sent' AS sent FROM effects WHERE owner_id=$1 AND label='teaching-model' AND result ? 'sent' ORDER BY step_key",
             [first.currentTurnId]);
-          const receipt = JSON.parse(rows[0]!.result);
           expect(send.rows[0]!.sent).toMatchObject({ contextDigest: receipt.digest, fragments: receipt.fragments });
+          const utilization = async (id: string) => (await db.query(
+            'SELECT fact_id, rev, feedback FROM memory_utilization WHERE event_source=$1 AND fact_id=$2',
+            [first.currentTurnId, id],
+          )).rows;
           if (deep) {
             expect(content).not.toContain(concept);
             expect(payloads).toHaveLength(2);
             const tool = JSON.parse(payloads[1]!).messages.find((m: { role: string }) => m.role === 'tool');
             expect(tool.content).toContain(concept);
             expect(tool.content.split(text)).toHaveLength(2);
-            const usage = await db.query('SELECT fact_id, rev, feedback FROM memory_utilization WHERE event_source=$1 AND fact_id=$2',
-              [first.currentTurnId, concept]);
-            expect(usage.rows).toEqual([{ fact_id: concept, rev: 1, feedback: 'used' }]);
+            expect(await utilization(concept)).toEqual([{ fact_id: concept, rev: 1, feedback: 'used' }]);
             expect(send.rows.map(row => row.sent.fragments.some(w => w.id === concept))).toEqual([false, true]);
           }
           if (methods) {
@@ -182,20 +177,15 @@ for (const scenario of scenarios) {
             expect(content).not.toContain(methodText);
             const opened = example !== 'index' && example !== 'unknown method';
             expect(payloads.slice(1).some(body => body.includes(methodText))).toBe(opened);
-            const usage = await db.query('SELECT fact_id, rev, feedback FROM memory_utilization WHERE event_source=$1 AND fact_id=$2',
-              [first.currentTurnId, method]);
-            expect(usage.rows).toEqual(!opened ? [] :
+            expect(await utilization(method)).toEqual(!opened ? [] :
               [{ fact_id: method, rev: 1, feedback: example === 'cited' ? 'used' : 'unused' }]);
-            const preview = await db.snapshot({ learner: studioLearner }, tx => readRecallPreview(tx, method, 1, '0'));
-            expect(preview?.excerpt).toBe(methodText);
+            const verify = (rev: number, epoch: string) => db.snapshot({ learner: studioLearner }, tx =>
+              readRecallPreview(tx, method, rev, epoch));
+            expect((await verify(1, '0'))?.excerpt).toBe(methodText);
             if (example === 'cited') {
-              const verify = (rev: number, epoch: string) => db.snapshot({ learner: studioLearner }, tx =>
-                readRecallPreview(tx, method, rev, epoch));
               expect(await verify(2, '0')).toBeUndefined();
               expect(await verify(1, '1')).toBeUndefined();
-              await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-                seedStudioFact(tx, tick, stableId('hold', method), memoryHoldType, { target: method, held: true }, ['storage']),
-              ));
+              await seedMemoryHold(db, stableId('hold', method), method);
               expect(await verify(1, '0')).toBeUndefined();
             }
           }

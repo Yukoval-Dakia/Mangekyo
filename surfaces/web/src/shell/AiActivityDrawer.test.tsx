@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
+import { buttonContaining, clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
 import { AUTH_REQUIRED_EVENT } from '../api';
 import { notifyAccessChange } from '../deletion-watermark';
 import { AiActivityDrawer } from './AiActivityDrawer';
@@ -45,15 +45,16 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('MAN-592 待确认建议优先置顶、紧随运行中任务，交班默认折叠分组并保留总数与原入口', async () => {
   const onNavigate = vi.fn();
+  const paused = pausedBatch(25);
+  const handoffs = handoffBatch(23);
   let current = makeActivity({
-    running: pausedBatch(25),
+    running: paused, pendingProposals: proposalsBatch(10),
     handoffs: [
-      ...handoffBatch(23),
+      ...handoffs,
       { id: 'ext-1', channel: 'external_source', status: 'synced', title: '外部笔记', summary: '已同步', href: '/materials' },
     ],
-    pendingProposals: proposalsBatch(10),
   });
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(current));
+  mockFetch(() => json(current));
 
   await using _view = await mountDrawer(onNavigate);
   const headings = () =>
@@ -65,7 +66,7 @@ it('MAN-592 待确认建议优先置顶、紧随运行中任务，交班默认�
   expect(proposalList().querySelectorAll(':scope > li')).toHaveLength(8);
   expect(proposalList().querySelector('button')?.textContent).toBe('采纳');
 
-  const moreBtn = [...drawerRoot().querySelectorAll('button')].find(b => b.textContent?.includes('查看更多建议'))!;
+  const moreBtn = buttonContaining(drawerRoot(), '查看更多建议')!;
   expect(moreBtn.textContent).toContain('2 项');
   await clickElement(moreBtn);
   expect(proposalList().querySelectorAll(':scope > li')).toHaveLength(10);
@@ -87,14 +88,13 @@ it('MAN-592 待确认建议优先置顶、紧随运行中任务，交班默认�
 
   // 有运行中任务时，待确认建议紧随其后；无待审时不留空位
   current = makeActivity({
-    running: [{ id: 'run-1', kind: 'teaching', state: 'running', title: '同伴整理中' }, ...pausedBatch(25)],
-    handoffs: handoffBatch(23),
-    pendingProposals: proposalsBatch(2),
+    running: [{ id: 'run-1', kind: 'teaching', state: 'running', title: '同伴整理中' }, ...paused],
+    handoffs, pendingProposals: proposalsBatch(2),
   });
   await act(notifyAccessChange);
   await vi.waitFor(() => expect(headings().slice(0, 4)).toEqual(['正在进行', '待确认建议', '已暂停任务', '后台学习整理']));
 
-  current = makeActivity({ running: pausedBatch(25), handoffs: handoffBatch(23), pendingProposals: [] });
+  current = makeActivity({ running: paused, handoffs, pendingProposals: [] });
   await act(notifyAccessChange);
   await vi.waitFor(() => expect(headings()[0]).toBe('已暂停任务'));
   expect(headings()).not.toContain('待确认建议');
@@ -153,18 +153,25 @@ it('MAN-592 待审标题、摘要与关联两端行内渲染公式，截断与�
   expect(fetchSpy.mock.calls.map(([u]) => String(u))).toEqual(['/api/ai/activity']);
 });
 
+function serveProposals(read: () => AiPendingProposalItem[], respond: (count: number) => Response | Promise<Response>) {
+  const bodies: unknown[] = [];
+  const requests = mockFetch((_, init) => {
+    if (init?.method !== 'POST') return json(makeActivity({ pendingProposals: read() }));
+    bodies.push(init.body === undefined ? undefined : JSON.parse(String(init.body)));
+    return respond(bodies.length);
+  });
+  return { bodies, posts: () => requests.filter(r => r.init?.method === 'POST').map(r => r.url) };
+}
+
 it.each(['confirmed', 'saved'])('MAN-82 合并核对双方版本，区分 %s 回执及撤边结果', async status => {
   const diff = { op: 'merge', targetIds: ['a', 'b'], targetRevisions: [2, 4] };
   const pendingProposals = proposalsBatch(3);
-  Object.assign(pendingProposals[2]!, { kind: 'graph_evolution', diff, targetRef: { id: 'a', rev: 3 } });
-  Object.assign(pendingProposals[0]!, { kind: 'graph_evolution', diff, targetRef: { id: 'a', rev: 2 } });
+  for (const [index, rev] of [[2, 3], [0, 2]] as const) {
+    Object.assign(pendingProposals[index]!, { kind: 'graph_evolution', diff, targetRef: { id: 'a', rev } });
+  }
   pendingProposals[1]!.commandType = 'content.withdrawKnowledgeEdge';
-  const bodies: unknown[] = [];
-  const requests = mockFetch((_, init) => {
-    if (init?.method !== 'POST') return json(makeActivity({ pendingProposals }));
-    bodies.push(JSON.parse(String(init.body)));
-    return json({ status: bodies.length === 1 ? status : 'confirmed' });
-  });
+  const { bodies, posts } = serveProposals(() => pendingProposals, count =>
+    json({ status: count === 1 ? status : 'confirmed' }));
   await using _view = await mountDrawer();
   const buttons = (text: string) => [...drawerRoot().querySelectorAll('button')].filter(b => b.textContent === text);
   await vi.waitFor(() => expect(buttons('合并概念')).toHaveLength(1));
@@ -177,23 +184,14 @@ it.each(['confirmed', 'saved'])('MAN-82 合并核对双方版本，区分 %s 回
   expect(bodies).toHaveLength(1);
   await clickElement(buttons('确认采纳')[0]!);
   await vi.waitFor(() => expect(bodies).toEqual([{ targetIds: ['a', 'b'], targetRevisions: [2, 4] }, {}]));
-  expect(requests.filter(r => r.init?.method === 'POST').map(r => r.url))
-    .toEqual(['/api/proposals/prop-0/accept', '/api/proposals/prop-1/accept']);
+  expect(posts()).toEqual(['/api/proposals/prop-0/accept', '/api/proposals/prop-1/accept']);
   expect(drawerRoot().textContent).toContain('已采纳这条建议。');
 });
 
 it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同步更新动作与计数', async () => {
-  const posts: string[] = [];
   const pendingPost = Promise.withResolvers<Response>();
-  let proposals: AiPendingProposalItem[] = proposalsBatch(2);
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (init?.method === 'POST') {
-      posts.push(url);
-      return pendingPost.promise;
-    }
-    return json(makeActivity({ pendingProposals: proposals }));
-  });
+  let proposals = proposalsBatch(2);
+  const { posts } = serveProposals(() => proposals, () => pendingPost.promise);
 
   await using _view = await mountDrawer();
   const groups = () => [...(drawerRoot()?.querySelectorAll('[role="group"]') ?? [])];
@@ -201,10 +199,10 @@ it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同�
 
   const button = (label: string) => [...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === label)!;
   await clickElement(button('采纳'));
-  expect(posts).toEqual([]);
+  expect(posts()).toEqual([]);
   expect(document.activeElement).toBe(button('确认采纳'));
   await clickElement(button('取消'));
-  expect(posts).toEqual([]);
+  expect(posts()).toEqual([]);
 
   await clickElement(button('拒绝'));
   const confirmReject = button('确认拒绝');
@@ -212,7 +210,7 @@ it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同�
     confirmReject.click();
     confirmReject.click();
   });
-  expect(posts).toEqual(['/api/proposals/prop-0/reject']);
+  expect(posts()).toEqual(['/api/proposals/prop-0/reject']);
 
   const { actions: _revoked, ...withoutActions } = proposals[1]!;
   proposals = [withoutActions];

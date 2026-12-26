@@ -1,7 +1,7 @@
 import { fixture } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { expect } from 'vitest';
 import {
-  derivationId, factId, parseManifest, storeSettledValue, type Db, type Revision, type Tick,
+  derivationId, factId, type Db, type DbTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { ownWordsClaim, ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
 import { gradeWorkbook, workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
@@ -15,9 +15,8 @@ import {
   openLearningTestTools as openTools,
 } from './companion-test-helpers.ts';
 import {
-  displayPaperItems, expectNoLeaks, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
-  seedStudioBatch, seedStudioFact,
-  seedStudioFacts, seedStudioRevisions, studioPgTest,
+  displayPaperItems, expectNoLeaks, holdSeed, knowledgeEdge, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
+  seedStudioBatch, seedStudioFact, seedStudioFacts, seedStudioRevisions, seedTeachingResult, studioPgTest,
 } from './fixtures/studio-pg.ts';
 
 const textBlk = (id: string, text: string) => [{ id, parentId: null, body: { kind: 'text', text } }];
@@ -124,15 +123,7 @@ studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 e
   const privTarget = stableId('b1-kg-priv');
   const targetIds = Array.from({ length: 68 }, (_, i) => stableId('b1-kg-target', String(i)));
   const edgeIds = targetIds.map((_, i) => stableId('b1-kg-edge', String(i)));
-  const mkEdge = (toId: string) => {
-    const fromUse = { id: rootId, rev: 1, accessEpoch: '0' };
-    const toUse = { id: toId, rev: 1, accessEpoch: '0' };
-    return {
-      kind: 'prereq_of', scope: '顺序先修',
-      from: { kind: 'concept', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse },
-      sourceUses: [fromUse, toUse],
-    };
-  };
+  const mkEdge = (toId: string) => knowledgeEdge('prereq_of', 'concept', rootId, 'concept', toId, { scope: '顺序先修' });
   await lockedWrite(db, async (tx, tick) => {
     await seedStudioBatch(tx, tick, 'content.asset', [
       { id: rootId, data: conceptBlock('主干概念') },
@@ -181,6 +172,29 @@ studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 e
   expect(sdkSeen.size).toBe(68);
 });
 
+function seedAttempts(
+  db: Db, paperId: string, paper: ReturnType<typeof workbookPaper>, submittedAt: string, answer: string,
+  submitted: readonly [id: string, requestId: string][], privateAttempt?: [string, string],
+) {
+  const data = (requestId: string) => ({
+    paperId, paper, requestId, paperRev: 1, submittedAt,
+    gradingVersion: 'workbook-v2', ...gradeWorkbook(paper, { q1: answer }),
+  });
+  return lockedWrite(db, async (tx, tick) => {
+    await tx.insert('commands', submitted.map(([id]) => ({
+      learner_id: learner, id, type: 'activity.submitWorkbookAttempt',
+      input: JSON.stringify({ input: { data: { submittedAt } } }), state: 'done', tick,
+    })));
+    for (const [id, requestId] of submitted) {
+      await seedStudioFact(tx, tick, id, 'activity.workbookAttempt', data(requestId), ['teaching']);
+    }
+    if (privateAttempt) {
+      const [id, requestId] = privateAttempt;
+      await seedStudioFact(tx, tick, id, 'activity.workbookAttempt', data(requestId), ['storage']);
+    }
+  });
+}
+
 studioPgTest('MAN-633 B1 companion-inventory breaks 32/45d cap and rejects heuristic discipline', async db => {
   const matIds = Array.from({ length: 35 }, (_, i) => stableId('b1-inv-mat', String(i)));
   const [untaggedId, privMatId, oldPaperId, oldAttemptId, privOldAttemptId] = mapIds([
@@ -191,10 +205,6 @@ studioPgTest('MAN-633 B1 companion-inventory breaks 32/45d cap and rejects heuri
     title: '期中压轴旧卷', materialId: factId(matIds[0]!), savedAt: oldDate,
     questions: [{ id: 'q1', prompt: '求导', kind: 'exact', answers: ['2x'] }],
   });
-  const oldAttemptData = {
-    paperId: oldPaperId, paper: oldPaper, requestId: 'old-req-01', paperRev: 1, submittedAt: oldDate,
-    gradingVersion: 'workbook-v2', ...gradeWorkbook(oldPaper, { q1: 'x' }),
-  };
   await lockedWrite(db, async (tx, tick) => {
     await seedStudioBatch(tx, tick, 'activity.textMaterial', [
       ...matIds.map((id, i) => ({ id, data: { title: `数学资料-${i}`, text: `微积分内容 ${i}`, discipline: '数学' } })),
@@ -205,16 +215,8 @@ studioPgTest('MAN-633 B1 companion-inventory breaks 32/45d cap and rejects heuri
       [oldPaperId, 'activity.workbookPaper', oldPaper, ['teaching']],
     ]);
   });
-  await lockedWrite(db, async (tx, tick) => {
-    await tx.insert('commands', {
-      learner_id: learner, id: oldAttemptId, type: 'activity.submitWorkbookAttempt',
-      input: JSON.stringify({ input: { data: { submittedAt: oldDate } } }), state: 'done', tick,
-    });
-    await seedFactRows(tx, tick, [
-      [oldAttemptId, 'activity.workbookAttempt', oldAttemptData, ['teaching']],
-      [privOldAttemptId, 'activity.workbookAttempt', { ...oldAttemptData, requestId: 'priv-old' }, ['storage']],
-    ]);
-  });
+  await seedAttempts(db, oldPaperId, oldPaper, oldDate, 'x',
+    [[oldAttemptId, 'old-req-01']], [privOldAttemptId, 'priv-old']);
 
   type InvPage = SearchPage & { hasOlderWindow?: boolean; window: { kind: string } };
   const tools = openTools(db, stableId('b1-inv-turn'));
@@ -280,14 +282,10 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
         answer: `历史讨论第${i}轮关于函数定义`, submittedAtMs: 1_760_000_000_000 + i * 1000,
         currentObject: { kind: 'page', id: pageId, rev, basisDigest: oldObj.basisDigest },
       }, ['teaching']);
-      await storeSettledValue(tx, tick, {
+      await seedTeachingResult(tx, tick, {
         slotType, key: tid, id: derivationId(stableId('b1-fb', String(i))), deriver: learningToolsMethod, scope: {},
-        value: { action: 'companion_reply', message: `回复 ${i}` }, kind: 'publish', previous: null,
-        manifest: parseManifest({
-          version: 1, learner, purpose: 'teaching', gatherTick: tick,
-          inputs: [{ kind: 'fact', id: tid, rev: 1, accessEpoch: '0', mode: 'following' }],
-        }),
-      }, { async onSlotChanged() {} });
+        value: { action: 'companion_reply', message: `回复 ${i}` },
+      }, [tid], 'following');
     });
   }
   const curObj2 = { kind: 'page', id: pageId, rev: 2, basisDigest: objV2!.basisDigest };
@@ -391,10 +389,6 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
     title: '二次函数练习', savedAt: now,
     questions: [{ id: 'q1', prompt: '求顶点坐标', kind: 'exact', answers: ['(1,0)'], conceptIds: [factId(conceptId)] }],
   });
-  const mkAttempt = (requestId: string) => ({
-    paperId, paper, requestId, paperRev: 1, submittedAt: now,
-    gradingVersion: 'workbook-v2', ...gradeWorkbook(paper, { q1: '(0,0)' }),
-  });
   const mkEnc = (createdAt: string, key = 'vertex') => ({
     key, lang: 'en', day: '2026-10-10', createdAt,
     signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 1200, taskMode: 'recall', sourceOrigin: 'personal' },
@@ -417,16 +411,20 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
     [pageId, 'content.textbookPage', { title: '二次函数讲义', blocks: textBlk('blk-1', '顶点公式') }, ['teaching']],
     [paperId, 'activity.workbookPaper', paper, ['teaching']],
   ]);
-  await lockedWrite(db, async (tx, tick) => {
-    await tx.insert('commands', [attemptId, pendAttemptId].map(cid => ({
-      learner_id: learner, id: cid, type: 'activity.submitWorkbookAttempt',
-      input: JSON.stringify({ input: { data: { submittedAt: now } } }), state: 'done', tick,
+  await seedAttempts(db, paperId, paper, now, '(0,0)', [
+    [attemptId, 'attempt-req-1'], [pendAttemptId, 'attempt-req-2'],
+  ]);
+  async function seedProposals(
+    tx: DbTransaction, tick: Tick, rows: [string, { id: string; nested?: { paperId: string } }][],
+  ) {
+    await tx.insert('commands', rows.map(([id, input]) => ({
+      learner_id: learner, id, type: 'content.saveTextbookPage',
+      input: JSON.stringify({ purpose: 'teaching', ...input }), state: 'proposed', tick,
     })));
-    await seedFactRows(tx, tick, [
-      [attemptId, 'activity.workbookAttempt', mkAttempt('attempt-req-1'), ['teaching']],
-      [pendAttemptId, 'activity.workbookAttempt', mkAttempt('attempt-req-2'), ['teaching']],
-    ]);
-  });
+    await tx.insert('proposals', rows.map(([id, input]) => ({
+      learner_id: learner, command_id: id, input: JSON.stringify(input), state: 'pending', created_tick: tick,
+    })));
+  }
   await lockedWrite(db, async (tx, tick) => {
     const okPropCmd = stableId('b1-prop-ok');
     const privPropCmd = stableId('b1-prop-priv');
@@ -478,14 +476,7 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
         { ...baseBinding, requestId: 'takeaway-req-2', text: '未授权口诀密文' }, cWitness, '0' as Tick,
       ), ['storage']],
     ]);
-    const propPairs = [[okPropCmd, propTargetId], [privPropCmd, privPropTargetId]] as const;
-    await tx.insert('commands', propPairs.map(([cid, tid]) => ({
-      learner_id: learner, id: cid, type: 'content.saveTextbookPage',
-      input: JSON.stringify({ purpose: 'teaching', id: tid }), state: 'proposed', tick,
-    })));
-    await tx.insert('proposals', propPairs.map(([cid, tid]) => ({
-      learner_id: learner, command_id: cid, input: JSON.stringify({ id: tid }), state: 'pending', created_tick: tick,
-    })));
+    await seedProposals(tx, tick, [[okPropCmd, { id: propTargetId }], [privPropCmd, { id: privPropTargetId }]]);
   });
 
   const turn = stableId('b1-dom-turn');
@@ -536,16 +527,7 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
   const nestedPrivPaper = stableId('b1-prop-nested-paper');
   await lockedWrite(db, async (tx, tick) => {
     await seedStudioFact(tx, tick, nestedPrivPaper, 'activity.workbookPaper', paper, ['storage']);
-    await tx.insert('commands', [{
-      learner_id: learner, id: nestedPropCmd, type: 'content.saveTextbookPage',
-      input: JSON.stringify({ purpose: 'teaching', id: propTargetId, nested: { paperId: nestedPrivPaper } }),
-      state: 'proposed', tick,
-    }]);
-    await tx.insert('proposals', [{
-      learner_id: learner, command_id: nestedPropCmd,
-      input: JSON.stringify({ id: propTargetId, nested: { paperId: nestedPrivPaper } }),
-      state: 'pending', created_tick: tick,
-    }]);
+    await seedProposals(tx, tick, [[nestedPropCmd, { id: propTargetId, nested: { paperId: nestedPrivPaper } }]]);
   });
   expectNoLeaks((await execTool(tools, 'read_context', { intent: 'execution', section: 'progress' }, 18)).data, [
     nestedPropCmd,
@@ -590,14 +572,10 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
         submissionRef: { id: refSubId, rev: 1 },
       }), ['teaching']],
     ]);
-    await storeSettledValue(tx, tick, {
-      kind: 'publish', previous: null, id: planDerivId, slotType, key: planRoomTurn,
+    await seedTeachingResult(tx, tick, {
+      id: planDerivId, slotType, key: planRoomTurn,
       deriver: 'activity/evidence-tutor', scope: { turn: planRoomTurn }, value: { classroomPlan: ['步骤一'] },
-      manifest: parseManifest({
-        version: 1, learner, purpose: 'teaching', gatherTick: tick,
-        inputs: [{ kind: 'fact', id: planInputId, rev: 1, accessEpoch: '0' as Tick, mode: 'pinned' }],
-      }),
-    }, { async onSlotChanged() {} });
+    }, [planInputId], 'pinned');
   });
   const checkRooms = async (step: number, accessible: boolean) => {
     for (const [i, refs] of [planRoomId, refRoomId, subRoomId].entries()) {

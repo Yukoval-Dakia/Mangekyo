@@ -2,8 +2,9 @@ import { expect } from 'vitest';
 import { factId, type Db, type FactId } from '@mangekyo/kernel/host-api';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import {
-  displayPaperItems, eraseStudioFact, mutateFactAccess, studioPgTest,
+  displayPaperItems, eraseStudioFact, mapIds, mutateFactAccess, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
+import { savePaper, submitAttempt } from '../../companion/test/companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId } from '../../core/identity.ts';
 import { openOrganizer } from '../organizer.ts';
@@ -15,11 +16,9 @@ async function seedPocketEnv(
 ) {
   const [activity, content, plan] = await loadStudioTestModules('activity', 'content', 'plan');
   const { send } = studioTestCommands(db, [activity, content, plan], `${prefix}-cmd`, 'storage');
-  const noteId = factId(stableId(`${prefix}-note`));
-  const paperId = factId(stableId(`${prefix}-paper`));
-  const attemptId = factId(stableId(`${prefix}-attempt`));
-  const examId = factId(stableId(`${prefix}-exam`));
-  const conceptIds = concepts.map(c => factId(stableId(`${prefix}-concept-${c.key}`)));
+  const id = (key: string) => factId(stableId(`${prefix}-${key}`));
+  const [noteId, paperId, attemptId, examId] = mapIds(['note', 'paper', 'attempt', 'exam'], id);
+  const conceptIds = concepts.map(c => id('concept-' + c.key));
   await send('activity.saveWorkspaceEntry', 'note', {
     id: noteId, entry: { kind: 'page', title: '电磁笔记', body: concepts.map(c => c.name).join('与'), tags: [], links: [] },
     basis: [],
@@ -35,22 +34,13 @@ async function seedPocketEnv(
     }, 'teaching');
   }
   const qIds = concepts.map((_, i) => `q${i + 1}`);
-  await send('activity.saveWorkbookPaper', 'paper', {
-    id: paperId, data: {
-      title: paperTitle, materialId: null, savedAt: '2027-01-01T00:00:00.000Z',
-      questions: concepts.map((c, i) => ({
-        id: qIds[i]!, kind: 'exact', prompt: c.prompt, answers: [c.answer], selfCheck: false,
-        conceptIds: [conceptIds[i]!],
-      })),
-    },
-  });
+  const questions = concepts.map((c, i) => ({
+    id: qIds[i]!, kind: 'exact', prompt: c.prompt, answers: [c.answer], selfCheck: false, conceptIds: [conceptIds[i]!],
+  }));
+  await savePaper(send, paperId, paperTitle, questions, '2027-01-01T00:00:00.000Z');
   await displayPaperItems(openWorkbook(db, activity), paperId, 1, qIds);
-  await send('activity.submitWorkbookAttempt', 'attempt', {
-    id: attemptId, data: {
-      paperId, requestId: attemptId, submittedAt: '2027-01-01T01:00:00.000Z',
-      answers: Object.fromEntries(concepts.map((c, i) => [qIds[i]!, c.wrong])),
-    },
-  });
+  const answers = Object.fromEntries(concepts.map((c, i) => [qIds[i]!, c.wrong]));
+  await submitAttempt(send, paperId, attemptId, attemptId, answers, '2027-01-01T01:00:00.000Z');
   await send('plan.saveRule', 'exam', {
     id: examId, expectedRev: null,
     data: { kind: 'exam', date: '2027-01-05', scope: concepts.map(c => c.name), weights: [] },
@@ -138,10 +128,9 @@ studioPgTest('MAN-459 pocket replay ignores mark order, rejects mutated set & al
   expect([second.notesCreated[0]!.id !== saved.notesCreated[0]!.id, await noteCount()]).toEqual([true, 4]);
 
   const messyReqId = stableId('man459-messy');
-  const messyMarks = [
-    { code: ` ${i1.code.toLowerCase()} `, topic: ` ${i1.title} `, mark: 'flagged' as const },
-    { code: ` ${i0.code.toLowerCase()} `, topic: ` ${i0.title} `, mark: 'checked' as const },
-  ];
+  const messyMarks = firstMarks.map(({ code, topic, mark }) => ({
+    code: ` ${code.toLowerCase()} `, topic: ` ${topic} `, mark,
+  }));
   const messySaved = await reconcile({ requestId: messyReqId, marks: messyMarks });
   expect(messySaved.notesCreated[0]).toMatchObject({ code: i1.code, topic: i1.title });
   const { id } = messySaved.notesCreated[0]!;

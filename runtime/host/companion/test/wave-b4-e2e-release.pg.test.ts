@@ -1,5 +1,5 @@
 import { expect, vi } from 'vitest';
-import { acknowledgeStartedWork, factId, readLearnerClock, relayPending, type Tick } from '@mangekyo/kernel/host-api';
+import { factId, readLearnerClock, type Tick } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import type { WorkspaceWriteView } from '@mangekyo/teaching/workspace-tools';
@@ -22,13 +22,14 @@ import { prepareSessionEvents } from '../stream.ts';
 import { readTakeawaySurface } from '../takeaway-tools.ts';
 import { issueTargetedAction, readSurfaceTargetedActions, readTargetedActionStatus } from '../targeted-actions.ts';
 import { teach } from '../teach.ts';
-import { seedStudio } from './companion-test-helpers.ts';
+import { numericQ, seedStudio } from './companion-test-helpers.ts';
+import { relayStarted } from './fixtures/teaching-worker.ts';
 import { readEpoch, verifiedSpeedQuestions } from './fixtures/verified-speed.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startMockServer, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import {
-  eraseStudioFact, expectNoLeaks, localTeachingModel, mapIds, mutateFactAccess, seedFactRows, seedMemoryHold,
-  seedStudioBatch, seedStudioFacts, startTeachingClock, studioPgTest,
+  eraseStudioFact, expectNoLeaks, knowledgeEdge, localTeachingModel, mapIds, mutateFactAccess, seedFactRows,
+  seedMemoryHold, seedStudioBatch, seedStudioFacts, startTeachingClock, studioPgTest,
 } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
@@ -56,19 +57,13 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
   const cCmd = studioTestCommands(db, [content], 'b4-c', 'storage', { hooks });
   const aCmd = studioTestCommands(db, [activity], 'b4-a', 'storage', { hooks });
   const clock = () => studioHost(db).snapshot(tx => readLearnerClock(tx));
-  const question = verifiedSpeedQuestions(db, cCmd.send);
-  const srcQ = await question(idOf('src'), '速度源题', '2秒走10米求速度', 5);
-  const varQ = await question(idOf('var'), '速度变式', '3秒走18米求速度', 6);
+  const { srcQ, varQ, paper } = await verifiedSpeedQuestions(db, cCmd.send, idOf('src'), idOf('var'));
   const [cA, cB, eAB, pg, p, a, sec, cur, er, p6p, p6a, to] =
     mapIds(['cA', 'cB', 'e', 'pg', 'p', 'a', 'sec', 'cur', 'er', 'p6p', 'p6a', 'to'], idOf);
   const pgBlk = [
     { id: 'b-intro', parentId: null, body: { kind: 'text', text: '外力合为零时总动量不变。' } },
     { id: 'b-note', parentId: null, body: { kind: 'text', text: '本人手写批注严禁改写。' } },
   ];
-  const mkPaper = (title: string, prompt: string, answer: number, extra?: Record<string, unknown>) => workbookPaper({
-    title, materialId: null, savedAt: '2026-06-15T08:00:00.000Z',
-    questions: [{ id: 'q1', kind: 'numeric', prompt, answer, tolerance: 0, unit: null, explanation: null, ...extra }],
-  });
   const turn = { caseId: 'companion', model: 'm', providerId: 'p', protocol: 'openai', baseUrl: 'http://localhost' };
   await seedStudio(db, async (_, tx, tick) => {
     const t = ['storage', 'teaching'];
@@ -84,23 +79,19 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
       [sec!, 'activity.textMaterial', { title: '机密私有材料', text: 'TOP_SECRET' }, ['storage']],
       [cur!, 'content.asset', concept('旷野漫游概念'), [...t, 'curiosity']],
       [er!, 'activity.textMaterial', { title: 'ERASE_MARK', text: 'ERASE_BODY' }, t],
-      [p!, workbookPaperType, mkPaper('力学诊断卷', '2秒走10米求速度', 5, {
-        conceptIds: [cA], sourceQuestionRef: { id: srcQ.id, rev: srcQ.rev },
+      [p!, workbookPaperType, paper(cA), t],
+      [p6p!, workbookPaperType, workbookPaper({
+        title: '空证据卷', materialId: null, savedAt: '2026-06-15T08:00:00.000Z',
+        questions: [{ ...numericQ, prompt: '无映射题', answer: 42 }],
       }), t],
-      [p6p!, workbookPaperType, mkPaper('空证据卷', '无映射题', 42), t],
     ]);
   });
   const [uA, uB] = await Promise.all([readEpoch(db, cA), readEpoch(db, cB!)]);
-  const mkEdge = (
-    kind: string, fk: string, f: typeof uA, tk: string, t: typeof uA, sc: string, extra?: Record<string, unknown>,
-  ) => ({
-    kind, from: { kind: fk, sourceUse: f }, to: { kind: tk, sourceUse: t }, sourceUses: [f, t], scope: sc, ...extra,
-  });
   for (const [k, id, edge] of [
-    ['ab', eAB!, mkEdge('contrasts_with', 'concept', uA, 'concept', uB, '守恒初版')],
-    ['tc', idOf('tc'), mkEdge('targets_concept', 'question', varQ, 'concept', uA, '变式')],
-    ['vs', idOf('vs'), mkEdge('variant_of', 'question', varQ, 'question', srcQ, '同构', {
-      variant: {
+    ['ab', eAB!, knowledgeEdge('contrasts_with', 'concept', uA, 'concept', uB, { scope: '守恒初版' })],
+    ['tc', idOf('tc'), knowledgeEdge('targets_concept', 'question', varQ, 'concept', uA, { scope: '变式' })],
+    ['vs', idOf('vs'), knowledgeEdge('variant_of', 'question', varQ, 'question', srcQ, {
+      scope: '同构', variant: {
         familyId: 'speed', relation: 'numbers_only', preserved: ['路程时间'], changed: ['数值'], spoilsNext: 'none',
       },
     })],
@@ -147,10 +138,8 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
   }, { sessions: await openStudio(db, activity, { enableJit: false }) });
   const api = studioJsonApi<Record<string, unknown>>(http.origin);
   const recApi = studioJsonApi<CompanionReconciliation>(http.origin);
-  const runWorker = () => relayPending(db, async (_, intent) => {
-    const ref = await acknowledgeStartedWork(db, intent, { deriver: learningToolsMethod });
-    if (ref) await teach(db, ref, undefined, [], undefined, carePause);
-  }, { deriver: learningToolsMethod });
+  const runWorker = () => relayStarted(db, { deriver: learningToolsMethod },
+    ref => teach(db, ref, undefined, [], undefined, carePause));
   const runTurn = async (reqId: string, q: string, plan: (r: number, log: ToolLog, tid: string) => MockStep) => {
     [round, toolLog, names, planFn] = [0, new Map(), new Map(), plan];
     const afterTick = await clock();

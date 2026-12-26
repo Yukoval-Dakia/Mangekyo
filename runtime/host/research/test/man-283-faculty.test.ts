@@ -12,7 +12,8 @@ import { openIntake } from '../../core/intake.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { scheduleMaintenance } from '../event-hooks.ts';
 import {
-  MAINTENANCE_GRANT, maintenance as openMaintenance, maintenanceJobs, researchDatabase as database,
+  MAINTENANCE_GRANT, maintenance as openMaintenance, maintenanceJobs, maintenanceUsage,
+  prepNoteProposal, priceFacultyModel, researchDatabase as database,
 } from './fixtures/research-pg.ts';
 import { openFacultyOrchestrator } from '../faculty-orchestrator.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../faculty-wake.ts';
@@ -26,14 +27,12 @@ it('MAN-82 巡航让位、空闲去重、重放备课不重置熔断，MAN-594 �
     const [companion] = await loadStudioTestModules('companion');
     const id = factId(stableId('man82-concept'));
     await seedStudioFacts(db, [[id, 'content.asset', conceptAsset('力'), MAINTENANCE_GRANT]]);
-    const suggestedPrepNote = { title: '备课', focusConceptIds: [id], summary: '复习', actionSteps: ['画图'] };
-    const empty = { suggestedEdges: [], suggestedSummaryUpdates: [] };
-    const proposal = { ...empty, shouldAct: true, rationale: '', suggestedPrepNote };
+    const proposal = prepNoteProposal(id, '');
     const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
     const agent = vi.fn(async () => {
       started.resolve();
       await finish.promise;
-      return { proposal, usage: { model: 'fixture-model', durationMs: 1 } };
+      return { proposal, usage: maintenanceUsage };
     });
     const start = new Date().setHours(12, 0, 0, 0);
     const maintenance = await openMaintenance(db, { agent, now: () => new Date(start) });
@@ -108,9 +107,7 @@ it('MAN-283 HTTP 设置写入热启动与更新，首次关闭和启动失败都
   const local = flatten(defaultStored());
   let provider = local;
   const cloud = { ...local, baseUrl: 'https://models.example.com/v1', apiKey: 'test-key' };
-  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
-    [cloud.activeProviderId]: { model: cloud.model, inputPerMillion: 1, outputPerMillion: 2 },
-  }));
+  priceFacultyModel(cloud);
   onTestFinished(() => { vi.unstubAllEnvs(); });
   await database(async db => {
     const [activity, companion] = await loadStudioTestModules('activity', 'companion');

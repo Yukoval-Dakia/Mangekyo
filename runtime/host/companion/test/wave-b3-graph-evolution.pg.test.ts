@@ -28,7 +28,7 @@ import { readAiActivity } from '../../research/ai-activity.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import {
   conceptAsset, eraseStudioFact, expectNoLeaks, knowledgeEdge, lockedWrite as write, mapIds, mutateFactAccess,
-  seedFactRows, seedStudioFact, simpleQuestionAsset, studioPgTest, type StudioFactSeed,
+  seedFactRows, simpleQuestionAsset, studioPgTest, type StudioFactSeed,
 } from './fixtures/studio-pg.ts';
 
 const teaching = ['storage', 'teaching'];
@@ -39,6 +39,13 @@ const graphIds = <const K extends readonly string[]>(prefix: string, keys: K) =>
 
 const seedGraph = (db: Db, rows: StudioFactSeed[]) =>
   write(db, (tx, tick) => seedFactRows(tx, tick, rows));
+
+async function graphCommands(db: Db, namespace: string) {
+  const modules = await loadStudioTestModules('content', 'companion');
+  const { send } = studioTestCommands(db, modules, namespace, 'storage');
+  const hold = (key: string, target: FactId, held = true) => send('companion.setMemoryHold', key, { target, held });
+  return { content: modules[0], hold };
+}
 
 const concept = (id: FactId, title: string, purpose = teaching, author = 'learner'): StudioFactSeed =>
   [id, 'content.asset', conceptAsset(title, { aliases: [], merged_into: null }), purpose, { author }];
@@ -116,8 +123,7 @@ const textbookPageData = (title: string, blocks: { id: string; text: string }[])
 
 describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   studioPgTest('save_edge 支持块级 explains、合法 motifBridge、withdraw、三色自治与隔离边界', async db => {
-    const [content, companion] = await loadStudioTestModules('content', 'companion');
-    const cmds = studioTestCommands(db, [content, companion], 'b3-save-edge', 'storage');
+    const { hold } = await graphCommands(db, 'b3-save-edge');
     const [conceptA, conceptB, archetypeC, pageId, questionId] = graphIds('b3', ['cA', 'cB', 'archC', 'page', 'q1']);
     const [heldId, storageOnlyId, curiosityId, turnOnlyId] = graphIds('b3', ['held', 'priv', 'curious', 'turnonly']);
     await seedGraph(db, [
@@ -136,7 +142,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       concept(curiosityId, '旷野概念', [...teaching, 'curiosity']),
       concept(turnOnlyId, '仅本轮概念', [...teaching, 'turn-only']),
     ]);
-    await cmds.send('companion.setMemoryHold', 'hold-c', { target: heldId, held: true });
+    await hold('hold-c', heldId);
 
     const explain = (turn: string, block: string, direct = false, step = 1) =>
       executeSaveEdge(db, makeScope(turn, { allowDirectReversibleCreate: direct }), {
@@ -209,8 +215,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     }
 
     const refusalId = factId(stableId('b3-refusal-cA'));
-    await write(db, (tx, tick) =>
-      seedStudioFact(tx, tick, refusalId, 'companion.claim', refusalData([conceptA]), teaching));
+    await seedGraph(db, [[refusalId, 'companion.claim', refusalData([conceptA]), teaching]]);
     const refusedSave = await executeSaveEdge(db, makeScope('b3-refused'), {
       kind: 'contrasts_with', from: conceptA, to: conceptB, scope: '已被拒绝',
     }, 1);
@@ -218,8 +223,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   });
 
   studioPgTest('evolve_graph 经 find_tools 发现并走黄灯 L2（合拆/改边/撤边及过版/暂缓/撤权/拒绝防护）', async db => {
-    const [content, companion] = await loadStudioTestModules('content', 'companion');
-    const cmds = studioTestCommands(db, [content, companion], 'b3-evolve', 'storage');
+    const { hold } = await graphCommands(db, 'b3-evolve');
     const [conceptA, conceptB, dupConcept, parentConcept] = graphIds('b3e', ['cA', 'cB', 'dup', 'parent']);
     const [pageId, questionId, evidenceNote] = graphIds('b3e', ['page', 'q', 'ev']);
     await seedGraph(db, [
@@ -274,15 +278,14 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       await expect(approve()).rejects.toThrow();
       expect(await revisions(edge1Id)).toHaveLength(1);
     };
-    await cmds.send('companion.setMemoryHold', 'hold-cA', { target: conceptA, held: true });
+    await hold('hold-cA', conceptA);
     await blocked();
-    await cmds.send('companion.setMemoryHold', 'unhold-cA', { target: conceptA, held: false });
+    await hold('unhold-cA', conceptA, false);
     await mutateFactAccess(db, pageId, { purpose: storage });
     await blocked();
     await mutateFactAccess(db, pageId, { purpose: teaching });
     const refId = factId(stableId('b3e-refusal'));
-    await write(db, (tx, tick) =>
-      seedStudioFact(tx, tick, refId, 'companion.claim', refusalData([conceptA], 'evolve_graph'), teaching));
+    await seedGraph(db, [[refId, 'companion.claim', refusalData([conceptA], 'evolve_graph'), teaching]]);
     await blocked();
     await mutateFactAccess(db, refId, { retract: true });
     const stalePid = await propose(3, '并发竞争');
@@ -324,8 +327,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   });
 
   studioPgTest('refresh_living_slots 仅刷新可重算槽位，原答/本人编辑/sticky 100% 不可触碰且守住隔离与 carePause', async db => {
-    const [content, companion] = await loadStudioTestModules('content', 'companion');
-    const cmds = studioTestCommands(db, [content, companion], 'b3-living', 'storage');
+    const { hold } = await graphCommands(db, 'b3-living');
     const [conceptA, heldConcept, curiousConcept, turnOnlyConcept] = graphIds('b3l', ['cA', 'heldC', 'curC', 'toC']);
     const [pageId, questionId, attemptId] = graphIds('b3l', ['page', 'q', 'attempt']);
     const draftId = await questionMetaDraftId({ learner: studioLearner, id: questionId, rev: 1 as Revision });
@@ -349,7 +351,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       neighbor(curEdgeId, curiousConcept, '旷野边'),
       neighbor(toEdgeId, turnOnlyConcept, '仅本轮边'),
     ]);
-    await cmds.send('companion.setMemoryHold', 'hold-neighbor', { target: heldConcept, held: true });
+    await hold('hold-neighbor', heldConcept);
 
     // Create two authorized edges: block explains + targets_concept
     const p1 = await executeSaveEdge(db, makeScope('b3l-e1', { allowDirectReversibleCreate: true }), {
@@ -405,7 +407,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     if (paused.ok) expect(paused.data).toMatchObject({ status: 'skipped', reason: 'care_paused', touchedFacts: 0 });
 
     // 3) Holding conceptA and revoking pageId invalidates previously settled living slots
-    await cmds.send('companion.setMemoryHold', 'hold-cA-live', { target: conceptA, held: true });
+    await hold('hold-cA-live', conceptA);
     await mutateFactAccess(db, pageId, { purpose: storage });
     const afterRevoke = await executeRefreshLivingSlots(db, makeScope('b3l-revoke'), {
       targets: [{ kind: 'concept', id: conceptA }, { kind: 'textbook_page', id: pageId }],
@@ -423,8 +425,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
   });
 
   studioPgTest('S1/C3 活槽纳入 draft.basis 且擦除/暂缓/撤权/拒绝后不调 refresh 即返回 null，意外错误不吞错', async db => {
-    const [content, companion] = await loadStudioTestModules('content', 'companion');
-    const cmds = studioTestCommands(db, [content, companion], 'b3-s1', 'storage');
+    const { hold } = await graphCommands(db, 'b3-s1');
     const [questionId, basisNoteId] = graphIds('s1', ['q', 'basis-concept']);
     const draftId = await questionMetaDraftId({ learner: studioLearner, id: questionId, rev: 1 as Revision });
     await seedGraph(db, [
@@ -433,35 +434,28 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       stickyDraft(draftId, questionId, '守恒律', '经典力学', basisNoteId),
     ]);
 
-    const refreshed = await executeRefreshLivingSlots(db, makeScope('s1-r1'), {
-      targets: [{ kind: 'question', id: questionId }],
-    }, 1);
+    const question = { kind: 'question' as const, id: questionId };
+    const read = () => readLivingSlot(db, question);
+    const refreshed = await executeRefreshLivingSlots(db, makeScope('s1-r1'), { targets: [question] }, 1);
     expect(refreshed.ok).toBe(true);
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
+    expect(await read()).not.toBeNull();
 
-    // S1: Hold draft.basis -> readLivingSlot immediately returns null WITHOUT calling refresh
-    await cmds.send('companion.setMemoryHold', 'hold-basis', { target: basisNoteId, held: true });
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
-    await cmds.send('companion.setMemoryHold', 'unhold-basis', { target: basisNoteId, held: false });
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
-
-    // S1: Revoke teaching purpose on draft.basis -> readLivingSlot returns null WITHOUT refresh
-    await mutateFactAccess(db, basisNoteId, { purpose: storage });
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
-    await mutateFactAccess(db, basisNoteId, { purpose: teaching });
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
-
-    // S1: Refusal on draft.basis -> readLivingSlot returns null WITHOUT refresh
+    // S1: every change to draft.basis takes effect without a refresh.
     const refId = factId(stableId('s1-ref'));
-    await write(db, (tx, tick) =>
-      seedStudioFact(tx, tick, refId, 'companion.claim', refusalData([basisNoteId]), teaching));
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
-    await mutateFactAccess(db, refId, { retract: true });
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).not.toBeNull();
-
-    // S1: Erase draft.basis -> kernel erasure tree + readLivingSlot returns null WITHOUT refresh
+    for (const [effect, block, restore] of [
+      ['hold', () => hold('hold-basis', basisNoteId), () => hold('unhold-basis', basisNoteId, false)],
+      ['revoke', () => mutateFactAccess(db, basisNoteId, { purpose: storage }),
+        () => mutateFactAccess(db, basisNoteId, { purpose: teaching })],
+      ['refusal', () => seedGraph(db, [[refId, 'companion.claim', refusalData([basisNoteId]), teaching]]),
+        () => mutateFactAccess(db, refId, { retract: true })],
+    ] as const) {
+      await block();
+      expect(await read(), effect).toBeNull();
+      await restore();
+      expect(await read(), effect).not.toBeNull();
+    }
     await eraseStudioFact(db, basisNoteId, stableId('s1-erase'));
-    expect(await readLivingSlot(db, { kind: 'question', id: questionId })).toBeNull();
+    expect(await read()).toBeNull();
 
     // C3: Unexpected non-basis Error inside question refresh propagates instead of being swallowed
     await expect(executeRefreshLivingSlots(db, makeScope('c3-boom', {
@@ -469,12 +463,11 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
         if (fact.type === questionMetaDraftType) throw new TypeError('unexpected_db_boom');
         return true;
       },
-    }), { targets: [{ kind: 'question', id: questionId }] }, 2)).rejects.toThrow('unexpected_db_boom');
+    }), { targets: [question] }, 2)).rejects.toThrow('unexpected_db_boom');
   });
 
   studioPgTest('S2/S3/S4/C1/C2/C4/C5 安全闭环、4 节点环、截断保守拒绝、AI 撤边预览与错误分类', async db => {
-    const [content, companion] = await loadStudioTestModules('content', 'companion');
-    const cmds = studioTestCommands(db, [content, companion], 'b3-sec', 'storage');
+    const { content, hold } = await graphCommands(db, 'b3-sec');
     const host = studioHost(db);
     const [cA, cB, cC, cD, cE, cDup] = graphIds('sec', ['A', 'B', 'C', 'D', 'E', 'dup']);
     const [pageId, storageEdgeId] = graphIds('sec', ['page', 'storage-edge']);
@@ -571,7 +564,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     expect(nestedIds).toEqual(expect.arrayContaining([cA, cB, cC, cD, cE]));
 
     // S3: split with a held candidate in children[].resolution.candidates is blocked in verifyGraphProposalAdmission
-    await cmds.send('companion.setMemoryHold', 'hold-cand', { target: cC, held: true });
+    await hold('hold-cand', cC);
     await expect(host.snapshot(tx => verifyGraphProposalAdmission(tx, 'content.evolveGraph', {
       action: 'split', id: cA, expectedRev: 1, purpose: 'teaching', reason: '拆分检验',
       children: [1, 2].map(index => ({
@@ -585,13 +578,13 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
       })),
       reattachments: [],
     }, 'teaching'))).rejects.toThrow();
-    await cmds.send('companion.setMemoryHold', 'unhold-cand', { target: cC, held: false });
+    await hold('unhold-cand', cC, false);
 
     // S2: Malformed/legacy refusal (FAIL_CLOSED_REFUSAL) blocks both save_edge, evolve_graph & preview
     const badRefId = factId(stableId('s2-bad-refusal'));
-    await write(db, (tx, tick) => seedStudioFact(tx, tick, badRefId, 'companion.claim', {
+    await seedGraph(db, [[badRefId, 'companion.claim', {
       category: 'refusal', text: '畸形旧版无范围拒绝',
-    }, teaching));
+    }, teaching]]);
     const blockedSave = await executeSaveEdge(db, makeScope('s2-save'), {
       kind: 'contrasts_with', from: cA, to: cB, scope: '应被畸形拒绝阻断',
     }, 15);
@@ -630,11 +623,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const selfPreview = await host.snapshot(async tx => {
       const access = createKnowledgeGraphAccess(tx, host.read(tx, 'teaching'), 'teaching');
       const from = { id: cDup, rev: 2, accessEpoch: '0' };
-      const to = { id: cB, rev: 1, accessEpoch: '0' };
-      const edge = {
-        kind: 'contrasts_with', scope: '重定向后同实体预览', sourceUses: [from, to],
-        from: { kind: 'concept', sourceUse: from }, to: { kind: 'concept', sourceUse: to },
-      };
+      const edge = knowledgeEdge('contrasts_with', 'concept', from, 'concept', cB, { scope: '重定向后同实体预览' });
       return openPendingGraphProposal(access, {
         id: stableId('c5-self-preview'), type: 'content.createKnowledgeEdge', created_tick: '1' as never,
         input: { id: factId(stableId('c5-self-edge')), purpose: 'teaching', edge },
@@ -649,6 +638,7 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
     const cmds = studioTestCommands(db, [content], 'c1a-direct', 'teaching');
     const [cX, cY, storagePrereqId, reverseEdgeId] = graphIds('c1a', ['X', 'Y', 'storage-yx', 'teaching-xy']);
     const reverseEdge = conceptLink('prereq_of', cX, cY, '反向 teaching 先修边 X->Y');
+    const input = { id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge };
     const hidden = conceptLink('prereq_of', cY, cX, '仅存储先修边 Y->X');
     await seedGraph(db, [
       concept(cX, '概念X'),
@@ -668,21 +658,20 @@ describe('MAN-633 Wave B-3 graph evolution & living-slot refresh', () => {
           id: stableId('s1-preview-xy'),
           type: 'content.createKnowledgeEdge',
           created_tick: '1' as never,
-          input: { id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge },
+          input,
         });
         expect(preview).toMatchObject({ edgeKind: 'prereq_of', fromId: cX, toId: cY });
       }
     });
-    await expect(cmds.send('content.createKnowledgeEdge', 'xy-cycle', {
-      id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge,
-    })).rejects.toBeInstanceOf(KnowledgeEdgeCycleError);
+    await expect(cmds.send('content.createKnowledgeEdge', 'xy-cycle', input))
+      .rejects.toBeInstanceOf(KnowledgeEdgeCycleError);
     const wrappedHandle = host.boundHandler([content], createStudioCommandHooks(), undefined, {
       bindCommandRead: (_tx, _req, base) => ({ ...base }),
     });
     await expect(wrappedHandle({
       purpose: 'teaching', type: 'content.createKnowledgeEdge',
       id: commandId(stableId('c1a-wrapped-xy')),
-      input: { id: reverseEdgeId, purpose: 'teaching', edge: reverseEdge },
+      input,
     })).rejects.toBeInstanceOf(KnowledgeEdgeCycleError);
     const created = await host.snapshot(tx => readFactsWithRevs(tx, { ids: [reverseEdgeId] }));
     expect(created).toHaveLength(0);

@@ -12,7 +12,7 @@ import { misconceptionType } from '@mangekyo/module-learner/views/misconception'
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import {
-  conceptAsset, eraseStudioFact, holdSeed, knowledgeEdge, lockedWrite, mutateFactAccess, seedFactRows,
+  conceptAsset, eraseStudioFact, holdSeed, knowledgeEdge, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
   seedStudioBatch, seedStudioFact, seedStudioRevisions, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
@@ -20,9 +20,10 @@ import { createModelCompetitionScheduler, type ModelCompetitionChange } from '..
 
 const targetsEdge = (question: string, concept: string, scope: string) =>
   knowledgeEdge('targets_concept', 'question', question, 'concept', concept, { scope });
-const conceptId = (index: number) => factId(stableId('man659-concept', String(index)));
-const attemptId = (index: number) => factId(stableId('man659-attempt', String(index)));
-const paperId = (index: number) => factId(stableId('man659-paper', String(index)));
+const seedId = (kind: string, index = 0) => factId(stableId('man659-' + kind, String(index)));
+const conceptId = (index: number) => seedId('concept', index);
+const attemptId = (index: number) => seedId('attempt', index);
+const paperId = (index: number) => seedId('paper', index);
 const timestamp = (index: number) => new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString();
 
 function attemptData(index: number, conceptIds: readonly string[]) {
@@ -143,17 +144,13 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   expect(await counts()).toEqual(initial);
   expect(await clock()).toBe(noChangeClock);
 
-  const questionAsset = factId(stableId('man659-question-asset', '0'));
-  const conceptEdge = factId(stableId('man659-concept-edge', '0'));
-  const questionHold = factId(stableId('man659-question-hold', '0'));
-  const holdPaper = factId(stableId('man659-hold-paper', '0'));
+  const [questionAsset, conceptEdge, questionHold, holdPaper] = mapIds(
+    ['question-asset', 'concept-edge', 'question-hold', 'hold-paper'], key => seedId(key),
+  );
   const questionTarget = concepts[250]!, paperConcept = concepts[251]!;
   const grant = ['storage', 'teaching'];
   await lockedWrite(db, (tx, tick) => seedFactRows(tx, tick, [
-    [questionAsset, assetType, {
-      kind: 'question', title: '模型竞争题', promptBlockId: 'p',
-      blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '题面' } }],
-    }, grant],
+    [questionAsset, assetType, simpleQuestionAsset('模型竞争题', '题面'), grant],
     [conceptEdge, knowledgeEdgeType, targetsEdge(questionAsset, questionTarget, 'man659'), grant],
     [holdPaper, workbookPaperType, attemptData(84, [paperConcept]).paper, ['storage']],
     holdSeed(questionHold, questionAsset),
@@ -172,7 +169,7 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
     const targets = positions.map(i => concepts[i]!);
     const untouched = concepts.find(c => !targets.includes(c))!;
     const [before] = await priorSlots([untouched]);
-    const id = factId(stableId('man659-new-attempt', String(index)));
+    const id = seedId('new-attempt', index);
     await create(targets, workbookAttemptType, id, attemptData(index, targets));
     expect(await current(untouched)).toMatchObject({ id: before!.id, lifecycle: 'effective' });
   }
@@ -184,12 +181,12 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   const holdId = factId(stableId('man659-hold', attemptId(71)));
   await create(group(71), memoryHoldType, holdId, { target: attemptId(71), held: true });
 
-  const helpPaper = paperId(75), helpId = factId(stableId('man659-help', '0'));
+  const helpPaper = paperId(75), helpId = seedId('help');
   const help = (activityId: string) => ({ mount: { activityId, item: { itemId: 'q1' } } });
   await seed(helpPaper, workbookPaperType, historical[75]!.data.paper);
   await create([group(75)[0]!], helpExposureType, helpId, help(helpPaper));
 
-  const presentationId = factId(stableId('man659-presentation', '0'));
+  const presentationId = seedId('presentation');
   await seed(presentationId, workbookPresentationType,
     { paper: { id: helpPaper, rev: 1 }, items: ['q1'], kind: 'question', phase: 'permit' });
   await mutateFactAccess(db, presentationId, { retract: true });
@@ -198,7 +195,7 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   expect(await scheduler.runNow()).toEqual([]); expect(presentationSnapshots.mock.calls.length).toBeLessThan(50);
   presentationSnapshots.mockRestore();
 
-  const helpShiftId = factId(stableId('man659-help-shift', '0'));
+  const helpShiftId = seedId('help-shift');
   const shiftConcepts = [concepts[316]!, concepts[308]!];
   await assertRecomputed(shiftConcepts, async () => {
     await lockedWrite(db, async (tx, tick) => {
@@ -213,23 +210,22 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
     notify(helpExposureType, 'correct', helpShiftId, true);
   });
 
-  const paperFactId = factId(stableId('man659-new-paper', '0'));
+  const paperFactId = seedId('new-paper');
   const paperTargets = [concepts[264]!, concepts[265]!];
   await create(paperTargets, workbookPaperType, paperFactId, attemptData(83, paperTargets).paper, true);
-  await create(group(67), workbookAppealGradeType, stableId('man659-appeal', '0'), {
+  await create(group(67), workbookAppealGradeType, seedId('appeal'), {
     paperId: paperId(67), attemptId: attemptId(67), attemptRev: 1, itemId: 'q1',
   }, true);
 
-  const misId = factId(stableId('man659-misconception', '0')); const misTargets = [concepts[252]!, concepts[256]!];
+  const misId = seedId('misconception'), misTargets = [concepts[252]!, concepts[256]!] as const;
   const contributionData = (concept: string) => ({
     source: { id: attemptId(0), rev: 1, accessEpoch: '0' },
     origin: workbookAttemptType, itemId: 'q1', conceptId: concept,
   });
   await assertRecomputed(misTargets, async () => {
-    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-      seedStudioRevisions(tx, tick, misId, misconceptionType, [
-        contributionData(misTargets[0]!), contributionData(misTargets[1]!),
-      ], ['storage'])));
+    const revisions = [contributionData(misTargets[0]), contributionData(misTargets[1])] as const;
+    await lockedWrite(db, (tx, tick) =>
+      seedStudioRevisions(tx, tick, misId, misconceptionType, revisions, ['storage']));
     notify(misconceptionType, 'correct', misId, true);
   });
 
@@ -265,8 +261,8 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
     }
   }
 
-  const delayedId = (index: number) => factId(stableId('man659-concurrent', String(index)));
-  const concurrentConcepts = [concepts[304]!, concepts[305]!], interaction = [delayedId(0), delayedId(1)];
+  const concurrentConcepts = [concepts[304]!, concepts[305]!];
+  const interaction = [seedId('concurrent', 0), seedId('concurrent', 1)];
   for (const [position, id] of interaction.entries())
     await seed(id, workbookAttemptType, attemptData(90 + position, [concurrentConcepts[position]!]));
   const overlap = async (during: () => Promise<void>) => {

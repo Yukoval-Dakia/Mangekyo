@@ -1,4 +1,5 @@
 import { expect, vi } from 'vitest';
+import { toolCall } from '../../../../executors/agent-platform/test/rounds.ts';
 import {
   createToolResultArchive, type ToolContext, type ToolExecutionOutput, type ToolSpec, type ToolSuspension,
 } from '@mangekyo/executor-agent-platform';
@@ -46,7 +47,7 @@ import {
   type DiscoveryCursor,
 } from '../wave-c-semantic-gardening.ts';
 import {
-  assistantJson, enablePaidResearch, MAINTENANCE_GRANT as BG, offeringScenario,
+  assistantJson, assistantResponse, enablePaidResearch, MAINTENANCE_GRANT as BG, offeringScenario, priceFacultyModel,
   readWitnessFacts, STORE_GRANT as STORE, tbPage, TEACH_GRANT as TEACH,
 } from './fixtures/research-pg.ts';
 
@@ -62,16 +63,9 @@ const toolCtx = (step: number): ToolContext => ({
 });
 const toolJson = (out: string | ToolExecutionOutput | ToolSuspension) =>
   JSON.parse(typeof out === 'string' ? out : 'content' in out ? out.content : '{}');
-const toolCallMsg = (callId: string, name: string, args: unknown) => Response.json({
-  choices: [{
-    finish_reason: 'tool_calls',
-    message: {
-      role: 'assistant', content: null,
-      tool_calls: [{ id: callId, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
-    },
-  }],
-  usage: { prompt_tokens: 30, completion_tokens: 15 },
-});
+const inspectEvidence = (callId: string, id: FactId, extra = {}) => assistantResponse({
+  content: null, tool_calls: [toolCall(callId, 'inspect_background_evidence', { id, ...extra })],
+}, 'tool_calls', { prompt_tokens: 30, completion_tokens: 15 });
 const readSnaps = (db: Db, ids: readonly FactId[]) => studioHost(db).snapshot(async tx => {
   const facts = await readWitnessFacts(tx, ids);
   return new Map(facts.map(fact => [fact.ref.id, fact]));
@@ -115,29 +109,26 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
 
   const snaps = await readSnaps(db, [cIds[0]!, bgPageId, teachOnlyId, storageOnlyId]);
   const localProvider = mockProviderSettings({ apiKey: '' });
+  const firstConcept = { id: cIds[0]!, title: '概念0' };
+  const lecture = { id: teachOnlyId, rev: 1, kind: 'textbook_page' as const, title: '仅教学备课材料' };
+  const local = { db, provider: localProvider, maySend: () => true };
   const runMaint = (requestId: string, allowedFacts = snaps, extra = {}) => runBoundedMaintenanceSkill(
-    { currentDate: '2027-06-06', concepts: [{ id: cIds[0]!, title: '概念0' }], edges: [], recentSignals: [], ...extra },
-    {
-      db, triggerSource: 'background_cruise', provider: localProvider, budgetUsd: 0.2,
-      allowedFacts, maySend: () => true, requestId, basisDigest: requestId,
-    },
+    { currentDate: '2027-06-06', concepts: [firstConcept], edges: [], recentSignals: [], ...extra },
+    { ...local, triggerSource: 'background_cruise', budgetUsd: 0.2, allowedFacts, requestId, basisDigest: requestId },
   );
   using fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected model request'));
   const modelReplies = (...replies: Response[]) => {
     for (const response of replies) fetchSpy.mockResolvedValueOnce(response);
   };
   modelReplies(
-    toolCallMsg('call-1', 'inspect_background_evidence', { id: storageOnlyId }),
-    toolCallMsg('call-2', 'inspect_background_evidence', { id: bgPageId, length: 600 }),
+    inspectEvidence('call-1', storageOnlyId),
+    inspectEvidence('call-2', bgPageId, { length: 600 }),
     assistantJson({ shouldAct: false, rationale: '查验后无需变更', verifiedEvidenceIds: [bgPageId, storageOnlyId] }),
   );
   const res1 = await runMaint('wc1-maint-1', snaps, {
-    concepts: [{ id: cIds[0]!, title: '概念0' }, { id: storageOnlyId, title: '绝密私稿' }],
-    recentSignals: [{ id: teachOnlyId, kind: 'material', title: '仅教学备课材料', excerpt: '不该进入后台' }],
-    evidenceCatalog: [
-      { id: bgPageId, rev: 1, kind: 'textbook_page', title: '获准后台页' },
-      { id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' },
-    ],
+    concepts: [firstConcept, { id: storageOnlyId, title: '绝密私稿' }],
+    recentSignals: [{ id: teachOnlyId, kind: 'material', title: lecture.title, excerpt: '不该进入后台' }],
+    evidenceCatalog: [{ id: bgPageId, rev: 1, kind: 'textbook_page', title: '获准后台页' }, lecture],
   });
   expect(fetchSpy).toHaveBeenCalledTimes(3);
   expectNoLeaks(fetchSpy.mock.calls[0]![1]!.body, [storageOnlyId, teachOnlyId]);
@@ -151,12 +142,10 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     .toEqual(['background-research', 'teaching']);
   const teachOnlyMap = new Map<FactId, FactSnapshot>([[teachOnlyId, snaps.get(teachOnlyId)!]]);
   const runPrep = (requestId: string, triggerSource: 'background_cruise' | 'learner_active', budgetUsd: number) =>
-    runBoundedClassroomPrep({
-      topic: '主动备课', minutes: 15, basisDigest: requestId,
-      catalog: [{ id: teachOnlyId, rev: 1, kind: 'textbook_page', title: '仅教学备课材料' }],
-    }, {
-      db, triggerSource, provider: localProvider, budgetUsd, allowedFacts: teachOnlyMap, maySend: () => true, requestId,
-    });
+    runBoundedClassroomPrep(
+      { topic: '主动备课', minutes: 15, basisDigest: requestId, catalog: [lecture] },
+      { ...local, triggerSource, budgetUsd, allowedFacts: teachOnlyMap, requestId },
+    );
   fetchSpy.mockClear();
   const bgSkipped = await runPrep('wc1-prep-bg', 'background_cruise', 0.1);
   expect(fetchSpy).not.toHaveBeenCalled();
@@ -164,7 +153,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     .toEqual(['skipped', 'background-research', 'no_authorized_subjects']);
 
   modelReplies(
-    toolCallMsg('prep-1', 'inspect_background_evidence', { id: teachOnlyId }),
+    inspectEvidence('prep-1', teachOnlyId),
     assistantJson({
       shouldAct: true, verifiedEvidenceIds: [teachOnlyId],
       blocks: [
@@ -197,9 +186,7 @@ studioPgTest('Wave C1: 有界只读取证、MAN-524 上限、受限子代理/沙
     await expect(runRestrictedResearchSubagent({ task: 'unpriced', maxMicros: 50_000 }, subCtx()))
       .rejects.toThrow(/模型价格/);
     expect(fetchSpy).not.toHaveBeenCalled();
-    vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
-      [cloud.activeProviderId]: { model: cloud.model, inputPerMillion: 10, outputPerMillion: 20 },
-    }));
+    priceFacultyModel(cloud, 10, 20);
     const verified = () => assistantJson(
       { verdict: 'verified', verifiedEvidenceIds: [bgPageId] }, { prompt_tokens: 100, completion_tokens: 50 },
     );
@@ -485,17 +472,18 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
     ]),
   ]);
 
+  const background = { lane: 'bg-staff-speculative' as const, run: async () => ({}) };
   const jobs = openDurableJobs(db, {
     learner: studioLearner,
     handlers: {
       faculty_classroom_prep: {
-        lane: 'bg-staff-speculative', run: async () => ({}),
+        ...background,
         prepare: async raw => {
           const input = readScheduledPrep(raw);
           return { requestId: String(input.requestId), input };
         },
       },
-      faculty_child: { lane: 'bg-staff-speculative', run: async () => ({}) },
+      faculty_child: background,
     },
   });
 
@@ -594,6 +582,8 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
   const tags = ['studio:companion-generated'];
   const reviewed = [...tags, 'requires_blind_review'];
   const generatedPage = { tags, updatedAt, basis: srcBasis };
+  const emergency = { tags: ['kb-gardening-emergency-card'] };
+  const boardEntry = { refs: [{ id: srcConcept, rev: 1 }], ownerRunId: 'wc3-run', entryVersion: 1 };
   await lockedWrite(db, async (tx, tick) => {
     const brEffect = (owner: string, stepKey: string, input: JsonObject, verdict: 'pass' | 'rework') =>
       recordCompletedEffect(tx, tick, {
@@ -603,12 +593,8 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
     await seedFactRows(tx, tick, [
       [goalId, 'activity.studyGoal', { text: '物理期中', status: 'active' }, STORE],
       [srcConcept, 'content.asset', conceptAsset('动量守恒'), TEACH],
-      tbRow(approvedTb, '动量守恒新讲', '系统合外力为零时动量守恒', {
-        ...generatedPage, tags: reviewed,
-      }),
-      tbRow(cardId, '动量考前急救卡', '3分钟检查：先画受力再定系统', {
-        tags: ['kb-gardening-emergency-card'], updatedAt, basis: srcBasis,
-      }),
+      tbRow(approvedTb, '动量守恒新讲', '系统合外力为零时动量守恒', { ...generatedPage, tags: reviewed }),
+      tbRow(cardId, '动量考前急救卡', '3分钟检查：先画受力再定系统', { ...generatedPage, ...emergency }),
       clsRow(clsId, '动量碰撞微课', 'sess', 'turn', '直觉', {
         version: 2, rev: 1, source: 'model', preparedByJobId: 'job-wc3',
         blocks: [
@@ -622,13 +608,11 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
         ],
       }, { conceptIds: [srcConcept], prepRationale: '高频错题补课' }),
       [surgeryId, blackboardEntryType, {
-        kind: 'finding', summary: '安静概念手术预案：动量守恒',
+        ...boardEntry, kind: 'finding', summary: '安静概念手术预案：动量守恒',
         detail: '用反例辨析外力冲量与系统内力，纠正动量与动能混淆。',
-        refs: [{ id: srcConcept, rev: 1 }], ownerRunId: 'wc3-run', entryVersion: 1,
       }, TEACH],
       [draftBbId, blackboardEntryType, {
-        kind: 'question', summary: '草稿待审', draft: { pageId: approvedTb, input: { title: '草稿' } },
-        refs: [{ id: srcConcept, rev: 1 }], ownerRunId: 'wc3-run', entryVersion: 1,
+        ...boardEntry, kind: 'question', summary: '草稿待审', draft: { pageId: approvedTb, input: { title: '草稿' } },
       }, TEACH],
       tbRow(draftTbId, '草稿教材', '草稿正文', { tags: ['status:draft'] }),
       tbRow(failReviewTbId, '未过盲审教材', '未过盲审正文', { tags }),
@@ -637,7 +621,7 @@ studioPgTest('Wave C3: 四类新增 Offering 呈递全生命周期与草稿/盲�
         blocks: [{ id: 's1', kind: 'explanation', title: '降级', status: 'unpresented', markdown: '默认模板' }],
       }),
       tbRow(pendingTbId, '待审教材', '等待本人确认'),
-      tbRow(storageCardId, '仅存储急救卡', '未授权教学', { tags: ['kb-gardening-emergency-card'] }, STORE),
+      tbRow(storageCardId, '仅存储急救卡', '未授权教学', emergency, STORE),
       [realSrc, 'activity.textMaterial', { title: '牛顿力学原件', text: '合外力等于动量变化率，用于真实盲审。' }, BG],
       tbRow(unreviewedAiTb, '未盲审AI教材', '无盲审记录的 AI 教材', generatedPage),
       tbRow(noRevPassTb, '缺失rev盲审教材', '旧格式无 targetRev 盲审', generatedPage),

@@ -7,7 +7,7 @@ import {
 import * as transport from '../api.ts';
 import type { HandoutBlock } from '../classroom-contract.ts';
 import { classroom, shortQuestion } from '../__tests__/classroom';
-import { mockSessionStream } from './__tests__/session-stream';
+import { mockCompanionReplies, mockSessionStream } from './__tests__/session-stream';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane.tsx';
 import { notifyAccessChange } from '../deletion-watermark.ts';
 import { AppShell, citeToCompanionDrawer } from './AppShell.tsx';
@@ -20,11 +20,11 @@ import {
   setClassroomCuriosityAllowed, setPendingCompanionDraft,
 } from './desk-lens-events.ts';
 import { CompanionCorePane } from './DeskLens.tsx';
-import { advanceWatermark, invalidations, settings, turn } from './__tests__/companion-fixtures.ts';
+import { advanceWatermark, invalidations, lensProps, settings } from './__tests__/companion-fixtures.ts';
 
 const ROOM_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA2';
-const CHATS = { data: [], error: false, reload: vi.fn() };
+const LENS = lensProps();
 const noop = vi.fn();
 
 const shortcut = (key = 'j') => pressKey(window, key, { metaKey: true });
@@ -64,7 +64,7 @@ async function mountClassroom(sessionId: string, block: HandoutBlock, mode: 'she
 function renderShell(route: string, active: string, breadcrumb: string[], children?: ReactNode) {
   return (
     <AppShell
-      route={route} active={active} breadcrumb={breadcrumb} settings={settings} chats={CHATS}
+      route={route} active={active} breadcrumb={breadcrumb} settings={settings} chats={LENS.chats}
       materials={[]} onNavigate={noop} onOpenSettings={noop} onSavedMaterial={noop} running={false}
     >
       {children ?? <p id="page-copy">电磁感应中楞次定律指出感应电流的磁场总要阻碍引起感应电流的磁通量变化。</p>}
@@ -72,17 +72,21 @@ function renderShell(route: string, active: string, breadcrumb: string[], childr
   );
 }
 
-beforeEach(() => {
-  localStorage.clear(); sessionStorage.clear(); clearPendingCompanionDraft();
+function resetPage() {
+  localStorage.clear();
+  sessionStorage.clear();
+  clearPendingCompanionDraft();
   setClassroomCuriosityAllowed(ROOM_ID, null);
+}
+
+beforeEach(() => {
+  resetPage();
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [] }))));
   mockSessionStream();
 });
-
 afterEach(() => {
-  vi.unstubAllGlobals(); vi.restoreAllMocks();
-  localStorage.clear(); sessionStorage.clear(); clearPendingCompanionDraft();
-  setClassroomCuriosityAllowed(ROOM_ID, null);
+  vi.unstubAllGlobals().restoreAllMocks();
+  resetPage();
 });
 
 it('⌘J / Ctrl+J 在普通页与专注试卷页呼出收起 Copilot 并保留防剧透，HelpSheet 展示 ⌘J', async () => {
@@ -166,7 +170,7 @@ it.each(['材料', '课堂'])('⌘K 在%s将无匹配指令交给当前讲师并
 
 async function selectedPage() {
   localStorage.setItem('mangekyo:draft:drawer:new', '我保留的既有草稿');
-  return scoped(await mountComponent(renderShell(
+  const view = scoped(await mountComponent(renderShell(
     '/materials', '/materials', ['材料'],
     <div>
       <p id="safe-text">安全正文片段</p>
@@ -174,21 +178,25 @@ async function selectedPage() {
       <input id="key" type="text" autoComplete="new-password" defaultValue="sk-live-secret" />
     </div>,
   )));
+  const select = async (text: string, node: Node) => {
+    stubSelection(text, node);
+    await shortcut();
+    await settleDrawer();
+    return view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
+  };
+  return { ...view, select };
 }
 
 it('⌘J 严禁抓取密码框或 Copilot 自身选区，保留原稿', async () => {
   await using view = await selectedPage();
-  const composer = () => view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
   for (const [selector, value] of [
     ['#pw', 'super-secret-password'], ['#key', 'sk-live-secret'], ['.desk-lens-sheet', '侧栏内部文本'],
   ] as const) {
     const node = view.container.querySelector<HTMLElement>(selector)!;
     if (node instanceof HTMLInputElement) node.focus();
-    stubSelection(value, node);
-    await shortcut();
-    await settleDrawer();
+    const composer = await view.select(value, node);
     expect(view.container.querySelector('.companion-quote-chip'), selector).toBeNull();
-    expect(composer().value, selector).toBe('我保留的既有草稿');
+    expect(composer.value, selector).toBe('我保留的既有草稿');
     await shortcut();
     node.blur();
   }
@@ -196,16 +204,12 @@ it('⌘J 严禁抓取密码框或 Copilot 自身选区，保留原稿', async ()
 
 it.each(Object.entries(invalidations))('⌘J 截断划词，%s 清空选区与直达草稿', async (cause, fire) => {
   await using view = await selectedPage();
-  const composer = () => view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
-  const longText = '楞次定律'.repeat(220);
   const safeNode = view.container.querySelector('#safe-text')!.firstChild!;
-  stubSelection(longText, safeNode);
-  await shortcut();
-  await settleDrawer();
+  const composer = await view.select('楞次定律'.repeat(220), safeNode);
   const chip = view.container.querySelector('.companion-quote-chip')!;
   expect(chip.textContent).toContain('楞次定律');
   expect(chip.textContent!.length).toBeLessThanOrEqual(MAX_SELECTION_CAPTURE_LENGTH + 32);
-  expect(composer().value).toBe('我保留的既有草稿');
+  expect(composer.value).toBe('我保留的既有草稿');
   setPendingCompanionDraft({ title: '待清', draft: '待清直达', direct: true });
   await act(async () => fire());
   expect(view.container.querySelector('.companion-quote-chip'), cause).toBeNull();
@@ -226,18 +230,7 @@ it('⌘J 新选区不覆盖显式引用', async () => {
 });
 
 it('全站路由展示对应语境与 1-Tap 意图芯片，点击即填输入框并平滑带入页面语境', async () => {
-  const sent: Array<Record<string, unknown>> = [];
-  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
-    const body = (init?.body ?? {}) as Record<string, unknown>;
-    if (path === '/sessions') {
-      sent.push(body);
-      return {
-        id: 's-ctx', caseId: 'companion', status: 'ready', currentTurnId: 't1',
-        turns: [{ ...turn, answer: String(body.question ?? ''), message: '好的。' }],
-      };
-    }
-    return {};
-  });
+  const { sent } = mockCompanionReplies(() => 's-ctx', '好的。');
   const cases: readonly [string, string, string][] = [
     ['/today', '今天', '帮我重排今天计划'], ['/materials', '材料', '针对薄弱点出一套微卷'],
     ['/textbooks/page', '活教材', '从材料写一章活教材'], ['/classroom', '课堂', '帮我备一节新课'],
@@ -246,8 +239,7 @@ it('全站路由展示对应语境与 1-Tap 意图芯片，点击即填输入框
     [`/papers/${PAPER_ID}`, '试卷', '给我讲清最早走偏的一步'], ['/onboarding', '开始建档', '一句话帮我建档开局'],
   ];
   const lens = (route = '/today', label = '今天') => (
-    <CompanionLensSlot open route={route} pageLabel={label} settings={settings} chats={CHATS}
-      onOpenCompanion={noop} onOpenSettings={noop} />
+    <CompanionLensSlot open route={route} pageLabel={label} {...LENS} />
   );
   await using view = scoped(await mountComponent(lens()));
   for (const [route, label, expectedChip] of cases) {
@@ -347,9 +339,7 @@ it('行为回归 C1–C3：课堂无变化聚焦保错、direct 草稿隔离、�
 
   setPendingCompanionDraft({ title: '材料', topic: '/materials', draft: '直达问题', direct: true });
   await using lens = scoped(await mountComponent(
-    <CompanionLensSlot
-      open route="/materials" pageLabel="材料" settings={settings} chats={CHATS}
-      onOpenCompanion={noop} onOpenSettings={noop}
+    <CompanionLensSlot open route="/materials" pageLabel="材料" {...LENS}
       pendingCitation={{ title: '材料', topic: '/materials', text: '显式引用内容', seq: 1 }}
     />,
   ));

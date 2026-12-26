@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
+  buttonContaining as byText, clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
 } from '../__tests__/dom-harness.ts';
 import { createAuthSession, isAuthRequired, notifyAuthRequired } from '../api';
 import { notifyAccessChange } from '../deletion-watermark';
@@ -26,9 +26,18 @@ afterEach(() => { vi.restoreAllMocks(); });
 const posts = () => fetchLog
   .filter(c => c.url.endsWith('/studio-critique/projects') && c.init?.method === 'POST')
   .map(c => JSON.parse(String(c.init?.body)) as Record<string, unknown>);
-const byText = (root: ParentNode, text: string) =>
-  [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(text));
-const tabs = (root: ParentNode) => [...root.querySelectorAll<HTMLButtonElement>('.sc-tabs [role=tab]')];
+const tabs = (root: ParentNode) => root.querySelectorAll<HTMLButtonElement>('.sc-tabs [role=tab]');
+const projectList = (rev: number, ...titles: string[]) =>
+  titles.map((title, i) => makeProject({ id: 'p' + (i + 1), title, rev }));
+
+function creationFields(root: ParentNode) {
+  return {
+    toggle: () => root.querySelector<HTMLButtonElement>('.sc-create-extra-toggle')!,
+    title: () => root.querySelector<HTMLInputElement>('input[aria-label="作品标题"]')!,
+    goal: () => root.querySelector<HTMLInputElement>('input[aria-label="作品目标"]'),
+    kinds: () => [...root.querySelectorAll<HTMLButtonElement>('[aria-label="作品类型"] button')],
+  };
+}
 
 function serveProjects(projects: ProjectFixture[], post?: ProjectWrite) {
   const server = studioServer(projects);
@@ -54,6 +63,15 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     const slowLens = Promise.withResolvers<Response>();
     let lensCall = 0;
     let critiqueMode: 'unauth' | 'unknown' | 'llm' = 'unauth';
+    function annotate(
+      target: ProjectFixture, layer: string, source: 'llm' | 'fallback', id: string, observation: string,
+    ) {
+      target.rev += 1;
+      const annotation = { id, layer, quote: '第一段正文。', observation, promptQuestion: '追问？' };
+      target.drafts = [{
+        ...target.drafts[0]!, critiqueLayer: layer, critiqueSource: source, annotations: [annotation],
+      }];
+    }
     serveProjects(projects, body => {
       const target = projects.find(p => p.id === body.id)!;
       if (body.op === 'lens') {
@@ -68,22 +86,13 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
         }, 201);
       }
       if (body.op === 'critique') {
-        target.rev += 1;
         const layer = typeof body.layer === 'string' ? body.layer : 'macro';
         const isLlm = critiqueMode === 'llm';
-        const ann = {
-          id: isLlm ? `llm-${layer}-1` : `fallback-${layer}-1`, layer,
-          quote: '第一段正文。', observation: isLlm ? '模型观察' : '本地观察', promptQuestion: '追问？',
-        };
-        target.drafts = [{
-          ...target.drafts[0]!,
-          critiqueLayer: layer,
-          critiqueSource: isLlm ? 'llm' : 'fallback',
-          annotations: [ann],
-        }];
+        const source = isLlm ? 'llm' : 'fallback';
+        annotate(target, layer, source, `${source}-${layer}-1`, isLlm ? '模型观察' : '本地观察');
         target.allowedNextLayers = ['macro', 'meso'];
         return json({
-          project: { ...target }, skillSource: isLlm ? 'llm' : 'fallback', degraded: !isLlm,
+          project: { ...target }, skillSource: source, degraded: !isLlm,
           ...(isLlm ? {} : { degradedCode: critiqueMode === 'unauth' ? 'not_authorized' : 'unknown' }),
         }, 201);
       }
@@ -94,14 +103,11 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     const chips = () => [...view.container.querySelectorAll<HTMLButtonElement>('.m3-chip--interactive')];
     await clickElement(chips()[0]!);
     await clickElement(chips()[1]!);
-    await act(async () => {
-      slowLens.resolve(json({
-        project: { ...p1, rev: 4, activeLens: 'reviewer' }, skillSource: 'fallback', degraded: true,
-        degradedCode: 'not_configured', readerLensNote: 'STALE-LENS-1',
-        readerLensDraftVersion: 0, readerLens: 'reviewer',
-      }, 201));
-    });
-    await flushMicrotasks(8);
+    await settle(slowLens, {
+      project: { ...p1, rev: 4, activeLens: 'reviewer' }, skillSource: 'fallback', degraded: true,
+      degradedCode: 'not_configured', readerLensNote: 'STALE-LENS-1',
+      readerLensDraftVersion: 0, readerLens: 'reviewer',
+    }, 201);
     const lensCard = () => view.container.querySelector('[data-lens-source]');
     expect(lensCard()?.getAttribute('data-lens-source')).toBe('llm');
     expect(lensCard()?.textContent).toContain('LLM-NOTE-layperson');
@@ -127,16 +133,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
       expect(p1.drafts, mode).toHaveLength(1);
     }
 
-    p1.rev += 1;
-    p1.drafts = [{
-      ...p1.drafts[0]!,
-      critiqueLayer: 'meso',
-      critiqueSource: 'llm',
-      annotations: [{
-        id: 'llm-meso-remote', layer: 'meso',
-        quote: '第一段正文。', observation: '远端模型观察', promptQuestion: '追问？',
-      }],
-    }];
+    annotate(p1, 'meso', 'llm', 'llm-meso-remote', '远端模型观察');
     await refresh();
     expect(view.container.querySelector('[data-critique-source="llm"]')).not.toBeNull();
     expect(view.container.querySelector('[data-critique-source="fallback"]')).toBeNull();
@@ -158,11 +155,8 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
 
     await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
     await clickElement(byText(view.container, '新建作品')!);
-    const titleInput = () => view.container.querySelector<HTMLInputElement>('input[aria-label="作品标题"]')!;
-    const goalInput = () => view.container.querySelector<HTMLInputElement>('input[aria-label="作品目标"]')!;
-    const kindBtn = (label: string) =>
-      [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="作品类型"] button')]
-        .find(b => b.textContent === label)!;
+    const { title: titleInput, goal, kinds, toggle } = creationFields(view.container);
+    const kindBtn = (label: string) => kinds().find(b => b.textContent === label)!;
 
     await setInputValue(titleInput(), 'Python 快速排序');
     expect(kindBtn('写作').getAttribute('aria-checked')).toBe('true');
@@ -174,19 +168,20 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     });
     expect(posts()).toHaveLength(0);
 
-    await clickElement(byText(view.container, '新建作品')!);
-    await clickElement(view.container.querySelector('.sc-create-extra-toggle')!);
-    const essayDefaultGoal = goalInput().value;
-    expect(essayDefaultGoal.length).toBeGreaterThan(0);
-    await setInputValue(titleInput(), '分治策略');
-    await clickElement(byText(view.container, '确认创建')!);
-    await clickElement(byText(view.container, '新建作品')!);
-    await clickElement(kindBtn('代码'));
-    await clickElement(view.container.querySelector('.sc-create-extra-toggle')!);
-    expect(goalInput().value).not.toBe(essayDefaultGoal);
-    await setInputValue(titleInput(), '分治策略');
-    await setInputValue(goalInput(), '控制递归栈深度与边界');
-    await clickElement(byText(view.container, '确认创建')!);
+    let essayDefaultGoal = '';
+    for (const code of [false, true]) {
+      await clickElement(byText(view.container, '新建作品')!);
+      if (code) await clickElement(kindBtn('代码'));
+      await clickElement(toggle());
+      if (code) expect(goal()!.value).not.toBe(essayDefaultGoal);
+      else {
+        essayDefaultGoal = goal()!.value;
+        expect(essayDefaultGoal.length).toBeGreaterThan(0);
+      }
+      await setInputValue(titleInput(), '分治策略');
+      if (code) await setInputValue(goal()!, '控制递归栈深度与边界');
+      await clickElement(byText(view.container, '确认创建')!);
+    }
 
     expect(posts().map(p => ({ title: p.title, kind: p.kind, goal: p.goal }))).toEqual([
       { title: '分治策略', kind: 'essay', goal: essayDefaultGoal },
@@ -206,27 +201,19 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
   });
 
   it('MAN-443 区分加载/真空态/首错/刷新失败并独立重试，保护未交稿、409 重读失败与撤权清态', async () => {
-    let projStatus = 503;
-    let wildStatus = 503;
-    const p1 = makeProject({ id: 'p1', title: '一号', rev: 2 });
-    const p2 = makeProject({ id: 'p2', title: '二号', rev: 2 });
-    const projects = [p1, p2];
+    const projects = projectList(2, '一号', '二号');
     const lateProj = Promise.withResolvers<Response>();
     let projGets = 0;
-
+    let projStatus = 503;
+    let wildStatus = 503;
     reply = (url, init) => {
-      if (url.endsWith('/studio-critique/projects') && !init?.method) {
-        projGets++;
-        if (projGets === 3) return lateProj.promise;
-        return projStatus === 200 ? json({ projects }) : json({}, projStatus);
-      }
       if (url.includes('/curiosity/wilderness?')) {
         return wildStatus === 200 ? json({ notes: [], echo: null }) : json({}, wildStatus);
       }
-      if (url.endsWith('/studio-critique/projects') && init?.method === 'POST') {
-        return json({}, 409);
-      }
-      return json({});
+      if (!url.endsWith('/studio-critique/projects')) return json({});
+      if (init?.method) return json({}, init.method === 'POST' ? 409 : 200);
+      if (++projGets === 3) return lateProj.promise;
+      return projStatus === 200 ? json({ projects }) : json({}, projStatus);
     };
 
     await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
@@ -254,7 +241,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     await refresh();
     expect(view.container.querySelector('[data-read-state="stale"]')).not.toBeNull();
     expect(view.container.querySelector<HTMLTextAreaElement>('#studio-editor')!.value).toBe('二号未交修改');
-    await settle(lateProj, { projects: [p1] });
+    await settle(lateProj, { projects: [projects[0]!] });
     expect(view.container.querySelector<HTMLTextAreaElement>('#studio-editor')!.value).toBe('二号未交修改');
 
     await clickElement(byText(view.container, '提交新稿')!);
@@ -277,36 +264,39 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
   });
 
   it('MAN-491 跳过回声同步清除父层状态，防切签闪回与迟到读取复活，失败可重试且不删抽屉原题', async () => {
-    const p1 = makeProject({ id: 'p1', title: '紫藤散文', rev: 2 });
-    const p2 = makeProject({ id: 'p2', title: '电磁笔记', rev: 2 });
     const echo1 = makeEcho('01J11111111111111111111111', '紫藤为何向右缠绕', 1, '旧日回声 · 紫藤为何向右缠绕');
     const echo2 = makeEcho('01J22222222222222222222222', '楞次定律与能量守恒', 2, '旧日回声 · 楞次定律与能量守恒');
     const notes = [
       { id: echo1.noteId, topic: echo1.topic, excerpt: '观察记录' },
       { id: echo2.noteId, topic: echo2.topic, excerpt: '' },
     ];
-    const server = studioServer([p1, p2], echo1, notes);
+    const server = studioServer(projectList(2, '紫藤散文', '电磁笔记'), echo1, notes);
     reply = server.respond;
     const pendingDismiss = Promise.withResolvers<Response>();
     const lateWilderness = Promise.withResolvers<Response>();
     server.dismiss.mockReturnValueOnce(json({}, 503)).mockReturnValueOnce(pendingDismiss.promise);
 
     await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+    const revisit = async (project?: number) => {
+      await clickElement(tabs(view.container)[0]!);
+      if (project !== undefined) {
+        await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[project]!);
+      }
+      await clickElement(tabs(view.container)[1]!);
+    };
     await clickElement(tabs(view.container)[1]!);
     expect(view.container.querySelector('.curiosity-echo')).not.toBeNull();
 
     await clickElement(byText(view.container, '先留着')!);
     expect(view.container.querySelector('.curiosity-echo [role="alert"]')).not.toBeNull();
-    await clickElement(tabs(view.container)[0]!);
-    await clickElement(tabs(view.container)[1]!);
+    await revisit();
     expect(view.container.querySelector('.curiosity-echo [role="alert"]')).not.toBeNull();
 
     server.read.mockReturnValueOnce(lateWilderness.promise);
     await refresh();
     expect(server.read.mock.results.at(-1)?.value).toBe(lateWilderness.promise);
     await clickElement(byText(view.container, '先留着')!);
-    await clickElement(tabs(view.container)[0]!);
-    await clickElement(tabs(view.container)[1]!);
+    await revisit();
     expect(view.container.querySelector('.curiosity-echo')).toBeNull();
 
     server.echo = null;
@@ -318,15 +308,11 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     await settle(lateWilderness, { notes, echo: echo1 });
     expect(view.container.querySelector('.curiosity-echo')).toBeNull();
 
-    await clickElement(tabs(view.container)[0]!);
-    await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[1]!);
-    await clickElement(tabs(view.container)[1]!);
+    await revisit(1);
     expect(view.container.querySelector('.curiosity-echo')).toBeNull();
 
     server.echo = echo2;
-    await clickElement(tabs(view.container)[0]!);
-    await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[0]!);
-    await clickElement(tabs(view.container)[1]!);
+    await revisit(0);
     expect(view.container.querySelector('.curiosity-echo')).not.toBeNull();
 
     const optIn = view.container.querySelector<HTMLInputElement>('.curiosity-echo input[type="checkbox"]')!;
@@ -344,12 +330,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
 
   it('MAN-555 精修工作室长作品切换条支持多行展示、键盘可达并保留未交稿', async () => {
     const longTitle = '关于高二物理电磁感应综合题解题框架与常见误区系统梳理以及边界条件汇总';
-    const projects = [
-      makeProject({ id: 'p1', title: '一号短题', rev: 2 }),
-      makeProject({ id: 'p2', title: longTitle, rev: 2 }),
-      makeProject({ id: 'p3', title: '三号项目', rev: 2 }),
-    ];
-    serveProjects(projects);
+    serveProjects(projectList(2, '一号短题', longTitle, '三号项目'));
 
     await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
     const switcher = view.container.querySelector<HTMLElement>('.sc-project-switcher')!;
@@ -369,12 +350,10 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
   });
 
   it('MAN-491 跳过在途遇项目列表失效不卡死 saving/saving_hidden，旧 GET 不复活且可刷新重试', async () => {
-    const p1 = makeProject({ id: 'p1', title: '甲', rev: 1 });
-    const p2 = makeProject({ id: 'p2', title: '乙', rev: 1 });
-    const p3 = makeProject({ id: 'p3', title: '丙', rev: 1 });
+    const projects = projectList(1, '甲', '乙', '丙');
     const echo1 = makeEcho('01J33333333333333333333333', '回声一');
     const echo2 = makeEcho('01J44444444444444444444444', '回声二');
-    const server = studioServer([p1, p2, p3], echo1);
+    const server = studioServer(projects, echo1);
     reply = server.respond;
     const d1 = Promise.withResolvers<Response>();
     const d2 = Promise.withResolvers<Response>();
@@ -387,7 +366,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     await clickElement(tabs(view.container)[1]!);
     await clickElement(dismissBtn()!);
     await clickElement(tabs(view.container)[0]!); // saving_hidden
-    server.projects = [p1, p3];
+    server.projects = [projects[0]!, projects[2]!];
     server.read.mockReturnValueOnce(staleGet.promise);
     await refresh();
     expect(server.read.mock.results.at(-1)?.value).toBe(staleGet.promise);
@@ -402,7 +381,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     expect(dismissBtn()?.disabled).toBe(false);
     await clickElement(dismissBtn()!); // saving (no tab switch)
     expect(dismissBtn()?.disabled).toBe(true);
-    server.projects = [p1];
+    server.projects = [projects[0]!];
     await refresh();
     expect(dismissBtn()?.disabled).toBe(false);
     await clickElement(dismissBtn()!); // retry while stale d2 is still in flight
@@ -420,10 +399,10 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     onTestFinished(dispose);
     await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
     await clickElement(byText(view.container, '新建作品')!);
-    const extraToggle = () => view.container.querySelector<HTMLButtonElement>('.sc-create-extra-toggle')!;
+    const { toggle: extraToggle, title, goal: goalInput, kinds } = creationFields(view.container);
     expect(extraToggle().getAttribute('aria-expanded')).toBe('false');
-    expect(view.container.querySelector('input[aria-label="作品目标"]')).toBeNull();
-    const kindBtns = [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="作品类型"] button')];
+    expect(goalInput()).toBeNull();
+    const kindBtns = kinds();
     expect(kindBtns.map(b => b.textContent)).toEqual(['写作', '代码', '研究', '项目']);
     const perspective = () => view.container.querySelector('.sc-create-perspective')?.textContent ?? '';
     const essayLens = perspective();
@@ -435,7 +414,6 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
 
     await clickElement(extraToggle());
     expect(extraToggle().getAttribute('aria-expanded')).toBe('true');
-    const goalInput = () => view.container.querySelector<HTMLInputElement>('input[aria-label="作品目标"]');
     expect(goalInput()).not.toBeNull();
     await setInputValue(goalInput()!, '');
     expect(extraToggle().getAttribute('aria-expanded')).toBe('true');
@@ -443,8 +421,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
     expect(goalInput()?.value).toBe('聚');
     expect(extraToggle().getAttribute('aria-expanded')).toBe('true');
 
-    const titleInput = view.container.querySelector<HTMLInputElement>('input[aria-label="作品标题"]')!;
-    await setInputValue(titleInput, '热力学第二定律反例辨析');
+    await setInputValue(title(), '热力学第二定律反例辨析');
     await clickElement(byText(view.container, 'Copilot')!);
     const { draft, citation } = expectHandoff('热力学第二定律反例辨析');
     expect(draft?.draft).toContain('热力学第二定律反例辨析');
@@ -472,8 +449,7 @@ describe('StudioCritiqueSurface MAN-440 / MAN-441 / MAN-443', () => {
       />
     );
     await using panel = scoped(await mountComponent(renderPanel(formState)));
-    const toggle = () => panel.container.querySelector<HTMLButtonElement>('.sc-create-extra-toggle')!;
-    const input = () => panel.container.querySelector<HTMLInputElement>('input[aria-label="作品目标"]');
+    const { toggle, goal: input } = creationFields(panel.container);
     expect(toggle().getAttribute('aria-expanded')).toBe('false');
     expect(input()).toBeNull();
     formState = { ...formState, goal: '' };

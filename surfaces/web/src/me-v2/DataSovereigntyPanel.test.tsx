@@ -8,16 +8,13 @@ import { DataSovereigntyPanel } from './DataSovereigntyPanel';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
 import { SilentActionReceipts } from './SilentActionReceipts';
 
-const calls: string[] = [];
+beforeEach(() => { localStorage.clear(); });
 
-beforeEach(() => {
-  localStorage.clear();
-  calls.length = 0;
+function mockExports() {
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:folio');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  mockFetch(url => {
-    calls.push(url);
+  const requests = mockFetch(url => {
     if (url.startsWith('/api/export?')) {
       const opted = new URL(url, 'http://localhost').searchParams.get('includePersonalTakeaways') === '1';
       const md = opted
@@ -39,7 +36,8 @@ beforeEach(() => {
     }
     return json({ items: [], receipts: [] });
   });
-});
+  return () => requests.map(request => request.url);
+}
 
 afterEach(() => {
   vi.unstubAllGlobals().restoreAllMocks();
@@ -47,6 +45,7 @@ afterEach(() => {
 
 describe('MAN-609 DataSovereigntyPanel 手账显式许可开关', () => {
   it('默认不勾选；勾选前后下载与打印共用同一开关且不改变 JSON 归档', async () => {
+    const calls = mockExports();
     const printed: string[] = [];
     vi.stubGlobal('print', () => {
       printed.push(document.querySelector('.study-folio-print')!.textContent ?? '');
@@ -63,17 +62,15 @@ describe('MAN-609 DataSovereigntyPanel 手账显式许可开关', () => {
       expect(printBtn()).toBeNull();
       const path = '/api/export?format=folio' + (opted ? '&includePersonalTakeaways=1' : '');
       for (const action of ['download', 'print']) {
-        await clickElement(action === 'download' ? folioBtn! : printBtn()!);
-        await flushMicrotasks();
+        await clickElement(action === 'download' ? folioBtn! : printBtn()!, 4);
         downloads.push(path);
-        expect(calls.filter(u => u.startsWith('/api/export')), action).toEqual(downloads);
+        expect(calls().filter(u => u.startsWith('/api/export')), action).toEqual(downloads);
       }
       expect(printed).toHaveLength(step + 1);
       expect(printed[step]!.includes('CO_2')).toBe(opted);
       if (opted) {
-        await clickElement(archiveBtn!);
-        await flushMicrotasks();
-        expect(calls).toContain('/api/data/export');
+        await clickElement(archiveBtn!, 4);
+        expect(calls()).toContain('/api/data/export');
       }
     }
   });
@@ -102,8 +99,7 @@ describe('MAN-555 最近模型调用可读性与周报折叠分隔', () => {
       usage: { currency: 'USD_MICROS', spentMicros: 0, recentCalls: activityCalls },
     }) : json({}));
 
-    await using view = scoped(await mountComponent(<ModelBudgetPanel />));
-    await flushMicrotasks(8);
+    await using view = scoped(await mountComponent(<ModelBudgetPanel />, 8));
     const rows = [...view.container.querySelectorAll('ol.me-v2-routes li')];
     expect(rows.map(row => row.querySelector('strong')?.textContent))
       .toEqual(['同伴对话', '试卷视觉识题', '模型调用', '模型调用']);
@@ -113,8 +109,7 @@ describe('MAN-555 最近模型调用可读性与周报折叠分隔', () => {
       .not.toMatch(/99000[123]|tool:exa_search|sk-secret|sk-leak|学生原文|01JABC1234567890ABCDEFGHJK/);
 
     activityCalls = [];
-    await using empty = scoped(await mountComponent(<ModelBudgetPanel />));
-    await flushMicrotasks(8);
+    await using empty = scoped(await mountComponent(<ModelBudgetPanel />, 8));
     expect(empty.container.querySelector('ol.me-v2-routes')).toBeNull();
   });
 
@@ -124,8 +119,7 @@ describe('MAN-555 最近模型调用可读性与周报折叠分隔', () => {
     };
     mockFetch(() => json(payload));
 
-    await using view = scoped(await mountComponent(<SilentActionReceipts />));
-    await flushMicrotasks(8);
+    await using view = scoped(await mountComponent(<SilentActionReceipts />, 8));
     const trigger = () => view.container.querySelector<HTMLButtonElement>('.m3e-disclosure-trigger')!;
     expect(trigger().textContent).toContain(' · 0 项');
     await clickElement(trigger());
@@ -138,8 +132,7 @@ describe('MAN-555 最近模型调用可读性与周报折叠分隔', () => {
     expect(trigger().textContent).toContain('已暂停 · ');
 
     payload = { ...payload, totalCount: 3, paused: false };
-    await using active = scoped(await mountComponent(<SilentActionReceipts />));
-    await flushMicrotasks(8);
+    await using active = scoped(await mountComponent(<SilentActionReceipts />, 8));
     expect(active.container.querySelector('.m3e-disclosure-trigger')?.textContent).toContain(' · 3 项');
   });
 });

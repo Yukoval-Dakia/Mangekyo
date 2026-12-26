@@ -1,7 +1,8 @@
 import { expect, vi } from 'vitest';
 import pg from 'pg';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
-import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
+import { relayStarted } from './fixtures/teaching-worker.ts';
+import type { WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import type { Db } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
@@ -85,10 +86,7 @@ export async function openInteraction(db: Db, ask: (
     return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
   async function runWorker(lane: WorkDeliveryLane = workspace ? { deriver: learningToolsMethod } : 'pending') {
-    await relayPending(db, async (_, intent) => {
-      const ref = await acknowledgeStartedWork(db, intent, lane);
-      if (ref) await teach(db, ref);
-    }, lane);
+    await relayStarted(db, lane, ref => teach(db, ref));
   }
   const start = async (requestId: string, question = '请考考我的加法', materialId?: string) => {
     const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question,

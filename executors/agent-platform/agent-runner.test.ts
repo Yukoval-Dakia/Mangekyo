@@ -3,30 +3,21 @@ import { ProviderTransportFailure, type CompletionTransport } from '@mangekyo/ex
 import { runAgent, type EffectLedgerPort } from './index.ts';
 import { agentSpec, mkTool, provider, toolCall, toolRounds } from './test/rounds.ts';
 
-function createMemoryLedger(): EffectLedgerPort {
-  const store = new Map<string, string>();
-  return {
-    async runEffect(req, invoke) {
-      const key = `${req.index}:${req.provider}:${req.requestDigest}`;
-      const hit = store.get(key);
-      if (hit !== undefined) return hit;
-      const result = await invoke(`req-${req.index}`);
-      store.set(key, result);
-      return result;
-    },
-  };
-}
-
 describe('@mangekyo/executor-agent-platform AgentRunner', () => {
   it('supports EffectLedger replay with 0 duplicate provider calls', async () => {
-    const ledger = createMemoryLedger();
+    const store = new Map<string, string>();
+    const runEffect: EffectLedgerPort['runEffect'] = async ({ index, provider, requestDigest }, invoke) => {
+      const key = `${index}:${provider}:${requestDigest}`;
+      if (!store.has(key)) store.set(key, await invoke(`req-${index}`));
+      return store.get(key)!;
+    };
     const calc = vi.fn(async ({ x }: Record<string, unknown>) => JSON.stringify({ result: Number(x) * 2 }));
     const tool = mkTool('calc', calc, { parameters: { type: 'object', properties: { x: { type: 'number' } } } });
     const spec = agentSpec('temporal-step', [tool], '算 21*2', { toolCallBudget: 1 });
     const { requests, transport } = toolRounds([toolCall('t1', 'calc', { x: 21 })], [
       { prompt_tokens: 10, completion_tokens: 5 }, { prompt_tokens: 20, completion_tokens: 8 },
     ], '结果是 42。');
-    const options = { provider, effectLedger: ledger, transport, turnId: 'ledger-replay' };
+    const options = { provider, effectLedger: { runEffect }, transport, turnId: 'ledger-replay' };
     const first = await runAgent(spec, null, options);
     const replay = await runAgent(spec, null, options);
     expect(requests[1]!.messages).toContainEqual(expect.objectContaining({ role: 'tool', content: '{"result":42}' }));

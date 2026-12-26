@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness.ts';
+import { buttonContaining, clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness.ts';
 import { AUTH_REQUIRED_EVENT } from '../api';
 import { latestKey, notifyAccessChange } from '../deletion-watermark';
 import { ExamTaperCard, type ExamTaperCardData } from './ExamTaperCard';
 import type { PocketCheatSheetData } from './today-types';
 
-import { json, mockFetch } from '../__tests__/http';
+import { json, lifecycle, mockPosts, watermarked } from '../__tests__/http';
 const makeSheet = (version = 'PK3-VER-001', generatedDate = '2027-01-03'): PocketCheatSheetData => ({
   version, timeZone: 'Asia/Tokyo', generatedDate, title: '一页三折口袋急救卡', totalItems: 3,
   panels: [
@@ -30,7 +30,7 @@ const cardData: ExamTaperCardData = {
 };
 
 type PocketPost = { requestId: string; deletionWatermark: string; marks: { code: string }[] };
-const posts: PocketPost[] = [];
+let posts: PocketPost[];
 let sheet: PocketCheatSheetData;
 let postMode: '503' | '400' | 'ok';
 let watermark: string;
@@ -39,24 +39,20 @@ let withAcknowledgment: boolean;
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
-  posts.length = 0;
   sheet = makeSheet();
   postMode = '503';
   watermark = '0';
   withAcknowledgment = true;
-  mockFetch((url, init) => {
-    const headers = { 'X-Deletion-Watermark': watermark };
-    if (url.endsWith('/api/lifecycle')) return json({ watermark, tombstones: [] }, 200, headers);
-    if (url.includes('/today/pocket-cheatsheet?')) return json(sheet);
-    if (!url.endsWith('/today/pocket-cheatsheet/reconcile') || init?.method !== 'POST') return json({});
-    const body: PocketPost = JSON.parse(String(init.body));
-    posts.push(body);
+  posts = mockPosts<PocketPost>('/today/pocket-cheatsheet/reconcile', () => {
     if (postMode !== 'ok') return json({ error: postMode === '503' ? 'gateway' : '输入有误' }, Number(postMode));
-    return json({
+    return watermarked({
       stabilizedCount: withAcknowledgment ? 1 : 0, flaggedCount: 1,
       notesCreated: [{ id: withAcknowledgment ? 'A'.repeat(26) : 'note-2', rev: 1, code: 'PK-04', topic: '安培力方向' }],
       ...(withAcknowledgment && { acknowledgment: { id: 'B'.repeat(26), rev: 1 } }),
-    }, 200, headers);
+    }, 200, watermark);
+  }, url => {
+    if (url.endsWith('/api/lifecycle')) return lifecycle(watermark);
+    return json(url.includes('/today/pocket-cheatsheet?') ? sheet : {});
   });
 });
 afterEach(() => vi.restoreAllMocks());
@@ -69,15 +65,14 @@ const clickSeq = async (el: ParentNode, steps: readonly Action[]) => {
   for (const step of steps) {
     const target = step === 'save' ? el.querySelector('.tv2-cheatsheet-preview .tv2-focus-actions button')
       : step === 'clear'
-      ? [...el.querySelectorAll('.tv2-cheatsheet-preview button')].find(b => b.textContent?.includes('清空'))
+      ? buttonContaining(el, '清空', '.tv2-cheatsheet-preview button')
       : chip(el, ...step);
     await clickElement(target!);
   }
 };
 const openCard = async () => {
   const view = await mountComponent(<ExamTaperCard data={cardData} />);
-  await clickElement([...view.container.querySelectorAll<HTMLButtonElement>('button')]
-    .find(b => b.getAttribute('aria-expanded') !== null)!);
+  await clickElement(view.container.querySelector('button[aria-expanded]')!);
   return view;
 };
 

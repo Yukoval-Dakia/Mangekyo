@@ -58,7 +58,8 @@ export async function withHttp(
         res.once('end', () => {
           const raw = Buffer.concat(parts).toString('utf8');
           try {
-            resolve({ status: res.statusCode!, headers: res.headers, body: raw ? JSON.parse(raw) : undefined });
+            const body = headers.accept === 'text/event-stream' ? raw : raw ? JSON.parse(raw) : undefined;
+            resolve({ status: res.statusCode!, headers: res.headers, body });
           } catch (error) {
             reject(error);
           }

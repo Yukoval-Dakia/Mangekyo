@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
+import { buttonContaining, clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import { notifyAccessChange } from '../deletion-watermark';
 import * as transport from '../api.ts';
 import type { Session, Turn } from '../api.ts';
@@ -17,8 +17,8 @@ import { classroom, handoutPane, shortQuestion } from '../__tests__/classroom';
 import type { Classroom, HandoutBlock } from '../classroom-contract';
 import { buildDignityPivotPrompt } from '../workbook-v2/DignityPivotBar';
 import { FocusedQuestionCard } from '../workbook-v2/FocusedQuestionCard';
-import { advanceWatermark, settings, turn } from './__tests__/companion-fixtures';
-import { mockSessionStream } from './__tests__/session-stream';
+import { advanceWatermark, invalidations, lensProps, settings, turn } from './__tests__/companion-fixtures';
+import { mockSessionStream, pendingSession, resetSession, textPrompt } from './__tests__/session-stream';
 
 function mount(mode: 'page' | 'lens', value: Session | Turn[], active = false) {
   const initial: Session = Array.isArray(value)
@@ -55,10 +55,7 @@ it.each(['page', 'lens'] as const)('MAN-429 %s 只给本轮实际引用编号，
   expect(resolveTurnCitations({ ...first, action: 'reply_unavailable' }).all).toEqual([]);
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear();
-  resetPaperHintWitnesses(); history.replaceState(null, '', '/');
-});
+afterEach(resetSession);
 
 it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢复旧载荷', async () => {
   vi.stubGlobal('EventSource', { OPEN: 1, CLOSED: 2 }); const { stream, revoke } = mockSessionStream(1);
@@ -141,7 +138,7 @@ it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开�
 });
 
 it.each([false, true])('MAN-406 停止生成期间聚焦，只在授权变化时拒绝旧响应，撤权 %s', async revoked => {
-  const session: Session = { id: 's', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
+  const session = pendingSession('s');
   mockSessionStream(); const stop = Promise.withResolvers<{ cancelled: boolean; session: Session }>();
   const read = vi.fn().mockResolvedValue(session); vi.spyOn(transport, 'api').mockImplementation(url =>
     url.endsWith('/cancel') ? stop.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
@@ -185,13 +182,9 @@ it.each([
   }
 });
 
-const pendingSession = (turns: Turn[]): Session => ({
-  id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns,
-});
-
 it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及未闭合尾部 %s', async tail => {
   vi.stubGlobal('EventSource', { CLOSED: 2 });
-  const session: Session = { ...pendingSession([]), pendingAnswer: '原题' };
+  const session: Session = { ...pendingSession('session', []), pendingAnswer: '原题' };
   const { stream, emit, complete } = mockSessionStream();
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
@@ -234,13 +227,11 @@ it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点�
 });
 
 it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不伪造聊天消息', async mode => {
-  const session = pendingSession([turn]);
+  const session = pendingSession();
   const { emit, complete } = mockSessionStream(); const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   const requests = vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
-  const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({}); const prompt = {
-    checkId: 'probe', promptMkx: '<InputSlot inputKind="text" label="你的判断" bindSlot="s"/>', fallback: '速度减半会怎样？',
-    slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], skippable: mode === 'page',
-  };
+  const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({});
+  const prompt = textPrompt('probe', '你的判断', '速度减半会怎样？', mode === 'page');
   localStorage.setItem('mangekyo:visual-mode', mode === 'page' ? 'simple' : 'rich');
   await using view = scoped(await mount(mode, session, true));
   await act(async () => {
@@ -493,9 +484,7 @@ it('MAN-670 40A/40B 快捷求助仅预填草稿，梯级提示先验回执，两
         hintLadder={{ l1: '静态方向', available: ['l2', 'solution'] }}
         onCite={c => c.kind === 'question' && setCite({ title: c.title, text: c.excerpt,
           paperId: c.paperId, paperRev: c.paperRev, itemId: c.itemId, seq: Date.now() })} />
-      <CompanionLensSlot open route={`/papers/${paperId}`} pageLabel="试卷" settings={settings}
-        chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()}
-        onOpenSettings={vi.fn()} pendingCitation={cite} />
+      <CompanionLensSlot open route={`/papers/${paperId}`} pageLabel="试卷" {...lensProps()} pendingCitation={cite} />
     </>);
   }
   const a = await mountComponent(<Desk />);
@@ -672,11 +661,10 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
     questionRef: { id: 'ref2', rev: 1, source: 'inline' },
     snapshot: { prompt: '选方向', kind: 'choice', choices: ['A. 向左', 'B. 向右'] },
   };
-  const makeRoom = (overrides: Partial<Classroom> = {}, blocks: HandoutBlock[] = [q1, q2]): Classroom => ({
-    id: 'ROOM1', sessionId: 'SESS1', topic: '运动学', status: 'active', rev: 1, minutes: 10,
-    activeStepId: null, steps: [], handoutDegraded: true,
-    handout: { version: 2, rev: 1, preparedByJobId: 'job1', blocks }, ...overrides,
-  });
+  const makeRoom = (overrides: Partial<Classroom> = {}, blocks: HandoutBlock[] = [q1, q2]) =>
+    classroom('ROOM1', 'SESS1', '运动学', {
+      handoutDegraded: true, handout: { version: 2, rev: 1, preparedByJobId: 'job1', blocks }, ...overrides,
+    });
   const submit = vi.spyOn(transport, 'api').mockResolvedValue({});
   const writeCalls = () => submit.mock.calls.filter(([u]) =>
     String(u).includes('/submit') || String(u).includes('/chat'));
@@ -694,9 +682,7 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
   await setInputValue(v1.container.querySelector('textarea')!, '24 m 演算');
   await clickElement(v1.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!);
   expect(writeCalls()).toHaveLength(0);
-  const reprepare = () => [...v1.container.querySelectorAll<HTMLButtonElement>('button')]
-    .find(b => b.textContent?.includes('重新备好讲义'))!;
-  expect(reprepare().disabled).toBe(true);
+  expect(buttonContaining(v1.container, '重新备好讲义')!.disabled).toBe(true);
   expectLeaveWarning();
   await v1.unmount();
 
@@ -740,8 +726,8 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
 
   await using authView = await mountRoom();
   for (const [draft, invalidate] of [
-    ['待撤权草稿', () => window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT))],
-    ['删除代次前草稿', () => advanceWatermark('2')],
+    ['待撤权草稿', invalidations.authRequired],
+    ['删除代次前草稿', invalidations.deletion],
   ] as const) {
     await setInputValue(authView.container.querySelector('textarea')!, draft);
     await act(async () => { invalidate(); });
@@ -771,18 +757,15 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
 
 it('MAN-579 自动解挂区分 pagehide 与切换会话，流断连不主动取消且不重复发请求', async () => {
   vi.stubGlobal('EventSource', { CLOSED: 2 });
-  const session: Session = { id: 's-579', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
-  const prompt = {
-    checkId: 'probe-579', promptMkx: '<InputSlot inputKind="text" label="作答" bindSlot="s"/>',
-    fallback: '写答案', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
-  };
+  const session = pendingSession('s-579');
+  const prompt = textPrompt('probe-579', '作答', '写答案');
   vi.spyOn(transport, 'api').mockResolvedValue(session);
   const fetchSpy = vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
   for (const [reason, eventId] of [['pagehide', 't2:1'], ['switch_session', 't2:2']] as const) {
     fetchSpy.mockClear();
     const { stream, emit } = mockSessionStream();
-    const view = await mount('page', session, true);
-    try {
+    {
+      await using view = scoped(await mount('page', session, true));
       await act(async () => {
         emit('progress', { session, phase: 'checking' }, eventId);
         emit('interaction_prompt', { session, phase: 'checking', prompt }, eventId);
@@ -792,8 +775,6 @@ it('MAN-579 自动解挂区分 pagehide 与切换会话，流断连不主动取�
         expect(fetchSpy).not.toHaveBeenCalled();
         await act(async () => { window.dispatchEvent(new Event('pagehide')); });
       }
-    } finally {
-      await view.unmount();
     }
     await Promise.resolve();
     const calls = fetchSpy.mock.calls.filter(([path]) => String(path).endsWith('/abandon'));

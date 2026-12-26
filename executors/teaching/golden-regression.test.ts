@@ -9,7 +9,7 @@ import { adaptWorkspaceResult } from './learning-tools.ts';
 import { createMountGuard } from './mount-guard.ts';
 import { runCompanionTurn } from './skills/companion-skill.ts';
 import { deps, mockChat, stubCompanionPorts } from './test/chat.ts';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { companionScenarios } from './test/golden/companion.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
@@ -50,31 +50,28 @@ it('MAN-629 两种教材工具校验操作字段，旧回放保留四种编辑�
 it('MAN-569 损坏图解最多一次无工具自修，失败回落文字', async () => {
   const fence = '```', diagram = (line: string) => [fence + 'mkx fallback="斜率变化"', '<State name="x" initial={2}/>', '<Stack><Stage viewBox="0 0 24 24"><Line ' + line + '/></Stage><Slider bind="x" min={0} max={5}/></Stack>', fence].join('\n');
   const bad = diagram('points="0,0 1,2"'), fixed = diagram('x1={0} y1={0} x2={1} y2={x}'), calls = mockChat(({ tools }, round) => round === 0 ? '原文\n' + bad : round === 1 ? (expect(tools ?? []).toHaveLength(0), '替换原文\n' + fixed) : '前言\n' + bad);
-  const ok = await runCompanionTurn('给我一张斜率图', [], undefined, { ...deps, tools: { workspace: stubCompanionPorts().openWorkspace() } });
+  const ask = (prompt: string) => runCompanionTurn(prompt, [], undefined, {
+    ...deps, tools: { workspace: stubCompanionPorts().openWorkspace() },
+  });
+  const ok = await ask('给我一张斜率图');
   expect([calls.mock.calls.length, ok.message]).toEqual([2, '原文\n' + fixed]);
-  const failed = await runCompanionTurn('解释斜率', [], undefined, { ...deps, tools: { workspace: stubCompanionPorts().openWorkspace() } });
+  const failed = await ask('解释斜率');
   expect([failed.message, /<Line/.test(failed.message)]).toEqual(['前言\n图解暂时无法显示。斜率变化', false]);
 });
 
 it('MAN-566 never resends an unconfirmed external refresh after resume', async () => {
   const args = { source_id: 'source', refresh: true };
-  let reads = 0;
-  const invoke = async () => {
-    const result = await executeExternalSourceRead(args, {
-      async read() {
-        reads++;
-        return { ok: false, kind: 'unconfirmed' };
-      },
-    }, { step: 1 });
-    return { content: JSON.stringify(result) };
-  };
+  const read = vi.fn(async () => ({ ok: false, kind: 'unconfirmed' } as const));
+  const invoke = async () => ({
+    content: JSON.stringify(await executeExternalSourceRead(args, { read }, { step: 1 })),
+  });
   const guard = createRecoveryGuard();
   const first = JSON.parse((await guard.run('external_source_read', args, invoke)).content);
   expect(first).toMatchObject({ code: 'execution_failed', retryable: false });
   expect(first).not.toHaveProperty('next');
   const resumed = createRecoveryGuard(undefined, guard.snapshot());
   await resumed.run('external_source_read', { ...args, block_ids: ['other'] }, invoke);
-  expect(reads).toBe(1);
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it('MAN-566 keeps workspace error codes and permits one crop correction', async () => {
@@ -82,14 +79,11 @@ it('MAN-566 keeps workspace error codes and permits one crop correction', async 
   const error = (code: string) => adaptWorkspaceResult(JSON.stringify({ ok: false, code, field: 'crop' }), 'open_learning');
   for (const code of ['ambiguous_ref', 'invalid_memory', 'image_unavailable'])
     expect(error(code)).toMatchObject({ code, field: 'crop' });
-  const attempts: number[] = [];
+  const attempt = vi.fn(async (_width: number) => ({ content: JSON.stringify(error('image_unavailable')) }));
   for (const width of [4000, 3000, 2000]) {
-    await guard.run('open_learning', { refs: 'image', crop: { width } }, async () => {
-      attempts.push(width);
-      return { content: JSON.stringify(error('image_unavailable')) };
-    });
+    await guard.run('open_learning', { refs: 'image', crop: { width } }, () => attempt(width));
   }
-  expect(attempts).toEqual([4000, 3000]);
+  expect(attempt.mock.calls).toEqual([[4000], [3000]]);
 });
 
 it('runs Scout, tool and companion golden regressions', async () => {

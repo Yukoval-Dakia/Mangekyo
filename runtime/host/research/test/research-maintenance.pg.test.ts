@@ -1,15 +1,14 @@
-import { expect, vi } from 'vitest';
-import { factId, listEffectRows } from '@mangekyo/kernel/host-api';
+import { expect } from 'vitest';
+import { factId } from '@mangekyo/kernel/host-api';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import {
   conceptAsset, lockedWrite, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
-import { maintenance } from './fixtures/research-pg.ts';
-import { stableId, studioHost } from '../../core/identity.ts';
+import {
+  effects, maintenance, maintenanceUsage as usage, prepNoteProposal, verifiedExercise,
+} from './fixtures/research-pg.ts';
+import { stableId } from '../../core/identity.ts';
 import { MAINTENANCE_LABEL } from '../research-maintenance.ts';
-
-const usage = { model: 'fixture-model', durationMs: 1 };
-const proposal = { shouldAct: true, rationale: '练习', suggestedEdges: [], suggestedSummaryUpdates: [] };
 
 studioPgTest('MAN-675 已关联但不可练的题不占库存，不阻止维护补题', async db => {
   const grant = ['storage', 'teaching'];
@@ -28,18 +27,11 @@ studioPgTest('MAN-675 已关联但不可练的题不占库存，不阻止维护�
         { questionId, restrictions, recheck: 0, last: null }, grant);
     }
   });
-  const question = {
-    conceptId, prompt: '1+2', answer: '3', explanation: '相加', rationale: '核对',
-    completeness: { answerable: true, requiresDiagram: false, referents: [] },
-  };
-  const agent = vi.fn(async () => ({ proposal: { ...proposal, suggestedQuestions: [question] }, usage }));
+  const { agent, verifyQuestion } = verifiedExercise(conceptId, '1+2', '3', '核对', '练习');
   const maintain = (verificationConfigured: boolean) => maintenance(db, {
-    agent, verificationConfigured,
+    agent, verificationConfigured, verifyQuestion,
     gardenMeta: async ({ questionId }) => ({
       draft: { questionId, rationale: '已核对', solutions: [], tags: [] }, usage,
-    }),
-    verifyQuestion: async () => ({
-      status: 'verified', method: 'dual_solve', solverAnswers: ['3', '3'], pythonChecked: false,
     }),
   });
   for (const verificationConfigured of [false, true]) {
@@ -54,14 +46,10 @@ studioPgTest('MAN-675 已关联但不可练的题不占库存，不阻止维护�
 });
 
 studioPgTest('MAN-675 仅保存备课笔记也会清零连续空产出', async db => {
-  const host = studioHost(db), id = factId(stableId('prep-only'));
+  const id = factId(stableId('prep-only'));
   await lockedWrite(db, (tx, tick) => seedStudioFact(tx, tick, id, 'content.asset', conceptAsset('力')));
-  const suggestedPrepNote = { title: '备课', focusConceptIds: [id], summary: '复习', actionSteps: ['画图'] };
-  const { run } = await maintenance(db, {
-    agent: async () => ({ proposal: { ...proposal, suggestedPrepNote }, usage }),
-  });
+  const { run } = await maintenance(db, { agent: async () => ({ proposal: prepNoteProposal(id, '练习'), usage }) });
   const output = { prepNoteId: expect.any(String), zeroOutputStreak: 0, failureCodes: [] };
   expect(await run({ force: true })).toMatchObject({ ran: true, ...output });
-  expect(await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL })))
-    .toMatchObject([{ result: output }]);
+  expect(await effects(db, MAINTENANCE_LABEL)).toMatchObject([{ result: output }]);
 });

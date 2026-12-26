@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
-import { toolCall } from '../test/chat.ts';
+import { toolCall, toolRounds } from '../../agent-platform/test/rounds.ts';
 import { createEvidenceSession } from './textbook-evidence.ts';
 import {
   authorTextbookWithModel, buildTextbookEvidenceCatalog, createTextbookEvidenceReader, sanitizeTextbookSections,
@@ -39,16 +38,12 @@ type Reply = string | ReturnType<typeof read>;
 async function author(
   context: ConceptAuthoringContext, replies: Reply[], options: TextbookAuthorOptions = {}, sent: string[] = [],
 ) {
-  const transport: CompletionTransport = async (_, body) => {
-    const reply = replies[sent.length];
-    sent.push(body);
-    if (!reply) throw Error('Unexpected textbook dispatch');
-    const response = typeof reply === 'string'
-      ? { content: reply, usage: { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 } }
-      : { toolCalls: [toolCall(String(sent.length), 'read_textbook_evidence', reply)],
-          usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } };
-    return { model: provider.model, ...response };
-  };
+  const rounds = replies.map((reply, i) => typeof reply === 'string'
+    ? reply : toolCall(String(i + 1), 'read_textbook_evidence', reply));
+  const usage = replies.map(reply => typeof reply === 'string'
+    ? { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 }
+    : { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
+  const { transport } = toolRounds(rounds, usage, null, sent);
   const result = await authorTextbookWithModel(context, { provider, transport, ...options })
     .finally(() => expect(sent, context.topic).toHaveLength(replies.length));
   return { ...result, sent };

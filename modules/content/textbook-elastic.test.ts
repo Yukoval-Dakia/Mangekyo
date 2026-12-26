@@ -40,14 +40,10 @@ it('MAN-622 · 教材层级、起源、定义与排除范围只认结构与显�
     conceptMaterialSection('速度', '速度定义为路程除以时间。考纲：不考'),
     conceptMaterialSection('速度', '[def:速度(v)=ds/dt][scope:excluded]')?.scopeStatus,
   ]).toEqual([undefined, 'excluded']);
-  expect(compareReadingPassages(
-    { conceptId: 'v', quote: '在A范围内，当忽略阻力时，速度等于10 m/s' },
-    { conceptId: 'v', quote: '在A范围内，当忽略阻力时，速度等于12 m/s' },
-  )).toBeNull();
-  expect(compareReadingPassages(
-    { conceptId: 'v', quote: '范围：A；条件：真空；速度=10' },
-    { conceptId: 'v', quote: '范围：A；条件：真空；速度=12' },
-  )?.kind).toBe('material_conflict');
+  const compare = (quote: (speed: number) => string) =>
+    compareReadingPassages({ conceptId: 'v', quote: quote(10) }, { conceptId: 'v', quote: quote(12) });
+  expect(compare(v => `在A范围内，当忽略阻力时，速度等于${v} m/s`)).toBeNull();
+  expect(compare(v => `范围：A；条件：真空；速度=${v}`)?.kind).toBe('material_conflict');
   const syllabus = { id: 's1', title: '纲', kind: 'official_syllabus' as const, sections: [
     { heading: 'A', summary: '本节用排除法必考' }, { heading: 'B', summary: '选读', scopeStatus: 'excluded' as const },
   ] };

@@ -22,14 +22,12 @@ it('MAN-644 用途计算受父作答、turnUses 与暂缓约束且读取拒绝 f
     [id('invalid-attempt')]: attempt(id('another-concept')),
     [invalidCorrectionId]: corrected(id('invalid-attempt')),
   };
-  const reader = (held: boolean) => assetHistory(held ? { ...facts, [stableId('memory-hold', attemptId)]:
-    row('companion.memoryHold', { target: attemptId, held: true }, ['storage']) } : facts);
   const source = (sid: FactId, origin = 'activity.workbookCorrection') =>
     ({ id: sid, rev: 1 as Revision, accessEpoch: '0' as Tick, origin, itemId: 'q1' });
   const correction = source(correctionId);
   const turn = { ...source(turnId, 'activity.studyTurn'), turnUses: ['teaching'] };
   const purposes = (held: boolean, ...sources: ReturnType<typeof source>[]) =>
-    effectiveMisconceptionPatternPurposes(reader(held), conceptId, sources);
+    effectiveMisconceptionPatternPurposes(assetHistory(facts, 0, held ? attemptId : undefined), conceptId, sources);
   expect(await Promise.all([
     purposes(false, correction), purposes(false, turn), purposes(true, correction),
     purposes(false, correction, source(id('missing-correction'))), purposes(false, source(invalidCorrectionId)),

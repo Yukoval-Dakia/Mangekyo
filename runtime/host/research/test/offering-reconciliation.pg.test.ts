@@ -7,14 +7,12 @@ import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-
 import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
 import { contributionId } from '@mangekyo/module-learner/views/misconception';
 import { localDay } from '@mangekyo/module-plan/views/validation';
-import {
-  readVerificationContext, readyVerification, seedVerification,
-} from '../../companion/test/fixtures/question-verification.ts';
+import { saveVerifiedQuestion } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { openStudioTestConfig, writeAuthorizedRoute } from '../../companion/test/fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  eraseStudioFact, expectNoLeaks, holdSeed, mapIds, mutateFactAccess, questionAssessmentContract, seedMemoryHold,
-  seedStudioFacts, simpleQuestionAsset, studioPgTest,
+  conceptAsset, eraseStudioFact, expectNoLeaks, holdSeed, mapIds, mutateFactAccess, seedMemoryHold,
+  seedStudioFacts, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { savePaper } from '../../companion/test/companion-test-helpers.ts';
 import { studioTestCommands } from '../../companion/test/modules.ts';
@@ -30,7 +28,7 @@ import {
   reconcileSurfaceOfferings, registerTomorrowWarmupOffering,
 } from '../offering-reconciliation.ts';
 import {
-  createResearchPage, offeringScenario, publishSettledSlot, type SlotFactInput,
+  createResearchPage, offeringScenario, publishSettledSlot, TEACH_GRANT, type SlotFactInput,
 } from './fixtures/research-pg.ts';
 
 async function overnightOfferings(db: Parameters<typeof offeringScenario>[0], key: string) {
@@ -42,7 +40,36 @@ async function overnightOfferings(db: Parameters<typeof offeringScenario>[0], ke
     intent?: 'review' | 'resume') => register({
     target, anchor, hours: 168, source: 'overnight', now: at, timeZone: tz, requestKey, ...(intent && { intent }),
   });
-  return { host, mods, hooks, act, id, now, t0, tz, reg };
+  const savedAt = new Date(t0 - DAY_MS).toISOString();
+  const grant = (key: string) => act.send('activity.setWorkspaceTeaching', 't' + key, {
+    id: id(key), expectedRev: 1, enabled: true,
+  });
+  async function paper(key: string, questions: object[], items?: string[]) {
+    await savePaper(act.send, id(key), key, questions, savedAt, key);
+    await grant(key);
+    if (!items) return;
+    const data = { kind: 'question', paper: { id: id(key), rev: 2 }, items };
+    const permit = id('pm' + key);
+    const events = [['pm' + key, { phase: 'permit' }], ['dp' + key, { phase: 'displayed', permit }]] as const;
+    for (const [k, event] of events) {
+      await act.send('activity.recordWorkbookPresentation', k, { id: id(k), data: { ...data, ...event } });
+    }
+  }
+  async function submit(
+    k: string, paperId: FactId, at: number, answers: Record<string, string>, requestId = key + '-' + k,
+  ) {
+    const data = { paperId, requestId, submittedAt: new Date(at).toISOString(), answers };
+    await act.send('activity.submitWorkbookAttempt', k, { id: id(k), data });
+    await grant(k);
+  }
+  const visible = (k: string, oid: FactId, at: number, planRevision = id('pr' + k)) =>
+    act.send(recordSurfaceActivity, k, {
+      id: id(k), data: {
+        action: 'visible', at, digest: id('d' + k), watermark: '0', surface: 'today',
+        id: oid, revision: 1, planRevision, leaseId: id('l' + k), until: at + 30_000, reservation: true,
+      },
+    });
+  return { host, mods, hooks, act, id, now, t0, tz, reg, savedAt, paper, submit, visible };
 }
 const publishForecast = (
   tx: DbTransaction, tick: Tick, key: string, paperId: FactId, itemId: string,
@@ -63,40 +90,9 @@ const publishForecast = (
   },
 });
 
-async function saveTaughtPaper(
-  act: ReturnType<typeof studioTestCommands>, k: string, pid: FactId, savedAt: string, questions: object[],
-  present?: { idFn: (key: string) => FactId; items: string[] },
-) {
-  await savePaper(act.send, pid, k, questions, savedAt, k);
-  await act.send('activity.setWorkspaceTeaching', 't' + k, { id: pid, expectedRev: 1, enabled: true });
-  if (!present) return;
-  const data = { kind: 'question', paper: { id: pid, rev: 2 }, items: present.items };
-  const permit = present.idFn('pm' + k);
-  for (const [key, event] of [['pm' + k, { phase: 'permit' }], ['dp' + k, { phase: 'displayed', permit }]] as const) {
-    await act.send('activity.recordWorkbookPresentation', key, { id: present.idFn(key), data: { ...data, ...event } });
-  }
-}
-
-async function submitTaughtAttempt(
-  act: ReturnType<typeof studioTestCommands>, k: string, aid: FactId, paperId: FactId,
-  requestId: string, submittedAt: string, answers: Record<string, string>,
-) {
-  await act.send('activity.submitWorkbookAttempt', k, { id: aid, data: { paperId, requestId, submittedAt, answers } });
-  await act.send('activity.setWorkspaceTeaching', 't' + k, { id: aid, expectedRev: 1, enabled: true });
-}
-
-const recordVisible = (
-  act: ReturnType<typeof studioTestCommands>, idFn: (k: string) => FactId, k: string, oid: FactId, at: number,
-  planRevision = idFn('pr' + k),
-) => act.send(recordSurfaceActivity, k, {
-  id: idFn(k), data: {
-    action: 'visible', at, digest: idFn('d' + k), watermark: '0', surface: 'today',
-    id: oid, revision: 1, planRevision, leaseId: idFn('l' + k), until: at + 30_000, reservation: true,
-  },
-});
-
 studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟独立对账闭环', async db => {
-  const { host, mods, hooks, act, id, now, t0, tz, reg } = await overnightOfferings(db, 'm520');
+  const { host, mods, hooks, act, id, now, t0, tz, reg, paper, submit, visible } =
+    await overnightOfferings(db, 'm520');
   const comp = studioTestCommands(db, mods, 'm520c', 'background-research');
   const today = localDay(new Date(now).toISOString(), tz)!;
   const [goal, tb, lk, lkV, wk, p1, p2, pSc, mh, mi, aH, aI, aHold, aSc] = mapIds([
@@ -176,9 +172,8 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
     }
 
     // C2: selfCheck practice submission must not crash GET /api/metrics/surface-reconciliation (200) or miscount.
-    await saveTaughtPaper(act, 'psc', pSc, new Date(t0 - DAY_MS).toISOString(),
-      [{ id: 'q1', kind: 'exact', prompt: '2+2=?', answers: ['4'], selfCheck: true }]);
-    await submitTaughtAttempt(act, 'asc', aSc, pSc, 'm520-req-sc', new Date(now + 1000).toISOString(), { q1: '4' });
+    await paper('psc', [{ id: 'q1', kind: 'exact', prompt: '2+2=?', answers: ['4'], selfCheck: true }]);
+    await submit('asc', pSc, now + 1000, { q1: '4' }, 'm520-req-sc');
     const recResp = await api('GET', '/api/metrics/surface-reconciliation');
     expect(recResp).toMatchObject({
       status: 200, body: {
@@ -198,10 +193,9 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
     cfg.close();
   }
 
-  const savedAt = new Date(t0 - DAY_MS).toISOString();
   const baseQ = [{ id: 'q1', kind: 'exact', prompt: 'x+1=2', answers: ['1'], selfCheck: false }];
-  await saveTaughtPaper(act, 'p1', p1, savedAt, baseQ);
-  await saveTaughtPaper(act, 'p2', p2, savedAt, baseQ, { idFn: id, items: ['q1'] });
+  await paper('p1', baseQ);
+  await paper('p2', baseQ, ['q1']);
   const o1 = await reg(p1, 'o1', 'shelf', t0, 'review');
   const o2a = await reg(p2, 'o2a', 'focus', t0, 'review');
   const o2b = await reg(p2, 'o2b', 'note', t0, 'resume');
@@ -209,7 +203,7 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
   for (const [k, oid, at, pr] of [
     ['v1', o1.id, t0, id('pr1')], ['v2', o2a.id, t0 + 5 * 3600_000, id('pr2')],
     ['v3', o2b.id, t0 + DAY_MS, id('pr3')],
-  ] as const) await recordVisible(act, id, k, oid, at, pr);
+  ] as const) await visible(k, oid, at, pr);
   for (const [k, data] of [
     ['lt', { action: 'later', at: t0 + DAY_MS + 1000, digest: id('dl'), watermark: '0', surface: 'today',
       id: o2b.id, revision: 1, planRevision: id('pr3'), directiveId: id('dr'), reopenAt: t0 + 2 * DAY_MS }],
@@ -242,8 +236,8 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
       alsoAppliesTo: [], content: { id: p1, rev: 1 as Revision }, step: { kind: 'hint_l1', order: 1 },
     }),
   });
-  for (const [k, aid, pid, dt] of [['ah', aH, p1, 2], ['ai', aI, p2, 5], ['ahold', aHold, p2, 6]] as const) {
-    await submitTaughtAttempt(act, k, aid, pid, 'm520-req-' + k, new Date(t0 + dt * DAY_MS).toISOString(), { q1: '1' });
+  for (const [k, pid, dt] of [['ah', p1, 2], ['ai', p2, 5], ['ahold', p2, 6]] as const) {
+    await submit(k, pid, t0 + dt * DAY_MS, { q1: '1' }, 'm520-req-' + k);
   }
   await seedMemoryHold(db, id('h-att'), aHold!);
   const readRep = () => host.snapshot(tx => reconcileSurfaceOfferings(tx, {
@@ -303,56 +297,46 @@ studioPgTest('MAN-520 今天接入、锁定禁推退场、临时视图与延迟�
 });
 
 studioPgTest('MAN-520 多题试卷按题项精确匹配防跨题污染，且单快照 listMemoryHolds 与 planningFlow 最多一次', async db => {
-  const { host, mods, act, id: mq, now, t0, tz, reg } = await overnightOfferings(db, 'm520mq');
+  const { host, mods, act, id: mq, now, t0, tz, reg, savedAt, paper, submit, visible } =
+    await overnightOfferings(db, 'm520mq');
   const teach = studioTestCommands(db, mods, 'm520mq-t', 'teaching');
-  const [goal, c1, tb, we, mat, s1, s2, s3, pMulti, pSc, aMulti, aSc, corr, turn] = mapIds([
-    'g', 'c1', 'tb', 'we', 'mat', 's1', 's2', 's3', 'pm', 'psc', 'am', 'asc', 'corr', 'turn',
+  const [goal, c1, tb, we, mat, s1, s2, s3, pMulti, pSc, aMulti, corr, turn] = mapIds([
+    'g', 'c1', 'tb', 'we', 'mat', 's1', 's2', 's3', 'pm', 'psc', 'am', 'corr', 'turn',
   ], mq);
   await seedStudioFacts(db, [
     [goal, 'activity.studyGoal', { text: '目标', status: 'active' }, ['storage']],
-    [c1, 'content.asset', { kind: 'concept', title: '概念1', blocks: [], basis: [] }, ['storage', 'teaching']],
+    [c1, 'content.asset', conceptAsset('概念1', { basis: [] }), TEACH_GRANT],
     [we, 'activity.workspaceEntry', { kind: 'page', title: '页1', body: '工作区笔记正文', tags: [], links: [], basis: [] },
       ['storage', 'teaching']],
-    [mat, 'activity.textMaterial', { title: '材料1', text: '阅读材料正文', savedAt: new Date(t0 - DAY_MS).toISOString() },
-      ['storage', 'teaching']],
+    [mat, 'activity.textMaterial', { title: '材料1', text: '阅读材料正文', savedAt }, TEACH_GRANT],
     holdSeed(mq('hold-extra'), mq('unrelated')),
   ]);
   await createResearchPage(db, act.sendAs, 'tb', tb, '教材1', '教材正文');
   for (const [qid, key, prompt] of [[s1, 'q1', 'S1?'], [s2, 'q2', 'S2?'], [s3, 'q3', 'S3?']] as const) {
-    await teach.send('content.saveQuestion', key, {
-      id: qid, purpose: 'teaching', asset: { ...simpleQuestionAsset(key, prompt), ...questionAssessmentContract('1') },
-    });
-    const vc = await readVerificationContext(db, studioLearner, qid);
-    const qRef = { id: qid, rev: 1 as Revision, accessEpoch: '0', recheck: vc.recheck };
-    await seedVerification(
-      db, studioLearner, qRef, vc.tick, 'content/question-verification', readyVerification(qRef, '1'), true,
-    );
+    await saveVerifiedQuestion(db, teach.send, qid, key, { key, prompt });
   }
   const shelf = (target: FactId, key: string, intent: 'review' | 'resume' = 'review') =>
     reg(target, key, 'shelf', t0, intent);
   const o2 = await shelf(s2, 'o2');
   const o3 = await shelf(s3, 'o3');
   const other = [await shelf(tb, 'otb', 'resume'), await shelf(we, 'owe'), await shelf(mat, 'omat')];
-  await recordVisible(act, mq, 'v2', o2.id, t0);
-  await recordVisible(act, mq, 'v3', o3.id, t0 + 5 * 3600_000);
-  const savedAt = new Date(t0 - DAY_MS).toISOString();
+  await visible('v2', o2.id, t0);
+  await visible('v3', o3.id, t0 + 5 * 3600_000);
   const exact = (item: string, prompt: string, source: FactId, selfCheck = false) => ({
     id: item, kind: 'exact', prompt, answers: ['1'], selfCheck, sourceQuestionRef: { id: source, rev: 1 },
   });
   const q1 = exact('q1', 'S1?', s1);
-  const present = { idFn: mq, items: ['q1', 'q2'] };
+  const present = ['q1', 'q2'];
   const q2 = { ...exact('q2', 'S2?', s2), conceptIds: [c1] };
-  await saveTaughtPaper(act, 'pm', pMulti, savedAt, [q1, q2], present);
-  await saveTaughtPaper(act, 'psc', pSc, savedAt, [q1, exact('q2', 'S3?', s3, true)], present);
+  await paper('pm', [q1, q2], present);
+  await paper('psc', [q1, exact('q2', 'S3?', s3, true)], present);
   await host.tx(tx => tx.withLearnerWrite(async tick => {
     for (const [k, pid, itemId] of [['fc1', pMulti, 'q1'], ['fc2', pMulti, 'q2'], ['fc3', pSc, 'q1']] as const) {
       await publishForecast(tx, tick, 'm520mq-' + k, pid, itemId, 0.4, t0);
     }
   }));
-  await submitTaughtAttempt(act, 'am', aMulti, pMulti, 'm520mq-am', new Date(t0 + 5 * DAY_MS).toISOString(),
-    { q1: '1', q2: '999' });
-  await submitTaughtAttempt(act, 'asc', aSc, pSc, 'm520mq-asc', new Date(t0 + 6 * DAY_MS).toISOString(),
-    { q1: '1', q2: '1' });
+  await submit('am', pMulti, t0 + 5 * DAY_MS, { q1: '1', q2: '999' });
+  await submit('asc', pSc, t0 + 6 * DAY_MS, { q1: '1', q2: '1' });
   const curObj = await host.snapshot(tx =>
     readCurrentLearningObject(tx, { kind: 'attempt', id: aMulti, rev: 2, itemId: 'q2' }, () => true));
   expect(curObj?.basisDigest).toBeTruthy();

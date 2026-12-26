@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
-import { act, useState } from 'react';
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from './__tests__/dom-harness';
-import { json, mockFetch } from './__tests__/http';
+import { json, mockFetch, mockPosts } from './__tests__/http';
 import { localSettings as settings } from './shell/__tests__/companion-fixtures';
-import { useClassroomPreparations } from './classroom-preparations';
-import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
+import { prepTemplates, StartLesson } from './__tests__/classroom';
 import { CompanionPersonaCard } from './me-v2/CompanionPersonaCard';
 import { GoalsPrefsSection } from './memory-overview/GoalsPrefsSection';
 import { captureCompanion } from './shell/__tests__/capture-companion';
@@ -27,19 +26,14 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals().restoreAllMocks());
 
-function recordPosts(endpoint: string, result: object, status = 200) {
-  const posts: Record<string, unknown>[] = [];
-  mockFetch((url, init) => {
-    if (!url.endsWith(endpoint) || init?.method !== 'POST') return json({});
-    posts.push(JSON.parse(String(init.body)));
-    return json(result, status);
-  });
-  return posts;
-}
+const submitForm = async (form: HTMLFormElement) => {
+  await act(async () => { form.requestSubmit(); });
+  await flushMicrotasks(6);
+};
 
 describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', () => {
   it('PaperAuthorPage 默认展示意图入口并呼出 Copilot，手动编排折叠可展开保存且已有草稿自动展开', async () => {
-    const posted = recordPosts('/api/papers', { id: PAPER_ID }, 201);
+    const posted = mockPosts('/api/papers', () => json({ id: PAPER_ID }, 201));
     const onNavigate = vi.fn();
     history.replaceState(null, '', `/papers/new?material=${MATERIAL_ID}`);
     const materials = [{ id: MATERIAL_ID, title: '牛顿运动定律笔记', text: 'F=ma' }];
@@ -56,8 +50,7 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     await setInputValue(details.querySelector<HTMLInputElement>('input[maxlength="240"]')!, '力学微卷');
     await setInputValue(details.querySelector<HTMLTextAreaElement>('textarea[maxlength="4000"]')!, '求加速度');
     await setInputValue(details.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!, '9.8');
-    await act(async () => { details.querySelector('form')!.requestSubmit(); });
-    await flushMicrotasks(6);
+    await submitForm(details.querySelector('form')!);
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({ title: '力学微卷', materialId: MATERIAL_ID });
     expect(onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}`);
@@ -71,29 +64,15 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
   });
 
   it('MAN-427 ClassroomStart 快捷意图填充、呼出 Copilot 备课并保留既有开课提交与细节折叠', async () => {
-    const writes: Record<string, unknown>[] = [];
     const onNavigate = vi.fn();
     vi.stubGlobal('EventSource', class { addEventListener() {} removeEventListener() {} close() {} });
-    mockFetch((url, init) => {
-      if (url.endsWith('/api/classrooms') && init?.method === 'POST') {
-        writes.push(JSON.parse(String(init.body)));
-        return json({ id: ROOM_ID, topic: '受力分析错因' }, 201);
-      }
+    const writes = mockPosts('/api/classrooms', () => json({ id: ROOM_ID, topic: '受力分析错因' }, 201), url => {
       if (url.endsWith('/classrooms?status=active')) return json({ items: [], firstLessonMinutes: 3 });
       if (url.endsWith('/review')) return json([{ id: 'r1', concept: '受力分析错因', prompt: '静摩擦力方向如何判断？' }]);
-      return json({ items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
+      return json(prepTemplates);
     });
-    function Harness() {
-      return (
-        <ClassroomStart
-          search="" settings={settings} onNavigate={onNavigate}
-          preparations={useClassroomPreparations()} submission={useState<ClassroomSubmission>()}
-        />
-      );
-    }
-
-    await using view = scoped(await mountComponent(<Harness />));
-    await flushMicrotasks(8);
+    const lesson = <StartLesson search="" settings={settings} onNavigate={onNavigate} />;
+    await using view = scoped(await mountComponent(lesson, 8));
     await clickElement(view.container.querySelector<HTMLButtonElement>('.classroom-quick-entry .m3-chip')!);
     expect(view.container.querySelector<HTMLInputElement>('.classroom-quick-input')!.value).toBe('受力分析错因');
     await clickElement(view.container.querySelector<HTMLButtonElement>('.classroom-quick-head button')!);
@@ -107,8 +86,7 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     expect(modalDetails.querySelector('[aria-label="本课预计时长"]')).toBeNull();
     expect(modalDetails.closest('form')?.textContent).toContain('3 分钟');
     expect(writes).toHaveLength(0);
-    await act(async () => { document.querySelector<HTMLFormElement>('.classroom-modal-form')!.requestSubmit(); });
-    await flushMicrotasks(6);
+    await submitForm(document.querySelector<HTMLFormElement>('.classroom-modal-form')!);
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({
       topic: '受力分析错因', minutes: 3, studyMethodTemplateId: 'predict_counterexample_check',
@@ -117,7 +95,7 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
   });
 
   it('EditDialog 首屏展示意图芯片与 Copilot 入口，手动改写折叠后可展开并沿用 POST /goal', async () => {
-    const posted = recordPosts('/api/goal', { ok: true });
+    const posted = mockPosts('/api/goal', () => json({ ok: true }));
     const close = vi.fn(), saved = vi.fn();
     await using view = scoped(await mountComponent(<EditDialog currentGoal="掌握特征值与对角化" close={close} saved={saved} />));
     expect(document.querySelector('#goal-edit-form')).toBeNull();
@@ -130,8 +108,7 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     await clickElement(manual.container.querySelector<HTMLButtonElement>('.m3e-disclosure-trigger')!);
     const goalBox = manual.container.querySelector<HTMLTextAreaElement>('#goal-edit-form textarea')!;
     await setInputValue(goalBox, '两周内拿下特征值应用题');
-    await clickElement(manual.container.querySelector<HTMLButtonElement>('button[form="goal-edit-form"]')!);
-    await flushMicrotasks(6);
+    await clickElement(manual.container.querySelector('button[form="goal-edit-form"]')!, 6);
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({ text: '两周内拿下特征值应用题' });
     expect(saved).toHaveBeenCalledTimes(1);
@@ -143,27 +120,22 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
       addressAs: '你', temporaryFullSupportUntil: new Date(Date.now() + 3_600_000).toISOString(),
     };
     mockFetch((url, init) => {
-      if (url.endsWith('/api/me/persona') && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      if (!url.endsWith('/api/me/persona')) return json({});
+      if (init?.method === 'PUT') {
+        const body: Record<string, unknown> = JSON.parse(String(init.body));
         puts.push(body);
         if (body.persona && typeof body.persona === 'object') {
-          currentPersona = {
-            ...(body.persona as Record<string, unknown>),
-            temporaryFullSupportUntil: currentPersona.temporaryFullSupportUntil,
-          };
+          currentPersona = { ...body.persona, temporaryFullSupportUntil: currentPersona.temporaryFullSupportUntil };
         }
-        return json({ persona: currentPersona });
       }
-      return json(url.endsWith('/api/me/persona') ? { persona: currentPersona } : {});
+      return json({ persona: currentPersona });
     });
 
-    await using view = scoped(await mountComponent(<CompanionPersonaCard />));
-    await flushMicrotasks(6);
+    await using view = scoped(await mountComponent(<CompanionPersonaCard />, 6));
     expect(view.container.querySelector('.me-v2-persona-custom')).toBeNull();
     const chips = [...view.container.querySelectorAll<HTMLButtonElement>('.me-v2-persona-chips .m3-chip')];
     expect(chips).toHaveLength(4);
-    await clickElement(chips[0]!);
-    await flushMicrotasks(6);
+    await clickElement(chips[0]!, 6);
     const directPersona = { addressAs: '你', tone: 'direct', strictness: 'rigorous', hintPacing: 'direct' };
     expect(puts[0]).toEqual({ persona: directPersona });
     expect(chips[0]!.getAttribute('aria-pressed')).toBe('true');
@@ -174,13 +146,12 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     await clickElement(view.container.querySelector<HTMLButtonElement>('.m3e-disclosure-trigger')!);
     const noteBox = view.container.querySelector<HTMLTextAreaElement>('.me-v2-persona-custom textarea')!;
     await setInputValue(noteBox, '遇到几何题先帮我画辅助线直觉');
-    await clickElement(view.container.querySelector<HTMLButtonElement>('.me-v2-persona-custom button')!);
-    await flushMicrotasks(6);
+    await clickElement(view.container.querySelector('.me-v2-persona-custom button')!, 6);
     expect(puts[1]).toEqual({ persona: { ...directPersona, note: '遇到几何题先帮我画辅助线直觉' } });
   });
 
   it('GoalsPrefsSection 支持一键呼出 Copilot、保留新增偏好并严禁泄漏 held 与 refusal 条目', async () => {
-    const prefPosts = recordPosts('/memory/preferences', { ok: true });
+    const prefPosts = mockPosts('/memory/preferences', () => json({ ok: true }));
     const onChanged = vi.fn();
     const noopAsync = vi.fn(async () => {});
     const heldPref = 'SENTINEL_HELD_PREF_NEVER_SEND';
@@ -219,8 +190,7 @@ describe('Wave 2 去表单化交互：出卷 / 开课 / 目标与同伴风格', 
     await clickElement(addPrefBtn);
     const prefInput = view.container.querySelector<HTMLInputElement>('.mn-inline-edit input')!;
     await setInputValue(prefInput, '讲解时多举反例');
-    await act(async () => { prefInput.form!.requestSubmit(); });
-    await flushMicrotasks(6);
+    await submitForm(prefInput.form!);
     expect(prefPosts).toHaveLength(1);
     expect(prefPosts[0]).toMatchObject({ text: '讲解时多举反例' });
     expect(onChanged).toHaveBeenCalledTimes(1);

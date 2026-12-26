@@ -2,13 +2,13 @@
 import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
+  buttonContaining, clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
 } from './__tests__/dom-harness.ts';
 import * as transport from './api.ts';
 import type { Classroom, HandoutBlock } from './classroom-contract.ts';
 import { ClassroomRoom } from './classroom.tsx';
 import { classroom, handoutPane, shortQuestion } from './__tests__/classroom';
-import { json, mockFetch } from './__tests__/http';
+import { json, lifecycle, mockFetch } from './__tests__/http';
 import { makeEcho } from './__tests__/studio';
 import { mockSessionStream } from './shell/__tests__/session-stream';
 import { CuriosityEcho, type Echo } from './CuriosityEcho.tsx';
@@ -139,9 +139,7 @@ it('MAN-671 待学跳过按回执反馈、409/断网不假成功保草稿，已�
 
   await using view = scoped(await mountComponent(<Harness />));
   const blockEl = (id: string) => view.container.querySelector<HTMLElement>(`#handout-block-${id}`)!;
-  const findPivotBtn = (id: string, label: string) =>
-    [...blockEl(id).querySelectorAll<HTMLButtonElement>('.wbv2-pivot-row button')]
-      .find(b => b.textContent?.includes(label));
+  const findPivotBtn = (id: string, label: string) => buttonContaining(blockEl(id), label, '.wbv2-pivot-row button');
 
   const finalBtns = [...blockEl('q3').querySelectorAll('.wbv2-pivot-row button')].map(b => b.textContent);
   expect(blockEl('q3').getAttribute('data-status')).toBe('presented');
@@ -232,18 +230,21 @@ function mockEcho(
   mockFetch((url, init) => {
     if (init?.method === 'POST') postCalls.push({ url, body: init.body });
     if (url.endsWith('/api/intake')) return turnOnlyReceipt(CONCEPT_ID, init);
-    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] }, 200, {
-      'X-Deletion-Watermark': '0',
-    });
+    if (url.endsWith('/api/lifecycle')) return lifecycle();
     return json({});
   });
   return postCalls;
 }
 
-async function expectBlocked(container: HTMLElement, prompt: string) {
-  await act(async () => { openDeskLens('companion', { curiosity: true, title: '好奇心抽屉', prompt }); });
+async function expectDrawer(container: HTMLElement, open: () => void, expected: string) {
+  await act(async () => { open(); });
   await flushMicrotasks();
-  expect(container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
+  expect(container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe(expected);
+}
+
+function expectBlocked(container: HTMLElement, prompt: string) {
+  const request = { curiosity: true, title: '好奇心抽屉', prompt } as const;
+  return expectDrawer(container, () => openDeskLens('companion', request), 'none');
 }
 
 const roomRoute = `/classroom/${ROOM_A}`;
@@ -316,15 +317,13 @@ it.each([
     cropMode: 'ink', strokeCount: 1, bounds: { x: 0, y: 0, width: 48, height: 48 },
     context: { route: roomUrl(ROOM_A), title: '草稿' }, userBubble: '草稿提问', persisted: false,
   };
-  await act(async () => {
+  await expectDrawer(view.container, () => {
     openDeskLens('companion', { title: '普通求助', prompt: '普通内容' });
     openDeskLens('companion', {
       backtrace: { curiosity: true, title: '好奇心抽屉', prompt: '夹带草稿' }, scratchAsk,
     });
     citeToCompanionDrawer({ title: '普通引用', text: '普通内容' });
-  });
-  await flushMicrotasks();
-  expect(drawer()).toBe('none');
+  }, 'none');
   expect(consumePendingScratchAsk()).toBeNull();
   expect(consumePendingCompanionBacktrace()).toBeNull();
 
@@ -356,8 +355,7 @@ it.each([
   await vi.waitFor(() => expect(sheet()?.textContent).toContain('回声专用答复'));
 
   await navigate('/today');
-  await clickElement(view.container.querySelector('.drawer-switch')!);
-  await flushMicrotasks(6);
+  await clickElement(view.container.querySelector('.drawer-switch')!, 6);
   expect(drawer()).toBe('companion');
   expect(sheet()?.textContent).not.toContain('回声专用答复');
   expect(sheet()?.querySelector('form[data-purpose-mode="turn_only"]')).toBeNull();
@@ -373,22 +371,15 @@ it.each([
   await navigate('/classroom');
   await navigate(roomUrl(ROOM_B));
 
-  await act(async () => { openReferenceWorkslot({ id: CONCEPT_ID, title: '参考资料' }); });
-  await flushMicrotasks();
-  expect(drawer()).toBe('reference');
-  await act(async () => { openDeskLens('backtrace', { title: '来源对照', summary: '对照' }); });
-  await flushMicrotasks();
-  expect(drawer()).toBe('backtrace');
+  await expectDrawer(view.container, () => openReferenceWorkslot({ id: CONCEPT_ID, title: '参考资料' }), 'reference');
+  await expectDrawer(view.container, () => openDeskLens('backtrace', { title: '来源对照', summary: '对照' }), 'backtrace');
   const companionTab = [...view.container.querySelectorAll<HTMLButtonElement>('.desk-lens-tab')]
     .find(tab => tab.textContent === '同伴')!;
-  await clickElement(companionTab);
-  await flushMicrotasks();
+  await clickElement(companionTab, 4);
   expect(drawer()).toBe('none');
 
   await navigate('/today');
-  await act(async () => { openDeskLens('companion', { title: '今日问题', prompt: '无关旧问题' }); });
-  await flushMicrotasks();
-  expect(drawer()).toBe('companion');
+  await expectDrawer(view.container, () => openDeskLens('companion', { title: '今日问题', prompt: '无关旧问题' }), 'companion');
   await navigate(roomUrl(ROOM_A));
 
   await navigate(roomRoute + '/print');

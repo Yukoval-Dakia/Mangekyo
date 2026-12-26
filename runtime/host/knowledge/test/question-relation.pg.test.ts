@@ -184,32 +184,55 @@ const heldThread = (holdTargetId: string) => ({
   held: true, holdTargetId, neighbors: [], attempts: [], evidenceHrefs: [],
 });
 
-studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不再发卷或重放', async db => {
-  await using http = await startGraphHttp(db, 'tail-grants', 'storage');
+const tailId = (n: number) => String(n).padStart(26, '0');
+
+async function tailScenario(
+  db: Parameters<typeof startGraphHttp>[0], http: Awaited<ReturnType<typeof startGraphHttp>>,
+) {
+  await seedTailGrantGraph(db, http.send, tailId);
   const api = studioJsonApi<{ nodes: { id: string; questions: { id: string }[] }[]; paperId: string }>(http.origin);
-  const id = (n: number) => String(n).padStart(26, '0');
-  const { send } = http;
-  await seedTailGrantGraph(db, send, id);
+  const changeGrants = async () => {
+    for (const [i, allowed] of [true, false].entries()) {
+      await http.send('content.setQuestionTeaching', 'grant-' + i, { id: tailId(600), expectedRev: i + 1, allowed });
+    }
+  };
+  const hold = () => api('POST', '/api/memory/claims/' + tailId(2), { action: 'hold', requestId: stableId('hold') });
+  return { api, changeGrants, hold };
+}
+
+studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后尾节点不再列题', async db => {
+  await using http = await startGraphHttp(db, 'tail-graph', 'storage');
+  const { api, changeGrants, hold } = await tailScenario(db, http);
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.nodes;
   const nodes = await graph();
   expect(nodes).toHaveLength(513);
-  expect(nodes.find(n => n.id === id(1))?.questions).toMatchObject([{ id: id(601) }]);
-  expect(nodes.find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
-  const request = { requestId: stableId('tail'), count: 1 };
-  const quick = () => api('POST', '/api/knowledge/graph/' + id(513) + '/quick-paper', request);
+  expect(nodes.find(n => n.id === tailId(1))?.questions).toMatchObject([{ id: tailId(601) }]);
+  const tail = (all: typeof nodes) => all.find(n => n.id === tailId(513))?.questions;
+  const linked = [{ id: tailId(600) }];
+  expect(tail(nodes)).toMatchObject(linked);
+  await changeGrants();
+  expect(tail(await graph())).toMatchObject(linked);
+  await hold();
+  expect(tail(await graph())).toEqual([]);
+});
+
+studioPgTest('MAN-607 · 尾节点发卷按原卷重放，暂缓附加依据后拒绝重放和新发卷', async db => {
+  await using http = await startGraphHttp(db, 'tail-grants', 'storage');
+  const { api, changeGrants, hold } = await tailScenario(db, http);
+  const quick = (key = 'tail') => api('POST', '/api/knowledge/graph/' + tailId(513) + '/quick-paper',
+    { requestId: stableId(key), count: 1 });
   const first = await quick();
-  expect(first.status).toBe(201);
-  for (const [i, allowed] of [true, false].entries()) {
-    await send('content.setQuestionTeaching', 'grant-' + i, { id: id(600), expectedRev: i + 1, allowed });
-  }
-  expect((await graph()).find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
-  expect((await quick()).body.paperId).toBe(first.body.paperId);
-  await api('POST', '/api/memory/claims/' + id(2), { action: 'hold', requestId: stableId('hold') });
-  expect((await graph()).find(n => n.id === id(513))?.questions).toEqual([]);
+  expect(first).toMatchObject({
+    status: 201, body: { kind: 'paper', paperId: expect.stringMatching(/^[0-9A-Z]{26}$/), questionCount: 1 },
+  });
+  await changeGrants();
+  expect(await quick()).toMatchObject({ status: 201, body: { kind: 'paper', paperId: first.body.paperId } });
+  await hold();
   expect((await quick()).status).toBe(409);
+  expect(await quick('fresh')).toMatchObject({ status: 200, body: { kind: 'empty' } });
   const { memoryNetwork } = await openTransparency(db).memoryOverview();
-  expect(memoryNetwork.threads.find(t => t.conceptId === id(2))).toMatchObject({
-    ...heldThread(id(2)), title: expect.not.stringContaining(id(2)),
+  expect(memoryNetwork.threads.find(t => t.conceptId === tailId(2))).toMatchObject({
+    ...heldThread(tailId(2)), title: expect.not.stringContaining(tailId(2)),
   });
 });
 

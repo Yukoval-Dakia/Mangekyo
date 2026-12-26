@@ -9,12 +9,8 @@ const witness = (key: string, type: string): AssetBasis => ({ id: id(key), rev, 
 const member = witness('annotation', 'activity.passageAnnotation');
 const material: Row = { type: 'activity.textMaterial', value: { title: 'M', text: 'M' }, purpose: ['storage'] };
 
-const check = (rows: Record<string, Row>, basis: AssetBasis[], held?: FactId) => {
-  const read = assetHistory(held ? { ...rows, [stableId('memory-hold', held)]: {
-    type: 'companion.memoryHold', value: { target: held, held: true }, purpose: ['storage'],
-  } } : rows);
-  return checkQuestionTeachingSources(read, { basis });
-};
+const check = (rows: Record<string, Row>, basis: AssetBasis[], held?: FactId) =>
+  checkQuestionTeachingSources(assetHistory(rows, 0, held), { basis });
 const annotation = (extra: Record<string, unknown> = {}): Row => ({
   type: 'activity.passageAnnotation', purpose: teaching,
   value: { annotationId: id('note'), sourceId: id('material'), kind: 'note',

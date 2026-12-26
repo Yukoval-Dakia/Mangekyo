@@ -20,7 +20,7 @@ import {
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import {
   conceptId, fixture, id, linkedQuestion, mixedAttempt, paperId, linkSource, saveSource, scopedPython,
-  recordFirstHint, seedPaperAttempt, sourcedQuestion,
+  recordFirstHint, seedPaperAttempt, shownAttempt, sourcedQuestion,
 } from './workbook-evidence.ts';
 
 const purpose = 'teaching';
@@ -48,9 +48,7 @@ for (const swap of [false, true]) {
       paperKey: 'both', attemptKey: swap ? 's2' : 's1', questions: [x, { ...y, id: 'q2' }], display: ['q1', 'q2'],
       answer: swap ? { q1: '2', q2: '1' } : { q1: '1', q2: '2' }, grant: true,
     });
-    const same = await seedPaperAttempt(base, {
-      paperKey: 'same', attemptKey: swap ? 's1' : 's2', questions: [a], display: ['q1'], grant: true,
-    });
+    const same = await shownAttempt(base, 'same', swap ? 's1' : 's2', a, { grant: true });
     const tools = openLearningTestTools(db, id('paired'), { saveBelief: async () => '', onDelivered() {} });
     const query = { method: 'evidence_slice' as const, args: { paper_ids: [paper, same.paper] } };
     const result = await tools.preparePython([query], 1);
@@ -72,14 +70,11 @@ for (const swap of [false, true]) {
 
 studioPgTest('MAN-584 新题版的新组合完整独立答对才确认迁移，撤权后不得沿用', async db => {
   const base = await fixture(db);
-  const prior = await seedPaperAttempt(base, {
-    paperKey: 'old', attemptKey: 'before', questions: [await linkedQuestion(base)], display: ['q1'],
+  const prior = await shownAttempt(base, 'old', 'before', await linkedQuestion(base), {
     submittedAt: new Date(Date.parse(base.now) - 60_000).toISOString(), grant: true,
   });
   const question = await combination(base);
-  const { attempt } = await seedPaperAttempt(base, {
-    paperKey: 'new-paper', attemptKey: 'after', display: ['q1'], answer: '2', grant: true, questions: [question],
-  });
+  const { attempt } = await shownAttempt(base, 'new-paper', 'after', question, { answer: '2', grant: true });
   const inspect = () => calibration(base, attempt);
   const result = await inspect();
   expect(result).toMatchObject({ recentIndependentSuccess: true, independentTransferSolved: true });
@@ -100,10 +95,8 @@ studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读�
     id: legacy, entry: { kind: 'concept', title: '旧知识点', body: '代数', tags: [], links: [] },
     basis: [{ id: conceptId, rev: 1, epoch: '0' }],
   }, purpose);
-  const { attempt } = await seedPaperAttempt(base, {
-    paperKey: 'legacy-paper', attemptKey: 'answer', questions: [{ ...question, conceptIds: [legacy] }],
-    display: [question.id], grant: true,
-  });
+  const legacyItem = { ...question, conceptIds: [legacy] };
+  const { attempt } = await shownAttempt(base, 'legacy-paper', 'answer', legacyItem, { grant: true });
   const inspect = (deny = false) => host.snapshot(async tx => {
     const modes = [];
     for (const focusId of [modern, attempt]) {
@@ -159,10 +152,7 @@ studioPgTest('MAN-616 工作区无槽概念按本人的独立作答复用图谱�
   const access = openWorkspaceAccess(db, base.activity, base.content, capture, base.plan, undefined, python);
   expect((await access.flow(conceptId)).mastery.independentCount ?? 0).toBe(0);
   const first = await base.firstAnswer('2');
-  await seedPaperAttempt(base, {
-    paperKey: 'second-paper', attemptKey: 'second', questions: [await linkedQuestion(base)],
-    display: ['q1'], answer: '1',
-  });
+  await shownAttempt(base, 'second-paper', 'second', await linkedQuestion(base), { answer: '1' });
   expect((await access.flow(conceptId)).mastery).toMatchObject({
     beliefState: 'observed', independentCount: 2, evidenceCount: 2, retrievability: expect.any(Number),
   });
@@ -170,7 +160,13 @@ studioPgTest('MAN-616 工作区无槽概念按本人的独立作答复用图谱�
   expect((await access.flow(conceptId)).mastery.independentCount).toBe(1);
 });
 
-studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍以同一原卷独立作答为证', async db => {
+const windows = [255, 256, 257, 640];
+for (const total of windows) {
+  studioPgTest(`MAN-631 共 ${total} 次提交时 Agent、记录流与图谱仍以同一原卷独立作答为证`,
+    db => checkEvidenceWindow(db, total));
+}
+
+async function checkEvidenceWindow(db: Parameters<typeof fixture>[0], total: number) {
   const base = await fixture(db);
   const { host, workbook, firstAnswer, now, paper, question } = base;
   const focusId = await firstAnswer();
@@ -205,10 +201,10 @@ studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍�
     basis: expect.arrayContaining([focusId]),
   });
   let count = 1;
-  for (const total of [255, 256, 257, 640]) {
+  for (const size of windows) {
     await lockedWrite(db, async (tx, tick) => {
       const papers = [], attempts = [];
-      while (count < total) {
+      while (count < size) {
         const key = String(count++).padStart(12, '0');
         const other = factId('00000000000000' + key);
         if (count <= 257) papers.push({ id: other, data: unrelated });
@@ -221,26 +217,27 @@ studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍�
       if (papers.length) await seedStudioBatch(tx, tick, 'activity.workbookPaper', papers, [purpose]);
       await seedStudioBatch(tx, tick, original.type, attempts, [purpose]);
     });
-    expect(await inspect(), `提交总数 ${total}`).toEqual(target);
+    if (size === total) break;
   }
+  expect(await inspect()).toEqual(target);
   await host.snapshot(async tx => {
     const evidence = await readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable, {
       purpose, limit: 256,
     });
-    expect(evidence.windowTruncated).toBe(true);
+    expect(evidence.windowTruncated).toBe(total > 256);
   });
-  await mutateFactAccess(db, paperId, { purpose: ['storage'], bumpEpoch: true });
-  expect(await inspect()).toMatchObject({ outcome: undefined, graph: [], papers: [] });
-});
+  if (total === 640) {
+    await mutateFactAccess(db, paperId, { purpose: ['storage'], bumpEpoch: true });
+    expect(await inspect()).toMatchObject({ outcome: undefined, graph: [], papers: [] });
+  }
+}
 
 studioPgTest('MAN-631 同卷题位直绑及多条目标边只算一次，撤权后不得沿边恢复', async db => {
   const context = await fixture(db);
   const { send, host, now } = context;
   const question = await linkedQuestion(context);
   await linkSource(send, { id: id('source'), rev: 1, accessEpoch: '0' }, 'second-edge');
-  const { paper } = await seedPaperAttempt(context, {
-    paperKey: 'linked', attemptKey: 'test', questions: [question], display: ['q1'], grant: true,
-  });
+  const { paper } = await shownAttempt(context, 'linked', 'test', question, { grant: true });
   const denied = new Set<string>();
   const original = await host.snapshot(tx => host.read(tx, purpose).fact(id('test'), { mode: 'following' }));
   await lockedWrite(db, async (tx, tick) => {
@@ -340,10 +337,8 @@ studioPgTest('MAN-631 受控后测按已发放的冻结来源归属，失去凭�
   expect([items.length, items[0]]).toMatchObject([24, { forecastKey: a.key, state: 'scheduled' }]);
   const other = id('other');
   await createConcept('other', other, '另一概念');
-  await seedPaperAttempt(ctx, {
-    paperKey: 'plain', attemptKey: 'plain-answer', questions: [{ ...ctx.question, conceptIds: [other] }],
-    display: ['q1'], grant: true,
-  });
+  const plain = { ...ctx.question, conceptIds: [other] };
+  await shownAttempt(ctx, 'plain', 'plain-answer', plain, { grant: true });
   const inspect = () => host.snapshot(tx => readMasterySnapshot(tx, purpose, async () => {}, new Date().toISOString()));
   const before = await inspect();
   expect(before.attempts.map(a => a.submission.id)).toContain(attemptId);
