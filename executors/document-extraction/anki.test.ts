@@ -1,10 +1,10 @@
 import { zipSync, type Zippable } from 'fflate';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { expect, it } from 'vitest';
+import { tempDir } from '../connectors/test/local.ts';
 import { parseVocabImport, vocabImportPreview } from './anki.ts';
 
 const apkg = (files: Zippable) => Buffer.from(zipSync(files));
@@ -55,18 +55,16 @@ it.each([
   expect(parse(tsv).deckKind).toBe(kind);
 });
 
-it('uses modern Anki field ordinals before length inference', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'anki-columns-')), file = join(dir, 'collection.anki2');
+it('uses modern Anki field ordinals before length inference', async () => {
+  const file = join(await tempDir('anki-columns-'), 'collection.anki2');
+  const db = new DatabaseSync(file);
   try {
-    const db = new DatabaseSync(file);
-    try {
-      db.exec(`CREATE TABLE col(models, decks); CREATE TABLE fields(ntid, ord, name);
-        INSERT INTO fields VALUES (1, 1, 'Front'), (1, 0, 'Back');
-        CREATE TABLE notes(id, mid, tags, flds);
-        INSERT INTO notes VALUES (1, 1, '', 'short' || char(31) || 'a long question');`);
-    } finally { db.close(); }
-    const result = parseVocabImport('fixture.apkg', apkg({ 'collection.anki2': readFileSync(file) }));
-    expect(result.entries).toMatchObject([{ head: 'a long question', gloss: 'short' }]);
-    expect(result.mapping?.needsConfirmation).toBeFalsy();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    db.exec(`CREATE TABLE col(models, decks); CREATE TABLE fields(ntid, ord, name);
+      INSERT INTO fields VALUES (1, 1, 'Front'), (1, 0, 'Back');
+      CREATE TABLE notes(id, mid, tags, flds);
+      INSERT INTO notes VALUES (1, 1, '', 'short' || char(31) || 'a long question');`);
+  } finally { db.close(); }
+  const result = parseVocabImport('fixture.apkg', apkg({ 'collection.anki2': readFileSync(file) }));
+  expect(result.entries).toMatchObject([{ head: 'a long question', gloss: 'short' }]);
+  expect(result.mapping?.needsConfirmation).toBeFalsy();
 });

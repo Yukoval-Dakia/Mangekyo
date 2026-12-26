@@ -1,13 +1,15 @@
 import { expect } from 'vitest';
 import {
-  commandId, eraseOriginal, factId, parseManifest, readLearnerClock, readSlotDerivations,
+  factId, parseManifest, readLearnerClock, readSlotDerivations,
   type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { workbookAssessmentPurpose } from '@mangekyo/module-activity/views/workbook-values';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  eraseStudioFact, lockedWrite, mutateFactAccess, seedStudioFact, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { readMisconceptionCheckpoint } from '../../core/misconception-checkpoint.ts';
 import { competitionInputsAvailable, syncMisconceptionStates } from '../../core/misconception-state.ts';
@@ -22,22 +24,27 @@ import {
   submitPhotoEssay,
 } from './misconception-grants-fixture.ts';
 
+type Grants = Awaited<ReturnType<typeof fixture>>;
+const grantResearch = (run: Grants['run'], id: string, requestId: string, expectedRev = 2) => run({
+  type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId,
+  input: { id, expectedRev, enabled: true, use: research },
+});
+const setHold = (run: Grants['run'], target: string, held: boolean) => run({
+  type: 'companion.setMemoryHold', requestId: target + held, purpose: 'storage', input: { target, held },
+});
+
 studioPgTest('MAN-641 two of nine concepts match the same-tick ledger for each recipient', async db => {
   const { host, run, paper, concepts, attempt, teaching, background } = await fixture(db);
   await teaching(1, 1, true);
   await background(2, true);
-  await run({
-    type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'paper-641',
-    input: { id: paper.id, expectedRev: 2, enabled: true, use: research },
-  });
+  await grantResearch(run, paper.id, 'paper-641');
   const scope = [concepts[0]!, concepts[3]!];
   await host.snapshot(async tx => {
     expect(await readMisconceptionCheckpoint(tx, scope)).toBeUndefined();
     const fallback = await readMisconceptions(tx, () => true, scope, { purpose: research });
     expect(fallback.items.flatMap(item => item.value.sourceRefs)).toHaveLength(9);
   });
-  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-    syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: scope })));
+  await lockedWrite(db, (tx, tick) => syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: scope }));
   await host.snapshot(async tx => {
     const checkpoint = await readMisconceptionCheckpoint(tx, scope);
     expect(await readMisconceptionCheckpoint(tx, concepts)).toBeUndefined();
@@ -84,8 +91,7 @@ studioPgTest('MAN-627 授权只改变可读用途，八题十六个原指针不�
   await Promise.all([background(2, true), background(2, true)]);
   await background(2, true);
   await check(3, true, false);
-  await run({ type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'paper-research',
-    input: { id: paper.id, expectedRev: 2, enabled: true, use: research } });
+  await grantResearch(run, paper.id, 'paper-research');
   await check(3, true, true);
   await teaching(3, 3, false);
   await check(4, false, true);
@@ -94,32 +100,28 @@ studioPgTest('MAN-627 授权只改变可读用途，八题十六个原指针不�
   await teaching(4, 5, true);
   await check(6, true, false);
   expect(await read('teaching', paper.id)).toEqual([]);
-  const checked = await host.snapshot(tx => readMisconceptions(tx, () => true, undefined, {
-    check: async f => f.ref.id !== original[0]!.id,
-  }));
-  expect(checked.items.flatMap(m => m.value.sourceRefs)).toHaveLength(15);
-  const restricted = await read('teaching', contribution(original[0]!.data).conceptId);
-  expect(restricted.flatMap(m => m.value.sourceRefs).length).toBeLessThan(16);
   const old = original[0]!;
   const entry = contribution(old.data);
+  const checked = await host.snapshot(tx => readMisconceptions(tx, () => true, undefined, {
+    check: async f => f.ref.id !== old.id,
+  }));
+  expect(checked.items.flatMap(m => m.value.sourceRefs)).toHaveLength(15);
+  const restricted = await read('teaching', entry.conceptId);
+  expect(restricted.flatMap(m => m.value.sourceRefs).length).toBeLessThan(16);
   const copy = contribution({ ...entry, source: { id: attempt, rev: 2, accessEpoch: '1' } });
-  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, contributionId(copy), misconceptionType, copy, ['storage', 'teaching'])));
+  await lockedWrite(db, (tx, tick) =>
+    seedStudioFact(tx, tick, contributionId(copy), misconceptionType, copy, ['storage', 'teaching']));
   const evidence = async () => (await read()).flatMap(m => m.value.sourceRefs);
   expect(await evidence()).toHaveLength(16);
   for (const target of [old.id, contributionId(copy), attempt]) {
-    const hold = (held: boolean) => run({ type: 'companion.setMemoryHold', requestId: target + held,
-      purpose: 'storage', input: { target, held } });
-    await hold(true);
+    await setHold(run, target, true);
     expect(await evidence()).toHaveLength(target === attempt ? 0 : 15);
-    await hold(false);
+    await setHold(run, target, false);
     expect(await evidence()).toHaveLength(16);
   }
   await submit('second-627');
   expect(await pointers()).toHaveLength(33);
-  await eraseOriginal(db, host.scope, {
-    actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root: attempt, expectedRev: 6,
-  }, async () => ({ ids: [attempt], commandTypes: ['activity.submitWorkbookAttempt'], hasObject: false }), async () => {});
+  await eraseStudioFact(db, attempt, id('erase'), { expectedRev: 6, commandTypes: ['activity.submitWorkbookAttempt'] });
   expect(await evidence()).toEqual([]);
 });
 
@@ -168,8 +170,7 @@ studioPgTest('MAN-627 MAN-673 待批题不写错因，终评后凭原题位和�
   await workbook.setTeaching(paper.id, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
   expect(await read()).toEqual([]);
   const scope = [concepts[1]!];
-  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-    syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: scope })));
+  await lockedWrite(db, (tx, tick) => syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: scope }));
   const checkpoint = () => host.snapshot(tx => readMisconceptionCheckpoint(tx, scope));
   expect(await checkpoint()).toBeDefined();
   const derivationId = await seedPartialEssayAssessment(db, paper, attemptId, rubric);
@@ -188,8 +189,7 @@ studioPgTest('MAN-627 MAN-673 待批题不写错因，终评后凭原题位和�
     expect(rule?.supportingItems).toMatchObject([{ id: attemptId, itemId: 'q1' }]);
     expect(await buildPreSubmitPitfallRule(tx, scope, f => f.ref.id !== attemptId, candidate!)).toBeUndefined();
   });
-  await run({ type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'grant-essay',
-    input: { id: paper.id, expectedRev: 2, enabled: true, use: research } });
+  await grantResearch(run, paper.id, 'grant-essay');
   await run({ type: 'activity.setWorkbookResearchUse', purpose: 'storage', requestId: 'grant-answer',
     input: { paperId: paper.id, attemptId, revision: 2, allowed: true } });
   await workbook.setTeaching(paper.id, attemptId, { paperRev: 3, attemptRev: 3, enabled: false });
@@ -232,27 +232,24 @@ studioPgTest('MAN-673 两次终评部分得分形成竞争，独立新题消解�
     expect(await competitionInputsAvailable(tx, inputs, new Set())).toBe(true);
     expect(await competitionInputsAvailable(tx, inputs, new Set([passPhoto]))).toBe(false);
   });
-  await hold(passPhoto, true);
-  expect((await current())?.status).toBe('active');
-  await hold(passPhoto, false);
-  expect((await current())?.status).toBe('resolved');
-  for (const held of [true, false]) {
-    await run({ type: 'companion.setMemoryHold', requestId: attemptId + held,
-      purpose: 'storage', input: { target: attemptId, held } });
-    expect((await current())?.status).toBe(held ? 'active' : 'resolved');
+  for (const apply of [(held: boolean) => hold(passPhoto, held), (held: boolean) => setHold(run, attemptId, held)]) {
+    for (const held of [true, false]) {
+      await apply(held);
+      expect((await current())?.status).toBe(held ? 'active' : 'resolved');
+    }
   }
-  await mutateFactAccess(db, passPhoto, { purpose: ['storage'] });
-  expect((await current())?.status).toBe('active');
-  await mutateFactAccess(db, passPhoto, { purpose: ['storage', workbookAssessmentPurpose] });
-  expect((await current())?.status).toBe('resolved');
+  for (const [purpose, expected] of [
+    [['storage'], 'active'], [['storage', workbookAssessmentPurpose], 'resolved'],
+  ] as const) {
+    await mutateFactAccess(db, passPhoto, { purpose });
+    expect((await current())?.status).toBe(expected);
+  }
   await workbook.setTeaching(paperId, attemptId, { paperRev: 2, attemptRev: 2, enabled: false });
   expect((await current())?.status).toBe('active');
   await workbook.setTeaching(paperId, attemptId, { paperRev: 3, attemptRev: 3, enabled: true });
   await scheduler.runNow({ conceptIds });
   expect((await current())?.status).toBe('resolved');
-  await eraseOriginal(db, host.scope, {
-    actor: 'learner', confirmed: true, requestId: commandId(id('erase-photo')), root: passPhoto, expectedRev: 1,
-  }, async () => ({ ids: [passPhoto], commandTypes: [], hasObject: false }), async () => {});
+  await eraseStudioFact(db, passPhoto, id('erase-photo'));
   expect((await current())?.status).toBe('active');
   scheduler.stop();
 });
@@ -295,8 +292,7 @@ studioPgTest('MAN-627 教材沉淀和诊断只引用获准的作答', async db =
 studioPgTest('MAN-627 结构化追问按概念和作答用途交集写入，后台教研独立重开', async db => {
   const { host, run, read, concepts, attempt, paper, pointers, background, submitTurn } = await fixture(db);
   await background(1, true);
-  await run({ type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'grant-research',
-    input: { id: paper.id, expectedRev: 1, enabled: true, use: research } });
+  await grantResearch(run, paper.id, 'grant-research', 1);
   await mutateFactAccess(db, concepts[3]!, { purpose: ['storage', 'teaching'] });
   const selection = { kind: 'attempt' as const, id: attempt, rev: 2, itemId: 'q3' };
   const current = await host.snapshot(tx => readCurrentLearningObject(tx, selection, () => true, undefined, research));

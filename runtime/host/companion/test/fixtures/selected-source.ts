@@ -6,6 +6,17 @@ import { openStudioExternalSourceHost } from '../../../core/external-source-host
 import { studioLearner } from '../../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../modules.ts';
 
+export function preparePageIngest(
+  selection: Parameters<typeof prepareExternalIngest>[0], title: string, lastEditedTime: string,
+  paragraphs: [id: string, text: string][],
+) {
+  return prepareExternalIngest(selection, {
+    root: selection.root, resourceId: selection.root.id, dispatch: externalSelectionWitness(selection),
+    title, lastEditedTime,
+    blocks: paragraphs.map(([id, text]) => ({ id, parentId: null, text, body: { type: 'paragraph', data: {} } })),
+  }, lastEditedTime, selection.connectorId);
+}
+
 export async function selectedSource(db: Db, model?: string) {
   const mods = await loadStudioTestModules('capture', 'companion', 'content');
   const [capture] = mods;
@@ -37,14 +48,7 @@ export async function selectedSource(db: Db, model?: string) {
     root: selection.root, preset: selection.preset, recipients: selection.recipients,
   });
   await grant('0');
-  const ingest = await prepareExternalIngest(sel, {
-    root: sel.root,
-    dispatch: externalSelectionWitness(sel),
-    resourceId: pageId,
-    title: '外部受控笔记',
-    lastEditedTime: '2026-12-01T08:00:00.000Z',
-    blocks: [{ id: blockId, parentId: null, text: '保密公式 E=mc^2', body: { type: 'paragraph', data: {} } }],
-  }, '2026-12-01T08:00:00.000Z', connectorId);
+  const ingest = await preparePageIngest(sel, '外部受控笔记', '2026-12-01T08:00:00.000Z', [[blockId, '保密公式 E=mc^2']]);
   await sendAs(captureSourceCommand, 'ingest-1', ingest as unknown as Json, 'learner', 'storage');
   return { externalHost, connector, connectorId, grant, sendAs, pageId, blockId, recipientA, sel, ingest };
 }

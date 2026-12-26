@@ -5,7 +5,7 @@ import type { JsonObject, LoadedModule } from '@mangekyo/kernel/host-api';
 import { choiceAnswer } from '@mangekyo/module-capture/views/intake-question-cards';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
-import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../../kernel/src/work/index.ts';
+import { acknowledgeStartedWork, type WorkRef } from '../../../../kernel/src/work/index.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import {
@@ -28,9 +28,9 @@ import { backfillTeachingGraph } from '../../knowledge/teaching-cascade.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { previewOriginalAnswer } from '../original-answer.ts';
-import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { relayStarted } from './fixtures/teaching-worker.ts';
 import {
-  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset,
+  mutateFactAccess, questionAssessmentContract, seedMemoryHold, seedStudioFact, simpleQuestionAsset,
 } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
@@ -38,6 +38,7 @@ import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
 describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   let db: Parameters<typeof openIntake>[0], intake: ReturnType<typeof openIntake>, origin = '', modelOrigin = '', png: Uint8Array<ArrayBuffer>;
+  let orderedPages: Uint8Array<ArrayBuffer>[];
   let textbooks: ReturnType<typeof openTextbook>;
   let captureModule: LoadedModule, content: LoadedModule, activity: LoadedModule, companion: LoadedModule;
   let plan: LoadedModule;
@@ -63,7 +64,14 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     textbooks = openTextbook(db, content, { async onFactsChanged() {} });
     const sharp: (bytes: Buffer) => { png(): { toBuffer(): Promise<Buffer> } } = createRequire(
       new URL('../../../../executors/document-extraction/package.json', import.meta.url))('sharp');
-    png = new Uint8Array(await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="white"/><path d="M20 30H230V50H20ZM20 70H245V90H20Z"/></svg>')).png().toBuffer());
+    const raster = async (svg: string) => new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
+    png = await raster('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">' +
+      '<rect width="300" height="200" fill="white"/><path d="M20 30H230V50H20ZM20 70H245V90H20Z"/></svg>');
+    orderedPages = await Promise.all([1, 2, 3, 4].map(page => raster(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="200"><rect width="600" height="200" fill="white"/>' +
+      `<rect x="10" y="160" width="${page * 31}" height="15"/>` +
+      `<text x="35" y="106" font-size="54" fill="black">SAMPLE PAGE ${page}</text></svg>`,
+    )));
     const api = testIntakeServer(() => intake);
     const model = await startMockServer(async (_req, res, raw) => {
       if (!raw) { res.writeHead(400).end(); return; }
@@ -85,19 +93,21 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     .filter(call => call.label === 'vision-ocr' && call.ownerId === id);
   const postMaterial = (id: string, path: string, body: object) =>
     fetch(`${origin}/api/materials/${id}/${path}`, { method: 'POST', ...jsonBody(body) });
-  const capture = async (requestId: string, title?: string) => postForm('/api/intake', uploadForm({ requestId, title,
-    deletionWatermark: await watermark(), purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
-  const capturePages = async (requestId: string, pages: readonly Uint8Array<ArrayBuffer>[], extraction?: string) => postForm('/api/intake', uploadForm({
-    requestId, deletionWatermark: await watermark(), purposePreset: 'learning', extraction,
-  }, pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content }))));
+  const upload = async (fields: Parameters<typeof uploadForm>[0], files: Parameters<typeof uploadForm>[1]) =>
+    postForm('/api/intake', uploadForm({ ...fields, deletionWatermark: await watermark() }, files));
+  const photo = (filename: string) => ({ filename, content: png, mediaType: 'image/png' });
+  const capture = (requestId: string, title?: string) =>
+    upload({ requestId, title, purposePreset: 'learning' }, [photo('paper.png')]);
+  const capturePages = (requestId: string, pages: readonly Uint8Array<ArrayBuffer>[], extraction?: string) =>
+    upload({ requestId, purposePreset: 'learning', extraction },
+      pages.map((content, i) => ({ ...photo(`p${i + 1}.png`), field: 'files', content })));
   const localOk = async () => ({ status: 'ok' as const, method: 'vision' as const, text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 });
   async function workFor(route: { deriver: string } = visionIntakeRoute) {
     let selected: WorkRef | undefined;
-    await relayPending(db, async (_, intent) => {
-      const ref = await acknowledgeStartedWork(db, intent, route);
-      if (ref && (await db.query('SELECT 1 FROM work WHERE id=$1 AND execution_ref=$2', [ref.workId, intent])).rowCount)
+    await relayStarted(db, route, async (ref, intent) => {
+      if ((await db.query('SELECT 1 FROM work WHERE id=$1 AND execution_ref=$2', [ref.workId, intent])).rowCount)
         selected = { ...ref, executionRef: intent };
-    }, route);
+    });
     if (!selected) throw new Error('missing work for ' + route.deriver);
     return selected;
   }
@@ -247,21 +257,23 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
 
   it('MAN-348 · 板书按标题待审，只有标题零命中才回退正文', async () => {
     const seed = async (requestId: string, title: string) => {
-      const { receipt } = await postForm('/api/intake', uploadForm({
-        requestId, purposePreset: 'learning', deletionWatermark: await watermark(),
-      }, [{ filename: 'topic.txt', content: title, mediaType: 'text/plain' }]));
+      const { receipt } = await upload({ requestId, purposePreset: 'learning' },
+        [{ filename: 'topic.txt', content: title, mediaType: 'text/plain' }]);
       const linked = await intake.linkConcept(receipt.id, { expectedRev: receipt.revision, conceptId: null, title });
       return linked.captureReceipt.matchedConcept!.id!;
     };
     const rods = await seed('board-rods', '双杆模型与安培力耦合');
     const momentum = await seed('board-momentum', '动量守恒与冲量');
-    const amperePage = await textbooks.create({
-      learner: studioLearner, requestId: 'board-page-ampere', clientEditSeq: 0, purpose: 'teaching',
-      page: { title: '磁场中的安培力', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '安培力方向判断' } }] },
+    const chapter = (requestId: string, title: string, id: string, text = title) => textbooks.create({
+      learner: studioLearner, requestId, clientEditSeq: 0, purpose: 'teaching',
+      page: { title, blocks: [{ id, parentId: null, body: { kind: 'text', text } }] },
     });
+    const amperePage = await chapter('board-page-ampere', '磁场中的安培力', 'b1', '安培力方向判断');
+    const board = (requestId: string, title: string, summary = title) => scanFixture(requestId, {
+      artifactKind: 'board_or_notes', spatialAnchors: [{ summary, bbox: [0, 0, 500, 500] }],
+    }, title);
     const scan = async (requestId: string, title: string, summary: string) => {
-      const board = { artifactKind: 'board_or_notes', spatialAnchors: [{ summary, bbox: [0, 0, 500, 500] }] };
-      const receipt = await scanFixture(requestId, board, title);
+      const receipt = await board(requestId, title, summary);
       expect(receipt.extraction.spatialAnchors?.[0]?.summary).toBe(summary);
       const notes = await db.snapshot({ learner: studioLearner }, async tx =>
         [...await boardNotes(tx, rods), ...await boardNotes(tx, momentum), ...await boardNotes(tx, amperePage.id)]);
@@ -278,15 +290,11 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     // MAN-561 · 章节命中时概念仅为附加依据，暂缓不改变任何固定见证。
     const title = '弹性势能的计算';
     const target = await seed('board-elastic', title);
-    const page = await textbooks.create({
-      learner: studioLearner, requestId: 'board-page-elastic', clientEditSeq: 0, purpose: 'teaching',
-      page: { title, blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: title } }] },
-    });
+    const page = await chapter('board-page-elastic', title, 'p');
     const review = openRelationReview(db, content);
     const { send } = studioTestCommands(db, [companion], 'board-hold', 'storage');
     const create = async (requestId: string) => {
-      const spatialAnchors = [{ summary: title, bbox: [0, 0, 500, 500] }];
-      const receipt = await scanFixture(requestId, { artifactKind: 'board_or_notes', spatialAnchors }, title);
+      const receipt = await board(requestId, title);
       const [note] = await db.snapshot({ learner: studioLearner }, tx => boardNotes(tx, receipt.id));
       expect(note).toMatchObject({ targetId: page.id, anchors: [expect.objectContaining({ summary: title })] });
       return note!;
@@ -319,23 +327,28 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   });
 
   it('accepts four ordered pages with explicit local extraction and replays the receipt', async () => {
-    const before = modelRequests.length, pages = [png, png, png, png];
-    const { response, receipt } = await capturePages('mp-local', pages, 'local');
+    const before = modelRequests.length;
+    const uploadLocal = () => capturePages('mp-local', orderedPages, 'local');
+    const { response, receipt } = await uploadLocal();
     expect(response.status).toBe(201);
     expect(receipt.pageCount).toBe(4);
     expect(receipt.requestedExtraction).toBeUndefined();
+    expect(receipt.extraction).toMatchObject({ method: 'vision', pages: 4 });
     expect(receipt.extraction.status).not.toBe('pending');
-    expect((await capturePages('mp-local', pages, 'local')).receipt.id).toBe(receipt.id);
-    expect(Buffer.from(await (await fetch(`${origin}/api/materials/${receipt.id}/pages/4/original`)).arrayBuffer())).toEqual(Buffer.from(png));
+    expect((await uploadLocal()).receipt.id).toBe(receipt.id);
+    for (const [index, original] of orderedPages.entries()) {
+      const page = await fetch(`${origin}/api/materials/${receipt.id}/pages/${index + 1}/original`);
+      expect(page.status).toBe(200);
+      expect(Buffer.from(await page.arrayBuffer())).toEqual(Buffer.from(original));
+    }
     expect(modelRequests).toHaveLength(before);
   });
 
   it.each([true, false])('drops stale model work before retry or commit (empty response: %s)', async empty => {
     const { receipt } = await capture(`vision-fence-${empty}`);
     const ref = await workFor();
-    const unrelated = await postForm('/api/intake', uploadForm({ requestId: `vision-unrelated-${empty}`,
-      deletionWatermark: await watermark(), purposePreset: 'save_only',
-    }, [{ filename: 'note.txt', content: 'unrelated', mediaType: 'text/plain' }]));
+    const unrelated = await upload({ requestId: `vision-unrelated-${empty}`, purposePreset: 'save_only' },
+      [{ filename: 'note.txt', content: 'unrelated', mediaType: 'text/plain' }]);
     expect(unrelated.response.status).toBe(201);
     const before = modelRequests.length;
     let changedStatus: number | undefined;
@@ -494,9 +507,9 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     { sealed: true, uploaded: false, cold: true }, { sealed: true, uploaded: true, cold: true },
   ])('MAN-415 · 封存 $sealed，已有回执 $uploaded，缺凭据启动 $cold', async ({ sealed, uploaded, cold }) => {
     const bytes = Buffer.from('%PDF-1.7 fixture'), requests = modelRequests.length;
-    const { receipt: { id } } = await postForm('/api/intake', uploadForm({
-      requestId: `mineru-${sealed}-${uploaded}-${cold}`, deletionWatermark: await watermark(), purposePreset: 'learning', extraction: 'mineru',
-    }, [{ filename: 'scan.pdf', content: bytes, mediaType: 'application/pdf' }]));
+    const { receipt: { id } } = await upload({
+      requestId: `mineru-${sealed}-${uploaded}-${cold}`, purposePreset: 'learning', extraction: 'mineru',
+    }, [{ filename: 'scan.pdf', content: bytes, mediaType: 'application/pdf' }]);
     const calls: string[] = [];
     const worker = (interrupt = false) => openCloudIntakeWork(db, intake, {
       async submit({ beforeUpload }) {
@@ -558,9 +571,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
 
   it('封存扫描件必须确认当前接收方，重复提交只排一次，换路由后不向新模型发送', async () => {
     setModel('group/powerful');
-    const { receipt } = await postForm('/api/intake', uploadForm({
-      requestId: 'sealed-vision', title: '【考后封存】扫描卷', deletionWatermark: await watermark(),
-    }, [{ filename: 'scan.png', content: png, mediaType: 'image/png' }]));
+    const { receipt } = await upload({ requestId: 'sealed-vision', title: '【考后封存】扫描卷' }, [photo('scan.png')]);
     const id = intakeIdFor(factId(receipt.id));
     const submit = (visionConsent?: string, target = intake) => target.enableLearning(receipt.id, {
       expectedRev: receipt.revision, expectedMaterialRev: receipt.materialRev, unsealConfirmed: true,
@@ -613,7 +624,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const sent = modelRequests.length;
     const appended = await postForm(`/api/materials/${receipt.id}/pages`, uploadForm({
       requestId: 'sealed-append', expectedRev: String(ready.revision), expectedMaterialRev: String(ready.materialRev),
-    }, [{ field: 'files', filename: 'new.png', content: png, mediaType: 'image/png' }]));
+    }, [{ ...photo('new.png'), field: 'files' }]));
     expect(appended.response.status).toBe(202);
     await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(await workFor());
     expect(modelRequests).toHaveLength(sent);
@@ -999,9 +1010,9 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     await expect(iqdb.setTeaching(id, { requestId: 'sealed-source', expectedRev: 1, allowed: true,
       includeSourceMaterial: true })).rejects.toMatchObject({ status: 409 });
     expect(await intake.metadata(saved.id)).toMatchObject({ revision: 1, materialRev: 1, teaching: false });
-    expect((await postForm('/api/intake', uploadForm({ requestId: 'sealed-direct', title: '【考后封存】复习卷',
-      deletionWatermark: await watermark(), purposePreset: 'learning' },
-    [{ filename: 'exam.txt', content: '试题', mediaType: 'text/plain' }]))).response.status).toBe(400);
+    const direct = await upload({ requestId: 'sealed-direct', title: '【考后封存】复习卷', purposePreset: 'learning' },
+      [{ filename: 'exam.txt', content: '试题', mediaType: 'text/plain' }]);
+    expect(direct.response.status).toBe(400);
   });
 
   it('题库连带授权在单锁多命令中刷新读取并同步拍卷共用母题', async () => {
@@ -1081,8 +1092,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const { id } = await scanFixture('original-hold', ocr);
     const preview = () => previewOriginalAnswer(db, 'preview', { number: '1', text: '3', previous: undefined }, { id });
     expect(await preview()).toMatchObject({ proposal: { materialId: id } });
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-      seedStudioFact(tx, tick, stableId('hold', id), memoryHoldType, { target: id, held: true }, ['storage'])));
+    await seedMemoryHold(db, stableId('hold', id), id);
     expect(await preview()).not.toHaveProperty('proposal');
   });
 });

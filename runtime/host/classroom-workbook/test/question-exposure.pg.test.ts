@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { factId, listLiveFactRows, type Db, type FactId, type Revision } from '@mangekyo/kernel/host-api';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
-import { classroomFixture } from './classroom-fixture.ts';
+import { classroomFixture, holdFact } from './classroom-fixture.ts';
 import { stableId, studioHost } from '../../core/identity.ts';
 import { loadExposedQuestionIds, openIqdb } from '../../knowledge/iqdb.ts';
 import { studioTestCommands } from '../../companion/test/modules.ts';
@@ -73,9 +73,7 @@ studioPgTest('MAN-672 S2 仅授权且送达的题库题回写，许可、备课�
   expect([await count(id), (await host.snapshot(loadExposedQuestionIds)).has(id)]).toEqual([2, true]);
   for (const [index, target] of [id, material].entries()) {
     const marker = factId(stableId('memory-hold', target));
-    await write([{
-      kind: 'create', id: marker, factType: 'companion.memoryHold', purpose: ['storage'], data: { target, held: true },
-    }], 2 * index + 2);
+    await write([holdFact(marker, target)], 2 * index + 2);
     const heldRoom = await prepare('display-held-' + index);
     await show(heldRoom);
     expect([await count(id), (await host.snapshot(loadExposedQuestionIds)).has(id)]).toEqual([0, false]);

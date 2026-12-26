@@ -1,7 +1,6 @@
 import { expect } from 'vitest';
 import {
-  commandId, derivationId, factId, parseManifest, readLearnerClock, storeSettledValue, workerStorage,
-  type Json,
+  commandId, derivationId, factId, parseManifest, readLearnerClock, workerStorage,
 } from '@mangekyo/kernel/host-api';
 import { evaluateLinkBeforeCreate } from '@mangekyo/executor-memory-engine/link-before-create';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -26,7 +25,7 @@ import { openTurnMemory } from '../memory-management.ts';
 import { workspaceInput } from '../workspace-agent.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import {
-  mapIds, mutateFactAccess, seedFactRows, seedMemoryHold, seedStudioFacts, studioPgTest,
+  mapIds, mutateFactAccess, seedFactRows, seedMemoryHold, seedStudioFacts, seedTeachingResult, studioPgTest,
 } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
@@ -96,14 +95,10 @@ studioPgTest('MAN-621 Part 1: recall/preview/assembly/pre-send matrix, managemen
       }, TEACH],
       [id('allowed-claim'), 'companion.claim', mkClaim(), TEACH],
     ]);
-    await storeSettledValue(tx, tick, {
+    await seedTeachingResult(tx, tick, {
       slotType, key: authTurn, id: derivationId(stableId('man621-deriv', authTurn)), deriver: methodName, scope: {},
-      value: { action: 'companion_reply', message: '已收到' } as Json, kind: 'publish', previous: null,
-      manifest: parseManifest({
-        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-        inputs: [{ kind: 'fact', id: authTurn, rev: 1, accessEpoch: '0', mode: 'following' }],
-      }),
-    }, { async onSlotChanged() {} });
+      value: { action: 'companion_reply', message: '已收到' },
+    }, [authTurn], 'following');
   }));
   await seedStudioFacts(db, [[
     currentTurn, 'activity.studyTurn',

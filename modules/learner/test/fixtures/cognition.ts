@@ -1,7 +1,16 @@
-import { afterAll } from 'vitest';
+import { afterAll, vi } from 'vitest';
+import type { BusWitness, CanonicalEvidenceSliceV2 } from '@mangekyo/kernel';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
 import { defaultRetentionMethod, readPythonRetentionMethod } from '../../views/retention.ts';
 import type { CognitionHardGateResult } from '../../views/shadow-calibration-pk.ts';
+
+export const reopenExcept = (denied?: string) =>
+  vi.fn(async (refs: readonly BusWitness[]) => refs.filter(ref => ref.id !== denied));
+
+export const failedEvaluator = (denied?: string, reason = 'timeout') => ({
+  methodVersion: defaultRetentionMethod, reopen: reopenExcept(denied),
+  evaluate: vi.fn(async (_slice: CanonicalEvidenceSliceV2) => ({ kind: 'failed' as const, reason })),
+});
 
 export function cognitionWorker(priorBundle?: 'builtin') {
   const host = createPythonDeriverHost();

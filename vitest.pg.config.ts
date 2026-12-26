@@ -38,7 +38,8 @@ class HeavyFirstSequencer extends BaseSequencer {
 }
 
 const envWorkers = Number(process.env.MANGEKYO_PG_WORKERS);
-const defaultCap = process.env.CI ? 4 : 3;
+// Four concurrent suites can starve the large evidence and mastery reads on the shared CI database.
+const defaultCap = process.env.CI ? 2 : 3;
 const maxWorkers = Number.isInteger(envWorkers) && envWorkers >= 1 && envWorkers <= 8
   ? envWorkers
   : Math.max(2, Math.min(defaultCap, availableParallelism()));

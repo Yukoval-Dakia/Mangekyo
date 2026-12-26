@@ -4,7 +4,7 @@ import { independentPgConnection, testDatabaseUrl, withLearnerDatabase } from '.
 import { parseSkillMarkdown } from '@mangekyo/contracts/skill-spec';
 import { agentSpec, toolCall as call, toolRounds } from './test/rounds.ts';
 import {
-  abandonAgent, resumeAgent, runAgent, SkillRegistry, ToolRegistry, type AgentSpec, type ToolSpec,
+  abandonAgent, resumeAgent, runAgent, SkillRegistry, ToolRegistry, type ToolSpec,
 } from './index.ts';
 
 const learner = learnerId('01M7WXCJFCDRQA3J4WW4HKBB2W');
@@ -67,10 +67,8 @@ pgTest('resumes across PG pools once, in order, preserving skills, usage and the
   const write = vi.fn(async () => 'written'); const skill = new SkillRegistry();
   skill.registerDocument(parseSkillMarkdown('---\nname: proof\ndescription: Check a proof\n---\nCheck.', 'proof'));
   const request = vi.fn(ask.execute);
-  const agent: AgentSpec<null, string> = {
-    ...spec, skills: skill,
-    tools: () => new ToolRegistry({ specs: [{ ...ask, execute: request }, { ...ask, name: 'write', execute: write }] }),
-  };
+  const skillTools = [{ ...ask, execute: request }, { ...ask, name: 'write', execute: write }];
+  const agent = agentSpec('test', skillTools, 'first', { skills: skill });
   const { transport, requests } = toolRounds([[
     call('s', 'read_skill', { name: 'proof' }),
     call('a', 'ask'), call('w', 'write'), call('b', 'ask'), call('c', 'ask'),
@@ -123,12 +121,9 @@ pgTest('preserves a custom turn limit and archive across model rounds and a chan
   const { transport, requests } = toolRounds([
     [call('file', 'file'), call('first', 'ask')], call('second', 'ask'),
   ], undefined, 'complete');
-  const agent: AgentSpec<null, string> = {
-    ...spec,
-    tools: () => new ToolRegistry({ specs: [ask, {
-      ...ask, name: 'file', execute: async (_, ctx) => ctx.archive.publish('file', ctx.step, 'x'.repeat(10_000)),
-    }] }),
-  };
+  const agent = agentSpec('test', [ask, {
+    ...ask, name: 'file', execute: async (_, ctx) => ctx.archive.publish('file', ctx.step, 'x'.repeat(10_000)),
+  }], 'first');
   const options = { provider, transport, checkpointStore, now: () => now, turnTimeoutMs: 60_000 };
   const start = await runAgent(agent, null, { ...options, maxSuspensions: 1 });
   if (start.kind !== 'suspended') throw new Error('Expected suspension'); now += 86_400_000;

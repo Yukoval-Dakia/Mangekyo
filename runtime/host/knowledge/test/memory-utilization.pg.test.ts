@@ -1,11 +1,11 @@
 import { expect } from 'vitest';
 import {
-  commandId, ensureLearningRetrieval, eraseOriginal, factId, learnerId, readUtilizationSummary, type Db, type FactId,
+  ensureLearningRetrieval, factId, learnerId, readUtilizationSummary, type Db,
 } from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import {
-  displayPaperItems, mutateFactAccess, seedStudioFact, studioPgTest,
+  conceptAsset, displayPaperItems, eraseStudioFact, holdSeed, lockedWrite, mutateFactAccess, seedFactRows, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -18,11 +18,7 @@ const id = (key: string) => factId(stableId('MAN-674', key));
 const concept = id('concept'), turn = id('turn'), method = id('method');
 const empty = { exposed: 0, cited: 0, correct: 0, incorrect: 0 };
 
-async function erase(db: Db, root: FactId, expectedRev: number) {
-  await eraseOriginal(db, studioHost(db).scope, {
-    actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root, expectedRev,
-  }, async () => ({ ids: [root], commandTypes: [], hasObject: false }), async () => {});
-}
+const feedbackModes = ['correct', 'incorrect', 'hold', 'erase', 'hint', 'late exposure', 'uncited'] as const;
 
 async function fixture(db: Db, assertion = false, governance = {}) {
   const modules = await loadStudioTestModules('activity', 'companion');
@@ -33,17 +29,17 @@ async function fixture(db: Db, assertion = false, governance = {}) {
   const playbook = {
     status: 'verified', strategyId: text, strategy_steps: [text], scope: { triggerConcepts: [concept] }, governance,
   };
-  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, concept, 'content.asset', { kind: 'concept', title: 'Add', blocks: [], basis: [] }, grant);
-    await seedStudioFact(tx, tick, turn, 'activity.studyTurn', { answer: 'private-turn-marker' }, grant);
-    if (assertion) {
-      await seedStudioFact(tx, tick, method, 'companion.memoryAssertion', {
-        kind: 'observation', text, scope: { kind: 'object', object: concept }, evidence_refs: [{ id: turn, rev: 1 }],
-      }, grant);
-    } else await seedStudioFact(tx, tick, method, 'learner.playbook', playbook, grant);
-    await seedStudioFact(tx, tick, id('private'), 'learner.playbook', playbook, ['storage']);
-    await seedStudioFact(tx, tick, id('curiosity'), 'learner.playbook', playbook, [...grant, 'curiosity']);
-  }));
+  const observation = {
+    kind: 'observation', text, scope: { kind: 'object', object: concept }, evidence_refs: [{ id: turn, rev: 1 }],
+  };
+  await lockedWrite(db, (tx, tick) => seedFactRows(tx, tick, [
+    [concept, 'content.asset', conceptAsset('Add', { basis: [] }), grant],
+    [turn, 'activity.studyTurn', { answer: 'private-turn-marker' }, grant],
+    assertion ? [method, 'companion.memoryAssertion', observation, grant]
+      : [method, 'learner.playbook', playbook, grant],
+    [id('private'), 'learner.playbook', playbook, ['storage']],
+    [id('curiosity'), 'learner.playbook', playbook, [...grant, 'curiosity']],
+  ]));
   const expose = () => host.lockedTx(tx => publishRecallUsage(tx, 'classroom_prep', turn,
     [method, id('private'), id('curiosity')].map(key => ({
       id: key, rev: 1, epoch: '0', quotation: { start: 0, end: text.length, text },
@@ -51,47 +47,46 @@ async function fixture(db: Db, assertion = false, governance = {}) {
   const stats = () => host.snapshot(async tx => readUtilizationSummary(tx, [...await listMemoryHolds(tx)]));
   const rows = async () => (await db.query('SELECT * FROM memory_utilization WHERE learner_id=$1', [studioLearner])).rows;
   const expectEmpty = async () => expect([await stats(), await rows()]).toEqual([empty, []]);
-  const saveAndSubmit = async (
-    key: string, answer = '2',
-    opts: { paperRev?: number | undefined; beforeSubmit?: ((p: string, i: string) => Promise<void>) | undefined } = {},
-  ) => {
-    const paper = await workbook.save({ requestId: 'paper-' + key, title: 'test',
-      questions: [{ kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [concept] }] });
-    const itemId = paper.questions[0]!.id;
-    await displayPaperItems(workbook, factId(paper.id), 1, [itemId]);
-    await opts.beforeSubmit?.(paper.id, itemId);
-    const result = await workbook.submit(paper.id, { requestId: 'submit-' + key,
-      ...(opts.paperRev !== undefined && { paperRev: opts.paperRev }), answers: { [itemId]: answer } });
-    return { paper, attempt: result.attempts[0]!.id };
-  };
-  return { workbook, host, send, expose, stats, rows, expectEmpty, saveAndSubmit };
+  return { workbook, host, send, expose, stats, rows, expectEmpty };
 }
 
-for (const mode of ['correct', 'incorrect', 'hold', 'erase', 'hint', 'late exposure', 'uncited'] as const) {
+async function practice(db: Db, key: string, mode: typeof feedbackModes[number]) {
+  const context = await fixture(db, mode === 'correct');
+  const { host, expose, stats, workbook, send } = context;
+  if (mode === 'uncited') {
+    await host.lockedTx(tx => publishRecallUsage(tx, 'classroom_prep', turn,
+      [{ id: method, rev: 1, epoch: '0' }], 'no citation'));
+  } else if (mode !== 'late exposure') {
+    await expose();
+    await expose();
+  }
+  const before = { ...empty, exposed: 1, cited: mode === 'uncited' ? 0 : 1 };
+  expect(await stats()).toEqual(mode === 'late exposure' ? empty : before);
+  const paper = await workbook.save({
+    requestId: 'paper-' + key, title: 'test',
+    questions: [{ kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [concept] }],
+  });
+  const itemId = paper.questions[0]!.id;
+  const issuance = { id: factId(paper.id), rev: 1 };
+  await displayPaperItems(workbook, issuance.id, 1, [itemId]);
+  if (mode === 'hint') await send('activity.recordHelpExposure', 'hint', { id: id('help'), data: {
+    kind: 'displayed', mount: { activityId: paper.id, issuance, item: { itemId } },
+    alsoAppliesTo: [], content: issuance, step: { kind: 'hint_l1', order: 1 },
+  } });
+  const result = await workbook.submit(paper.id, {
+    requestId: 'submit-' + key, ...(mode !== 'incorrect' && { paperRev: 1 }),
+    answers: { [itemId]: mode === 'incorrect' ? '3' : '2' },
+  });
+  const attempt = result.attempts[0]!.id;
+  if (mode === 'late exposure') await expose();
+  expect(await stats()).toEqual(before);
+  await workbook.setTeaching(paper.id, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  return { ...context, before, paper, attempt };
+}
+
+for (const mode of feedbackModes) {
   studioPgTest(`MAN-674 real workbook feedback — ${mode}`, async db => {
-    const { workbook, send, expose, stats, rows, host, expectEmpty, saveAndSubmit } = await fixture(db, mode === 'correct');
-    if (mode === 'uncited') {
-      await host.lockedTx(tx => publishRecallUsage(tx, 'classroom_prep', turn,
-        [{ id: method, rev: 1, epoch: '0' }], 'no citation'));
-    } else if (mode !== 'late exposure') {
-      await expose();
-      await expose();
-    }
-    const before = { ...empty, exposed: 1, cited: mode === 'uncited' ? 0 : 1 };
-    expect(await stats()).toEqual(mode === 'late exposure' ? empty : before);
-    const { paper, attempt } = await saveAndSubmit('674', mode === 'incorrect' ? '3' : '2', {
-      paperRev: mode !== 'incorrect' ? 1 : undefined,
-      beforeSubmit: mode !== 'hint' ? undefined : async (paperId, itemId) => {
-        const issuance = { id: factId(paperId), rev: 1 };
-        await send('activity.recordHelpExposure', 'hint', { id: id('help'), data: {
-          kind: 'displayed', mount: { activityId: paperId, issuance, item: { itemId } },
-          alsoAppliesTo: [], content: issuance, step: { kind: 'hint_l1', order: 1 },
-        } });
-      },
-    });
-    if (mode === 'late exposure') await expose();
-    expect(await stats()).toEqual(before);
-    await workbook.setTeaching(paper.id, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+    const { send, stats, rows, expectEmpty, before, paper, attempt } = await practice(db, '674', mode);
     const outcome = mode === 'hold' || mode === 'erase' ? 'correct' : mode;
     const independent = outcome === 'correct' || outcome === 'incorrect';
     const currentRows = await rows();
@@ -109,7 +104,7 @@ for (const mode of ['correct', 'incorrect', 'hold', 'erase', 'hint', 'late expos
         { paperId: paper.id, attemptId: attempt, revision: 2, allowed: true });
       expect([await stats(), await rows()]).toEqual([{ ...before, [outcome]: 1 }, currentRows]);
       // Leave the paper open so a simultaneous withdrawal cannot mask stale credit.
-      if (mode === 'erase') await erase(db, factId(attempt), 3);
+      if (mode === 'erase') await eraseStudioFact(db, factId(attempt), id('erase'), { expectedRev: 3 });
       else if (mode === 'hold') await send('companion.setMemoryHold', 'hold', { target: attempt, held: true });
       else await send('activity.setWorkspaceTeaching', 'revoke', { id: attempt, expectedRev: 3, enabled: false });
       await expectEmpty();
@@ -118,14 +113,7 @@ for (const mode of ['correct', 'incorrect', 'hold', 'erase', 'hint', 'late expos
 }
 
 studioPgTest('MAN-674 paper pure purpose widening keeps practice credit until teaching is withdrawn', async db => {
-  const { workbook, send, expose, stats, rows, expectEmpty, saveAndSubmit } = await fixture(db, true);
-  await expose();
-  await expose();
-  const before = { ...empty, exposed: 1, cited: 1 };
-  expect(await stats()).toEqual(before);
-  const { paper, attempt } = await saveAndSubmit('674-grant', '2', { paperRev: 1 });
-  expect(await stats()).toEqual(before);
-  await workbook.setTeaching(paper.id, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  const { send, stats, rows, expectEmpty, before, paper } = await practice(db, '674-grant', 'correct');
   expect(await stats()).toEqual({ ...before, correct: 1 });
   const credited = await rows();
   await send('activity.setWorkspaceTeaching', 'paper-research',
@@ -149,9 +137,7 @@ for (const action of ['hold', 'revoke', 'erase', 'already revoked', 'already hel
       await send('companion.setMemoryHold', 'hold', { target: concept, held: true });
     } else if (action === 'already revoked' || action === 'already held') {
       if (action === 'already revoked') await mutateFactAccess(db, concept, { purpose: ['storage'] });
-      else await host.lockedTx(tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, id('old-hold'), 'companion.memoryHold', { target: concept, held: true }, ['storage']),
-      ));
+      else await lockedWrite(db, (tx, tick) => seedFactRows(tx, tick, [holdSeed(id('old-hold'), concept)]));
       expect(await stats()).toEqual(empty);
       await ensureLearningRetrieval(db);
     } else {
@@ -159,7 +145,7 @@ for (const action of ['hold', 'revoke', 'erase', 'already revoked', 'already hel
       await ensureLearningRetrieval(db);
       expect(await rows()).toMatchObject([{ basis_ids: [...prior, concept] }]);
       if (action === 'revoke') await mutateFactAccess(db, concept, { purpose: ['storage'] });
-      else await erase(db, concept, 1);
+      else await eraseStudioFact(db, concept, id('erase'));
     }
     const remaining = action === 'already held' ? [{ fact_id: concept, feedback: 'hold' }] : [];
     expect([await stats(), await rows()]).toMatchObject([empty, remaining]);
@@ -212,6 +198,6 @@ studioPgTest('MAN-674 learner isolation, revocation and erasure', async db => {
   await mutateFactAccess(db, concept, { purpose: ['storage', 'teaching'] });
   await expose();
   expect((await stats())?.cited).toBe(1);
-  await erase(db, method, 1);
+  await eraseStudioFact(db, method, id('erase'));
   await expectEmpty();
 });

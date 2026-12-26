@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { factId, type FactId } from '@mangekyo/kernel/host-api';
+import { factId, type Db, type FactId } from '@mangekyo/kernel/host-api';
 import { misconceptionPatternId, misconceptionPatternType } from '@mangekyo/module-learner/views/misconception-pattern';
 import { misconceptionStateType } from '@mangekyo/module-learner/views/misconception-state';
 import { mutateFactAccess, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
@@ -9,11 +9,10 @@ import { readMisconceptionCheckpoint } from '../../core/misconception-checkpoint
 import { readMisconceptions } from '../misconceptions.ts';
 import { openRelationReview } from '../organizer-relations.ts';
 import {
-  approveSourcePattern, fixture, id, propose, recordCompanionCheck, seedCompanionCheck,
+  approveSourcePattern, fixture, id, recordCompanionCheck, seedCompanionCheck, type PatternsFixture as Fixture,
   seedIntakePitfallGraph, seedParentTurnPatterns, seedPointerIsolation, taughtFixture,
 } from './misconception-patterns-fixture.ts';
 
-type Fixture = Awaited<ReturnType<typeof fixture>>;
 const storage = ['storage'];
 const teaching = ['storage', 'teaching'];
 const emptyPitfall = { items: [], links: [] };
@@ -27,9 +26,22 @@ const expectData = async (f: Fixture, target: FactId, data: object) =>
 const acceptFirst = (f: Fixture, pending: { proposals: readonly string[] }) => f.decide(pending.proposals[0]!);
 const patternRev = async (f: Fixture, target: FactId) => (await f.patternRow(target))!.currentRev;
 
-studioPgTest('MAN-641 concept checkpoint matches the ledger across grant and evidence changes', async db => {
+async function sharedAttempt(db: Db, requestId: string) {
   const f = await fixture(db);
-  const attempt = await f.submit('attempt-641');
+  const attempt = await f.submit(requestId);
+  await f.teachCurrent(attempt, true);
+  return { f, attempt };
+}
+
+const scopedCheckpoint = (f: Fixture, expectedCount?: number) => f.host.snapshot(async tx => {
+  const scoped = await readMisconceptions(tx, () => true, [f.concept]);
+  expect(scoped).toEqual(await readMisconceptions(tx, () => true));
+  if (expectedCount !== undefined) expect(scoped.items).toHaveLength(expectedCount);
+  return readMisconceptionCheckpoint(tx, [f.concept]);
+});
+
+studioPgTest('MAN-641 concept checkpoint matches the ledger across grant and evidence changes', async db => {
+  const { f, attempt } = await sharedAttempt(db, 'attempt-641');
   const scope = [f.concept];
   const compare = (allowed = true) => f.host.snapshot(async tx => {
     const recipient = (fact: { ref: { id: string } }) => allowed || fact.ref.id !== attempt;
@@ -41,7 +53,6 @@ studioPgTest('MAN-641 concept checkpoint matches the ledger across grant and evi
     }
     return readMisconceptionCheckpoint(tx, scope);
   });
-  await f.teachCurrent(attempt, true);
   const initial = await compare();
   expect([initial?.states.length, initial?.live.map(r => r.id).sort()])
     .toEqual([1, [(await f.patterns())[0]!.id, (await f.pointers())[0]!.id].sort()]);
@@ -63,13 +74,8 @@ studioPgTest('MAN-641 concept checkpoint matches the ledger across grant and evi
 }, { timeout: 60_000 });
 
 studioPgTest('MAN-641 missing or shadow coverage cannot authorize a scoped result', async db => {
-  const f = await fixture(db);
-  await f.teachCurrent(await f.submit('coverage-641'), true);
-  const compare = () => f.host.snapshot(async tx => {
-    const scoped = await readMisconceptions(tx, () => true, [f.concept]);
-    expect([scoped, scoped.items.length]).toEqual([await readMisconceptions(tx, () => true), 1]);
-    return readMisconceptionCheckpoint(tx, [f.concept]);
-  });
+  const { f } = await sharedAttempt(db, 'coverage-641');
+  const compare = () => scopedCheckpoint(f, 1);
   const target = [studioLearner, (await compare())!.states[0]!.id];
   for (const change of ["coverage='shadow'", 'validated_auth_tick=0', 'generation=generation+1']) {
     await db.query(`UPDATE projection_head SET ${change} WHERE learner_id=$1 AND derivation_id=$2`, target);
@@ -83,13 +89,8 @@ studioPgTest('MAN-641 missing or shadow coverage cannot authorize a scoped resul
 }, { timeout: 60_000 });
 
 studioPgTest('MAN-641 isolate a lost range, republish and discard overturned evidence', async db => {
-  const f = await fixture(db);
-  const attempt = await f.submit('range-641');
-  await f.teachCurrent(attempt, true);
-  const scoped = () => f.host.snapshot(async tx => {
-    expect(await readMisconceptions(tx, () => true, [f.concept])).toEqual(await readMisconceptions(tx, () => true));
-    return readMisconceptionCheckpoint(tx, [f.concept]);
-  });
+  const { f, attempt } = await sharedAttempt(db, 'range-641');
+  const scoped = () => scopedCheckpoint(f);
   const original = (await scoped())!, state = original.states[0]!;
   expect((await f.read())[0]?.value.support).toEqual([expect.objectContaining({ id: attempt })]);
   await f.seed(id('other-concept'), misconceptionPatternType, {
@@ -110,9 +111,8 @@ studioPgTest('MAN-641 isolate a lost range, republish and discard overturned evi
 }, { timeout: 60_000 });
 
 studioPgTest('MAN-641 scoped legacy evidence respects cross-scope corrections and event gaps', async db => {
-  const f = await fixture(db);
-  const attempt = await f.submit('legacy-641'), legacy = id('legacy-641');
-  await f.teachCurrent(attempt, true);
+  const { f, attempt } = await sharedAttempt(db, 'legacy-641');
+  const legacy = id('legacy-641');
   const compare = () => f.host.snapshot(async tx => {
     const ledger = await readMisconceptions(tx, () => true);
     expect(await readMisconceptions(tx, () => true, [f.concept])).toEqual(ledger);
@@ -205,9 +205,7 @@ studioPgTest('MAN-644 语义合并、撤回、暂缓、提议分支与拒绝路�
   const withdrawable = await f.define('withdrawable', f.customPattern(a1, 2, '1', 'teaching', 'tag:withdrawable'));
   expect((await acceptFirst(f, withdrawable)).wrote).toHaveLength(1);
   await f.hold(a1, true);
-  const withdrawProposal = await propose(db, 'learner.withdrawMisconceptionPattern', 'withdraw-held-644', {
-    id: withdrawableId, expectedRev: await patternRev(f, withdrawableId),
-  });
+  const withdrawProposal = await f.withdraw('withdraw-held-644', withdrawableId, await patternRev(f, withdrawableId));
   expect((await acceptFirst(f, withdrawProposal)).state).toBe('done');
   await expectData(f, withdrawableId, { withdrawn: true });
   await expect(f.directDefine('direct-held-644', f.customPattern(a1, 2, '1', 'teaching', 'tag:held'))).rejects.toThrow();
@@ -413,16 +411,15 @@ studioPgTest('MAN-644 R3 伙伴草稿、originActor 与父作答/父回合联动
   })).resolves.toMatchObject({ state: 'done' });
   await expectPurpose(f, baseId, storage);
   const { turnId, patterns } = await seedParentTurnPatterns(f);
-  const expectAccess = async (purpose: string[]) => {
-    for (const p of patterns) await expectPurpose(f, p, purpose);
-  };
-  await expectAccess(teaching);
-  await f.hold(turnId, true);
-  await expectAccess(storage);
-  for (const p of patterns) expect(await f.states([p])).toEqual([]);
-  await f.hold(turnId, false);
-  await expectAccess(teaching);
-  for (const p of patterns) expect(await f.states([p])).not.toEqual([]);
+  for (const p of patterns) await expectPurpose(f, p, teaching);
+  for (const held of [true, false]) {
+    await f.hold(turnId, held);
+    for (const p of patterns) await expectPurpose(f, p, held ? storage : teaching);
+    for (const p of patterns) {
+      if (held) expect(await f.states([p])).toEqual([]);
+      else expect(await f.states([p])).not.toEqual([]);
+    }
+  }
 });
 
 studioPgTest('MAN-644 R3 拍卷图谱不为暂缓错因模式授予教学边', async db => {
@@ -454,9 +451,7 @@ studioPgTest('MAN-644 R4 来源暂缓或撤回时模式用途 fail-closed', asyn
 });
 
 studioPgTest('MAN-644 R4 解除模式本体暂缓后校准用途', async db => {
-  const f = await fixture(db);
-  const a1 = await f.submit('attempt-644-r4-t1');
-  await f.teachCurrent(a1, true);
+  const { f, attempt: a1 } = await sharedAttempt(db, 'attempt-644-r4-t1');
   const patternId = await firstPatternId(f);
   await expectPurpose(f, patternId, teaching);
   await f.hold(patternId, true);

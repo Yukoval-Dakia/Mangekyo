@@ -16,12 +16,10 @@ const b = { slotId: 'other', path: '/first' };
 const c = { slotId: 'third', path: '/second' };
 const value = (text: string) => ({ kind: 'text' as const, value: text });
 
-function criterion(criterionId: string, evaluator: string, parameters: Json, inputs = [a]) {
-  return {
-    criterionId, inputs, maximum: 3, evaluator: { id: evaluator, version: '1' }, parameters,
-    missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref: releaseRef },
-  } as const;
-}
+const criterion = (criterionId: string, evaluator: string, parameters: Json) => ({
+  criterionId, inputs: [a], maximum: 3, evaluator: { id: evaluator, version: '1' }, parameters,
+  missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref: releaseRef },
+} as const);
 
 function fixture(
   criteria: ReturnType<typeof criterion>[], addresses = [a], kind: AssessmentAnswerValue['kind'] = 'text',
@@ -40,16 +38,15 @@ function fixture(
     const review = workbookCriterionReview(rule, saved.outcomes[0]);
     return { outcome, review, score: readAssessmentScore(saved, release, submission) };
   };
-  return { release, item, grade, save, submit, validate: () => validateBankItem(item, releaseRef) };
+  return { release, grade, save, submit, validate: () => validateBankItem(item, releaseRef) };
 }
 
 const diagnostic = { errorStage: 'execution', misconceptionTag: 'sign', feedback: '检查符号。' };
-const frozen = (id = 'value') => criterion(id, 'frozen-value-match', { value: '2' });
+const frozen = (id = 'value', extra: object = {}) => criterion(id, 'frozen-value-match', { value: '2', ...extra });
 
 it('matches a private diagnostic only on a score loss and rejects excess rules', () => {
   const rule = { ruleId: 'sign', when: { answers: [value('-2')] }, ...diagnostic };
-  const make = (diagnosticRules: Json) =>
-    fixture([criterion('value', 'frozen-value-match', { value: '2', diagnosticRules })]);
+  const make = (diagnosticRules: Json) => fixture([frozen('value', { diagnosticRules })]);
   const valid = make([rule]);
   valid.validate();
   expect(valid.save('-2').outcome).toMatchObject({ state: 'scored', earned: 0, ...diagnostic });

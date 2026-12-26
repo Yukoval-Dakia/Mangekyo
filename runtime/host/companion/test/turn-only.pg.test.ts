@@ -18,7 +18,7 @@ import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { runTeachingWorker } from './fixtures/teaching-worker.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
-import { localTeachingModel, seedStudioFact, startTeachingClock } from './fixtures/studio-pg.ts';
+import { localTeachingModel, seedStudioFacts, startTeachingClock } from './fixtures/studio-pg.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp } from './fixtures/studio-http.ts';
 
@@ -56,9 +56,8 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         await prepareSessionEvents(db);
         const studio = await openStudio(db, activity), intakeHost = openIntake(db, capture, content);
         const style = '请用短句并分段', styleId = stableId('style', style);
-        await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-          seedStudioFact(tx, tick, styleId, 'learner.preference', { text: style, tags: [], scope: {} }, ['storage', 'teaching']),
-        ));
+        await seedStudioFacts(db, [[styleId, 'learner.preference', { text: style, tags: [], scope: {} },
+          ['storage', 'teaching']]]);
         const input = { requestId: 'scoped-original', purposePreset: 'turn_only', deletionWatermark: '0' };
         const workFor = async (id: string) =>
           (await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(id))])).rows;

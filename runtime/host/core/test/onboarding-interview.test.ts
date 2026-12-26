@@ -1,10 +1,7 @@
-import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
-import { createStudioRouteKit } from '../endpoint-kit.ts';
+import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
+import { auth, jsonType, withHttp } from './security-http-fixture.ts';
 import { onboardingInterviewRoutePack, openOnboarding } from '../onboarding.ts';
 import type { ProviderSettings } from '../settings.ts';
 
@@ -58,61 +55,54 @@ function provider(overrides: Partial<ProviderSettings> = {}): ProviderSettings {
   };
 }
 
-let tempDir = '';
-let accessPath = '';
-let prevAccessEnv: string | undefined;
+const interviewHost = (
+  db: ReturnType<typeof fakeDb>, transport?: CompletionTransport, overrides: Partial<ProviderSettings> = {},
+) => openOnboarding(db as never, {} as never, {
+  loadProvider: async () => provider(overrides), ...(transport && { transport }),
+});
+const message = (content: string, role = 'user') => ({ messages: [{ role, content }] });
+const response = (reply: string, suggestions: string[] = []) => ({
+  content: JSON.stringify({ reply, ready: false, suggestions }), finishReason: 'stop' as const, model: 'test-model',
+});
+
+let config: ReturnType<typeof openStudioTestConfig>;
 const grant = (enabled: boolean, credentialRevision = 'rev-1', revision = 'g1') => ({
   p1: { enabled, baseUrl: 'https://llm.example.test/v1', protocol: 'openai', credentialRevision, revision },
 });
 const writeAccess = (routes: Record<string, unknown>) =>
-  writeFileSync(accessPath, JSON.stringify({ version: 1, routes }));
+  config.writeAccess({ version: 1, routes });
 
 describe('openOnboarding.interview', () => {
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), 'mangekyo-ob-iv-'));
-    accessPath = join(tempDir, 'access.json');
-    prevAccessEnv = process.env.MANGEKYO_WORKSPACE_ACCESS_FILE;
-    process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = accessPath;
+    config = openStudioTestConfig('mangekyo-ob-iv-');
     writeAccess({});
-  });
-
-  afterEach(() => {
-    if (prevAccessEnv === undefined) delete process.env.MANGEKYO_WORKSPACE_ACCESS_FILE;
-    else process.env.MANGEKYO_WORKSPACE_ACCESS_FILE = prevAccessEnv;
-    rmSync(tempDir, { recursive: true, force: true });
+    return config.close;
   });
 
   it('returns 503 model_unavailable when no model is configured and 400 on invalid roles', async () => {
     const db = fakeDb();
-    const ob = openOnboarding(db as never, {} as never, {
-      loadProvider: async () => provider({ baseUrl: '', apiKey: '' }),
-    });
-    await expect(ob.interview({ messages: [{ role: 'user', content: '学物理' }] }))
+    const ob = interviewHost(db, undefined, { baseUrl: '', apiKey: '' });
+    await expect(ob.interview(message('学物理')))
       .rejects.toMatchObject({ status: 503, responseCode: 'model_unavailable' });
-    await expect(ob.interview({ messages: [{ role: 'system', content: 'hack' }] }))
-      .rejects.toMatchObject({ status: 400 });
+    await expect(ob.interview(message('hack', 'system'))).rejects.toMatchObject({ status: 400 });
     expect(db.tx).not.toHaveBeenCalled();
   });
 
   it('blocks revoked or unauthorized providers with 403 and isolates existingGoal during carePause', async () => {
-    const okReply = JSON.stringify({ reply: '收到', ready: false, suggestions: [] });
-    const transport = vi.fn<CompletionTransport>(async () => ({
-      content: okReply, finishReason: 'stop', model: 'test-model',
-    }));
+    const transport = vi.fn<CompletionTransport>(async () => response('收到'));
     const run = (db: ReturnType<typeof fakeDb>, text: string) =>
-      openOnboarding(db as never, {} as never, { loadProvider: async () => provider(), transport })
-        .interview({ messages: [{ role: 'user', content: text }] });
+      interviewHost(db, transport).interview(message(text));
+    const denied = async (routes: Record<string, unknown>, text: string, db = fakeDb()) => {
+      writeAccess(routes);
+      const calls = transport.mock.calls.length;
+      await expect(run(db, text)).rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
+      expect(transport).toHaveBeenCalledTimes(calls);
+      return db;
+    };
 
-    writeAccess(grant(false, 'rev-1', 'g1'));
-    const coldDb = fakeDb();
-    await expect(run(coldDb, '想学物理')).rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
-    expect(coldDb.snapshot).not.toHaveBeenCalled();
-    expect(transport).not.toHaveBeenCalled();
-
-    writeAccess({});
-    await expect(run(fakeDb({ existingGoal: '私密历史目标-不可外发' }), '更新计划'))
-      .rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
-    expect(transport).not.toHaveBeenCalled();
+    const cold = await denied(grant(false), '想学物理');
+    expect(cold.snapshot).not.toHaveBeenCalled();
+    await denied({}, '更新计划', fakeDb({ existingGoal: '私密历史目标-不可外发' }));
 
     writeAccess(grant(true, 'rev-1', 'g2'));
     const pausedDb = fakeDb({ existingGoal: '私密历史目标-暂停期间禁止外发', carePaused: true });
@@ -121,10 +111,8 @@ describe('openOnboarding.interview', () => {
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0]?.[1]).not.toContain('私密历史目标');
 
-    writeAccess(grant(true, 'rev-old', 'g3'));
-    const staleDb = fakeDb();
-    await expect(run(staleDb, '学物理')).rejects.toMatchObject({ status: 403, responseCode: 'provider_not_authorized' });
-    expect(staleDb.snapshot).not.toHaveBeenCalled();
+    const stale = await denied(grant(true, 'rev-old', 'g3'), '学物理');
+    expect(stale.snapshot).not.toHaveBeenCalled();
 
     writeAccess(grant(true, 'rev-1', 'g2'));
     await run(fakeDb({ existingGoal: '高二物理冲刺目标' }), '加一门数学');
@@ -138,61 +126,28 @@ describe('openOnboarding.interview', () => {
     const transport: CompletionTransport = async (_ep, body) => {
       const parsed = JSON.parse(body) as { tools?: { function: { name: string } }[] };
       offeredTools = (parsed.tools ?? []).map(t => t.function.name);
-      return {
-        content: JSON.stringify({
-          reply: '想先主攻哪门学科？',
-          ready: false,
-          suggestions: ['物理', '数学'],
-        }),
-        finishReason: 'stop',
-        model: 'test-model',
-      };
+      return response('想先主攻哪门学科？', ['物理', '数学']);
     };
-    const ob = openOnboarding(db as never, {} as never, {
-      loadProvider: async () => provider({ allowSearch: true, exaApiKey: 'exa-key' }),
-      transport,
-    });
-    const res = await ob.interview({ messages: [{ role: 'user', content: '帮我规划' }] });
+    const ob = interviewHost(db, transport, { allowSearch: true, exaApiKey: 'exa-key' });
+    const res = await ob.interview(message('帮我规划'));
     expect(res.ready).toBe(false);
     expect(offeredTools).toEqual(['exa_search']);
     expect(db.tx).not.toHaveBeenCalled();
   });
 
   it('streams stage, delta, and result SSE frames on POST /api/onboarding/interview', async () => {
-    const db = fakeDb();
-    const transport: CompletionTransport = async (_ep, _b, _k, _id, hooks) => {
-      const payload = JSON.stringify({ reply: '你好，准备好了', ready: false, suggestions: ['物理'] });
-      await hooks.content?.(payload);
-      return { content: payload, finishReason: 'stop', model: 'test-model' };
-    };
-    const ob = openOnboarding(db as never, {} as never, {
-      loadProvider: async () => provider(),
-      transport,
+    const ob = interviewHost(fakeDb(), async (_ep, _b, _k, _id, hooks) => {
+      const result = response('你好，准备好了', ['物理']);
+      await hooks.content?.(result.content);
+      return result;
     });
-    const kit = createStudioRouteKit([]);
-    onboardingInterviewRoutePack(ob)(kit);
-    const route = kit.routes.find(r => r.method === 'POST' && r.match('/api/onboarding/interview'))!;
-    const req = Object.assign(new EventEmitter(), {
-      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-      [Symbol.asyncIterator]: async function* () {
-        yield Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: '你好' }] }));
-      },
-    });
-    let chunks = '';
-    const res = Object.assign(new EventEmitter(), {
-      writableEnded: false,
-      destroyed: false,
-      writableNeedDrain: false,
-      setTimeout: vi.fn(),
-      writeHead: vi.fn(),
-      flushHeaders: vi.fn(),
-      write: vi.fn((c: string) => { chunks += c; return true; }),
-      end: vi.fn((c?: string) => { if (c) chunks += c; res.writableEnded = true; }),
-    });
-    await route.action(req as never, res as never, [], new URL('http://localhost/api/onboarding/interview'));
-    expect(chunks).toContain('event: stage');
-    expect(chunks).toContain('event: delta');
-    expect(chunks).toContain('event: result');
-    expect(chunks).toContain('你好，准备好了');
+    await withHttp(async send => {
+      const headers = { ...auth, ...jsonType, accept: 'text/event-stream' };
+      const res = await send('POST', '/api/onboarding/interview', headers, [JSON.stringify(message('你好'))]);
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/event-stream');
+      for (const event of ['stage', 'delta', 'result']) expect(res.body).toContain('event: ' + event);
+      expect(res.body).toContain('你好，准备好了');
+    }, onboardingInterviewRoutePack(ob));
   });
 });

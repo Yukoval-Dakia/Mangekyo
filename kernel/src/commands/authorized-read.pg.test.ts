@@ -1,7 +1,7 @@
 import { expect, expectTypeOf, it } from 'vitest';
 import { actor, first, noteEvidence, publishEvidence, teaching } from '../../test/authorized-read.ts';
 import { eraseFact } from '../../test/fact-writer.ts';
-import { independentPgConnection, testDatabaseUrl } from '../../test/learner-database.ts';
+import { independentPgConnection } from '../../test/learner-database.ts';
 import {
   derivationId, factId, openAuthorizedRead, revalidateManifest,
   type AuthorizedReadContext, type ManifestInput, type ReadContext, type Revision, type Tick,
@@ -11,7 +11,6 @@ import type { Db, ReadTransaction } from '../db/types.ts';
 import { newUlid } from '../work/identity.ts';
 import { commandStorageRead, createCommandReadContext, FactNotFoundError, FactReadDeniedError } from './reads.ts';
 
-const pg = it.skipIf(!testDatabaseUrl);
 const { learner, id, scope, fact, hold, withNote } = noteEvidence();
 const continued = { ...first, allowPureGrantContinuation: true };
 const grant = (rev: number, purpose: string[]) => ({
@@ -21,7 +20,7 @@ const grant = (rev: number, purpose: string[]) => ({
 const snapshot = (db: Db, run: (read: AuthorizedReadContext<'teaching'>, tx: ReadTransaction) => Promise<void>,
   lockLearner = false) => db.snapshot(scope, async tx => run(await openAuthorizedRead(tx, actor), tx), { lockLearner });
 
-pg('binds purpose and recipient to an epoch and proves every expansion before returning the head', () =>
+it('binds purpose and recipient to an epoch and proves every expansion before returning the head', () =>
   withNote(['storage'], async (db, write) => {
     await write([grant(1, teaching)], 2);
     await write([grant(2, [...teaching, 'background-research'])], 3);
@@ -52,7 +51,7 @@ pg('binds purpose and recipient to an epoch and proves every expansion before re
     });
   }));
 
-pg.each(['regrant', 'shrink', 'correct', 'all'] as const)('rejects a broken grant chain (%s)', kind =>
+it.each(['regrant', 'shrink', 'correct', 'all'] as const)('rejects a broken grant chain (%s)', kind =>
   withNote(teaching, async (db, write) => {
     if (kind === 'correct') {
       await write([{ kind: 'correct', id, expectedRev: first.rev, data: 'changed' }], 2);
@@ -69,7 +68,7 @@ pg.each(['regrant', 'shrink', 'correct', 'all'] as const)('rejects a broken gran
     });
   }));
 
-pg('MAN-654 batches adjacent fact witnesses without skipping a denial or reordering a slot failure', () =>
+it('MAN-654 batches adjacent fact witnesses without skipping a denial or reordering a slot failure', () =>
   withNote(teaching, async (db, write) => {
     const hidden = factId(newUlid());
     await write([{ kind: 'create', id: hidden, factType: 'note.entry', data: 'original', purpose: ['storage'] }], 2);
@@ -90,7 +89,7 @@ pg('MAN-654 batches adjacent fact witnesses without skipping a denial or reorder
     });
   }));
 
-pg('checks the recipient on derived evidence and refuses a retracted pin', () =>
+it('checks the recipient on derived evidence and refuses a retracted pin', () =>
   withNote(teaching, async (db, write) => {
     const ref = { learner, type: 'note.summary', key: 'a' };
     await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
@@ -125,7 +124,7 @@ pg('checks the recipient on derived evidence and refuses a retracted pin', () =>
     await snapshot(db, read => expect(read.fact(id, continued)).rejects.toBeInstanceOf(FactReadDeniedError));
   }));
 
-pg.each(['revoke', 'erase', 'edit'] as const)('fences a repeatable read across a concurrent %s', operation =>
+it.each(['revoke', 'erase', 'edit'] as const)('fences a repeatable read across a concurrent %s', operation =>
   withNote(['storage'], async (db, write) => {
     await write([grant(1, teaching)], 2);
     await snapshot(db, async read => {
@@ -147,7 +146,7 @@ pg.each(['revoke', 'erase', 'edit'] as const)('fences a repeatable read across a
     });
   }));
 
-pg('cannot deliver from an old snapshot after a hold that leaves the target revision intact', () =>
+it('cannot deliver from an old snapshot after a hold that leaves the target revision intact', () =>
   withNote(teaching, async (db, write) => {
     await snapshot(db, async read => {
       await write([hold()], 2);
@@ -155,7 +154,7 @@ pg('cannot deliver from an old snapshot after a hold that leaves the target revi
     });
   }));
 
-pg('fails closed without waiting on its own connection and can use a learner-locked snapshot', () =>
+it('fails closed without waiting on its own connection and can use a learner-locked snapshot', () =>
   withNote(teaching, async db => {
     const single = await independentPgConnection(db);
     try {

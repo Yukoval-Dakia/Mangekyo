@@ -1,4 +1,4 @@
-import type { Db } from '@mangekyo/kernel/host-api';
+import type { Db, FactId } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -8,6 +8,9 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { openClassrooms } from '../classroom.ts';
 
 export const explain = (id: string, markdown: string, title = id) => ({ id, kind: 'explanation', title, markdown });
+export const holdFact = (id: FactId, target: string) => ({
+  kind: 'create' as const, id, factType: 'companion.memoryHold', purpose: ['storage'], data: { target, held: true },
+});
 
 export async function classroomFixture(db: Db) {
   const [activity, content] = await loadStudioTestModules('activity', 'content');

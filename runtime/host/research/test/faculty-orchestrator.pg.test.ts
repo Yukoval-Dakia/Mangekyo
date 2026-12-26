@@ -1,5 +1,6 @@
 import { afterEach, expect, vi } from 'vitest';
 import { listEffectRows, listLiveFactRows, type Db } from '@mangekyo/kernel/host-api';
+import type { DataEntropyDimension } from '@mangekyo/module-companion/views/data-entropy';
 import { dreamingOutcomeState, dreamingOutcomeType } from '@mangekyo/module-companion/views/dreaming-outcome';
 import { inquiryBacklogEntryType } from '@mangekyo/module-companion/views/inquiry-backlog';
 import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
@@ -17,7 +18,8 @@ import {
   openFacultyOrchestrator, selectDreamingCandidates,
 } from '../faculty-orchestrator.ts';
 import {
-  assistantJson as respond, BG_GRANT as GRANT, enablePaidResearch, STORE_GRANT as STORE, TEACH_GRANT,
+  assistantJson as respond, BG_GRANT as GRANT, effects, enablePaidResearch, priceFacultyModel,
+  STORE_GRANT as STORE, TEACH_GRANT,
 } from './fixtures/research-pg.ts';
 
 afterEach(() => {
@@ -29,23 +31,25 @@ const seed = (db: Db, rows: StudioFactSeed[]) => lockedWrite(db, (tx, tick) => s
 const concepts = (ids: string[], title = (id: string, _i: number) => id) =>
   ids.map((id, i): StudioFactSeed => [id, 'content.asset', { kind: 'concept', title: title(id, i) }, GRANT]);
 const backlog = (db: Db) => studioHost(db).snapshot(tx => listLiveFactRows(tx, { types: [inquiryBacklogEntryType] }));
-const effects = (db: Db, label: string) => studioHost(db).snapshot(tx => listEffectRows(tx, { label }));
+const debt = (dimension: DataEntropyDimension, subjectId: string, detail: string, ageDays: number, weight: number) =>
+  ({ dimension, subjectId, detail, ageDays, weight });
 const propose = (id: string, rationale: string, suggestedSmallBudget = 0.1, kind = 'reverify_stale_exam_spec') =>
   ({ kind, subjectIds: [id], rationale, suggestedSmallBudget });
 
-async function setupDreaming(db: Db, requestId: string, dailyBudgetUsd: number, model: string) {
+async function setupDreaming(db: Db, requestId: string, dailyBudgetUsd: number, model: string, now: () => number) {
   const provider = (model: string) => mockProviderSettings({
     baseUrl: 'https://models.example.com/v1', apiKey: 'paid-key', model,
   });
   const cloud = provider(model);
-  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
-    [cloud.activeProviderId]: { model, inputPerMillion: 1, outputPerMillion: 2 },
-  }));
+  priceFacultyModel(cloud);
   const companion = await enablePaidResearch(db, requestId, dailyBudgetUsd);
-  return { companion, cloud, provider };
+  const budget = openFacultyBudget(db, 0, now);
+  const options = { db, modules: [companion], now, loadProvider: async () => cloud, reserveSpend: budget.reserve };
+  return { companion, cloud, provider, budget, options };
 }
 
 const assistantJson = (content: unknown) => respond(content, { prompt_tokens: 20, completion_tokens: 10 });
+const proposals = (...inquiryProposals: ReturnType<typeof propose>[]) => assistantJson({ inquiryProposals });
 
 studioPgTest('MAN-581 / MAN-675 巡航排除仅教学、仅存储、暂缓与撤回的依据，撤权后重放零调用零写入', async db => {
   const host = studioHost(db), id = (key: string) => stableId('man675-cruise', key);
@@ -118,18 +122,11 @@ studioPgTest('MAN-581 / MAN-675 巡航排除仅教学、仅存储、暂缓与撤
 
   const allowed = id('allowed');
   await seed(db, [inquiry(allowed, allowed)]);
-  const model = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) => {
-    const body = String(options?.body ?? '');
-    if (body.includes('dreaming_selection')) {
-      return assistantJson({
-        inquiryProposals: [{
-          kind: 'revive_orphaned_knowledge', subjectIds: [visible],
-          rationale: '孤立概念可挂接', suggestedSmallBudget: 0.12,
-        }],
-      });
-    }
-    return assistantJson({ decisions: [], inquiryProposals: [], skipReason: 'skip' });
-  });
+  const revive = propose(visible, '孤立概念可挂接', 0.12, 'revive_orphaned_knowledge');
+  const model = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) =>
+    String(options?.body ?? '').includes('dreaming_selection')
+      ? proposals(revive)
+      : assistantJson({ decisions: [], inquiryProposals: [], skipReason: 'skip' }));
   await advance();
   const sent = model.mock.calls.map(([, options]) => String(options?.body)).join('');
   expect(sent).toContain(allowed);
@@ -156,7 +153,7 @@ studioPgTest('MAN-581 / MAN-675 巡航排除仅教学、仅存储、暂缓与撤
 studioPgTest('MAN-573 多成因裁决、硬预算、MAN-524 上限、明确无动作与低收益跳过', async db => {
   const id = (k: string) => stableId('man573-select', k);
   const now = Date.UTC(2027, 6, 10, 2);
-  const { companion, cloud } = await setupDreaming(db, 'man573-cfg-1', 0.6, 'm-573');
+  const { options } = await setupDreaming(db, 'man573-cfg-1', 0.6, 'm-573', () => now);
   const subjects = Array.from({ length: 10 }, (_, i) => id(`s-${i}`));
   const pending = {
     dedupKey: `existing-${subjects[9]}`, kind: 'reverify_stale_exam_spec' as const,
@@ -169,14 +166,12 @@ studioPgTest('MAN-573 多成因裁决、硬预算、MAN-524 上限、明确无�
     }, GRANT],
   ]);
   const multiDebts = [
-    { dimension: 'stale_exam_specs' as const, subjectId: subjects[0]!, detail: '考纲过期', ageDays: 40, weight: 9 },
-    { dimension: 'expired_local_overlays' as const, subjectId: subjects[1]!, detail: '口径冲突', ageDays: 24, weight: 6 },
-    { dimension: 'disputed_playbooks' as const, subjectId: subjects[0]!, detail: '同主题重复债务', ageDays: 10, weight: 7 },
-    { dimension: 'orphan_knowledge_nodes' as const, subjectId: subjects[2]!, detail: '孤点', ageDays: 10, weight: 3.5 },
-    ...subjects.slice(3, 9).map((sid, i) => ({
-      dimension: 'stale_verified_playbooks' as const, subjectId: sid, detail: `陈旧方法${i}`, ageDays: 65, weight: 5,
-    })),
-    { dimension: 'stale_exam_specs' as const, subjectId: subjects[9]!, detail: '同因已排队', ageDays: 30, weight: 8 },
+    debt('stale_exam_specs', subjects[0]!, '考纲过期', 40, 9),
+    debt('expired_local_overlays', subjects[1]!, '口径冲突', 24, 6),
+    debt('disputed_playbooks', subjects[0]!, '同主题重复债务', 10, 7),
+    debt('orphan_knowledge_nodes', subjects[2]!, '孤点', 10, 3.5),
+    ...subjects.slice(3, 9).map((sid, i) => debt('stale_verified_playbooks', sid, `陈旧方法${i}`, 65, 5)),
+    debt('stale_exam_specs', subjects[9]!, '同因已排队', 30, 8),
   ];
   const empty = { backlog: [], dismissedKeys: [], activeWatchKeys: [], heldIds: new Set<string>() };
   const selection = { ...empty, entropy: multiDebts };
@@ -198,17 +193,12 @@ studioPgTest('MAN-573 多成因裁决、硬预算、MAN-524 上限、明确无�
   )).toMatchObject({ proposals: [propose(subjects[0]!, '核对考纲', 0.18)], allocatedBudgetUsd: 0.18 });
   expect(arbitrate()).toMatchObject({ terminalState: 'failed', reason: 'invalid_advisory', proposals: [] });
 
-  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => assistantJson({
-    inquiryProposals: [
-      propose(subjects[0]!, '考纲', 0.18),
-      propose(subjects[1]!, '口径核对', 0.25, 'reconcile_school_vs_official_rubric'),
-      propose(subjects[2]!, '超预算', 0.15, 'revive_orphaned_knowledge'),
-    ],
-  }));
-  const faculty = openFacultyOrchestrator({
-    db, modules: [companion], now: () => now, loadProvider: async () => cloud,
-    reserveSpend: openFacultyBudget(db, 0, () => now).reserve,
-  });
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => proposals(
+    propose(subjects[0]!, '考纲', 0.18),
+    propose(subjects[1]!, '口径核对', 0.25, 'reconcile_school_vs_official_rubric'),
+    propose(subjects[2]!, '超预算', 0.15, 'revive_orphaned_knowledge'),
+  ));
+  const faculty = openFacultyOrchestrator(options);
   const multi = () => faculty.runDreaming({ nowMs: now, cycleKey: 'c-multi', entropy: multiDebts });
   expect(await multi()).toMatchObject({
     terminalState: 'proposed', proposedCount: 2, allocatedBudgetUsd: 0.3, modelCalls: 1, replayed: false,
@@ -228,9 +218,7 @@ studioPgTest('MAN-573 多成因裁决、硬预算、MAN-524 上限、明确无�
   expect(await effects(db, 'faculty-daily-budget-v1')).toEqual(budget);
   expect(await backlog(db)).toEqual(created);
 
-  const orphanDebt = [
-    { dimension: 'orphan_knowledge_nodes' as const, subjectId: subjects[2]!, detail: '孤点', ageDays: 2, weight: 3 },
-  ];
+  const orphanDebt = [debt('orphan_knowledge_nodes', subjects[2]!, '孤点', 2, 3)];
   fetchSpy.mockImplementationOnce(async () => assistantJson({
     inquiryProposals: [], noAction: true, skipReason: '当前无高收益项',
   }));
@@ -240,16 +228,15 @@ studioPgTest('MAN-573 多成因裁决、硬预算、MAN-524 上限、明确无�
   expect(await backlog(db)).toEqual(created);
   expect(fetchSpy).toHaveBeenCalledTimes(2);
 
-  const lowDebt = [{
-    dimension: 'unclustered_questions' as const, subjectId: 'question-corpus',
-    detail: '低收益', ageDays: 1, weight: 1.5,
-  }];
-  const rLow = await faculty.runDreaming({ nowMs: now + 120_000, cycleKey: 'c-low', entropy: lowDebt });
-  expect(rLow).toMatchObject({ terminalState: 'zero_benefit', proposedCount: 0, modelCalls: 0 });
-  expect(fetchSpy).toHaveBeenCalledTimes(2);
-  const rCircuit = await faculty.runDreaming({ nowMs: now + 180_000, cycleKey: 'c-circuit', entropy: orphanDebt });
-  expect(rCircuit).toMatchObject({ terminalState: 'skipped', reason: 'zero_effect_circuit', modelCalls: 0 });
-  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  const lowDebt = [debt('unclustered_questions', 'question-corpus', '低收益', 1, 1.5)];
+  for (const [cycleKey, delay, entropy, expected] of [
+    ['c-low', 120_000, lowDebt, { terminalState: 'zero_benefit', proposedCount: 0 }],
+    ['c-circuit', 180_000, orphanDebt, { terminalState: 'skipped', reason: 'zero_effect_circuit' }],
+  ] as const) {
+    const result = await faculty.runDreaming({ nowMs: now + delay, cycleKey, entropy });
+    expect(result, cycleKey).toMatchObject({ ...expected, modelCalls: 0 });
+    expect(fetchSpy, cycleKey).toHaveBeenCalledTimes(2);
+  }
   const ledger = await effects(db, FACULTY_DREAMING_EFFECT_LABEL);
   expect(ledger.map(r => (r.result as { terminalState: string }).terminalState).sort())
     .toEqual(['explicit_noop', 'proposed', 'zero_benefit']);
@@ -258,33 +245,27 @@ studioPgTest('MAN-573 多成因裁决、硬预算、MAN-524 上限、明确无�
 studioPgTest('MAN-573 未定价、每日超限、暂停、并发恢复、撤权、中途取消、失败与 MAN-545 复验', async db => {
   const host = studioHost(db);
   const id = (k: string) => stableId('man573-guards', k);
-  const { companion, cloud, provider } = await setupDreaming(db, 'man573-g-cfg', 0.4, 'priced-model');
-  const care = openCarePause(db, companion);
   let now = Date.UTC(2027, 6, 11, 2);
-  const budget = openFacultyBudget(db, 0, () => now);
+  const { companion, cloud, provider, budget, options } =
+    await setupDreaming(db, 'man573-g-cfg', 0.4, 'priced-model', () => now);
+  const care = openCarePause(db, companion);
   const [s1, s2, s3, sExt] = mapIds(['s1', 's2', 's3', 's-ext'], id);
   await seed(db, concepts([s1, s2, s3, sExt]));
 
-  const debtFor = (sid: string) => [
-    { dimension: 'stale_exam_specs' as const, subjectId: sid, detail: '考纲核对', ageDays: 30, weight: 6 },
-  ];
+  const debtFor = (sid: string) => [debt('stale_exam_specs', sid, '考纲核对', 30, 6)];
   let activeProvider = provider('unpriced-model');
-  let extVerifyCount = 0;
+  const verifyFact = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('remote_revoked'))
+    .mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
   const fakeGuard = {
     isExternalSource: (f: { ref: { id: string } }) => f.ref.id === sExt,
     isUncheckedError: () => false,
     readScope: () => ({
       read: async <T,>(fn: (tx: never, check: never) => Promise<T>) => fn(undefined as never, undefined as never),
     }),
-    verifyFact: async () => {
-      extVerifyCount += 1;
-      if (extVerifyCount >= 3) throw new Error('remote_revoked');
-    },
+    verifyFact,
   };
   const faculty = openFacultyOrchestrator({
-    db, modules: [companion], now: () => now,
-    loadProvider: async () => activeProvider, reserveSpend: budget.reserve,
-    externalSourceGuard: fakeGuard as never,
+    ...options, loadProvider: async () => activeProvider, externalSourceGuard: fakeGuard as never,
   });
 
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected model call'));
@@ -306,17 +287,16 @@ studioPgTest('MAN-573 未定价、每日超限、暂停、并发恢复、撤权�
   });
   expect(await run('g-abort', s1, ac.signal)).toMatchObject({ terminalState: 'cancelled', proposedCount: 0 });
 
-  const reply = (...args: Parameters<typeof propose>) => assistantJson({ inquiryProposals: [propose(...args)] });
   fetchSpy.mockImplementationOnce(async () => {
     await seed(db, [holdSeed(id('hold-s1'), s1)]);
-    return reply(s1, '被撤权');
+    return proposals(propose(s1, '被撤权'));
   });
   const cancelled = (reason: string) => ({ terminalState: 'cancelled', reason, proposedCount: 0 });
   expect(await run('g-revoke', s1)).toMatchObject(cancelled('basis_revoked_or_stale'));
 
-  fetchSpy.mockImplementationOnce(async () => reply(sExt, '外源'));
+  fetchSpy.mockResolvedValueOnce(proposals(propose(sExt, '外源')));
   expect(await run('g-ext', sExt)).toMatchObject(cancelled('external_source_revoked'));
-  expect(extVerifyCount).toBeGreaterThanOrEqual(3);
+  expect(verifyFact.mock.calls.length).toBeGreaterThanOrEqual(3);
   expect(fetchSpy).toHaveBeenCalledTimes(3);
 
   const entered = Promise.withResolvers<void>();
@@ -324,7 +304,7 @@ studioPgTest('MAN-573 未定价、每日超限、暂停、并发恢复、撤权�
   fetchSpy.mockImplementationOnce(async () => {
     entered.resolve();
     await gate.promise;
-    return reply(s2, '并发', 0.12);
+    return proposals(propose(s2, '并发', 0.12));
   });
   const concurrent = () => run('g-conc', s2);
   const first = concurrent();
@@ -343,14 +323,14 @@ studioPgTest('MAN-573 未定价、每日超限、暂停、并发恢复、撤权�
   const [sDriftA, sDriftB] = mapIds(['s-drift-a', 's-drift-b'], id);
   await seed(db, concepts([sDriftA, sDriftB]));
   const driftDebts = [
-    { dimension: 'stale_exam_specs' as const, subjectId: sDriftA, detail: 'A', ageDays: 30, weight: 8 },
-    { dimension: 'stale_exam_specs' as const, subjectId: sDriftB, detail: 'B', ageDays: 20, weight: 6 },
+    debt('stale_exam_specs', sDriftA, 'A', 30, 8),
+    debt('stale_exam_specs', sDriftB, 'B', 20, 6),
   ];
   fetchSpy.mockImplementationOnce(async () => {
     await seed(db, [[id('dismiss-a'), blackboardEntryType, {
       kind: 'dismissal', summary: `dream-inquiry-reverify_stale_exam_spec-${sDriftA}`, cooldownUntilMs: now + 600_000,
     }, GRANT]]);
-    return assistantJson({ inquiryProposals: [propose(sDriftA, 'A', 0.2), propose(sDriftB, 'B', 0.2)] });
+    return proposals(propose(sDriftA, 'A', 0.2), propose(sDriftB, 'B', 0.2));
   });
   const rDrift = await faculty.runDreaming({
     nowMs: now + 30_000, cycleKey: 'g-s5-drift', entropy: driftDebts, dreamingBudgetUsd: 0.4,

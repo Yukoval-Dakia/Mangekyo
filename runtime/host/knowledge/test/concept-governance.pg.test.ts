@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import {
-  commandId, eraseOriginal, factId, isFactUnavailable, listLiveFactRows, snapshotFactReaders, type FactId,
+  factId, isFactUnavailable, listLiveFactRows, snapshotFactReaders, type FactId,
 } from '@mangekyo/kernel/host-api';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
@@ -24,7 +24,8 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  displayPaperItems, mutateFactAccess, seedStudioBatch, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  conceptAsset, displayPaperItems, eraseStudioFact, holdSeed, knowledgeEdge, lockedWrite, mutateFactAccess,
+  seedFactRows, seedStudioBatch, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 
@@ -34,10 +35,10 @@ const withConfig = async (prefix: string, run: () => Promise<void>) => {
   const config = openStudioTestConfig(prefix, {}, { intake: true });
   try { await run(); } finally { config.close(); }
 };
-const write = (
-  host: ReturnType<typeof studioHost>,
-  run: (tx: Parameters<typeof seedStudioFact>[0], tick: Parameters<typeof seedStudioFact>[1]) => unknown,
-) => host.lockedTx(tx => tx.withLearnerWrite(async tick => { await run(tx, tick); }));
+const bankDraft = (requestId: string, draftId: string, stem: string, conceptTags: string[], title = draftId) => ({
+  mode: 'bank', requestId, confirmedByLearner: true, expectedMaterialRev: 1,
+  purpose: 'teaching', linkConcepts: true, items: [{ draftId, title, stem, conceptTags }],
+});
 async function captureText(
   intake: ReturnType<typeof openIntake>, requestId: string, filename: string, text: string, purposePreset = 'learning',
 ) {
@@ -121,14 +122,10 @@ studioPgTest('MAN-672 拍卷复用获准别名，暂缓、私有和撤回实体�
   const host = studioHost(db), intake = openIntake(db, capture, content);
   const sheet = await captureText(intake, 'concept-paper', 'sheet.txt', '题面');
   const id = stableId('original');
-  await write(host, (tx, tick) => seedStudioFact(tx, tick, id, 'content.asset', {
-    kind: 'concept', title: '原概念', aliases: ['Ｖ Ａ', 'hidden', 'withdrawn'], blocks: [],
-  }, teaching));
-  const save = (draftId: string, ...conceptTags: string[]) => intake.confirmDrafts(sheet.id, {
-    mode: 'bank', requestId: `concept-${draftId}`, confirmedByLearner: true,
-    expectedMaterialRev: 1, purpose: 'teaching', linkConcepts: true,
-    items: [{ draftId, title: draftId, stem: '题干', conceptTags }],
-  });
+  const original = conceptAsset('原概念', { aliases: ['Ｖ Ａ', 'hidden', 'withdrawn'] });
+  await lockedWrite(db, (tx, tick) => seedStudioFact(tx, tick, id, 'content.asset', original, teaching));
+  const save = (draftId: string, ...tags: string[]) =>
+    intake.confirmDrafts(sheet.id, bankDraft(`concept-${draftId}`, draftId, '题干', tags));
   const first = await save('first', 'va', 'V A');
   expect(first).toMatchObject({ conceptIds: [id], createdConceptCount: 0, linkedEdgeCount: 1 });
   expect(await save('first', 'va', 'V A')).toEqual(first);
@@ -161,9 +158,9 @@ studioPgTest('MAN-672 拍卷复用获准别名，暂缓、私有和撤回实体�
     await mutateFactAccess(db, privateId!, { purpose: storage });
     await mutateFactAccess(db, withdrawn!, { retract: true });
     const ids = route === 'receipt' ? [erased!, await knowledgeNameId('concept', names[3]!)] : [erased!];
-    await eraseOriginal(db, host.scope, {
-      actor: 'learner', confirmed: true, requestId: commandId(stableId('erase', route)), root: erased!, expectedRev: 1,
-    }, async () => ({ ids, commandTypes: ['content.confirmIntakeQuestions'], hasObject: false }), async () => {});
+    await eraseStudioFact(db, erased!, stableId('erase', route), {
+      ids, commandTypes: ['content.confirmIntakeQuestions'],
+    });
     for (const [i, tag] of [...names, route + '未出现项'].entries()) {
       const draftId = 'probe-' + route + i;
       if (route === 'receipt') {
@@ -177,10 +174,8 @@ studioPgTest('MAN-672 拍卷复用获准别名，暂缓、私有和撤回实体�
         expect(indexed.conceptIds).not.toContain(result.body.captureReceipt.matchedConcept.id);
         continue;
       }
-      const result = await api('POST', '/api/materials/' + sheet.id + '/confirm-drafts', {
-        mode: 'bank', requestId: draftId, confirmedByLearner: true, expectedMaterialRev: 1,
-        purpose: 'teaching', linkConcepts: true, items: [{ draftId, title: draftId, stem: '题', conceptTags: [tag] }],
-      });
+      const result = await api('POST', '/api/materials/' + sheet.id + '/confirm-drafts',
+        bankDraft(draftId, draftId, '题', [tag]));
       expect(result).toMatchObject({ status: 201, body: { createdConceptCount: 1, linkedEdgeCount: 1 } });
       expect(indexed.conceptIds).not.toContain(result.body.conceptIds[0]);
       expect(await save('reuse-' + i, tag)).toMatchObject({ conceptIds: result.body.conceptIds, createdConceptCount: 0 });
@@ -220,17 +215,15 @@ for (const first of ['无学科', '数学']) studioPgTest(`MAN-672 向量同名�
     };
     const create = async (subject: string) => {
       const materialId = await captureSheet(subject);
-      const saved = await api('POST', '/api/materials/' + materialId + '/confirm-drafts', {
-        mode: 'bank', requestId: materialId, confirmedByLearner: true, expectedMaterialRev: 1,
-        purpose: 'teaching', linkConcepts: true, items: [{ draftId: 'a', title: tag, stem: tag, conceptTags: [tag] }],
-      });
+      const saved = await api('POST', '/api/materials/' + materialId + '/confirm-drafts',
+        bankDraft(materialId, 'a', tag, [tag], tag));
       expect(saved).toMatchObject({ status: 201, body: { createdConceptCount: 1, linkedEdgeCount: 1 } });
       const id = factId(saved.body.conceptIds[0]!), legacy = stableId('legacy', subject);
-      await write(host, async (tx, tick) => {
+      await lockedWrite(db, async (tx, tick) => {
         const current = await host.read(tx, 'teaching').fact(id, { mode: 'following' });
         expect(current.value).toMatchObject({ discipline: subject });
         const { basis } = parseAsset(current.value);
-        await seedStudioFact(tx, tick, legacy, 'content.asset', { kind: 'concept', title: tag, blocks: [], basis }, teaching);
+        await seedStudioFact(tx, tick, legacy, 'content.asset', conceptAsset(tag, { basis }), teaching);
       });
       return { id, legacy, materialId, intakeId: intakeIdFor(materialId) };
     };
@@ -265,10 +258,10 @@ for (const first of ['无学科', '数学']) studioPgTest(`MAN-672 向量同名�
       tags: { tags: ['discipline:数学', 'discipline:物理'] },
       mismatch: { discipline: '数学', basis: [ref(physics.intakeId)] }, same: { discipline: '数学' },
     };
-    await write(host, (tx, tick) => seedStudioBatch(tx, tick, 'content.asset',
-      Object.entries(examples).map(([title, fields]) => ({
-        id: stableId(title), data: { kind: 'concept', title, blocks: [], ...fields },
-      })), teaching));
+    const records = Object.entries(examples).map(([title, fields]) => ({
+      id: stableId(title), data: conceptAsset(title, fields),
+    }));
+    await lockedWrite(db, (tx, tick) => seedStudioBatch(tx, tick, 'content.asset', records, teaching));
     const reject = (key: string, id: string, into = stableId('same')) =>
       expect(send('content.mergeKnowledgeEntity', key, { ...change, id, into })).rejects
         .toBeInstanceOf(KnowledgeMergeConflict);
@@ -290,8 +283,7 @@ for (const first of ['无学科', '数学']) studioPgTest(`MAN-672 向量同名�
       }
     };
     const holdId = stableId('memory-hold', math.intakeId);
-    await write(host, (tx, tick) =>
-      seedStudioFact(tx, tick, holdId, 'companion.memoryHold', { target: math.intakeId, held: true }, storage));
+    await lockedWrite(db, (tx, tick) => seedFactRows(tx, tick, [holdSeed(holdId, math.intakeId)]));
     await checkDenied('held');
     await mutateFactAccess(db, holdId, { retract: true });
     await mutateFactAccess(db, math.intakeId, { purpose: storage });
@@ -317,25 +309,24 @@ studioPgTest('MAN-82/672 同一合并只走正式审批，核对双方修订并�
       id: stableId('copy', stableId(name)), purpose: 'teaching', asset,
     });
   }
-  await write(host, async (tx, tick) => {
-    const third = { id: stableId('third'), rev: 1, accessEpoch: '0' };
-    await seedStudioFact(tx, tick, third.id, 'content.asset', { kind: 'concept', title: '邻居', blocks: [] }, teaching);
-    await seedStudioFact(tx, tick, stableId('other'), 'content.asset',
-      { kind: 'concept', title: '同名', tags: ['discipline:physics'], blocks: [] }, teaching);
+  const third = stableId('third');
+  await lockedWrite(db, async (tx, tick) => {
+    await seedFactRows(tx, tick, [
+      [third, 'content.asset', conceptAsset('邻居'), teaching],
+      [stableId('other'), 'content.asset', conceptAsset('同名', { tags: ['discipline:physics'] }), teaching],
+    ]);
     for (const name of examples) {
-      await seedStudioFact(tx, tick, stableId(name), 'content.asset', {
-        kind: 'concept', title: '同名', aliases: [name],
-        blocks: [{ id: 'summary', parentId: null, body: { kind: 'text', text: name } }],
-      }, teaching);
-      const here = { ...third, id: stableId(name) }, source = { ...third, id: stableId('copy', here.id) };
-      await seedStudioFact(tx, tick, stableId('targets', here.id), 'content.knowledgeEdge', {
-        kind: 'targets_concept', from: { kind: 'question', sourceUse: source },
-        to: { kind: 'concept', sourceUse: here }, sourceUses: [source, here], scope: 'intake-confirmed',
-      }, teaching);
-      await seedStudioFact(tx, tick, stableId('edge', name), 'content.knowledgeEdge', {
-        kind: 'related_to', from: { kind: 'concept', sourceUse: here }, to: { kind: 'concept', sourceUse: third },
-        sourceUses: [here, third], scope: name,
-      }, teaching);
+      const here = stableId(name), source = stableId('copy', here);
+      const blocks = [{ id: 'summary', parentId: null, body: { kind: 'text', text: name } }];
+      const targets = knowledgeEdge('targets_concept', 'question', source, 'concept', here, {
+        scope: 'intake-confirmed',
+      });
+      const related = knowledgeEdge('related_to', 'concept', here, 'concept', third, { scope: name });
+      await seedFactRows(tx, tick, [
+        [here, 'content.asset', conceptAsset('同名', { aliases: [name], blocks }), teaching],
+        [stableId('targets', here), 'content.knowledgeEdge', targets, teaching],
+        [stableId('edge', name), 'content.knowledgeEdge', related, teaching],
+      ]);
     }
   });
   const { yellow } = (await api('GET', url)).body;
@@ -418,7 +409,6 @@ studioPgTest('MAN-82/672 同一合并只走正式审批，核对双方修订并�
       [], [],
     ]);
   });
-  const third = stableId('third');
   const direct = await sendAs('content.mergeKnowledgeEntity', 'direct', { ...change, id: third }, 'companion');
   const accept = (body: object) => api('POST', '/api/proposals/' + direct.proposals[0] + '/accept', body);
   expect([(await accept({})).status, (await accept({ targetIds: [third, to], targetRevisions: [1, 1] })).status])

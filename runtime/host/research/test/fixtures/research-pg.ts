@@ -1,6 +1,7 @@
+import { vi } from 'vitest';
 import {
-  createPropagationHooks, derivationId, openDurableJobs, recordCompletedEffect, storeSettledValue,
-  type Db, type DurableJobHandler,
+  createPropagationHooks, derivationId, listEffectRows, openDurableJobs, recordCompletedEffect, storeSettledValue,
+  type Db, type DurableJobHandler, type ManifestInput,
   type DbTransaction, type FactId, type JsonObject, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -37,10 +38,24 @@ export async function enablePaidResearch(db: Db, requestId: string, dailyBudgetU
   return companion;
 }
 
-export const assistantJson = (content: unknown, usage = { prompt_tokens: 40, completion_tokens: 20 }) =>
-  Response.json({
-    choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(content) } }], usage,
-  });
+export function priceFacultyModel(
+  { activeProviderId, model }: { activeProviderId: string; model: string }, inputPerMillion = 1, outputPerMillion = 2,
+) {
+  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify({
+    [activeProviderId]: { model, inputPerMillion, outputPerMillion },
+  }));
+}
+
+export const assistantResponse = (
+  message: { content: string | null; tool_calls?: unknown[] }, finish_reason: 'stop' | 'length' | 'tool_calls',
+  usage = { prompt_tokens: 40, completion_tokens: 20 },
+) => Response.json({ choices: [{ finish_reason, message: { role: 'assistant', ...message } }], usage });
+
+export const assistantJson = (content: unknown, usage?: Parameters<typeof assistantResponse>[2]) =>
+  assistantResponse({ content: JSON.stringify(content) }, 'stop', usage);
+
+export const effects = (db: Db, label: string, state?: 'done') =>
+  studioHost(db).snapshot(tx => listEffectRows(tx, { label, ...(state && { state }) }));
 
 export async function offeringScenario(db: Db) {
   const host = studioHost(db);
@@ -52,6 +67,31 @@ export async function offeringScenario(db: Db) {
     return result;
   }
   return { host, hooks, mods, register };
+}
+
+export const maintenanceUsage = { model: 'fixture-model', durationMs: 1 };
+
+const maintenanceProposal = (rationale: string) =>
+  ({ shouldAct: true, rationale, suggestedEdges: [], suggestedSummaryUpdates: [] });
+
+export function prepNoteProposal(id: FactId, rationale: string) {
+  const suggestedPrepNote = { title: '备课', focusConceptIds: [id], summary: '复习', actionSteps: ['画图'] };
+  return { ...maintenanceProposal(rationale), suggestedPrepNote };
+}
+
+export function verifiedExercise(
+  conceptId: FactId, prompt: string, answer: string, rationale: string, proposalReason = '',
+) {
+  const question = {
+    conceptId, prompt, answer, explanation: '相加', rationale,
+    completeness: { answerable: true, requiresDiagram: false, referents: [] },
+  };
+  const verifyQuestion = vi.fn(async () => ({
+    status: 'verified' as const, method: 'dual_solve' as const, solverAnswers: [answer, answer], pythonChecked: false,
+  }));
+  const proposal = { ...maintenanceProposal(proposalReason), suggestedQuestions: [question] };
+  const agent = vi.fn(async () => ({ proposal, usage: maintenanceUsage }));
+  return { agent, verifyQuestion };
 }
 
 export async function maintenance(db: Db, extra: Partial<Parameters<typeof openKnowledgeMaintenance>[1]> = {}) {
@@ -91,27 +131,16 @@ export async function createResearchPage(
   return { id, commandId: receipt.commandId };
 }
 
-export type SlotFactInput = {
-  kind: 'fact';
-  mode: 'following';
-  id: FactId;
-  rev: Revision;
-  accessEpoch: Tick;
+export type SlotFactInput = Extract<ManifestInput, { kind: 'fact' }> & { mode: 'following'; rev: Revision };
+type SettledSlot = Pick<Parameters<typeof storeSettledValue>[2], 'slotType' | 'key' | 'deriver'> & {
+  idSeed: readonly string[];
+  purpose: string;
+  value: JsonObject;
+  scope?: JsonObject;
 };
 
 export function publishSettledSlot(
-  tx: DbTransaction,
-  tick: Tick,
-  opts: {
-    idSeed: readonly string[];
-    slotType: string;
-    key: string;
-    deriver: string;
-    purpose: string;
-    value: JsonObject;
-    inputs: readonly SlotFactInput[];
-    scope?: JsonObject;
-  },
+  tx: DbTransaction, tick: Tick, opts: SettledSlot & { inputs: readonly SlotFactInput[] },
 ) {
   return storeSettledValue(tx, tick, {
     kind: 'publish', previous: null, id: derivationId(stableId(...opts.idSeed)),
@@ -130,7 +159,7 @@ export function readWitnessFacts(tx: ReadTransaction, ids: readonly FactId[]) {
 }
 
 export async function publishWitnessSlot(
-  tx: DbTransaction, tick: Tick, ids: readonly FactId[], slot: Omit<Parameters<typeof publishSettledSlot>[2], 'inputs'>,
+  tx: DbTransaction, tick: Tick, ids: readonly FactId[], slot: SettledSlot,
 ) {
   const facts = await readWitnessFacts(tx, ids);
   const inputs = facts.map(({ ref, accessEpoch }): SlotFactInput => ({

@@ -1,31 +1,12 @@
-import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { tempRepoFixture, writeFile } from './fixtures/temp-repo.mjs';
+import { withTempGitRepo, writeFile } from './fixtures/temp-repo.mjs';
 import { checkBaselineDirection, evaluateBaselineDirection } from './check-baseline-direction.mjs';
 
-const git = (root, args) =>
-  execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const withTempRepo = tempRepoFixture('mangekyo-baseline-direction-');
-const withTempGitRepo = fn => withTempRepo({}, root => {
-  for (const args of [
-    ['init', '-q', '-b', 'main'], ['config', 'user.email', 'baseline-direction@example.com'],
-    ['config', 'user.name', 'Baseline Direction Test'],
-  ]) git(root, args);
-  return fn(root);
-});
 const writeBaseline = (root, data) =>
   writeFile(root, 'scripts/ratchet-baselines.json', `${JSON.stringify(data, null, 2)}\n`);
-const commitAll = (root, message) => {
-  git(root, ['add', '--all']);
-  git(root, ['commit', '-q', '-m', message]);
-  return git(root, ['rev-parse', 'HEAD']).trim();
-};
 
-const evalModes = input => [
-  evaluateBaselineDirection(input).ok,
-  evaluateBaselineDirection({ ...input, release: true }).ok,
-  evaluateBaselineDirection({ ...input, postMerge: true }).ok,
-];
+const evalModes = input => [{}, { release: true }, { postMerge: true }]
+  .map(mode => evaluateBaselineDirection({ ...input, ...mode }).ok);
 
 describe('check-baseline-direction', () => {
   it.each([
@@ -48,33 +29,31 @@ describe('check-baseline-direction', () => {
     expect(evalModes(input)).toEqual([false, allowed, allowed]);
   });
 
-  it('requires a changed ADR covering the specific sub-key', async () => {
-    await withTempGitRepo(async root => {
+  it('requires a changed ADR covering the specific sub-key', () =>
+    withTempGitRepo(async ({ root, git, commit }) => {
       const adr = 'docs/adr/0020-test.md';
       const baseline = modules => ({ semanticRatchets: { hostDeepInternalImports: { modules } } });
       const check = () => checkBaselineDirection({ root, baseRef: 'main', env: {} });
       await writeBaseline(root, baseline(0));
       await writeFile(root, adr, 'hostDeepInternalImports.modules');
-      commitAll(root, 'base');
-      git(root, ['checkout', '-q', '-b', 'change']);
+      commit('base');
+      git('checkout', '-q', '-b', 'change');
       await writeBaseline(root, baseline(1));
-      commitAll(root, 'raise');
+      commit('raise');
       expect(await check()).toMatchObject({ ok: false, skipped: false });
       await writeFile(root, adr, 'hostDeepInternalImports.executors');
-      commitAll(root, 'unrelated ADR');
+      commit('unrelated ADR');
       expect((await check()).ok).toBe(false);
       await writeFile(root, adr, 'Raise hostDeepInternalImports.modules');
-      commitAll(root, 'cover raise');
+      commit('cover raise');
       expect(await check()).toMatchObject({ ok: true, skipped: false });
-    });
-  });
+    }));
 
-  it('MAN-205 fails closed when a push declares a base that cannot be read', async () => {
-    await withTempGitRepo(async root => {
+  it('MAN-205 fails closed when a push declares a base that cannot be read', () =>
+    withTempGitRepo(async ({ root, commit }) => {
       await writeBaseline(root, { lineBudgets: { kernel: 100 } });
-      commitAll(root, 'only commit');
+      commit('only commit');
       const env = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_BEFORE: 'a'.repeat(40) };
       expect(await checkBaselineDirection({ root, env })).toMatchObject({ ok: false, skipped: false });
-    });
-  });
+    }));
 });

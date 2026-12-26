@@ -2,29 +2,30 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
-import * as transport from '../api.ts';
+import {
+  buttonContaining, clickElement, flushMicrotasks, mountComponent, scoped, setInputValue,
+} from '../__tests__/dom-harness.ts';
 import type { Session } from '../api.ts';
 import { exploreCuriosity } from '../CuriosityEcho.tsx';
 import { recordNewSubmission } from '../deletion-watermark.ts';
-import { json as response, mockFetch } from '../__tests__/http';
+import { lifecycle, mockFetch, watermarked as json } from '../__tests__/http';
 import { purposeCapsuleLabel } from '../intake-purpose.ts';
 import { saveBookmark } from '../offline/commute-bookmarks.ts';
 import { TodayCommuteAudio } from '../today-v2/TodayCommuteAudio.tsx';
 import type { CompanionCitationPayload } from './AppShell.tsx';
 import * as deskEvents from './desk-lens-events.ts';
 import { CompanionCorePane, CompanionLensSlot, UnifiedDeskLens } from './DeskLens.tsx';
-import { invalidations, settings, stubViewport, turn, turnOnlyReceipt } from './__tests__/companion-fixtures.ts';
-import { mockSessionStream } from './__tests__/session-stream';
+import {
+  invalidations, lensProps, settings, stubViewport, turn, turnOnlyReceipt,
+} from './__tests__/companion-fixtures';
+import { mockCompanionReplies, mockSessionStream } from './__tests__/session-stream';
 
 const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 const RECORD_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA2';
 const P1 = '第一段：先划定系统边界。';
 const P2 = '第二段：检查非保守力是否做功。';
 const MULTI = `${P1}\n\n${P2}`;
-const CHATS = { data: [], error: false, reload: vi.fn() };
-const LENS = { settings, chats: CHATS, onOpenCompanion: vi.fn(), onOpenSettings: vi.fn() };
-const json = (body: unknown, status = 200) => response(body, status, { 'X-Deletion-Watermark': '0' });
+const LENS = lensProps();
 
 async function seedBookmark(id: string, title: string, spokenText: string) {
   recordNewSubmission(id);
@@ -41,20 +42,9 @@ it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收�
   mockSessionStream();
   await seedBookmark('seg-multi', '能量守恒', MULTI);
   await seedBookmark('seg-empty', '空白摘录', '');
-  const sent: Array<Record<string, unknown>> = [];
+  const { sent, saves } = mockCompanionReplies(index => `s-${index}`, '收到。');
   const handoffs: Array<[string, string, string | undefined]> = [];
-  const saves: unknown[] = [];
   let seq = 0;
-  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
-    const body = (init?.body ?? {}) as Record<string, unknown>;
-    if (path === '/me/open-questions') saves.push(body);
-    if (path !== '/sessions') return {};
-    sent.push(body);
-    return {
-      id: `s-${sent.length}`, caseId: 'companion', status: 'ready', currentTurnId: 't1',
-      turns: [{ ...turn, answer: String(body.question ?? ''), message: '收到。' }],
-    };
-  });
   function Harness({ sessionKey = 0, x }: { sessionKey?: number; x?: CompanionCitationPayload & { seq: number } }) {
     const [cite, setCite] = useState<(CompanionCitationPayload & { seq: number }) | undefined>();
     return <>
@@ -70,8 +60,10 @@ it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收�
   const toggle = view.container.querySelector<HTMLButtonElement>('button[aria-expanded]');
   if (toggle) await clickElement(toggle);
   await vi.waitFor(() => expect(view.container.querySelectorAll('.tv2-commute-ask')).toHaveLength(2));
-  const askBtn = (label: string) => [...view.container.querySelectorAll<HTMLButtonElement>('.tv2-commute-ask')]
-    .find(b => b.textContent?.includes(label))!;
+  const ask = async (label: string, sessionKey?: number) => {
+    if (sessionKey !== undefined) await view.rerender(<Harness sessionKey={sessionKey} />);
+    await clickElement(buttonContaining(view.container, label, '.tv2-commute-ask')!);
+  };
   const chip = () => view.container.querySelector('.companion-quote-chip');
   const input = () => view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
   const submit = () => act(async () => view.container.querySelector('form')!.requestSubmit());
@@ -83,7 +75,7 @@ it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收�
       .toEqual([excerpt ? MULTI : null, wantText]);
   };
 
-  await clickElement(askBtn('能量守恒'));
+  await ask('能量守恒');
   const defaultDraft = input().value;
   expect(handoffs[0]).toEqual(['通勤标记 · 能量守恒', MULTI, '能量守恒']);
   expect(defaultDraft).toContain('能量守恒');
@@ -102,8 +94,7 @@ it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收�
   for (const [i, [label, edit]] of cases.entries()) {
     const excerpt = label === '能量守恒';
     const own = (edit ?? defaultDraft) || null;
-    await view.rerender(<Harness sessionKey={i + 1} />);
-    await clickElement(askBtn(label));
+    await ask(label, i + 1);
     if (edit !== undefined) await setInputValue(input(), edit);
     await submit();
     expect(sent).toHaveLength(i + 1);
@@ -113,8 +104,7 @@ it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收�
     if (excerpt) expect(payload).toContain(`> ${P1}\n>\n> ${P2}`);
     assertBubble(view.container, own, excerpt);
     if (!own || own.includes('\n')) {
-      const save = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('把我的提问'));
-      await clickElement(save!);
+      await clickElement(buttonContaining(view.container, '把我的提问')!);
       const review = view.container.querySelector('.curiosity-review')!;
       expect(review.querySelector('textarea')?.value).toBe(own ?? '');
       const confirm = review.querySelector<HTMLButtonElement>('footer .m3-btn--filled')!;
@@ -146,29 +136,24 @@ it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收�
     [50, () => clickElement(view.container.querySelector('.desk-lens-toolbar-actions button')!), '今天'],
     [51, () => view.rerender(<Harness sessionKey={51} x={citeB()} />), '正文B'],
   ] as const) {
-    await view.rerender(<Harness sessionKey={k} />);
-    await clickElement(askBtn('能量守恒'));
+    await ask('能量守恒', k);
     await switchToB();
     expect([input().value, localStorage.getItem('mangekyo:draft:drawer:new')]).toEqual(['', null]);
     await submit();
     const q = String(sent.at(-1)?.question ?? '');
     expect([q.includes(wantB), q.includes(defaultDraft), q.includes('能量守恒')]).toEqual([true, false, false]);
   }
-  await view.rerender(<Harness sessionKey={52} />);
-  await clickElement(askBtn('能量守恒'));
+  await ask('能量守恒', 52);
   await setInputValue(input(), '我改过的追问');
   await view.rerender(<Harness sessionKey={52} x={citeB()} />);
   expect(input().value).toBe('我改过的追问');
 
   localStorage.setItem('mangekyo:draft:drawer:new', '未发送旧草稿');
-  await view.rerender(<Harness sessionKey={99} />);
-  await clickElement(askBtn('能量守恒'));
+  await ask('能量守恒', 99);
   expect(input().value).toBe('未发送旧草稿');
   const pickPurpose = async (p: 'turn_only' | 'save_only') => {
     await clickElement(view.container.querySelector('.purpose-capsule-trigger')!);
-    const btn = [...view.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-      .find(b => b.textContent?.includes(purposeCapsuleLabel(p)))!;
-    await clickElement(btn);
+    await clickElement(buttonContaining(view.container, purposeCapsuleLabel(p), '[role="menuitemradio"]')!);
   };
   await pickPurpose('turn_only');
   expect(chip()).toBeNull();
@@ -198,7 +183,7 @@ it.each([
   stubViewport(desktop);
   mockSessionStream();
   const fetchLog = mockFetch(async (url, init) => {
-    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] });
+    if (url.endsWith('/api/lifecycle')) return lifecycle();
     if (url.endsWith('/api/intake')) return turnOnlyReceipt(MATERIAL, init);
     if (url.endsWith('/api/sessions')) {
       const q = (JSON.parse(String(init?.body ?? '{}')) as { question?: string }).question;
@@ -211,7 +196,7 @@ it.each([
   const noop = vi.fn();
   const lens = (open: boolean, route = `/materials/records/${RECORD_ID}`) => (
     <UnifiedDeskLens open={open} slot="companion" onSlotChange={noop} onClose={noop} route={route} pageLabel="记录"
-      settings={settings} chats={CHATS} onNavigate={noop} onOpenSettings={noop}
+      settings={settings} chats={LENS.chats} onNavigate={noop} onOpenSettings={noop}
       onNavigateOriginal={noop} onReturnNavigate={noop} onAskFromBacktrace={noop} />
   );
   await using view = scoped(await mountComponent(lens(true)));

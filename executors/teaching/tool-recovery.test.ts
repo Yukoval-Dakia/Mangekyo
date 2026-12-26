@@ -4,7 +4,7 @@ import {
   type AgentSpec, type SuspendableOptions, type ToolResultArchive, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import { buildLearningToolSpecs, learningHostDefinitions, sandboxSpec } from './learning-tools.ts';
-import { jsonCheckpoint, toolCall as call } from '../agent-platform/test/rounds.ts';
+import { jsonCheckpoint, toolCall as call, toolRounds } from '../agent-platform/test/rounds.ts';
 
 const exhausted = { ok: false, code: 'limit_exceeded', recovery_exhausted: true };
 const ctx = (archive: ToolResultArchive, step: number) =>
@@ -170,16 +170,32 @@ it('MAN-632 checks native and proxy calls against the same grant and restored re
     tools: () => new ToolRegistry({ toolSurface: { kind: 'progressive', archive: true },
       specs: [ask, sandbox, { ...authorized, name: 'other', discoverable: true }, ...(revoked ? [] : [open])] }),
   };
-  let round = 0; const charged: number[] = []; const before = vi.fn();
+  const charged: number[] = [];
+  const before = vi.fn();
   const outcomes: string[] = [];
   const calc = (id: string, index: number, proxy = false) => {
     const args = { inputs: [refs[index]], code: 'print(' + id + ')' };
     return proxy ? call(id, 'call_discovered_tool', { tool: 'run_sandbox', arguments: args })
       : call(id, 'run_sandbox', args);
   };
+  const find = (id: string) => call(id, 'find_tools', { query: 'lookup' });
+  const { transport, requests, sent } = toolRounds([
+    [call('guess', 'lookup', { refs: 'x' }), find('f'), find('g')],
+    [
+      call('bad', 'lookup'), call('one', 'lookup', { refs: 'a' }),
+      call('two', 'call_discovered_tool', { tool: 'lookup', arguments: { refs: 'b' } }),
+      call('alias', 'lookup', { refs: 'alias' }),
+    ],
+    () => [
+      calc('1', 0), call('pause', 'ask'), calc('2', 2, true), calc('3', 0),
+      call('mixed', 'run_sandbox', { inputs: [refs[1], refs[0]], code: 'print(0)' }),
+      calc('4', 1), calc('5', 1, true), call('denied', 'lookup', { refs: 'c' }),
+      call('read', 'open_tool_result', { handle: refs[1] }),
+    ],
+  ]);
   const options: SuspendableOptions = {
     provider: { model, baseUrl: 'https://example.test/v1' }, turnId: 'targets',
-    checkpointStore: jsonCheckpoint(),
+    checkpointStore: jsonCheckpoint(), transport,
     hooks: { beforeToolCall: before, afterToolCall({ name, result }) {
       if (name === 'lookup' && !result.isError) refs.push(JSON.parse(result.content).handle);
       if (name === 'run_sandbox') outcomes.push(JSON.parse(result.content).code ?? 'ok');
@@ -190,30 +206,15 @@ it('MAN-632 checks native and proxy calls against the same grant and restored re
       return JSON.stringify(charged.length === 4 ? { ok: true, text: 'verified', artifacts: [] }
         : { ok: false, code: 'execution_failed', field: 'code', message: String(req.index) });
     } },
-    transport: async (_, body) => {
-      const names = JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
-      expect(names.filter((n: string) => n === 'lookup')).toHaveLength(round === 1 || round === 2 ? 1 : 0);
-      const find = (id: string) => call(id, 'find_tools', { query: 'lookup' });
-      if (round === 0 || revoked) expect(body).not.toContain(marker);
-      if (round++ === 0) return { model, toolCalls: [call('guess', 'lookup', { refs: 'x' }), find('f'), find('g')] };
-      if (round === 2) return { model, toolCalls: [
-        call('bad', 'lookup'), call('one', 'lookup', { refs: 'a' }),
-        call('two', 'call_discovered_tool', { tool: 'lookup', arguments: { refs: 'b' } }),
-        call('alias', 'lookup', { refs: 'alias' }),
-      ] };
-      if (round === 3) return { model, toolCalls: [
-        calc('1', 0), call('pause', 'ask'), calc('2', 2, true), calc('3', 0),
-        call('mixed', 'run_sandbox', { inputs: [refs[1], refs[0]], code: 'print(0)' }),
-        calc('4', 1), calc('5', 1, true), call('denied', 'lookup', { refs: 'c' }),
-        call('read', 'open_tool_result', { handle: refs[1] }),
-      ] };
-      return { model, content: 'done' };
-    },
   };
   const first = await runAgent(spec, null, options);
+  expect(sent[0]).not.toContain(marker);
+  expect(sent).toHaveLength(3);
   if (first.kind !== 'suspended') throw new Error('Expected pause'); expect(charged).toHaveLength(1);
   revoked = true; const resumed = await resumeAgent(first.checkpoint, { ok: true }, spec, null, options);
   if (resumed.kind !== 'done') throw new Error('Expected completion'); expect(refs).toHaveLength(3);
+  expect(sent[3]).not.toContain(marker);
+  expect(requests.map(r => r.tools!.filter(t => t.function.name === 'lookup').length)).toEqual([0, 1, 1, 0]);
   expect(charged).toHaveLength(4);
   expect(before.mock.calls.filter(([c]) => c.name === 'run_sandbox')).toHaveLength(4);
   expect(outcomes).toEqual([

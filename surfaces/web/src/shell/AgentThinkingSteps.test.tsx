@@ -7,29 +7,16 @@ import type { Session } from '../api.ts';
 import { humanizeAgentStepLabel, resolveAgentStepLabel } from '../learning-labels';
 import { AgentThinkingSteps } from './AgentThinkingSteps';
 import { CompanionCorePane } from './DeskLens.tsx';
-import { resetPaperHintWitnesses } from './companion-paper-hints';
-import { settings, turn } from './__tests__/companion-fixtures';
-import { sessionStream } from './__tests__/session-stream';
+import { settings } from './__tests__/companion-fixtures';
+import { pendingSession, resetSession, sessionStream, textPrompt } from './__tests__/session-stream';
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-  localStorage.clear();
-  sessionStorage.clear();
-  resetPaperHintWitnesses();
-  history.replaceState(null, '', '/');
-});
+afterEach(resetSession);
 
 const findTools = { id: '0:f1', name: 'find_tools', label: 'Find tools', status: 'running' } as const;
 const firstAsk = { id: '0:a1', name: 'ask_learner', label: '等你回答', status: 'running' } as const;
 const nextAsk = { ...firstAsk, id: '1:a2', label: '互动追问' };
-const question = (number: number, fallback: string) => ({
-  checkId: 'c' + number, fallback, skippable: true,
-  promptMkx: `<InputSlot inputKind="text" label="作答${number}" bindSlot="s"/>`,
-  slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
-});
-const prompt1 = question(1, '第一问');
-const prompt2 = question(2, '第二问');
+const prompt1 = textPrompt('c1', '作答1', '第一问', true);
+const prompt2 = textPrompt('c2', '作答2', '第二问', true);
 
 function checkingStream(session: Session) {
   const { stream, emit } = sessionStream(1);
@@ -52,26 +39,19 @@ it('MAN-382 R31-7 进度摘要与展开明细共用稳定工具映射，覆盖�
   ] as const) {
     expect(resolveAgentStepLabel({ ...step, status: 'running' }), step.label).toBe(expected);
   }
-  for (const noisy of [
-    { name: 'unknown_tool', label: 'Tool · secret_tool', status: 'running' as const },
-    { name: 'unknown_tool', label: 'Some English Label', status: 'running' as const },
-    { name: 'unknown_tool', label: 'find_tools(query="secret_param")', status: 'running' as const },
-    { name: '', label: '   ', status: 'running' as const },
-  ]) {
-    const out = resolveAgentStepLabel(noisy, { fallback: '处理相关步骤' });
+  for (const label of ['Tool · secret_tool', 'Some English Label', 'find_tools(query="secret_param")', '   ']) {
+    const step = { name: label.trim() ? 'unknown_tool' : '', label, status: 'running' as const };
+    const out = resolveAgentStepLabel(step, { fallback: '处理相关步骤' });
     expect(out).not.toMatch(/secret_tool|Some English Label|secret_param|Find tools|Tool ·/);
     expect(out.trim().length).toBeGreaterThan(0);
   }
   const traceOut = [
-    humanizeAgentStepLabel('Find tools'),
-    humanizeAgentStepLabel('find_tools {"query":"secret_arg"}'),
-    humanizeAgentStepLabel('MCP · notion / secret_search'),
-    humanizeAgentStepLabel('等你回答'),
-  ].join(' | ');
+    'Find tools', 'find_tools {"query":"secret_arg"}', 'MCP · notion / secret_search', '等你回答',
+  ].map(label => humanizeAgentStepLabel(label)).join(' | ');
   expect(traceOut).not.toMatch(/Find tools|find_tools|secret_arg|notion|secret_search|等你回答/);
 
   const steps = [
-    { id: 's1', name: 'find_tools', label: 'Find tools', summary: 'Found 2 tools', status: 'running' as const },
+    { ...findTools, id: 's1', summary: 'Found 2 tools' },
     {
       id: 's2', name: 'mcp_srv_abcdef123456', label: 'MCP · srv / secret_fn',
       summary: '{"token":"x"}', status: 'done' as const,
@@ -119,7 +99,7 @@ it('MAN-382 收到追问才等待，已提交时续讲，下一问按独立步�
 
 it('MAN-382 R31-4/7 仅真实待答显等候，失败可重试，提交/跳过后保留已办不残留，二次追问与重连防复活', async () => {
   vi.stubGlobal('EventSource', { OPEN: 1, CLOSED: 2 });
-  const session: Session = { id: 's-382', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
+  const session = pendingSession('s-382');
   const s1 = checkingStream(session);
   const s2 = checkingStream(session);
   const connect = vi.spyOn(transport, 'sessionEvents').mockReturnValueOnce(s1.stream).mockReturnValue(s2.stream);
@@ -159,14 +139,14 @@ it('MAN-382 R31-4/7 仅真实待答显等候，失败可重试，提交/跳过�
   expect(pendingInput()).toBeTruthy();
 
   await setInputValue(pendingInput()!, '答案A');
-  const submitBtn = () => [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-interaction button')]
-    .find(btn => btn.textContent === '提交回答')!;
-  await clickElement(submitBtn());
+  const button = (label: string) => [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-interaction button')]
+    .find(btn => btn.textContent === label)!;
+  await clickElement(button('提交回答'));
   expect(view.container.querySelector('.mkx-interaction [role="alert"]')).toBeTruthy();
   expect(pendingInput()).toBeTruthy();
-  expect(submitBtn().disabled).toBe(false);
+  expect(button('提交回答').disabled).toBe(false);
 
-  await clickElement(submitBtn());
+  await clickElement(button('提交回答'));
   expect(post).toHaveBeenCalledTimes(2);
   expectContinued('2/2');
   expect(view.container.querySelector('.agent-live')?.getAttribute('role')).toBe('status');
@@ -190,9 +170,7 @@ it('MAN-382 R31-4/7 仅真实待答显等候，失败可重试，提交/跳过�
     s1.ask(prompt2);
   });
   expect(view.container.querySelector('[data-state="pending"] [aria-label="作答2"]')).toBeTruthy();
-  const skipBtn = [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-interaction button')]
-    .find(btn => btn.textContent === '跳过')!;
-  await clickElement(skipBtn);
+  await clickElement(button('跳过'));
   expect(post).toHaveBeenLastCalledWith('/interactions/c2/respond', { skipped: true });
   expectContinued('3/3');
 

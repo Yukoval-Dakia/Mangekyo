@@ -9,7 +9,9 @@ import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { openTakeaway } from '../../classroom-workbook/takeaway.ts';
-import { conceptId, fixture, id, linkedQuestion, paperId } from '../../classroom-workbook/test/workbook-evidence.ts';
+import {
+  conceptId, fixture, id, linkedQuestion, paperId, seedPaperAttempt,
+} from '../../classroom-workbook/test/workbook-evidence.ts';
 import {
   eraseStudioFact, holdSeed, lockedWrite, mutateFactAccess, seedFactRows, seedStudioFact, seedStudioRevisions,
   studioPgTest,
@@ -25,6 +27,10 @@ import { discoverUnderstandingTodos, openUnderstandingExtraction } from '../rese
 
 type Host = ReturnType<typeof studioHost>;
 type Send = ReturnType<typeof studioTestCommands>['send'];
+const declarePreference = (send: Send, key: string, text: string, scope: object, factKey = key) =>
+  send('learner.declarePreference', key, { id: id(factKey), data: { text, scope } });
+const studyTurn = (sessionId: string, answer: string) =>
+  ({ sessionId, caseId: 'companion', parentId: null, answer, model: 'm', baseUrl: 'http://localhost' });
 const allowAttempt = (send: Send, paperId: string, attemptId: string) =>
   send('activity.setWorkbookResearchUse', 'use', { paperId, attemptId, revision: 1, allowed: true });
 const hold = (db: Db, key: string, target: string) =>
@@ -77,8 +83,8 @@ type Selection = Parameters<typeof readCurrentLearningObject>[1];
 async function submitTurn(host: Host, send: Send, key: string, selected: Selection) {
   const current = await host.snapshot(tx => readCurrentLearningObject(tx, selected, () => true));
   await send('activity.submitTurn', key, { id: id(key), data: {
-    sessionId: id(key), caseId: 'companion', parentId: null, answer: '为什么要移项？', allowBackgroundUnderstanding: true,
-    model: 'm', baseUrl: 'http://localhost', currentObject: { ...selected, basisDigest: current!.basisDigest },
+    ...studyTurn(id(key), '为什么要移项？'), allowBackgroundUnderstanding: true,
+    currentObject: { ...selected, basisDigest: current!.basisDigest },
   } });
 }
 
@@ -92,9 +98,7 @@ studioPgTest('MAN-674 无关修改放行，按作用域隔离偏好、声明和�
   const { send } = studioTestCommands(db, [companion, learner], 'govern', 'storage');
   const allowed = ['free', 'scoped', 'early', 'claimNote', 'assertionNote', 'latePreference'].map(id);
   const notes = [...allowed, ...['managed', 'held', 'revoked'].map(id)]; const markdown = '我每次都先列方程再代入数值';
-  await send('learner.declarePreference', 'early', {
-    id: id('existing'), data: { text: '先讲定义', scope: { context: id('early') } },
-  });
+  await declarePreference(send, 'early', '先讲定义', { context: id('early') }, 'existing');
   const materials = new Map([[id('claimNote'), id('book')], [id('assertionNote'), id('sheet')]]);
   await lockedWrite(db, async (tx, tick) => {
     const seed = seedStudioFact.bind(null, tx, tick);
@@ -159,14 +163,10 @@ studioPgTest('MAN-674 页面偏好按材料学科隔离，缺失或暂缓的材�
         { source, title: '笔记', markdown: '先画图' }, ['storage', researchPurpose]);
     }
   });
-  await send('learner.declarePreference', 'subject', {
-    id: id('subject'), data: { text: '先讲定义', scope: { activity: 'page', subject: '物理' } },
-  });
+  await declarePreference(send, 'subject', '先讲定义', { activity: 'page', subject: '物理' });
   expect(await Promise.all(['note物理', 'note数学', 'note', 'note失效'].map(key => inspect(host, key))))
     .toEqual([[['markdown', false]], [['markdown', true]], [['markdown', false]], []]);
-  await send('learner.declarePreference', 'unknown', {
-    id: id('unknown'), data: { text: '分步说明', scope: { activity: 'custom', context: id('source数学') } },
-  });
+  await declarePreference(send, 'unknown', '分步说明', { activity: 'custom', context: id('source数学') });
   expect(await inspect(host, 'note数学')).toEqual([['markdown', false]]);
   await hold(db, 'held', id('source数学'));
   expect(await inspect(host, 'note数学')).toEqual([]);
@@ -184,9 +184,7 @@ studioPgTest('MAN-674 交入校正与作品交互依赖的材料、回合和挂�
       extraction: { status: 'corrected', method: 'learner', text: '更正', pages: 1, error: null,
         truncated: false, warnings: [], characterCount: 2 },
     }, allow);
-    await seed(turnId, 'activity.studyTurn', {
-      sessionId: turnId, caseId: 'companion', parentId: null, answer: '提问', model: 'm', baseUrl: 'http://localhost',
-    });
+    await seed(turnId, 'activity.studyTurn', studyTurn(turnId, '提问'));
     await seed(mountId, 'content.mountedArtifact', { turnId });
     await seed(id('action'), 'activity.artifactAction', {
       turnId, mountId, sessionId: turnId, requestId: 'request', stateRev: 1, action: { intent: '测试' },
@@ -213,7 +211,7 @@ studioPgTest('MAN-674 教材追问重验页版、授权代次和上游材料', a
     for (const [key, rev, accessEpoch] of [['older', 1, '0'], ['stale', 2, '1'], ['current', 2, '0']] as const) {
       const sessionId = id(key);
       await seedStudioFact(tx, tick, sessionId, 'activity.studyTurn', {
-        sessionId, caseId: 'companion', parentId: null, answer: '为什么变号？', model: 'm', baseUrl: 'http://localhost',
+        ...studyTurn(sessionId, '为什么变号？'),
         allowBackgroundUnderstanding: true, textbookAsk: {
           pageId: id('page'), rev, accessEpoch, blockId: 'b', kind: 'text_ask', purpose: 'learning',
           occurredAt: new Date().toISOString(),
@@ -236,9 +234,7 @@ studioPgTest('MAN-674 教材追问重验页版、授权代次和上游材料', a
 studioPgTest('MAN-674 对话选中页命中笔记偏好，只授权教学的学科不能排除冲突', async db => {
   const host = studioHost(db); const [activity, learner] = await loadStudioTestModules('activity', 'learner');
   const { send } = studioTestCommands(db, [activity, learner], 'selected', 'storage');
-  await send('learner.declarePreference', 'pref', {
-    id: id('pref'), data: { text: '先画图', scope: { activity: 'notes', subject: '物理' } },
-  });
+  await declarePreference(send, 'pref', '先画图', { activity: 'notes', subject: '物理' });
   for (const key of ['local', 'teaching']) {
     const selected = { kind: 'page' as const, id: id(key + 'Note'), rev: 1 };
     await lockedWrite(db, (tx, tick) => seedStudioFact(tx, tick, selected.id, 'activity.organizerNote',
@@ -266,14 +262,15 @@ studioPgTest('MAN-674 共享材料被暂缓时只排除引用它的题位', asyn
 });
 
 studioPgTest('MAN-674 当前题位的直绑概念和题库考查边均受暂缓约束', async db => {
-  const base = await fixture(db); const { activity, host, question, workbook, savePaper, submit } = base;
+  const base = await fixture(db);
+  const { activity, host, question } = base;
   const [companion] = await loadStudioTestModules('companion');
   const { send } = studioTestCommands(db, [activity, companion], 'turn', 'storage');
-  const paper = id('linked'), attempt = id('answer');
   const bank = { ...await linkedQuestion(base), id: 'q2', conceptIds: [] };
-  await savePaper('linked', paper, [question, bank, { ...question, id: 'q3', conceptIds: [] }]);
-  await submit('answer', paper, { q1: '1', q2: '1', q3: '1' });
-  await workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  const { attempt } = await seedPaperAttempt(base, {
+    paperKey: 'linked', questions: [question, bank, { ...question, id: 'q3', conceptIds: [] }],
+    attemptKey: 'answer', answer: { q1: '1', q2: '1', q3: '1' }, grant: true,
+  });
   for (const itemId of ['q1', 'q2', 'q3']) {
     await submitTurn(host, send, itemId, { kind: 'attempt', id: attempt, rev: 2, itemId });
     expect(await inspect(host, itemId)).toEqual([['message', true]]);
@@ -364,9 +361,7 @@ studioPgTest('MAN-674 同卷不同概念只向抽取器发送未暂缓的题位'
   await savePaper('multi', paperIdValue, [question, { ...question, id: 'q2', prompt: '计算 1+1', conceptIds: [other] }]);
   await submit('partial', paperIdValue, { q1: '1', q2: '2' });
   await allowAttempt(send, paperIdValue, attemptId);
-  await send('learner.declarePreference', 'math', {
-    id: id('math'), data: { text: '先画图', scope: { activity: 'attempt', subject: '数学' } },
-  });
+  await declarePreference(send, 'math', '先画图', { activity: 'attempt', subject: '数学' });
   await send('companion.setMemoryHold', 'hold', { target: conceptId, held: true });
   expect(await inspect(host, 'partial')).toEqual([['q2', false]]);
   const tasks = await discover(host);

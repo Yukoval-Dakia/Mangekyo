@@ -4,8 +4,12 @@ import type { GardeningInboxPlan } from '@mangekyo/module-companion/views/kb-gar
 import { expect, vi } from 'vitest';
 import { openLibrary } from '../../classroom-workbook/library.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import {
+  knowledgeEdge, mapIds, mutateFactAccess, seedStudioFacts, studioPgTest,
+} from '../../companion/test/fixtures/studio-pg.ts';
+import { seedStudio } from '../../companion/test/companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { tbPage } from '../../research/test/fixtures/research-pg.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { gardeningRoutePack, readGardeningEffects } from '../kb-gardening.ts';
 import { encodePassageRef } from '../bus-surface.ts';
@@ -16,8 +20,7 @@ studioPgTest('passage routes preserve overlapping offsets, pinned text and purpo
   const { send } = studioTestCommands(db, [content], 'man220-passage', 'storage');
   const id = stableId('man220-passage', 'textbook');
   await send('content.createTextbookPage', 'create', {
-    id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
-    page: { title: '旧版本教材', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: 'ababa!' } }] },
+    id, clientEditSeq: 0, purpose: ['storage', 'teaching'], page: tbPage('旧版本教材', 'ababa!'),
   });
   const saved = await library.capture({ requestId: 'man220-own', title: '仅保存', text: 'ababa!' }, '0');
   await using http = await startStudioHttp(db, {}, { library });
@@ -70,49 +73,36 @@ studioPgTest('MAN-449 园艺按实际引用与授权复核教材依据和知识�
   const route = gardeningRoutePack(db, { content, learner, carePause: { paused: async () => false } });
   await using http = await startStudioHttp(db, { routePacks: [route] });
   const api = studioJsonApi<GardeningInboxPlan>(http.origin, { strict: true }), path = '/api/kb/gardening';
-  const [page, asset, edge, restored, missing, other, concept, question] =
-    ['page', 'discipline', 'edge', 'restored', 'missing', 'other', 'concept', 'question'].map(k => stableId('449-' + k)) as [
-      string, string, string, string, string, string, string, string,
-    ];
-  const purpose = ['storage', 'teaching'], use = (id: string) => ({ id, rev: 1, accessEpoch: '0' });
-  const link = (id: string) => ({
-    kind: 'derived_from', scope: 'course', from: { kind: 'chapter', sourceUse: use(page) },
-    to: { kind: 'source', sourceUse: use(id) }, sourceUses: [use(page), use(id)],
-  });
+  const purpose = ['storage', 'teaching'];
+  const [page, asset, edge, restored, missing, other, concept, question, erased, alias, claim] = mapIds([
+    'page', 'discipline', 'edge', 'restored', 'missing', 'other', 'concept', 'question', 'erased', 'alias', 'claim',
+  ], key => stableId('449-' + key));
+  const link = (id: string) => knowledgeEdge('derived_from', 'chapter', page, 'source', id, { scope: 'course' });
   const facts = () => db.snapshot({ learner: studioLearner }, tx => readFactsWithRevs(tx, { includeRetracted: true }));
   const scan = async () => (await api('GET', path)).body;
   const accept = (key: string, input: object) =>
     api('POST', path + '/actions', { requestId: stableId(key), action: 'accept', ...input });
-  type SeedTx = Parameters<typeof seedStudioFact>[0];
-  type SeedTick = Parameters<typeof seedStudioFact>[1];
-  const write = (run: (tx: SeedTx, tick: SeedTick) => Promise<void>) =>
-    db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => run(tx, tick)));
-  await write(async (tx, tick) => {
-    for (const [id, type, data, opts] of [
-      [asset, 'content.asset', { kind: 'discipline', title: '微积分' }],
-      [page, 'content.textbookPage', {
-        title: '讲义', basis: [{ id: asset, rev: 1, epoch: '0', type: 'content.asset' }],
-        blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '正文' } }],
-      }, { author: 'companion' as const }],
-      [concept, 'content.asset', { kind: 'concept' }],
-      [question, 'content.asset', { kind: 'question', blocks: [{ body: { allOf: [page] } }] }],
-      [edge, 'content.knowledgeEdge', link(asset)], [stableId('449-link'), 'content.knowledgeEdge', link(concept)],
-    ] as [string, string, unknown, { author?: 'companion' }?][]) await seedStudioFact(tx, tick, id, type, data, purpose, opts);
-  });
+  const basis = [{ id: asset, rev: 1, epoch: '0', type: 'content.asset' }];
+  await seedStudioFacts(db, [
+    [asset, 'content.asset', { kind: 'discipline', title: '微积分' }, purpose],
+    [page, 'content.textbookPage', tbPage('讲义', '正文', { basis }), purpose, { author: 'companion' }],
+    [concept, 'content.asset', { kind: 'concept' }, purpose],
+    [question, 'content.asset', { kind: 'question', blocks: [{ body: { allOf: [page] } }] }, purpose],
+    [edge, 'content.knowledgeEdge', link(asset), purpose],
+    [stableId('449-link'), 'content.knowledgeEdge', link(concept), purpose],
+  ]);
   const before = await facts(), legacy = { proposalId: `yellow:dangling:edge:${edge}:toId:${asset}` };
   expect([await scan(), await accept('old', legacy), await facts()]).toMatchObject([
     { radar: { danglingReferences: [] }, green: [], yellow: [] },
     { status: 409, body: { code: 'proposal_mismatch' } }, before,
   ]);
-  await write(async (tx, tick) => {
-    await seedStudioFact(tx, tick, other, 'content.knowledgeEdge', link(restored), purpose);
-    await seedStudioFact(tx, tick, missing, 'content.knowledgeEdge', link(stableId('absent')), purpose);
-  });
+  await seedStudioFacts(db, [
+    [other, 'content.knowledgeEdge', link(restored), purpose],
+    [missing, 'content.knowledgeEdge', link(stableId('absent')), purpose],
+  ]);
   const { yellow } = await scan();
   const changed = yellow.find(p => p.targetIds[0] === other)!, valid = yellow.find(p => p.targetIds[0] === missing)!;
-  await write(async (tx, tick) => {
-    await seedStudioFact(tx, tick, restored, 'content.asset', { kind: 'capture', title: '微积分' }, purpose);
-  });
+  await seedStudioFacts(db, [[restored, 'content.asset', { kind: 'capture', title: '微积分' }, purpose]]);
   const snapshot = await facts();
   expect([await accept('restored', changed), await accept('batch', { batch: true, proposals: [valid, changed] }), await facts()])
     .toMatchObject([{ status: 409 }, { status: 409 }, snapshot]);
@@ -134,13 +124,13 @@ studioPgTest('MAN-449 园艺按实际引用与授权复核教材依据和知识�
       .toMatchObject([{ targetIds: [holder, target], detail: { danglingReason: 'revoked' } }, { status: 200 }]);
   };
   await acceptRevoked(page, concept);
-  const erased = stableId('449-erased'), alias = stableId('449-alias'), claim = stableId('449-claim');
-  await write(async (tx, tick) => {
+  await seedStudio(db, async (seed, tx, tick) => {
     await tx.insert('tombstones', { learner_id: studioLearner, kind: 'fact', id: erased, generation: tick });
-    await seedStudioFact(tx, tick, alias, 'content.asset', { kind: 'concept', merged_into: erased }, purpose);
-    await seedStudioFact(tx, tick, claim, 'companion.claim', {}, purpose);
-    for (const id of [erased, alias, claim])
-      await seedStudioFact(tx, tick, stableId('edge', id), 'content.knowledgeEdge', link(id), purpose);
+    await seed(alias, 'content.asset', { kind: 'concept', merged_into: erased }, purpose);
+    await seed(claim, 'companion.claim', {}, purpose);
+    for (const id of [erased, alias, claim]) {
+      await seed(stableId('edge', id), 'content.knowledgeEdge', link(id), purpose);
+    }
   });
   await mutateFactAccess(db, claim, { retract: true });
   const cleanup = (await scan()).yellow.filter(p => p.targetIds[0] === stableId('edge', p.targetIds[1]!));

@@ -12,7 +12,9 @@ async function dropPooledSchemas(pool: pg.Pool) {
 
 export default async function setup() {
   const connectionString = process.env.MANGEKYO_TEST_DATABASE_URL;
-  if (!connectionString) return;
+  if (!connectionString?.trim()) {
+    throw new Error('Set MANGEKYO_TEST_DATABASE_URL to a disposable PostgreSQL 18 database before running PG tests.');
+  }
   const pool = new pg.Pool({ connectionString, max: 1, options: '-c synchronous_commit=off' });
   try {
     await dropPooledSchemas(pool);

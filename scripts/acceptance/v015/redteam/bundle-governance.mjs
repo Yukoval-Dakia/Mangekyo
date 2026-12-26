@@ -1,9 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { checkStructure } from '../../../check-structure.mjs';
+import { analyzeTestHealth, evaluateTestBudget } from '../../../check-test-budget.mjs';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dir, '../../../..');
@@ -63,12 +64,14 @@ export async function runBundleGovernance({ mode = 'dry-run', distDir } = {}) {
   }
   try {
     const bundle = analyzeDistBundle(targetDist, caps);
-    const structureOut = execFileSync('node', ['scripts/check-structure.mjs'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
-    const budget = JSON.parse(execFileSync('node', ['scripts/check-test-budget.mjs'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim());
-    const structureOk = structureOut.startsWith('check-structure: OK');
-    const budgetOk = typeof budget.ratio === 'number' && budget.ratio < caps.maxTestBudgetRatio;
-    const violations = [...bundle.violations, ...(!structureOk ? ['structure check failed'] : []), ...(!budgetOk ? [`test-budget ratio ${budget.ratio} >= ${caps.maxTestBudgetRatio}`] : [])];
-    return { ok: violations.length === 0, gate: 'bundle', mode, usedSyntheticDist, bundle, structureOk, budget, violations };
+    const structure = await checkStructure(REPO_ROOT);
+    const budget = await analyzeTestHealth(REPO_ROOT);
+    const verdict = evaluateTestBudget(budget, { maxTestRatio: caps.maxTestBudgetRatio });
+    const violations = [...bundle.violations, ...structure.violations, ...verdict.violations];
+    return {
+      ok: bundle.ok && structure.ok && verdict.ok, gate: 'bundle', mode, usedSyntheticDist,
+      bundle, structureOk: structure.ok, budget, violations,
+    };
   } finally {
     if (tempDist) rmSync(tempDist, { recursive: true, force: true });
   }

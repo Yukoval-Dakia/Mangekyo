@@ -72,8 +72,8 @@ it.each([
     }]),
   };
   const attempt = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { a: 'A B' }) };
-  expect(workbookAttemptView(id, attempt, []).total).toBe(total);
-  expect(workbookAttemptView(id, { ...attempt, paperRev: ref.rev, focusIds: ['a', 'bank'] }, []).total).toBe(total);
+  for (const entry of [attempt, { ...attempt, paperRev: ref.rev, focusIds: ['a', 'bank'] }])
+    expect(workbookAttemptView(id, entry, []).total).toBe(total);
   const result = { releaseRef: ref, submissionRef: ref, outcomes: [] };
   expect(formalItemOutcome(frozen, 'bank', { state: 'incomplete', releaseRef: ref, result })?.result).toBe('unknown');
 });
@@ -96,11 +96,11 @@ it('严格判分按题位和标准唯一配对，漏项、重复或越界须保�
   const numeric = { itemId: 'a', criterionId: 'n', state: 'scored', earned: 1 };
   const qualitative = { itemId: 'a', criterionId: 'q', state: 'qualitative' };
   const outcomes = [qualitative, numeric, { ...numeric, itemId: 'b' }];
-  expect(scoreReleaseItem(criteria, outcomes, 'a')).toEqual({ earned: 1, maximum: 2 });
-  expect(scoreReleaseItem(criteria, [numeric], 'a')).toBeUndefined();
-  expect(scoreReleaseItem(criteria, [numeric, ...outcomes], 'a')).toBeUndefined();
-  expect(scoreReleaseItem(criteria, [qualitative, { ...numeric, earned: 3 }], 'a')).toBeUndefined();
-  expect(scoreReleaseItem(criteria, [numeric], 'a', 'scored-only')).toEqual({ earned: 1, maximum: 2 });
+  for (const invalid of [[numeric], [numeric, ...outcomes], [qualitative, { ...numeric, earned: 3 }]])
+    expect(scoreReleaseItem(criteria, invalid, 'a'), JSON.stringify(invalid)).toBeUndefined();
+  const score = { earned: 1, maximum: 2 };
+  expect(scoreReleaseItem(criteria, outcomes, 'a')).toEqual(score);
+  expect(scoreReleaseItem(criteria, [numeric], 'a', 'scored-only')).toEqual(score);
   expect(scoreReleaseItem(criteria, outcomes, 'a', 'all-scored')).toBeUndefined();
 });
 

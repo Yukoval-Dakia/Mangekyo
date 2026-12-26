@@ -2,20 +2,21 @@ import { expect, vi } from 'vitest';
 import { createRecoveryGuard, runAgent } from '@mangekyo/executor-agent-platform';
 import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
-import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { createLearningTurnAdapter } from '@mangekyo/teaching/learning-tools';
 import { openQuestionForRelease, questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
-import { backfillCatalog, derivationId, readProposalById, storeSettledValue } from '@mangekyo/kernel/host-api';
+import {
+  backfillCatalog, derivationId, readProposalById, type DbTransaction, type Json,
+} from '@mangekyo/kernel/host-api';
 import { intakeIdFor, studioLearner, stableId, storageRead } from '../../core/identity.ts';
 import { loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
 import {
   conceptId, fixture, id, linkSource, paperId, seedPaperAttempt, sourcedQuestion,
 } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
-import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
-import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
+import { externalSelectionFactId } from '@mangekyo/module-capture/views/external-selection';
+import { preparePageIngest } from './fixtures/selected-source.ts';
 import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { externalSourceRecipient, openStudioExternalSourceHost } from '../../core/external-source-host.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
@@ -29,12 +30,18 @@ import { openWorkspaceTools, reopenWorkspaceBasis, type WorkspaceWitness } from 
 import { authorizeAll, execLearningTool, maySendAll, openLearningTestTools } from './companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import {
-  lockedWrite, mutateFactAccess, seedMemoryHold, seedStudioFacts, simpleQuestionAsset, studioPgTest,
+  knowledgeEdge, lockedWrite, mutateFactAccess, seedMemoryHold, seedStudioFacts, seedTeachingResult,
+  simpleQuestionAsset, studioPgTest,
 } from './fixtures/studio-pg.ts';
 
 type Db = Parameters<Parameters<typeof studioPgTest>[1]>[0];
 const wsTools = (db: Db, turn: string, opts: Partial<Parameters<typeof openWorkspaceTools>[0]> = {}) =>
   openWorkspaceTools({ db, turn, prior: [], authorize: authorizeAll, maySend: maySendAll, track() {}, ...opts });
+function workspaceTurn(db: Db, turn: string, opts?: Parameters<typeof wsTools>[2]) {
+  const tools = wsTools(db, turn, opts);
+  return async (name: string, args: Record<string, unknown>, step: number) =>
+    JSON.parse(await tools.execute(name, args, step));
+}
 const readFact = (db: Db, fid: string) =>
   db.snapshot({ learner: studioLearner }, tx => storageRead(tx).fact(factId(fid), { mode: 'following' }));
 
@@ -91,8 +98,8 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
     [old, 'activity.workbookAttempt', { ...answer, paper: oldPaper, paperId: other, requestId: old }, ['storage', 'teaching']],
   ]);
   const seen: WorkspaceWitness[] = [];
-  const diagnosis = wsTools(db, id('paired-review'), { track: w => seen.push(w) });
-  const pair = JSON.parse(await diagnosis.execute('open_learning', { refs: [first, retry], lens: 'diagnose' }, 1));
+  const diagnosis = workspaceTurn(db, id('paired-review'), { track: w => seen.push(w) });
+  const pair = await diagnosis('open_learning', { refs: [first, retry], lens: 'diagnose' }, 1);
   expect(pair).toMatchObject({ ok: true, items: [original, corrected] });
   expect(seen.length).toBeLessThanOrEqual(40);
   expect(seen.filter(w => [old, other, source].some(key => w.id === key))).toEqual([]);
@@ -113,11 +120,8 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   expect(data).not.toHaveProperty('questions');
   expect(data && 'content' in data && JSON.parse(data.content)).toEqual({ q1: '1' });
   expect((await open(first, first)).data).toBeUndefined();
-  const denied = (key: string, deny: string, tracked = new Set<string>()) => {
-    const tools = wsTools(db, id(key), { maySend: f => f.ref.id !== deny, track: w => tracked.add(w.id) });
-    return async (name: string, args: Record<string, unknown>, step: number) =>
-      JSON.parse(await tools.execute(name, args, step));
-  };
+  const denied = (key: string, deny: string, tracked = new Set<string>()) =>
+    workspaceTurn(db, id(key), { maySend: f => f.ref.id !== deny, track: w => tracked.add(w.id) });
   const tracked = new Set<string>();
   const withoutPaper = denied('denied-paper', paperId, tracked);
   expect([await withoutPaper('read_workspace', { id: first }, 1), tracked]).toEqual([data, new Set([first])]);
@@ -201,10 +205,7 @@ function block(id: string, parentId: string | null = null, text = id) {
 
 studioPgTest('reopens authorized workspace versions and searches directed knowledge links in PostgreSQL', async db => {
   const body = '画出已知两段🧭：计时，再计时';
-  const turn = (name: string) => {
-    const host = wsTools(db, stableId(name));
-    return async (tool: string, args: Record<string, unknown>, step: number) => JSON.parse(await host.execute(tool, args, step));
-  };
+  const turn = (name: string) => workspaceTurn(db, stableId(name));
   async function author() {
     const run = turn('author');
     const source = await run('save_workspace', { kind: 'concept', title: '时间线', body: '标出两段边界' }, 2);
@@ -236,9 +237,8 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   });
   await db.snapshot({ learner: learnerId(stableId('other learner')) }, async tx =>
     expect(await resolveSource(tx, ref, { recipient: 'learner' })).toBeUndefined());
-  const hidden = JSON.parse(await wsTools(db, stableId('another provider'), {
-    maySend: f => f.ref.id !== first.source.id,
-  }).execute('read_workspace', { id: first.page.id }, 1));
+  const provider = workspaceTurn(db, stableId('another provider'), { maySend: f => f.ref.id !== first.source.id });
+  const hidden = await provider('read_workspace', { id: first.page.id }, 1);
   expect([hidden, hidden.content]).toMatchObject([{ ok: false, code: 'not_found' }, undefined]);
 
   const [activity, capture, content, plan] = await loadStudioTestModules('activity', 'capture', 'content', 'plan');
@@ -259,20 +259,12 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     body: '请计算这两段路程的往返平均速度并说明分母。', answer: '12 千米每小时',
   }, 3);
   const compound = await graph('save_workspace', { kind: 'concept', title: '分段运动', body: '先掌握平均速度。' }, 15);
-  const use = (fid: string) => ({ id: fid, rev: 1, accessEpoch: '0' });
-  const claim = (kind: string, from: { id: string }, to: { id: string }, targetKind = 'question') => ({
-    kind, scope: '运动学', sourceUses: [use(from.id), use(to.id)],
-    from: { kind: kind === 'prereq_of' ? 'concept' : 'question', sourceUse: use(from.id) },
-    to: { kind: targetKind, sourceUse: use(to.id) },
-  });
-  const handle = createCommandHandler(db, { modules: [content], hooks: { async onFactsChanged() {} } });
+  const claim = (kind: string, from: { id: string }, to: { id: string }, targetKind = 'question') =>
+    knowledgeEdge(kind, kind === 'prereq_of' ? 'concept' : 'question', from.id, targetKind, to.id, { scope: '运动学' });
+  const { sendAs } = studioTestCommands(db, [content], key => stableId(key), 'teaching');
   const write = (
     type: string, key: string, actor: 'learner' | 'companion', edge: ReturnType<typeof claim>, proof = {},
-  ) =>
-    handle({
-      learner: studioLearner, id: commandId(stableId(key)), actor, purpose: 'teaching', type: 'content.' + type,
-      input: { id: stableId('edge', key), edge, purpose: 'teaching', ...proof },
-    });
+  ) => sendAs('content.' + type, key, { id: stableId('edge', key), edge, purpose: 'teaching', ...proof }, actor);
   await write('createKnowledgeEdge', 'target', 'learner', claim('targets_concept', originalQuestion, concept, 'concept'));
   await write('createKnowledgeEdge', 'prerequisite', 'learner', claim('prereq_of', concept, compound, 'concept'));
   const variantEdge = {
@@ -282,7 +274,7 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   expect((await write('createKnowledgeEdge', 'candidate', 'companion', variantEdge)).state).toBe('proposed');
   const proof = await write('recordKnowledgeEdgeEvidence', 'checked', 'learner', variantEdge,
     { method: 'trusted_source' });
-  const verified = { verification: use(proof.wrote[0]!.id) };
+  const verified = { verification: { id: proof.wrote[0]!.id, rev: 1, accessEpoch: '0' } };
   await expect(write('createVerifiedKnowledgeEdge', 'wrong', 'companion', { ...variantEdge, scope: '另一范围' }, verified))
     .rejects.toThrow('不符');
   expect((await write('createVerifiedKnowledgeEdge', 'verified', 'companion', variantEdge, verified)).state).toBe('done');
@@ -320,11 +312,11 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     .toMatchObject({ items: [{ id: originalQuestion.id }, { id: variant.id }] });
 
   const witness: WorkspaceWitness[] = [];
-  const batchHost = wsTools(db, stableId('batch opens'), { track: item => witness.push(item) });
+  const batchHost = workspaceTurn(db, stableId('batch opens'), { track: item => witness.push(item) });
   const refs = [
     JSON.stringify(ref), originalQuestion.id, JSON.stringify(chain.edges[1].sourceRef), stableId('missing object'),
   ];
-  const batch = JSON.parse(await batchHost.execute('open_learning', { refs }, 20));
+  const batch = await batchHost('open_learning', { refs }, 20);
   expect(batch).toMatchObject({
     ok: false, code: 'partial_success', items: [
       { id: first.page.id, rev: 1, content: '计时' }, { id: originalQuestion.id, content: '骑行全程的平均速度是多少？' },
@@ -352,13 +344,8 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
 
   const { send: mSend } = studioTestCommands(db, [activity, capture, content, plan], 'm628', 'storage');
   const mTracked = new Set<string>();
-  const mkTools = (turnId: string, opts: Parameters<typeof openLearningTestTools>[2] = {}) => {
-    const maySend = opts.maySend ?? maySendAll;
-    return openLearningTestTools(db, turnId, {
-      workspace: wsTools(db, turnId, { maySend, track: w => mTracked.add(w.id) }),
-      maySend, track: w => mTracked.add(w.id), ...opts,
-    });
-  };
+  const mkTools = (turnId: string, opts?: Parameters<typeof openLearningTestTools>[2]) =>
+    openLearningTestTools(db, turnId, { track: w => mTracked.add(w.id), ...opts });
   const mTools = mkTools(stableId('m628-tools'));
   let mStep = 0;
   const mRun = (tools: typeof mTools, name: Parameters<typeof mTools.execute>[0], args: Record<string, unknown>) =>
@@ -372,22 +359,20 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     action: 'reconcile_schoolwork', topic: '数学卷', minutes: 30, date: '2026-12-18',
     timeZone: 'UTC', learnerAuthorized: true,
   });
-  const stormBase = { appliesToLearner: true, date: '2026-12-18', until: '2026-12-18', learnerAuthorized: true };
+  const report = { action: 'report_overload', appliesToLearner: true, date: '2026-12-18', learnerAuthorized: true };
+  const stormBase = { ...report, until: report.date };
   for (const [bad, field] of [
     [{ ...stormBase, sentence: '本周没有缺课' }, 'severity'],
     [{ ...stormBase, severity: 'missed_class', appliesToLearner: false, sentence: '同桌请假' }, 'appliesToLearner'],
-    [{ appliesToLearner: true, learnerAuthorized: true, severity: 'overload',
-      date: '2026-12-18', sentence: '作业多' }, 'until'],
-    [{ appliesToLearner: true, learnerAuthorized: true, severity: 'missed_class',
-      date: '2026-12-20', until: '2026-12-18', sentence: '补' }, 'until'],
-  ] as const) expect(await mRun(mTools, 'manage_activity', { action: 'report_overload', ...bad }))
+    [{ ...report, severity: 'overload', sentence: '作业多' }, 'until'],
+    [{ ...stormBase, severity: 'missed_class', date: '2026-12-20', sentence: '补' }, 'until'],
+  ] as const) expect(await mRun(mTools, 'manage_activity', bad))
     .toMatchObject({ ok: false, code: 'invalid_args', field });
   const storm = await mCall('manage_activity', {
-    action: 'report_overload', ...stormBase, severity: 'overload', sentence: '今天作业太多', timeZone: 'UTC',
+    ...stormBase, severity: 'overload', sentence: '今天作业太多', timeZone: 'UTC',
   });
   const makeup = await mCall('manage_activity', {
-    action: 'report_overload', appliesToLearner: true, learnerAuthorized: true, severity: 'missed_class',
-    sentence: '跨日补课', date: '2026-12-18', until: '2026-12-20', timeZone: 'UTC',
+    ...report, severity: 'missed_class', sentence: '跨日补课', until: '2026-12-20', timeZone: 'UTC',
   });
   expect([storm, makeup]).toMatchObject([
     { severity: 'overload', date: '2026-12-18', until: '2026-12-18' },
@@ -481,15 +466,9 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' },
       { id: extRecipient, purpose: 'teaching', sinceEpoch: '1' }],
   };
-  const ingest = await prepareExternalIngest(sel, {
-    root: sel.root, dispatch: externalSelectionWitness(sel), resourceId: pageId, title: '外部笔记',
-    lastEditedTime: '2026-12-01T08:00:00.000Z',
-    blocks: [
-      { id: blockId, parentId: null, text: '关键外段', body: { type: 'paragraph', data: {} } },
-      { id: '33333333-3333-3333-3333-333333333333', parentId: null, text: '外部第二段',
-        body: { type: 'paragraph', data: {} } },
-    ],
-  }, '2026-12-01T08:00:00.000Z', extConnector.descriptor.id);
+  const ingest = await preparePageIngest(sel, '外部笔记', '2026-12-01T08:00:00.000Z', [
+    [blockId, '关键外段'], ['33333333-3333-3333-3333-333333333333', '外部第二段'],
+  ]);
   const selId = await externalSelectionFactId(studioLearner, sel.id);
   await seedStudioFacts(db, [
     [selId, 'capture.externalSelection', { ...sel, id: sel.id, selectionEpoch: '1' }, ['storage']],
@@ -565,10 +544,10 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
       workspaceRevision: 'w1', model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
     }, ['storage', 'teaching']],
   ]);
-  const tools = wsTools(db, turnId);
-  const found = JSON.parse(await tools.execute('search_workspace', { query: title, kind: 'page' }, 1));
+  const run = workspaceTurn(db, turnId);
+  const found = await run('search_workspace', { query: title, kind: 'page' }, 1);
   expect([found.results, found.namedPages]).toEqual([[], [expect.objectContaining({ id: pageId, title, rev: 1 })]]);
-  expect(JSON.parse(await tools.execute('open_learning', found.namedPages[0].open, 2)))
+  expect(await run('open_learning', found.namedPages[0].open, 2))
     .toMatchObject({ ok: true, items: [expect.objectContaining({ id: pageId, title })] });
 });
 
@@ -849,18 +828,12 @@ studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保�
   await seedStudioFacts(db, [
     [studyRec, 'activity.studyRecord', { submittedAt: t1, minutes: 10 }, ['storage', 'teaching']],
   ]);
-  const publish = (tx: Parameters<typeof storeSettledValue>[0], tick: Tick, key: string, inputs: readonly string[],
-    forecast?: Parameters<typeof storeSettledValue>[2]['value']) => storeSettledValue(tx, tick, {
-    kind: 'publish', id: derivationId(id(key)), previous: null, deriver: 'cognition', scope: { conceptId },
-    ...(forecast === undefined ? { slotType: 'learner.cognition', key, value: {} }
-      : { slotType: 'predict.forecast', key: conceptId, value: forecast }),
-    manifest: {
-      version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-      inputs: inputs.map(fid => ({
-        kind: 'fact', id: factId(fid), rev: 1 as Revision, mode: 'pinned', accessEpoch: '0' as Tick,
-      })),
-    },
-  }, { onSlotChanged: async () => {} });
+  const publish = (tx: DbTransaction, tick: Tick, key: string, inputs: readonly string[], forecast?: Json) =>
+    seedTeachingResult(tx, tick, {
+      id: derivationId(id(key)), deriver: 'cognition', scope: { conceptId },
+      ...(forecast === undefined ? { slotType: 'learner.cognition', key, value: {} }
+        : { slotType: 'predict.forecast', key: conceptId, value: forecast }),
+    }, inputs, 'pinned');
   await lockedWrite(db, (tx, tick) => publish(tx, tick, 'k643-fc', [conceptId, studyRec], {
     method: { id: 'cognition', version: '6.1' },
     input: {
@@ -876,9 +849,9 @@ studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保�
   const runChecks = async (tag: string) => {
     const tracked = new Set<string>();
     const open = (args: Record<string, unknown>, step: number, deny?: string) =>
-      wsTools(db, stableId('k643', tag, deny ?? 'all'), {
-      maySend: fact => fact.ref.id !== deny, track: w => tracked.add(w.id),
-    }).execute('open_learning', args, step).then(raw => JSON.parse(raw));
+      workspaceTurn(db, stableId('k643', tag, deny ?? 'all'), {
+        maySend: fact => fact.ref.id !== deny, track: w => tracked.add(w.id),
+      })('open_learning', args, step);
     const concept = await open({ refs: [conceptId] }, 1);
     expect([concept.items[0].flow.mastery, tracked.has(studyRec)])
       .toMatchObject([{ beliefState: 'observed', level: 'solid' }, true]);
@@ -894,8 +867,7 @@ studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保�
   await db.query('DELETE FROM object_head WHERE learner_id=$1', [studioLearner]);
   await runChecks('ledger');
   await mutateFactAccess(db, studyRec, { purpose: ['storage'], bumpEpoch: true });
-  const afterRevoke = JSON.parse(await wsTools(db, stableId('k643-revoked'))
-    .execute('open_learning', { refs: [conceptId] }, 1));
+  const afterRevoke = await workspaceTurn(db, stableId('k643-revoked'))('open_learning', { refs: [conceptId] }, 1);
   expect(afterRevoke.items[0].flow.mastery.beliefState).not.toBe('observed');
   const miscId = id('k643-misc'), isoId = id('k643-iso');
   await seedStudioFacts(db, [

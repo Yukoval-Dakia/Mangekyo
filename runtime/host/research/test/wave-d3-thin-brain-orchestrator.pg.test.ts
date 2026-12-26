@@ -40,14 +40,14 @@ const spec = (
   context_mode: 'shared_brief', budget_micros: 200, max_model_calls: 3, ...extra,
 });
 const report = (
-  id: string, nowMs: number, witnesses: StructuredWorkerReport['witnesses'],
+  id: string, nowMs: number, witnessIds: FactId[],
   findings: StructuredWorkerReport['findings'], extra: Partial<StructuredWorkerReport> = {},
 ): StructuredWorkerReport => {
-  const scopeFactIds = extra.scopeFactIds ?? witnesses.map(w => w.id);
+  const scopeFactIds = extra.scopeFactIds ?? witnessIds;
   return {
     workerId: id, trackId: id, rootBasis: id, pool: 'high_priority', context_mode: 'shared_brief',
     scopeFactIds, verifiedClosureIds: scopeFactIds, status: 'completed', summary: id, verdict: 'supported',
-    progressVerified: true, rejectedWitnessIds: [], findings, witnesses,
+    progressVerified: true, rejectedWitnessIds: [], findings, witnesses: witnessIds.map(witnessOf),
     reservedMicros: 100, spentMicros: 20, releasedMicros: 80, modelCallsUsed: 1,
     writeViolations: [], startedAtMs: nowMs, finishedAtMs: nowMs, ...extra,
   };
@@ -121,6 +121,9 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
   let slowWorkerId = '';
   let fastWorkerId = '';
   const observedBoardBytes: number[] = [];
+  const update = (trackId: string, expectedVersion: number, line: string) =>
+    ({ trackId, rootBasis: trackId, expectedVersion, summaryLines: [line] });
+  const fastUpdate = (version: number, line: string) => update('fast-track', version, line);
 
   const orch = openThinBrainOrchestrator({
     db, modules: [companion], parentBudgetMicros: 2_000, maxDecisionRounds: 10,
@@ -153,12 +156,7 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
         ]);
         slowWorkerId = out.admitted.find(w => w.trackId === 'slow-track')!.workerId;
         fastWorkerId = out.admitted.find(w => w.trackId === 'fast-track')!.workerId;
-        return {
-          continueTick: true,
-          trackUpdates: [{
-            trackId: 'fast-track', rootBasis: 'fast-track', expectedVersion: 0, summaryLines: ['L1'],
-          }],
-        };
+        return { continueTick: true, trackUpdates: [fastUpdate(0, 'L1')] };
       }
       if (tickId === 'tick-2') {
         const fast = (await tools.inspect_worker_reports([fastWorkerId])).find(r => r.workerId === fastWorkerId)!;
@@ -176,24 +174,13 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
         };
       }
       if (tickId === 'tick-3') {
-        return {
-          continueTick: false,
-          trackUpdates: ([
-            [2, 'v3'], [2, 'stale'], [3, 'v4'],
-          ] as const).map(([expectedVersion, line]) => ({
-            trackId: 'fast-track', rootBasis: 'fast-track', expectedVersion, summaryLines: [line],
-          })),
-        };
+        const trackUpdates = [fastUpdate(2, 'v3'), fastUpdate(2, 'stale'), fastUpdate(3, 'v4')];
+        return { continueTick: false, trackUpdates };
       }
       if (tickId === 'tick-4c') return { continueTick: false };
       if (tickId === 'tick-5') {
-        return {
-          continueTick: false,
-          trackUpdates: [{
-            trackId: 'stall-track', rootBasis: 'stall-track', expectedVersion: 2,
-            status: 'active', summaryLines: ['resumed'],
-          }],
-        };
+        const resumed = { ...update('stall-track', 2, 'resumed'), status: 'active' as const };
+        return { continueTick: false, trackUpdates: [resumed] };
       }
       await tools.dispatch_workers([spec('stall-track', [fFast])]);
       return { continueTick: false };
@@ -542,27 +529,27 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
     assetRow(src, 'S'), assetRow(conceptA, 'CA'), assetRow(conceptB, 'CB'), assetRow(conceptC, 'CC'),
   ]);
 
-  const wSrc = witnessOf(src);
-  const wA = witnessOf(conceptA);
-  const wB = witnessOf(conceptB);
+  const chapterA = { sourceId: src, chapterId: 'ch-3', conceptIds: [conceptA] };
+  const chapterB = { sourceId: src, chapterId: 'ch-9', conceptIds: [conceptB] };
+  const chapterReport = (
+    id: string, track: number, target: FactId, findings: StructuredWorkerReport['findings'],
+    extra: Partial<StructuredWorkerReport> = {},
+  ) => report(id, nowMs, [target, src], findings, {
+    trackId: 'tr' + track, rootBasis: 'b' + track, scopeFactIds: [src, target], ...extra,
+  });
   const cards = consolidateWorkerReports([
-    report('w1', nowMs, [wA, wSrc], [
-      { sourceId: src, chapterId: 'ch-3', conceptIds: [conceptA], title: '第三章易错', summary: '符号漏判' },
+    chapterReport('w1', 1, conceptA, [
+      { ...chapterA, title: '第三章易错', summary: '符号漏判' },
       { targetFactId: conceptA, targetRev: 99, summary: '伪造版本' },
       { sourceId: conceptC, chapterId: 'ch-x', summary: '伪造来源' },
-    ], { trackId: 'tr1', rootBasis: 'b1', scopeFactIds: [src, conceptA] }),
-    report('w2', nowMs, [wA, wSrc], [
-      { sourceId: src, chapterId: 'ch-3', conceptIds: [conceptA], summary: '边界条件遗漏' },
-    ], { trackId: 'tr2', rootBasis: 'b2', pool: 'long_horizon_prep', scopeFactIds: [src, conceptA] }),
-    report('w-unverified', nowMs, [witnessOf(conceptC)], [{ targetFactId: conceptC, summary: '不得产出卡片' }], {
+    ]),
+    chapterReport('w2', 2, conceptA, [{ ...chapterA, summary: '边界条件遗漏' }], { pool: 'long_horizon_prep' }),
+    report('w-unverified', nowMs, [conceptC], [{ targetFactId: conceptC, summary: '不得产出卡片' }], {
       trackId: 'tr-u', rootBasis: 'bu', pool: 'exploratory', progressVerified: false,
     }),
-    report('w3', nowMs, [wB, wSrc], [
-      { sourceId: src, chapterId: 'ch-9', conceptIds: [conceptB], summary: '假阳性结论' },
-    ], { trackId: 'tr3', rootBasis: 'b3', pool: 'exploratory', scopeFactIds: [src, conceptB] }),
-    report('w4-blind', nowMs, [wB, wSrc], [
-      { sourceId: src, chapterId: 'ch-9', conceptIds: [conceptB], summary: '反证', verdict: 'refuted' },
-    ], { trackId: 'tr3', rootBasis: 'b3', context_mode: 'blind', verdict: 'refuted', scopeFactIds: [src, conceptB] }),
+    chapterReport('w3', 3, conceptB, [{ ...chapterB, summary: '假阳性结论' }], { pool: 'exploratory' }),
+    chapterReport('w4-blind', 3, conceptB, [{ ...chapterB, summary: '反证', verdict: 'refuted' }],
+      { context_mode: 'blind', verdict: 'refuted' }),
   ], nowMs);
   const reconciled = reconcileMasteredPreparations(cards, new Set([conceptA]), nowMs + 10);
   expect([
@@ -595,14 +582,13 @@ studioPgTest('Wave D3 S6/S7/S8/S10/C8/C9 撤回单调性、抢占回滚、延迟
   let activeDecides = 0;
   let peakDecides = 0;
   const decideEntered = Promise.withResolvers<void>();
-  const dispatches = new Map<string, WorkerDispatchSpec[]>([
-    ['cons-1', [
-      spec('c1', [src, conceptA], { rootBasis: 'b1', goal: '要点甲' }),
-      spec('c2', [src, conceptA], { rootBasis: 'b2', goal: '要点乙' }),
-    ]],
-    ['cons-4a', [spec('c3', [src, conceptA], { rootBasis: 'b3', goal: '试图复活' })]],
-    ['cons-b1', [spec('cb', [src, conceptB], { rootBasis: 'bb', goal: '新卡B' })]],
-    ['cons-5a', [spec('cc', [src, conceptC], { rootBasis: 'bc', goal: '新卡C' })]],
+  const dispatch = (key: string, concept: FactId, goal: string) =>
+    spec('c' + key, [src, concept], { rootBasis: 'b' + key, goal });
+  const dispatches = new Map([
+    ['cons-1', [dispatch('1', conceptA, '要点甲'), dispatch('2', conceptA, '要点乙')]],
+    ['cons-4a', [dispatch('3', conceptA, '试图复活')]],
+    ['cons-b1', [dispatch('b', conceptB, '新卡B')]],
+    ['cons-5a', [dispatch('c', conceptC, '新卡C')]],
   ]);
   await withRuntime(openThinBrainOrchestrator({
     db, modules: [companion], parentBudgetMicros: 2_000, preemption, now: () => nowMs,
@@ -705,37 +691,30 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
 
   await expectSandboxDenied(db, fSec2, 'r2-s1', spoofSandbox);
 
-  const wA = witnessOf(fMiscA);
-  const wB = witnessOf(fMiscB);
+  const signError = (targetFactId: FactId, summary: string, misconceptionKey = 'sign-err') =>
+    ({ targetFactId, misconceptionKey, summary });
   const scopedCards = consolidateWorkerReports([
-    report('m-a', nowMs, [wA], [
-      { targetFactId: fMiscA, misconceptionKey: 'sign-err', summary: 'A符号错', conceptIds: [fMiscA] },
-      ...['bad\x00key', 'bad\nkey', 'k'.repeat(65), '   '].map(k => ({
-        targetFactId: fMiscA, misconceptionKey: k, summary: '非法键应拒',
-      })),
+    report('m-a', nowMs, [fMiscA], [
+      { ...signError(fMiscA, 'A符号错'), conceptIds: [fMiscA] },
+      ...['bad\x00key', 'bad\nkey', 'k'.repeat(65), '   '].map(k => signError(fMiscA, '非法键应拒', k)),
     ]),
-    report('m-b', nowMs, [wB], [
-      { targetFactId: fMiscB, misconceptionKey: 'sign-err', summary: 'B符号错', conceptIds: [fMiscB] },
-    ]),
-    report('m-b-refute', nowMs, [wB], [
-      { targetFactId: fMiscB, misconceptionKey: 'sign-err', summary: 'B反证', verdict: 'refuted' },
-    ], { context_mode: 'blind', verdict: 'refuted' }),
+    report('m-b', nowMs, [fMiscB], [{ ...signError(fMiscB, 'B符号错'), conceptIds: [fMiscB] }]),
+    report('m-b-refute', nowMs, [fMiscB], [{ ...signError(fMiscB, 'B反证'), verdict: 'refuted' }],
+      { context_mode: 'blind', verdict: 'refuted' }),
   ], nowMs);
   expect([
     scopedCards,
     consolidateWorkerReports([
-      report('m-a2', nowMs, [wA], [{ targetFactId: fMiscA, misconceptionKey: 'sign-err', summary: 'A' }]),
-      report('m-b2', nowMs, [wB], [{ targetFactId: fMiscB, misconceptionKey: 'sign-err', summary: 'B' }]),
+      report('m-a2', nowMs, [fMiscA], [signError(fMiscA, 'A')]),
+      report('m-b2', nowMs, [fMiscB], [signError(fMiscB, 'B')]),
     ], nowMs).length,
   ]).toMatchObject([[{ groupKey: `misconception:${fMiscA}:sign-err`, summary: 'A符号错' }], 2]);
 
   let seenBoardJson: string | undefined;
-  const dispatches = new Map([
-    ['r2-s3-1', spec('tr-s3', [fSec3], { workerId: 'w-s3' })],
-    ['r2-drift-1', spec('tr-drift', [fDrift], { workerId: 'w-drift' })],
-    ['r2-s2-1', spec('tr-s2', [fSec2], { workerId: 'w-s2' })],
-    ['r2-ic-1', spec('tr-ic', [fIc], { workerId: 'w-ic' })],
-  ]);
+  const targets = { s3: fSec3, drift: fDrift, s2: fSec2, ic: fIc };
+  const dispatches = new Map<string, WorkerDispatchSpec>(Object.entries(targets).map(
+    ([key, target]) => [`r2-${key}-1`, spec('tr-' + key, [target], { workerId: 'w-' + key })] as const,
+  ));
   const seedCheck = (k: string, tier: 'assisted' | 'independent_witnessed', dt: number) => {
     const check = interactiveCheck({
       checkId: idOf('r2', `ic-${k}`), turnId: idOf('r2', `turn-${k}`), conceptIds: [fIc], intent: 'diagnose',

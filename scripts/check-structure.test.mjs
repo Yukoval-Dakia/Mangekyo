@@ -287,7 +287,7 @@ describe('production boundaries and semantic ratchets', () => {
     rejects({ [file]: source }, file, reason));
 
   it('counts fake exports and unapproved module root files and subpaths separately', async () => {
-    const report = await check({
+    const stats = await rejects({
       'modules/demo/package.json': JSON.stringify({
         name: '@mangekyo/module-demo',
         exports: { '.': './module.ts', './facts/a': './missing.ts', './helper': './helper.ts' },
@@ -295,13 +295,12 @@ describe('production boundaries and semantic ratchets', () => {
       'modules/demo/module.ts': 'export default {};',
       'modules/demo/helper.ts': 'export const h = 1;',
       'modules/demo/helper.test.ts': 'export const testOnly = 1;',
-    });
-    expect(report.stats.semanticRatchets).toMatchObject({
+    }, 'fakeModuleExports', './missing.ts');
+    expect(stats.semanticRatchets).toMatchObject({
       fakeModuleExports: 1,
       moduleRootFiles: { demo: 1 },
       moduleRootSubpathExports: 1,
     });
-    expect(report.ok).toBe(false);
   });
 
   it('keeps type-only imports inside each host deep-import budget', async () => {
@@ -405,10 +404,9 @@ describe('test boundaries', () => {
       'test/fixtures/data.py': 'seed = 1',
       'test/one.py': 'from .fixtures.data import seed\ndef test_one(): assert seed',
     };
-    const failed = await check(files);
-    expect(failed.ok).toBe(false);
-    expect(failed.stats.underusedFixtures).toBe(3);
-    expect(failed.stats.fixtureCallers).toEqual({
+    const stats = await rejects(files, 'test/fixtures/seed.ts');
+    expect(stats.underusedFixtures).toBe(3);
+    expect(stats.fixtureCallers).toEqual({
       'test/fixtures/seed.ts': 1, 'test/fixtures/wrap.ts': 1, 'test/fixtures/data.py': 1,
     });
     await accepts({

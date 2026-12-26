@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } from './__tests__/dom-harness.ts';
+import {
+  buttonContaining, clickElement, flushMicrotasks, mountComponent, scoped, setInputValue,
+} from './__tests__/dom-harness.ts';
 import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
 import { ClassroomPrint } from './classroom-print';
-import { classroom, handoutPane } from './__tests__/classroom';
+import { classroom, handoutPane, prepTemplates, StartLesson } from './__tests__/classroom';
 import type { Classroom } from './classroom-contract';
 import { Organizer } from './organizer';
-import { useClassroomPreparations } from './classroom-preparations';
-import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
 import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
@@ -23,7 +23,7 @@ import { ExamMinefieldPanel } from './textbook/ExamMinefieldPanel';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { StudyAttachment } from './api.ts';
 import { makeEcho, makeProject, studioServer } from './__tests__/studio';
-import { json, mockFetch, type Reply } from './__tests__/http';
+import { json, lifecycle, mockFetch, mockPosts, watermarked, type Reply } from './__tests__/http';
 import { localSettings } from './shell/__tests__/companion-fixtures';
 
 const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
@@ -155,19 +155,11 @@ it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不�
   expect(card()).toBeNull(); await act(async () => late.resolve(json({ patterns }))); expect(card()).toBeNull();
 });
 
-function Route({ rev }: { rev: number }) {
-  const preparations = useClassroomPreparations();
-  const submission = useState<ClassroomSubmission>();
-  const search = rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '';
-  return rev < 0 ? null : <ClassroomStart preparations={preparations} settings={settings}
-    search={search} submission={submission} />;
-}
-const start = (rev = 0) => <Route rev={rev} />;
+const start = (rev = 0) => <StartLesson settings={settings} hidden={rev < 0}
+  search={rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : ''} />;
 const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
 const click = (selector: string) => clickElement(document.querySelector(selector)!);
-const prepDefaults = (url: string) => json(url.endsWith('/review') ? [] : {
-  items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }],
-});
+const prepDefaults = (url: string) => json(url.endsWith('/review') ? [] : prepTemplates);
 
 it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完成只更新所属课堂', async () => {
   const events = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
@@ -218,17 +210,12 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
 });
 
 it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
-  const writes: Record<string, unknown>[] = [], late = Promise.withResolvers<Response>();
-  reply = (url, init) => {
-    if (url.endsWith('/api/classrooms') && init?.method === 'POST') {
-      writes.push(JSON.parse(String(init.body)));
-      return writes.length === 5 ? late.promise : json({}, writes.length === 4 ? 503 : 404);
-    }
-    if (url.includes('/bus/query?')) return json({
-      items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }],
-    });
-    return prepDefaults(url);
-  };
+  const late = Promise.withResolvers<Response>();
+  const writes = mockPosts('/api/classrooms',
+    count => count === 5 ? late.promise : json({}, count === 4 ? 503 : 404),
+    url => url.includes('/bus/query?')
+      ? json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] })
+      : prepDefaults(url));
   await using view = scoped(await mountComponent(start(1)));
   const submit = () => act(async () => { input().form!.requestSubmit(); });
   await setInputValue(input(), 'alpha'); await submit();
@@ -257,7 +244,7 @@ it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾�
   reply = () => json({ visionOcr: true, visionRecipient: 'test', visionConsent: token });
   const consent = createElement(IntakeLearningConsent, { material, busy: false, retry: true, page: 1, onConfirm });
   await using view = scoped(await mountComponent(consent)); const open = async () => {
-    await clickElement(view.container.querySelector('button')!); await flushMicrotasks(8);
+    await clickElement(view.container.querySelector('button')!, 8);
     const form = document.querySelector('.intake-consent')!;
     expect(form.querySelector<HTMLButtonElement>('.primary-button')!.disabled).toBe(true);
     await clickElement(form.querySelector('input')!); return form;
@@ -268,8 +255,7 @@ it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾�
 });
 
 const intake: typeof reply = (url, init) => {
-  const headers = { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' };
-  if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] }, 200, headers);
+  if (url.endsWith('/api/lifecycle')) return lifecycle();
   if (!url.endsWith('/api/intake')) return json({ error: 'unhandled in test' }, 503);
   const form = init?.body as FormData;
   const purposePreset = String(form.get('purposePreset'));
@@ -278,7 +264,7 @@ const intake: typeof reply = (url, init) => {
     : { id: MATERIAL, examReturn: form.get('intent') === 'exam-return' || undefined,
       title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1,
       teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
-  return json(receipt, 201, headers);
+  return watermarked(receipt, 201);
 };
 
 it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读不能恢复追加操作', async () => {
@@ -383,8 +369,7 @@ async function mountCapture() {
   const submit = async (text: string, paper = false) => {
     await setInputValue(view.container.querySelector('textarea')!, text);
     if (paper) await clickElement(view.container.querySelector('input[name="examReturn"]')!);
-    await clickElement(view.container.querySelector('button[type="submit"]')!);
-    await flushMicrotasks(12);
+    await clickElement(view.container.querySelector('button[type="submit"]')!, 12);
   };
   return { ...scoped(view), saved, submit };
 }
@@ -479,7 +464,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
     expect(capsule(view.container)!.textContent).toContain('「仅本轮 · 不入记忆」');
     expect(view.container.querySelector('[aria-label="选要带给同伴的学习项"]')).toBeNull();
-    await clickElement(view.container.querySelector('button[type="submit"]')!); await flushMicrotasks(12);
+    await clickElement(view.container.querySelector('button[type="submit"]')!, 12);
     expect(await privateText()).toBe('这道题我卡在哪一步？');
     expect(sessions()).toHaveLength(1);
     expect(sessions()[0]).toMatchObject({
@@ -591,15 +576,16 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
 
   it('同伴：仅本轮材料回执用途不符时不启动会话，重试沿用原交入标识', async () => {
     reply = (url, init) => url.endsWith('/api/intake')
-      ? json({ id: MATERIAL, purposePreset: 'learning' }, 201, { 'X-Deletion-Watermark': '0' })
+      ? watermarked({ id: MATERIAL, purposePreset: 'learning' }, 201)
       : intake(url, init);
     await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'lens', settings })));
     await choose(view.container, '只聊这一轮');
     const field = view.container.querySelector('textarea')!;
     const submit = view.container.querySelector('button[type="submit"]')!;
-    await setInputValue(field, '只讨论这一步'); await clickElement(submit); await flushMicrotasks(12);
+    await setInputValue(field, '只讨论这一步');
+    await clickElement(submit, 12);
     expect(field.value).toBe('只讨论这一步'); expect(view.container.textContent).toContain('还不能确认这次交入是否成功');
-    await clickElement(submit); await flushMicrotasks(12);
+    await clickElement(submit, 12);
     const uploads = fetchLog.filter(call => call.url.endsWith('/api/intake')); expect(uploads).toHaveLength(2);
     expect(new Set(uploads.map(call => (call.init!.body as FormData).get('requestId'))).size).toBe(1);
     expect(fetchLog.some(call => call.url.includes('/sessions'))).toBe(false);
@@ -639,8 +625,9 @@ async function openConfirmation(revision: number) {
   const dialog = view.container.querySelector('dialog')!;
   return { view, confirmed, dialog, btn: dialog.querySelector<HTMLButtonElement>('.erasure-hold-button')! };
 }
-const pointer = (el: Element, type: string) => act(async () => {
-  el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 })); });
+const pointer = (el: Element, type: string, button = 0) => act(async () => {
+  el.dispatchEvent(new PointerEvent(type, { bubbles: true, button }));
+});
 const key = (el: Element, type: 'keydown' | 'keyup', k: string) =>
   act(async () => { el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true })); });
 
@@ -683,7 +670,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
 
   it('删除：非主键、指针取消、失焦及卸载都不会留下计时器', async () => {
     using clock = holdClock(); const { view, confirmed, btn } = await openConfirmation(1);
-    await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })); });
+    await pointer(btn, 'pointerdown', 2);
     vi.advanceTimersByTime(1500); await pointer(btn, 'pointerdown'); await pointer(btn, 'pointercancel');
     vi.advanceTimersByTime(1500); btn.focus(); await key(btn, 'keydown', 'Enter');
     await act(async () => btn.blur()); vi.advanceTimersByTime(1500); await key(btn, 'keydown', 'Enter');
@@ -703,8 +690,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   const intent = { requestId: 'erase-1', expectedRev: 1 };
   const writes = () => fetchLog.filter(c => c.url.endsWith('/erasure')).map(c => JSON.parse(String(c.init?.body)));
   async function mountReceipt() {
-    const view = await mountComponent(<ErasureProgress id={MATERIAL} initial={intent} start onReset={vi.fn()} />);
-    await flushMicrotasks(12);
+    const view = await mountComponent(<ErasureProgress id={MATERIAL} initial={intent} start onReset={vi.fn()} />, 12);
     expect(writes()).toEqual([expect.objectContaining({ ...intent, confirmation: 'permanently-delete-original' })]);
     return scoped(view);
   }
@@ -724,16 +710,13 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     expect(view.container.querySelector('[data-state="done"]')).toBeNull();
     expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
     reply = () => json(receiptDone);
-    await clickElement(view.container.querySelector('button')!);
-    await flushMicrotasks(12);
+    await clickElement(view.container.querySelector('button')!, 12);
     expect(writes().map(body => body.requestId)).toEqual(['erase-1', 'erase-1']);
     expect(view.container.querySelectorAll('[data-state="done"]')).toHaveLength(3);
   });
 
   it.each([receiptPending, receiptDone])('回执 $original 按服务端实际清理状态展示后果和可重试操作', async receipt => {
-    reply = url => url.endsWith('/erasure')
-      ? json(receipt)
-      : json({ watermark: '7', tombstones: [] }, 200, { 'X-Deletion-Watermark': '7' });
+    reply = url => url.endsWith('/erasure') ? json(receipt) : lifecycle('7');
     await using view = await mountReceipt();
     const pending = receipt.original === 'pending';
     expect(steps(view.container)).toEqual([
@@ -820,13 +803,10 @@ it.each([
     }
     return json(url.includes('/review') ? [] : { materials: [], watermark: '0', tombstones: [] });
   };
-  await using view = scoped(await mountComponent(<QuestionBankTab />));
-  await flushMicrotasks();
+  await using view = scoped(await mountComponent(<QuestionBankTab />, 4));
   expect(view.container.querySelector('a[href="/materials/saved/' + 'C'.repeat(26) + '"]')).toBeTruthy();
-  const byText = (t: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(t));
-  await clickElement(byText('允许用于出题与练习')!);
-  await flushMicrotasks();
-  const confirm = byText('确认同时开放来源原件');
+  await clickElement(buttonContaining(view.container, '允许用于出题与练习')!, 4);
+  const confirm = buttonContaining(view.container, '确认同时开放来源原件');
   expect(Boolean(confirm)).toBe(expectsConfirm);
   if (confirm) await clickElement(confirm);
   await flushMicrotasks();
@@ -848,7 +828,7 @@ it('MAN-622 考前易错只按结构化 callout 归类，不按正文措辞猜�
 it('MAN-393 纸卡传递时区，缺失时回退到本机时区', async () => {
   reply = url => url.includes('deletion')
     ? json({ deletionWatermark: '0' })
-    : json({ stabilizedCount: 1, flaggedCount: 0, notesCreated: [] }, 200, { 'X-Deletion-Watermark': '0' });
+    : watermarked({ stabilizedCount: 1, flaggedCount: 0, notesCreated: [] });
   for (const [i, timeZone] of ['Asia/Tokyo', ''].entries()) {
     await reconcilePocketCard({
       version: 'v1', generatedDate: '2027-01-03', timeZone, title: '卡', totalItems: 1, panels: [],
@@ -898,8 +878,7 @@ it('MAN-442 同稿无变更不能提交', async () => {
   reply = studioServer([draft]).respond;
   await using studio = scoped(await mountComponent(<StudioCritiqueSurface />));
   const editor = studio.container.querySelector<HTMLTextAreaElement>('#studio-editor')!;
-  const submitDraft = () => [...studio.container.querySelectorAll('button')]
-    .find(b => b.textContent?.includes('提交新稿'))!;
+  const submitDraft = () => buttonContaining(studio.container, '提交新稿')!;
   expect(submitDraft().disabled).toBe(true);
   await setInputValue(editor, '第一稿改');
   expect(submitDraft().disabled).toBe(false);

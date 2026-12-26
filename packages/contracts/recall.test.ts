@@ -9,13 +9,13 @@ const request = {
   budget: { bytes: 3200, tokens: 800 }, recipient: 'learner', profile: 'tutoring',
 };
 
+const fact = { id: 'fact-1', rev: 1 };
 const candidate: RecallCandidate = {
   point: {
     lane: 'soft', topic: 'misconception', text: '链式法则先外后内', state: 'tentative',
-    why: '有授权作答作为依据，仍待复核。', sourceRefs: [{ id: 'fact-1', rev: 1 }],
-    factRef: { id: 'fact-1', rev: 1 }, priority: 0, truncated: false,
+    why: '有授权作答作为依据，仍待复核。', sourceRefs: [{ ...fact }], factRef: { ...fact }, priority: 0, truncated: false,
   },
-  witnesses: [{ id: 'fact-1', rev: 1, epoch: 'epoch-1', type: 'companion.memoryAssertion', mode: 'following' }],
+  witnesses: [{ ...fact, epoch: 'epoch-1', type: 'companion.memoryAssertion', mode: 'following' }],
   concepts: ['chain-rule'], channels: ['R3'],
 };
 

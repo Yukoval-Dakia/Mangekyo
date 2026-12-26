@@ -26,8 +26,8 @@ const topic = '方程移项';
 
 type PaperOverrides = { title?: string; savedAt?: string; materialId?: string; expectedIntakeRev?: number };
 
-function scopedPython() {
-  const python = createPythonDeriverHost();
+function scopedPython(options?: Parameters<typeof createPythonDeriverHost>[0]) {
+  const python = createPythonDeriverHost(options);
   return Object.assign(python, { [Symbol.asyncDispose]: python.close });
 }
 
@@ -101,7 +101,7 @@ async function fixture(db: Db, { researchConcept = false } = {}) {
     readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable));
   return {
     activity, content, plan, send, host, workbook, now, timeZone, question, paper, submit, firstAnswer,
-    evidence, createConcept, savePaper, saveExam, hold: await companionHolder(db),
+    evidence, createConcept, savePaper, saveExam, ...await companionFixture(db),
   };
 }
 
@@ -253,10 +253,12 @@ export const rubricItem = (itemId: string, prompt: string, rubric: string, conce
   id: itemId, kind: 'rubric', prompt, rubric, rubricVersion: workbookRubricVersion, conceptIds,
 });
 
-export async function companionHolder(db: Db) {
+export async function companionFixture(db: Db) {
   const [companion] = await loadStudioTestModules('companion');
-  const cmds = studioTestCommands(db, [companion], id, 'storage');
-  return (key: string, target: string, held: boolean) => cmds.send('companion.setMemoryHold', key, { target, held });
+  const { send: sendClaim } = studioTestCommands(db, [companion], id, 'storage');
+  const hold = (key: string, target: string, held: boolean) =>
+    sendClaim('companion.setMemoryHold', key, { target, held });
+  return { companion, sendClaim, hold };
 }
 
 type AttemptFixture = Pick<WbFixture, 'savePaper' | 'workbook' | 'submit'>;
@@ -278,6 +280,13 @@ export async function seedPaperAttempt(base: AttemptFixture, opts: PaperOverride
   const attempt = id(attemptKey);
   if (grant) await base.workbook.setTeaching(paper, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
   return { paper, attempt };
+}
+
+export function shownAttempt<Q extends { id: string }>(
+  base: AttemptFixture, paperKey: string, attemptKey: string, item: Q,
+  options: { answer?: string; grant?: boolean; savedAt?: string; submittedAt?: string } = {},
+) {
+  return seedPaperAttempt(base, { paperKey, attemptKey, questions: [item], display: [item.id], ...options });
 }
 
 export async function mixedAttempt(base: WbFixture, contrast = false) {

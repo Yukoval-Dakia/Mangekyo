@@ -3,6 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
+import { lifecycle, mockFetch, watermarked as json } from '../__tests__/http';
 import { latestKey, recordNewSubmission, synchronizeDeletionAndPrune } from '../deletion-watermark';
 import { formatOfflineOutboxCopy, OfflineStatus } from '../offline-status';
 import { bookmarkQueueId, type CommuteBookmarkRequest } from '../shared/commute-audio';
@@ -13,9 +14,6 @@ import { enqueue, readOutboxSummary, synchronizeQueue, type OutboxRow } from './
 const [ULID_A, ULID_B, ULID_C] = [
   '01ARZ3NDEKTSV4RRFFQ69G5FA1', '01ARZ3NDEKTSV4RRFFQ69G5FA2', '01ARZ3NDEKTSV4RRFFQ69G5FA3',
 ] as const;
-const json = (body: unknown, status = 200, wm = '0') => new Response(JSON.stringify(body), {
-  status, headers: { 'Content-Type': 'application/json', 'X-Deletion-Watermark': wm },
-});
 const setOnline = (value: boolean) => { Object.defineProperty(navigator, 'onLine', { configurable: true, value }); };
 const goOnline = async () => {
   setOnline(true);
@@ -32,16 +30,14 @@ async function queueBookmark(id: string, seg: string, wm = '0') {
   return req;
 }
 async function mountStatus() {
-  const view = scoped(await mountComponent(<OfflineStatus onOpenMaterial={vi.fn()} />));
-  await flushMicrotasks(8);
+  const view = scoped(await mountComponent(<OfflineStatus onOpenMaterial={vi.fn()} />, 8));
   const copy = () => view.container.querySelector('.offline-status-copy')?.textContent ?? '';
   return { ...view, copy, waitCopy: (expected: string) => vi.waitFor(() => expect(copy()).toContain(expected)) };
 }
 const mockApi = (
   wm: () => string, notes?: (init?: RequestInit) => Response, extra?: (url: string) => Response | undefined,
-) => vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-  const url = String(input);
-  if (url.endsWith('/api/lifecycle')) return json({ watermark: wm(), tombstones: [] }, 200, wm());
+) => mockFetch((url, init) => {
+  if (url.endsWith('/api/lifecycle')) return lifecycle(wm());
   if (url.endsWith('/api/organizer/notes') && notes) return notes(init);
   return extra?.(url) ?? json({}, 404);
 });
@@ -100,6 +96,14 @@ it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消�
   await view.waitCopy('旧串讲依据已失效');
   expect([/删除状态|教学授权|撤权/.test(view.copy()), (await readOutboxSummary()).total]).toEqual([false, 0]);
 
+  const checkRemoval = async (count: number) => {
+    setOnline(true);
+    const result = await synchronizeQueue();
+    expect(result).toMatchObject({
+      removed: count, watermarkRemoved: { total: count, graded: 0, bookmarks: count, captures: 0, other: 0 },
+    });
+    expect(result.expired).toBeUndefined();
+  };
   setOnline(false);
   await queueBookmark(ULID_A, 'seg-409', '0');
   let lifecycleVersion = '0';
@@ -107,11 +111,7 @@ it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消�
     lifecycleVersion = '1';
     return json({ code: 'deletion_watermark_stale', error: 'stale' }, 409, '1');
   });
-  setOnline(true);
-  const staleRes = await synchronizeQueue();
-  expect([staleRes, staleRes.expired]).toMatchObject([
-    { removed: 1, watermarkRemoved: { total: 1, graded: 0, bookmarks: 1, captures: 0, other: 0 } }, undefined,
-  ]);
+  await checkRemoval(1);
 
   localStorage.setItem(latestKey, '1');
   setOnline(false);
@@ -119,11 +119,8 @@ it('MAN-413 410 旧串讲依据失效与真实删除水位推进、主动取消�
   await queueBookmark(ULID_C, 'seg-wm-2', '1');
   const notePosts = vi.fn(() => json({ id: ULID_B, requestId: ULID_B, rev: 1 }, 201, '2'));
   mockApi(() => '2', notePosts);
-  setOnline(true);
-  const wmRes = await synchronizeQueue();
-  expect([wmRes, wmRes.expired, notePosts.mock.calls.length]).toMatchObject([
-    { removed: 2, watermarkRemoved: { total: 2, graded: 0, bookmarks: 2, captures: 0, other: 0 } }, undefined, 0,
-  ]);
+  await checkRemoval(2);
+  expect(notePosts).not.toHaveBeenCalled();
 
   localStorage.setItem(latestKey, '2');
   setOnline(false);
@@ -234,18 +231,20 @@ it('MAN-413 C3 延迟超过 150ms 的同 eventId BroadcastChannel 回声不双�
     mockApi(() => '1');
     await act(async () => { await synchronizeDeletionAndPrune(); });
     await view.waitCopy('已清除 1 条旧书签');
-    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-    await flushMicrotasks(8);
-    expect([view.copy().includes('已清除 1 条旧书签'), view.copy().includes('已清除 2')]).toEqual([true, false]);
+    const expectCount = async (count: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      await flushMicrotasks(8);
+      expect(view.copy()).toContain(`已清除 ${count} 条旧书签`);
+      expect(view.copy()).not.toContain(`已清除 ${count + 1}`);
+    };
+    await expectCount(1);
 
     const remote = new DelayedChannel(queueChanged);
     for (let i = 0; i < 2; i++) {
       remote.postMessage({ eventId: 'remote-tab-prune-1', prunedOutbox: 1, prunedKinds: ['commute-bookmark'] });
     }
     remote.close();
-    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-    await flushMicrotasks(8);
-    expect([view.copy().includes('已清除 2 条旧书签'), view.copy().includes('已清除 3')]).toEqual([true, false]);
+    await expectCount(2);
   } finally {
     vi.useRealTimers();
   }

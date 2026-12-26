@@ -2,8 +2,9 @@ import { expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  commandId, factId, learnerId, listLiveFactRows, readFactRevHistory, readRecordedCommand,
+  commandId, factId, learnerId, listLiveFactRows, readFactRevHistory, readRecordedCommand, type Db,
 } from '@mangekyo/kernel/host-api';
+import type { StudioProject } from '@mangekyo/module-content/views/critique-project';
 import {
   mockProviderSettings, openStudioTestConfig, writeAuthorizedRoute,
 } from '../../companion/test/fixtures/studio-config.ts';
@@ -11,22 +12,21 @@ import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion
 import { eraseStudioFact, mutateFactAccess, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { propose_revision } from '../../core/propose-revision.ts';
-import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { stableId, studioHost, studioModule } from '../../core/identity.ts';
 import { createStudioCritiqueRoutePack } from '../studio-critique-routes.ts';
 
 const path = '/api/studio-critique/projects';
 const openQPath = '/api/me/open-questions';
 const first = factId(stableId('essay-one'));
 const second = factId(stableId('essay-two'));
+const critiqueServer = (db: Db) => startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
+type Project = StudioProject & { rev: number };
 
 studioPgTest('MAN-302 workshop uses commands, protects revisions, undoes and erases', async db => {
   const host = studioHost(db);
-  await using server = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
+  await using server = await critiqueServer(db);
   const api = studioJsonApi<{
-    undo_token: string;
-    project: { rev: number };
-    projects: { id: string }[];
-    habits: unknown[];
+    undo_token: string; project: Project; projects: Project[]; habits: unknown[];
   }>(server.origin);
   const post = async (op: string, args: Record<string, unknown>) => {
     const res = await api('POST', path, { id: first, op, ...args });
@@ -97,12 +97,8 @@ studioPgTest('MAN-302 workshop uses commands, protects revisions, undoes and era
 }, { timeout: 30_000 });
 
 studioPgTest('MAN-442 skips zero-change draft revisions while preserving lock & auth', async db => {
-  await using server = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
-  const api = studioJsonApi<{
-    unchanged?: boolean;
-    undo_token?: string;
-    project: { rev: number; drafts: { version: number; body: string; annotations: unknown[] }[] };
-  }>(server.origin);
+  await using server = await critiqueServer(db);
+  const api = studioJsonApi<{ unchanged?: boolean; undo_token?: string; project: Project }>(server.origin);
   const id = factId(stableId('man442-proj'));
   const v0 = 'def f():\n  return 1';
   const send = (body: object) => api('POST', path, { id, ...body });
@@ -138,17 +134,15 @@ studioPgTest('MAN-442 skips zero-change draft revisions while preserving lock & 
 
 studioPgTest('MAN-496 & MAN-497 open-question archive conflicts & requestId idempotency', async db => {
   const host = studioHost(db);
-  await using server = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] });
-  const api = studioJsonApi<{
-    commandId?: string;
-    wrote?: { id: string; rev: number }[];
-    code?: string;
-    error?: string;
-    questions?: { id: string; rev: number; status: string; question: string }[];
-  }>(server.origin);
+  await using server = await critiqueServer(db);
+  const api = studioJsonApi<{ wrote?: { id: string; rev: number }[]; code?: string }>(server.origin);
   const postQ = (body: object) => api('POST', openQPath, body);
+  const archive = (id: string) => postQ({ action: 'archive', id, expectedRev: 1 });
+  const add = { action: 'add', purpose: 'curiosity' };
+  const addQuestion = async (question: string, requestId: string) =>
+    factId((await postQ({ ...add, question, requestId })).body.wrote![0]!.id);
   const saveBody = {
-    action: 'add', question: '紫藤花期为何不同', notes: '光照积温', purpose: 'curiosity', requestId: 'q-req-1',
+    ...add, question: '紫藤花期为何不同', notes: '光照积温', requestId: 'q-req-1',
   };
   const [s1, s2] = await Promise.all([postQ(saveBody), postQ(saveBody)]);
   const s3 = await postQ(saveBody);
@@ -167,9 +161,7 @@ studioPgTest('MAN-496 & MAN-497 open-question archive conflicts & requestId idem
     const rows = await listLiveFactRows(tx, { types: ['learner.openQuestion'], purpose: 'curiosity' });
     expect(rows.map(r => r.id).sort()).toEqual([q1Id, q2Id].sort());
   });
-  const [a1, a2] = await Promise.all([
-    postQ({ action: 'archive', id: q1Id, expectedRev: 1 }), postQ({ action: 'archive', id: q1Id, expectedRev: 1 }),
-  ]);
+  const [a1, a2] = await Promise.all([archive(q1Id), archive(q1Id)]);
   expect([a1.status, a2.status].sort()).toEqual([201, 409]);
   expect((a1.status === 409 ? a1 : a2).body.code).toBe('open_question_already_archived');
   for (const stale of [{ action: 'archive', id: q1Id, expectedRev: 1 }, saveBody]) {
@@ -181,38 +173,34 @@ studioPgTest('MAN-496 & MAN-497 open-question archive conflicts & requestId idem
   });
   const secretText = '绝不外泄的新题干';
   expect((await postQ({ action: 'update', id: q2Id, expectedRev: 1, question: secretText })).status).toBe(201);
-  const activeConflict = await postQ({ action: 'archive', id: q2Id, expectedRev: 1 });
+  const activeConflict = await archive(q2Id);
   expect(activeConflict).toMatchObject({ status: 409, body: { code: 'revision_conflict' } });
   expect(JSON.stringify(activeConflict.body)).not.toContain(secretText);
 
   const projId = factId(stableId('man496-proj'));
   await api('POST', path, { id: projId, op: 'create', title: '私密作品', goal: '隔离测试' });
   await mutateFactAccess(db, projId, { purpose: ['curiosity', 'teaching'] });
-  const q3Id = factId((await postQ({
-    action: 'add', question: '待撤权问题', purpose: 'curiosity', requestId: 'q-req-3',
-  })).body.wrote![0]!.id);
+  const q3Id = await addQuestion('待撤权问题', 'q-req-3');
   await mutateFactAccess(db, q3Id, { purpose: ['storage'] });
   await eraseStudioFact(db, q2Id, stableId('erase-q2'), {
     expectedRev: 2, commandTypes: ['learner.manageOpenQuestion'],
   });
-  for (const badId of [factId(stableId('missing-q')), projId, q3Id, q2Id]) {
-    const res = await postQ({ action: 'archive', id: badId, expectedRev: 1 });
-    expect(res).toMatchObject({ status: 404, body: { code: 'open_question_unavailable' } });
+  const unavailable = { status: 404, body: { code: 'open_question_unavailable' } };
+  const inaccessible = [projId, q3Id, q2Id];
+  for (const badId of [factId(stableId('missing-q')), ...inaccessible]) {
+    const res = await archive(badId);
+    expect(res).toMatchObject(unavailable);
     expect(JSON.stringify(res.body)).not.toMatch(/私密作品|待撤权问题|绝不外泄/);
   }
-  for (const badId of [projId, q3Id, q2Id]) {
-    expect(await postQ({ action: 'add', id: badId, question: '探测存在性', purpose: 'curiosity' }))
-      .toMatchObject({ status: 404, body: { code: 'open_question_unavailable' } });
-    expect(await api('POST', '/api/curiosity/wilderness', { id: badId, topic: '探测存在性', excerpt: '摘录' }))
-      .toMatchObject({ status: 404, body: { code: 'open_question_unavailable' } });
+  for (const id of inaccessible) {
+    expect(await postQ({ ...add, id, question: '探测存在性' })).toMatchObject(unavailable);
+    expect(await api('POST', '/api/curiosity/wilderness', { id, topic: '探测存在性', excerpt: '摘录' }))
+      .toMatchObject(unavailable);
   }
-  const q4Id = factId((await postQ({
-    action: 'add', question: '可读问题', purpose: 'curiosity', requestId: 'q-req-4',
-  })).body.wrote![0]!.id);
-  expect(await postQ({ action: 'add', id: q4Id, question: '重复标识', purpose: 'curiosity' }))
-    .toMatchObject({ status: 409, body: { code: 'already_exists' } });
-  expect(await postQ({ action: 'add', id: q1Id, question: '归档标识', purpose: 'curiosity' }))
-    .toMatchObject({ status: 409, body: { code: 'open_question_already_archived' } });
+  const q4Id = await addQuestion('可读问题', 'q-req-4');
+  for (const [id, question, code] of [
+    [q4Id, '重复标识', 'already_exists'], [q1Id, '归档标识', 'open_question_already_archived'],
+  ]) expect(await postQ({ ...add, id, question })).toMatchObject({ status: 409, body: { code } });
   expect((await postQ({ ...saveBody, requestId: 'q-req-2' })).status).toBe(410);
   const otherLearner = learnerId(stableId('other-learner-man497'));
   await db.tx({ learner: otherLearner }, async tx => {
@@ -247,23 +235,7 @@ studioPgTest('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critiq
   });
   try {
     await using server = await startStudioHttp(db, {});
-    const api = studioJsonApi<{
-      project: {
-        id: string;
-        rev: number;
-        kind: string;
-        brief: { goal: string; audience: string };
-        activeLens: string | null;
-        drafts: { version: number; critiqueSource?: string; annotations: { id: string }[] }[];
-      };
-      projects: { id: string; kind: string; brief: { goal: string } }[];
-      skillSource?: string;
-      degraded?: boolean;
-      degradedCode?: string;
-      readerLensNote?: string;
-      readerLensDraftVersion?: number;
-      readerLens?: string;
-    }>(server.origin);
+    const api = studioJsonApi<{ project: Project; projects: Project[]; readerLensNote?: string }>(server.origin);
     const kinds = [
       { id: factId(stableId('m441-e')), title: '快速排序', kind: 'essay', goal: '阐明分治思想' },
       { id: factId(stableId('m441-c')), title: '快速排序', kind: 'code', goal: '厘清边界与复杂度' },
@@ -290,14 +262,15 @@ studioPgTest('MAN-440 & MAN-441 studio kinds, reader lens, auth gate & re-critiq
       readerLensDraftVersion: 0, readerLens: 'layperson',
     });
     expect([Boolean(uncfg.body.readerLensNote), providerCalls]).toEqual([true, 0]);
-    config.writeSettings(mockProviderSettings({ baseUrl: `${mockProvider.origin}/v1`, model: 'fixture-model' }));
+    const provider = { baseUrl: `${mockProvider.origin}/v1`, model: 'fixture-model' };
+    config.writeSettings(mockProviderSettings(provider));
     config.writeAccess({ version: 1, routes: {} });
     const accessBefore = readFileSync(join(config.directory, 'access.json'), 'utf8');
     const unauth = await postC({ op: 'critique', layer: 'macro', expectedRev: 5, critiqueSource: 'llm' });
     expect(unauth.body).toMatchObject({ skillSource: 'fallback', degraded: true, degradedCode: 'not_authorized' });
     expect([unauth.body.project.drafts.length, unauth.body.project.drafts[0]!.critiqueSource, providerCalls,
       readFileSync(join(config.directory, 'access.json'), 'utf8')]).toEqual([1, 'fallback', 0, accessBefore]);
-    writeAuthorizedRoute(config, { baseUrl: `${mockProvider.origin}/v1`, model: 'fixture-model' }, 'man440-grant');
+    writeAuthorizedRoute(config, provider, 'man440-grant');
     const failLens = await postC({ op: 'lens', lens: 'reviewer', expectedRev: 6 });
     expect(failLens.body).toMatchObject({
       skillSource: 'fallback', degraded: true, degradedCode: 'temporarily_unavailable',

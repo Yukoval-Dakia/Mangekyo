@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,3 +20,16 @@ export function tempRepoFixture(prefix) {
     }
   };
 }
+
+const withGitRoot = tempRepoFixture('mangekyo-git-');
+
+export const withTempGitRepo = run => withGitRoot({}, root => {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '-q', '-b', 'main');
+  const commit = message => {
+    git('add', '--all');
+    git('-c', 'user.name=Local', '-c', 'user.email=local@localhost', 'commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  return run({ root, git, commit });
+});

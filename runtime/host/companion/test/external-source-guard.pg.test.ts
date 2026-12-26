@@ -3,8 +3,7 @@ import {
   EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Json, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
-import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
-import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
+import { externalSelectionFactId } from '@mangekyo/module-capture/views/external-selection';
 import { captureSourceCommand, captureSourceType } from '@mangekyo/module-capture/views/source';
 import { externalSourceRecipient } from '../../core/endpoint-kit.ts';
 import {
@@ -15,7 +14,7 @@ import { externalTeachingRecipients, syncWorkspaceRouteAuthorization } from '../
 import { gardeningRoutePack, readGardeningEffects } from '../../knowledge/kb-gardening.ts';
 import { openKnowledgeMaintenance } from '../../research/research-maintenance.ts';
 import { loadStudioTestModules } from './modules.ts';
-import { selectedSource } from './fixtures/selected-source.ts';
+import { preparePageIngest, selectedSource } from './fixtures/selected-source.ts';
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import {
@@ -160,11 +159,7 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
   const page2 = '33333333-3333-3333-3333-333333333333';
   const sel2 = { ...sel, id: 'ext-sel-2', root: { kind: 'page' as const, id: page2 } };
   await grant('0', sel2);
-  const mode7Prep = await prepareExternalIngest(sel2, {
-    root: sel2.root, dispatch: externalSelectionWitness(sel2), resourceId: page2, title: 'Mode7 外部笔记',
-    lastEditedTime: '2026-12-01T09:00:00.000Z',
-    blocks: [{ id: blockId, parentId: null, text: 'Mode7 保密文本', body: { type: 'paragraph', data: {} } }],
-  }, '2026-12-01T09:00:00.000Z', connectorId);
+  const mode7Prep = await preparePageIngest(sel2, 'Mode7 外部笔记', '2026-12-01T09:00:00.000Z', [[blockId, 'Mode7 保密文本']]);
   const receipt = await sendAs(captureSourceCommand, 'mode7-req-01', mode7Prep as unknown as Json, 'learner', 'storage');
   expect(receipt.wrote).toContainEqual(expect.objectContaining({ id: mode7Prep.id }));
 

@@ -37,11 +37,10 @@ it('validates JSON Schema tool arguments', () => {
     id: { type: 'string', minLength: 2, maxLength: 10 }, count: { type: 'integer', minimum: 1, maximum: 5 },
     tags: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', enum: ['a', 'b'] } },
   } };
-  expect(validateJsonSchemaArgs(schema, { id: 'ok', count: 3, tags: ['a'] })).toEqual({ ok: true });
-  for (const bad of [
-    { id: 'x', count: 3 }, { id: 'ok', count: 1.5 },
-    { id: 'ok', count: 2, extra: true }, { id: 'ok', count: 2, tags: ['z'] },
-  ]) expect(validateJsonSchemaArgs(schema, bad).ok, JSON.stringify(bad)).toBe(false);
+  const validate = (fields: object) => validateJsonSchemaArgs(schema, { id: 'ok', count: 2, ...fields });
+  expect(validate({ count: 3, tags: ['a'] })).toEqual({ ok: true });
+  for (const bad of [{ id: 'x', count: 3 }, { count: 1.5 }, { extra: true }, { tags: ['z'] }])
+    expect(validate(bad).ok, JSON.stringify(bad)).toBe(false);
 });
 
 it('tracks Doom-Loop state across repeated calls and errors', () => {
@@ -50,10 +49,10 @@ it('tracks Doom-Loop state across repeated calls and errors', () => {
     expect(checkAndRecordDoomLoop(loop, i, 'open_learning', { id: 'same' }, 'pending').tripped).toBe(i === 2);
   for (let i = 0; i < 4; i++)
     expect(checkAndRecordDoomLoop(errorLoop, i, 'lookup', { id: `e${i}` }, 'error').tripped).toBe(i === 3);
-  checkAndRecordDoomLoop(errorLoop, 1, 'lookup', { id: 'pending' }, 'pending');
-  expect(errorLoop.consecutiveToolErrors).toBe(4);
-  checkAndRecordDoomLoop(errorLoop, 4, 'lookup', { id: 'ok' }, 'ok');
-  expect(errorLoop.consecutiveToolErrors).toBe(0);
+  for (const [step, state, errors] of [[1, 'pending', 4], [4, 'ok', 0]] as const) {
+    checkAndRecordDoomLoop(errorLoop, step, 'lookup', { id: state }, state);
+    expect(errorLoop.consecutiveToolErrors).toBe(errors);
+  }
 });
 
 it('preserves the source identity and tool name at compaction', () => {
@@ -93,11 +92,10 @@ it('validates ULID fact IDs and canonical SourceRefV1 anchors', () => {
   const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
   const ref = { v: 1, fact: { id, rev: 2, type: 'content.textbookPage' },
     anchor: { kind: 'answer-slot', itemId: 'q1', slotId: 's1', path: ['a', 0] } };
-  expect([
-    isSourceFactId(id), isSourceFactId('not-a-ulid'), sourceRefV1(ref),
-    sourceRefV1({ v: 2, fact: { id, rev: 1, type: 'x' }, anchor: { kind: 'whole' } }),
-    sourceRefV1({ v: 1, fact: { id, rev: 0, type: 'x' }, anchor: { kind: 'whole' } }),
-  ]).toEqual([true, false, ref, undefined, undefined]);
+  expect([isSourceFactId(id), isSourceFactId('not-a-ulid'), sourceRefV1(ref)]).toEqual([true, false, ref]);
+  for (const [v, rev] of [[2, 1], [1, 0]] as const) {
+    expect(sourceRefV1({ v, fact: { id, rev, type: 'x' }, anchor: { kind: 'whole' } })).toBeUndefined();
+  }
 });
 
 it.each([

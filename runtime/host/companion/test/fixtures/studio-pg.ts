@@ -1,7 +1,7 @@
 import { expect, it, vi, type TestOptions } from 'vitest';
 import type { openStudioTestConfig } from './studio-config.ts';
 import {
-  commandId, derivationId, eraseOriginal, storeSettledValue,
+  commandId, derivationId, eraseOriginal, parseManifest, storeSettledValue,
   type Db, type DbTransaction, type FactId, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../../kernel/test/learner-database.ts';
@@ -79,6 +79,20 @@ export function seedStudioFacts(db: Db, rows: readonly StudioFactSeed[]) {
   return db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedFactRows(tx, tick, rows)));
 }
 
+export function seedTeachingResult(
+  tx: DbTransaction, tick: Tick,
+  result: Omit<Parameters<typeof storeSettledValue>[2], 'kind' | 'previous' | 'manifest'>,
+  inputs: readonly string[], mode: 'pinned' | 'following',
+) {
+  return storeSettledValue(tx, tick, {
+    ...result, kind: 'publish', previous: null,
+    manifest: parseManifest({
+      version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+      inputs: inputs.map(id => ({ kind: 'fact', id, rev: 1, accessEpoch: '0', mode })),
+    }),
+  }, { async onSlotChanged() {} });
+}
+
 export function conceptAsset(title: string, extra: Record<string, unknown> = {}) {
   return { kind: 'concept', title, blocks: [], ...extra };
 }
@@ -98,12 +112,16 @@ export function eraseStudioFact(
   );
 }
 
+type EdgeSource = string | { id: string; rev: number; accessEpoch: string };
+const edgeUse = (source: EdgeSource) =>
+  typeof source === 'string' ? { id: source, rev: 1, accessEpoch: '0' } : source;
+
 export function knowledgeEdge(
-  kind: string, fromKind: string, fromId: string, toKind: string, toId: string,
+  kind: string, fromKind: string, fromId: EdgeSource, toKind: string, toId: EdgeSource,
   extra: Record<string, unknown> = {},
 ) {
-  const from = { id: fromId, rev: 1, accessEpoch: '0' };
-  const to = { id: toId, rev: 1, accessEpoch: '0' };
+  const from = edgeUse(fromId);
+  const to = edgeUse(toId);
   return {
     kind, scope: 'test', from: { kind: fromKind, sourceUse: from },
     to: { kind: toKind, sourceUse: to }, sourceUses: [from, to], ...extra,

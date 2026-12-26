@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import {
-  factId, listEffectRows, listPendingProposals, listWorkRows, readWork,
+  factId, listPendingProposals, listWorkRows, readWork,
   relayPending, type Db, type DbTransaction, type Tick, type FactChange, type FactId, type Json,
   type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -27,7 +27,8 @@ import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/v
 import { openTransparency } from '../transparency.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
 import {
-  enablePaidResearch, MAINTENANCE_GRANT, maintenance, maintenanceJobs, TEACH_GRANT,
+  assistantResponse, effects, enablePaidResearch, MAINTENANCE_GRANT, maintenance, maintenanceJobs,
+  maintenanceUsage as usage, priceFacultyModel, TEACH_GRANT, verifiedExercise,
 } from './fixtures/research-pg.ts';
 
 const step = { skillId: 'maintenance', basisDigest: 'a', signal: new AbortController().signal };
@@ -45,8 +46,6 @@ async function seed(db: Db) {
   return host.snapshot(async tx => agentSources([await teachingRead(tx).fact(sourceId, { mode: 'following' })]));
 }
 
-const effects = (db: Db, label: string, state?: 'done') =>
-  studioHost(db).snapshot(tx => listEffectRows(tx, { label, ...(state && { state }) }));
 const waitForAbort = (signal: AbortSignal) =>
   new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
 
@@ -193,26 +192,20 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
   const { runJob } = await maintenance(db);
   const proposal = { shouldAct: true, rationale: '量纲关联',
     suggestedEdges: [{ fromId: ids[0], toId: ids[1], kind: 'related_to', rationale: '量纲关联' }] };
-  const rates = { default: { model: 'fixture-model', inputPerMillion: 1, outputPerMillion: 2 } };
-  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify(rates)); const requests: string[] = [];
-  const replies = [
-    { finish_reason: 'stop', content: '{}' }, { finish_reason: 'stop', content: '{"nested":{"shouldAct":false}' },
-    { finish_reason: 'length', content: '{"shouldAct":false}' },
-    { finish_reason: 'stop', content: JSON.stringify(proposal) },
-  ];
-  using sendModel = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
-    requests.push(String(init?.body)); const { finish_reason, content } = replies.shift()!;
-    return Response.json({
-      choices: [{ finish_reason, message: { role: 'assistant', content } }],
-      usage: { prompt_tokens: 40, completion_tokens: 12 },
-    });
-  });
+  const provider = mockProviderSettings();
+  priceFacultyModel(provider);
+  const usage = { prompt_tokens: 40, completion_tokens: 12 };
+  using sendModel = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected maintenance call'))
+    .mockResolvedValueOnce(assistantResponse({ content: '{}' }, 'stop', usage))
+    .mockResolvedValueOnce(assistantResponse({ content: '{"nested":{"shouldAct":false}' }, 'stop', usage))
+    .mockResolvedValueOnce(assistantResponse({ content: '{"shouldAct":false}' }, 'length', usage))
+    .mockResolvedValueOnce(assistantResponse({ content: JSON.stringify(proposal) }, 'stop', usage));
   const read = (label: string) => effects(db, label, 'done');
   using jobs = maintenanceJobs(db, runJob);
   try {
     const failed = await jobs.start('research_maintenance', { force: true, requestId: 'invalid-maintenance' });
     expect(await jobs.executeJob(failed.id)).toMatchObject({ status: 'failed', error: { code: 'provider_response' } });
-    expect(requests).toHaveLength(2);
+    expect(sendModel).toHaveBeenCalledTimes(2);
     expect(await read(MAINTENANCE_CALL_LABEL)).toMatchObject([
       { result: { completed: false, outputs: ['invalid', 'invalid'] } },
     ]); expect(await read(MAINTENANCE_LABEL)).toMatchObject([{ result: { failureCodes: ['provider_response'] } }]);
@@ -222,7 +215,9 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     const done = { status: 'done', result: { ran: true, proposedEdges: 1 } };
     expect(await jobs.executeJob(job.id)).toMatchObject(done); const reserved = await read('faculty-daily-budget-v1');
     expect(reserved).toHaveLength(1); expect(await jobs.executeJob(job.id)).toMatchObject(done);
-    expect(await read('faculty-daily-budget-v1')).toEqual(reserved); expect(requests).toHaveLength(4);
+    expect(await read('faculty-daily-budget-v1')).toEqual(reserved);
+    const requests = sendModel.mock.calls.map(([, options]) => String(options?.body));
+    expect(requests).toHaveLength(4);
     expect(requests.map(body => ids.filter(id => body.includes(id))))
       .toEqual(ids.map((_, i) => i < 2 ? [ids[0], ids[1], ids[3]] : ids.slice(0, 2)));
     expect(JSON.parse(requests[1]!).max_tokens).toBeLessThan(JSON.parse(requests[0]!).max_tokens);
@@ -234,13 +229,13 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
       { result: { failureCodes: ['provider_response'] } },
     ]); expect(await studioHost(db).snapshot(async tx => (await listPendingProposals(tx)).rows)).toHaveLength(1);
     for (const price of [null, 10_000_000]) {
-      const rate = { ...rates.default, inputPerMillion: price };
-      vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify(price ? { default: rate } : {}));
+      if (price === null) vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', '{}');
+      else priceFacultyModel(provider, price);
       const denied = await jobs.start('research_maintenance', { force: true, requestId: 'price-' + price });
       const reason = price ? 'faculty_budget_exhausted' : 'cloud_price_unavailable';
       expect(await jobs.executeJob(denied.id)).toMatchObject({ status: 'done', result: { ran: false, reason } });
     }
-    expect(requests).toHaveLength(4);
+    expect(sendModel).toHaveBeenCalledTimes(4);
     expect(await read('faculty-daily-budget-v1')).toEqual(reserved);
   } finally {
     vi.unstubAllEnvs();
@@ -297,7 +292,7 @@ function gardenQuestion(title: string) {
 const ref = (id: string) => JSON.stringify({
   v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' },
 });
-const gardenUsage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
+const gardenUsage = { ...usage, inputTokens: 10, outputTokens: 5 };
 const metaDraftId = (id: FactId) => questionMetaDraftId({ learner: studioLearner, id, rev: 1 as Revision });
 async function seedGardenQuestion(
   tx: DbTransaction, tick: Tick, id: FactId, asset: object, purpose: readonly string[] = TEACH_GRANT,
@@ -365,7 +360,6 @@ studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调�
     for (const title of ['单位', '量纲']) await seedConcept(tx, tick, factId(stableId('man675', title)), title);
   });
   const empty = { shouldAct: false, rationale: '', suggestedEdges: [], suggestedSummaryUpdates: [] };
-  const usage = { model: 'fixture-model', durationMs: 1 };
   const agent = vi.fn(async () => ({ proposal: empty, usage })); const { run } = await maintenance(db, { agent });
   const start = Date.now(), cruise = (i: number) => run({ now: () => new Date(start + i * 7_200_000) });
   for (const i of [1, 2, 3]) {
@@ -376,21 +370,12 @@ studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调�
 
   const conceptId = factId(stableId('man675-new'));
   await write(db, (tx, tick) => seedConcept(tx, tick, conceptId, '速度'));
-  const question = {
-    conceptId, prompt: '2+2 等于多少？', answer: '4', explanation: '相加', rationale: '检查',
-    completeness: { answerable: true, requiresDiagram: false, referents: [] },
-  };
-  const verifyQuestion = vi.fn(async () => ({
-    status: 'verified' as const, method: 'dual_solve' as const, solverAnswers: ['4', '4'], pythonChecked: false,
-  }));
-  const next = await maintenance(db, {
-    verifyQuestion, agent: async () =>
-      ({ proposal: { ...empty, shouldAct: true, suggestedQuestions: [question] }, usage }),
-  });
+  const exercise = verifiedExercise(conceptId, '2+2 等于多少？', '4', '检查');
+  const next = await maintenance(db, exercise);
   const retry = (days: number) => next.run({ now: () => new Date(start + days * 86_400_000) });
   expect(await retry(1)).toMatchObject({ authoredQuestions: 1, zeroOutputStreak: 0 });
   expect(await retry(5)).toMatchObject({ ran: true, authoredQuestions: 0 });
-  expect(verifyQuestion).toHaveBeenCalledTimes(1);
+  expect(exercise.verifyQuestion).toHaveBeenCalledTimes(1);
   expect((await host.snapshot(tx => listPendingProposals(tx))).rows).toEqual([]);
 });
 

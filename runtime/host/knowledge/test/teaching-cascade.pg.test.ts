@@ -8,6 +8,7 @@ import {
   readVerificationContext, readyVerification, seedVerification,
 } from '../../companion/test/fixtures/question-verification.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { savePaper, submitAttempt } from '../../companion/test/companion-test-helpers.ts';
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -22,6 +23,11 @@ const TEACH = ['storage', 'teaching'] as const;
 const source = (key: string, type = 'activity.textMaterial') => ({ id: id(key), type, rev: 1, epoch: '0' });
 const share = { expectedRev: 1, enabled: true };
 const backfill = (db: Db) => backfillTeachingGraph(db, createStudioCommandHooks());
+const rollbackOnEdge = (enabled: () => boolean) => createStudioCommandHooks({
+  async afterFactsChanged(_tx, _tick, changes) {
+    if (enabled() && changes.some(c => c.ref.id === id('aconcept'))) throw Error('rollback');
+  },
+});
 const rootQRow = (basisId: string): StudioFactSeed => [
   id('root'), 'activity.workspaceEntry', {
     kind: 'question', title: 'Q', body: 'Q', answer: 'A', tags: [], links: [],
@@ -64,11 +70,8 @@ async function setup(db: Db, basis?: ReturnType<typeof source>[]) {
   const expectVisible = async (...keys: string[]) => expect(await visible()).toEqual(keys.map(id).sort());
   const grantLegacy = (key = 'a', req = 'legacy') =>
     send('content.setQuestionTeaching', req, { id: id(key), expectedRev: 1, allowed: true });
-  const iqdb = (fail = false) => openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks({
-    async afterFactsChanged(_tx, _tick, changes) {
-      if (fail && changes.some(c => c.ref.id === id('aconcept'))) throw Error('rollback');
-    },
-  }));
+  const iqdb = (fail = false) =>
+    openIqdb(db, false, async () => { throw Error(); }, content, rollbackOnEdge(() => fail));
   const read = (key: string) => host.snapshot(tx => storageRead(tx).fact(id(key), { mode: 'following' }));
   const workspace = openWorkspaceAccess(db, activity, content, capture, plan);
   const linkRoot = () => send('content.createKnowledgeEdge', 'link', {
@@ -93,12 +96,8 @@ async function saveTakeaway({ send }: Awaited<ReturnType<typeof setup>>) {
   const question = {
     id: 'q1', kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [id('concept')],
   };
-  await send('activity.saveWorkbookPaper', 'paper', {
-    id: paperId, data: { title: 'paper', materialId: null, savedAt: now, questions: [question] },
-  });
-  await send('activity.submitWorkbookAttempt', 'attempt', {
-    id: id('attempt'), data: { paperId, requestId: id('attempt'), submittedAt: now, answers: { q1: '3' } },
-  });
+  await savePaper(send, paperId, 'paper', [question], now);
+  await submitAttempt(send, paperId, id('attempt'), id('attempt'), { q1: '3' }, now);
   await send('activity.saveOwnWordsTakeaway', 'claim', {
     id: id('claim'), concept: { id: id('concept'), rev: 1, accessEpoch: '0' },
     binding: { paperId, itemId: 'q1', requestId: id('save'), attempt: { id: id('attempt'), rev: 1 }, text: '验算' },
@@ -139,11 +138,7 @@ studioPgTest('MAN-672 · 备课与讲义题授权同事务回滚，重试只展�
   const { activity, expectVisible, grantLegacy, read } = await setup(db);
   await grantLegacy();
   let fail = true;
-  const rooms = openClassrooms(db, activity, createStudioCommandHooks({
-    async afterFactsChanged(_tx, _tick, changes) {
-      if (fail && changes.some(c => c.ref.id === id('aconcept'))) throw Error('rollback');
-    },
-  }));
+  const rooms = openClassrooms(db, activity, rollbackOnEdge(() => fail));
   const prep = () => rooms.prepInBackground({
     requestId: 'cascade-prep', topic: 'lesson', minutes: 5, blocks: lessonBlocks(),
   });

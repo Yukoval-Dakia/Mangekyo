@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  DurableJobFailure, LifecycleError, commandId, createCommandHandler, factId, type Json, type Revision,
+  DurableJobFailure, LifecycleError, commandId, factId, type Json, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
+import { applyEvidence } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
 import { createKnowledgeRoutePack, type KnowledgeRouteDeps } from '../../knowledge/routes.ts';
 import { requestError } from '../endpoint-kit.ts';
 import { resolveHttpBodyLimit } from '../http-kit.ts';
 import { stableId, studioLearner, studioModule } from '../identity.ts';
-import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
+import { seedStudioFacts } from '../../companion/test/fixtures/studio-pg.ts';
+import { studioTestCommands } from '../../companion/test/modules.ts';
 import {
   auth, authRequired, host, invalidBody, invalidToken, jsonType, localOnly, origin, protectedPath,
   session, token, withHttp, type TestResponse,
@@ -32,12 +33,13 @@ describe('HTTP authentication and browser request guards', () => {
       ]) expectHttp(await send('GET', protectedPath, headers), 401, authRequired);
       expect(called).not.toHaveBeenCalled();
 
+      const pair = (token: unknown) => send('POST', session, { ...jsonType, origin }, [JSON.stringify({ token })]);
       for (const candidate of [34, '', token + 'x', token.toUpperCase()]) {
-        const denied = await send('POST', session, { ...jsonType, origin }, [JSON.stringify({ token: candidate })]);
+        const denied = await pair(candidate);
         expectHttp(denied, 401, invalidToken);
         expect(denied.headers['set-cookie']).toBeUndefined();
       }
-      const paired = await send('POST', session, { ...jsonType, origin }, [JSON.stringify({ token: '  ' + token + '  ' })]);
+      const paired = await pair('  ' + token + '  ');
       expectHttp(paired, 200, { authenticated: true, required: true });
       expect(paired.headers['set-cookie']).toStrictEqual([cookie + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure']);
       expectHttp(await send('GET', session, { cookie: 'other=1; ' + cookie }), 200, { authenticated: true, required: true });
@@ -186,21 +188,18 @@ describe('mounted proposal approval invariants', () => {
       const learner = studioLearner;
       const source = factId(stableId('adversarial-proposal-source'));
       const sourceBody = { title: 'Wave notes', text: 'Amplitude observations' };
-      await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, source, 'content.material', sourceBody, ['storage', 'teaching'], { commandId: source }),
-      ));
+      await seedStudioFacts(db, [[source, 'content.material', sourceBody, ['storage', 'teaching']]]);
       const type = 'content.createKnowledgeEntity';
-      const handle = createCommandHandler(db, {
-        modules: [await studioModule('content')], hooks: { onFactsChanged: async () => {} },
-      });
+      const namespace = 'adversarial-proposal-command';
+      const { sendAs } = studioTestCommands(db, [await studioModule('content')], namespace, 'storage');
       async function propose(name: string) {
         const id = factId(stableId('adversarial-proposal-target', name));
-        const proposalId = commandId(stableId('adversarial-proposal-command', name));
+        const proposalId = commandId(stableId(namespace, name));
         const input: Json = {
           id, entity: { kind: 'concept', canonicalName: name, aliases: [], merged_into: null }, purpose: 'storage',
           resolution: { decision: 'no-match', reason: 'New concept', candidates: [], sourceUses: [{ id: source, rev: 1, accessEpoch: '0' }] },
         };
-        expect(await handle({ learner, id: proposalId, type, purpose: 'storage', actor: 'companion', input }))
+        expect(await sendAs(type, name, input, 'companion'))
           .toStrictEqual({ commandId: proposalId, state: 'proposed', wrote: [], proposals: [proposalId] });
         return { id, proposalId, name };
       }
@@ -242,10 +241,9 @@ describe('mounted proposal approval invariants', () => {
         });
         expectHttp(await post(path(toReject.proposalId)), 409, decided);
 
-        await db.tx({ learner }, tx => tx.withLearnerWrite(tick => applyFactWrites(tx, tick, [{
+        await db.tx({ learner }, tx => tx.withLearnerWrite(tick => applyEvidence(tx, tick, [{
           kind: 'restore', id: source, expectedRev: 1 as Revision, data: sourceBody, purpose: ['teaching'], sticky: false,
-        }], { actor: 'learner', purpose: 'storage', commandId: commandId(stableId('adversarial-revoke-storage')) },
-        type => ({ type, schema: { parse: (value: unknown) => value } }))));
+        }], 'storage', stableId('adversarial-revoke-storage'))));
         expectHttp(await post(path(stale.proposalId)), 409,
           { error: '提议目标或依据已不可用。', code: 'proposal_unavailable' });
         const staleDecision = stableId('proposal-decision', 'accept', stale.proposalId);

@@ -1,11 +1,10 @@
 import { expect } from 'vitest';
-import {
-  acknowledgeStartedWork, factId, relayPending, type Db, type FactId,
-} from '@mangekyo/kernel/host-api';
+import { factId, type Db, type FactId } from '@mangekyo/kernel/host-api';
+import { relayStarted } from './fixtures/teaching-worker.ts';
 import { classroomFact } from '@mangekyo/module-activity/views/classroom-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { recordWorkbookCorrection } from '@mangekyo/module-activity/views/workbook-correction-values';
-import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { readPracticeStudyMarks } from '@mangekyo/module-learner/views/study-mark-read';
@@ -27,7 +26,7 @@ import {
 import { execLearningTool as execTool, openLearningTestTools as openTools } from './companion-test-helpers.ts';
 import { readEpoch, verifiedSpeedQuestions } from './fixtures/verified-speed.ts';
 import {
-  conceptAsset, expectNoLeaks, holdSeed, mutateFactAccess, seedStudioFacts, studioPgTest,
+  conceptAsset, expectNoLeaks, holdSeed, knowledgeEdge, mutateFactAccess, seedStudioFacts, studioPgTest,
 } from './fixtures/studio-pg.ts';
 import { checks, openInteraction } from './interactive-harness.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
@@ -49,9 +48,9 @@ async function seedTargetedFixture(db: Db) {
     db, [activity], 'b2-a', 'storage',
     { hooks: createStudioCommandHooks({ afterFactsChanged: assessment.afterFactsChanged }) },
   );
-  const question = verifiedSpeedQuestions(db, sendContent);
-  const srcQ = await question(factId(stableId('b2-src-q')), '速度源题', '2秒走10米求速度', 5);
-  const varQ = await question(factId(stableId('b2-var-q')), '速度变式', '3秒走18米求速度', 6);
+  const { question, srcQ, varQ, paper } = await verifiedSpeedQuestions(
+    db, sendContent, factId(stableId('b2-src-q')), factId(stableId('b2-var-q')),
+  );
   const peerQ = await question(factId(stableId('b2-peer-q')), '同概念题', '4秒走20米求速度', 5);
 
   const conceptId = factId(stableId('b2-concept'));
@@ -60,33 +59,22 @@ async function seedTargetedFixture(db: Db) {
     entity: { kind: 'concept', canonicalName: '匀速直线运动', aliases: [] },
     resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [srcQ] },
   });
-  const cNode = { kind: 'concept', sourceUse: await readEpoch(db, conceptId) };
-  const qNode = (q: typeof srcQ) => ({ kind: 'question', sourceUse: q });
-  const addEdge = (
-    key: string, kind: string, from: { sourceUse: object }, to: { sourceUse: object }, variant?: object,
-  ) => sendContent(createKnowledgeEdgeCommand, key, {
-    id: factId(stableId('b2-edge', key)), purpose: 'teaching',
-    edge: {
-      kind, from, to, sourceUses: [from.sourceUse, to.sourceUse], scope: 'motion', ...(variant ? { variant } : {}),
+  const concept = await readEpoch(db, conceptId);
+  const addEdge = (key: string, edge: ReturnType<typeof knowledgeEdge>) =>
+    sendContent(createKnowledgeEdgeCommand, key, { id: factId(stableId('b2-edge', key)), purpose: 'teaching', edge });
+  for (const [key, q] of [['tc-src', srcQ], ['tc-peer', peerQ]] as const) {
+    await addEdge(key, knowledgeEdge('targets_concept', 'question', q, 'concept', concept, { scope: 'motion' }));
+  }
+  await addEdge('var', knowledgeEdge('variant_of', 'question', varQ, 'question', srcQ, {
+    scope: 'motion', variant: {
+      familyId: 'motion-speed', relation: 'numbers_only',
+      preserved: ['路程时间求速度'], changed: ['数值'], spoilsNext: 'none',
     },
-  });
-  await addEdge('tc-src', 'targets_concept', qNode(srcQ), cNode);
-  await addEdge('tc-peer', 'targets_concept', qNode(peerQ), cNode);
-  await addEdge('var', 'variant_of', qNode(varQ), qNode(srcQ), {
-    familyId: 'motion-speed', relation: 'numbers_only',
-    preserved: ['路程时间求速度'], changed: ['数值'], spoilsNext: 'none',
-  });
+  }));
 
   const paperId = factId(stableId('b2-paper'));
   const attemptId = factId(stableId('b2-attempt'));
-  const paperData = workbookPaper({
-    title: '力学诊断卷', materialId: null, savedAt: '2026-06-15T08:00:00.000Z',
-    questions: [{
-      id: 'q1', kind: 'numeric', prompt: '2秒走10米求速度', answer: 5, tolerance: 0, unit: null, explanation: null,
-      conceptIds: [conceptId], sourceQuestionRef: { id: srcQ.id, rev: srcQ.rev },
-    }],
-  });
-  await seedStudioFacts(db, [[paperId, workbookPaperType, paperData, TEACH]]);
+  await seedStudioFacts(db, [[paperId, workbookPaperType, paper(conceptId), TEACH]]);
   const submit = (id: FactId, key: string, paperId: string, submittedAt: string, answers: Record<string, string>) =>
     sendActivity('activity.submitWorkbookAttempt', key, {
       id, data: { paperId, requestId: 'b2-' + key, submittedAt, answers },
@@ -163,10 +151,7 @@ studioPgTest('MAN-633 B2 靶向微卷/同构变式/靶向课堂严格分账、�
   expect(await readTargetedActionStatus(db, microId)).toMatchObject({
     stage: 'answered', accounting: { prepared: true, issued: true, answered: true, graded: false, corrected: false },
   });
-  await relayPending(db, async (_, intent) => {
-    const ref = await acknowledgeStartedWork(db, intent, 'pending');
-    if (ref) await fx.assessment.execute(ref);
-  }, 'pending');
+  await relayStarted(db, 'pending', ref => fx.assessment.execute(ref));
   expect(await readTargetedActionStatus(db, microId)).toMatchObject({
     stage: 'graded', accounting: { prepared: true, issued: true, answered: true, graded: true, corrected: false },
   });

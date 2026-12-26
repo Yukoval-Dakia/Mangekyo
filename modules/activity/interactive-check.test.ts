@@ -7,15 +7,17 @@ import { projectSurfaceTargetedActions, projectTargetedActionLedger } from './vi
 import type { TargetedAction } from './views/targeted-action-values.ts';
 
 const slot = { slotId: 'x', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] };
-const answer = (value: string) => [{ slotId: 'x', path: '', value: { kind: 'text', value } }];
+const answerAt = (slotId: string, value: object) => [{ slotId, path: '', value }];
+const answer = (value: string) => answerAt('x', { kind: 'text', value });
+const pick = (ids: string[], slotId = 'choice') =>
+  answerAt(slotId, { kind: 'structured', value: { kind: 'selection', ids } });
 const prompt = {
   fallback: '二加二等于几？', intent: 'micro_check', slots: [slot],
   promptMkx: '<InputSlot bindSlot="x" inputKind="text" placeholder="二加二等于几？"/>',
   check: { evaluator: 'discrete', criteria: answer('四') },
 };
-const numeric = (value: string | number, unit?: string | null, slotId = 'answer') => [{
-  slotId, path: '', value: { kind: 'numeric', value, ...(unit !== undefined && { unit }) },
-}];
+const numeric = (value: string | number, unit?: string | null, slotId = 'answer') =>
+  answerAt(slotId, { kind: 'numeric', value, ...(unit !== undefined && { unit }) });
 const grade = (card: ReturnType<typeof parseLearnerPrompt>, answers: unknown) =>
   evaluateResponse(card, { answers }).outcome;
 const concept = stableId('concept', 'addition');
@@ -49,9 +51,7 @@ it('MAN-566 只补齐无单位控件的私有数值判据，不改学习者提�
 });
 
 it('MAN-376 回执只接受与结构化已选项逐项对应的纯文本，提交方不能自填标签', () => {
-  const response = {
-    answers: [{ slotId: 's', path: '', value: { kind: 'structured', value: { kind: 'selection', ids: ['b'] } } }],
-  };
+  const response = { answers: pick(['b'], 's') };
   for (const answerLabels of [[], [[]], [['否', '是']], [['<Formula/>']], [['答案：否']], [{ id: 'b' }]]) {
     expect(() => interactiveCheck({ ...check, response, answerLabels }), JSON.stringify(answerLabels)).toThrow();
   }
@@ -70,11 +70,10 @@ it('默认有辅助，信心自评、无判分和跳过不进入认知观测', (
 });
 
 it('限制字节、槽位、知识点、泄题与外链，不能声明无法填写的字段或指定证据层级', () => {
-  for (const prefix of ['追'.repeat(2731), '<Submit/>', 'https://example.com', '答案：四']) {
-    expect(() => parseLearnerPrompt({ ...prompt, promptMkx: prefix + prompt.promptMkx }), prefix).toThrow();
-  }
   const extra = Array.from({ length: 4 }, (_, i) => ({ ...slot, slotId: 's' + i }));
+  const prefixes = ['追'.repeat(2731), '<Submit/>', 'https://example.com', '答案：四'];
   for (const changes of [
+    ...prefixes.map(prefix => ({ promptMkx: prefix + prompt.promptMkx })),
     { conceptIds: [...extra.map(s => stableId('concept', s.slotId)), concept] },
     { slots: [slot, ...extra] }, { slots: [slot, extra[0]] }, { evidenceTier: 'independent_witnessed' },
     { fallback: '<Submit/>' }, { fallback: '$<Submit/>$' }, { fallback: 'https://example.com' },
@@ -144,11 +143,8 @@ it('MAN-633 轻量单选停问不记分且拒绝无效选项', () => {
     options: [{ id: 'a', label: '4' }, { id: 'b', label: '5' }, { id: 'c', label: '9' }],
     expectedOptionId: 'b', skippable: false,
   });
-  const pick = (ids: string[]) => [
-    { slotId: 'choice', path: '', value: { kind: 'structured', value: { kind: 'selection', ids } } },
-  ];
-  expect(grade(sc, pick(['b']))).toBe('correct');
-  expect(grade(sc, pick(['a']))).toBe('incorrect');
+  for (const [id, outcome] of [['b', 'correct'], ['a', 'incorrect']] as const)
+    expect(grade(sc, pick([id])), id).toBe(outcome);
   for (const bad of [{ answers: pick(['a', 'b']) }, { answers: pick(['z']) }, { skipped: true }]) {
     expect(() => evaluateResponse(sc, bad)).toThrow();
   }

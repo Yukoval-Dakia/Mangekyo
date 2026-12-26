@@ -26,19 +26,23 @@ export function jsonCheckpoint(): SuspendableOptions['checkpointStore'] {
 }
 
 type Request = { messages: AgentTurnMessage[]; tools?: { function: { name: string } }[] };
+type Reply = string | FunctionCall | FunctionCall[];
+type Round = Reply | (() => Reply);
 
 export function toolRounds(
-  calls: (FunctionCall | FunctionCall[])[], usage?: CompletionUsage | CompletionUsage[], content = 'done',
+  calls: Round[], usage?: CompletionUsage | CompletionUsage[], content: string | null = 'done', sent: string[] = [],
 ) {
   const requests: Request[] = [];
   const transport: CompletionTransport = async (_, body, _key, _id, _hooks, { model }) => {
-    const next = calls[requests.length];
+    const reply = requests.length === calls.length ? content : calls[requests.length];
     const charge = Array.isArray(usage) ? usage[requests.length] : usage;
+    sent.push(body);
     requests.push(JSON.parse(body));
-    if (requests.length > calls.length + 1) throw new Error('Unexpected extra model round');
-    const result = next ? { toolCalls: Array.isArray(next) ? next : [next] } : { content };
+    if (reply == null) throw new Error('Unexpected extra model round');
+    const next = typeof reply === 'function' ? reply() : reply;
+    const result = typeof next === 'string' ? { content: next } : { toolCalls: Array.isArray(next) ? next : [next] };
     return { model, ...result, ...(charge && { usage: charge }) };
   };
   const offers = (name: string) => requests.map(req => req.tools?.some(t => t.function.name === name) ?? false);
-  return { requests, transport, offers };
+  return { requests, transport, offers, sent };
 }

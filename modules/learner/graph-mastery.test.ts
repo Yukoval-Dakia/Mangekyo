@@ -7,14 +7,12 @@ import type {
 import { readable } from '../../kernel/src/commands/fact-collection.ts';
 import { snapshotFactReaders } from '../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { cognitionWorker, edge } from './test/fixtures/cognition.ts';
+import { cognitionWorker, edge, failedEvaluator, reopenExcept } from './test/fixtures/cognition.ts';
 import { id, learner, seed, use } from './test/facts.ts';
-import { graphMasteryConceptGraph, projectGraphConceptMastery } from './views/graph-mastery.ts';
+import { graphMasteryConceptGraph, projectGraphConceptMastery as project } from './views/graph-mastery.ts';
 import { trimConceptGraphNodes } from './views/evidence-slice-v2.ts';
 import { mkCrit, mkEv, mkSlice } from './test/evidence.ts';
-import {
-  projectTextbookMastery, type TextbookMasteryEvidenceAnchor, type TextbookMasteryScope,
-} from './views/textbook-mastery.ts';
+import { projectTextbookMastery, type TextbookMasteryEvidenceAnchor } from './views/textbook-mastery.ts';
 import { defaultRetentionMethod, type CognitionOutput } from './views/retention.ts';
 
 const asOf = '2026-01-02T00:00:00.000Z';
@@ -27,61 +25,51 @@ const confusable = (fromId: FactId, toId: FactId) => ({
 const procNode = (kc_id: string) => ({ kc_id, kli_profile: 'procedural_fluency' as const });
 const unknownResult = { status: 'unknown', retrievability: null, independentAttempts: 0, recentEvidenceRefs: [] };
 
-const event = (
-  concept: string, n: number, outcome: 'correct' | 'incorrect' | 'unknown',
-  help: 'independent' | 'hinted' = 'independent', occurred = asOf,
-  novelty: 'transfer' | 'same' | 'isomorphic' = 'transfer',
-): EvidenceEventV1 => ({
-  ref: id(n), rev: 1, occurred_at: occurred, concept_ids: [concept],
-  item_novelty: novelty, help_level: help, outcome, claim_ids: [],
+const event = (concept: string, n: number, changes: {
+  occurred_at?: string; help_level?: 'hinted'; outcome?: 'incorrect'; item_novelty?: 'isomorphic' | 'transfer';
+} = {}): EvidenceEventV1 => ({
+  ref: id(n), rev: 1, occurred_at: asOf, concept_ids: [concept], claim_ids: [],
+  item_novelty: 'transfer', help_level: 'independent', outcome: 'correct', ...changes,
 });
 
-const anchor = (ev: EvidenceEventV1, epoch = watermark, itemId = ev.ref): TextbookMasteryEvidenceAnchor => ({
-  submission: { id: ev.ref as ReturnType<typeof id>, rev: ev.rev as ReturnType<typeof use>['rev'],
+const anchor = (ev: EvidenceEventV1, epoch = watermark): TextbookMasteryEvidenceAnchor => ({
+  submission: { id: ev.ref as FactId, rev: ev.rev as Revision,
     learner, type: 'activity.workbookAttempt', mode: 'following', accessEpoch: epoch },
   question: { ...use(90, 'content.asset'), accessEpoch: epoch },
-  itemId, href: `/${ev.ref}`, recordedAt: epoch, basis: [],
+  itemId: ev.ref, href: `/${ev.ref}`, recordedAt: epoch, basis: [],
 });
-
-const sliceOf = (
-  s: TextbookMasteryScope, events: readonly EvidenceEventV1[], omissions: CanonicalEvidenceSliceV1['omissions'] = [],
-): CanonicalEvidenceSliceV1 => ({ clock_watermark: s.clockWatermark, as_of_at: s.asOf, events, omissions,
-  constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] });
 
 const batchOf = (
   completeConceptIds: readonly string[], events: readonly EvidenceEventV1[],
-  omissions: CanonicalEvidenceSliceV1['omissions'] = [],
-) => ({ completeConceptIds, anchors: events.map(ev => anchor(ev)), slice: sliceOf(scope, events, omissions) });
-
-const reopenExcept = (denied?: string) => async (refs: readonly BusWitness[]) => refs.filter(r => r.id !== denied);
-const failedEvaluator = (denied?: string, reason = 'timeout') => ({
-  methodVersion: defaultRetentionMethod, evaluate: async () => ({ kind: 'failed' as const, reason }),
-  reopen: reopenExcept(denied),
+  omissions: CanonicalEvidenceSliceV1['omissions'] = [], clock_watermark = watermark,
+) => ({
+  completeConceptIds, anchors: events.map(ev => anchor(ev)),
+  slice: { clock_watermark, as_of_at: asOf, events, omissions,
+    constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] },
 });
+
+function withPrior(concepts: string[], n: number, novelty: 'isomorphic' | 'transfer', ...events: EvidenceEventV1[]) {
+  const prior = event(concepts[0]!, n, { occurred_at: '2026-01-01T00:00:00.000Z', item_novelty: novelty });
+  const batch = batchOf(concepts, [prior, ...events]);
+  batch.anchors[0] = { ...anchor(prior), question: use(91, 'content.asset') };
+  return batch;
+}
 
 const { methodVersion, evaluate } = cognitionWorker();
 
-const auxEvent = (concept: string, n: number, criteria?: ReturnType<typeof mkCrit>[]) => ({
-  ...event(concept, n, 'correct', 'hinted'), fact_ref: { id: id(n), rev: 1 },
+const auxEvent = (concept: string, n: number, criteria?: ReturnType<typeof mkCrit>[]): EvidenceEventV2 => ({
+  ...event(concept, n, { help_level: 'hinted' }), fact_ref: { id: id(n), rev: 1 },
   attribution_status: 'single_kc_fallback', ...(criteria ? { criteria } : {}),
-}) as unknown as EvidenceEventV2;
+});
 const auxWitnesses = () => [use(91, 'activity.interactiveCheck'), use(92, 'activity.studyTurn')];
-const textbookReq = (conceptId: FactId, basisNum: number) => ({ ...scope, blocks: [{ blockId: 'b',
-  page: use(80, 'content.textbookPage'),
-  concepts: [{ conceptId, edge: use(81, 'content.knowledgeEdge'), basis: [use(basisNum, 'content.asset')] }] }] });
 const forecast = (conceptId: string, probability: number, extra: Record<string, unknown> = {}) => ({
   conceptId: conceptId as FactId, effectiveTick: watermark, observedThrough: watermark,
   probability, basisRefs: [], ...extra,
 });
-const projectGraph = (
-  concepts: Parameters<typeof projectGraphConceptMastery>[0]['concepts'],
-  batch: Parameters<typeof projectGraphConceptMastery>[1],
-  evaluator: Parameters<typeof projectGraphConceptMastery>[2],
-  fallback?: Parameters<typeof projectGraphConceptMastery>[0]['fallback'],
-) => projectGraphConceptMastery({ ...scope, concepts, ...(fallback ? { fallback } : {}) }, batch, evaluator);
+const request = (ids: readonly string[]) => ({ ...scope, concepts: ids.map(conceptId => ({ conceptId })) });
 
 const host = (denied?: string) => ({
-  methodVersion: defaultRetentionMethod, reopen: vi.fn(reopenExcept(denied)),
+  methodVersion: defaultRetentionMethod, reopen: reopenExcept(denied),
   evaluate: vi.fn(async (slice: CanonicalEvidenceSliceV2): Promise<CognitionOutput> => ({
     method_version: defaultRetentionMethod,
     state_vector: slice.events
@@ -95,17 +83,14 @@ const host = (denied?: string) => ({
 });
 
 it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', async () => {
-  const prior = event('solid', 4, 'correct', 'independent', '2026-01-01T00:00:00.000Z', 'isomorphic');
   const evaluator = host();
-  const batch = batchOf(['solid', 'fading', 'weak', 'unknown'], [
-    prior, event('solid', 1, 'correct'), event('fading', 2, 'correct'), event('weak', 3, 'incorrect'),
-  ]);
-  batch.anchors[0] = { ...anchor(prior), question: use(91, 'content.asset') };
-  const view = await projectGraph([
+  const batch = withPrior(['solid', 'fading', 'weak', 'unknown'], 4, 'isomorphic',
+    event('solid', 1), event('fading', 2), event('weak', 3, { outcome: 'incorrect' }));
+  const view = await project({ ...scope, concepts: [
     { conceptId: 'solid', proof: [use(80, 'content.asset')] },
     { conceptId: 'solid', witness: use(80, 'content.asset') },
     { conceptId: 'fading' }, { conceptId: 'weak' }, { conceptId: 'unknown' },
-  ], batch, evaluator);
+  ] }, batch, evaluator);
   expect(evaluator.evaluate).toHaveBeenCalledTimes(1);
   expect(evaluator.reopen).toHaveBeenCalledTimes(1);
   expect(view.concepts.map(c => [
@@ -119,7 +104,7 @@ it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', asy
 
 it('MAN-349 已授权混淆边使实测相邻概念产生双轨干扰，孤立概念保持静默', async () => {
   const ids = [id(10), id(11), id(12)];
-  const batch = batchOf(ids, ids.map((kc, i) => event(kc, i + 1, 'correct')));
+  const batch = batchOf(ids, ids.map((kc, i) => event(kc, i + 1)));
   const baseEdge = confusable(ids[0]!, ids[1]!);
   expect(graphMasteryConceptGraph(ids, [
     { ...baseEdge, weight: 0, confidence: null },
@@ -127,8 +112,8 @@ it('MAN-349 已授权混淆边使实测相邻概念产生双轨干扰，孤立�
     { ...baseEdge, id: id(82), fromId: ids[0]!, toId: ids[2]!, confidence: null },
   ]).edges.map(e => e.weight)).toEqual([0, 0.35, 0.8]);
   const concept_graph = graphMasteryConceptGraph(ids, [baseEdge]);
-  const graph = await projectGraph(
-    ids.map(conceptId => ({ conceptId })), { ...batch, slice: { ...batch.slice, concept_graph } },
+  const graph = await project(
+    request(ids), { ...batch, slice: { ...batch.slice, concept_graph } },
     { methodVersion, evaluate, reopen: async refs => refs },
   );
   expect(graph.concepts.map(c => [c.beliefState, c.interferenceKind])).toEqual([
@@ -138,14 +123,13 @@ it('MAN-349 已授权混淆边使实测相邻概念产生双轨干扰，孤立�
 
 it('fails closed for non-independent, omitted, revoked, future-epoch or foreign-learner evidence', async () => {
   const batch = batchOf(['helped', 'omitted', 'revoked'], [
-    event('helped', 1, 'correct', 'hinted'), event('omitted', 2, 'correct'),
-    event('revoked', 3, 'correct'), event('future', 4, 'correct'),
+    event('helped', 1, { help_level: 'hinted' }), event('omitted', 2), event('revoked', 3), event('future', 4),
   ], [{ ref: { id: id(2), rev: 1 }, reason: 'withheld' }]);
-  const view = await projectGraph([
+  const view = await project({ ...scope, concepts: [
     { conceptId: 'helped' }, { conceptId: 'omitted' }, { conceptId: 'revoked' },
     { conceptId: 'future', witness: { ...use(81, 'content.asset'), accessEpoch: '11' as Tick } },
     { conceptId: 'foreign', witness: { ...use(82, 'content.asset'), learner: 'other' as LearnerId } },
-  ], batch, host(id(3)));
+  ] }, batch, host(id(3)));
   expect(view.concepts).toMatchObject(['helped', 'omitted', 'revoked', 'future', 'foreign']
     .map(conceptId => ({ conceptId, ...unknownResult })));
 });
@@ -163,13 +147,13 @@ it('projects real Python cognition@6.1 mastery on Postgres and hides revoked nod
       };
       return Promise.all([live(refs[0]), live(refs[1]), live(refs[2])]);
     });
-    const ev = event('c-live', 5, 'incorrect', 'independent', '2026-01-01T12:00:00.000Z');
-    const liveAnchor = { ...anchor(ev, submission.accessEpoch), submission, question };
+    const ev = event('c-live', 5, { outcome: 'incorrect', occurred_at: '2026-01-01T12:00:00.000Z' });
     const concepts = [{ conceptId: 'c-live', proof: [node] }];
     const req = { ...scope, clockWatermark: '999999999' as Tick, concepts };
-    const run = () => db.snapshot({ learner }, tx => projectGraphConceptMastery(
-      req,
-      { completeConceptIds: ['c-live'], anchors: [liveAnchor], slice: sliceOf(req, [ev]) },
+    const batch = batchOf(['c-live'], [ev], [], req.clockWatermark);
+    batch.anchors[0] = { ...anchor(ev, submission.accessEpoch), submission, question };
+    const run = () => db.snapshot({ learner }, tx => project(
+      req, batch,
       {
         methodVersion, evaluate,
         reopen: async refs => {
@@ -233,15 +217,11 @@ it('derives full non-unknown mastery beyond 256KB with the default host', { time
 
 it('falls back safely when the deriver fails and never resurrects revoked evidence', async () => {
   const [allowedId, revokedId] = ['c-allowed', 'c-revoked'];
-  const prior = event(allowedId, 20, 'correct', 'independent', '2026-01-01T00:00:00.000Z');
-  const [allowedEvent, revokedEvent] = [event(allowedId, 21, 'correct'), event(revokedId, 22, 'correct')];
-  const batch = batchOf([allowedId, revokedId], [prior, allowedEvent, revokedEvent]);
-  batch.anchors[0] = { ...anchor(prior), question: use(91, 'content.asset') };
-  const view = await projectGraph(
-    [{ conceptId: allowedId }, { conceptId: revokedId }], batch,
-    failedEvaluator(revokedEvent.ref, 'deriver input exceeds the protocol limit'),
-    { forecasts: [forecast(allowedId, 0.77), forecast(revokedId, 0.99)] },
-  );
+  const revokedEvent = event(revokedId, 22);
+  const batch = withPrior([allowedId, revokedId], 20, 'transfer', event(allowedId, 21), revokedEvent);
+  const fallback = { forecasts: [forecast(allowedId, 0.77), forecast(revokedId, 0.99)] };
+  const evaluator = failedEvaluator(revokedEvent.ref, 'deriver input exceeds the protocol limit');
+  const view = await project({ ...request(batch.completeConceptIds), fallback }, batch, evaluator);
   expect(view.derivationUnavailable).toBe(true);
   expect([view.concepts.find(c => c.conceptId === allowedId), view.concepts.find(c => c.conceptId === revokedId)])
     .toMatchObject([{ status: 'solid', retrievability: 0.77, independentAttempts: 2 }, unknownResult]);
@@ -251,30 +231,32 @@ it.each([
   [82, [31], undefined], [82, [31], 31], [83, [71, 72], 72],
 ] as const)('textbook fallback for concept %i with submissions %j and revocation %s', async (n, ids, denied) => {
   const conceptId = id(n);
-  const batch = batchOf([conceptId], ids.map(i => event(conceptId, i, 'correct')));
+  const batch = batchOf([conceptId], ids.map(i => event(conceptId, i)));
   const evaluator = failedEvaluator(denied && id(denied), 'python deriver timed out');
-  const view = await projectTextbookMastery(textbookReq(conceptId, n), batch, evaluator);
+  const conceptLink = { conceptId, edge: use(81, 'content.knowledgeEdge'), basis: [use(n, 'content.asset')] };
+  const blocks = [{ blockId: 'b', page: use(80, 'content.textbookPage'), concepts: [conceptLink] }];
+  const view = await projectTextbookMastery({ ...scope, blocks }, batch, evaluator);
   const concept = view.blocks[0]?.concepts[0];
   expect(concept).toMatchObject({ conceptId, state: expect.any(String) });
   expect(concept!.state === 'unknown', concept!.state).toBe(denied !== undefined);
 });
 
 it('trim keeps implicit edge endpoints and candidate, criteria and auxiliary concepts', async () => {
-  const implicit = { nodes: [procNode('a')], edges: [{ from_kc_id: 'ghost-a', to_kc_id: 'ghost-b',
-    kind: 'prereq_of' as const, weight: 0.5, verified: true, ref: { id: 'e9', rev: 1 } }] };
+  const ghost = { ...edge('ghost-a', 'ghost-b', 'prereq_of', 'e9'), weight: 0.5 };
+  const implicit = { nodes: [procNode('a')], edges: [ghost] };
   expect(trimConceptGraphNodes(implicit, [])).toEqual({ nodes: [], edges: implicit.edges });
   const nodes = ['e0', 'e1', 'cand', 'crit', 'aux-kc', 'aux-crit'].map(procNode);
-  const main = { ...event('crit', 41, 'correct'), criteria: [mkCrit('c1', ['crit'])] };
+  const main = { ...event('crit', 41), criteria: [mkCrit('c1', ['crit'])] };
   const batch = {
-    completeConceptIds: nodes.map(node => node.kc_id), anchors: [anchor(main as EvidenceEventV1)],
+    completeConceptIds: nodes.map(node => node.kc_id), anchors: [anchor(main)],
     slice: mkSlice({ concept_graph: { nodes, edges: [] }, events: [main as never],
       candidate_pool: [{ ref: 'cand', concept_ids: ['cand'], item_novelty: 'same', est_min: 1 } as never],
     }) as unknown as CanonicalEvidenceSliceV2,
     auxiliaryEvidence: [{ event: auxEvent('aux-kc', 42, [mkCrit('ac1', ['aux-crit'])]), witnesses: auxWitnesses() }],
   };
-  let captured: CanonicalEvidenceSliceV2 | undefined;
-  await projectGraph(nodes.map(node => ({ conceptId: node.kc_id })), batch,
-    { ...failedEvaluator(), evaluate: async slice => ((captured = slice), { kind: 'failed', reason: 'timeout' }) });
+  const evaluator = failedEvaluator();
+  await project(request(batch.completeConceptIds), batch, evaluator);
+  const captured = evaluator.evaluate.mock.calls.at(-1)?.[0];
   expect(captured?.concept_graph?.nodes.map(node => node.kc_id)).toEqual(['aux-crit', 'aux-kc', 'cand', 'crit']);
 });
 
@@ -282,21 +264,22 @@ it('fallback handles partial revocation, auxiliary revocation and forecast bound
   const witnesses = auxWitnesses();
   const aux = { event: auxEvent('c-aux', 54), witnesses };
   for (const [conceptId, events, revoked] of [
-    ['c-partial', [event('c-partial', 51, 'correct'), event('c-partial', 52, 'correct')], id(52)],
-    ['c-aux', [event('c-aux', 53, 'correct')], witnesses[1]!.id],
+    ['c-partial', [51, 52], id(52)],
+    ['c-aux', [53], witnesses[1]!.id],
   ] as const) {
-    const batch = { ...batchOf([conceptId], events), ...(conceptId === 'c-aux' && { auxiliaryEvidence: [aux] }) };
-    const denied = failedEvaluator(revoked);
-    const view = await projectGraph([{ conceptId }], batch, denied);
+    const main = batchOf([conceptId], events.map(n => event(conceptId, n)));
+    const batch = conceptId === 'c-aux' ? { ...main, auxiliaryEvidence: [aux] } : main;
+    const view = await project(request([conceptId]), batch, failedEvaluator(revoked));
     expect(view.concepts, conceptId).toMatchObject([{ conceptId, ...unknownResult, reason: 'unavailable' }]);
   }
   const [a, b, c] = ['c-a', 'c-b', 'c-c'];
-  const events = [event(a, 61, 'correct'), event(b, 62, 'correct'), event(c, 63, 'correct')];
+  const ids = [a, b, c];
+  const batch = batchOf(ids, ids.map((kc, i) => event(kc, 61 + i)));
   const basis = (n: number) => [{ id: id(n), rev: 1 as Revision, type: 'activity.workbookAttempt' as const }];
-  const forecasts = await projectGraph(
-    [a, b, c].map(conceptId => ({ conceptId })), batchOf([a, b, c], events), failedEvaluator(), {
-      forecasts: [forecast(a, 0.55, { observedThrough: '20' as Tick }),
-        forecast(b, 0.55, { basisRefs: basis(999) }), forecast(c, 0.55, { basisRefs: basis(63) })],
-    });
-  expect(forecasts.concepts.map(n => n.retrievability)).toEqual([null, null, 0.55]);
+  const forecasts = [
+    forecast(a, 0.55, { observedThrough: '20' as Tick }),
+    forecast(b, 0.55, { basisRefs: basis(999) }), forecast(c, 0.55, { basisRefs: basis(63) }),
+  ];
+  const view = await project({ ...request(ids), fallback: { forecasts } }, batch, failedEvaluator());
+  expect(view.concepts.map(n => n.retrievability)).toEqual([null, null, 0.55]);
 });

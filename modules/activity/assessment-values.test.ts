@@ -1,34 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { assessmentRef as ref, singleItemAssessment } from './test/fixtures/assessment.ts';
 import {
-  assessmentRelease, assessmentResult, assessmentSubmission, readAssessmentScore, type AssessmentCriterion,
+  assessmentResult, assessmentSubmission, readAssessmentScore, type AssessmentCriterion,
 } from './views/assessment-values.ts';
 import { evaluateBankCriterion, validateBankItem } from './views/question-assessment.ts';
 import { numericEquivalenceEvaluator, rangeConstraintEvaluator } from '../content/views/question-evaluators.ts';
 import { boundedWorkbookReply, workbookEvaluation } from './views/workbook-assessment-values.ts';
 import { workbookAssessmentResult } from './views/workbook-values.ts';
 
-const releaseRef = ref(10);
-const submissionRef = ref(11);
 const source = { kind: 'product-rubric' as const, ref: ref(12), path: '/rubric' };
 const quantity = { slotId: 'reading', path: '/endpoint/volume' };
 const trace = { slotId: 'process', path: '' };
 const key = { itemId: 'titration', criterionId: 'volume' };
-const refs = { releaseRef, submissionRef };
-const release = assessmentRelease({
-  releaseRef, items: [{
-    itemId: key.itemId,
-    slots: [
-      { slotId: quantity.slotId, schemaVersion: 'v1', fields: [{ path: quantity.path, kind: 'numeric' }] },
-      { slotId: trace.slotId, schemaVersion: 'v1', fields: [{ path: trace.path, kind: 'trace' }] },
-    ],
-    criteria: [{
-      criterionId: key.criterionId, inputs: [quantity, trace], maximum: 2, source,
-      evaluator: { id: 'simulation-check', version: 'v2' },
-      missingEvidence: 'allow-qualitative', parameters: { requiredEvents: ['open', 'close'] },
-    }],
-  }],
-});
+const { release, refs } = singleItemAssessment(key.itemId, [{
+  criterionId: key.criterionId, inputs: [quantity, trace], maximum: 2, source,
+  evaluator: { id: 'simulation-check', version: 'v2' },
+  missingEvidence: 'allow-qualitative', parameters: { requiredEvents: ['open', 'close'] },
+}], { kind: { reading: 'numeric', process: 'trace' } });
 const answers = [
   { itemId: key.itemId, ...quantity, schemaVersion: 'v1', value: { kind: 'numeric', value: 250, unit: 'mL' } },
   { itemId: key.itemId, ...trace, schemaVersion: 'v1', value: { kind: 'trace', ref: ref(15, 4) } },
@@ -110,7 +98,7 @@ describe('frozen assessment values', () => {
       missingEvidence: 'insufficient-evidence',
     };
     const { item, submitText } = singleItemAssessment('bank', [criterion], refs);
-    validateBankItem(item, releaseRef);
+    validateBankItem(item, refs.releaseRef);
     expect(evaluateBankCriterion(item, criterion, submitText(value))).toMatchObject(expected);
   });
 });

@@ -1,5 +1,5 @@
 import {
-  FactNotFoundError, FactReadDeniedError, learnerId, type FactId, type FactSnapshot, type ReadContext,
+  FactNotFoundError, FactReadDeniedError, learnerId, stableId, type FactId, type FactSnapshot, type ReadContext,
   type Revision, type Tick,
 } from '@mangekyo/kernel';
 
@@ -7,7 +7,10 @@ export const learner = learnerId('01KFS4AAA00000000000000000');
 export type AssetRow = { type: string; value: unknown; purpose: readonly string[] };
 const unused = async (): Promise<never> => { throw new Error('Unexpected non-fact read'); };
 
-export function assetHistory(rows: Record<string, AssetRow | AssetRow[]>, epoch = 0): ReadContext {
+export function assetHistory(rows: Record<string, AssetRow | AssetRow[]>, epoch = 0, held?: FactId): ReadContext {
+  if (held) rows = { ...rows, [stableId('memory-hold', held)]: {
+    type: 'companion.memoryHold', value: { target: held, held: true }, purpose: ['storage'],
+  } };
   async function fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
     const history = rows[id];
     if (!history) throw new FactNotFoundError(id);

@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { json } from '../../__tests__/http';
+import { watermarked } from '../../__tests__/http';
 import { AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, type Settings, type Turn } from '../../api.ts';
 import { latestKey, notifyAccessChange } from '../../deletion-watermark.ts';
 
@@ -14,7 +14,7 @@ export async function turnOnlyReceipt(id: string, init?: RequestInit) {
   const form = init?.body as FormData;
   const fullText = await (form.get('file') as File).text();
   const body = { id, title: '仅本轮提问', rev: 1, fullText, purposePreset: form.get('purposePreset') };
-  return json(body, 201, { 'X-Deletion-Watermark': '0' });
+  return watermarked(body, 201);
 }
 
 export function advanceWatermark(value: string) {
@@ -43,6 +43,10 @@ export const localSettings: Settings = {
   ...settings, ...local, providers: [{ ...local, id: 'p1', label: '本机模型' }],
 };
 
+export const lensProps = () => ({
+  settings, chats: { data: [], error: false, reload: vi.fn() },
+  onOpenCompanion: vi.fn(), onOpenSettings: vi.fn(),
+});
 
 export const turn: Turn = {
   turnId: 't1', action: 'companion_reply', message: '先看单位。', answer: '不会做', hintRung: 1,
