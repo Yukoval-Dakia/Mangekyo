@@ -249,7 +249,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 同伴已完成轮授权同步 | `runtime/host/companion/{sessions,stream}.ts`、`surfaces/web/src/{conversation,deletion-watermark}.ts` | 在已有挂载权限帧中附带不可用轮次 ID。同源授权变更只通知失效，会话历史重读裁决正文、回执和作品 | 禁止跨页传正文或只凭末轮状态判定整段历史有效 |
 | ↳ 课堂与同伴随文释义 | `runtime/host/companion/inline-gloss.ts`、`surfaces/web/src/shell/InlineGloss.tsx` | 从本轮可读回答定位选词和近邻文字。发送前在锁内复验依据及原模型授权，返回和复用前重验。追问留在卡片内 | 禁止写入主对话或掌握度，禁止复用已撤权、暂缓、仅本轮或受封题保护的回答 |
 | ↳ 同伴失败恢复 | `executors/teaching/{turn-effect,turn-errors,turn-witness}.ts`、`runtime/host/core/session-effects.ts`、`runtime/host/knowledge/session-history.ts`、`runtime/host/companion/stream.ts`、`surfaces/web/src/recovery.tsx` | 复用槽位错误码。历史、事件流及续问重验流草稿的完整依据，续问继承其依赖。未确认调用暂停自动重发 | 草稿不作为有效回复。仅本轮不留失败草稿。仅确认工作区授权失效时引导检查权限，禁止透传上游错误正文 |
-| 后台调度 `schedule_agent_job` | `runtime/host/research/{schedule-agent-job,faculty-budget,event-hooks,research-maintenance}.ts`、`runtime/host/core/{faculty-model-budget,http-kit,external-source-host}.ts` | 事件工作单只携带来源引用与触发信息。遇到未知指令，转发层结束工作单并在效果账本记录 `unsupported_instruction`，不复制载荷。已入队的维护任务返回相同原因。统一工作单、耐久入队、模型执行、按依据熔断、交互抢占、每日支出预留与撤权取消。维护减量恢复在预留后通过 `dispatchLockedEffect` 锁内复核原效果和授权。涉及外部来源时，维护决策和后续步骤每次发送前均在锁外确认远端访问，锁内核对同一见证、接收方和任务状态。模型返回后及成果写入前分别复核 | 禁止另建内存队列或重试时钟 |
+| 后台调度 `schedule_agent_job` | `runtime/host/research/{schedule-agent-job,faculty-budget,event-hooks,maintenance-runtime,research-maintenance}.ts`、`runtime/host/core/{faculty-model-budget,http-kit,external-source-host}.ts` | 事件工作单只携带来源引用与触发信息。遇到未知指令，转发层结束工作单并在效果账本记录 `unsupported_instruction`，不复制载荷。已入队的维护任务返回相同原因。统一工作单、耐久入队、模型执行、按依据熔断、交互抢占、每日支出预留与撤权取消。维护减量恢复在预留后通过 `dispatchLockedEffect` 锁内复核原效果和授权。涉及外部来源时，维护决策和后续步骤每次发送前均在锁外确认远端访问，锁内核对同一见证、接收方和任务状态。模型返回后及成果写入前分别复核 | 禁止另建内存队列或重试时钟 |
 | 碎片归巢与备课 | `modules/content/views/recent-fragment-homing.ts`、`runtime/host/knowledge/recent-fragments.ts` | 按教学授权和概念边归束近三天的碎片 | 不新增模型巡检 |
 | 首批活教材 | `runtime/host/research/research-maintenance.ts` | 按学科选题，书架读取失败回执。空书架显式重试仅对规划与撰写跳过冷却和熔断 | 保留授权、照护暂停、预算和发布去重 |
 | 声明式 Event Hooks | `kernel/src/event-hooks.ts`、`runtime/host/research/event-hooks.ts` | 六类学习事件、纯条件、静音与内核效果账本冷却 | 仅可读投影、调度白名单技能或返回 L2 待审意图，禁止直写事实和弹窗 |
@@ -360,8 +360,10 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 划选追问 | `surfaces/web/src/studio-critique/PressureEditor.tsx`、`surfaces/web/src/textbook/thought-pin.ts` | 原稿边注与同伴槽共用选区 | 作答图钉只写演草纸 |
 | ↳ 阅读呈现 | `surfaces/web/src/textbook/textbook-elastic.css`、`surfaces/web/src/presentation/mkx/MkxSimFrame.tsx` | 宽屏边注、隔离仿真 | 复用主题令牌 |
 | **8. 教学、校园共驾与常驻维护** | `runtime/host/core/decisions.ts`、`kernel/src/commands/undo.ts` | 撤销令牌、时限、重放与提议决策。整命令撤回走 `undoCommand` | 保留审计历史 |
+| 后台教研工作流（MAN-82） | `executors/temporal/src/faculty-orchestrator-workflow.ts`、`runtime/host/research/{faculty-orchestrator,faculty-wake,research}.ts` | 每库每学习者一个 Temporal 实例。按目标合并事实唤醒，派发前重读授权。待办与巡航分别计算到期时间，共用最近一次定时器。工作单唤醒只使待办时间失效，设置变更同时刷新两者 | 复习单独立保留附件、费用、授权和回执校验。旧协调器只供回放与排空 |
+| 教材及图谱黄灯提议 | `runtime/host/core/decisions.ts`、`runtime/host/knowledge/{textbook,organizer-relations}.ts`、`runtime/host/research/ai-activity.ts` | 复用内核 `proposals`、命令与审批回执。按命令解析目标及差分，确认时按领域校验目标修订、来源、暂缓、拒绝和授权，撤销以真实命令回执为准 | 园艺候选按需重算。内部留稿经独立盲审与版本校验，不占学习者审批队列 |
 | 块级修订 `propose_revision` | `runtime/host/core/propose-revision.ts`、`runtime/host/knowledge/studio-projects.ts`、`modules/content/facts/{critique-project,voice-habit}.ts`、`modules/content/commands/{edit-critique-project,save-voice-habit}.ts` | 教材、题目与题解、图谱、记忆声明及工坊共用命令与提议。L1 返回命令撤销令牌，L2 保存领域补丁、基版本和依据，L3 等待本人确认，采纳时由原命令重验。工坊作品沿用存储与教学用途，表达习气仅存储，展示时重验关联作品 | 禁止用效果账本保存或回填作品及习气，禁止绕过用途门控与原创保护 |
-| 知识库园艺 | `modules/companion/views/kb-gardening.ts`、`runtime/host/knowledge/kb-gardening.ts` | 建议与静默候选先收集见证、远端确认后重算。执行前重开授权和核对轨迹，分层与命令只在提交阶段执行，绿灯可撤回七天 | |
+| 知识库园艺 | `modules/companion/views/{kb-gardening,kb-gardening-view}.ts`、`runtime/host/knowledge/kb-gardening.ts` | 手动和静默入口共用执行路径，先收集见证、远端确认后重算。执行前重开授权和核对轨迹，分层与命令只在提交阶段执行，绿灯可撤回七天 | |
 | 沉淀 | `modules/companion/commands/propose-live-overlay.ts`、`modules/content/views/textbook-classroom-patch.ts` | L1/L2 蒸馏补丁 | 尊重 sticky |
 | 教材组撤回 | `modules/content/views/textbook-undo-journal.ts` | 只读核对历史依据，绑定本次命令的修订记录 | |
 | 教材提议审批 | `runtime/host/core/decisions.ts`、`runtime/host/knowledge/textbook.ts`、`modules/content/views/{textbook-view,textbook-edits}.ts` | 统一采纳省略选区时，在写事务中复核全部候选，仅自动选择均可采纳且无保护的新增块。逐块选择沿用依赖、依据与版本校验 | 禁止用历史回执推断选区或把采纳转成拒绝 |
@@ -391,7 +393,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教学技能 | `executors/teaching/skill-content.ts`、`executors/teaching/skills-md/` | 内置技能提示词与参考资料 | 禁止多头像群聊或制造分数焦虑 |
 | 教学工具 | `executors/teaching/{tool-input,learning-tools}.ts` | 共用 Schema、参数字段和回合句柄检查 | 长期嘱托只起草 |
 | 嘱托与早报 | `modules/companion/views/standing-directive.ts`、`runtime/host/research/{standing-mandates,overnight-digest}.ts` | 触发、本人确认与摘要 | |
-| 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance,event-hooks,faculty-signals}.ts`、`runtime/host/knowledge/kb-gardening.ts` | 事件、显式请求与巡航空闲补位经 `scheduleMaintenance` 入队。巡航与维护共用急救卡、再解读选材和任务查重。静默园艺在写入前复核维护授权和事件依据 | 保留事件见证，旧命令回执不计新成果 |
+| 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance,event-hooks,faculty-signals}.ts`、`runtime/host/knowledge/kb-gardening.ts` | 事件、显式请求与巡航空闲补位经 `scheduleMaintenance` 入队。巡航与维护共用急救卡、再解读选材、任务查重和发布校验。静默园艺在写入前复核维护授权和事件依据 | 保留事件见证，旧命令回执不计新成果 |
 | 活教材编书 | `runtime/host/knowledge/{textbook-publishing,textbook-job}.ts` | 交互、巡航和自动维护共用生成、引用组装与发布命令，手动页保留独立撤销回执 | |
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项。巡航无待办才申请空闲维护 | 留稿待盲审与学习者审批分开 |
 | Wave C 有界取证与整理 | `runtime/host/research/{wave-c-bounded-evidence,wave-c-semantic-gardening,wave-c-offering-eligibility}.ts` | 后台按需只读取证、受限只读子代理与沙箱自验、去 0.72 持续语义整理、六类议程消费与四类成品呈递核验 | 禁止子代理直写/联网/放大预算，禁止 0.72 字面等价推断，禁止自由探索读取好奇心私域，禁止草稿/未过盲审呈递 |

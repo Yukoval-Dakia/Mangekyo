@@ -7,6 +7,8 @@ import type { openClassrooms } from '../classroom-workbook/classroom.ts';
 import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { RequestError, studioHost } from '../core/identity.ts';
 import { prepareClassroomHandout } from '../knowledge/classroom-prep.ts';
+import { scheduleMaintenance } from '../research/event-hooks.ts';
+import { maintenanceQueue, prepareMaintenance, type MaintenanceJobs } from '../research/maintenance-runtime.ts';
 import {
   backgroundBlock, checkAgentSources, FACULTY_PREP_JOB_KIND,
   quietReason, readScheduledPrep, schedule_agent_job,
@@ -17,7 +19,7 @@ export function openStudioJobs(
     learner: LearnerId;
     handlers: ReturnType<typeof classroomJobHandlers> & Record<string, DurableJobHandler>;
   },
-): DurableJobManager {
+): MaintenanceJobs {
   const host = studioHost(db, { learner });
   const { prepare: prepareUser, ...user } = handlers.classroom_prep;
   const { prepare: prepareFaculty, ...faculty } = handlers[FACULTY_PREP_JOB_KIND];
@@ -26,6 +28,8 @@ export function openStudioJobs(
   });
   let warmed = false;
   const start: DurableJobManager['start'] = async (kind, raw) => {
+    if (kind === 'research_maintenance')
+      return (await scheduleMaintenance(db, jobs, { kind: 'explicit', options: prepareMaintenance(raw) }))!;
     if (kind !== 'classroom_prep' && kind !== FACULTY_PREP_JOB_KIND) return jobs.start(kind, raw);
     // Binding a route can take the learner lock itself. Prepare exactly once, before claiming.
     const prepare = kind === 'classroom_prep' ? prepareUser : prepareFaculty;
@@ -44,7 +48,7 @@ export function openStudioJobs(
     });
   };
   return {
-    ...jobs, start,
+    ...jobs, start, enqueueMaintenance: maintenanceQueue(jobs),
     async runAndWait<T>(kind: string, raw: Record<string, unknown>) {
       const job = await start(kind, raw);
       return (job.status === 'done' ? job : await jobs.waitForCompletion(job.id)).result as T;

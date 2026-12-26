@@ -300,16 +300,15 @@ for (const first of ['无学科', '数学']) studioPgTest(`MAN-672 向量同名�
     await checkDenied('withdrawn');
   }));
 
-studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与副概念原创历史', db => withConfig('merge-', async () => {
+studioPgTest('MAN-82/672 同一合并只走正式审批，核对双方修订并保留原创历史', db => withConfig('merge-', async () => {
   const [content, learner, activity, companion, capture] =
     await loadStudioTestModules('content', 'learner', 'activity', 'companion', 'capture');
   const { send, sendAs } = studioTestCommands(db, [content, activity, companion], 'governance', 'storage');
   const host = studioHost(db);
   const route = gardeningRoutePack(db, { content, learner, carePause: { paused: async () => false } });
   await using http = await startStudioHttp(db, { routePacks: [route] });
-  const api = studioJsonApi<{ yellow: { proposalId: string; targetIds: string[]; targetRevisions: number[] }[] }>(
-    http.origin,
-  );
+  type Merge = { proposalId: string; targetIds: string[]; targetRevisions: number[] };
+  const api = studioJsonApi<{ yellow: Merge[] }>(http.origin);
   const url = '/api/kb/gardening', examples = ['left', 'right'];
   for (const name of examples) {
     const asset = simpleQuestionAsset('1+1');
@@ -349,6 +348,7 @@ studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与�
   const from = factId(targetIds[0]!), to = factId(targetIds[1]!);
   const change = { id: from, expectedRev: 1, into: to, targetRev: 1 };
   const proposed = await sendAs('content.evolveGraph', 'generic', { action: 'merge', ...change }, 'companion');
+  expect((await api('GET', url)).body.yellow).toEqual([]);
   const generic = (body: object) => api('POST', '/api/proposals/' + proposed.proposals[0] + '/accept', body);
   const confirm = { targetIds, targetRevisions };
   for (const bad of [{}, { ...confirm, targetIds: [to, from] }, { ...confirm, targetRevisions: [2, 1] }]) {
@@ -383,7 +383,7 @@ studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与�
   await hold(true);
   expect([(await approve('held-merge')).status, (await generic(confirm)).status]).toEqual([404, 409]);
   await hold(false);
-  expect([(await approve('explicit-accept')).status, (await generic(confirm)).status]).toEqual([200, 409]);
+  expect([(await approve('explicit-accept')).status, (await generic(confirm)).status]).toEqual([404, 200]);
   const access = { recipient: 'workspace' as const, purpose: 'teaching', maySend: () => true };
   await host.snapshot(async tx => {
     const read = host.read(tx, 'teaching');

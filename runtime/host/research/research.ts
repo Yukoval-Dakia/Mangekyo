@@ -1,12 +1,12 @@
 import { schedule_agent_job, backgroundBlock, quietReason } from './schedule-agent-job.ts';
 import { extractJsonObject } from '@mangekyo/executor-agent-platform';
 import { generateResearchDraft, runResearchStage } from '@mangekyo/teaching/skills/research-draft-skill';
-import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
   factId, learnerId, listWorkByFamily, listWorkRows, lockLearner, readFactsWithRevs, readLearnerClock, withLearnerLock,
-  expireResearchAnalysis, runEffect, acknowledgeStartedWork, bindWorkPayload, cancelWork, failWork, finishWork, readReadyWork, readWork,
+  expireResearchAnalysis, runEffect, bindWorkPayload, cancelWork, failWork, readReadyWork, readWork,
   cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo,
   readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, todoSlot,
   type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type LoadedModule,
@@ -47,7 +47,7 @@ import { stableId, storageRead, studioHost, teachingRead } from '../core/identit
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { openFacultyBudget, readFacultyStatus } from './faculty-budget.ts';
-import { enqueueFacultyWake, facultyEvents, readFacultyAttempt } from './faculty-wake.ts';
+import { enqueueFacultyWake, facultyEvents, readFacultyAttempt, worklistWakeSlot as wakeSlot } from './faculty-wake.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
 import { inspectQuestion, loadExposedQuestionIds } from '../knowledge/iqdb.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
@@ -69,7 +69,6 @@ export { researchDecision, reviewGoal };
 
 export { facultyWakeSlot, readFacultyAttempt } from './faculty-wake.ts';
 
-const wakeSlot = 'companion.researchWake';
 const wake = { slotType: wakeSlot, slotKey: settingsId, deriver: 'studio/research-wake-v1' };
 const idleRecheckMs = 60_000;
 const RETRY_SHEET_LIFETIME_MS = 86_400_000;
@@ -120,7 +119,6 @@ export function openResearch(
         if (change.factType === researchSettingsType) {
           await cancelResearchTodos(tx);
           await expireResearchAnalysis(tx, Date.now(), (await settings(tx))?.retentionDays ?? initialResearchSettings().retentionDays);
-          await schedule_agent_job.wake(tx, tick, wake);
           if ((await settings(tx))?.enabled) await enqueueFacultyWake(tx, tick, facultyEvents.settings, settingsId);
         } else if (
           (change.factType === workbookAttemptType || change.factType === retentionReviewPermissionType) &&
@@ -192,35 +190,33 @@ export function openResearch(
       };
     });
 
-  const workbookChanged: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
-    const correction = changes.find(c => c.factType === workbookCorrectionType && c.kind === 'create');
-    const created = changes.find(c => c.factType === workbookAttemptType && c.kind === 'create');
-    if (!correction && !created) return;
-    const current = await settings(tx);
-    if (!current?.enabled) return;
-    if (correction && (await registerCorrectionRetest(tx, tick, correction.ref.id, current.revision, settingsId)))
-      await schedule_agent_job.wake(tx, tick, wake);
-    if (!created) return;
-    const fact = await whenAvailable(() => researchReader(tx).fact(created.ref.id, { mode: 'pinned', rev: created.ref.rev }));
-    if (!fact || !allowsResearch(fact)) return;
-    if (!(await held(tx))) await enqueueFacultyWake(tx, tick, facultyEvents.attempt, created.ref.id);
-    await recordTodoEvent(tx, tick, { type: 'on_attempt_submitted', subject: workbookAttempt(fact.value).paperId });
-    await schedule_agent_job.wake(tx, tick, wake);
-  };
-
   const activityChanged: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
-    if (!extract) return;
+    let pending = false;
+    let current: Awaited<ReturnType<typeof settings>> | undefined;
     for (const { factType, kind, ref } of changes) {
-      if (factType === turnEvidenceType || kind === 'retract') continue;
+      if (kind === 'create' && (factType === workbookCorrectionType || factType === workbookAttemptType)) {
+        current ??= await settings(tx);
+        if (!current?.enabled) return;
+        if (factType === workbookCorrectionType) {
+          if (await registerCorrectionRetest(tx, tick, ref.id, current.revision, settingsId)) pending = true;
+          continue;
+        }
+        const fact = await whenAvailable(() => researchReader(tx).fact(ref.id, { mode: 'pinned', rev: ref.rev }));
+        if (!fact || !allowsResearch(fact)) continue;
+        await recordTodoEvent(tx, tick, { type: 'on_attempt_submitted', subject: workbookAttempt(fact.value).paperId });
+        pending = true;
+        continue;
+      }
+      if (pending || !extract || factType === turnEvidenceType || kind === 'retract') continue;
       if (!activityEvidenceTypes.includes(factType) &&
           !(kind === 'set_purpose' && [workbookPaperType, workspaceEntryType].includes(factType))) continue;
       if (factType === intakeFactType) {
         const doc = await whenAvailable(() => researchReader(tx).fact(ref.id, { mode: 'following' }));
         if (!doc || (doc.purpose.includes('teaching') && intakeDocument(doc.value).purposePreset === 'save_only')) continue;
       }
-      if ((await settings(tx))?.enabled) await schedule_agent_job.wake(tx, tick, wake);
-      return;
+      pending = true;
     }
+    if (pending && (current ?? await settings(tx))?.enabled) await schedule_agent_job.wake(tx, tick, wake);
   };
 
   const turnCompleted = async (tx: DbTransaction, tick: Tick, id: string) => {
@@ -238,13 +234,13 @@ export function openResearch(
     if (assessed?.mistakes) await enqueueFacultyWake(tx, tick, facultyEvents.assessed, attemptId);
   };
 
-  const advance = async ({ coordinatorRef }: { coordinatorRef: string }, signal: AbortSignal) =>
+  const advance = async (signal: AbortSignal) =>
     withActivityProgressPulse(
       () =>
         host.tx(async tx => {
           await lockLearner(tx, tx.learner);
           const current = await settings(tx);
-          if (!current?.enabled || current.coordinatorRef !== coordinatorRef) return { status: 'disabled' } as const;
+          if (!current?.enabled) return { status: 'disabled' } as const;
           signal.throwIfAborted();
           const now = Date.now();
           if ((await held(tx, now)) || (await backgroundBlock(tx)))
@@ -289,7 +285,7 @@ export function openResearch(
     );
 
   return {
-    read, permission, retentionReview, workbookChanged, activityChanged, turnCompleted, assessmentCompleted, advance,
+    read, permission, retentionReview, activityChanged, turnCompleted, assessmentCompleted, advance,
     async configure(input: Record<string, unknown>) {
       const { requestId, revision, value: enabled } = researchSettingInput(input, 0, 'enabled');
       const choices: Record<string, string | number | boolean> = revision === 0 ? initialResearchSettings() : {};
@@ -372,16 +368,6 @@ export function openResearch(
         const pending = await listWorkRows(tx, { slotTypes: [wakeSlot], states: ['ready'], outboxState: 'pending', limit: 1 });
         if (!pending.length) await tx.withLearnerWrite(tick => schedule_agent_job.wake(tx, tick, wake));
       });
-    },
-    async relayWake(client: Parameters<typeof startOrWakeCoordinator>[0], taskQueue: string, ref: WorkRef, id: string) {
-      const work = await readWork(db, ref);
-      if (!work) return true;
-      if (work.slotType !== wakeSlot) return false;
-      const current = await host.snapshot(settings);
-      if (current) await startOrWakeCoordinator(client, current.coordinatorRef, id, { taskQueue });
-      await acknowledgeStartedWork(db, id);
-      await finishWork(db, ref);
-      return true;
     },
     async execute(ref: WorkRef, terminal = false, signal = new AbortController().signal) {
       const work = await readWork(db, ref);

@@ -1,10 +1,13 @@
-import { assertHostPrerequisiteDag, isGraphTargetsRefused } from '../core/decisions.ts';
+import {
+  assertHostPrerequisiteDag, decideStoredProposal, isGraphTargetsRefused, proposalDecisionId,
+  readReviewProposal, translateProposalError, verifyGraphProposalAdmission,
+} from '../core/decisions.ts';
 import { propose_revision } from '../core/propose-revision.ts';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
-  commandId, factId, FactReadDeniedError, isFactUnavailable, isRecord, listFactsStatus, mapKernelError,
-  readAvailable, readCommandProposals, readEdgeDirectory, readFactCommandBirth, readFactsWithRevs,
+  commandId, factId, FactReadDeniedError, isFactUnavailable, isRecord, LifecycleError, listFactsStatus,
+  readAvailable, readEdgeDirectory, readFactCommandBirth,
   readRecordedCommand, stableId, type CommandHooks, type Db, type FactId, type FactSnapshot, type Json,
   type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -123,6 +126,24 @@ export function openWorkspaceRelation(options: {
   const access: SourceAccess = { recipient: 'workspace', maySend: options.maySend };
   const read = (tx: ReadTransaction) => purposeReader(tx, options.maySend);
 
+  async function authorizeSources(tx: ReadTransaction, edge: KnowledgeEdge, held: ReadonlySet<string>, edgeId?: FactId) {
+    const uses = edge.verification ? [...edge.sourceUses, edge.verification] : edge.sourceUses;
+    const ids = uses.map(use => use.id);
+    if (edgeId) ids.push(edgeId);
+    if (ids.some(id => held.has(id))) throw new KnowledgeEdgeBasisError('关系端点或来源已暂缓。');
+    if (await isGraphTargetsRefused(tx, ids)) {
+      throw new RequestError(403, '学习者已拒绝该图谱范围的变更。', 'access_revoked');
+    }
+    for (const use of uses) {
+      const live = await read(tx).fact(use.id, { mode: 'following' });
+      if (live.ref.rev !== use.rev || live.accessEpoch !== use.accessEpoch || isTurnOnlyFact(live) || isCuriosityIsolated(live)) {
+        throw new KnowledgeEdgeBasisError('关系依据已变化或受隔离。');
+      }
+    }
+    await readKnowledgeSources(tx, edge, access);
+    await readKnowledgeSources(tx, edge, ownerAccess);
+  }
+
   async function executeWithdraw(args: Record<string, unknown>, step: number) {
     const rawId = args.edgeId ?? args.id;
     if (!isSourceFactId(rawId)) {
@@ -163,24 +184,8 @@ export function openWorkspaceRelation(options: {
         if (isTurnOnlyFact(current) || isCuriosityIsolated(current)) {
           throw new KnowledgeEdgeBasisError('隔离内容不可通过图谱工具撤回。');
         }
-        const edge = parseKnowledgeEdge(current.value);
-        const existingUses = [...edge.sourceUses, ...(edge.verification ? [edge.verification] : [])];
-        const endpointIds = [...new Set([edgeId, ...existingUses.map(u => u.id)])];
-        if (endpointIds.some(id => held.has(id))) throw new KnowledgeEdgeBasisError('知识边端点或来源已暂缓。');
-        if (await isGraphTargetsRefused(tx, endpointIds)) {
-          throw new RequestError(403, '学习者已拒绝该图谱范围的变更。', 'access_revoked');
-        }
-        for (const use of existingUses) {
-          const live = await read(tx).fact(use.id, { mode: 'following' });
-          if (live.ref.rev !== use.rev || live.accessEpoch !== use.accessEpoch) {
-            throw new KnowledgeEdgeBasisError('知识边端点、来源或核验证明版本已变化。');
-          }
-          if (isTurnOnlyFact(live) || isCuriosityIsolated(live)) {
-            throw new KnowledgeEdgeBasisError('隔离内容不可通过图谱工具撤回。');
-          }
-        }
-        await readKnowledgeSources(tx, edge, access);
-        await readKnowledgeSources(tx, edge, ownerAccess);
+        expectedAccessEpoch ??= current.accessEpoch;
+        await authorizeSources(tx, parseKnowledgeEdge(current.value), held, edgeId);
       };
       await host.snapshot(authorizeWithdraw);
       const handle = host.boundHandler([await studioModule('content')], {
@@ -200,7 +205,7 @@ export function openWorkspaceRelation(options: {
         input: {
           id: edgeId,
           expectedRev,
-          ...(expectedAccessEpoch !== undefined ? { expectedAccessEpoch } : {}),
+          expectedAccessEpoch,
           ...(reason !== undefined ? { reason } : {}),
         } as unknown as Json,
       }, { review: true });
@@ -303,24 +308,8 @@ export function openWorkspaceRelation(options: {
       const authorize = async (tx: ReadTransaction) => {
         await assertRelationTurnWritable(tx, options.turn);
         const held = await listMemoryHolds(tx);
-        const sourceIds = edge.sourceUses.map(u => u.id);
-        if (sourceIds.some(sid => held.has(sid)) || (proof && held.has(proof.id))) {
-          throw new KnowledgeEdgeBasisError('关系端点或来源已暂缓。');
-        }
-        if (await isGraphTargetsRefused(tx, sourceIds)) {
-          throw new RequestError(403, '学习者已拒绝该图谱范围的变更。', 'access_revoked');
-        }
-        for (const use of edge.sourceUses) {
-          const live = await read(tx).fact(use.id, { mode: 'following' });
-          if (live.ref.rev !== use.rev || live.accessEpoch !== use.accessEpoch) {
-            throw new KnowledgeEdgeBasisError('来源版本或授权代次已变化。');
-          }
-          if (isTurnOnlyFact(live) || isCuriosityIsolated(live)) {
-            throw new KnowledgeEdgeBasisError('隔离内容不可用于写入知识图谱。');
-          }
-        }
-        await readKnowledgeSources(tx, edge, access);
-        await readKnowledgeSources(tx, edge, ownerAccess);
+        if (proof && held.has(proof.id)) throw new KnowledgeEdgeBasisError('核验证明已暂缓。');
+        await authorizeSources(tx, edge, held);
         await assertNoCanonicalSelfLoop({ learner: tx.learner, read: read(tx) }, edge);
         const prereqIds = isPrerequisiteDagEdgeKind(edge.kind)
           ? await assertHostPrerequisiteDag(tx, {
@@ -412,31 +401,15 @@ export function openWorkspaceRelation(options: {
   };
 }
 
-const unavailableBasis = (e: unknown) =>
-  isFactUnavailable(e) || e instanceof KnowledgeEdgeBasisError || e instanceof KnowledgeEdgeEvidenceError;
-export async function pendingDescription(tx: ReadTransaction, edge: KnowledgeEdge) {
-  const ids = edge.sourceUses.map(use => use.id);
-  const current = await listFactsStatus(tx, ids);
-  if (edge.sourceUses.some(
-    u => !current.some(r => r.id === u.id && r.currentRev === u.rev && r.accessEpoch === u.accessEpoch &&
-      r.retractedRev === null),
-  )) return undefined;
-  if (await isGraphTargetsRefused(tx, ids)) return undefined;
-  const rows = await readFactsWithRevs(tx, { ids, purpose: 'storage' });
-  if (rows.some(r => isTurnOnlyFact({ value: r.data, purpose: r.purpose }) ||
-      isCuriosityIsolated({ ...r, value: r.data }))) {
-    return undefined;
-  }
+export async function pendingDescription(tx: ReadTransaction, input: unknown, accepting = false) {
+  if (!isRecord(input)) return;
   try {
-    await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
-    if (isPrerequisiteDagEdgeKind(edge.kind)) {
-      await assertHostPrerequisiteDag(tx, {
-        kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id,
-      });
-    }
-    return await readPendingKnowledgeSources(tx, edge);
+    const edge = await verifyGraphProposalAdmission(tx, createKnowledgeEdgeCommand, input, purpose);
+    return edge && await readPendingKnowledgeSources(tx, edge);
   } catch (error) {
-    if (unavailableBasis(error) || error instanceof KnowledgeEdgeCycleError) return undefined;
+    if (error instanceof RequestError && error.status === 409 && (!accepting || error.responseCode !== 'care_paused')) return;
+    if (isFactUnavailable(error) || error instanceof KnowledgeEdgeBasisError || error instanceof KnowledgeEdgeEvidenceError ||
+        error instanceof KnowledgeEdgeCycleError || (error instanceof LifecycleError && error.status === 410)) return;
     throw error;
   }
 }
@@ -445,97 +418,54 @@ export function openRelationReview(
   db: Db, contentModule: LoadedModule, afterFactsChanged?: CommandHooks['onFactsChanged'],
 ) {
   const host = studioHost(db);
-  const handle = host.commandHandler(
-    [contentModule], createStudioCommandHooks(afterFactsChanged ? { afterFactsChanged } : {}),
-  );
-  const acceptKey = (id: string) => commandId(stableId('accept-knowledge-edge', id));
-
-  const translate = (error: unknown): never => {
-    if (unavailableBasis(error)) throw new RequestError(409, '知识边依据已变化或不可读。', 'proposal_unavailable');
-    if (error instanceof KnowledgeEdgeCycleError) {
-      throw new RequestError(409, error.message || '知识边形成环路或自环，无法采纳。', 'proposal_unavailable');
+  const hooks = createStudioCommandHooks(afterFactsChanged ? { afterFactsChanged } : {});
+  const type = createKnowledgeEdgeCommand;
+  const review = async (tx: ReadTransaction, id: string) => {
+    const proposal = await readReviewProposal(tx, id, { type });
+    const proposalId = proposal.id;
+    const key = proposalDecisionId(type, id);
+    if (proposal.state === 'rejected') {
+      const expired = (await readRecordedCommand(tx, key))?.state === 'rejected';
+      return { proposalId, status: expired ? 'expired' as const : 'rejected' as const };
     }
-    throw mapKernelError(error, {
-      proposal_not_found: () => new RequestError(404, '找不到知识边提议。'),
-      proposal_decided: () => new RequestError(409, '知识边状态已变化。'),
-      revision_conflict: () => new RequestError(409, '知识边状态已变化。'),
-    });
+    const description = await pendingDescription(tx, proposal.input);
+    if (!description) return { proposalId, status: proposal.state === 'pending' ? 'expired' as const : proposal.state };
+    const { edge, id: edgeId, purpose: use } = parseEdgeWrite(proposal.input);
+    const status = proposal.state === 'confirmed' ? (await listFactsStatus(tx, [edgeId], knowledgeEdgeType))[0] : undefined;
+    if (proposal.state === 'confirmed' && (!status || (!status.retractedRev &&
+        !await readAvailable(() => host.read(tx, use).fact(edgeId, { mode: 'following' }))))) {
+      return { proposalId, status: proposal.state };
+    }
+    const result = status && projectConfirmedRelationState(
+      { current_rev: status.currentRev, retracted_rev: status.retractedRev }, edgeId, key,
+    );
+    const decision = { proposalId, status: proposal.state, ...(result && { result }) };
+    return {
+      ...decision, kind: edge.kind, scope: edge.scope, from: description.from.sourceRef, to: description.to.sourceRef,
+      fromTitle: description.from.title, toTitle: description.to.title, sources: description.sources,
+      ...(edge.from.blockId !== undefined ? { fromBlockId: edge.from.blockId } : {}),
+      ...(edge.to.blockId !== undefined ? { toBlockId: edge.to.blockId } : {}),
+      ...(edge.variant ? { variant: edge.variant } : {}),
+      ...(edge.motifBridge ? { motifBridge: edge.motifBridge } : {}),
+    };
   };
-  return {
-    proposal: (id: string) =>
-      host.snapshot(async tx => {
-        const [proposal] = await readCommandProposals(tx, createKnowledgeEdgeCommand, {}, commandId(id));
-        if (!proposal) throw new RequestError(404, '找不到知识边提议。');
-        if (proposal.state === 'rejected') {
-          const expired = (await readRecordedCommand(tx, acceptKey(id)))?.state === 'rejected';
-          return { proposalId: proposal.id, status: expired ? ('expired' as const) : ('rejected' as const) };
-        }
-        const { edge, id: edgeId } = parseEdgeWrite(proposal.input);
-        const status = proposal.state === 'confirmed'
-          ? (await listFactsStatus(tx, [edgeId], knowledgeEdgeType))[0] : undefined;
-        const result = proposal.state === 'confirmed'
-          ? projectConfirmedRelationState(
-              status && { current_rev: status.currentRev, retracted_rev: status.retractedRev },
-              edgeId, stableId('accept-knowledge-edge', id),
-            )
-          : undefined;
-        const decision = { proposalId: proposal.id, status: proposal.state, ...(result ? { result } : {}) };
-        const description = proposal.state === 'pending'
-          ? await pendingDescription(tx, edge)
-          : await readKnowledgeSources(tx, edge, ownerAccess).catch((e: unknown) =>
-              proposal.state === 'confirmed' && unavailableBasis(e) ? undefined : Promise.reject(e),
-            );
-        if (!description) {
-          return proposal.state === 'pending' ? { proposalId: proposal.id, status: 'expired' as const } : decision;
-        }
-        return {
-          ...decision, kind: edge.kind, scope: edge.scope, from: description.from.sourceRef, to: description.to.sourceRef,
-          fromTitle: description.from.title, toTitle: description.to.title, sources: description.sources,
-          ...(edge.from.blockId !== undefined ? { fromBlockId: edge.from.blockId } : {}),
-          ...(edge.to.blockId !== undefined ? { toBlockId: edge.to.blockId } : {}),
-          ...(edge.variant ? { variant: edge.variant } : {}),
-          ...(edge.motifBridge ? { motifBridge: edge.motifBridge } : {}),
-        };
-      }).catch(translate),
-    async accept(id: string) {
-      const [proposalId, key] = [commandId(id), acceptKey(id)];
-      const receipt = await handle.decideProposal(
-        { ...host.scope, id: key, type: createKnowledgeEdgeCommand, purpose, proposalId, selection: 'accept' },
-        async (tx, input) => {
-          const carePauseId = factId(stableId('care-pause', studioLearner));
-          if ((await readCarePause(storageRead(tx), carePauseId)).active) {
-            throw new RequestError(409, '关怀暂停期间暂不采纳知识边提议。', 'care_paused');
-          }
-          const { edge } = parseEdgeWrite(input);
-          if (!await pendingDescription(tx, edge)) return null;
-          await assertNoCanonicalSelfLoop({ learner: tx.learner, read: storageRead(tx) }, edge);
-          if (isPrerequisiteDagEdgeKind(edge.kind)) {
-            await assertHostPrerequisiteDag(tx, {
-              kind: edge.kind, fromId: edge.from.sourceUse.id, toId: edge.to.sourceUse.id,
-            });
-          }
-          return input as Json;
-        },
-      ).catch(translate);
-      const written = receipt.wrote[0];
-      return written
-        ? {
-            status: 'saved', proposalId, commandId: key, ref: buildSavedEdgeRef(written.id, written.rev),
-            rev: written.rev, undo_token: key,
-          }
-        : { status: 'expired' as const, proposalId };
-    },
-    async reject(id: string) {
+  const decide = (id: string, action: 'accept' | 'reject') =>
+    host.lockedTx(async tx => {
+      const handle = host.commandHandler([contentModule], hooks, tx);
       const proposalId = commandId(id);
-      await handle.decideProposal(
-        {
-          ...host.scope, id: commandId(stableId('reject-knowledge-edge', id)), type: createKnowledgeEdgeCommand,
-          purpose, proposalId, selection: 'reject',
-        },
-        async () => null,
-      ).catch(translate);
-      return { status: 'rejected' as const, proposalId };
-    },
+      const receipt = await decideStoredProposal(handle, tx.learner, { type, id: proposalId, purpose }, action,
+        async (inner, input) => await pendingDescription(inner, input, true) ? input : null);
+      if (action === 'reject') return { status: 'rejected' as const, proposalId };
+      // 内核幂等命中时不再执行选择回调。重读当前权限和边版本，不能重放已失效的引用或令牌。
+      const current = receipt.wrote.length ? await review(tx, id) : undefined;
+      return current && 'result' in current && current.result?.status === 'saved'
+        ? { ...current.result, proposalId, commandId: receipt.commandId }
+        : { status: 'expired' as const, proposalId };
+    }).catch(translateProposalError);
+  return {
+    proposal: (id: string) => host.snapshot(tx => review(tx, id)).catch(translateProposalError),
+    accept: (id: string) => decide(id, 'accept'),
+    reject: (id: string) => decide(id, 'reject'),
     async undo(id: string, input: Record<string, unknown>) {
       const token = input.undo_token;
       if (!isSourceFactId(token)) throw new RequestError(400, '没能确认要撤回的改动，请刷新后重试。');
@@ -552,10 +482,10 @@ export function openRelationReview(
         ? born.author === 'companion' : allowDirect)) {
         throw new RequestError(404, '找不到可撤回的知识边。');
       }
-      const written = (await host.runCommand(handle, {
+      const written = (await host.runCommand(host.commandHandler([contentModule], hooks), {
         id: commandId(stableId('withdraw-knowledge-edge', token)),
         type: withdrawKnowledgeEdgeCommand, purpose: 'storage', input: { id, expectedRev: born.rev },
-      }).catch(translate)).wrote[0]!;
+      }).catch(translateProposalError)).wrote[0]!;
       return { status: 'withdrawn', ref: { id: written.id, rev: written.rev } };
     },
   };

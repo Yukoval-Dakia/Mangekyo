@@ -1,4 +1,4 @@
-import { agentSources, FACULTY_PREP_JOB_KIND, schedule_agent_job } from './schedule-agent-job.ts';
+import { agentSources, checkAgentSources, FACULTY_PREP_JOB_KIND, schedule_agent_job } from './schedule-agent-job.ts';
 import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
@@ -143,11 +143,10 @@ export async function dispatchFacultySignals(input: {
   const scan = await host.snapshot(async tx => {
     const read = await recheckFactBasis(tx, researchPurpose, input.basis, () => true);
     const held = await listMemoryHolds(tx);
-    const [crystals, classrooms, blackboardRows, stickyIds, flow] = await Promise.all([
+    const [crystals, classrooms, blackboardRows, flow] = await Promise.all([
       readMisconceptions(tx, f => !held.has(f.ref.id), undefined, { purpose: researchPurpose }),
       listLiveFacts(tx, { types: ['activity.classroom'], purpose: researchPurpose, jsonField: ['status', 'active'], limit: 24 }),
       listLiveFacts(tx, { types: [blackboardEntryType], purpose: researchPurpose, jsonField: ['kind', 'finding'], limit: 60 }),
-      scanStickyFactIds(tx, researchPurpose),
       loadFlowDirectorySnapshot(tx, {
         purpose: researchPurpose, directory: 'catalog',
         includeDerivations: FLOW_DERIVATION_SLOT_TYPES, propagateHolds: true,
@@ -196,18 +195,7 @@ export async function dispatchFacultySignals(input: {
       topics.push({ key: `inq-${entry.dedupKey}`, topic: entry.rationale.slice(0, 60), rationale: entry.rationale });
     }
 
-    const weakTopics = practiceSignals(flow.snap, topics);
-    const mine = await livingMineTasks(tx, flow.snapshots, researchPurpose, stickyIds, 'cruise');
-    const card = mine.card?.candidate;
-    const pattern = mine.overlay?.evidence.pattern;
-    const livingMine = card && !dismissed.has(`lm-${card.candidateKey}`)
-      ? { key: card.candidateKey, goal: `压缩考前急救卡：${card.targetTitle}`, kind: 'emergency_card' as const, targetArtifactId: card.targetId }
-      : pattern && !dismissed.has(`lm-${pattern.id}`)
-        ? { key: pattern.id, goal: `跨科错因回溯再解读：${pattern.label}`, kind: 'reinterpretation' as const }
-        : undefined;
-
-    const sources = agentSources(flow.snapshots.values());
-    return { surgeries, weakTopics, activeTopics, preppedActiveCount, livingMine, sources };
+    return { surgeries, weakTopics: practiceSignals(flow.snap, topics), activeTopics, preppedActiveCount, snapshots: flow.snapshots };
   });
 
   for (const s of scan.surgeries.slice(0, 2)) {
@@ -244,21 +232,28 @@ export async function dispatchFacultySignals(input: {
       out.classroomPrepDispatched = await schedule_agent_job.enqueueOnce(input.db, jobs, FACULTY_PREP_JOB_KIND, {
         requestId: stableId('faculty-cls-prep', chosen.key), topic: chosen.topic, minutes: 20,
         ...(chosen.conceptId ? { conceptId: chosen.conceptId } : {}),
-        sources: scan.sources, rationale: chosen.rationale, budgetUsd: childBudget,
+        sources: agentSources(scan.snapshots.values()), rationale: chosen.rationale, budgetUsd: childBudget,
       }).catch(() => 0);
     }
   }
 
-  if (scan.livingMine) {
-    const { key, goal, kind } = scan.livingMine;
-    out.livingMineDispatched = await schedule_agent_job.enqueueOnce(input.db, jobs, FACULTY_CHILD_JOB_KIND, {
-      sources: scan.sources, requestId: stableId('faculty-lm', `lm-${key}`),
-      goal, scopeKey: `living_mine:${key}`, budgetUsd: childBudget, cruiseKey: input.cruiseKey,
-      targetKind: 'living_mine', livingMineKind: kind, needsBlindReview: kind === 'emergency_card',
-      ...(kind === 'emergency_card' ? { targetArtifactId: scan.livingMine.targetArtifactId } : {}),
+  // 作业表初始化须在锁外，按同一学习者锁与维护效果的认领互斥。
+  await jobs.list({ kind: FACULTY_CHILD_JOB_KIND, limit: 1 });
+  out.livingMineDispatched = await host.lockedTx(async tx => {
+    const sticky = await scanStickyFactIds(tx, researchPurpose);
+    const { card, overlay } = await livingMineTasks(tx, scan.snapshots, researchPurpose, sticky, 'cruise');
+    const task = [card, overlay].find(t => t && !dismissed.has(`lm-${t.topic}`));
+    if (!task || input.signal.aborted) return 0;
+    await checkAgentSources(tx, task.sources);
+    await tx.withBoundQueries(() => schedule_agent_job.enqueue(jobs, FACULTY_CHILD_JOB_KIND, {
+      sources: task.sources, requestId: task.requestId, goal: task.goal, scopeKey: `living_mine:${task.topic}`,
+      budgetUsd: childBudget, cruiseKey: input.cruiseKey, targetKind: 'living_mine', livingMineKind: task.kind,
+      needsBlindReview: task.kind === 'emergency_card',
+      ...(task.kind === 'emergency_card' ? { targetArtifactId: task.candidate.targetId } : {}),
       ...(input.zeroCostOnly ? { zeroCostOnly: true } : {}),
-    });
-  }
+    }));
+    return 1;
+  });
   return out;
 }
 

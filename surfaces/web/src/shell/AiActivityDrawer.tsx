@@ -375,8 +375,19 @@ function resolveProposalHref(item: AiPendingProposalItem) {
 
 type Decision = 'accept' | 'reject';
 
+function mergeConfirmation(item: AiPendingProposalItem) {
+  if (item.kind !== 'graph_evolution' && item.kind !== 'knowledge_entity') return;
+  if (item.diff?.op !== 'merge' || !item.targetRef) return;
+  const { targetIds, targetRevisions } = item.diff;
+  if (!Array.isArray(targetIds) || targetIds.length !== 2 || targetIds[0] === targetIds[1] ||
+      !targetIds.every(id => typeof id === 'string' && id.length > 0) || targetIds[0] !== item.targetRef.id ||
+      !Array.isArray(targetRevisions) || targetRevisions.length !== 2 || targetRevisions[0] !== item.targetRef.rev ||
+      !targetRevisions.every(rev => Number.isSafeInteger(rev) && rev > 0)) return;
+  return { targetIds, targetRevisions };
+}
+
 function canDecideProposal(item: AiPendingProposalItem): boolean {
-  if (item.kind !== 'knowledge_edge' && item.kind !== 'question_meta') return false;
+  if (item.kind !== 'knowledge_edge' && item.kind !== 'question_meta' && !mergeConfirmation(item)) return false;
   const encoded = encodeURIComponent(item.id);
   return (
     item.actions?.accept?.method === 'POST' &&
@@ -389,8 +400,10 @@ function canDecideProposal(item: AiPendingProposalItem): boolean {
 function ProposalActions({
   disabled,
   itemLabel,
+  merge,
   onDecision,
 }: {
+  merge: boolean;
   disabled: boolean;
   itemLabel: string;
   onDecision: (choice: Decision) => void;
@@ -425,7 +438,7 @@ function ProposalActions({
               onDecision(selected);
             }}
           >
-            {choice === 'accept' ? '确认采纳' : '确认拒绝'}
+            {choice === 'accept' ? (merge ? '确认合并' : '确认采纳') : '确认拒绝'}
           </Button>
           <Button
             size="sm"
@@ -441,7 +454,9 @@ function ProposalActions({
         </>
       ) : (
         <>
-          <Button size="sm" variant="tonal" disabled={disabled} onClick={() => choose('accept')}>采纳</Button>
+          <Button size="sm" variant="tonal" disabled={disabled} onClick={() => choose('accept')}>
+            {merge ? '合并概念' : '采纳'}
+          </Button>
           <Button size="sm" variant="text" disabled={disabled} onClick={() => choose('reject')}>拒绝</Button>
         </>
       )}
@@ -492,8 +507,10 @@ export function AiActivityDrawer({
     setBusy(true);
     setReviewNote('');
     try {
-      const result = await apiPost<{ status: string }>(path, {});
-      const expected = decision === 'reject' ? 'rejected' : item.kind === 'knowledge_edge' ? 'saved' : 'confirmed';
+      const body = decision === 'accept' ? mergeConfirmation(item) : undefined;
+      const result = await apiPost<{ status: string }>(path, body ?? {});
+      const createEdge = item.kind === 'knowledge_edge' && item.commandType !== 'content.withdrawKnowledgeEdge';
+      const expected = decision === 'reject' ? 'rejected' : createEdge ? 'saved' : 'confirmed';
       settledRef.current.add(item.id);
       setSettledIds(new Set(settledRef.current));
       setReviewNote(
@@ -603,6 +620,8 @@ export function AiActivityDrawer({
       meta: item.summary ? <InlineMathText text={item.summary} splitMeta /> : undefined,
       extra: canDecideProposal(item) ? (
         <ProposalActions
+          key={JSON.stringify(mergeConfirmation(item))}
+          merge={Boolean(mergeConfirmation(item))}
           disabled={busy || settledIds.has(item.id)}
           itemLabel={accessibleLabel}
           onDecision={choice => void decide(item, choice)}

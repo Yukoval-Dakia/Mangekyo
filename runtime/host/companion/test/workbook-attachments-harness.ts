@@ -48,9 +48,8 @@ export async function drainAttachmentWork(
       if (work?.slotType === workbookAssessmentSlot) await assessment.execute(workRef);
       else if (work?.slotType === 'companion.researchWake') {
         await finishWork(db, workRef);
-        const { rows: [row] } = await db.query<{ ref: string }>(`SELECT r.data->>'coordinatorRef' AS ref FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.type='companion.researchSettings' AND f.retracted_rev IS NULL`, [studioLearner]);
-        if (row?.ref) for (let step = 0; step < 6; step += 1) {
-          if ((await research.advance({ coordinatorRef: row.ref }, new AbortController().signal)).status !== 'advanced') break;
+        for (let step = 0; step < 6; step += 1) {
+          if ((await research.advance(new AbortController().signal)).status !== 'advanced') break;
         }
       } else await research.execute(workRef);
     }

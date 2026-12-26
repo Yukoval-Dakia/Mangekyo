@@ -159,7 +159,7 @@ export async function handlePublicLinkRead(
 }
 export interface KnowledgeRouteDeps {
   readonly pythonHost?: PacketTriageServiceDeps['pythonHost'];
-  readonly db?: Db; readonly iqdb: ReturnType<typeof openIqdb>; readonly textbook: ReturnType<typeof openTextbook>;
+  readonly db: Db; readonly iqdb: ReturnType<typeof openIqdb>; readonly textbook: ReturnType<typeof openTextbook>;
   readonly relationReview: ReturnType<typeof openRelationReview>; readonly organizer: ReturnType<typeof openOrganizer>;
   readonly packetTriage?: ReturnType<typeof openPacketTriageService>; readonly jobs?: DurableJobManager;
   readonly scheduleTextbook?: (input: Record<string, unknown>) => ReturnType<DurableJobManager['start']>;
@@ -280,28 +280,25 @@ export function openMotifBreakdown(db: Db) {
 }
 
 export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
-  const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
-  const packetTriage = deps.packetTriage ?? openPacketTriageService(deps.db ? { db: deps.db, pythonHost: deps.pythonHost } : {});
+  const { db, iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
+  const packetTriage = deps.packetTriage ?? openPacketTriageService({ db, pythonHost: deps.pythonHost });
   const tb = (id: string) => ({ learner: studioLearner, id });
-  const { db } = deps;
-  const decide = db && ((id: string, action: 'accept' | 'reject', input: Record<string, unknown>, scope?: ProposalScope) =>
+  const decide = (id: string, action: 'accept' | 'reject', input: Record<string, unknown>, scope?: ProposalScope) =>
     handleUnifiedProposalDecision(db, {
       relationReview, textbook, canAcceptQuestionChange,
       ...(deps.companionProposal ? { companionProposal: deps.companionProposal } : {}),
-    }, id, action, input, scope));
+    }, id, action, input, scope);
   const requireTriage = <T>(value: T | null) => value ?? (() => { throw new RequestError(404, '未找到大包划题记录。'); })();
   return kit => {
     const { get, post, offline, getOne, putOne, postOne } = kit;
     createTtsRoutePack({ learnerId: studioLearner })(kit);
-    if (deps.db) {
-      const host = studioHost(deps.db);
-      getOne('/api/board-notes/:ulid', id => host.snapshot(tx => boardNotes(tx, id)));
-      const motifs = openMotifBreakdown(deps.db);
-      get('/api/knowledge/graph/motif-notes', (_params, url) => motifs.list(url.searchParams.get('pageId') ?? undefined));
-      post('/api/knowledge/graph/motif-prompt', motifs.offer);
-      post('/api/knowledge/graph/motif-probe', motifs.probe);
-      post('/api/knowledge/graph/motif-evidence', motifs.confirm, 201);
-    }
+    const host = studioHost(db);
+    getOne('/api/board-notes/:ulid', id => host.snapshot(tx => boardNotes(tx, id)));
+    const motifs = openMotifBreakdown(db);
+    get('/api/knowledge/graph/motif-notes', (_params, url) => motifs.list(url.searchParams.get('pageId') ?? undefined));
+    post('/api/knowledge/graph/motif-prompt', motifs.offer);
+    post('/api/knowledge/graph/motif-probe', motifs.probe);
+    post('/api/knowledge/graph/motif-evidence', motifs.confirm, 201);
     get('/api/iqdb/questions', () => iqdb.questions());
     post('/api/iqdb/author', async input =>
       jobs ? { job: await jobs.start('iqdb_author', input) } : iqdb.author(input), jobs ? 202 : 201);
@@ -311,7 +308,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     getOne('/api/workspace/relations/proposals/:ulid', id => relationReview.proposal(id));
     postOne('/api/workspace/relations/proposals/:ulid', (id, { decision }) => {
       if (decision === 'accept' || decision === 'reject')
-        return decide ? decide(id, decision, {}, { type: 'content.createKnowledgeEdge' }) : relationReview[decision](id);
+        return decide(id, decision, {}, { type: 'content.createKnowledgeEdge' });
       throw fieldError('decision', '请选择采纳或拒绝此提议。', decision);
     });
     postOne('/api/workspace/relations/:ulid/undo', (id, input) => relationReview.undo(id, input));
@@ -329,10 +326,8 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id)));
     get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
     post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds, retainHistorical }, [id, proposalId]) => {
-      const selection = { blockIds, retainHistorical };
-      if (!decide) return textbook.proposal(tb(id!), proposalId!, selection);
       const action = Array.isArray(blockIds) && !blockIds.length ? 'reject' : 'accept';
-      return decide(proposalId!, action, selection, { type: 'content.reviseTextbookPage', pageId: id! });
+      return decide(proposalId!, action, { blockIds, retainHistorical }, { type: 'content.reviseTextbookPage', pageId: id! });
     });
     postOne('/api/materials/:ulid/interrogate', (id, input) => textbook.interrogate(id, input));
     postOne('/api/materials/:ulid/receipt-textbook', (id, input) => textbook.mergeReceipt(id, input));
@@ -410,7 +405,6 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     postOne('/api/materials/packet-triage/:ulid/restore', async (id, input) => requireTriage(await packetTriage.restorePacketItem(
       id, { itemId: String(input.itemId ?? ''), decision: input.decision === 'skip' ? 'skip' : 'keep' },
     )));
-    if (!db || !decide) return;
     createStrategicAlignmentRoutePack(openStrategicAlignment(db))(kit);
     createStudioCritiqueRoutePack({ db })(kit);
     createBusSurfaceRoutePack(db)(kit);

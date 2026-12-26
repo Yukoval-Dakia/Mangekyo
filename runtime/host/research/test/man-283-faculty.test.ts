@@ -14,7 +14,7 @@ import { openFacultyBudget } from '../faculty-budget.ts';
 import { scheduleMaintenance } from '../event-hooks.ts';
 import { MAINTENANCE_GRANT, maintenance as openMaintenance, maintenanceJobs } from './fixtures/research-pg.ts';
 import { openFacultyOrchestrator } from '../faculty-orchestrator.ts';
-import { enqueueFacultyFactWakes, facultyWakeSlot, readFacultyWakeEvent } from '../faculty-wake.ts';
+import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../faculty-wake.ts';
 import { openMemoryNetwork } from '../memory-network.ts';
 import { openResearch } from '../research.ts';
 
@@ -83,15 +83,12 @@ it('MAN-82 巡航让位给学习事件，空闲补位去重，重放备课回执
   });
 });
 
-function temporal(
-  db: Db, getFaculty: () => ReturnType<typeof openFacultyOrchestrator>, research?: ReturnType<typeof openResearch>,
-) {
+function temporal(db: Db, getFaculty: () => ReturnType<typeof openFacultyOrchestrator>) {
   const signalWithStart = vi.fn(async (_workflow: string, _options: { workflowId: string; signalArgs: unknown[] }) => ({}));
   const client = { workflow: { signalWithStart } } as never;
   const drain = () => relayPending(db, async (ref, intent) => {
     const work = await readWork(db, ref);
-    if (work?.slotType === facultyWakeSlot) await getFaculty().relayWake(client, 'man-283', work.slotKey, ref, intent);
-    else await research?.relayWake(client, 'man-283', ref, intent);
+    if (work) await getFaculty().relayWake(client, 'man-283', work, ref, intent);
   });
   return { signalWithStart, client, drain };
 }
@@ -127,7 +124,7 @@ it('MAN-283 HTTP 设置写入热启动与更新，首次关闭和启动失败都
     const save = (requestId: string, revision: number, enabled: boolean, update: object = {}) =>
       api('PUT', path, { requestId: 'man283-' + requestId, revision, enabled, ...update });
     const faculty = openFacultyOrchestrator({ db, modules: [companion] });
-    const { drain, signalWithStart } = temporal(db, () => faculty, research);
+    const { drain, signalWithStart } = temporal(db, () => faculty);
 
     expect((await save('off', 0, false)).body).toMatchObject({ status: 'disabled', revision: 1 });
     const boot = vi.fn();
@@ -160,6 +157,11 @@ it('MAN-283 HTTP 设置写入热启动与更新，首次关闭和启动失败都
       .toMatchObject({ status: 'cloud_budget_active', dailyBudgetUsd: 0.1, revision: 3 });
     await drain();
     expect(facultySignals()).toHaveLength(3);
+    await research.reconcile();
+    await drain();
+    expect(signalWithStart.mock.calls.at(-1)).toEqual(['facultyOrchestrator', expect.objectContaining({
+      workflowId: facultySignals()[0]![1].workflowId, signalArgs: [expect.any(String), { source: 'worklist' }],
+    })]);
 
     const budget = openFacultyBudget(db, 0);
     const simultaneous = await Promise.allSettled([budget.reserve(60_000, false), budget.reserve(60_000, false)]);

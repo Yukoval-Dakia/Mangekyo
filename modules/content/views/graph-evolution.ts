@@ -265,7 +265,7 @@ export async function projectGraphEvolution(
   const current = async (id: FactId, rev: Revision) => {
     const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
     return !redirects.length && snapshot.ref.rev === rev && !isIsolatedGraphFact(snapshot)
-      ? { id: snapshot.ref.id, title: entity.canonicalName } : undefined;
+      ? { id: snapshot.ref.id, title: entity.canonicalName, aliases: entity.aliases } : undefined;
   };
   if ('into' in change) {
     if (!await previewIdsAllowed(access, [change.id, change.into])) return;
@@ -273,8 +273,10 @@ export async function projectGraphEvolution(
       current(change.id, change.expectedRev), current(change.into, change.targetRev),
     ]);
     if (!from || !to) return;
-    const summary = `合并概念：${from.title} → ${to.title}`;
-    return { fromId: from.id, fromTitle: from.title, toId: to.id, toTitle: to.title, summary };
+    const label = (node: typeof from) => from.title === to.title && node.aliases.length
+      ? `${node.title}（${node.aliases.slice(0, 2).join('、')}）` : node.title;
+    const fromTitle = label(from), toTitle = label(to);
+    return { fromId: from.id, fromTitle, toId: to.id, toTitle, summary: `合并概念：${fromTitle} → ${toTitle}` };
   }
   const splitIds = [
     change.id,

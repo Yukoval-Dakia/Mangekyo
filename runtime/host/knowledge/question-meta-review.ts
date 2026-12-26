@@ -122,6 +122,8 @@ export async function reviewQuestionMeta(
     const source = `${safeSlice(question.title, 36)} · 第 ${target.ref.rev} 版，${proposal.basis.length} 条依据`;
     return {
       id: target.ref.id,
+      targetRef: { type: target.type, id: target.ref.id, rev: target.ref.rev },
+      diff: { op: 'append_metadata', changes, basisCount: proposal.basis.length },
       title: safeSlice(stripMkxToFallback(questionPrompt(question)).trim() || question.title, 96),
       summary: `${changes.join(' · ')} · 来源：${source}`,
     };

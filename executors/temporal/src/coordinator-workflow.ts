@@ -13,7 +13,7 @@ const minimumRecheckDelayMs = 5_000;
 const upgradeContinueAsNew = makeContinueAsNewFunc<typeof mangekyoCoordinator>({
   initialVersioningBehavior: 'AUTO_UPGRADE',
 });
-const { advanceCoordinator } = proxyActivities<{
+export const { advanceCoordinator } = proxyActivities<{
   advanceCoordinator(request: CoordinatorRequest): Promise<CoordinatorDecision>;
 }>({
   startToCloseTimeout: '1 minute',

@@ -16,17 +16,15 @@ temporal server start-dev --ip 127.0.0.1 --port 7423 --headless \
 TEMPORAL_ADDRESS=127.0.0.1:7423 pnpm --filter @mangekyo/temporal verify:runtime
 ```
 
-## 后台协调器
+## 后台教研工作流（MAN-82）
 
-配置命令的 outbox 和启动校对共用 `startOrWakeCoordinator(client, coordinatorRef, wakeRef, { taskQueue })`。宿主为每位学习者独立分配并持久保存一个小写 UUIDv4 `coordinatorRef`，跨配置代次复用。`wakeRef` 是已提交的唤醒引用，采用现有 outbox 的规范 ULID 格式。交接成功返回 `coordinator:<coordinatorRef>`。交接确认丢失时用原引用重投，运行中的实例接收 Signal，已关闭的实例可按同一 Workflow ID 重开。
+宿主用 `startOrWakeFacultyOrchestrator` 向 `faculty-orchestrator:<orchestratorRef>` 交接配置、领域事件与待办。引用由持久库身份和学习者派生。重投保留原 outbox ULID，运行中使用 `USE_EXISTING`，已关闭时可按原 ID 重开。工作流历史只携带不透明引用、白名单提示与时间。PG 保留业务事件、授权、回执和效果。
 
-Worker 宿主用 `createWorkWorker(..., { ...config, advanceCoordinator })` 注入适配器。使用 `worker` 命令时，可由 `MANGEKYO_EXECUTE_WORK_MODULE` 指向的模块导出同名函数。协调器沿用 Worker 的版本绑定，调用方使用已注册该 Activity 的 Task Queue 和构建。
+- 同一个 `facultyOrchestrator` 管理两种 Activity。复习单及抽取由 `advanceCoordinator` 复核当前设置、用途、暂停、授权代次和待办。巡航及周审由 `advanceFaculty` 按原预算与抢占规则调度。两个期限取较早者，最短等待五秒。仅待办到期或收到 `source=worklist` 时，无需提前执行已排期的巡航。配置更新同时刷新两者。
+- Activity 消耗完自身的重试次数后，保留另一侧的期限和在途唤醒。待办一分钟后按 PG 复查，巡航半小时后重新决策，失败事件不自动重放。取消直接传播。Continue-As-New 传递待查事件和上次周审，重新读取 PG 待办。
+- 升级先部署同时支持两种 Activity 和旧历史的 Worker。旧巡航在 `faculty-worklist-v1` 标记处切换。原 `mangekyoCoordinator` 保留历史回放入口，宿主对旧协调器引用返回 `disabled` 排空。启动校对重新交接待办，无需迁移业务表。换版检查两个工作流类型的活跃 Run。跨过标记后须使用能回放该历史的构建，回退前先验证历史兼容性。
 
-- 适配器签名为 `advanceCoordinator({ coordinatorRef, wakeRef? }, signal)`。`AbortSignal` 由 Activity 在宿主进程内传入。宿主按协调器作用域查询当前配置和所有已提交未消费事件，校验用途、暂停及代次，在外发和接受迟到结果前重查授权并按 PG 回执去重。幂等键来自稳定业务身份，跨 Activity 尝试和 Run 复用。外发结果未知时由宿主保留效果记录并进入等待。
-- 首轮即使零待办也调用一次适配器。Signal 只保留一个最新提示，Activity 运行期间收到的提示触发后续复查。`advanced` 表示已取得持久推进且应继续检查。`waiting` 可指定绝对毫秒时点 `recheckAtMs`，定时等待至少五秒且可由 Signal 提前唤醒。省略时点时只等 Signal。`disabled` 在没有待查提示时结束当前运行。
-- Activity 在最后一次尝试失败时，Workflow 先检查运行期间是否已确认新的唤醒：有则携带该提示进入下一轮（必要时在安全等待点 Continue-As-New），不会带着待查提示关闭。没有新提示时当前 Run 有界地以 `FAILED` 关闭；同 Workflow ID 的下一次 `startOrWakeCoordinator` 交付按 `ALLOW_DUPLICATE` 打开新 Run 重新消费，已提交事件与回执仍由 PG 判定。
-- Activity 结束、消息处理完成后，主 Workflow 按服务端建议 Continue-As-New，传递协调器引用和待查提示，新 Run 重新读取宿主当前状态。Temporal 持有等待和恢复状态，PG 持有业务事件、回执和效果。历史中的 Activity 返回值只保留状态与复查时点，异常转为固定错误。
-- 每轮 Activity 最多三次尝试，单次限时一分钟，心跳超时十秒。耗尽后 Workflow 进入 `FAILED`。后续显式唤醒或启动校对可重新交接，已提交事件仍由宿主按回执查收。
+以下单元 14 和 P1 记录描述旧协调器的历史验收。
 
 实现对照 [TS 1.26.0 SignalWithStart 源码](https://github.com/temporalio/sdk-typescript/blob/v1.26.0/packages/client/src/workflow-client.ts#L695-L729)、[消息处理](https://docs.temporal.io/develop/typescript/workflows/message-passing) 和 [Continue-As-New](https://docs.temporal.io/develop/typescript/workflows/continue-as-new)。
 

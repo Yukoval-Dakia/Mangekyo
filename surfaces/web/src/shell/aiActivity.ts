@@ -36,6 +36,8 @@ export type AiUsageCallItem = {
 export type AiPendingProposalItem = {
   id: string; kind: string; commandType?: string; status?: string; title: string; summary: string;
   targetId?: string | null; createdTick?: string; actionPath?: string; createdAt?: string;
+  targetRef?: { id: string; type: string; rev: number };
+  diff?: { op: string; targetIds?: string[]; targetRevisions?: number[] };
   actions?: {
     accept?: { method: string; path: string; body?: Record<string, unknown> };
     reject?: { method: string; path: string; body?: Record<string, unknown> };

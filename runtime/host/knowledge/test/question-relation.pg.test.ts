@@ -84,12 +84,11 @@ studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习�
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
   expect.assertions(17);
   await using http = await startGraphHttp(db, 'man553');
-  const { sendAs } = http;
   type Suggestion = { id: string; kind: string; title: string; actions: { accept: { path: string } } };
   const api = studioJsonApi<{ pendingProposals: Suggestion[] }>(http.origin);
   const pending = async () => (await api('GET', '/api/ai/activity')).body.pendingProposals;
   const id = stableId('man553-concept'), title = '合并数量';
-  const { edge } = await seedLegacyQuestionEdge(db, sendAs, id, title);
+  const { edge } = await seedLegacyQuestionEdge(db, http.sendAs, id, title);
   const old = await pending();
   expect(old).toMatchObject([{ id: edge.proposals[0], title: expect.stringContaining('1+2=?') }]);
   expect(JSON.stringify(old)).not.toMatch(/hidden_answer|hidden_rubric/);
@@ -101,11 +100,11 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
     );
     let metaId: string | undefined;
     for (const cmd of commands) {
-      const receipt = await sendAs(cmd.type, stableId(prompt, cmd.key), cmd.input, 'companion');
+      const receipt = await http.sendAs(cmd.type, stableId(prompt, cmd.key), cmd.input, 'companion');
       if (cmd.type === 'content.proposeQuestionMeta') {
         metaId = receipt.proposals[0];
         if (!held) {
-          const bad = await sendAs(cmd.type, 'non-question', { ...cmd.input, id }, 'companion');
+          const bad = await http.sendAs(cmd.type, 'non-question', { ...cmd.input, id }, 'companion');
           expect((await api('POST', '/api/proposals/' + bad.proposals[0] + '/accept', {})).status).toBe(409);
         }
       }
@@ -117,7 +116,8 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
       });
       const items = await pending();
       expect(items).toMatchObject([
-        { id: proposal, kind: 'knowledge_edge', title: expect.stringContaining(prompt) },
+        { id: proposal, kind: 'knowledge_edge', title: expect.stringContaining(prompt),
+          targetRef: { rev: 1 }, diff: { op: 'create', toId: id }, undo: null },
         { id: metaId, kind: 'question_meta', title: prompt },
       ]);
       expect(JSON.stringify(items)).not.toContain('private_solution');

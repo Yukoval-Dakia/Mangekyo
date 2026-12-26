@@ -98,7 +98,10 @@ import { readDogEars } from './textbook-dog-ears.ts';
 import { readReflectionPins } from './textbook-reflections.ts';
 import { readElasticSediments } from './textbook-sediments.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
-import { signClassroomUndo, textbookUndoToken, undoClassroomPatch, undoTextbookReceipt } from '../core/decisions.ts';
+import {
+  decideStoredProposal, proposalDecisionId, readReviewProposal, signClassroomUndo,
+  textbookUndoToken, undoClassroomPatch, undoTextbookReceipt,
+} from '../core/decisions.ts';
 
 export type { TextbookMinefieldPayload };
 
@@ -442,6 +445,14 @@ function protectTextbookOutput<Input, Rest extends unknown[], Result>(
   };
 }
 
+export async function reviewTextbookEdits(
+  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, held: ReadonlySet<string>, edit: TextbookRevision,
+) {
+  const review = await previewTextbookProposal({ learner: tx.learner, read }, edit);
+  assertTextbookUnheld(held, edit.id, review.basePage, edit);
+  return review;
+}
+
 export function openTextbook(
   db: Db, contentModule: LoadedModule, hooks: CommandHooks, pulse?: TextbookPulseHost,
   issueBank?: (
@@ -464,7 +475,6 @@ export function openTextbook(
   const effectReqId = (
     res: { authorize?: unknown; provider: { activeProviderId: string }; workspaceRevision: string }, reqId: string,
   ) => (res.authorize ? stableId(reqId, res.provider.activeProviderId, res.workspaceRevision) : reqId);
-  const decisionId = (proposalId: string) => commandId(stableId('textbook-proposal-decision', proposalId));
   const readCalmShield = async (override?: boolean) =>
     override !== undefined ? override : ((await strategic.getAlignment().catch(() => null))?.campaignArc.policy.calmShield ?? false);
   const candidateToEdit = (c: ClassroomDistillCandidate, existingIds: Set<string>): TextbookEdit => {
@@ -574,23 +584,16 @@ export function openTextbook(
     const masteryPulse = pulseExtra?.masteryPulse as MasteryPulseView | undefined;
     return { view, pulseExtra, masteryPulse };
   }
-  const previewProposal = async (tx: ReadTransaction, check: ExternalSourceCheck, edit: TextbookRevision) => {
-    const held = await listMemoryHolds(tx);
-    const current = await readFact(tx, check, STORAGE, edit.id);
-    const currentPage = textbookPageFrom(current);
-    assertTextbookUnheld(held, edit.id, currentPage, edit);
-    const result = await previewTextbookProposal({
-      learner: tx.learner, read: checkedFactReader(tx, check, teaching),
-    }, edit);
-    if (current.ref.rev !== edit.expectedRev) assertTextbookUnheld(held, edit.id, result.basePage);
-    return { ...result, current, currentPage };
-  };
-  async function proposalView(
+  async function reviewProposal(
     tx: ReadTransaction, check: ExternalSourceCheck,
     proposal: { id: CommandId; input: unknown; state: 'pending' | 'confirmed' | 'rejected' | 'conflict' },
   ) {
     const edit = parseTextbookRevision(proposal.input);
-    const { basePage, preview, current, currentPage } = await previewProposal(tx, check, edit);
+    const held = await listMemoryHolds(tx);
+    const current = await readFact(tx, check, STORAGE, edit.id);
+    const currentPage = textbookPageFrom(current);
+    assertTextbookUnheld(held, edit.id, currentPage, edit);
+    const { basePage, preview } = await reviewTextbookEdits(tx, checkedFactReader(tx, check, teaching), held, edit);
     const { base, items: rawItems } = preview;
     const changed = proposal.state === 'pending' && current.ref.rev !== edit.expectedRev;
     const { items, rebaseable } = changed
@@ -600,8 +603,8 @@ export function openTextbook(
     const currentProtection = changed && stickyEditCheck(currentPage);
     const reviewed = items.map(item => protectedEdit(item.edit) || (currentProtection && currentProtection(item.edit))
       ? { ...item, sticky: true } : item);
-    const key = decisionId(proposal.id);
-    const decision = await readRecordedCommand(tx, key);
+    const key = proposalDecisionId(reviseTextbookCommand, proposal.id);
+    const decision = proposal.state === 'confirmed' ? await readRecordedCommand(tx, key) : undefined;
     const undo = proposal.state === 'confirmed' && await readRecordedCommand(tx, textbookUndoId(key));
     const reverted = Boolean(undo && undo.state === 'done' && undo.type === 'content.undoTextbookWrite' &&
       (undo.receipt as CommandReceipt).wrote.some(ref => ref.id === edit.id && ref.learner === tx.learner));
@@ -609,7 +612,7 @@ export function openTextbook(
     const view = projectTextbookProposalView(
       proposal, base, reviewed, current.ref.rev, decision?.receipt as CommandReceipt | undefined, key, rebaseable, reverted,
     );
-    return { ...view, ...(quote && { quote }) };
+    return { view: { ...view, ...(quote && { quote }) }, edit, basePage, preview, current, currentPage };
   }
   async function get(input: {
     learner: unknown; id: unknown; rev?: unknown; purpose?: unknown; expandAll?: boolean; preExamCalmShield?: boolean;
@@ -790,7 +793,7 @@ export function openTextbook(
         const proposals = [];
         for (const proposal of await readCommandProposals(tx, reviseTextbookCommand, { id })) {
           try {
-            const { proposalId, status, base, items, quote } = await proposalView(tx, check, proposal);
+            const { view: { proposalId, status, base, items, quote } } = await reviewProposal(tx, check, proposal);
             const first = items[0];
             const index = first?.before?.siblingIndex ?? (first?.state === 'ready' ? first.after?.siblingIndex : undefined);
             proposals.push({ proposalId, status, base, kind: first?.edit.kind, index, sourceTitle: quote?.title });
@@ -807,28 +810,21 @@ export function openTextbook(
       input: { learner: unknown; id: unknown }, proposalId: string,
       selection?: 'accept' | { blockIds: unknown; retainHistorical?: unknown },
     ) => {
-      const [learner, id, proposalKey] = [scopedLearner(input.learner), parsedPageId(input.id), commandId(proposalId)];
-      const read = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
-        const [proposal] = await readCommandProposals(tx, reviseTextbookCommand, { id }, proposalKey);
-        if (!proposal) throw requestError(404, '找不到教材提议。');
-        return proposalView(tx, check, proposal);
-      };
+      const [learner, id] = [scopedLearner(input.learner), parsedPageId(input.id)];
+      const find = (tx: ReadTransaction) => readReviewProposal(tx, proposalId, { type: reviseTextbookCommand, pageId: id });
+      const read = async (tx: ReadTransaction, check: ExternalSourceCheck) => (await reviewProposal(tx, check, await find(tx))).view;
       if (!selection) return runRead(learner, read, translateWrite);
       const explicit = selection === 'accept' ? undefined : parseInput(() => parseProposalBlockSelection(selection.blockIds));
-      const decide = (tx: DbTransaction, selected: string[], resolver: Parameters<ReturnType<typeof contentHandler>['decideProposal']>[1]) =>
-        contentHandler(learner, tx).decideProposal({
-          learner, purpose: STORAGE, type: reviseTextbookCommand, id: decisionId(proposalKey), proposalId: proposalKey, selection: selected,
-        }, resolver);
       if (explicit?.length === 0) {
-        await writeTx(learner, tx => decide(tx, explicit, async (_inner, proposedInput) => {
-          if (parseTextbookRevision(proposedInput).id !== id) throw requestError(404, '找不到教材提议。');
-          return null;
-        }));
+        await writeTx(learner, async tx => decideStoredProposal(
+          contentHandler(learner, tx), learner, await find(tx), explicit, async () => null,
+        ));
         return runRead(learner, read, translateWrite)
           .catch(() => ({ proposalId, status: 'rejected' as const, base: null, items: [], blockIds: [], result: null }));
       }
       return runRead(learner, read, translateWrite, async (tx, check) => {
-        const view = await read(tx, check);
+        const proposal = await find(tx);
+        const { view, edit, basePage, preview, current, currentPage } = await reviewProposal(tx, check, proposal);
         if (view.status === 'reverted' || (!explicit && (view.status === 'conflict' || view.status === 'rejected'))) {
           throw requestError(409, '教材或提议已变更，请刷新后逐块核对。');
         }
@@ -836,10 +832,7 @@ export function openTextbook(
         if (view.status !== 'applied' && view.quote?.changed &&
             (selection === 'accept' || !view.quote.confirmation || selection.retainHistorical !== view.quote.confirmation))
           throw requestError(409, '原件已更正，请重新核对旧引文和当前出处。', 'source_revision_changed');
-        await decide(tx, selected, async (inner, proposedInput) => {
-          const edit = parseTextbookRevision(proposedInput);
-          if (edit.id !== id) throw requestError(404, '找不到教材提议。');
-          const { preview, basePage, current, currentPage } = await previewProposal(inner, check, edit);
+        await decideStoredProposal(contentHandler(learner, tx), learner, proposal, selected, async inner => {
           const chosen = parseInput(() => selectTextbookEdits(preview, selected));
           if (current.ref.rev === edit.expectedRev) return chosen as Json;
           await checkTextbookBasis(checkedFactReader(inner, check, STORAGE), [...(currentPage.basis ?? []), ...(edit.basis ?? [])]);
@@ -947,10 +940,7 @@ export function openTextbook(
                 bindCommandRead: (_tx, _command, read) => bindRead(read),
               })(req)
             : contentHandler(learner, tx)(req),
-        }, {
-          learner, page: id, token: undoToken, decisionId: async (_l, _p, pId) => decisionId(pId),
-          storageProposalId: async (_l, _p, cId) => commandId(stableId('textbook-storage-proposal', cId)),
-        });
+        }, { learner, page: id, token: undoToken });
       }).catch(error => {
         if (isFactReadDenied(error) && error.reason === 'retracted') throw requestError(409, '教材已撤回。');
         return translateWrite(error);
