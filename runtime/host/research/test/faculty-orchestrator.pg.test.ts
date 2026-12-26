@@ -132,6 +132,15 @@ studioPgTest('MAN-675 巡航隔离仅存储、暂缓和撤回的依据，跳过�
     for (const key of denied) {
       expect(sent + JSON.stringify([created, effects])).not.toContain(key);
     }
+    // MAN-581 旧议程仍在，但失去后台用途的唯一候选不能从旧键或重放重新进入巡航。
+    await mutateFactAccess(db, visible, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+    const revoked = await scan();
+    model.mockClear();
+    expect(await host.snapshot(tx => faculty.scanEntropy(tx, now))).toEqual([]);
+    await advance();
+    await faculty.advance({ orchestratorRef: id('after-revocation') }, new AbortController().signal);
+    expect(model).not.toHaveBeenCalled();
+    expect(await scan()).toEqual(revoked);
   } finally {
     model.mockRestore();
   }
