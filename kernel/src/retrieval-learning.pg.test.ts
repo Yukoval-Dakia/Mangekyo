@@ -33,7 +33,7 @@ it.skipIf(!testDatabaseUrl)('MAN-666 only the two row projectors opt out of JIT'
     });
   }, { initialize: db => applyKernelSchema(db) }));
 
-it.skipIf(!testDatabaseUrl)('MAN-284 upgrades v24 functions and historical sources once, then follows new revisions', () =>
+it.skipIf(!testDatabaseUrl)('MAN-284 / MAN-601 upgrades once and wakes only live retrieval dependencies', () =>
   withLearnerDatabase(learner, async db => {
     const write = factWriter(db, { learner, purpose: 'teaching' });
     await write([
@@ -43,13 +43,16 @@ it.skipIf(!testDatabaseUrl)('MAN-284 upgrades v24 functions and historical sourc
       { kind: 'create', id: page, factType: 'activity.workspaceEntry', data: { kind: 'page', body: '仅保存' } },
     ], 1);
     const pending = () => readPendingEmbeddingRows(db, learner, { model: 'test', dim: 512, limit: 10 });
+    const versions = async () => (await pending()).map(({ factId, rev }) => [factId, rev]).sort();
+    const setPurpose = (id: typeof page, rev: number, enabled: boolean, n: number) =>
+      write([{ kind: 'set_purpose', id, expectedRev: rev as Revision, purpose: enabled ? purpose : ['storage'] }], n);
     expect(await pending()).toEqual([]);
     await Promise.all([ensureLearningRetrieval(db), ensureLearningRetrieval(db)]);
-    expect((await pending()).map(row => row.factId).sort()).toEqual([material, intake].sort());
-    await write([{ kind: 'set_purpose', id: intake, expectedRev: 1 as Revision, purpose: ['storage'] }], 2);
+    expect(await versions()).toEqual([[material, 1], [intake, 1]].sort());
+    await setPurpose(intake, 1, false, 2);
     expect(await pending()).toEqual([]);
-    await write([{ kind: 'set_purpose', id: intake, expectedRev: 2 as Revision, purpose }], 3);
-    expect(await pending()).toHaveLength(2);
+    await setPurpose(intake, 2, true, 3);
+    expect(await versions()).toEqual([[material, 1], [intake, 3]].sort());
     await write([{ kind: 'correct', id: material, expectedRev: 1 as Revision, data: { title: '修订', text: '新正文' } }], 4);
     expect(await pending()).toContainEqual({ factId: material, rev: 2, textToEmbed: '修订 新正文' });
     await write([{ kind: 'retract', id: material, expectedRev: 2 as Revision }], 5);
@@ -67,8 +70,8 @@ it.skipIf(!testDatabaseUrl)('MAN-284 upgrades v24 functions and historical sourc
       addPage(pinned, { basis: [{ id: page, rev: 1 }] }),
     ], 6);
     expect(await pending()).toEqual([]);
-    await write([{ kind: 'set_purpose', id: page, expectedRev: 1 as Revision, purpose }], 7);
-    expect((await pending()).map(row => row.factId).sort()).toEqual([page, linked, leaf].sort());
-    await write([{ kind: 'set_purpose', id: page, expectedRev: 2 as Revision, purpose: ['storage'] }], 8);
+    await setPurpose(page, 1, true, 7);
+    expect(await versions()).toEqual([[page, 2], [linked, 1], [leaf, 1]].sort());
+    await setPurpose(page, 2, false, 8);
     expect(await pending()).toEqual([]);
   }, { initialize: db => applyKernelSchema(db) }));

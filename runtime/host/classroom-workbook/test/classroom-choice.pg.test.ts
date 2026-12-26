@@ -1,9 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel/host-api';
-import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { studioLearner, studioModule } from '../../core/identity.ts';
-import { openClassrooms } from '../classroom.ts';
+import { withClassroom } from './classroom-fixture.ts';
 
 const choices = ['first', 'second', 'third'];
 const reference = '速度非负时，图线下的面积等于路程。';
@@ -29,8 +26,7 @@ it.each([
   ['short-answer', '0.5', '1/2', 'correct'],
   ['short-answer', '0.5', '0.4', 'incorrect'],
 ] as const)('grades frozen classroom questions %#', async (options, expected, answer, outcome) => {
-  await withLearnerDatabase(studioLearner, async db => {
-    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks());
+  await withClassroom(async ({ db, rooms }) => {
     const snapshot = options === 'short-answer'
       ? { kind: options, prompt: 'Answer' }
       : { kind: 'choice', prompt: 'Pick one', choices: options };
@@ -45,7 +41,9 @@ it.each([
     const { classroom, checkId } = await rooms.submitBlock(id, 'q', { requestId: 'question-submit', answer });
     const result = outcome === 'unknown' ? 'self-check' : outcome;
     const block = classroom.handout?.blocks[0];
-    expect(block).toMatchObject({ status: 'answered', answerState: { answer, result, explanation, ...(expected && { expected }) } });
+    expect(block).toMatchObject({
+      status: 'answered', answerState: { answer, result, explanation, ...(expected && { expected }) },
+    });
     expect((await rooms.get(id)).handout?.blocks[0]).toEqual(block);
     const check = await db.query('SELECT data FROM fact_revs WHERE fact_id=$1', [checkId]);
     expect(check.rows).toMatchObject([{ data: { outcome, evidenceTier: 'assisted' } }]);

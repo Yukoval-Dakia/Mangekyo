@@ -14,7 +14,6 @@ import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
-import { openResearch } from '../research.ts';
 import {
   MAX_SITUATION_BOARD_BYTES, assembleSituationBoard, consolidateWorkerReports,
   openThinBrainOrchestrator, reconcileMasteredPreparations,
@@ -23,7 +22,7 @@ import {
   admitThreePoolBatch, createBoundedSnapshotGate, openWorkerPrimitivesRuntime, resolveAdmittedSandbox,
   validateWorkerSpec, verifyWitnessClosure, type StructuredWorkerReport, type WorkerDispatchSpec,
 } from '../worker-primitives.ts';
-import { BG_GRANT as GRANT, STORE_GRANT as STORAGE } from './fixtures/research-pg.ts';
+import { BG_GRANT as GRANT, enablePaidResearch, STORE_GRANT as STORAGE } from './fixtures/research-pg.ts';
 
 const idOf = (tag: string, key: string): FactId => factId(stableId('wave-d3', tag, key));
 const witnessOf = (id: FactId) => ({ id, rev: 1, epoch: '0' as Tick, type: 'content.asset' });
@@ -61,6 +60,10 @@ async function withRuntime<T extends { dispose(): Promise<void> }>(runtime: T, r
     await runtime.dispose();
   }
 }
+const pairedWorkers = (id: FactId, first: string, second: string) =>
+  [first, second].map((workerId, i) => spec(`t${i + 1}`, [id], {
+    workerId, rootBasis: `b${i + 1}`, budget_micros: 400,
+  }));
 const tickAndWait = async (orch: Orch, tickId: string) => {
   expect(await orch.runTick({ tickId })).toMatchObject({ status: 'yielded' });
   expect(await orch.workers.waitForAllSettled(2_000)).toBe(true);
@@ -68,8 +71,7 @@ const tickAndWait = async (orch: Orch, tickId: string) => {
 
 studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS 与 2 轮无进展退避', async db => {
   const [companion] = await loadStudioTestModules('companion');
-  const fSlow = idOf('hol', 'slow-fact');
-  const fFast = idOf('hol', 'fast-fact');
+  const [fSlow, fFast] = mapIds(['slow-fact', 'fast-fact'], key => idOf('hol', key));
   const nowMs = Date.now();
   await seedStudioFacts(db, [assetRow(fSlow, '慢线'), assetRow(fFast, '快线')]);
 
@@ -106,11 +108,14 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
     },
     tracks: Array.from({ length: 17 }, (_, i) => mkTrack(`k${i}`, `b${i}`, 'high_priority', ['ok'], [])),
   });
-  expect([
-    trimmed.byteLength <= MAX_SITUATION_BOARD_BYTES, trimmed.truncated, trimmed.board.truncated,
-    trimmed.board.activeTracks.every(t => t.lines.length <= 2),
-    countTrimmed.truncated, countTrimmed.board.truncated,
-  ]).toEqual([true, true, true, true, true, true]);
+  for (const result of [trimmed, countTrimmed]) {
+    expect(result).toMatchObject({ truncated: true, board: { truncated: true } });
+    expect(result.byteLength).toBeLessThanOrEqual(MAX_SITUATION_BOARD_BYTES);
+    expect(result.byteLength).toBe(Buffer.byteLength(JSON.stringify(result.board)));
+  }
+  expect(countTrimmed.board.activeTracks).toHaveLength(16);
+  expect(trimmed.board.activeTracks.length).toBeGreaterThan(0);
+  for (const track of trimmed.board.activeTracks) expect(track.lines, track.trackId).toHaveLength(2);
 
   const slowRelease = Promise.withResolvers<void>();
   let slowWorkerId = '';
@@ -252,6 +257,14 @@ studioPgTest('Wave D3 零队头阻塞、<=5KB 态势板、<=3 轮短脉冲、CAS
   }
 });
 
+async function settledReports(runtime: ReturnType<typeof openWorkerPrimitivesRuntime>, ids: string[]) {
+  expect(await runtime.waitForAllSettled(2_000)).toBe(true);
+  const reports = await runtime.inspect_worker_reports(ids);
+  expect(reports.map(r => r.workerId).sort()).toEqual([...ids].sort());
+  for (const report of reports) expect(report.status, report.workerId).toBe('completed');
+  return reports;
+}
+
 type WorkerOptions = Parameters<typeof openWorkerPrimitivesRuntime>[0];
 async function expectSandboxDenied(
   db: WorkerOptions['db'], id: FactId, track: string, sandbox: NonNullable<WorkerOptions['sandbox']>,
@@ -263,9 +276,8 @@ async function expectSandboxDenied(
       return { summary: 'denied' };
     },
   }), async runtime => {
-    await runtime.dispatch_workers([spec(track, [id])]);
-    expect(await runtime.waitForAllSettled(2_000)).toBe(true);
-    expect(await runtime.inspect_worker_reports()).toMatchObject([{ status: 'completed', summary: 'denied' }]);
+    await runtime.dispatch_workers([spec(track, [id], { workerId: track })]);
+    expect(await settledReports(runtime, [track])).toMatchObject([{ summary: 'denied' }]);
   });
 }
 
@@ -293,7 +305,6 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
   ]);
 
   await expectSandboxDenied(db, allowedA, 'sb-deny', async () => ({ ok: true }));
-
   const beforeCount = (await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).length;
   const seenContexts: { mode: string; raw: string }[] = [];
   const seenSandboxReqs: unknown[] = [];
@@ -345,21 +356,23 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
       }),
       spec('t-shared', scope, { workerId: 'w-shared', context_mode: 'shared_brief', shared_brief: 'AUTHORIZED_BRIEF' }),
     ]);
-    expect([
-      out.rejected.map(r => r.reason), out.admitted.length, await runtime.waitForAllSettled(2_000), seenSandboxReqs[0],
-    ]).toMatchObject([
-      ['invalid_spec', 'invalid_scope_fact_id', 'tool_not_allowed'], 2, true,
-      { limits: { timeoutMs: 5_000, memoryMb: 256, maxOutputBytes: 16_384 } },
-    ]);
+    expect(out.rejected.map(r => r.reason)).toEqual(['invalid_spec', 'invalid_scope_fact_id', 'tool_not_allowed']);
+    expect(out.admitted).toHaveLength(2);
+    const reports = await settledReports(runtime, ['w-blind', 'w-shared']);
+    const limits = { timeoutMs: 5_000, memoryMb: 256, maxOutputBytes: 16_384 };
+    expect(seenSandboxReqs).toMatchObject([{ limits }, { limits }]);
     expectNoLeaks(seenContexts.find(c => c.mode === 'blind')!.raw, ['UPSTREAM_BIAS_BRIEF', 'UPSTREAM_BIAS_CONCLUSION']);
     expect(seenContexts.find(c => c.mode === 'shared_brief')!.raw).toContain('AUTHORIZED_BRIEF');
-
-    const [rep] = await runtime.inspect_worker_reports(['w-blind']);
-    expect([
-      Object.isFrozen(rep), Object.isFrozen(rep!.witnesses), rep!.spentMicros, rep!.writeViolations.length,
-      rep!.witnesses.map(w => w.id).sort(), rep!.rejectedWitnessIds.includes(outsideB),
-      (await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).length,
-    ]).toEqual([true, true, 15, 2, [allowedA, allowedC, edgeIn].sort(), true, beforeCount]);
+    for (const rep of reports) {
+      expect(rep, rep.workerId).toMatchObject({
+        summary: 'revoked', findings: [], progressVerified: false, spentMicros: 15,
+      });
+      expect(Object.isFrozen(rep) && Object.isFrozen(rep.witnesses), rep.workerId).toBe(true);
+      expect(rep.writeViolations, rep.workerId).toHaveLength(2);
+      expect(rep.witnesses.map(w => w.id).sort(), rep.workerId).toEqual([allowedA, allowedC, edgeIn].sort());
+      expect(rep.rejectedWitnessIds, rep.workerId).toContain(outsideB);
+    }
+    expect(await studioHost(db).snapshot(tx => listLiveFactRows(tx, { limit: 100 }))).toHaveLength(beforeCount);
 
     await mutateFactAccess(db, allowedA, { purpose: STORAGE, bumpEpoch: true });
     const [rechecked] = await runtime.inspect_worker_reports(['w-blind']);
@@ -377,10 +390,7 @@ studioPgTest('Wave D3 只读硬锁、blind 隔离、S1 沙箱准入、S2/S3 图�
 });
 
 studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并发互斥与 C6 顺序基线', async db => {
-  const [activity, companion] = await loadStudioTestModules('activity', 'companion');
-  await openResearch(db, activity, companion).configure({
-    revision: 0, enabled: true, requestId: 'd3-budget-cfg', dailyBudgetUsd: 0.01, confirmPaidResearch: true,
-  });
+  await enablePaidResearch(db, 'd3-budget-cfg', 0.01);
   const f1 = idOf('pool', 'f1');
   const fOther = idOf('pool', 'f-other');
   await seedStudioFacts(db, [assetRow(f1, 'P'), assetRow(fOther, 'O')]);
@@ -451,22 +461,21 @@ studioPgTest('Wave D3 树形微美元、S9 受管计费防 0 逃逸、C1/C2 并�
     },
   }), async runtime => {
     const [d1, d2] = await Promise.all([
-      runtime.dispatch_workers([
-        spec('t1', [f1], { workerId: 'c1-a', rootBasis: 'b1', budget_micros: 400 }),
-        spec('t2', [f1], { workerId: 'c1-b', rootBasis: 'b2', budget_micros: 400 }),
-      ]),
+      runtime.dispatch_workers(pairedWorkers(f1, 'c1-a', 'c1-b')),
       runtime.dispatch_workers([spec('t3', [f1], { workerId: 'c1-c', rootBasis: 'b3', budget_micros: 100 })]),
     ]);
-    await runtime.waitForAllSettled(2_000);
-    expect([d1.admitted.length + d2.admitted.length <= 2, reserveCalls, runtime.treeBaselineAuthTick()])
-      .toEqual([true, 1, null]);
+    const admitted = [...d1.admitted, ...d2.admitted].map(w => w.workerId);
+    expect(admitted).toHaveLength(2);
+    const reports = await settledReports(runtime, admitted);
+    for (const r of reports) expect(r, r.workerId).toMatchObject({ summary: 'bounded', modelCallsUsed: 2 });
+    expect(reserveCalls).toBe(1);
+    expect(runtime.treeBaselineAuthTick()).toBeNull();
 
     await mutateFactAccess(db, fOther, { purpose: STORAGE, bumpEpoch: true });
     const seq = await runtime.dispatch_workers([
       spec('t6', [f1], { workerId: 'c6-next', rootBasis: 'b6', budget_micros: 350 }),
     ]);
-    await runtime.waitForAllSettled(2_000);
-    const [rep] = await runtime.inspect_worker_reports(['c6-next']);
+    const [rep] = await settledReports(runtime, ['c6-next']);
     expect([seq.admitted.length, rep, (rep?.spentMicros ?? 0) > 0])
       .toMatchObject([1, { status: 'completed', modelCallsUsed: 2 }, true]);
   });
@@ -497,10 +506,7 @@ for (const trigger of ['revoke', 'memoryHold', 'carePause', 'foreground'] as con
     });
     let releaseFg: (() => void) | undefined;
     try {
-      const out = await runtime.dispatch_workers([
-        spec('t1', [f1], { workerId: `w1-${trigger}`, rootBasis: 'b1', budget_micros: 400 }),
-        spec('t2', [f1], { workerId: `w2-${trigger}`, rootBasis: 'b2', budget_micros: 400 }),
-      ]);
+      const out = await runtime.dispatch_workers(pairedWorkers(f1, `w1-${trigger}`, `w2-${trigger}`));
       expect(out.admitted).toHaveLength(2);
       await bothStarted.promise;
 
@@ -723,7 +729,7 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
     ], nowMs).length,
   ]).toMatchObject([[{ groupKey: `misconception:${fMiscA}:sign-err`, summary: 'A符号错' }], 2]);
 
-  let seenBoardJson = '';
+  let seenBoardJson: string | undefined;
   const dispatches = new Map([
     ['r2-s3-1', spec('tr-s3', [fSec3], { workerId: 'w-s3' })],
     ['r2-drift-1', spec('tr-drift', [fDrift], { workerId: 'w-drift' })],
@@ -776,6 +782,7 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
     const harvested = await orch.runTick({ tickId: 'r2-s3-2' });
     expect(harvested).toMatchObject({ status: 'yielded', consolidatedCards: [], committedTracks: ['tr-s3'] });
     expect(revoked).toMatchObject({ status: 'completed', summary: 'revoked', findings: [], progressVerified: false });
+    expect(seenBoardJson).toBeTruthy();
     expectNoLeaks(seenBoardJson, ['SECRET_S3_TEXT']);
     expect((await orch.readTrackStates()).find(t => t.trackId === 'tr-s3')?.summaryLines).toEqual(['revoked']);
 
@@ -785,19 +792,21 @@ studioPgTest('Wave D3 R2 终极收口：Sec-1/2/3 与 Code-1/2 回归', async db
       (await orch.readTrackStates()).find(t => t.trackId === 'tr-drift')?.summaryLines,
     ]).toEqual([0, ['witness_revoked']]);
 
-    await tickAndWait(orch, 'r2-ic-1');
-    expect((await orch.runTick({ tickId: 'r2-ic-2' })).consolidatedCards).toHaveLength(1);
-    await seedCheck('assisted', 'assisted', 0);
-    const afterAssisted = await orch.runTick({ tickId: 'r2-ic-3' });
-    await seedCheck('indep', 'independent_witnessed', 10);
-    const afterIndep = await orch.runTick({ tickId: 'r2-ic-4' });
-    expect([
-      afterAssisted.withdrawnCardIds.length, afterAssisted.consolidatedCards.length,
-      afterIndep.withdrawnCardIds.length, afterIndep.consolidatedCards.length, (await orch.readLearnerCards()).length,
-    ]).toEqual([0, 1, 1, 0, 0]);
-
-    await tickAndWait(orch, 'r2-s2-1');
-    expect((await orch.runTick({ tickId: 'r2-s2-2' })).consolidatedCards).toHaveLength(1);
+    const publish = async (track: string) => {
+      await tickAndWait(orch, `r2-${track}-1`);
+      expect((await orch.runTick({ tickId: `r2-${track}-2` })).consolidatedCards, track).toHaveLength(1);
+    };
+    await publish('ic');
+    for (const [k, tier, dt, tickId, withdrawn] of [
+      ['assisted', 'assisted', 0, 'r2-ic-3', 0], ['indep', 'independent_witnessed', 10, 'r2-ic-4', 1],
+    ] as const) {
+      await seedCheck(k, tier, dt);
+      const result = await orch.runTick({ tickId });
+      expect(result.withdrawnCardIds, tier).toHaveLength(withdrawn);
+      expect(result.consolidatedCards, tier).toHaveLength(1 - withdrawn);
+      expect(await orch.readLearnerCards(), tier).toHaveLength(1 - withdrawn);
+    }
+    await publish('s2');
     const preSec2Tick = await studioHost(db).snapshot(tx => readAuthChangedTick(tx));
     const mixedOut = await orch.runTick({ tickId: 'r2-s2-3' });
     const proofCheck = await studioHost(db).snapshot(tx => proveAuthDisjoint(tx, preSec2Tick, [fSec2]));

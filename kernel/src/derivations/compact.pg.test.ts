@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { factWriter } from '../../test/fact-writer.ts';
+import { eraseFact, factWriter } from '../../test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { withinLearnerTransaction } from '../db/learner.ts';
 import type { Db } from '../db/types.ts';
-import { commandId, derivationId, factId, learnerId, type DerivationId, type Revision } from '../declarations/ids.ts';
+import { derivationId, factId, learnerId, type DerivationId, type Revision } from '../declarations/ids.ts';
 import { compactSupersededDerivations } from '../host-api.ts';
-import { deletionWatermark, eraseOriginal } from '../lifecycle.ts';
+import { deletionWatermark } from '../lifecycle.ts';
 import { requestWork } from '../work/demand.ts';
 import { newUlid } from '../work/identity.ts';
 import { parseManifest } from './manifest.ts';
@@ -53,9 +53,7 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
       const write = factWriter(db, scope);
       await write([note(), note(erased), note(withdrawn)], 1);
       await publish(db, erased, 1, [input(erased)]);
-      await eraseOriginal(db, scope, {
-        actor: 'learner', root: erased, expectedRev: 1, requestId: commandId(newUlid()), confirmed: true,
-      }, async () => ({ ids: [erased], commandTypes: [] }), async () => {});
+      await eraseFact(db, scope, erased);
       await write([{ kind: 'retract', id: withdrawn, expectedRev: 1 as Revision }], 2);
       const grades = await publish(db, 'a', 5), other = await publish(db, 'b', 2), before = await read(db, 'a');
       expect(before).toMatchObject({ id: grades[4], outcome: { value: 4 } });
@@ -78,7 +76,9 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
       ]).toEqual([retained, before, undefined, watermark, [{ id: erased }]]);
       const rebuilt = (await db.query(`SELECT slot_key,derivation_id FROM projection_head
         WHERE build_id=(SELECT shadow_build FROM learners WHERE id=$1) ORDER BY slot_key`, [learner])).rows;
-      expect(rebuilt).toEqual([{ slot_key: 'a', derivation_id: grades[4] }, { slot_key: 'b', derivation_id: other[1] }]);
+      expect(rebuilt).toEqual([
+        { slot_key: 'a', derivation_id: grades[4] }, { slot_key: 'b', derivation_id: other[1] },
+      ]);
       expect((await db.query(`SELECT object_id,lifecycle FROM object_head
         WHERE object_id IN ($1,$2) AND build_id=(SELECT shadow_build FROM learners WHERE id=$3)`,
       [erased, withdrawn, learner])).rows).toEqual([{ object_id: withdrawn, lifecycle: 'retracted' }]);
@@ -102,7 +102,8 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
       await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
         await tx.query('DELETE FROM dependency WHERE learner_id=$1 AND output_key=$2', [learner, consumer!]);
         const work = await requestWork(tx, tick, { slotType, slotKey: 'a', deriver });
-        const range = { kind: 'range', slotType, scope: {}, watermark: tick, members: [{ slotKey: 'a', derivationId: member }] };
+        const members = [{ slotKey: 'a', derivationId: member }];
+        const range = { kind: 'range', slotType, scope: {}, watermark: tick, members };
         await tx.query('UPDATE work SET gather=$2,gather_manifest=$3 WHERE id=$1', [
           work.workId, JSON.stringify({ id: seal }), JSON.stringify({ ...scope, inputs: [range] }),
         ]);
@@ -134,7 +135,7 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
             await tx.withLearnerWrite(tick => tx.insert('derivations', {
               learner_id: owner, id, slot_type: slotType, slot_key: 'failed', scope_keys: '{}', deriver,
               lifecycle: 'failed', freshness: 'current', gather_tick: tick, is_shadow: id === ids[4],
-              manifest: JSON.stringify({ version: 1, learner: owner, purpose: 'storage', gatherTick: tick, inputs: [input()] }),
+              manifest: JSON.stringify({ version: 1, ...scope, learner: owner, gatherTick: tick, inputs: [input()] }),
             }));
           }
           await tx.withLearnerWrite(async tick => {
@@ -153,7 +154,7 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
           return db.tx(context, run);
         },
       };
-      await expect(compactSupersededDerivations(race, options)).rejects.toThrow();
+      await expect(compactSupersededDerivations(race, options)).rejects.toThrow('Derivation references changed');
       expect(await history(db, 'failed')).toEqual(ids);
       expect(await compactSupersededDerivations(db, options)).toEqual(pruned(1, 2));
       expect([
@@ -173,7 +174,7 @@ describe.skipIf(!testDatabaseUrl)('MAN-677 derivation compaction', () => {
       await db.tx(scope, async tx => {
         await tx.query(`SELECT pg_advisory_xact_lock(7264042,
           hashtext(jsonb_build_array(current_schema(),$1::text,'shadow')::text))`, [learner]);
-        await expect(compactSupersededDerivations(db, options)).rejects.toThrow();
+        await expect(compactSupersededDerivations(db, options)).rejects.toThrow('Learner or projection changed');
       });
       await expect(db.tx(scope, async tx => {
         await compactSupersededDerivations(withinLearnerTransaction(db, tx), options);

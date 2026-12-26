@@ -9,7 +9,8 @@ import { summarizeRetentionReplay } from './views/retention-replay.ts';
 import { projectRetentionComparisonState } from './views/retention-slice.ts';
 
 it('MAN-673 只读取显式 KLI，标题、标签与学科不能改变推导输入', () => {
-  const asset = (title: string, extra = {}) => flowFact('a', 'content.asset', '1', { kind: 'concept', title, ...extra });
+  const asset = (title: string, extra = {}) =>
+    flowFact('a', 'content.asset', '1', { kind: 'concept', title, ...extra });
   const graph = (fact: ReturnType<typeof asset>) =>
     buildCognitionInputsFromSnap(indexRecordFlowSnapshot([fact], [])).conceptGraph;
   const unknown = asset('写作与经济原理', { subject: '历史', tags: ['essay'], kliProfile: 'invalid' });
@@ -26,9 +27,9 @@ const wins = Array.from({ length: 24 }, (_, i) => pkRow(i, i % 2 ? 0.4 : 0.6, i 
 it('MAN-673 样本量、后测标识、冲突去重与覆盖率均严格把关', () => {
   const rows = [...wins.slice(0, 19), ...wins.slice(0, 4), pkRow(30, 0.5, 1, true)];
   const repeated = wins.map(row => ({ ...row, observationId: row.observed ?? '' }));
-  expect([evaluate(rows, { minEligibleSamples: 1 }), evaluate(repeated)]).toMatchObject([
-    { verdict: 'insufficient_sample', nextEvidenceNeeded: 1 }, { verdict: 'insufficient_sample', nextEvidenceNeeded: 18 },
-  ]);
+  const missing = (n: number) => ({ verdict: 'insufficient_sample', nextEvidenceNeeded: n });
+  expect(evaluate(rows, { minEligibleSamples: 1 })).toMatchObject(missing(1));
+  expect(evaluate(repeated)).toMatchObject(missing(18));
   for (const id of [undefined, '', '  ']) {
     const missing = wins.slice(0, 20).map(row => ({ ...row, observationId: id ?? '' }));
     if (id === undefined) missing.forEach(row => Reflect.deleteProperty(row, 'observationId'));

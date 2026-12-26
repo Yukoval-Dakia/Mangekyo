@@ -2,25 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   computeContextBudget, createLlmContextCompactor, createRecoveryGuard, estimateTokens,
   manageCommittedContextWindow, resumeAgent, runStructuredSkill, runAgent, runSubagent, ToolRegistry,
-  validateToolSpecArgs,
-  type AgentSpec, type ContextCompactor, type ContextMessageLike, type EffectLedgerPort,
-  type SuspendableOptions, type ToolSpec,
+  validateToolSpecArgs, type ContextCompactor, type ContextMessageLike, type EffectLedgerPort, type SuspendableOptions,
 } from './index.ts';
+import { agentSpec, jsonCheckpoint, mkTool, provider, text, toolCall, toolRounds } from './test/rounds.ts';
 
-const provider = { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' };
-const text = (content: string) => [{ role: 'user' as const, content }];
 const reply = (content: string) => ({ model: provider.model, content });
-const fnCall = (id: string, name: string, args: unknown = {}) =>
-  ({ id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) } });
-const mkTool = (name: string, execute: ToolSpec['execute'], extra: Partial<ToolSpec> = {}): ToolSpec => ({
-  name, label: name, description: name, access: 'serial', parameters: {}, execute, ...extra,
-});
-const agentSpec = (id: string, tools: () => ToolRegistry, content = 'test',
-  extra: Partial<AgentSpec<null, string>> = {}): AgentSpec<null, string> => ({
-  id, tools, buildInitialMessages: () => text(content), finalize: s => s.lastText, ...extra,
-});
-const toolNames = (body: string) =>
-  (JSON.parse(body) as { tools: { function: { name: string } }[] }).tools.map(t => t.function.name);
+const limited = {
+  contextWindow: 4_096, maxOutputTokens: 1_024, supportsVision: false, supportsReasoning: false, supportsTools: false,
+};
+const small = { ...limited, autoCompactTokenLimit: 900 };
+const caps = { ...limited, autoCompactTokenLimit: 1_400, supportsTools: true };
 
 describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   it('resumes authorized resident examples and hints while discarding revoked discovery receipts', async () => {
@@ -33,22 +24,14 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
         { ...ask, name: 'removed' }, { ...ask, name: 'hidden', discoverable: true },
       ],
     });
-    let pending: unknown;
-    const options: SuspendableOptions = {
-      provider, turnId: 'discovery',
-      checkpointStore: { sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
-        save: async (_, data) => { pending = JSON.parse(JSON.stringify(data)); },
-        take: async () => ({ kind: 'resumed', pending }) },
-      transport: async () => {
-        if (pending) return reply('done');
-        const find = (query: string, example?: string) => fnCall(query, 'find_tools', { query, example });
-        return { model: provider.model, toolCalls: [
-          find('show', 'sample'), find('suggestion'), find('removed'), find('hidden'),
-          fnCall('pause', 'ask'), fnCall('again', 'ask'),
-        ] };
-      },
-    };
-    const spec = agentSpec('resume-discovery', () => registry); const paused = await runAgent(spec, null, options);
+    const find = (query: string, example?: string) => toolCall(query, 'find_tools', { query, example });
+    const { transport } = toolRounds([[
+      find('show', 'sample'), find('suggestion'), find('removed'), find('hidden'),
+      toolCall('pause', 'ask'), toolCall('again', 'ask'),
+    ]]);
+    const options: SuspendableOptions = { provider, turnId: 'discovery', checkpointStore: jsonCheckpoint(), transport };
+    const spec = agentSpec('resume-discovery', registry);
+    const paused = await runAgent(spec, null, options);
     if (paused.kind !== 'suspended') throw new Error('Expected pause');
     for (const name of ['removed', 'hidden', 'ask']) registry.unregister(name);
     const answer = { ok: true, answers: [4] };
@@ -74,7 +57,9 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
 
   it('projects variants without weakening validation, and grants a retry after the offered schema lookup', async () => {
     const variants = Array.from({ length: 32 }, (_, i) => ({ type: 'object', required: ['kind', 'id'],
-      additionalProperties: false, properties: { kind: { const: 'type' + i }, id: { type: 'string', minLength: 1 } } }));
+      additionalProperties: false,
+      properties: { kind: { const: 'type' + i }, id: { type: 'string', minLength: 1 } },
+    }));
     const parameters = { type: 'object', required: ['view'], properties: {
       view: { oneOf: variants }, caption: { type: 'string' }, zoom: { type: 'number', minimum: 1 },
     } };
@@ -101,18 +86,16 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     expect(await lookupExample('sample', 2)).toBeUndefined();
     expect(await lookupExample('sample', 0, 'sho')).toBeUndefined();
     expect(await lookupExample('broken')).toBeUndefined(); expect(await lookupExample('toString')).toBeUndefined();
-    const calls = [['show', args], ['find_tools', { query: 'show' }], ['show', args]] as const; let round = 0;
-    await runAgent(agentSpec('recover-schema', () => registry, '展示', { maxRounds: 6, toolCallBudget: 5 }), null, {
-      provider, useRecoveryGuard: true,
-      transport: async (_ep, body) => {
-        const tools = toolNames(body);
-        expect(tools.includes('show')).toBe(round < calls.length); expect(tools).toContain('find_tools');
-        const next = calls[round++];
-        return next ? { model: provider.model, toolCalls: [fnCall(String(round), next[0], next[1])] } : reply('done');
-      },
-    });
+    const { transport, offers } = toolRounds([
+      toolCall('1', 'show', args), toolCall('2', 'find_tools', { query: 'show' }), toolCall('3', 'show', args),
+    ]);
+    const spec = agentSpec('recover-schema', registry, '展示', { maxRounds: 6, toolCallBudget: 5 });
+    await runAgent(spec, null, { provider, useRecoveryGuard: true, transport });
+    expect(offers('show')).toEqual([true, true, true, false]);
+    expect(offers('find_tools')).toEqual([true, true, true, true]);
     expect(execute).toHaveBeenCalledTimes(2);
-    const lookup = (calls?: Record<string, number>) => registry.findTools('show', calls).then(r => JSON.parse(r.content));
+    const lookup = async (calls?: Record<string, number>) =>
+      JSON.parse((await registry.findTools('show', calls)).content);
     expect((await lookup({ show: 2 })).data?.available).not.toBe(true);
     expect((await lookup()).data.available).toBe(true); registry.unregister('show');
     expect(await lookupExample('sample')).toBeUndefined();
@@ -134,19 +117,15 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   it('keeps read tools after an exhausted ask and accounts for every model round', async () => {
     const read = vi.fn(async () => '{"ok":true}');
     const ask = vi.fn(async () => '{"ok":false,"code":"invalid_args","field":"slots"}');
-    const registry = new ToolRegistry({ specs: [
+    const spec = agentSpec('ask-cap', [
       mkTool('ask_learner', ask, { maxCallsPerTurn: 2 }), mkTool('read', read),
-    ] }); let round = 0;
-    const result = await runAgent(agentSpec('ask-cap', () => registry, 'probe', { maxRounds: 6, toolCallBudget: 5 }), null, {
-      provider,
-      transport: async (_ep, body) => {
-        const names = toolNames(body);
-        expect(names.includes('ask_learner')).toBe(round < 2); expect(names).toContain('read');
-        const name = ['ask_learner', 'ask_learner', 'read'][round++];
-        const usage = { prompt_tokens: 20, completion_tokens: 5, cache_total_input_tokens: 30 };
-        return name ? { usage, toolCalls: [fnCall(String(round), name)] } : { usage, content: 'done' };
-      },
-    });
+    ], 'probe', { maxRounds: 6, toolCallBudget: 5 });
+    const { transport, offers } = toolRounds([
+      toolCall('1', 'ask_learner'), toolCall('2', 'ask_learner'), toolCall('3', 'read'),
+    ], { prompt_tokens: 20, completion_tokens: 5, cache_total_input_tokens: 30 });
+    const result = await runAgent(spec, null, { provider, transport });
+    expect(offers('ask_learner')).toEqual([true, true, false, false]);
+    expect(offers('read')).toEqual([true, true, true, true]);
     expect(ask).toHaveBeenCalledTimes(2); expect(read).toHaveBeenCalledOnce();
     expect(result.state).toMatchObject({ inputTokens: 80, outputTokens: 20, normalizedTotalInputTokens: 120 });
   });
@@ -166,74 +145,67 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   });
   it('MAN-566 scopes a repair by target and field across suspension, never retries a refused write', async () => {
     const guard = createRecoveryGuard();
-    const fail = (field: string, message: string, code = 'invalid_args') => () =>
-      Promise.resolve({ content: JSON.stringify({ ok: false, code, field, message, next: { tool: 'save', args: {} } }) });
+    const fail = (field: string, message: string, code = 'invalid_args') => async () => ({
+      content: JSON.stringify({ ok: false, code, field, message, next: { tool: 'save', args: {} } }),
+    });
     await guard.run('save', { id: 'a' }, fail('view.id', 'first'));
-    await guard.run('save', { id: 'a' }, fail('view.parts[2].id', 'second'));
+    const second = await guard.run('save', { id: 'a' }, fail('view.parts[2].id', 'second'));
+    expect(JSON.parse(second.content)).toMatchObject({ next: { tool: 'save' } });
     const resumed = createRecoveryGuard(undefined, guard.snapshot());
     await resumed.run('save', { id: 'a', title: 'renamed' }, fail('view.parts[0].id', '另一种描述'));
-    const invoke = vi.fn(async () => ({ content: '{"ok":true}' })); await resumed.run('save', { id: 'a' }, invoke);
+    const invoke = vi.fn(async () => ({ content: '{"ok":true}' }));
+    await resumed.run('save', { id: 'a' }, invoke);
+    expect(invoke).not.toHaveBeenCalled();
     for (const code of ['access_revoked', 'basis_stale', 'unavailable', 'unconfirmed', 'execution_failed']) {
       await resumed.run('save', { id: code }, fail('id', 'denied', code));
-      await resumed.run('save', { id: code, notes: 'changed' }, invoke);
+      const blocked = await resumed.run('save', { id: code, notes: 'changed' }, invoke);
+      expect(JSON.parse(blocked.content), code).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
     }
-    expect(invoke).not.toHaveBeenCalled(); await resumed.run('read', { id: 'a' }, invoke);
+    expect(invoke).not.toHaveBeenCalled();
+    await resumed.run('read', { id: 'a' }, invoke);
+    expect(invoke).toHaveBeenCalledOnce();
     await resumed.run('save', { id: 'c' }, fail('id', 'invalid'));
     const retry = () => resumed.run('save', { id: 'c' }, invoke); await Promise.all([retry(), retry()]);
     expect(invoke).toHaveBeenCalledTimes(2);
   });
   it('validates tool args against JSON Schema, isolates tool exceptions, and trips Doom-Loop fuse', async () => {
-    let execCount = 0;
-    const tools = new ToolRegistry({
-      specs: [{ name: 'lookup', description: 'Lookup item', access: 'read', label: '查询',
-        parameters: { type: 'object', required: ['id'], additionalProperties: false,
-          properties: { id: { type: 'string', minLength: 2 }, mode: { type: 'string', enum: ['fast', 'full'] } } },
-        async execute(args) {
-          execCount += 1; if (args.id === 'boom') throw new Error('upstream socket reset');
-          return JSON.stringify({ ok: true, id: args.id });
-        } }],
+    const execute = vi.fn(async ({ id }: Record<string, unknown>) => {
+      if (id === 'boom') throw new Error('upstream socket reset');
+      return JSON.stringify({ ok: true, id });
     });
-    const toolMsgs: Array<Record<string, unknown>> = []; let round = 0;
-    await runAgent(agentSpec('guard-test', () => tools, '查记录', { maxRounds: 8, toolCallBudget: 10 }), null, {
-      provider, doomLoop: { maxIdenticalCalls: 3 },
-      transport: async (_ep, body) => {
-        const lastTool = (JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages.at(-1);
-        if (lastTool?.role === 'tool') toolMsgs.push(JSON.parse(lastTool.content)); round += 1;
-        if (round > 5) return reply('已避开死循环并收口。');
-        const args = round === 1 ? { mode: 'bad' } : { id: round === 2 ? 'boom' : 'same' };
-        return { model: provider.model, toolCalls: [fnCall(String(round), 'lookup', args)] };
-      },
+    const lookup = mkTool('lookup', execute, {
+      access: 'read', parameters: { type: 'object', required: ['id'], additionalProperties: false,
+        properties: { id: { type: 'string', minLength: 2 }, mode: { type: 'string', enum: ['fast', 'full'] } } },
     });
-    expect(toolMsgs[0]).toMatchObject({ ok: false, code: 'invalid_args', field: 'id' });
-    expect(toolMsgs[1]).toMatchObject({ ok: false, code: 'tool_error', message: expect.stringContaining('upstream socket reset') });
-    expect(toolMsgs[4]).toMatchObject({ ok: false, code: 'limit_exceeded', message: expect.stringContaining('防死循环熔断') });
-    // c1 rejected by schema (0), c2 executed & threw (1), c3 executed (2), c4 executed (3), c5 blocked by doom-loop before exec (still 3!)
-    expect(execCount).toBe(3);
+    const spec = agentSpec('guard-test', [lookup], '查记录', { maxRounds: 8, toolCallBudget: 10 });
+    const inputs = [{ mode: 'bad' }, { id: 'boom' }, ...Array(3).fill({ id: 'same' })];
+    const { transport, requests } = toolRounds(inputs.map((args, i) => toolCall(String(i + 1), 'lookup', args)));
+    await runAgent(spec, null, { provider, doomLoop: { maxIdenticalCalls: 3 }, transport });
+    const receipts = requests.slice(1).map(req => req.messages.at(-1));
+    expect(receipts.map(m => m?.role === 'tool' && JSON.parse(m.content))).toMatchObject([
+      { ok: false, code: 'invalid_args', field: 'id' },
+      { ok: false, code: 'tool_error', message: expect.stringContaining('upstream socket reset') },
+      { ok: true, id: 'same' }, { ok: true, id: 'same' },
+      { ok: false, code: 'limit_exceeded', message: expect.stringContaining('防死循环熔断') },
+    ]);
+    expect(execute.mock.calls.map(([args]) => args.id)).toEqual(['boom', 'same', 'same']);
   });
 
   it('rejects discovery and proxy calls outside the subagent allowlist', async () => {
     const execute = vi.fn(async () => 'private');
-    const lookup = { name: 'lookup', description: 'lookup', parameters: {}, access: 'read' as const, label: '查询', execute };
+    const lookup = mkTool('lookup', execute, { access: 'read' });
     const detail = { ...lookup, name: 'detail', discoverable: true, discoveryTopic: 'review' };
     const parentTools = new ToolRegistry({ specs: [lookup, detail, { ...detail, name: 'confirm' }] });
     expect((await parentTools.findTools('detail')).matchedNames).toEqual(['detail', 'confirm']);
     const onlyDetail = parentTools.cloneSubset(['detail']);
     expect((await onlyDetail.findTools('review')).matchedNames).toEqual(['detail']);
-    const calls = [
-      { name: 'find_tools', arguments: '{"query":"detail"}' },
-      { name: 'call_discovered_tool', arguments: '{"tool":"detail"}' }, { name: 'detail', arguments: '{}' },
-    ]; let round = 0;
+    const { transport } = toolRounds([
+      toolCall('1', 'find_tools', { query: 'detail' }), toolCall('2', 'call_discovered_tool', { tool: 'detail' }),
+      toolCall('3', 'detail'),
+    ]);
     const result = await runSubagent({
       id: 'subset', buildInitialMessages: () => text('查阅'), finalize: s => s.lastText,
-    }, null, {
-      provider, parentTools, allowedTools: ['lookup', 'detail'],
-      transport: async () => {
-        const request = calls[round++];
-        return request
-          ? { model: provider.model, toolCalls: [{ id: String(round), type: 'function', function: request }] }
-          : reply('结束');
-      },
-    });
+    }, null, { provider, parentTools, allowedTools: ['lookup', 'detail'], transport });
     expect(result.state.activeDiscoveredTools).toEqual([]); expect(execute).not.toHaveBeenCalled();
     expect(result.telemetry.flatMap(r => r.toolCalls.map(t => t.errorCode))).toEqual(Array(3).fill('tool_unavailable'));
   });
@@ -241,10 +213,10 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   it('keeps in-window transcripts, compacts incrementally with atomic tool pairs, and degrades cleanly', async () => {
     const base: ContextMessageLike[] = [
       { role: 'system', content: 'sys' }, { role: 'user', content: 'goal-1 ' + 'a'.repeat(800) },
-      { role: 'assistant', content: null, tool_calls: [fnCall('c1', 'read', { id: '1' })] },
+      { role: 'assistant', content: null, tool_calls: [toolCall('c1', 'read', { id: '1' })] },
       { role: 'tool', tool_call_id: 'c1', name: 'read', content: 'x'.repeat(2_000) },
       { role: 'user', content: 'turn-2 ' + 'b'.repeat(800) },
-      { role: 'assistant', content: null, tool_calls: [fnCall('c2', 'read', { id: '2' })] },
+      { role: 'assistant', content: null, tool_calls: [toolCall('c2', 'read', { id: '2' })] },
       { role: 'tool', tool_call_id: 'c2', name: 'read', content: 'recent-tool-result' },
     ];
     const spy = vi.fn(async (m: readonly ContextMessageLike[], _: number, prev?: string) =>
@@ -252,10 +224,11 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     const inWin = await manageCommittedContextWindow(base, {
       capabilities: { contextWindow: 128_000, maxOutputTokens: 8_192 }, round: 0, compactor: spy,
     });
-    const small = { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 900 };
     const r1 = await manageCommittedContextWindow(base, { capabilities: small, round: 1, compactor: spy });
-    const pairOk = r1.messages.filter(m => m.role === 'tool').every(t => r1.messages.some(m =>
-      m.role === 'assistant' && m.tool_calls?.some(c => (c as { id?: string }).id === t.tool_call_id)));
+    const receipts = r1.messages.filter(m => m.role === 'tool').map(t => t.tool_call_id);
+    const calls = r1.messages.flatMap(m => m.tool_calls?.map(c => (c as { id?: string }).id) ?? []);
+    expect(receipts).toContain('c2');
+    expect(receipts).toEqual(calls);
     const next: ContextMessageLike[] = [...base, { role: 'user', content: 't3 ' + 'c'.repeat(1_200) },
       { role: 'assistant', content: 'a3 ' + 'd'.repeat(1_200) }, { role: 'user', content: 'latest' }];
     const r2 = await manageCommittedContextWindow(next, {
@@ -267,10 +240,14 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     const r3 = await manageCommittedContextWindow(next, {
       capabilities: small, checkpoint: r1.checkpoint!, round: 3, compactor: failing,
     });
-    expect([inWin.compactedMessages, inWin.prunedToolMessages, inWin.messages, spy.mock.calls.length,
-      spy.mock.calls[0]![2], r1.checkpoint?.strategy, pairOk, spy.mock.calls[1]![2],
-      spy.mock.calls[1]![0].includes(base[1]!), r3.checkpoint?.strategy, r3.checkpoint?.summary.includes('NEW:')])
-      .toEqual([0, 0, base, 2, undefined, 'llm', true, r1.checkpoint!.summary, false, 'deterministic', true]);
+    expect(inWin).toMatchObject({ compactedMessages: 0, prunedToolMessages: 0, messages: base });
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls[0]![2]).toBeUndefined();
+    expect(r1.checkpoint?.strategy).toBe('llm');
+    expect(spy.mock.calls[1]![2]).toBe(r1.checkpoint!.summary);
+    expect(spy.mock.calls[1]![0]).not.toContainEqual(base[1]);
+    expect(r2.checkpoint?.summary).toContain('UPD:');
+    expect(r3.checkpoint).toMatchObject({ strategy: 'deterministic', summary: expect.stringContaining('NEW:') });
   });
 
   it('force-compacts once on upstream context_length_exceeded using a distinct ledger index', async () => {
@@ -301,58 +278,48 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
   });
 
   it('prewarms compaction without perturbing prefix, reuses with 0 extra calls, and aborts on exit', async () => {
-    const caps = {
-      contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 1_400,
-      supportsVision: false, supportsReasoning: false, supportsTools: true,
-    };
     const budget = computeContextBudget(caps);
     expect([budget.prewarmTokenLimit, budget.prewarmTokenLimit < budget.autoCompactTokenLimit])
       .toEqual([Math.floor(budget.autoCompactTokenLimit * 0.72), true]);
-    const payloads = ['a'.repeat(1_000), 'b'.repeat(1_600), 'c'.repeat(1_400)];
-    const runPrewarm = (id: string, compactor: ContextCompactor, stopAfter: number, onReq?: (body: string) => void) => {
-      let idx = 0, round = 0;
-      const read = mkTool('read', async () => payloads[idx++] ?? 'ok', { access: 'read' });
-      return runAgent(agentSpec(id, () => new ToolRegistry({ specs: [read] }), 'goal', {
+    const compactor = vi.fn<ContextCompactor>(async msgs => `PREWARM:${msgs.length}`);
+    const runPrewarm = (id: string, summarize: typeof compactor, count: number) => {
+      const queue = ['a'.repeat(1_000), 'b'.repeat(1_600), 'c'.repeat(1_400)];
+      const read = mkTool('read', async () => queue.shift() ?? 'ok', { access: 'read' });
+      const rounds = toolRounds(Array.from({ length: count }, (_, i) => toolCall('c' + (i + 1), 'read')));
+      const spec = agentSpec(id, [read], 'goal', {
         maxRounds: 6, toolCallBudget: 5, buildInitialMessages: () => [
           { role: 'system', content: 'sys' }, { role: 'user', content: 'goal ' + 'u'.repeat(600) },
         ],
-      }), null, {
-        provider: { ...provider, capabilities: caps }, compactor,
-        transport: async (_ep, body) => {
-          onReq?.(body);
-          return round < stopAfter
-            ? { model: provider.model, toolCalls: [fnCall(`c${++round}`, 'read')] } : reply('done');
+      });
+      const callsAt: number[] = [];
+      const result = runAgent(spec, null, {
+        provider: { ...provider, capabilities: caps }, compactor: summarize,
+        transport: (...args) => {
+          callsAt.push(summarize.mock.calls.length);
+          return rounds.transport(...args);
         },
       });
+      return { result, callsAt, requests: rounds.requests };
     };
-    const compactor = vi.fn(async (msgs: readonly ContextMessageLike[]) => `PREWARM:${msgs.length}`);
-    const heads: string[][] = [], callsAt: number[] = [];
-    const hit = await runPrewarm('prewarm-hit', compactor, 3, body => {
-      const msgs = (JSON.parse(body) as { messages: Array<{ role: string; content: string | null }> }).messages;
-      heads.push(msgs.slice(0, 2).map(m => `${m.role}:${String(m.content ?? '').slice(0, 26)}`));
-      callsAt.push(compactor.mock.calls.length);
-    });
+    const { result, callsAt, requests } = runPrewarm('prewarm-hit', compactor, 3);
+    const hit = await result;
+    const heads = requests.map(({ messages }) => messages.slice(0, 2));
     expect([hit.output, compactor.mock.calls.length, callsAt, hit.state.compaction?.strategy,
       hit.state.compaction?.summary.includes('PREWARM:'), heads[1], heads[2],
-      heads[3]![1]?.startsWith('user:[Committed context'),
+      heads[3]![1],
       hit.state.roundTelemetry?.map(r => Boolean(r.compacted))]).toEqual([
-      'done', 1, [0, 0, 1, 1], 'llm', true, heads[0], heads[0], true, [false, false, false, true],
+      'done', 1, [0, 0, 1, 1], 'llm', true, heads[0], heads[0],
+      expect.objectContaining({ role: 'user', content: expect.stringMatching(/^\[Committed context/) }),
+      [false, false, false, true],
     ]);
-    let prewarmSig: AbortSignal | undefined;
-    const slow = vi.fn((_m: readonly ContextMessageLike[], _t: number, _p?: string, sig?: AbortSignal) => {
-      prewarmSig = sig;
-      return new Promise<string | null>(r => { sig?.addEventListener('abort', () => r(null), { once: true }); });
-    });
-    const early = await runPrewarm('prewarm-abort', slow, 2);
-    expect([early.output, slow.mock.calls.length, prewarmSig?.aborted]).toEqual(['done', 1, true]);
+    const slow = vi.fn<ContextCompactor>((_m, _t, _p, signal) =>
+      new Promise(resolve => signal?.addEventListener('abort', () => resolve(null), { once: true })));
+    const early = await runPrewarm('prewarm-abort', slow, 2).result;
+    expect([early.output, slow.mock.calls.length, slow.mock.calls[0]?.[3]?.aborted]).toEqual(['done', 1, true]);
   });
 
   it('escapes boundaries, enforces token/output limits, dispatch contract, and prewarm digests', async () => {
-    const smallCaps = {
-      contextWindow: 4_096, maxOutputTokens: 1_024,
-      supportsVision: false, supportsReasoning: false, supportsTools: false,
-    };
-    const smallProv = { ...provider, capabilities: smallCaps };
+    const smallProv = { ...provider, capabilities: limited };
     const sent: string[] = [], replies = ['ok-summary', '   ', 'x'.repeat(20_000)];
     const capComp = createLlmContextCompactor({
       provider: smallProv,
@@ -391,7 +358,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     ];
     const fbSpy = vi.fn(async () => 'FALLBACK');
     const bad = await manageCommittedContextWindow(msgs, {
-      capabilities: { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 900 },
+      capabilities: small,
       round: 1, compactor: fbSpy,
       prewarmed: {
         headEnd: 1, prevCompactedCount: 0, targetCount: 2, prefixDigest: '',
@@ -400,25 +367,14 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     });
     expect([fbSpy.mock.calls.length, bad.checkpoint?.summary.includes('FALLBACK')]).toEqual([1, true]);
 
-    const dynCaps = {
-      contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 1_400,
-      supportsVision: false, supportsReasoning: false, supportsTools: true,
-    };
-    const sigs: Array<AbortSignal | undefined> = [];
-    const dynComp = vi.fn(async (_m: readonly ContextMessageLike[], _t: number, _p?: string, s?: AbortSignal) => (
-      sigs.push(s), 'DYN'
-    ));
-    let dynRound = 0;
-    const dynRead = mkTool('read', async () => 'p'.repeat(450), { access: 'read' });
-    await runAgent(agentSpec('prewarm-extra', () => new ToolRegistry({ specs: [dynRead] }), 'goal', {
+    const dynComp = vi.fn<ContextCompactor>(async () => 'DYN');
+    const read = mkTool('read', async () => 'p'.repeat(450), { access: 'read' });
+    const { transport } = toolRounds([toolCall('d1', 'read'), toolCall('d2', 'read')]);
+    await runAgent(agentSpec('prewarm-extra', [read], 'goal', {
       maxRounds: 5, toolCallBudget: 4,
       buildInitialMessages: () => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'u'.repeat(2_000) }],
       transformContext: (m, s) => [{ role: 'system', content: `x${s.round}${'e'.repeat(s.round * 250)}` }, ...m],
-    }), null, {
-      provider: { ...provider, capabilities: dynCaps }, compactor: dynComp,
-      transport: async () => (dynRound < 2
-        ? { model: provider.model, toolCalls: [fnCall(`d${++dynRound}`, 'read')] } : reply('done')),
-    });
-    expect([dynComp.mock.calls.length, sigs[0]?.aborted]).toEqual([2, true]);
+    }), null, { provider: { ...provider, capabilities: caps }, compactor: dynComp, transport });
+    expect([dynComp.mock.calls.length, dynComp.mock.calls[0]?.[3]?.aborted]).toEqual([2, true]);
   });
 });

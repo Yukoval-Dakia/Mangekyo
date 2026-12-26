@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import {
-  acknowledgeStartedWork, factId, relayPending, type Db, type FactId, type Revision, type Tick,
+  acknowledgeStartedWork, factId, relayPending, type Db, type FactId,
 } from '@mangekyo/kernel/host-api';
 import { classroomFact } from '@mangekyo/module-activity/views/classroom-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -8,21 +8,15 @@ import { recordWorkbookCorrection } from '@mangekyo/module-activity/views/workbo
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
-import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
-import {
-  evaluateQuestionVerification, questionVerificationMethodVersion,
-} from '@mangekyo/module-content/views/question-state';
 import { readPracticeStudyMarks } from '@mangekyo/module-learner/views/study-mark-read';
 import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
-import { numericQuestion, localVerificationExecution } from '../../../../modules/content/samples/fixtures/question.ts';
 import { openWorkbookAssessment } from '../../classroom-workbook/workbook-assessment.ts';
 import { readCognitionEvents } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import {
-  stableId, storageRead, studioHost, studioLearner as learner, teachingRead,
+  stableId, storageRead, studioHost, teachingRead,
 } from '../../core/identity.ts';
-import { saveQuestionCommand } from '../../knowledge/authoring.ts';
 import { vocabularyReader } from '../../knowledge/source-read.ts';
 import { decideActivityProposal, readActivitySurface, undoActivityAction } from '../activity-management.ts';
 import { currentPrompt, respondToInteraction } from '../interactions.ts';
@@ -31,7 +25,7 @@ import {
   issueTargetedAction, readSurfaceTargetedActions, readTargetedActionStatus, undoTargetedActionCandidate,
 } from '../targeted-actions.ts';
 import { execLearningTool as execTool, openLearningTestTools as openTools } from './companion-test-helpers.ts';
-import { readVerificationContext, seedVerification } from './fixtures/question-verification.ts';
+import { readEpoch, verifiedSpeedQuestions } from './fixtures/verified-speed.ts';
 import {
   conceptAsset, expectNoLeaks, holdSeed, mutateFactAccess, seedStudioFacts, studioPgTest,
 } from './fixtures/studio-pg.ts';
@@ -44,31 +38,6 @@ const seedHold = (db: Db, key: string, target: string) => {
   const id = factId(stableId(key));
   return seedStudioFacts(db, [holdSeed(id, target)]).then(() => id);
 };
-async function readEpoch(db: Db, id: FactId): Promise<{ rev: Revision; accessEpoch: Tick }> {
-  const snap = await studioHost(db).snapshot(tx => storageRead(tx).fact(id, { mode: 'following' }));
-  return { rev: snap.ref.rev, accessEpoch: snap.accessEpoch };
-}
-
-async function seedBankQuestion(db: Db, id: FactId, title: string, prompt: string, answer: number) {
-  const [content] = await loadStudioTestModules('content');
-  const { send } = studioTestCommands(db, [content], 'b2-q', 'storage', { hooks: createStudioCommandHooks() });
-  const asset = numericQuestion(title, prompt, 'ans', answer, [
-    { id: 'solution', parentId: null, body: { kind: 'text', text: `PRIVATE_SPOILER_${answer}` } },
-  ]);
-  await send(saveQuestionCommand, id, { id, purpose: 'teaching', asset });
-  const { rev, accessEpoch } = await readEpoch(db, id);
-  const ctx = await readVerificationContext(db, learner, id);
-  const basis = { id, rev, accessEpoch, recheck: ctx.recheck, methodVersion: questionVerificationMethodVersion };
-  const stepChecks = verificationSteps.map(({ stepKey }, idx) => ({
-    invocationId: `${id}:${stepKey}`, execution: localVerificationExecution((idx + 1).toString(16)),
-    result: { answerKey: String(answer), conditionKey: title, reasoning: 'PRIVATE', eligible: true },
-  }));
-  await seedVerification(
-    db, learner, { id, rev, accessEpoch, recheck: ctx.recheck }, ctx.tick,
-    'content/question-verification', evaluateQuestionVerification(basis, stepChecks),
-  );
-  return { id, rev, accessEpoch };
-}
 
 async function seedTargetedFixture(db: Db) {
   const [content, activity] = await loadStudioTestModules('content', 'activity');
@@ -80,9 +49,10 @@ async function seedTargetedFixture(db: Db) {
     db, [activity], 'b2-a', 'storage',
     { hooks: createStudioCommandHooks({ afterFactsChanged: assessment.afterFactsChanged }) },
   );
-  const srcQ = await seedBankQuestion(db, factId(stableId('b2-src-q')), '速度源题', '2秒走10米求速度', 5);
-  const varQ = await seedBankQuestion(db, factId(stableId('b2-var-q')), '速度变式', '3秒走18米求速度', 6);
-  const peerQ = await seedBankQuestion(db, factId(stableId('b2-peer-q')), '同概念题', '4秒走20米求速度', 5);
+  const question = verifiedSpeedQuestions(db, sendContent);
+  const srcQ = await question(factId(stableId('b2-src-q')), '速度源题', '2秒走10米求速度', 5);
+  const varQ = await question(factId(stableId('b2-var-q')), '速度变式', '3秒走18米求速度', 6);
+  const peerQ = await question(factId(stableId('b2-peer-q')), '同概念题', '4秒走20米求速度', 5);
 
   const conceptId = factId(stableId('b2-concept'));
   await sendContent('content.createKnowledgeEntity', 'concept', {
@@ -90,7 +60,7 @@ async function seedTargetedFixture(db: Db) {
     entity: { kind: 'concept', canonicalName: '匀速直线运动', aliases: [] },
     resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [srcQ] },
   });
-  const cNode = { kind: 'concept', sourceUse: { id: conceptId, ...(await readEpoch(db, conceptId)) } };
+  const cNode = { kind: 'concept', sourceUse: await readEpoch(db, conceptId) };
   const qNode = (q: typeof srcQ) => ({ kind: 'question', sourceUse: q });
   const addEdge = (
     key: string, kind: string, from: { sourceUse: object }, to: { sourceUse: object }, variant?: object,

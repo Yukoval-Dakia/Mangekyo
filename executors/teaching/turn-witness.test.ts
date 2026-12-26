@@ -1,8 +1,7 @@
 import { expect, it, vi } from 'vitest';
-import type { FactId, Tick } from '@mangekyo/kernel';
 import type { ContextCompactor } from '@mangekyo/executor-agent-platform';
 import { carePauseSignal } from './crisis-support.ts';
-import { createTurnWitnessLedger, exposeRecalledItems, type TurnWorkspaceWitness } from './turn-witness.ts';
+import { exposeRecalledItems } from './turn-witness.ts';
 import { checkQuotations, recalledEvidence } from './recall-evidence.ts';
 import { lessonFocus, lessonQuotations, quoteLessonReply } from './skills/lesson-reading.ts';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
@@ -10,10 +9,13 @@ import { createSessionCompactionPrewarmer } from './session-compaction-cache.ts'
 import { teachingEffectStep } from './effect-step.ts';
 import {
   prepareTeachingTurn, sessionCompactionAuthFingerprint, walkCompanionHistory,
-  type GuardableTurn, type HistoryReply, type SessionCompactionCheckpoint,
+  type SessionCompactionCheckpoint,
 } from './turn-context.ts';
 import { ChangedEvidence, WorkspaceAccessClosed } from './turn-errors.ts';
-import { deps, mockChat, mockSettings, stubCompanionPorts } from './test/chat.ts';
+import { submissionAttribution } from './submission-attribution.ts';
+import {
+  conversation, deps, mockChat, mockSettings, stubCompanionPorts, turnLedger, type ReplyValue, type TestTurn,
+} from './test/chat.ts';
 
 it('MAN-674 only sent primary memory text is eligible for citation', () => {
   const item = { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 1, epoch: '0', type: 'companion.memoryAssertion' };
@@ -32,11 +34,32 @@ it('MAN-674 only sent primary memory text is eligible for citation', () => {
 });
 
 it('MAN-569 lesson copy tokens stay field/turn bound and experiments reopen same view', async () => {
-  const source = { teachBack: '1.2e-6 米。', diagram: 'initial_definition', excerpt: 'script' }, result = lessonQuotations(source, 'first'), quotes = result.quotes, token = [...quotes.keys()][0]!;
-  expect([quoteLessonReply(token.slice(0, -1), quotes), quoteLessonReply(token, quotes), quoteLessonReply(token, lessonQuotations(source, 'next').quotes)]).toEqual(['', source.teachBack, '']);
-  const data = { diagram: 'initial_definition', excerpt: 'axis', blockId: 'v', handoutRev: 4 }, trial = { vary: 'hours', at: [1, 3] }, measurements = { vary: 'hours', rows: [{ value: 1 }] }, args = { ref: 'v', rev: 4, ...trial };
-  const read = async (load: Parameters<typeof lessonFocus>[0]) => JSON.parse((await (await lessonFocus(load)).read!.execute(args)).content);
-  expect([await read(async () => ({ ...data, measurements })), await read(async next => next ? { ...data, measurements, handoutRev: 5 } : { ...data, measurements })]).toEqual([{ hypothetical: true, measurements }, { available: false }]);
+  const source = { teachBack: '1.2e-6 米。', diagram: 'initial_definition', excerpt: 'script' };
+  const { quotes } = lessonQuotations(source, 'first');
+  const token = [...quotes.keys()][0]!;
+  expect(quoteLessonReply(token.slice(0, -1), quotes)).toBe('');
+  expect(quoteLessonReply(token, quotes)).toBe(source.teachBack);
+  expect(quoteLessonReply(token, lessonQuotations(source, 'next').quotes)).toBe('');
+  const measurements = { vary: 'hours', rows: [{ value: 1 }] };
+  const data = { diagram: source.diagram, excerpt: 'axis', blockId: 'v', handoutRev: 4, measurements };
+  const read = async (rev: number) => {
+    const focus = await lessonFocus(async next => next ? { ...data, handoutRev: rev } : data);
+    return JSON.parse((await focus.read!.execute({ ref: 'v', rev: 4, vary: 'hours', at: [1, 3] })).content);
+  };
+  expect(await read(4)).toEqual({ hypothetical: true, measurements });
+  expect(await read(5)).toEqual({ available: false });
+});
+
+it('MAN-516 attributes only visible raw submissions with a matching revision', () => {
+  const id = ulid('V'), answer = '我把加速度写成了速度，最终得到每秒六米';
+  const item = { id, rev: 3, kind: 'attempt', scope: 'submission_only', lens: 'raw', ok: true, answer };
+  const content = JSON.stringify({ ok: true, data: { items: [item] } });
+  const tool = { role: 'tool' as const, name: 'open_learning', tool_call_id: 'a', content };
+  const check = (rev: number, ids = [id]) => submissionAttribution([tool], new Set(ids), [{ id, rev }], []);
+  expect(check(3)?.(answer)).toEqual([id]);
+  expect(check(3)?.(answer + '[[cite:' + id + ']]')).toEqual([]);
+  expect(check(2)).toBeUndefined();
+  expect(check(3, [])).toBeUndefined();
 });
 
 it('MAN-568 a linked method name may be quoted but earns no step credit even if the step contains it', () => {
@@ -47,7 +70,8 @@ it('MAN-568 a linked method name may be quoted but earns no step credit even if 
   expect(checkQuotations(message, source, new Map([['other', 'Pair terms']])).inaccurate.has(w.id)).toBe(true);
   evidence.deliver(w, ['Pair terms by sign.'], 'Pair terms');
   expect(evidence.settle(message, [w])[0]?.quotation).toBeUndefined();
-  expect(evidence.settle(message.replace('terms', 'terms by sign.'), [w])[0]?.quotation?.text).toBe('Pair terms by sign.');
+  const full = message.replace('terms', 'terms by sign.');
+  expect(evidence.settle(full, [w])[0]?.quotation?.text).toBe('Pair terms by sign.');
 });
 
 it('MAN-203 only a complete admitted packet in this request counts after checkpoint and compaction', () => {
@@ -56,12 +80,9 @@ it('MAN-203 only a complete admitted packet in this request counts after checkpo
   const bundle = { intent: 'tutoring', data: { keypoints: [{ keypoints: [
     { lane: 'soft', factRef: root, text: 'primary' }, { lane: 'hard', factRef: sibling, text: 'secondary' },
   ] }] } };
-  const open = () => createTurnWitnessLedger({
-    slotType: 'turn', toInput: () => { throw Error('unexpected input'); }, proofKey: w => w.id, canonicalKey: JSON.stringify,
-  });
-  const first = open();
+  const first = turnLedger('turn');
   first.trackMemory({ context: JSON.stringify(bundle), receipt: { digest: 'page', basis: [], sent: [root, sibling] } });
-  const resumed = open();
+  const resumed = turnLedger('turn');
   resumed.restoreMemoryReads(JSON.parse(JSON.stringify(first.memoryReads())));
   resumed.trackContext({ digest: 'first', refs: [], fragments: [], recalledIds: [] });
   const content = JSON.stringify({ ok: true, data: bundle });
@@ -88,44 +109,23 @@ it('MAN-203 only a complete admitted packet in this request counts after checkpo
 
 const compactGrant = { id: 'mcp1', url: 'https://mcp.test', allowedTools: ['read'] };
 const ulid = (n: string) => `01ARZ3NDEKTSV4RRFFQ69G5FA${n}`;
-const mkLedger = () => createTurnWitnessLedger({
-  slotType: 'reply', toInput: () => { throw Error('x'); }, proofKey: w => w.id, canonicalKey: JSON.stringify,
-});
-type TestTurn = Omit<GuardableTurn, 'currentObject'>;
 const makeHistoryFixture = (
-  sid: string, settings: ReturnType<typeof mockSettings>, pad: number,
-  extraT1: Partial<TestTurn> = {}, t1Val: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = {},
-  t4Ckpt?: SessionCompactionCheckpoint,
+  sid: string, settings: ReturnType<typeof mockSettings>, pad = 320,
+  extraT1: Partial<TestTurn> = {}, t1Val: ReplyValue = {}, t4Ckpt?: SessionCompactionCheckpoint,
 ) => {
   const body = (tag: string) => `${tag} ${'z'.repeat(pad)}`;
-  const turn = (answer: string, parentId?: string, extra: Partial<TestTurn> = {}): TestTurn => ({
-    caseId: 'companion', sessionId: sid, answer, parentId, baseUrl: settings.baseUrl, model: settings.model,
-    workspaceRevision: 'rev-2', mcpGrants: [compactGrant], mcpRevision: 'mr-2', ...extra,
-  });
-  const mkReply = (id: string, message: string, extra: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = {}) => ({
-    id, manifest: { inputs: [] }, memoryBasis: { ids: new Set<string>(), objects: [] },
-    value: { action: 'companion_reply', message, learningMemoryDigest: 'd-2', reads: [], ...extra },
-  });
-  const turns: Record<string, TestTurn> = {
-    t1: turn(body('secret-t1'), undefined, extraT1), t2: turn(body('turn-t2'), 't1'),
-    t3: turn(body('turn-t3'), 't2'), t4: turn(body('turn-t4'), 't3'), t5: turn('now', 't4'),
-  };
-  const replies: Record<string, HistoryReply<TurnWorkspaceWitness>> = {
-    t1: mkReply(ulid('1'), body('ans-t1'), t1Val), t2: mkReply(ulid('2'), body('ans-t2')),
-    t3: mkReply(ulid('3'), body('ans-t3')),
-    t4: mkReply(ulid('4'), body('ans-t4'), t4Ckpt ? { contextCompaction: t4Ckpt } : {}),
-  };
-  const tracked: string[] = [], noop = vi.fn();
-  const reader = {
-    readPriorTurn: async (id: string) =>
-      ({ ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: turns[id]! }),
-    readReply: async (id: string) => replies[id], savedExternalWitnesses: async () => [],
-    isAssessmentSlot: () => false, isRetentionSlot: () => false, confirmExternalSend: async () => undefined,
-    readAssessmentBasis: async () => undefined, readRetentionBasis: async () => undefined,
-    proofKey: (w: TurnWorkspaceWitness) => w.id, trackFact: (id: string) => tracked.push(id),
-    trackAssessment: noop, trackRetention: noop, trackExternal: noop, trackFeedback: noop,
-  };
-  return { body, turn, mkReply, turns, replies, tracked, reader };
+  const history = conversation(sid, settings);
+  const shared = { workspaceRevision: 'rev-2', mcpGrants: [compactGrant], mcpRevision: 'mr-2' };
+  const learningMemoryDigest = 'd-2';
+  for (const id of ['t1', 't2', 't3', 't4']) {
+    const tag = id === 't1' ? 'secret-t1' : 'turn-' + id;
+    history.ask(id, body(tag), id === 't1' ? { ...shared, ...extraT1 } : shared);
+    history.reply(id, ulid(id[1]!), body('ans-' + id), {
+      learningMemoryDigest, ...(id === 't1' && t1Val), ...(id === 't4' && t4Ckpt && { contextCompaction: t4Ckpt }),
+    });
+  }
+  const submission = history.ask('t5', 'now', shared);
+  return { ...history, body, context: { submission, settings, grants: [compactGrant], learningMemoryDigest } };
 };
 
 it('reuses verified session compaction on overflow and discards checkpoints across privacy cuts', async () => {
@@ -133,30 +133,18 @@ it('reuses verified session compaction on overflow and discards checkpoints acro
     baseUrl: 'u', model: 'm', activeProviderId: 'default',
     capabilities: { contextWindow: 4_096, maxOutputTokens: 1_024, autoCompactTokenLimit: 900 },
   });
-  const runWalk = async (pad: number, ckpt?: SessionCompactionCheckpoint,
-    cut?: 'workspace' | 'mcp' | 'digest' | 'care' | 'memory') => {
-    const extraT1 = cut === 'workspace' ? { workspaceRevision: 'rev-1' } : cut === 'mcp' ? { mcpRevision: 'mr-1' } : {};
-    const t1Val: Partial<HistoryReply<TurnWorkspaceWitness>['value']> = cut === 'digest'
-      ? { learningMemoryDigest: 'd-1' }
-      : cut === 'care' ? { carePause: carePauseSignal } : cut === 'memory' ? { memoryManagement: true } : {};
-    const f = makeHistoryFixture('s', settings, pad, extraT1, t1Val, ckpt);
-    const res = await walkCompanionHistory(
-      { submission: f.turns.t5!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2', slotType: 'reply' },
-      f.reader,
-    );
+  const runWalk = async (pad: number, checkpoint?: SessionCompactionCheckpoint,
+    turn: Partial<TestTurn> = {}, reply: ReplyValue = {}) => {
+    const f = makeHistoryFixture('s', settings, pad, turn, reply, checkpoint);
+    const res = await walkCompanionHistory({ ...f.context, slotType: 'reply' }, f.reader);
     res.retain.forEach(fn => fn());
-    return { res, tracked: f.tracked };
+    return { res, tracked: f.reader.trackFact.mock.calls.map(([id]) => id) };
   };
-  const f0 = makeHistoryFixture('s', settings, 320);
-  const fp = sessionCompactionAuthFingerprint({
-    submission: f0.turns.t5!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2',
-  });
   const ckptT2: SessionCompactionCheckpoint = {
-    summary: 'SUM-T2', compactedThroughTurnId: 't2', strategy: 'llm', authFingerprint: fp,
+    summary: 'SUM-T2', compactedThroughTurnId: 't2', strategy: 'llm',
+    authFingerprint: sessionCompactionAuthFingerprint(makeHistoryFixture('s', settings).context),
   };
-  const ckptT1: SessionCompactionCheckpoint = {
-    summary: 'SUM-T1', compactedThroughTurnId: 't1', strategy: 'llm', authFingerprint: fp,
-  };
+  const ckptT1 = { ...ckptT2, summary: 'SUM-T1', compactedThroughTurnId: 't1' };
   const [under, reused, delta] = await Promise.all([runWalk(10), runWalk(320, ckptT2), runWalk(320, ckptT1)]);
   expect([under.res.messages.length, under.res.overflowMessages.length, under.res.reusedCompaction,
     reused.res.reusedCompaction, reused.res.overflowMessages, reused.res.messages.length, reused.tracked]).toEqual([
@@ -166,26 +154,26 @@ it('reuses verified session compaction on overflow and discards checkpoints acro
     delta.res.overflowMessages.map(m => m.content.slice(0, 7))]).toEqual([
     undefined, ckptT1, 't2', ['turn-t2', 'ans-t2 '],
   ]);
-  for (const cut of ['workspace', 'mcp', 'digest', 'care', 'memory'] as const) {
-    const b = await runWalk(320, ckptT2, cut);
-    expect([b.res.reusedCompaction, b.res.priorCompaction, b.tracked.includes('t1'),
-      JSON.stringify(b.res.overflowMessages).includes('secret-t1')]).toEqual([undefined, undefined, false, false]);
+  for (const [cut, turn, reply] of [
+    ['workspace', { workspaceRevision: 'rev-1' }, {}],
+    ['mcp', { mcpRevision: 'mr-1' }, {}],
+    ['digest', {}, { learningMemoryDigest: 'd-1' }],
+    ['care', {}, { carePause: carePauseSignal }],
+    ['memory', {}, { memoryManagement: true }],
+    ['deleted memo', {}, { reads: [{ id: 'm1', title: '本人保存的同伴备忘', text: '旧备忘' }] }],
+  ] satisfies [string, Partial<TestTurn>, ReplyValue][]) {
+    const { res, tracked } = await runWalk(320, ckptT2, turn, reply);
+    expect(res.reusedCompaction, cut).toBeUndefined();
+    expect(res.priorCompaction, cut).toBeUndefined();
+    expect(tracked, cut).not.toContain('t1');
+    expect(JSON.stringify([...res.messages, ...res.overflowMessages]), cut).not.toContain('secret-t1');
+    if (cut === 'deleted memo') expect(res.cutOccurred).toBe(true);
   }
-  const legacyBad = await runWalk(320, { summary: 'OLD', compactedThroughTurnId: 't2', strategy: 'llm' } as never);
-  const wrongFp = await runWalk(320, { ...ckptT2, authFingerprint: 'wrong-fp' });
-  const memoDeleted = await (async () => {
-    const fm = makeHistoryFixture('s', settings, 320, {}, {
-      reads: [{ id: 'm1', title: '本人保存的同伴备忘', text: '旧备忘' }],
-    }, ckptT2);
-    return walkCompanionHistory(
-      { submission: fm.turns.t5!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2', slotType: 'reply' },
-      fm.reader,
-    );
-  })();
-  expect([
-    legacyBad.res.reusedCompaction, wrongFp.res.reusedCompaction,
-    memoDeleted.cutOccurred, memoDeleted.reusedCompaction,
-  ]).toEqual([undefined, undefined, true, undefined]);
+  const { authFingerprint: _omit, ...legacy } = ckptT2;
+  for (const stale of [legacy, { ...ckptT2, authFingerprint: 'wrong-fp' }]) {
+    const { res } = await runWalk(320, stale as SessionCompactionCheckpoint);
+    expect(res.reusedCompaction).toBeUndefined();
+  }
 });
 
 it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, and race-free invalidation', async () => {
@@ -194,18 +182,16 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
     capabilities: { contextWindow: 32_000, maxOutputTokens: 2_048, autoCompactTokenLimit: 900 },
   });
   const prewarmer = createSessionCompactionPrewarmer();
-  const f = makeHistoryFixture('bg-prewarm-hit', settings, 320);
+  const f = makeHistoryFixture('bg-prewarm-hit', settings);
   delete f.replies.t4;
-  let releaseBg!: (v: string) => void;
-  const bgSpy = vi.fn(() => new Promise<string>(resolve => { releaseBg = resolve; }));
+  const background = Promise.withResolvers<string>();
+  const bgSpy = vi.fn(() => background.promise);
   const fetchSpy = mockChat(() => f.body('a4'));
-  const ports = stubCompanionPorts();
-  const openWorkspace = () => ({ ...ports.openWorkspace(), publishedFormalArtifact: () => false });
   const memPort = async () => ({
     context: 'mem', bundle: { data: {}, omitted: [] }, receipt: { digest: 'd-2', basis: [], sent: [] },
   });
   const basePorts = {
-    ...ports, openWorkspace, loadLearningMemory: memPort,
+    ...stubCompanionPorts(false), loadLearningMemory: memPort,
     withHistoryRead: <T>(fn: (r: typeof f.reader) => Promise<T>) => fn(f.reader),
   };
   const baseTurn = {
@@ -213,20 +199,16 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
     mcpServers: [], onProgress: async () => {}, runEffect: deps.runEffect, learnerScope: 'learner-a',
   };
   const fb4 = await executeCompanionTurn(
-    { ...baseTurn, ledger: mkLedger(), prewarmCoordinator: prewarmer, backgroundCompactor: bgSpy }, basePorts,
+    { ...baseTurn, ledger: turnLedger(), prewarmCoordinator: prewarmer, backgroundCompactor: bgSpy }, basePorts,
   );
   expect([bgSpy.mock.calls.length, fb4.message?.startsWith('a4')]).toEqual([1, true]);
   const ck4 = fb4.contextCompaction ? { contextCompaction: fb4.contextCompaction } : {};
-  f.replies.t4 = f.mkReply(ulid('4'), fb4.message!, ck4);
-  releaseBg('BG-SUMMARY-T2');
+  f.reply('t4', ulid('4'), fb4.message!, { learningMemoryDigest: 'd-2', ...ck4 });
+  background.resolve('BG-SUMMARY-T2');
   await Promise.resolve();
-  const fpA = sessionCompactionAuthFingerprint({
-    learnerScope: 'learner-a', submission: f.turns.t5!, settings, grants: [compactGrant], learningMemoryDigest: 'd-2',
-  });
-  const walk5 = (learnerScope: string) => walkCompanionHistory({
-    learnerScope, submission: f.turns.t5!, settings, grants: [compactGrant],
-    learningMemoryDigest: 'd-2', slotType: 'reply', prewarmer,
-  }, f.reader);
+  const fpA = sessionCompactionAuthFingerprint({ ...f.context, learnerScope: 'learner-a' });
+  const walk5 = (learnerScope: string) =>
+    walkCompanionHistory({ ...f.context, learnerScope, slotType: 'reply', prewarmer }, f.reader);
   const [missOther, hit5] = [await walk5('learner-b'), await walk5('learner-a')];
   const exp5 = {
     summary: '[Committed context summary]\nBG-SUMMARY-T2',
@@ -236,43 +218,36 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
     .toEqual([undefined, true, 0, exp5]);
 
   const failSid = 'bg-prewarm-failclosed';
-  const f2 = makeHistoryFixture(failSid, settings, 320);
-  const fp = sessionCompactionAuthFingerprint({
-    learnerScope: 'learner-a', submission: f2.turns.t4!, settings, grants: [compactGrant],
-    learningMemoryDigest: 'd-2', memoryId: 'm1', preference: 'p1',
-  });
-  const seedMsgs = [
-    { role: 'user' as const, content: f2.turns.t1!.answer! },
-    { role: 'assistant' as const, content: f2.replies.t1!.value.message },
-    { role: 'user' as const, content: f2.turns.t2!.answer! },
-    { role: 'assistant' as const, content: f2.replies.t2!.value.message },
-  ];
-  const seed = (spy: ContextCompactor) => prewarmer.schedule({
-    learnerScope: 'learner-a', sessionId: failSid, anchorTurnId: 't4', authFingerprint: fp,
-    compactedThroughTurnId: 't2', messages: seedMsgs, maxSummaryTokens: 256, compactor: spy,
-  });
-  let resolveRace!: (v: string) => void, raceSignal: AbortSignal | undefined;
-  const raceSpy = vi.fn((_m, _t, _p, sig?: AbortSignal) => (
-    raceSignal = sig, new Promise<string>(r => { resolveRace = r; })
-  ));
-  seed(raceSpy); seed(raceSpy);
-  expect(raceSpy).toHaveBeenCalledTimes(1);
-  const pendingTake = prewarmer.take({
-    learnerScope: 'learner-a', sessionId: failSid, anchorTurnId: 't4', authFingerprint: fp,
-    compactedThroughTurnId: 't2', overflowMessages: seedMsgs,
-  });
+  const f2 = makeHistoryFixture(failSid, settings);
+  const scope = { ...f2.context, learnerScope: 'learner-a', memoryId: 'm1', preference: 'p1' };
+  const key = {
+    learnerScope: scope.learnerScope, sessionId: failSid, anchorTurnId: 't4', compactedThroughTurnId: 't2',
+    authFingerprint: sessionCompactionAuthFingerprint({ ...scope, submission: f2.turns.t4! }),
+  };
+  const messages = ['t1', 't2'].flatMap(id => [
+    { role: 'user' as const, content: f2.turns[id]!.answer! },
+    { role: 'assistant' as const, content: f2.replies[id]!.value.message },
+  ]);
+  const seed = (compactor: ContextCompactor) =>
+    prewarmer.schedule({ ...key, messages, maxSummaryTokens: 256, compactor });
+  const race = Promise.withResolvers<string>();
+  const raceSpy = vi.fn<ContextCompactor>(() => race.promise);
+  seed(raceSpy);
+  seed(raceSpy);
+  expect(raceSpy).toHaveBeenCalledOnce();
+  const pendingTake = prewarmer.take({ ...key, overflowMessages: messages });
   prewarmer.invalidate(failSid, 'learner-a');
-  resolveRace('LEAK');
-  expect([await pendingTake, raceSignal?.aborted]).toEqual([null, true]);
+  race.resolve('LEAK');
+  expect(await pendingTake).toBeNull();
+  expect(raceSpy.mock.calls[0]![3]?.aborted).toBe(true);
 
-  seed(vi.fn(async () => 'THROW'));
-  await expect(walkCompanionHistory({
-    learnerScope: 'learner-a', submission: f2.turns.t5!, settings, grants: [compactGrant],
-    learningMemoryDigest: 'd-2', memoryId: 'm1', preference: 'p1', slotType: 'reply', prewarmer,
-  }, { ...f2.reader, readPriorTurn: async () => { throw new ChangedEvidence(); } })).rejects.toThrow(ChangedEvidence);
+  seed(async () => 'THROW');
+  await expect(walkCompanionHistory({ ...scope, slotType: 'reply', prewarmer }, {
+    ...f2.reader, readPriorTurn: async () => { throw new ChangedEvidence(); },
+  })).rejects.toThrow(ChangedEvidence);
   expect(prewarmer.size()).toBe(0);
 
-  seed(vi.fn(async () => 'WS-CLOSED'));
+  seed(async () => 'WS-CLOSED');
   await expect(prepareTeachingTurn({
     submission: f2.turns.t5!, deriver: 'm', methodName: 'm', learningToolsMethod: 'l',
     prewarmer, learnerScope: 'learner-a',
@@ -286,18 +261,19 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
   let modelEffects = 0;
   fetchSpy.mockClear();
   await executeCompanionTurn({
-    ...baseTurn, ledger: mkLedger(), prewarmCoordinator: prewarmer,
+    ...baseTurn, ledger: turnLedger(), prewarmCoordinator: prewarmer,
     runEffect: (step, invoke) => (
       !step.provider.startsWith('turn:') && !step.provider.startsWith('tool:') && (modelEffects += 1),
       deps.runEffect(step, invoke)
     ),
   }, basePorts);
   await Promise.resolve();
+  expect(modelEffects).toBeGreaterThan(0);
   expect([fetchSpy.mock.calls.length, prewarmer.size()]).toEqual([modelEffects, 0]);
 
   const bgTransport = vi.fn(async () => ({ model: settings.model, content: 'NO' }));
   await executeCompanionTurn({
-    ...baseTurn, ledger: mkLedger(), prewarmCoordinator: prewarmer,
+    ...baseTurn, ledger: turnLedger(), prewarmCoordinator: prewarmer,
     requireDispatch: true, backgroundTransport: bgTransport,
   }, basePorts);
   await Promise.resolve();
@@ -310,7 +286,7 @@ it('prewarms cross-turn compaction with explicit coordinator, dispatch guard, an
     return rec.invoke(`req-${step.index}`, fn => (stepDispatches += 1, fn())).then(r => rec.reply(r));
   };
   const fb5 = await executeCompanionTurn({
-    ...baseTurn, slotKey: 't5', submission: f.turns.t5!, ledger: mkLedger(),
+    ...baseTurn, slotKey: 't5', submission: f.turns.t5!, ledger: turnLedger(),
     runEffect: effectRun, requireDispatch: true,
   }, basePorts);
   const c5 = fb5.contextCompaction;

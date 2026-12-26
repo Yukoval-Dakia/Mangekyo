@@ -23,21 +23,24 @@ function figure(article) {
 
 it('MAN-569 展示块可读，图解能精简回退，拖动后图或读数真正改变', async () => {
   let changed = false;
+  expect(sample.blocks.length).toBeGreaterThan(0);
   for (const b of sample.blocks) {
-    if (b.kind === 'drawing') {
-      const view = await mountComponent(createElement(TurnArtifacts, { mounts: b.mounts }));
-      try {
+    const element = b.kind === 'drawing' ? createElement(TurnArtifacts, { mounts: b.mounts })
+      : b.kind === 'mkx' ? createElement(MkxBlock, b) : createElement(MathText, { text: b.markdown });
+    const view = await mountComponent(element);
+    try {
+      if (b.kind === 'drawing') {
         const lines = Array.from(view.container.querySelectorAll('svg polyline'));
         expect(view.container.querySelectorAll('figure')).toHaveLength(1);
         expect(lines.map(line => line.dataset.stroke)).toEqual(b.mounts.map(m => m.mountId));
-        expect(lines.map(line => line.getAttribute('points'))).toEqual(b.points.map(ps => ps.map(p => p.x + ',' + p.y).join(' ')));
-      } finally { await view.unmount(); }
-      continue;
-    }
-    const diagram = b.kind === 'mkx';
-    const view = await mountComponent(diagram ? createElement(MkxBlock, b) : createElement(MathText, { text: b.markdown }));
-    try {
-      if (!diagram) { expect(view.container.textContent.trim()).toBeTruthy(); continue; }
+        const points = b.points.map(ps => ps.map(p => p.x + ',' + p.y).join(' '));
+        expect(lines.map(line => line.getAttribute('points'))).toEqual(points);
+        continue;
+      }
+      if (b.kind !== 'mkx') {
+        expect(view.container.textContent.trim()).toBeTruthy();
+        continue;
+      }
       const article = view.container.querySelector('article.mkx');
       expect(figure(article)).toBeTruthy();
       if (sample.slider) for (const input of article.querySelectorAll('label input[type=range]:not(:disabled)')) {

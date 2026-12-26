@@ -158,7 +158,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       },
     }, async () => { throw Error(); }, async () => {}, async () => ({ facts: [], witness: id, allowed: [1] }));
     const start = async () => {
-      await vision.retryPageVision(id);
+      expect(await vision.retryPageVision(id)).toMatchObject({ sourceId: id, page: 1, visionStatus: 'pending' });
       return workFor({ deriver: paperVisionDeriver });
     };
     const inspect = async () => (await db.query(`SELECT w.state,s.last_error->>'status' AS status,
@@ -456,11 +456,29 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const retry = { requestId: 'mp-retry', expectedRev: corrected.revision, pages: [3] };
     expect((await post('retry-vision', retry)).status).toBe(202);
     expect((await post('retry-vision', retry)).status).toBe(202);
+    // 模拟旧档案在重新入队时保留了本页的模糊过程。已识别页的过程必须原样留存。
+    const intakeId = intakeIdFor(factId(receipt.id));
+    const sha256 = createHash('sha256').update(png).digest('hex');
+    const archived = [1, 3].map(page => ({ page, width: 300, height: 200, sha256, state: 'blurred', questions: [] }));
+    const seeded = await db.query(
+      `UPDATE fact_revs SET data=jsonb_set(data,'{extraction,paperProcess}',$2::jsonb)
+       WHERE fact_id=$1 AND rev=(SELECT max(rev) FROM fact_revs WHERE fact_id=$1)
+       AND data #>> '{extraction,status}'='pending' RETURNING rev`, [intakeId, JSON.stringify(archived)],
+    );
+    expect(seeded.rows).toHaveLength(1);
     await openVisionIntakeWork(db, intake).execute(await workFor());
     const retried = await intake.metadata(receipt.id);
-    expect(retried.extraction.pageExtractions?.find(p => p.page === 3)?.status).toBe('ready');
+    const stored = await db.query(
+      `SELECT data #> '{extraction,paperProcess}' AS pages FROM fact_revs WHERE fact_id=$1 ORDER BY rev DESC LIMIT 1`,
+      [intakeId],
+    );
+    expect(stored.rows).toMatchObject([{ pages: [archived[0], { page: 3, state: 'ready', sha256 }] }]);
+    const pages = retried.extraction.pageExtractions;
+    expect(pages?.slice(0, 2)).toEqual(merged.extraction.pageExtractions);
+    expect(pages?.map(p => [p.page, p.status])).toEqual([[1, 'ready'], [2, 'ready'], [3, 'ready']]);
     expect(modelRequests).toHaveLength(sent + 1);
-    expect(retried.drafts?.questions.find(item => item.draftId === question.draftId)?.studentAnswer).toEqual({ status: 'present', text: '3', learnerCorrected: true });
+    expect(retried.drafts?.questions.find(item => item.draftId === question.draftId)?.studentAnswer)
+      .toEqual({ status: 'present', text: '3', learnerCorrected: true });
     expect((await post('erasure', { requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' })).status).toBe(200);
     expect((await fetch(`${origin}/api/materials/${receipt.id}`)).status).toBe(404);
     const erased = await fetch(`${origin}/api/materials/${receipt.id}/pages/2/original`);

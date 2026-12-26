@@ -13,6 +13,7 @@ import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { backfillTeachingGraph, startTeachingBackfill } from '../teaching-cascade.ts';
+import { resolveSource } from '../source-read.ts';
 import { openIqdb } from '../iqdb.ts';
 
 const id = (key: string) => factId(stableId('cascade', key));
@@ -280,25 +281,62 @@ studioPgTest('MAN-672 · 教材页、资产和工作区依据纯扩权后同步�
   ]);
 });
 
-for (const mode of ['storage', 'held', 'teaching'] as const) {
-  studioPgTest('MAN-679 · 工作区题目级联递归检查教材页的材料授权 · ' + mode, async db => {
-    const { workspace, read, linkRoot } = await setup(db);
-    const material = source('text');
-    const page = source('page', 'content.textbookPage');
-    await seedStudioFacts(db, [
-      [material.id, material.type, { title: 'M', text: 'M' }, mode === 'storage' ? STORE : TEACH],
-      [page.id, page.type, { title: 'P', blocks: [], basis: [material] }, TEACH],
-      rootQRow(page.id),
-      ...(mode === 'held' ? [holdSeed(id('hold-text'), material.id)] : []),
-    ]);
-    await linkRoot();
-    await workspace.setTeaching(id('root'), share);
-    const expected = mode === 'teaching' ? TEACH : STORE;
-    expect([
-      (await read('root')).purpose, (await read('concept')).purpose, (await read('link')).purpose,
-      await backfill(db), (await read('concept')).purpose, (await read('link')).purpose,
-    ]).toEqual([TEACH, expected, expected, { failed: 0 }, expected, expected]);
-  });
+for (const [kind, modes] of [
+  ['教材页', ['teaching', 'storage', 'held']],
+  ['批注', ['teaching', 'storage', 'deleted', 'held']],
+  ['错因模式', ['teaching', 'storage', 'withdrawn']],
+] as const) {
+  for (const mode of modes) {
+    studioPgTest(`MAN-679 · 工作区题目级联复核${kind}与底层材料授权 · ${mode}`, async db => {
+      const { workspace, read, linkRoot } = await setup(db);
+      const material = source('material');
+      const parent = id('parent');
+      const facts: StudioFactSeed[] = [
+        [material.id, material.type, { title: 'M', text: 'M' }, mode === 'storage' ? STORE : TEACH],
+        rootQRow(parent),
+      ];
+      if (kind === '教材页') {
+        facts.push([parent, 'content.textbookPage', { title: 'P', blocks: [], basis: [material] }, TEACH]);
+      } else if (kind === '批注') {
+        const at = '2026-03-01T10:00:00.000Z';
+        facts.push([parent, 'activity.passageAnnotation', {
+          annotationId: parent, sourceId: material.id, requestId: 'note', kind: 'note', note: '摘录',
+          ref: 'paragraph-1', rev: 1, anchor: {}, createdAt: at, updatedAt: at,
+          basis: [material], deleted: mode === 'deleted',
+        }, TEACH]);
+      } else {
+        const check = source('check', 'activity.interactiveCheck');
+        const concept = source('pattern-concept', 'content.asset');
+        facts.push(
+          [check.id, check.type, {
+            checkId: check.id, conceptIds: [concept.id], intent: 'diagnose', promptSummary: 'x',
+            response: { answers: [] }, outcome: 'incorrect', errorStage: 'execution',
+            occurredAt: '2026-03-01T10:00:00.000Z',
+          }, TEACH],
+          [concept.id, concept.type, conceptAsset('PC', { aliases: [], basis: [material] }), TEACH],
+          [parent, 'learner.misconceptionPattern', {
+            conceptId: concept.id, patternKey: 'stage:execution', errorStage: 'execution',
+            mergedIntoId: null, withdrawn: mode === 'withdrawn',
+            sourceRefs: [{ id: check.id, rev: 1, accessEpoch: '0', origin: check.type, itemId: check.id }],
+          }, TEACH],
+        );
+      }
+      if (mode === 'held') facts.push(holdSeed(id('hold'), kind === '批注' ? parent : material.id));
+      await seedStudioFacts(db, facts);
+      await linkRoot();
+      await workspace.setTeaching(id('root'), share);
+      const resolved = await studioHost(db).snapshot(tx => resolveSource(tx, id('root'), {
+        recipient: 'workspace', maySend: () => true, purpose: 'teaching',
+      }, 'following'));
+      expect(resolved?.id).toBe(mode === 'teaching' ? id('root') : undefined);
+      const access = async () => [(await read('concept')).purpose, (await read('link')).purpose];
+      const expected = mode === 'teaching' ? TEACH : STORE;
+      expect((await read('root')).purpose).toEqual(TEACH);
+      expect(await access()).toEqual([expected, expected]);
+      expect(await backfill(db)).toEqual({ failed: 0 });
+      expect(await access()).toEqual([expected, expected]);
+    });
+  }
 }
 
 studioPgTest('MAN-672 · 口诀补授之前重绑拍卷概念的纯扩权材料', async db => {
@@ -328,51 +366,6 @@ studioPgTest('MAN-672 · 口诀不得穿透题目依据的嵌套暂缓标记', a
   await backfill(db);
   expect((await ctx.read('concept')).purpose).toEqual(STORE);
 });
-
-for (const mode of ['storage', 'deleted', 'held'] as const) {
-  studioPgTest('MAN-679 · 批注上游材料授权反例 · ' + mode, async db => {
-    const { workspace, read, linkRoot } = await setup(db);
-    const material = source('material');
-    const annotation = source('annotation', 'activity.passageAnnotation');
-    await seedStudioFacts(db, [
-      [material.id, material.type, { title: 'M', text: 'M' }, STORE],
-      [annotation.id, annotation.type, {
-        annotationId: id('annotation'), sourceId: material.id, kind: 'note',
-        basis: [{ id: material.id, rev: 1, epoch: '0' }], ...(mode === 'deleted' ? { deleted: true } : {}),
-      }, TEACH],
-      rootQRow(annotation.id),
-      ...(mode === 'held' ? [holdSeed(id('hold-annotation'), annotation.id)] : []),
-    ]);
-    await linkRoot();
-    await workspace.setTeaching(id('root'), share);
-    expect([await backfill(db), (await read('concept')).purpose, (await read('link')).purpose])
-      .toEqual([{ failed: 0 }, STORE, STORE]);
-  });
-}
-
-for (const mode of ['storage', 'withdrawn'] as const) {
-  studioPgTest('MAN-679 · 错因模式底层材料仅 storage 或已撤回时拒绝教学授权 · ' + mode, async db => {
-    const { workspace, read, linkRoot } = await setup(db);
-    const material = source('material');
-    const check = source('check', 'activity.interactiveCheck');
-    const pattern = source('pattern', 'learner.misconceptionPattern');
-    const concept = source('pattern-concept', 'content.asset');
-    await seedStudioFacts(db, [
-      [material.id, material.type, { title: 'M', text: 'M' }, STORE],
-      [check.id, check.type, {}, TEACH],
-      [concept.id, concept.type, conceptAsset('PC', { aliases: [], basis: [material] }), TEACH],
-      [pattern.id, pattern.type, {
-        conceptId: concept.id, patternKey: 'tag:slip', mergedIntoId: null, withdrawn: mode === 'withdrawn',
-        sourceRefs: [{ id: check.id, rev: 1, accessEpoch: '0', origin: check.type, itemId: 'q1' }],
-      }, TEACH],
-      rootQRow(pattern.id),
-    ]);
-    await linkRoot();
-    await workspace.setTeaching(id('root'), share);
-    expect([await backfill(db), (await read('concept')).purpose, (await read('link')).purpose])
-      .toEqual([{ failed: 0 }, STORE, STORE]);
-  });
-}
 
 studioPgTest('MAN-672 · 两次纯扩权后题源多次重绑、概念就绪与 teach_edges 均不再卡死', async db => {
   const page = source('page', 'content.textbookPage');

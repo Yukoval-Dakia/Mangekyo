@@ -7,7 +7,10 @@ import {
 import * as transport from './api.ts';
 import type { Classroom, HandoutBlock } from './classroom-contract.ts';
 import { ClassroomRoom } from './classroom.tsx';
-import { ClassroomHandoutPane } from './ClassroomHandoutPane.tsx';
+import { classroom, handoutPane, shortQuestion } from './__tests__/classroom';
+import { json, mockFetch } from './__tests__/http';
+import { makeEcho } from './__tests__/studio';
+import { mockSessionStream } from './shell/__tests__/session-stream';
 import { CuriosityEcho, type Echo } from './CuriosityEcho.tsx';
 import {
   AppShell, citeToCompanionDrawer, openReferenceWorkslot,
@@ -17,7 +20,7 @@ import {
   consumePendingCompanionBacktrace, consumePendingScratchAsk, openDeskLens,
   setClassroomCuriosityAllowed, type ScratchAskPayload,
 } from './shell/desk-lens-events.ts';
-import { settings, turn } from './shell/__tests__/companion-fixtures.ts';
+import { settings, stubViewport, turn, turnOnlyReceipt } from './shell/__tests__/companion-fixtures.ts';
 import { DignityPivotBar } from './workbook-v2/DignityPivotBar.tsx';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard.tsx';
 import type { FaultPatternWire } from './workbook-v2/api.ts';
@@ -26,57 +29,12 @@ const ROOM_A = '01KFS4AAA0000000000000000A';
 const ROOM_B = '01KFS4AAA0000000000000000B';
 const CONCEPT_ID = '01KFS4AAA0000000000000000C';
 const ECHO_A = {
-  sourceKind: 'open_question' as const, purpose: ['curiosity'] as const,
-  noteId: 'note-a', rev: 1, topic: '为什么斜面角度越大摩擦越小',
-  excerpt: '想顺着受力分解再想一步', prompt: '之前留过一个相关问题',
+  ...makeEcho('note-a', '为什么斜面角度越大摩擦越小', 1, '之前留过一个相关问题'),
+  excerpt: '想顺着受力分解再想一步',
 };
-const ECHO_B = {
-  sourceKind: 'open_question' as const, purpose: ['curiosity'] as const,
-  noteId: 'note-b', rev: 1, topic: '为什么指数增长会超过多项式',
-  prompt: '另一节的旧日回声',
-};
+const ECHO_B = makeEcho('note-b', '为什么指数增长会超过多项式', 1, '另一节的旧日回声');
 
-function stubViewport(desktop: boolean) {
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query.includes('min-width') ? desktop : false,
-    media: query, onchange: null,
-    addEventListener: vi.fn(), removeEventListener: vi.fn(),
-    addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
-  }));
-}
-
-function mockIntake(postCalls?: Array<{ url: string; body: unknown }>) {
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input instanceof Request ? input.url : input);
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    if (method === 'POST') postCalls?.push({ url, body: init?.body });
-    if (url.endsWith('/api/lifecycle')) {
-      return new Response(JSON.stringify({ watermark: '0', tombstones: [] }), {
-        status: 200, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' },
-      });
-    }
-    if (url.endsWith('/api/intake')) {
-      const fd = init?.body as FormData;
-      const text = await (fd.get('file') as File).text();
-      return new Response(
-        JSON.stringify({ id: CONCEPT_ID, purposePreset: 'turn_only', title: '仅本轮提问', fullText: text, rev: 1 }),
-        { status: 201, headers: { 'content-type': 'application/json', 'X-Deletion-Watermark': '0' } },
-      );
-    }
-    return new Response('{}', { headers: { 'content-type': 'application/json' } });
-  });
-}
-
-function mockStream() {
-  const stream = Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource;
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
-}
-
-beforeEach(() => {
-  vi.stubGlobal('fetch', async () => new Response('{}', {
-    headers: { 'content-type': 'application/json' },
-  }));
-});
+beforeEach(() => { mockFetch(() => json({})); });
 
 afterEach(() => {
   setClassroomCuriosityAllowed(ROOM_A, null);
@@ -106,25 +64,16 @@ it('MAN-431 课堂与练习册核对提醒去工程术语、展示完整动作�
     },
     quietMode: true,
   };
-  const room: Classroom = {
-    id: ROOM_A, rev: 1, topic: '区间最值', minutes: 10, status: 'active', sessionId: 's1',
-    steps: [], activeStepId: null,
-    handout: {
-      version: 2, rev: 1,
-      blocks: [{
-        id: 'b1', kind: 'explanation', title: '例题',
-        status: 'presented', markdown: '正文', conceptId: CONCEPT_ID,
-      }],
-    },
-  };
+  const room = classroom(ROOM_A, 's1', '区间最值', {
+    handout: { version: 2, rev: 1, blocks: [{
+      id: 'b1', kind: 'explanation', title: '例题', status: 'presented', markdown: '正文', conceptId: CONCEPT_ID,
+    }] },
+  });
   let returned: FaultPatternWire[] = [basePattern];
   vi.spyOn(transport, 'api').mockImplementation(async url =>
     String(url).includes('/fault-patterns') ? { patterns: returned, quietMode: true } : {},
   );
-  const mountPane = async (current: Classroom) => scoped(await mountComponent(
-    <ClassroomHandoutPane room={current} focusedBlockId={null} onFocusBlock={vi.fn()}
-      onRoomUpdated={vi.fn()} onArchive={async () => false} archiving={false} />,
-  ));
+  const mountPane = async (current: Classroom) => scoped(await mountComponent(handoutPane(current)));
   await using view = await mountPane(room);
   await vi.waitFor(() => expect(view.container.querySelector('.wbv2-inhibition-anchor')).toBeTruthy());
   const aside = view.container.querySelector('aside.wbv2-inhibition-anchor')!;
@@ -142,10 +91,6 @@ it('MAN-431 课堂与练习册核对提醒去工程术语、展示完整动作�
   expect(emptyView.container.querySelector('.classroom-block-anchor')).toBeNull();
 
   stubViewport(true);
-  await using fullCard = scoped(await mountComponent(<InhibitionAnchorCard pattern={basePattern} />));
-  expect(fullCard.container.querySelector('.wbv2-inhibition-text')?.textContent).toBe(basePattern.anchor.formatted);
-  expect(fullCard.container.textContent).not.toMatch(/抑制锚|→|…/);
-
   const legacyPattern: FaultPatternWire = {
     ...basePattern,
     anchor: {
@@ -153,137 +98,127 @@ it('MAN-431 课堂与练习册核对提醒去工程术语、展示完整动作�
       formatted: '[区间最值] → [最后核对…] → [先核对正负号]',
     },
   };
-  await using legacyCard = scoped(await mountComponent(<InhibitionAnchorCard pattern={legacyPattern} compact />));
-  expect(legacyCard.container.querySelector('.wbv2-inhibition-text')?.textContent).toBe('先核对正负号');
-  expect(legacyCard.container.textContent).not.toMatch(/抑制锚|→|…/);
+  for (const [pattern, compact, expected] of [
+    [basePattern, false, basePattern.anchor.formatted],
+    [legacyPattern, true, '先核对正负号'],
+  ] as const) {
+    await using card = scoped(await mountComponent(<InhibitionAnchorCard pattern={pattern} compact={compact} />));
+    expect(card.container.querySelector('.wbv2-inhibition-text')?.textContent).toBe(expected);
+    expect(card.container.textContent).not.toMatch(/抑制锚|→|…/);
+  }
 });
 
 it('MAN-671 待学跳过按回执反馈、409/断网不假成功保草稿，已呈现导航不写入且末题隐藏', async () => {
-  const scrollSpy = vi.fn();
-  vi.stubGlobal('HTMLElement', window.HTMLElement);
-  const origScroll = HTMLElement.prototype.scrollIntoView;
-  HTMLElement.prototype.scrollIntoView = scrollSpy;
-  try {
-    const question = (id: string, title: string, prompt: string, status: HandoutBlock['status']): HandoutBlock => ({
-      id, kind: 'question', title, status, questionRef: { id: 'i' + id, rev: 1, source: 'inline' },
-      snapshot: { prompt, kind: 'short-answer' },
-    });
-    const qUnpresented = question('q1', '待学题', '求速度', 'unpresented');
-    const qPresented = question('q2', '已呈现题', '求位移', 'presented');
-    const qFinal = question('q3', '末题', '求加速度', 'presented');
-    const qSkipped = question('q4', '已跳题', '略', 'skipped');
-    const makeRoom = (blocks: HandoutBlock[], rev = 1): Classroom => ({
-      id: ROOM_A, rev, topic: '运动学', minutes: 10, status: 'active', sessionId: 's-671',
-      steps: [], activeStepId: null, handout: { version: 2, rev, blocks },
-    });
-    const onFocus = vi.fn();
-    let patchGate = Promise.withResolvers<Classroom & { changedBlockIds: string[] }>();
-    const writeCalls: string[] = [];
-    vi.spyOn(transport, 'api').mockImplementation((url, init) => {
-      if (init?.method === 'POST') writeCalls.push(String(url));
-      if (String(url).includes('/handout-patch')) return patchGate.promise;
-      return Promise.resolve({});
-    });
+  const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {});
+  const qUnpresented = shortQuestion('q1', '待学题', '求速度');
+  const qPresented = shortQuestion('q2', '已呈现题', '求位移', 'iq2', 'presented');
+  const qFinal = shortQuestion('q3', '末题', '求加速度', 'iq3', 'presented');
+  const qSkipped = shortQuestion('q4', '已跳题', '略', 'iq4', 'skipped');
+  const makeRoom = (blocks: HandoutBlock[], rev = 1) => classroom(ROOM_A, 's-671', '运动学', {
+    rev, handout: { version: 2, rev, blocks },
+  });
+  const onFocus = vi.fn();
+  let patchGate = Promise.withResolvers<Classroom & { changedBlockIds: string[] }>();
+  const writeCalls: string[] = [];
+  vi.spyOn(transport, 'api').mockImplementation((url, init) => {
+    if (init?.method === 'POST') writeCalls.push(String(url));
+    if (String(url).includes('/handout-patch')) return patchGate.promise;
+    return Promise.resolve({});
+  });
 
-    function Harness() {
-      const [room, setRoom] = useState(() => makeRoom([qUnpresented, qPresented, qFinal, qSkipped]));
-      const [archiving, setArchiving] = useState(false);
-      return (
-        <>
-          <button type="button" data-archiving onClick={() => setArchiving(v => !v)}>切换归档中</button>
-          <ClassroomHandoutPane
-            room={room} focusedBlockId={null} onFocusBlock={onFocus}
-            onRoomUpdated={setRoom} onArchive={async () => false} archiving={archiving}
-          />
-        </>
-      );
-    }
-
-    await using view = scoped(await mountComponent(<Harness />));
-    const blockEl = (id: string) => view.container.querySelector<HTMLElement>(`#handout-block-${id}`)!;
-    const findPivotBtn = (id: string, label: string) =>
-      [...blockEl(id).querySelectorAll<HTMLButtonElement>('.wbv2-pivot-row button')]
-        .find(b => b.textContent?.includes(label));
-
-    // Final presented block hides defer/nav action completely.
-    const finalBtns = [...blockEl('q3').querySelectorAll('.wbv2-pivot-row button')].map(b => b.textContent);
-    expect(finalBtns.some(t => t?.includes('跳过') || t?.includes('下一段'))).toBe(false);
-
-    // Non-final presented block shows navigation only: moves focus & scrolls, zero writes, no bookmark/score copy.
-    const navBtn = findPivotBtn('q2', '看下一段')!;
-    expect(navBtn).toBeTruthy();
-    await clickElement(navBtn);
-    expect(writeCalls).toEqual([]);
-    expect(onFocus).toHaveBeenCalledWith(qFinal, undefined, { skipPresent: true });
-    expect(scrollSpy).toHaveBeenCalled();
-    expect(document.activeElement).toBe(blockEl('q3'));
-    const navNote = blockEl('q2').querySelector('[role="status"]')?.textContent ?? '';
-    expect(navNote).toContain('末题');
-    expect(navNote).not.toMatch(/收藏|记下|扣分|计分/);
-
-    // Archiving disables both pivot skip and footer skip, preventing concurrent patch writes.
-    const footerSkip = () => [...blockEl('q1').querySelectorAll<HTMLButtonElement>('footer button')]
-      .find(b => b.textContent === '跳过此块')!;
-    await clickElement(view.container.querySelector('[data-archiving]')!);
-    expect(findPivotBtn('q1', '先跳过')!.disabled).toBe(true);
-    expect(footerSkip().disabled).toBe(true);
-    await clickElement(findPivotBtn('q1', '先跳过')!);
-    await clickElement(footerSkip());
-    expect(writeCalls).toEqual([]);
-    await clickElement(view.container.querySelector('[data-archiving]')!);
-
-    // Unpresented block: draft preserved, disabled while pending, 409 shows only alert (no fake status).
-    const textarea = blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')!;
-    await setInputValue(textarea, '未提交草稿 v=at');
-    const failures = [new transport.ApiError(409, '课堂已更新，请刷新。', 'version_conflict'),
-      new TypeError('Failed to fetch')];
-    for (const [index, error] of failures.entries()) {
-      patchGate = Promise.withResolvers();
-      const skipBtn = findPivotBtn('q1', '先跳过')!;
-      await clickElement(skipBtn);
-      expect(skipBtn.disabled).toBe(true);
-      expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
-      await clickElement(skipBtn);
-      expect(writeCalls).toHaveLength(index + 1);
-      await act(async () => { patchGate.reject(error); });
-      await flushMicrotasks();
-      const alert = view.container.querySelector('[role="alert"]');
-      expect(alert).toBeTruthy();
-      if (error instanceof transport.ApiError) expect(alert?.textContent).toContain('课堂已更新');
-      expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
-      expect(blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('未提交草稿 v=at');
-    }
-
-    // Authoritative skip receipt updates block to skipped and shows status.
-    patchGate = Promise.withResolvers();
-    await clickElement(findPivotBtn('q1', '先跳过')!);
-    const skippedRoom = makeRoom([{ ...qUnpresented, status: 'skipped' }, qPresented, qFinal, qSkipped], 2);
-    await act(async () => {
-      patchGate.resolve({ ...skippedRoom, changedBlockIds: ['q1'] });
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
-    expect(blockEl('q1').getAttribute('data-status')).toBe('skipped');
-    expect(blockEl('q1').querySelector('[role="status"]')?.textContent).toContain('已跳过');
-
-    // Workbook sync onDefer keeps zero-regression behavior.
-    const wbDefer = vi.fn();
-    await using wb = scoped(await mountComponent(
-      <DignityPivotBar context="workbook" itemId="w1" title="第 1 题" onDefer={wbDefer} />,
-    ));
-    const wbSkip = [...wb.container.querySelectorAll('button')].find(b => b.textContent === '先跳过')!;
-    await clickElement(wbSkip);
-    expect(wbDefer).toHaveBeenCalledTimes(1);
-    expect(wb.container.querySelector('.wbv2-pivot-note[role="status"]')).toBeTruthy();
-  } finally {
-    HTMLElement.prototype.scrollIntoView = origScroll;
+  function Harness() {
+    const [room, setRoom] = useState(() => makeRoom([qUnpresented, qPresented, qFinal, qSkipped]));
+    const [archiving, setArchiving] = useState(false);
+    return (
+      <>
+        <button type="button" data-archiving onClick={() => setArchiving(v => !v)}>切换归档中</button>
+        {handoutPane(room, { onFocusBlock: onFocus, onRoomUpdated: setRoom, archiving })}
+      </>
+    );
   }
+
+  await using view = scoped(await mountComponent(<Harness />));
+  const blockEl = (id: string) => view.container.querySelector<HTMLElement>(`#handout-block-${id}`)!;
+  const findPivotBtn = (id: string, label: string) =>
+    [...blockEl(id).querySelectorAll<HTMLButtonElement>('.wbv2-pivot-row button')]
+      .find(b => b.textContent?.includes(label));
+
+  const finalBtns = [...blockEl('q3').querySelectorAll('.wbv2-pivot-row button')].map(b => b.textContent);
+  expect(blockEl('q3').getAttribute('data-status')).toBe('presented');
+  expect(finalBtns.join('')).not.toMatch(/跳过|下一段/);
+
+  const navBtn = findPivotBtn('q2', '看下一段')!;
+  expect(navBtn).toBeTruthy();
+  await clickElement(navBtn);
+  expect(writeCalls).toEqual([]);
+  expect(onFocus).toHaveBeenCalledWith(qFinal, undefined, { skipPresent: true });
+  expect(scrollSpy).toHaveBeenCalled();
+  expect(document.activeElement).toBe(blockEl('q3'));
+  const navNote = blockEl('q2').querySelector('[role="status"]')?.textContent ?? '';
+  expect(navNote).toContain('末题');
+  expect(navNote).not.toMatch(/收藏|记下|扣分|计分/);
+
+  const footerSkip = () => [...blockEl('q1').querySelectorAll<HTMLButtonElement>('footer button')]
+    .find(b => b.textContent === '跳过此块')!;
+  await clickElement(view.container.querySelector('[data-archiving]')!);
+  expect(findPivotBtn('q1', '先跳过')!.disabled).toBe(true);
+  expect(footerSkip().disabled).toBe(true);
+  await clickElement(findPivotBtn('q1', '先跳过')!);
+  await clickElement(footerSkip());
+  expect(writeCalls).toEqual([]);
+  await clickElement(view.container.querySelector('[data-archiving]')!);
+
+  const textarea = blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')!;
+  await setInputValue(textarea, '未提交草稿 v=at');
+  const failures = [new transport.ApiError(409, '课堂已更新，请刷新。', 'version_conflict'),
+    new TypeError('Failed to fetch')];
+  for (const [index, error] of failures.entries()) {
+    patchGate = Promise.withResolvers();
+    const skipBtn = findPivotBtn('q1', '先跳过')!;
+    await clickElement(skipBtn);
+    expect(skipBtn.disabled).toBe(true);
+    expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
+    await clickElement(skipBtn);
+    expect(writeCalls).toHaveLength(index + 1);
+    await act(async () => { patchGate.reject(error); });
+    await flushMicrotasks();
+    const alert = view.container.querySelector('[role="alert"]');
+    expect(alert).toBeTruthy();
+    if (error instanceof transport.ApiError) expect(alert?.textContent).toContain('课堂已更新');
+    expect(blockEl('q1').querySelector('.wbv2-pivot-note')).toBeNull();
+    expect(blockEl('q1').querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('未提交草稿 v=at');
+  }
+
+  patchGate = Promise.withResolvers();
+  await clickElement(findPivotBtn('q1', '先跳过')!);
+  const skippedRoom = makeRoom([{ ...qUnpresented, status: 'skipped' }, qPresented, qFinal, qSkipped], 2);
+  await act(async () => {
+    patchGate.resolve({ ...skippedRoom, changedBlockIds: ['q1'] });
+    await Promise.resolve();
+  });
+  await flushMicrotasks();
+  expect(writeCalls).toHaveLength(failures.length + 1);
+  expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  expect(blockEl('q1').getAttribute('data-status')).toBe('skipped');
+  expect(blockEl('q1').querySelector('[role="status"]')?.textContent).toContain('已跳过');
+
+});
+
+it('MAN-671 练习册同步跳过只回调一次且显示状态', async () => {
+  const wbDefer = vi.fn();
+  await using wb = scoped(await mountComponent(
+    <DignityPivotBar context="workbook" itemId="w1" title="第 1 题" onDefer={wbDefer} />,
+  ));
+  const wbSkip = [...wb.container.querySelectorAll('button')].find(b => b.textContent === '先跳过')!;
+  await clickElement(wbSkip);
+  expect(wbDefer).toHaveBeenCalledTimes(1);
+  expect(wb.container.querySelector('.wbv2-pivot-note[role="status"]')).toBeTruthy();
 });
 
 function mockEcho(
   lookup: (id: string) => Classroom | Promise<Classroom> | undefined, sessionId: string, message: string,
 ) {
+  mockSessionStream();
   const postCalls: Array<{ url: string; body: unknown }> = [];
   vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
     if (init?.method === 'POST') postCalls.push({ url: path, body: init.body });
@@ -294,7 +229,14 @@ function mockEcho(
     };
     return {};
   });
-  mockIntake(postCalls);
+  mockFetch((url, init) => {
+    if (init?.method === 'POST') postCalls.push({ url, body: init.body });
+    if (url.endsWith('/api/intake')) return turnOnlyReceipt(CONCEPT_ID, init);
+    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] }, 200, {
+      'X-Deletion-Watermark': '0',
+    });
+    return json({});
+  });
   return postCalls;
 }
 
@@ -304,6 +246,52 @@ async function expectBlocked(container: HTMLElement, prompt: string) {
   expect(container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
 }
 
+const roomRoute = `/classroom/${ROOM_A}`;
+const roomData = (id: string, topic: string, status: Classroom['status'], curiosityEcho: Echo | null) =>
+  classroom(id, `sess-${id}`, topic, { status, curiosityEcho });
+
+async function mountShell(initialRoute = roomRoute, includeHistory = false) {
+  const data = includeHistory ? [{ id: 'old-chat', title: '历史对话', caseId: 'companion' }] : [];
+  const chats = { data, error: false, reload: vi.fn() };
+  const navigated: string[] = [];
+  let go: (href: string) => void;
+  function Shell() {
+    const [route, setRoute] = useState(initialRoute);
+    const [navSeq, setNavSeq] = useState(0);
+    go = href => {
+      navigated.push(href);
+      setRoute(href);
+      setNavSeq(n => n + 1);
+    };
+    const id = [ROOM_A, ROOM_B].find(key => route === `/classroom/${key}` || route === `/classroom/session?id=${key}`);
+    const textbook = route.startsWith('/textbooks/');
+    return (
+      <AppShell route={route} active={textbook ? '/materials' : '/classroom'} navSeq={navSeq}
+        breadcrumb={['课堂']} settings={settings} chats={chats} materials={[]}
+        onNavigate={go} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}>
+        {id ? <ClassroomRoom id={id} /> : textbook ? <CuriosityEcho echo={ECHO_B} context="活教材" /> : <div />}
+      </AppShell>
+    );
+  }
+  const view = scoped(await mountComponent(<Shell />));
+  const drawer = () => view.container.querySelector('.product-shell')!.getAttribute('data-drawer');
+  const navigate = async (target: string) => {
+    await act(() => go(target));
+    await flushMicrotasks(6);
+    expect(drawer(), target).toBe('none');
+  };
+  const openEcho = async (title: string) => {
+    const button = () => view.container.querySelector('.curiosity-echo button');
+    await vi.waitFor(() => expect(button()).toBeTruthy());
+    await clickElement(button()!);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flushMicrotasks(8);
+    expect(drawer()).toBe('companion');
+    expect(view.container.querySelector('aside.desk-lens-sheet')?.textContent).toContain(title);
+  };
+  return { ...view, navigate, drawer, openEcho, navigated };
+}
+
 it.each([
   { status: 'finished' as const, desktop: true, entry: 'id' as const },
   { status: 'archived' as const, desktop: false, entry: 'session' as const },
@@ -311,72 +299,18 @@ it.each([
   status, desktop, entry,
 }) => {
   stubViewport(desktop);
-  mockStream();
   const roomUrl = (id: string) => (entry === 'id' ? `/classroom/${id}` : `/classroom/session?id=${id}`);
-  const roomData = (
-    id: string, topic: string, roomStatus: Classroom['status'], echo: Echo | null,
-  ): Classroom => ({
-    id, rev: 1, topic, minutes: 10, status: roomStatus, sessionId: `sess-${id}`,
-    steps: [], activeStepId: null, curiosityEcho: echo,
-  });
   const rooms: Record<string, Classroom> = {
     [ROOM_A]: roomData(ROOM_A, '力学复盘', status, ECHO_A),
     [ROOM_B]: roomData(ROOM_B, '函数对比', 'finished', ECHO_B),
   };
   const postCalls = mockEcho(id => rooms[id], 'sess', '回声专用答复');
 
-  const chats = { data: [{ id: 'old-chat', title: '历史对话', caseId: 'companion' }], error: false, reload: vi.fn() };
-  function ShellHarness({ initialRoute }: { initialRoute: string }) {
-    const [route, setRoute] = useState(initialRoute);
-    const [navSeq, setNavSeq] = useState(0);
-    const id = route.startsWith('/classroom/session')
-      ? new URLSearchParams(route.split('?')[1] ?? '').get('id')
-      : /^\/classroom\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(route)?.[1];
-    const isTextbook = route.startsWith('/textbooks/');
-    const nav = (href: string) => {
-      setRoute(href);
-      setNavSeq(n => n + 1);
-    };
-    return (
-      <>
-        <button type="button" data-nav="room-b" onClick={() => nav(roomUrl(ROOM_B))}>去B课</button>
-        <button type="button" data-nav="back" onClick={() => nav('/classroom')}>回列表</button>
-        <button type="button" data-nav="today" onClick={() => nav('/today')}>去今天</button>
-        <button type="button" data-nav="room-a" onClick={() => nav(roomUrl(ROOM_A))}>去A课</button>
-        <button type="button" data-nav="textbook" onClick={() => nav('/textbooks/page')}>去教材</button>
-        <button type="button" data-nav="print" onClick={() => nav(`/classroom/${ROOM_A}/print`)}>打印</button>
-        <AppShell
-          route={route} navSeq={navSeq} active={isTextbook ? '/materials' : '/classroom'}
-          breadcrumb={['课堂']} settings={settings} chats={chats} materials={[]}
-          onNavigate={nav} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}
-        >
-          {id ? <ClassroomRoom id={id} /> : isTextbook ? <CuriosityEcho echo={ECHO_B} context="活教材" /> : <div />}
-        </AppShell>
-      </>
-    );
-  }
-
-  await using view = scoped(await mountComponent(<ShellHarness initialRoute={roomUrl(ROOM_A)} />));
-  const shellEl = () => view.container.querySelector('.product-shell')!;
+  await using view = await mountShell(roomUrl(ROOM_A), true);
+  const { drawer, openEcho, navigate } = view;
   const sheet = () => view.container.querySelector<HTMLElement>('aside.desk-lens-sheet');
-  const echoBtn = () => view.container.querySelector<HTMLButtonElement>('.curiosity-echo button')!;
-  const navigate = async (target: string) => {
-    await clickElement(view.container.querySelector(`[data-nav="${target}"]`)!);
-    await flushMicrotasks(6);
-    expect(shellEl().getAttribute('data-drawer')).toBe('none');
-  };
-  const openEcho = async (title: string) => {
-    await clickElement(echoBtn());
-    await act(async () => { await vi.dynamicImportSettled(); });
-    await flushMicrotasks(8);
-    expect(shellEl().getAttribute('data-drawer')).toBe('companion');
-    expect(sheet()?.textContent).toContain(title);
-  };
-
-  await vi.waitFor(() => expect(echoBtn()).toBeTruthy());
   expect(view.container.querySelector('.drawer-switch')).toBeNull();
 
-  // Ordinary companion open and curiosity+scratchAsk piggyback remain blocked.
   const scratchAsk: ScratchAskPayload = {
     id: 'sc-1', imageDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+', mimeType: 'image/svg+xml',
     cropMode: 'ink', strokeCount: 1, bounds: { x: 0, y: 0, width: 48, height: 48 },
@@ -390,11 +324,10 @@ it.each([
     citeToCompanionDrawer({ title: '普通引用', text: '普通内容' });
   });
   await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  expect(drawer()).toBe('none');
   expect(consumePendingScratchAsk()).toBeNull();
   expect(consumePendingCompanionBacktrace()).toBeNull();
 
-  // Cold-open curiosity echo: waits for lazy UnifiedDeskLens & effects, stays open!
   await openEcho('力学复盘');
   expect(sheet()?.getAttribute('data-open')).toBe('true');
   expect(sheet()?.getAttribute('role')).toBe(desktop ? 'complementary' : 'dialog');
@@ -403,86 +336,70 @@ it.each([
   expect(sheet()?.querySelector('.pen-scratch-thumb')).toBeNull();
   expect(postCalls).toHaveLength(0);
 
-  // Can input supplement and send explicitly with turn_only isolation.
-  const composer = () => view.container.querySelector<HTMLTextAreaElement>(
-    'form[data-purpose-mode="turn_only"] textarea',
-  )!;
+  const composer = () => sheet()!.querySelector<HTMLTextAreaElement>('form[data-purpose-mode="turn_only"] textarea')!;
   await setInputValue(composer(), '补充问一下倾角临界值');
   expect(composer().value).toBe('补充问一下倾角临界值');
 
-  // Close explicitly via Escape (or close button), then re-open already-mounted (hot-open).
   await pressKey(window, 'Escape');
   await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  expect(drawer()).toBe('none');
   await openEcho('力学复盘');
   expect(composer().value).toBe('');
 
-  // Submit explicitly -> verifies turn_only intake & session payload contain only question + topic + supplement.
   await setInputValue(composer(), '确认发送补充');
   await clickElement(composer().form!.querySelector('button[type="submit"]')!);
-  await vi.waitFor(() => expect(postCalls.some(c => c.url.endsWith('/api/intake'))).toBe(true));
-  await vi.waitFor(() => expect(postCalls.some(c => c.url === '/sessions')).toBe(true));
-  const intakeCall = postCalls.find(c => c.url.endsWith('/api/intake'))!;
-  const fd = intakeCall.body as FormData;
+  await vi.waitFor(() => expect(postCalls.map(c => c.url)).toEqual(['/api/intake', '/sessions']));
+  const fd = postCalls[0]!.body as FormData;
   expect(fd.get('purposePreset')).toBe('turn_only');
   expect(await (fd.get('file') as File).text()).toMatch(/力学复盘[\s\S]*斜面角度[\s\S]*确认发送补充/);
-  const sessionCall = postCalls.find(c => c.url === '/sessions')!;
-  expect(JSON.stringify(sessionCall.body)).not.toMatch(/函数对比|currentObject|old-chat/);
+  expect(JSON.stringify(postCalls[1]!.body)).not.toMatch(/函数对比|currentObject|old-chat/);
   await vi.waitFor(() => expect(sheet()?.textContent).toContain('回声专用答复'));
 
-  // Closing curiosity or leaving to /today clears the exploration session before ordinary companion opens.
-  await navigate('today');
+  await navigate('/today');
   await clickElement(view.container.querySelector('.drawer-switch')!);
   await flushMicrotasks(6);
-  expect(shellEl().getAttribute('data-drawer')).toBe('companion');
+  expect(drawer()).toBe('companion');
   expect(sheet()?.textContent).not.toContain('回声专用答复');
   expect(sheet()?.querySelector('form[data-purpose-mode="turn_only"]')).toBeNull();
   await pressKey(window, 'Escape');
   await flushMicrotasks();
 
-  // Switch room (A -> B): closes sidebar and leaves no Room A residue.
-  await navigate('room-b');
+  await navigate(roomUrl(ROOM_B));
   await vi.waitFor(() => expect(view.container.textContent).toContain('函数对比'));
   await openEcho('函数对比');
   expect(sheet()?.textContent).not.toContain('力学复盘');
   expect(sheet()?.textContent).not.toContain(ECHO_A.topic);
 
-  // Returning back to /classroom closes curiosity sidebar and leaves no residue when opening companion.
-  await navigate('back');
-  await navigate('room-b');
+  await navigate('/classroom');
+  await navigate(roomUrl(ROOM_B));
 
-  // Reference & backtrace slots work on classroom; switching to companion tab does not bypass restriction.
   await act(async () => { openReferenceWorkslot({ id: CONCEPT_ID, title: '参考资料' }); });
   await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('reference');
+  expect(drawer()).toBe('reference');
   await act(async () => { openDeskLens('backtrace', { title: '来源对照', summary: '对照' }); });
   await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('backtrace');
+  expect(drawer()).toBe('backtrace');
   const companionTab = [...view.container.querySelectorAll<HTMLButtonElement>('.desk-lens-tab')]
     .find(tab => tab.textContent === '同伴')!;
   await clickElement(companionTab);
   await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('none');
+  expect(drawer()).toBe('none');
 
-  // Entering classroom from /today with an open companion drawer collapses the old drawer.
-  await navigate('today');
+  await navigate('/today');
   await act(async () => { openDeskLens('companion', { title: '今日问题', prompt: '无关旧问题' }); });
   await flushMicrotasks();
-  expect(shellEl().getAttribute('data-drawer')).toBe('companion');
-  await navigate('room-a');
+  expect(drawer()).toBe('companion');
+  await navigate(roomUrl(ROOM_A));
 
-  // Print route blocks curiosity echo open.
-  await navigate('print');
+  await navigate(roomRoute + '/print');
   await expectBlocked(view.container, '打印页测试');
 
-  // Textbook echo on /textbooks/page continues working normally.
-  await navigate('textbook');
+  await navigate('/textbooks/page');
   await openEcho('活教材');
 });
 
 it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开，完整页按 MAN-494 交接', async () => {
   stubViewport(true);
-  mockStream();
   expect(classroomRoomIdentity(`/classroom/session#frag?id=${ROOM_A}`)).toEqual({
     roomKey: 'session:', isPrint: false,
   });
@@ -491,27 +408,15 @@ it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开�
   });
   expect(classroomRoomIdentity('/classroom#frag?session=legacy-1')).toBeNull();
 
-  const roomRoute = `/classroom/${ROOM_A}`;
-  const mountShell = async (route = roomRoute) => scoped(await mountComponent(
-    <AppShell route={route} active="/classroom" breadcrumb={['课堂']} settings={settings}
-      chats={{ data: [], error: false, reload: vi.fn() }} materials={[]}
-      onNavigate={vi.fn()} onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}>
-      {route === roomRoute ? <ClassroomRoom id={ROOM_A} /> : <div />}
-    </AppShell>,
-  ));
   for (const route of ['/classroom/session', roomRoute + '/unknown', '/classroom?session=legacy-1']) {
     await using view = await mountShell(route);
     await expectBlocked(view.container, '未注册拦截');
   }
 
-  let currentRoom: Classroom = {
-    id: ROOM_A, rev: 1, topic: '活动课', minutes: 10, status: 'active',
-    sessionId: 's-act', steps: [], activeStepId: null, curiosityEcho: ECHO_A,
-  };
+  let currentRoom = classroom(ROOM_A, 's-act', '活动课', { curiosityEcho: ECHO_A });
   let roomGate: PromiseWithResolvers<Classroom> | null = Promise.withResolvers<Classroom>();
   mockEcho(id => id === ROOM_A ? roomGate?.promise ?? currentRoom : undefined, 's-act', '回声已发送');
 
-  // Loading and read-failure classroom states fail closed.
   {
     await using loadView = await mountShell();
     await expectBlocked(loadView.container, '加载中拦截');
@@ -524,49 +429,23 @@ it('MAN-498 活动课、照护暂停和无回声不展示回声且禁止打开�
   }
   roomGate = null;
 
-  for (const variant of [
-    { status: 'active' as const, carePause: undefined, echo: ECHO_A },
-    { status: 'finished' as const, carePause: true as const, echo: ECHO_A },
-    { status: 'archived' as const, carePause: undefined, echo: null },
-  ]) {
-    currentRoom = {
-      id: ROOM_A, rev: 1, topic: '边界课', minutes: 10, status: variant.status,
-      ...(variant.carePause ? { carePause: true } : {}),
-      sessionId: 's-act', steps: [], activeStepId: null, curiosityEcho: variant.echo,
-    };
+  for (const fields of [
+    { status: 'active', curiosityEcho: ECHO_A },
+    { status: 'finished', carePause: true, curiosityEcho: ECHO_A },
+    { status: 'archived', curiosityEcho: null },
+  ] as const) {
+    currentRoom = classroom(ROOM_A, 's-act', '边界课', fields);
     await using view = await mountShell();
     await vi.waitFor(() => expect(view.container.textContent).toContain('边界课'));
     expect(view.container.querySelector('.curiosity-echo')).toBeNull();
     await expectBlocked(view.container, '越权打开');
   }
 
-  // MAN-494 pre-send & post-send full-page handoff from archived classroom curiosity echo.
-  currentRoom = {
-    id: ROOM_A, rev: 1, topic: '结课交接', minutes: 10, status: 'archived',
-    sessionId: 's-fin', steps: [], activeStepId: null, curiosityEcho: ECHO_A,
-  };
-  const navigated: string[] = [];
-  function HandoffHarness() {
-    const [route, setRoute] = useState(`/classroom/${ROOM_A}`);
-    const [navSeq, setNavSeq] = useState(0);
-    return (
-      <AppShell
-        route={route} navSeq={navSeq} active="/classroom" breadcrumb={['课堂']}
-        settings={settings} chats={{ data: [], error: false, reload: vi.fn() }} materials={[]}
-        onNavigate={href => { navigated.push(href); setRoute(href); setNavSeq(n => n + 1); }}
-        onOpenSettings={vi.fn()} onSavedMaterial={vi.fn()} running={false}
-      >
-        {route.startsWith('/classroom/') ? <ClassroomRoom id={ROOM_A} /> : <div />}
-      </AppShell>
-    );
-  }
+  currentRoom = classroom(ROOM_A, 's-fin', '结课交接', { status: 'archived', curiosityEcho: ECHO_A });
   for (const sendFirst of [false, true]) {
-    await using view = scoped(await mountComponent(<HandoffHarness />));
-    const { container } = view;
-    await vi.waitFor(() => expect(container.querySelector('.curiosity-echo button')).toBeTruthy());
-    await clickElement(container.querySelector('.curiosity-echo button')!);
-    await act(async () => { await vi.dynamicImportSettled(); });
-    await flushMicrotasks(6);
+    await using view = await mountShell();
+    const { container, navigated } = view;
+    await view.openEcho('结课交接');
     const form = container.querySelector<HTMLFormElement>('form[data-purpose-mode="turn_only"]')!;
     const draft = sendFirst ? '发完再进完整页' : '带去完整页的补充';
     await setInputValue(form.querySelector('textarea')!, draft);

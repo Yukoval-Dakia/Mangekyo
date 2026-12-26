@@ -6,14 +6,16 @@ import { clickElement, flushMicrotasks, mountComponent, scoped, setInputValue } 
 import * as transport from '../api.ts';
 import type { Session } from '../api.ts';
 import { exploreCuriosity } from '../CuriosityEcho.tsx';
-import { notifyAccessChange, recordNewSubmission } from '../deletion-watermark.ts';
+import { recordNewSubmission } from '../deletion-watermark.ts';
+import { json as response, mockFetch } from '../__tests__/http';
 import { purposeCapsuleLabel } from '../intake-purpose.ts';
 import { saveBookmark } from '../offline/commute-bookmarks.ts';
 import { TodayCommuteAudio } from '../today-v2/TodayCommuteAudio.tsx';
 import type { CompanionCitationPayload } from './AppShell.tsx';
 import * as deskEvents from './desk-lens-events.ts';
 import { CompanionCorePane, CompanionLensSlot, UnifiedDeskLens } from './DeskLens.tsx';
-import { settings, turn } from './__tests__/companion-fixtures.ts';
+import { invalidations, settings, stubViewport, turn, turnOnlyReceipt } from './__tests__/companion-fixtures.ts';
+import { mockSessionStream } from './__tests__/session-stream';
 
 const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 const RECORD_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA2';
@@ -22,11 +24,7 @@ const P2 = '第二段：检查非保守力是否做功。';
 const MULTI = `${P1}\n\n${P2}`;
 const CHATS = { data: [], error: false, reload: vi.fn() };
 const LENS = { settings, chats: CHATS, onOpenCompanion: vi.fn(), onOpenSettings: vi.fn() };
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
-  status, headers: { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' },
-});
-const mockStream = () => vi.spyOn(transport, 'sessionEvents')
-  .mockReturnValue(Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource);
+const json = (body: unknown, status = 200) => response(body, status, { 'X-Deletion-Watermark': '0' });
 
 async function seedBookmark(id: string, title: string, spokenText: string) {
   recordNewSubmission(id);
@@ -39,15 +37,17 @@ const clean = () => { localStorage.clear(); sessionStorage.clear(); deskEvents.c
 beforeEach(() => { clean(); vi.stubGlobal('indexedDB', new IDBFactory()); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); clean(); });
 
-it('MAN-414 通勤引用与默认草稿分离：四情形预览/载荷/pendingAnswer/气泡/历史一致且守住草稿与边界', async () => {
-  mockStream();
+it('MAN-414/495 通勤引用与本人提问分离，历史回放不重发，收藏只提交本人原文', async () => {
+  mockSessionStream();
   await seedBookmark('seg-multi', '能量守恒', MULTI);
   await seedBookmark('seg-empty', '空白摘录', '');
   const sent: Array<Record<string, unknown>> = [];
   const handoffs: Array<[string, string, string | undefined]> = [];
+  const saves: unknown[] = [];
   let seq = 0;
   vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
     const body = (init?.body ?? {}) as Record<string, unknown>;
+    if (path === '/me/open-questions') saves.push(body);
     if (path !== '/sessions') return {};
     sent.push(body);
     return {
@@ -93,22 +93,35 @@ it('MAN-414 通勤引用与默认草稿分离：四情形预览/载荷/pendingAn
   expect([sent.length, localStorage.getItem('mangekyo:draft:drawer:new')]).toEqual([0, null]);
 
   const cases = [
-    { mode: 'direct', label: '能量守恒', edit: undefined, wantText: defaultDraft, excerpt: true },
-    { mode: 'replace', label: '能量守恒', edit: '先不出题，只讲受力分析', wantText: '先不出题，只讲受力分析', excerpt: true },
-    { mode: 'clear', label: '能量守恒', edit: '', wantText: null, excerpt: true },
-    { mode: 'multi-user', label: '能量守恒', edit: '追问一\n\n追问二', wantText: '追问一\n\n追问二', excerpt: true },
-    { mode: 'empty-excerpt', label: '空白摘录', edit: '仅看易错前提', wantText: '仅看易错前提', excerpt: false },
+    ['能量守恒', undefined],
+    ['能量守恒', '先不出题，只讲受力分析'],
+    ['能量守恒', ''],
+    ['能量守恒', '追问一\n\n追问二'],
+    ['空白摘录', '仅看易错前提'],
   ] as const;
-  for (const [i, c] of cases.entries()) {
+  for (const [i, [label, edit]] of cases.entries()) {
+    const excerpt = label === '能量守恒';
+    const own = (edit ?? defaultDraft) || null;
     await view.rerender(<Harness sessionKey={i + 1} />);
-    await clickElement(askBtn(c.label));
-    if (c.edit !== undefined) await setInputValue(input(), c.edit);
+    await clickElement(askBtn(label));
+    if (edit !== undefined) await setInputValue(input(), edit);
     await submit();
+    expect(sent).toHaveLength(i + 1);
     const payload = String(sent.at(-1)?.question ?? '');
-    if (c.mode !== 'direct') expect(payload).not.toContain(defaultDraft);
-    if (c.wantText) expect(payload).toContain(c.wantText);
-    if (c.excerpt) expect([payload.includes(P1), payload.includes(P2)]).toEqual([true, true]);
-    assertBubble(view.container, c.wantText, c.excerpt);
+    if (edit !== undefined) expect(payload).not.toContain(defaultDraft);
+    if (own) expect(payload).toContain(own);
+    if (excerpt) expect(payload).toContain(`> ${P1}\n>\n> ${P2}`);
+    assertBubble(view.container, own, excerpt);
+    if (!own || own.includes('\n')) {
+      const save = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('把我的提问'));
+      await clickElement(save!);
+      const review = view.container.querySelector('.curiosity-review')!;
+      expect(review.querySelector('textarea')?.value).toBe(own ?? '');
+      const confirm = review.querySelector<HTMLButtonElement>('footer .m3-btn--filled')!;
+      expect(confirm.disabled).toBe(!own);
+      expect(saves).toHaveLength(0);
+      await clickElement(own ? confirm : review.querySelector('footer .m3-btn--text')!);
+    }
     const before = sent.length;
     const snapshots: readonly Session[] = [
       { id: `f-${i}`, caseId: 'companion', status: 'failed', failureKind: 'evidence', currentTurnId: 't1',
@@ -120,11 +133,14 @@ it('MAN-414 通勤引用与默认草稿分离：四情形预览/载荷/pendingAn
       await using v = scoped(await mountComponent(
         <CompanionCorePane mode="page" active={false} settings={settings} initial={initial} />,
       ));
-      assertBubble(v.container, c.wantText, c.excerpt);
+      assertBubble(v.container, own, excerpt);
       expect(v.container.textContent).not.toContain('失效片段不应展示');
     }
     expect(sent).toHaveLength(before);
   }
+  expect(saves).toEqual([{
+    action: 'add', question: '追问一\n\n追问二', purpose: 'curiosity', requestId: expect.any(String),
+  }]);
   const citeB = () => ({ title: '普通引用B', text: '正文B', seq: ++seq });
   for (const [k, switchToB, wantB] of [
     [50, () => clickElement(view.container.querySelector('.desk-lens-toolbar-actions button')!), '今天'],
@@ -179,27 +195,18 @@ it.each([
   { viewport: 'mobile', desktop: false, workTitle: undefined },
   { viewport: 'mobile', desktop: false, workTitle: 'Script-B' },
 ])('MAN-492 $viewport (题名=$workTitle) 好奇心首轮移除引用保护未发补充并严守仅本轮隔离', async ({ desktop, workTitle }) => {
-  vi.stubGlobal('matchMedia', vi.fn((q: string) => ({
-    matches: desktop && q.includes('min-width'), media: q, onchange: null, dispatchEvent: vi.fn(),
-    addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(),
-  })));
-  mockStream();
-  const fetchLog: Array<{ url: string; init?: RequestInit }> = [];
-  vi.stubGlobal('fetch', vi.fn(async (req: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
-    fetchLog.push({ url, ...(init ? { init } : {}) });
+  stubViewport(desktop);
+  mockSessionStream();
+  const fetchLog = mockFetch(async (url, init) => {
     if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] });
-    if (url.endsWith('/api/intake')) {
-      const fullText = await ((init?.body as FormData).get('file') as File).text();
-      return json({ id: MATERIAL, title: '仅本轮提问', purposePreset: 'turn_only', fullText }, 201);
-    }
+    if (url.endsWith('/api/intake')) return turnOnlyReceipt(MATERIAL, init);
     if (url.endsWith('/api/sessions')) {
       const q = (JSON.parse(String(init?.body ?? '{}')) as { question?: string }).question;
       return json({ id: 's-492', caseId: 'companion', status: 'ready', currentTurnId: 't1', turnOnly: true,
         turns: [{ ...turn, answer: q, message: '收到仅本轮。' }] });
     }
     return json({ id: RECORD_ID, rev: 3, title: '隐私记录甲', kind: 'page', teaching: true });
-  }));
+  });
   localStorage.setItem('mangekyo:draft:drawer:new', '普通侧栏既有草稿');
   const noop = vi.fn();
   const lens = (open: boolean, route = `/materials/records/${RECORD_ID}`) => (
@@ -211,20 +218,21 @@ it.each([
   const input = () => view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
   const removeBtn = () => view.container.querySelector<HTMLButtonElement>('[aria-label="移除引用"]')!;
 
-  await act(() => exploreCuriosity({ topic: '合成灵感甲', excerpt: '细节乙' }, workTitle));
-  await setInputValue(input(), '   ');
-  await clickElement(removeBtn());
-  expect([view.container.querySelector('.companion-quote-chip'), input().value]).toEqual([null, '普通侧栏既有草稿']);
+  async function removeQuote(topic: string, draft: string, excerpt = '细节') {
+    await act(() => exploreCuriosity({ topic, excerpt }, workTitle));
+    expect(view.container.querySelector('.companion-quote-chip')?.textContent).toContain(topic);
+    await setInputValue(input(), draft);
+    await clickElement(removeBtn());
+    expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
+    expect(input().value).toBe(draft.trim() ? draft : '普通侧栏既有草稿');
+  }
+  await removeQuote('合成灵感甲', '   ', '细节乙');
   expect(fetchLog.some(c => c.init?.method === 'POST')).toBe(false);
-
-  await act(() => exploreCuriosity({ topic: '合成灵感甲', excerpt: '细节乙' }, workTitle));
-  await setInputValue(input(), '私密补充492');
-  await clickElement(removeBtn());
+  await removeQuote('合成灵感甲', '私密补充492', '细节乙');
   expect([
-    view.container.querySelector('.companion-quote-chip'), input().value,
     view.container.querySelector('form')?.getAttribute('data-purpose-mode'),
     view.container.querySelector('.drawer-focus-dot--bound'), localStorage.getItem('mangekyo:draft:drawer:new'),
-  ]).toEqual([null, '私密补充492', 'turn_only', null, '普通侧栏既有草稿']);
+  ]).toEqual(['turn_only', null, '普通侧栏既有草稿']);
   expect(view.container.textContent).not.toMatch(/合成灵感甲|细节乙|Script-B|隐私记录甲|聚焦：/);
   expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('私密补充492');
   expect(fetchLog.some(c => c.init?.method === 'POST')).toBe(false);
@@ -244,36 +252,22 @@ it.each([
     ['灵感丁', '放弃即清空492', () => clickElement(view.container.querySelector('.field-help button')!)],
     ['灵感戊', '换页即清空492', () => view.rerender(lens(true, '/today'))],
   ] as const) {
-    await act(() => exploreCuriosity({ topic, excerpt: '细节' }, workTitle));
-    await setInputValue(input(), draft);
-    await clickElement(removeBtn());
-    expect(input().value).toBe(draft);
+    await removeQuote(topic, draft);
     await leave();
     expect(view.container.textContent).not.toMatch(new RegExp(`${draft}|${topic}`));
     expect(input().value).toBe('普通侧栏既有草稿');
   }
   localStorage.removeItem('mangekyo:draft:drawer:new');
-  const triggers = [
-    () => window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT)),
-    () => window.dispatchEvent(new Event(transport.AUTH_RESTORED_EVENT)),
-    () => {
-      localStorage.setItem('mangekyo:lifecycle-watermark', '2');
-      window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
-    },
-    notifyAccessChange,
-  ];
-  for (const fire of triggers) {
-    await act(() => exploreCuriosity({ topic: '灵感己', excerpt: '细节' }, workTitle));
-    await setInputValue(input(), '清零492');
-    await clickElement(removeBtn());
+  for (const [cause, fire] of Object.entries(invalidations)) {
+    await removeQuote('灵感己', '清零492');
     deskEvents.setPendingCompanionDraft({ title: '待清', draft: '清零492' });
     await act(async () => fire());
     const send = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect([input().value, send.disabled, deskEvents.consumePendingCompanionDraft(),
-      view.container.textContent?.includes('清零492')]).toEqual(['', true, null, false]);
+      view.container.textContent?.includes('清零492')], cause).toEqual(['', true, null, false]);
   }
   await view.unmount();
-  for (const fire of triggers) {
+  for (const fire of Object.values(invalidations)) {
     deskEvents.setPendingCompanionDraft({ title: '未挂载', draft: '待清' });
     fire();
     expect(deskEvents.consumePendingCompanionDraft()).toBeNull();

@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
   clickElement, flushMicrotasks, mountComponent, pressKey, scoped, setInputValue,
 } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
-import type { Classroom, HandoutBlock } from '../classroom-contract.ts';
+import type { HandoutBlock } from '../classroom-contract.ts';
+import { classroom, shortQuestion } from '../__tests__/classroom';
+import { mockSessionStream } from './__tests__/session-stream';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane.tsx';
 import { notifyAccessChange } from '../deletion-watermark.ts';
 import { AppShell, citeToCompanionDrawer } from './AppShell.tsx';
@@ -18,15 +20,18 @@ import {
   setClassroomCuriosityAllowed, setPendingCompanionDraft,
 } from './desk-lens-events.ts';
 import { CompanionCorePane } from './DeskLens.tsx';
-import { settings, turn } from './__tests__/companion-fixtures.ts';
+import { advanceWatermark, invalidations, settings, turn } from './__tests__/companion-fixtures.ts';
 
 const ROOM_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA2';
 const CHATS = { data: [], error: false, reload: vi.fn() };
 const noop = vi.fn();
 
-const mockStream = () => vi.spyOn(transport, 'sessionEvents')
-  .mockReturnValue(Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource);
+const shortcut = (key = 'j') => pressKey(window, key, { metaKey: true });
+const settleDrawer = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flushMicrotasks(8);
+};
 
 function makeRange(text: string, node: Node | null, overrides: Partial<Range> = {}): Range {
   const fragment = document.createDocumentFragment();
@@ -45,10 +50,16 @@ function stubSelection(text: string, node: Node | null, ranges?: readonly Range[
   } as unknown as Selection);
 }
 
-const makeRoom = (sessionId: string, block: HandoutBlock): Classroom => ({
-  id: ROOM_ID, sessionId, topic: '力学', status: 'active', rev: 1, minutes: 10,
-  activeStepId: null, steps: [], handout: { version: 2, rev: 1, blocks: [block] },
-});
+async function mountClassroom(sessionId: string, block: HandoutBlock, mode: 'shell' | 'offlinePane' = 'shell') {
+  const room = classroom(ROOM_ID, sessionId, '力学', { handout: { version: 2, rev: 1, blocks: [block] } });
+  vi.spyOn(transport, 'api').mockImplementation(async (_path, init) => {
+    if (mode === 'offlinePane' && init?.method === 'POST') throw new Error('网络发送失败');
+    return { id: sessionId, status: 'ready', turns: [] };
+  });
+  const pane = <ClassroomCopilotPane room={room} focusedBlock={block} onClearFocus={noop} onHandoutUpdated={noop} />;
+  const shell = renderShell(`/classroom/${ROOM_ID}`, '/classroom', ['课堂'], pane);
+  return scoped(await mountComponent(mode === 'shell' ? shell : pane));
+}
 
 function renderShell(route: string, active: string, breadcrumb: string[], children?: ReactNode) {
   return (
@@ -65,7 +76,7 @@ beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); clearPendingCompanionDraft();
   setClassroomCuriosityAllowed(ROOM_ID, null);
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [] }))));
-  mockStream();
+  mockSessionStream();
 });
 
 afterEach(() => {
@@ -80,9 +91,8 @@ it('⌘J / Ctrl+J 在普通页与专注试卷页呼出收起 Copilot 并保留�
   const btn = view.container.querySelector<HTMLButtonElement>('.drawer-switch')!;
   expect(btn.textContent).toContain('⌘J');
 
-  await pressKey(window, 'j', { metaKey: true });
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await flushMicrotasks(6);
+  await shortcut();
+  await settleDrawer();
   expect(shell().getAttribute('data-drawer')).toBe('companion');
   const composer = view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
   expect(document.activeElement).toBe(composer);
@@ -97,102 +107,66 @@ it('⌘J / Ctrl+J 在普通页与专注试卷页呼出收起 Copilot 并保留�
 
   await view.rerender(renderShell(`/papers/${PAPER_ID}`, '/materials', ['材料', '试卷']));
   expect(view.container.querySelector('.drawer-switch')).toBeTruthy();
-  await pressKey(window, 'j', { metaKey: true });
+  await shortcut();
   await flushMicrotasks(6);
   expect(shell().getAttribute('data-drawer')).toBe('companion');
   expect(view.container.querySelector('[data-spoiler-shield="true"]')).toBeTruthy();
 });
 
-it('⌘J 在 /companion 聚焦主页输入框，在活跃课堂派发聚焦事件且严守 fail-closed 守卫', async () => {
-  const onPageFocus = vi.fn();
-  window.addEventListener(FOCUS_COMPANION_COMPOSER_EVENT, onPageFocus);
-  try {
-    await using comp = scoped(await mountComponent(
-      renderShell('/companion', '/companion', ['同伴'], <CompanionCorePane mode="page" active settings={settings} />),
-    ));
-    await pressKey(window, 'j', { metaKey: true });
-    expect(onPageFocus).toHaveBeenCalledTimes(1);
-    expect(comp.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
-    expect(document.activeElement).toBe(comp.container.querySelector('.chat-composer textarea'));
-  } finally {
-    window.removeEventListener(FOCUS_COMPANION_COMPOSER_EVENT, onPageFocus);
-  }
-
-  const block: HandoutBlock = {
-    id: 'b1', kind: 'question', title: '牛顿第二定律', status: 'unpresented',
-    questionRef: { id: 'q1', rev: 1, source: 'inline' }, snapshot: { prompt: '求加速度', kind: 'short-answer' },
-  };
-  const room = makeRoom('sess-room', block);
-  vi.spyOn(transport, 'api').mockResolvedValue({ id: room.sessionId, status: 'ready', turns: [] });
-  const onRoomFocus = vi.fn();
-  window.addEventListener(FOCUS_CLASSROOM_COPILOT_EVENT, onRoomFocus);
-  try {
-    await using view = scoped(await mountComponent(renderShell(
-      `/classroom/${ROOM_ID}`, '/classroom', ['课堂'],
-      <ClassroomCopilotPane room={room} focusedBlock={block} onClearFocus={noop} onHandoutUpdated={noop} />,
-    )));
-    await pressKey(window, 'j', { metaKey: true });
-    await flushMicrotasks(4);
-    expect(onRoomFocus).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
-    expect(document.activeElement).toBe(view.container.querySelector('.classroom-copilot-form textarea'));
-    expect(view.container.querySelector('.classroom-copilot-pane')?.getAttribute('data-spoiler-shield')).toBe('true');
-
-    await act(async () => {
-      openDeskLens('companion', { curiosity: true, title: '越权打开', prompt: '禁止绕过' });
-    });
-    expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
-  } finally {
-    window.removeEventListener(FOCUS_CLASSROOM_COPILOT_EVENT, onRoomFocus);
+it.each(['同伴', '课堂'])('⌘J 聚焦%s输入框且禁止旁路开栏', async place => {
+  const companion = place === '同伴';
+  const event = companion ? FOCUS_COMPANION_COMPOSER_EVENT : FOCUS_CLASSROOM_COPILOT_EVENT;
+  const onFocus = vi.fn();
+  window.addEventListener(event, onFocus);
+  onTestFinished(() => window.removeEventListener(event, onFocus));
+  await using view = companion
+    ? scoped(await mountComponent(renderShell('/companion', '/companion', ['同伴'],
+        <CompanionCorePane mode="page" active settings={settings} />)))
+    : await mountClassroom('sess-room', shortQuestion('b1', '牛顿第二定律', '求加速度', 'q1'));
+  const { container } = view;
+  await shortcut();
+  await flushMicrotasks();
+  expect(onFocus).toHaveBeenCalledTimes(1);
+  const drawer = () => container.querySelector('.product-shell')?.getAttribute('data-drawer');
+  expect(drawer()).toBe('none');
+  const selector = companion ? '.chat-composer textarea' : '.classroom-copilot-form textarea';
+  expect(document.activeElement).toBe(container.querySelector(selector));
+  if (!companion) {
+    expect(container.querySelector('.classroom-copilot-pane')?.getAttribute('data-spoiler-shield')).toBe('true');
+    await act(() => { openDeskLens('companion', { curiosity: true, title: '越权打开', prompt: '禁止绕过' }); });
+    expect(drawer()).toBe('none');
   }
 });
 
-it('⌘K Omnibox 空查询置顶呼出项，任意无匹配指令回车直达 Copilot 或课堂讲师', async () => {
+it.each(['材料', '课堂'])('⌘K 在%s将无匹配指令交给当前讲师并聚焦输入框', async place => {
+  const lesson = place === '课堂';
   vi.spyOn(transport, 'api').mockResolvedValue({ items: [] });
-  {
-    await using view = scoped(await mountComponent(renderShell('/materials', '/materials', ['材料'])));
-    await pressKey(window, 'k', { metaKey: true });
-    const firstOpt = view.container.querySelector('#cmd-opt-0');
-    expect(firstOpt?.textContent).toContain('呼出 Copilot 随时协助（⌘J）');
-
-    const search = view.container.querySelector<HTMLInputElement>('.cmd-palette-input')!;
-    const query = '帮我针对动量守恒出一套 3 题微卷';
-    await setInputValue(search, query);
-    expect(view.container.querySelector('#cmd-opt-0')?.textContent).toContain(`直接交给 Copilot：${query}`);
-
-    await pressKey(search, 'Enter');
-    await act(async () => { await vi.dynamicImportSettled(); });
-    await flushMicrotasks(8);
-    expect(view.container.querySelector('.cmd-palette')).toBeNull();
-    expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('companion');
-    const composer = view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
-    expect(composer.value).toBe(query);
-    expect(document.activeElement).toBe(composer);
-  }
-
-  const block: HandoutBlock = {
-    id: 'b2', kind: 'explanation', title: '讲解', status: 'presented', markdown: '先看受力。',
-  };
-  const room = makeRoom('sess-omni', block);
-  vi.spyOn(transport, 'api').mockResolvedValue({ id: room.sessionId, status: 'ready', turns: [] });
-  await using cls = scoped(await mountComponent(renderShell(
-    `/classroom/${ROOM_ID}`, '/classroom', ['课堂'],
-    <ClassroomCopilotPane room={room} focusedBlock={block} onClearFocus={noop} onHandoutUpdated={noop} />,
-  )));
-  await pressKey(window, 'k', { metaKey: true });
-  const clsSearch = cls.container.querySelector<HTMLInputElement>('.cmd-palette-input')!;
-  await setInputValue(clsSearch, '把这步换个例子讲');
-  await pressKey(clsSearch, 'Enter');
-  await flushMicrotasks(4);
-  expect(cls.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('none');
-  const clsInput = cls.container.querySelector<HTMLTextAreaElement>('.classroom-copilot-form textarea')!;
-  expect(clsInput.value).toBe('把这步换个例子讲');
-  expect(document.activeElement).toBe(clsInput);
+  await using view = lesson
+    ? await mountClassroom('sess-omni', {
+        id: 'b2', kind: 'explanation', title: '讲解', status: 'presented', markdown: '先看受力。',
+      })
+    : scoped(await mountComponent(renderShell('/materials', '/materials', ['材料'])));
+  const { container } = view;
+  await shortcut('k');
+  const first = () => container.querySelector('#cmd-opt-0')?.textContent;
+  if (!lesson) expect(first()).toContain('呼出 Copilot 随时协助（⌘J）');
+  const search = container.querySelector<HTMLInputElement>('.cmd-palette-input')!;
+  const query = lesson ? '把这步换个例子讲' : '帮我针对动量守恒出一套 3 题微卷';
+  await setInputValue(search, query);
+  if (!lesson) expect(first()).toContain(`直接交给 Copilot：${query}`);
+  await pressKey(search, 'Enter');
+  await settleDrawer();
+  expect(container.querySelector('.cmd-palette')).toBeNull();
+  expect(container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe(lesson ? 'none' : 'companion');
+  const selector = lesson ? '.classroom-copilot-form textarea' : '.companion-drawer-composer textarea';
+  const input = container.querySelector<HTMLTextAreaElement>(selector)!;
+  expect(input.value).toBe(query);
+  expect(document.activeElement).toBe(input);
 });
 
-it('划词后按 ⌘J 附带截断选区且守住既有草稿与显式引用，严禁抓取密码框或 Copilot 自身选区', async () => {
+async function selectedPage() {
   localStorage.setItem('mangekyo:draft:drawer:new', '我保留的既有草稿');
-  await using view = scoped(await mountComponent(renderShell(
+  return scoped(await mountComponent(renderShell(
     '/materials', '/materials', ['材料'],
     <div>
       <p id="safe-text">安全正文片段</p>
@@ -200,65 +174,53 @@ it('划词后按 ⌘J 附带截断选区且守住既有草稿与显式引用，�
       <input id="key" type="text" autoComplete="new-password" defaultValue="sk-live-secret" />
     </div>,
   )));
-  const pw = view.container.querySelector<HTMLInputElement>('#pw')!;
-  pw.focus();
-  stubSelection('super-secret-password', pw);
-  await pressKey(window, 'j', { metaKey: true });
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await flushMicrotasks(6);
-  expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
-  expect(view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!.value)
-    .toBe('我保留的既有草稿');
-  await pressKey(window, 'j', { metaKey: true });
+}
 
-  const keyInput = view.container.querySelector<HTMLInputElement>('#key')!;
-  keyInput.focus();
-  stubSelection('sk-live-secret', keyInput);
-  await pressKey(window, 'j', { metaKey: true });
-  await flushMicrotasks(4);
-  expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
+it('⌘J 严禁抓取密码框或 Copilot 自身选区，保留原稿', async () => {
+  await using view = await selectedPage();
+  const composer = () => view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
+  for (const [selector, value] of [
+    ['#pw', 'super-secret-password'], ['#key', 'sk-live-secret'], ['.desk-lens-sheet', '侧栏内部文本'],
+  ] as const) {
+    const node = view.container.querySelector<HTMLElement>(selector)!;
+    if (node instanceof HTMLInputElement) node.focus();
+    stubSelection(value, node);
+    await shortcut();
+    await settleDrawer();
+    expect(view.container.querySelector('.companion-quote-chip'), selector).toBeNull();
+    expect(composer().value, selector).toBe('我保留的既有草稿');
+    await shortcut();
+    node.blur();
+  }
+});
 
-  const lensSheet = view.container.querySelector('.desk-lens-sheet')!;
-  await pressKey(window, 'j', { metaKey: true });
-  keyInput.blur();
-  stubSelection('侧栏内部文本', lensSheet);
-  await pressKey(window, 'j', { metaKey: true });
-  await flushMicrotasks(4);
-  expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
-  await pressKey(window, 'j', { metaKey: true });
-  keyInput.blur();
-
+it.each(Object.entries(invalidations))('⌘J 截断划词，%s 清空选区与直达草稿', async (cause, fire) => {
+  await using view = await selectedPage();
+  const composer = () => view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!;
   const longText = '楞次定律'.repeat(220);
   const safeNode = view.container.querySelector('#safe-text')!.firstChild!;
   stubSelection(longText, safeNode);
-  await pressKey(window, 'j', { metaKey: true });
-  await flushMicrotasks(6);
+  await shortcut();
+  await settleDrawer();
   const chip = view.container.querySelector('.companion-quote-chip')!;
   expect(chip.textContent).toContain('楞次定律');
   expect(chip.textContent!.length).toBeLessThanOrEqual(MAX_SELECTION_CAPTURE_LENGTH + 32);
-  expect(view.container.querySelector<HTMLTextAreaElement>('.companion-drawer-composer textarea')!.value)
-    .toBe('我保留的既有草稿');
+  expect(composer().value).toBe('我保留的既有草稿');
+  setPendingCompanionDraft({ title: '待清', draft: '待清直达', direct: true });
+  await act(async () => fire());
+  expect(view.container.querySelector('.companion-quote-chip'), cause).toBeNull();
+  expect(consumeDirectPendingCompanionDraft(), cause).toBeNull();
+});
 
-  for (const fire of [
-    notifyAccessChange,
-    () => {
-      localStorage.setItem('mangekyo:lifecycle-watermark', '2');
-      window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
-    },
-    () => window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT)),
-    () => window.dispatchEvent(new Event(transport.AUTH_RESTORED_EVENT)),
-  ]) {
-    setPendingCompanionDraft({ title: '待清', draft: '待清直达', direct: true });
-    await act(async () => fire());
-    expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
-    expect(consumeDirectPendingCompanionDraft()).toBeNull();
-  }
+it('⌘J 新选区不覆盖显式引用', async () => {
+  await using view = await selectedPage();
+  const safeNode = view.container.querySelector('#safe-text')!.firstChild!;
 
   await act(async () => { citeToCompanionDrawer({ title: '显式引用题', text: '保持显式引用不被覆盖' }); });
-  await flushMicrotasks(4);
-  await pressKey(window, 'j', { metaKey: true });
+  await settleDrawer();
+  await shortcut();
   stubSelection('新的普通选区', safeNode);
-  await pressKey(window, 'j', { metaKey: true });
+  await shortcut();
   await flushMicrotasks(4);
   expect(view.container.querySelector('.companion-quote-chip')?.textContent).toContain('保持显式引用不被覆盖');
 });
@@ -283,25 +245,20 @@ it('全站路由展示对应语境与 1-Tap 意图芯片，点击即填输入框
     ['/studio-critique', '精修工作室', '帮我压测当前稿件'], ['/review', '错题回看', '给我讲清最早走偏的一步'],
     [`/papers/${PAPER_ID}`, '试卷', '给我讲清最早走偏的一步'], ['/onboarding', '开始建档', '一句话帮我建档开局'],
   ];
-  await using view = scoped(await mountComponent(
-    <CompanionLensSlot open route="/today" pageLabel="今天" settings={settings} chats={CHATS}
-      onOpenCompanion={noop} onOpenSettings={noop} />,
-  ));
+  const lens = (route = '/today', label = '今天') => (
+    <CompanionLensSlot open route={route} pageLabel={label} settings={settings} chats={CHATS}
+      onOpenCompanion={noop} onOpenSettings={noop} />
+  );
+  await using view = scoped(await mountComponent(lens()));
   for (const [route, label, expectedChip] of cases) {
-    await view.rerender(
-      <CompanionLensSlot open route={route} pageLabel={label} settings={settings} chats={CHATS}
-        onOpenCompanion={noop} onOpenSettings={noop} />,
-    );
+    await view.rerender(lens(route, label));
     const chips = [...view.container.querySelectorAll<HTMLButtonElement>('.copilot-intent-chip')];
     expect(chips.length).toBeGreaterThanOrEqual(2);
     expect(chips.length).toBeLessThanOrEqual(3);
-    expect(chips.some(c => c.textContent === expectedChip)).toBe(true);
+    expect(chips.map(c => c.textContent), route).toContain(expectedChip);
     expect(view.container.querySelector('.copilot-context-strip')).toBeTruthy();
   }
-  await view.rerender(
-    <CompanionLensSlot open route="/today" pageLabel="今天" settings={settings} chats={CHATS}
-      onOpenCompanion={noop} onOpenSettings={noop} />,
-  );
+  await view.rerender(lens());
   const replanBtn = [...view.container.querySelectorAll<HTMLButtonElement>('.copilot-intent-chip')]
     .find(b => b.textContent === '帮我重排今天计划')!;
   await clickElement(replanBtn);
@@ -325,27 +282,25 @@ it('安全回归 S1–S4：AuthGate 排除、多 Range fail-closed、顶栏按�
   ));
   expect(gate.container.querySelector('.m3-scrim.auth-gate')).toBeTruthy();
   gate.container.querySelector<HTMLInputElement>('input')?.blur();
-  const gateText = gate.container.querySelector('.auth-gate .field-help')!.firstChild!;
-  stubSelection('配对提示', gateText);
-  expect(captureSafePageSelection('/today')).toBeNull();
-  stubSelection('兜底提示', gate.container.querySelector('#fallback-gate')!.firstChild!);
-  expect(captureSafePageSelection('/today')).toBeNull();
-
   const safeA = gate.container.querySelector('#safe-a')!.firstChild!;
   const safeB = gate.container.querySelector('#safe-b')!.firstChild!;
   const secNode = gate.container.querySelector('#sec')!.firstChild!;
-  stubSelection('safe + secret', safeA, [makeRange('安全段A', safeA), makeRange('绝密', secNode)]);
-  expect(captureSafePageSelection('/today')).toBeNull();
-  stubSelection('throws', safeA, [makeRange('安全段A', safeA, {
-    cloneContents: () => { throw new Error('clone failed'); },
-  })]);
-  expect(captureSafePageSelection('/today')).toBeNull();
   const spanning = document.createRange();
   spanning.setStart(safeA, 0);
   spanning.setEnd(safeB, 2);
-  stubSelection('spanning', safeA, [spanning]);
-  expect(captureSafePageSelection('/today')).toBeNull();
-  stubSelection('raw-sel-ignored', safeA, [makeRange('安全段A', safeA), makeRange('安全段B', safeB)]);
+  const safe = makeRange('安全段A', safeA);
+  const failed = makeRange('安全段A', safeA, { cloneContents: () => { throw new Error('clone failed'); } });
+  for (const [label, node, ranges] of [
+    ['配对提示', gate.container.querySelector('.auth-gate .field-help')!.firstChild!, undefined],
+    ['兜底提示', gate.container.querySelector('#fallback-gate')!.firstChild!, undefined],
+    ['safe + secret', safeA, [safe, makeRange('绝密', secNode)]],
+    ['throws', safeA, [failed]],
+    ['spanning', safeA, [spanning]],
+  ] as const) {
+    stubSelection(label, node, ranges);
+    expect(captureSafePageSelection('/today'), label).toBeNull();
+  }
+  stubSelection('raw-sel-ignored', safeA, [safe, makeRange('安全段B', safeB)]);
   expect(captureSafePageSelection('/today')).toBe('安全段A\n安全段B');
 
   await using view = scoped(await mountComponent(renderShell(
@@ -361,8 +316,7 @@ it('安全回归 S1–S4：AuthGate 排除、多 Range fail-closed、顶栏按�
   pw.blur();
   btn.focus();
   await clickElement(btn);
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await flushMicrotasks(6);
+  await settleDrawer();
   expect(view.container.querySelector('.product-shell')?.getAttribute('data-drawer')).toBe('companion');
   expect(view.container.querySelector('.companion-quote-chip')).toBeNull();
 
@@ -373,30 +327,17 @@ it('安全回归 S1–S4：AuthGate 排除、多 Range fail-closed、顶栏按�
   await flushMicrotasks(6);
   expect(view.container.querySelector('.companion-quote-chip')?.textContent).toContain('安全引用内容');
 
-  const fireWatermark = (v: string) => {
-    localStorage.setItem('mangekyo:lifecycle-watermark', v);
-    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
-  };
-  await pressKey(window, 'k', { metaKey: true });
-  expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
-  await act(async () => notifyAccessChange());
-  expect(view.container.querySelector('.cmd-palette')).toBeNull();
-  await pressKey(window, 'k', { metaKey: true });
-  expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
-  await act(async () => fireWatermark('99'));
-  expect(view.container.querySelector('.cmd-palette')).toBeNull();
+  for (const change of [notifyAccessChange, () => advanceWatermark('99')]) {
+    await shortcut('k');
+    expect(view.container.querySelector('.cmd-palette')).toBeTruthy();
+    await act(async () => change());
+    expect(view.container.querySelector('.cmd-palette')).toBeNull();
+  }
 });
 
 it('行为回归 C1–C3：课堂无变化聚焦保错、direct 草稿隔离、锁定态保护 suggestedDraft.force', async () => {
   const block: HandoutBlock = { id: 'b-c1', kind: 'explanation', title: '例题', status: 'presented', markdown: '推导' };
-  const room = makeRoom('sess-c1', block);
-  vi.spyOn(transport, 'api').mockImplementation(async (_path, init) => {
-    if (init?.method === 'POST') throw new Error('网络发送失败');
-    return { id: room.sessionId, status: 'ready', turns: [] };
-  });
-  await using cls = scoped(await mountComponent(
-    <ClassroomCopilotPane room={room} focusedBlock={block} onClearFocus={noop} onHandoutUpdated={noop} />,
-  ));
+  await using cls = await mountClassroom('sess-c1', block, 'offlinePane');
   await act(async () => focusClassroomCopilot({ quote: '已有引用' }));
   await act(async () => cls.container.querySelector('form')!.requestSubmit());
   await flushMicrotasks(6);

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
 import * as deletion from '../deletion-watermark.ts';
@@ -10,7 +10,12 @@ import { WorkbookSurface } from './WorkbookSurface.tsx';
 import * as api from './api.ts';
 import type { WorkbookV2Assessment, WorkbookV2Detail } from './types.ts';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  localStorage.removeItem(deletion.latestKey);
+  history.replaceState(null, '', '/');
+});
 
 function reviewProfile(local: boolean, label: string, model: string) {
   return {
@@ -19,26 +24,21 @@ function reviewProfile(local: boolean, label: string, model: string) {
   };
 }
 
-function mockReviewActions() {
+beforeEach(() => {
+  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
   vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
   vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
-}
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    if (!path.endsWith('/presentation')) return {};
+    return (init?.body as { phase: string }).phase === 'permit' ? { permit: 'granted' } : { recorded: true };
+  });
+});
 
-function mockGrantedReview() {
-  mockReviewActions();
-  vi.spyOn(transport, 'api').mockImplementation(async path =>
-    path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
-}
+const findButton = (root: ParentNode) => (label: string) =>
+  [...root.querySelectorAll('button')].find(b => b.textContent === label);
 
 async function review(local: boolean) {
-  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('wm-1');
-  mockReviewActions();
-  vi.spyOn(transport, 'api').mockImplementation((async (path, init) => {
-    if (path.endsWith('/presentation')) {
-      return (init?.body as { phase: string }).phase === 'permit' ? { permit: 'permit' } : { recorded: true };
-    }
-    return {};
-  }) as typeof transport.api);
+  vi.mocked(deletion.synchronizeDeletion).mockResolvedValue('wm-1');
   const questions = ['one', 'two', 'blank', 'done'].map(id => ({
     id, kind: 'rubric' as const, prompt: '说明理由', selfCheck: false, rubricVersion: 'v1',
   }));
@@ -50,7 +50,9 @@ async function review(local: boolean) {
     id: 'paper', revision: 1, title: '生物', questions,
     attempts: [{
       id: 'attempt', rev: 1, paperRev: 1, questions, requestId: 'original', submittedAt: new Date().toISOString(),
-      feedback: questions.map(q => ({ questionId: q.id, result: 'pending', answer: q.id === 'blank' ? null : '设置对照组' })),
+      feedback: questions.map(q => ({
+        questionId: q.id, result: 'pending', answer: q.id === 'blank' ? null : '设置对照组',
+      })),
       assessments: [...graded],
     }],
   });
@@ -62,13 +64,14 @@ async function review(local: boolean) {
   const initialPaper = paper();
   const render = (accountRevision: string) => {
     const data: transport.Settings = {
-      ...profile, activeProviderId: 'default', routes: { assessment: profile.id }, providers: [{ ...profile, accountRevision }],
-      hasExaKey: false, mcpServers: [], allowSearch: false,
+      ...profile, activeProviderId: 'default', routes: { assessment: profile.id },
+      providers: [{ ...profile, accountRevision }], hasExaKey: false, mcpServers: [], allowSearch: false,
     };
-    return <WorkbookSurface paperId="paper" initialPaper={initialPaper} modelSettings={{ data, reload: vi.fn(), error: false }} />;
+    return <WorkbookSurface paperId="paper" initialPaper={initialPaper}
+      modelSettings={{ data, reload: vi.fn(), error: false }} />;
   };
   const view = await mountComponent(render('account-1'));
-  const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
+  const button = findButton(view.container);
   return { view, button, assess, render, [Symbol.asyncDispose]: view.unmount };
 }
 
@@ -83,7 +86,9 @@ it.each([true, false])('整卷只批改有作答的待批主观题，本机零�
   }
   expect(assess.mock.calls.map(([, , body]) => body.questionId)).toEqual(['one', 'two']);
   for (const [, , body] of assess.mock.calls) {
-    expect(body).toMatchObject({ localOnly: local, accountRevision: 'account-1', consent: 'send-question-answer-rubric' });
+    expect(body).toMatchObject({
+      localOnly: local, accountRevision: 'account-1', consent: 'send-question-answer-rubric',
+    });
   }
   expect(button('确认批改')).toBeUndefined();
   expect(view.container.textContent).not.toContain('批改整卷');
@@ -104,11 +109,9 @@ it.each([false, true])('付费逐题确认后继续批改，账户变更时重�
 
 it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次整卷批改选择（%s）', async mode => {
   localStorage.clear();
-  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
   vi.spyOn(frozen, 'freezeSubmission').mockImplementation(async (_paper, _id, _current, build) => build());
   vi.spyOn(frozen, 'forgetSubmission').mockResolvedValue(undefined);
   vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
-  mockReviewActions();
   const firstDisplay = Promise.withResolvers<{ recorded: boolean }>();
   const displays = new Map<string, AbortSignal | undefined>();
   vi.spyOn(transport, 'api').mockImplementation((async (path, init) => {
@@ -119,7 +122,9 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
     return items[0] === 'one' ? firstDisplay.promise : { recorded: true };
   }) as typeof transport.api);
   const profile = { ...reviewProfile(mode === 'local', '阅卷', 'review-model'), accountRevision: 'account-1' };
-  vi.spyOn(access, 'loadWorkspaceProviders').mockResolvedValue({ providers: [{ ...profile, authorized: mode === 'workspace' }] });
+  vi.spyOn(access, 'loadWorkspaceProviders').mockResolvedValue({
+    providers: [{ ...profile, authorized: mode === 'workspace' }],
+  });
   const questions = ['one', 'two'].map(id => ({
     id, kind: 'bank' as const, prompt: '写出理由', selfCheck: false as const, requiresAssessmentConsent: true as const,
     sourceQuestionRef: { id: 'source-' + id, rev: 1 },
@@ -133,12 +138,15 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   }));
   const assess = vi.spyOn(api, 'assessRubric');
   const data: transport.Settings = {
-    ...profile, activeProviderId: profile.id, providers: [profile], hasExaKey: false, mcpServers: [], allowSearch: false,
+    ...profile, activeProviderId: profile.id, providers: [profile],
+      hasExaKey: false, mcpServers: [], allowSearch: false,
   };
   await using view = scoped(await mountComponent(<WorkbookSurface paperId={paper.id} initialPaper={paper}
     modelSettings={{ data, reload: vi.fn(), error: false }} />));
-  const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
-  const fill = () => setInputValue(view.container.querySelector<HTMLTextAreaElement>('textarea[aria-label=解答]')!, '学科依据');
+  const button = findButton(view.container);
+  const fill = () => setInputValue(
+    view.container.querySelector<HTMLTextAreaElement>('textarea[aria-label=解答]')!, '学科依据',
+  );
   await fill();
   await clickElement(button('下一题 ›')!);
   await fill();
@@ -159,60 +167,57 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   expect(submit).toHaveBeenCalledOnce();
   expect(submit.mock.calls[0]?.[1].assessmentConsent).toEqual(['one', 'two']);
   expect(submit.mock.calls[0]?.[1].assessmentDestination).toEqual(mode === 'paid' ? {
-    providerId: profile.id, baseUrl: profile.baseUrl, model: profile.model, protocol: profile.protocol, accountRevision: 'account-1',
+    providerId: profile.id, baseUrl: profile.baseUrl, model: profile.model,
+      protocol: profile.protocol, accountRevision: 'account-1',
   } : undefined);
   expect(assess).not.toHaveBeenCalled();
   expect(button('确认批改')).toBeUndefined();
 });
 
-it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回批改结果', async () => {
+it('MAN-596 旧式 rubric 自动轮询拉回批改结果，未知配速不显示', async () => {
   vi.useFakeTimers();
-  try {
-    vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
-    mockGrantedReview();
-    const questions = [{ id: 'q1', kind: 'rubric' as const, prompt: '简述动量守恒', selfCheck: false, rubricVersion: 'v1' }];
-    questions.push({ ...questions[0]!, id: 'q2' });
-    const pacing = vi.spyOn(api, 'loadExamPacingMirror').mockResolvedValue({
-      status: 'unknown', positiveStrategyExamples: [], bottleneckItems: [], crossAttemptTradeoffs: [],
-    });
-    const initial: WorkbookV2Detail = {
-      id: 'legacy-paper', revision: 1, title: '旧式主观卷', questions,
-      attempts: [{
-        id: 'att-1', rev: 1, paperRev: 1, questions, requestId: 'req-1', submittedAt: '2026-12-13T04:00:00Z',
-        feedback: [
-          { questionId: 'q1', result: 'pending', answer: '合外力为零' },
-          { questionId: 'q2', result: 'unanswered', answer: null },
-        ],
-        assessments: [], legacyAssessmentQueued: true,
+  const questions = ['q1', 'q2'].map(id => ({
+    id, kind: 'rubric' as const, prompt: '简述动量守恒', selfCheck: false, rubricVersion: 'v1',
+  }));
+  const pacing = vi.spyOn(api, 'loadExamPacingMirror').mockResolvedValue({
+    status: 'unknown', positiveStrategyExamples: [], bottleneckItems: [], crossAttemptTradeoffs: [],
+  });
+  const initial: WorkbookV2Detail = {
+    id: 'legacy-paper', revision: 1, title: '旧式主观卷', questions,
+    attempts: [{
+      id: 'att-1', rev: 1, paperRev: 1, questions, requestId: 'req-1', submittedAt: '2026-12-13T04:00:00Z',
+      feedback: [
+        { questionId: 'q1', result: 'pending', answer: '合外力为零' },
+        { questionId: 'q2', result: 'unanswered', answer: null },
+      ],
+      assessments: [], legacyAssessmentQueued: true,
+    }],
+  };
+  const { legacyAssessmentQueued: _, ...baseAttempt } = initial.attempts![0]!;
+  const settled: WorkbookV2Detail = {
+    ...initial,
+    attempts: [{
+      ...baseAttempt,
+      assessments: [{
+        id: 'g1', questionId: 'q1', verdict: 'correct',
+        feedback: '合外力为零，理由完整。', evidence: ['合外力为零'],
       }],
-    };
-    const { legacyAssessmentQueued: _, ...baseAttempt } = initial.attempts![0]!;
-    const settled: WorkbookV2Detail = {
-      ...initial,
-      attempts: [{
-        ...baseAttempt,
-        assessments: [{ id: 'g1', questionId: 'q1', verdict: 'correct', feedback: '合外力为零，理由完整。', evidence: ['合外力为零'] }],
-      }],
-    };
-    const load = vi.spyOn(api, 'loadPaper').mockResolvedValue(settled);
-    await using view = scoped(await mountComponent(<WorkbookSurface paperId={initial.id} initialPaper={initial} />));
-    const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
-    expect(button('刷新批改进度')).toBeDefined();
-    expect(pacing).not.toHaveBeenCalled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
-    expect(pacing).toHaveBeenCalledWith(initial.id, expect.any(AbortSignal));
-    expect(view.container.querySelector('.wbv2-pacing-mirror')).toBeNull();
-    expect(load).toHaveBeenCalledWith('legacy-paper', expect.any(AbortSignal));
-    expect(view.container.textContent).toContain('合外力为零，理由完整。');
-    expect(button('刷新批改进度')).toBeUndefined();
-  } finally {
-    vi.useRealTimers();
-  }
+    }],
+  };
+  const load = vi.spyOn(api, 'loadPaper').mockResolvedValue(settled);
+  await using view = scoped(await mountComponent(<WorkbookSurface paperId={initial.id} initialPaper={initial} />));
+  const button = findButton(view.container);
+  expect(button('刷新批改进度')).toBeDefined();
+  expect(pacing).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+  expect(pacing).toHaveBeenCalledWith(initial.id, expect.any(AbortSignal));
+  expect(view.container.querySelector('.wbv2-pacing-mirror')).toBeNull();
+  expect(load).toHaveBeenCalledWith('legacy-paper', expect.any(AbortSignal));
+  expect(view.container.textContent).toContain('合外力为零，理由完整。');
+  expect(button('刷新批改进度')).toBeUndefined();
 });
 
-it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无空框且不串位不代填口诀', async () => {
-  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
-  mockGrantedReview();
+function reviewedPaper() {
   vi.spyOn(api, 'loadExamPacingMirror').mockResolvedValue({
     status: 'ready', positiveStrategyExamples: [], bottleneckItems: [],
     crossAttemptTradeoffs: [{
@@ -221,8 +226,6 @@ it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无�
       summaryLabel: 'Δ60',
     }],
   });
-  const markSpy = vi.spyOn(api, 'markCorrected');
-  const saveTakeawaySpy = vi.spyOn(api, 'saveTakeaway');
   const diagramOverlay: WorkbookV2Detail['questions'][number]['diagramOverlay'] = {
     slotId: 'answer', lines: [[0, 0, 1, 0], [1, 0, 1, 1]],
     labels: [{ x: 0.5, y: 0, text: '3' }, { x: 1, y: 0.5, text: '5' }],
@@ -258,6 +261,13 @@ it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无�
       },
     ],
   };
+  return { paper, drawn };
+}
+
+it('MAN-403/558 反思与配速按作答隔离，空白无框也不代填口诀', async () => {
+  const { paper } = reviewedPaper();
+  const markSpy = vi.spyOn(api, 'markCorrected');
+  const saveTakeawaySpy = vi.spyOn(api, 'saveTakeaway');
   await using view = scoped(await mountComponent(<WorkbookSurface paperId={paper.id} initialPaper={paper} />));
   const toggle = () => view.container.querySelector<HTMLButtonElement>('.wbv2-correction-toggle');
   const body = () => view.container.querySelector('.wbv2-correction-reflection-body')?.textContent;
@@ -287,6 +297,17 @@ it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无�
   await clickElement(toggle()!);
   expect(body()).toBe('旧卷 q1 反思：单位未换算');
   expect(body()).not.toContain('漏看初速度方向');
+  const heldPaper: WorkbookV2Detail = {
+    ...paper, attempts: paper.attempts!.map(({ corrections, correctedItemIds, ...rest }) => rest),
+  };
+  await view.rerender(<WorkbookSurface key="held" paperId={paper.id} initialPaper={heldPaper} />);
+  expect(toggle()).toBeNull();
+  expect(view.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+});
+
+it('MAN-529/599 原题链接以作答和题位定位底图，作答失效不能展示最新题', async () => {
+  const { paper, drawn } = reviewedPaper();
+  await using view = scoped(await mountComponent(<WorkbookSurface paperId={paper.id} initialPaper={paper} />));
   const navigate = async (attempt: string) => {
     history.replaceState(null, '', '/papers/p?' + new URLSearchParams({ attempt, item: drawn.id }));
     await view.rerender(<WorkbookSurface key={attempt} paperId={paper.id} initialPaper={paper} />);
@@ -296,39 +317,26 @@ it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无�
   expect(figure?.querySelectorAll('line')).toHaveLength(2);
   expect(figure?.querySelector('figcaption')?.textContent).toContain('3、5');
   expect(await navigate('gone')).toBeNull();
-  expect(view.container.textContent).not.toContain(qsV2[0]!.prompt);
-  history.replaceState(null, '', '/');
-  const heldPaper: WorkbookV2Detail = {
-    ...paper, attempts: paper.attempts!.map(({ corrections: _c, correctedItemIds: _ids, ...rest }) => rest),
-  };
-  await view.rerender(<WorkbookSurface key="held" paperId={paper.id} initialPaper={heldPaper} />);
-  expect(toggle()).toBeNull();
-  expect(view.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+  expect(view.container.textContent).not.toContain(paper.questions[0]!.prompt);
+  expect(view.container.textContent).not.toContain(drawn.prompt);
+});
 
+it.each([403, 404, 410])('MAN-403 水位复核失败 %i 撤下已展开反思', async status => {
+  const { paper } = reviewedPaper();
   localStorage.removeItem(deletion.latestKey);
-  history.replaceState(history.state, '', '/');
-  try {
-    let gen = 0;
-    for (const status of [403, 404, 410]) {
-      const loadSpy = vi.spyOn(api, 'loadPaper')
-        .mockResolvedValueOnce(paper)
-        .mockRejectedValueOnce(new api.ApiError(status, '不可读取'));
-      await using live = scoped(await mountComponent(<WorkbookSurface key={`c3-${status}`} paperId={paper.id} />));
-      await vi.waitFor(() => expect(live.container.querySelector('.wbv2-correction-toggle')).toBeTruthy());
-      await clickElement(live.container.querySelector<HTMLButtonElement>('.wbv2-correction-toggle')!);
-      expect(live.container.textContent).toContain('新卷 q1 反思：漏看初速度方向');
-      localStorage.setItem(deletion.latestKey, String(++gen));
-      await act(async () => { window.dispatchEvent(new Event(deletion.latestKey)); });
-      await vi.waitFor(() => {
-        expect(loadSpy).toHaveBeenCalledTimes(2);
-        expect(live.container.textContent).not.toContain('新卷 q1 反思：漏看初速度方向');
-        expect(live.container.querySelector('.wbv2-correction-reflection')).toBeNull();
-        expect(live.container.textContent).toContain('暂时无法打开试卷');
-      });
-      loadSpy.mockRestore();
-    }
-  } finally {
-    localStorage.removeItem(deletion.latestKey);
-    history.replaceState(history.state, '', '/');
-  }
+  const loadSpy = vi.spyOn(api, 'loadPaper')
+    .mockResolvedValueOnce(paper)
+    .mockRejectedValueOnce(new api.ApiError(status, '不可读取'));
+  await using live = scoped(await mountComponent(<WorkbookSurface paperId={paper.id} />));
+  await vi.waitFor(() => expect(live.container.querySelector('.wbv2-correction-toggle')).toBeTruthy());
+  await clickElement(live.container.querySelector<HTMLButtonElement>('.wbv2-correction-toggle')!);
+  expect(live.container.textContent).toContain('新卷 q1 反思：漏看初速度方向');
+  localStorage.setItem(deletion.latestKey, '1');
+  await act(async () => { window.dispatchEvent(new Event(deletion.latestKey)); });
+  await vi.waitFor(() => {
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+    expect(live.container.textContent).not.toContain('新卷 q1 反思：漏看初速度方向');
+    expect(live.container.querySelector('.wbv2-correction-reflection')).toBeNull();
+    expect(live.container.textContent).toContain('暂时无法打开试卷');
+  });
 });

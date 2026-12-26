@@ -17,14 +17,18 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
-import { acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook } from '../event-hooks.ts';
+import {
+  acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook,
+} from '../event-hooks.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL, openFacultyOrchestrator } from '../faculty-orchestrator.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL, saveLiveOverlays } from '../research-maintenance.ts';
 import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
-import { openResearch } from '../research.ts'; import { openTransparency } from '../transparency.ts';
+import { openTransparency } from '../transparency.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
-import { MAINTENANCE_GRANT, maintenance, maintenanceJobs, TEACH_GRANT } from './fixtures/research-pg.ts';
+import {
+  enablePaidResearch, MAINTENANCE_GRANT, maintenance, maintenanceJobs, TEACH_GRANT,
+} from './fixtures/research-pg.ts';
 
 const step = { skillId: 'maintenance', basisDigest: 'a', signal: new AbortController().signal };
 const sourceId = factId(stableId('man300-source'));
@@ -41,46 +45,59 @@ async function seed(db: Db) {
   return host.snapshot(async tx => agentSources([await teachingRead(tx).fact(sourceId, { mode: 'following' })]));
 }
 
+const effects = (db: Db, label: string, state?: 'done') =>
+  studioHost(db).snapshot(tx => listEffectRows(tx, { label, ...(state && { state }) }));
+const waitForAbort = (signal: AbortSignal) =>
+  new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+
 studioPgTest('MAN-300 Temporal 前台占用同步中断运行中的技能，取消不计入三击', async db => {
-  const lanes = createLanePreemptionController(); const task = lanes.registerPreemptible();
+  const lanes = createLanePreemptionController();
+  const task = lanes.registerPreemptible();
   const started = Promise.withResolvers<void>();
   const running = schedule_agent_job.execute(db, { ...step, signal: task.signal }, async signal => {
-    started.resolve(); await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    started.resolve();
+    await waitForAbort(signal);
     return performance.now();
   });
-  await started.promise; const at = performance.now(); const release = lanes.beginInteractive();
+  await started.promise;
+  const at = performance.now();
+  const release = lanes.beginInteractive();
   try {
-    expect(task.signal.aborted).toBe(true); await expect(running).rejects.toThrow();
+    expect(task.signal.aborted).toBe(true);
+    await expect(running).rejects.toBe(task.signal.reason);
     expect(performance.now() - at).toBeLessThan(200);
+    expect(await effects(db, 'agent-strikes-v1')).toEqual([]);
   } finally {
-    task.dispose(); release();
+    task.dispose();
+    release();
   }
 });
 
 studioPgTest('MAN-300 同依据连续失败与无效合计三次熔断，有效结果清零，新依据可执行', async db => {
-  const run = (value: boolean) => schedule_agent_job.execute(db, step, async () => ({ proposals: value ? ['ok'] : [] }));
-  await run(false); await run(true); await run(false);
-  await expect(schedule_agent_job.execute(db, step, async () => { throw Error('failed'); })).rejects.toThrow('failed');
-  await run(false); const invoke = vi.fn(async () => true);
-  await expect(schedule_agent_job.execute(db, step, invoke)).rejects.toMatchObject({ responseCode: 'circuit_breaker_open' });
-  expect(invoke).not.toHaveBeenCalled();
-  expect(await schedule_agent_job.execute(db, { ...step, basisDigest: 'b' }, invoke)).toBe(true);
-  // 真实技能包装结构 { proposal: { shouldAct: false }, usage } 与 { output: { verdict: 'rework' }, usage } 同样计入三击熔断。
+  const execute = <T>(invoke: () => Promise<T>, basis = step) => schedule_agent_job.execute(db, basis, invoke);
+  const checkBlocked = async (basis: typeof step) => {
+    const invoke = vi.fn(async () => ({ output: { verdict: 'pass' }, usage: {} }));
+    await expect(execute(invoke, basis), basis.basisDigest)
+      .rejects.toMatchObject({ responseCode: 'circuit_breaker_open' });
+    expect(invoke).not.toHaveBeenCalled();
+  };
+  for (const proposals of [[], ['ok'], []]) await execute(async () => ({ proposals }));
+  await expect(execute(async () => { throw Error('failed'); })).rejects.toThrow('failed');
+  await execute(async () => ({ proposals: [] }));
+  await checkBlocked(step);
+  expect(await execute(async () => true, { ...step, basisDigest: 'b' })).toBe(true);
   const wrapped = { ...step, basisDigest: 'wrapped-invalid' };
-  await schedule_agent_job.execute(db, wrapped, async () => ({ proposal: { shouldAct: false }, usage: {} }));
-  await schedule_agent_job.execute(db, wrapped, async () => ({ output: { verdict: 'rework' }, usage: {} }));
-  await schedule_agent_job.execute(db, wrapped, async () => ({ output: { proposals: [] }, usage: {} }));
-  const blocked = vi.fn(async () => ({ output: { verdict: 'pass' }, usage: {} }));
-  await expect(schedule_agent_job.execute(db, wrapped, blocked)).rejects.toMatchObject({ responseCode: 'circuit_breaker_open' });
-  expect(blocked).not.toHaveBeenCalled();
+  for (const value of [
+    { proposal: { shouldAct: false } }, { output: { verdict: 'rework' } }, { output: { proposals: [] } },
+  ]) {
+    await execute(async () => ({ ...value, usage: {} }), wrapped);
+  }
+  await checkBlocked(wrapped);
 });
 
 studioPgTest('MAN-300 同一天共享支出上限，关怀和考前禁止调用', async db => {
-  const [activity, companion] = await loadStudioTestModules('activity', 'companion');
+  const companion = await enablePaidResearch(db, 'man300-config', 0.1);
   const care = openCarePause(db, companion);
-  await openResearch(db, activity, companion).configure({
-    revision: 0, enabled: true, requestId: 'man300-config', dailyBudgetUsd: 0.1, confirmPaidResearch: true,
-  });
   const paid = vi.fn(async () => true);
   const run = () => schedule_agent_job.execute(db, step, async () => {
     await openFacultyBudget(db, 0).reserve(60_000, false).catch(cause => {
@@ -104,7 +121,7 @@ for (const change of [{ retract: true }, { purpose: ['storage'], bumpEpoch: true
     const sources = await seed(db); const started = Promise.withResolvers<void>(); const publish = vi.fn();
     const run = () => schedule_agent_job.execute(db, { ...step, sources }, async signal => {
       started.resolve();
-      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      await waitForAbort(signal);
       return 'late';
     }).then(publish);
     const running = run(); await started.promise;
@@ -125,7 +142,8 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
   await expect(emit(true)).rejects.toThrow('rollback'); expect(await workRows(db)).toHaveLength(0);
   await emit(); await emit(); const rows = await workRows(db); expect(rows).toHaveLength(1);
   expect(JSON.parse(rows[0]!.slotKey)).toEqual({
-    event: 'source.ingested', eventTrigger: 'material_ingested', sources: [{ id: sourceId, rev: 1, epoch: expect.any(String) }],
+    event: 'source.ingested', eventTrigger: 'material_ingested',
+    sources: [{ id: sourceId, rev: 1, epoch: expect.any(String) }],
   });
   expect(JSON.stringify(rows)).not.toContain('仅教学的原件');
   // An unsupported work item gets a receipt without forwarding its payload.
@@ -135,35 +153,30 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
   }));
   expect(await workRows(db)).toHaveLength(2); const paused = vi.fn(async () => true);
   const agent = vi.fn(); const { runJob } = await maintenance(db, { carePause: { paused }, agent });
-  const jobs = maintenanceJobs(db, runJob);
-  try {
-    await relayPending(db, async (ref, id) => {
-      const row = await readWork(db, ref);
-      if (row?.slotType === hookSlot) await relayHook(db, jobs, row.slotKey, ref, id);
-    });
-    const queued = await jobs.list();
-    expect(queued).toMatchObject([{ lane: 'bg-staff-speculative', input: { eventTrigger: 'material_ingested' } }]);
-    expect(JSON.stringify(queued)).not.toContain('仅教学的原件');
-    const skipped = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: 'event-hook-skip-v1', state: 'done' }));
-    expect(skipped.map(({ input, result }) => ({ input, result }))).toEqual([
-      { input: {}, result: { ran: false, reason: 'unsupported_instruction' } },
-    ]); const old = await jobs.start('research_maintenance', { force: false, obsoleteInstruction: 'review' });
-    const doneOld = await jobs.executeJob(old.id);
-    expect(doneOld).toMatchObject({ status: 'done', result: { ran: false, reason: 'unsupported_instruction' } });
-    expect(paused).not.toHaveBeenCalled();
-    expect(await jobs.executeJob(queued[0]!.id)).toMatchObject({ result: { ran: false, reason: 'care_paused' } });
-    expect([paused, agent].map(mock => mock.mock.calls.length)).toEqual([1, 0]);
-    const next = await write(db, (tx, tick) =>
-      acceptHook(tx, tick, hooks.source, 'source.ingested', 1, Date.now() + 3_600_001));
-    expect(next).toEqual(hooks.source.action);
-  } finally {
-    jobs.stop();
-  }
+  using jobs = maintenanceJobs(db, runJob);
+  await relayPending(db, async (ref, id) => {
+    const row = await readWork(db, ref);
+    if (row?.slotType === hookSlot) await relayHook(db, jobs, row.slotKey, ref, id);
+  });
+  const queued = await jobs.list();
+  expect(queued).toMatchObject([{ lane: 'bg-staff-speculative', input: { eventTrigger: 'material_ingested' } }]);
+  expect(JSON.stringify(queued)).not.toContain('仅教学的原件');
+  const skipped = await effects(db, 'event-hook-skip-v1');
+  const unsupported = { ran: false, reason: 'unsupported_instruction' };
+  expect(skipped.map(({ state, input, result }) => ({ state, input, result })))
+    .toEqual([{ state: 'done', input: {}, result: unsupported }]);
+  const old = await jobs.start('research_maintenance', { force: false, obsoleteInstruction: 'review' });
+  expect(await jobs.executeJob(old.id)).toMatchObject({ status: 'done', result: unsupported });
+  expect(paused).not.toHaveBeenCalled();
+  expect(await jobs.executeJob(queued[0]!.id)).toMatchObject({ result: { ran: false, reason: 'care_paused' } });
+  expect([paused, agent].map(mock => mock.mock.calls.length)).toEqual([1, 0]);
+  const next = await write(db, (tx, tick) =>
+    acceptHook(tx, tick, hooks.source, 'source.ingested', 1, Date.now() + 3_600_001));
+  expect(next).toEqual(hooks.source.action);
 });
 
 studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，重放不重复提议或记账', async db => {
   const modules = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
-  const [activity, companion] = modules;
   const { send } = studioTestCommands(db, modules, 'maintenance', 'teaching');
   const ids = ['测量', '单位', '仅保存', '仅教学'].map(key => factId(stableId('maintenance', key)));
   for (const [i, id] of ids.entries()) {
@@ -176,9 +189,7 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
       entry: { kind: 'concept', title: '概念' + i, body: '记录测量结果', tags: [], links: [] },
     });
   }
-  await openResearch(db, activity, companion).configure({
-    revision: 0, enabled: true, requestId: 'maintenance-config', dailyBudgetUsd: 1, confirmPaidResearch: true,
-  });
+  await enablePaidResearch(db, 'maintenance-config', 1);
   const { runJob } = await maintenance(db);
   const proposal = { shouldAct: true, rationale: '量纲关联',
     suggestedEdges: [{ fromId: ids[0], toId: ids[1], kind: 'related_to', rationale: '量纲关联' }] };
@@ -189,15 +200,15 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     { finish_reason: 'length', content: '{"shouldAct":false}' },
     { finish_reason: 'stop', content: JSON.stringify(proposal) },
   ];
-  const sendModel = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+  using sendModel = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
     requests.push(String(init?.body)); const { finish_reason, content } = replies.shift()!;
     return Response.json({
       choices: [{ finish_reason, message: { role: 'assistant', content } }],
       usage: { prompt_tokens: 40, completion_tokens: 12 },
     });
   });
-  const read = (label: string) => studioHost(db).snapshot(tx => listEffectRows(tx, { label, state: 'done' }));
-  const jobs = maintenanceJobs(db, runJob);
+  const read = (label: string) => effects(db, label, 'done');
+  using jobs = maintenanceJobs(db, runJob);
   try {
     const failed = await jobs.start('research_maintenance', { force: true, requestId: 'invalid-maintenance' });
     expect(await jobs.executeJob(failed.id)).toMatchObject({ status: 'failed', error: { code: 'provider_response' } });
@@ -205,8 +216,8 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     expect(await read(MAINTENANCE_CALL_LABEL)).toMatchObject([
       { result: { completed: false, outputs: ['invalid', 'invalid'] } },
     ]); expect(await read(MAINTENANCE_LABEL)).toMatchObject([{ result: { failureCodes: ['provider_response'] } }]);
-    await write(db, (tx, tick) => seedStudioFact(tx, tick, factId(stableId('maintenance-signal')), 'activity.textMaterial',
-      { title: '新信号', text: '新增学习材料' }, ['storage', 'teaching', 'background-research']));
+    await write(db, (tx, tick) => seedStudioFact(tx, tick, stableId('maintenance-signal'),
+      'activity.textMaterial', { title: '新信号', text: '新增学习材料' }, [...MAINTENANCE_GRANT]));
     const job = await jobs.start('research_maintenance', { force: false, eventTrigger: 'material_ingested' });
     const done = { status: 'done', result: { ran: true, proposedEdges: 1 } };
     expect(await jobs.executeJob(job.id)).toMatchObject(done); const reserved = await read('faculty-daily-budget-v1');
@@ -232,21 +243,18 @@ studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，
     expect(requests).toHaveLength(4);
     expect(await read('faculty-daily-budget-v1')).toEqual(reserved);
   } finally {
-    sendModel.mockRestore(); vi.unstubAllEnvs(); jobs.stop();
+    vi.unstubAllEnvs();
   }
 });
 
 studioPgTest('MAN-300 源撤回时取消待投递的耐久任务', async db => {
-  const sources = await seed(db); const jobs = maintenanceJobs(db, async () => ({}));
-  try {
-    const input = { requestId: 'man300-queued', sources };
-    const job = await schedule_agent_job.enqueue(jobs, 'research_maintenance', input);
-    await mutateFactAccess(db, sourceId, { retract: true });
-    expect(await schedule_agent_job.admit(db, jobs, { id: job.id, input })).toBe(false);
-    expect(await jobs.get(job.id)).toMatchObject({ status: 'cancelled' });
-  } finally {
-    jobs.stop();
-  }
+  const sources = await seed(db);
+  using jobs = maintenanceJobs(db, async () => ({}));
+  const input = { requestId: 'man300-queued', sources };
+  const job = await schedule_agent_job.enqueue(jobs, 'research_maintenance', input);
+  await mutateFactAccess(db, sourceId, { retract: true });
+  expect(await schedule_agent_job.admit(db, jobs, { id: job.id, input })).toBe(false);
+  expect(await jobs.get(job.id)).toMatchObject({ status: 'cancelled' });
 });
 
 studioPgTest('MAN-300 遗忘阈值和间隔后复学使用独立冷却，重复投影不追加工作', async db => {
@@ -266,7 +274,8 @@ studioPgTest('MAN-300 遗忘阈值和间隔后复学使用独立冷却，重复�
 studioPgTest('MAN-300 再解读共用提议命令，重放保留原提议且不改写历史作答', async db => {
   const [companion] = await loadStudioTestModules('companion');
   const host = studioHost(db), attemptId = factId(stableId('man300-overlay'));
-  await write(db, (tx, tick) => seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', { answers: { q: '3' } }));
+  const answers = { q: '3' };
+  await write(db, (tx, tick) => seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', { answers }));
   const save = (at: number) => host.lockedTx(tx =>
     saveLiveOverlays(tx, host.boundHandler([companion], createStudioCommandHooks(), tx), [{
       attemptId, targetSlot: 'derived_error_analysis', targetLayer: 'live_overlay', provenance: 'system_inference',
@@ -290,13 +299,16 @@ const ref = (id: string) => JSON.stringify({
 });
 const gardenUsage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
 const metaDraftId = (id: FactId) => questionMetaDraftId({ learner: studioLearner, id, rev: 1 as Revision });
-async function seedGardenQuestion(tx: DbTransaction, tick: Tick, id: FactId, asset: object) {
-  const purpose = [...TEACH_GRANT];
-  await seedStudioFact(tx, tick, id, 'content.asset', asset, purpose);
-  await seedStudioFact(tx, tick, await questionStateId(id), 'content.questionState',
-    { questionId: id, restrictions: [], last: null, recheck: 0 }, purpose);
-  await seedStudioFact(tx, tick, await metaDraftId(id), 'content.questionMetaDraft',
-    { id, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, purpose);
+async function seedGardenQuestion(
+  tx: DbTransaction, tick: Tick, id: FactId, asset: object, purpose: readonly string[] = TEACH_GRANT,
+) {
+  const state = { questionId: id, restrictions: [], last: null, recheck: 0 };
+  const draft = { id, expectedRev: 1, append_metadata: null, basis: [], sticky: false };
+  await seedFactRows(tx, tick, [
+    [id, 'content.asset', asset, purpose],
+    [await questionStateId(id), 'content.questionState', state, purpose],
+    [await metaDraftId(id), 'content.questionMetaDraft', draft, purpose],
+  ]);
 }
 
 studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨报', async db => {
@@ -311,8 +323,10 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   });
   const prepNote = { title: '课前笔记', focusConceptIds: [c], summary: '回顾', actionSteps: ['先读题'] };
   const { run } = await maintenance(db, {
-    agent: async () => ({ proposal: { shouldAct: true, rationale: '整理', suggestedEdges: [], suggestedPrepNote: prepNote },
-      usage: gardenUsage }) as never,
+    agent: async () => ({
+      proposal: { shouldAct: true, rationale: '整理', suggestedEdges: [], suggestedPrepNote: prepNote },
+      usage: gardenUsage,
+    }) as never,
     gardenMeta: async input => ({ draft: { questionId: input.questionId, rationale: '园艺', solutions: [],
       tags: input.questionId === q2 ? [{ kind: 'target_skill', term: '保留', scope: '题', source_ref: ref(q2) }]
         : [{ kind: 'target_skill', term: '幻觉', scope: '题', source_ref: ref(badId) },
@@ -322,11 +336,13 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   expect(result).toMatchObject({ ran: true, zeroOutputStreak: 0, failureCodes: [], gardenedQuestionMeta: 1,
     nonFatalFailures: { count: 2, reasons: ['question_meta_tags_source_ref', 'question_meta_proposal_invalid'] } });
   const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
-  expect(pending.rows).toMatchObject([{ input: { id: q2, append_metadata: { tags: [{ term: '保留', source_ref: ref(q2) }] } } }]);
+  expect(pending.rows).toMatchObject([{
+    input: { id: q2, append_metadata: { tags: [{ term: '保留', source_ref: ref(q2) }] } },
+  }]);
   expect((await openTransparency(db).overnightDigest()).outcomes).toMatchObject([{ kind: 'prep_note', title: '课前笔记' }]);
-  const effects = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
-  expect(effects).toMatchObject([{ result: { inputTokens: 30, outputTokens: 15, zeroOutputStreak: 0 } }]);
-  expect(JSON.stringify([pending.rows, effects])).not.toContain(badId);
+  const runs = await effects(db, MAINTENANCE_LABEL);
+  expect(runs).toMatchObject([{ result: { inputTokens: 30, outputTokens: 15, zeroOutputStreak: 0 } }]);
+  expect(JSON.stringify([pending.rows, runs])).not.toContain(badId);
   const metaRows = await host.snapshot(tx => tx.query(
     "SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
   expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([3, false]);
@@ -340,8 +356,7 @@ studioPgTest('MAN-675 无待办跳过巡航，不发请求也不创建模型效�
   const result = await faculty.advance({ orchestratorRef: stableId('man675') }, step.signal);
   expect(result).toMatchObject({ status: 'skipped', recheckAtMs: expect.any(Number) });
   expect(loadProvider).not.toHaveBeenCalled();
-  const effects = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: FACULTY_CRUISE_EFFECT_LABEL }));
-  expect(effects).toEqual([]);
+  expect(await effects(db, FACULTY_CRUISE_EFFECT_LABEL)).toEqual([]);
 });
 
 studioPgTest('MAN-675 后台维护连续三轮空决策，下一轮在模型调用前熔断', async db => {
@@ -415,36 +430,37 @@ const textExtraction = {
   pages: null, truncated: false, characterCount: 5,
 };
 
-async function runGarden(db: Db, duringDraft: (id: string) => Promise<void>, term = '受限') {
-  const host = studioHost(db);
-  const agent = vi.fn(async (context: unknown) => {
-    expect(JSON.stringify(context)).not.toContain('在途拍卷');
-    return { proposal: { shouldAct: false, rationale: '巡查' }, usage: gardenUsage } as never;
-  });
+async function runGarden(db: Db, duringDraft?: (id: string) => Promise<void>, term = '受限', force = true) {
+  const agent = vi.fn(async (_context: unknown) =>
+    ({ proposal: { shouldAct: false, rationale: '巡查' }, usage: gardenUsage }) as never);
   const gardenCalls: string[] = [];
   const { run } = await maintenance(db, {
     agent,
     gardenMeta: async ({ questionId }) => {
-      gardenCalls.push(questionId); await duringDraft(questionId);
+      gardenCalls.push(questionId);
+      await duringDraft?.(questionId);
       const tags = [{ kind: 'target_skill', term, scope: '题', source_ref: ref(questionId) }];
       return { draft: { questionId, rationale: '园艺', solutions: [], tags }, usage: gardenUsage } as never;
     },
   });
-  const result = await run({ force: true });
-  const effectRows = (label: string) => host.snapshot(tx => listEffectRows(tx, { label }));
-  const callRows = await effectRows(MAINTENANCE_CALL_LABEL), runRows = await effectRows(MAINTENANCE_LABEL);
-  const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
-  expect([agent.mock.calls.length, gardenCalls.length]).toEqual([1, 1]);
+  const result = await run({ force });
+  const callRows = await effects(db, MAINTENANCE_CALL_LABEL);
+  const runRows = await effects(db, MAINTENANCE_LABEL);
+  const pending = await studioHost(db).snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
+  expect(agent, JSON.stringify(result)).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(agent.mock.calls[0]![0])).not.toContain('在途拍卷');
   expect(callRows.some(row => row.state === 'started')).toBe(false);
   return { result, callRows, runRows, pending, gardenCalls };
 }
 
 function expectSettlement(run: Awaited<ReturnType<typeof runGarden>>, outcome: 'accepted' | 'stale' | 'erased') {
+  expect(run.gardenCalls).toHaveLength(1);
   const count = outcome === 'accepted' ? 1 : 0, failureCodes = count ? [] : ['basis_stale'];
   expect(run.result).toMatchObject({ ran: true, failureCodes, gardenedQuestionMeta: count });
   expect(run.runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes } }]);
-  expect(run.pending.rows).toHaveLength(count); const rejected = run.callRows.filter(row => row.state === 'unknown');
-  if (outcome === 'erased') expect(rejected).toHaveLength(0);
+  expect(run.pending.rows).toHaveLength(count);
+  const rejected = run.callRows.filter(row => row.state === 'unknown');
+  if (outcome !== 'stale') expect(rejected).toHaveLength(0);
   if (outcome === 'stale') {
     expect(rejected).toMatchObject([{ result: { rejected: true, status: 409, code: 'basis_stale' } }]);
     expect(JSON.stringify([rejected, run.pending.rows, run.runRows])).not.toContain('受限');
@@ -505,17 +521,40 @@ for (const mode of ['hold', 'epoch'] as const) {
   });
 }
 
+function seedGardenQueue(db: Db, concept: string, questions: FactId[], purpose: readonly string[] = TEACH_GRANT) {
+  return write(db, async (tx, tick) => {
+    await seedConcept(tx, tick, factId(stableId(concept)), '概念');
+    for (const q of questions) await seedGardenQuestion(tx, tick, q, gardenQuestion('题-' + q.slice(-4)), purpose);
+  });
+}
+
+for (const [mode, count] of [['手动', 3], ['自动转手动', 5]] as const) {
+  studioPgTest(`MAN-538 同版待审题让出模型名额，${mode}巡检 ${count} 题`, async db => {
+    const ids = Array.from({ length: count }, (_, i) => factId(stableId('man538', String(i)))).sort();
+    const automatic = mode === '自动转手动';
+    await seedGardenQueue(db, 'man538-c', ids, automatic ? MAINTENANCE_GRANT : TEACH_GRANT);
+    for (const offset of [0, 2, 4]) {
+      const expected = ids.slice(offset, offset + 2);
+      const phase = `第 ${offset / 2 + 1} 轮`;
+      const { gardenCalls, result, pending } = await runGarden(db, undefined, '技能', !automatic || offset > 0);
+      expect(gardenCalls, phase).toEqual(expected);
+      expect(result, phase).toMatchObject({ ran: true, gardenedQuestionMeta: expected.length, failureCodes: [] });
+      const proposed = pending.rows.map(row => (row.input as { id: string }).id).sort();
+      expect(proposed, phase).toEqual(ids.slice(0, offset + 2));
+    }
+  });
+}
+
 studioPgTest('MAN-662 多题园艺撞 basis_stale 后立即早退，不再调用第二题', async db => {
   const [first, second] = orderedIds('man662-garden-a', 'man662-garden-b');
-  await write(db, async (tx, tick) => {
-    await seedConcept(tx, tick, factId(stableId('man662-garden-c')), '概念');
-    for (const q of [first, second]) await seedGardenQuestion(tx, tick, q, gardenQuestion('题-' + q.slice(-4)));
-  });
+  await seedGardenQueue(db, 'man662-garden-c', [first, second]);
   const garden = await runGarden(db, async id => {
     if (id === first) await mutateFactAccess(db, first, { retract: true });
   });
-  expect(garden.gardenCalls).toEqual([first]); expectSettlement(garden, 'stale');
-  expect(garden.callRows.some(row => row.stepKey.includes(second))).toBe(false);
+  expect(garden.gardenCalls).toEqual([first]);
+  expectSettlement(garden, 'stale');
+  const secondKey = stableId('knowledge-maintenance-garden', second, '1', '1');
+  expect(garden.callRows.some(row => row.stepKey.includes(secondKey) || row.stepKey.includes(second))).toBe(false);
 });
 
 for (const mode of ['text', 'failed'] as const) {

@@ -9,7 +9,8 @@ export default async function ({
   const sourceId = stableId('four-page-capture');
   const questionId = stableId('captured-distance-item');
   const currentSource = () => current(sourceId, 'teaching');
-  const read = input => gatherValue(({ read }) => openCapturedAssessment(read, { sourceId, itemId: 'distance', ...input }));
+  const read = input =>
+    gatherValue(({ read }) => openCapturedAssessment(read, { sourceId, itemId: 'distance', ...input }));
   const originals = Array.from({ length: 4 }, (_, index) =>
     jpeg(`page-${index + 1}.jpg`, `fixture:${index}`, String(index + 1)));
   const block = (id, original, layer, data, parentId) => captureBlock(id, { layer, ...data }, original, parentId);
@@ -31,8 +32,10 @@ export default async function ({
   await ingestVisual(sourceId, '四页原件', originals);
   const { accessEpoch, ref } = await currentSource();
   const key = { target: ref, accessEpoch, modelMethod: 'fixture/layers', redInkMeaning: '红笔是事后订正' };
-  const impossible = { ...unknown, body: { ...unknown.body, crop_ref: { ...unknown.body.crop_ref, page: 2 } } };
-  const pageTwo = { ...impossible, body: { ...impossible.body, crop_ref: { ...impossible.body.crop_ref, original: 0 } } };
+  const crop = original => ({ ...unknown, body: {
+    ...unknown.body, crop_ref: { ...unknown.body.crop_ref, original, page: 2 },
+  } });
+  const impossible = crop(unknown.body.crop_ref.original), pageTwo = crop(0);
   const returned = { kind:'paper-return', occurredAt:null, recordedAt:null, retentionPolicy:'retained',
     originals:[originals[0]], unit:{kind:'capture', title:'第 2 页', blocks:[pageTwo]} };
   const id = stableId('capture original page validation');
@@ -61,6 +64,7 @@ export default async function ({
 
   const target = async () => (await currentSource()).ref;
   const confirmBlocks = (target, blocks) => confirmExtraction({ target, blocks });
+  const replace = async entry => confirmBlocks(await target(), blocks.map(b => b === unknown ? entry : b));
   const invalid = block('invalid', 4, 'material', { status:'known', text:'未交原图' });
   await assert.rejects(confirmBlocks(ref, [invalid]), /内容块缺少原图/);
   await confirmBlocks(ref, blocks);
@@ -68,14 +72,14 @@ export default async function ({
   assert.deepEqual([region.id, region.originalSha256, region.candidates], ['faint', originals[2].sha256, ['30','36']]);
   assert.equal((await read({ questionId })).plan.data.kind, 'waiting');
   await send('capture.clarifyExtraction', { target:await target(), blockId:'faint' });
-  const renamed = { ...unknown, id:'faint-again' };
-  assert.equal((await send('capture.clarifyExtraction', { target:await target(), blockId:renamed.id, anchor:renamed })).wrote.length, 0);
-  await send('capture.correctExtraction', { target:await target(), blockId:renamed.id, anchor:renamed, text:'30' });
-  const guessed = block('faint-again', 2, 'handwriting', { ...handwriting, status:'known', text:'36' });
-  const reextract = await confirmBlocks(await target(), blocks.map(entry => entry === unknown ? guessed : entry));
-  assert.equal(reextract.wrote.length, 0);
-  const displaced = block('faint', 3, 'handwriting', { ...handwriting, status:'known', text:'36' });
-  await assert.rejects(confirmBlocks(await target(), blocks.map(entry => entry === unknown ? displaced : entry)), /改指到另一页/);
+  const anchor = { ...unknown, id: 'faint-again' };
+  const edit = async (action, extra = {}) =>
+    send(action, { target: await target(), blockId: anchor.id, anchor, ...extra });
+  assert.equal((await edit('capture.clarifyExtraction')).wrote.length, 0);
+  await edit('capture.correctExtraction', { text: '30' });
+  const guess = (id, page) => block(id, page, 'handwriting', { ...handwriting, status: 'known', text: '36' });
+  assert.equal((await replace(guess(anchor.id, 2))).wrote.length, 0);
+  await assert.rejects(replace(guess(unknown.id, 3)), /改指到另一页/);
   assert.deepEqual(clarificationRegions(await currentSource(), null), []);
 
   const source = await currentSource();
@@ -89,7 +93,8 @@ export default async function ({
     basis: [{ id: sourceId, rev: source.ref.rev, epoch: source.accessEpoch, type: source.type }],
   } });
   const question = written.wrote.find(row => row.id === questionId);
-  const slot = { learner, type: verification.questionVerificationType, key: verification.questionVerificationKey(question) };
+  const keyForQuestion = verification.questionVerificationKey(question);
+  const slot = { learner, type: verification.questionVerificationType, key: keyForQuestion };
   assert.deepEqual((await read({ questionId })).plan.targets, [{ kind: 'slot', ref: slot }]);
   const verifier = content.derivers.get(verification.questionVerificationDeriver);
   assert.equal(verifier.version, verification.questionVerificationMethodVersion);
@@ -104,14 +109,16 @@ export default async function ({
     },
     settle: (sealed, receipts) => {
       const wrong = { ...receipts[1], result: { ...receipts[1].result, result: { answerKey:'36 km' } } };
-      assert.equal(verification.settle(sealed, [receipts[0], wrong, ...receipts.slice(2)]).value.status, 'needs-review');
+      const rejected = verification.settle(sealed, receipts.with(1, wrong));
+      assert.equal(rejected.value.status, 'needs-review');
       return verification.settle(sealed, receipts);
     },
   });
   const observed = await read({ questionId, extraction:'layered' });
   const ready = observed.plan.data;
   assert.equal(ready.kind, 'ready');
-  assert.deepEqual(ready.answers.map(({ id, body }) => [id, body.text, body.sticky, body.crop_ref.original]), [['faint','30',true,2]]);
+  const answers = ready.answers.map(({ id, body }) => [id, body.text, body.sticky, body.crop_ref.original]);
+  assert.deepEqual(answers, [['faint', '30', true, 2]]);
   assert.deepEqual(source.value.originals, originals);
   assert.ok(observed.manifest.inputs.some(entry => entry.kind === 'slot' && entry.derivationId === checked.sealed.id));
   console.log(JSON.stringify({

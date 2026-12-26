@@ -5,11 +5,11 @@ import { hooks } from '../event-hooks.ts';
 const input = { event: hooks.prep.event, count: 2, carePause: false, examTaper: false, now: 20_000_000 };
 
 it.each(Object.values(hooks))('MAN-300 声明求值 $event', rule => {
-  expect(evaluateEventHook(rule, { ...input, event: rule.event })).toEqual(rule.action);
-  expect(evaluateEventHook(rule, { ...input, event: rule.event, lastAt: input.now - 1 })).toBeUndefined();
-  expect(evaluateEventHook(rule, { ...input, event: rule.event, carePause: true })).toBeUndefined();
-  expect(evaluateEventHook(rule, { ...input, event: rule.event, examTaper: true }))
-    .toEqual(rule.quietDuringExamTaper ? undefined : rule.action);
+  const evaluate = (extra = {}) => evaluateEventHook(rule, { ...input, event: rule.event, ...extra });
+  expect(evaluate()).toEqual(rule.action);
+  expect(evaluate({ lastAt: input.now - 1 })).toBeUndefined();
+  expect(evaluate({ carePause: true })).toBeUndefined();
+  expect(evaluate({ examTaper: true })).toEqual(rule.quietDuringExamTaper ? undefined : rule.action);
 });
 
 it('只接受匹配的事件、阈值和冷却边界，可投影或产生黄灯待审意图', () => {
@@ -17,8 +17,8 @@ it('只接受匹配的事件、阈值和冷却边界，可投影或产生黄灯�
   expect(evaluateEventHook(hooks.source, input)).toBeUndefined();
   expect(evaluateEventHook(hooks.prep, { ...input, lastAt: input.now - 4 * 3_600_000 })).toEqual(hooks.prep.action);
   const proposal = { kind: 'proposal', level: 2, topic: 'review' } as const;
-  expect(evaluateEventHook({ ...hooks.prep, quietDuringCarePause: false, action: proposal }, { ...input, carePause: true }))
-    .toEqual(proposal);
+  const review = { ...hooks.prep, quietDuringCarePause: false, action: proposal };
+  expect(evaluateEventHook(review, { ...input, carePause: true })).toEqual(proposal);
 });
 
 it('类型和运行时同时拒绝写事实、弹窗、任意技能、伪装成只读的回调和非黄灯提议', () => {

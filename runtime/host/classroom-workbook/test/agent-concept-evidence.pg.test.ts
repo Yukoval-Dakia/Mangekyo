@@ -8,17 +8,19 @@ import { runSandbox } from '@mangekyo/teaching/agent-tools';
 import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receipts';
 import { studioLearner } from '../../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../../core/record-flow.ts';
+import { readWorkbookDiagnosis } from '../workbook-diagnosis.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { openLearningTestTools } from '../../companion/test/companion-test-helpers.ts';
-import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import {
-  displayPaperItems, expectNoLeaks, lockedWrite, mutateFactAccess, seedStudioBatch, seedStudioFact, studioPgTest,
+  displayPaperItems, expectNoLeaks, lockedWrite, mutateFactAccess, seedStudioBatch, seedStudioFact,
+  seedStudioFacts, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import {
-  companionHolder, conceptId, fixture, id, linkedQuestion, paperId, linkSource, saveSource, scopedPython,
-  seedPaperAttempt, sourcedQuestion,
+  conceptId, fixture, id, linkedQuestion, mixedAttempt, paperId, linkSource, saveSource, scopedPython,
+  recordFirstHint, seedPaperAttempt, sourcedQuestion,
 } from './workbook-evidence.ts';
 
 const purpose = 'teaching';
@@ -42,7 +44,7 @@ for (const swap of [false, true]) {
     const a = await linkedQuestion(base);
     const b = await combination(base);
     const [x, y] = swap ? [b, a] : [a, b];
-    const { paper } = await seedPaperAttempt(base, {
+    const { paper, attempt } = await seedPaperAttempt(base, {
       paperKey: 'both', attemptKey: swap ? 's2' : 's1', questions: [x, { ...y, id: 'q2' }], display: ['q1', 'q2'],
       answer: swap ? { q1: '2', q2: '1' } : { q1: '1', q2: '2' }, grant: true,
     });
@@ -53,15 +55,18 @@ for (const swap of [false, true]) {
     const query = { method: 'evidence_slice' as const, args: { paper_ids: [paper, same.paper] } };
     const result = await tools.preparePython([query], 1);
     if (!result.ok) throw new Error(JSON.stringify(result));
-    const item = { item_novelty: 'isomorphic', help_level: 'independent' };
+    const item = {
+      fact_ref: expect.objectContaining({ id: attempt }), item_novelty: 'isomorphic', help_level: 'independent',
+    };
+    const event = (item_id: string, outcome: string) => expect.objectContaining({ ...item, item_id, outcome });
     // 后提交的同源重做已有判分反馈，即使作答时间相同也不能推断独立。
     expect(result.values[0]).toMatchObject({
       omissions: [{ ref: { id: same.attempt }, item_id: 'q1', reason: 'unwitnessed-independence' }],
-      events: [item, item],
+      events: expect.arrayContaining([event(swap ? 'q2' : 'q1', 'incorrect'), event(swap ? 'q1' : 'q2', 'correct')]),
     });
-    const state = await calibration(base, conceptId);
-    expect(state?.recentIndependentSuccess).not.toBe(true);
-    expect(state?.independentTransferSolved).not.toBe(true);
+    expect(result.values[0]).toMatchObject({ events: { length: 2 } });
+    // 同刻结论冲突使证据不完整，校准应停止，不能凭排序产生成功或迁移结论。
+    expect(await calibration(base, conceptId)).toBeUndefined();
   });
 }
 
@@ -82,7 +87,7 @@ studioPgTest('MAN-584 新题版的新组合完整独立答对才确认迁移，�
     attempt, prior.attempt, prior.paper, question.sourceQuestionRef.id, id('new-a'), id('new-b'), id('second'),
   ]));
   await mutateFactAccess(db, prior.attempt, { purpose: ['storage'], bumpEpoch: true });
-  expect((await inspect())?.independentTransferSolved).not.toBe(true);
+  expect(await inspect()).toMatchObject({ recentIndependentSuccess: true, independentTransferSolved: false });
 });
 
 studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读取模式', async db => {
@@ -111,9 +116,8 @@ studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读�
   });
   const allowed = [['pinned'], ['following']], blocked = [undefined, undefined];
   expect([await inspect(), await inspect(true)]).toEqual([allowed, blocked]);
-  const hold = await companionHolder(db);
   for (const held of [true, false]) {
-    await hold('hold-' + held, conceptId, held);
+    await base.hold('hold-' + held, conceptId, held);
     expect(await inspect()).toEqual(held ? blocked : allowed);
   }
   await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
@@ -125,15 +129,10 @@ studioPgTest('MAN-631 仅有受助作答时，校准保留确定概念的题目�
   const { host, send, workbook, savePaper, submit, now } = context;
   const { conceptIds: _, ...question } = await linkedQuestion(context);
   await linkSource(send, await saveSource(send, '另一题', 'other'), 'unused');
-  const paper = id('linked'), focusId = id('helped'), issuance = { id: paper, rev: 1 };
+  const paper = id('linked'), focusId = id('helped');
   await savePaper('linked', paper, [question]);
   await displayPaperItems(workbook, paper, 1, [question.id]);
-  await send('activity.recordHelpExposure', 'hint', {
-    id: id('hint'), data: {
-      kind: 'displayed', mount: { activityId: paper, issuance, item: { itemId: question.id } },
-      alsoAppliesTo: [], content: issuance, step: { kind: 'hint_l1', order: 1 },
-    },
-  });
+  await recordFirstHint(send, paper, 1, question.id);
   // 普通提示默认仅存储。为教学读取同时授权当前记录和固定的首版回执。
   await mutateFactAccess(db, id('hint'), { purpose: ['storage', purpose] });
   await db.tx({ learner: studioLearner }, tx => tx.query(
@@ -167,18 +166,23 @@ studioPgTest('MAN-616 工作区无槽概念按本人的独立作答复用图谱�
   expect((await access.flow(conceptId)).mastery).toMatchObject({
     beliefState: 'observed', independentCount: 2, evidenceCount: 2, retrievability: expect.any(Number),
   });
-  await (await companionHolder(db))('pause', first, true);
-  expect((await access.flow(conceptId)).mastery.independentCount ?? 0).toBeLessThan(2);
+  await base.hold('pause', first, true);
+  expect((await access.flow(conceptId)).mastery.independentCount).toBe(1);
 });
 
 studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍以同一原卷独立作答为证', async db => {
-  const { host, workbook, firstAnswer, now, paper, question } = await fixture(db);
+  const base = await fixture(db);
+  const { host, workbook, firstAnswer, now, paper, question } = base;
   const focusId = await firstAnswer();
   await workbook.setTeaching(paperId, focusId, { paperRev: 1, attemptRev: 1, enabled: true });
   const unrelated = { ...paper, questions: [{ ...question, conceptIds: [] }] };
   const original = await host.snapshot(tx => host.read(tx, purpose).fact(focusId, { mode: 'following' }));
   const time = Date.parse(now);
   const inspect = () => host.snapshot(async tx => {
+    const witnesses = new Set<string>();
+    const diagnosis = await readWorkbookDiagnosis(tx, focusId, {
+      maySend: () => true, track: fact => { witnesses.add(fact.ref.id); },
+    });
     const guard = { localHour: 12 };
     const agent = await collectCalibration(tx, { guard, focusId, submittedAtMs: time });
     const graph = await readMasterySnapshot(tx, purpose, async () => {}, now);
@@ -186,21 +190,23 @@ studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍�
       purpose, workbookEvidence: 'mastery', learningAsOfMs: time,
     });
     return {
-      outcome: agent?.recentOutcome, sources: agent?.basis.map(w => w.fact.ref.id),
+      diagnosis, witnesses, outcome: agent?.recentOutcome, sources: agent?.basis.map(w => w.fact.ref.id),
       graph: graph.attempts.map(row => [row.submission.id, row.outcome]),
       papers: [...graph.paperCandidates.keys()], flow: snap.masteryByConcept?.get(conceptId),
       basis: snap.masteryBasisByConcept?.get(conceptId),
     };
   });
   const target = await inspect();
+  expect([...target.witnesses]).toEqual(expect.arrayContaining([focusId, paperId]));
   expect(target).toMatchObject({
+    diagnosis: { id: focusId, questions: [{ assessment: { verdict: 'incorrect' }, independence: 'independent' }] },
     outcome: 'incorrect', sources: expect.arrayContaining([focusId, paperId]),
     graph: [[focusId, 'incorrect']], papers: [paperId], flow: { independentCount: 1, level: 'fragile' },
     basis: expect.arrayContaining([focusId]),
   });
   let count = 1;
   for (const total of [255, 256, 257, 640]) {
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await lockedWrite(db, async (tx, tick) => {
       const papers = [], attempts = [];
       while (count < total) {
         const key = String(count++).padStart(12, '0');
@@ -214,8 +220,8 @@ studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍�
       }
       if (papers.length) await seedStudioBatch(tx, tick, 'activity.workbookPaper', papers, [purpose]);
       await seedStudioBatch(tx, tick, original.type, attempts, [purpose]);
-    }));
-    expect(await inspect()).toEqual(target);
+    });
+    expect(await inspect(), `提交总数 ${total}`).toEqual(target);
   }
   await host.snapshot(async tx => {
     const evidence = await readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable, {
@@ -290,7 +296,7 @@ studioPgTest('MAN-585 仅有跨周受控后测，次日校准按两次独立作�
   await using python = scopedPython();
   const { submit } = posttests(base, openRetention(db, base.activity, undefined, python));
   const day = 86_400_000, start = Date.now();
-  const ids = [];
+  const tests = [];
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
     for (const [offset, answer] of [[0, '2'], [7, '1']] as const) {
@@ -299,14 +305,15 @@ studioPgTest('MAN-585 仅有跨周受控后测，次日校准按两次独立作�
       const { source, item } = await sourcedQuestion(base, 'source-' + offset, prompt);
       await linkSource(base.send, source, 'link-' + offset);
       const { attemptId, issue, paper } = await submit(item, answer, '-' + offset);
-      ids.push(attemptId, issue.id, paper, source.id);
+      tests.push({ attemptId, issueId: issue.id, paper, sourceId: source.id });
     }
     vi.setSystemTime(start + 8 * day);
     const inspect = () => calibration(base, conceptId, Date.now());
     const result = await inspect();
     expect(result?.targetConceptState).toBe('fragile');
+    const ids = tests.flatMap(t => [t.attemptId, t.issueId, t.paper, t.sourceId]);
     expect(result?.basis.map(w => w.fact.ref.id)).toEqual(expect.arrayContaining(ids));
-    await mutateFactAccess(db, ids[5]!, { purpose: ['storage'], bumpEpoch: true });
+    await mutateFactAccess(db, tests[1]!.issueId, { purpose: ['storage'], bumpEpoch: true });
     expect((await inspect())?.targetConceptState).toBeUndefined();
   } finally { vi.useRealTimers(); }
 });
@@ -350,7 +357,7 @@ studioPgTest('MAN-631 受控后测按已发放的冻结来源归属，失去凭�
 });
 
 studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，未知曝光不冒充未曝光', async db => {
-  const { host, send } = await fixture(db);
+  const { host, send, hold } = await fixture(db);
   const turn = id('python'), legacy = id('legacy');
   const source = { id: id('bank'), rev: 1, accessEpoch: '0' };
   const secret = 'private-grading-basis';
@@ -365,10 +372,7 @@ studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，
     id: legacy, entry: { kind: 'concept', title: '旧知识点', body: '加法', tags: [], links: [] }, basis: [],
   }, purpose);
   const to = { id: legacy, rev: 1, accessEpoch: '0' };
-  await send('content.createKnowledgeEdge', 'old-link', { id: id('old-link'), purpose, edge: {
-    kind: 'targets_concept', scope: '基础', sourceUses: [source, to],
-    from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: to },
-  } }, purpose);
+  await linkSource(send, source, 'old-link', legacy);
   const seen = new Set<string>();
   let blocked: string | undefined;
   const tools = openLearningTestTools(db, turn, {
@@ -413,20 +417,17 @@ studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，
   blocked = source.id;
   expect(await tools.preparePython([query(conceptId)], 5)).toMatchObject(empty);
   blocked = undefined;
-  const [companion] = await loadStudioTestModules('companion');
-  const commands = studioTestCommands(db, [companion], 'holds', 'storage');
-  await commands.send('companion.setMemoryHold', 'hold', { target: conceptId, held: true });
+  await hold('hold', conceptId, true);
   expect(await tools.preparePython([query(conceptId)], 6)).toMatchObject({ ok: false });
   expect(await tools.preparePython(reads, 1)).toMatchObject({ ok: false, code: 'access_revoked' });
-  await commands.send('companion.setMemoryHold', 'restore', { target: conceptId, held: false });
+  await hold('restore', conceptId, false);
   await mutateFactAccess(db, id('old-link'), { retract: true });
   expect(await tools.preparePython([query(legacy)], 7)).toMatchObject(empty);
   const practice = await arithmeticPracticePaperId(source.id);
   const custody = await practiceCustodyId(practice);
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, custody, 'activity.practiceCustody', {
-      question: source, paper: { id: practice, rev: 1 }, kind: 'sealed', savedAt: new Date().toISOString(),
-    }, ['storage'])));
+  await seedStudioFacts(db, [[custody, 'activity.practiceCustody', {
+    question: source, paper: { id: practice, rev: 1 }, kind: 'sealed', savedAt: new Date().toISOString(),
+  }, ['storage']]]);
   expect(await tools.preparePython([query(conceptId)], 8)).toMatchObject(empty);
   await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
   expect(await tools.preparePython([query(conceptId)], 9)).toMatchObject({ ok: false });
@@ -434,15 +435,12 @@ studioPgTest('MAN-631 Python 同一题面经新旧概念核验并记录依据，
 
 studioPgTest('MAN-631 暂缓整卷错题时保留同卷独立答对项', async db => {
   const base = await fixture(db);
-  const { host, createConcept, question, now } = base;
-  const peer = id('peer');
-  await createConcept('peer', peer, '合并同类项');
-  const { attempt } = await seedPaperAttempt(base, {
-    paperKey: 'mixed', attemptKey: 'mixed-answer', display: ['q1', 'q2'], answer: { q1: '1', q2: '2' },
-    questions: [question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] }],
-  });
-  const snapshot = await host.snapshot(tx => readMasterySnapshot(tx, 'storage', async () => {}, now, purpose, undefined, {
-    held: new Set([attempt, conceptId]), suppressedConcepts: new Set([conceptId]),
-  }));
+  const { host, now } = base;
+  const { peer, attempt } = await mixedAttempt(base);
+  const snapshot = await host.snapshot(tx => readMasterySnapshot(
+    tx, 'storage', async () => {}, now, purpose, undefined, {
+      held: new Set([attempt, conceptId]), suppressedConcepts: new Set([conceptId]),
+    },
+  ));
   expect(snapshot.attempts.map(row => [row.conceptId, row.outcome])).toEqual([[peer, 'correct']]);
 });

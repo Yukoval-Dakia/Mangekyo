@@ -8,63 +8,55 @@ import {
 import { checkBudget } from './validator.ts';
 
 describe('checkBudget', () => {
-  it('enforces nesting, nodes, objects, points, assets, textUnits, and values limits', () => {
-    expect(checkBudget({ ok: true })).toBeUndefined();
-
-    // Nesting > 24
-    let deep: unknown = 'leaf';
-    for (let i = 0; i < 26; i++) deep = { next: deep };
-    expect(checkBudget(deep)).toContain('nesting budget');
-
-    // Nodes budget
-    expect(checkBudget({ nodes: Array.from({ length: artifactLimits.nodes + 1 }, () => 1) })).toContain('nodes budget');
-
-    // Objects budget
-    expect(checkBudget({ objects: Array.from({ length: artifactLimits.objects + 1 }, () => 1) })).toContain('objects budget');
-
-    // Points via curve.values and compare curves
-    expect(checkBudget({ kind: 'curve', values: Array.from({ length: artifactLimits.points + 1 }, () => 0) })).toContain('points budget');
-    expect(
-      checkBudget({
-        kind: 'compare',
-        learnerCurve: { values: Array.from({ length: 2050 }, () => 0) },
-        verifiedCurve: { values: Array.from({ length: 2050 }, () => 1) },
-      }),
-    ).toContain('points budget');
-
-    // Assets budget (>4)
-    expect(
-      checkBudget(Array.from({ length: artifactLimits.assets + 1 }, () => ({ kind: 'asset' }))),
-    ).toContain('assets budget');
-
-    // Text units budget
-    expect(checkBudget('x'.repeat(artifactLimits.textUnits + 1))).toContain('textUnits budget');
-
-    // Values budget
-    expect(checkBudget(Array.from({ length: artifactLimits.values + 1 }, () => 0))).toContain('values budget');
+  const { nodes, objects, points, assets, textUnits, values } = artifactLimits;
+  const samples = (n: number) => Array<number>(n).fill(0);
+  const nested = (n: number) => samples(n).reduce<unknown>(next => ({ next }), 'leaf');
+  it('accepts a plain object', () => expect(checkBudget({ ok: true })).toBeUndefined());
+  it.each([
+    ['nesting', 24, nested],
+    ['nodes', nodes, (n: number) => ({ nodes: samples(n) })],
+    ['objects', objects, (n: number) => ({ objects: samples(n) })],
+    ['points', points, (n: number) => ({ kind: 'curve', values: samples(n) })],
+    ['points', points, (n: number) => ({
+      kind: 'compare',
+      learnerCurve: { values: samples(Math.floor(n / 2)) },
+      verifiedCurve: { values: samples(Math.ceil(n / 2)) },
+    })],
+    ['assets', assets, (n: number) => Array.from({ length: n }, () => ({ kind: 'asset' }))],
+    ['textUnits', textUnits, (n: number) => 'x'.repeat(n)],
+    ['values', values, (n: number) => samples(n - 1)], // The root array is charged too.
+  ] as const)('accepts exactly the %s budget and rejects one more (#%#)', (key, limit, build) => {
+    expect(checkBudget(build(limit))).toBeUndefined();
+    expect(checkBudget(build(limit + 1))).toContain(key + ' budget');
   });
 });
 
 describe('mkx intelligent-ui defaults and streaming', () => {
-  it('tolerates streaming Compare and partial attrs while keeping non-streaming strict', () => {
-    for (const prefix of [
-      '<Compare>',
-      '<Compare><Card>左栏</Card>',
-      '<Compare><Card>左栏</Card><Card>右',
-      '<Stack><Line x1={0} y1={0} x2={10} y2={10} stroke="primary" stroke',
-      '<Stage><Path d="M0 0 L10 10" st',
-      '<Stack><Card>值 {2*v',
-    ]) {
-      expect(validateMkxSource(prefix, { streaming: true }).ok, prefix).toBe(true);
-    }
-    expect(validateMkxSource('<Compare><Card>左栏</Card></Compare>', { streaming: true }).ok).toBe(false);
-    const three = '<Compare><Card>1</Card><Card>2</Card><Card>3</Card>';
-    expect(validateMkxSource(three, { streaming: true }).ok).toBe(false);
-    expect(validateMkxSource('<Compare><Card>左栏</Card>').ok).toBe(false);
-    expect(validateMkxSource('<Line x1={0} y1={0} x2={1} y2={1} stroke="primary" stroke="accent"/>').ok).toBe(false);
+  it.each([
+    '<Compare>',
+    '<Compare><Card>左栏</Card>',
+    '<Compare><Card>左栏</Card><Card>右',
+    '<Stack><Line x1={0} y1={0} x2={10} y2={10} stroke="primary" stroke',
+    '<Stage><Path d="M0 0 L10 10" st',
+    '<Stack><Card>值 {2*v',
+  ])('tolerates incomplete streaming markup %s', prefix => {
+    expect(validateMkxSource(prefix, { streaming: true }).ok).toBe(true);
   });
 
-  it('supports zero-boilerplate defaults while enforcing PredictGate and assessment safety', () => {
+  it.each([
+    ['<Compare><Card>左栏</Card></Compare>', { streaming: true }],
+    ['<Compare><Card>1</Card><Card>2</Card><Card>3</Card>', { streaming: true }],
+    ['<Compare><Card>左栏</Card>', {}],
+    ['<Line x1={0} y1={0} x2={1} y2={1} stroke="primary" stroke="accent"/>', {}],
+    ['<PredictGate skippable={false}>x</PredictGate>', {}],
+    ['<PredictGate skippable="false">x</PredictGate>', {}],
+    ['<PredictGate>x</PredictGate>', { mode: 'assessment' }],
+    ['<PredictGate>x</PredictGate>', { mode: 'prompt' }],
+  ] as const)('rejects %s with options %j', (source, options) => {
+    expect(validateMkxSource(source, options).ok).toBe(false);
+  });
+
+  it('resolves default values and slider steps in illustrations', () => {
     const minimal = [
       '<State name="v"/>',
       '<Derive name="s" expr={3*v}/>',
@@ -78,20 +70,13 @@ describe('mkx intelligent-ui defaults and streaming', () => {
     expect(validateMkxSource(minimal).ok).toBe(true);
     expect(validateMkxIllustration(minimal).ok).toBe(true);
 
-    expect(validateMkxSource('<PredictGate skippable={false}>x</PredictGate>').ok).toBe(false);
-    expect(validateMkxSource('<PredictGate skippable="false">x</PredictGate>').ok).toBe(false);
-    expect(validateMkxSource('<PredictGate>x</PredictGate>', { mode: 'assessment' }).ok).toBe(false);
-    expect(validateMkxSource('<PredictGate>x</PredictGate>', { mode: 'prompt' }).ok).toBe(false);
-
-    const doc = parseMkx('<State name="a"/><State name="b"/><Slider bind="a"/><Slider bind="b" min={2} max={8}/>');
+    const doc = parseMkx('<State name="a"/><State name="b"/><Slider bind="a"/><Slider bind="b" min={2} max={8}/>'
+      + '<Slider bind="p" min={0} max={1}/>');
     const elems = doc.children.filter((n): n is MkxElement => n.kind === 'element');
     const decls = new Map(elems.filter(n => n.tag === 'State').map(n => [String(n.attrs.name), n]));
     const sliders = new Map(elems.filter(n => n.tag === 'Slider').map(n => [String(n.attrs.bind), n]));
     expect(sliderSettings(sliders.get('a')!, {})).toMatchObject({ min: 0, max: 10, step: 1 });
-    const unitSlider = parseMkx('<Slider bind="p" min={0} max={1}/>').children[0]!;
-    if (unitSlider.kind === 'element') {
-      expect(sliderSettings(unitSlider, {})).toMatchObject({ min: 0, max: 1, step: 0.1 });
-    }
+    expect(sliderSettings(sliders.get('p')!, {})).toMatchObject({ min: 0, max: 1, step: 0.1 });
     expect(resolveMkxValues(decls, {}, undefined, sliders).vars).toEqual({ a: 0, b: 2 });
   });
 
@@ -100,8 +85,8 @@ describe('mkx intelligent-ui defaults and streaming', () => {
     const blocks = splitMkxSegments(readFileSync(guidePath, 'utf8')).filter(s => s.kind === 'mkx');
     expect(blocks.length).toBeGreaterThan(0);
     for (const block of blocks) {
-      expect(block.closed).toBe(true);
-      expect(validateMkxIllustration(block.source).ok).toBe(true);
+      expect(block.closed, block.source).toBe(true);
+      expect(validateMkxIllustration(block.source).ok, block.source).toBe(true);
     }
   });
 

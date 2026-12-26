@@ -1,29 +1,28 @@
 import { expect, it, vi } from 'vitest';
 import { factId, newUlid, readWork, relayPending, workerStorage, type Db } from '@mangekyo/kernel/host-api';
 import { defaultStored, flatten } from '@mangekyo/executor-llm-transport/settings';
-import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { conceptAsset, seedStudioFacts } from '../../companion/test/fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { intakeIdFor, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { intakeIdFor, stableId, studioHost } from '../../core/identity.ts';
 import { openIntake } from '../../core/intake.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { scheduleMaintenance } from '../event-hooks.ts';
-import { MAINTENANCE_GRANT, maintenance as openMaintenance, maintenanceJobs } from './fixtures/research-pg.ts';
+import {
+  MAINTENANCE_GRANT, maintenance as openMaintenance, maintenanceJobs, researchDatabase as database,
+} from './fixtures/research-pg.ts';
 import { openFacultyOrchestrator } from '../faculty-orchestrator.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../faculty-wake.ts';
 import { openMemoryNetwork } from '../memory-network.ts';
 import { openResearch } from '../research.ts';
 
-const database = (run: Parameters<typeof withLearnerDatabase>[1]) =>
-  withLearnerDatabase(studioLearner, run, { postgres: Boolean(testDatabaseUrl) });
 const coolingTimeMs = 4 * 60 * 60_000;
 
-it('MAN-82 巡航让位给学习事件，空闲补位去重，重放备课回执不重置熔断', { timeout: 30_000 }, async () => {
-  await database(async db => {
+it('MAN-82 巡航让位、空闲去重、重放备课不重置熔断，MAN-594 手动忙碌重放', { timeout: 30_000 }, () =>
+  database(async db => {
     const [companion] = await loadStudioTestModules('companion');
     const id = factId(stableId('man82-concept'));
     await seedStudioFacts(db, [[id, 'content.asset', conceptAsset('力'), MAINTENANCE_GRANT]]);
@@ -39,7 +38,7 @@ it('MAN-82 巡航让位给学习事件，空闲补位去重，重放备课回执
     const start = new Date().setHours(12, 0, 0, 0);
     const maintenance = await openMaintenance(db, { agent, now: () => new Date(start) });
     const kind = 'research_maintenance';
-    const jobs = maintenanceJobs(db, maintenance.runJob);
+    using jobs = maintenanceJobs(db, maintenance.runJob);
     try {
       const signal = new AbortController().signal;
       const faculty = openFacultyOrchestrator({
@@ -54,17 +53,19 @@ it('MAN-82 巡航让位给学习事件，空闲补位去重，重放备课回执
       expect(await jobs.list({ kind })).toHaveLength(1);
       await jobs.cancel(event!.id);
       await advance();
-      const [idle] = await jobs.list({ kind, status: 'running' });
-      const running = jobs.executeJob(idle!.id);
+      const pending = await jobs.list({ kind, status: 'running' });
+      expect(pending).toHaveLength(1);
+      const running = jobs.executeJob(pending[0]!.id);
       await started.promise;
       const manual = await scheduleMaintenance(db, jobs, {
         kind: 'explicit', options: { force: true, requestId: 'man594-manual' },
       });
-      for (const replay of [false, true]) {
-        expect(await jobs.executeJob(manual!.id), String(replay)).toMatchObject({
+      for (const phase of ['首次', '重放']) {
+        expect(await jobs.executeJob(manual!.id), phase).toMatchObject({
           status: 'done', result: { ran: false, reason: 'maintenance_busy' },
         });
       }
+      expect(agent).toHaveBeenCalledTimes(1);
       finish.resolve();
       expect(await running).toMatchObject({ result: { prepNoteId: expect.any(String) } });
       await advance();
@@ -78,13 +79,12 @@ it('MAN-82 巡航让位给学习事件，空闲补位去重，重放备课回执
       expect(agent).toHaveBeenCalledTimes(4);
     } finally {
       finish.resolve();
-      jobs.stop();
     }
-  });
-});
+  }));
 
 function temporal(db: Db, getFaculty: () => ReturnType<typeof openFacultyOrchestrator>) {
-  const signalWithStart = vi.fn(async (_workflow: string, _options: { workflowId: string; signalArgs: unknown[] }) => ({}));
+  type SignalOptions = { workflowId: string; signalArgs: unknown[] };
+  const signalWithStart = vi.fn(async (_workflow: string, _options: SignalOptions) => ({}));
   const client = { workflow: { signalWithStart } } as never;
   const drain = () => relayPending(db, async (ref, intent) => {
     const work = await readWork(db, ref);
@@ -165,7 +165,10 @@ it('MAN-283 HTTP 设置写入热启动与更新，首次关闭和启动失败都
 
     const budget = openFacultyBudget(db, 0);
     const simultaneous = await Promise.allSettled([budget.reserve(60_000, false), budget.reserve(60_000, false)]);
-    expect(simultaneous.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(simultaneous).toContainEqual({ status: 'fulfilled', value: undefined });
+    expect(simultaneous).toContainEqual({
+      status: 'rejected', reason: expect.objectContaining({ responseCode: 'faculty_budget_exhausted' }),
+    });
     await openFacultyBudget(db, 0).reserve(40_000, false);
     expect((await api('GET', path)).body).toMatchObject({ status: 'cloud_budget_used' });
     await care.pause('pause');
@@ -184,7 +187,9 @@ it('MAN-283 无嘱托也能唤醒合规的错题、交入和纠偏，按库滚�
   const config = openStudioTestConfig('man283-', {}, { intake: true });
   onTestFinished(() => config.close());
   await database(async db => {
-    const [activity, companion, capture, content] = await loadStudioTestModules('activity', 'companion', 'capture', 'content');
+    const [activity, companion, capture, content] = await loadStudioTestModules(
+      'activity', 'companion', 'capture', 'content',
+    );
     const research = openResearch(db, activity, companion);
     await research.configure({ requestId: 'man283-enable', revision: 0, enabled: true });
     let now = Date.now();
@@ -203,9 +208,12 @@ it('MAN-283 无嘱托也能唤醒合规的错题、交入和纠偏，按库滚�
     expect(await wake('on_attempt_assessed', '另一道错题')).toBe(false);
     expect(await wake('on_attempt_assessed', '力学', miss)).toBe(false);
 
-    const intake = openIntake(db, capture, content, createStudioCommandHooks({ afterFactsChanged: enqueueFacultyFactWakes }));
+    const hooks = createStudioCommandHooks({ afterFactsChanged: enqueueFacultyFactWakes });
+    const intake = openIntake(db, capture, content, hooks);
     const note = (requestId: string, purposePreset: 'save_only' | 'learning') =>
-      intake.capture({ requestId: 'man283-' + requestId, purposePreset, filename: '力学笔记.txt', bytes: Buffer.from('先检查受力方向。') });
+      intake.capture({
+        requestId: 'man283-' + requestId, purposePreset, filename: '力学笔记.txt', bytes: Buffer.from('先检查受力方向。'),
+      });
     await note('private', 'save_only');
     await drain();
     expect(signals()).toHaveLength(1);

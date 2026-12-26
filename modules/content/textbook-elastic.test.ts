@@ -6,7 +6,9 @@ import { classifyBlockLayer, projectElasticTextbook, resolveDerivationOrigin } f
 
 it('MAN-350 已稳概念保留最新亲笔口诀，与近期错因共存且不放宽普通痕迹的用途', () => {
   const asOf = '2026-12-14';
-  const own = { kind: 'own_words', conceptId: 'c', purposes: ['storage'], text: '亲笔', occurredAt: '2026-01-02' } as const;
+  const own = {
+    kind: 'own_words', conceptId: 'c', purposes: ['storage'], text: '亲笔', occurredAt: '2026-01-02',
+  } as const;
   const mistake = { ...own, kind: 'mistake', conceptId: 'd', text: '错因', occurredAt: '2026-12-13' } as const;
   const { blocks } = projectElasticTextbook({
     asOf, page: { title: '代数', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '移项' } }] },

@@ -1,9 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tempRepoFixture } from '../fixtures/temp-repo.mjs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { flashRoute, reviewSourcesCovered, solveLive } from './solvers.mjs';
-import { collect, gradeRow, loadCases, suiteMetrics } from './run.mjs';
+import { collect, gradeRow, inputDigest, loadCases, suiteMetrics } from './run.mjs';
 import { evaluateGates } from './report.mjs';
 import { adaptiveSummary, compareStudio, studioSummary } from './agent-report.mjs';
 import { reviewDocument } from './review-document.mjs';
@@ -24,14 +23,17 @@ it('核对保留输入、反例有效域及边注预测，拒绝未声明运算'
 
 it('projects only visible answers into inert offline review data', () => {
   const text = '</script> $& <img> "quoted"';
-  const rows = new Map([['a', { id: 'a', input: { prompt: 'A' }, expected: {}, observed: { text, reasoningContent: 'PRIVATE' } }]]);
-  const records = JSON.parse(reviewDocument({ after: {} }, rows, rows, new Map()).match(/id="data">([^<]+)<\/script>/)[1]).rows;
+  const observed = { text, reasoningContent: 'PRIVATE' };
+  const rows = new Map([['a', { id: 'a', input: { prompt: 'A' }, expected: {}, observed }]]);
+  const html = reviewDocument({ after: {} }, rows, rows, new Map());
+  const { rows: records } = JSON.parse(html.match(/id="data">([^<]+)<\/script>/)[1]);
   expect([records[0].before.answer, JSON.stringify(records).includes('PRIVATE')]).toEqual([text, false]);
 });
 
 it('counts receipts once, separates identical case names across lanes and surfaces missing traffic', () => {
   const usage = { prompt_tokens: 4, cache_total_input_tokens: 11, cache_read_input_tokens: 7, completion_tokens: 2 };
-  const a = { lane: 'memory', id: 'correct', pass: true, checks: { ok: true }, receipts: [{ usage, reported: 'group/flash' }] };
+  const receipts = [{ usage, reported: 'group/flash' }];
+  const a = { lane: 'memory', id: 'correct', pass: true, checks: { ok: true }, receipts };
   const result = studioSummary([a, { ...a, lane: 'interactions', receipts: [] }]);
   const mixed = studioSummary([
     { ...a, receipts: [...a.receipts, { reported: 'group/flash', usage: { inputTokens: 2, outputTokens: 1 } }] },
@@ -43,22 +45,25 @@ it('counts receipts once, separates identical case names across lanes and surfac
     { passed: 1, teaching: { inputs: 11, cached: 7, outputs: 2 } }, 7 / 11,
     { inputs: 2, cached: null }, null, true, ['missing_receipt'],
   ]);
-  expect(() => studioSummary([a, a])).toThrow();
+  expect(() => studioSummary([a, a])).toThrow('不得重复');
 });
 
 it('keeps blocked sends, missing model evidence and absent capabilities separate from paired gains', () => {
   const model = 'group/flash';
-  const sample = { lane: 'diagnostics', id: 'same-operation', receipts: [{ reported: model }], pass: true, checks: { responded: true } };
-  const quiet = { lane: 'agenda', id: 'dreaming-empty', checks: { quiet: true, outcome: true, bounded: true }, sent: [], pass: true };
+  const sample = { lane: 'diagnostics', id: 'same-operation', pass: true,
+    receipts: [{ reported: model }], checks: { responded: true } };
+  const quiet = { lane: 'agenda', id: 'dreaming-empty', sent: [], pass: true,
+    checks: { quiet: true, outcome: true, bounded: true } };
   const now = adaptiveSummary([sample, quiet]);
-  const before = adaptiveSummary([{ ...sample, pass: false, sent: [{ model, schemas: { ask_learner: 42 }, contrastsOffered: false }] }]);
+  const sent = [{ model, schemas: { ask_learner: 42 }, contrastsOffered: false }];
+  const before = adaptiveSummary([{ ...sample, pass: false, sent }]);
   const bad = adaptiveSummary([{ ...sample, receipts: [] }, { ...quiet, sent: [{ model }] }]);
   expect([
     now.passed, before.failures[0].status, compareStudio(before, now).improved,
     compareStudio(adaptiveSummary([{ ...sample, pass: false }]), now).improved,
     bad.failures.map(x => x.failed),
   ]).toEqual([2, 'unavailable', [], ['diagnostics/same-operation'], [['missing_receipt'], ['unexpected_traffic']]]);
-  expect(() => adaptiveSummary([sample, sample])).toThrow();
+  expect(() => adaptiveSummary([sample, sample])).toThrow('不得重复');
 });
 
 it('does not award silence, formatting tricks, missing criteria or evidence from the wrong answer', () => {
@@ -92,19 +97,25 @@ it('keeps missing runs and repeated sides from inflating a paired metric, even a
     .toEqual([true, false, false, false]);
 });
 
-it('rejects duplicate observations, changed inputs and unexpected routes on rescore', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'eval-'));
-  try {
-    const observations = join(dir, 'records.jsonl'), [sample] = loadCases('contrast');
-    const entry = { id: sample.id, suite: sample.suite, observed: { text: '?' } };
-    const read = () => collect([sample], { mode: 'rescore', observations, epochs: 1, parallel: 1 }, {});
-    for (const extra of [{ requestedModel: 'group/flash', reportedModel: 'other' }, { inputDigest: 'stale' }]) {
-      writeFileSync(observations, JSON.stringify({ ...entry, ...extra }));
-      expect((await read())[0].pass).toBe(false);
-    }
-    writeFileSync(observations, [entry, entry].map(row => JSON.stringify(row)).join('\n'));
-    await expect(read()).rejects.toThrow();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+it.each([
+  ['valid observation', {}, undefined],
+  ['different route', { reportedModel: 'other' }, 'wrong_route'],
+  ['different input', { inputDigest: 'stale' }, 'input_changed'],
+  ['duplicate observation', {}, 'duplicate'],
+])('rescores a %s', (label, override, error) => {
+  const [sample] = loadCases('contrast');
+  const model = 'group/flash';
+  const entry = JSON.stringify({
+    id: sample.id, suite: sample.suite, observed: { text: '?' }, inputDigest: inputDigest(sample),
+    requestedModel: model, reportedModel: model, ...override,
+  });
+  const records = error === 'duplicate' ? [entry, entry] : [entry];
+  return tempRepoFixture('eval-')({ 'records.jsonl': records.join('\n') }, async root => {
+    const observations = join(root, 'records.jsonl');
+    const result = collect([sample], { mode: 'rescore', observations, epochs: 1, parallel: 1 }, {});
+    if (error === 'duplicate') await expect(result).rejects.toThrow(`${sample.suite}/${sample.id}/1`);
+    else expect(await result, label).toMatchObject([{ pass: !error, error }]);
+  });
 });
 
 it('distinguishes source coverage from a grounded blocker on the same manuscript', async ({ onTestFinished }) => {
@@ -117,7 +128,8 @@ it('distinguishes source coverage from a grounded blocker on the same manuscript
   ]) {
     const content = JSON.stringify({
       verdict: 'rework', summary: 'mismatch', checkedSources,
-      findings: [{ severity: 'blocker', category: 'factual', detail: 'mismatch', evidenceQuote: row.expected.location }],
+      findings: [{ severity: 'blocker', category: 'factual', detail: 'mismatch',
+        evidenceQuote: row.expected.location }],
     });
     fetch.mockImplementation(async () => Response.json({
       model: flashRoute.model, choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
@@ -143,6 +155,6 @@ it('catches leaked raw MKX layout tags while allowing prose Sym/SymVal in mkx_ju
   ]) {
     expect(graders.mkx_judgment({ text: leaked }, restraint).pass, leaked).toBe(false);
   }
-  expect(graders.mkx_judgment({ text: '纯文允许 <Sym id="v">速度</Sym> 与 <SymVal id="v" fallback="2"/>。' }, restraint).pass)
-    .toBe(true);
+  const prose = '纯文允许 <Sym id="v">速度</Sym> 与 <SymVal id="v" fallback="2"/>。';
+  expect(graders.mkx_judgment({ text: prose }, restraint).pass).toBe(true);
 });

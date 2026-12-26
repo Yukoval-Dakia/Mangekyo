@@ -4,26 +4,21 @@ import {
   type AgentSpec, type SuspendableOptions, type ToolResultArchive, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import { buildLearningToolSpecs, learningHostDefinitions, sandboxSpec } from './learning-tools.ts';
+import { jsonCheckpoint, toolCall as call } from '../agent-platform/test/rounds.ts';
 
-const call = (id: string, name: string, args = {}) => ({
-  id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) },
-});
+const exhausted = { ok: false, code: 'limit_exceeded', recovery_exhausted: true };
 const ctx = (archive: ToolResultArchive, step: number) =>
   ({ step, round: 0, callId: String(step), archive, priorRead: Promise.resolve() });
-const resultOf = (output: unknown): { content: string } => {
-  if (typeof output !== 'object' || output === null || 'kind' in output) throw new Error('Expected tool result');
-  return output as { content: string };
-};
+function resultOf(output: Awaited<ReturnType<ToolSpec['execute']>>) {
+  if (typeof output !== 'object' || 'kind' in output) throw new Error('Expected tool result');
+  return output;
+}
 
 it.each(['limit_exceeded', 'access_revoked', 'unconfirmed'])('keeps %s terminal across a target change', async code => {
-  const registry = new ToolRegistry({ specs: [sandboxSpec()] }); const archive = createToolResultArchive();
-  const task = (id: string) => ({ inputs: [archive.store('res', 1, id, undefined, [id])] });
-  const guard = createRecoveryGuard(registry, undefined, undefined, archive);
-  const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code }) }));
-  await guard.run('run_sandbox', task('first'), execute);
-  const restored = createRecoveryGuard(registry, guard.snapshot(), undefined, archive);
-  const blocked = await restored.run('run_sandbox', task('second'), execute);
-  expect(JSON.parse(blocked.content)).toMatchObject({ recovery_exhausted: true });
+  const { run, execute, restore, store } = failingSandbox(code);
+  expect(await run(store('first'))).toMatchObject({ ok: false, code });
+  restore();
+  expect(await run(store('second'))).toMatchObject(exhausted);
   expect(execute).toHaveBeenCalledOnce();
 });
 
@@ -34,26 +29,44 @@ const learningSpecs = (open: (args: Record<string, unknown>) => unknown) => buil
   execute: async (_, args) => ({ ok: true, data: { items: [open(args)] } }),
 }, model);
 
-function failingSandbox(archive: ToolResultArchive) {
-  const guard = createRecoveryGuard(new ToolRegistry({ specs: [sandboxSpec()] }), undefined, undefined, archive);
-  const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code: 'invalid_args' }) }));
-  const run = (...inputs: string[]) => guard.run('run_sandbox', { inputs }, execute);
-  return { run, execute };
+function failingSandbox(code = 'invalid_args', archive = createToolResultArchive()) {
+  const registry = new ToolRegistry({ specs: [sandboxSpec()] });
+  let guard = createRecoveryGuard(registry, undefined, undefined, archive);
+  const execute = vi.fn(async () => ({ content: JSON.stringify({ ok: false, code }) }));
+  return {
+    execute,
+    store: (id: string, step = 1) => archive.store('res', step, id, undefined, [id]),
+    restore() { guard = createRecoveryGuard(registry, guard.snapshot(), undefined, archive); },
+    async run(...inputs: string[]) {
+      return JSON.parse((await guard.run('run_sandbox', { inputs }, execute)).content);
+    },
+  };
 }
 
 async function exhaustSandbox(archive: ToolResultArchive, source: string) {
-  const { run, execute } = failingSandbox(archive); await run(source);
-  await run(source); expect(execute).toHaveBeenCalledTimes(2);
-  return { run, execute };
+  const sandbox = failingSandbox('invalid_args', archive);
+  expect(await sandbox.run(source)).toMatchObject({ code: 'invalid_args' });
+  expect(await sandbox.run(source)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
+  expect(sandbox.execute).toHaveBeenCalledTimes(2);
+  return sandbox;
+}
+
+function reader(archive: ToolResultArchive, project: Parameters<typeof learningSpecs>[0]) {
+  const open = learningSpecs(project).find(tool => tool.name === 'open_learning')!;
+  return async (step: number, args: Record<string, unknown>) => {
+    const { content } = resultOf(await open.execute(args, ctx(archive, step)));
+    return JSON.parse(content).handle;
+  };
 }
 
 it('charges a fresh input even when another input uses up its retry in the same failure', async () => {
-  const archive = createToolResultArchive(); const a = archive.store('res', 1, 'a', undefined, ['factA']);
-  const b = archive.store('res', 2, 'b', undefined, ['factB']); const { run, execute } = failingSandbox(archive);
+  const { run, execute, store } = failingSandbox();
+  const a = store('factA'), b = store('factB', 2);
   await run(a);
-  expect(JSON.parse((await run(a, b)).content)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
-  expect(JSON.parse((await run(b)).content)).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
-  expect(JSON.parse((await run(b)).content)).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
+  for (const inputs of [[a, b], [b]]) {
+    expect(await run(...inputs), inputs.join(',')).toMatchObject({ code: 'invalid_args', recovery_exhausted: true });
+  }
+  expect(await run(b)).toMatchObject(exhausted);
   expect(execute).toHaveBeenCalledTimes(3);
 });
 
@@ -94,7 +107,7 @@ it.each([1, 8200])('charges sandbox results (%i chars) and artifacts to every in
   const { run, execute } = await exhaustSandbox(archive, source);
   for (const ref of [handle, artifacts[0].handle]) {
     expect(new Set(archive.handle(ref)?.sourceIds)).toEqual(new Set(['factA', 'factB']));
-    expect(JSON.parse((await run(ref)).content)).toMatchObject({ recovery_exhausted: true });
+    expect(await run(ref), ref).toMatchObject(exhausted);
   }
   await run(other); expect(execute).toHaveBeenCalledTimes(3);
 });
@@ -107,7 +120,7 @@ it('shares raw repair limits with attempts and corrections opened through other 
   const correction = { ...attempt, id: 'correctionA', correctionOf: attempt.id, at: '2026-01-02T00:00:00Z', answer: '5',
     sourceLabel: '本人订正记录', citation: '[[cite:correctionA]]', outcome: 'correct', verdictLabel: '判对',
     independent: false, help: 'solution_seen' };
-  const specs = learningSpecs(({ refs, lens }) => {
+  const read = reader(archive, ({ refs, lens }) => {
     const root = { ok: true, id: refs, rev: 1, lens };
     if (lens === 'raw') return { ...root, kind: 'attempt', scope: 'submission_only', answer: attempt.answer };
     return {
@@ -115,18 +128,13 @@ it('shares raw repair limits with attempts and corrections opened through other 
       observations: refs === conceptId ? [attempt] : refs === 'attemptB' ? [correction] : [attempt, correction],
     };
   });
-  const open = specs.find(tool => tool.name === 'open_learning')!;
-  async function read(step: number, args: Record<string, unknown>) {
-    const output = resultOf(await open.execute(args, ctx(archive, step)));
-    return JSON.parse(output.content).handle;
-  }
   const raw = await read(1, { refs: attempt.id, lens: 'raw', part: { number: 1, field: 'answer' } });
   const { run, execute } = await exhaustSandbox(archive, raw);
   for (const refs of [conceptId, 'attemptB', attempt.id]) {
     const handle = await read(2, { refs, lens: 'trajectory', part: 'mixed' });
     const ids = new Set([refs, attempt.id]); if (refs !== conceptId) ids.add(correction.id);
     expect(archive.handle(handle)?.sourceIds?.toSorted()).toEqual([...ids].sort());
-    expect(JSON.parse((await run(handle)).content)).toMatchObject({ code: 'limit_exceeded', recovery_exhausted: true });
+    expect(await run(handle), refs).toMatchObject(exhausted);
   }
   expect(execute).toHaveBeenCalledTimes(2);
 });
@@ -135,11 +143,10 @@ it.each([{ lens: 'trajectory' }, { scope: 'submission_only' }, { scope: 'directo
   'reopening attemptA as %j cannot renew its sandbox repair', async projection => {
     const archive = createToolResultArchive(); const raw = archive.store('res', 1, 'raw', undefined, ['attemptA']);
     const { run, execute } = await exhaustSandbox(archive, raw);
-    const specs = learningSpecs(() => ({ ok: true, id: 'attemptA', rev: 1, ...projection }));
-    const open = specs.find(tool => tool.name === 'open_learning')!;
-    const opened = resultOf(await open.execute({ refs: 'alias' }, ctx(archive, 2)));
-    const { handle } = JSON.parse(opened.content); expect(archive.handle(handle)?.sourceIds).toEqual(['attemptA']);
-    expect(JSON.parse((await run(handle)).content)).toMatchObject({ recovery_exhausted: true });
+    const read = reader(archive, () => ({ ok: true, id: 'attemptA', rev: 1, ...projection }));
+    const handle = await read(2, { refs: 'alias' });
+    expect(archive.handle(handle)?.sourceIds).toEqual(['attemptA']);
+    expect(await run(handle)).toMatchObject(exhausted);
     expect(execute).toHaveBeenCalledTimes(2);
   },
 );
@@ -163,17 +170,16 @@ it('MAN-632 checks native and proxy calls against the same grant and restored re
     tools: () => new ToolRegistry({ toolSurface: { kind: 'progressive', archive: true },
       specs: [ask, sandbox, { ...authorized, name: 'other', discoverable: true }, ...(revoked ? [] : [open])] }),
   };
-  let snapshot: unknown; let round = 0; const charged: number[] = []; const before = vi.fn();
+  let round = 0; const charged: number[] = []; const before = vi.fn();
   const outcomes: string[] = [];
   const calc = (id: string, index: number, proxy = false) => {
     const args = { inputs: [refs[index]], code: 'print(' + id + ')' };
-    return proxy ? call(id, 'call_discovered_tool', { tool: 'run_sandbox', arguments: args }) : call(id, 'run_sandbox', args);
+    return proxy ? call(id, 'call_discovered_tool', { tool: 'run_sandbox', arguments: args })
+      : call(id, 'run_sandbox', args);
   };
   const options: SuspendableOptions = {
     provider: { model, baseUrl: 'https://example.test/v1' }, turnId: 'targets',
-    checkpointStore: { sessionId: 'one', begin: async () => {}, abandon: async () => false, finish: async () => {},
-      async save(_, data) { snapshot = JSON.parse(JSON.stringify(data)); },
-      take: async () => ({ kind: 'resumed', pending: snapshot }) },
+    checkpointStore: jsonCheckpoint(),
     hooks: { beforeToolCall: before, afterToolCall({ name, result }) {
       if (name === 'lookup' && !result.isError) refs.push(JSON.parse(result.content).handle);
       if (name === 'run_sandbox') outcomes.push(JSON.parse(result.content).code ?? 'ok');

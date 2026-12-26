@@ -1,10 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { factId, learnerId, type ReadTransaction, type Revision, type Tick } from '@mangekyo/kernel';
+import type { ReadTransaction, Revision, Tick } from '@mangekyo/kernel';
+import { id, tx, unexpected } from './fixtures/workbook.ts';
 import { openMountedWorkbookItems } from '../views/evidence-read.ts';
 import { workbookPresentationType } from '../views/workbook-presentation-values.ts';
 
-const id = (n: number) => factId(`01KFS4AAA0000000000000000${n}`);
-const tx = { learner: learnerId(id(0)) } as ReadTransaction;
 const paper = { id: id(1), rev: 3 as Revision };
 const submission = { learner: tx.learner, id: id(2), rev: 1 as Revision };
 const grantsOnly = vi.fn(async (_tx: ReadTransaction, _id: string, _from: Revision, _to: Revision) => true);
@@ -37,7 +36,7 @@ beforeEach(() => {
 });
 
 function openItems() {
-  const read = openMountedWorkbookItems(tx, { fact: async () => { throw new Error('意外读取帮助'); } });
+  const read = openMountedWorkbookItems(tx, { fact: unexpected });
   return async (item: string) => (await read(submission, paper, item, '5' as Tick)).process.helpLevel;
 }
 

@@ -3,9 +3,12 @@ import { classifyMutationToolError, createToolError } from '../../../../kernel/s
 import type { BusHandleId, BusRef, ToolError, ToolErrorCode } from '../../../../kernel/src/pipeline-contracts.ts';
 import { factId, type JsonObject, type Revision } from '../../../../kernel/src/declarations/index.ts';
 import { parseLearningReference } from '../../../../modules/activity/views/source-values.ts';
-import { pickOpenLearningBatchFailure, findUnopenedTextbookLink } from '../../../../modules/content/views/workspace-slice.ts';
+import {
+  pickOpenLearningBatchFailure, findUnopenedTextbookLink,
+} from '../../../../modules/content/views/workspace-slice.ts';
 import { estimateScoutTokens } from '../../../../modules/companion/views/research-triage-policy.ts';
-import { runAgent, ToolRegistry, type AgentSpec, type ToolSpec } from '@mangekyo/executor-agent-platform';
+import { runAgent, ToolRegistry, type ToolSpec } from '@mangekyo/executor-agent-platform';
+import { agentSpec, mkTool, toolCall, toolRounds } from '../../../agent-platform/test/rounds.ts';
 import type { CompletionTransport, TeachingProvider } from '@mangekyo/executor-llm-transport';
 import { adaptWorkspaceResult, formatLearningResult } from '../../learning-tools.ts';
 import { parseOpenLearningArgs } from '../../workspace-tools.ts';
@@ -90,6 +93,7 @@ function assertError(result: unknown, code: ToolErrorCode, next: Call) {
 }
 
 const goldenProvider: TeachingProvider = { baseUrl: 'https://golden.local/v1', model: 'golden-1', protocol: 'openai' };
+const resident = (specs: ToolSpec[]) => new ToolRegistry({ toolSurface: { kind: 'resident', archive: false }, specs });
 
 function recoveryCase(code: ToolErrorCode, initial: Call, next: Call): GoldenScenario {
   return {
@@ -103,40 +107,30 @@ function recoveryCase(code: ToolErrorCode, initial: Call, next: Call): GoldenSce
         const execute = host(context);
         const sequence: Call[] = [];
         let lastPayload: unknown;
-        const registry = new ToolRegistry({
-          toolSurface: { kind: 'resident', archive: false },
-          specs: (['search_learning', 'open_learning', 'save_page'] as const).map((name): ToolSpec => ({
-            name,
-            description: name,
-            parameters: { type: 'object' },
-            access: 'serial',
-            label: name,
-            journaled: false,
-            recoveryTarget: a => {
-              const key = (ref: unknown) => String(ref).replace(/@\d+$/, '');
-              if (name !== 'open_learning') return key(a.ref ?? a.id ?? a.query ?? '');
-              const refs = typeof a.refs === 'string' ? [a.refs] : Array.isArray(a.refs) ? a.refs : [];
-              return [...new Set(refs.map(key))].sort().join(',');
-            },
-            async execute(args, ctx) {
-              const call = { tool: name, args: args as JsonObject };
-              sequence.push(call);
-              lastPayload = await execute(call, ctx.round);
-              const content = JSON.stringify(lastPayload);
-              tokens += estimateScoutTokens(content);
-              return { content, summary: name };
-            },
-          })),
-        });
+        const names = ['search_learning', 'open_learning', 'save_page'] as const;
+        const registry = resident(names.map(name => mkTool(name, async (args, ctx) => {
+          const call = { tool: name, args: args as JsonObject };
+          sequence.push(call);
+          lastPayload = await execute(call, ctx.round);
+          const content = JSON.stringify(lastPayload);
+          tokens += estimateScoutTokens(content);
+          return { content, summary: name };
+        }, {
+          parameters: { type: 'object' }, journaled: false,
+          recoveryTarget: a => {
+            const key = (ref: unknown) => String(ref).replace(/@\d+$/, '');
+            if (name !== 'open_learning') return key(a.ref ?? a.id ?? a.query ?? '');
+            const refs = typeof a.refs === 'string' ? [a.refs] : Array.isArray(a.refs) ? a.refs : [];
+            return [...new Set(refs.map(key))].sort().join(',');
+          },
+        })));
         let round = 0;
         const transport: CompletionTransport = async (_ep, body) => {
           const parsed = JSON.parse(body) as { messages: { role: string; content: string }[] };
           if (round < 2) {
-            const call = round === 0 ? initial : assertError(JSON.parse(parsed.messages.at(-1)!.content), code, next).next;
-            const request = { name: call.tool, arguments: JSON.stringify(call.args) };
-            const id = 'c' + round;
-            round++;
-            return { model: 'golden-1', content: '', toolCalls: [{ id, type: 'function', function: request }] };
+            const call = round === 0 ? initial
+              : assertError(JSON.parse(parsed.messages.at(-1)!.content), code, next).next;
+            return { model: 'golden-1', content: '', toolCalls: [toolCall('c' + round++, call.tool, call.args)] };
           }
           const projection = { items: [{ text: 'authorized current' }] };
           assert.partialDeepStrictEqual(lastPayload, next.tool === 'search_learning'
@@ -145,16 +139,12 @@ function recoveryCase(code: ToolErrorCode, initial: Call, next: Call): GoldenSce
           assert.ok(!parsed.messages.at(-1)!.content.includes('private excluded'));
           return { model: 'golden-1', content: 'done' };
         };
-        const spec: AgentSpec<null, string> = {
-          id: 'golden-recovery', maxRounds: 4, parallelToolCalls: false,
-          buildInitialMessages: () => [{ role: 'user', content: 'run' }],
-          tools: () => registry,
-          finalize: s => s.lastText,
-        };
-        const out = (await runAgent(spec, null, { provider: goldenProvider, transport, useRecoveryGuard: true })).output;
-        assert.equal(out, 'done');
+        const spec = agentSpec('golden-recovery', registry, 'run', { maxRounds: 4, parallelToolCalls: false });
+        const { output } = await runAgent(spec, null, { provider: goldenProvider, transport, useRecoveryGuard: true });
+        assert.equal(output, 'done');
         assert.deepEqual(sequence, [initial, next]);
-        assert.deepEqual((await context.bus.resolve([following(target)], 'full')).items, [{ text: 'authorized current' }]);
+        const result = await context.bus.resolve([following(target)], 'full');
+        assert.deepEqual(result.items, [{ text: 'authorized current' }]);
       });
       return { healed: true, tokens: { toolResponses: { actual: tokens, baseline: tokenBaseline(code) } } };
     },
@@ -178,8 +168,10 @@ export const toolScenarios = [
   tool('mixed batch returns warnings', async context => {
     const execute = host(context);
     const mixed = await execute(open([target, missing]), 0);
-    assert.partialDeepStrictEqual(mixed, { ok: true, data: { items: [{ ok: true, items: [{ text: 'authorized' }] }, { ok: false }] },
-      warnings: [{ ok: false, code: 'not_found', candidates: [] }] });
+    assert.partialDeepStrictEqual(mixed, {
+      ok: true, data: { items: [{ ok: true, items: [{ text: 'authorized' }] }, { ok: false }] },
+      warnings: [{ ok: false, code: 'not_found', candidates: [] }],
+    });
     if (!mixed.ok || !('warnings' in mixed) || !mixed.warnings?.length) throw new Error('Missing batch warnings');
     const warning = assertError(mixed.warnings[0], 'not_found', { tool: 'search_learning', args: {} });
     assert.partialDeepStrictEqual(await execute(warning.next, 1), { ok: true });
@@ -203,52 +195,33 @@ export const toolScenarios = [
   tool('parallel reads and ordered same-ref writes', async ({ bus }) => {
     const calls = ['read-a', 'read-b', 'write-a', 'write-b'];
     const started: string[] = [];
-    let reading = 0, peak = 0, writing = false, round = 0;
-    const registry = new ToolRegistry({
-      toolSurface: { kind: 'resident', archive: false },
-      specs: calls.map((name, i): ToolSpec => ({
-        name, description: name, parameters: { type: 'object' }, label: name, journaled: false,
-        access: name.startsWith('read') ? 'read' : () => [target],
-        async execute() {
-          started.push(name);
-          if (i < 2) {
-            peak = Math.max(peak, ++reading);
-            await new Promise<void>(resolve => setImmediate(resolve));
-            await bus.resolve([following(target)], 'full');
-            reading--;
-          } else {
-            assert.equal(reading, 0);
-            assert.equal(writing, false);
-            writing = true;
-            await new Promise<void>(resolve => setImmediate(resolve));
-            const outcome = await bus.mutateSafe!({ id: command(40 + i), type: 'note.correct', input: { id: target, rev: 1, text: name } });
-            assert.partialDeepStrictEqual(outcome, { ok: true, autonomy: 'yellow' });
-            writing = false;
-          }
-          return name;
-        },
-      })),
-    });
-    const appended: string[] = [];
-    const transport: CompletionTransport = async (_ep, body) => {
-      if (round++ === 0) {
-        return {
-          model: 'golden-1',
-          content: '',
-          toolCalls: calls.map((name, i) => ({ id: `c${i}`, type: 'function' as const, function: { name, arguments: '{}' } })),
-        };
+    let reading = 0, peak = 0, writing = false;
+    const registry = resident(calls.map((name, i) => mkTool(name, async () => {
+      started.push(name);
+      if (i < 2) {
+        peak = Math.max(peak, ++reading);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await bus.resolve([following(target)], 'full');
+        reading--;
+      } else {
+        assert.equal(reading, 0);
+        assert.equal(writing, false);
+        writing = true;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const outcome = await bus.mutateSafe!({
+          id: command(40 + i), type: 'note.correct', input: { id: target, rev: 1, text: name },
+        });
+        assert.partialDeepStrictEqual(outcome, { ok: true, autonomy: 'yellow' });
+        writing = false;
       }
-      const msgs = (JSON.parse(body) as { messages: { role: string; content: string }[] }).messages;
-      appended.push(...msgs.filter(m => m.role === 'tool').map(m => m.content));
-      return { model: 'golden-1', content: 'ok' };
-    };
-    const spec: AgentSpec<null, string> = {
-      id: 'golden-batch', maxRounds: 2, parallelToolCalls: true,
-      buildInitialMessages: () => [{ role: 'user', content: 'run' }],
-      tools: () => registry,
-      finalize: s => s.lastText,
-    };
+      return name;
+    }, {
+      parameters: { type: 'object' }, journaled: false, access: name.startsWith('read') ? 'read' : () => [target],
+    })));
+    const { transport, requests } = toolRounds([calls.map((name, i) => toolCall('c' + i, name))], undefined, 'ok');
+    const spec = agentSpec('golden-batch', registry, 'run', { maxRounds: 2, parallelToolCalls: true });
     await runAgent(spec, null, { provider: goldenProvider, transport, legacyReadOrder: true });
+    const appended = requests[1]!.messages.filter(m => m.role === 'tool').map(m => m.content);
     assert.equal(peak, 2);
     assert.deepEqual(started, calls);
     assert.deepEqual(appended, calls);

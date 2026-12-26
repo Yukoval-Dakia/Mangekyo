@@ -1,3 +1,4 @@
+import { insertStorageFact } from '../../test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -13,7 +14,9 @@ import { ensureSlotStateRow, resumeBlockedWork } from './demand.ts';
 import { newUlid, ulidTimePrefix } from './identity.ts';
 import { emitTodo } from './todos.ts';
 import { listSessionEffectSteps } from './work-queries.ts';
-import { acknowledgeStartedWork, blockRoutedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
+import {
+  acknowledgeStartedWork, blockRoutedWork, cancelWork, finishWork, relayPending, requestWork, runEffect,
+} from './index.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const legacyWorkSchema = async (db: Db) => { for (const s of kernelSchemaStatements) await db.query(s); };
@@ -35,7 +38,8 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     const { ref, todoId } = await write(async (tx, tick) => {
       await ensureSlotStateRow(tx, tick, slot.slotType, slot.slotKey);
       const todo = await emitTodo(tx, tick, { dedupKey: 'extract', trigger: { kind: 'immediate' },
-        workerProfile: 'personalized_extractor', goal: 'extract', refs: [], sourceFactRev: { id: newUlid(), revision: 1, accessEpoch: '0' },
+        workerProfile: 'personalized_extractor', goal: 'extract', refs: [],
+        sourceFactRev: { id: newUlid(), revision: 1, accessEpoch: '0' },
         autonomyTier: 1, budgetCap: 1, settingsRevision: 1, expiresAtMs: nowMs + 1000 }, nowMs, async () => true);
       return { ref: await requestWork(tx, tick, slot), todoId: todo!.id };
     });
@@ -73,48 +77,49 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
   });
 
   it('PRD §9.5 serializes priced effects, charges once and holds unknown amounts across changed limits', async () => {
-    const req = { learner, ownerKind: 'session', ownerId: newUlid(), label: 'test-scout', input: { route: 'one' } } as const;
+    const owner = { learner, ownerKind: 'session', ownerId: newUlid(), label: 'test-scout' } as const;
     const pricing = { route: 'one', limitUsdMicros: 100, reserveUsdMicros: 60,
       actualUsdMicros: (r: Json) => (typeof r === 'number' ? r : null) };
     const sending = Promise.withResolvers<void>(), reply = Promise.withResolvers<Json>();
     const invoke = vi.fn(async () => { sending.resolve(); return reply.promise; });
-    const first = { ...req, stepKey: 'known' },
-      second = { ...req, stepKey: 'unreported' };
-    const running = runEffect(db, first, invoke, undefined, undefined, pricing); void running.catch(sending.reject);
+    const priced = (stepKey: string, send: () => Promise<Json>, limitUsdMicros = 100, route = pricing.route) =>
+      runEffect(db, { ...owner, stepKey, input: { route } }, send,
+        undefined, undefined, { ...pricing, limitUsdMicros });
+    const running = priced('known', invoke);
+    void running.catch(sending.reject);
     try {
-      await sending.promise; expect(await usage()).toEqual({ held: 60n, settled: 0n });
-      await expect(runEffect(db, second, invoke, undefined, undefined, pricing)).rejects.toBeInstanceOf(EffectBudgetExceeded);
-      expect(await runEffect(db, first, invoke, undefined, undefined, pricing)).toMatchObject({ kind: 'unknown', inFlight: true });
+      await sending.promise;
+      expect(await usage()).toEqual({ held: 60n, settled: 0n });
+      await expect(priced('unreported', invoke)).rejects.toBeInstanceOf(EffectBudgetExceeded);
+      expect(await priced('known', invoke)).toMatchObject({ kind: 'unknown', inFlight: true });
       expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       reply.resolve(30); await running;
     }
-    expect([await usage(), await runEffect(db, first, invoke, undefined, undefined, pricing)]).toEqual([
-      { held: 0n, settled: 30n }, { kind: 'done', result: 30 },
-    ]);
-    await expect(runEffect(db, { ...first, input: { route: 'two' } }, invoke, undefined, undefined, pricing))
-      .rejects.toBeInstanceOf(EffectIdentityMismatch);
+    expect(await usage()).toEqual({ held: 0n, settled: 30n });
+    expect(await priced('known', invoke)).toEqual({ kind: 'done', result: 30 });
+    await expect(priced('known', invoke, 100, 'two')).rejects.toBeInstanceOf(EffectIdentityMismatch);
 
     const unreported = vi.fn(async () => ({ decision: 'no_action' }));
-    await runEffect(db, second, unreported, undefined, undefined, pricing);
-    await runEffect(db, second, unreported, undefined, undefined, pricing);
-    expect([unreported.mock.calls.length, await usage()]).toEqual([1, { held: 60n, settled: 30n }]);
-
-    const lost = { ...req, stepKey: 'lost' }, noReply = vi.fn(async () => { throw new Error('connection lost'); });
-    const increased = { ...pricing, limitUsdMicros: 150 };
-    const unknown = await runEffect(db, lost, noReply, undefined, undefined, increased);
-    expect([unknown.kind, await runEffect(db, lost, noReply, undefined, undefined, increased),
-      noReply.mock.calls.length, await usage()]).toEqual(['unknown', unknown, 1, { held: 120n, settled: 30n }]);
-
-    const dispatch = vi.fn(async () => null), remaining = { ...pricing, limitUsdMicros: 210 };
-    const attempts = await Promise.allSettled(
-      ['parallel-a', 'parallel-b'].map(stepKey => runEffect(db, { ...req, stepKey }, dispatch, undefined, undefined, remaining)));
+    const noReply = vi.fn(async () => { throw new Error('connection lost'); });
+    for (const [step, send, limit, kind, held] of [
+      ['unreported', unreported, 100, 'done', 60n],
+      ['lost', noReply, 150, 'unknown', 120n],
+    ] as const) {
+      const first = await priced(step, send, limit);
+      expect(first.kind, step).toBe(kind);
+      expect(await priced(step, send, limit), step).toEqual(first);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await usage(), step).toEqual({ held, settled: 30n });
+    }
+    const dispatch = vi.fn(async () => null);
+    const attempts = await Promise.allSettled(['parallel-a', 'parallel-b'].map(key => priced(key, dispatch, 210)));
     expect(attempts.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect(attempts).toContainEqual({ status: 'rejected', reason: expect.any(EffectBudgetExceeded) });
     expect([dispatch.mock.calls.length, await usage()]).toEqual([1, { held: 180n, settled: 30n }]);
   });
 
-  it('registers transactionally, retries handoffs, fences competing completions, and settles fact-scoped reservations', async () => {
+  it('retries transactional handoffs, fences competing completions and settles scoped reservations', async () => {
     await db.tx({ learner }, tx =>
       tx.insert('slot_state', { learner_id: learner, slot_type: 'slot', slot_key: 'private body', scope_keys: '{}' }),
     );
@@ -124,15 +129,19 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       .rejects.toThrow('rollback'); const start = vi.fn(async () => {});
     expect(await relayPending(db, start)).toBe(0); const old = await reg();
     start.mockRejectedValueOnce(new Error('start acknowledgement lost'));
-    await expect(relayPending(db, start)).rejects.toThrow();
-    expect([await relayPending(db, start), start.mock.calls[0]]).toEqual([1, start.mock.calls[1]]);
+    await expect(relayPending(db, start))
+      .rejects.toMatchObject({ errors: [{ message: 'start acknowledgement lost' }] });
+    expect(await relayPending(db, start)).toBe(1);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start.mock.calls[0]).toEqual(start.mock.calls[1]);
     const current = await reg(),
       accept = vi.fn(async () => {});
     expect(await finishWork(db, old, accept)).toBe(false);
     await expect(
       relayPending(db, async (_r, executionRef) => {
         expect(await acknowledgeStartedWork(db, executionRef)).toEqual(current);
-        expect((await Promise.all([finishWork(db, current, accept), finishWork(db, current, accept)])).sort()).toEqual([false, true]);
+        const finish = () => finishWork(db, current, accept);
+        expect((await Promise.all([finish(), finish()])).sort()).toEqual([false, true]);
         throw new Error('response lost after Activity');
       }),
     ).rejects.toMatchObject({ errors: [{ message: 'response lost after Activity' }] });
@@ -150,21 +159,23 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     }, lane);
     expect(await relayPending(db, async ref => { expect(ref).toEqual(routed); }, lane)).toBe(1);
 
-    const id = factId(newUlid());
-    await write(async (tx, tick) => {
-      await tx.insert('facts', { learner_id: learner, id, type: 'test.answer', current_rev: 1, created_tick: tick, changed_tick: tick });
-      await tx.insert('fact_revs', { learner_id: learner, fact_id: id, rev: 1, data: '{}',
-        kind: 'value', purpose: ['storage'], sticky: false, author: 'learner', command_id: 'fixture', tick });
-    });
-    const { manifest } = await gatherSnapshot(db, { learner, purpose: 'storage' }, async ({ read }) => {
-      await read.fact(id, { mode: 'following' });
-      return { kind: 'input', data: null, effects: [] };
-    });
+    const answer = async () => {
+      const id = factId(newUlid());
+      await write((tx, tick) => insertStorageFact(tx, tick, id, 'test.answer', {}, 'fixture'));
+      const { manifest } = await gatherSnapshot(db, { learner, purpose: 'storage' }, async ({ read }) => {
+        await read.fact(id, { mode: 'following' });
+        return { kind: 'input', data: null, effects: [] };
+      });
+      return { id, manifest };
+    };
+    const { id, manifest } = await answer();
     const eReq = { learner, ownerKind: 'session' as const, ownerId: id, stepKey: 'grade', label: 'model', input: {} };
     const pending = () => db.snapshot({ learner }, tx => hasUnsettledSessionEffect(tx, id, eReq.label));
-    const interrupt = (unsent: boolean) => runEffect(db, { ...eReq, stepKey: 'probe', cancelUnsent: () => unsent }, async (_, check) => {
-      await db.tx({ learner }, check); throw Error('interrupted');
-    });
+    const interrupt = (unsent: boolean) =>
+      runEffect(db, { ...eReq, stepKey: 'probe', cancelUnsent: () => unsent }, async (_, check) => {
+        await db.tx({ learner }, check);
+        throw Error('interrupted');
+      });
     await expect(interrupt(true)).rejects.toThrow('interrupted'); expect(await pending()).toBe(false);
     expect((await interrupt(false)).kind).toBe('unknown'); expect(await pending()).toBe(true);
     const send = vi.fn(async () => {
@@ -181,16 +192,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect(send).toHaveBeenCalledTimes(1);
 
     await Promise.all([ensureErasureFence(db), ensureErasureFence(db)]);
-    const wb = factId(newUlid());
-    await write(async (tx, tick) => {
-      await tx.insert('facts', { learner_id: learner, id: wb, type: 'test.answer',
-        current_rev: 1, created_tick: tick, changed_tick: tick });
-      await tx.insert('fact_revs', { learner_id: learner, fact_id: wb, rev: 1, data: '{}', kind: 'value',
-        purpose: ['storage'], sticky: false, author: 'learner', command_id: 'fixture', tick });
-    });
-    const { manifest: wbM } = await gatherSnapshot(db, { learner, purpose: 'storage' }, async ({ read }) => (
-      await read.fact(wb, { mode: 'following' }), { kind: 'input', data: null, effects: [] }
-    ));
+    const { id: wb, manifest: wbM } = await answer();
     const base = { learner, ownerKind: 'session' as const, ownerId: wb, label: 'wb', input: { provider: 'http://m' } };
     const bump = () =>
       db.query('UPDATE facts SET access_epoch=access_epoch+1 WHERE learner_id=$1 AND id=$2', [learner, wb]);
@@ -247,11 +249,15 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
         const legacy = [{ id: 'a', state: 'running', gather: '{}', token: 'old' },
           { id: 'b', state: 'waiting', gather: null, token: null }];
         const slot = (id: string) => ({ learner_id: learner, slot_type: 'slot', slot_key: id });
-        await tx.insert('slot_state', legacy.map(({ id, state }) => ({ ...slot(id), pending: state, scope_keys: '{}' })));
+        const slots = legacy.map(({ id, state }) => ({ ...slot(id), pending: state, scope_keys: '{}' }));
+        await tx.insert('slot_state', slots);
         await tx.insert('work', legacy.map(row => ({ ...slot(row.id), deriver: 'derive', ...row })));
-        await tx.insert('work_waits', { learner_id: learner, work_id: 'b', slot_type: 'slot', slot_key: 'a', observed_change_tick: 7 });
+        await tx.insert('work_waits', {
+          learner_id: learner, work_id: 'b', slot_type: 'slot', slot_key: 'a', observed_change_tick: 7,
+        });
       });
-      await db.query('CREATE TABLE work_outbox (blocker int)'); await expect(applyKernelSchema(db)).rejects.toThrow();
+      await db.query('CREATE TABLE work_outbox (blocker int)');
+      await expect(applyKernelSchema(db)).rejects.toMatchObject({ code: '42P07' });
       expect((await db.query('SELECT token FROM work ORDER BY id')).rows).toEqual([{ token: 'old' }, { token: null }]);
       await db.query('DROP TABLE work_outbox');
       await Promise.all([applyKernelSchema(db), applyKernelSchema(db), applyKernelSchema(db)]);

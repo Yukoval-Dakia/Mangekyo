@@ -1,19 +1,15 @@
 import { expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resolveRegisteredTarget } from './daemon.ts';
-import { fakeRelease, K1_SHA } from './fixtures/release.ts';
+import { fakeRelease, K1_SHA, releaseDirectory } from './fixtures/release.ts';
 import { moduleRepoRoot, resolveTsxLoader, rollbackCompatibility } from './manifest.ts';
 import { emptyRegistry } from './state.ts';
 
-it('only stages registered releases with matching bytes', async ({ onTestFinished }) => {
+it('only stages registered releases with matching bytes', async () => {
   const release = await fakeRelease();
-  const store = await mkdtemp(path.join(tmpdir(), 'mk-reg-'));
-  onTestFinished(async () => {
-    await rm(store, { recursive: true, force: true });
-    await rm(release.dir, { recursive: true, force: true });
-  });
+  const store = await releaseDirectory();
   const { releaseId } = release.manifest;
   const entry = { ...release.manifest, manifestPath: 'x', managementMode: 'managed' as const };
   const registry = { ...emptyRegistry(), activeReleaseId: releaseId, releases: { [releaseId]: entry } };
@@ -31,8 +27,9 @@ it('only rolls back to a build known to support the database schema', () => {
   const target = { releaseId: '0.13.0+fa5687b', version: '0.13.0', maxSchemaVersion: 19 };
   expect(rollbackCompatibility(target, 19)).toEqual({ compatible: true });
   expect(rollbackCompatibility(target, 22)).toMatchObject({ compatible: false, code: 'rollback_schema_incompatible' });
-  expect(rollbackCompatibility({ ...target, maxSchemaVersion: null }, 22)).toMatchObject({ code: 'rollback_schema_unknown' });
-  expect(rollbackCompatibility(target, null)).toMatchObject({ code: 'schema_unknown' });
+  expect(rollbackCompatibility({ ...target, maxSchemaVersion: null }, 22))
+    .toMatchObject({ compatible: false, code: 'rollback_schema_unknown' });
+  expect(rollbackCompatibility(target, null)).toMatchObject({ compatible: false, code: 'schema_unknown' });
 });
 
 it('resolves tsx loader and Dockerfile.studio CMD without private .pnpm symlinks', async () => {

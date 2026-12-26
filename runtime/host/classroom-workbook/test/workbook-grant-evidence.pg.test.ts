@@ -1,7 +1,7 @@
 import { expect, vi } from 'vitest';
 import {
   backfillCatalog, createPropagationHooks, deletionWatermark, derivationId, factId, learnerId,
-  revisionsOnlyChangeGrants, storeSettledValue, type Db, type FactId, type JsonObject, type Revision, type Tick,
+  revisionsOnlyChangeGrants, storeSettledValue, type Db, type FactId, type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
 import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
@@ -22,7 +22,7 @@ import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
 import { selectedSource } from '../../companion/test/fixtures/selected-source.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  displayPaperItems, eraseStudioFact, expectNoLeaks, mutateFactAccess, seedMemoryHold,
+  displayPaperItems, eraseStudioFact, expectNoLeaks, lockedWrite, mutateFactAccess, seedMemoryHold,
   seedRubricAssessment, seedStudioBatch, seedStudioFacts, studioPgTest, type StudioFactSeed,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
@@ -45,11 +45,13 @@ import { readMaintenanceGraph } from '../../research/research-maintenance.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { w3RoutePack } from '../workbook-backtrace.ts';
+import { loadFaultPatternsForLearner } from '../routes.ts';
 import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
 import {
-  checkBookmarkEpochs, checkPending, companionHolder, conceptId, createPage, fixture, id,
-  linkConfusable, linkedQuestion, linkSource, linkSubject, paperId, readCognitionEvents,
-  rubricItem, scopedPython, seedPaperAttempt, sourcedQuestion, topic, weaknessFixture,
+  checkBookmarkEpochs, checkPending, conceptId, createPage, fixture, id,
+  linkConfusable, linkedQuestion, mixedAttempt, linkSource, linkSubject, paperId, readCognitionEvents,
+  observeSnapshotQueries, recordFirstHint, rubricItem, scopedPython, seedPaperAttempt, sourcedQuestion, topic,
+  attachmentData, weaknessFixture,
 } from './workbook-evidence.ts';
 
 type Base = Awaited<ReturnType<typeof fixture>>;
@@ -151,7 +153,6 @@ studioPgTest('MAN-675 题位暂缓只撤下对应作答，今天的后验信息�
       belief: { turn: id('turn'), supersedes: null, forgotten: false },
     }, ['storage']],
   ]);
-  const hold = await companionHolder(db);
   const organizer = orgAt(db, base);
   const scheduler = loadedDeriver<unknown, TodayInput, TodayPlan>(plan, `${planTodayDeriver}@1`, 'plan.today');
   const key = `concept:${conceptId}@1`;
@@ -172,7 +173,7 @@ studioPgTest('MAN-675 题位暂缓只撤下对应作答，今天的后验信息�
   };
   await check(2, 'control');
   for (const [k, n, w] of [['subject', 1, key], ['general', 0, 'control']] as const) {
-    await hold('hold-' + k, id(k), true);
+    await base.hold('hold-' + k, id(k), true);
     await check(n, w);
   }
 });
@@ -217,7 +218,6 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
   const main = id('merged-concept');
   await base.createConcept('shared', shared, '等式变形');
   const item = { ...await linkedQuestion(base), conceptIds: [conceptId, shared] };
-  const hold = await companionHolder(db);
   const overview = openTransparency(db).memoryOverview;
   for (const [key, answer, days] of [
     ['past', '试算！$5! = 120$，$5! < 6!$，\\(n!\\)', 28], ['present', '2', 1],
@@ -252,7 +252,7 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
   };
   const pauseResume = async (target: FactId) => {
     for (const held of [true, false]) {
-      await hold(`${target}-${held}`, target, held);
+      await base.hold(`${target}-${held}`, target, held);
       await check(target, held);
     }
   };
@@ -588,15 +588,17 @@ studioPgTest(`MAN-625/626/627 两份历史卷 ${history} 与本卷 ${current} �
     expect(await trace()).toMatchObject({ status: 200, body: {
       target: { conceptIds: [conceptId] }, similarMistakes: [{ evidence: { attemptId: first } }],
     } });
-    const hold = await companionHolder(db);
-    await hold('past', first, true);
+    await base.hold('past', first, true);
     const { threads } = (await openTransparency(db).memoryOverview()).memoryNetwork;
     const recent = threads.find(t => t.conceptId === conceptId)?.attempts;
     expect(recent).toMatchObject([{ href: expect.stringContaining(`attempt=${support[1]!.id}&item=q1`) }]);
-    await hold('concept-hold', conceptId, true);
+    await base.hold('concept-hold', conceptId, true);
     const after = await trace();
     expect(after.status).toBe(200);
     expectNoLeaks(after.body, [first, conceptId]);
+    await base.hold('resume-concept', conceptId, false);
+    await base.hold('resume-past', first, false);
+    expect(await read()).toMatchObject([{ anchors: [{ itemId: 'q1', number: 2 }] }]);
   }
   await setTeach(workbook, id('first'), first, 2, false);
   expect(await read()).toEqual([]);
@@ -622,6 +624,16 @@ studioPgTest('MAN-510 同卷错因共享评分，题源与接收限制逐项生�
   using grades = vi.spyOn(workspace, 'readWorkspaceAttemptAssessments');
   expect(await read()).toEqual([['q1', 'q2'], ['q1'], [], ['q1', 'q2']]);
   expect(grades).toHaveBeenCalledTimes(1);
+  const patterns = await loadFaultPatternsForLearner(db);
+  expect(patterns).toMatchObject({
+    quietMode: true, unattributed: [], patterns: [{ conceptId, sources: { backtraceAttemptIds: [attempt] } }],
+  });
+  expect(await loadFaultPatternsForLearner(db, conceptId)).toEqual(patterns);
+  expect(await loadFaultPatternsForLearner(db, undefined, true)).toEqual(patterns);
+  await base.hold('pause-pattern', attempt, true);
+  expect(await loadFaultPatternsForLearner(db)).toEqual({ quietMode: true, patterns: [], unattributed: [] });
+  await base.hold('resume-pattern', attempt, false);
+  expect(await loadFaultPatternsForLearner(db)).toEqual(patterns);
   const stale = await host.snapshot(async tx => learnerMisconceptions(tx));
   await db.snapshot({ learner: learnerId(id('other')) }, async tx => {
     await expect(readMisconceptions(tx, stale)).rejects.toThrow();
@@ -675,7 +687,7 @@ studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修�
 });
 
 studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正，作答代次异常和实改后改回也不能继承', async db => {
-  const { workbook, submit, watermark } = await weaknessFixture(db);
+  const { hold, workbook, submit, watermark } = await weaknessFixture(db);
   const attempt = id('first');
   await submit('first');
   const correct = (note: string, answer?: string) =>
@@ -697,7 +709,6 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   await mutateFactAccess(db, hidden.id, { purpose: ['teaching'] });
   expect((await detail())?.corrections).toBeUndefined();
   await pending(2, 'q1');
-  const hold = await companionHolder(db);
   for (const target of [attempt, conceptId]) {
     await hold('hold-' + target, target, true);
     // 此处只有一个概念。直接暂缓或通过旧作答暂缓时，成长线不再推荐该概念做新题。
@@ -720,7 +731,7 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
 
 studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓原卷/作答/依据/订正事实时立即隐藏与阻断，读取无 N+1', async db => {
   const base = await weaknessFixture(db);
-  const { workbook, submit, savePaper, watermark } = base;
+  const { hold, workbook, submit, savePaper, watermark } = base;
   const attempt = id('hold-403');
   const note = '刹车距离计算漏看初速度方向';
   await submit('hold-403');
@@ -728,7 +739,6 @@ studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓原�
   const detail = async () => (await workbook.get(paperId)).attempts.find(a => a.id === attempt);
   await setTeach(workbook, paperId, attempt, 1, true);
   expect((await detail())?.corrections?.q1?.note).toBe(note);
-  const hold = await companionHolder(db);
   const expectBlocked = (p: FactId, a: FactId, rev: number, itemId: string, extra?: string) =>
     expect(workbook.correct(p, a, { attemptRev: rev, itemId, ...(extra ? { note: extra } : {}) }, watermark))
       .rejects.toMatchObject({ status: 409 });
@@ -750,12 +760,7 @@ studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓原�
   const { source: src, item } = await sourcedQuestion(base, 'hold-403-src');
   await seedStudioFacts(db, [
     matSeed(matId, topic, topic),
-    [photoId, 'capture.source', {
-      kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: null,
-      originals: [{ blobRef: photoId, name: 'a.png', mediaType: 'image/png', size: 8, sha256: 'a'.repeat(64) }],
-      unit: { kind: 'capture', title: '照片', blocks: [] },
-      workbookAttachment: { paperId: linkedPaper, itemId: 'q2', scope: 'inherit' },
-    }, ['storage']],
+    [photoId, 'capture.source', attachmentData(linkedPaper, photoId, '照片'), ['storage']],
   ]);
   const q2 = rubricItem('q2', '写推导', '步骤完整');
   await savePaper('hold-403-lp', linkedPaper, [item, q2], { materialId: matId });
@@ -784,16 +789,10 @@ studioPgTest('MAN-403 本人订正反思在纯授权变更后保留，暂缓原�
     await expectBlocked(linkedPaper, att1, 1, itemId);
     await mutateFactAccess(db, holdId, { retract: true });
   }
-  const origSnap = db.snapshot.bind(db);
   const holdTargets: string[] = [];
-  using _snap = vi.spyOn(db, 'snapshot').mockImplementation((scope, read, opts) => origSnap(scope, tx => {
-    const origQuery = tx.query;
-    vi.spyOn(tx, 'query').mockImplementation((sql, params) => {
-      if (sql.includes('companion.memoryHold') && typeof params?.[1] === 'string') holdTargets.push(params[1]);
-      return origQuery(sql, params);
-    });
-    return read(tx);
-  }, opts));
+  using _snap = observeSnapshotQueries(db, (sql, params) => {
+    if (sql.includes('companion.memoryHold') && typeof params[1] === 'string') holdTargets.push(params[1]);
+  });
   expect((await workbook.get(linkedPaper)).attempts).toHaveLength(2);
   for (const target of [linkedPaper, matId, src.id, photoId]) {
     expect(holdTargets.filter(t => t === target)).toHaveLength(1);
@@ -825,16 +824,10 @@ studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本�
 
 studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本人可读的上游学科后不再推荐它', async db => {
   const base = await fixture(db);
-  const { activity, send, createConcept, saveExam, question, now } = base;
-  const peer = id('peer');
+  const { activity, saveExam, now } = base;
   const discipline = id('subject');
   const params = qs({ timeZone: 'UTC', format: 'html' });
-  await createConcept('peer', peer, '合并同类项');
-  await linkConfusable(send, 'contrast', id('contrast'), peer);
-  const { paper: target, attempt } = await seedPaperAttempt(base, {
-    paperKey: 'mixed', attemptKey: 'mixed-answer', display: ['q1', 'q2'], answer: { q1: '1', q2: '2' },
-    questions: [question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] }],
-  });
+  const { peer, paper: target, attempt } = await mixedAttempt(base, true);
   {
     await using python = scopedPython();
     const evaluated = orgAt(db, base, () => now, python);
@@ -844,7 +837,7 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   const organizer = orgAt(db, base, () => now);
   const items = async () => (await organizer.pocketCheatsheet(params)).data.panels[1].items.map(i => [i.id, i.tag]);
   expect(await items()).toEqual([[conceptId, '薄弱概念'], [peer, '已稳要点']]);
-  await (await companionHolder(db))('hold', attempt, true);
+  await base.hold('hold', attempt, true);
   expect(await items()).toEqual([[peer, '已稳要点']]);
   await linkSubject(db, peer, discipline, id('edge'), '数学', ['storage', 'teaching']);
   await mutateFactAccess(db, discipline, { purpose: ['storage'] });
@@ -1124,7 +1117,7 @@ studioPgTest('MAN-567 仅撤回交入凭据的后台用途时，原件同步退�
 });
 
 studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据选题', async db => {
-  const { host, workbook, send, firstAnswer, evidence } = await fixture(db, { researchConcept: true });
+  const { hold, host, workbook, send, firstAnswer, evidence } = await fixture(db, { researchConcept: true });
   const attempt = id('first');
   const inspect = (manual: boolean, deny?: string) => host.snapshot(async tx => {
     const nowMs = Date.now();
@@ -1154,7 +1147,6 @@ studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据�
   ]).toMatchObject(['incorrect', undefined, undefined, undefined, observed, unknown, unknown]);
   await setResearch(send, 'allow', paperId, attempt, 2, true);
   expect([await inspect(false), await inspect(false, paperId)]).toMatchObject([observed, { beliefState: 'unknown' }]);
-  const hold = await companionHolder(db);
   await hold('pause-true', attempt, true);
   expect([await inspect(false), await inspect(true)]).toMatchObject([unknown, unknown]);
   await hold('pause-false', attempt, false);
@@ -1216,7 +1208,7 @@ studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立�
 
 studioPgTest('MAN-673 暂缓、撤权或擦除前次作答后，同题重试不升格为新题', async db => {
   const base = await fixture(db);
-  const { workbook, question, firstAnswer, now } = base;
+  const { hold, workbook, question, firstAnswer, now } = base;
   const prior = await firstAnswer('2', shiftIso(now, -MIN_MS));
   await seedPaperAttempt(base, {
     paperKey: 'next-paper', attemptKey: 'next', questions: [question], answer: '2', display: ['q1'], grant: true,
@@ -1234,7 +1226,6 @@ studioPgTest('MAN-673 暂缓、撤权或擦除前次作答后，同题重试不�
     if (hidden) expectNoLeaks(slice, [prior, paperId, question.prompt]);
   };
   await inspect(false);
-  const hold = await companionHolder(db);
   for (const held of [true, false]) {
     await hold('hold-' + held, prior, held);
     await inspect(held);
@@ -1337,15 +1328,9 @@ studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集�
 
 studioPgTest('MAN-337 第二版的提示在第三版收权后仍阻断独立掌握度', async db => {
   const { send, workbook, submit, evidence } = await fixture(db);
-  const issuance = { id: paperId, rev: 2 };
   await send('activity.setWorkspaceTeaching', 'grant', { id: paperId, expectedRev: 1, enabled: true });
   await displayPaperItems(workbook, paperId, 2, ['q1']);
-  await send('activity.recordHelpExposure', 'hint', {
-    id: id('hint'), data: {
-      kind: 'displayed', mount: { activityId: paperId, issuance, item: { itemId: 'q1' } },
-      alsoAppliesTo: [], content: issuance, step: { kind: 'hint_l1', order: 1 },
-    },
-  });
+  await recordFirstHint(send, paperId, 2);
   await submit('helped');
   await send('activity.setWorkspaceTeaching', 'revoke', { id: paperId, expectedRev: 2, enabled: false });
   expect([
@@ -1396,8 +1381,7 @@ studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱�
 for (const cross of [false, true]) {
   studioPgTest(`MAN-385 ${cross ? '跨科' : '单科'}作答按会话关联，切换用途保留原答，暂缓和撤权过滤样本`, async db => {
     const base = await fixture(db);
-    const { send, workbook, createConcept } = base;
-    const hold = await companionHolder(db);
+    const { hold, send, workbook, createConcept } = base;
     const overview = openTransparency(db).memoryOverview;
     const item = rubricItem('q1', '说明移项步骤', '说明等式性质');
     const keys = cross ? ['a', 'b'] : ['a', 'b', 'c'];
@@ -1528,7 +1512,7 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
   const base = await fixture(db);
   const conceptIds = Array.from({ length: 3000 }, (_, i) => factId(stableId('man666-concept', String(i))));
   const learned = conceptIds.slice(0, 269);
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioBatch(
+  await lockedWrite(db, (tx, tick) => seedStudioBatch(
     tx, tick, 'content.asset', conceptIds.map((cid, i) => {
       const title = i === 0 ? '机密概念标题' : `概念 ${i}`;
       return {
@@ -1536,9 +1520,8 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
         data: { kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }] },
       };
     }), ['storage', 'teaching'],
-  )));
+  ));
   const paperIds: FactId[] = [];
-  const attemptIds: FactId[] = [];
   for (const [index, group] of [learned.slice(0, 90), learned.slice(90, 180), learned.slice(180)].entries()) {
     const paper = factId(stableId('man666-paper', String(index)));
     const questions = group.map((cid, i) => ({
@@ -1550,23 +1533,30 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
       display: items, answer: Object.fromEntries(items.map(item => [item, '1'])),
     });
     paperIds.push(paper);
-    attemptIds.push(id(`man666-attempt-${index}`));
   }
   await mutateFactAccess(db, paperIds, { purpose: ['storage', 'teaching'] });
   await db.tx({ learner: studioLearner }, tx => tx.query(
     'UPDATE fact_revs SET purpose=$3 WHERE learner_id=$1 AND fact_id=ANY($2::text[]) AND rev=1',
     [studioLearner, paperIds, ['storage', 'teaching']],
   ));
-  const queryMap = async (col: string, ids: FactId[]) => new Map((await db.query<{ id: string; v: string }>(
-    `SELECT id, ${col}::text AS v FROM facts WHERE learner_id=$1 AND id=ANY($2::text[])`, [studioLearner, ids],
-  )).rows.map(r => [r.id, r.v]));
-  const [ticks, paperEpochs] = await Promise.all([
-    queryMap('changed_tick', attemptIds), queryMap('access_epoch', paperIds),
-  ]);
-  const seedForecast = async (
-    key: string, paper: FactId, kc: string, observedThrough: string,
-    probability: number, stabilityDays: number, extra?: { readonly id: FactId; readonly accessEpoch: Tick },
-  ) => {
+  const paper = paperIds[0]!;
+  const heldInput = learned[5]!;
+  const [basis] = (await db.query<{ tick: string }>(
+    'SELECT changed_tick::text AS tick FROM facts WHERE learner_id=$1 AND id=$2',
+    [studioLearner, id('man666-attempt-0')],
+  )).rows;
+  const firstTick = basis!.tick;
+  const input = async (id: FactId) => ({
+    kind: 'fact' as const, id, rev: 1 as Revision, accessEpoch: (await readOwn(db, id)).accessEpoch,
+    mode: 'following' as const,
+  });
+  const primary = await input(paper);
+  for (const [key, index, probability, stabilityDays, observedThrough] of [
+    ['man666-steady', 2, 0.81, 12.5, firstTick],
+    ['man666-stale', 3, 0.97, 99, (BigInt(firstTick) + 100n).toString()],
+    ['man666-held-input', 4, 0.88, 21, firstTick],
+  ] as const) {
+    const kc = learned[index]!;
     const now = new Date().toISOString();
     const forecast = {
       method: { id: 'cognition', version: '6.1' },
@@ -1583,26 +1573,13 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
         basis: null, asOfAt: now,
       },
     };
-    const fIn = (fid: FactId, accessEpoch: Tick) =>
-      ({ kind: 'fact' as const, id: fid, rev: 1 as Revision, accessEpoch, mode: 'following' as const });
-    const inputs = [
-      fIn(paper, paperEpochs.get(paper)! as Tick),
-      ...(extra ? [fIn(extra.id, extra.accessEpoch)] : []),
-    ];
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
+    const inputs = key === 'man666-held-input' ? [primary, await input(heldInput)] : [primary];
+    await lockedWrite(db, (tx, tick) => storeSettledValue(tx, tick, {
       kind: 'publish', previous: null, slotType: forecastType, key, id: derivationId(stableId('man666-forecast', key)),
       deriver: 'learner/retention-forecast@1', scope: {}, value: { kind: 'value', value: forecast },
       manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs },
-    }, createPropagationHooks([]))));
-  };
-  const firstPaper = paperIds[0]!;
-  const firstTick = ticks.get(attemptIds[0]!)!;
-  const heldInput = learned[5]!;
-  const heldEpoch = (await queryMap('access_epoch', [heldInput])).get(heldInput)! as Tick;
-  await seedForecast('man666-steady', firstPaper, learned[2]!, firstTick, 0.81, 12.5);
-  await seedForecast('man666-stale', firstPaper, learned[3]!, (BigInt(firstTick) + 100n).toString(), 0.97, 99);
-  await seedForecast('man666-held-input', firstPaper, learned[4]!, firstTick, 0.88, 21,
-    { id: heldInput, accessEpoch: heldEpoch });
+    }, createPropagationHooks([])));
+  }
   await using python = scopedPython();
   expect((await pyTransparency(db, python).knowledgeGraph()).nodes
     .filter(n => learned.includes(n.id) && n.mastery.status !== 'unknown')).toHaveLength(learned.length);
@@ -1614,19 +1591,17 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
     const degraded = pyTransparency(db, failing);
     const [graph, overview] = await Promise.all([degraded.knowledgeGraph(), degraded.memoryOverview()]);
     const mastered = graph.nodes.filter(n => learned.includes(n.id) && n.mastery.status !== 'unknown');
-    expect([
-      mastered.length, mastered.every(n => n.mastery.independentCount > 0),
-      graph.nodes.find(n => n.id === learned[0]!)?.mastery.status !== 'unknown',
-      graph.nodes.find(n => n.id === learned[2]!)?.mastery.retrievability,
-      graph.nodes.find(n => n.id === learned[3]!)?.mastery.retrievability,
-      overview.conceptProfiles.find(p => p.conceptId === learned[2]!),
-      overview.conceptProfiles.find(p => p.conceptId === learned[3]!),
-      overview.conceptProfiles.filter(p => learned.includes(p.conceptId) && p.independentCount > 0).length,
-      overview.memoryNetwork, warnings.length > 0,
-    ]).toMatchObject([
-      learned.length, true, true, 0.81, null, { retrievability: 0.81, stabilityDays: 12.5 },
-      { retrievability: null, stabilityDays: null }, learned.length, { threads: expect.any(Array) }, true,
-    ]);
+    expect(mastered.map(n => n.id).sort()).toEqual([...learned].sort());
+    expect(mastered.every(n => n.mastery.independentCount > 0)).toBe(true);
+    const profiles = overview.conceptProfiles.filter(p => learned.includes(p.conceptId) && p.independentCount > 0);
+    expect(profiles).toHaveLength(learned.length);
+    for (const [index, retrievability, stabilityDays] of [[2, 0.81, 12.5], [3, null, null], [4, 0.88, 21]] as const) {
+      const cid = learned[index]!;
+      expect(mastered.find(n => n.id === cid)?.mastery.retrievability, cid).toBe(retrievability);
+      expect(profiles.find(p => p.conceptId === cid), cid).toMatchObject({ retrievability, stabilityDays });
+    }
+    expect(overview.memoryNetwork.threads).toEqual(expect.any(Array));
+    expect(warnings.length).toBeGreaterThan(0);
     for (const r of warnings.map(l => JSON.parse(l) as Record<string, unknown>)) {
       expect([Object.keys(r).sort(), r.maxInputBytes, r.reason, Number(r.payloadBytes) > 1024])
         .toEqual([['deriver', 'elapsedMs', 'maxInputBytes', 'payloadBytes', 'reason'],
@@ -1634,17 +1609,16 @@ studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底�
     }
     expectNoLeaks(warnings, ['机密概念标题', learned[0]!]);
 
-    const hold = await companionHolder(db);
-    await hold('man666-hold', learned[0]!, true);
+    await base.hold('man666-hold', learned[0]!, true);
     const [heldGraph, heldOverview] = await Promise.all([degraded.knowledgeGraph(), degraded.memoryOverview()]);
     const heldNode = heldGraph.nodes.find(n => n.id === learned[0]!);
     const heldProf = heldOverview.conceptProfiles.find(p => p.conceptId === learned[0]!);
     expect([
       heldNode === undefined || (heldNode.mastery.status === 'unknown' && heldNode.mastery.independentCount === 0),
       heldProf === undefined || heldProf.independentCount === 0,
-      heldGraph.nodes.find(n => n.id === learned[1]!)?.mastery.status !== 'unknown',
+      heldGraph.nodes.some(n => n.id === learned[1] && n.mastery.status !== 'unknown'),
     ]).toEqual([true, true, true]);
-    await hold('man666-hold-input', heldInput, true);
+    await base.hold('man666-hold-input', heldInput, true);
     expect((await degraded.memoryOverview()).conceptProfiles.find(p => p.conceptId === learned[4]!))
       .toMatchObject({ retrievability: null, stabilityDays: null });
   } finally {
@@ -1711,7 +1685,7 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
     conceptSeed(badEpochC, '受控概念', [{ id: ingest.id, rev: 1, epoch: '9', type: captureSourceType }]),
   ]);
   type Case = Awaited<ReturnType<typeof savePin>>;
-  const cases: Record<string, Case> = {}, badCases: Case[] = [];
+  const cases: Record<string, Case> = {};
   const shared = (source: JsonObject) => [{ blockId: 's', title: '共享', source, pieces: [{ blockId: 'p', text: 't' }] }];
   type Change = readonly [number, 't' | 'r', boolean];
   const roundTrip: Change[] = [[1, 't', true], [2, 't', false]];
@@ -1739,8 +1713,7 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
       if (kind === 't') await setTeach(workbook, paper, attempt, rev, on);
       else await setResearch(send, `${key}-${rev}-${on}`, paper, attempt, rev, on);
     }
-    if (options.reportedConcept) badCases.push(entry);
-    else cases[key] = entry;
+    cases[key] = entry;
   }
   for (const [rev, p] of [[1, ['storage', 'teaching']], [2, ['storage']]] as const) {
     await write([{ kind: 'set_purpose', id: privB, expectedRev: rev as Revision, purpose: [...p] }], 605 + rev);
@@ -1781,25 +1754,28 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
     expect([cr.status, or.status]).toEqual([200, 200]);
     return { claims: cr.body.items as Row[], over: or.body as Awaited<ReturnType<typeof transparency.memoryOverview>> };
   };
-  const check = async (c: Case, visible: boolean, gone = false) => {
+  const check = async (entries: Case[], visible: boolean, gone = false) => {
     const { claims, over } = await readAll();
-    const row = claims.find(i => i.ref.id === c.claimId);
-    const cat = over.categories.claim.filter(i => i.id === c.claimId);
-    const sticky = over.stickyDirectives.filter(i => i.id === c.claimId);
-    if (gone) return expect([row, cat.length, sticky.length]).toEqual([undefined, 0, 0]);
-    expect([row, cat.length, sticky.length]).toMatchObject([
-      visible
-        ? { state: 'current', evidenceState: 'unknown', claim: { text: c.text, evidence_refs: [] } }
-        : { state: 'current', evidenceState: 'unavailable', claim: null },
-      visible ? 1 : 0, visible ? 1 : 0,
-    ]);
-    if (!visible) return;
-    expect([
-      await takeaways.read(c.paper, c.attempt, 'q1'), cat[0], cat[0]!.basis.some(b => b.kind === 'turn-quote'),
-    ]).toMatchObject([{ text: c.text }, { id: c.claimId, text: c.text, mayTeach: false }, false]);
+    for (const { claimId, text, paper, attempt } of entries) {
+      const row = claims.find(i => i.ref.id === claimId);
+      const cat = over.categories.claim.filter(i => i.id === claimId);
+      const sticky = over.stickyDirectives.filter(i => i.id === claimId);
+      const state = visible
+        ? { state: 'current', evidenceState: 'unknown', claim: { text, evidence_refs: [] } }
+        : { state: 'current', evidenceState: 'unavailable', claim: null };
+      expect([row, cat.length, sticky.length], text).toMatchObject([
+        gone ? undefined : state, Number(visible), Number(visible),
+      ]);
+      if (!visible) continue;
+      expect(await takeaways.read(paper, attempt, 'q1'), text).toMatchObject({ text });
+      expect(cat[0], text).toMatchObject({ id: claimId, text, mayTeach: false });
+      expect(cat[0]!.basis.map(b => b.kind), text).not.toContain('turn-quote');
+    }
   };
-  for (const c of Object.values(cases)) await check(c, true);
-  for (const c of badCases) await check(c, false);
+  for (const visible of [true, false]) {
+    const group = specs.filter(([, options]) => !options.reportedConcept === visible);
+    await check(group.map(([key]) => cases[key]!), visible);
+  }
   {
     using fullScan = vi.spyOn(memoryHolds, 'listMemoryHolds');
     expect((await api('GET', '/api/memory/claims')).status).toBe(200);
@@ -1808,22 +1784,18 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
   for (const dep of [matId, srcQ.id, ibId, privA, docId]) {
     for (const [purpose, visible] of [[['teaching'], false], [['storage'], true]] as const) {
       await mutateFactAccess(db, dep, { purpose: [...purpose] });
-      await check(cases.rich!, visible);
+      await check([cases.rich!], visible);
     }
   }
   const { claims, over } = await readAll();
-  expect([
-    claims.find(i => i.ref.id === turnClaim),
-    forged.every(f => {
-      const r = claims.find(i => i.ref.id === f);
-      return r?.claim === null && r.evidenceState === 'unavailable';
-    }),
-    over.categories.claim.some(i => [turnClaim, ...forged].includes(i.id as FactId)),
-    await host.snapshot(async tx => [
-      await managedClaimEvidence(tx, baseVal as never),
-      (await currentTakeaways(tx, 'teaching')).length, (await currentTakeaways(tx, 'background-research')).length,
-    ]),
-  ]).toMatchObject([{ claim: null, evidenceState: 'unavailable' }, true, false, ['unavailable', 0, 0]]);
+  for (const target of [turnClaim, ...forged]) {
+    expect(claims.find(r => r.ref.id === target), target).toMatchObject({ claim: null, evidenceState: 'unavailable' });
+    expect(over.categories.claim.map(r => r.id)).not.toContain(target);
+  }
+  expect(await host.snapshot(async tx => [
+    await managedClaimEvidence(tx, baseVal as never),
+    (await currentTakeaways(tx, 'teaching')).length, (await currentTakeaways(tx, 'background-research')).length,
+  ])).toEqual(['unavailable', 0, 0]);
   expectNoLeaks([
     over.memoryNetwork.directives.items, over.memoryNetwork.keypoints,
     over.thresholdAnthology, await previewLearnerContext(db, 'copilot'),
@@ -1831,36 +1803,37 @@ studioPgTest('MAN-606 本人口诀三端读取一致、纯授权升版保留且�
   for (const target of [cases.both!.claimId, cases.both!.attempt, privB]) {
     for (const held of [true, false]) {
       await sendAs('companion.setMemoryHold', `h-${target}-${held}`, { target, held });
-      await check(cases.both!, !held);
+      await check([cases.both!], !held);
     }
   }
+  const external = [cases.ext!, cases.rich!];
   const extHold = await putHold(db, id('m606-ext-hold'), ingest.id);
-  for (const c of [cases.ext!, cases.rich!]) await check(c, false);
+  await check(external, false);
   await mutateFactAccess(db, extHold, { retract: true });
-  for (const c of [cases.ext!, cases.rich!]) await check(c, true);
+  await check(external, true);
   await externalHost.mutate!(connectorId, 'revoke',
     { requestId: 'm606-ext-rev', deletionWatermark: '0', selectionId: 'ext-sel-1', expectedEpoch: '1' });
-  for (const c of [cases.ext!, cases.rich!]) await check(c, false);
+  await check(external, false);
   for (const [c, target, rev, patch, bumps, seq] of [
     [cases.afterSave!, cases.afterSave!.attempt, 5, { answers: { q1: '9' } }, 2, 608],
     [cases.both!, privB, 3, { title: '改过' }, 0, 610],
     [cases.beforeSave!, cases.beforeSave!.paper, 3, { title: '改卷' }, 0, 612],
   ] as [Case, FactId, number, JsonObject, number, number][]) {
     await editAndRevert(db, target, rev, patch, seq, bumps);
-    await check(c, false);
+    await check([c], false);
   }
   await mutateFactAccess(db, cases.noConcept!.attempt, { bumpEpoch: true });
-  await check(cases.noConcept!, false);
+  await check([cases.noConcept!], false);
   const privatePin = cases.onlyPriv!;
   for (const [target, gone] of [[privatePin.paper, false], [privatePin.claimId, true]] as const) {
     await mutateFactAccess(db, target, { purpose: ['teaching'] });
-    await check(privatePin, false, gone);
+    await check([privatePin], false, gone);
     await mutateFactAccess(db, target, { purpose: ['storage'] });
   }
   await takeaways.mutate(privatePin.paper, undefined, 'undo', { undo_token: privatePin.undo });
-  await check(privatePin, false, true);
+  await check([privatePin], false, true);
   await erase(db, id('m606-erase'), cases.base!.claimId, 1, 'activity.saveOwnWordsTakeaway');
-  await check(cases.base!, false, true);
+  await check([cases.base!], false, true);
 });
 
 studioPgTest('MAN-609 手账仅在显式许可时收录本人置顶口诀，严守逐版核验、暂缓、更正与零泄密', async db => {
@@ -1930,28 +1903,11 @@ studioPgTest('MAN-609 手账仅在显式许可时收录本人置顶口诀，严�
       )),
     ]);
     await using server = await startStudioHttp(db, { memoryManagement });
-    const getFolio = async (query = '') => {
+    const folio = async (query = '&includePersonalTakeaways=1', status = 200) => {
       const res = await fetch(`${server.origin}/api/export?format=folio${query}`);
-      return {
-        status: res.status, md: await res.text(),
-        cd: decodeURIComponent(res.headers.get('Content-Disposition') ?? ''),
-      };
+      expect(res.status, query).toBe(status);
+      return { md: await res.text(), cd: decodeURIComponent(res.headers.get('Content-Disposition') ?? '') };
     };
-    const countOf = (md: string, needle: string) => md.split(needle).length - 1;
-    for (const q of ['', '&includePersonalTakeaways=0', '&includePersonalTakeaways=false']) {
-      const def = await getFolio(q);
-      expect([
-        def.status, countOf(def.md, '已授教学口诀'),
-        def.md.includes('# 学习手账 · 2026-04-10'), def.cd.includes('学习手账-2026-04-10.md'),
-      ]).toEqual([200, 1, true, true]);
-      expectNoLeaks(def.md, [
-        'CO\\_2', '同概念第二条口诀', '无概念升版口诀', '纯授权往返口诀',
-        '更正后现口诀', '外部来源口诀', '2026-05', '2026-06', '2026-09',
-      ]);
-    }
-    for (const bad of ['&includePersonalTakeaways=yes', '&includePersonalTakeaways=1&includePersonalTakeaways=0']) {
-      expect((await getFolio(bad)).status).toBe(400);
-    }
     const admitted = [
       '已授教学口诀', '先配平 CO\\_2 系数', '同概念第二条口诀', '无概念升版口诀',
       '纯授权往返口诀', '更正后现口诀', '外部来源口诀',
@@ -1960,44 +1916,47 @@ studioPgTest('MAN-609 手账仅在显式许可时收录本人置顶口诀，严�
       '更正前旧口诀', '已撤回口诀', '已遗忘口诀', '已擦除口诀', '中途实改口诀', '普通未置顶手记',
       '仅存储置顶手记', '非置顶主张', '仅本轮口诀', '临时口诀', '非本人写入口诀', '伪造范围口诀', '2026-09',
     ];
-    for (const q of ['&includePersonalTakeaways=1', '&includePersonalTakeaways=true']) {
-      const opt = await getFolio(q);
-      expect([
-        opt.status, opt.md.includes('# 学习手账 · 2026-04-10 至 2026-06-10'),
-        opt.cd.includes('学习手账-2026-04-10至2026-06-10.md'), ...admitted.map(t => countOf(opt.md, t)),
-      ]).toEqual([200, true, true, ...admitted.map(() => 1)]);
-      expectNoLeaks(opt.md, rejected);
+    for (const q of ['', '0', 'false', '1', 'true']) {
+      const opt = q === '1' || q === 'true';
+      const { md, cd } = await folio(q && '&includePersonalTakeaways=' + q);
+      const range = opt ? '2026-04-10 至 2026-06-10' : '2026-04-10';
+      expect(md, q).toContain('# 学习手账 · ' + range);
+      expect(cd, q).toContain('学习手账-' + range.replaceAll(' ', '') + '.md');
+      for (const text of opt ? admitted : [admitted[0]!]) expect(md.split(text), q + text).toHaveLength(2);
+      expectNoLeaks(md, opt ? rejected : [...rejected, 'CO\\_2', ...admitted.slice(2), '2026-05', '2026-06']);
     }
-    const optFolio = () => getFolio('&includePersonalTakeaways=1');
+    for (const bad of ['&includePersonalTakeaways=yes', '&includePersonalTakeaways=1&includePersonalTakeaways=0']) {
+      await folio(bad, 400);
+    }
     for (const [target, hidden] of [
       [corrId, '更正后现口诀'], [corrOrig.claimId, '更正后现口诀'],
       [extPin.attempt, '外部来源口诀'], [privC, '先配平 CO\\_2 系数'],
     ] as const) {
       await sendAs('companion.setMemoryHold', `m609-h-${target}-1`, { target, held: true });
-      const heldFolio = await optFolio();
+      const heldFolio = await folio();
       expect(heldFolio.md).not.toContain(hidden);
       if (target === corrId || target === corrOrig.claimId) expectNoLeaks(heldFolio.md, ['更正前旧口诀', '2026-06-10']);
       await sendAs('companion.setMemoryHold', `m609-h-${target}-0`, { target, held: false });
-      expect((await optFolio()).md).toContain(hidden);
+      expect((await folio()).md).toContain(hidden);
     }
     for (const [key, target] of [['paper', extPin.paper], ['mat', matId], ['ext', ingest.id]] as const) {
       const holdId = await putHold(db, id('m609-dh-' + key), target);
-      expect((await optFolio()).md).not.toContain('外部来源口诀');
+      expect((await folio()).md).not.toContain('外部来源口诀');
       await mutateFactAccess(db, holdId, { retract: true });
-      expect((await optFolio()).md).toContain('外部来源口诀');
+      expect((await folio()).md).toContain('外部来源口诀');
     }
     await externalHost.mutate!(connectorId, 'revoke', {
       requestId: 'm609-ext-rev', deletionWatermark: await host.snapshot(deletionWatermark),
       selectionId: 'ext-sel-1', expectedEpoch: '1',
     });
-    expect((await optFolio()).md).not.toContain('外部来源口诀');
+    expect((await folio()).md).not.toContain('外部来源口诀');
     for (const [target, rev, patch, hidden, seq] of [
       [noC.attempt, 4, { answers: { q1: '9' } }, '无概念升版口诀', 682],
       [roundtrip.paper, 3, { title: '改卷' }, '纯授权往返口诀', 684],
       [privC, 1, { title: '改概念' }, '先配平 CO\\_2 系数', 686],
     ] as [FactId, number, JsonObject, string, number][]) {
       await editAndRevert(db, target, rev, patch, seq);
-      expect((await optFolio()).md).not.toContain(hidden);
+      expect((await folio()).md).not.toContain(hidden);
     }
     const archiveRes = await fetch(`${server.origin}/api/export`);
     expect([

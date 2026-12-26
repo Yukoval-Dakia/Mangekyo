@@ -1,33 +1,14 @@
 import { expect, it } from 'vitest';
 import {
-  derivationId, factId, listLiveFactRows, stableId, storeSettledValue, type Db, type Revision, type Tick,
+  derivationId, factId, listLiveFactRows, stableId, storeSettledValue, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { seedClassroom } from '@mangekyo/module-activity/views/classroom';
 import { textbookPageFrom } from '@mangekyo/module-content/views/textbook-page';
-import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { slotType, studioHost, studioLearner, studioModule, teachingRead } from '../../core/identity.ts';
+import { slotType, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
 import { holdSeed, lockedWrite, seedFactRows, seedStudioFacts } from '../../companion/test/fixtures/studio-pg.ts';
-import { openTextbook } from '../../knowledge/textbook.ts';
-import { openClassrooms } from '../classroom.ts';
+import { explain, withClassroom } from './classroom-fixture.ts';
 
-const explain = (id: string, markdown: string) => ({ id, kind: 'explanation', title: id, markdown });
-const runEnv = (fn: (ctx: {
-  db: Db;
-  rooms: ReturnType<typeof openClassrooms>;
-  textbook: ReturnType<typeof openTextbook>;
-  write: ReturnType<typeof factWriter>;
-}) => Promise<void>) => withLearnerDatabase(studioLearner, async db => {
-  const hooks = createStudioCommandHooks();
-  const [activity, content] = await Promise.all([studioModule('activity'), studioModule('content')]);
-  await fn({
-    db, rooms: openClassrooms(db, activity, hooks), textbook: openTextbook(db, content, hooks),
-    write: factWriter(db, { learner: studioLearner, purpose: 'storage' }),
-  });
-});
-
-it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后收回教材', () => runEnv(async ({ db, rooms, textbook, write }) => {
+it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后收回教材', () => withClassroom(async ({ db, rooms, textbook, write }) => {
   const pages = () => studioHost(db).snapshot(tx => listLiveFactRows(tx, { types: ['content.textbookPage'] }));
   const start = { minutes: 15, topic: '分数' };
   const conceptId = factId(stableId('fractions'));
@@ -59,7 +40,8 @@ it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后�
   const { checkId } = await rooms.submitBlock(id, 'q', { requestId: 'answer-question', answer: '1/2' });
   const save = () => rooms.distillBlock(id, 'q', { requestId: 'answered-question' }, textbook);
   const [result, replay] = await Promise.all([save(), save()]);
-  expect([result.pageId, result.rev]).toEqual([replay.pageId, 1]);
+  expect(result.rev).toBe(1);
+  expect(replay).toMatchObject({ pageId: result.pageId, blockId: result.blockId, rev: 1 });
   expect((await rooms.get(id)).handout?.blocks[0]).toMatchObject({ distilledToPageId: result.pageId });
   const other = await rooms.prepInBackground({
     topic: '二分之一', minutes: 15, requestId: 'another-fraction',
@@ -80,7 +62,7 @@ it('MAN-672 未讲、未答、单块和降级讲义不建页，作答撤权后�
 }));
 
 it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版，拒绝超量、暂缓或仅存储的目标', () =>
-  runEnv(async ({ db, rooms, textbook, write }) => {
+  withClassroom(async ({ db, rooms, textbook, write }) => {
     const learner = studioLearner;
     const ids = ['blk-1', ...['a', 'b'].map(s => 'x'.repeat(63) + s)];
     const prepare = async (name: string) => factId((await rooms.prepInBackground({
@@ -129,7 +111,7 @@ it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版�
   }));
 
 it('MAN-590 同块显式并发只标一次，胜者重放固定版本，撤权后连旧回执也不可用', () =>
-  runEnv(async ({ rooms, textbook, db }) => {
+  withClassroom(async ({ rooms, textbook, db }) => {
     const learner = studioLearner;
     for (const order of [['left', 'right'], ['right', 'left']]) {
       const prefix = order[0] + '-append-';
@@ -157,25 +139,24 @@ it('MAN-590 同块显式并发只标一次，胜者重放固定版本，撤权�
         return collect(...args);
       };
       const first = run(order[0]!);
-      await entered.promise;
+      await Promise.race([entered.promise, first]);
       const second = run(order[1]!);
       release.resolve();
       const results = await Promise.allSettled([first, second]);
       textbook.collectLesson = collect;
-      const winner = results.findIndex(r => r.status === 'fulfilled');
-      const success = results[winner];
-      if (success?.status !== 'fulfilled') throw new Error('两个请求均未写入');
-      expect(results[1 - winner]).toMatchObject({ status: 'rejected', reason: { status: 409 } });
+      const [success, conflict] = results;
+      expect(conflict, prefix).toMatchObject({ status: 'rejected', reason: { status: 409 } });
+      if (success.status === 'rejected') throw success.reason;
       const { pageId, blockId, rev } = success.value;
       expect([pageId, rev]).toEqual([target.id, 2]);
       const marks = { rev: before.rev + 1, handout: { rev: before.handout!.rev + 1 } };
       expect(await rooms.get(id)).toMatchObject(marks);
       await textbook.revise({ learner, id: pageId, expectedRev: 2, clientEditSeq: 3, requestId: prefix + 'edit',
         edits: [{ kind: 'rewrite', blockId: base.id, body: { kind: 'text', text: '个人补充' } }] });
-      await expect(run(order[winner]!)).resolves.toMatchObject({ pageId, blockId, rev, classroom: marks });
-      await expect(run(order[1 - winner]!)).rejects.toMatchObject({ status: 409 });
-      await expect(run(order[winner]!, 'extra')).rejects.toMatchObject({ status: 409 });
-      await expect(run(order[winner]!, 'intro', initial.pageId)).rejects.toMatchObject({ status: 409 });
+      await expect(run(order[0]!)).resolves.toMatchObject({ pageId, blockId, rev, classroom: marks });
+      await expect(run(order[1]!)).rejects.toMatchObject({ status: 409 });
+      await expect(run(order[0]!, 'extra')).rejects.toMatchObject({ status: 409 });
+      await expect(run(order[0]!, 'intro', initial.pageId)).rejects.toMatchObject({ status: 409 });
       expect(await textbook.get({ id: pageId, learner })).toMatchObject({ rev: 3, title: prefix });
       const replay = await rooms.distillBlock(id, 'intro', { requestId: prefix + 'initial' }, textbook);
       expect(replay.classroom).toMatchObject(marks);
@@ -183,12 +164,12 @@ it('MAN-590 同块显式并发只标一次，胜者重放固定版本，撤权�
       const extra = await run('archive-extra', 'extra');
       expect(extra.classroom).toMatchObject({ rev: archived.rev, handout: archived.handout });
       await seedStudioFacts(db, [holdSeed(factId(stableId(prefix)), factId(pageId))]);
-      await expect(run(order[winner]!)).rejects.toMatchObject({ status: 404 });
+      await expect(run(order[0]!)).rejects.toMatchObject({ status: 404 });
     }
   }));
 
 it('MAN-672 开课待生成状态就绪后直接收录首块，依据固定到包含原讲义的课堂修订', () =>
-  runEnv(async ({ db, rooms, textbook }) => {
+  withClassroom(async ({ db, rooms, textbook }) => {
     const sessionId = factId(stableId('pending-start'));
     const id = factId(stableId('classroom', sessionId));
     const topic = '斜率', block = explain('slope', '纵向变化量除以横向变化量。');

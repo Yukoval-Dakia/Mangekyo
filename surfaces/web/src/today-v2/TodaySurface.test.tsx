@@ -118,19 +118,26 @@ describe('TodaySurface core interactive flows', () => {
     expect(onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}?from=%2Ftoday`);
   });
 
-  it('MAN-542 跳过已完成项，按当前主位的版本去重并锁定同名的另一项', async () => {
-    const suggestions = [CONCEPT_ID, PAPER_ID].map(id => ({
+  it.each(['同名异项', '同项换版'])('MAN-542 跳过已完成项和当前主位的同一版，锁定%s', async kind => {
+    const suggestion = (id: string, rev = 1) => ({
       day: '2026-12-10', state: 'suggested', timeZone: 'UTC', title: '同名', activityId: id, minutes: 3,
-      open: { kind: 'activity' as const, id, rev: 1 },
+      open: { kind: 'activity' as const, id, rev },
+    });
+    const done = suggestion(CONCEPT_ID);
+    const focus = suggestion(PAPER_ID);
+    const expected = kind === '同名异项' ? done : suggestion(PAPER_ID, 2);
+    const items = [done, focus].map(({ activityId: id, open }) => ({
+      candidate: candidate({ id, open }), why: [], actions: [],
     }));
-    const items = suggestions.map(({ activityId: id, open }) => ({ candidate: candidate({ id, open }),
-      why: [], actions: [] }));
     items[0]!.candidate.state = 'completed';
-    state.plan = { ...plan({ items }), tomorrowWarmup: { ...suggestions[1], suggestions } };
+    state.plan = { ...plan({ items }), tomorrowWarmup: { ...focus, suggestions: [focus, expected] } };
     await using view = scoped(await mountComponent(<TodaySurface />));
     await clickAction(view.container, '锁为明早');
-    expect(state.api.mock.calls.find(([path]) => path === '/today/rules')?.[1])
-      .toMatchObject({ body: { data: { activityId: CONCEPT_ID, warmup: { open: suggestions[0]!.open } } } });
+    const writes = state.api.mock.calls.filter(([path]) => path === '/today/rules');
+    expect(writes).toHaveLength(1);
+    expect(writes[0]![1]).toMatchObject({
+      body: { data: { activityId: expected.activityId, warmup: { open: expected.open } } },
+    });
   });
 
   it('MAN-117 暂停期间收起学习安排和摸底邀请，保留帮助入口', async () => {

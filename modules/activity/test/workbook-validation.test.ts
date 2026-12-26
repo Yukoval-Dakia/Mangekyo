@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { factId, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
+import type { ReadContext, Revision, Tick } from '@mangekyo/kernel';
 import { verifyFrozenWorkbookClaims } from '../views/retention-history.ts';
 import {
   assertWorkbookAssessmentConsent, AssessmentInputUnavailable, boundedWorkbookReply, readWorkbookAssessmentInputs,
@@ -12,27 +12,30 @@ import {
   gradeWorkbook, workbookAssessmentConsent, workbookAttempt, workbookAttemptRequest, workbookAttemptType,
   workbookPaper, workbookPaperType, type WorkbookPaper,
 } from '../views/workbook-values.ts';
+import { singleItemAssessment } from './fixtures/assessment.ts';
 import { scoreReleaseItem } from '../views/validation.ts';
+import { gradedPaper, id as factId } from './fixtures/workbook.ts';
 
-const id = factId('01KFS4AAA00000000000000010');
+const id = factId(10);
 const ref = { id, rev: 1 as Revision };
 const provenance = vi.fn(async () => [{ tick: '1' }]);
 vi.mock('@mangekyo/kernel', async original => ({
   ...await original<object>(), listRevisionProvenance: () => provenance(),
 }));
+const assessment = (itemId: string, criteria: Parameters<typeof singleItemAssessment>[1], promptRef = false) =>
+  singleItemAssessment(itemId, criteria, { releaseRef: ref, schemaVersion: '1', promptRef }).release;
+const rubric = {
+  evaluator: workbookTextEvaluator, maximum: 1, inputs: [{ slotId: 's', path: '' }], parameters: {},
+  missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref },
+} as const;
 const savedAt = '2026-11-19T00:00:00.000Z';
-const paper = workbookPaper({
-  title: '独立作答', savedAt, questions: [
-    { id: 'a', prompt: '复述', kind: 'exact', answers: ['A B'] },
-    { id: 'b', prompt: '自检', kind: 'exact', answers: ['B'], selfCheck: true },
-    { id: 'c', prompt: '解释', kind: 'rubric', rubric: '依据', rubricVersion: 'rubric-v1' },
-    { id: 'd', prompt: '计算', kind: 'numeric', answer: 0.3, tolerance: 0.1 },
-  ],
-});
-const stored = {
-  paperId: id, paper, requestId: 'request-1', submittedAt: savedAt, gradingVersion: 'workbook-v2',
-  ...gradeWorkbook(paper, { a: 'Ａ   B', b: 'B', d: '1/5' }), assessmentConsent: ['a'],
-};
+const { paper, attempt: graded } = gradedPaper([
+  { id: 'a', prompt: '复述', kind: 'exact', answers: ['A B'] },
+  { id: 'b', prompt: '自检', kind: 'exact', answers: ['B'], selfCheck: true },
+  { id: 'c', prompt: '解释', kind: 'rubric', rubric: '依据', rubricVersion: 'rubric-v1' },
+  { id: 'd', prompt: '计算', kind: 'numeric', answer: 0.3, tolerance: 0.1 },
+], { a: 'Ａ   B', b: 'B', d: '1/5' }, { title: '独立作答', savedAt, paperId: id });
+const stored = { ...graded, assessmentConsent: ['a'] };
 
 it('MAN-475 选题不能带出未选题位，归档仍逐题完整且绑定卷版', () => {
   const request = {
@@ -44,7 +47,7 @@ it('MAN-475 选题不能带出未选题位，归档仍逐题完整且绑定卷�
   for (const change of [
     { focusIds: [] }, { focusIds: ['d', 'd'] }, { paperRev: undefined }, { answers: { d: '0.3', a: null } },
     outside, { effectiveDurationMs: 100, pacing: { version: 1, items: [timing] } }, { assessmentConsent: ['a'] },
-  ]) expect(() => workbookAttemptRequest({ ...request, ...change })).toThrow();
+  ]) expect(() => workbookAttemptRequest({ ...request, ...change }), JSON.stringify(change)).toThrow();
   const consent = workbookAttemptRequest({ ...request, assessmentConsent: workbookAssessmentConsent });
   expect(consent.assessmentConsent).toEqual(['d']);
   const archive = { ...stored, ...consent, ...gradeWorkbook(paper, request.answers) };
@@ -52,40 +55,34 @@ it('MAN-475 选题不能带出未选题位，归档仍逐题完整且绑定卷�
   for (const change of [
     outside, { assessmentConsent: ['a'] }, { answers: { d: 0.3 } }, { feedback: archive.feedback.slice(1) },
     { focusIds: ['absent', 'd'] }, { ...gradeWorkbook(paper, { ...request.answers, a: 'A B' }) },
-  ]) expect(() => workbookAttempt({ ...archive, ...change })).toThrow();
+  ]) expect(() => workbookAttempt({ ...archive, ...change }), JSON.stringify(change)).toThrow();
 });
 
-it('MAN-475 整卷和局部重做仅将有非沙箱满分的题库漏答计入分母，缺判分仍未知', () => {
-  for (const [evaluator, maximum, total] of [
-    ['frozen-value-match', 1, 2], [workbookTextEvaluator.id, null, 1], ['code-test-suite', 1, 1],
-  ] as const) {
-    const frozen: WorkbookPaper = {
-      ...paper,
-      questions: [paper.questions[0]!, paper.questions[1]!, {
-        id: 'bank', kind: 'bank', sourceQuestionRef: ref, sourceAccessEpoch: '0', prompt: 'B', explanation: null,
-        sourceBasis: [], sharedMaterials: [], verification: {},
-      }],
-      assessmentRelease: { releaseRef: ref, items: [{
-        itemId: 'bank', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
-        criteria: [{
-          criterionId: 'answer', evaluator: { id: evaluator, version: '1' }, maximum,
-          inputs: [{ slotId: 's', path: '' }], parameters: {},
-          missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref },
-        }],
-      }] },
-    };
-    const attempt = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { a: 'A B' }) };
-    expect(workbookAttemptView(id, attempt, []).total).toBe(total);
-    expect(workbookAttemptView(id, { ...attempt, paperRev: ref.rev, focusIds: ['a', 'bank'] }, []).total).toBe(total);
-    const result = { releaseRef: ref, submissionRef: ref, outcomes: [] };
-    expect(formalItemOutcome(frozen, 'bank', { state: 'incomplete', releaseRef: ref, result })?.result).toBe('unknown');
-  }
+it.each([
+  ['frozen-value-match', 1, 2], [workbookTextEvaluator.id, null, 1], ['code-test-suite', 1, 1],
+] as const)('MAN-475 整卷和重做按 %s 满分 %s 决定漏答分母，缺判分仍未知', (evaluator, maximum, total) => {
+  const frozen: WorkbookPaper = {
+    ...paper,
+    questions: [paper.questions[0]!, paper.questions[1]!, {
+      id: 'bank', kind: 'bank', sourceQuestionRef: ref, sourceAccessEpoch: '0', prompt: 'B', explanation: null,
+      sourceBasis: [], sharedMaterials: [], verification: {},
+    }],
+    assessmentRelease: assessment('bank', [{
+      ...rubric, criterionId: 'answer', evaluator: { id: evaluator, version: '1' }, maximum,
+    }]),
+  };
+  const attempt = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { a: 'A B' }) };
+  expect(workbookAttemptView(id, attempt, []).total).toBe(total);
+  expect(workbookAttemptView(id, { ...attempt, paperRev: ref.rev, focusIds: ['a', 'bank'] }, []).total).toBe(total);
+  const result = { releaseRef: ref, submissionRef: ref, outcomes: [] };
+  expect(formalItemOutcome(frozen, 'bank', { state: 'incomplete', releaseRef: ref, result })?.result).toBe('unknown');
 });
 
 it('交卷、乱序归档与订正保持同一精确答案、容差边界、自检和未作答语义', () => {
   const attempt = workbookAttempt({ ...stored, feedback: [...stored.feedback].reverse() });
   expect(attempt.feedback.map(f => f.result)).toEqual(['correct', 'self-check', 'unanswered', 'correct']);
-  const corrections = paper.questions.map((q, i) => gradeWorkbookCorrectionAnswer(attempt, q, i, attempt.answers[q.id]!));
+  const corrections = paper.questions.map((q, i) =>
+    gradeWorkbookCorrectionAnswer(attempt, q, i, attempt.answers[q.id]!));
   expect(corrections.map(c => c.verdict)).toEqual(['correct', 'self-check', 'pending', 'correct']);
   expect(corrections[3]?.correctedAnswer).toBe('1/5');
   for (const [index, error] of [[1, '自评题'], [2, '作答不匹配'], [3, '反馈结果无效']] as const) {
@@ -138,7 +135,9 @@ it('冻结复验只复用同一修订出处，第二次读取授权代次变化�
     method: { id: 'forecast', version: '1' },
     input: {
       target: { paper: ref, itemId: 'a', condition: 'same-item', gradingVersion: 'workbook-v2' },
-      observations: [{ submission: ref, admittedAt: tick, submittedAt: savedAt, result: 'correct', exposure: { kind: 'independent' } }],
+      observations: [{
+        submission: ref, admittedAt: tick, submittedAt: savedAt, result: 'correct', exposure: { kind: 'independent' },
+      }],
       observedThrough: tick, window: { requestedAt: savedAt, through: savedAt },
     },
   };
@@ -150,7 +149,9 @@ it('冻结复验只复用同一修订出处，第二次读取授权代次变化�
     await read.fact(id, { mode: 'following' });
     throw new Error('两次复验通过');
   };
-  const verify = () => verifyFrozenWorkbookClaims({} as Args[0], row, { fact } as unknown as ReadContext, [witness], open, () => false);
+  const verify = () => verifyFrozenWorkbookClaims(
+    {} as Args[0], row, { fact } as unknown as ReadContext, [witness], open, () => false,
+  );
   await expect(verify()).rejects.toThrow('两次复验通过');
   expect(provenance).toHaveBeenCalledTimes(1);
   fact.mockResolvedValueOnce({ ref, accessEpoch: '1' }).mockResolvedValueOnce({ ref, accessEpoch: '2' });
@@ -160,18 +161,12 @@ it('冻结复验只复用同一修订出处，第二次读取授权代次变化�
 });
 
 it('评阅输入只含冻结作答、评分依据和本次授权，卷面授权代次变更后拒绝复用', async () => {
-  const submissionRef = { id: factId('01KFS4AAA00000000000000011'), rev: ref.rev };
+  const submissionRef = { id: factId(11), rev: ref.rev };
   const scope = { releaseRef: ref, submissionRef, releaseEpoch: '1', submissionEpoch: '2' };
-  const assessmentRelease = {
-    releaseRef: ref, items: [{
-      itemId: 'c', promptRef: ref, slots: [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
-      criteria: [{
-        criterionId: 'explain', parameters: { routeId: 'local' }, inputs: [{ slotId: 'answer', path: '' }],
-        evaluator: workbookTextEvaluator, maximum: 1,
-        missingEvidence: 'insufficient-evidence', source: { kind: 'product-rubric', ref, path: '/questions/2/rubric' },
-      }],
-    }],
-  };
+  const assessmentRelease = assessment('c', [{
+    ...rubric, criterionId: 'explain', parameters: { routeId: 'local' }, inputs: [{ slotId: 'answer', path: '' }],
+    source: { ...rubric.source, path: '/questions/2/rubric' },
+  }], true);
   const frozen = workbookPaper({ ...paper, assessmentRelease });
   const reply = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { c: '原答' }), assessmentConsent: ['c', 'a', 'c'] };
   const submission = { type: workbookAttemptType, ref: submissionRef, accessEpoch: '2', value: reply };
@@ -189,13 +184,8 @@ it('评阅输入只含冻结作答、评分依据和本次授权，卷面授权�
 });
 
 it('MAN-620 推导首错仅依有效判据与绑定，缺证据不猜且保 MAN-273 优先', () => {
-  const criteria = ['step-1', 'step-2', 'step-3'].map(criterionId => ({
-    criterionId, evaluator: workbookTextEvaluator, maximum: 1, inputs: [{ slotId: 's', path: '' }],
-    parameters: {}, missingEvidence: 'insufficient-evidence' as const, source: { kind: 'product-rubric' as const, ref },
-  }));
-  const frozen = workbookPaper({ ...paper, assessmentRelease: { releaseRef: ref, items: [
-    { itemId: 'c', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }], criteria },
-  ] } });
+  const criteria = ['step-1', 'step-2', 'step-3'].map(criterionId => ({ ...rubric, criterionId }));
+  const frozen = workbookPaper({ ...paper, assessmentRelease: assessment('c', criteria) });
   const att = { ...stored, paper: frozen, ...gradeWorkbook(frozen, { c: 'x+4=6\nx=3\n2x=6' }) };
   const g = (feedback: string, checks?: unknown[]) => [{
     id: 'g', questionId: 'c', verdict: 'partial' as const, feedback, evidence: [], assessedAt: savedAt,
@@ -209,9 +199,9 @@ it('MAN-620 推导首错仅依有效判据与绑定，缺证据不猜且保 MAN-
     [{ criterion: '第1步与第2步', status: 'unmet', evidence: 'x=3' }, s3],
     [{ criterion: '核对', status: 'unmet', quote: 'x', evidence: 'x' }, s3],
   ];
-  expect([g('第 2 步并没有错'), g('上次第 1 步写错了'), g('第1步和第2步有误'), g('冲突', cf),
-    ...amb.map(checks => g('歧义', checks))]
-    .flatMap(grades => workbookStepVerdicts(att, 'c', grades))).toEqual([]);
+  for (const grades of [
+    g('第 2 步并没有错'), g('上次第 1 步写错了'), g('第1步和第2步有误'), g('冲突', cf), ...amb.map(checks => g('歧义', checks)),
+  ]) expect(workbookStepVerdicts(att, 'c', grades), JSON.stringify(grades)).toEqual([]);
   expect(workbookStepVerdicts(att, 'c', g('第3步', [s3]))[2]).toMatchObject({
     stepIndex: 2, status: 'first_divergence', tentative: false,
   });

@@ -22,7 +22,7 @@ const variant: CorrectionVariant = {
 };
 
 it('offers a fresh numbers_only variant when authorized', async () => {
-  const reopen: CorrectionReopen = async (target, purpose) => snapshot(target, {}, [purpose]);
+  const reopen: CorrectionReopen = async (target, purpose) => snapshot(target, [purpose]);
   expect(await planCorrectionCheck(reopen, correction, [variant], 1, now))
     .toMatchObject({ kind: 'offer', variant, suggestedDurationMs: 30_000 });
 });
@@ -30,8 +30,10 @@ it('offers a fresh numbers_only variant when authorized', async () => {
 it('rechecks the 24h reservation against the pinned question and current authorization', { timeout: 20_000 }, () =>
   withLearnerDatabase(learner, async db => {
     const { source, originalQuestion } = correction;
+    const { id, rev } = originalQuestion;
     const apply = factWriter(db, { learner, purpose: 'storage' });
-    await apply([seed(source, ['storage', 'background-research']), seed(originalQuestion, ['storage', 'teaching'])], 20);
+    const teaching = ['storage', 'teaching'];
+    await apply([seed(source, ['storage', 'background-research']), seed(originalQuestion, teaching)], 20);
     const reopen = (tx: ReadTransaction): CorrectionReopen => (target, purpose) =>
       readable(() => createAuthorizedFactReader(tx, purpose, () => true).reopen(target));
     const recorded = { ...correction, originalQuestion: { ...originalQuestion, mode: 'pinned' as const } };
@@ -42,10 +44,10 @@ it('rechecks the 24h reservation against the pinned question and current authori
     const due = (ms: number, revision = 1, subject: typeof correction = recorded) =>
       db.snapshot({ learner }, tx => correctionRetestDue(reopen(tx), subject, plan.todo, revision, ms));
     expect(await due(dueAt - 1)).toBe(false);
-    await apply([{ kind: 'correct', id: originalQuestion.id, expectedRev: originalQuestion.rev, data: { title: '更正标题' } }], 21);
+    await apply([{ kind: 'correct', id, expectedRev: rev, data: { title: '更正标题' } }], 21);
     expect([await due(dueAt), await due(dueAt, 1, correction), await due(dueAt, 2)]).toEqual([true, false, false]);
-    for (const [rev, purpose] of [[2, ['storage']], [3, ['storage', 'teaching']]] as const) {
-      await apply([{ kind: 'set_purpose', id: originalQuestion.id, expectedRev: rev as Revision, purpose }], 20 + rev);
+    for (const [rev, purpose] of [[2, ['storage']], [3, teaching]] as const) {
+      await apply([{ kind: 'set_purpose', id, expectedRev: rev as Revision, purpose }], 20 + rev);
       expect(await due(dueAt), 'authorization loss or an old epoch').toBe(false);
     }
   }, { postgres: Boolean(testDatabaseUrl) }));

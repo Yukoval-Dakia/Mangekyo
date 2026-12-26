@@ -10,7 +10,7 @@ import { helpExposure, helpExposureType } from '@mangekyo/module-activity/views/
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { materialType, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import {
-  workbookAttempt, workbookAttemptType, workbookGradingVersion, workbookPaper, workbookPaperType,
+  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { carePauseScope } from '@mangekyo/module-companion/views/care-pause';
 import {
@@ -28,7 +28,7 @@ import {
   verifyFacultyMlBriefingFreshness,
 } from '../ml-briefing.ts';
 import {
-  BG_GRANT as GRANT, publishWitnessSlot, STORE_GRANT as STORAGE, withResearchPython,
+  BG_GRANT as GRANT, gradeNumericAttempt, publishWitnessSlot, STORE_GRANT as STORAGE, withResearchPython,
 } from './fixtures/research-pg.ts';
 
 const AS_OF = '2026-10-29T00:00:00.000Z';
@@ -55,19 +55,10 @@ function attemptRow(
   id: string, [paperId, , paper, purpose]: ReturnType<typeof paperRow>, requestId: string, submittedAt: string,
   result: 'correct' | 'incorrect' = 'incorrect', effectiveDurationMs = 10_000,
 ): StudioFactSeed {
-  const answer = result === 'correct' ? 1 : 0;
-  const items = paper.questions.map(q => ({
-    questionId: q.id, effectiveDurationMs, skipped: false, returned: false,
-  }));
+  const graded = gradeNumericAttempt(paperId, paper, requestId, submittedAt, result === 'correct' ? '1' : '0');
+  const items = paper.questions.map(q => ({ questionId: q.id, effectiveDurationMs, skipped: false, returned: false }));
   return [id, workbookAttemptType, workbookAttempt({
-    paperId, paperRev: 1, requestId, submittedAt, gradingVersion: workbookGradingVersion, paper,
-    effectiveDurationMs: items.length * effectiveDurationMs,
-    answers: Object.fromEntries(paper.questions.map(q => [q.id, answer])),
-    feedback: paper.questions.map(q => ({
-      questionId: q.id, result, answer,
-      expected: { kind: 'numeric', value: 1, tolerance: 0, unit: null }, explanation: null,
-    })),
-    pacing: { version: 1, items },
+    ...graded, paperRev: 1, effectiveDurationMs: items.length * effectiveDurationMs, pacing: { version: 1, items },
   }), purpose];
 }
 
@@ -86,18 +77,16 @@ studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation',
     await expect(buildFacultyMlBriefing(db, { python, purpose: bad, asOf: AS_OF }))
       .rejects.toMatchObject({ status: 403, code: 'ml_briefing_purpose_denied' });
   }
-  const held = new Set<string>();
-  const row = (data: Record<string, unknown>) =>
-    ({ id: factId(id('r')), type: assetType, purpose: [...GRANT], data });
+  const allowed = (data: Record<string, unknown>) => isAuthorizedBriefingFact(
+    { id: factId(id('r')), type: assetType, purpose: [...GRANT], data }, 'background-research', new Set(), AS_OF_MS,
+  );
   for (const badData of [
     { carePause: 'active' }, { care_pause: true }, { revoked: true }, { deleted: true },
     { retracted: true }, { withdrawn: true }, { status: 'revoked' }, { status: 'deleted' },
     { expiresAt: '2026-10-28T00:00:00.000Z' }, { valid_until: AS_OF }, { ttl: AS_OF_MS - 1 },
     { merged_into: id('target') }, { mergedInto: id('target') },
-  ]) expect(isAuthorizedBriefingFact(row(badData), 'background-research', held, AS_OF_MS)).toBe(false);
-  expect(isAuthorizedBriefingFact(
-    row({ expiresAt: '2026-10-30T00:00:00.000Z' }), 'background-research', held, AS_OF_MS,
-  )).toBe(true);
+  ]) expect(allowed(badData), JSON.stringify(badData)).toBe(false);
+  expect(allowed({ expiresAt: '2026-10-30T00:00:00.000Z' })).toBe(true);
 
   const baseIn: MlSensoriumInput = {
     as_of: AS_OF, entities: [], graph_edges: [], orphan_pages: [], recent_mistakes: [],
@@ -165,6 +154,7 @@ studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation',
 studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncation, as_of & carePause',
   db => withResearchPython(async python => {
     const host = studioHost(db);
+    const cold = await host.snapshot(tx => computeFacultyMlBriefing(tx, { python, asOf: AS_OF }));
     const id = (key: string) => stableId('man680-pg', key);
     const [
       cS1, cS2a, cS2b, cLinkA, cLinkB, cDup1, cDup2, chPhys, chMath,
@@ -206,6 +196,7 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       [pageStorage, vecA], [fRevoked, vecA], [fErased, vecA], [fCuriosity, vecA], [fTurnOnly, vecA],
     ]);
 
+    const mount = { activityId: paperS1A, issuance: { id: paperS1A, rev: 1 }, item: { itemId: 'q1' } };
     const rows: StudioFactSeed[] = [
       assistedPaper, independentPaper, coerrorPaper, heldPaper, transitivePaper, mergedPaper,
       [hintAsset, assetType, parseAsset({ kind: 'textbook', title: 'Worked Example Hint', blocks: [] }), GRANT],
@@ -241,7 +232,7 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       [id('edge-fa'), knowledgeEdgeType, makeEdge('supports', 'source', fragA, 'concept', cS1), GRANT],
       [id('edge-fb'), knowledgeEdgeType, makeEdge('contradicts', 'source', fragB, 'concept', cS1), GRANT],
       [helpDisp, helpExposureType, helpExposure({
-        kind: 'displayed', mount: { activityId: paperS1A, issuance: { id: paperS1A, rev: 1 }, item: { itemId: 'q1' } },
+        kind: 'displayed', mount,
         alsoAppliesTo: [], content: { id: hintAsset, rev: 1 }, step: { kind: 'worked-example', order: 1 },
       }), GRANT],
       ...Array.from({ length: 10 }, (_, i): StudioFactSeed => {
@@ -252,10 +243,7 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       }),
       [helpFu, helpExposureType, helpExposure({
         kind: 'follow-up', display: { id: helpDisp, rev: 1 },
-        answer: {
-          submission: { id: attS1First, rev: 1 },
-          target: { activityId: paperS1A, issuance: { id: paperS1A, rev: 1 }, item: { itemId: 'q1' } },
-        },
+        answer: { submission: { id: attS1First, rev: 1 }, target: mount },
       }), GRANT],
       [studyTurnId, 'activity.studyTurn', {
         currentObject: { kind: 'attempt', id: attS1First, rev: 1 }, answer: 'review',
@@ -334,10 +322,9 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       cTransMid, cTransChild, attTrans, cGhostBasis, cMerged, attMerged, pFuture, attFuture, miscTeachOnlyId,
     ]);
 
-    const witnessIds = new Set(briefing.authorization.witnessRefs.map(w => w.id));
-    for (const w of [factId(helpDisp), factId(helpFu), factId(hintAsset), miscTurnId, factId(studyTurnId)]) {
-      expect(witnessIds.has(w)).toBe(true);
-    }
+    const { authorization } = briefing;
+    const witnessIds = authorization.witnessRefs.map(w => w.id);
+    expect(witnessIds).toEqual(expect.arrayContaining([helpDisp, helpFu, hintAsset, miscTurnId, studyTurnId]));
 
     const { s1_changepoint: s1, s2_coerror: s2, s3_vector_radar: s3 } = briefing.sensorium;
     expect([s1.status, s2.status]).toEqual(['observed', 'observed']);
@@ -371,34 +358,19 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
     const attemptEvFactId = cpS1!.evidence_event_ids.find(eid => eid.includes(':'))!.split(':')[0]!;
     const mistakeFactId = s3.orphan_gravity[0]!.matched_mistake_ids[0]!.split(':')[0]!;
     for (const omitId of new Set([attemptEvFactId, icS1, mistakeFactId])) {
-      const omitted = {
-        ...briefing,
-        authorization: {
-          ...briefing.authorization,
-          witnessRefs: briefing.authorization.witnessRefs.filter(w => w.id !== omitId),
-        },
-      };
-      expect(await freshness(omitted)).toMatchObject({ valid: false, reason: 'witness_unavailable' });
+      const witnessRefs = authorization.witnessRefs.filter(w => w.id !== omitId);
+      expect(witnessRefs.length, omitId).toBeLessThan(authorization.witnessRefs.length);
+      const omitted = { ...briefing, authorization: { ...authorization, witnessRefs } };
+      expect(await freshness(omitted), omitId).toMatchObject({ valid: false, reason: 'witness_unavailable' });
     }
-    const tampered = [
-      { ...briefing, authorization: { ...briefing.authorization, witnessRefs: [] } },
-      { ...briefing, authorization: { ...briefing.authorization, authChangedTick: '999999999' as Tick } },
-      {
-        ...briefing,
-        authorization: { ...briefing.authorization, authChangedTick: '0' as Tick, witnessRefs: [], derivationIds: [] },
-        sensorium: {
-          method_version: briefing.sensorium.method_version, as_of: AS_OF, event_count: 0,
-          s1_changepoint: {
-            status: 'unknown' as const, uncertainty_interval: [0, 1] as const, analyzed_series: 0, changepoints: [],
-          },
-          s2_coerror: { status: 'insufficient_data' as const, basket_count: 0, clusters: [] },
-          s3_vector_radar: {
-            status: 'unknown' as const, orphan_gravity: [], conflict_pairs: [], merge_candidates: [],
-          },
-        },
-      },
-    ];
-    for (const t of tampered) expect(await freshness(t)).toMatchObject({ valid: false, reason: 'auth_barrier_stale' });
+    const empty = { ...authorization, authChangedTick: '0' as Tick, witnessRefs: [], derivationIds: [] };
+    for (const tampered of [
+      { ...briefing, authorization: { ...authorization, witnessRefs: [] } },
+      { ...briefing, authorization: { ...authorization, authChangedTick: '999999999' as Tick } },
+      { ...briefing, authorization: empty, sensorium: cold.sensorium },
+    ]) {
+      expect(await freshness(tampered)).toMatchObject({ valid: false, reason: 'auth_barrier_stale' });
+    }
 
     await mutateFactAccess(db, hintAsset, { purpose: STORAGE });
     expect(await freshness(briefing)).toMatchObject({ valid: false });

@@ -2,14 +2,16 @@
 import { act, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, pressKey, type MountedHarness } from '../__tests__/dom-harness';
+import { json } from '../__tests__/http';
 import { QuietFeynmanInvite } from '../feynman-ui';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { AppShell } from './AppShell';
 import { CompanionCorePane } from './DeskLens';
 
-const noop = () => {}, json = (body: unknown) => new Response(JSON.stringify(body));
+const noop = () => {};
 const support = '/api/care/support', pause = '/api/care/pause'; const shell = (children?: ReactNode) => (
-  <AppShell route="/me" active="/me" breadcrumb={['我']} settings={undefined} chats={{ data: [], error: false, reload: noop }}
+  <AppShell route="/me" active="/me" breadcrumb={['我']} settings={undefined}
+    chats={{ data: [], error: false, reload: noop }}
     materials={[]} onNavigate={noop} onOpenSettings={noop} onSavedMaterial={noop} running={false}>{children}</AppShell>
 );
 let view: MountedHarness | undefined;
@@ -35,8 +37,10 @@ it.each(['在线', '断网', '请求未返回'])('MAN-117 %s时同一次点击�
   expect(dialog.textContent).toMatch(/眼前安全吗？.*离开.*当地紧急服务.*信任的人.*陪在你身边.*当地支持/);
   expect(dialog.textContent).toMatch(/不作心理诊断.*不建立永久高危档案.*未经你同意自动联系家长、老师或其他人/);
   expect(dialog.textContent).not.toMatch(/快捷键|量表|自测|⌘|远端文案|(?:\d[ ()+-]*){3,}/);
-  expect(dialog.querySelector('table,kbd,form,input,textarea,select,[role="alert"],.error-text,a[href^="tel:"]')).toBeNull();
-  expect(dialog.querySelectorAll('footer button')).toHaveLength(1); expect(find('footer button').textContent).toBe('先暂停学习提醒 24 小时');
+  const blocked = 'table,kbd,form,input,textarea,select,[role="alert"],.error-text,a[href^="tel:"]';
+  expect(dialog.querySelector(blocked)).toBeNull();
+  expect(dialog.querySelectorAll('footer button')).toHaveLength(1);
+  expect(find('footer button').textContent).toBe('先暂停学习提醒 24 小时');
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([support]);
   if (mode === '断网') {
     await clickElement(find('footer button')); expect(find('footer [role="status"]').textContent).toContain('暂时没能确认');
@@ -49,11 +53,13 @@ it('⌘/、侧栏与需要帮助只打开各自的弹窗', async () => {
   vi.stubGlobal('fetch', fetcher); await mount();
   fetcher.mockClear(); await pressKey(window, '/', { metaKey: true });
   const shortcuts = find('dialog[open]');
-  expect(shortcuts.textContent).toMatch(/快捷键速查.*⌘K.*⌘\//); expect(shortcuts.textContent).not.toMatch(/需要帮助|眼前安全|暂停|危机|紧急服务/);
+  expect(shortcuts.textContent).toMatch(/快捷键速查.*⌘K.*⌘\//);
+  expect(shortcuts.textContent).not.toMatch(/需要帮助|眼前安全|暂停|危机|紧急服务/);
   expect(fetcher).not.toHaveBeenCalled();
   await pressKey(window, '/', { ctrlKey: true }); expect(find('dialog')).toBeNull();
   await open(); await pressKey(window, '/', { metaKey: true });
-  expect(find('dialog').textContent).toBe(shortcuts.textContent); expect(view!.container.querySelectorAll('dialog[open]')).toHaveLength(1);
+  expect(find('dialog').textContent).toBe(shortcuts.textContent);
+  expect(view!.container.querySelectorAll('dialog[open]')).toHaveLength(1);
   await pressKey(window, 'Escape'); await clickElement(find('[aria-label="快捷键速查"]'));
   expect(find('dialog').textContent).toBe(shortcuts.textContent);
 });
@@ -91,45 +97,44 @@ it('新 D10 回合复核暂停，重看已恢复的历史对话不会重启暂�
     turns: [{ turnId: 'turn', action: 'companion_reply', carePause: { triggered: true }, message: '安全支持',
       rationale: '', reads: [], evidenceIds: [], model: '' }],
   }} />;
-  server.trigger(); await view!.rerender(shell(conversation)); expect(find('[data-calm-deescalate="true"]')).toBeTruthy();
+  server.trigger();
+  await view!.rerender(shell(conversation));
+  expect(find('[data-calm-deescalate="true"]')).toBeTruthy();
   await clickElement(find('.care-pause-notice button'));
   await view!.rerender(shell()); await view!.rerender(shell(conversation));
   expect(find('[data-calm-deescalate]')).toBeNull(); expect(server.posts).toEqual([pause + '/resume']);
 });
 
-it('暂停到期时自动退出静谧态，不主动发送恢复命令', async () => {
-  vi.useFakeTimers(); const end = Date.now() + 60_000;
-  const fetcher = vi.fn(async (path: string) =>
-    json(path === support ? { pause: { active: Date.now() < end, expiresAt: new Date(end).toISOString() } } : {}));
-  vi.stubGlobal('fetch', fetcher); await mount(); expect(find('[data-calm-deescalate="true"]')).toBeTruthy();
-  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-  expect(find('[data-calm-deescalate]')).toBeNull(); expect(fetcher.mock.calls.some(([url]) => url.startsWith(pause))).toBe(false);
-});
-
-it('延迟返回的已到期暂停响应会立即清除静谧态', async () => {
-  vi.useFakeTimers(); const end = Date.now() + 5_000;
-  let resolveSupport!: (response: Response) => void; const fetcher = vi.fn(async (path: string) => {
+it.each([
+  ['正常到期', 60_000, 60_000],
+  ['返回时已到期', 5_000, 6_000],
+  ['客户端超前', -60_000, 1_000],
+] as const)('MAN-117 %s 后退出静谧态，至多复核一次且不发送恢复命令', async (scenario, ttl, elapsed) => {
+  vi.useFakeTimers();
+  const end = Date.now() + ttl;
+  const delayed = Promise.withResolvers<Response>();
+  const receipt = () => json({ pause: {
+    active: scenario !== '正常到期' || Date.now() < end, expiresAt: new Date(end).toISOString(),
+  } });
+  const fetcher = vi.fn(async (path: string) => {
     if (path !== support) return json({});
-    return new Promise<Response>(resolve => { resolveSupport = resolve; });
+    return scenario === '返回时已到期' ? delayed.promise : receipt();
   });
-  vi.stubGlobal('fetch', fetcher); await mount(); await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
-  await act(async () => {
-    resolveSupport(json({ pause: { active: true, expiresAt: new Date(end).toISOString() } })); await Promise.resolve();
-  });
-  expect(find('[data-calm-deescalate]')).toBeNull(); expect(find('.care-pause-notice')).toBeNull();
-  expect(fetcher.mock.calls.some(([url]) => url.startsWith(pause))).toBe(false);
-});
-
-it('客户端时钟超前且服务端仍返回同一已到期暂停时，最多复核一次不循环请求', async () => {
-  vi.useFakeTimers(); const expiredAt = new Date(Date.now() - 60_000).toISOString();
-  const fetcher = vi.fn(async (path: string) =>
-    json(path === support ? { pause: { active: true, expiresAt: expiredAt } } : {}));
-  vi.stubGlobal('fetch', fetcher); await mount(); await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-  expect(find('[data-calm-deescalate]')).toBeNull(); expect(fetcher.mock.calls.filter(([url]) => url === support)).toHaveLength(2);
+  vi.stubGlobal('fetch', fetcher);
+  await mount();
+  if (scenario === '正常到期') expect(find('[data-calm-deescalate="true"]')).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+  if (scenario === '返回时已到期') await act(() => delayed.resolve(receipt()));
+  expect(find('[data-calm-deescalate]')).toBeNull();
+  expect(find('.care-pause-notice')).toBeNull();
+  const paths = fetcher.mock.calls.map(([url]) => url);
+  expect(paths.filter(url => url.startsWith(pause))).toEqual([]);
+  expect(paths.filter(url => url === support)).toHaveLength(2);
 });
 
 it('恢复请求超时时保留原状态和指引，可以稍后重试', async () => {
-  const controller = new AbortController(); const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  const controller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
     if (path === pause + '/resume') {
       return new Promise<Response>((_, reject) => {
@@ -140,14 +145,19 @@ it('恢复请求超时时保留原状态和指引，可以稍后重试', async (
   });
   await mount(); await open(); await clickElement(find('dialog footer button'));
   expect(timeout).toHaveBeenCalledWith(8000); expect(find('dialog footer button').hasAttribute('disabled')).toBe(true);
-  await act(async () => controller.abort()); expect(find('dialog footer [role="status"]').textContent).toContain('暂时没能确认');
-  expect(find('dialog footer button').hasAttribute('disabled')).toBe(false); expect(find('dialog p').textContent).toContain('眼前安全吗');
+  await act(async () => controller.abort());
+  expect(find('dialog footer [role="status"]').textContent).toContain('暂时没能确认');
+  expect(find('dialog footer button').hasAttribute('disabled')).toBe(false);
+  expect(find('dialog p').textContent).toContain('眼前安全吗');
   expect(find('[data-calm-deescalate="true"]')).toBeTruthy();
 });
 
 it('暂停立即收起已展示的练习邀请并阻断缓存语音，恢复后可重新邀请', async () => {
   serveCare(); await mount(<QuietFeynmanInvite title="动量" source="textbook" />);
-  const invite = '[data-feynman-invite]'; expect(find(invite)).toBeTruthy(); await open(); await clickElement(find('dialog footer button'));
+  const invite = '[data-feynman-invite]';
+  expect(find(invite)).toBeTruthy();
+  await open();
+  await clickElement(find('dialog footer button'));
   expect(find(invite)).toBeNull(); const onEnded = vi.fn();
   expect(await cloudAudioPlayer.play('动量', { onEnded })).toMatchObject({ ok: false, reason: 'aborted' });
   expect(onEnded).toHaveBeenCalledWith(false);

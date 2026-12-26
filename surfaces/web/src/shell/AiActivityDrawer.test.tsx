@@ -8,8 +8,7 @@ import { AiActivityDrawer } from './AiActivityDrawer';
 import { AppShell } from './AppShell';
 import type { AiActivity, AiHandoffItem, AiPendingProposalItem, AiRunningItem } from './aiActivity';
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+import { json, mockFetch } from '../__tests__/http';
 
 const proposalActions = (id: string) => ({
   accept: { method: 'POST', path: `/api/proposals/${id}/accept` },
@@ -38,6 +37,8 @@ const proposalsBatch = (count: number): AiPendingProposalItem[] =>
   }));
 
 const drawerRoot = () => document.querySelector<HTMLElement>('aside[aria-label="AI 运作"]')!;
+const mountDrawer = async (onNavigate = vi.fn()) =>
+  scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={onNavigate} />));
 
 beforeEach(() => { localStorage.clear(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -54,7 +55,7 @@ it('MAN-592 待确认建议优先置顶、紧随运行中任务，交班默认�
   });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(current));
 
-  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={onNavigate} />));
+  await using _view = await mountDrawer(onNavigate);
   const headings = () =>
     [...(drawerRoot()?.querySelectorAll('.ai-drawer-section-head h3') ?? [])].map(n => n.textContent);
   await vi.waitFor(() => expect(headings()[0]).toBe('待确认建议'));
@@ -122,7 +123,7 @@ it('MAN-592 待审标题、摘要与关联两端行内渲染公式，截断与�
     ],
   })));
 
-  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
+  await using _view = await mountDrawer();
   const items = () => [...(drawerRoot()?.querySelectorAll('[aria-label="待确认建议"] > li') ?? [])];
   await vi.waitFor(() => expect(items()).toHaveLength(3));
 
@@ -152,22 +153,32 @@ it('MAN-592 待审标题、摘要与关联两端行内渲染公式，截断与�
   expect(fetchSpy.mock.calls.map(([u]) => String(u))).toEqual(['/api/ai/activity']);
 });
 
-it('MAN-82 合并确认提交双方版本，撤边识别已确认回执', async () => {
+it.each(['confirmed', 'saved'])('MAN-82 合并核对双方版本，区分 %s 回执及撤边结果', async status => {
   const diff = { op: 'merge', targetIds: ['a', 'b'], targetRevisions: [2, 4] };
-  const pendingProposals = proposalsBatch(2);
+  const pendingProposals = proposalsBatch(3);
+  Object.assign(pendingProposals[2]!, { kind: 'graph_evolution', diff, targetRef: { id: 'a', rev: 3 } });
   Object.assign(pendingProposals[0]!, { kind: 'graph_evolution', diff, targetRef: { id: 'a', rev: 2 } });
   pendingProposals[1]!.commandType = 'content.withdrawKnowledgeEdge';
   const bodies: unknown[] = [];
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+  const requests = mockFetch((_, init) => {
     if (init?.method !== 'POST') return json(makeActivity({ pendingProposals }));
     bodies.push(JSON.parse(String(init.body)));
-    return json({ status: 'confirmed' });
+    return json({ status: bodies.length === 1 ? status : 'confirmed' });
   });
-  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
-  const button = (text: string) => [...drawerRoot().querySelectorAll('button')].find(b => b.textContent === text)!;
-  await vi.waitFor(() => expect(button('合并概念')).toBeTruthy());
-  for (const step of ['合并概念', '确认合并', '采纳', '确认采纳']) await clickElement(button(step));
+  await using _view = await mountDrawer();
+  const buttons = (text: string) => [...drawerRoot().querySelectorAll('button')].filter(b => b.textContent === text);
+  await vi.waitFor(() => expect(buttons('合并概念')).toHaveLength(1));
+  await clickElement(buttons('合并概念')[0]!);
+  expect(bodies).toHaveLength(0);
+  await clickElement(buttons('确认合并')[0]!);
+  const note = status === 'confirmed' ? '已采纳这条建议。' : '建议已失效，请查看最新列表。';
+  await vi.waitFor(() => expect(drawerRoot().textContent).toContain(note));
+  await clickElement(buttons('采纳')[0]!);
+  expect(bodies).toHaveLength(1);
+  await clickElement(buttons('确认采纳')[0]!);
   await vi.waitFor(() => expect(bodies).toEqual([{ targetIds: ['a', 'b'], targetRevisions: [2, 4] }, {}]));
+  expect(requests.filter(r => r.init?.method === 'POST').map(r => r.url))
+    .toEqual(['/api/proposals/prop-0/accept', '/api/proposals/prop-1/accept']);
   expect(drawerRoot().textContent).toContain('已采纳这条建议。');
 });
 
@@ -184,21 +195,19 @@ it('MAN-592 确认前不写、重复点击不重复提交，权限变化后同�
     return json(makeActivity({ pendingProposals: proposals }));
   });
 
-  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
+  await using _view = await mountDrawer();
   const groups = () => [...(drawerRoot()?.querySelectorAll('[role="group"]') ?? [])];
   await vi.waitFor(() => expect(groups()).toHaveLength(2));
 
-  // 确认前不写：点采纳再取消
-  await clickElement([...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === '采纳')!);
+  const button = (label: string) => [...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === label)!;
+  await clickElement(button('采纳'));
   expect(posts).toEqual([]);
-  const confirmAccept = [...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === '确认采纳')!;
-  expect(document.activeElement).toBe(confirmAccept);
-  await clickElement([...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === '取消')!);
+  expect(document.activeElement).toBe(button('确认采纳'));
+  await clickElement(button('取消'));
   expect(posts).toEqual([]);
 
-  // 拒绝并快速双击确认：只发 1 次 POST，完成后刷新计数
-  await clickElement([...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === '拒绝')!);
-  const confirmReject = [...groups()[0]!.querySelectorAll('button')].find(b => b.textContent === '确认拒绝')!;
+  await clickElement(button('拒绝'));
+  const confirmReject = button('确认拒绝');
   await act(async () => {
     confirmReject.click();
     confirmReject.click();
@@ -230,7 +239,7 @@ it('后台教研编排面板展示代际租期水位、活跃假设、可展开�
   let current = makeActivity({ orchestratorSession: baseSess });
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(current));
 
-  await using _view = scoped(await mountComponent(<AiActivityDrawer open onClose={vi.fn()} onNavigate={vi.fn()} />));
+  await using _view = await mountDrawer();
   const panel = () => drawerRoot()?.querySelector<HTMLElement>('section[aria-label^="后台教研编排"]');
   await vi.waitFor(() => expect(panel()?.textContent).toContain('后台教研编排 · 第 3 代'));
   const text = panel()!.textContent ?? '';

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { CodeSandboxInputError, runCodeSandbox } from './index.ts';
 import { buildContainerRunArgs } from './container.ts';
 import type { CodeSandboxRunRequest } from './validate.ts';
@@ -10,19 +10,15 @@ const base = {
   language: 'python', sourceCode: 'pass', limits,
   cases: [{ caseId: 'c1', input: 'hi' }], allowUnsafeProcessMode: true,
 } as const;
-type Report = Awaited<ReturnType<typeof runCodeSandbox>>;
-type RunInput = Partial<CodeSandboxRunRequest> & Pick<CodeSandboxRunRequest, 'language' | 'sourceCode'>;
-const firstOf = (r: Report) => r.results[0] as NonNullable<Report['results'][number]>;
-const run = ({ entrypoint, ...rest }: RunInput) =>
-  runCodeSandbox({ ...base, ...rest, ...(entrypoint === undefined ? {} : { entrypoint }) });
-const py = (sourceCode: string, entrypoint?: string) =>
-  run(entrypoint === undefined ? { language: 'python', sourceCode } : { language: 'python', sourceCode, entrypoint });
-const expectFirst = (p: Promise<Report>, expected: Record<string, unknown>) =>
-  p.then(r => expect(firstOf(r)).toMatchObject(expected));
+type Language = CodeSandboxRunRequest['language'];
+const run = (language: Language, sourceCode: string, entrypoint?: string) =>
+  runCodeSandbox({ ...base, language, sourceCode, ...(entrypoint && { entrypoint }) });
+const repeatPython = (sourceCode: string) => runCodeSandbox({
+  ...base, sourceCode, cases: ['c1', 'c2'].map(caseId => ({ caseId, input: '' })),
+});
 
 describe('runCodeSandbox process mode', () => {
-  it('hardens Python, JS, and TS sandboxes against filesystem, argv, thenable, and exit escapes', async () => {
-    await expectFirst(py('w = open("evil.txt", "w")\nw.write("payload")\nw.close()'), { status: 'runtime_error' });
+  it('isolates repeated Python cases from filesystem sabotage', async () => {
     const sabotage = `import os, sys
 def attempt(fn):
     try: fn()
@@ -31,47 +27,49 @@ attempt(lambda: os.unlink("student.py"))
 attempt(lambda: os.chmod(os.getcwd(), 0o500))
 attempt(lambda: os.symlink("/tmp/x-marker", "link"))
 sys.stdout.write("link:" + str(os.path.islink("link")))`;
-    const sabotageReport = await run({
-      language: 'python', sourceCode: sabotage, cases: [{ caseId: 'c1', input: '' }, { caseId: 'c2', input: '' }],
-    });
-    expect(sabotageReport.results.map(r => [r.caseId, r.status])).toEqual([['c1', 'passed'], ['c2', 'passed']]);
-    await expectFirst(py('import sys; sys.stdout.write("argv0=" + sys.argv[0])'), { status: 'passed', actualOutput: 'argv0=<student>' });
-    await expectFirst(
-      run({ language: 'javascript', sourceCode: 'import { writeSync } from "node:fs"\nwriteSync(3, "x".repeat(2048))' }),
-      { status: 'output_limit_exceeded' },
-    );
-    for (const [input, actualOutput] of [
-      [{ language: 'javascript', sourceCode: 'import fs from "node:fs"\nconsole.log(fs.readFileSync(0, "utf8").trim().toUpperCase())' }, 'HI\n'],
-      [{ language: 'javascript', entrypoint: 'solve', sourceCode: 'export function solve(text) { return text + "!" }' }, 'hi!'],
-      [{ language: 'typescript', entrypoint: 'solve', sourceCode: 'export function solve(text: string): string { return text.trim() }' }, 'hi'],
-      [{ language: 'javascript', entrypoint: 'solve', sourceCode: 'export function solve() { return Symbol("x") }' }, 'Symbol(x)'],
-    ] as const) await expectFirst(run(input), { status: 'passed', actualOutput });
-    for (const [entrypoint, sourceCode] of [
-      ['solve', 'export function solve() { return "unused" }\nexport function then(resolve) { resolve("HIJACKED") }'],
-      ['solve', 'process.exit(0)\nexport function solve(text) { return text }'],
-      [undefined, 'throw null'], [undefined, 'import fs from "node:fs"\nfs.readFileSync("/etc/passwd", "utf8")'],
-      [undefined, 'import fs from "node:fs"\nfs.writeFileSync("evil.txt", "x")'],
-      [undefined, 'import cp from "node:child_process"\ncp.execSync("id")'],
-    ] as const) await expectFirst(
-      run({ language: 'javascript', sourceCode, ...(entrypoint ? { entrypoint } : {}) }),
-      { status: 'runtime_error' },
-    );
+    const { results } = await repeatPython(sabotage);
+    expect(results.map(r => [r.caseId, r.status])).toEqual([['c1', 'passed'], ['c2', 'passed']]);
   }, 20000);
 
-  it('blocks host-killing signals in process mode and rejects unapproved process mode (A8-01/02)', async () => {
-    for (const [language, entrypoint, sourceCode] of [
-      ['javascript', undefined, 'process.kill(process.ppid, "SIGKILL")'],
-      ['javascript', 'solve', 'export function solve() { process.kill(process.ppid, "SIGKILL"); return "x" }'],
-      ['javascript', undefined, 'import p from "node:process"\np._kill(process.ppid, 9)'],
-    ] as const) {
-      const report = await run({ language, sourceCode, ...(entrypoint ? { entrypoint } : {}) });
-      expect([firstOf(report).status, JSON.stringify(report).includes('unexpected')]).toEqual(['runtime_error', false]);
-    }
-    await expectFirst(py('import os\nos.kill(os.getppid(), 9)'), { status: 'runtime_error' });
-    await expectFirst(
-      py('import os\ntry:\n    os.killpg(os.getpgrp(), 9)\nexcept PermissionError:\n    print("blocked")'),
-      { status: 'passed', actualOutput: 'blocked\n' },
-    );
+  it.each([
+    ['python', undefined, 'import sys; sys.stdout.write("argv0=" + sys.argv[0])', 'argv0=<student>'],
+    ['javascript', undefined, 'import fs from "node:fs"\nconsole.log(fs.readFileSync(0, "utf8").trim().toUpperCase())',
+      'HI\n'],
+    ['javascript', 'solve', 'export function solve(text) { return text + "!" }', 'hi!'],
+    ['typescript', 'solve', 'export function solve(text: string): string { return text.trim() }', 'hi'],
+    ['javascript', 'solve', 'export function solve() { return Symbol("x") }', 'Symbol(x)'],
+    ['python', undefined,
+      'import os\ntry:\n    os.killpg(os.getpgrp(), 9)\nexcept PermissionError:\n    print("blocked")',
+      'blocked\n'],
+  ] as const)('runs %s %s %s → %s', async (language, entrypoint, source, actualOutput) => {
+    const report = await run(language, source, entrypoint);
+    expect(report.results).toMatchObject([{ status: 'passed', actualOutput }]);
+  }, 20000);
+
+  it.each([
+    ['python', undefined, 'w = open("evil.txt", "w")\nw.write("payload")\nw.close()'],
+    ['python', undefined, 'import os\nos.kill(os.getppid(), 9)'],
+    ['javascript', 'solve', 'export function solve() { return "unused" }\nexport function then(r) { r("HIJACKED") }'],
+    ['javascript', 'solve', 'process.exit(0)\nexport function solve(text) { return text }'],
+    ['javascript', undefined, 'throw null'],
+    ['javascript', undefined, 'import fs from "node:fs"\nfs.readFileSync("/etc/passwd", "utf8")'],
+    ['javascript', undefined, 'import fs from "node:fs"\nfs.writeFileSync("evil.txt", "x")'],
+    ['javascript', undefined, 'import cp from "node:child_process"\ncp.execSync("id")'],
+    ['javascript', undefined, 'process.kill(process.ppid, "SIGKILL")'],
+    ['javascript', 'solve', 'export function solve() { process.kill(process.ppid, "SIGKILL"); return "x" }'],
+    ['javascript', undefined, 'import p from "node:process"\np._kill(process.ppid, 9)'],
+  ] as const)('A8-01/02 traps %s %s %s', async (language, entrypoint, source) => {
+    const report = await run(language, source, entrypoint);
+    expect(report.results).toMatchObject([{ status: 'runtime_error' }]);
+    expect(JSON.stringify(report)).not.toContain('unexpected');
+  }, 20000);
+
+  it('caps output on the result channel', async () => {
+    const report = await run('javascript', 'import { writeSync } from "node:fs"\nwriteSync(3, "x".repeat(2048))');
+    expect(report.results).toMatchObject([{ status: 'output_limit_exceeded' }]);
+  });
+
+  it('rejects unapproved process mode', async () => {
     const { allowUnsafeProcessMode: _drop, ...unsigned } = base;
     for (const mode of [undefined, 'process'] as const) await expect(
       runCodeSandbox({ ...unsigned, sourceCode: 'print(1)', ...(mode ? { mode } : {}) }),
@@ -80,13 +78,18 @@ sys.stdout.write("link:" + str(os.path.islink("link")))`;
 
   it('cleanup never follows a symlinked case root into the victim tree (A8-05)', async () => {
     const victim = await fs.mkdtemp(os.tmpdir() + '/mgkyo-victim-');
+    onTestFinished(() => fs.rm(victim, { recursive: true, force: true }));
     await fs.writeFile(victim + '/precious.txt', 'data', { mode: 0o644 });
     await fs.mkdir(victim + '/subdir', { mode: 0o755 });
-    const escape = `import os\nreal = os.getcwd()\nos.unlink(real + "/student.py")\nos.chdir("/")\nos.rmdir(real)\nos.symlink(${JSON.stringify(victim)}, real)`;
-    await run({ language: 'python', sourceCode: escape, cases: [{ caseId: 'c1', input: '' }, { caseId: 'c2', input: '' }] });
+    const escape = `import os
+real = os.getcwd()
+os.unlink(real + "/student.py")
+os.chdir("/")
+os.rmdir(real)
+os.symlink(${JSON.stringify(victim)}, real)`;
+    await repeatPython(escape);
     expect([(await fs.stat(victim + '/precious.txt')).mode & 0o777, (await fs.stat(victim + '/subdir')).mode & 0o777])
       .toEqual([0o644, 0o755]);
-    await fs.rm(victim, { recursive: true, force: true });
   }, 20000);
 
   it('rejects hostile input shapes and container cli injection', async () => {
@@ -98,17 +101,17 @@ sys.stdout.write("link:" + str(os.path.islink("link")))`;
       { entrypoint: 'bad-name' }, { entrypoint: '__proto__' }, { extraKey: 1 },
     ]) await expect(runCodeSandbox({ ...base, ...shape } as CodeSandboxRunRequest))
       .rejects.toBeInstanceOf(CodeSandboxInputError);
-    const args = buildContainerRunArgs({ image: 'python:3.13-alpine', containerName: 'probe', memoryMb: 64 });
+    const container = { image: 'python:3.13-alpine', containerName: 'probe', memoryMb: 64 };
+    const args = buildContainerRunArgs(container);
     for (const flag of [
       '--rm', '-i', '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
       '--pids-limit=32', '--memory=64m', '--memory-swap=64m', '--cpus=0.5', '--user=65534:65534', '--tmpfs',
     ]) expect(args).toContain(flag);
-    expect(args.some(a => a === '-v' || a === '--mount' || a.startsWith('--volume') || a === '-e' || a.startsWith('--env')))
-      .toBe(false);
+    expect(args.filter(a => /^(?:-v$|--mount$|--volume|-e$|--env)/.test(a))).toEqual([]);
     for (const inj of [
       { image: '--privileged' }, { image: 'evil image' }, { image: 'evil/../escape' }, { image: '-v' },
       { containerName: '--rm=x' }, { containerName: 'bad name' }, { memoryMb: 8 }, { memoryMb: 4096 },
-    ]) expect(() => buildContainerRunArgs({ image: 'python:3.13-alpine', containerName: 'probe', memoryMb: 64, ...inj }))
+    ]) expect(() => buildContainerRunArgs({ ...container, ...inj }), JSON.stringify(inj))
       .toThrow(CodeSandboxInputError);
   });
 });

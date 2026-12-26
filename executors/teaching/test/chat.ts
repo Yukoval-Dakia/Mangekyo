@@ -1,8 +1,12 @@
 import { onTestFinished, vi } from 'vitest';
+import type { FactId, Tick } from '@mangekyo/kernel';
+import type { GuardableTurn, HistoryReply } from '../turn-context.ts';
+import { createTurnWitnessLedger, type TurnWorkspaceWitness } from '../turn-witness.ts';
 import { teachingProfile, type FunctionCall } from '@mangekyo/executor-llm-transport';
 import type { executeCompanionTurn } from '../skills/companion-skill.ts';
 import type { TeachingDependencies } from '../index.ts';
-import type { ToolArgs, ToolDefinition } from '../learning-tools.ts';
+import type { ToolDefinition } from '../learning-tools.ts';
+export { toolCall } from '../../agent-platform/test/rounds.ts';
 
 export const model = teachingProfile.model;
 export const providerModel = `vendor/${model}-2026-01-01`;
@@ -17,8 +21,36 @@ const emptyHistory = () => ({
   readRetentionBasis: async () => undefined, confirmExternalSend: async () => {},
 });
 
-export function toolCall(id: string, name: string, args: ToolArgs): FunctionCall {
-  return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+export type TestTurn = Omit<GuardableTurn, 'currentObject'>;
+type Reply = HistoryReply<TurnWorkspaceWitness>;
+export type ReplyValue = Partial<Reply['value']>;
+
+export function conversation(sessionId: string, { baseUrl, model }: ReturnType<typeof mockSettings>) {
+  const turns: Record<string, TestTurn> = {};
+  const replies: Record<string, Reply> = {};
+  const reader = {
+    ...emptyHistory(), isAssessmentSlot: () => false, isRetentionSlot: () => false,
+    readPriorTurn: async (id: string) => turns[id] && {
+      ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: turns[id],
+    },
+    readReply: async (id: string) => replies[id], proofKey: (w: TurnWorkspaceWitness) => w.id,
+    trackFact: vi.fn(), trackFeedback: vi.fn(),
+    trackAssessment: vi.fn(), trackRetention: vi.fn(), trackExternal: vi.fn(),
+  };
+  let parentId: string | undefined;
+  const ask = (id: string, answer: string, extra: Partial<TestTurn> = {}) => {
+    const turn = { caseId: 'companion', sessionId, baseUrl, model, answer, parentId, ...extra };
+    turns[id] = turn;
+    parentId = id;
+    return turn;
+  };
+  const reply = (turnId: string, id: string, message: string, extra: ReplyValue = {}) => {
+    replies[turnId] = {
+      id, manifest: { inputs: [] }, memoryBasis: { ids: new Set(), objects: [] },
+      value: { action: 'companion_reply', message, reads: [], ...extra },
+    };
+  };
+  return { ask, reply, turns, replies, reader };
 }
 
 export function chatReply(output: string | FunctionCall[], reportedModel = model) {
@@ -34,15 +66,10 @@ export function responseFrame(delta: object, model = providerModel, finishReason
   return 'data: ' + JSON.stringify({model, choices: [{index: 0, delta, finish_reason: finishReason}]}) + '\r\n\r\n';
 }
 
-export function sseEvent(type: string, value: Record<string, unknown>) {
-  return `event: ${type}\ndata: ${JSON.stringify({type, ...value})}\n\n`;
-}
-
-export function anthropicBlock(index: number, contentBlock: object, ...deltas: object[]) {
-  return [sseEvent('content_block_start', {index, content_block: contentBlock}),
-    ...deltas.map(delta => sseEvent('content_block_delta', {index, delta})),
-    sseEvent('content_block_stop', {index})];
-}
+export const turnLedger = (slotType = 'reply') => createTurnWitnessLedger({
+  slotType, toInput: () => { throw Error('unexpected workspace read'); },
+  proofKey: witness => witness.id, canonicalKey: JSON.stringify,
+});
 
 export type ChatRequest = { model: string; reasoning_effort: string; tools: ToolDefinition[];
   messages: { role: string; content: string }[] };
@@ -69,14 +96,17 @@ export const mockSettings = (o: Record<string, unknown> = {}) => ({
   apiKey: '', activeProviderId: 'test', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false, ...o,
 });
 
-export const stubCompanionPorts = () => ({
+export const stubCompanionPorts = (published = true) => ({
   loadClassroomAdjust: async () => [], getJitCounter: () => undefined, prepareJit: async () => undefined,
   loadCurrentObject: async () => undefined, loadPreference: async () => undefined,
   loadLearningMemory: async () => undefined, expandLearningMemory: async () => undefined,
   withHistoryRead: <T>(fn: (reader: ReturnType<typeof emptyHistory>) => Promise<T>) => fn(emptyHistory()),
   isAssessmentSlot: () => false, isRetentionSlot: () => false, proofKey: (w: { id: string }) => w.id,
   readToolContract: async () => 'none' as const,
-  openWorkspace: () => ({ writes: () => [], execute: async () => '{}', basis: () => [], reads: () => [], publishedFormalArtifact: () => true }),
+  openWorkspace: () => ({
+    writes: () => [], execute: async () => '{}', basis: () => [], reads: () => [],
+    publishedFormalArtifact: () => published,
+  }),
   openTurnMemory: () => { throw Error('unused'); }, recordLearningTracking: async () => {},
   openLearningTools: () => { throw Error('unused'); },
   parseClassroomReply: (raw: string) => JSON.parse(raw), isMemoryConflict: () => false,

@@ -1,22 +1,23 @@
 import { expect, it } from 'vitest';
-import { atDay, flowFact } from '../test/evidence.ts';
+import { atDay, conceptFact, flowFact } from '../test/evidence.ts';
 import {
-  collectGraphConceptSources, indexRecordFlowSnapshot, projectLearnerModelFlowSignals, projectRecordFlow, summarizeRecordFlowForList,
-  type FlowGraphSnapshot,
+  collectGraphConceptSources, indexRecordFlowSnapshot, projectLearnerModelFlowSignals, projectRecordFlow,
+  summarizeRecordFlowForList, type FlowGraphSnapshot,
 } from './record-flow.ts';
 import { workbookAppealGradeType } from './workbook-appeal-grade.ts';
 
-const concept = flowFact('concept', 'content.asset', '1', { kind: 'concept', title: '对照实验' });
+const concept = conceptFact('concept', '对照实验');
 const paperId = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 const attemptId = (day: number) => `01ARZ3NDEKTSV4RRFFQ69G5FB${day}`;
 function submit(day: number, result: string, options: {
   paper?: string; item?: string; source?: { id: string; rev: number }; helpLevel?: string | null; at?: string;
 } = {}) {
   const id = options.item ?? 'q1';
+  const stage = result === 'incorrect' ? { errorStage: 'modeling' } : {};
   return flowFact(attemptId(day), 'activity.workbookAttempt', String(day + 1), {
     paperId: options.paper ?? paperId, submittedAt: options.at ?? atDay(day), helpLevel: 'independent',
     paper: { questions: [{ id, conceptIds: [concept.id], sourceQuestionRef: options.source }] },
-    feedback: [{ questionId: id, result, helpLevel: options.helpLevel, ...(result === 'incorrect' && { errorStage: 'modeling' }) }],
+    feedback: [{ questionId: id, result, helpLevel: options.helpLevel, ...stage }],
   });
 }
 const wrong = submit(1, 'incorrect');
@@ -24,6 +25,14 @@ const right = submit(2, 'correct');
 const snapshot = (...facts: typeof wrong[]) => indexRecordFlowSnapshot([concept, ...facts], []);
 const flow = (snap: FlowGraphSnapshot) => projectRecordFlow(concept.id, snap)!;
 const error = (day: number) => ({ id: `error:${attemptId(day)}:q1`, status: 'observed', errorStage: 'modeling' });
+
+it.each([4, 5, 6, 7])('MAN-600 累计 %i 次与最近四次各保留原提交身份', count => {
+  const attempts = Array.from({ length: count }, (_, i) => submit(i + 1, 'correct'));
+  const snap = snapshot(...attempts);
+  const [signal] = projectLearnerModelFlowSignals([concept.id], snap);
+  expect(signal?.recentAttempts.map(a => a.attemptId)).toEqual(attempts.slice(-4).reverse().map(a => a.id));
+  expect(summarizeRecordFlowForList([concept.id], snap)[concept.id]?.attemptCount).toBe(count);
+});
 
 it('MAN-311 同题独立做对后只移除活跃错因，保留作答顺序、原错因和真实掌握状态', () => {
   const snap = snapshot(right, wrong);

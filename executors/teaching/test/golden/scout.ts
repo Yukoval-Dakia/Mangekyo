@@ -86,7 +86,10 @@ function measureJit() {
       pedagogy: { playbooks: [evidence, evidence], refusal: evidence },
       rules: { rule: evidence, unpresentedSteps: evidence },
     },
-    tokenizer: { countTextTokens: estimateScoutTokens, countInputTokens: messages => estimateScoutTokens(JSON.stringify(messages)) },
+    tokenizer: {
+      countTextTokens: estimateScoutTokens,
+      countInputTokens: messages => estimateScoutTokens(JSON.stringify(messages)),
+    },
   }, { baseUrl: 'https://example.test/v1' });
   assert.equal((frame).length, 2);
   assert.deepEqual(Object.keys(JSON.parse(frame[1]!.content.split('\n')[2]!)).sort(), ['bridge']);
@@ -98,7 +101,9 @@ const upsert = (priority: 'P0' | 'P1', family: string, autonomy = 'green', id = 
 const refusal = {
   category: 'directive', kind: 'refusal', text: '别主动安排这项考纲练习。', scope: null,
   evidence_refs: [target], sticky: true, validFrom: now, validTo: null, recordedAt: now, supersededAt: null,
-  refusal: refusalBoundary({ goal: 'exam_gap', intent_key: `exam_gap/${target}`, reopen_condition: { kind: 'learner_request' } }),
+  refusal: refusalBoundary({
+    goal: exam.goal, intent_key: exam.intent_key, reopen_condition: { kind: 'learner_request' },
+  }),
 } satisfies Directive<unknown, unknown>;
 
 const undoTraces = Array.from({ length: 20 }, (_, i) => ({
@@ -110,30 +115,18 @@ function verifyLift() {
   const identity = { playbookId: ref(90), version: 1 as Revision, strategyId: 'find-common-denominator' };
   const assess = (independence: 'independent' | 'assisted', novelty: 'isomorphic' | 'transfer' | 'same') => {
     const interventions = Array.from({ length: 14 }, (_, i): InterventionPair => {
-      const basis = { comparisonKey: 'fraction/rubric/v1', independence: 'independent', novelty: 'transfer' } as const;
+      const comparisonKey = 'fraction/rubric/v1';
+      const observation = (item: string, offset: number, occurredAt: string, score: number) => ({
+        comparisonKey, item, submission: assessmentRef(i * 3 + offset), occurredAt, score,
+      });
+      const baseline = observation('pre', 2, '2026-01-01T00:00:00.000Z', 0);
+      const posttest = observation('post', 3, '2026-01-05T00:00:00.000Z', 1);
       return {
-        ...identity,
-        intervention: assessmentRef(i * 3 + 1),
+        ...identity, comparisonKey, intervention: assessmentRef(i * 3 + 1),
         deliveredAt: '2026-01-02T00:00:00.000Z',
-        plannedBaselineItem: 'pre',
-        plannedPosttestItem: 'post',
-        comparisonKey: basis.comparisonKey,
-        baseline: {
-          ...basis,
-          submission: assessmentRef(i * 3 + 2),
-          item: 'pre',
-          occurredAt: '2026-01-01T00:00:00.000Z',
-          score: 0,
-        },
-        posttest: {
-          ...basis,
-          submission: assessmentRef(i * 3 + 3),
-          item: 'post',
-          occurredAt: '2026-01-05T00:00:00.000Z',
-          score: 1,
-          independence,
-          novelty,
-        },
+        plannedBaselineItem: baseline.item, plannedPosttestItem: posttest.item,
+        baseline: { ...baseline, independence: 'independent', novelty: 'transfer' },
+        posttest: { ...posttest, independence, novelty },
       };
     });
     return {
@@ -154,6 +147,24 @@ function verifyLift() {
   }
 }
 
+const prep = upsert('P0', 'prep');
+const foreground = { foregroundActive: true, candidates: [warm] };
+const directed = { candidates: [exam], directives: [refusal] };
+const decision = (input: Input) => prepare(input).decision;
+
+function protectedEdit(name: string, candidate: ScoutWork, autonomy: 'yellow' | 'red', text: string, expected: object) {
+  return scout(name, { candidates: [candidate] }, upsert('P1', 'maintenance', autonomy), () =>
+    withGoldenBus(async ({ bus, write }) => {
+      await write(21, 'note.record', { id: target, text: '本人原文' });
+      const result = await bus.mutateSafe!({
+        id: command(22), type: 'note.correct', input: { id: target, rev: 1, text },
+        ...(autonomy === 'red' && { autonomyTier: 3 as const }),
+      });
+      assert.partialDeepStrictEqual(result, { ok: true, autonomy, ...expected });
+      assert.deepEqual((await bus.resolve([following(target)], 'full')).items, [{ text: '本人原文' }]);
+    }));
+}
+
 export const scoutScenarios = [
   scout('quiet healthy state', {}, { kind: 'noop', reason: 'quiet' }, () => {
     const snapshot = {
@@ -172,7 +183,7 @@ export const scoutScenarios = [
     const candidate = { subject: '数学', wrong_item: 'q1' };
     assert.equal(paidScoutInput(candidate, reviewAction(target))?.menu.length, 2);
     assert.equal(paidScoutInput({ ...candidate, subject: '数'.repeat(1000) }, reviewAction(target)), undefined);
-    assert.deepEqual(prepare({ candidates: [exam], carePaused: true }).decision, { kind: 'noop', reason: 'care_paused' });
+    assert.deepEqual(decision({ candidates: [exam], carePaused: true }), { kind: 'noop', reason: 'care_paused' });
   }),
   scout('exam gap', { candidates: [exam] }, upsert('P0', 'prep')),
   scout('zero question inventory', { candidates: [work('supply', 'prep')] }, upsert('P0', 'prep')),
@@ -180,64 +191,32 @@ export const scoutScenarios = [
   scout('high-confidence wrong answer', {
     candidates: [work('review', 'reactive', { ref: ref(2) }), exam],
   }, upsert('P0', 'reactive', 'green', ref(2))),
-  scout('P1 capped at twenty percent', { candidates: [warm], maintenanceBudget: 1 }, upsert('P1', 'maintenance'), () => {
-    assert.deepEqual(prepare({ candidates: [warm], maintenanceBudget: 0 }).decision, { kind: 'noop', reason: 'budget' });
-  }),
-  scout('foreground defers P1', { foregroundActive: true, candidates: [warm] }, { kind: 'noop', reason: 'foreground_active' }, () => {
-    assert.partialDeepStrictEqual(prepare({ foregroundActive: true, candidates: [warm, exam] }).decision, upsert('P0', 'prep'));
-  }),
+  scout('P1 capped at twenty percent', { candidates: [warm], maintenanceBudget: 1 }, upsert('P1', 'maintenance'), () =>
+    assert.deepEqual(decision({ candidates: [warm], maintenanceBudget: 0 }), { kind: 'noop', reason: 'budget' })),
+  scout('foreground defers P1', foreground, { kind: 'noop', reason: 'foreground_active' }, () =>
+    assert.partialDeepStrictEqual(decision({ ...foreground, candidates: [warm, exam] }), prep)),
   scout('obsolete work cancelled', { obsolete: [target] }, { kind: 'cancel_work', ref: target }),
-  scout('ambiguity escalates directly', { candidates: [work('investigate', 'deep_analyst')] }, upsert('P0', 'deep_analyst')),
-  scout('directive matches exact goal and intent', { candidates: [exam], directives: [refusal] }, { kind: 'noop' }, () => {
-    assert.partialDeepStrictEqual(
-      prepare({ candidates: [exam], directives: [refusal], learnerRequestedIntent: refusal.refusal.intent_key }).decision,
-      upsert('P0', 'prep'),
-    );
-    assert.partialDeepStrictEqual(
-      prepare({ candidates: [exam], directives: [{ ...refusal, refusal: { ...refusal.refusal, intent_key: 'other' } }] }).decision,
-      upsert('P0', 'prep'),
-    );
+  scout('ambiguity escalates directly', { candidates: [work('investigate', 'deep_analyst')] },
+    upsert('P0', 'deep_analyst')),
+  scout('directive matches exact goal and intent', directed, { kind: 'noop' }, () => {
+    const other = { ...refusal, refusal: { ...refusal.refusal, intent_key: 'other' } };
+    assert.partialDeepStrictEqual(decision({ ...directed, learnerRequestedIntent: refusal.refusal.intent_key }), prep);
+    assert.partialDeepStrictEqual(decision({ ...directed, directives: [other] }), prep);
   }),
-  scout('green commits with undo token', { candidates: [exam] }, upsert('P0', 'prep'), () =>
+  scout('green commits with undo token', { candidates: [exam] }, prep, () =>
     withGoldenBus(async ({ bus }) => {
-      const result = await bus.mutateSafe!({ id: command(21), type: 'note.record', input: { id: target, text: '分数备课' } });
-      assert.partialDeepStrictEqual(result, { ok: true, autonomy: 'green', undoToken: command(21), receipt: { state: 'done' } });
+      const input = { id: target, text: '分数备课' };
+      const result = await bus.mutateSafe!({ id: command(21), type: 'note.record', input });
+      assert.partialDeepStrictEqual(result, {
+        ok: true, autonomy: 'green', undoToken: command(21), receipt: { state: 'done' },
+      });
       assert.deepEqual((await bus.resolve([following(target)], 'full')).items, [{ text: '分数备课' }]);
     }),
   ),
-  scout(
-    'yellow opens gardening proposal',
-    { candidates: [work('gardening', 'maintenance', { gardening: true })] },
-    upsert('P1', 'maintenance', 'yellow'),
-    () =>
-      withGoldenBus(async ({ bus, write }) => {
-        await write(21, 'note.record', { id: target, text: '本人原文' });
-        const result = await bus.mutateSafe!({
-          id: command(22),
-          type: 'note.correct',
-          input: { id: target, rev: 1, text: '提议' },
-        });
-        assert.partialDeepStrictEqual(result, { ok: true, autonomy: 'yellow', receipt: { state: 'proposed' } });
-        assert.deepEqual((await bus.resolve([following(target)], 'full')).items, [{ text: '本人原文' }]);
-      }),
-  ),
-  scout(
-    'red requires confirmation',
-    { candidates: [work('merge', 'maintenance', { autonomyTier: 3 })] },
-    upsert('P1', 'maintenance', 'red'),
-    () =>
-      withGoldenBus(async ({ bus, write }) => {
-        await write(21, 'note.record', { id: target, text: '本人原文' });
-        const result = await bus.mutateSafe!({
-          id: command(22),
-          type: 'note.correct',
-          autonomyTier: 3,
-          input: { id: target, rev: 1, text: '红灯修改' },
-        });
-        assert.partialDeepStrictEqual(result, { ok: true, autonomy: 'red', confirmationRequired: true });
-        assert.deepEqual((await bus.resolve([following(target)], 'full')).items, [{ text: '本人原文' }]);
-      }),
-  ),
+  protectedEdit('yellow opens gardening proposal', work('gardening', 'maintenance', { gardening: true }),
+    'yellow', '提议', { receipt: { state: 'proposed' } }),
+  protectedEdit('red requires confirmation', work('merge', 'maintenance', { autonomyTier: 3 }),
+    'red', '红灯修改', { confirmationRequired: true }),
   scout('one when_not candidate above 15% in 14d', {}, { kind: 'noop' }, () => {
     const below = undoTraces.map((trace, i) => (i === 3 ? { ...trace, rolledBackAt: null } : trace));
     assert.equal(selectUndoReview(below, new Map(), now), undefined);
@@ -251,8 +230,9 @@ export const scoutScenarios = [
     });
     assert.equal(selectUndoReview(undoTraces, new Map([['review', now]]), now), undefined);
     const anotherSkill = undoTraces.map(trace => ({ ...trace, skillId: 'worksheet' }));
-    assert.equal(selectUndoReview([...undoTraces, ...anotherSkill], new Map(), now)?.skillId, 'review');
-    assert.equal(selectUndoReview([...undoTraces, ...anotherSkill], new Map([['review', now]]), now)?.skillId, 'worksheet');
+    const combined = [...undoTraces, ...anotherSkill];
+    assert.equal(selectUndoReview(combined, new Map(), now)?.skillId, 'review');
+    assert.equal(selectUndoReview(combined, new Map([['review', now]]), now)?.skillId, 'worksheet');
   }),
   scout('only independent variant and transfer Lift verify', {}, { kind: 'noop' }, verifyLift),
 ] satisfies readonly GoldenScenario[];

@@ -21,7 +21,10 @@ describe('planSeasonMolt', () => {
       ],
       playbooks: [
         { id: 'pb-verified', strategyId: 'draw-first', verifiedStatus: 'verified', actionHow: ['先画示意图再列式'] },
-        { id: 'pb-lift', strategyId: 'reverse-check', liftMuHat: 0.14, liftProbPositive: 0.88, actionHow: ['提交前反向代入验算'] },
+        {
+          id: 'pb-lift', strategyId: 'reverse-check', liftMuHat: 0.14, liftProbPositive: 0.88,
+          actionHow: ['提交前反向代入验算'],
+        },
         { id: 'pb-sticky', strategyId: 'learner-pin', sticky: true, actionHow: ['错题用红笔写触发条件'] },
         { id: 'pb-demoted', strategyId: 'bad-habit', status: 'demoted', liftMuHat: -0.1, actionHow: ['直接看答案'] },
       ],
@@ -59,17 +62,17 @@ describe('buildDualLayerMindCapsule & verifyMindCapsuleReplay', () => {
     return { ...raw, sha256: sha256(raw.canonicalDigestPayload) };
   };
 
-  it('rejects tampered event payloads, injected ephemeral_24h leaks, non-monotonic order, and tombstoned resurrection', () => {
+  it('rejects tampering, ephemeral_24h leaks, out-of-order events and tombstoned resurrection', () => {
     const capsule = makeCapsule();
     const withEvents = (events: DualLayerMindCapsule['replayStream']['events']): DualLayerMindCapsule =>
       ({ ...capsule, replayStream: { ...capsule.replayStream, events } });
-    const tampered = withEvents(
-      capsule.replayStream.events.map((e, i) => (i === 0 ? { ...e, value: { hacked: true } } : e)),
-    );
+    const { events } = capsule.replayStream;
+    expect(verifyMindCapsuleReplay(capsule, capsule.sha256).ok).toBe(true);
+    const tampered = withEvents(events.map((e, i) => (i === 0 ? { ...e, value: { hacked: true } } : e)));
     expect(verifyMindCapsuleReplay(tampered, sha256(canonicalCapsuleDigestPayload(tampered))))
       .toMatchObject({ ok: false, digestValid: false });
     const leakedBase = withEvents([
-      ...capsule.replayStream.events,
+      ...events,
       { seq: 4, factId: '01J00000000000000000000099', type: 'capture.source', rev: 3, status: 'active',
         value: { text: 'temp', purposePreset: 'ephemeral_24h' }, purpose: ['ephemeral_24h'], recordedAt: '30' },
       { seq: 5, factId: '01J00000000000000000000098', type: 'learner.preference', rev: 2, status: 'active',

@@ -2,17 +2,11 @@ import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, factId, readLearnerClock, relayPending, type Tick } from '@mangekyo/kernel/host-api';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
-import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
-import {
-  evaluateQuestionVerification, questionVerificationMethodVersion,
-} from '@mangekyo/module-content/views/question-state';
 import type { WorkspaceWriteView } from '@mangekyo/teaching/workspace-tools';
-import { localVerificationExecution, numericQuestion } from '../../../../modules/content/samples/fixtures/question.ts';
 import { toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { learningToolsMethod, stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
-import { saveQuestionCommand } from '../../knowledge/authoring.ts';
+import { learningToolsMethod, stableId, storageRead, studioHost } from '../../core/identity.ts';
 import { openRelationReview } from '../../knowledge/organizer-relations.ts';
 import { openTransparency } from '../../research/index.ts';
 import { executeManageActivityExtended, readActivitySurface, undoActivityAction } from '../activity-management.ts';
@@ -29,7 +23,7 @@ import { readTakeawaySurface } from '../takeaway-tools.ts';
 import { issueTargetedAction, readSurfaceTargetedActions, readTargetedActionStatus } from '../targeted-actions.ts';
 import { teach } from '../teach.ts';
 import { seedStudio } from './companion-test-helpers.ts';
-import { readVerificationContext, seedVerification } from './fixtures/question-verification.ts';
+import { readEpoch, verifiedSpeedQuestions } from './fixtures/verified-speed.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startMockServer, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import {
@@ -62,28 +56,9 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
   const cCmd = studioTestCommands(db, [content], 'b4-c', 'storage', { hooks });
   const aCmd = studioTestCommands(db, [activity], 'b4-a', 'storage', { hooks });
   const clock = () => studioHost(db).snapshot(tx => readLearnerClock(tx));
-  const use = async (id: ReturnType<typeof factId>) => {
-    const f = await studioHost(db).snapshot(tx => storageRead(tx).fact(id, { mode: 'following' }));
-    return { id, rev: f.ref.rev, accessEpoch: f.accessEpoch };
-  };
-  const mkQ = async (k: string, title: string, prompt: string, ans: number) => {
-    const id = idOf(k);
-    await cCmd.send(saveQuestionCommand, k, {
-      id, purpose: 'teaching', asset: numericQuestion(title, prompt, 'ans', ans, [
-        { id: 'solution', parentId: null, body: { kind: 'text', text: `PRIVATE_SPOILER_${ans}` } },
-      ]),
-    });
-    const [u, ctx] = await Promise.all([use(id), readVerificationContext(db, studioLearner, id)]);
-    const ref = { ...u, recheck: ctx.recheck };
-    const checks = verificationSteps.map(({ stepKey }, i) => ({
-      invocationId: `${id}:${stepKey}`, execution: localVerificationExecution((i + 1).toString(16)),
-      result: { answerKey: String(ans), conditionKey: title, reasoning: 'PRIVATE', eligible: true },
-    }));
-    await seedVerification(db, studioLearner, ref, ctx.tick, 'content/question-verification',
-      evaluateQuestionVerification({ ...ref, methodVersion: questionVerificationMethodVersion }, checks));
-    return u;
-  };
-  const [srcQ, varQ] = [await mkQ('src', '速度源题', '2秒走10米求速度', 5), await mkQ('var', '速度变式', '3秒走18米求速度', 6)];
+  const question = verifiedSpeedQuestions(db, cCmd.send);
+  const srcQ = await question(idOf('src'), '速度源题', '2秒走10米求速度', 5);
+  const varQ = await question(idOf('var'), '速度变式', '3秒走18米求速度', 6);
   const [cA, cB, eAB, pg, p, a, sec, cur, er, p6p, p6a, to] =
     mapIds(['cA', 'cB', 'e', 'pg', 'p', 'a', 'sec', 'cur', 'er', 'p6p', 'p6a', 'to'], idOf);
   const pgBlk = [
@@ -115,7 +90,7 @@ studioPgTest('MAN-633 Wave B-4 六大跨面路径（成功/拒绝/撤回/并发�
       [p6p!, workbookPaperType, mkPaper('空证据卷', '无映射题', 42), t],
     ]);
   });
-  const [uA, uB] = await Promise.all([use(cA), use(cB!)]);
+  const [uA, uB] = await Promise.all([readEpoch(db, cA), readEpoch(db, cB!)]);
   const mkEdge = (
     kind: string, fk: string, f: typeof uA, tk: string, t: typeof uA, sc: string, extra?: Record<string, unknown>,
   ) => ({

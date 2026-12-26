@@ -1,3 +1,4 @@
+import { fixture } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { expect } from 'vitest';
 import {
   derivationId, factId, parseManifest, storeSettledValue, type Db, type Revision, type Tick,
@@ -14,7 +15,8 @@ import {
   openLearningTestTools as openTools,
 } from './companion-test-helpers.ts';
 import {
-  expectNoLeaks, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows, seedStudioBatch, seedStudioFact,
+  displayPaperItems, expectNoLeaks, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
+  seedStudioBatch, seedStudioFact,
   seedStudioFacts, seedStudioRevisions, studioPgTest,
 } from './fixtures/studio-pg.ts';
 
@@ -237,24 +239,23 @@ studioPgTest('MAN-633 B1 companion-inventory breaks 32/45d cap and rejects heuri
 
 studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-version discussion history', async db => {
   const conceptIds = Array.from({ length: 5 }, (_, i) => stableId('b1-tr-concept', String(i)));
-  const [paperId, attemptId, pageId] = mapIds(['b1-tr-paper', 'b1-tr-attempt', 'b1-disc-page'], k => stableId(k));
+  const pageId = stableId('b1-disc-page');
   const savedAt = '2026-10-01T08:00:00.000Z';
   const questions = Array.from({ length: 26 }, (_, i) => ({
     id: `q${i + 1}`, prompt: `第${i + 1}题：计算 ${i + 1} + 1`, kind: 'exact' as const,
     answers: [String(i + 2)], rubric: `私密评分细则-${i + 1}`, conceptIds: [factId(conceptIds[i % 5]!)],
   }));
-  const paperV1 = workbookPaper({ title: '综合长卷', savedAt, questions });
-  const paperV2 = workbookPaper({ title: '综合长卷（修订版）', savedAt: '2026-10-02T08:00:00.000Z', questions });
-  const attemptData = {
-    paperId, paper: paperV1, requestId: 'long-req', paperRev: 1, submittedAt: savedAt,
-    gradingVersion: 'workbook-v2', ...gradeWorkbook(paperV1, Object.fromEntries(questions.map(q => [q.id, '0']))),
-  };
+  await seedStudioFacts(db, conceptIds.map((id, i) => [id, 'content.asset', conceptBlock(`概念-${i}`, `定义${i}`)]));
+  const { savePaper, workbook, send } = await fixture(db);
+  const paperId = factId(stableId('b1-tr-paper')), attemptId = factId(stableId('b1-tr-attempt'));
+  await savePaper('long-paper', paperId, questions, { title: '综合长卷', savedAt });
+  await displayPaperItems(workbook, paperId, 1, questions.map(q => q.id));
+  const answers = Object.fromEntries(questions.map(q => [q.id, '0']));
+  await send('activity.submitWorkbookAttempt', 'long-submit', {
+    id: attemptId, data: { paperId, paperRev: 1, requestId: attemptId, submittedAt: savedAt, answers },
+  });
+  await workbook.setTeaching(paperId, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
   await lockedWrite(db, async (tx, tick) => {
-    await seedStudioBatch(tx, tick, 'content.asset', conceptIds.map((id, i) => ({
-      id, data: conceptBlock(`概念-${i}`, `定义${i}`),
-    })), ['teaching']);
-    await seedStudioRevisions(tx, tick, paperId, 'activity.workbookPaper', [paperV1, paperV2], ['teaching']);
-    await seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', attemptData, ['teaching']);
     await seedStudioRevisions(tx, tick, pageId, 'content.textbookPage', [
       { title: '函数笔记', blocks: textBlk('p1', '旧版定义') },
       { title: '函数笔记', blocks: textBlk('p1', '新版定义') },
@@ -307,27 +308,39 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   const tools = openTools(db, curTurnId, {
     readContext: mkReadContext(db, curTurnId, 'ctx', { context: pageId }, 8192, stableId('b1-cur-sess')),
   });
-  const openAtt = (lens: string, step: number, cursor?: unknown) =>
-    execTool(tools, 'open_learning', { refs: attemptId, lens, part: 'catalog', ...(cursor ? { cursor } : {}) }, step);
+  type Sample = { part: { sample: string }; itemId: string; historicalRevision: boolean; paperRev: number };
+  type Page = { truncated: boolean; nextCursor?: string };
+  type Catalog = Page & { catalog: { items: Sample[] }[] };
+  type Original = Page & { samples: { number: number }[] };
+  const page = async <T extends Page>(lens: string, step: number, cursor?: string) => {
+    const input = { refs: attemptId, lens, part: 'catalog', ...(cursor && { cursor }) };
+    const result = await execTool(tools, 'open_learning', input, step);
+    expect(result.ok, lens).toBe(true);
+    const item = (result.data as { items: T[] }).items[0]!;
+    expectNoLeaks(item, ['私密评分细则']);
+    expect(item.truncated).toBe(!cursor);
+    if (!cursor) expect(item.nextCursor).toBeTruthy();
+    return item;
+  };
+  const first = await page<Catalog>('trajectory', 1);
+  const rest = await page<Catalog>('trajectory', 2, first.nextCursor);
+  const samples = [...first.catalog, ...rest.catalog].flatMap(group => group.items);
+  expect(new Set(samples.map(row => row.part.sample)).size).toBe(questions.length);
+  expect(samples.map(row => row.itemId).sort()).toEqual(questions.map(q => q.id).sort());
+  for (const row of samples) expect(row).toMatchObject({ historicalRevision: true, paperRev: 1 });
 
-  const t1 = await openAtt('trajectory', 1);
-  const item1 = (t1.data as { items: Record<string, unknown>[] }).items[0]!;
-  expectNoLeaks(item1, ['私密评分细则']);
-  const t2 = await openAtt('trajectory', 2, item1.nextCursor);
-  const item2 = (t2.data as { items: Record<string, unknown>[] }).items[0]!;
-  type TrajSample = { sample: string; historicalRevision?: boolean; paperRev?: number };
-  const allSamples = [...((item1.samples as TrajSample[]) ?? []), ...((item2.samples as TrajSample[]) ?? [])];
-  expect([
-    t1.ok, item1.truncated, Boolean(item1.nextCursor), t2.ok, item2.truncated,
-    new Set(allSamples.map(s => s.sample)).size === allSamples.length,
-    allSamples.every(s => s.historicalRevision === true && s.paperRev === 1),
-  ]).toEqual([true, true, true, true, false, true, true]);
-
-  type RawItem = { samples: { number: number }[]; truncated: boolean; nextCursor?: string };
-  const rItem1 = ((await openAtt('raw', 3)).data as { items: RawItem[] }).items[0]!;
-  const rItem2 = ((await openAtt('raw', 4, rItem1.nextCursor)).data as { items: RawItem[] }).items[0]!;
-  expect([rItem1.samples.length, rItem1.truncated, rItem2.samples.map(s => s.number), rItem2.truncated])
-    .toEqual([24, true, [25, 26], false]);
+  const directory = await page<Original>('raw', 3);
+  const last = await page<Original>('raw', 4, directory.nextCursor);
+  expect(directory.samples).toHaveLength(24);
+  expect(last.samples.map(row => row.number)).toEqual([25, 26]);
+  const raw = await execTool(tools, 'open_learning', {
+    refs: attemptId, lens: 'raw', part: { number: 25, field: 'answer' },
+  }, 12);
+  expect(raw).toMatchObject({ ok: true, data: { items: [{
+    number: 25, scope: 'submission_only', answerRole: 'learner_submission', answer: '0',
+    referenceAnswer: 'unavailable', assessment: 'unavailable',
+  }] } });
+  expectNoLeaks(raw, ['私密评分细则', questions[24]!.prompt]);
 
   type DiscRow = {
     id: string; objectRev: number; currentObjectRev: number; historicalVersion: boolean; versionNote?: string;

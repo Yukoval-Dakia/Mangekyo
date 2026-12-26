@@ -1,21 +1,19 @@
 import { expect, it } from 'vitest';
-import { FactNotFoundError, factId, learnerId, type CommandContext, type FactId } from '@mangekyo/kernel';
+import { FactNotFoundError, type CommandContext, type FactId } from '@mangekyo/kernel';
 import sourceFact from '@mangekyo/module-capture/facts/source';
 import save from '../commands/workbook-save.ts';
 import submit from '../commands/workbook-submit.ts';
 import correction from '../commands/workbook-correction.ts';
 import presentation from '../commands/workbook-presentation.ts';
 import { closedPosttest, retentionPaperType } from '../views/retention-posttest.ts';
-import { gradeWorkbook, workbookAttemptType, workbookGradingVersion, workbookPaper, workbookPaperType } from '../views/workbook-values.ts';
+import { workbookAttemptType, workbookGradingVersion, workbookPaperType } from '../views/workbook-values.ts';
+import { gradedPaper, id as key, learner } from './fixtures/workbook.ts';
 
-const learner = learnerId('01KFS4AAA00000000000000000'), paperId = factId('01KFS4AAA00000000000000001');
-const attemptId = factId('01KFS4AAA00000000000000002'), id = factId('01KFS4AAA00000000000000003');
+const paperId = key(1), attemptId = key(2), id = key(3);
 const savedAt = '2026-12-04T00:00:00.000Z';
-const paper = workbookPaper({
-  title: '纠错', savedAt, questions: [{ id: 'q1', kind: 'numeric', prompt: '二加二', answer: 4, tolerance: 0 }],
-});
-const attempt = { paperId, paper, requestId: 'workbook-submit', submittedAt: savedAt,
-  gradingVersion: workbookGradingVersion, ...gradeWorkbook(paper, { q1: '3' }) };
+const { paper, attempt } = gradedPaper([
+  { id: 'q1', kind: 'numeric', prompt: '二加二', answer: 4, tolerance: 0 },
+], { q1: '3' }, { title: '纠错', savedAt, requestId: 'workbook-submit', gradingVersion: workbookGradingVersion });
 const facts = new Map<FactId, { type: string; value: unknown }>([
   [paperId, { type: workbookPaperType, value: paper }], [attemptId, { type: workbookAttemptType, value: attempt }],
 ]);
@@ -28,7 +26,8 @@ const context = (attachments: ReadonlyMap<FactId, object> = new Map()) => ({
 }) as unknown as CommandContext;
 
 it('保存同一题面时只有受控后测卷附带教学用途', async () => {
-  const apply = (condition?: string) => save.write(context(), save.schema.parse({ id, data: paper, condition }), undefined);
+  const apply = (condition?: string) =>
+    save.write(context(), save.schema.parse({ id, data: paper, condition }), undefined);
   expect([await apply(), await apply(closedPosttest)]).toMatchObject([
     [{ factType: workbookPaperType, purpose: ['storage'] }],
     [{ factType: retentionPaperType, purpose: ['storage', 'teaching'] }],
@@ -47,19 +46,23 @@ it('订正命令按当前作答重算判定与授权代次，不接纳请求自�
 });
 
 it('呈现命令重新核对许可与作答，拒绝复用其他呈现范围的许可', async () => {
-  const scope = { kind: 'solution', paper: { id: paperId, rev: 1 }, submission: { id: attemptId, rev: 1 }, items: ['q1'] };
-  const [permit] = await presentation.write(context(), presentation.schema.parse({ id, data: { ...scope, phase: 'permit' } }), undefined);
+  const scope = {
+    kind: 'solution', paper: { id: paperId, rev: 1 }, submission: { id: attemptId, rev: 1 }, items: ['q1'],
+  };
+  const present = (ctx: CommandContext, request: object) =>
+    presentation.write(ctx, presentation.schema.parse(request), undefined);
+  const [permit] = await present(context(), { id, data: { ...scope, phase: 'permit' } });
   if (permit?.kind !== 'create') throw new Error('未生成呈现许可');
   const ctx = context(new Map([[id, { type: permit.factType, value: permit.data }]]));
-  const display = (items: string[]) => presentation.write(ctx, presentation.schema.parse({
-    id: factId('01KFS4AAA00000000000000004'), data: { ...scope, items, phase: 'displayed', permit: id },
-  }), undefined);
+  const display = (items: string[]) => present(ctx, {
+    id: key(4), data: { ...scope, items, phase: 'displayed', permit: id },
+  });
   expect(await display(['q1'])).toMatchObject([{ kind: 'create', data: { phase: 'displayed', permit: id } }]);
   await expect(display(['q2'])).rejects.toThrow('许可与题面或反馈版本不匹配');
 });
 
 it('交卷命令按原件标识排序保留修订和代次，拒绝撤权、串用和版本漂移', async () => {
-  const second = factId('01KFS4AAA00000000000000004');
+  const second = key(4);
   const photo = (blobRef: FactId) => ({ type: sourceFact.type, value: {
     kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: savedAt,
     originals: [{ blobRef, name: 'q.png', mediaType: 'image/png', size: 16, sha256: 'a'.repeat(64) }],
