@@ -191,10 +191,9 @@ export async function dispatchFacultySignals(input: {
     }
 
     for (const entry of input.inquiryBacklog) {
-      if (entry.kind !== 'investigate_repeatedly_failing_concept') continue;
-      const cid = entry.subjectIds?.[0];
-      const topic = cid ? await titleOf(cid) : entry.rationale.slice(0, 60);
-      topics.push({ key: `inq-${entry.dedupKey}`, topic, ...(cid ? { conceptId: cid } : {}), rationale: entry.rationale });
+      // 有明确对象的议题由 consumeInquiryBacklog 核对见证并交接。这里只保留无对象的主题信号。
+      if (entry.kind !== 'investigate_repeatedly_failing_concept' || entry.subjectIds?.length) continue;
+      topics.push({ key: `inq-${entry.dedupKey}`, topic: entry.rationale.slice(0, 60), rationale: entry.rationale });
     }
 
     const weakTopics = practiceSignals(flow.snap, topics);

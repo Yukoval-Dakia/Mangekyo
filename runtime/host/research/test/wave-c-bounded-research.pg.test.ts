@@ -544,7 +544,10 @@ studioPgTest('Wave C2: 六类 inquiryBacklog 全通路消费、自由探索好�
       .toEqual([kind === 'free_exploration' ? 'completed' : 'handed_off', true]);
   }
 
-  const beforeS8 = new Set((await jobs.list()).map(job => job.id));
+  const dispatched = await jobs.list();
+  // MAN-82 同一份反复出错议题只能交接一次备课。
+  expect(dispatched.filter(job => job.kind === 'faculty_classroom_prep' && job.input?.conceptId === cFail)).toHaveLength(1);
+  const beforeS8 = new Set(dispatched.map(job => job.id));
   const s8Res = await runConsume({
     cruiseKey: 'wc2-s8-budget', maintenanceUsd: 0.35, explorationUsd: 0, zeroCostOnly: false,
     entries: Array.from({ length: 4 }, (_, i) => ({
